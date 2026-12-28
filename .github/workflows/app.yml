@@ -7,8 +7,9 @@ name: App
 #
 # The one job runs the tests twice, plain and with the feature `demo`, and builds the program twice in the same way.
 # It keeps the program as the artifact lazymkv-app and the trial program, the one with `demo`, as lazymkv-app-trial.
-# The trial program is never in a release. The tests draw into the toolkit's own test window, since a hosted runner has
-# no desktop session. The time of each step that runs cargo is in the job's summary, with the size of what was built.
+# The trial program is never in a release. The tests draw into the toolkit's own test window, which has the same size
+# and the same letters on every PC. The time of each step that runs cargo is in the job's summary, with the size of what
+# was built.
 # Each test run also saves pictures of what the app draws, to look at: lazymkv-app-pictures from the plain one, and
 # lazymkv-app-trial-pictures from the one with `demo`, which has the trial's card as well.
 #
@@ -177,7 +178,7 @@ jobs:
           if-no-files-found: error
 
       # After both programs are kept, so that a failure here can be looked into with the same program. The script has
-      # a limit for each of its waits, which are under 4 minutes together.
+      # a limit for each of its waits, which are under 5 minutes together.
       - name: Start the trial program
         timeout-minutes: 10
         shell: pwsh

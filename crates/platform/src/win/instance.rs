@@ -233,7 +233,7 @@ fn refused(error: io::Error) -> Raise {
     }
 }
 
-/// CI's Windows runner has raised rights and no desktop. So what an ordinary program may do is read from the event's
+/// CI's Windows runner has raised rights from the start. So what an ordinary program may do is read from the event's
 /// list here, and `raise_self`, which would start this test program again, is left to the trial by hand.
 #[cfg(test)]
 mod tests {

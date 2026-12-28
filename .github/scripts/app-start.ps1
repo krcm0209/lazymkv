@@ -1,21 +1,26 @@
 # Starts the desktop app's trial program (crates/ui with the feature demo) as its task would, and looks at what it does:
 #
-# 1. The first start gets --elevated --probe <file> and has 60 s to write the line `started`, then 60 s more to say what
-#    became of its window: `window open` or `window failed`.
+# 1. The first start gets --elevated --probe <file> and has 60 s to write the line `started`, then 60 s more to write
+#    `window open`.
 # 2. The second start gets the same arguments. It must end within 5 s with exit code 0, since the first one runs.
-# 3. The first one must still run after 30 s more, in which nobody touches it, and there must be at most one
-#    `window open` in all.
+# 3. The first one must still run after 30 s more, in which nobody touches it, and only one window opened so far.
+# 4. Its window is closed as with the X. The program must write `window closed` within 10 s and go on running. It lets
+#    go of the graphics then.
+# 5. One more start, with code 0 within 5 s, must open the window again within 10 s. So the graphics come back.
+# 6. The button "End this app" is pressed as a screen reader does it. The program must end within 15 s with exit code 0
+#    and have written `ended`.
 #
-# Everything else is only printed: whether the taskbar took the icon, a picture of the screen, and the memory and the
-# processor time of those 30 s. A hosted runner may have no desktop session, and then there is no icon and no window:
-# `window failed` is an answer like the other.
+# At any time a line `window failed` is a failure, told with the reason from the app's log, and so is a crash in that
+# log. Everything else is only printed: whether the taskbar took the icon, a picture of the screen, the memory and the
+# processor time of the 30 s, and the names of the window's buttons.
 #
 # A hosted runner's user is an administrator without Windows' question for raised rights. So this shows what the program
 # does once it has the rights, and nothing of how it gets them: not the task, not the question, not its refusals.
 #
 # The program makes its own data folder, `data` beside the folder it is in, and the probe file is in there. -Kept gets
 # the picture, the probe file and the app's log, also after a failure. The script ends each program it started,
-# whatever happens, and no other. Its output is one line for each result, as a list for the job's summary.
+# whatever happens, and no other. Its output is one line for each result, as a list for the job's summary. It needs a
+# desktop, which a hosted Windows runner has.
 #
 # For PowerShell 7 (app.yml), run elevated.
 # Usage: pwsh -NoProfile -File .github/scripts/app-start.ps1 -Program <file> -Kept <folder>
@@ -32,6 +37,7 @@ $Program = (Resolve-Path -LiteralPath $Program).ProviderPath
 $Kept = (New-Item -ItemType Directory -Force -Path $Kept).FullName
 $data = Join-Path (Split-Path (Split-Path $Program)) 'data'
 $probe = Join-Path $data 'probe.txt'
+$log = Join-Path $data 'app.log'
 $started = New-Object 'System.Collections.Generic.List[System.Diagnostics.Process]'
 
 # The lines of the probe file so far. The file is opened so that the program can still write to it.
@@ -52,22 +58,76 @@ function Start-App {
     return $process
 }
 
-# Waits up to $Seconds until the probe file has one of $Lines, and gives the one it has.
-function Wait-Happened([Diagnostics.Process]$Process, [string[]]$Lines, [int]$Seconds) {
+# Starts the program once more while the first one runs, which is to hand over and end at once.
+function Start-Again {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $again = Start-App
+    if (-not $again.WaitForExit(5000)) { throw 'a further start did not end within 5 s' }
+    if ($again.ExitCode -ne 0) { throw "a further start ended with code $($again.ExitCode)" }
+    "- Further start: code 0 after $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) s"
+}
+
+# Waits up to $Seconds until the probe file has $Line, $Times times.
+function Wait-Happened([Diagnostics.Process]$Process, [string]$Line, [int]$Seconds, [int]$Times = 1) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while ($true) {
         # Asked before the file is read, so that the last lines of a program that ends are seen.
         $ended = $Process.HasExited
-        $found = @(Get-Happened | Where-Object { $Lines -contains $_ })
-        if ($found.Count -gt 0) { return $found[0] }
-        $wanted = $Lines -join '" or "'
-        if ($ended) { throw "the program ended with code $($Process.ExitCode) before it wrote `"$wanted`"" }
-        if ($clock.Elapsed.TotalSeconds -ge $Seconds) { throw "no line `"$wanted`" after $Seconds s" }
+        $happened = @(Get-Happened)
+        if ($happened -contains 'window failed') {
+            # The app writes its log before the probe file, so the reason is there.
+            throw "the window did not open: $(@(Get-Content -LiteralPath $log) -match ' window failed: ')"
+        }
+        if (@($happened -eq $Line).Count -ge $Times) { return }
+        if ($ended) { throw "the program ended with code $($Process.ExitCode) before it wrote `"$Line`"" }
+        if ($clock.Elapsed.TotalSeconds -ge $Seconds) { throw "no line `"$Line`" ($Times) after $Seconds s" }
         Start-Sleep -Milliseconds 200
     }
 }
 
-# Saves a picture of the whole screen. Without a desktop there is none, which is no failure.
+# Presses the button $Name in the window of $Process as a screen reader does, through UI Automation, and prints the
+# names of all buttons in their order; Windows' own in the title bar may be among them. The program gives its buttons
+# only after it was asked for them the first time, so this asks for up to $Seconds. One question to a program that hangs
+# can take longer than that, but UI Automation has limits of its own.
+function Invoke-Button([Diagnostics.Process]$Process, [string]$Name, [int]$Seconds) {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    Add-Type -Namespace AppStart -Name User32 -MemberDefinition @'
+[DllImport("user32.dll")]
+public static extern bool PostMessageW(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+'@
+    $element = [Windows.Automation.AutomationElement]
+    $scope = [Windows.Automation.TreeScope]
+    $ofProcess = [Windows.Automation.PropertyCondition]::new($element::ProcessIdProperty, $Process.Id)
+    $isButton = [Windows.Automation.PropertyCondition]::new(
+        $element::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        $names = @()
+        $window = $element::RootElement.FindFirst($scope::Children, $ofProcess)
+        if ($null -ne $window) {
+            $buttons = @($window.FindAll($scope::Descendants, $isButton))
+            $names = @($buttons | ForEach-Object { $_.Current.Name })
+            $place = [Array]::IndexOf($names, $Name)
+            if ($place -ge 0) {
+                # The toolkit turns a press into a click at the button's middle, which goes nowhere while the button is
+                # outside the window. The key End scrolls the page to its end, where the button is.
+                if ($window.Current.BoundingRectangle.Contains($buttons[$place].Current.BoundingRectangle)) {
+                    "- Buttons: $($names -join ', ')"
+                    $buttons[$place].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                    return
+                }
+                $handle = [IntPtr]$window.Current.NativeWindowHandle
+                $null = [AppStart.User32]::PostMessageW($handle, 0x0100, [IntPtr]0x23, [IntPtr]::Zero) # WM_KEYDOWN
+            }
+        }
+        if ($clock.Elapsed.TotalSeconds -ge $Seconds) {
+            throw "no button `"$Name`" in view after $Seconds s; the buttons: $($names -join ', ')"
+        }
+        Start-Sleep -Milliseconds 500
+    }
+}
+
+# Saves a picture of the whole screen. It is only to look at, so none is no failure.
 function Save-Screen([string]$Name) {
     try {
         Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -93,17 +153,12 @@ try {
 
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $app = Start-App
-    $null = Wait-Happened $app @('started') 60
+    Wait-Happened $app 'started' 60
     "- Start: ``started`` after $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) s"
-    $window = Wait-Happened $app @('window open', 'window failed') 60
-    "- Window: ``$window`` after $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) s"
+    Wait-Happened $app 'window open' 60
+    "- Window: ``window open`` after $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) s"
 
-    $clock.Restart()
-    $second = Start-App
-    if (-not $second.WaitForExit(5000)) { throw 'the second start did not end within 5 s' }
-    if ($second.ExitCode -ne 0) { throw "the second start ended with code $($second.ExitCode)" }
-    "- Second start: code 0 after $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) s"
-
+    Start-Again
     Start-Sleep -Seconds 3 # for what the second start asks of the first
     Save-Screen 'screen.png'
 
@@ -118,14 +173,37 @@ try {
 
     $happened = @(Get-Happened)
     "- Icon: $(if ($happened -contains 'icon added') { 'the taskbar took it' } else { 'the taskbar did not take it' })"
-    "- All lines: $($happened -join ', ')"
-    $windows = @($happened | Where-Object { $_ -eq 'window open' }).Count
+    $windows = @($happened -eq 'window open').Count
     if ($windows -gt 1) { throw "$windows windows were opened" }
+
+    $app.Refresh() # or it would remember what its window was before
+    if (-not $app.CloseMainWindow()) { throw 'the program has no window that can be closed' }
+    Wait-Happened $app 'window closed' 10
+    if ($app.WaitForExit(2000)) { throw "the program ended with its window, with code $($app.ExitCode)" }
+    '- Window closed: the program still runs'
+
+    $clock.Restart()
+    Start-Again
+    Wait-Happened $app 'window open' 10 -Times 2
+    "- Window again: ``window open`` after $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) s"
+
+    Invoke-Button $app 'End this app' 15
+    $clock.Restart()
+    if (-not $app.WaitForExit(15000)) { throw 'the program did not end within 15 s after "End this app"' }
+    if ($app.ExitCode -ne 0) { throw "the program ended with code $($app.ExitCode) after `"End this app`"" }
+    $happened = @(Get-Happened)
+    "- All lines: $($happened -join ', ')"
+    if ($happened -notcontains 'ended') { throw 'the program ended without the line "ended"' }
+    "- End: code 0 after $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) s"
+
+    # As `log::crash` in crates/app-model writes it, after the date and the time.
+    $crashes = @(Get-Content -LiteralPath $log) -match '^\S+ \S+ crashed( at .+:\d+)?$'
+    if ($crashes.Count -gt 0) { throw "the app's log has a crash: $($crashes -join '; ')" }
 } catch {
     Save-Screen 'screen-at-the-failure.png'
     throw
 } finally {
-    # Still there only when it was not to end by itself, or did not.
+    # Still there only after a failure.
     foreach ($process in $started) {
         if (-not $process.HasExited) {
             try {
@@ -136,11 +214,9 @@ try {
             }
         }
     }
-    foreach ($name in @('probe.txt', 'app.log', 'app.previous.log')) {
-        $file = Join-Path $data $name
+    foreach ($file in @($probe, $log, (Join-Path $data 'app.previous.log'))) {
         if (Test-Path -LiteralPath $file -PathType Leaf) { Copy-Item -LiteralPath $file -Destination $Kept -Force }
     }
-    $log = Join-Path $Kept 'app.log'
     if (Test-Path -LiteralPath $log -PathType Leaf) {
         foreach ($line in @(Get-Content -LiteralPath $log -Tail 20)) { "- Log: $line" }
     } else {

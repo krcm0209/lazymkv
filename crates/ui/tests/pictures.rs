@@ -1,7 +1,7 @@
 //! Pictures of the real page, with the real fonts and graphics, for a person to look at. The other tests draw into
 //! GPUI's test window, which has neither. With `LAZYMKV_PICTURES` set to a folder, this test writes them there;
-//! without it, it does nothing. A machine may have no graphics for a window, as a hosted runner can. That is no
-//! failure: the test says why there are no pictures, and passes. What goes wrong once a window is there is one.
+//! without it, it does nothing. A machine may have no graphics for a window. That is no failure: the test says why
+//! there are no pictures, and passes. What goes wrong once a window is there is one.
 //!
 //! GPUI takes over the thread it runs on and may end the whole process, so the test starts its own program again and
 //! has that draw.

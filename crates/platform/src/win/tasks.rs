@@ -101,7 +101,7 @@ fn schtasks(arguments: &[&str]) -> Result<Ended, String> {
     run_to_end(&JobProcessGuard, &spawn, LIMIT)
 }
 
-/// CI's Windows runner has raised rights and no desktop. So the tasks are really made, read and removed here, while
+/// CI's Windows runner has raised rights from the start. So the tasks are really made, read and removed here, while
 /// that one really starts its program, and that an ordinary program may ask for it, is left to the trial by hand.
 #[cfg(test)]
 mod tests {

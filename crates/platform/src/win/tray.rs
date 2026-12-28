@@ -66,7 +66,7 @@ const LOOK_EVERY: u32 = 200;
 const ICON_FORMAT: u32 = 0x0003_0000;
 
 /// What tells the taskbar about the icon, true when it did as told: `notify`, or a stand-in in this module's tests,
-/// since the machine they run on has no taskbar.
+/// since the real one neither refuses an icon when a test wants it to nor says what it was told.
 type Taskbar = Box<dyn Fn(NOTIFY_ICON_MESSAGE, &NOTIFYICONDATAW) -> bool + Send>;
 
 /// Held while an icon's thread registers the class and creates its window, and while it unregisters the class at its
@@ -678,8 +678,8 @@ fn pump(window: HWND) {
     }
 }
 
-/// CI's Windows runner has no taskbar, so most tests give the icon a stand-in that records what the taskbar is told and
-/// answers as the test wants. Each icon has its own, since the tests run side by side in one process.
+/// Most tests give the icon a stand-in for the taskbar, which records what it is told and answers as the test wants.
+/// The real one does neither. Each icon has its own, since the tests run side by side in one process.
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
