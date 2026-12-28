@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
-use super::full::{left_out_line, listed, no_report, ruling, Cleaner, Ruling};
+use super::full::{left_out_line, listed, no_report, ruling, unread_unknown, Cleaner, Ruling};
 use super::full::{NOT_JSON, NOT_READ, NOT_UTF8, NO_VERSION, ODD};
 use super::look::{look, look_plain, private_values};
 use super::text::write;
@@ -44,6 +44,10 @@ pub fn small_report(files: &JobFiles, pc: &ThisPc, version: &str) -> Result<Made
     }
     let mut left_out = Vec::new();
     let form = small_form(&job, version, &mut left_out);
+    // Without their number, since this form counts nothing exactly (PR-R12).
+    if unread_unknown(&job) > 0 {
+        left_out.push("A file or folder with a name that lazymkv does not know could not be read.".to_string());
+    }
 
     let silent = form["titles_in_scan"].is_null() && job.get("scan.txt").is_some_and(Option::is_some);
     let intro = introduction(version, &job, silent, &left_out);

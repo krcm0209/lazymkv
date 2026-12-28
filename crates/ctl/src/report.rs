@@ -24,7 +24,7 @@ const NAME: &str = "report";
 /// The largest file of a job that is read, 32 MB; a larger one is named as left out.
 const FILE_MAX: u64 = 32 * 1024 * 1024;
 
-/// How long before a file that could not be read is tried once more: the engine can hold one while it writes it.
+/// How long before the files that could not be read are tried once more: the engine can hold one while it writes it.
 const PAUSE: Duration = Duration::from_millis(200);
 
 /// How many names of the disc the screen shows, and how many characters of each.
@@ -37,7 +37,10 @@ const NUMBERS: u32 = 1000;
 /// The two characters that part a path.
 const SLASHES: [char; 2] = ['/', '\\'];
 
+/// Where a job's ID is found: `status` has the unfinished jobs and the newest finished ones, `history` the finished.
+const WHERE_JOBS_ARE: &str = "lazymkvctl status lists the jobs, and lazymkvctl history the older ones";
 const NOTHING_SENT: &str = "Nothing was sent. Open the file and read it before you give it to anyone.";
+const WENT_WRONG: &str = "The first part of the file names what was left out because something was wrong.";
 
 /// The words after the command's name.
 struct Request {
@@ -83,7 +86,7 @@ fn parse(words: &[String]) -> Result<Request, String> {
     }
     // A job ID's shape holds no part of a path, so JOB cannot name another folder.
     if !job_id_shaped(&job) {
-        return Err(format!("argument JOB: {} is not a job ID; lazymkvctl history lists them", harmless(&job)));
+        return Err(format!("argument JOB: {} is not a job ID; {WHERE_JOBS_ARE}", harmless(&job)));
     }
     Ok(Request { job, small, to, data })
 }
@@ -108,7 +111,7 @@ fn fault(what: impl std::fmt::Display) -> String {
 /// Makes the report and writes its file: what to print, or the line for standard error.
 fn made(ctx: &Ctx, request: &Request, data: &Path) -> Result<String, String> {
     let folder = job_folder(data, &request.job)?;
-    let files = job_files(&folder, &|path| read_plain(path, FILE_MAX))
+    let files = job_files(&folder, &|path| read_plain(path, FILE_MAX), &|| std::thread::sleep(PAUSE))
         .map_err(|error| fault(format_args!("could not read {}: {error}", folder.display())))?;
     let pc = this_pc(&ctx.env, data);
     let version = env!("CARGO_PKG_VERSION");
@@ -121,13 +124,17 @@ fn made(ctx: &Ctx, request: &Request, data: &Path) -> Result<String, String> {
     let text = write(&made.report);
     let path = save(ctx, request, text.as_bytes()).map_err(fault)?;
     let wrote = format!("Wrote {} ({} KB).", path.display(), text.len().div_ceil(1024));
-    let lines = if request.small {
-        vec![wrote, "It does not say which disc it is.".to_string(), NOTHING_SENT.to_string()]
+    let mut lines = if request.small {
+        vec![wrote, "It does not say which disc it is.".to_string()]
     } else {
         // Each part of a report comes from one file, so the rest of the job's files stayed out.
         let out = (files.files.len() + files.unreadable.len()).saturating_sub(made.report.sections.len());
         said(wrote, &made, out)
     };
+    if !made.left_out.is_empty() {
+        lines.push(WENT_WRONG.to_string());
+    }
+    lines.push(NOTHING_SENT.to_string());
     Ok(lines.join("\n") + "\n")
 }
 
@@ -140,29 +147,45 @@ fn job_folder(data: &Path, job: &str) -> Result<PathBuf, String> {
         Ok(found) if found.is_dir() => Ok(folder),
         Ok(_) => Err(fault(format_args!("{} is not a plain folder, so lazymkv does not read it", folder.display()))),
         Err(error) if error.kind() == ErrorKind::NotFound => Err(format!(
-            "There is no job {job} here. lazymkvctl history lists them. A disc that lazymkv could not read at all gets \
-             no job, and so no report."
+            "There is no job {job} here. {WHERE_JOBS_ARE}. A disc that lazymkv could not read at all gets no job, and \
+             so no report."
         )),
         Err(error) => Err(fault(format_args!("could not read {}: {error}", folder.display()))),
     }
 }
 
 /// Every file of a job's folder, by its name below it with `/` between the parts, in the order of the names. A link is
-/// not followed. It and whatever else cannot be read go to `unreadable` by their names.
-pub(crate) fn job_files(folder: &Path, read: &dyn Fn(&Path) -> io::Result<Vec<u8>>) -> io::Result<JobFiles> {
+/// not followed. It and whatever else cannot be read go to `unreadable` by their names. A file that cannot be read for
+/// a moment, as while the engine writes it, is tried once more: all such files after one `pause`.
+pub(crate) fn job_files(
+    folder: &Path,
+    read: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
+    pause: &dyn Fn(),
+) -> io::Result<JobFiles> {
     let mut files = JobFiles::default();
-    walk(folder, "", read, &mut files)?;
+    let mut held = Vec::new();
+    walk(folder, "", read, &mut files, &mut held)?;
+    if !held.is_empty() {
+        pause();
+        for (name, path) in held {
+            match read(&path) {
+                Ok(bytes) => files.files.push((name, bytes)),
+                Err(_) => files.unreadable.push(name),
+            }
+        }
+    }
     files.files.sort();
     files.unreadable.sort();
     Ok(files)
 }
 
-/// Adds the files of one folder, whose names start with `prefix`.
+/// Adds the files of one folder, whose names start with `prefix`; those to try again go to `held`.
 fn walk(
     folder: &Path,
     prefix: &str,
     read: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
     files: &mut JobFiles,
+    held: &mut Vec<(String, PathBuf)>,
 ) -> io::Result<()> {
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
@@ -171,30 +194,20 @@ fn walk(
         // The entry's own type: that of a link says neither folder nor file.
         match entry.file_type() {
             Ok(kind) if kind.is_dir() => {
-                if walk(&path, &format!("{name}/"), read, files).is_err() {
+                if walk(&path, &format!("{name}/"), read, files, held).is_err() {
                     files.unreadable.push(name);
                 }
             }
-            Ok(kind) if kind.is_file() => match read_again(&path, read) {
+            Ok(kind) if kind.is_file() => match read(&path) {
                 Ok(bytes) => files.files.push((name, bytes)),
-                Err(_) => files.unreadable.push(name),
+                // What `read_plain` refuses for what the file is stays refused.
+                Err(error) if error.kind() == ErrorKind::InvalidInput => files.unreadable.push(name),
+                Err(_) => held.push((name, path)),
             },
             _ => files.unreadable.push(name),
         }
     }
     Ok(())
-}
-
-/// A file's bytes. One that cannot be read for a moment, as while the engine writes it, is tried once more. What
-/// `read_plain` refuses for what the file is stays refused.
-fn read_again(path: &Path, read: &dyn Fn(&Path) -> io::Result<Vec<u8>>) -> io::Result<Vec<u8>> {
-    read(path).or_else(|error| {
-        if error.kind() == ErrorKind::InvalidInput {
-            return Err(error);
-        }
-        std::thread::sleep(PAUSE);
-        read(path)
-    })
 }
 
 /// What is private about this PC: the names that the environment gives, and the folders of the user and of the engine.
@@ -252,7 +265,8 @@ fn save(ctx: &Ctx, request: &Request, bytes: &[u8]) -> Result<PathBuf, String> {
         }
     });
     let (path, file) = free.ok_or_else(taken)?;
-    let file = file.map_err(|error| cannot(&path, error))?;
+    // The current folder can be one that this person cannot write to, such as that of an installed program.
+    let file = file.map_err(|error| format!("{}. Name another place with --to FILE.", cannot(&path, error)))?;
     fill(&path, file, bytes).map(|()| path)
 }
 
@@ -275,21 +289,22 @@ pub(crate) fn finish(path: &Path, written: io::Result<()>) -> Result<(), String>
     })
 }
 
-/// The lines about a full report: where it is, which disc it shows, what was taken out and what stayed out.
+/// The first lines about a full report: where it is, which disc it shows, what was taken out and what stayed out.
 fn said(wrote: String, made: &Made, out: usize) -> Vec<String> {
     let mut lines = vec![wrote, about(&made.disc_names)];
-    // The look for this can miss a name, so nothing is said when it finds none.
+    // The look for this goes by hints: it can be wrong, and it can miss a name, so nothing is said when it finds none.
     if made.names_this_pc {
         lines.push(
-            "One of the disc's names in the file holds a name of this PC or its user. A report made with --small holds \
-             none of them."
+            "One of the disc's names in the file may hold a name of this PC or its user. A report made with --small \
+             holds none of them."
                 .to_string(),
         );
     }
     let cuts = made.cuts;
+    // In the words of the file itself: a count holds more than its first word says.
     let taken = [
-        (cuts.paths, "path", "paths"),
-        (cuts.names, "name of this PC", "names of this PC"),
+        (cuts.paths, "path or address", "paths and addresses"),
+        (cuts.names, "name of this PC or title from TMDb", "names of this PC and titles from TMDb"),
         (cuts.unknown, "value that lazymkv does not know", "values that lazymkv does not know"),
     ];
     let taken: Vec<String> = taken
@@ -304,10 +319,6 @@ fn said(wrote: String, made: &Made, out: usize) -> Vec<String> {
         _ => format!("{out} files"),
     };
     lines.push(format!("Taken out: {taken}. Left out: {out}."));
-    if !made.left_out.is_empty() {
-        lines.push("The first part of the file names what was left out because something was wrong.".to_string());
-    }
-    lines.push(NOTHING_SENT.to_string());
     lines
 }
 

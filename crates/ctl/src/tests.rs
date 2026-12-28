@@ -508,8 +508,9 @@ fn every_sha256_of_the_manifest_is_64_lower_case_hex_digits_or_null() {
 const JOB: &str = "1f0c22aa9b3e4c5d8e7f6a5b4c3d2e1f-1";
 
 /// The sentence for a job that is not there.
-const NO_JOB: &str = "There is no job 1f0c22aa9b3e4c5d8e7f6a5b4c3d2e1f-1 here. lazymkvctl history lists them. A disc \
-                      that lazymkv could not read at all gets no job, and so no report.\n";
+const NO_JOB: &str = "There is no job 1f0c22aa9b3e4c5d8e7f6a5b4c3d2e1f-1 here. lazymkvctl status lists the jobs, and \
+                      lazymkvctl history the older ones. A disc that lazymkv could not read at all gets no job, and so \
+                      no report.\n";
 
 const NOTHING_SENT: &str = "Nothing was sent. Open the file and read it before you give it to anyone.";
 
@@ -520,7 +521,8 @@ fn report_job(s: &Scratch, files: &[(&str, &str)]) {
         "format": "lazymkv job v1", "id": JOB, "fingerprint": "1f0c22aa9b3e4c5d8e7f6a5b4c3d2e1f",
         "created_unix": 1_800_000_000, "updated_unix": 1_800_000_060,
         "state": { "state": "Failed", "class": "Unknown", "from": { "state": "Fingerprinted" } },
-        "message": "the drive stopped", "titles": []
+        "message": "the drive stopped", "titles": [], "drive": "tok0", "disc_id": null, "rip_again": false,
+        "profile": "job.mmcp.xml", "plan": null, "filed_unix": null, "collisions": [], "notes": []
     })
     .to_string();
     let scan = "CINFO:32,0,\"EXAMPLE_FILM\"\nCINFO:49,0,\"C:\\\\Zq\\\\x\"\nCINFO:23,0,\"Zqdate\"\n";
@@ -577,7 +579,7 @@ fn report_writes_the_file_and_says_what_is_in_it() {
         format!("Wrote {} ({} KB).", file.display(), kilobytes(&file)),
         "It is about the disc \"EXAMPLE_FILM\". If that name says something you do not want to share, use --small."
             .to_string(),
-        "Taken out: 1 path, 1 value that lazymkv does not know. Left out: 1 file.".to_string(),
+        "Taken out: 1 path or address, 1 value that lazymkv does not know. Left out: 1 file.".to_string(),
         NOTHING_SENT.to_string(),
     ];
     assert_eq!(out, said.join("\n") + "\n");
@@ -599,13 +601,44 @@ fn report_counts_what_was_taken_out_in_the_plural_and_says_when_nothing_was() {
     let ctx = Ctx::for_test(&s.0);
     let (code, out, _) = report_of_job(&ctx, &[]);
     assert_eq!(code, 0);
-    assert!(out.contains("\nTaken out: 2 paths, 2 values that lazymkv does not know. Left out: 1 file.\n"), "{out}");
+    let line = "Taken out: 2 paths and addresses, 2 values that lazymkv does not know. Left out: 1 file.";
+    assert!(out.contains(&format!("\n{line}\n")), "{out}");
 
     report_job(&s, &[("scan.txt", "CINFO:32,0,\"EXAMPLE_FILM\"\n")]);
     std::fs::remove_file(s.0.join("data/jobs").join(JOB).join("job.log")).unwrap();
     let (code, out, _) = report_of_job(&ctx, &[]);
     assert_eq!(code, 0);
     assert!(out.contains("\nTaken out: nothing. Left out: no files.\n"), "{out}");
+}
+
+/// The count of names holds TMDb's titles too, and the count of paths holds addresses: the screen says so, in the
+/// words of the file itself.
+#[test]
+fn report_names_what_it_counts_as_the_file_itself_does() {
+    let s = Scratch::new("ctl-report-counts");
+    let state = |message: &str| {
+        json!({ "created_unix": 1_800_000_000, "state": { "state": "Detected" }, "message": message }).to_string()
+    };
+    let ctx = Ctx::for_test(&s.0);
+    for (message, taken) in [
+        (
+            "no file for Zqtmdb Glass Night at http://zq.example/x",
+            "1 path or address, 1 name of this PC or title from TMDb",
+        ),
+        (
+            "no file for Zqtmdb Glass Night or Zqtmdb Paper Boat",
+            "2 names of this PC and titles from TMDb",
+        ),
+    ] {
+        let titles = r#"{ "title": "Zqtmdb Glass Night", "original_title": "Zqtmdb Paper Boat" }"#;
+        let scan = "CINFO:32,0,\"EXAMPLE_FILM\"\n";
+        report_job(&s, &[("state.json", &state(message)), ("tmdb.json", titles), ("scan.txt", scan)]);
+        let (code, out, _) = report_of_job(&ctx, &["--to", &format!("{}.txt", taken.len())]);
+        assert_eq!(code, 0);
+        assert!(out.contains(&format!("\nTaken out: {taken}. Left out: 2 files.\n")), "{out}");
+        let text = read_text(&s.0.join(format!("{}.txt", taken.len())));
+        assert!(taken.split(", ").all(|count| text.contains(count)), "{text}");
+    }
 }
 
 #[test]
@@ -628,6 +661,22 @@ fn the_small_report_names_no_disc_on_the_screen_or_in_its_file_name() {
         assert!(!text.contains(private), "{private}: {text}");
     }
     assert_eq!(reports_in(&s), ["lazymkv-report-small.txt"]);
+}
+
+#[test]
+fn the_small_report_says_when_a_part_could_not_be_read() {
+    let s = Scratch::new("ctl-report-small-wrong");
+    report_job(&s, &[("meta.json", "{ \"volume_label\": \"EXAM")]);
+    let (code, out, _) = report_of_job(&Ctx::for_test(&s.0), &["--small"]);
+    assert_eq!(code, 0);
+    let file = s.0.join("lazymkv-report-small.txt");
+    let said = [
+        format!("Wrote {} ({} KB).", file.display(), kilobytes(&file)),
+        "It does not say which disc it is.".to_string(),
+        "The first part of the file names what was left out because something was wrong.".to_string(),
+        NOTHING_SENT.to_string(),
+    ];
+    assert_eq!(out, said.join("\n") + "\n");
 }
 
 #[test]
@@ -660,15 +709,31 @@ fn report_never_writes_over_a_file() {
     assert_eq!(read_text(&s.0.join("lazymkv-report-1f0c22aa-1.txt")), "mine");
 }
 
+/// The current folder of an ordinary PowerShell can be one that it cannot write to, such as lazymkv's own.
 #[test]
-fn a_report_that_cannot_be_written_leaves_no_piece_of_it() {
-    let s = Scratch::new("ctl-report-half");
-    let ctx = Ctx::for_test(&s.0);
+fn a_default_file_that_cannot_be_made_says_to_name_another_place() {
+    let s = Scratch::new("ctl-report-unmade");
     report_job(&s, &[]);
-    let (code, out, err) = report_of_job(&ctx, &["--to", "no-such-folder/x.txt"]);
-    assert_eq!((code, out.as_str()), (1, ""));
-    assert!(err.starts_with("lazymkvctl report: error: could not write "), "{err}");
+    let ctx = Ctx::for_test(&s.0.join("nowhere"));
+    let data = s.0.join("data").display().to_string();
+    for (more, name) in [
+        (&[][..], "lazymkv-report-1f0c22aa-1.txt"),
+        (&["--small"][..], "lazymkv-report-small.txt"),
+    ] {
+        let (code, out, err) = report(&ctx, &[&[JOB, "--data", &data][..], more].concat());
+        assert_eq!((code, out.as_str()), (1, ""), "{err}");
+        let start = format!("lazymkvctl report: error: could not write {}: ", s.0.join("nowhere").join(name).display());
+        assert!(err.starts_with(&start) && err.ends_with(". Name another place with --to FILE.\n"), "{err}");
+    }
+    // The place that `--to` names is the person's own, so it gets no such advice.
+    let (code, _, err) = report(&ctx, &[JOB, "--data", &data, "--to", "x.txt"]);
+    assert_eq!(code, 1);
+    assert!(err.starts_with("lazymkvctl report: error: could not write ") && !err.contains("--to FILE"), "{err}");
+}
 
+#[test]
+fn finish_removes_the_file_when_it_is_told_that_the_writing_failed() {
+    let s = Scratch::new("ctl-report-half");
     s.write("half.txt", "a piece");
     let file = s.0.join("half.txt");
     let message = crate::report::finish(&file, Err(std::io::Error::other("the disk is full"))).unwrap_err();
@@ -722,7 +787,8 @@ fn a_job_that_is_not_there_and_a_word_that_is_no_job_id() {
     assert_eq!(report(&ctx, &[JOB, "--data", "data"]), (1, String::new(), NO_JOB.to_string()));
     for word in [r"..\x", "../x", "1f0c22aa", "1F0C22AA9B3E4C5D8E7F6A5B4C3D2E1F-1"] {
         let message = format!(
-            "lazymkvctl report: error: argument JOB: {word} is not a job ID; lazymkvctl history lists them\n"
+            "lazymkvctl report: error: argument JOB: {word} is not a job ID; lazymkvctl status lists the jobs, and \
+             lazymkvctl history the older ones\n"
         );
         assert_eq!(report(&ctx, &[word, "--data", "data"]), (2, String::new(), message), "{word}");
     }
@@ -789,7 +855,7 @@ fn every_file_of_the_job_is_read_by_its_name_with_forward_slashes() {
     let s = Scratch::new("ctl-report-names");
     report_job(&s, &[("t00-00800/rip.txt", "TCOUNT:1\n"), ("t00-00800/subs/index.json", "[]"), ("tmdb.json", "{}")]);
     let folder = s.0.join("data").join("jobs").join(JOB);
-    let files = crate::report::job_files(&folder, &|path| std::fs::read(path)).unwrap();
+    let files = crate::report::job_files(&folder, &|path| std::fs::read(path), &|| ()).unwrap();
     let names: Vec<&str> = files.files.iter().map(|(name, _)| name.as_str()).collect();
     let expected = [
         "job.log", "meta.json", "scan.txt", "state.json", "t00-00800/rip.txt", "t00-00800/subs/index.json", "tmdb.json",
@@ -811,7 +877,7 @@ fn a_file_that_changes_or_disappears_while_it_is_read_is_named() {
     report_job(&s, &[("gone.txt", "x"), ("refused.txt", "x")]);
     let folder = s.0.join("data").join("jobs").join(JOB);
     let tries: RefCell<BTreeMap<String, u32>> = RefCell::default();
-    let files = crate::report::job_files(&folder, &|path| {
+    let read = |path: &Path| {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         let tried = {
             let mut tries = tries.borrow_mut();
@@ -826,8 +892,8 @@ fn a_file_that_changes_or_disappears_while_it_is_read_is_named() {
             "meta.json" if tried == 1 => Err(Error::from_raw_os_error(32)),
             _ => std::fs::read(path),
         }
-    })
-    .unwrap();
+    };
+    let files = crate::report::job_files(&folder, &read, &|| ()).unwrap();
     assert_eq!(files.unreadable, ["gone.txt", "refused.txt"]);
     assert!(files.files.iter().any(|(name, _)| name == "meta.json"));
     let tries = tries.into_inner();
@@ -847,6 +913,40 @@ fn a_file_that_changes_or_disappears_while_it_is_read_is_named() {
     assert!(text.contains("- backup.txt was left out: it could not be read.\n"), "{text}");
 }
 
+/// A job that is running can hold many files at once, so all of them wait for one pause and not each for its own.
+#[test]
+fn the_files_that_could_not_be_read_are_tried_again_after_one_pause() {
+    use std::cell::RefCell;
+
+    let s = Scratch::new("ctl-report-pause");
+    report_job(&s, &[]);
+    let folder = s.0.join("data").join("jobs").join(JOB);
+    let done: RefCell<Vec<String>> = RefCell::default();
+    let read = |path: &Path| {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let held = !done.borrow().contains(&"pause".to_string()) && matches!(name.as_str(), "meta.json" | "scan.txt");
+        done.borrow_mut().push(name);
+        if held {
+            return Err(std::io::Error::from_raw_os_error(32));
+        }
+        std::fs::read(path)
+    };
+    let files = crate::report::job_files(&folder, &read, &|| done.borrow_mut().push("pause".to_string())).unwrap();
+    assert_eq!(files.unreadable, Vec::<String>::new());
+    let names: Vec<&str> = files.files.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["job.log", "meta.json", "scan.txt", "state.json"]);
+    // Which file a folder gives first is the system's own choice.
+    let mut done = done.into_inner();
+    let pause = done.iter().position(|step| step == "pause").unwrap();
+    let mut again = done.split_off(pause);
+    again[1..].sort();
+    assert_eq!((done.len(), again), (4, ["pause", "meta.json", "scan.txt"].map(str::to_string).to_vec()));
+    // With nothing to try again there is no pause.
+    let pauses = RefCell::new(0);
+    crate::report::job_files(&folder, &|path| std::fs::read(path), &|| *pauses.borrow_mut() += 1).unwrap();
+    assert_eq!(pauses.into_inner(), 0);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_in_the_folder_is_not_followed() {
@@ -858,14 +958,26 @@ fn a_link_in_the_folder_is_not_followed() {
     let folder = s.0.join("data").join("jobs").join(JOB);
     symlink(s.0.join("outside"), folder.join("t00-00800")).unwrap();
     symlink(s.0.join("outside").join("rip.txt"), folder.join("backup.txt")).unwrap();
-    let files = crate::report::job_files(&folder, &|path| std::fs::read(path)).unwrap();
+    let files = crate::report::job_files(&folder, &|path| std::fs::read(path), &|| ()).unwrap();
     assert_eq!(files.unreadable, ["backup.txt", "t00-00800"]);
     assert!(files.files.iter().all(|(_, bytes)| !String::from_utf8_lossy(bytes).contains("Zqoutside")));
     let ctx = Ctx::for_test(&s.0);
     let (code, out, _) = report_of_job(&ctx, &[]);
     assert_eq!(code, 0);
-    assert!(out.contains(" Left out: 3 files.\n"), "{out}");
-    assert!(!read_text(&s.0.join("lazymkv-report-1f0c22aa-1.txt")).contains("Zqoutside"));
+    let wrong = "The first part of the file names what was left out because something was wrong.";
+    assert!(out.contains(&format!(" Left out: 3 files.\n{wrong}\n")), "{out}");
+    // The linked folder has a name that no row knows, so it is told without it; the linked file is told by its row.
+    let unnamed = "- 1 file or folder with a name that lazymkv does not know could not be read.\n";
+    let text = read_text(&s.0.join("lazymkv-report-1f0c22aa-1.txt"));
+    assert!(!text.contains("Zqoutside") && !text.contains("t00-00800"), "{text}");
+    assert!(text.contains(unnamed) && text.contains("- backup.txt was left out: it could not be read.\n"), "{text}");
+    assert!(!text.contains("with a name that lazymkv does not know\n"), "{text}");
+    let (code, out, _) = report_of_job(&ctx, &["--small"]);
+    assert_eq!(code, 0);
+    assert!(out.contains(&format!("\nIt does not say which disc it is.\n{wrong}\n{NOTHING_SENT}\n")), "{out}");
+    // The small form says no number (PR-R12).
+    let unnamed = "- A file or folder with a name that lazymkv does not know could not be read.\n";
+    assert!(read_text(&s.0.join("lazymkv-report-small.txt")).contains(unnamed));
 
     // A job's folder that is itself a link is not entered either.
     std::fs::rename(&folder, s.0.join("elsewhere")).unwrap();
@@ -950,8 +1062,9 @@ fn a_name_of_this_pc_among_the_disc_s_names_is_said_and_nothing_otherwise() {
     let s = Scratch::new("ctl-report-mine");
     report_job(&s, &[("meta.json", r#"{ "volume_label": "ZQPERSON_PARTY" }"#), ("scan.txt", "TCOUNT:0\n")]);
     let mut ctx = Ctx::for_test(&s.0);
-    let advice = "One of the disc's names in the file holds a name of this PC or its user. A report made with --small \
-                  holds none of them.";
+    // A hint of a name is enough for the sentence, so it says no more than that.
+    let advice = "One of the disc's names in the file may hold a name of this PC or its user. A report made with \
+                  --small holds none of them.";
     let (code, out, _) = report_of_job(&ctx, &[]);
     assert_eq!(code, 0);
     assert!(!out.contains("holds"), "{out}");

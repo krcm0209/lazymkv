@@ -94,7 +94,13 @@ struct Phrase {
     only_in_path: bool,
     /// Where it stands in the disc's own names (PR-R4).
     own: Vec<Place>,
+    /// Whether each of its words is a word of the name too, for `names_this_pc`. Not so for a name that a path ends
+    /// in, which can have ordinary words after it.
+    gives_words: bool,
 }
+
+/// How many letters or digits a hint of `names_this_pc` needs to be found inside other words.
+const RUN_TOGETHER_MIN: usize = 5;
 
 /// How many characters one of TMDb's texts needs to be searched: a shorter one is too often a plain word.
 const TMDB_MIN: usize = 8;
@@ -349,9 +355,10 @@ fn found_in(text: &str, private: &Private) -> Option<Found> {
 
 /// Whether one of the disc's own names holds the name of a user or of this PC, which `look` excuses in it (PR-R4). It
 /// decides only whether the command advises the small form, so it reads more widely than `look`: it finds a whole name
-/// as `look` does, with `_` for a space as a disc's label has it, and also a `hint` of one with accents and word
-/// borders left out. A wrong yes costs a sentence. A name that `look` searches only in a path is an ordinary word, and
-/// does not count.
+/// as `look` does, with `_` for a space as a disc's label has it, and also a hint of one (`hints`). A short hint counts
+/// as a whole word, a run of letters or of letters and digits; a longer one, and one in a script without spaces, also
+/// inside other words. A wrong yes costs a sentence. A name that `look` searches only in a path is an ordinary word,
+/// and does not count.
 pub(super) fn names_this_pc(name: &str, private: &Private) -> bool {
     let is_of_this_pc = |phrase: &Phrase| {
         !phrase.only_in_path && matches!(phrase.kind, Found::UserName | Found::ComputerName)
@@ -361,10 +368,30 @@ pub(super) fn names_this_pc(name: &str, private: &Private) -> bool {
     for text in [&text, &folded(&name.replace('_', " "))] {
         each_phrase(text, private, |phrase, _, _| found |= is_of_this_pc(phrase));
     }
-    let run_together = run_together(&text);
+    let (run_on, plain) = (run_together(&text), without_accents(&text));
+    // A short hint can hold a digit, as `pc7` of a PC `PC-7` does, so letters with digits make a word too.
+    let with_digits = plain.split(|c: char| !c.is_alphanumeric() && c != LOST);
+    let words: Vec<&str> = letter_runs(&plain).chain(with_digits).collect();
     // A short name of Windows, with its `~`, is six letters of a name and not a word of it.
     let names = private.phrases.iter().filter(|phrase| is_of_this_pc(phrase) && !phrase.text.contains('~'));
-    found || names.flat_map(|phrase| hints(&phrase.text)).any(|hint| run_together.contains(&hint))
+    found
+        || names.flat_map(hints).any(|(hint, only_whole)| {
+            if only_whole {
+                words.contains(&hint.as_str())
+            } else {
+                run_on.contains(&hint)
+            }
+        })
+}
+
+/// A folded text without its accents.
+fn without_accents(text: &str) -> String {
+    text.chars().filter(|&c| !is_combining_mark(c)).collect()
+}
+
+/// The runs of letters of a text without accents. U+FFFD stands for a letter.
+fn letter_runs(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphabetic() && c != LOST).filter(|word| !word.is_empty())
 }
 
 /// A folded text without its accents and without all that parts its words.
@@ -372,19 +399,21 @@ fn run_together(text: &str) -> String {
     text.chars().filter(|&c| c == LOST || (c.is_alphanumeric() && !is_combining_mark(c))).collect()
 }
 
-/// What of a user's or a PC's name, folded, already points to it: the whole name run together, and each of its words,
-/// all without accents. Each needs three letters or digits, or two in a script without spaces between words. A word
-/// that lazymkv or MakeMKV writes points to nothing.
-fn hints(name: &str) -> Vec<String> {
-    let plain: String = name.chars().filter(|&c| !is_combining_mark(c)).collect();
-    let words = plain.split(|c: char| !c.is_alphabetic() && c != LOST).map(str::to_string);
-    let is_enough = |hint: &String| {
+/// What of a user's or a PC's name already points to it, without accents: the whole name run together, and each of its
+/// words where the phrase gives them. Each needs three letters or digits, or two in a script without spaces between
+/// words; a word that lazymkv or MakeMKV writes points to nothing. With each, whether it counts only as a whole word.
+fn hints(phrase: &Phrase) -> Vec<(String, bool)> {
+    let plain = without_accents(&phrase.text);
+    let words = letter_runs(&plain).filter(|_| phrase.gives_words).map(str::to_string);
+    let hint = |hint: String| {
         // Composed, so that a syllable of Korean counts as one letter and not as its parts.
         let letters: Vec<char> = hint.nfc().filter(|c| c.is_alphanumeric()).collect();
-        let least = if letters.iter().any(|&c| is_unspaced(c)) { 2 } else { 3 };
-        letters.len() >= least && OWN_WORDS.binary_search(&hint.as_str()).is_err()
+        let unspaced = letters.iter().any(|&c| is_unspaced(c));
+        let least = if unspaced { 2 } else { 3 };
+        let counts = letters.len() >= least && OWN_WORDS.binary_search(&hint.as_str()).is_err();
+        counts.then(|| (hint, !unspaced && letters.len() < RUN_TOGETHER_MIN))
     };
-    words.chain([run_together(&plain)]).filter(is_enough).collect()
+    words.chain([run_together(&plain)]).filter_map(hint).collect()
 }
 
 /// Calls `visit` for each of the phrases that stands in a folded text as whole words, with the place where it starts
@@ -669,6 +698,8 @@ struct Gathered {
     folders: BTreeSet<String>,
     /// The disc's own names, folded.
     own: BTreeSet<String>,
+    /// The texts of the names whose end is known, so that each of their words is a word of the name.
+    with_words: BTreeSet<String>,
 }
 
 impl Gathered {
@@ -684,20 +715,25 @@ impl Gathered {
 
     /// The names of the users and of the PC. The name of a user can have the PC's before it, as in `PC\user`.
     fn take_names(&mut self, files: &JobFiles, pc: &ThisPc) {
-        let users = pc.user_names.iter().flat_map(|name| name.split(SLASHES)).map(str::to_string);
+        let users = pc.user_names.iter().flat_map(|name| name.split(SLASHES)).map(|name| (name.to_string(), true));
         let texts = files.files.iter().flat_map(|(_, bytes)| [text_of(bytes), String::from_utf8_lossy(bytes)]);
-        let users = users.chain(texts.flat_map(|text| users_in(&text)));
-        let users: Vec<String> = users.collect();
+        // A folder ends where its text ends, so a slash put after it says that a user's name there is whole.
+        let in_folders = pc.folders.iter().flat_map(|folder| users_in(&format!("{folder}/")));
+        let users = users.chain(in_folders).chain(texts.flat_map(|text| users_in(&text)));
+        let users: Vec<(String, bool)> = users.collect();
         // `zqmac.local` is `zqmac` too.
         let computers = pc.computer_names.iter().flat_map(|name| [name, name.split('.').next().unwrap_or_default()]);
-        let names = users.iter().map(|name| (name.as_str(), Found::UserName));
-        for (name, kind) in names.chain(computers.map(|name| (name, Found::ComputerName))) {
+        let names = users.iter().map(|(name, ended)| (name.as_str(), Found::UserName, *ended));
+        for (name, kind, ended) in names.chain(computers.map(|name| (name, Found::ComputerName, true))) {
             for text in spellings(name) {
                 self.search(&text, kind, is_plain(trimmed(&text)));
+                if ended {
+                    self.with_words.insert(trimmed(&text).to_string());
+                }
             }
             self.sentences.push(name.trim().to_string());
         }
-        for short in users.iter().flat_map(|name| short_names(name)) {
+        for short in users.iter().flat_map(|(name, _)| short_names(name)) {
             self.search(&short, Found::UserName, false);
         }
     }
@@ -794,7 +830,10 @@ impl Gathered {
 
 /// `Private` with its phrases by their first word, and with the places of all of them in the disc's own names.
 fn prepared(gathered: Gathered) -> Private {
-    let phrase = |(text, (only_in_path, kind))| Phrase { text, kind, only_in_path, own: Vec::new() };
+    let phrase = |(text, (only_in_path, kind))| {
+        let gives_words = gathered.with_words.contains(&text);
+        Phrase { text, kind, only_in_path, own: Vec::new(), gives_words }
+    };
     let mut private = Private {
         sentences: gathered.sentences,
         phrases: gathered.phrases.into_iter().map(phrase).collect(),
@@ -875,21 +914,22 @@ fn short_names(name: &str) -> Vec<String> {
     heads.iter().flat_map(|head| (1..=4).map(move |number| format!("{head}~{number}"))).collect()
 }
 
-/// The names of the users whose folders a text holds. A name with no slash after it can go on with other words, so the
-/// first words are names too.
-fn users_in(text: &str) -> Vec<String> {
+/// The names of the users whose folders a text holds, each with whether a slash ends it. A name with no slash after it
+/// can go on with other words, so the first words are names too.
+fn users_in(text: &str) -> Vec<(String, bool)> {
     let mut names = Vec::new();
     let mut take = |text: &str| {
         for found in HOME.captures_iter(text) {
             let name = found[1].replace("%20", " ");
             let name = name.trim_matches(|c: char| c.is_whitespace() || "'`.,;()[]{}".contains(c));
             let words: Vec<&str> = name.split(' ').collect();
-            let starts = if found.get(2).is_some() { 0 } else { words.len().min(4) };
+            let ended = found.get(2).is_some();
+            let starts = if ended { 0 } else { words.len().min(4) };
             let mut starts: Vec<String> = (1..starts).map(|count| words[..count].join(" ")).collect();
             // U+FFFD at an end can stand for a letter, and for a quote around the path.
             starts.extend([name.to_string(), name.trim_matches(LOST).to_string()]);
             if !starts.iter().any(|name| EVERYONES.contains(&folded(name).as_str())) && !name.starts_with(['%', '$']) {
-                names.extend(starts);
+                names.extend(starts.into_iter().map(|name| (name, ended)));
             }
         }
     };
@@ -899,7 +939,7 @@ fn users_in(text: &str) -> Vec<String> {
     }
     names.sort();
     names.dedup();
-    names.retain(|name| !name.is_empty());
+    names.retain(|(name, _)| !name.is_empty());
     names
 }
 
@@ -1685,13 +1725,60 @@ mod tests {
             ("Video", "Home video", false),
             ("Zqanna Video", "Home video", false),
             ("Vidéo", "VIDEOTHEQUE", false),
+            // A hint of fewer than five letters counts only as a whole word, a run of letters.
+            ("Eric", "Error Region Code Generic", false),
+            ("Eric", "ERIC_PARTY", true),
+            ("Eric", "ERIC2019", true),
+            ("Eric", "ERICPARTY", false),
+            ("Ian", "ALLIANCE_2004_Disclaimer", false),
         ] {
             let private = private_values(&job(&[]), &ThisPc { user_names: texts(&[user]), ..ThisPc::default() });
             assert_eq!(names_this_pc(name, &private), told, "{user}, {name}");
         }
-        let pc = ThisPc { computer_names: texts(&["ZQPC-7"]), ..ThisPc::default() };
-        assert!(names_this_pc("Backup of ZQPC 7", &private_values(&job(&[]), &pc)));
-        assert!(names_this_pc("ZQPCBACKUP", &private_values(&job(&[]), &pc)));
+        for (computer, name, told) in [
+            ("ZQPC-7", "Backup of ZQPC 7", true),
+            ("ZQPC-7", "ZQPCBACKUP", false),
+            ("makemkv-rig", "The Rigging", false),
+            ("makemkv-rig", "MakeMKVRig backup", true),
+            // A short hint with a digit is a run of letters and digits.
+            ("ZQ-7", "ZQ7_BACKUP", true),
+            ("ZQ-7", "ZQ78_BACKUP", false),
+        ] {
+            let pc = ThisPc { computer_names: texts(&[computer]), ..ThisPc::default() };
+            assert_eq!(names_this_pc(name, &private_values(&job(&[]), &pc)), told, "{computer}, {name}");
+        }
+    }
+
+    /// The data folder can lie in a user's own folder, and nothing else may say who that is.
+    #[test]
+    fn a_user_whose_folder_holds_one_of_the_pc_s_folders_is_known_by_name() {
+        let private = |folder: &str| {
+            let pc = ThisPc { folders: texts(&[folder]), ..ThisPc::default() };
+            private_values(&job(&[]), &pc)
+        };
+        for folder in ["C:\\Users\\Zqother\\copy", "/home/Zqother/copy", "C:\\Users\\Zqother"] {
+            assert_eq!(look_plain("Zqother was here", &private(folder)), Some(Found::UserName), "{folder}");
+            assert!(names_this_pc("ZQOTHER_FILM", &private(folder)), "{folder}");
+        }
+        // A folder ends where its text ends, so each word of the name is of the name.
+        assert!(names_this_pc("Zqberg party", &private("C:\\Users\\Zqanna Zqberg")));
+    }
+
+    /// A name that a path ends in can have ordinary words after it, so its words alone point to nothing.
+    #[test]
+    fn a_name_that_a_path_ends_in_is_a_hint_only_as_a_whole() {
+        let told = |user: &[&str], log: &str, name: &str| {
+            let pc = ThisPc { user_names: texts(user), ..ThisPc::default() };
+            names_this_pc(name, &private_values(&job(&[("job.log", log)]), &pc))
+        };
+        // A slash after it says where the name ends, so each of its words is of the name.
+        assert!(told(&[], "C:\\Users\\Zqbert Zqtailword\\x", "Zqtailword party"));
+        let open = "C:\\Users\\Zqbert Zqtailword";
+        assert!(!told(&[], open, "Zqtailword party"));
+        assert!(told(&[], open, "ZQBERTZQTAILWORD"));
+        assert!(told(&[], open, "Zqbert party"));
+        // The same name from the environment is whole, so it gives its words all the same.
+        assert!(told(&["Zqbert Zqtailword"], open, "Zqtailword party"));
     }
 
     /// PR-R4: a value of the disc's own names is excused only where MakeMKV's line can carry it into the report. A

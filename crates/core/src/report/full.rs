@@ -235,13 +235,14 @@ pub struct Made {
     /// Each name of the disc that stands in the report (PR-R3), once and as the report has it, so a tab can stand in
     /// one. The disc's own names come first: its label, MakeMKV's names for it, its public name, what lazymkv made of
     /// these, and TheDiscDB's names for it. Then come the names of its titles and tracks, and every other text that
-    /// passes as a name. A label, a name of the disc or of TheDiscDB, and a title's name or comment are here when they
+    /// passes as a name. A label, the disc's own names, TheDiscDB's title of the film or show and the searched names
+    /// are here when they hold a letter or a digit; TheDiscDB's other names and a title's name or comment when they
     /// hold a letter. Another text, such as a track's `Surround 5.1`, names nothing when it has only numbers and words
     /// of lazymkv or MakeMKV, and is not here. The list can be long: the command shows as much of it as a person can
     /// read.
     pub disc_names: Vec<String>,
-    /// Whether one of `disc_names` holds the name of a user or of this PC. It stays in the report, since it is the
-    /// disc's own (PR-R4), and the command advises the small form.
+    /// Whether one of `disc_names` may hold the name of a user or of this PC: a hint of one is enough, so it can be
+    /// wrong. The name stays in the report, since it is the disc's own (PR-R4), and the command advises the small form.
     pub names_this_pc: bool,
     /// What cleaning took out of the parts that went in.
     pub cuts: Cuts,
@@ -265,7 +266,8 @@ pub fn full_report(files: &JobFiles, pc: &ThisPc, version: &str) -> Result<Made,
     }
     let mut known: Vec<(usize, &str)> = job.keys().filter_map(|name| Some((row(name)?, *name))).collect();
     known.sort();
-    let mut stay_out = StayOut { unknown: job.len() - known.len(), kinds: Vec::new() };
+    let unread = unread_unknown(&job);
+    let mut stay_out = StayOut { unknown: job.len() - known.len() - unread, kinds: Vec::new() };
 
     let mut shared = shared(&job, &private);
     let mut sections: Vec<Section> = Vec::new();
@@ -323,6 +325,7 @@ pub fn full_report(files: &JobFiles, pc: &ThisPc, version: &str) -> Result<Made,
         }
     }
 
+    left_out.extend(unread_line(unread));
     let intro = introduction(version, cuts, &not_utf8, &left_out, &stay_out, &missing(&job, &sections));
     let disc_names = disc_names(&sections);
     let names_this_pc = disc_names.iter().any(|name| names_this_pc(name, &private));
@@ -332,6 +335,22 @@ pub fn full_report(files: &JobFiles, pc: &ThisPc, version: &str) -> Result<Made,
         Some(found) => Err(no_report(found)),
         None => Ok(Made { report, disc_names, names_this_pc, cuts, left_out }),
     }
+}
+
+/// How many files and folders could not be read and have a name that no row fits. What was in one is missing from the
+/// report without a word, so it is told apart from the files that lazymkv does not know.
+pub(super) fn unread_unknown(job: &BTreeMap<&str, Option<&[u8]>>) -> usize {
+    job.iter().filter(|(name, bytes)| bytes.is_none() && row(name).is_none()).count()
+}
+
+/// The sentence for them; None when there is none. It gives no name, since such a name can be anything.
+pub(super) fn unread_line(number: usize) -> Option<String> {
+    let what = match number {
+        0 => return None,
+        1 => "1 file or folder with a name".to_string(),
+        _ => format!("{number} files or folders with names"),
+    };
+    Some(format!("{what} that lazymkv does not know could not be read."))
 }
 
 /// The sentence for a person when the finished text of a report still held something private (PR-R2): no report is
@@ -469,9 +488,9 @@ fn json(bytes: &[u8]) -> Option<Value> {
 /// `Zq_t00.mkv` and `Zq - 3 chapter(s) , 1.2 GB`.
 const BESIDE_NAMES: [&str; 6] = ["chapter", "s", "kb", "mb", "gb", "mkv"];
 
-/// The ends of the paths of the other rows that give a name: TheDiscDB's name of the release, its titles' names and
-/// comments, and the disc's name as it was searched at TMDb.
-const ALSO_NAMES: [&str; 4] = ["/release/title", "/titles/*/comment", "/titles/*/item/title", "/queries/*"];
+/// The ends of the paths of the other rows that give a name: TheDiscDB's name of the release, and its titles' names and
+/// comments.
+const ALSO_NAMES: [&str; 3] = ["/release/title", "/titles/*/comment", "/titles/*/item/title"];
 
 /// The names of the disc that the parts of a report show as its own (PR-R3), in the order of `Made::disc_names`, each
 /// once. What cleaning cut is no name.
@@ -489,18 +508,19 @@ fn disc_names(sections: &[Section]) -> Vec<String> {
     };
 
     let mut names = Names::default();
-    names.add_named(passed("meta.json", "/volume_label"));
+    names.add_disc(passed("meta.json", "/volume_label"));
     // The disc's label (32), its name (2), its line in the tree of titles (30) and its comment (49).
-    [32, 2, 30, 49].into_iter().for_each(|code| names.add_named(texts("CINFO", code)));
+    [32, 2, 30, 49].into_iter().for_each(|code| names.add_disc(texts("CINFO", code)));
     let nav = sections.iter().filter(|section| section.name.starts_with("nav/"));
-    names.add_named(nav.filter_map(|section| crate::disc::bdmt_name(&section.text)).collect());
+    names.add_disc(nav.filter_map(|section| crate::disc::bdmt_name(&section.text)).collect());
     for path in ["raw", "cleaned", "tagged"] {
-        names.add_named(passed("state.json", &format!("/plan/evidence/name/{path}")));
+        names.add_disc(passed("state.json", &format!("/plan/evidence/name/{path}")));
     }
     for (file, record) in [("thediscdb-hash.json", ""), ("thediscdb-discid.json", "/*")] {
-        for path in ["/media/title", "/media/full_title", "/disc/name"] {
-            names.add_named(passed(file, &format!("{record}{path}")));
+        for path in ["/media/title", "/media/full_title"] {
+            names.add_disc(passed(file, &format!("{record}{path}")));
         }
+        names.add_named(passed(file, &format!("{record}/disc/name")));
     }
     // The names of the titles (2) and their comments (49).
     [2, 49].into_iter().for_each(|code| names.add_named(texts("TINFO", code)));
@@ -518,7 +538,14 @@ fn disc_names(sections: &[Section]) -> Vec<String> {
         let rows = table(file).map_or(&[][..], |table| table.rows);
         for (path, _) in rows.iter().filter(|(_, pass)| *pass == Pass::Disc) {
             let found = texts_at(value, path);
-            if ALSO_NAMES.iter().any(|end| path.ends_with(end)) { names.add_named(found) } else { names.add(found) }
+            if path.ends_with("/queries/*") {
+                // The disc's name as it was searched at TMDb.
+                names.add_disc(found);
+            } else if ALSO_NAMES.iter().any(|end| path.ends_with(end)) {
+                names.add_named(found);
+            } else {
+                names.add(found);
+            }
         }
     }
     names.list
@@ -548,8 +575,14 @@ impl Names {
         }
     }
 
-    /// `add` for a text that is a name by where it stands, such as a label or a title: any one that holds a letter. A
-    /// disc can be called `Will and May`.
+    /// `add` for a text that names the disc by where it stands, such as its label: any one that holds a letter or a
+    /// digit. A disc can be called `1917`.
+    fn add_disc(&mut self, texts: Vec<String>) {
+        texts.into_iter().filter(|text| text.chars().any(char::is_alphanumeric)).for_each(|text| self.list(text));
+    }
+
+    /// `add` for a text that is a name by where it stands, such as a title's: any one that holds a letter. A disc can
+    /// be called `Will and May`.
     fn add_named(&mut self, texts: Vec<String>) {
         texts.into_iter().filter(|text| text.chars().any(char::is_alphabetic)).for_each(|text| self.list(text));
     }
@@ -1034,8 +1067,9 @@ mod tests {
         let made = made(&files, &pc("Zqperson"));
         let text = write(&made.report);
         assert!(!text.contains("Zq"), "{text}");
-        assert!(made.report.intro.contains("3 files with a name that lazymkv does not know"), "{}", made.report.intro);
-        assert_eq!(made.left_out, Vec::<String>::new());
+        assert!(made.report.intro.contains("2 files with a name that lazymkv does not know"), "{}", made.report.intro);
+        // The one that could not be read is told apart, since what was in it is missing.
+        assert_eq!(made.left_out, ["1 file or folder with a name that lazymkv does not know could not be read."]);
     }
 
     #[test]
@@ -1503,6 +1537,61 @@ mod tests {
             "All episodes", "Chapter 1", "Home", "WILL AND",
         ];
         assert_eq!(made.disc_names, names);
+    }
+
+    /// A disc can be called `1917` or `300`; the screen must not name a track in its place.
+    #[test]
+    fn a_disc_whose_name_is_only_digits_is_listed_first() {
+        let scan = "CINFO:2,0,\"300\"\nCINFO:49,0,\"2001\"\nTINFO:0,2,0,\"2019\"\n\
+                    SINFO:0,1,2,0,\"Director's Commentary\"\n";
+        let state = r#"{ "plan": { "evidence": { "name": { "raw": "1918" } } } }"#;
+        let record = r#"[{ "media": { "title": "1922" }, "disc": { "name": "7" } }]"#;
+        let files = job(&[
+            ("meta.json", r#"{ "volume_label": "1917" }"#),
+            ("scan.txt", scan),
+            ("nav/BDMV/META/DL/bdmt_eng.xml", "<di:name>19871224</di:name>"),
+            ("state.json", state),
+            ("thediscdb-discid.json", record),
+            ("tmdb-search.json", r#"{ "queries": ["1923"] }"#),
+        ]);
+        let made = made(&files, &pc("Zqperson"));
+        assert_eq!(made.left_out, Vec::<String>::new());
+        let names = ["1917", "300", "2001", "19871224", "1918", "1922", "Director's Commentary", "1923"];
+        assert_eq!(made.disc_names, names);
+    }
+
+    /// A linked title folder fits no row by its own name, and what was in it is missing from the report.
+    #[test]
+    fn what_cannot_be_read_and_has_no_row_is_said_without_its_name() {
+        let small = |files: &JobFiles| crate::report::small_report(files, &pc("Zqperson"), "0.1.0").unwrap();
+        let mut files = job(&[("meta.json", r#"{ "volume_label": "ZQ_FILM" }"#), ("zq-notes", "x")]);
+        // One that a row knows is told by that row.
+        files.unreadable = vec!["job.log".to_string()];
+        assert_eq!(made(&files, &pc("Zqperson")).left_out, Vec::<String>::new());
+        assert_eq!(small(&files).left_out, Vec::<String>::new());
+
+        files.unreadable.push("t00-00800".to_string());
+        let one = "1 file or folder with a name that lazymkv does not know could not be read.";
+        // The small form says no number (PR-R12).
+        let some = "A file or folder with a name that lazymkv does not know could not be read.";
+        for (made, said) in [(made(&files, &pc("Zqperson")), one), (small(&files), some)] {
+            assert_eq!(made.left_out, [said]);
+            let text = write(&made.report);
+            assert!(text.contains(&format!("\n- {said}\n")) && !text.contains("t00-00800"), "{text}");
+        }
+        // The readable one alone is a file with a name that lazymkv does not know.
+        let text = write(&made(&files, &pc("Zqperson")).report);
+        assert!(text.contains("\n- 1 file with a name that lazymkv does not know\n"), "{text}");
+
+        files.unreadable.push("zq-other".to_string());
+        let two = "2 files or folders with names that lazymkv does not know could not be read.";
+        assert_eq!(made(&files, &pc("Zqperson")).left_out, [two]);
+        // So 17 title folders that cannot be read give the small report of one.
+        let mut with = |folders: usize| {
+            files.unreadable = (0..folders).map(|number| format!("t{number:02}-00800")).collect();
+            small(&files).report
+        };
+        assert_eq!(with(1), with(17));
     }
 
     /// `[cut]` alone is no name; a name that holds it beside other words is one.
