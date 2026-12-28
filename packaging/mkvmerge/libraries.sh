@@ -613,6 +613,33 @@ mkvmerge-$version-library-sources.tar, a file of the same release; those of the 
 in mkvtoolnix-$version.tar.xz, another file of it. The program also holds parts of GCC's runtime libraries, whose notice
 is gcc-runtime-copyright.txt. The holders of the copyright in the libraries under the GPL and the LGPL are named in
 their sources.
+
+Parts of GCC's C++ library, in headers like its stl_vector.h, ask for these two notices beside a program. The years of
+the second run up to 1999 in others of its headers.
+
+    Copyright (c) 1994
+    Hewlett-Packard Company
+
+    Permission to use, copy, modify, distribute and sell this software
+    and its documentation for any purpose is hereby granted without fee,
+    provided that the above copyright notice appear in all copies and
+    that both that copyright notice and this permission notice appear
+    in supporting documentation.  Hewlett-Packard Company makes no
+    representations about the suitability of this software for any
+    purpose.  It is provided "as is" without express or implied warranty.
+
+    Copyright (c) 1996
+    Silicon Graphics Computer Systems, Inc.
+
+    Permission to use, copy, modify, distribute and sell this software
+    and its documentation for any purpose is hereby granted without fee,
+    provided that the above copyright notice appear in all copies and
+    that both that copyright notice and this permission notice appear
+    in supporting documentation.  Silicon Graphics makes no
+    representations about the suitability of this  software for any
+    purpose.  It is provided "as is" without express or implied warranty.
+
+The source of the ISO 639-3 language codes in the program is iso639-3.sil.org.
 EOF
   while IFS=$'\t' read -r name its_version _ file _ _; do
     # The $ names are jq's.

@@ -20,7 +20,7 @@ Some words, as they are used here:
 - **The libraries' archive**: `mkvmerge-104.0-library-sources.tar`, their sources.
 - **The texts' file**: `mkvmerge-libraries.txt`, their licence texts. A **block** is its part for one library.
 - **A ruling**: a decision with its reason and its cost if it is wrong. The plan's are LS-R1 to LS-R9; those made while
-  building are LS-E1 to LS-E8.
+  building are LS-E1 to LS-E9.
 
 **The result.** The list is filled, a script checks it and writes the two files, the release workflow calls it, and the
 assembly attaches them. **All of it but the publish job ran in CI on 2026-12-28,** on Ubuntu and Windows; no macOS test
@@ -57,7 +57,7 @@ other eleven. The zip has 32 files, 19 of them in `licenses\`; the new one is `m
   `own_libraries`, which are inside MKVToolNix's own source. A block gives the library's name, its licence, where its
   source is and its texts, byte for byte.
 
-The first paragraph of the texts' file says:
+The texts' file begins with this, and after it come the notices of LS-E9:
 
 ```text
 These are the licence texts of the libraries inside mkvmerge.exe 104.0, the official 64-bit Windows program of
@@ -126,7 +126,7 @@ None of them is the owner's beyond the five answers above. The plan gives each w
   planned: LS-E6.
 - **LS-R9 (the cache).** As planned, except the key: LS-E5.
 
-## Rulings made while building (LS-E1 to LS-E8)
+## Rulings made while building (LS-E1 to LS-E9)
 
 - **LS-E1 (how a recipe's needs are read).** Every line that assigns to `$(PKG)_DEPS`, or in `build.sh` to
   `MKVTOOLNIX_DEPENDENCIES`, is read by itself, indented or not. Only make's balanced `$(...)` groups are taken out,
@@ -152,6 +152,7 @@ None of them is the owner's beyond the five answers above. The plan gives each w
   | `nlohmann-json` | the headers `to_chars.hpp` and `serializer.hpp` | Florian Loitsch and Björn Hoehrmann; the MIT text names Niels Lohmann only |
   | `avilib` | `README.avilib` | Its holder |
   | `librmff` | `lib/librmff/README` | Its author |
+  | `pugixml` | `lib/pugixml/src/pugiconfig.hpp` | Kristen Wegner, whose pugxml it is based on, and later years. Added after the first run in CI |
   | `base64` | `COPYING` | The licence line was corrected from MIT to `MIT AND GPL-2.0-or-later`: the decoding half is under the GPL |
 
   zstd's `lib/common/threading.c`, with a copyright line of Tino Reichardt, was left out. It belongs to the part that
@@ -175,6 +176,13 @@ None of them is the owner's beyond the five answers above. The plan gives each w
   git's tries have no time-out of their own. Why: a server that hangs could hold the job until its 30 minutes are over,
   and the recipes had one try only. Cost: a very slow server is given up sooner, and a git server that hangs still holds
   the job.
+- **LS-E9 (two notices of GCC's C++ library, and a credit).** Hewlett-Packard's of 1994 and Silicon Graphics' of 1996
+  stand in the texts' file, after its first paragraph. Why: they ask to "appear in supporting documentation", the
+  program names `stl_vector.h` and `stl_stack.h`, which carry them, and `gcc-runtime-copyright.txt` leaves them out. No
+  path in the list could bring them, since GCC's source is not attached (LS-R5), so `libraries.sh` holds the text. It
+  was copied from `stl_vector.h` of another build of the same GCC version, 16.2.0. A last sentence names
+  iso639-3.sil.org as the source of the language codes. MKVToolNix's source takes its table from there, and that site's
+  terms ask for the credit (read on 2026-12-28). Cost: no check sees it when GCC or that site changes its terms.
 
 ## MKVToolNix's own source: files that name others
 
@@ -294,8 +302,8 @@ the branch's newest one. No check reads a licence, so a changed licence, a new n
 ## What was not proven
 
 - **No macOS test ran on the first commit in CI.** GitHub gave the job no machine, and the owner chose to go on without
-  it. By hand, on the development machine with macOS's bash 3.2 and BSD tools, the self-test and `check` passed, and so
-  did `fetch` and `bundle` without Boost, Qt and OpenSSL.
+  it. By hand, on the development machine with macOS's bash 3.2 and BSD tools, the self-test, `check` and `bundle` passed,
+  and so did `fetch` without Boost, Qt and OpenSSL.
 - **The cache has not been used yet.** Only a run on `main` fills it. The first run fetched everything.
 - **No check reads a licence line.** The texts of all 26 blocks were held to their archives, byte for byte. That a
   `Licence:` line names the right licence is a reading.
@@ -346,6 +354,11 @@ this look, not the repository's own, held the files to each other:
 - `mkvmerge.exe` is the file that the job checked (`e95ad4c9…`).
 - No private name stands in any text of the package.
 
+**A review of the package** looked for a missing library, text or notice, with Qt, OpenSSL and Boost first. It found no
+library outside the three lists, and Qt's 23 texts complete. What was missing was added after this run: pugixml's second
+holder (LS-E3), the two notices of GCC's C++ library, and the credit for the language codes (LS-E9). It could not check
+which parts of mingw-w64 are in the program, or GCC 16.2.0's own list of notices.
+
 ## Open with the owner
 
 - **libdvdcss** (answer 1): a lawyer's answer before the tag of release 0.1. Some countries have laws on passing on
@@ -358,4 +371,4 @@ this look, not the repository's own, held the files to each other:
   Whether code of WavPack's, which is under a BSD licence, was copied is not known. No BSD text of WavPack is in any
   file. This is a question for MKVToolNix's author. The draft of the note in the plan does not ask it.
 - **The commit of the recipes** is an inference, and the draft note asks about it.
-- The rulings LS-R1 to LS-R9 and LS-E1 to LS-E8, beyond the five answers.
+- The rulings LS-R1 to LS-R9 and LS-E1 to LS-E9, beyond the five answers.
