@@ -410,7 +410,8 @@ mod tests {
     /// or when the mouse is at the next place already and Windows has not told of that yet, or not before that.
     ///
     /// Windows hands out what waits before the next move. GPUI turns that round only while it is busy. If Windows' own
-    /// part of the bar asks too, the light can then be missing until the mouse moves again.
+    /// part of the bar asks too, the light can then be missing. It is there again after two more moves in the window at
+    /// the latest, wherever they go, once the window takes at once what waits.
     #[test]
     fn after_any_moves_the_mouse_is_where_it_is() {
         #[derive(Clone, Copy, Debug)]
@@ -425,25 +426,42 @@ mod tests {
                 steps.extend([true, false].map(|late| (to, takes, late)));
             }
         }
+        let next: Vec<_> =
+            [Area::Inside, Area::Frame].into_iter().flat_map(|to| [true, false].map(|late| (to, late))).collect();
         for two_watch in [false, true] {
             for moves in 1..=4 {
                 for number in 0..steps.len().pow(moves) {
                     let done: Vec<_> = (0..moves).map(|at| steps[number / steps.len().pow(at) % steps.len()]).collect();
-                    let mut window = Window { two_watch, ..Window::default() };
-                    for (at, &(to, takes, late)) in done.iter().enumerate() {
-                        window.late = late;
-                        window.moves(to);
-                        match (takes, done.get(at + 1)) {
-                            (Takes::AtOnce, _) => window.takes_all(to.is_some()),
-                            (Takes::WithTheMouseAhead, Some((next, ..))) => window.takes_all(next.is_some()),
-                            _ => {}
+                    let after = |more: &[(Area, bool)]| {
+                        let mut window = Window { two_watch, ..Window::default() };
+                        for (at, &(to, takes, late)) in done.iter().enumerate() {
+                            window.late = late;
+                            window.moves(to);
+                            match (takes, done.get(at + 1)) {
+                                (Takes::AtOnce, _) => window.takes_all(to.is_some()),
+                                (Takes::WithTheMouseAhead, Some((next, ..))) => window.takes_all(next.is_some()),
+                                _ => {}
+                            }
                         }
-                    }
+                        window.takes_all(window.seen.is_some());
+                        for &(to, late) in more {
+                            window.late = late;
+                            window.moves(Some(to));
+                            window.takes_all(true);
+                        }
+                        window
+                    };
+                    let window = after(&[]);
                     let here = window.seen.is_some();
-                    window.takes_all(here);
                     let turned_round = done.iter().any(|(_, takes, _)| matches!(takes, Takes::Later));
-                    if window.lit || !two_watch || !turned_round {
+                    if window.lit || !here || !two_watch || !turned_round {
                         assert_eq!(window.lit, here, "{done:?}, {two_watch}");
+                        continue;
+                    }
+                    for &first in &next {
+                        for &second in &next {
+                            assert!(after(&[first, second]).lit, "{done:?}, then {first:?} and {second:?}");
+                        }
                     }
                 }
             }
