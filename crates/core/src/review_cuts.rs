@@ -1,10 +1,17 @@
 //! A held film's rival titles (phase 4 design, part 9; rulings T44-R1 to T44-R8): each unsettled title's difference
 //! from TMDb's running time and, when exactly one title fits it, the proposal of that title as the film and of every
-//! other unsettled title as a named cut, with their words on the sheet. No name is ever proposed (Y4-3). Pure.
+//! other unsettled title as a named cut, with their words on the sheet. No name is ever proposed (Y4-3). And the
+//! words for a film the disc holds far too little of (spec 16.1, PU-1). Pure.
 
+use crate::disc::Disc;
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
 use crate::lookup::{within, MOVIE_RUNTIME_TOLERANCE};
+use crate::plan::guards::{short_film, ShortFilm, FILM_SHARE_FLOOR_PERCENT};
+use crate::plan::kind::candidate_filter;
+use crate::plan::Plan;
 use crate::review_doc::{DocTitle, Item, ItemKind};
+use crate::review_tv::NOT_WANTED;
+use crate::settings::Settings;
 
 /// A title's difference from TMDb's running time (T44-R6): `minutes` is the title's length less TMDb's, rounded to the
 /// nearest whole minute and signed; `tmdb_minutes` is TMDb's. Def: phase 4 pull request 4, Task 1. Use: the title
@@ -98,6 +105,65 @@ pub(crate) fn proposal_words(item: &Item) -> Option<&'static str> {
         PROPOSED_CUT => Some("a named cut?"),
         _ => None,
     }
+}
+
+/// A length as a message says it: `1 h 46 min`, `2 h` or `46 min`.
+pub fn hours_and_minutes(minutes: u32) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, rest) => format!("{rest} min"),
+        (hours, 0) => format!("{hours} h"),
+        (hours, rest) => format!("{hours} h {rest} min"),
+    }
+}
+
+/// What the sheet says of a film the disc holds far too little of (spec 16.1, PU-1); the disc's part is rounded to the
+/// nearest minute.
+pub fn short_film_line(short: &ShortFilm) -> String {
+    let held = hours_and_minutes(short.seconds.saturating_add(30) / 60);
+    let whole = hours_and_minutes(short.runtime_min);
+    format!("This disc holds {held} of a film that runs {whole}. It may be one of two discs.")
+}
+
+/// What the sheet says in place of `short_film_line` when the scan has a title long enough to be the film
+/// (`long_enough`) that is not filed as it, so that the disc may hold the whole film; the length is rounded the same.
+pub(crate) fn longer_title_line(short: &ShortFilm) -> String {
+    let filed = hours_and_minutes(short.seconds.saturating_add(30) / 60);
+    let whole = hours_and_minutes(short.runtime_min);
+    format!(
+        "The title filed as the film runs {filed}, and the film runs {whole}. Another title on this disc is long \
+         enough to be the film."
+    )
+}
+
+/// Whether a title of `seconds` is long enough to be a film that runs `runtime_min`: alone it is no `short_film`.
+fn reaches(seconds: u32, runtime_min: u32) -> bool {
+    short_film(&[Some(seconds)], Some(runtime_min), FILM_SHARE_FLOOR_PERCENT).is_none()
+}
+
+/// The titles of the scan that are long enough to be a film that runs `runtime_min`, by number, of those that pass
+/// 8.2's candidate filter: a menu loop is none, however long, nor is a title with no length. A decoy or duplicate
+/// playlist is one like any other.
+pub(crate) fn long_enough(disc: &Disc, settings: &Settings, runtime_min: u32) -> Vec<u32> {
+    let long = |number: &u32| disc.titles[number].seconds.is_some_and(|seconds| reaches(seconds, runtime_min));
+    candidate_filter(disc, settings).into_iter().filter(long).collect()
+}
+
+/// Whether remembering the film gets at one of `long`, the scan's titles `long_enough` for a film that runs
+/// `runtime_min`: none of them was ripped, and the film rules, which plan the disc again under the film's identity,
+/// choose a title of such a length (`RuntimeFacts::feature_seconds`). So it does on a disc that was planned as TV and
+/// answered as a film; a film plan that left every such title out leaves them out again.
+pub(crate) fn remembering_helps(plan: &Plan, titles: &[DocTitle], long: &[u32], runtime_min: u32) -> bool {
+    let ripped = titles.iter().any(|title| !title.not_extracted && long.contains(&title.scan_title));
+    let chosen = &plan.evidence.runtime.feature_seconds;
+    !ripped && !long.is_empty() && chosen.iter().any(|seconds| reaches(*seconds, runtime_min))
+}
+
+/// PU-1 for a film the owner names in review, before it is planned: `short_film` over the lengths of the ripped titles
+/// that are wanted, whatever they stand as, against that film's running time (`film_runtime`'s).
+pub(crate) fn short_for_film(titles: &[DocTitle], runtime_min: Option<u32>) -> Option<ShortFilm> {
+    let ripped = titles.iter().filter(|title| !title.not_extracted && title.role != NOT_WANTED);
+    let lengths: Vec<Option<u32>> = ripped.map(|title| title.seconds).collect();
+    short_film(&lengths, runtime_min, FILM_SHARE_FLOOR_PERCENT)
 }
 
 #[cfg(test)]
@@ -254,5 +320,38 @@ mod tests {
         assert_eq!(words(0), "the length TMDb gives");
         assert_eq!(words(9), "9 min longer than TMDb's 119 min");
         assert_eq!(words(-3), "3 min shorter than TMDb's 119 min");
+    }
+
+    #[test]
+    fn a_length_reads_in_hours_and_minutes() {
+        assert_eq!(hours_and_minutes(106), "1 h 46 min");
+        assert_eq!(hours_and_minutes(120), "2 h");
+        assert_eq!(hours_and_minutes(46), "46 min");
+    }
+
+    #[test]
+    fn the_short_films_line_is_the_specs() {
+        let line = |seconds| short_film_line(&ShortFilm { seconds, runtime_min: 179 });
+        let said = "This disc holds 1 h 46 min of a film that runs 2 h 59 min. It may be one of two discs.";
+        assert_eq!(line(6360), said);
+        // To the nearest minute.
+        assert_eq!((line(6330).as_str(), line(6389).as_str()), (said, said));
+        assert!(line(6390).starts_with("This disc holds 1 h 47 min of "), "{}", line(6390));
+    }
+
+    /// PU-1 for a film the owner names: only the ripped titles that are wanted count, whatever they stand as.
+    #[test]
+    fn the_ripped_wanted_titles_are_measured_against_a_named_film() {
+        let half = Some(ShortFilm { seconds: 6360, runtime_min: 179 });
+        let mut titles = vec![title("t00-00801", Some(6360), "feature"), title("t01-00805", Some(1500), "episode")];
+        assert_eq!(short_for_film(&titles, Some(179)), half);
+        assert_eq!(short_for_film(&titles, Some(119)), None);
+        assert_eq!(short_for_film(&titles, None), None);
+        let mut never = title("t03-00809", Some(10_700), "feature");
+        never.not_extracted = true;
+        titles.extend([title("t02-00807", Some(10_700), "not_wanted"), never]);
+        assert_eq!(short_for_film(&titles, Some(179)), half);
+        titles.push(title("t04-00811", Some(10_700), "cut Extended"));
+        assert_eq!(short_for_film(&titles, Some(179)), None);
     }
 }

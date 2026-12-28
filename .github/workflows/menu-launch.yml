@@ -6,13 +6,13 @@ name: Menu launcher
 # containment; the probe and the table, lazymkv-menu-probe.exe and lazymkv-menu-table.exe (crates/menu-proof), are
 # test programs that are never shipped.
 #
-# The build job runs the launcher inputs' digest's self-test and writes the digest (MR2-R17), then builds the shipped
-# launcher in a cargo invocation of its own, with no flag from the environment, and the proof's two programs in
-# another: a build of both packages at once unifies windows-sys's features across them and can change the launcher's
-# bytes (MR2-E17). It then makes the six test builds, each compiled with --cfg lazymkv_menu_launch_leaves_out="WORD"
-# so that it leaves one part of the containment out (MR2-R12), copies each under its test name, and runs the test
-# build's own integration test for the word container. The ten files and SHA256SUMS over them are kept as the
-# artifact menu-launch-windows-x64, 14 days.
+# The build job runs the self-test of the two packaging scripts and writes the launcher inputs' digest (MR2-R17), then
+# builds the shipped launcher with packaging/menu-launch/build.sh, which makes it in a cargo invocation of its own,
+# with no flag from the environment (MR4-R4), and the proof's two programs in another: a build of both packages at once
+# unifies windows-sys's features across them and can change the launcher's bytes (MR2-E17). It then makes the six test
+# builds, each compiled with --cfg lazymkv_menu_launch_leaves_out="WORD" so that it leaves one part of the containment
+# out (MR2-R12), copies each under its test name, and runs the test build's own integration test for the word
+# container. The ten files and SHA256SUMS over them are kept as the artifact menu-launch-windows-x64, 14 days.
 #
 # The same job then tries whether a contained program can start on this runner: the launcher's set-up, the
 # container's entry on a programs' folder set with icacls (the launcher grants nothing there, MR2-R7), and
@@ -68,7 +68,7 @@ jobs:
           rustup show active-toolchain
           cargo --version
 
-      - name: The launcher inputs' digest's self-test
+      - name: The launcher's packaging scripts' self-test
         run: bash packaging/menu-launch/selftest.sh
 
       # MR2-R17: the digest of what the launcher is built from, kept beside the programs so that the notes can record
@@ -86,25 +86,19 @@ jobs:
           fi
           echo "The launcher inputs' digest: $(cat "$out/launcher-inputs-sha256.txt")"
 
+      # The launcher's linker is the one of the runner's image. No file of the repository pins it and the digest does
+      # not cover it, so the log says which image built the launcher. ImageOS and ImageVersion are the hosted runner's
+      # own variables.
+      - name: The runner's image
+        run: 'echo "The runner image: ${ImageOS:-unnamed}, version ${ImageVersion:-unnamed}"'
+
       # The shipped launcher's bytes depend on the toolchain and the flags as well as on the digest's inputs, and the
-      # digest cannot see the environment: no variable may add flags or change the release profile here, and the
-      # toolchain is printed. Only the variables' names are printed, never a value. The launcher is copied out at once,
+      # digest cannot see the environment: build.sh refuses a variable that adds flags, changes the release profile, or
+      # replaces the toolchain, the compiler or the linker, prints the toolchain and copies the launcher out at once,
       # before any other build shares the target folder.
       - name: Build the shipped launcher, alone
         id: launcher
-        run: |
-          set -euo pipefail
-          flags='RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_TARGET_.*_RUSTFLAGS'
-          others='CARGO_PROFILE_RELEASE_.*|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_BUILD_RUSTC_WRAPPER'
-          set_here="$(compgen -e | grep -E "^($flags|$others|CARGO_BUILD_TARGET)\$" || true)"
-          if [ -n "$set_here" ]; then
-            echo "::error::these variables would change the shipped launcher's build: $(echo "$set_here" | tr '\n' ' ')"
-            exit 1
-          fi
-          rustc -Vv
-          cargo -V
-          cargo build --release --locked -p lazymkv-menu-launch
-          cp target/release/lazymkv-menu-launch.exe "$(cygpath -u "$RUNNER_TEMP")/menu-launch-windows-x64/"
+        run: ROOT='' bash packaging/menu-launch/build.sh "$RUNNER_TEMP/menu-launch-windows-x64"
 
       - name: Build the probe and the table
         run: |

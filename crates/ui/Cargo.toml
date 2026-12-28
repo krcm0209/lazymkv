@@ -1,0 +1,37 @@
+# The desktop app, in a workspace and with a lock file of its own (the desktop app's design, part 4): so the root's
+# Cargo.lock holds none of its toolkit's crates, and no `--workspace` command builds them. The `locks` test of
+# lazymkv-app-model compares the two lock files.
+[workspace]
+
+[package]
+name = "lazymkv-ui"
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+[lib]
+name = "lazymkv_ui"
+
+[[bin]]
+name = "lazymkv"
+path = "src/main.rs"
+# It holds only the wiring; the tests are the library's.
+test = false
+
+[features]
+# The trial's buttons, names and arguments; never in a release.
+demo = []
+
+[dependencies]
+lazymkv-app-model = { path = "../app-model" }
+lazymkv-platform = { path = "../platform" }
+# The toolkit without its styled layer and its icons (Ruling SH-R1), pinned exactly; it pins `gpui` 0.3.0 itself.
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre"] }
+async-channel = "=2.5.0"
+
+[dev-dependencies]
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "test-support"] }
+
+[build-dependencies]
+# The program's icon; GPUI embeds its own resources with the same crate.
+embed-resource = "=3.0.11"

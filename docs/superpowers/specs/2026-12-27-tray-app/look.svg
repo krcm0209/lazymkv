@@ -209,7 +209,6 @@
 <text x="658" y="1523.4" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="72.4" lengthAdjust="spacingAndGlyphs" fill="#ffc53d">Windows</text>
 <text x="658" y="1549.5" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="549.4" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">With a Windows contrast theme on, glow and carpet go and the theme's</text>
 <text x="658" y="1575.6" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="123.4" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">colors are used.</text>
-<rect x="0" y="1642" width="1280" height="112" fill="#150d26" opacity="1"/>
 <svg aria-hidden="true" width="1280" height="112" x="0" y="1642" color="#f7f1e6"><defs><pattern id="carpet" width="420" height="112" patternUnits="userSpaceOnUse">
 <path d="M10 40c9-24 22-24 30 0s21 24 30 0" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#3BE3D0"/>
 <path d="M104 18l28 8-21 20Z" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FFC53D"/>

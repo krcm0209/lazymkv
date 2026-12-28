@@ -1069,6 +1069,7 @@ fn title_decision(disposition: Disposition, reviews: Vec<ReviewReason>, path: bo
         }),
         copy: None,
         unlisted: None,
+        short: None,
         confidences: Confidences { identity: 0.95, title: 0.98, track: 0.95 },
         reviews,
         notes: Vec::new(),

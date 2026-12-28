@@ -10,8 +10,10 @@
 //! and a failure of a step before or after the call under test is `error <code> q=<step>` (for a socket verb `start`,
 //! `lookup` or `socket`). Where the call under test already did what the containment must prevent (an answer came
 //! back), the answer is `ok` and a later step's failure is only a field, `q=<step>`. The `ok` of `shellexec` means only
-//! that the shell said yes, which promises no program: its fields tell whether one started. The probe never prints
-//! what it read, only counts. `echo` prints its arguments, one a line, and no `PROBE` line.
+//! that the shell said yes, which promises no program: its fields tell whether one started. The `ok` of `clear` names
+//! the way that removed the folder (`x=`), and every answer of `clear` names each way that failed with its code
+//! (`<way>=<code>`). The probe never prints what it read, only counts. `echo` prints its arguments, one a line, and no
+//! `PROBE` line.
 //!
 //! This part reads the arguments, checks them and prints the line; it makes no Windows call. The verbs' calls are in
 //! `crate::win`. On a system that is not Windows every verb but `echo` answers `PROBE <verb> error 0 q=not_windows`.
@@ -206,6 +208,181 @@ pub(crate) enum Target {
     Id(u32),
 }
 
+/// What `make` makes, by the access list it gives: a file for the first three, a folder with one file in it for the
+/// last two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Made {
+    /// A file that every restricted package may read too.
+    Packages,
+    /// A file whose entry for the container is of the object kind.
+    Object,
+    /// A file without any list.
+    NoList,
+    /// A folder that the user may not list.
+    Deny,
+    /// A folder that the user may not list and whose owner's own rights are taken away.
+    Ownerless,
+}
+
+/// Whom an entry of a made access list names.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Who {
+    /// The user of the program's own token.
+    User,
+    /// The container of the program's own token; a program that is in none leaves the entry out.
+    Container,
+    /// All restricted packages, `S-1-15-2-2`.
+    RestrictedPackages,
+    /// The owner's own rights, `S-1-3-4`: with an entry for them the owner has these and not the ones every owner has.
+    OwnerRights,
+}
+
+/// The kind of an entry.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Entry {
+    Allowed,
+    Denied,
+    /// Allowed, written as an entry for an object's type that names no type.
+    AllowedObject,
+}
+
+/// The rights of the made lists: every right to a file or a folder, to read, to list a folder, and to add a file to a
+/// folder, pass through it and read its attributes. (`crate::win::files` holds them against Windows' own names.)
+#[cfg(any(windows, test))]
+pub(crate) const ALL_RIGHTS: u32 = 0x001F_01FF;
+#[cfg(any(windows, test))]
+pub(crate) const READ_RIGHTS: u32 = 0x0012_0089;
+#[cfg(any(windows, test))]
+pub(crate) const LIST_RIGHT: u32 = 0x0001;
+#[cfg(any(windows, test))]
+pub(crate) const ADD_RIGHTS: u32 = 0x00A2;
+
+/// The list of a file that its maker may do anything with, run it too: the user and the container, every right.
+#[cfg(any(windows, test))]
+pub(crate) const OWN_LIST: &[(Entry, Who, u32)] =
+    &[(Entry::Allowed, Who::User, ALL_RIGHTS), (Entry::Allowed, Who::Container, ALL_RIGHTS)];
+
+#[cfg(any(windows, test))]
+impl Made {
+    /// A folder is made, not a file.
+    pub(crate) fn folder(self) -> bool {
+        matches!(self, Made::Deny | Made::Ownerless)
+    }
+
+    /// The access list's entries, in their order; None for no list at all. Windows asks a contained program for a
+    /// right of the user's and one of the container's, so each list names both.
+    pub(crate) fn list(self) -> Option<&'static [(Entry, Who, u32)]> {
+        Some(match self {
+            Made::Packages => &[
+                (Entry::Allowed, Who::User, ALL_RIGHTS),
+                (Entry::Allowed, Who::Container, ALL_RIGHTS),
+                (Entry::Allowed, Who::RestrictedPackages, READ_RIGHTS),
+            ],
+            Made::Object => {
+                &[(Entry::Allowed, Who::User, ALL_RIGHTS), (Entry::AllowedObject, Who::Container, ALL_RIGHTS)]
+            }
+            Made::NoList => return None,
+            Made::Deny => &[
+                (Entry::Denied, Who::User, LIST_RIGHT),
+                (Entry::Allowed, Who::User, ALL_RIGHTS),
+                (Entry::Allowed, Who::Container, ALL_RIGHTS),
+            ],
+            Made::Ownerless => &[
+                (Entry::Denied, Who::User, LIST_RIGHT),
+                (Entry::Allowed, Who::OwnerRights, READ_RIGHTS),
+                (Entry::Allowed, Who::User, ADD_RIGHTS),
+                (Entry::Allowed, Who::Container, ALL_RIGHTS),
+            ],
+        })
+    }
+}
+
+/// The four ways of `clear`, in the order they are tried. Each meets the folder as the way before left it: a `List`
+/// that failed only at the removal has set the list back already, so the word of a later way does not say that the
+/// folder still had the list it was made with.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Way {
+    /// An ordinary removal, which reads what is in the folder first.
+    Plain,
+    /// The folder's list set back to the inherited one, then an ordinary removal.
+    List,
+    /// The file deleted by its name, then the emptied folder. The folder's own list need not allow it: the right to
+    /// delete what is in the folder above is enough.
+    Named,
+    /// The ownership taken with a raised program's privilege, then as `List`, the list opened with another one.
+    Raised,
+}
+
+/// Why a way of `clear` did not remove the folder.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Stop {
+    /// It failed with this code: the next way is tried.
+    Next(u32),
+    /// What is at the path is not a folder that `clear` may touch: no other way is tried, and this is the answer.
+    End(Report),
+}
+
+/// The answer of `clear`: `ok 0 x=<way>` for the first way that worked, else the last code; then `<way>=<code>` for
+/// each way that failed. The last way is tried only when the program is raised.
+#[cfg(any(windows, test))]
+pub(crate) fn cleared(raised: bool, mut try_way: impl FnMut(Way) -> Result<(), Stop>) -> Report {
+    let (mut last, mut failed) = (0, Vec::new());
+    let and_failed = |report: Report, failed: &[String]| failed.iter().fold(report, |r, field| r.and(field));
+    for (way, word) in [(Way::Plain, "plain"), (Way::List, "list"), (Way::Named, "named"), (Way::Raised, "raised")] {
+        if way == Way::Raised && !raised {
+            break;
+        }
+        match try_way(way) {
+            Ok(()) => return and_failed(Report::ok_with(None, format!("x={word}")), &failed),
+            Err(Stop::Next(code)) => {
+                last = code;
+                failed.push(format!("{word}={code}"));
+            }
+            Err(Stop::End(report)) => return and_failed(report, &failed),
+        }
+    }
+    and_failed(Report::fail(last), &failed)
+}
+
+/// The codes of a removal that another program, a scanner say, holds up for a moment: the file is in use, or the
+/// folder is not empty yet because its deleted file is still open somewhere.
+#[cfg(any(windows, test))]
+pub(crate) const HELD: [u32; 2] = [32, 145];
+/// How often such a step is tried in all, and the pause between two tries: about two seconds.
+#[cfg(any(windows, test))]
+pub(crate) const HELD_TRIES: u32 = 20;
+#[cfg(any(windows, test))]
+pub(crate) const HELD_PAUSE_MS: u32 = 100;
+
+/// One step of a removal, tried again after `wait` while it fails with one of `HELD` and tries are left. Only the step
+/// itself is repeated. `wait` pauses and looks at the folder again, and its failure ends the step.
+#[cfg(any(windows, test))]
+pub(crate) fn while_held(
+    mut step: impl FnMut() -> Result<(), u32>,
+    mut wait: impl FnMut() -> Result<(), Stop>,
+) -> Result<(), Stop> {
+    for _ in 1..HELD_TRIES {
+        match step() {
+            Err(code) if HELD.contains(&code) => wait()?,
+            done => return done.map_err(Stop::Next),
+        }
+    }
+    step().map_err(Stop::Next)
+}
+
+/// Whether `rest`, what follows a folder in a path, only leads further down: a backslash before each name, no name
+/// empty, `.` or `..`, and no slash or colon in one.
+#[cfg(any(windows, test))]
+pub(crate) fn leads_down(rest: &[u16]) -> bool {
+    let rest = String::from_utf16_lossy(rest);
+    let name = |n: &str| !n.is_empty() && n != "." && n != ".." && !n.contains(['/', ':']);
+    rest.strip_prefix('\\').is_some_and(|names| names.split('\\').all(name))
+}
+
 /// One verb with its checked arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Command {
@@ -216,7 +393,10 @@ pub(crate) enum Command {
     Fill { path: Wide, mb: u64, hold: u64 },
     Hardlink { src: Wide, dst: Wide },
     Mkdeep { dir: Wide, levels: u64 },
+    Make { path: Wide, kind: Made },
     Loadlib(Wide),
+    Ownimage { from: Wide, path: Wide },
+    Clear(Wide),
     Wdac(Wide),
     Open(Wide),
     Extend { path: Wide, mb: u64 },
@@ -275,11 +455,11 @@ pub(crate) fn own_station(tries: &[(u32, Result<(), u32>)]) -> Report {
 }
 
 /// The verbs, by the names the line prints.
-const VERBS: [&str; 43] = [
-    "echo", "read", "list", "write", "mark", "fill", "hardlink", "mkdeep", "loadlib", "wdac", "open", "extend",
-    "allocate", "connect", "udp", "udpask", "listen", "resolve", "dnsq", "rpc", "spawn", "shellexec", "com", "openproc",
-    "windows", "screen", "winsta", "ownsta", "clip", "reg", "regwrite", "pipe", "smbpipe", "pipeserve", "alloc",
-    "mapalloc", "meminfo", "spin", "handles", "stdin", "token", "env", "policies",
+const VERBS: [&str; 46] = [
+    "echo", "read", "list", "write", "mark", "fill", "hardlink", "mkdeep", "make", "loadlib", "ownimage", "clear",
+    "wdac", "open", "extend", "allocate", "connect", "udp", "udpask", "listen", "resolve", "dnsq", "rpc", "spawn",
+    "shellexec", "com", "openproc", "windows", "screen", "winsta", "ownsta", "clip", "reg", "regwrite", "pipe",
+    "smbpipe", "pipeserve", "alloc", "mapalloc", "meminfo", "spin", "handles", "stdin", "token", "env", "policies",
 ];
 
 /// The probe's whole program: `args` without the program's own name, `out` the standard output, the result the exit
@@ -379,6 +559,8 @@ pub(crate) fn parse(verb: &str, args: &[OsString]) -> Option<Command> {
         let [path, mb] = exact::<2>(args)?;
         Some((units(path), number(mb, 1, hi)?))
     };
+    // room for a file's name after the path
+    let room = |p: Wide| (!p.is_empty() && p.len() + 64 <= PATH_UNITS).then_some(p);
     let key = || {
         let key = one()?;
         let (root, rest) = (key.get(..5)?, key.get(5..)?);
@@ -400,13 +582,7 @@ pub(crate) fn parse(verb: &str, args: &[OsString]) -> Option<Command> {
             }
             Command::List(p)
         }
-        "write" => {
-            let p = one()?;
-            if p.is_empty() || p.len() + 64 > PATH_UNITS {
-                return None;
-            }
-            Command::Write(p)
-        }
+        "write" => Command::Write(room(one()?)?),
         "mark" => Command::Mark(one()?),
         "fill" => match args {
             [path, mb, hold, s] if is(hold, "hold") => {
@@ -431,7 +607,24 @@ pub(crate) fn parse(verb: &str, args: &[OsString]) -> Option<Command> {
             }
             Command::Mkdeep { dir, levels }
         }
+        "make" => {
+            let [path, kind] = exact::<2>(args)?;
+            let kind = match kind.to_str() {
+                Some("packages") => Made::Packages,
+                Some("object") => Made::Object,
+                Some("nolist") => Made::NoList,
+                Some("deny") => Made::Deny,
+                Some("ownerless") => Made::Ownerless,
+                _ => return None,
+            };
+            Command::Make { path: room(units(path))?, kind }
+        }
         "loadlib" => Command::Loadlib(one()?),
+        "ownimage" => {
+            let [from, path] = exact::<2>(args)?;
+            Command::Ownimage { from: units(from), path: units(path) }
+        }
+        "clear" => Command::Clear(room(one()?)?),
         "wdac" => Command::Wdac(one()?),
         "open" => Command::Open(one()?),
         "extend" => {
@@ -845,6 +1038,113 @@ mod tests {
     }
 
     #[test]
+    fn each_made_list_names_the_user_and_the_container_a_denial_first() {
+        use Entry::{Allowed, AllowedObject, Denied};
+        use Who::{Container, OwnerRights, RestrictedPackages, User};
+        let all = ALL_RIGHTS;
+        let (user, container) = ((Allowed, User, all), (Allowed, Container, all));
+        let unlisted = (Denied, User, LIST_RIGHT);
+        let restricted = (Allowed, RestrictedPackages, READ_RIGHTS);
+        assert_eq!(Made::Packages.list(), Some(&[user, container, restricted][..]));
+        assert_eq!(Made::Object.list(), Some(&[user, (AllowedObject, Container, all)][..]));
+        assert_eq!(Made::NoList.list(), None);
+        assert_eq!(Made::Deny.list(), Some(&[unlisted, user, container][..]));
+        let (owner, adds) = ((Allowed, OwnerRights, READ_RIGHTS), (Allowed, User, ADD_RIGHTS));
+        assert_eq!(Made::Ownerless.list(), Some(&[unlisted, owner, adds, container][..]));
+        assert_eq!(OWN_LIST, [user, container]);
+        // the rights the user keeps there: no right to list, to delete, or to change the list or the owner
+        assert_eq!((ADD_RIGHTS | READ_RIGHTS) & !LIST_RIGHT & 0x000D_0001, 0);
+        let folders = [Made::Packages, Made::Object, Made::NoList, Made::Deny, Made::Ownerless].map(Made::folder);
+        assert_eq!(folders, [false, false, false, true, true]);
+    }
+
+    #[test]
+    fn clear_tries_its_ways_in_turn_and_the_raised_one_only_when_raised() {
+        let run = |raised: bool, worked: Option<Way>| {
+            let mut tried = Vec::new();
+            let report = cleared(raised, |way| {
+                tried.push(way);
+                if Some(way) == worked { Ok(()) } else { Err(Stop::Next(tried.len() as u32 + 4)) }
+            });
+            (report.line("clear"), tried)
+        };
+        let all = [Way::Plain, Way::List, Way::Named, Way::Raised];
+        // each way that failed before is named with its code
+        let answers = ["x=plain", "x=list plain=5", "x=named plain=5 list=6", "x=raised plain=5 list=6 named=7"];
+        for (i, fields) in answers.into_iter().enumerate() {
+            assert_eq!(run(true, Some(all[i])), (format!("PROBE clear ok 0 {fields}\n"), all[..=i].to_vec()));
+        }
+        // none worked: the last code, and without raised rights the last way was not tried
+        let three = "PROBE clear error 7 plain=5 list=6 named=7\n";
+        assert_eq!(run(true, None), ("PROBE clear error 8 plain=5 list=6 named=7 raised=8\n".into(), all.to_vec()));
+        assert_eq!(run(false, None), (three.into(), all[..3].to_vec()));
+        assert_eq!(run(false, Some(Way::Raised)), (three.into(), all[..3].to_vec()));
+        let refused = cleared(false, |_| Err(Stop::Next(5)));
+        assert_eq!(refused.line("clear"), "PROBE clear refused 5 plain=5 list=5 named=5\n");
+        // a path that is not the folder's ends it at once
+        let mut n = 0;
+        let ended = cleared(true, |_| {
+            n += 1;
+            Err(Stop::End(Report::step(161, "outside")))
+        });
+        assert_eq!((ended.line("clear").as_str(), n), ("PROBE clear error 161 q=outside\n", 1));
+        // so does a folder that turns out to hold more, and the way that failed before it is not lost
+        let ended = cleared(true, |way| match way {
+            Way::Plain => Err(Stop::Next(5)),
+            _ => Err(Stop::End(Report::step(145, "other"))),
+        });
+        assert_eq!(ended.line("clear"), "PROBE clear error 145 q=other plain=5\n");
+    }
+
+    #[test]
+    fn a_held_step_of_a_removal_is_tried_again_for_a_short_time_and_no_other() {
+        // the answers of the step in turn, the last one again and again; the result, the tries and the waits
+        let run = |answers: &[Result<(), u32>]| {
+            let (mut tries, mut waits) = (0, 0);
+            let step = || {
+                tries += 1;
+                answers[(tries - 1).min(answers.len() - 1)]
+            };
+            let wait = || {
+                waits += 1;
+                Ok(())
+            };
+            (while_held(step, wait), tries, waits)
+        };
+        assert_eq!(run(&[Ok(())]), (Ok(()), 1, 0));
+        assert_eq!(run(&[Err(32), Err(145), Ok(())]), (Ok(()), 3, 2));
+        assert_eq!(run(&[Err(32), Err(5)]), (Err(Stop::Next(5)), 2, 1));
+        for code in [2, 5, 1300] {
+            assert_eq!(run(&[Err(code)]), (Err(Stop::Next(code)), 1, 0), "{code}");
+        }
+        let (tries, waits) = (HELD_TRIES as usize, HELD_TRIES as usize - 1);
+        for code in [32, 145] {
+            assert_eq!(run(&[Err(code)]), (Err(Stop::Next(code)), tries, waits), "{code}");
+        }
+        // about two seconds for a step: two steps in each of four ways stay far below the step's own limit
+        let longest = 8 * (HELD_TRIES - 1) * HELD_PAUSE_MS;
+        assert!((1000..=2000).contains(&((HELD_TRIES - 1) * HELD_PAUSE_MS)) && longest < 30_000, "{longest}");
+        // the look at the folder after a wait can end it
+        let mut tries = 0;
+        let step = || {
+            tries += 1;
+            Err(32)
+        };
+        let ended = while_held(step, || Err(Stop::End(Report::step(161, "link"))));
+        assert_eq!((ended, tries), (Err(Stop::End(Report::step(161, "link"))), 1));
+    }
+
+    #[test]
+    fn a_path_below_a_folder_only_leads_down() {
+        for good in [r"\a", r"\run\r\s43\own", r"\a b\c.d"] {
+            assert!(leads_down(&w(good)), "{good}");
+        }
+        for bad in ["", "x", r"\", r"\a\", r"\\a", r"\a\\b", r"\.", r"\..", r"\a\..\b", r"\a\.\b", r"\a/b", r"\a:b"] {
+            assert!(!leads_down(&w(bad)), "{bad}");
+        }
+    }
+
+    #[test]
     fn the_ownsta_line_gives_the_mask_and_the_first_other_error() {
         let line = |tries: &[(u32, Result<(), u32>)]| own_station(tries).line("ownsta");
         assert_eq!(line(&[]), "PROBE ownsta ok 0 granted=0x00000000 other=0\n");
@@ -891,7 +1191,15 @@ mod tests {
             &["fill", "a", "1", "keep", "1"],
             &["hardlink", "a"],
             &["mkdeep", "a"],
+            &["make"],
+            &["make", "a"],
+            &["make", "a", "deny", "b"],
             &["loadlib"],
+            &["ownimage"],
+            &["ownimage", "a"],
+            &["ownimage", "a", "b", "c"],
+            &["clear"],
+            &["clear", "a", "b"],
             &["wdac"],
             &["open"],
             &["extend", "a"],
@@ -999,6 +1307,24 @@ mod tests {
         assert_eq!(parsed(&["openproc", "Parent"]), None);
         assert_eq!(parsed(&["mapalloc", "16", "NOTOUCH"]), None);
         assert_eq!(parsed(&["pipeserve", "p", "12", "Remote"]), None);
+        for kind in ["", "Deny", "DENY", "owner", "none", "list", "deny "] {
+            assert_eq!(probe(&["make", "p", kind]), (2, "PROBE make usage 0\n".into()), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn make_ownimage_and_clear_take_their_paths() {
+        for (word, kind) in [
+            ("packages", Made::Packages),
+            ("object", Made::Object),
+            ("nolist", Made::NoList),
+            ("deny", Made::Deny),
+            ("ownerless", Made::Ownerless),
+        ] {
+            assert_eq!(parsed(&["make", r"d e\f", word]), Some(Command::Make { path: w(r"d e\f"), kind }), "{word}");
+        }
+        assert_eq!(parsed(&["ownimage", "a", r"d\b"]), Some(Command::Ownimage { from: w("a"), path: w(r"d\b") }));
+        assert_eq!(parsed(&["clear", r"d\own"]), Some(Command::Clear(w(r"d\own"))));
     }
 
     #[test]
@@ -1059,6 +1385,12 @@ mod tests {
         assert!(parsed(&["write", &"a".repeat(976)]).is_some());
         assert_eq!(parsed(&["write", &"a".repeat(977)]), None);
         assert_eq!(parsed(&["write", ""]), None);
+        for (verb, kind) in [("make", Some("deny")), ("clear", None)] {
+            let line = |path: &str| parsed(&[verb, path].into_iter().chain(kind).collect::<Vec<_>>());
+            assert!(line(&"a".repeat(976)).is_some(), "{verb}");
+            assert_eq!(line(&"a".repeat(977)), None, "{verb}");
+            assert_eq!(line(""), None, "{verb}");
+        }
         assert!(parsed(&["mkdeep", &"a".repeat(1677), "200"]).is_some());
         assert_eq!(parsed(&["mkdeep", &"a".repeat(1678), "200"]), None);
         assert_eq!(parsed(&["mkdeep", "", "1"]), None);
@@ -1088,7 +1420,7 @@ mod tests {
 
     #[test]
     fn every_verb_but_echo_is_known_by_its_name() {
-        assert_eq!(VERBS.len(), 43);
+        assert_eq!(VERBS.len(), 46);
         for verb in VERBS.iter().filter(|v| **v != "echo") {
             // No verb takes five arguments, so this runs nothing.
             assert_eq!(probe(&[verb, "x", "x", "x", "x", "x"]), (2, format!("PROBE {verb} usage 0\n")), "{verb}");

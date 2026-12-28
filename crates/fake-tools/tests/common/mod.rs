@@ -15,12 +15,14 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
+use lazymkv_clients::{record_url, HttpTransport};
 use lazymkv_core::ipc::{read_reply, Envelope, Reply};
 use lazymkv_core::job::{Event, Held, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::plan::tv::SeasonSession;
 use lazymkv_core::plan::{Kind, KindSource, Mode, PlannedRole};
 use lazymkv_core::record::{JobRecord, TitleRecord};
+use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{answers_of, Item, ItemKind, ReviewDoc};
 use lazymkv_core::tracks::subtitle::SubtitleTrack;
 use lazymkv_core::tracks::SubtitleRole;
@@ -637,6 +639,52 @@ pub const CLIP_KEYS: [&str; 6] = ["t03-00011", "t04-00012", "t05-00013", "t06-00
 
 /// The show the disc's name finds (`tv-copy-plan`'s), whose episodes run 22 minutes.
 pub const SKETCHES: TmdbIdentity = TmdbIdentity { kind: TmdbKind::Tv, id: 900221 };
+
+/// The film of `movie-direct`, whose one title runs 1 h 59 min 10 s.
+pub const FILM: TmdbIdentity = TmdbIdentity { kind: TmdbKind::Movie, id: 900001 };
+
+/// TMDb's record of the film `id`, made up: named `title`, of 1999, with a running time of `minutes`.
+pub fn film_record(id: i64, title: &str, minutes: u32) -> Vec<u8> {
+    let record = json!({"id": id, "title": title, "original_title": title, "release_date": "1999-05-06",
+                        "original_language": "en", "runtime": minutes, "external_ids": {"imdb_id": format!("tt{id}")}});
+    record.to_string().into_bytes()
+}
+
+/// The scenario's record of `FILM` with a running time of `minutes` in place of its 119.
+pub fn film_of(h: &Harness, minutes: u32) -> Vec<u8> {
+    let answer = fs::read(h.tools().join("tmdb-movie-answer.json")).unwrap();
+    let mut record: Value = serde_json::from_slice(&answer).unwrap();
+    record["runtime"] = json!(minutes);
+    record.to_string().into_bytes()
+}
+
+/// Takes the scenario's own answer for `FILM`, the first one served, so the engine gets the answers the test adds.
+/// Called once a first answer of the test's own is added, and before the disc is inserted.
+pub fn skip_the_scenarios_film(h: &Harness) {
+    let taken = h.http().get(&record_url(FILM), &[]).expect("the scenario answers its film");
+    let record: Value = serde_json::from_slice(&taken.body).unwrap();
+    assert_eq!(record["runtime"], json!(119), "the answer taken is the scenario's");
+}
+
+/// The review reasons of each decision the job made, in order.
+pub fn decided_reasons(h: &Harness, id: &str) -> Vec<Vec<ReviewReason>> {
+    let reasons = |line: lazymkv_core::record::Transition| match line.event {
+        Some(Event::DecisionDone { reasons, .. }) => Some(reasons),
+        _ => None,
+    };
+    h.transitions(id).into_iter().filter_map(reasons).collect()
+}
+
+/// Waits until the job has decided `decisions` times and has then been held or filed, or has failed; the state it
+/// stopped in, as `State::as_str`.
+pub fn stopped_after(h: &Harness, id: &str, decisions: usize) -> String {
+    h.wait("the job held, filed or failed", |h| {
+        let state = logged_state(h, id);
+        state == "Failed"
+            || decided_reasons(h, id).len() == decisions && ["NeedsReview", "Filed"].contains(&state.as_str())
+    });
+    logged_state(h, id)
+}
 
 /// Waits until `id` is Filed or Failed; the test fails, with the job's message, unless it is Filed.
 pub fn wait_filed(h: &Harness, id: &str) {

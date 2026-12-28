@@ -135,18 +135,25 @@ fn a_disc_that_structure_chose_from_is_held_today_already() {
 }
 
 #[test]
-fn the_films_own_title_with_other_punctuation_is_taken_for_a_cuts_name_today() {
+fn the_films_own_title_with_other_punctuation_is_no_cuts_name() {
     let named = |film_title: &str, item: &str| {
         let (log, record) = disc(&[(120, Some(("MainMovie", item, "", "")))]);
         let media = metadata(&film_metadata(film_title), "metadata").unwrap();
         film_disc(&log, &record, &media, Some(&film_answer(film_title, 120)), "made-up").unwrap()
     };
     let same = named("Made-Up: The Film", "Made Up - The Film");
-    assert_eq!((same.named_cuts, same.punctuation_cuts), (1, 1));
+    assert_eq!((same.named_cuts, same.punctuation_cuts), (0, 0));
     let cut = named("Made Up", "Made Up (Extended Cut)");
     assert_eq!((cut.named_cuts, cut.punctuation_cuts), (1, 0));
     let plain = named("Made Up", "Made Up");
     assert_eq!((plain.named_cuts, plain.punctuation_cuts), (0, 0));
+    // lazymkv compares the item's title with the media's Title alone, so one that is only its FullTitle in other
+    // punctuation is still taken for a cut's name.
+    let (log, record) = disc(&[(120, Some(("MainMovie", "MadeUp - The Film", "", "")))]);
+    let both = film_metadata("Made Up").replace(r#""FullTitle": "Made Up""#, r#""FullTitle": "Made-Up: The Film""#);
+    let media = metadata(&both, "metadata").unwrap();
+    let full = film_disc(&log, &record, &media, Some(&film_answer("Made Up", 120)), "made-up").unwrap();
+    assert_eq!((full.named_cuts, full.punctuation_cuts), (1, 1));
 }
 
 #[test]

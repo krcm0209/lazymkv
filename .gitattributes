@@ -4,6 +4,7 @@ corpus/scenarios/** -text
 # The menu map fixtures are byte copies of the writer's files; no line-ending conversion on any checkout.
 crates/core/src/menu/fixtures/** -text
 crates/ctl/crate-notices.txt -text
+crates/ui/crate-notices.txt -text
 # The MIT text lazymkvctl licenses embeds (Task 23 review): LF on every checkout.
 LICENSE -text
 # The packaging scripts and manifest feed the inputs' digest, so LF on every checkout, Windows included (T6-R6).
@@ -16,3 +17,5 @@ Cargo.lock text eol=lf
 Cargo.toml text eol=lf
 rust-toolchain.toml text eol=lf
 .cargo/config.toml text eol=lf
+# The desktop app's fonts and licence texts are byte copies, and its README gives their hashes.
+crates/ui/assets/** -text

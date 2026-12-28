@@ -401,7 +401,9 @@ ledger. Where one ruling amends another, it is marked.
   wrong: a plan that differs between the engine and the relay shows as a difference in `compare-job`.
 - **T34-R7 (an identity answer alone).** It does not run spec 8.3's rule 4 again: the title confidence stays, as
   `refresh_identity` leaves it when a lookup arrives late. If wrong: a film picked by hand whose runtime is far from
-  the title's length is filed without a `title_ambiguous` hold. The sheet shows the length beside the question.
+  the title's length is filed without a `title_ambiguous` hold. The sheet shows the length beside the question. Since
+  phase 4b (PU-1), the length of a film the owner names is checked: a disc that holds under 75% of it is held once more,
+  with `film_too_short`.
 - **T34-R8 (what title answers may say).** A role is `feature`, `cut` with a name, or `ignored` (`not_wanted` on the
   terminal and the command line). `episodes` is refused (sentence 12). Once one title is given a role, every title of
   the sheet must have one. At least one title is wanted. A cut's name, sanitised as `naming::edition_label` sanitises

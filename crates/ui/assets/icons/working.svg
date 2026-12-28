@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+<title>Working on a disc</title>
+<rect width="256" height="256" rx="52" fill="#0E0B12"/>
+<circle cx="128" cy="128" r="72" fill="#4493F8"/>
+<circle cx="128" cy="128" r="24" fill="#0E0B12"/>
+<path d="M128 26A102 102 0 1 1 32.15 162.89" fill="none" stroke="#4493F8" stroke-width="20" stroke-linecap="round"/>
+</svg>

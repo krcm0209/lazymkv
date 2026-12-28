@@ -20,6 +20,7 @@ The plan goes ahead on the recommended answers. Approving the plan is a yes to 1
    - **Recommended: accept it, for the app's list only.**
 3. **The 14-day rule.** GPUI Kit 1.1.0 came out on 2026-12-21.
    - **Recommended: Tasks 6 to 11 start on 2027-01-04.** Tasks 1 to 5 use no new crate and start at once.
+   - **Changed by the owner on 2026-12-28: an exception for this one.** Tasks 6 to 11 start as soon as CI is green for Tasks 1 to 5. The exception is for GPUI Kit 1.1.0 and the crates it pins exactly. Any other crate younger than 14 days is taken in an older version that the ranges allow, or goes to the owner.
 4. **Fonts to download**, from `github.com/google/fonts` at commit `d50d12f162efc7bde4ce60f64b03949c56c9f317`, all under the SIL Open Font License: Anton Regular, Jersey 10 Regular, Barlow Regular, Medium, SemiBold and Bold (0.67 MB, shipped with the app), and Tilt Neon (0.58 MB, only to make the picture of the name, neither shipped nor committed).
 5. **The first lock file is made on the Mac.** Three small downloads: the kit's own lock file from its GitHub page, lists of versions by `cargo update`, and each crate's release date from crates.io. Nothing is compiled.
    - *The other answer:* a CI job makes it. That needs two more pushes.
@@ -48,7 +49,7 @@ The plan goes ahead on the recommended answers. Approving the plan is a yes to 1
 
 ## This plan's rulings (SH-R1 to SH-R13)
 
-Rulings made while building are SH-E1 onwards, in the ledger and the notes.
+Rulings made while building are SH-E1 onwards, in the ledger and the notes. SH-E37 is here as well, since it adds a task.
 
 - **SH-R1. No styled layer** (question 1). Two things are then ours: a small element that announces a changed line to a screen reader (about 60 lines, after the kit's own), and all control styles, which the look asks for anyway. It also leaves the size of all text to us; the styled layer resets it on each draw.
 - **SH-R2. The lock starts from the kit's own** at tag `v1.1.0`, so the app is built from the versions its makers tested, none newer than 2026-12-21. The crates that `core` and `platform` name directly are then set to the versions of today's lock.
@@ -57,12 +58,13 @@ Rulings made while building are SH-E1 onwards, in the ledger and the notes.
 - **SH-R5. The app's task has priority 5** (normal). Task Scheduler's usual 7 is below normal. The engine's stays 7.
 - **SH-R6. A standard account and a missing task are handled before any window exists**, by Windows' own message box and Windows' own question. The page of the design's 7.3 comes with pull request 3.
 - **SH-R7. Text size.** GPUI 0.3.0 does *not* read Windows' text size setting; the design said it did. The app reads it itself and multiplies it with its own zoom, at most 225% together.
-- **SH-R8. No graphics while the window is closed.** The app starts with `with_windowing(WindowingRequest::Headless)` and asks for graphics when a window opens (`request_windowing`). A comment in GPUI says this works only on Linux and macOS, its Windows code does it. A start *with* graphics is no way out: GPUI then ends the program when they fail. The other way, should letting go fail: ask once, at the first window, and keep them. The mini PC decides (Task 10), since CI's runner has no desktop.
-- **SH-R9. A small log of the app**, `app.log`, new at each start, the last one kept as `app.previous.log`: starts, refusals, crashes. No title and no path in it. Without it a crash of a program without a console leaves no trace. Its folder is `win::program_data()`, never an environment variable. Only the one running app writes there, after `protect_data_folder` accepted the folder; if it refuses, nothing is written.
-- **SH-R10. "lazymkv keeps working" is said once per PC**, remembered by an empty file `app-closed-once` beside the log.
+- **SH-R8. No graphics while the window is closed.** The app starts with `with_windowing(WindowingRequest::Headless)` and asks for graphics when a window opens (`request_windowing`). A comment in GPUI says this works only on Linux and macOS, its Windows code does it. A start *with* graphics is no way out: GPUI then ends the program when they fail. The other way, should letting go fail: ask once, at the first window, and keep them. The mini PC decides (Task 10). CI's runner has a desktop, and there the order start without graphics, window, second start works.
+- **SH-R9. A small log of the app**, `app.log`, new at each start, the last one kept as `app.previous.log`: starts, refusals, crashes. No title and no path in it. Without it a crash of a program without a console leaves no trace. Its folder is the app's own, `lazymkv-app` beside the engine's `win::program_data()` (SH-E32), never an environment variable. Only the one running app writes there, after `protect_app_folder` accepted the folder; if it refuses, nothing is written.
+- **SH-R10. "lazymkv keeps working" is said once per PC**, remembered by an empty file `app-closed-once` beside the log. That is in the app's own folder, `lazymkv-app` (SH-E32).
 - **SH-R11. The release zip does not carry the app yet.** An empty page is of no use to anyone. `release.yml` and `assemble.ps1` change with pull request 3. The crate notices are made now, since the licences are a question of now.
 - **SH-R12. What the kit's test window can prove.** It counts every letter as 0.6 of the font size. The shipped fonts are narrower on average, so a page that fits in a test fits in Latin letters. Real letters are looked at in Task 10, and in Task 9 if CI can draw a window.
 - **SH-R13. The tasks are only made for programs that no ordinary program can change.** Otherwise a program could put its own `lazymkv.exe` there and start it with highest rights, without a question. `install` asks `Host::user_writable` for both programs and each folder above them up to, not including, the drive's root, and refuses if one says yes.
+- **SH-E37. The app draws the window's top bar itself** (the owner, 2026-12-28: "Yes, build the top bar as in the picture", as long as snapping, keyboard, screen reader and contrast themes stay as good as with Windows' own). Task 10b, after the first sitting. `appears_transparent` takes Windows' bar away, and GPUI's `window_control_area` tells Windows what each part of ours is, so moving, snapping and the mouse's presses on the three buttons stay Windows' work. Three things GPUI 0.3.0 leaves to us: a screen reader's press on the buttons, the way back from the full screen for it (`platform::win::restore_window`), and the window's menu at a right-click (`open_window_menu`). Four more it does in its own way, and a subclass of the window puts them right (`platform::win::complete_top_bar`, set once for each window when it opens): what is under the mouse is said for the place where the mouse is now, and not for the one before (SH-E43); the strip at the window's top edge belongs to the buttons where they are, and changes the window's size only beside them; a mouse that goes from the page to the bar or back has not left the window; and after a change of the screen's scale a window that fills the screen gets the place that Windows gives it, so Close is not cut off. The first window is 1120 by 900. `app-start.ps1` tries all of it, the colors under the mouse too, but what only a person can show: the places that Windows offers on Maximize, Narrator's words, a real change of scale (the script only sends the message, with the scale that the screen has) and the feel. The second sitting looked at these. The conditions hold there, but for the places on Maximize after a quick move from the window's edge, which SH-E43 puts right. The way back is Windows' own bar in the page's black.
 
 ## Files
 
@@ -98,11 +100,12 @@ pub fn decide(args: &Args, token: &TokenFacts) -> Decision;
 // colors.rs
 pub struct Rgb(pub u8, pub u8, pub u8);
 pub fn contrast(a: Rgb, b: Rgb) -> f64;
-pub struct Palette { /* black, card, sign_black, carpet, text, dusk, teal, gold, pink, coral, tube_off, cream, ink, red, unlit, button, button_ink: Rgb */ }
+pub struct Palette { /* black, card, sign_black, text, dusk, teal, gold, pink, coral, tube_off, cream, ink, red, unlit, button, button_ink, button_hover, button_pressed, hover, pressed: Rgb */ }
 pub const NEON: Palette;
 pub struct Look { pub palette: Palette, pub decorated: bool }
+impl Look { pub fn on_hover(&self, usual: Rgb) -> Rgb; }       // letters and edges of a button that the mouse is on
 pub fn look(contrast_theme: Option<&SystemColors>) -> Look;   // SystemColors: Task 4; until then its own struct here
-pub fn pairs(palette: &Palette) -> Vec<Pair>;                 // Pair { name: &'static str, front: Rgb, back: Rgb, limit: f64 }
+pub fn pairs(look: &Look) -> Vec<Pair>;                       // Pair { name: &'static str, front: Rgb, back: Rgb, limit: f64 }
 // scale.rs
 pub struct Zoom(u16);                                          // 100, 110, 125, 150, 175, 200
 impl Zoom { pub fn larger(self) -> Zoom; pub fn smaller(self) -> Zoom; }
@@ -140,7 +143,7 @@ fn an_unknown_argument_is_refused() {
 
 #[test]
 fn every_pair_meets_its_limit() {
-    for pair in pairs(&NEON) {
+    for pair in pairs(&look(None)) {
         let found = contrast(pair.front, pair.back);
         assert!(found >= pair.limit, "{}: {found:.2} is below {}", pair.name, pair.limit);
     }
@@ -156,7 +159,7 @@ fn a_contrast_theme_brings_its_own_colors_and_no_decoration() {
     assert_eq!((look.palette.black, look.palette.card), (Rgb(0, 0, 0), Rgb(0, 0, 0)));
     assert_eq!((look.palette.text, look.palette.teal), (Rgb(255, 255, 255), Rgb(255, 255, 0)));
     assert_eq!(look.palette.red, look.palette.ink);
-    for pair in pairs(&look.palette) { assert!(contrast(pair.front, pair.back) >= pair.limit, "{}", pair.name); }
+    for pair in pairs(&look) { assert!(contrast(pair.front, pair.back) >= pair.limit, "{}", pair.name); }
 }
 
 /// Windows' own contrast themes, read from its folder `Resources\Ease of Access Themes`; elsewhere it prints "skipped".
@@ -175,7 +178,7 @@ fn text_size_and_zoom_multiply_within_bounds() {
 ```
 
 - [ ] **Step 2: Run them to see them fail.** `cargo test --locked --offline -p lazymkv-app-model`. Expected: does not compile, `parse_args` not found. (The first run without `--locked` writes the one lock entry; `git diff --stat Cargo.lock` shows 7 or 8 added lines and none removed.)
-- [ ] **Step 3: Implement.** Colors are the design's table in 5.1, plus carpet `#150D26` and the unlit sign `#CFC8BC`. `pairs` lists each text color on black, card, sign black and carpet (4.5); pink and tube-off on the same (3); ink on cream and unlit (4.5); button ink on button (4.5); red on cream (4.5). `button` is the gold and `button_ink` the ink, named apart because a contrast theme needs them apart. Red on the unlit sign reaches only 4.15, so the small line of an unlit sign is ink; `pairs` says so by leaving red out there. `look` maps window to black, card, sign black and carpet; window text to text, dusk, coral, pink and tube-off; hot light to teal and gold; highlight to cream and unlit; highlight text to ink and red; button face and button text to the button. In a contrast theme no other text stands on teal or gold.
+- [ ] **Step 3: Implement.** Colors are the design's table in 5.1, plus the unlit sign `#CFC8BC`. `pairs` lists each text color on black, card and sign black (4.5); pink and tube-off on the same (3); ink on cream and unlit (4.5); button ink on button (4.5); red on cream (4.5). `button` is the gold and `button_ink` the ink, named apart because a contrast theme needs them apart. Red on the unlit sign reaches only 4.15, so the small line of an unlit sign is ink; `pairs` says so by leaving red out there. `look` maps window to black, card and sign black; window text to text, dusk, coral, pink and tube-off; hot light to teal and gold; highlight to cream and unlit; highlight text to ink and red; button face and button text to the button. In a contrast theme no other text stands on teal or gold.
 - [ ] **Step 4: Write `words.rs`**, constants with exactly these texts:
 
 | Name | Text |
@@ -227,7 +230,7 @@ fn two_quick_clicks_open_one_window() {
     assert_eq!(shell.begin(true), []);
     assert_eq!(shell.on(Event::Open), [Command::OpenWindow]);
     assert_eq!(shell.on(Event::Open), []);                     // it is still opening
-    assert_eq!(shell.on(Event::WindowOpened), []);
+    assert_eq!(shell.on(Event::WindowOpened), [Command::FrontWindow]);
     assert_eq!(shell.on(Event::Open), [Command::FrontWindow]);
     assert_eq!(shell.on(Event::WindowClosed), []);
     assert_eq!(shell.on(Event::Open), [Command::OpenWindow]);
@@ -397,9 +400,12 @@ fn only_a_plain_web_address_is_opened() {
 }
 ```
 
+> **As built:** the right in the show event's descriptor is `0x20002` and not `0x120002`. A program that may also wait for the event could swallow every signal (SH-E11). Addresses with `?`, `=`, `&` or `#` are refused as well (SH-E13).
+
 - [ ] **Step 2: Run, fail. Step 3: Implement. Step 4: Run, pass** (`-p lazymkv-platform --lib --features fakes`, then `-p lazymkv-app-model`).
 - [ ] **Step 5: Implement the Windows half.**
   - `AppInstance`: the mutex through `EngineMutex::take` (its `Squatter` becomes `NameTaken`), then the event, then a thread that waits on the event and on a private stop event. An event that is already there is used if Administrators own it, else `NameTaken`. `signal_app` opens the event with `0x120002`, goes on only if Administrators own it, calls `AllowSetForegroundWindow(ASFW_ANY)`, then sets it. It looks again every 50 ms until `wait` is over, so a second start in the first's first moments still finds it.
+    - **As built:** it opens the event with `0x20002` (SH-E11).
   - `system_look`: `SPI_GETHIGHCONTRAST` with `HCF_HIGHCONTRASTON`, `GetSysColor`; the text size is the number `TextScaleFactor` under `HKCU\Software\Microsoft\Accessibility`, 100 when it is missing. `TextSizeWatch` waits on that key with `RegNotifyChangeKeyValue`, on a thread of its own, since nothing Microsoft writes promises a window message for the text size.
   - `open_link`: refuses what `link_allowed` refuses, then starts `explorer.exe` of the Windows folder with the address through `user_start`'s `open_shell` and `create`, checks its token as `DesktopStarter` does, resumes it and lets the handles go. It is put in no Job Object, so nothing ends the browser with the app. `DesktopStarter::start` keeps its behaviour; the shared part moves into one function both call.
   - `prepare_process` runs first in `main`, before any thread: removes what `names_to_drop` gives, `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR)`, `fail_critical_errors`.
@@ -429,6 +435,8 @@ pub fn utf16_file(text: &str) -> Vec<u8>;                              // little
 // win
 pub struct SchTasks { pub set: TaskSet, pub programs: PathBuf, pub data: PathBuf, pub app_arguments: String, pub host: Arc<dyn Host> }  // impl Autostart
 ```
+
+> **As built:** there is no `utf16_file` and no field `data`, since no file is written (SH-E18). The tasks are made in `src/win/task_service.rs`, through Task Scheduler's own programming interface.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -462,13 +470,16 @@ fn a_folder_with_special_letters_is_written_safely() {
 }
 ```
 
+> **As built:** the descriptor names Administrators as the owner (SH-E15), and the two tasks have different ones (SH-E16). The app's is `O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;S-1-5-21-1)`. The engine's has `GR` in place of `GRGX`: an ordinary program may read it, and neither start nor end it. The check of `utf16_file` is gone with the function.
+
 - [ ] **Step 2: Run, fail. Step 3: Implement the pure half.** The working folder is the program's path cut at its last backslash, not `Path::parent`, which knows no backslash on Linux and macOS. **Step 4: Run, pass.**
 - [ ] **Step 5: Implement `SchTasks`.** `install`: each program of the set must be there, else the error names the missing one; the check of SH-R13, whose error names the folder or file; `protect_data_folder(data)`; write each XML into `data` (`task-engine.xml`, `task-app.xml`), `/Create /TN <folder>\<name> /XML <file> /F`, delete the file; last, `/Query` and `/Delete /F` of `earlier`, so there is always one engine task, never none. `run`: `/Query` first, `Missing` when it fails, then `/Run`. `schtasks.exe` by its full path below `GetSystemWindowsDirectoryW`, no window, no input, ended after 30 seconds; only the exit code is read; its output goes into the error text.
+  - **As built:** `/Create … /XML … /F` is gone, and with it the XML files and `protect_data_folder(data)`. It left the old owner and the old rights on a task that was there (SH-E18), and so does Task Scheduler's own interface when it registers over a task. So each task is removed first and then made with "create only"; a name that is taken again in between is an error (SH-E23). The app's task comes first, the engine's second, `earlier` last. When making a task fails, that task is missing, and the error says so. `/Query`, `/Run` and `/Delete` stay with `schtasks.exe`.
 - [ ] **Step 6: Write its Windows tests** (CI's account is an administrator): with a task folder named by `test_name`, stand-in programs in `C:\<test_name> Zoé & Co\bin`, whose outer folder the test protects with `protect_data_folder` before it makes `bin`, and an earlier task of its own: `install` returns Ok; `/Query /XML` of both holds the security descriptor and the program's file name (only plain letters are compared, since the console's letters are not UTF-8); the earlier task is gone; no XML file is left; `run(App)` returns Ok; `remove` returns Ok and `run(App)` is then `Missing`. A second test, `programs_an_ordinary_program_can_change_are_refused`: the same in a scratch folder below the temporary folder gives an error that names it, and `/Query` finds no task. A drop guard removes the tests' tasks and folders when an assertion fails.
 - [ ] **Step 7: Commit** `feat: the two tasks in Task Scheduler`.
 - [ ] **Step 8: Push the branch, open the draft pull request, read CI.** Expected: `test` green on three systems with the new Windows tests in its count. Fix and push until it is.
 
-### Task 6: the app's workspace and its CI job (not before 2027-01-04)
+### Task 6: the app's workspace and its CI job
 
 **Files:** Create `crates/ui/{Cargo.toml,Cargo.lock,about.toml,crate-notices.txt,build.rs}`, `src/{main,lib}.rs`, `.github/workflows/app.yml`, `crates/app-model/tests/locks.rs`. Modify `.gitignore` (`/crates/ui/target`), `.github/workflows/ci.yml` (notices).
 
@@ -497,7 +508,8 @@ fn our_crates_use_the_same_versions_in_both_locks() {
 
 A dependency line in a lock file is `"name"`, or `"name 1.2.3"` when the file holds several versions; `lock` is about 40 lines of plain text reading in the test file, no new crate. From now on a Dependabot pull request that moves one of these about 12 crates is red until that command was run on its branch; the head comment of `dependabot.yml` says so.
 
-- [ ] **Step 3: Make the lock** (question 5; SH-R2). Fetch the kit's `Cargo.lock` at `v1.1.0` (commit `69b14e8f8481e4e675b179c38dfff33e29b304f5`) as `crates/ui/Cargo.lock`. `cargo update --manifest-path crates/ui/Cargo.toml --workspace`, then `--precise` for each crate the test names, `serde` 1.0.229 first, with the crates that belong to it (`serde_core`, `serde_derive`) in the same version. Check with crates.io's API that no crate in it is younger than 14 days or withdrawn, and that none comes from git. Record the count in the notes.
+- [ ] **Step 3: Make the lock** (question 5; SH-R2). Fetch the kit's `Cargo.lock` at `v1.1.0` (commit `69b14e8f8481e4e675b179c38dfff33e29b304f5`) as `crates/ui/Cargo.lock`. `cargo update --manifest-path crates/ui/Cargo.toml --workspace`, then `--precise` for each crate the test names, `serde` 1.0.229 first, with the crates that belong to it (`serde_core`, `serde_derive`) in the same version. Check with crates.io's API that no crate in it is withdrawn, that none comes from git, and that none is younger than 14 days except the kit and what it pins exactly (question 3). Record the count in the notes.
+  - **As built:** `serde`, `serde_core` and `serde_derive` are 1.0.230 in both lock files. 1.0.229 was withdrawn on crates.io, and the owner said yes on 2026-12-28 to moving the root's lock. The owner's exception also covers `gpui-base` 1.1.0. 15 more crates of 2026-12-21 are only named in the lock, and no build for Windows uses them; the notes list them.
 - [ ] **Step 4: Run the test.** `cargo test --locked --offline -p lazymkv-app-model --test locks`. Expected: PASS.
 - [ ] **Step 5: `build.rs` and a `main.rs`** that calls `prepare_process`, `gpui_kit::application().with_quit_mode(QuitMode::Explicit).with_windowing(WindowingRequest::Headless)`, `gpui_kit::init`, asks for graphics (SH-R8), opens one window with the text "lazymkv" and ends when it closes. `#![windows_subsystem = "windows"]`. `build.rs` embeds the program's icon as resource 1 (GPUI takes the window's icon from there) and links with `/STACK:8000000`, as the kit's own programs do. No manifest of ours: GPUI embeds one (`asInvoker`, sharp on every screen), and two would clash. Elsewhere than on Windows `main` prints one line and ends, so the crate still compiles.
 - [ ] **Step 6: `app.yml`.** On pull requests and pushes to main that change `crates/ui/**`, `crates/app-model/**`, `crates/core/**`, `crates/platform/**` (one line each; GitHub knows no braces here), the root `Cargo.toml`, `rust-toolchain.toml`, `.cargo/**` or the file itself, and by hand. One job, `windows-latest`, 90 minutes, `contents: read`, the actions `ci.yml` uses. Steps: the pinned toolchain; a cache of cargo's downloads and `crates/ui/target`, keyed by both lock files and the toolchain; `cargo test --locked` with `RUST_MIN_STACK=8388608`, once plain and once with `--features demo`; `cargo build --release --locked`, kept as `lazymkv-app`; the same with `--features demo`, kept as `lazymkv-app-trial`; a check that neither program holds the names `VCRUNTIME140` or `MSVCP140`, as `assemble.ps1` does it. Each step's time goes into the job's summary.
@@ -576,7 +588,7 @@ fn a_contrast_theme_has_no_glow_and_no_carpet(cx: &mut TestAppContext) { /* elem
 `Live` gets a unit test of its own: its node has the role `Status`, `live` is `Polite`, name and value are the text, and empty text sets neither.
 
 - [ ] **Step 2: Implement.** What the design leaves open:
-  - All sizes in `rems`; the page calls `window.set_rem_size(px(16. * factor))` before it lays out. "Narrow" is `width / factor < 980`: then one column.
+  - All sizes in `rems`; the page calls `window.set_rem_size(px(16. * factor))` before it lays out. "Narrow" is `width / factor < 980`: then one column. The top bar, which came later, has a limit of its own, 640 (SH-E44).
   - The focus ring: the button itself is the outer box, transparent, with 3 px of padding and a 3 px edge that turns cream with `focus_visible`; the painted face is its child. So nothing moves when the ring appears.
   - The page scrolls downwards only. When the focus moves, the control is scrolled into view.
   - Plain text uses `text!`, since a bare string is not in the accessibility tree. The sign's title has the role `Heading`. The name's picture has the role `Image` and `NAME` as its label. The carpet gets neither role nor id for readers.
@@ -601,7 +613,7 @@ fn a_contrast_theme_has_no_glow_and_no_carpet(cx: &mut TestAppContext) { /* elem
 | `Tasks(wish)` | needs rights, else exit code 1; `install` or `remove`; an error goes through `tell`, as `TASKS_NOT_MADE` and the detail; exit code 0 or 1, for the installer. No log |
 | `RunApp` | `AppInstance::take`. `Running`: `signal_app(…, 2 s)` unless quiet, exit code 0. `NameTaken`: `tell`, exit code 1. Else the data folder and the log (SH-R9), then the app |
 
-- [ ] **Step 2: `app.rs`.** One `async-channel` carries `TrayEvent`s, the show signal and the answers of message boxes into one task on GPUI's thread, which gives them to `Shell` and carries out its commands. `tell` and `ask` run on a thread of their own, since a message box inside GPUI's thread would call back into it. `OpenWindow`: `request_windowing(Windowed)` (SH-R8), then `gpui_kit::open_window`, 1120 by 760, centered, at least 640 by 480; an error of either is `OpenFailed`, with its text in the log. `WindowClosed` comes from `cx.on_window_closed`. After both, graphics are let go again (`request_windowing(Headless)`), and graphics that are already there are no error, so a second try starts clean. `LookChanged` from the tray and `TextSizeWatch` both read `system_look` and set `Skin`. `Quit` drops the tray, then `cx.quit()`. A panic hook writes to the log.
+- [ ] **Step 2: `app.rs`.** One `async-channel` carries `TrayEvent`s, the show signal and the answers of message boxes into one task on GPUI's thread, which gives them to `Shell` and carries out its commands. `tell` and `ask` run on a thread of their own, since a message box inside GPUI's thread would call back into it. `OpenWindow`: `request_windowing(Windowed)` (SH-R8), then `gpui_kit::open_window`, 1120 by 900 (SH-E37), centered, at least 640 by 480; an error of either is `OpenFailed`, with its text in the log. `WindowClosed` comes from `cx.on_window_closed`. After both, graphics are let go again (`request_windowing(Headless)`), and graphics that are already there are no error, so a second try starts clean. `LookChanged` from the tray and `TextSizeWatch` both read `system_look` and set `Skin`. `Quit` drops the tray, then `cx.quit()`. A panic hook writes to the log.
 - [ ] **Step 3: `demo.rs`** (feature `demo`): the names `lazymkv-trial` for task folder, mutex and event, only the app's task, with `--elevated --probe "<data folder>\probe.txt"` as its arguments (quoted, since the folder has a space), and the data folder `..\data` beside the program's. A card "Trial" with the buttons "Send a test message", "Next icon", "Open a web page" (lazymkv's page on GitHub), "Change every second", "End this app", and one line with a made-up title in Cyrillic and Japanese letters. In a build with `demo` the release's names are never used. `--probe FILE` appends a line for each of: `started`, `icon added`, `window open`, `window failed`, `window closed`, `message clicked`, `ended`.
 - [ ] **Step 4: Extend `tests/page.rs`** for `--features demo`: the five buttons by keyboard, in order; no overlap at 640 and 200%.
 - [ ] **Step 5: `app-start.ps1`**, run by `app.yml` with the trial program: start it with `--elevated --probe`; wait 60 seconds at most for `started`; start it a second time and require exit code 0 within 5 seconds and at most one `window open`; take a picture of the screen and keep it as an artifact; leave it alone for 30 seconds and print memory and processor time; end it. Required: `started`, the second start's code, and either `window open` or `window failed` followed by a program that still runs. Printed only: icon, picture, numbers, since the runner has no desktop session.
