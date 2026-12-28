@@ -15,6 +15,7 @@ use std::thread::JoinHandle;
 
 use windows_sys::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_RESPECT_QUIET_TIME, NIM_ADD,
     NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS, NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICONDATAW_0, NOTIFYICON_VERSION_4,
@@ -22,13 +23,13 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, ChangeWindowMessageFilterEx, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW,
-    DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, EndMenu, GetForegroundWindow,
-    GetMessageW, GetSystemMetrics, KillTimer, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SetForegroundWindow, SetMenuDefaultItem, SetTimer, TrackPopupMenuEx, UnregisterClassW,
-    CW_USEDEFAULT, HICON, HMENU, IDI_APPLICATION, LR_DEFAULTCOLOR, MENU_ITEM_FLAGS, MF_GRAYED, MF_SEPARATOR, MF_STRING,
-    MSG, MSGFLT_ALLOW, SM_CXSMICON, SM_MENUDROPALIGNMENT, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN,
-    TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_DESTROY, WM_NULL, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
-    WM_TIMER, WNDCLASSW,
+    DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, EndMenu, FindWindowW,
+    GetForegroundWindow, GetMessageW, GetSystemMetrics, KillTimer, LoadIconW, PostMessageW, PostQuitMessage,
+    RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetMenuDefaultItem, SetTimer, TrackPopupMenuEx,
+    UnregisterClassW, CW_USEDEFAULT, HICON, HMENU, IDI_APPLICATION, LR_DEFAULTCOLOR, MENU_ITEM_FLAGS, MF_GRAYED,
+    MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW, SM_CXSMICON, SM_MENUDROPALIGNMENT, TPM_LEFTALIGN, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_DESTROY, WM_NULL, WM_SETTINGCHANGE,
+    WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WNDCLASSW,
 };
 
 use super::wide;
@@ -273,8 +274,7 @@ impl Picture {
     /// The picture of the .ico file `ico` in the size Windows wants beside the clock, asked anew each time (Ruling
     /// SH-E7), or Windows' own application picture when `ico` cannot be read.
     fn new(ico: &[u8]) -> Picture {
-        // SAFETY: GetSystemMetrics takes an index and returns a number.
-        let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
+        let size = small_icon(taskbars_dpi());
         match pick_icon(ico, u32::try_from(size).unwrap_or(0)).and_then(|bytes| made_icon(bytes, size)) {
             Some(handle) => Picture { handle, made: true },
             None => {
@@ -294,6 +294,27 @@ impl Drop for Picture {
             // destroyed once, here.
             unsafe { DestroyIcon(self.handle) };
         }
+    }
+}
+
+/// How wide a small icon is on a screen with this scale. GetSystemMetrics does not follow a new scale in a program that
+/// is aware of each screen's own.
+fn small_icon(dpi: u32) -> i32 {
+    // SAFETY: the call takes two numbers and gives one.
+    unsafe { GetSystemMetricsForDpi(SM_CXSMICON, dpi) }
+}
+
+/// The scale of the screen where the taskbar with the clock is, 96 for 100%. Without a taskbar it is the scale at the
+/// sign-in. The icon is not shown then, and is made anew for the next taskbar.
+fn taskbars_dpi() -> u32 {
+    let class = wide("Shell_TrayWnd");
+    // SAFETY: `class` is NUL-terminated and outlives the call. The null asks for a window with any title.
+    let taskbar = unsafe { FindWindowW(class.as_ptr(), null()) };
+    // SAFETY: the call reads a number of a window, and gives 0 for a null and for a window that is gone.
+    match unsafe { GetDpiForWindow(taskbar) } {
+        // SAFETY: the call takes nothing and gives a number.
+        0 => unsafe { GetDpiForSystem() },
+        dpi => dpi,
     }
 }
 
@@ -1078,6 +1099,12 @@ mod tests {
         // SAFETY: the menu lives; the calls read two entries' ids and the default one's.
         let ids = unsafe { [GetMenuItemID(menu.0, 3), GetMenuItemID(menu.0, 4), GetMenuDefaultItem(menu.0, 0, 0)] };
         assert_eq!(ids, [MENU_OPEN, MENU_CLOSE, MENU_OPEN]);
+    }
+
+    #[test]
+    fn the_icon_has_the_size_for_the_scale_of_the_taskbars_screen() {
+        assert_eq!([96, 144, 192].map(small_icon), [16, 24, 32]);
+        assert!(taskbars_dpi() >= 96);
     }
 
     #[test]
