@@ -17,6 +17,7 @@ use crate::lang::wanted_languages;
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
 use crate::lookup::REMEMBERED_CONFIDENCE;
 use crate::naming::{edition_label, movie_path, resolution_label, tv_path, NamedPath};
+use crate::plan::guards::{short_film, ShortFilm, FILM_SHARE_FLOOR_PERCENT};
 use crate::plan::movie::{edition_names, Feature, LibraryFacts};
 use crate::plan::tv::Episode;
 use crate::plan::{assigned_feature, kept_episode, Plan, PlannedRole, PlannedTitle};
@@ -170,6 +171,10 @@ pub struct FileDecision {
     /// then no key is written, so a record written before the key existed reads and writes byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unlisted: Option<UnlistedEpisode>,
+    /// What held the film for `film_too_short` (PU-1): `Some` exactly when `reviews` holds it; None otherwise, and then
+    /// no key is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short: Option<ShortFilm>,
     pub confidences: Confidences,
     /// Sorted and unique (`review::sorted_unique`).
     pub reviews: Vec<ReviewReason>,
@@ -212,7 +217,8 @@ pub const COPY_LABEL_MAX: u32 = 99;
 /// record's kind does not match the role (a movie record for a feature, a show record for an episode); resolution from
 /// title.video_height, the edition through edition_names and edition_label; a planned Episode with season None builds no
 /// path (path None) and adds tv_unmapped; a mapped episode TMDb's season does not list adds episode_unlisted and
-/// sets `unlisted`, its path and title confidence unchanged (T42-R1, `episode_unlisted`);
+/// sets `unlisted`, its path and title confidence unchanged (T42-R1, `episode_unlisted`); a film whose every title runs
+/// under 75% of the movie record's running time adds film_too_short and sets `short`, likewise (PU-1, `film_short`);
 /// a Resolve collision answer (`overrides.collision`) for the decision's own plain final path, KeepBoth (copy
 /// Some(2 + library.copy_labels_taken) while the collision exists: the next free copy label, phase 3 design, part 6.7)
 /// or Replace, leaves path_collision unraised, and an answer for any other path resolves
@@ -353,6 +359,10 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
     if unlisted.is_some() {
         reasons.push(ReviewReason::EpisodeUnlisted);
     }
+    let short = film_short(plan, planned, record, overrides);
+    if short.is_some() {
+        reasons.push(ReviewReason::FilmTooShort);
+    }
     if inputs.remembered_differs {
         reasons.push(ReviewReason::RememberedStreamsDiffer);
     }
@@ -380,6 +390,7 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
         path,
         copy,
         unlisted,
+        short,
         confidences,
         reviews,
         notes,
@@ -462,6 +473,31 @@ fn episode_unlisted(
         }
     };
     Some(UnlistedEpisode { season, episodes, listed })
+}
+
+/// PU-1: what holds the film for `film_too_short`, or None: `short_film` over the lengths of the plan's wanted titles
+/// that are filed as the film (`filed_role`, so a title the owner ignored or did not name does not count), against the
+/// running time of the movie record; a show's record raises nothing. A title of a remembered decision is not checked
+/// while the job's answers name neither a film nor titles: earlier answers that are simply applied are not checked
+/// again. What the owner names in review is checked, and so are their titles although the plan made again with them
+/// marks those remembered too (T34-R6).
+fn film_short(
+    plan: &Plan,
+    planned: &PlannedTitle,
+    record: Option<&TmdbRecord>,
+    overrides: Option<&Overrides>,
+) -> Option<ShortFilm> {
+    let named = overrides.is_some_and(|given| given.identity.is_some() || !given.titles.is_empty());
+    if planned.remembered && !named {
+        return None;
+    }
+    let record = record.filter(|record| record.identity.kind == TmdbKind::Movie)?;
+    let lengths: Vec<Option<u32>> = plan
+        .wanted_titles()
+        .filter(|title| matches!(filed_role(title, overrides), Ok(PlannedRole::Feature { .. })))
+        .map(|title| title.seconds)
+        .collect();
+    short_film(&lengths, record.runtime, FILM_SHARE_FLOOR_PERCENT)
 }
 
 /// The role the planned title is filed under (Open point 32). The owner's Assign titles, when it names any title, wins
@@ -2544,6 +2580,148 @@ mod tests {
         let held = decided_episode(episode_role(Some(2), &[1, 2], None), &season_1_of_3(), None);
         let written = serde_json::to_value(&held).unwrap();
         assert_eq!(written["unlisted"], json!({"season": 2, "episodes": [1, 2], "listed": null}));
+        assert_eq!(serde_json::from_value::<FileDecision>(written).unwrap(), held);
+    }
+
+    // ---- film_too_short (phase 4b, PU-1) ----
+
+    /// Rule 1's plan of `film_disc`'s titles, each given the length in seconds beside it, against a film TMDb says runs
+    /// `runtime` minutes. The first is the film, any other a second cut; `change` changes the plan's titles before the
+    /// first is decided with the given overrides.
+    fn decided_film(
+        lengths: &[(u32, u32)],
+        runtime: Option<u32>,
+        overrides: Option<&Overrides>,
+        change: impl Fn(&mut [PlannedTitle]),
+    ) -> FileDecision {
+        let disc = film_disc();
+        let roles: Vec<(u32, PlannedRole)> = lengths
+            .iter()
+            .enumerate()
+            .map(|(at, (number, _))| (*number, feature_role((at > 0).then_some("Extended Cut"))))
+            .collect();
+        let mut plan = plan_of(&disc, Kind::Movie, Some(FILM), &roles);
+        for (planned, (_, seconds)) in plan.titles.iter_mut().zip(lengths) {
+            planned.seconds = Some(*seconds);
+        }
+        change(&mut plan.titles);
+        let record = TmdbRecord { runtime, ..film_record(12345, "Film", 2010, Some("tt0012345")) };
+        let library = LibraryFacts::default();
+        let settings = settings();
+        let mut input = inputs(&plan, &disc, lengths[0].0, Some(&record), &library, &settings);
+        input.overrides = overrides;
+        decide(&input).unwrap()
+    }
+
+    /// 1 h 46 min of a film TMDb says runs 2 h 59 min.
+    const HALF: ShortFilm = ShortFilm { seconds: 6360, runtime_min: 179 };
+
+    #[test]
+    fn a_film_far_under_tmdbs_running_time_is_held() {
+        let decision = decided_film(&[(0, 6360)], Some(179), None, |_| {});
+        assert_eq!(decision.reviews, vec![ReviewReason::FilmTooShort]);
+        assert_eq!(decision.short, Some(HALF));
+        assert_eq!(decision.disposition, Disposition::NeedsReview);
+        assert_eq!(decision.confidences.title, 0.98);
+        assert_eq!(path_of(&decision), FILM_PATH);
+    }
+
+    #[test]
+    fn a_short_film_beside_a_long_enough_one_raises_nothing() {
+        let decision = decided_film(&[(0, 6360), (1, 9000)], Some(179), None, |_| {});
+        assert!(decision.reviews.is_empty(), "{:?}", decision.reviews);
+        assert_eq!(decision.short, None);
+        assert_eq!(decision.disposition, Disposition::AutoFile);
+    }
+
+    #[test]
+    fn a_title_that_is_not_filed_as_the_film_does_not_clear_a_short_one() {
+        let lengths = [(0, 6360), (1, 9000)];
+        let unwanted = decided_film(&lengths, Some(179), None, |titles| titles[1].role = PlannedRole::NotWanted);
+        assert_eq!((unwanted.reviews, unwanted.short), (vec![ReviewReason::FilmTooShort], Some(HALF)));
+        let overrides = Overrides {
+            titles: vec![
+                TitleOverrideEntry { title: 0, role: TitleRole::Feature },
+                TitleOverrideEntry { title: 1, role: TitleRole::Ignored },
+            ],
+            ..Overrides::default()
+        };
+        let ignored = decided_film(&lengths, Some(179), Some(&overrides), |_| {});
+        assert_eq!((ignored.reviews, ignored.short), (vec![ReviewReason::FilmTooShort], Some(HALF)));
+    }
+
+    #[test]
+    fn the_owners_title_answers_do_not_clear_a_short_film() {
+        // As planned before the answers, and as the plan made again with them marks its titles (T34-R6).
+        for remembered in [false, true] {
+            let decision = decided_film(&[(0, 6360)], Some(179), Some(&assigning(TitleRole::Feature)), |titles| {
+                titles[0].remembered = remembered
+            });
+            assert_eq!(decision.reviews, vec![ReviewReason::FilmTooShort], "remembered {remembered}");
+            assert_eq!(decision.short, Some(HALF));
+            assert_eq!(decision.disposition, Disposition::NeedsReview);
+            assert_eq!(decision.confidences.title, 1.00);
+        }
+    }
+
+    #[test]
+    fn a_remembered_film_is_not_held_for_its_length() {
+        // Answers for tracks alone name neither the film nor its titles.
+        let tracks = Overrides {
+            audio: vec![AudioTrackOverride {
+                title: 0,
+                stream: 1,
+                action: AudioOverride::Keep { order: 0, default: true },
+            }],
+            ..Overrides::default()
+        };
+        for overrides in [None, Some(&tracks)] {
+            let decision = decided_film(&[(0, 6360)], Some(179), overrides, |titles| titles[0].remembered = true);
+            assert!(decision.reviews.is_empty(), "{:?}", decision.reviews);
+            assert_eq!(decision.short, None);
+            assert_eq!(decision.disposition, Disposition::AutoFile);
+        }
+    }
+
+    #[test]
+    fn a_remembered_film_the_owner_names_is_held_for_its_length() {
+        let named = Overrides { identity: Some(FILM), ..Overrides::default() };
+        let decision = decided_film(&[(0, 6360)], Some(179), Some(&named), |titles| titles[0].remembered = true);
+        assert_eq!(decision.reviews, vec![ReviewReason::FilmTooShort]);
+        assert_eq!(decision.short, Some(HALF));
+        assert_eq!(decision.disposition, Disposition::NeedsReview);
+        assert_eq!(decision.confidences.identity, 1.00);
+    }
+
+    #[test]
+    fn a_record_without_a_running_time_raises_nothing() {
+        for runtime in [None, Some(0)] {
+            let decision = decided_film(&[(0, 6360)], runtime, None, |_| {});
+            assert!(decision.reviews.is_empty(), "{runtime:?}: {:?}", decision.reviews);
+            assert_eq!(decision.short, None);
+            assert_eq!(decision.disposition, Disposition::AutoFile);
+        }
+    }
+
+    #[test]
+    fn an_episode_is_never_a_short_film() {
+        let record = TmdbRecord { runtime: Some(179), ..office_record() };
+        let decision = decided_episode(episode_role(Some(3), &[15], None), &record, None);
+        assert!(decision.reviews.is_empty(), "{:?}", decision.reviews);
+        assert_eq!(decision.short, None);
+        assert_eq!(decision.disposition, Disposition::AutoFile);
+    }
+
+    #[test]
+    fn a_decision_without_a_short_film_writes_no_key() {
+        let decision = decided_film(&[(0, 6360)], Some(119), None, |_| {});
+        let written = serde_json::to_value(&decision).unwrap();
+        assert!(written.get("short").is_none(), "{written}");
+        assert_eq!(serde_json::from_value::<FileDecision>(written).unwrap(), decision);
+        // A held one writes the key and reads back the same.
+        let held = decided_film(&[(0, 6360)], Some(179), None, |_| {});
+        let written = serde_json::to_value(&held).unwrap();
+        assert_eq!(written["short"], json!({"seconds": 6360, "runtime_min": 179}));
         assert_eq!(serde_json::from_value::<FileDecision>(written).unwrap(), held);
     }
 

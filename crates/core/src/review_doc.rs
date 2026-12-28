@@ -542,6 +542,7 @@ const IDENTITY_AMBIGUOUS: &str = "lazymkv is not sure which film this disc holds
      or the one it found was matched by its name alone.";
 const TITLE_AMBIGUOUS: &str = "lazymkv cannot tell which title on the disc is the film. Several titles look alike, or \
      the likeliest one runs far from the film's length.";
+const FILM_TOO_SHORT: &str = "this disc holds far less than the whole film. It may be one of two discs.";
 const MULTIPLE_FEATURES: &str =
     "the disc holds more than one title that looks like the film, and their contents differ. They may be different cuts.";
 const UNNAMED_CUT: &str = "one title looks like another cut of the film, but nothing on the disc names that cut.";
@@ -633,6 +634,7 @@ fn sentence(reason: ReviewReason) -> &'static str {
         ReviewReason::IdentityUnknown => IDENTITY_UNKNOWN,
         ReviewReason::IdentityAmbiguous => IDENTITY_AMBIGUOUS,
         ReviewReason::TitleAmbiguous => TITLE_AMBIGUOUS,
+        ReviewReason::FilmTooShort => FILM_TOO_SHORT,
         ReviewReason::MultipleFeatures => MULTIPLE_FEATURES,
         ReviewReason::UnnamedCut => UNNAMED_CUT,
         ReviewReason::TvUnmapped => TV_UNMAPPED,
@@ -657,6 +659,7 @@ fn kind_of(reason: ReviewReason) -> PointKind {
     match reason {
         ReviewReason::IdentityUnknown | ReviewReason::IdentityAmbiguous => PointKind::Identity,
         ReviewReason::TitleAmbiguous
+        | ReviewReason::FilmTooShort
         | ReviewReason::MultipleFeatures
         | ReviewReason::UnnamedCut
         | ReviewReason::TvUnmapped
@@ -2725,6 +2728,7 @@ mod tests {
             }),
             copy: None,
             unlisted: None,
+            short: None,
             confidences: Confidences { identity: 0.90, title: 0.98, track: 0.60 },
             reviews: vec![ReviewReason::SubtitleAmbiguous],
             notes: vec![commentary],

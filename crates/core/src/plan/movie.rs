@@ -1841,6 +1841,8 @@ mod tests {
         assert_eq!(item_edition("Spider Man", Some("Spider-Man")), None);
         assert_eq!(item_edition("Film: Part One", Some("Film - Part One")), None);
         assert_eq!(item_edition("Film (Director's Cut)", Some("Film")), Some("Director's Cut".to_string()));
+        // Two names with no letter or digit are not taken for one.
+        assert_eq!(item_edition("???", Some("!!!")), Some("???".to_string()));
     }
 
     #[test]

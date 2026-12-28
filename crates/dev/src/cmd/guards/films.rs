@@ -9,7 +9,7 @@ use lazymkv_core::disc::disc;
 use lazymkv_core::lookup::discdb::{match_titles, parse_dischash, DiscDbMedia};
 use lazymkv_core::lookup::tmdb::parse_movie;
 use lazymkv_core::lookup::LookupInputs;
-use lazymkv_core::plan::guards::letters_and_digits;
+use lazymkv_core::plan::guards::{letters_and_digits, short_film};
 use lazymkv_core::plan::movie::TitleRule;
 use lazymkv_core::plan::PlannedRole;
 use lazymkv_core::recording::text_mode;
@@ -35,7 +35,7 @@ pub struct FilmDisc {
     pub planned_seconds: Vec<Option<u32>>,
     /// TMDb's running time in minutes; None when it is not known.
     pub runtime_min: Option<u32>,
-    /// The plan asks nothing, so the disc is filed by itself today.
+    /// The plan asks nothing, so without PU-1, which the decision applies after it, the disc is filed by itself.
     pub files_today: bool,
     /// Main movies TheDiscDB names whose name lazymkv takes for a cut's.
     pub named_cuts: usize,
@@ -57,10 +57,10 @@ fn under(seconds: u32, minutes: u32, percent: u32) -> bool {
     u64::from(seconds) * 100 < u64::from(minutes) * 60 * u64::from(percent)
 }
 
-/// PU-1's candidate: every planned title runs under `floor` percent of the film. False without TMDb's running time and
-/// when a title has none.
+/// PU-1's rule (`short_film`) at any floor: every planned title runs under `floor` percent of the film. False without
+/// TMDb's running time and when a title has none.
 pub fn too_short(film: &FilmDisc, floor: u32) -> bool {
-    film.longest().zip(film.runtime_min).is_some_and(|(longest, minutes)| under(longest, minutes, floor))
+    short_film(&film.planned_seconds, film.runtime_min, floor).is_some()
 }
 
 /// Which discs of one release are halves of the film: the different discs of one format whose main movie TheDiscDB
