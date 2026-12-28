@@ -1787,8 +1787,9 @@ fn the_release_workflow_builds_the_launcher_first_and_alone() {
 /// LS-R8: the release workflow calls the workflow that builds the sources of the libraries inside `mkvmerge.exe`, runs
 /// on a change to it, and gives what it built to the assembly. The assembly's files are uploaded as two artifacts, the
 /// archive of those sources alone in the second. The publish job downloads both into one folder before it checks
-/// `SHA256SUMS`, which names that archive, and checks them before the gate. After the draft is made, the names of its
-/// files are held to the folder's. Textual, on every system.
+/// `SHA256SUMS`, which names that archive, and checks them before the gate. No draft is made when the tag has a release
+/// or a draft already. After the draft is made, the names of its files are held to the folder's. Textual, on every
+/// system.
 #[test]
 fn the_release_workflow_attaches_the_library_sources() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/release.yml");
@@ -1857,11 +1858,13 @@ fn the_release_workflow_attaches_the_library_sources() {
     let gate = place(r#"bash packaging/release/gate.sh publish "$GITHUB_REF" "$versions""#);
     assert!(summed < gate, "the gate publishes before SHA256SUMS is checked");
 
-    // The draft's names against the folder's, in the order of the step.
+    // The look for an earlier release of the tag, the draft, and its names against the folder's, in the step's order.
     let steps = [
+        place(r#"tags="$(gh release list --limit 100 --json tagName --jq '.[].tagName')""#),
+        place(r#"if grep -qxF -- "$GITHUB_REF_NAME" <<< "$tags"; then"#),
         place(r#"gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "lazymkv $VERSION" \"#),
         place(r#"--notes "This release is unsigned (P15)." "$RUNNER_TEMP"/release/* || created=$?"#),
-        place(r#"names="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')""#),
+        place(r#"if ! names="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')"; then"#),
         place(r#"folder="$RUNNER_TEMP/folder-names.txt""#),
         place(r#"draft="$RUNNER_TEMP/draft-names.txt""#),
         place(r#"printf '%s\n' "$names" | LC_ALL=C sort > "$draft""#),
@@ -1872,12 +1875,88 @@ fn the_release_workflow_attaches_the_library_sources() {
         place(r#"if [ "$created" -ne 0 ]; then"#),
     ];
     assert!(steps.windows(2).all(|pair| pair[0] < pair[1]), "the steps' order: {steps:?}");
-    let differ = steps[steps.len() - 2];
-    assert!(publish[differ + 1].starts_with("echo \"::error::"), "{}", publish[differ + 1]);
-    assert!(publish[differ + 2].contains("Delete the draft by hand"), "{}", publish[differ + 2]);
-    assert_eq!(publish[differ + 3], "exit 1");
-    assert_eq!(publish[steps[steps.len() - 1] + 3], "exit 1");
+    // The four refusals: each ends the step, and says what to delete by hand and that the job deletes nothing.
+    let [_, there, _, _, unread, .., differ, broke] = steps;
+    for refusal in [there, unread, differ, broke] {
+        assert!(publish[refusal + 1].starts_with("echo \"::error::"), "{}", publish[refusal + 1]);
+        let said = publish[refusal + 2];
+        assert!(said.contains("by hand") && said.ends_with("this job deletes nothing.\""), "{said}");
+        assert_eq!(publish[refusal + 3..refusal + 5], ["exit 1", "fi"]);
+    }
+    assert!(publish[unread + 1].contains("ended with status $created."), "{}", publish[unread + 1]);
     assert!(!code.iter().any(|line| line.contains("gh release delete")), "the workflow deletes a release");
+    assert!(!code.iter().any(|line| line.contains("continue-on-error")), "a failure that does not count");
+}
+
+/// LS-R9: the workflow that builds the two files runs the script's self-test, fetches, takes `mkvmerge.exe` out of the
+/// portable archive, checks the list against it, and only then writes and uploads the files, each once. Only a run on
+/// main saves the downloads, a push starts it on main alone, and it may only read. Textual, on every system.
+#[test]
+fn the_libraries_workflow_checks_before_it_uploads() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/mkvmerge-libraries.yml");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let code = code_lines(&text);
+    // The place of the one code line that holds `part`.
+    let once = |part: &str| -> usize {
+        let found: Vec<usize> = (0..code.len()).filter(|&i| code[i].contains(part)).collect();
+        assert_eq!(found.len(), 1, "{part}: {found:?}");
+        found[0]
+    };
+
+    let steps = [
+        once("packaging/mkvmerge/selftest.sh"),
+        once("libraries.sh fetch "),
+        once("7z e "),
+        once("sha256sum \"$RUNNER_TEMP/mkvmerge/mkvmerge.exe\""),
+        once("libraries.sh check "),
+        once("libraries.sh bundle "),
+        once("uses: actions/upload-artifact@v4"),
+    ];
+    assert!(steps.windows(2).all(|pair| pair[0] < pair[1]), "the steps' order: {steps:?}");
+    // The commands whole, so that nothing can be written behind one that would hide its failure.
+    let [selftest, fetch, _, hashed, check, bundle, _] = steps;
+    assert_eq!(code[selftest], "run: bash packaging/mkvmerge/selftest.sh");
+    assert_eq!(code[fetch], r#"run: bash packaging/mkvmerge/libraries.sh fetch "$RUNNER_TEMP/mkvmerge-downloads""#);
+    assert_eq!(code[hashed], r#"sha256sum "$RUNNER_TEMP/mkvmerge/mkvmerge.exe""#);
+    assert_eq!(
+        code[check..check + 2],
+        [
+            r#"bash packaging/mkvmerge/libraries.sh check "$RUNNER_TEMP/mkvmerge-downloads" \"#,
+            r#""$RUNNER_TEMP/mkvmerge/mkvmerge.exe""#,
+        ]
+    );
+    assert_eq!(
+        code[bundle..bundle + 2],
+        [
+            r#"bash packaging/mkvmerge/libraries.sh bundle "$RUNNER_TEMP/mkvmerge-downloads" \"#,
+            r#""$RUNNER_TEMP/mkvmerge-libraries""#,
+        ]
+    );
+
+    let save = once("uses: actions/cache/save@v4");
+    assert_eq!(code[save - 1], "if: steps.downloads.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'");
+    // The action that restores and saves in one saves on every ref.
+    assert!(!code.iter().any(|line| line.contains("uses: actions/cache@")), "a cache is saved on any ref");
+
+    // The triggers and the permissions, whole: main is the only branch, and no job asks for more.
+    let line_at = |whole: &str| -> usize {
+        code.iter().position(|line| *line == whole).unwrap_or_else(|| panic!("no code line is {whole}"))
+    };
+    assert_eq!(
+        code[line_at("on:")..line_at("jobs:")],
+        [
+            "on:",
+            "push:",
+            "branches: [main]",
+            "paths: ['packaging/tools.json', 'packaging/mkvmerge/**', '.github/workflows/mkvmerge-libraries.yml']",
+            "workflow_dispatch:",
+            "workflow_call:",
+            "permissions:",
+            "contents: read",
+        ]
+    );
+    once("permissions:");
+    assert!(!code.iter().any(|line| line.contains("continue-on-error")), "a failure that does not count");
 }
 
 /// MR4-R11: the smoke run asks the shipped launcher one question, before it starts the engine: with no argument the

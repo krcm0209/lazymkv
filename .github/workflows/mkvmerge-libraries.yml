@@ -13,9 +13,9 @@ name: mkvmerge libraries
 # one day: it only passes the two files to the job that called this workflow. When that job is run again later, this
 # one must run again too.
 #
-# The downloads are cached under a key made of the list itself. Only a run on main saves them, so a pull request or a
-# tag writes nothing to the cache. A restored file is hashed like a fetched one, and fetched again when its hash is
-# wrong.
+# The downloads are cached under a key made of the list itself and of the hashes of MKVToolNix's two files. Only a run
+# on main saves them, so a pull request or a tag writes nothing to the cache. A restored file is hashed like a fetched
+# one, and fetched again when its hash is wrong.
 #
 # It runs when release.yml calls it (workflow_call), which is how a pull request runs it; by hand; and on a push to
 # main that changes the manifest, packaging/mkvmerge or this file, which fills the cache that later runs restore.
@@ -54,13 +54,16 @@ jobs:
       - name: The libraries script's self-test
         run: bash packaging/mkvmerge/selftest.sh
 
-      # The key is the SHA-256 of what libraries.sh list prints: every library's archive and the recipes' archive, each
-      # with its hash. pipefail fails the step when the list cannot be made.
+      # The key is the SHA-256 of what libraries.sh list prints, every library's archive and the recipes' archive each
+      # with its hash, and of the manifest's two hashes of MKVToolNix's portable archive and source, which are cached
+      # too. A list or a manifest that cannot be read fails the step.
       - name: The downloads' cache key
         id: key
         run: |
           set -euo pipefail
-          key="$(bash packaging/mkvmerge/libraries.sh list | sha256sum)"
+          list="$(bash packaging/mkvmerge/libraries.sh list)"
+          mkvtoolnix="$(jq -r '.mkvtoolnix | .portable.sha256, .source.sha256' packaging/tools.json | tr -d '\r')"
+          key="$(printf '%s\n' "$list" "$mkvtoolnix" | sha256sum)"
           echo "key=mkvmerge-libraries-${key%% *}" >> "$GITHUB_OUTPUT"
 
       - name: Restore the downloads
@@ -81,13 +84,15 @@ jobs:
           path: ${{ runner.temp }}/mkvmerge-downloads
           key: ${{ steps.key.outputs.key }}
 
-      # The program a release ships, out of the archive whose hash fetch has checked. When 7z finds no file of that name
-      # it still ends with status 0; the check then fails, since the program is not there.
+      # The program a release ships, out of the archive whose hash fetch has checked. Its SHA-256 goes into the log, to
+      # be held to the one the assembly prints. When 7z finds no file of that name it still ends with status 0;
+      # sha256sum then fails the step.
       - name: Take mkvmerge.exe out of the portable archive
         run: |
           set -euo pipefail
           url="$(jq -r '.mkvtoolnix.portable.url' packaging/tools.json | tr -d '\r')"
           7z e "$RUNNER_TEMP/mkvmerge-downloads/${url##*/}" -o"$RUNNER_TEMP/mkvmerge" mkvtoolnix/mkvmerge.exe
+          sha256sum "$RUNNER_TEMP/mkvmerge/mkvmerge.exe"
 
       - name: The list against the recipes and the program
         run: |
