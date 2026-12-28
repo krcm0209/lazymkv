@@ -307,6 +307,26 @@ pub fn apply_subtitles<'a>(overrides: &'a [SubtitleOverrideEntry], streams: &[St
     by_signature(&entries, streams, StreamKind::Subtitles)
 }
 
+/// Stream number to the mark of its entry, for every stream that `apply_audio` gives an override whose entry has one.
+/// The what-to-keep design, part 9.1.
+pub fn audio_marks(overrides: &[AudioOverrideEntry], streams: &[Stream]) -> BTreeMap<u32, By> {
+    let entries: Vec<(&StreamSignature, &Option<By>)> =
+        overrides.iter().map(|entry| (&entry.signature, &entry.by)).collect();
+    marked(by_signature(&entries, streams, StreamKind::Audio))
+}
+
+/// The same for the streams that `apply_subtitles` gives an override.
+pub fn subtitle_marks(overrides: &[SubtitleOverrideEntry], streams: &[Stream]) -> BTreeMap<u32, By> {
+    let entries: Vec<(&StreamSignature, &Option<By>)> =
+        overrides.iter().map(|entry| (&entry.signature, &entry.by)).collect();
+    marked(by_signature(&entries, streams, StreamKind::Subtitles))
+}
+
+/// The streams whose entry has a mark, with it.
+fn marked(entries: BTreeMap<u32, &Option<By>>) -> BTreeMap<u32, By> {
+    entries.into_iter().filter_map(|(stream, by)| Some((stream, (*by)?))).collect()
+}
+
 /// The remembered title is this scan title: `disc::same_source(&title_source(rem.source_file, rem.dvd_title), &title.source())`
 /// (source file on a Blu-ray; on a DVD, both source files None, attribute 24 equal as numbers), `disc::segment_maps_agree`,
 /// and duration within `disc::DURATION_MATCH_S`; never by title key. A scan title without a duration, or a remembered
@@ -393,7 +413,8 @@ fn left_out_before(scanned: &Title, work: &Wanted) -> BTreeSet<StreamSignature> 
 impl RememberedTitle {
     /// The title with the user's entries alone, each marked. `scanned` is the scan title it is matched to, if any. Of
     /// the entries without a mark "commentary" is the user's, since the rules never write it, and so is a "keep" on a
-    /// track of `left_out_before`; the default beside such a "keep" is the rules' (KP3-R11, KP3-R14).
+    /// track of `left_out_before` (KP3-R11). The rules write the default at the first place alone. So there it is
+    /// taken as theirs (KP3-R14), and behind it the default is the user's, and the entry with it (KP3-E15).
     fn of_the_user(&self, scanned: Option<&Title>, work: &Wanted) -> RememberedTitle {
         let left_out = scanned.map(|scanned| left_out_before(scanned, work)).unwrap_or_default();
         let mut own = self.clone();
@@ -401,9 +422,9 @@ impl RememberedTitle {
             let by_user = match (entry.by, &mut entry.action) {
                 (Some(by), _) => by == By::User,
                 (None, AudioOverride::Commentary) => true,
-                (None, AudioOverride::Keep { default, .. }) => {
-                    *default = false;
-                    left_out.contains(&entry.signature)
+                (None, AudioOverride::Keep { order, default }) => {
+                    *default &= order.is_some_and(|order| order > 0);
+                    *default || left_out.contains(&entry.signature)
                 }
                 (None, AudioOverride::Drop) => false,
             };
@@ -655,6 +676,7 @@ mod tests {
     use super::*;
 
     use crate::disc::disc;
+    use crate::keep::Key;
     use crate::lookup::tmdb::TmdbKind;
     use crate::plan::fixtures::{pinned, CHERNOBYL_1, ENG_AC3, ENG_AC3_2CH, ENG_PGS, FIREFLY_1_API, FIREFLY_2, VIDEO};
     use crate::robot::parse;
@@ -970,26 +992,35 @@ mod tests {
     }
 
     /// KP3-R11: under other answers only what the rules from before the choices cannot have written is the user's. A
-    /// Spanish movie; the answers are its own language and German.
+    /// Spanish movie; the answers are its own language and German. The word "default" is the user's behind the first
+    /// place alone (KP3-E15).
     #[test]
     fn a_file_without_marks_is_the_user_s_only_where_the_old_rules_differ() {
         use crate::keep::{todays_answers, Language, SoundLanguages};
         use crate::lang::wanted_languages;
-        let keep = AudioOverride::Keep { order: Some(1), default: true };
+        let keep = |order, default| AudioOverride::Keep { order, default };
+        let (first, later, chosen) = (keep(Some(0), true), keep(Some(1), false), keep(Some(1), true));
+        let (kept, played_first) = (keep(None, false), keep(None, true));
         let (drop, commentary) = (AudioOverride::Drop, AudioOverride::Commentary);
-        // Each sound track with its flags and the file's word for it, and whether that is the user's.
+        // Each sound track with its flags and the file's word for it, and what is left when that is the user's: a
+        // "keep" without the place, and with the default only where the rules do not write one (KP3-R14, KP3-E15).
         let sound = [
-            ("spa", "6", "0", &keep, false),
-            ("eng", "6", "0", &keep, false),
-            ("eng", "2", "0", &commentary, true),
-            ("eng", "2", "1", &keep, true),
-            ("fra", "6", "0", &keep, true),
-            ("deu", "6", "0", &drop, false),
-            ("eng", "2", "2", &drop, false),
-            ("eng", "2", "0", &drop, false),
+            ("spa", "6", "0", &first, None),
+            ("eng", "6", "0", &later, None),
+            ("eng", "2", "0", &commentary, Some(&commentary)),
+            ("eng", "2", "1", &later, Some(&kept)),
+            // A copy: the scan says that MakeMKV made it from another track.
+            ("eng", "6", "2048", &later, Some(&kept)),
+            ("fra", "6", "0", &first, Some(&kept)),
+            ("fra", "2", "0", &chosen, Some(&played_first)),
+            ("eng", "6", "0", &chosen, Some(&played_first)),
+            ("deu", "6", "0", &drop, None),
+            ("eng", "2", "2", &drop, None),
+            ("eng", "2", "0", &drop, None),
         ];
         let keep_regular = SubtitleOverride::Keep { role: SubtitleRole::Regular };
-        // The same for subtitles, on a Blu-ray and on a DVD, whose mark for the makers' comments counts.
+        // The same for subtitles, on a Blu-ray and on a DVD, whose mark for the makers' comments counts: whether the
+        // file's word is the user's.
         let of_blu_ray = [
             ("deu", "0", SubtitleOverride::Drop, false),
             ("eng", "0", SubtitleOverride::Drop, false),
@@ -1030,34 +1061,65 @@ mod tests {
             let own_and_german = SoundLanguages::List(vec![Language::Own, Language::Code("deu".to_string())]);
             let changed = Keep { sound_languages: Some(own_and_german), ..todays_answers() }.answers().unwrap();
             let left = file.under(&changed, &disc, &work);
+            let by = Some(By::User);
             let expected: Vec<AudioOverrideEntry> = (1..)
                 .zip(sound)
-                .filter(|(_, (_, _, _, _, users))| *users)
-                .map(|(at, (_, _, _, action, _))| AudioOverrideEntry {
-                    signature: signature(listed, at),
-                    // Without the place and the default, which the rules wrote beside it (KP3-R14).
-                    action: match action {
-                        AudioOverride::Keep { .. } => AudioOverride::Keep { order: None, default: false },
-                        other => other.clone(),
-                    },
-                    by: Some(By::User),
+                .filter_map(|(at, (_, _, _, _, users))| {
+                    Some(AudioOverrideEntry { signature: signature(listed, at), action: users?.clone(), by })
                 })
                 .collect();
             assert_eq!(left.titles[0].audio, expected, "dvd: {dvd}");
-            let expected: Vec<StreamSignature> = (1 + sound.len()..)
+            let expected: Vec<SubtitleOverrideEntry> = (1 + sound.len()..)
                 .zip(subtitles)
                 .filter(|(_, (_, _, _, users))| *users)
-                .map(|(at, _)| signature(listed, at))
+                .map(|(at, (_, _, action, _))| SubtitleOverrideEntry {
+                    signature: signature(listed, at),
+                    action: action.clone(),
+                    by,
+                })
                 .collect();
-            let kept: Vec<StreamSignature> =
-                left.titles[0].subtitles.iter().map(|entry| entry.signature.clone()).collect();
-            assert_eq!(kept, expected, "dvd: {dvd}");
+            assert_eq!(left.titles[0].subtitles, expected, "dvd: {dvd}");
 
             // Under today's rules, given as answers or as the rules from before the choices, the file is whole.
             for now in [todays_answers().answers().unwrap(), Answers::before_choices(&Settings::default())] {
                 assert!(matches!(file.under(&now, &disc, &work), Cow::Borrowed(whole) if *whole == file));
             }
         }
+    }
+
+    /// Whether a job under the answers of `now` reads a file made under `then` whole.
+    fn read_whole(then: &Keep, now: &Keep) -> bool {
+        let scanned = blu_ray(&[(0, &[(9, "1:40:00"), (16, "00800.mpls"), (26, "1,2,3")])]);
+        let file = Remembered { keep: Some(then.clone()), ..remembered_with(Vec::new()) };
+        let read = file.under(&now.answers().unwrap(), &scanned, &crate::lang::wanted_languages(Some("en")));
+        matches!(read, Cow::Borrowed(_))
+    }
+
+    #[test]
+    fn a_file_whose_group_has_an_open_question_is_whole_for_no_answers() {
+        let today = crate::keep::todays_answers();
+        let open = Keep { commentaries: None, ..today.clone() };
+        assert!(open.answers().is_err());
+        assert!(read_whole(&today, &today));
+        assert!(!read_whole(&open, &today));
+    }
+
+    /// An answer that `scope: everything` hides holds nothing, so a change of it changes nothing.
+    #[test]
+    fn a_hidden_answer_leaves_a_file_whole() {
+        let with = |changes: &[(Key, &str)]| {
+            let mut keep = crate::keep::todays_answers();
+            for (key, value) in changes {
+                keep.set(*key, Some(value)).unwrap();
+            }
+            keep
+        };
+        let everything = with(&[(Key::Scope, "everything")]);
+        let hidden = with(&[(Key::Scope, "everything"), (Key::Commentaries, "keep"), (Key::SoundTracks, "first")]);
+        assert_ne!(everything, hidden);
+        assert!(read_whole(&everything, &hidden));
+        // The question for the first track is shown all the same.
+        assert!(!read_whole(&everything, &with(&[(Key::Scope, "everything"), (Key::FirstTrack, "quality")])));
     }
 
     #[test]

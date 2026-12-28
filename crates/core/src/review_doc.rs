@@ -2766,6 +2766,7 @@ mod tests {
             description_alignment: None,
             menu: Vec::new(),
             in_doubt: Vec::new(),
+            remembered_by: Vec::new(),
         };
         let subtitles = SubtitleDecision {
             kept: vec![kept_subtitle(9, 1224), kept_subtitle(33, 1410)],
@@ -2781,6 +2782,7 @@ mod tests {
             notes: vec![],
             reviews: vec![ReviewReason::SubtitleAmbiguous],
             in_doubt: Vec::new(),
+            remembered_by: Vec::new(),
         };
         let answers = crate::keep::Answers::before_choices(&Settings::default());
         let scanned = disc.title(SCAN_TITLE).unwrap();

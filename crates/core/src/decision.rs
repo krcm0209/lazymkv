@@ -27,7 +27,7 @@ use crate::remembered::{
 };
 use crate::review::{sorted_unique, Noted, ReviewReason};
 use crate::settings::{answers_of, configured_root, same_path, Settings};
-use crate::tracks::audio::{decide_audio, AudioDecision, AudioFacts};
+use crate::tracks::audio::{decide_audio, AudioDecision, AudioDrop, AudioFacts};
 use crate::tracks::layout::{layout, Layout};
 use crate::tracks::subtitle::{decide_subtitles, SubtitleDecision, SubtitleDrop, SubtitleFacts};
 use crate::tracks::SoundKind;
@@ -704,9 +704,10 @@ impl Made<'_> {
 /// named in a review, or when an entry of the user's in the earlier file applied to it. The list of titles is the
 /// user's when an answer names a title or the season, or when a title was asked about or named. Else a list that the
 /// plan took from the earlier file keeps that file's mark, or stays without one (KP3-E13). All else is by the rules.
-/// Two kinds of tracks have no entry, so that the same marks decide them again: a kept sound track with a `kind`,
-/// unless it is a commentary and the user's (KP3-R8), and a subtitle track that the rules left out for its kind
-/// (KP2-E16). Err, too, for a group with an open question.
+/// Some tracks have no entry, so that the same marks decide them again: a kept sound track with a `kind`, unless it is
+/// a commentary and the user's (KP3-R8), and, unless the user decided on it, a subtitle track left out for its kind
+/// (KP2-E16) and a sound track left out as not the first of its language or as a second copy (KP3-E16). Err, too, for
+/// a group with an open question.
 pub fn remember(
     fingerprint: &str,
     disc: &Disc,
@@ -806,7 +807,12 @@ pub fn remember(
             let signature = stream_signature(title, track.stream)?;
             stored.audio.push(AudioOverrideEntry { signature, action, by: made.by(user) });
         }
-        for (stream, _) in &decision.audio.dropped {
+        for (stream, why) in &decision.audio.dropped {
+            let user = audio_by_user(*stream);
+            // The same answers decide it again, and it comes back when the track before it goes (KP3-E16).
+            if made.keep.is_some() && !user && matches!(why, AudioDrop::NotFirst | AudioDrop::Duplicate { .. }) {
+                continue;
+            }
             // The owner's answer of this job comes first; a stream it does not name stays commentary when the earlier
             // file marked it so (T33-R12).
             let action = match (reviewed_audio.get(stream), earlier_audio.get(stream)) {
@@ -816,7 +822,7 @@ pub fn remember(
                 _ => AudioOverride::Drop,
             };
             let signature = stream_signature(title, *stream)?;
-            stored.audio.push(AudioOverrideEntry { signature, action, by: made.by(audio_by_user(*stream)) });
+            stored.audio.push(AudioOverrideEntry { signature, action, by: made.by(user) });
         }
         for track in &decision.subtitles.kept {
             // The word, not the role, so that the general answer for special subtitles still counts for a later rip
@@ -970,7 +976,6 @@ mod tests {
     use crate::robot::parse;
     use crate::settings::EditionStyle;
     use crate::testsupport::scan_text;
-    use crate::tracks::audio::AudioDrop;
     use crate::tracks::subtitle::{SubtitleCase, SubtitleDrop};
     use crate::tracks::SubtitleRole;
 
@@ -987,6 +992,7 @@ mod tests {
             description_alignment: None,
             menu: Vec::new(),
             in_doubt: Vec::new(),
+            remembered_by: Vec::new(),
         }
     }
 
@@ -1006,6 +1012,7 @@ mod tests {
             notes: Vec::new(),
             reviews: Vec::new(),
             in_doubt: Vec::new(),
+            remembered_by: Vec::new(),
         }
     }
 
@@ -4142,6 +4149,8 @@ mod tests {
             plan: Plan,
             /// The event times of its subtitle streams.
             events: BTreeMap<u32, Vec<f64>>,
+            /// The packet MD5 of its sound streams.
+            md5: BTreeMap<u32, String>,
         }
 
         impl Movie {
@@ -4155,7 +4164,18 @@ mod tests {
                 let disc = disc(&parse(&text)).unwrap();
                 let mut plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
                 plan.wanted = wanted_languages(Some(original));
-                Movie { disc, plan, events: BTreeMap::new() }
+                Movie { disc, plan, events: BTreeMap::new(), md5: BTreeMap::new() }
+            }
+
+            /// An English movie with this many English subtitle tracks from stream 2 on, which all hold one dialogue
+            /// with the same number of lines.
+            fn of_equal_subtitles(tracks: usize) -> Movie {
+                let mut streams = vec![ENG_PGS; tracks + 1];
+                streams[0] = ENG_AC3_6CH;
+                let mut movie = Movie::of("en", &streams);
+                let dialogue: Vec<f64> = (0..1000).map(|line| 10.0 + 6.0 * f64::from(line)).collect();
+                movie.events = (2..).take(tracks).map(|stream| (stream, dialogue.clone())).collect();
+                movie
             }
 
             /// The decision under `keep`, with what `earlier` gives under these answers, as `lazymkv-dev decide`
@@ -4170,6 +4190,7 @@ mod tests {
                 let library = LibraryFacts::default();
                 let mut input = inputs(&self.plan, &self.disc, 0, Some(&record), &library, &settings);
                 input.audio.remembered = matched.get(&0).map(|title| title.audio.as_slice());
+                input.audio.md5 = self.md5.clone();
                 input.subtitles.remembered = matched.get(&0).map(|title| title.subtitles.as_slice());
                 input.subtitles.events = self.events.clone();
                 input.overrides = Some(answers);
@@ -4541,6 +4562,173 @@ mod tests {
             let (_, file) = movie.first_rip(&ordinary, &subtitle(3, SubtitleOverride::Drop));
             assert_eq!(subtitles_of(&movie, &file), [(2, regular, RULES), (3, SubtitleOverride::Drop, USER)]);
             assert!(movie.decided(&ordinary, Some(&file), &correction).subtitles.kept.is_empty());
+        }
+
+        /// KP3-E14: the other track is left out for its kind and has no entry, which keeps no doubt open.
+        #[test]
+        fn an_approved_subtitle_track_is_not_asked_about_again() {
+            let nothing = Overrides::default();
+            let cases = [(2, "ordinary", 2), (2, "for_deaf", 3), (3, "ordinary", 2), (3, "for_deaf", 3)];
+            for (tracks, kind, kept) in cases {
+                let movie = Movie::of_equal_subtitles(tracks);
+                let keep = group(&[(Key::SubtitlesForDeaf, kind)]);
+                let first = movie.decided(&keep, None, &nothing);
+                assert_eq!(first.reviews, [ReviewReason::SubtitleAmbiguous], "{tracks} {kind}");
+                assert_eq!((kept_subtitle_streams(&first), &first.subtitles.in_doubt), (vec![kept], &vec![kept]));
+                let asked = format!("t00-00800 sub {kept}");
+                let file = movie.stored(&first, &nothing, &made(&keep, &[&asked], &[]));
+                let other_sound = group(&[(Key::SubtitlesForDeaf, kind), (Key::Commentaries, "keep")]);
+                for now in [&keep, &other_sound] {
+                    let next = movie.decided(now, Some(&file), &nothing);
+                    assert!(next.reviews.is_empty(), "{tracks} {kind}: {:?}", next.reviews);
+                    assert_eq!(kept_subtitle_streams(&next), [kept], "{tracks} {kind}");
+                    assert_eq!(next.subtitles.case, SubtitleCase::Alignment, "{tracks} {kind}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_doubt_stays_open_for_a_kept_track_that_nobody_decided_on() {
+            // One track too many, and the answers keep two of the three.
+            let movie = Movie::of_equal_subtitles(3);
+            let regular = SubtitleOverride::Keep { role: SubtitleRole::Regular };
+            let one = movie.decided(&todays_answers(), None, &subtitle(2, regular));
+            assert_eq!(kept_subtitle_streams(&one), [2, 3]);
+            assert_eq!((one.reviews, one.subtitles.in_doubt), (vec![ReviewReason::SubtitleAmbiguous], vec![3]));
+        }
+
+        /// KP3-E15: the rules write the default at the first place alone, so the file says that the user chose it.
+        #[test]
+        fn a_default_chosen_by_hand_before_the_choices_lasts() {
+            let movie = Movie::of("en", &[ENG_AC3_6CH, GER_AC3_6CH]);
+            let (today, nothing) = (todays_answers(), Overrides::default());
+            let answers = sound(2, keep_at(1, true));
+            let first = movie.decided(&today, None, &answers);
+            let before = Made { keep: None, ..made(&today, &[], &[]) };
+            let old = movie.stored(&first, &answers, &before);
+            assert_eq!(sound_of(&movie, &old), [(1, keep_at(0, false), None), (2, keep_at(1, true), None)]);
+            let german_first = [(1, None, false), (2, None, true)];
+            let changed = group(&[(Key::Commentaries, "keep")]);
+            assert_eq!(kept_sound(&movie.decided(&changed, Some(&old), &nothing)), german_first);
+            // Two rips under the same answers, each approved without a word of its own.
+            let mut file = old;
+            for _ in 0..2 {
+                let again = movie.decided(&today, Some(&file), &nothing);
+                assert_eq!(kept_sound(&again), german_first);
+                let approved = Made { earlier: Some(&file), ..made(&today, &["t00-00800 audio 2"], &[]) };
+                let next = movie.stored(&again, &nothing, &approved);
+                assert_eq!(sound_of(&movie, &next), [(1, keep_at(0, false), RULES), (2, keep_at(1, true), USER)]);
+                file = next;
+            }
+            assert_eq!(kept_sound(&movie.decided(&today, Some(&file), &nothing)), german_first);
+        }
+
+        /// KP3-E16: the same answers decide again on a track that is not the first of its language.
+        #[test]
+        fn a_second_track_comes_back_when_the_first_is_a_commentary() {
+            let movie = Movie::of("en", &[ENG_AC3_6CH, ENG_STEREO]);
+            let keep = group(&[(Key::SoundTracks, "first")]);
+            let nothing = Overrides::default();
+            let first = movie.decided(&keep, None, &nothing);
+            assert_eq!(first.audio.dropped, [(2, AudioDrop::NotFirst)]);
+            let file = movie.stored(&first, &nothing, &made(&keep, &["t00-00800 audio 1"], &[]));
+            assert_eq!(sound_of(&movie, &file), [(1, keep_at(0, false), USER)]);
+            let next = movie.decided(&keep, Some(&file), &nothing);
+            assert_eq!((&next.audio.dropped, next.audio.confidence), (&first.audio.dropped, 0.95));
+            assert!(next.reviews.is_empty(), "{:?}", next.reviews);
+            let corrected = movie.decided(&keep, Some(&file), &sound(1, AudioOverride::Commentary));
+            assert_eq!(kept_sound(&corrected), [(2, None, true)]);
+            // The user's own "drop" stays.
+            let named = movie.stored(&first, &nothing, &made(&keep, &[], &[("t00-00800 audio 2", "drop")]));
+            assert_eq!(sound_of(&movie, &named)[1], (2, AudioOverride::Drop, USER));
+        }
+
+        /// The same for a second copy of a track (D13).
+        #[test]
+        fn a_second_copy_comes_back_when_the_first_is_a_commentary() {
+            let mut movie = Movie::of("en", &[ENG_AC3_6CH, ENG_AC3_6CH]);
+            movie.md5 = [1, 2].map(|stream| (stream, "0f343b0931126a20f133d67c2b018a3b".to_string())).into();
+            let (keep, nothing) = (todays_answers(), Overrides::default());
+            let (first, file) = movie.first_rip(&keep, &nothing);
+            assert_eq!(first.audio.dropped, [(2, AudioDrop::Duplicate { of: 1 })]);
+            assert_eq!(sound_of(&movie, &file), [(1, keep_at(0, true), RULES)]);
+            let corrected = movie.decided(&keep, Some(&file), &sound(1, AudioOverride::Commentary));
+            assert_eq!(kept_sound(&corrected), [(2, None, true)]);
+            // A job from before the questions writes the entry it wrote.
+            let before = movie.stored(&first, &nothing, &Made { keep: None, ..made(&keep, &[], &[]) });
+            assert_eq!(sound_of(&movie, &before), [(1, keep_at(0, true), None), (2, AudioOverride::Drop, None)]);
+        }
+
+        #[test]
+        fn a_decision_says_who_made_the_remembered_one() {
+            let movie = Movie::of("en", &[ENG_AC3_6CH, ENG_STEREO, SPA_AC3_2CH, ENG_PGS, SPA_PGS]);
+            let (keep, nothing) = (todays_answers(), Overrides::default());
+            let (first, file) = movie.first_rip(&keep, &sound(2, AudioOverride::Drop));
+            let marks = |decision: &FileDecision| {
+                let written = serde_json::to_value(decision).unwrap();
+                let part = |name: &str| written[name].get("remembered_by").cloned();
+                (part("audio"), part("subtitles"))
+            };
+            assert_eq!(marks(&first), (None, None));
+            let next = movie.decided(&keep, Some(&file), &nothing);
+            let by_the_rules = Some(json!([[4, "rules"], [5, "rules"]]));
+            assert_eq!(marks(&next), (Some(json!([[1, "rules"], [2, "user"], [3, "rules"]])), by_the_rules.clone()));
+            // An answer of this job takes the place of the file's entry.
+            let answered = movie.decided(&keep, Some(&file), &sound(3, AudioOverride::Drop));
+            assert_eq!(marks(&answered), (Some(json!([[1, "rules"], [2, "user"]])), by_the_rules));
+            // An entry without a mark has none here, and the rules from before the choices write none.
+            let mut unmarked = file.clone();
+            unmarked.titles[0].audio.iter_mut().for_each(|entry| entry.by = None);
+            unmarked.titles[0].subtitles.iter_mut().for_each(|entry| entry.by = None);
+            assert_eq!(marks(&movie.decided(&keep, Some(&unmarked), &nothing)), (None, None));
+            let settings = settings();
+            let library = LibraryFacts::default();
+            let mut input = inputs(&movie.plan, &movie.disc, 0, None, &library, &settings);
+            input.audio.remembered = Some(&file.titles[0].audio);
+            input.subtitles.remembered = Some(&file.titles[0].subtitles);
+            let before = decide(&input).unwrap();
+            assert!(before.audio.dropped.contains(&(2, AudioDrop::Remembered)));
+            assert_eq!(marks(&before), (None, None));
+        }
+
+        /// KP3-E17: the word "default" of this job counts before the file's, whoever wrote that one.
+        #[test]
+        fn a_default_answered_now_counts_before_the_file_s() {
+            let movie = Movie::of("en", &[ENG_AC3_6CH, GER_AC3_6CH]);
+            let (keep, nothing) = (group(&[(Key::SoundLanguages, "eng,deu")]), Overrides::default());
+            let first = movie.decided(&keep, None, &nothing);
+            let german = sound(2, keep_at(1, true));
+            let german_first = [(1, None, false), (2, None, true)];
+            for (named, by) in [(&[][..], RULES), (&[("t00-00800 audio 1", "default")][..], USER)] {
+                let file = movie.stored(&first, &nothing, &made(&keep, &[], named));
+                assert_eq!(sound_of(&movie, &file), [(1, keep_at(0, true), by), (2, keep_at(1, false), RULES)]);
+                let next = movie.decided(&keep, Some(&file), &german);
+                assert_eq!(kept_sound(&next), german_first, "{by:?}");
+                let made = Made { earlier: Some(&file), ..made(&keep, &[], &[]) };
+                let file = movie.stored(&next, &german, &made);
+                assert_eq!(sound_of(&movie, &file), [(1, keep_at(0, false), by), (2, keep_at(1, true), USER)]);
+                assert_eq!(kept_sound(&movie.decided(&keep, Some(&file), &nothing)), german_first, "{by:?}");
+            }
+            // Of two answers of one job the first in the final order counts.
+            let audio = [sound(1, keep_at(0, true)).audio, german.audio.clone()].concat();
+            let both = Overrides { audio, ..nothing };
+            assert_eq!(kept_sound(&movie.decided(&keep, None, &both)), [(1, None, true), (2, None, false)]);
+        }
+
+        /// The rules from before the choices take the first one in the final order, wherever it comes from.
+        #[test]
+        fn before_the_choices_the_first_default_counts() {
+            let movie = Movie::of("en", &[ENG_AC3_6CH, GER_AC3_6CH]);
+            let keep = group(&[(Key::SoundLanguages, "eng,deu")]);
+            let (_, file) = movie.first_rip(&keep, &Overrides::default());
+            let (settings, library) = (settings(), LibraryFacts::default());
+            assert!(settings.answers().unwrap().before_choices);
+            let german = sound(2, keep_at(1, true));
+            let mut input = inputs(&movie.plan, &movie.disc, 0, None, &library, &settings);
+            input.overrides = Some(&german);
+            assert_eq!(kept_sound(&decide(&input).unwrap()), [(1, None, false), (2, None, true)]);
+            input.audio.remembered = Some(&file.titles[0].audio);
+            assert_eq!(kept_sound(&decide(&input).unwrap()), [(1, None, true), (2, None, false)]);
         }
     }
 }

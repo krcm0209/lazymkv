@@ -1088,7 +1088,8 @@ fn decision_section(inputs: &DecideInputs, plan: &PlanDoc, doc: &DecideDoc) -> R
 /// made over (`verify::rip_title`). The remembered title is the one `remembered::matched_titles` matches to `scanned`
 /// over the whole typed disc `typed`, as the plan matches it, and its entries are applied to `scanned`'s streams
 /// (`apply_audio`, `apply_subtitles`), since Remember counts a signature's position over the scan title; each stream
-/// so overridden that `title` holds then gets an entry with its signature over `title`'s streams, in stream order. The
+/// so overridden that `title` holds then gets an entry with its signature over `title`'s streams, in stream order, and
+/// with the mark that says who made it (`remembered::By`; `remembered::audio_marks`, `remembered::subtitle_marks`). The
 /// eng selection narrows a title by flags a signature does not hold (reconcile's 256 and 1|2|4 on audio), so a
 /// position counted over the scan title can name another stream of the narrowed one; `Selection::All` drops only 3D
 /// video, so there the entries apply to the streams the matched title's own entries name. The overrides apply per
@@ -1113,16 +1114,20 @@ fn remembered_overrides(
     };
     let audio = remembered::apply_audio(&found.audio, &scanned.streams);
     let subtitles = remembered::apply_subtitles(&found.subtitles, &scanned.streams);
+    let audio_marks = remembered::audio_marks(&found.audio, &scanned.streams);
+    let subtitle_marks = remembered::subtitle_marks(&found.subtitles, &scanned.streams);
     let mut audio_entries = Vec::new();
     let mut subtitle_entries = Vec::new();
     for (at, stream) in title.streams.iter().enumerate() {
         if let Some(action) = audio.get(&stream.number) {
             let signature = remembered::signature(&title.streams, at);
-            audio_entries.push(remembered::AudioOverrideEntry { signature, action: (*action).clone(), by: None });
+            let by = audio_marks.get(&stream.number).copied();
+            audio_entries.push(remembered::AudioOverrideEntry { signature, action: (*action).clone(), by });
         }
         if let Some(action) = subtitles.get(&stream.number) {
             let signature = remembered::signature(&title.streams, at);
-            subtitle_entries.push(remembered::SubtitleOverrideEntry { signature, action: (*action).clone(), by: None });
+            let by = subtitle_marks.get(&stream.number).copied();
+            subtitle_entries.push(remembered::SubtitleOverrideEntry { signature, action: (*action).clone(), by });
         }
     }
     (Some(audio_entries), Some(subtitle_entries), false)
@@ -3578,6 +3583,40 @@ SINFO:0,4,6,0,"PGS"
         write(&root.join("settings.json"), json!({"keep": keep}).to_string());
         let changed = PlanOptions { settings: Some("settings.json".into()), ..old };
         assert_eq!(streams(&decided(&changed).1), (vec![1, 2], vec![4]));
+    }
+
+    /// Part 9.1 of the what-to-keep design: the mark of a remembered entry is in the decision, so that the review can
+    /// tell the user's "drop" from one that only the rules wrote.
+    #[test]
+    fn a_remembered_mark_goes_on_to_the_decision() {
+        let tmp = Scratch::new("remembered-marks");
+        let root = tmp.0.clone();
+        disc_german(&root);
+        let keep = todays_answers();
+        write(&root.join("settings.json"), json!({"keep": keep}).to_string());
+        let ctx = Ctx::for_test(&root);
+        let rec = resolve_recording(&ctx, None, "recs/german").unwrap();
+        let options = PlanOptions { settings: Some("settings.json".into()), ..PlanOptions::default() };
+        let doc = decide_doc(&read_decide_inputs(&ctx, &rec, "all-tracks", None, None, &options).unwrap());
+        let PlanEntry::Results(plan) = &doc.plan else {
+            panic!("the plan was skipped: {:?}", doc.plan);
+        };
+        let answers = remembered::Overrides {
+            identity: Some(TmdbIdentity { kind: TmdbKind::Movie, id: 4242 }),
+            audio: vec![remembered::AudioTrackOverride { title: 0, stream: 2, action: AudioOverride::Drop }],
+            ..remembered::Overrides::default()
+        };
+        let typed = disc::disc(&parse(&fs::read_to_string(root.join("recs/german/scan.txt")).unwrap())).unwrap();
+        let first = results_of(&doc.decision).decision.clone();
+        let made = Made { keep: Some(&keep), ..Made::default() };
+        let file = remember("0123456789ABCDEF0123456789ABCDEF", &typed, &plan.plan, &[first], &answers, &made).unwrap();
+        write(&root.join("remembered.json"), serde_json::to_string(&file).unwrap());
+
+        let options = PlanOptions { remembered: Some("remembered.json".into()), ..options };
+        let doc = decide_doc(&read_decide_inputs(&ctx, &rec, "all-tracks", None, None, &options).unwrap());
+        let next = serde_json::to_value(&results_of(&doc.decision).decision).unwrap();
+        assert_eq!(next["audio"]["remembered_by"], json!([[1, "rules"], [2, "user"]]));
+        assert_eq!(next["subtitles"]["remembered_by"], json!([[3, "rules"], [4, "rules"]]));
     }
 
     /// Whether any track of `decision` was decided by a remembered answer.

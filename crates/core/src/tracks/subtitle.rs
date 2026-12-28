@@ -430,7 +430,7 @@ mod roles {
     use crate::keep::{Answers, DeafSubtitles, Key, Languages, SubtitleLanguages};
     use crate::lang::{is_no_language, Wanted};
     use crate::lookup::{DescriptionKind, REMEMBERED_CONFIDENCE};
-    use crate::remembered::{apply_subtitles, SubtitleOverride};
+    use crate::remembered::{apply_subtitles, subtitle_marks, By, SubtitleOverride};
     use crate::review::{Note, Noted, ReviewReason};
     use crate::settings::Settings;
     use crate::subtitle::text::{Decision, Role, COMMENTARY_NOTE};
@@ -596,6 +596,10 @@ mod roles {
         /// Empty, and not written, without that reason and in the rules from before the choices.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub in_doubt: Vec<u32>,
+        /// Who made the remembered decision that was applied to a track, as `AudioDecision.remembered_by` says it for
+        /// sound.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub remembered_by: Vec<(u32, By)>,
     }
 
     /// Whether a verdict of the text rule carries a review of its own, as `text::before_yes` reads one: present and not
@@ -1172,7 +1176,8 @@ mod roles {
     /// a language when English is chosen, and says what each one is. After its text comparison `by_marks` says the same
     /// of the tracks in the other chosen languages, `by_answers` decides which of all these tracks stay, and the
     /// overrides come last, for a track in any language (`by_override`). A doubt of 8.7 raises subtitle_ambiguous only
-    /// when the answers keep some of the kinds in doubt and leave out others (`treated_alike`);
+    /// when the answers keep some of the kinds in doubt and leave out others (`treated_alike`), and not when the
+    /// overrides settle it: when at least one of its tracks has one and no kept track of it is without (KP3-E14).
     /// `Answers::before_choices` always raises it, and changes nothing of the above. The case and the confidence speak
     /// of the judged tracks alone. The settings hold the limits of the timing.
     pub fn decide_subtitles(
@@ -1529,34 +1534,14 @@ mod roles {
             notes.push(Noted { note: Note::SubtitleTextUnread, stream: Some(stream), detail: unread_detail(stream, reason) });
         }
 
-        // A doubt is asked about when some answer to it changes what is kept (the what-to-keep design, part 9.3); the
-        // rules from before the choices always ask.
-        doubts.retain(|(kinds, _)| answers.before_choices || !treated_alike(kinds, answers));
-        let asked = !doubts.is_empty();
-
-        // The confidence table: a review first; then nothing left to count (no English stream at all, or flags
-        // decided); then every counted stream kept by its flag or its description, or dropped by its description; then
-        // the number of full tracks.
-        let case = if asked {
-            SubtitleCase::Ambiguous
-        } else if present.is_empty() {
-            if judged.is_empty() {
-                SubtitleCase::NoEnglish
-            } else {
-                SubtitleCase::FlagsOrDescriptions
-            }
-        } else if present.iter().all(|stream| {
+        // For the confidence table, before the answers leave out a kind: whether every counted stream is kept by its
+        // flag or its description, or dropped by its description.
+        let by_flags_or_descriptions = present.iter().all(|stream| {
             commentary.contains(stream)
                 || kept.iter().any(|kept_track| {
                     kept_track.stream == *stream && matches!(kept_track.decided_by.as_str(), BY_FLAG | BY_DESCRIPTION)
                 })
-        }) {
-            SubtitleCase::FlagsOrDescriptions
-        } else if full.len() >= 2 {
-            SubtitleCase::Alignment
-        } else {
-            SubtitleCase::OneFull
-        };
+        });
 
         by_marks(&tracks, &marked, &mut kept, &mut dropped, &mut unconfirmed);
         by_answers(&tracks, answers, &unconfirmed, &mut kept, &mut dropped, &mut notes);
@@ -1582,15 +1567,42 @@ mod roles {
                 }
             }
         }
+
+        // A doubt is asked about when some answer to it changes what is kept (the what-to-keep design, part 9.3), and
+        // when the overrides do not settle it. A track that the answers leave out for its kind has no override in the
+        // next rip (KP2-E16), so it keeps no doubt open (KP3-E14). The rules from before the choices always ask.
+        let is_open = |stream: &u32| {
+            !overrides.contains_key(stream) && kept.iter().any(|kept_track| kept_track.stream == *stream)
+        };
+        let is_settled = |streams: &[u32]| {
+            streams.iter().any(|stream| overrides.contains_key(stream)) && !streams.iter().any(is_open)
+        };
+        doubts.retain(|(kinds, streams)| {
+            answers.before_choices || !(treated_alike(kinds, answers) || is_settled(streams))
+        });
+        let asked = !doubts.is_empty();
+
+        // The confidence table: a review first; then nothing left to count (no English stream at all, or flags
+        // decided); then every counted stream decided by its flag or its description; then the number of full tracks.
+        let case = if asked {
+            SubtitleCase::Ambiguous
+        } else if present.is_empty() {
+            if judged.is_empty() {
+                SubtitleCase::NoEnglish
+            } else {
+                SubtitleCase::FlagsOrDescriptions
+            }
+        } else if by_flags_or_descriptions {
+            SubtitleCase::FlagsOrDescriptions
+        } else if full.len() >= 2 {
+            SubtitleCase::Alignment
+        } else {
+            SubtitleCase::OneFull
+        };
         let reviews = if asked && !covered { vec![ReviewReason::SubtitleAmbiguous] } else { Vec::new() };
         // What is asked about: the kept tracks of those doubts, but not one the user has settled.
         let doubted: BTreeSet<u32> = doubts.into_iter().flat_map(|(_, streams)| streams).collect();
-        let is_asked = |stream: &u32| {
-            !answers.before_choices
-                && !overrides.contains_key(stream)
-                && kept.iter().any(|kept_track| kept_track.stream == *stream)
-        };
-        let in_doubt = doubted.into_iter().filter(is_asked).collect();
+        let in_doubt = doubted.into_iter().filter(|stream| !answers.before_choices && is_open(stream)).collect();
         let value = if covered { REMEMBERED_CONFIDENCE } else { confidence(case) };
 
         kept.sort_by_key(|kept_track| (place_of(title, &tracks.languages, kept_track), kept_track.stream));
@@ -1609,6 +1621,7 @@ mod roles {
             notes,
             reviews,
             in_doubt,
+            remembered_by: marks_of(title, facts, answers, overrides),
         }
     }
 
@@ -1664,6 +1677,18 @@ mod roles {
             }
         }
         out
+    }
+
+    /// The marks of the remembered entries that count, by stream (`SubtitleDecision.remembered_by`).
+    fn marks_of(
+        title: &Title,
+        facts: &SubtitleFacts<'_>,
+        answers: &Answers,
+        overrides: &BTreeMap<u32, (SubtitleOverride, &'static str)>,
+    ) -> Vec<(u32, By)> {
+        let entries = facts.remembered.filter(|_| !answers.before_choices).unwrap_or_default();
+        let counts = |stream: &u32| matches!(overrides.get(stream), Some((_, BY_REMEMBERED)));
+        subtitle_marks(entries, &title.streams).into_iter().filter(|(stream, _)| counts(stream)).collect()
     }
 
     /// What an override makes of a track: the role it stays in, or why it is left out. "Keep" and "drop" count as they
