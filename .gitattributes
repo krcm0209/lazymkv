@@ -17,3 +17,5 @@ Cargo.lock text eol=lf
 Cargo.toml text eol=lf
 rust-toolchain.toml text eol=lf
 .cargo/config.toml text eol=lf
+# The desktop app's fonts and licence texts are byte copies, and its README gives their hashes.
+crates/ui/assets/** -text

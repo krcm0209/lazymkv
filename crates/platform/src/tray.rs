@@ -363,15 +363,24 @@ mod tests {
         (header == 40 && height == 2 * width && bits && picture.len() == length as usize).then_some(width)
     }
 
-    /// The desktop app's own pictures: each file holds every size Windows asks for, and `pick_icon` finds it.
+    /// The desktop app's own pictures: each file holds every size Windows asks for, and `pick_icon` finds it. Below 256
+    /// each is a bitmap, and the four states differ in the smallest.
     #[test]
     fn every_icon_of_the_desktop_app_has_each_size() {
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/assets/icons");
+        let mut smallest = Vec::new();
         for name in ["ready", "working", "needs-you", "cannot-work", "app"] {
             let file = std::fs::read(folder.join(format!("{name}.ico"))).unwrap_or_else(|e| panic!("{name}.ico: {e}"));
             for size in [16, 20, 24, 32, 48, 256] {
                 let picture = pick_icon(&file, size).unwrap_or_else(|| panic!("{name}.ico: nothing for {size}"));
                 assert_eq!(own_width(picture), Some(size), "{name}.ico at {size}");
+                let png = picture.starts_with(b"\x89PNG\r\n\x1a\n");
+                assert!(size == 256 || !png, "{name}.ico at {size} is a PNG");
+            }
+            if name != "app" {
+                let picture = pick_icon(&file, 16).expect("found above").to_vec();
+                assert!(!smallest.contains(&picture), "{name}.ico at 16 is another state's picture");
+                smallest.push(picture);
             }
         }
     }
