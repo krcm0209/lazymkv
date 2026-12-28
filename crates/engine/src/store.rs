@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
+use lazymkv_core::job::State;
 use lazymkv_core::plan::tv::SeasonSession;
 use lazymkv_core::record::{
     check_format, DrivesFile, JobRecord, Transition, DRIVES_FORMAT, JOB_FORMAT, REMEMBERED_FORMAT, SESSION_FORMAT,
@@ -76,6 +77,15 @@ pub(crate) enum PersistFault {
 /// Def: PR #6 review (V1). Use: testkit, owner.rs.
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) type PersistFaults = Arc<dyn Fn(&JobRecord, &Transition) -> Option<PersistFault> + Send + Sync>;
+
+/// A job `Store::load_jobs` could not load. Def: LF-T8. Use: owner.rs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RefusedJob {
+    /// The job folder's name, which is the job's ID; None when the jobs folder itself could not be read.
+    pub id: Option<String>,
+    /// "<path>: <reason>".
+    pub reason: String,
+}
 
 /// What `Store::sessions` read (phase 4 design, part 7.3; T42-R11). Def: phase 4 pull request 2, Task 7.
 #[derive(Debug, Default, PartialEq)]
@@ -160,16 +170,16 @@ impl Store {
     }
 
     /// Every `<data>/jobs/*/state.json` in folder-name order (design parts 7.3, 7.4). Each is read as a Value, passed
-    /// through `check_format(JOB_FORMAT)` and then into JobRecord. An Err is "<state.json path>: <reason>". A folder
-    /// with no state.json is skipped, and an absent jobs folder gives none. Each record holds `titles` by key and
-    /// `notes` by note, the order state.json's writer uses (RP23), so a loaded record equals the one its own state.json
-    /// reads back as after the next `persist`. Def: T21. Use: T22, T23, T25, T26.
-    pub(crate) fn load_jobs(&self) -> Vec<Result<JobRecord, String>> {
+    /// through `check_format(JOB_FORMAT)` and then into JobRecord. An Err holds the folder's name and "<state.json
+    /// path>: <reason>". A folder with no state.json is skipped, and an absent jobs folder gives none. Each record
+    /// holds `titles` by key and `notes` by note, the order state.json's writer uses (RP23), so a loaded record equals
+    /// the one its own state.json reads back as after the next `persist`. Def: T21. Use: T22, T23, T25, T26.
+    pub(crate) fn load_jobs(&self) -> Vec<Result<JobRecord, RefusedJob>> {
         let jobs = self.data.join(JOBS_DIR);
         let entries = match fs::read_dir(&jobs) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
-            Err(error) => return vec![Err(at(&jobs, error))],
+            Err(error) => return vec![Err(RefusedJob { id: None, reason: at(&jobs, error) })],
         };
         let mut folders: Vec<PathBuf> =
             entries.filter_map(|entry| entry.ok()).map(|entry| entry.path()).filter(|path| path.is_dir()).collect();
@@ -178,10 +188,15 @@ impl Store {
             .into_iter()
             .filter_map(|folder| {
                 let path = folder.join(STATE_FILE);
+                let refused = |reason: String| {
+                    RefusedJob { id: folder.file_name().map(|name| name.to_string_lossy().into_owned()), reason }
+                };
                 match read_checked::<JobRecord>(&path, JOB_FORMAT) {
                     Ok(None) => None,
-                    Ok(Some((record, _))) => Some(in_written_order(&record).map_err(|error| at(&path, error))),
-                    Err(error) => Some(Err(error)),
+                    Ok(Some((record, _))) => {
+                        Some(in_written_order(&record).map_err(|error| refused(at(&path, error))))
+                    }
+                    Err(error) => Some(Err(refused(error))),
                 }
             })
             .collect()
@@ -232,6 +247,22 @@ impl Store {
         let _writing = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let state = self.job_dir(&record.id).join(STATE_FILE);
         replace_state(&state, &pretty(record).map_err(|error| located(&state, error))?)
+    }
+
+    /// The job's state in state.json and the lines of its transitions.jsonl, read under the `writing` lock, so a job
+    /// that moves on meanwhile cannot leave the two apart. A last line without its newline, which a crash tore, is
+    /// dropped. None when either file cannot be read or a line does not parse. Def: LF-T8. Use: score.rs.
+    pub(crate) fn history(&self, id: &str) -> Option<(State, Vec<Transition>)> {
+        let _writing = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let dir = self.job_dir(id);
+        let (record, _) = read_checked::<JobRecord>(&dir.join(STATE_FILE), JOB_FORMAT).ok()??;
+        let bytes = fs::read(dir.join(TRANSITIONS_FILE)).ok()?;
+        let lines = bytes
+            .split_inclusive(|&byte| byte == b'\n')
+            .filter(|line| line.ends_with(b"\n"))
+            .map(|line| serde_json::from_slice(line).ok())
+            .collect::<Option<Vec<Transition>>>()?;
+        Some((record.state, lines))
     }
 
     /// `<data>/drives.json` through `check_format(DRIVES_FORMAT)` (design part 7.4). An Err is "<path>: <reason>". An
@@ -969,6 +1000,25 @@ mod tests {
         assert_eq!(fs::read(dir.join("state.json")).unwrap(), br#"{"format": "lazymkv job v2"}"#);
     }
 
+    /// LF-R16: the state and the lines as one; a last line a crash tore is dropped, any other bad line gives nothing.
+    #[test]
+    fn history_reads_the_state_and_the_whole_lines() {
+        let tmp = Temp::new("history");
+        let store = store_in(&tmp.0);
+        assert_eq!(store.history("abc-1"), None, "no job");
+        store.persist(&record(State::Detected, 7), &first()).unwrap();
+        let expected = Some((State::Detected, vec![first()]));
+        assert_eq!(store.history("abc-1"), expected);
+        let path = store.job_dir("abc-1").join("transitions.jsonl");
+        let whole = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("{whole}{{\"time_unix\":8,")).unwrap();
+        assert_eq!(store.history("abc-1"), expected, "a torn last line");
+        fs::write(&path, format!("{{\"time_unix\":8,\n{whole}")).unwrap();
+        assert_eq!(store.history("abc-1"), None, "a line that does not parse");
+        fs::remove_file(&path).unwrap();
+        assert_eq!(store.history("abc-1"), None, "no transitions.jsonl");
+    }
+
     /// RP-8: a crash in the middle of an append leaves the last line without its newline; the next append ends it
     /// first, so every line still parses.
     #[test]
@@ -1024,10 +1074,12 @@ mod tests {
         fs::write(tmp.0.join("jobs/abc-3/meta.json"), "{}").unwrap();
         let loaded = store.load_jobs();
         assert_eq!(loaded.len(), 2, "{loaded:?}");
-        let first_error = loaded[0].clone().unwrap_err();
+        let ids: Vec<Option<String>> = loaded.iter().map(|job| job.clone().unwrap_err().id).collect();
+        assert_eq!(ids, [Some("abc-1".to_string()), Some("abc-2".to_string())]);
+        let first_error = loaded[0].clone().unwrap_err().reason;
         assert!(first_error.contains("abc-1") && first_error.contains("lazymkv job v2"), "{first_error}");
         assert!(first_error.contains("lazymkv job v1"), "{first_error}");
-        assert!(loaded[1].clone().unwrap_err().contains("abc-2"), "{loaded:?}");
+        assert!(loaded[1].clone().unwrap_err().reason.contains("abc-2"), "{loaded:?}");
         let error = store.persist(&record(State::Detected, 9), &first()).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert_eq!(fs::read_to_string(tmp.0.join("jobs/abc-1/state.json")).unwrap(), refused);
