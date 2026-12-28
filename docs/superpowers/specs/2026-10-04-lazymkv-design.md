@@ -99,7 +99,8 @@ When the owner chooses Quit in the tray menu, the UI tells the engine and exits;
 | `engine` | Job orchestration, persistence, IPC server; the engine executable | all of the above, and `dev`'s library for the decision document (R-B1) |
 | `ctl` | `lazymkvctl` | `core` types, `platform`'s IPC client, `dev`'s library for a recording folder it is given (P23), `ocr`'s embedded models (ARCH-17) |
 | `dev` | `lazymkv-dev`: the developer and tuning commands over recordings, decision D16's first form (`retune`, `decide`, `labels`, the readers ported from phase 0's Python, `golden`). It owns the I/O `core` leaves out: reading recordings and the evidence clone, running `ffprobe` and `ffmpeg`, writing files. Phase 2 folds `plan`, `decide` and `retune` into `lazymkvctl`, which calls this crate's library; `lazymkv-dev` keeps the same commands | `core`, `ocr` (for `ocr-trial`) |
-| `ui` | GPUI Kit application | `core` types, IPC client |
+| `app-model` | What the desktop app decides and says, without a window: what a start does, what follows from each event, colors and their contrast, sizes, every sentence of the app, its log. No GPUI and no Windows call, so it is tested on every OS | `core`, `platform` |
+| `ui` | `lazymkv.exe`, the GPUI Kit application: it draws, and carries out what `app-model` decides. It is a workspace of its own with its own `Cargo.lock`, so the root's holds no GPUI crate and no `--workspace` command builds it; CI builds it in a job of its own, `app.yml` (the desktop app's design, part 4; `docs/phase5/app-shell.md`) | `app-model`, `platform`, GPUI Kit |
 
 `core` has no I/O. Everything in it is tested against recorded inputs and runs on any OS.
 
@@ -113,7 +114,8 @@ Each has a Windows implementation in the first version:
 - `KeepAwake`: prevent system sleep while any job is active.
 - `ShareConnector`: reach a network path with the engine's own session access first and, only when that access is denied, connect deviceless with lazymkv's stored credential (P7); never map a drive letter; report reachability and free space.
 - `SecretStore`: Windows Credential Manager.
-- `Autostart`: create and remove the Task Scheduler task.
+- `Tray`: the icon beside the clock with its tooltip and its menu, and Windows messages without buttons. Windows: `Shell_NotifyIconW`, with a hidden window on a thread of its own; the icon comes back when Explorer restarts.
+- `Autostart`: make, remove and start the two tasks in Task Scheduler, `lazymkv\engine` (30 seconds after sign-in) and `lazymkv\app` (only when asked), and only for programs that no ordinary program can change. Windows: they are made through Task Scheduler's own programming interface, and looked up, started and removed with `schtasks.exe` (SH-E18, SH-E23, `docs/phase5/app-shell.md`). The installer will be the first to use them; until then the development script of 4.1 stays.
 - `IpcTransport`: the named pipe `\\.\pipe\lazymkv`, open only to elevated processes of the owner's account on the same machine (P6, ARCH-16).
 
 ### 4.4 External programs
@@ -145,7 +147,7 @@ Newline-delimited JSON over the pipe. Every message is `{ "v": 1, "type": ..., "
 
 ### 4.6 Version pins
 
-`gpui-kit =0.7.0`, `gpui-pre =0.3.7`, `gpui-tray =0.1.4`, with `Cargo.lock` committed. GPUI Kit pins weekly snapshots of Zed's GPUI and ships breaking releases often, so upgrades are deliberate and never automatic. Beyond these, `ocrs =0.14.0`, `rten =0.28.0` and `windows-sys` are pinned exactly; every other crate takes a caret requirement, and CI builds and tests with `--locked` (ARCH-13). Bundled tools, their sources and the ocrs models are pinned by URL and SHA-256 in a manifest in the repository; the shipped `ffmpeg.exe` and `ffprobe.exe` are pinned by SHA-256 after the reference run on the target machine.
+`gpui-kit =1.1.0` without its styled layer, and through its own exact pin `gpui =0.3.0`. The app also pins `async-channel =2.5.0` and `embed-resource =3.0.11`. Both lock files are committed: the root's `Cargo.lock` and the app's `crates/ui/Cargo.lock`. A test holds our own crates to the same versions in both. GPUI Kit ships breaking releases often, so upgrades are deliberate and never automatic. Beyond these, `ocrs =0.14.0`, `rten =0.28.0` and `windows-sys` are pinned exactly; every other crate takes a caret requirement, and CI builds and tests with `--locked` (ARCH-13). Bundled tools, their sources and the ocrs models are pinned by URL and SHA-256 in a manifest in the repository; the shipped `ffmpeg.exe` and `ffprobe.exe` are pinned by SHA-256 after the reference run on the target machine.
 
 ## 5. Identifiers and paths
 
@@ -333,7 +335,7 @@ First applicable rule:
    7. Otherwise the rivals are largely different content: 0.60, review reason `multiple_features`.
 4. **Runtime sanity.** Once TMDb is known, a feature chosen by rule 3 whose duration is more than 10% from the TMDb runtime drops to 0.60 with `title_ambiguous`.
 
-   Planned: a film whose every planned title is under 75% of the TMDb runtime is held, whichever rule chose the title (PU-1, phase 4b).
+   A film that is far too short is held (PU-1, phase 4b): when every title filed as the film runs under 75% of the TMDb runtime, whichever rule chose it, the job is held with `film_too_short`. The title confidence is not changed. The check runs at the Decide step (6.4 step 11), so it also sees a runtime that arrives after the plan, and a film or titles the owner names in review. A film filed from a remembered decision is not checked again, unless the job's own answers name a film or titles.
 
 Duration alone never decides between rivals: decoy playlists can match the real one in duration and size.
 
@@ -341,13 +343,13 @@ Duration alone never decides between rivals: decoy playlists can match the real 
 
 - *Variants of a cut.* "The most wanted languages" are the sound languages the user chose, also under rule 1. The `_Narrative` variant takes its cut's place when sound for blind viewers is kept and the variant has every track of the plain one.
 - *Shorter versions, rule 3.3.* On a Blu-ray or UHD, a kept group more than 10% shorter than the longest is another version of the film when it plays at least two different clips and at least a quarter of them are in the longest title too (KP2-R1). A single clip that the longest title plays too is a part of the film. Every other such title counts as an extra. More such versions than `direct_candidates_max` (4 where that is 0) are decoys: none is planned (KP2-R2).
-- *Which version.* "The longest" or "the cinema version" leaves the others out, but only between versions that rule 1 or 2 names, and only when TheDiscDB's main movies, if it lists several, are versions of one film: each item title holds the film's title, and what stands before it and right behind it is nothing or names an edition (KP2-R10, KP2-E17). Otherwise lazymkv asks. This is settled after the film is identified, and the checks of the running time count the versions left out too (KP2-R7).
+- *Which version.* "The longest" or "the cinema version" leaves the others out, but only between versions that rule 1 or 2 names, and only when TheDiscDB's main movies, if it lists several, are versions of one film: each item title holds the film's title, and what stands before it and right behind it is nothing or names an edition (KP2-R10, KP2-E17). Otherwise lazymkv asks. This is settled after the film is identified, and the checks of the running time count the versions left out too (KP2-R7). `film_too_short` (rule 4) does not count them yet, and must before these answers reach the engine, which still plans by the rules from before the choices.
 
 The note `title_left_out` names a version that the answer leaves out, a part of the film, a variant that has chosen sound the ripped one lacks, and, with every version wanted, a long title that does not look like one. It never holds a job. Shorter versions are looked for only where rule 3 plans the film.
 
 ### 8.4 Cuts
 
-Each genuine cut is planned and filed as an edition (D2; with other answers only the version the user wants, 8.3). Edition names come from TheDiscDB's title for the item, else from the label table in 8.3, else from the owner in review (on a disc TheDiscDB knows, a labelled cut it does not list as a main movie gets no name from the label table: the owner names it, 8.3 rule 1, ruling OR5). They are sanitised like titles and capped at 32 characters.
+Each genuine cut is planned and filed as an edition (D2; with other answers only the version the user wants, 8.3). Edition names come from TheDiscDB's title for the item, else from the label table in 8.3, else from the owner in review (on a disc TheDiscDB knows, a labelled cut it does not list as a main movie gets no name from the label table: the owner names it, 8.3 rule 1, ruling OR5). They are sanitised like titles and capped at 32 characters. A title in TheDiscDB that differs from the film's own title only in punctuation or spaces names no edition (PU-1, phase 4b).
 
 Edition naming is decided per film, not per job, so that copies filed from different discs group correctly:
 
@@ -455,6 +457,7 @@ A job files automatically only if it has no review reason and all three confiden
 |---|---|
 | `identity_unknown`, `identity_ambiguous` | 8.1 |
 | `title_ambiguous`, `multiple_features`, `unnamed_cut` | 8.3; `title_ambiguous` also 8.2, a film that only a TMDb match made a film |
+| `film_too_short` | 8.3 rule 4 |
 | `tv_unmapped`, `episode_unlisted` | 8.5 |
 | `original_language_missing`, `no_wanted_audio` | 8.6 |
 | `audio_reference_unclear` | 8.6 (the content rule's veto, D21; since 2026-11-24 also the menu against the programme reference, and kept through a menu drop: "Content") |
@@ -657,6 +660,10 @@ Every external process runs under `ProcessGuard`. Only one `makemkvcon` runs at 
 ## 11. Review queue
 
 A held job keeps, in its job folder and staging: the rip or disc copy, the scan output, navigation-file copies, database answers (a TMDb copy older than six months is deleted and fetched again when needed, 8.1), the plan with reasons and confidences, probe output and subtitle evidence.
+
+The sheet says how short a film is that is held with `film_too_short` (8.3 rule 4): "This disc holds 1 h 46 min of a film that runs 2 h 59 min. It may be one of two discs." When a title of the scan that is not filed as the film is at or over the 75% mark, the sheet says in its place: "The title filed as the film runs 22 min, and the film runs 2 h 10 min. Another title on this disc is long enough to be the film." Decoy and duplicate playlists count there like any other title; what 8.2's candidate filter takes out, such as a menu loop, does not. For the job's own film the sentence stands at the titles, with "Approving files it as it stands." when nothing else keeps it from filing. When none of those longer titles was ripped, and the film rules (8.3) would choose one, as on a disc planned as TV and answered as a film, the sheet also says to discard the job and remember the film (Z4-35), and the guided review offers that as `r`. For another film the owner names in review the first sentence stands beside that answer, before the owner approves; it is left out when a title long enough to be a film was not ripped, and when any title of the scan is long enough to be that film. It is not shown on a job held after its whole-disc copy, nor on a filed job; there the hold itself tells the owner. An approval that names another film does not approve that film's length: when the disc is far too short for it, the job is held once more, and an approval that names no other film then files it. The same holds when a filed job is given another film (Re-finalise). The job's own film named again is not held again (PU-1, phase 4b).
+
+A wrong film found for the disc is a likely cause of that hold, but the reason is about the titles, so the guided review does not ask which film it is. Before its first question it says once how to be asked: "If this disc holds another film, press Ctrl+C and run: lazymkvctl review JOB --all" (PU-1, phase 4b).
 
 Actions, reached through `lazymkvctl review`, which prints a job's review document and asks its open points, beside `approve`, `discard` and the other commands of the phase 3 design's part 11 (phase 3 design, Y2). On the sheet Enter takes what a line shows: where a line shows a proposal (8.4), a suggestion (8.5) or the default show (Z4-7), that is what Enter gives, and `lazymkvctl` sends it as an explicit answer; on any other line Enter keeps the item as it stands (phase 4 design, Z4-13, which amends the phase 3 design's part 6.3).
 
@@ -871,7 +878,7 @@ Made after lazymkv was compared feature by feature with Engram (section 20), and
 
 **Phase 4b: guards against filing wrongly without a question**
 
-- **PU-1. A film that is far too short is held** (8.1, 8.3 rule 4, 8.4, 8.8, 11). When every planned title of a film is under 75% of TMDb's running time, the job is held, also when TheDiscDB or a label named the title; rule 4 looks today only at titles that rule 3 chose. The sheet says: "This disc holds 1 h 46 min of a film that runs 2 h 59 min. It may be one of two discs." The check runs again when TMDb's answer arrives after the plan, and when the owner names the film in review, where the sentence stands beside the answer (this amends T34-R7). In the same pull request, TheDiscDB's name for a title is no longer taken as a cut's name when it differs from the film's own title only in punctuation. Study count: the rule holds 47 of 3,682 listed film discs, among them all 34 known halves of films split over two discs, and about two of the 47 needlessly. Joining the halves is not planned.
+- **PU-1. A film that is far too short is held** (8.1, 8.3 rule 4, 8.4, 8.8, 11). When every planned title of a film is under 75% of TMDb's running time, the job is held, also when TheDiscDB or a label named the title; until then rule 4 looked only at titles that rule 3 chose. The sheet says: "This disc holds 1 h 46 min of a film that runs 2 h 59 min. It may be one of two discs." The check runs again when TMDb's answer arrives after the plan, and when the owner names the film in review, where the sentence stands beside the answer (this amends T34-R7). In the same pull request, TheDiscDB's name for a title is no longer taken as a cut's name when it differs from the film's own title only in punctuation. Study count: the rule holds 47 of 3,682 listed film discs, among them all 34 known halves of films split over two discs, and about two of the 47 needlessly. Joining the halves is not planned. Both parts are built (8.3 rule 4, 8.4, 11).
 - **PU-2. A listed episode's number is checked against its name and length** (8.5, Z4-6). A disc that TheDiscDB maps still files by itself, unless the episode's name there is the name of another episode in TMDb's season. Then the job is held with the fitting number proposed. Why: the Firefly DVD in `corpus/thediscdb/` lists "Serenity" (1 h 26 min) as season 1 episode 1, a number that TMDb gives to "The Train Job", and lazymkv would file it so (read in the code, not run). A length holds a job by itself only when it is far outside 8.5's 15% mark, and only if the count shows that this is rarely wrong: two right titles were outside the mark at phase 4's acceptance, and the owner left it a mark (F7). The first step is that count, of the right discs each rule would hold; the goal is under 2%, and no rule is built before it. The related fault F16 has its own fix, [krcm0209/lazymkv#85](https://github.com/krcm0209/lazymkv/pull/85).
 - **PU-3. Every message in plain words, with the film's or show's name first** (9.4, 10.2, 12). "The Office: the disc is out. I need to know which season this is", in place of `held for review: tv_unmapped`. An expired MakeMKV key and a disc of the wrong region get the steps that solve them. The key's messages have a class already; the region's (`3032`) has none, because no recorded disc has printed it (9.4), so it must be recognised first. One `lazymkvctl` command sends a test message to every channel. The fields of the JSON stay as they are; only `message` changes. The owner reads the wording before it is merged.
 
@@ -963,7 +970,7 @@ PU-14, PU-15 and PU-16 touch only `core` and the measuring commands. They may be
 - MakeMKV attribute and flag definitions (`apdefs.h`, public domain), as mirrored in makemkv-oss source trees.
 - TheDiscDB: https://thediscdb.com and its open data and tooling.
 - TMDb API: https://developer.themoviedb.org
-- GPUI Kit: https://gpui-kit.com ; tray: https://github.com/domenkozar/gpui-tray
+- GPUI Kit: https://gpui-kit.com ; a tray add-on that was looked at and is not used: https://github.com/domenkozar/gpui-tray
 - MKVToolNix: https://mkvtoolnix.download ; FFmpeg: https://ffmpeg.org
 - Jellyfin and Plex naming documentation.
 - Automatic Ripping Machine (https://github.com/automatic-ripping-machine/automatic-ripping-machine) and sibling projects (Engram, riplex, BluForge, mkvbot, auto-dvd-rippr, medialibrarian), studied for failure modes and operating lessons. No code is taken from Engram (AGPL) or BluForge (non-commercial licence). Engram was compared with lazymkv on 2026-12-27, at its commit `1c0639d`; section 16.1 is the result, and takes none of its code, data or thresholds (D25).

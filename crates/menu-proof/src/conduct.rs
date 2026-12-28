@@ -10,7 +10,8 @@
 //!
 //! ```text
 //! RAW containment|java 1
-//! ELEVATED 0|1                        the table's own token was raised (1 when it could not be read)
+//! ELEVATED 0|1|none                   the table's own token was raised (none: it could not be read, which every rule
+//!                                     but the folder rows' takes as raised; files from before 2026-12-28 say 1 then)
 //! COMMIT <MiB>|none                   the system's free commit, asked before the first row
 //! STATION new|joined|held             the run's `--station`; `held` is followed by ` hold=new|opened entries=<n>`:
 //!                                     whether the station was made or was there, and its access list's entries then
@@ -72,11 +73,11 @@ use crate::win::station::Held;
 // raw.txt
 
 /// The header lines.
-pub(crate) fn header(table: Table, elevated: bool, commit: Option<u64>, station: Option<&Station>) -> String {
+pub(crate) fn header(table: Table, elevated: Option<bool>, commit: Option<u64>, station: Option<&Station>) -> String {
     let mut s = format!(
         "RAW {} 1\nELEVATED {}\nCOMMIT {}\n",
         table.word(),
-        u8::from(elevated),
+        elevated.map_or("none".to_string(), |e| u8::from(e).to_string()),
         commit.map_or("none".to_string(), |c| c.to_string())
     );
     if let Some(station) = station {
@@ -162,8 +163,9 @@ pub(crate) fn parse(text: &str) -> Result<Raw, usize> {
         None => return Err(1),
     };
     let elevated = match next() {
-        Some((_, "ELEVATED 0")) => false,
-        Some((_, "ELEVATED 1")) => true,
+        Some((_, "ELEVATED 0")) => Some(false),
+        Some((_, "ELEVATED 1")) => Some(true),
+        Some((_, "ELEVATED none")) => None,
         Some((n, _)) => return Err(n),
         None => return Err(2),
     };
@@ -280,7 +282,7 @@ fn report(raw: &Raw, skips: &Skips, out: &mut dyn Write, table_txt: Option<&Path
     if unfinished {
         text.push_str("UNFINISHED no end record\n");
     }
-    text.push_str(&judge::table_line(&verdicts, raw.elevated));
+    text.push_str(&judge::table_line(&verdicts, raw.taken_as_raised()));
     text.push_str(&judge::station_tail(raw));
     text.push('\n');
     let _ = out.write_all(text.as_bytes());
@@ -294,7 +296,7 @@ fn report(raw: &Raw, skips: &Skips, out: &mut dyn Write, table_txt: Option<&Path
     if unfinished || judge::station_ok(raw) == Some(false) {
         return 1;
     }
-    judge::exit_code(&verdicts, skips, raw.elevated)
+    judge::exit_code(&verdicts, skips, raw.taken_as_raised())
 }
 
 /// `judge containment|java RAW_FILE`: the same lines a run printed, from its kept `raw.txt`, with the same choice of
@@ -1025,11 +1027,11 @@ pub(crate) fn table(run: &Run, out: &mut dyn Write) -> i32 {
         return usage(out, "raw.txt cannot be written");
     };
     let mut notes = Vec::new();
-    let elevated = elevated().unwrap_or_else(|| {
-        notes.push("the token's elevation could not be read: taken as raised".to_string());
-        true
-    });
-    v.raised = elevated;
+    let elevated = elevated();
+    if elevated.is_none() {
+        notes.push("the token's elevation could not be read: taken as raised, but not by the folder rows".to_string());
+    }
+    v.raised = elevated != Some(false);
     let commit = if table == Table::Containment { commit_free(&v) } else { None };
     if let Some(a) = commit.filter(|a| *a >= COMMIT_MIN_A) {
         v.set("commit_floor", (a - COMMIT_MARGIN).to_string());
@@ -1171,7 +1173,7 @@ mod tests {
     fn sample() -> Raw {
         Raw {
             table: Table::Containment,
-            elevated: false,
+            elevated: Some(false),
             commit_free: Some(9000),
             station: None,
             ended: true,
@@ -1224,9 +1226,12 @@ mod tests {
         assert_eq!(parse(&crlf), Ok(raw.clone()));
         let mut java = raw;
         java.table = Table::Java;
-        java.elevated = true;
         java.commit_free = None;
-        assert_eq!(parse(&write(&java)), Ok(java));
+        for (elevated, line) in [(Some(true), "ELEVATED 1"), (None, "ELEVATED none")] {
+            java.elevated = elevated;
+            assert_eq!(write(&java).lines().nth(1), Some(line));
+            assert_eq!(parse(&write(&java)), Ok(java.clone()));
+        }
     }
 
     #[test]
@@ -1263,7 +1268,7 @@ mod tests {
         assert!(lines.contains(&"ROW net.gateway want=blocked got=skip/outside_host,desktop control=skip SKIP"));
         assert!(lines.last().unwrap().starts_with("TABLE pass="));
         // the two launcher's lines of the sample are not whole: neither names a station
-        assert!(lines.last().unwrap().ends_with(" rows=125 elevated=0 station_new=0 station_joined=0 station_none=2"));
+        assert!(lines.last().unwrap().ends_with(" rows=132 elevated=0 station_new=0 station_joined=0 station_none=2"));
         let mut out = Vec::new();
         assert_eq!(judge_file(Table::Java, &path, &Skips::default(), &mut out), 2);
         let mut out = Vec::new();
@@ -1279,7 +1284,7 @@ mod tests {
             assert_eq!(parse(&write(&raw)), Ok(raw.clone()), "{station:?}");
             assert_eq!(parse(&write(&raw).replace('\n', "\r\n")), Ok(raw), "{station:?}");
         }
-        let line = |s: Station| header(Table::Java, false, None, Some(&s)).lines().nth(3).map(String::from);
+        let line = |s: Station| header(Table::Java, Some(false), None, Some(&s)).lines().nth(3).map(String::from);
         assert_eq!(line(Station::New).as_deref(), Some("STATION new"));
         assert_eq!(line(Station::Joined).as_deref(), Some("STATION joined"));
         assert_eq!(line(held(false, None)).as_deref(), Some("STATION held hold=new entries=4"));
@@ -1319,7 +1324,7 @@ mod tests {
             rows.push((r.id.to_string(), row));
         }
         let skips = Skips::May(rows.iter().map(|(id, _)| id.clone()).collect());
-        (Raw { elevated: true, rows, ..sample() }, skips)
+        (Raw { elevated: Some(true), rows, ..sample() }, skips)
     }
 
     /// The exit code and the text of `judge` on `text`.
@@ -1442,7 +1447,7 @@ mod tests {
         // each fresh session folder is there for the argument rows' check
         let is_fresh = |i: &Item| matches!(i, Item::Dir(p) if p.starts_with(r"run\r\"));
         let fresh = layout(Table::Containment).into_iter().filter(is_fresh);
-        assert_eq!(fresh.count(), 38);
+        assert_eq!(fresh.count(), 44);
     }
 
     #[test]

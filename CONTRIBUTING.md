@@ -109,10 +109,22 @@ command. The launcher works on Windows only; on other systems only the tests' st
 
 ### Build the release zip
 
-The **Release** workflow (`.github/workflows/release.yml`) builds the zip a user installs: the five programs, a
-minimal FFmpeg built from source, mkvmerge, and every licence. It runs on pull requests that touch the code or the
-packaging and can be started by hand, and uploads the artifact `lazymkv-release-dry-run`. It creates a draft release
-only for a pushed `v<version>` tag, and refuses while the workspace version is `0.0.0`.
+The **Release** workflow (`.github/workflows/release.yml`) builds the zip a user installs: the six programs, a minimal
+FFmpeg built from source, mkvmerge, agent mode's menu runtime, and the licences. It runs on pull requests that touch the
+code or the packaging and can be started by hand, and uploads the artifact `lazymkv-release-dry-run`. The files of the
+zip are listed in `packaging/release/tree.ps1`, and a file more or less fails the build, so add a new one there. Two
+other scripts have lists of their own. A new program, tool or file of the menu runtime also goes into the lists of
+`scripts/engine-task.ps1` (`$required` for a program, `$treeFiles` for each). A new licence file also goes into the
+list in `packaging/release/assemble.ps1` that the package's `licenses` folder is compared with.
+
+It creates a draft release only for a pushed `v<version>` tag. `packaging/release/gate.sh publish` refuses
+
+- while the workspace version is `0.0.0`;
+- while one of the three parts below was not checked on a real Windows machine;
+- while the sources of the libraries inside `mkvmerge.exe` are not listed (`library_sources` in `packaging/tools.json`).
+  A list alone is not enough: `assemble.ps1` fails on one until it attaches what is listed.
+
+Today all three hold, so no release can be published yet.
 
 ### Scripts you can ignore
 
@@ -156,19 +168,32 @@ Every pull request runs `.github/workflows/ci.yml`:
 |---|---|
 | `test` | Builds and tests the workspace on Linux, macOS and Windows with `--locked`, with real mkvmerge and FFmpeg installed for the second layer. Linux also builds the OCR worker, runs the `ocr-trial` tests and checks that the OCR engine is linked into `lazymkv-ocr` only. |
 | `guard` | Fails if anything under `corpus/owner/` is tracked or if any file holds something shaped like a TMDb token. |
-| `notices` | Regenerates the third-party licence notices with `cargo about` and fails if they differ from `crates/ctl/crate-notices.txt`. |
+| `notices` | Regenerates the third-party licence notices with `cargo about` and fails if they differ from `crates/ctl/crate-notices.txt`, or for the desktop app's crates from `crates/ui/crate-notices.txt`. |
 | `models` | Fetches the two OCR model files once and caches them for the other jobs. |
 
-A pull request that touches `crates/`, `packaging/`, the manifests or the toolchain pin also runs the Release dry run,
-which builds FFmpeg twice and requires the two builds to be identical, assembles the zip, and starts the engine from
-it on a Windows runner.
+A pull request that changes something the desktop app is built from also runs `.github/workflows/app.yml`. Those are
+`crates/ui`, `crates/app-model`, `crates/core`, `crates/platform`, the root `Cargo.toml`, the toolchain pin and
+`.cargo`. So does a change of the workflow itself or of `.github/scripts/app-start.ps1`, which starts the app there:
 
-Three things that catch people out:
+| Job | What it does |
+|---|---|
+| `app` | On Windows only: tests the app, builds it and the trial program, keeps both and pictures of the pages as artifacts, and really starts the trial program. |
+
+A pull request that touches `crates/`, `packaging/`, the manifests or the toolchain pin also runs the Release dry run,
+which builds FFmpeg and the menu runtime twice each and requires the two builds to be identical, assembles the zip, and
+starts the launcher and the engine from it on a Windows runner. `crates/ui` and `crates/app-model` do not count here:
+the release holds nothing of the desktop app yet.
+
+Four things that catch people out:
 
 - **You added or removed a layer-2 test.** `.github/workflows/ffmpeg.yml` requires an exact count
   (`test result: ok. 6 passed; 0 failed`). Change the number there and in the comment above it.
 - **You changed a dependency.** The `notices` job fails until `crates/ctl/crate-notices.txt` matches. Download the
-  job's `crate-notices` artifact and commit it as that file.
+  job's `crate-notices` artifact and commit it as that file. For the desktop app it is `crates/ui/crate-notices.txt`,
+  from the artifact `app-crate-notices`.
+- **You moved a crate that our own crates name directly.** The desktop app has a lock file of its own,
+  `crates/ui/Cargo.lock`, and the test `our_crates_use_the_same_versions_in_both_locks` fails until both have the same
+  version. It prints the command to run.
 - **You changed an OCR model pin.** The two SHA-256 values are repeated in `crates/ocr-models/src/pins.rs`,
   `packaging/tools.json` and the `env` block of all three workflows.
 
@@ -185,6 +210,8 @@ scans every pull request.
 | `crates/clients` | library | TheDiscDB and TMDb over HTTPS, and a transport that replays recorded answers in tests. |
 | `crates/engine` | `lazymkv-engine` | The job owner: the pipeline's steps, persistence, restart, cleanup, notifications and the IPC server. Windows only. |
 | `crates/ctl` | `lazymkvctl` | The command line. The engine commands go over the named pipe; `plan`, `decide`, `retune`, `licenses` and `export-models` run locally. |
+| `crates/app-model` | library | What the desktop app decides and says, without a window: how it starts, what follows from each event, colors, sizes, and every sentence of the app. |
+| `crates/ui` | `lazymkv` | The desktop app's window and icon, on GPUI Kit. A workspace of its own with its own `Cargo.lock`, so no command for the whole workspace builds it. Only `app.yml` does. Windows only. |
 | `crates/ocr` | `lazymkv-ocr` | The OCR worker process, and the only crate that links the OCR engine (ocrs and rten). |
 | `crates/ocr-models` | library | The two ocrs model files, fetched and checked by its build script and embedded. |
 | `crates/dev` | `lazymkv-dev` | Developer commands over recordings: `plan`, `decide`, `retune`, `compare-job`, menu maps and the phase 0 analysers. The engine and `lazymkvctl` call its library. |
@@ -198,8 +225,9 @@ on Linux and macOS, and a port has one place to go.
 Elsewhere in the tree:
 
 - `corpus/` holds recorded test inputs ([below](#test-data-and-what-never-goes-in-this-repository)).
-- `packaging/` holds the release build: `tools.json` (the pins), `ffmpeg/` (the FFmpeg build) and `release/` (the zip's
-  assembly, its gate and its smoke test).
+- `packaging/` holds the release build: `tools.json` (the pins), `ffmpeg/` (the FFmpeg build), `menu-runtime/` (the menu
+  driver's source and build), `menu-launch/` (the launcher's build) and `release/` (the zip's assembly, its gate and its
+  smoke test).
 - `docs/` holds the design, the plans and the notes of each pull request, and `docs/images/` the README's
   illustrations. Those are hand-written SVG files with light and dark colours in one file; edit them as text and look
   at them in a browser.
@@ -230,14 +258,29 @@ to work on a rule, keep those recordings out of the repository too.
 
 ## Bundled tools and their pins
 
-`packaging/tools.json` pins everything the release carries that lazymkv does not build from its own source: the FFmpeg
-and zlib sources, the MKVToolNix release, the two OCR models and the build machine's packages, each by URL, version
-and SHA-256. FFmpeg is built from source by `packaging/ffmpeg/build.sh` in `.github/workflows/ffmpeg.yml`, twice, and
-the two results must be byte-identical and match the hashes in the manifest.
+`packaging/tools.json` has four kinds of pin:
 
-Changing a pin is more than an edit. The manifest also records that the built FFmpeg was checked on a real ripping
-machine, and that record lapses when any input changes. `bash packaging/release/gate.sh status` says where things
-stand, and a release cannot be published until the new build has been checked again.
+1. **What comes from others,** by URL and SHA-256: the MKVToolNix release, the sources of FFmpeg, zlib, libbluray and
+   FreeType, each with its version too, and the two OCR models, which have none. The build machine's packages are pinned
+   by version.
+2. **The built FFmpeg,** by the SHA-256 of its two programs. `packaging/ffmpeg/build.sh` builds it from source in
+   `.github/workflows/ffmpeg.yml`, twice, and the two results must be byte-identical and match the manifest.
+3. **The built menu runtime,** in the same way: the driver and its two Java archives, built by
+   `packaging/menu-runtime/build.sh` in `.github/workflows/menu-runtime.yml`.
+4. **The menu launcher,** by a digest of its inputs only. Two builds of the same sources give different bytes, so the
+   manifest holds no hash of the program. `packaging/menu-launch/inputs-digest.sh` says what the inputs are. lazymkv's
+   version is not one of them.
+
+Changing a pin is more than an edit. For each of the last three the manifest also records a check on a real Windows
+machine (`verified`), and that record lapses when any input changes: a pin, a build script, the driver's source, the
+launcher's source. `bash packaging/release/gate.sh status` says where things stand, one line for each, and a release
+cannot be published until all three have been checked. FFmpeg has been. **The menu runtime and the launcher have not:**
+their records are empty until the maintainer has run the launcher's tables and a disc's menu with a package's own
+programs.
+
+So a change to the launcher's code, or to anything the menu driver is built from, asks for that check again, on a
+Windows machine with a disc's menu files. The two `inputs-digest.sh` scripts in `packaging/menu-launch/` and
+`packaging/menu-runtime/` say exactly which files those are. Say so in the pull request.
 
 lazymkv never downloads a tool, a model or any other program while it runs. Keep it that way.
 

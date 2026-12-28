@@ -80,11 +80,27 @@ impl EngineMutex {
 /// is `EngineRunning`, another owner a `Squatter` named by account, and an owner that cannot be read a `Squatter` with
 /// `UNREADABLE_ACCOUNT`.
 fn refusal_by_owner(handle: HANDLE) -> MutexRefusal {
-    let unreadable = || MutexRefusal::Squatter { account: UNREADABLE_ACCOUNT.to_string() };
+    let refusal = with_owner(handle, |owner| match sid_string(owner).ok()? {
+        sid if sid == ADMINISTRATORS_SID => Some(MutexRefusal::EngineRunning),
+        sid => Some(MutexRefusal::Squatter { account: account_name(owner).unwrap_or(sid) }),
+    });
+    refusal.unwrap_or_else(|| MutexRefusal::Squatter { account: UNREADABLE_ACCOUNT.to_string() })
+}
+
+/// Whether Administrators own the mutex or event `handle`, open with `READ_CONTROL`; false when its owner cannot be
+/// read. A program without raised rights cannot make an object that Administrators own.
+/// Def: the desktop app's shell, task 4. Use: `win::instance`.
+pub(super) fn administrators_own(handle: HANDLE) -> bool {
+    with_owner(handle, |owner| sid_string(owner).ok()).is_some_and(|sid| sid == ADMINISTRATORS_SID)
+}
+
+/// What `read` makes of the owner of the kernel object `handle`, open with `READ_CONTROL`; None when Windows does not
+/// give the owner. The owner's SID lives only as long as the call of `read`.
+fn with_owner<T>(handle: HANDLE, read: impl FnOnce(PSID) -> Option<T>) -> Option<T> {
     let mut owner: PSID = null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
-    // SAFETY: `handle` is an open mutex handle; the group and list pointers may be null; the call writes the owner,
-    // which points into the descriptor it allocates with LocalAlloc.
+    // SAFETY: `handle` is an open handle to a kernel object; the group and list pointers may be null; the call writes
+    // the owner, which points into the descriptor it allocates with LocalAlloc.
     let status = unsafe {
         GetSecurityInfo(
             handle,
@@ -98,29 +114,23 @@ fn refusal_by_owner(handle: HANDLE) -> MutexRefusal {
         )
     };
     if status != ERROR_SUCCESS {
-        return unreadable();
+        return None;
     }
     // The descriptor in a binding whose address is never taken, checked before it is owned. GetSecurityInfo allocated
     // it with LocalAlloc; `_descriptor` frees it once, as it drops at the end of this function, after the last read of
     // `owner`, which points into it.
     let descriptor = descriptor;
     if descriptor.is_null() {
-        return unreadable();
+        return None;
     }
     let _descriptor = LocalMemory(descriptor);
     // The owner in a binding whose address is never taken, so that the code scanner sees the null check cover its use:
-    // `owner` is read, by sid_string and account_name, only after the early return on null (the round's final review
-    // (W15)).
+    // `read` gets `owner` only after the early return on null (the round's final review (W15)).
     let owner = owner;
     if owner.is_null() {
-        return unreadable();
+        return None;
     }
-    let sid = sid_string(owner).ok();
-    match sid {
-        Some(sid) if sid == ADMINISTRATORS_SID => MutexRefusal::EngineRunning,
-        Some(sid) => MutexRefusal::Squatter { account: account_name(owner).unwrap_or(sid) },
-        None => unreadable(),
-    }
+    read(owner)
 }
 
 /// The account `sid` names, as `<domain>\<name>` or `<name>` when the domain is empty, or None when the SID has no

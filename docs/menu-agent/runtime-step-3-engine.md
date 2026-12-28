@@ -209,7 +209,7 @@ text the owner approved was another one: see "What changed in the plan after it 
 
 The owner approved the plan as it stood in this branch's commit `8878c127`. The table holds the places where what was
 built is not what that text said, or where that text said less than the owner needs to know. Smaller points follow it.
-The owner has not ruled on any of them.
+**The owner accepted them all on 2026-12-28** ("Accept all"), after the 16 places had been listed in plain words.
 
 | Place | What the approved text said | What was built | Why |
 |---|---|---|---|
@@ -249,7 +249,14 @@ Smaller points that the approved text left open or put a little differently:
 The plan's lines of the stand-in's answers, and some tests' names, waits and expectations, were corrected too, most of
 them after the launcher's source; nothing outside the tests depends on them (MR3-E22).
 
-## Rulings made while building (MR3-E1 to MR3-E22), not yet ruled on by the owner
+## Rulings made while building (MR3-E1 to MR3-E22), accepted by the owner
+
+The owner accepted them on 2026-12-28 ("Accept all"). The question listed in plain words what the 16 places above did
+not already say. It also named three small faults that are left in:
+
+- `uncleaned.txt` itself is removed with one try, so while another program holds it, one session is lost;
+- after one rare failure of `menu-remove`, its sentence still names a way out that does not help;
+- a test with a time limit of zero may fail once on a machine that stands still for a moment.
 
 **A session**
 
@@ -570,8 +577,9 @@ workflow's dry run:
 
 ## Open with the owner
 
-- The rulings MR3-R1 to MR3-R28, beyond the five answers, and MR3-E1 to MR3-E22.
-- Before all others, the places where what was built is not what the owner approved: "What changed in the plan after it
-  was approved".
+Nothing of this step. The owner accepted what was built differently from the plan, and MR3-E1 to MR3-E22, on 2026-12-28.
+The rulings MR3-R1 to MR3-R28 stood in the plan that the owner approved; beyond the five answers they were not put to
+the owner one by one.
+
 - What step 2 left open: its rulings, whether the launcher's known limits are mended now or with its next change, and
   the other twelve discs with the changed launcher.

@@ -518,6 +518,7 @@ SINFO:0,3,6,0,"PGS"
             }),
             copy: None,
             unlisted: None,
+            short: None,
             confidences: Confidences { identity: 0.90, title: 0.98, track: 0.60 },
             reviews: vec![ReviewReason::SubtitleAmbiguous],
             notes: vec![],
