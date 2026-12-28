@@ -163,7 +163,7 @@ Every pull request runs `.github/workflows/ci.yml`:
 
 A pull request that changes something the desktop app is built from also runs `.github/workflows/app.yml`. Those are
 `crates/ui`, `crates/app-model`, `crates/core`, `crates/platform`, the root `Cargo.toml`, the toolchain pin and
-`.cargo`:
+`.cargo`. So does a change of the workflow itself or of `.github/scripts/app-start.ps1`, which starts the app there:
 
 | Job | What it does |
 |---|---|
