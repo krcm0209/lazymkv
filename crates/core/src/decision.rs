@@ -4124,6 +4124,7 @@ mod tests {
         use std::borrow::Cow;
 
         use crate::keep::Key;
+        use crate::subtitle::text;
 
         const GER_AC3_6CH: &[(u32, &str)] =
             &[(1, "Audio"), (3, "deu"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "640 Kb/s"), (14, "6")];
@@ -4152,6 +4153,8 @@ mod tests {
             events: BTreeMap<u32, Vec<f64>>,
             /// The packet MD5 of its sound streams.
             md5: BTreeMap<u32, String>,
+            /// What the text rule reads its subtitle streams as; empty when no text was read.
+            text: BTreeMap<u32, text::Decision>,
         }
 
         impl Movie {
@@ -4165,7 +4168,7 @@ mod tests {
                 let disc = disc(&parse(&text)).unwrap();
                 let mut plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
                 plan.wanted = wanted_languages(Some(original));
-                Movie { disc, plan, events: BTreeMap::new(), md5: BTreeMap::new() }
+                Movie { disc, plan, events: BTreeMap::new(), md5: BTreeMap::new(), text: BTreeMap::new() }
             }
 
             /// An English movie with this many English subtitle tracks from stream 2 on, which all hold one dialogue
@@ -4177,6 +4180,13 @@ mod tests {
                 let dialogue: Vec<f64> = (0..1000).map(|line| 10.0 + 6.0 * f64::from(line)).collect();
                 movie.events = (2..).take(tracks).map(|stream| (stream, dialogue.clone())).collect();
                 movie
+            }
+
+            /// The movie with all its measured subtitle tracks read as this role.
+            fn read_as(mut self, role: text::Role) -> Movie {
+                let read = text::Decision { role, review: None, note: None };
+                self.text = self.events.keys().map(|&stream| (stream, read.clone())).collect();
+                self
             }
 
             /// The decision under `keep`, with what `earlier` gives under these answers, as `lazymkv-dev decide`
@@ -4194,6 +4204,7 @@ mod tests {
                 input.audio.md5 = self.md5.clone();
                 input.subtitles.remembered = matched.get(&0).map(|title| title.subtitles.as_slice());
                 input.subtitles.events = self.events.clone();
+                input.subtitles.text = Some(&self.text).filter(|text| !text.is_empty());
                 input.overrides = Some(answers);
                 decide(&input).unwrap()
             }
@@ -4565,26 +4576,56 @@ mod tests {
             assert!(movie.decided(&ordinary, Some(&file), &correction).subtitles.kept.is_empty());
         }
 
-        /// KP3-E14: the other track is left out for its kind and has no entry, which keeps no doubt open.
+        /// KP3-E14: the other track is left out for its kind and has no entry, which keeps no doubt open, also not the
+        /// one that the text casts on that track alone.
         #[test]
         fn an_approved_subtitle_track_is_not_asked_about_again() {
             let nothing = Overrides::default();
             let cases = [(2, "ordinary", 2), (2, "for_deaf", 3), (3, "ordinary", 2), (3, "for_deaf", 3)];
-            for (tracks, kind, kept) in cases {
+            let readings = [None, Some(text::Role::Regular), Some(text::Role::Sdh)];
+            for ((tracks, kind, kept), read) in cases.into_iter().flat_map(|case| readings.map(|read| (case, read))) {
                 let movie = Movie::of_equal_subtitles(tracks);
+                let movie = match read {
+                    Some(role) => movie.read_as(role),
+                    None => movie,
+                };
                 let keep = group(&[(Key::SubtitlesForDeaf, kind)]);
                 let first = movie.decided(&keep, None, &nothing);
-                assert_eq!(first.reviews, [ReviewReason::SubtitleAmbiguous], "{tracks} {kind}");
+                assert_eq!(first.reviews, [ReviewReason::SubtitleAmbiguous], "{tracks} {kind} {read:?}");
                 assert_eq!((kept_subtitle_streams(&first), &first.subtitles.in_doubt), (vec![kept], &vec![kept]));
                 let asked = format!("t00-00800 sub {kept}");
                 let file = movie.stored(&first, &nothing, &made(&keep, &[&asked], &[]));
                 let other_sound = group(&[(Key::SubtitlesForDeaf, kind), (Key::Commentaries, "keep")]);
                 for now in [&keep, &other_sound] {
                     let next = movie.decided(now, Some(&file), &nothing);
-                    assert!(next.reviews.is_empty(), "{tracks} {kind}: {:?}", next.reviews);
-                    assert_eq!(kept_subtitle_streams(&next), [kept], "{tracks} {kind}");
-                    assert_eq!(next.subtitles.case, SubtitleCase::Alignment, "{tracks} {kind}");
+                    assert!(next.reviews.is_empty(), "{tracks} {kind} {read:?}: {:?}", next.reviews);
+                    assert_eq!(kept_subtitle_streams(&next), [kept], "{tracks} {kind} {read:?}");
+                    assert_eq!(next.subtitles.case, SubtitleCase::Alignment, "{tracks} {kind} {read:?}");
                 }
+            }
+        }
+
+        /// KP3-E21: the text's word on a track that is left out is the only doubt. The kept track of the group is asked
+        /// about, so that the approval is the user's and lasts through a changed answer.
+        #[test]
+        fn a_doubt_of_the_text_alone_is_asked_about_once() {
+            let mut movie = Movie::of_equal_subtitles(2);
+            // Stream 3 is the one for the deaf by its number of lines, and an ordinary one by its text.
+            let sounds = (0..200).map(|sound| 13.0 + 30.0 * f64::from(sound));
+            movie.events.get_mut(&3).unwrap().extend(sounds);
+            let movie = movie.read_as(text::Role::Regular);
+            let (keep, nothing) = (group(&[(Key::SubtitlesForDeaf, "ordinary")]), Overrides::default());
+            let first = movie.decided(&keep, None, &nothing);
+            assert_eq!(first.reviews, [ReviewReason::SubtitleAmbiguous]);
+            assert_eq!((kept_subtitle_streams(&first), &first.subtitles.in_doubt), (vec![2], &vec![2]));
+            // Approved as it stands.
+            let file = movie.stored(&first, &nothing, &made(&keep, &["t00-00800 sub 2"], &[]));
+            let regular = SubtitleOverride::Keep { role: SubtitleRole::Regular };
+            assert_eq!(subtitles_of(&movie, &file), [(2, regular, USER)]);
+            let other_sound = group(&[(Key::SubtitlesForDeaf, "ordinary"), (Key::Commentaries, "keep")]);
+            for now in [&keep, &other_sound] {
+                let next = movie.decided(now, Some(&file), &nothing);
+                assert_eq!((kept_subtitle_streams(&next), next.reviews), (vec![2], vec![]));
             }
         }
 

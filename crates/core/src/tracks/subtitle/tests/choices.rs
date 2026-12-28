@@ -633,6 +633,41 @@ fn a_track_that_the_user_settled_is_not_in_doubt() {
     }
 }
 
+/// The user decided on both tracks of a pair in between. The third track of their group is in no doubt.
+#[test]
+fn a_settled_pair_is_not_asked_about_for_the_rest_of_its_group() {
+    let three = bluray(&[VIDEO, ENGLISH, ENGLISH, ENGLISH]);
+    let whole = times(1000, 10.0, 6.0);
+    let pair = facts(vec![(1, whole[..650].to_vec()), (2, whole[350..].to_vec()), (3, whole)]);
+    let no_special = chosen(|answers| answers.special_subtitles = KeepOrLeave::LeaveOut);
+    let open = decide(&three, &pair, &no_special);
+    assert_eq!((open.groups, open.in_doubt), (vec![vec![1, 2, 3]], vec![1, 2]));
+    assert_eq!(open.reviews, [ReviewReason::SubtitleAmbiguous]);
+    for decision in all_answered(&three, &pair, &no_special, &[1, 2], SubtitleOverride::Drop) {
+        assert_eq!((streams(&decision), decision.reviews), (vec![3], vec![]));
+    }
+}
+
+/// A track that nobody measured looks empty, and English subtitles could be lost with it. Only a word on that track
+/// settles the doubt.
+#[test]
+fn an_unmeasured_track_is_settled_by_its_own_word_alone() {
+    let two = bluray(&[VIDEO, ENGLISH, ENGLISH]);
+    let keep = SubtitleOverride::Keep { role: SubtitleRole::Regular };
+    let no_special = chosen(|answers| answers.special_subtitles = KeepOrLeave::LeaveOut);
+    let unmeasured = facts(vec![(1, vec![])]);
+    for decision in answered(&two, &unmeasured, &no_special, 1, keep.clone()) {
+        assert_eq!((streams(&decision), decision.reviews), (vec![1], vec![ReviewReason::SubtitleAmbiguous]));
+    }
+    for decision in answered(&two, &unmeasured, &no_special, 2, keep.clone()) {
+        assert_eq!((streams(&decision), decision.reviews), (vec![2], vec![]));
+    }
+    // One that was measured and is empty needs no word.
+    for decision in answered(&two, &facts(vec![(1, vec![]), (2, vec![])]), &no_special, 1, keep) {
+        assert_eq!((streams(&decision), decision.reviews), (vec![1], vec![]));
+    }
+}
+
 /// The answers that leave out one thing, each with a word for it, after the ones that keep everything.
 fn leaving_out() -> [(&'static str, Answers); 6] {
     [

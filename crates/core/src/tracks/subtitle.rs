@@ -592,8 +592,9 @@ mod roles {
         /// subtitle_ambiguous, or nothing (sorted and unique).
         pub reviews: Vec<ReviewReason>,
         /// The kept tracks that subtitle_ambiguous is raised about, ascending (the what-to-keep design, plan 3,
-        /// KP3-R13): those of each doubt that is asked about, but for a track with an override, which is settled.
-        /// Empty, and not written, without that reason and in the rules from before the choices.
+        /// KP3-R13): those of each doubt that is asked about, but for a track with an override, which is settled. For a
+        /// doubt about tracks of the dialogue group that are all left out, the group's kept ones (KP3-E21). Empty, and
+        /// not written, without that reason and in the rules from before the choices.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub in_doubt: Vec<u32>,
         /// Who made the remembered decision that was applied to a track, as `AudioDecision.remembered_by` says it for
@@ -1182,7 +1183,9 @@ mod roles {
     /// of the tracks in the other chosen languages, `by_answers` decides which of all these tracks stay, and the
     /// overrides come last, for a track in any language (`by_override`). A doubt of 8.7 raises subtitle_ambiguous only
     /// when the answers keep some of the kinds in doubt and leave out others (`treated_alike`), and not when the
-    /// overrides settle it: when at least one of its tracks has one and no kept track of it is without (KP3-E14).
+    /// overrides settle it (KP3-E14): when at least one of its tracks has one and no kept or unmeasured track of it is
+    /// without. The same said of the dialogue group settles a doubt about tracks of it that are all left out. The case
+    /// follows the doubts that are left.
     /// `Answers::before_choices` always raises it, and changes nothing of the above. The case and the confidence speak
     /// of the judged tracks alone. The settings hold the limits of the timing.
     pub fn decide_subtitles(
@@ -1365,6 +1368,7 @@ mod roles {
         // more streams in the file and no full track leave no group, which is a doubt. A judged track in the file that
         // nobody measured looks empty here. Then "empty" is one of the kinds in doubt, so that lazymkv always asks:
         // English subtitles could be lost.
+        let is_unmeasured = |stream: &u32| !facts.removed.contains(stream) && !facts.events.contains_key(stream);
         if groups.is_empty() {
             match left_to_judge.as_slice() {
                 [only] if count(*only) == 0 && !flags_of(title, *only).forced_authored() => {
@@ -1372,9 +1376,7 @@ mod roles {
                 }
                 [] | [_] => {}
                 _ => {
-                    let unmeasured = judged
-                        .iter()
-                        .any(|stream| !facts.removed.contains(stream) && !facts.events.contains_key(stream));
+                    let unmeasured = judged.iter().any(is_unmeasured);
                     let kinds = ANY_KIND.into_iter().chain(unmeasured.then_some(Kind::Empty)).collect();
                     doubts.push((kinds, left_to_judge.clone()));
                 }
@@ -1554,7 +1556,8 @@ mod roles {
         // The overrides, last (decided_by "remembered" or "reviewed"): a drop replaces the rule's outcome, a keep sets
         // the role (a forced-only stream keeps its parent), and the word "commentary" does the one or the other as the
         // answers say (`by_override`). When they cover every English and no-language subtitle stream still in the file
-        // the confidence is 1.00 and the review they answer is settled (8.8); the case stays the rule's. A stream
+        // the confidence is 1.00 and the review they answer is settled (8.8). In the rules from before the choices the
+        // case stays the rule's all the same. For chosen answers it follows the doubts that are left, below. A stream
         // MakeMKV removed (facts.removed) is not in the file, and the owner's Override tracks choose among the file's
         // tracks, so coverage never waits for it.
         let in_file: Vec<u32> = judged.iter().copied().filter(|stream| !facts.removed.contains(stream)).collect();
@@ -1584,13 +1587,17 @@ mod roles {
 
         // A doubt is asked about when some answer to it changes what is kept (the what-to-keep design, part 9.3), and
         // when the overrides do not settle it. A track that the answers leave out for its kind has no override in the
-        // next rip (KP2-E16), so it keeps no doubt open (KP3-E14). The rules from before the choices always ask.
-        let is_open = |stream: &u32| {
-            !overrides.contains_key(stream) && kept.iter().any(|kept_track| kept_track.stream == *stream)
-        };
-        let is_settled = |streams: &[u32]| {
-            streams.iter().any(|stream| overrides.contains_key(stream)) && !streams.iter().any(is_open)
-        };
+        // next rip (KP2-E16), so it keeps no doubt open (KP3-E14). A doubt about such tracks alone, as the text can
+        // cast one, is settled with their dialogue group. A track that nobody measured could hold subtitles that would
+        // be lost, so only its own override settles it. The rules from before the choices always ask.
+        let has_override = |stream: &u32| overrides.contains_key(stream);
+        let is_kept = |stream: &u32| kept.iter().any(|kept_track| kept_track.stream == *stream);
+        let is_open = |stream: &u32| !has_override(stream) && (is_kept(stream) || is_unmeasured(stream));
+        let decided_on = |streams: &[u32]| streams.iter().any(has_override) && !streams.iter().any(is_open);
+        let left_out_of_group =
+            |streams: &[u32]| streams.iter().all(|stream| group.contains(stream) && !is_kept(stream));
+        let is_settled =
+            |streams: &[u32]| decided_on(streams) || (left_out_of_group(streams) && decided_on(&group));
         doubts.retain(|(kinds, streams)| {
             answers.before_choices || !(treated_alike(kinds, answers) || is_settled(streams))
         });
@@ -1614,9 +1621,14 @@ mod roles {
             SubtitleCase::OneFull
         };
         let reviews = if asked && !covered { vec![ReviewReason::SubtitleAmbiguous] } else { Vec::new() };
-        // What is asked about: the kept tracks of those doubts, but not one the user has settled.
-        let doubted: BTreeSet<u32> = doubts.into_iter().flat_map(|(_, streams)| streams).collect();
-        let in_doubt = doubted.into_iter().filter(|stream| !answers.before_choices && is_open(stream)).collect();
+        // What is asked about: the kept tracks of those doubts, but not one the user has settled. For a doubt about
+        // tracks of the dialogue group that are all left out, those of the group, whose approval settles it (KP3-E21).
+        let about = |(_, streams): &(Vec<Kind>, Vec<u32>)| {
+            if left_out_of_group(streams) { group.clone() } else { streams.clone() }
+        };
+        let doubted: BTreeSet<u32> = doubts.iter().flat_map(about).collect();
+        let is_asked = |stream: &u32| !answers.before_choices && is_kept(stream) && is_open(stream);
+        let in_doubt = doubted.into_iter().filter(is_asked).collect();
         let value = if covered { REMEMBERED_CONFIDENCE } else { confidence(case) };
 
         kept.sort_by_key(|kept_track| (place_of(title, &tracks.languages, kept_track), kept_track.stream));
