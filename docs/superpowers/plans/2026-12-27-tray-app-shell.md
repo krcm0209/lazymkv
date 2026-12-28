@@ -228,7 +228,7 @@ fn two_quick_clicks_open_one_window() {
     assert_eq!(shell.begin(true), []);
     assert_eq!(shell.on(Event::Open), [Command::OpenWindow]);
     assert_eq!(shell.on(Event::Open), []);                     // it is still opening
-    assert_eq!(shell.on(Event::WindowOpened), []);
+    assert_eq!(shell.on(Event::WindowOpened), [Command::FrontWindow]);
     assert_eq!(shell.on(Event::Open), [Command::FrontWindow]);
     assert_eq!(shell.on(Event::WindowClosed), []);
     assert_eq!(shell.on(Event::Open), [Command::OpenWindow]);

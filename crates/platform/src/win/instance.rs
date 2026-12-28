@@ -18,12 +18,12 @@ use windows_sys::Win32::System::LibraryLoader::{
 };
 use windows_sys::Win32::System::Threading::{CreateEventW, OpenEventW, OpenMutexW, SetEvent};
 use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
-use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY, SW_SHOWNORMAL};
+use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use super::mutex::administrators_own;
 use super::{
-    came, fail_critical_errors, last_error, own_token, set_windows_folder_variables, wide, Descriptor, EngineMutex,
-    Listener, MutexRefusal,
+    came, fail_critical_errors, last_error, own_token, pass_front_on, set_windows_folder_variables, wide, Descriptor,
+    EngineMutex, Listener, MutexRefusal,
 };
 use crate::security::{names_to_drop, show_event_sddl, AppNames, SHOW_EVENT_RIGHTS};
 
@@ -164,10 +164,7 @@ fn signal(name: &str) -> bool {
     if !administrators_own(event.as_raw_handle()) {
         return false;
     }
-    // Windows lets a program take the front only while the program that has it allows it. A refusal is no error: the
-    // app's button in the taskbar then blinks.
-    // SAFETY: the call takes a number, here the one that stands for every process.
-    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    pass_front_on();
     // SAFETY: the event is open with the right to set it for the whole call.
     unsafe { SetEvent(event.as_raw_handle()) != 0 }
 }

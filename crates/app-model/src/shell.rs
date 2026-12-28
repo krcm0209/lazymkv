@@ -98,12 +98,14 @@ impl Shell {
                 self.window = Window::Opening;
                 vec![Command::OpenWindow]
             }
-            // Lost on purpose: the window is about to be in front anyway.
+            // Lost on purpose: the window comes to the front as soon as it is there.
             (Event::Open, Window::Opening) => Vec::new(),
             (Event::Open, Window::Open) => vec![Command::FrontWindow],
+            // A window opens only because the user asked for one, so it belongs in front. By itself it may open behind:
+            // Windows does not give the front to a program that Task Scheduler started.
             (Event::WindowOpened, Window::Opening) => {
                 self.window = Window::Open;
-                Vec::new()
+                vec![Command::FrontWindow]
             }
             // Said once at a time: where no window can open, each click on the icon fails again.
             (Event::OpenFailed, Window::Opening) => {
@@ -164,10 +166,18 @@ mod tests {
         assert_eq!(shell.begin(true), []);
         assert_eq!(shell.on(Event::Open), [Command::OpenWindow]);
         assert_eq!(shell.on(Event::Open), []); // it is still opening
-        assert_eq!(shell.on(Event::WindowOpened), []);
+        assert_eq!(shell.on(Event::WindowOpened), [Command::FrontWindow]); // for both clicks
         assert_eq!(shell.on(Event::Open), [Command::FrontWindow]);
         assert_eq!(shell.on(Event::WindowClosed), []);
         assert_eq!(shell.on(Event::Open), [Command::OpenWindow]);
+    }
+
+    /// Windows may open the window of a program that Task Scheduler started behind the window in front.
+    #[test]
+    fn a_window_that_opened_is_brought_to_the_front() {
+        let mut shell = Shell::new(true);
+        assert_eq!(shell.begin(false), [Command::OpenWindow]);
+        assert_eq!(shell.on(Event::WindowOpened), [Command::FrontWindow]);
     }
 
     #[test]

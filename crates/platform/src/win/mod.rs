@@ -16,6 +16,7 @@ use windows_sys::Win32::Foundation::{GetLastError, LocalFree, ERROR_SUCCESS, WAI
 use windows_sys::Win32::System::Diagnostics::Debug::{GetErrorMode, SetErrorMode, SEM_FAILCRITICALERRORS};
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY, REG_ROUTINE_FLAGS};
 use windows_sys::Win32::System::Threading::SetEvent;
+use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
 
 use pipe::{manual_event, wait_any};
 
@@ -82,6 +83,16 @@ pub(crate) const SE_GROUP_INTEGRITY: u32 = 0x20;
 pub fn fail_critical_errors() {
     // SAFETY: both calls take and return flags only.
     unsafe { SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS) };
+}
+
+/// Lets every other program bring a window to the front, until the user's next input. Windows takes this only from a
+/// program that may do so itself, such as the one that has the front or one that it started. So this is called right
+/// before another program is to show a window that the user asked for here. A refusal is no error: the other program's
+/// button in the taskbar then blinks.
+/// Def: the desktop app's shell, task 10. Use: `signal_app` and the start that hands over to the task.
+pub fn pass_front_on() {
+    // SAFETY: the call takes a number, here the one that stands for every process.
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
 }
 
 /// `text` as UTF-16 code units with a terminating NUL, for the wide-string arguments of Win32 calls (design part

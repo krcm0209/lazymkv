@@ -52,6 +52,8 @@ pub(crate) fn cannot_start(detail: &str) -> ExitCode {
 
 /// Hands over to an app with raised rights (`hand_over`). A "No" to Windows' question is an answer, not an error.
 fn ask_for_rights() -> ExitCode {
+    // The user's double-click gave this process the right to the front, and the app that the task starts has none.
+    win::pass_front_on();
     let names = build::names();
     let run_task = || scheduler().is_ok_and(|tasks| tasks.run(TaskKind::App).is_ok());
     let raise = || match scheduler() {
