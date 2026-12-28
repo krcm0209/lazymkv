@@ -75,7 +75,7 @@ fn change_tasks(wish: TaskWish) -> ExitCode {
     });
     match done {
         Ok(()) => ExitCode::SUCCESS,
-        Err(detail) => refuse(&words::with_detail(words::TASKS_NOT_MADE, &detail)),
+        Err(detail) => refuse(&words::with_detail(wish.not_done(), &detail)),
     }
 }
 

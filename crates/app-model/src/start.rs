@@ -29,6 +29,16 @@ pub enum TaskWish {
     Remove,
 }
 
+impl TaskWish {
+    /// The sentence for a wish that was not carried out; a detail follows it.
+    pub fn not_done(self) -> &'static str {
+        match self {
+            TaskWish::Install => words::TASKS_NOT_MADE,
+            TaskWish::Remove => words::TASKS_NOT_REMOVED,
+        }
+    }
+}
+
 /// The arguments after the program's name. An unknown one, and a second tasks argument, give the sentence that
 /// refuses it.
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
@@ -182,5 +192,10 @@ mod tests {
     fn a_second_tasks_argument_is_refused() {
         let found = parse_args(["--install-tasks".into(), "--remove-tasks".into()]);
         assert_eq!(found.unwrap_err(), words::unknown_argument("--remove-tasks"));
+    }
+
+    #[test]
+    fn a_wish_that_was_not_carried_out_has_a_sentence_of_its_own() {
+        assert_ne!(TaskWish::Install.not_done(), TaskWish::Remove.not_done());
     }
 }

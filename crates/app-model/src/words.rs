@@ -60,6 +60,8 @@ pub const CARD_TEXT: &str = "The icon beside the clock. The rest comes with the 
 pub const HELP_TEXT: &str = "Help comes with a later version.";
 /// The tasks that start lazymkv with Windows were not made.
 pub const TASKS_NOT_MADE: &str = "lazymkv could not set itself up to start with Windows.";
+/// They were not removed.
+pub const TASKS_NOT_REMOVED: &str = "lazymkv could not turn off its start with Windows.";
 
 /// The browser cannot be opened; the address follows it.
 pub const LINK_NOT_OPENED: &str = "lazymkv could not open your browser. This is the address:";
