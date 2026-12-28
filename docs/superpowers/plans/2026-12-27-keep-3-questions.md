@@ -374,7 +374,7 @@ pub struct Made<'a> {
 | `remembered.rs`, `a_file_without_marks_is_the_user_s_only_where_the_old_rules_differ` | A Spanish movie, the answers `[own, deu]`. Left: `commentary` on an English track, `keep` on a flagged and on a French one. Gone: `keep` on the English and the Spanish track; `drop` on a German, a flagged and an English sound track, on a German and an English subtitle. Under `todays_answers()` and `before_choices` the file is whole. |
 | dev's `decide.rs`, `an_old_file_keeps_no_new_language_out` (Review Focus 3) | The file that a decision under `before_choices` writes, without marks; then the same disc under sound `[own, deu]` and subtitles `[deu]`: German sound and subtitles are kept. |
 | `plan/mod.rs`, `titles_only_the_rules_chose_are_planned_again` | The identity applies, and the evidence says "the titles of the earlier rip followed answers that have changed: the titles are planned". The same for a list without a mark that holds two versions, under `longest`; under `every`, and with one version, that list applies. |
-| `a_rules_drop_does_not_outlive_a_correction` (from plan 2) | "Ordinary only", a file by the rules that holds `drop` for the track for the deaf; the user calls the ordinary one a commentary. The one for the deaf comes back (KP2-E16), also when the answers are the same as before. |
+| `a_rules_drop_does_not_outlive_a_correction` (from plan 2) | "Ordinary only": the file that a job without an answer writes has no entry for the track for the deaf. In the next rip, under the same answers, the user calls the ordinary track a commentary, and the one for the deaf comes back (KP2-E16). With the user's own `drop` on it the entry is there, by `user`, and the track stays out. |
 
 - [ ] **Step 2: Run** `CARGO test -p lazymkv-core --locked --offline -- decision:: remembered:: titles`: FAIL.
 - [ ] **Step 3: Implement.** `under` is called where entries are applied: in dev's `decide.rs` before
@@ -386,9 +386,8 @@ pub struct Made<'a> {
 
 ### Task 7: The sheet's words, and no title without sound
 - **Files:** Modify `crates/core/src/ipc.rs` (`job_summary` 539), `crates/core/src/review_doc.rs` (`Item` 377,
-  `NO_WANTED_AUDIO` 514, `audio_items` 883,
-  `subtitle_items` 920, `answers_of` 1726, `check` 1928, `answer_line` 2138, `asked` 2175), its literals of `Item`,
-  `crates/ctl/src/review_cmd/episodes.rs` (253, 413).
+  `NO_WANTED_AUDIO` 514, `audio_items` 883, `subtitle_items` 920, `answers_of` 1726, `check` 1928, `answer_line` 2138,
+  `asked` 2175), its literals of `Item`, `crates/ctl/src/review_cmd/episodes.rs` (253, 413).
 - **Consumes:** `Settings::answers`, `AudioTrack.kind`; plan 2's words for kept special and further subtitles stay.
 - **Produces**, the fields left out of the JSON when false:
 ```rust
@@ -396,7 +395,10 @@ pub struct Made<'a> {
 // subtitles `special_subtitles`; false under `before_choices`. `special: bool`, a kept sound track with a `kind`.
 // `out_by_rules: bool`, a track that is left out, and not by the user's own `drop`; false under `before_choices`.
 /// The word is what stands, but for `keep` on a special item, which makes it programme sound (KP1-R4), and for `drop`
-/// on an item that is `out_by_rules`, which keeps it out also after a correction (KP2-E16).
+/// on an item that is `out_by_rules`, which keeps it out also after a correction (KP2-E16). Both exceptions are for a
+/// typed word. Where `e` or an episode line sends the standing word for Enter (`Session.by_enter`, Task 5),
+/// `answers_of` is told those IDs: their word still keeps a group's answer away from the title, but it is what stands
+/// and gives no override, for `keep` on a special item too.
 pub fn stands_as(item: &Item, word: &str) -> bool;              // `answers_of`, `episodes.rs`: where they compare today
 ```
 
@@ -410,7 +412,7 @@ pub fn stands_as(item: &Item, word: &str) -> bool;              // `answers_of`,
 | `a_refused_drop_says_why_the_job_waits` (from plan 1) | The menu names the only track in a chosen language (`would_leave_none`): the track is listed as kept and `no_wanted_audio` holds the job. The sheet says: "the disc's menu calls the only sound in your languages a commentary, so it may not be the movie's own sound." For a description, "a track for blind viewers". |
 | `a_title_with_sound_is_not_approved_without_any` (KC-9) | Two sound tracks, both answered `drop`; one `drop`, one `commentary` with commentaries kept; no answer while both stand as `drop`; no answer while the one kept track is an audio description. Each is refused with "title t00-00800 would have no sound. Keep at least one of its sound tracks, or say that the title is not wanted." Accepted: one `keep`, also on that description; a title not wanted; one whose sheet lists no sound track; a hold after the copy; a filed job whose answers name no sound track of that title. |
 | `the_sheet_names_what_was_left_out` (from plan 2) | The details of `title_left_out` and `unlisted_label_cut`, which no sheet and no summary shows today, are on the sheet and in the job's summary, whose notes are the record's alone today. Where a review or a remembered file assigned the titles, every `title_left_out` is left out, since it speaks of the plan's own choice. |
-| `drop_on_a_track_that_is_out_already_counts` (from plan 2) | "Ordinary only": the ordinary track is called a commentary and the one for the deaf is answered `drop` in the same review. Both answers are stored and neither track is kept. A track left out as a commentary and now answered `drop` is stored as `drop`. |
+| `drop_on_a_track_that_is_out_already_counts` (from plan 2) | "Ordinary only": the ordinary track is called a commentary and the one for the deaf is answered `drop` in the same review. Both answers are stored and neither track is kept. A track left out as a commentary and now answered `drop` is stored as `drop`. Enter after `e` on either track, and on a kept audio description, gives no override. |
 | `a_commentary_in_another_language_stays_on_the_sheet` (from plan 2) | A subtitle in a language that was not chosen, kept by an earlier `keep`, is called a commentary: it is left out and stays an item, so the word can be taken back. A `drop` that only the rules wrote for such a language makes no item: the entry's `by` (Task 6) tells the two apart. |
 | `only_the_user_s_word_reads_as_the_user_s` (from plan 2) | A commentary known by the DVD's flag, TheDiscDB or the text, remembered and then left out after a changed answer: the sheet names the mark, not "you said it is a commentary". |
 
