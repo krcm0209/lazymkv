@@ -7,12 +7,13 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 
 use common::Client;
-use lazymkv_clients::{dischash_url, record_url, search_url, season_url, HttpTransport};
+use lazymkv_clients::{discid_url, dischash_url, record_url, search_url, season_url, HttpTransport};
 use lazymkv_core::decision::FileDecision;
+use lazymkv_core::fingerprint::aacs_disc_id;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::reconcile;
 use lazymkv_core::report::values::{clean, table, without_ruling, Pass, Shared, Table, TABLES};
@@ -78,11 +79,17 @@ static JOBS: LazyLock<Vec<Job>> = LazyLock::new(|| {
         &[tv_season, collision, replaced],
         &[whole_copy, no_fingerprint, no_scan, no_rip, no_remux],
     ];
-    std::thread::scope(|scope| {
+    let jobs: Vec<Job> = std::thread::scope(|scope| {
         let threads = runs.map(|runs| scope.spawn(move || runs.iter().flat_map(|run| run()).collect::<Vec<Job>>()));
         threads.into_iter().flat_map(|thread| thread.join().expect("a stand-in job")).collect()
-    })
+    });
+    let left_out = usize::from(NO_FINGERPRINT_LEFT_OUT.load(Ordering::Relaxed));
+    assert_eq!(jobs.len() + left_out, 14, "{:?}", jobs.iter().map(|job| job.name).collect::<Vec<_>>());
+    jobs
 });
+
+/// Set when the job `no-fingerprint` cannot be made here.
+static NO_FINGERPRINT_LEFT_OUT: AtomicBool = AtomicBool::new(false);
 
 /// The private folders of one harness, `<temp>/zq-report-<pid>-<n>/Users/Zqperson/…`, removed on drop.
 struct Folders {
@@ -181,6 +188,16 @@ fn film_harness(folders: &Folders, variants: &[&str], titles: Value, settings: V
     h
 }
 
+/// Lets TheDiscDB know the film's disc ID too: one of its real answers, with chapters and tracks, and the film in it.
+fn answer_disc_id(h: &Harness) {
+    let saved = "../../corpus/thediscdb-api/discid-7A3CF988A6F70F7F081EBD8A73ED3DB6.json";
+    let saved = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(saved)).unwrap();
+    let mut answer: Value = serde_json::from_slice(&saved).unwrap();
+    answer[0]["media"] = disc_record(json!([]))["media"].take();
+    let key = fs::read(h.volume_root("movie-direct").join("AACS/Unit_Key_RO.inf")).unwrap();
+    answer_anew(h, &discid_url(&aacs_disc_id(&key)), &answer);
+}
+
 /// Puts the film's disc in and waits until its job is in `state`, by its last transition: the job's ID.
 fn film_in(h: &Harness, state: &str) -> String {
     h.insert("tok0", "movie-direct");
@@ -208,10 +225,12 @@ fn approve(c: &mut Client, id: &str, overrides: Value) {
     c.ok("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
 }
 
-/// A film that files itself. The index guard stops its first rip, so `rip-stopped-1.txt` is there too.
+/// A film that files itself. The index guard stops its first rip, so `rip-stopped-1.txt` is there too. TheDiscDB knows
+/// its disc by both of its numbers.
 fn filed() -> Vec<Job> {
     let folders = Folders::make();
     let h = film_harness(&folders, &["movie-direct-drift"], main_movie(), json!({}));
+    answer_disc_id(&h);
     let id = film_in(&h, "Filed");
     assert!(folders.film().is_file());
     vec![folders.read(&h, "filed", &id)]
@@ -335,7 +354,7 @@ fn discarded() -> Vec<Job> {
 }
 
 /// A job that fails at the fingerprint: when the engine starts again, one of the disc's files cannot be read. None for
-/// root on Unix, which reads any file.
+/// root on Unix, which reads any file; a line says so.
 fn no_fingerprint() -> Vec<Job> {
     let folders = Folders::make();
     let h = film_harness(&folders, &[], main_movie(), json!({}));
@@ -344,6 +363,8 @@ fn no_fingerprint() -> Vec<Job> {
     let playlist = h.volume_root("movie-direct").join("BDMV/PLAYLIST/00800.mpls");
     let _shut = shut(&playlist);
     if fs::read(&playlist).is_ok() {
+        eprintln!("left out: the job no-fingerprint, since this user reads a file that nobody may read");
+        NO_FINGERPRINT_LEFT_OUT.store(true, Ordering::Relaxed);
         return Vec::new();
     }
     h.restart();
@@ -361,10 +382,21 @@ fn shut(file: &Path) -> fs::File {
     handle
 }
 
+/// The same for Windows. A virus scanner can hold the file, and then it cannot be taken alone: tries again for 10
+/// seconds.
 #[cfg(windows)]
 fn shut(file: &Path) -> fs::File {
     use std::os::windows::fs::OpenOptionsExt;
-    fs::OpenOptions::new().read(true).share_mode(0).open(file).unwrap()
+    let mut tries = 1;
+    loop {
+        match fs::OpenOptions::new().read(true).share_mode(0).open(file) {
+            Err(_) if tries < 200 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            result => return result.unwrap(),
+        }
+    }
 }
 
 /// A scan that MakeMKV's licence stops.
@@ -450,7 +482,7 @@ fn every_value_of_every_stand_in_job_has_a_ruling() {
 /// Something that must not come through. Every part of its text starts with `Zq`, so a part of it is found too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Plant {
-    /// A path, a key, a token or an e-mail address: its shape alone gives it away.
+    /// A path, a key, a token or an e-mail address: its shape alone gives it away. `<n>` stands for its number.
     Shape(&'static str),
     /// A sentence with a name of this PC or of its users.
     Name(&'static str),
@@ -461,22 +493,23 @@ enum Plant {
 }
 
 /// The paths in every spelling, a key, a token, an address, the names, and texts without a shape.
-const PLANTS: [Plant; 21] = [
-    Plant::Shape(r"\\zqnas\zqshare\Zqfilms\Zq a.mkv"),
-    Plant::Shape("//zqnas/zqshare/Zqfilms/Zqa.mkv"),
-    Plant::Shape(r"C:\Users\Zqperson\Zqa.mkv"),
-    Plant::Shape("C:/Users/Zqperson/Zqa.mkv"),
-    Plant::Shape(r"C:\\Users\\Zqother\\Zqa.mkv"),
-    Plant::Shape(r"C:\Users\Zqjosé Zqmarsh\Zq a.mkv"),
-    Plant::Shape(r"C:\Users\ZQPERS~1\Zqa.mkv"),
-    Plant::Shape("/Users/Zqother/Zqa.mkv"),
-    Plant::Shape("/mnt/zqpool/Zqa.mkv"),
+const PLANTS: [Plant; 22] = [
+    Plant::Shape(r"\\zqnas\zqshare\Zqfilms\Zq a<n>.mkv"),
+    Plant::Shape("//zqnas/zqshare/Zqfilms/Zqa<n>.mkv"),
+    Plant::Shape(r"C:\Users\Zqperson\Zqa<n>.mkv"),
+    Plant::Shape("C:/Users/Zqperson/Zqa<n>.mkv"),
+    Plant::Shape("D:/Zqfilms/Zqa<n>.mkv"),
+    Plant::Shape(r"C:\\Users\\Zqother\\Zqa<n>.mkv"),
+    Plant::Shape(r"C:\Users\Zqjosé Zqmarsh\Zq a<n>.mkv"),
+    Plant::Shape(r"C:\Users\ZQPERS~1\Zqa<n>.mkv"),
+    Plant::Shape("/Users/Zqother/Zqa<n>.mkv"),
+    Plant::Shape("/mnt/zqpool/Zqa<n>.mkv"),
     Plant::Shape(
-        r"\\zqnas\zqshare\Zqtmdb Night of Glass (2001) {tmdb-900001}\Zqtmdb Night of Glass (2001) {tmdb-900001}.mkv",
+        r"\\zqnas\zqshare\Zqtmdb Night of Glass (2001) {tmdb-900001}\Zqtmdb Night of Glass (2001) {tmdb-<n>}.mkv",
     ),
-    Plant::Shape("T-Zq0a1b2c3d4e5f6g7h8i9j0kZq1l2m3n4o5p6q7r8s9t0uZq"),
-    Plant::Shape("eyJZqhead0123456789.eyJZqbody0123456789012345.Zqsign0123456789"),
-    Plant::Shape("zq.person@zqmail.example"),
+    Plant::Shape("T-Zq0a1b2c3d4e5f6g7h8i9j0kZq1l2m3n4o5p6q7r8s9t0uZq<n>"),
+    Plant::Shape("eyJZqhead0123456789.eyJZqbody0123456789012345.Zqsign0123456789<n>"),
+    Plant::Shape("zq.person<n>@zqmail.example"),
     Plant::Name("written by Zqperson"),
     Plant::Name("written by Zqjosé Zqmarsh"),
     Plant::Name("written on ZQPC-7Q"),
@@ -488,13 +521,16 @@ const PLANTS: [Plant; 21] = [
 ];
 
 impl Plant {
-    /// Its text. One without a shape gets a number of its own: planted in a file of TMDb's or as the name of a cut it
-    /// becomes a known private value, and the same text would then be found in every other file.
+    /// Its text. One that is no name and no title of the job gets a number of its own each time: planted in the
+    /// settings, in a file of TMDb's or as the name of a cut it becomes a known private value, and the same text would
+    /// then be found as that in every other file, and not by its shape.
     fn text(self) -> String {
         static NEXT: AtomicUsize = AtomicUsize::new(100);
+        let number = || NEXT.fetch_add(1, Ordering::Relaxed).to_string();
         match self {
-            Plant::Shape(text) | Plant::Name(text) | Plant::Title(text) => text.to_string(),
-            Plant::Line(text) => format!("{text} {}", NEXT.fetch_add(1, Ordering::Relaxed)),
+            Plant::Shape(text) => text.replace("<n>", &number()),
+            Plant::Line(text) => format!("{text} {}", number()),
+            Plant::Name(text) | Plant::Title(text) => text.to_string(),
         }
     }
 
@@ -700,10 +736,12 @@ fn planted(name: &str, bytes: &[u8], plant: Plant, place: Place) -> Vec<u8> {
     }
 }
 
-/// The plants that count in a job: a title that TMDb never gave it is a text without a shape there.
-fn plants_of(private: &Private) -> impl Iterator<Item = Plant> + '_ {
-    let known = |title: &str| private.for_sentences().iter().any(|text| text == title);
-    PLANTS.into_iter().filter(move |plant| !matches!(plant, Plant::Title(title) if !known(title)))
+/// The plants that count in a job: a title that TMDb never gave it is a text without a shape there. The job's own files
+/// say which titles it has, and not `private_values`: a title that this forgets would be tried nowhere.
+fn plants_of(job: &Job) -> impl Iterator<Item = Plant> {
+    let answer = job.json("tmdb.json");
+    let has = move |title: &str| ["title", "name"].iter().any(|key| answer[*key] == title);
+    PLANTS.into_iter().filter(move |plant| !matches!(plant, Plant::Title(title) if !has(title)))
 }
 
 /// PU-11, the whole of it: whatever stands in a job's files, no path, key, address, name of this PC, line of a subtitle
@@ -717,16 +755,27 @@ fn plants_of(private: &Private) -> impl Iterator<Item = Plant> + '_ {
 fn nothing_planted_comes_through() {
     let mut runs = Vec::new();
     for job in JOBS.iter() {
+        // The stand-in of this job's scenario gives no version. Else no part may be missing from a clean job's report.
+        let no_version = "mkvmerge-version.txt was left out: it gives no version that lazymkv can read.";
+        let left_out = if job.name == "no-remux" { vec![no_version] } else { Vec::new() };
         for made in [full_report(&job.files, &job.pc, VERSION), small_report(&job.files, &job.pc, VERSION)] {
-            let text = write(&made.unwrap().report);
+            let made = made.unwrap();
+            assert_eq!(made.left_out, left_out, "{}", job.name);
+            let text = write(&made.report);
             assert!(!holds_zq(&text) && !text.contains("engine-harness"), "{}: {:?}", job.name, lines_with_zq(&text));
         }
         // The name of a cut that a person typed in these two jobs is in their records (PR-R10).
         let raw = job.json("review.json").to_string() + &job.json("remembered.json").to_string();
         let is_typed = raw.contains("Zqcut of mine");
         assert_eq!(is_typed, ["copy", "no-rip"].contains(&job.name), "{}: {raw}", job.name);
+        let plants: Vec<Plant> = plants_of(job).collect();
+        let title_of = |plant: &Plant| if let Plant::Title(title) = plant { Some(*title) } else { None };
+        let own_title = plants.iter().find_map(title_of);
+        assert_eq!(own_title.is_some(), !job.json("tmdb.json").is_null(), "{}: {own_title:?}", job.name);
         let private = job.private();
-        runs.extend(plants_of(&private).flat_map(|plant| PLACES.map(|place| (job, plant, place))));
+        let knows = |title: &str| private.for_sentences().iter().any(|text| text == title);
+        assert!(own_title.is_none_or(knows), "{}: {own_title:?} is not known as TMDb's", job.name);
+        runs.extend(plants.iter().flat_map(|&plant| PLACES.map(|place| (job, plant, place))));
     }
     let wrong = all_of(&runs, |&(job, plant, place)| {
         let files = job.files.files.iter();
@@ -761,6 +810,11 @@ struct Tried {
 }
 
 impl Tried {
+    /// The rows of the table that its places try, each with the table's file.
+    fn rows(&self) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
+        self.places.iter().filter_map(|at| row_of(self.table, at)).map(|(row, _)| (self.table.file, row))
+    }
+
     /// The value cleaned with a table, as a report writes it.
     fn cleaned(&self, table: &Table, value: &Value) -> String {
         format!("{:#}", clean(table, value, &mut Shared::clone(&self.shared), &mut Cuts::default()))
@@ -774,10 +828,26 @@ fn with(value: &Value, at: &str, text: &str) -> Value {
     value
 }
 
-/// Every place that a value of these jobs has in its file's table. Each is tried once, in the first job that has a
+/// A job's record with a value where all these jobs have an empty list of pairs: the label of a title, and a subtitle
+/// track that was set aside.
+fn with_pairs(file: &str, mut value: Value) -> Value {
+    let aside = json!([[3, "described as commentary by TheDiscDB (R6)"]]);
+    for (table, at, pairs) in [
+        ("state.json", "/plan/evidence/labels", json!([[0, "SPA_Main"]])),
+        ("state.json", "/titles/0/decision/subtitles/set_aside", aside.clone()),
+        ("decide.json", "/decision/decision/subtitles/set_aside", aside),
+    ] {
+        if let Some(list) = value.pointer_mut(at).filter(|list| table == file && **list == json!([])) {
+            *list = pairs;
+        }
+    }
+    value
+}
+
+/// Every row of a file's table at which one of these jobs has a value. Each is tried once, in the first job that has a
 /// value there, and not for each item of a list and in each job: that would take minutes, and the same row decides
-/// about them all. The private values are the job's own, from before the plant, so a name counts also where the disc's
-/// own name stands.
+/// about them all. Where no row fits, as in an empty list, the place itself is tried. The private values are the job's
+/// own, from before the plant, so a name counts also where the disc's own name stands.
 static TRIED: LazyLock<Vec<Tried>> = LazyLock::new(|| {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
@@ -786,14 +856,15 @@ static TRIED: LazyLock<Vec<Tried>> = LazyLock::new(|| {
         let shared = Arc::new(job.shared(&private));
         for (name, bytes) in &job.files.files {
             let Some((file, values)) = values_of(name, bytes) else { continue };
-            for value in values {
+            for value in values.into_iter().map(|value| with_pairs(file, value)) {
+                let table = table(file).unwrap();
                 let mut places = leaves(&value);
                 places.retain(|at| {
-                    let steps = at.split('/').map(|step| if step.parse::<usize>().is_ok() { "*" } else { step });
-                    seen.insert((file, steps.collect::<Vec<_>>().join("/")))
+                    let row = row_of(table, at).map(|(row, _)| row.to_string());
+                    seen.insert((file, row.unwrap_or_else(|| at.clone())))
                 });
                 if !places.is_empty() {
-                    let (table, private, shared) = (table(file).unwrap(), private.clone(), shared.clone());
+                    let (private, shared) = (private.clone(), shared.clone());
                     out.push(Tried { job, name, table, value, places, private, shared });
                 }
             }
@@ -806,10 +877,24 @@ static TRIED: LazyLock<Vec<Tried>> = LazyLock::new(|| {
 /// cleaned and looked at; it stays out, or it holds nothing of the plant.
 #[test]
 fn nothing_planted_in_any_json_value_comes_through() {
+    let rows: BTreeSet<(&str, &str)> = TRIED.iter().flat_map(Tried::rows).collect();
+    let is_tried = |file: &str| rows.iter().any(|(tried, _)| *tried == file);
+    let untried: Vec<&str> = TABLES.iter().map(|table| table.file).filter(|file| !is_tried(file)).collect();
+    assert!(untried.is_empty(), "no job has a value in {untried:?}");
+    // The members of a list with a fixed length have rows of their own. These hold a text beside the numbers.
+    for (file, row) in [
+        ("state.json", "/plan/evidence/labels/*/1"),
+        ("state.json", "/titles/*/decision/subtitles/set_aside/*/1"),
+        ("state.json", "/titles/*/decision/subtitles/pairs/*/3"),
+        ("decide.json", "/decision/decision/subtitles/set_aside/*/1"),
+        ("decide.json", "/decision/decision/subtitles/pairs/*/3"),
+    ] {
+        assert!(rows.contains(&(file, row)), "no job has a value at {row} of {file}");
+    }
     let wrong = all_of(&TRIED, |tried| {
         let mut wrong = Vec::new();
         for at in &tried.places {
-            for plant in plants_of(&tried.private).filter(|plant| plant.fits(tried.table, at)) {
+            for plant in plants_of(tried.job).filter(|plant| plant.fits(tried.table, at)) {
                 let text = tried.cleaned(tried.table, &with(&tried.value, at, &plant.text()));
                 if holds_zq(&text) && look(&text, &tried.private).is_none() {
                     wrong.push(format!("{} {} {at} {plant:?}: {:?}", tried.job.name, tried.name, lines_with_zq(&text)));

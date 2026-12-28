@@ -205,9 +205,10 @@ fn drive(rest: &str) -> Option<String> {
 }
 
 /// The rest of a message's line, written anew from its fixed text (PR-R5), or None when its first three fields are not
-/// numbers. A format that holds a path or an address is cut whole. When `split_fields` took the backslashes out of a
-/// path, the parameters are cut too: `C:\Users` reads as `C:Users` there, which looks like a phrase. None also when
-/// no quote ends the line: MakeMKV writes nothing after the last text.
+/// numbers. A format that holds a path or an address is cut whole. When the line is not what MakeMKV writes for these
+/// fields, the parameters are cut too, since `split_fields` changed a text: `C:\Users` reads as `C:Users`, which looks
+/// like a phrase, and words between a closing quote and the next comma stand in the text before them. None also when no
+/// quote ends the line: MakeMKV writes nothing after the last text.
 fn message(rest: &str, cuts: &mut Cuts) -> Option<String> {
     let fields = split_fields(rest);
     let [code, flags, count, _, after @ ..] = fields.as_slice() else {
@@ -218,16 +219,17 @@ fn message(rest: &str, cuts: &mut Cuts) -> Option<String> {
     }
     let number: u32 = code.parse().ok()?;
     let head = format!("{code},{flags},{count}");
-    let raw = fields[3..].iter().fold(head.clone(), |line, field| line + "," + &quoted(field));
-    let hides_path = hides_path(rest, &raw, true);
+    let written = fields[3..].iter().fold(head.clone(), |line, field| line + "," + &quoted(field));
+    let as_written = rest == written;
     let (format, params) = match after.split_first() {
+        Some((format, params)) if as_written && is_fixed_text(format) => (format.as_str(), params),
         Some((format, params)) => {
-            if is_fixed_text(format) && !hides_path {
-                (format.as_str(), params)
+            if is_fixed_text(format) && !hides_path(rest, &written, true) {
+                cuts.unknown += 1;
             } else {
                 cuts.paths += 1;
-                (CUT, params)
             }
+            (CUT, params)
         }
         None => {
             cuts.unknown += 1;
@@ -236,7 +238,7 @@ fn message(rest: &str, cuts: &mut Cuts) -> Option<String> {
     };
     let mut kept = Vec::with_capacity(params.len());
     for (i, param) in params.iter().enumerate() {
-        if !hides_path && passes(number, i + 1, param) {
+        if as_written && passes(number, i + 1, param) {
             kept.push(param.as_str());
         } else {
             cuts.unknown += 1;
@@ -995,7 +997,7 @@ mod tests {
 
     #[test]
     fn a_parameter_with_a_quote_or_a_comma_inside_stays_one_parameter() {
-        let line = "MSG:5003,0,2,\"m\",\"Title %1, \\\"file\\\" %2\",\"a\\\",\\\"Zq, \"\"b\"\"\",\"Zq,c\"\n";
+        let line = "MSG:5003,0,2,\"m\",\"Title %1, \\\"file\\\" %2\",\"a\\\",\\\"Zq, \\\"b\\\"\",\"Zq,c\"\n";
         let (clean, cuts) = robot(line);
         assert_eq!(
             clean,
@@ -1526,6 +1528,56 @@ mod tests {
             assert_eq!(makemkv(line, &mut cuts), "", "{line}");
         }
         assert_eq!(cuts, Cuts { unknown: 2, ..Cuts::default() });
+    }
+
+    /// `split_fields` joins what stands between a closing quote and the next comma to the text before it. MakeMKV
+    /// writes nothing there, and a `"` inside a text only as `\"`.
+    #[test]
+    fn a_message_with_more_text_after_a_quote_loses_its_texts() {
+        for line in [
+            r#"MSG:5011,0,0,"Operation successfully completed","Operation successfully completed" said "no""#,
+            r#"MSG:5011,0,0,"Operation successfully completed","Operation successfully completed"" said no""#,
+            r#"MSG:5011,0,0,"Operation successfully completed" said "no","Operation successfully completed""#,
+            r#"MSG:5011,0,0,"Operation successfully completed",Zqline "Operation successfully completed""#,
+        ] {
+            let mut cuts = Cuts::default();
+            let clean = makemkv(line, &mut cuts);
+            assert_eq!(clean, "MSG:5011,0,0,\"[cut]\",\"[cut]\"\n", "{line}");
+            assert_eq!(cuts, Cuts { unknown: 1, ..Cuts::default() }, "{line}");
+        }
+        let line = r#"MSG:4007,0,1,"DTS removed","%1 removed","DTS" said "no""#;
+        assert_eq!(makemkv(line, &mut Cuts::default()), "MSG:4007,0,1,\"[cut]\",\"[cut]\",\"[cut]\"\n");
+    }
+
+    /// Every message in the corpus is in the form that its fields give back, so none loses its format for its form. The
+    /// other lines are as MakeMKV writes a quote and a backslash inside a text.
+    #[test]
+    fn a_message_as_makemkv_writes_it_keeps_its_format() {
+        let mut messages = 0;
+        for (path, text) in makemkv_texts(&corpus()) {
+            let formats = |text: &str| -> Vec<String> {
+                let lines = universal_lines(text).into_iter().filter(|line| line.starts_with("MSG:"));
+                lines.map(|line| split_fields(line).swap_remove(4)).collect()
+            };
+            let (before, after) = (formats(&text), formats(&robot(&text).0));
+            assert_eq!(after.len(), before.len(), "{}", path.display());
+            for (before, after) in before.iter().zip(&after) {
+                assert!(after == before || !is_fixed_text(before), "{}: {before}", path.display());
+            }
+            messages += before.len();
+        }
+        assert!(messages > 1000, "{messages}");
+        for line in [
+            r#"MSG:5011,0,0,"The \"main\" title is done","The \"main\" title is done""#,
+            r#"MSG:4007,0,1,"Track (\"core\") removed: DTS","Track (\"core\") removed: %1","DTS""#,
+        ] {
+            assert_eq!(robot(line), (format!("{line}\n"), Cuts::default()));
+        }
+        // A folder is cut from its message, and the format stays.
+        let line = r#"MSG:5014,0,2,"Saving 1 titles into \"D:\\Zq\"","Saving %1 titles into \"%2\"","1","D:\\Zq""#;
+        let kept = r#"MSG:5014,0,2,"Saving [cut] titles into \"[cut]\"","Saving %1 titles into \"%2\"","[cut]""#;
+        let kept = format!("{kept},\"[cut]\"");
+        assert_eq!(robot(line), (format!("{kept}\n"), Cuts { unknown: 2, ..Cuts::default() }));
     }
 
     /// A path whose backslashes are not doubled loses them when the line is read. It must not come through as a phrase.
