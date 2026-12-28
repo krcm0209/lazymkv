@@ -13,6 +13,15 @@ pub const PAGE_HELP: &str = "Help";
 /// What a screen reader says after the name of the button of the page that is shown.
 pub const CURRENT_PAGE: &str = "Current page";
 
+/// The window's own buttons, which show signs. These are their names for a screen reader, as Windows has them.
+pub const MINIMIZE: &str = "Minimize";
+/// Shown while the window does not fill the screen.
+pub const MAXIMIZE: &str = "Maximize";
+/// In the place of [`MAXIMIZE`] while it does.
+pub const RESTORE: &str = "Restore";
+/// The window closes and the app stays, see [`KEEPS_WORKING`].
+pub const CLOSE: &str = "Close";
+
 /// The icon's menu: show the window.
 pub const MENU_OPEN: &str = "Open lazymkv";
 /// The icon's menu: end the app, not the engine.

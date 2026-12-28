@@ -70,6 +70,12 @@ pub struct Palette {
     pub hover: Rgb,
     /// The ground of every other button while it is pressed.
     pub pressed: Rgb,
+    /// The ground of the button that closes the window under the mouse.
+    pub close_hover: Rgb,
+    /// The ground of that button while it is pressed.
+    pub close_pressed: Rgb,
+    /// The thin line between the two rows at the top of a narrow window: decoration.
+    pub line: Rgb,
 }
 
 /// The app's own colors.
@@ -95,6 +101,9 @@ pub const NEON: Palette = Palette {
     button_pressed: Rgb(0xE0, 0xA5, 0x21),
     hover: Rgb(0x34, 0x2B, 0x4F),
     pressed: Rgb(0x24, 0x1E, 0x36),
+    close_hover: Rgb(0xB3, 0x12, 0x2E),
+    close_pressed: Rgb(0x8A, 0x0E, 0x24),
+    line: Rgb(0x2A, 0x24, 0x36),
 };
 
 /// How the app looks now.
@@ -148,6 +157,9 @@ pub fn look(contrast_theme: Option<&SystemColors>) -> Look {
         button_pressed: highlight,
         hover: highlight,
         pressed: highlight,
+        close_hover: highlight,
+        close_pressed: highlight,
+        line: window_text,
     };
     Look { palette, decorated: false }
 }
@@ -167,7 +179,8 @@ pub struct Pair {
 
 /// Every pair the app draws: text at 4.5; the frames of pink and of a tube that is off, the edges of a button that the
 /// mouse is on, and the focus ring, at 3. Red is not on the unlit sign, where it reaches only 4.15 in the app's own
-/// colors: the small line of an unlit sign is ink. In a contrast theme no other text stands on teal or gold.
+/// colors: the small line of an unlit sign is ink. In a contrast theme no other text stands on teal or gold. The signs
+/// of the window's own buttons are text or dusk on black and text under the mouse, where 3 would do.
 pub fn pairs(look: &Look) -> Vec<Pair> {
     let palette = &look.palette;
     macro_rules! pair {
@@ -218,6 +231,7 @@ pub fn pairs(look: &Look) -> Vec<Pair> {
         on_button!(teal on hover and pressed, 3.0),
         on_button!(tube_off on hover and pressed, 3.0),
         on_button!(pink on hover and pressed, 3.0),
+        on_button!(text on close_hover and close_pressed, 4.5),
     ];
     pairs.extend(on_buttons.into_iter().flatten());
     pairs
@@ -248,6 +262,7 @@ mod tests {
     fn a_button_has_another_ground_under_the_mouse_and_a_third_one_pressed() {
         assert_eq!((NEON.hover, NEON.pressed), (Rgb(0x34, 0x2B, 0x4F), Rgb(0x24, 0x1E, 0x36)));
         assert_eq!((NEON.button_hover, NEON.button_pressed), (Rgb(0xFF, 0xD7, 0x72), Rgb(0xE0, 0xA5, 0x21)));
+        assert_eq!((NEON.close_hover, NEON.close_pressed), (Rgb(0xB3, 0x12, 0x2E), Rgb(0x8A, 0x0E, 0x24)));
         // The two that are nearest to their limits: the edge of a quiet button, and the current page's underline.
         assert!((contrast(NEON.tube_off, NEON.hover) - 3.49).abs() < 0.01);
         assert!((contrast(NEON.pink, NEON.hover) - 4.35).abs() < 0.01);
@@ -256,10 +271,11 @@ mod tests {
 
     #[test]
     fn no_pair_is_lost() {
-        // Seven text and edge colors and the ring on three grounds, four pairs on the sign and the button at rest, and
-        // the letters of both kinds of buttons and three edges on the two grounds of a button that the mouse is on.
+        // Seven text and edge colors and the ring on three grounds, four pairs on the sign and the button at rest, the
+        // letters of both kinds of buttons and three edges on the two grounds of a button that the mouse is on, and the
+        // cross on the two grounds of the button that closes the window.
         let pairs = pairs(&look(None));
-        assert_eq!(pairs.len(), 38);
+        assert_eq!(pairs.len(), 40);
         let rings: Vec<_> = pairs.into_iter().filter(|pair| pair.front == NEON.ring).collect();
         let ring_pairs: Vec<_> = rings.iter().filter(|pair| pair.name.starts_with("ring on ")).collect();
         assert_eq!(ring_pairs.iter().map(|pair| pair.back).collect::<Vec<_>>(), [
@@ -307,6 +323,9 @@ mod tests {
             button_pressed: grey(4),
             hover: grey(4),
             pressed: grey(4),
+            close_hover: grey(4),
+            close_pressed: grey(4),
+            line: grey(2),
         };
         let look = look(Some(&theme));
         assert_eq!(look, Look { palette: expected, decorated: false });
