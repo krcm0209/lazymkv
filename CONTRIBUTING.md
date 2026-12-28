@@ -171,7 +171,8 @@ A pull request that changes something the desktop app is built from also runs `.
 
 A pull request that touches `crates/`, `packaging/`, the manifests or the toolchain pin also runs the Release dry run,
 which builds FFmpeg and the menu runtime twice each and requires the two builds to be identical, assembles the zip, and
-starts the launcher and the engine from it on a Windows runner.
+starts the launcher and the engine from it on a Windows runner. `crates/ui` and `crates/app-model` do not count here:
+the release holds nothing of the desktop app yet.
 
 Four things that catch people out:
 
