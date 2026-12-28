@@ -233,7 +233,8 @@ expected value of today's rules changed, but for the stored word "commentary". A
 
 Branch `claude/keep-choices-3-questions`; the plan is `docs/superpowers/plans/2026-12-27-keep-3-questions.md`. The owner
 approved it on 2026-12-27 with both recommended answers: one proof over the owner's recordings, and what lazymkv
-remembers of discs ripped before counts as lazymkv's own work.
+remembers of discs ripped before counts as lazymkv's own work. On 2026-12-28 the owner read every question on the
+stand-in run of `lazymkvctl keep ask` and left the texts as they are (KO-8).
 
 ### What it changes
 

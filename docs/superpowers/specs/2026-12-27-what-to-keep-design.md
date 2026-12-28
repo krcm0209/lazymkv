@@ -1,7 +1,7 @@
 # What to keep: the user's choices, and the passes they make needless
 
 Date: 2026-12-27.
-Status: the owner accepted all eight recommendations of part 15 on 2026-12-27. The rules of pull requests 1 and 2 are built, each on its branch (`docs/phase5/what-to-keep.md`); nothing of the others is. A fresh reviewer has checked it against the code in two rounds; the findings are worked in, and no reason for leaving something out is missing from part 5. The answered points are in part 15 (KO-1 to KO-8), the designer's own calls in part 16 (KC-1 to KC-28), not ruled on one by one. The six plans were written the same day (`docs/superpowers/plans/2026-12-27-keep-1-..` to `-6-..`); where they found this document wrong or unclear, the text here is corrected.
+Status: the owner accepted all eight recommendations of part 15 on 2026-12-27. Pull requests 1 and 2 are merged and pull request 3 is built (`docs/phase5/what-to-keep.md`); nothing of the others is. A fresh reviewer has checked it against the code in two rounds; the findings are worked in, and no reason for leaving something out is missing from part 5. The answered points are in part 15 (KO-1 to KO-8), the designer's own calls in part 16 (KC-1 to KC-28), not ruled on one by one. The six plans were written the same day (`docs/superpowers/plans/2026-12-27-keep-1-..` to `-6-..`); where they found this document wrong or unclear, the text here is corrected.
 
 "The spec" is `docs/superpowers/specs/2026-10-04-lazymkv-design.md`. This document works out its D24 and section 13.1 (the choices) and PU-8 of its section 16.1 (skipped passes, expected times). "The agent mode design" is `docs/superpowers/specs/2026-12-04-menu-agent-mode-design.md`.
 
@@ -200,7 +200,7 @@ One new key, `keep`, an object. Every value is `null` until the user answers. `n
 
 They live in `core::keep::questions`: for each its key, its page, its text, a detail line, whether one answer or several can be given, its answers with what each gives and leaves out, and when it is shown. No other place holds a question's text. The app links `core`, so nothing goes over IPC but the answers.
 
-The wording is the owner's to read before it is merged (KO-8). Every text says "movie", not "film", as the owner decided for the app (its design, TO-4). Three lines stand above the first question: "lazymkv copies a movie from the disc into your library. These questions are about what goes into the file. lazymkv starts no new disc until every question is answered." (the third: KP3-E30) The pages on sound and subtitles each show this line once, with the value of `retention_days`: "What is left out can be had again only from the disc, or from lazymkv's own copy, which is deleted 7 days after the movie is filed, or earlier when room is needed." The page on the rest of the disc shows: "What is left out here is not copied at all. It can be had again only from the disc."
+The owner read the wording on 2026-12-28, on the stand-in run of `lazymkvctl keep ask`, and left it as it is (KO-8). Every text says "movie", not "film", as the owner decided for the app (its design, TO-4). Three lines stand above the first question: "lazymkv copies a movie from the disc into your library. These questions are about what goes into the file. lazymkv starts no new disc until every question is answered." (the third: KP3-E30) The pages on sound and subtitles each show this line once, with the value of `retention_days`: "What is left out can be had again only from the disc, or from lazymkv's own copy, which is deleted 7 days after the movie is filed, or earlier when room is needed." The page on the rest of the disc shows: "What is left out here is not copied at all. It can be had again only from the disc."
 
 **First.**
 
@@ -505,7 +505,7 @@ Applied by the pull request that builds each part.
 
 ## 15. The owner's answers
 
-The owner accepted all eight recommendations on 2026-12-27 ("Accept all eight"). Each point stands as it was put, and its recommendation is now the rule. Of KO-8, the reading itself is still to come.
+The owner accepted all eight recommendations on 2026-12-27 ("Accept all eight"). Each point stands as it was put, and its recommendation is now the rule. Of KO-8, the owner read the texts on 2026-12-28: "Texts are good".
 
 - **KO-1. Your own installation.** It waits until you have answered, as a new one does, or it goes on with today's rules until you have looked. *Recommended: it waits. You are the first to use the questions for real, and it takes one sitting.*
 - **KO-2. Subtitles in other languages.** A track is left out only when the disc or TheDiscDB says what it is, so some users get a few too many; or 8.7's rules on counts and timing also drop there, unmeasured. *Recommended: only on the disc's or the database's word.*
