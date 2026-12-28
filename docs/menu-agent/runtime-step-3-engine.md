@@ -25,9 +25,10 @@ Some words, as they are used here:
 
 **The result so far.** With the mode on and nothing set but the agent command, a job finds the runtime beside the
 engine, finds the user's Java 8, has the container set up and plays its sessions through lazymkv's own launcher. This is
-shown with stand-ins, by tests. **It is not shown on the Windows machine yet:** no real menu has been played this way,
-and the three proofs there have not been run (see "The proofs"). Nothing of this step reaches a release: no release
-holds the launcher or a runtime until step 4.
+shown with stand-ins, by tests. On the Windows machine **the runner alone has passed:** it played one disc's real menu
+this way, with a stand-in agent. **The engine's own part is not shown there yet:** that proof and the one with Temurin 8
+have not been run (see "The proofs"). Nothing of this step reaches a release: no release holds the launcher or a runtime
+until step 4.
 
 How the pieces work now is told in two other documents, which this step brought up to date:
 `docs/menu-agent/agent-harness.md` for a user who turns the mode on, and `docs/menu-agent/menu-command.md` for the files
@@ -170,8 +171,8 @@ text the owner approved was another one: see "What changed in the plan after it 
   notes ask for. Cost: none beyond MR3-R15.
 - **MR3-R17 (180 seconds), changed.** The launcher gets 180 seconds outside its own cap; a launcher of the first form
   gets 60 seconds. The wait after a role that was ended in a session is the session's seconds and 270 more. Cost: a
-  stuck launcher holds a role two minutes longer. The number is a guess until the Windows machine's sessions are
-  measured (see "What was not proven").
+  stuck launcher holds a role two minutes longer. The number was a guess; the runner's proof on the Windows machine
+  has since measured at most 0.506 seconds (see "The proofs").
 - **MR3-R18 (the runner's lock).** It stays `run\session.lock`, now in the menu work folder. Cost: none known.
 - **MR3-R19 (the state file), changed.** Three new keys and a new form. What the command trusts may not stand in the
   agent's work folder, and these three places and the programs' folder joined that rule. Cost: a state file of the first
@@ -193,8 +194,8 @@ text the owner approved was another one: see "What changed in the plan after it 
   made there too.
 - **MR3-R25 (the launcher is unchanged), changed.** Its inputs' digest is `main`'s, before and after this step:
   `ce18a56e8381a299b4abbf16cf4d63b1fd8bc37bd89603ad74d164b157ec9123`. It is another value than step 2's proof has,
-  because pull request 84 moved the crate `windows-sys` on `main`; a launcher with this digest has not been run on the
-  Windows machine yet (the launcher's notes say so). Names that the launcher owns are repeated here and held equal by
+  because pull request 84 moved the crate `windows-sys` on `main`. A launcher with this digest has run on the Windows
+  machine in the runner's proof there (one disc), after the launcher's notes were written. Names that the launcher owns are repeated here and held equal by
   tests. Cost: two names written twice.
 - **MR3-R26 (the documents).** They say what is true after this step: no release carries a runtime yet. Cost: two of the
   design's changes to other documents are made in step 5.
@@ -411,10 +412,32 @@ workflow's dry run:
 **What must not have moved.** The launcher's inputs' digest is the one in MR3-R25, and nothing differs from `main` under
 `crates/menu-launch`, `packaging` and `.github`, nor in the root `Cargo.toml` and `Cargo.lock`.
 
-**The Windows machine.** None of these has been run.
+**The Windows machine.** The first of three has been run.
 
-- **The runner alone, with a staged tree: not run yet.** It is to show the set-up without raised rights, a whole run
-  with the stand-in agent, the map equal to the earlier one, and the longest time that a launcher takes outside its cap.
+- **The runner alone, with a staged tree: passed (2026-12-28 UTC), 13 of 13 checks,** on d08 with the stand-in agent.
+  The programs were the packages that CI built on `e8659c5d`, with the launcher and the runtime from a `menu-launch` run
+  on `main` with the same inputs' digests. They stood in the release's layout, in a folder that the user cannot write,
+  with a `runtime.json` of the second form; every file's hash was equal on both ends and the access list was read back.
+  The container's access entry was set by hand for this proof. A one-off raised task started the runner with the user's
+  ordinary rights through `lazymkv-dev menu user-start`.
+  - The end record says `ok` at `finish` after 2197 seconds. The set-up made the container's profile without raised
+    rights, and the menu work folder is the user's own.
+  - The map equals the map of that disc from the earlier Windows proof (`step-5-engine-step.md`) outside `made`, and its
+    6 pictures and 8 scripts are equal too. `made` names libbluray 1.5.0, Java 1.8.0_471 and this driver's hash.
+  - No program and no task was left. The menu work folder held no disc tree, no session, no `kept` and no
+    `uncleaned.txt`.
+  - The first session's launcher ended with 0, and `launch.txt` of the explorer's first session says `cause=exit`, as
+    does each of the 46 session lines. There were 30 sessions of the explorer, 3 of the checker, 12 replays and 1 play,
+    and the first session, whose folder the runner removes itself.
+  - Over the 46, a launcher's life less its line's `seconds` was at most 0.506 seconds, against the 180 seconds of
+    MR3-R17. `peak_mb` was at most 350, and `station` was `new` in all 46. A watch on that machine noted how long each
+    launcher process lived, since the runner writes whole seconds, and only for the explorer.
+  - 475 files were fetched and compared on both ends.
+  - Where it differed from the plan's words: the stand-in agent stood in a folder of its own, since Windows looks in a
+    program's own folder first and would have started the menu tool that is not bound to a role; the run's home lay in
+    the user's own local data, since the staged folder is closed to the user; the first session's `launch.txt` was not
+    there to read; and the two archives' and the driver's hashes are those of `packaging/tools.json` (step 2 changed the
+    driver after step 1's notes).
 - **The engine and one disc: not run yet.** It is to show the lookup beside the engine, the registry read, the access
   entry set by the engine, the self-test's rows and one job from the disc to its map.
 - **Temurin 8: not run yet.** It is to show that the lookup finds an installation of it, and that every scripted entry
@@ -422,12 +445,12 @@ workflow's dry run:
 
 ## What was not proven
 
-- **Nothing of this step has run on the Windows machine.** The tests give the engine made-up parts for the registry, the
-  access entry and the start of the runner. No test goes through the wiring that the shipped engine uses, so the
-  engine's proof there is the first to show it.
-- **No real menu has been played through the new command line by the runner.** Step 2's replays used the same launcher
-  options, with an earlier build of the launcher.
-- **The 180 seconds** of MR3-R17 have not been measured.
+- **The engine's own wiring has not run on the Windows machine.** The tests give the engine made-up parts for the
+  registry, the access entry and the start of the runner. No test goes through the wiring that the shipped engine uses,
+  so the engine's proof there is the first to show it: the lookup, the registry read and the self-test's rows.
+- **That the engine sets the access entry** there. In the runner's proof it was set by hand.
+- **How long the set-up's own launcher takes** was not seen. The 180 seconds of MR3-R17 were measured against the
+  sessions of one run on one disc.
 - **Whether a contained program can rename its own session folder** was read from the rights that the launcher grants
   (no right to delete the folder), and not tried.
 - **A folder with an access list made to resist deletion** was not tried. It is one of the four tries that step 2 left
@@ -476,8 +499,8 @@ workflow's dry run:
 - **The smoke run.** With the mode off the self-test's four rows pass whatever they find. So it must read the path and
   the detail of `menu_runtime` and `menu_launcher`, not whether they pass.
 - **From step 2, unchanged:** the launcher's digest in the manifest, the gate's check of it, `verified`, and the
-  launcher built in a cargo call of its own. The launcher's build of today's digest needs its proof on the Windows
-  machine (MR3-R25).
+  launcher built in a cargo call of its own. Of the launcher's build of today's digest, only the runner's proof of one
+  disc has run on the Windows machine (MR3-R25); step 2's tables have not been run with it.
 - **The four tries on a Windows machine before a release.** The rebuild answers two of them from the caller's side: what
   a program leaves, and a folder that cannot be deleted. Still to be tried is whether a folder that takes its owner's
   rights away can be deleted after its access list has been taken back. With it goes one more try: whether the command
