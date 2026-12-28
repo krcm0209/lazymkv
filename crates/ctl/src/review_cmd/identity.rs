@@ -76,6 +76,15 @@ impl Session<'_> {
         }
     }
 
+    /// Prints the identity point's sentence when it says how little the disc holds of the film the sheet is built for
+    /// (PU-1, `DocIdentity::short`); nothing otherwise.
+    pub(super) fn say_how_short(&mut self) {
+        let point = self.doc.points.iter().find(|point| point.kind == PointKind::Identity);
+        if let Some(point) = point.filter(|_| self.doc.identity.short.is_some()) {
+            let _ = writeln!(self.out, "{}", point.sentence);
+        }
+    }
+
     /// Searches TMDb for `text` through the engine and prints the first ten rows (sentence 3's form, `identity_row`).
     /// Ok(None) when there is no row to pick from: TMDb found nothing, or did not answer (sentence 8), which are said
     /// here. Err is the exit code of any other failure, which is reported on standard error.

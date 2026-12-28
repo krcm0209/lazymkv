@@ -50,8 +50,8 @@ impl Session<'_> {
     /// only, which are its sheet's points, and no last question: with no title answered it gets `NO_TITLE_ANSWERED`
     /// (sentence 20) and nothing is sent, else its answers are sent (T36-R10). A show's copy hold is asked the show,
     /// the season and each line by `guided_show` (T44-R21), and a film picked there is asked the film's questions
-    /// below. On a film's sheet held at the gate, another film picked asks the sheet again for it before its titles
-    /// are asked (`settle_the_sheet`, T44-E7).
+    /// below. On a film's sheet held at the gate, another film picked asks the sheet again for it before the next
+    /// question (`settle_the_sheet`; T44-E7, PU-1).
     pub(super) fn guided(mut self) -> i32 {
         self.print_sheet();
         if self.filed() && self.doc.cannot_refile.is_some() {

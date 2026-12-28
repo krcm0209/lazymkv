@@ -16,6 +16,7 @@ use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord, TmdbSearch, TmdbSe
 use crate::lookup::{DescriptionKind, Kind};
 use crate::menu::AudioRole;
 use crate::naming::{cut_name, edition_label, is_hiding_mark, EDITION_MAX_CHARS};
+use crate::plan::guards::ShortFilm;
 use crate::plan::movie::is_theatrical;
 use crate::plan::season::episode_numbers_text;
 use crate::plan::tv::{LeftOut, SeasonSession, SuggestOrder};
@@ -176,6 +177,10 @@ pub struct DocIdentity {
     /// Why TMDb did not answer the search for the disc's volume label, when it was asked and did not (PU14-S5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label_unanswered: Option<String>,
+    /// How little the disc holds of the film the sheet is built for, when that film is not the job's own and is far
+    /// too long for the disc (PU-1). The identity point's sentence then ends with `review_cuts::short_film_line`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short: Option<ShortFilm>,
 }
 
 /// One film or TV show of the identity's list (T34-R12). Def: phase 3 pull request 4, Task 5.
@@ -542,7 +547,10 @@ const IDENTITY_AMBIGUOUS: &str = "lazymkv is not sure which film this disc holds
      or the one it found was matched by its name alone.";
 const TITLE_AMBIGUOUS: &str = "lazymkv cannot tell which title on the disc is the film. Several titles look alike, or \
      the likeliest one runs far from the film's length.";
+/// For a decision without the lengths; with them the titles point says `short_film_line` and `FILES_AS_IT_STANDS`.
 const FILM_TOO_SHORT: &str = "this disc holds far less than the whole film. It may be one of two discs.";
+/// After a held film's `short_film_line` on its titles point.
+const FILES_AS_IT_STANDS: &str = "Approving files it as it stands.";
 const MULTIPLE_FEATURES: &str =
     "the disc holds more than one title that looks like the film, and their contents differ. They may be different cuts.";
 const UNNAMED_CUT: &str = "one title looks like another cut of the film, but nothing on the disc names that cut.";
@@ -1220,8 +1228,11 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// `after_copy`'s document. The identity's list on a filed job's sheet has no session default (Z4-7). On a held film's
 /// sheet whose titles point takes answers, `inputs.tmdb`'s running time, when it is the sheet's film's, gives each
 /// unsettled title its difference and maybe a proposal, and the point its sentence (`review_cuts::propose`; phase 4
-/// design, part 9). Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7 and 11;
-/// pull request 4, Task 1.
+/// design, part 9). The titles point of a film held for film_too_short says how short it is (PU-1). A sheet built for
+/// another film or show than the job's own leaves that reason out; when the ripped titles are too short for the film
+/// it is built for, `DocIdentity.short` is set and the identity point, then always shown, says so. Def: P3-T4. Use:
+/// P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7 and 11; pull request 4, Task 1; phase 4b,
+/// PU-1.
 pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     let record = inputs.record;
     if let Some(refusal) = nothing_to_review(record) {
@@ -1349,19 +1360,29 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     let not_ripped = review_tv::not_ripped(inputs, plan, tv);
     // Z4-7: the show of the last disc filed is a default on a held sheet only; a filed job's own identity stands.
     let session_order = if filed { &[][..] } else { inputs.session_order };
-    let identity_shown = doc_identity(plan, inputs.search, session_order);
+    let mut identity_shown = doc_identity(plan, inputs.search, session_order);
+    // PU-1: a sheet built for another film or show than the job's own measures the disc against that one. The job's
+    // film_too_short is about its own film, so it raises nothing there.
+    let other = inputs.with.identity.filter(|named| Some(*named) != plan.identity.tmdb);
+    identity_shown.short = review_cuts::short_for_film(&titles, review_cuts::film_runtime(inputs.tmdb, other));
+    if other.is_some() {
+        job_reasons.retain(|reason| *reason != ReviewReason::FilmTooShort);
+    }
     let job_reasons = sorted_unique(job_reasons);
     let raised = |kind: PointKind| -> Vec<ReviewReason> {
         job_reasons.iter().copied().filter(|reason| kind_of(*reason) == kind).collect()
     };
     let identity = raised(PointKind::Identity);
-    if !identity.is_empty() || every {
+    if !identity.is_empty() || every || identity_shown.short.is_some() {
         let sentence = match tv {
             true => {
                 let standing = inputs.with.identity.or(plan.identity.tmdb);
                 review_tv::identity_sentence(&identity_shown, standing, &identity)
             }
-            false => point_sentence(PointKind::Identity, &identity, &[]),
+            false => {
+                let line = identity_shown.short.as_ref().map(review_cuts::short_film_line);
+                point_sentence(PointKind::Identity, &identity, line.as_slice())
+            }
         };
         points.push(Point {
             kind: PointKind::Identity,
@@ -1423,7 +1444,15 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
                 let film = inputs.with.identity.or(plan.identity.tmdb);
                 let runtime = review_cuts::film_runtime(inputs.tmdb, film).filter(|_| !filed && !ids.is_empty());
                 more.extend(runtime.and_then(|minutes| review_cuts::propose(&mut titles, minutes)));
-                point_sentence(PointKind::Titles, &titles_raised, &more)
+                // PU-1: how short the film is, from its decisions, which all hold the same lengths, in place of the
+                // reason's own sentence.
+                let mut said = titles_raised.clone();
+                let short = record.titles.iter().find_map(|title| title.decision.as_ref()?.short);
+                if let Some(short) = short.filter(|_| said.contains(&ReviewReason::FilmTooShort)) {
+                    said.retain(|reason| *reason != ReviewReason::FilmTooShort);
+                    more.insert(0, format!("{} {FILES_AS_IT_STANDS}", review_cuts::short_film_line(&short)));
+                }
+                point_sentence(PointKind::Titles, &said, &more)
             }
         };
         points.push(Point {
@@ -1504,6 +1533,7 @@ fn doc_identity(plan: &Plan, search: Option<&TmdbSearch>, session_order: &[i64])
         searched: search.is_some(),
         default,
         label_unanswered: None,
+        short: None,
     }
 }
 
@@ -2973,6 +3003,7 @@ mod tests {
                 searched: false,
                 default: None,
                 label_unanswered: None,
+                short: None,
             }
         );
         assert_eq!(doc.points.len(), 1, "{:?}", doc.points);
@@ -4226,7 +4257,13 @@ Held since 15 Jan. A TV disc that TheDiscDB does not know. One point needs your 
     #[test]
     fn every_printed_sentence_of_an_identity_or_titles_point_ends_with_a_full_stop() {
         let disc = film_disc();
-        for reason in [ReviewReason::IdentityUnknown, ReviewReason::IdentityAmbiguous, ReviewReason::TitleAmbiguous, ReviewReason::UnnamedCut] {
+        for reason in [
+            ReviewReason::IdentityUnknown,
+            ReviewReason::IdentityAmbiguous,
+            ReviewReason::TitleAmbiguous,
+            ReviewReason::FilmTooShort,
+            ReviewReason::UnnamedCut,
+        ] {
             let mut held = record(&disc);
             held.plan.as_mut().unwrap().reviews = vec![reason];
             decided(&mut held).reviews = vec![reason];
@@ -5675,6 +5712,132 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         }
         let read: ReviewDoc = serde_json::from_value(saved).unwrap();
         assert_eq!(proposals(&read), vec![(None, None); 2]);
+    }
+
+    // ---- How short a film is (phase 4b, PU-1) ----
+
+    /// 1 h 46 min of a film TMDb says runs 2 h 59 min.
+    const HALF: ShortFilm = ShortFilm { seconds: 6360, runtime_min: 179 };
+    /// What the sheet says of `HALF`.
+    const HALF_LINE: &str = "This disc holds 1 h 46 min of a film that runs 2 h 59 min. It may be one of two discs.";
+    /// The same for `film_disc`'s and `rival_disc`'s longest title, 1:58:42.
+    const DISC_LINE: &str = "This disc holds 1 h 59 min of a film that runs 2 h 59 min. It may be one of two discs.";
+
+    /// `record` with every decided title holding film_too_short for `HALF`.
+    fn held_as_short(mut record: JobRecord) -> JobRecord {
+        for decision in record.titles.iter_mut().filter_map(|title| title.decision.as_mut()) {
+            decision.reviews.push(ReviewReason::FilmTooShort);
+            decision.short = Some(HALF);
+        }
+        record
+    }
+
+    /// The fixture's job held only as too short.
+    fn only_short(disc: &Disc) -> JobRecord {
+        let mut held = record(disc);
+        decided(&mut held).reviews = vec![];
+        held_as_short(held)
+    }
+
+    fn named(id: i64) -> ReviewWith {
+        ReviewWith { identity: Some(TmdbIdentity { kind: TmdbKind::Movie, id }), season: None }
+    }
+
+    fn identity_point(doc: &ReviewDoc) -> &Point {
+        doc.points.iter().find(|point| point.kind == PointKind::Identity).unwrap()
+    }
+
+    #[test]
+    fn a_film_held_as_too_short_says_so_on_the_titles_point() {
+        let disc = film_disc();
+        let doc = sheet(&only_short(&disc), &disc, false);
+        assert_eq!(doc.points.len(), 1, "{:?}", doc.points);
+        let point = titles_point(&doc);
+        assert_eq!(point.reasons, vec![ReviewReason::FilmTooShort]);
+        assert_eq!(
+            point.sentence,
+            "Titles: this disc holds 1 h 46 min of a film that runs 2 h 59 min. It may be one of two discs. Approving \
+             files it as it stands."
+        );
+        assert!(point.answerable);
+        // The point says it, so the identity does not.
+        assert_eq!(doc.identity.short, None);
+        // Without the numbers, the reason's own sentence stands.
+        let mut held = only_short(&disc);
+        decided(&mut held).short = None;
+        let said = "Titles: this disc holds far less than the whole film. It may be one of two discs.";
+        assert_eq!(titles_point(&sheet(&held, &disc, false)).sentence, said);
+    }
+
+    #[test]
+    fn the_short_films_line_is_said_once_after_the_other_reasons() {
+        let disc = rival_disc();
+        let doc = built_for(&held_as_short(rivals(&disc)), &disc, ReviewWith::default(), None);
+        let sentence = &titles_point(&doc).sentence;
+        assert_eq!(sentence.matches(HALF_LINE).count(), 1, "{sentence}");
+        assert!(sentence.starts_with("Titles: lazymkv cannot tell which title on the disc is the film."), "{sentence}");
+        assert!(sentence.contains(&format!(" {HALF_LINE} Approving files it as it stands. Titles t00-")), "{sentence}");
+        assert!(!sentence.contains("far less than the whole film"), "{sentence}");
+    }
+
+    #[test]
+    fn the_sheet_of_a_film_the_owner_names_says_when_the_disc_is_too_short_for_it() {
+        let disc = film_disc();
+        let long = tmdb_of(TmdbKind::Movie, 2, Some(179));
+        let doc = built_for(&unknown(&disc), &disc, named(2), Some(&long));
+        let point = identity_point(&doc);
+        assert!(point.sentence.starts_with("Which film: "), "{}", point.sentence);
+        assert!(point.sentence.ends_with(&format!(". {DISC_LINE}")), "{}", point.sentence);
+        assert_eq!(doc.identity.short, Some(ShortFilm { seconds: 7122, runtime_min: 179 }));
+        assert!(doc.points.iter().all(|point| point.kind != PointKind::Titles), "{:?}", doc.points);
+    }
+
+    #[test]
+    fn the_sheet_of_a_film_the_owner_names_says_nothing_when_it_fits() {
+        let disc = film_disc();
+        let held = unknown(&disc);
+        let before = identity_point(&built_for(&held, &disc, ReviewWith::default(), None)).sentence.clone();
+        let fits = tmdb_of(TmdbKind::Movie, 2, Some(119));
+        let no_runtime = tmdb_of(TmdbKind::Movie, 2, None);
+        for tmdb in [Some(&fits), Some(&no_runtime), None] {
+            let doc = built_for(&held, &disc, named(2), tmdb);
+            assert_eq!(identity_point(&doc).sentence, before, "{tmdb:?}");
+            assert_eq!(doc.identity.short, None, "{tmdb:?}");
+            assert!(serde_json::to_value(&doc).unwrap()["identity"].get("short").is_none(), "{tmdb:?}");
+        }
+    }
+
+    /// The first film's numbers are not the named film's, so they raise nothing on its sheet.
+    #[test]
+    fn the_sheet_of_another_film_leaves_out_how_short_the_first_one_is() {
+        let disc = film_disc();
+        let held = only_short(&disc);
+        let doc = built_for(&held, &disc, named(2), Some(&tmdb_of(TmdbKind::Movie, 2, Some(119))));
+        assert!(doc.points.is_empty(), "{:?}", doc.points);
+        // Too short for the named film too: the identity point says it, also when no reason raised that point.
+        let doc = built_for(&held, &disc, named(2), Some(&tmdb_of(TmdbKind::Movie, 2, Some(179))));
+        assert_eq!(doc.points.len(), 1, "{:?}", doc.points);
+        assert_eq!(identity_point(&doc).sentence, format!("Which film: {}", lower_first(DISC_LINE)));
+        // The job's own film named again is no other film.
+        let own = built_for(&held, &disc, named(1), Some(&film_of(179)));
+        assert_eq!(own, built_for(&held, &disc, ReviewWith::default(), Some(&film_of(179))));
+        assert!(titles_point(&own).sentence.starts_with("Titles: this disc holds 1 h 46 min of "));
+    }
+
+    /// Nothing is ripped yet at a hold after the copy, and a filed job's reasons were approved with it.
+    #[test]
+    fn a_hold_after_the_copy_and_a_filed_job_do_not_say_the_film_is_short() {
+        let disc = copy_disc();
+        let mut copied = copy_hold(&disc);
+        copied.plan.as_mut().unwrap().reviews.push(ReviewReason::IdentityAmbiguous);
+        let doc = built_for(&copied, &disc, named(2), Some(&tmdb_of(TmdbKind::Movie, 2, Some(300))));
+        assert_eq!(doc.identity.short, None);
+        assert!(doc.points.iter().all(|point| !point.sentence.contains("one of two discs")), "{:?}", doc.points);
+        let disc = film_disc();
+        let mut filed = only_short(&disc);
+        (filed.state, filed.filed_unix) = (State::Filed, Some(1_800_001_000));
+        let doc = sheet(&filed, &disc, false);
+        assert!(doc.points.iter().all(|point| !point.sentence.contains("one of two discs")), "{:?}", doc.points);
     }
 
     // ---- The hold after the copy (phase 3 pull request 6, Task 4; rulings T36-R8 to T36-R10, T36-R13, T36-R19) ----

@@ -126,12 +126,12 @@ fn options(words: &[String]) -> Result<Options, String> {
 }
 
 /// `lazymkvctl review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]` (`argv[0]` is `review`): one connection,
-/// where request 1 is `review`, then a second `review` for a show or a season the owner gave (phase 4 design, part
-/// 8.2), then `review_action` (or `discard_preview` and `discard`, or `discard` with an identity to remember). Exits 0
-/// when the engine accepted, a filed job's `refinalise` included (`REFILED`), when the owner said "not yet" or the
-/// input ended, when only the sheet was printed, and when the answers to a filed job change nothing, so nothing is sent
-/// (`NO_CHANGE_FILED`); 1 when the engine refused; 2 for an argument error; 4 when no engine answered or it closed the
-/// connection, or its review document is not one this version reads.
+/// where request 1 is `review`, then a second `review` for a show or a season the owner gave (phase 4 design, part 8.2)
+/// or for another film picked at the questions, then `review_action` (or `discard_preview` and `discard`, or `discard`
+/// with an identity to remember). Exits 0 when the engine accepted, a filed job's `refinalise` included (`REFILED`),
+/// when the owner said "not yet" or the input ended, when only the sheet was printed, and when the answers to a filed
+/// job change nothing, so nothing is sent (`NO_CHANGE_FILED`); 1 when the engine refused; 2 for an argument error; 4
+/// when no engine answered or it closed the connection, or its review document is not one this version reads.
 pub(crate) fn run(argv: &[String], env: Env) -> i32 {
     let Env { connector, stdin, out, err, interactive, .. } = env;
     let options = match options(&argv[1..]) {
