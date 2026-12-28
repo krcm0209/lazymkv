@@ -137,8 +137,6 @@ impl MainPage {
             .items_center()
             .h(rem(ROW))
             .px(rem(side))
-            .border_t_1()
-            .border_color(color(skin.look.palette.line))
             .child(at_both_ends(status, help))
     }
 

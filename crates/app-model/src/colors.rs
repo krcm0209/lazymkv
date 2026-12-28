@@ -74,8 +74,6 @@ pub struct Palette {
     pub close_hover: Rgb,
     /// The ground of that button while it is pressed.
     pub close_pressed: Rgb,
-    /// The thin line between the two rows at the top of a narrow window: decoration.
-    pub line: Rgb,
 }
 
 /// The app's own colors.
@@ -103,7 +101,6 @@ pub const NEON: Palette = Palette {
     pressed: Rgb(0x24, 0x1E, 0x36),
     close_hover: Rgb(0xB3, 0x12, 0x2E),
     close_pressed: Rgb(0x8A, 0x0E, 0x24),
-    line: Rgb(0x2A, 0x24, 0x36),
 };
 
 /// How the app looks now.
@@ -159,7 +156,6 @@ pub fn look(contrast_theme: Option<&SystemColors>) -> Look {
         pressed: highlight,
         close_hover: highlight,
         close_pressed: highlight,
-        line: window_text,
     };
     Look { palette, decorated: false }
 }
@@ -324,7 +320,6 @@ mod tests {
             pressed: grey(4),
             close_hover: grey(4),
             close_pressed: grey(4),
-            line: grey(2),
         };
         let look = look(Some(&theme));
         assert_eq!(look, Look { palette: expected, decorated: false });

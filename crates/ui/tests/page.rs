@@ -331,6 +331,22 @@ fn only_what_is_below_the_bar_scrolls(cx: &mut TestAppContext) {
     }
 }
 
+/// The bar and the page are one ground, with one row at the top and with two.
+#[gpui_kit::test]
+fn no_line_goes_across_the_window(cx: &mut TestAppContext) {
+    start(cx);
+    for width in [1120.0, 640.0, 639.0] {
+        let mut cx = open(cx, width, 700.0, 100, look(None));
+        let lines = cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let quads = window.painted_quads().into_iter().filter(|quad| quad.border_widths.top.0 > 0.0);
+            let widths = quads.map(|quad| (quad.bounds.right().0 - quad.bounds.left().0) / scale);
+            widths.filter(|found| *found >= width - 1.0).count()
+        });
+        assert_eq!(lines, 0, "{width} px");
+    }
+}
+
 /// The buttons in the bar keep all of the mouse from the bar behind them. Those in the second row must not, or the
 /// mouse wheel would do nothing there.
 #[gpui_kit::test]
