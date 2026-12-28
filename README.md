@@ -248,6 +248,7 @@ Then:
 | `lazymkvctl discard JOB` | Give up on a job and delete its rip; a filed film is never touched. Add `--remember "tv 12345"` to a held job and the disc is planned as that show (or `"movie 12345"`, as that film) when you put it in again |
 | `lazymkvctl rip-again JOB` | Let a disc that was already ripped be ripped again |
 | `lazymkvctl history` | Older finished jobs |
+| `lazymkvctl score` | How many discs were filed without a question, why the others asked, and how many were corrected later; the counts are sent nowhere |
 | `lazymkvctl sessions` | The seasons started from TV discs, with the episodes each has so far |
 | `lazymkvctl sessions close ID` | Mark a season as complete |
 | `lazymkvctl sessions forget ID` | Delete a season's record; no job and no file of the library is touched |
