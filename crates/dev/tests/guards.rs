@@ -308,7 +308,7 @@ fn show(rows: &[Row<'_>], episodes: &[(u32, &str, u32)]) -> TvDisc {
 }
 
 #[test]
-fn the_pinned_firefly_disc_would_be_filed_under_the_wrong_numbers_today() {
+fn the_pinned_firefly_disc_would_be_filed_under_the_wrong_numbers_without_the_two_checks() {
     let release =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/thediscdb/series/Firefly (2002)/2003-dvd-the-complete-series");
     let read = |name: &str| fs::read_to_string(release.join(name)).unwrap();
@@ -337,7 +337,7 @@ fn a_right_disc_is_one_whose_every_name_is_the_listed_episodes_own() {
     // Two names that changed places are two wrong numbers.
     let swapped = show(&[row(45, "Two", "1"), row(45, "One", "2")], &listed);
     assert!(swapped.held_by_name());
-    // An episode TMDb does not list is held today already (`episode_unlisted`).
+    // An episode TMDb does not list is held without the two checks too (`episode_unlisted`).
     let unlisted = show(&[row(45, "One", "1"), row(45, "Nine", "9")], &listed);
     assert!(!unlisted.files_today);
 }

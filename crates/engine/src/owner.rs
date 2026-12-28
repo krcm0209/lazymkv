@@ -1140,10 +1140,12 @@ fn answered_with(answers: &Overrides) -> ReviewWith {
 /// The reasons an approval or a re-filing approves (PU-1, PU-2): `shown`, the reasons of the sheet it answers, without
 /// `film_too_short` and `episode_length_off` when `answers` name another film or show than `planned`, the plan's, since
 /// those reasons were given for lengths measured against the plan's film or its show's episodes. The plan's own named
-/// again keeps them. `answers` are the job's merged ones, as `review.json` holds or will hold them, not the request's
-/// alone: Decide plans from those, and an earlier approval may have saved another film or show and still wait for the
-/// slot, or be lost. No job is held for ever by it: Decide posts the plan it makes from those answers, so after its
-/// hold the plan's film or show is the saved one and the next approval keeps the reason. Def: phase 4b, Tasks 5 and 8b.
+/// again keeps them. `episode_misnumbered` needs no place in the list: under another show the plan holds no names from
+/// TheDiscDB, so the reason cannot be raised again. `answers` are the job's merged ones, as `review.json` holds or will
+/// hold them, not the request's alone: Decide plans from those, and an earlier approval may have saved another film or
+/// show and still wait for the slot, or be lost. No job is held for ever by it: Decide posts the plan it makes from
+/// those answers, so after its hold the plan's film or show is the saved one and the next approval keeps the reason.
+/// Def: phase 4b, Tasks 5 and 8b.
 fn approved_with(planned: Option<TmdbIdentity>, answers: &Overrides, shown: &[ReviewReason]) -> Vec<ReviewReason> {
     let another = answers.identity.is_some() && answers.identity != planned;
     let measured = [ReviewReason::FilmTooShort, ReviewReason::EpisodeLengthOff];

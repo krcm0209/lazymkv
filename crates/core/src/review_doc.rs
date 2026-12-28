@@ -16,9 +16,8 @@ use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord, TmdbSearch, TmdbSe
 use crate::lookup::{DescriptionKind, Kind};
 use crate::menu::AudioRole;
 use crate::naming::{cut_name, edition_label, is_hiding_mark, EDITION_MAX_CHARS};
-use crate::plan::guards::ShortFilm;
+use crate::plan::guards::{OffLength, ShortFilm};
 use crate::plan::movie::is_theatrical;
-use crate::plan::guards::OffLength;
 use crate::plan::season::episode_numbers_text;
 use crate::plan::tv::{LeftOut, SeasonSession, SuggestOrder};
 use crate::plan::{Mode, Plan, PlannedRole, PlannedTitle};
@@ -783,11 +782,18 @@ fn unlisted_line(key: &str, unlisted: &UnlistedEpisode) -> String {
     format!("{key}: season {season}, {numbers}; {listed}")
 }
 
-/// PU-2: one line for the title `key` held for `episode_misnumbered`: TheDiscDB's season, numbers and name, and the
-/// numbers TMDb gives that name.
-fn misnumbered_line(key: &str, held: &MisnumberedEpisode) -> String {
+/// PU-2: one line for the title `key` held for `episode_misnumbered`: its season, which the disc's name or the owner
+/// gave where TheDiscDB gives none, TheDiscDB's numbers and name, and the numbers TMDb gives that name. `taken` are
+/// the numbers proposed for it that an earlier disc of the season holds, and `discs` how many discs hold them: they
+/// follow on the same line, since Enter would file a second episode under such a number.
+fn misnumbered_line(key: &str, held: &MisnumberedEpisode, (taken, discs): (Vec<u32>, usize)) -> String {
+    let earlier = match discs {
+        0 => String::new(),
+        1 => format!("; an earlier disc of this season has already taken {}", episode_numbers_text(&taken)),
+        _ => format!("; earlier discs of this season have already taken {}", episode_numbers_text(&taken)),
+    };
     format!(
-        "{key}: TheDiscDB says season {}, {}, but names it \"{}\", and TMDb gives that name to {}.",
+        "{key} (season {}): TheDiscDB says {}, but names it \"{}\", and TMDb gives that name to {}{earlier}.",
         held.season,
         episode_numbers_text(&held.episodes),
         shown_text(&held.name),
@@ -796,14 +802,14 @@ fn misnumbered_line(key: &str, held: &MisnumberedEpisode) -> String {
 }
 
 /// PU-2: one line for the title `key` held for `episode_length_off`: how long it runs, to the nearest minute, and how
-/// long TMDb says its season and numbers run.
+/// long TMDb says the episodes of its season and numbers run.
 fn off_length_line(key: &str, off: &OffLength) -> String {
     format!(
-        "{key}: this title runs {}, and TMDb gives season {}, {} {}.",
+        "{key}: this title runs {}, and TMDb gives {} for season {}, {}.",
         review_cuts::hours_and_minutes(off.seconds.saturating_add(30) / 60),
+        review_cuts::hours_and_minutes(off.listed_min),
         off.season,
-        episode_numbers_text(&off.episodes),
-        review_cuts::hours_and_minutes(off.listed_min)
+        episode_numbers_text(&off.episodes)
     )
 }
 
@@ -1496,7 +1502,14 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
             let raised = decision.reviews.contains(&ReviewReason::EpisodeUnlisted);
             Some(unlisted_line(&title.key, decision.unlisted.as_ref().filter(|_| raised)?))
         });
-        let misnumbered = misnumbered.iter().map(|(title, held)| misnumbered_line(&title.key, held));
+        let misnumbered = misnumbered.iter().map(|(title, held)| {
+            // The numbers proposed on this sheet: a line left empty proposes none.
+            let shown = titles.iter().find(|shown| shown.key == title.key);
+            let line = shown.and_then(|shown| shown.episode.as_ref()).filter(|line| line.suggested);
+            let proposed = line.map_or(&[][..], |line| &line.episodes);
+            let taken = review_tv::taken_earlier(inputs, plan, held.season, proposed);
+            misnumbered_line(&title.key, held, taken)
+        });
         // The reason is not raised on a filed job's sheet or one built for another show, which say nothing of it.
         let length_said = titles_raised.contains(&ReviewReason::EpisodeLengthOff);
         let off_length = plan.titles.iter().filter(|_| length_said).filter_map(|planned| {
@@ -5446,14 +5459,14 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
             point.sentence,
             "Episodes: no title is long enough to be an episode. An episode's running time is far from what TMDb gives \
              for its number. The title may be an extra, or hold more than one episode. t00-00801: this title runs 12 \
-             min, and TMDb gives season 1, episode 1 47 min."
+             min, and TMDb gives 47 min for season 1, episode 1."
         );
         let line = doc.titles[0].episode.as_ref().unwrap();
         assert_eq!((line.episodes.as_slice(), line.suggested), (&[1][..], false));
         assert_eq!(doc.titles[0].items[0].stands, "1");
         let text = render(&doc);
         assert!(text.starts_with("Held since 15 Jan. A TV disc. One point needs your answer.\n"), "{text}");
-        let whole = "\n   t00-00801: this title runs 12 min, and TMDb gives season 1, episode 1 47 min.\n";
+        let whole = "\n   t00-00801: this title runs 12 min, and TMDb gives 47 min for season 1, episode 1.\n";
         assert!(text.contains(whole), "{text}");
         assert_eq!(check(&doc, &Overrides::default()), Ok(()));
         let answers = answers_of(&doc, &words(&[("t00-00801 episode", "n")])).unwrap();
@@ -5468,7 +5481,7 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
         let off = OffLength { season: 0, episodes: vec![1, 2], seconds: 7122, listed_min: 44 };
         decided(&mut held).off_length = Some(off);
         let doc = built(&held, &disc, false, &BTreeMap::new(), None);
-        let line = "t00-00801: this title runs 1 h 59 min, and TMDb gives season 0, episodes 1 to 2 44 min.";
+        let line = "t00-00801: this title runs 1 h 59 min, and TMDb gives 44 min for season 0, episodes 1 to 2.";
         assert!(doc.points[0].sentence.ends_with(line), "{}", doc.points[0].sentence);
     }
 

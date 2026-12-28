@@ -132,6 +132,17 @@ fn fitting_numbers(
     found.iter().filter(|fitting| is_run(&fitting.episodes) && free(fitting)).cloned().collect()
 }
 
+/// Of `proposed`, the numbers suggested for a title held for `episode_misnumbered`, those that an earlier disc of the
+/// plan's show and of `season` holds, and how many discs hold them (PU-2). This job's own entries never count.
+pub(crate) fn taken_earlier(inputs: &DocInputs<'_>, plan: &Plan, season: u32, proposed: &[u32]) -> (Vec<u32>, usize) {
+    let sessions = tv::release(inputs.sessions, &inputs.record.fingerprint);
+    let found = show_of(plan, &inputs.with).map(|show| tv::find(&sessions, show.id, Some(season)));
+    let Some(Found::Session(session)) = found else { return (Vec::new(), 0) };
+    let held: Vec<_> = proposed.iter().filter_map(|number| session.get(*number)).collect();
+    let discs: BTreeSet<&str> = held.iter().map(|entry| entry.fingerprint.as_str()).collect();
+    (held.iter().map(|entry| entry.episode).collect(), discs.len())
+}
+
 /// The sheet's season and where it came from (design part 8.1): `with`'s; else `misnumbered`, the season TheDiscDB
 /// gives the first title held for `episode_misnumbered`, so that the sheet proposes its number also when a special or
 /// an earlier season comes first (PU-2); else the season the plan's episodes hold (the owner's when the plan's identity
@@ -729,14 +740,17 @@ pub(crate) fn no_shows_folder(settings: &Settings) -> bool {
 }
 
 /// The head line's words after the date on a show's sheet (sentence 1): `A TV disc that TheDiscDB does not know.`
-/// unless every line's numbers stand and the job is not held for tv_unmapped, or TheDiscDB numbered a title wrong
-/// (episode_misnumbered), then the open points, counted in words.
+/// unless every line's numbers stand and the job is not held for tv_unmapped, or a reason only a title TheDiscDB maps
+/// raises holds it (episode_unlisted, episode_misnumbered, episode_length_off), then the open points, counted in
+/// words.
 pub(crate) fn head(doc: &ReviewDoc, answerable: usize, unanswerable: usize) -> String {
     let lines: Vec<&EpisodeLine> = doc.titles.iter().filter_map(|title| title.episode.as_ref()).collect();
     let stand = !doc.reasons.contains(&ReviewReason::TvUnmapped)
         && lines.iter().any(|line| !line.episodes.is_empty())
         && lines.iter().all(|line| !line.suggested);
-    let known = stand || doc.reasons.contains(&ReviewReason::EpisodeMisnumbered);
+    let mapped =
+        [ReviewReason::EpisodeUnlisted, ReviewReason::EpisodeMisnumbered, ReviewReason::EpisodeLengthOff];
+    let known = stand || mapped.iter().any(|reason| doc.reasons.contains(reason));
     let disc = if known { "A TV disc." } else { "A TV disc that TheDiscDB does not know." };
     format!("{disc} {}", open_words(answerable, unanswerable))
 }
@@ -1367,7 +1381,7 @@ mod tests {
         TmdbEpisode, TmdbIdentity, TmdbKind, TmdbRecord, TmdbSearch, TmdbSearchResult, TmdbSeason,
     };
     use crate::lookup::{Identity, IdentityStep, Kind, LookupInputs, RuntimeFacts};
-    use crate::plan::guards::ShortFilm;
+    use crate::plan::guards::{OffLength, ShortFilm};
     use crate::plan::movie::LibraryFacts;
     use crate::plan::tv::{AssignedEpisode, Episode, LeftOut, SeasonSession};
     use crate::plan::{KindSource, Mode, Plan, PlanEvidence, PlanInputs, PlannedRole, PlannedTitle};
@@ -2816,9 +2830,9 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
 1. Episodes: 3 titles are long enough to be episodes.
    TheDiscDB's number for an episode does not fit its name: TMDb gives that name to another episode of the season.
    Filed as it stands, a media server would show the wrong episode.
-   t00-00801: TheDiscDB says season 1, episode 1, but names it "Serenity", and TMDb gives that name to episode 11.
-   t01-00802: TheDiscDB says season 1, episode 2, but names it "The Train Job", and TMDb gives that name to episode 1.
-   t02-00803: TheDiscDB says season 1, episode 3, but names it "Bushwhacked", and TMDb gives that name to episode 2.
+   t00-00801 (season 1): TheDiscDB says episode 1, but names it "Serenity", and TMDb gives that name to episode 11.
+   t01-00802 (season 1): TheDiscDB says episode 2, but names it "The Train Job", and TMDb gives that name to episode 1.
+   t02-00803 (season 1): TheDiscDB says episode 3, but names it "Bushwhacked", and TMDb gives that name to episode 2.
    TheDiscDB says season 1.
    To check one, play it from: S:\staging\job-1\rip
 
@@ -2975,7 +2989,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         assert_eq!(doc.show.as_ref().unwrap().season, Some(2));
         assert_eq!(shown_lines(&doc), vec![(vec![13], false), (vec![11], true), (vec![], false)]);
         assert_eq!(doc.titles[0].items[0].stands, "s1e13");
-        let line = "t02-00803: TheDiscDB says season 3, episode 1, but names it \"Another Name\", and TMDb gives that \
+        let line = "t02-00803 (season 3): TheDiscDB says episode 1, but names it \"Another Name\", and TMDb gives that \
                     name to episode 11.";
         assert!(episodes_sentence_of(&doc).ends_with(line), "{}", episodes_sentence_of(&doc));
         assert!(check(&doc, &first).is_err());
@@ -3057,6 +3071,114 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         let given = Given { sessions: vec![session(1, OTHER, 11..=12)], ..given };
         let doc = sheet(&record, &disc, &given);
         assert_eq!(shown_lines(&doc), vec![(vec![11], true), (vec![12], false)]);
+        // Enter would file a second episode 11 beside the earlier disc's file, whose name differs, so the sheet says
+        // it on the title's line. Nothing is said of episode 12, which stands.
+        let line = "t00-00801 (season 1): TheDiscDB says episode 1, but names it \"Serenity\", and TMDb gives that \
+                    name to episode 11; an earlier disc of this season has already taken episode 11.";
+        assert!(episodes_sentence_of(&doc).ends_with(line), "{}", episodes_sentence_of(&doc));
+        assert_eq!(episodes_sentence_of(&doc).matches("already taken").count(), 1);
+        let text = render(&doc);
+        assert!(text.contains(&format!("\n   {line}\n")), "{text}");
+    }
+
+    /// What the sheet of `titles` says of the numbers an earlier disc holds, after the line's last `; `.
+    fn taken_said(titles: &[Mapped], sessions: Vec<SeasonSession>) -> Option<String> {
+        let (disc, record, given) = wrongly_numbered(titles);
+        let doc = sheet(&record, &disc, &Given { sessions, ..given });
+        let sentence = episodes_sentence_of(&doc);
+        assert_eq!(sentence.contains("already taken"), render(&doc).contains("already taken"));
+        sentence.rsplit_once("; ").filter(|(_, said)| said.contains("already taken")).map(|(_, said)| said.to_string())
+    }
+
+    /// Only another disc's entries of the sheet's show and season count.
+    #[test]
+    fn this_jobs_own_entries_and_another_shows_or_seasons_are_not_said_to_be_taken() {
+        let one: &[Mapped] = &[(&[1], "Serenity", Some(&[11]))];
+        assert_eq!(taken_said(one, vec![session(1, FINGERPRINT, 11..=11)]), None);
+        assert_eq!(taken_said(one, vec![session(2, OTHER, 11..=11)]), None);
+        let another = SeasonSession { show_id: 900402, ..session(1, OTHER, 11..=11) };
+        assert_eq!(taken_said(one, vec![another]), None);
+        assert_eq!(taken_said(one, vec![session(1, OTHER, 12..=12)]), None);
+    }
+
+    /// A line left empty proposes nothing, so it says nothing: two titles that fit one number.
+    #[test]
+    fn a_number_that_is_not_proposed_is_not_said_to_be_taken() {
+        let two: &[Mapped] = &[(&[1], "Serenity", Some(&[11])), (&[2], "Serenity", Some(&[11]))];
+        assert_eq!(taken_said(two, vec![session(1, OTHER, 11..=11)]), None);
+    }
+
+    /// Of several numbers proposed for one title, those that are held are said, as `episode_numbers_text` words them;
+    /// numbers held by more than one earlier disc are not said to be one disc's.
+    #[test]
+    fn the_held_numbers_of_a_title_of_several_episodes_are_said() {
+        let two: &[Mapped] = &[(&[1, 2], "Our Mrs. Reynolds / Jaynestown", Some(&[3, 4]))];
+        let one_disc = |numbers: &str| Some(format!("an earlier disc of this season has already taken {numbers}."));
+        assert_eq!(taken_said(two, vec![session(1, OTHER, 4..=4)]), one_disc("episode 4"));
+        assert_eq!(taken_said(two, vec![session(1, OTHER, 3..=4)]), one_disc("episodes 3 to 4"));
+        let mut both = session(1, OTHER, 3..=3);
+        tv::assign(&mut both, "FP-THIRD", &[(4, 0)]);
+        let two_discs = "earlier discs of this season have already taken episodes 3 to 4.";
+        assert_eq!(taken_said(two, vec![both]), Some(two_discs.to_string()));
+        let three: &[Mapped] = &[(&[1, 2, 3], "Safe / Ariel / War Stories", Some(&[5, 6, 7]))];
+        let mut apart = session(1, OTHER, 5..=5);
+        tv::assign(&mut apart, OTHER, &[(7, 0)]);
+        assert_eq!(taken_said(three, vec![apart]), one_disc("episodes 5 and 7"));
+    }
+
+    /// Item 4 of the final review: a disc TheDiscDB maps is not one it does not know, whatever else holds it.
+    #[test]
+    fn a_disc_held_for_a_mapped_titles_episode_is_one_thediscdb_knows() {
+        for reason in [ReviewReason::EpisodeLengthOff, ReviewReason::EpisodeUnlisted] {
+            let (disc, mut record, given) = wrongly_numbered(&[(&[1], "Serenity", None), (&[2], "Bushwhacked", None)]);
+            let plan = record.plan.as_mut().unwrap();
+            plan.reviews = vec![ReviewReason::TvUnmapped];
+            plan.titles[1].suggested = true;
+            let decision = record.titles[0].decision.as_mut().unwrap();
+            decision.reviews = vec![reason];
+            let doc = sheet(&record, &disc, &given);
+            assert!(doc.reasons.contains(&ReviewReason::TvUnmapped) && doc.reasons.contains(&reason));
+            let text = render(&doc);
+            assert!(text.starts_with("Held since 14 Dec. A TV disc. "), "{reason:?}: {text}");
+        }
+    }
+
+    /// Item 6 of the final review: a title of each of the three reasons on one job.
+    #[test]
+    fn a_job_held_for_all_three_episode_reasons_says_each_in_order() {
+        let answered = given(&[(0, episodes(1, &[11]))]);
+        let (disc, mut record, given) = wrongly_numbered(&[
+            (&[1], "Serenity", Some(&[11])),
+            (&[2], "The Train Job", None),
+            (&[15], "Another Name", None),
+        ]);
+        let decision = record.titles[1].decision.as_mut().unwrap();
+        decision.reviews = vec![ReviewReason::EpisodeLengthOff];
+        decision.off_length = Some(OffLength { season: 1, episodes: vec![2], seconds: 720, listed_min: 44 });
+        let decision = record.titles[2].decision.as_mut().unwrap();
+        decision.reviews = vec![ReviewReason::EpisodeUnlisted];
+        decision.unlisted = Some(UnlistedEpisode { season: 1, episodes: vec![15], listed: Some(14) });
+        let doc = sheet(&record, &disc, &given);
+        let point = doc.points.iter().find(|point| point.kind == PointKind::Titles).expect("the episodes point");
+        let reasons =
+            [ReviewReason::EpisodeUnlisted, ReviewReason::EpisodeMisnumbered, ReviewReason::EpisodeLengthOff];
+        assert_eq!(point.reasons, reasons);
+        // `EPISODE_UNLISTED_WAITING`: it does not say that approving files the number as it stands.
+        assert_eq!(
+            point.sentence,
+            "Episodes: 3 titles are long enough to be episodes. TheDiscDB gives an episode number that TMDb's season \
+             does not list. Filed under that number, a media server that reads TMDb may not find the episode. The \
+             number can be changed on this sheet. TheDiscDB's number for an episode does not fit its name: TMDb gives \
+             that name to another episode of the season. Filed as it stands, a media server would show the wrong \
+             episode. An episode's running time is far from what TMDb gives for its number. The title may be an \
+             extra, or hold more than one episode. t02-00803: season 1, episode 15; TMDb lists 14 episodes in season \
+             1. t00-00801 (season 1): TheDiscDB says episode 1, but names it \"Serenity\", and TMDb gives that name \
+             to episode 11. t01-00802: this title runs 12 min, and TMDb gives 44 min for season 1, episode 2."
+        );
+        let text = render(&doc);
+        assert!(text.starts_with("Held since 14 Dec. A TV disc. One point needs your answer.\n"), "{text}");
+        assert!(check(&doc, &Overrides::default()).is_err());
+        assert_eq!(check(&doc, &answered), Ok(()));
     }
 
     /// The proposed numbers are taken for a title suggested in order, and the wrong ones are free.
@@ -3098,10 +3220,10 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
             point.sentence,
             "Episodes: 1 title is long enough to be an episode. TheDiscDB's number for an episode does not fit its \
              name: TMDb gives that name to another episode of the season. Filed as it stands, a media server would \
-             show the wrong episode. t00-00801: TheDiscDB says season 1, episodes 1 to 2, but names it \"Our Mrs. \
+             show the wrong episode. t00-00801 (season 1): TheDiscDB says episodes 1 to 2, but names it \"Our Mrs. \
              Reynolds / Jaynestown\", and TMDb gives that name to episodes 3 to 4."
         );
-        let whole = "\n   t00-00801: TheDiscDB says season 1, episodes 1 to 2, but names it \"Our Mrs. Reynolds / \
+        let whole = "\n   t00-00801 (season 1): TheDiscDB says episodes 1 to 2, but names it \"Our Mrs. Reynolds / \
                      Jaynestown\", and TMDb gives that name to episodes 3 to 4.\n";
         let text = render(&doc);
         assert!(text.contains(whole), "{text}");
@@ -3123,8 +3245,8 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
              does not list. Filed under that number, a media server that reads TMDb may not find the episode. The \
              number can be changed on this sheet. TheDiscDB's number for an episode does not fit its name: TMDb gives \
              that name to another episode of the season. Filed as it stands, a media server would show the wrong \
-             episode. t00-00801: season 1, episode 15; TMDb lists 14 episodes in season 1. t00-00801: TheDiscDB says \
-             season 1, episode 15, but names it \"Serenity\", and TMDb gives that name to episode 11."
+             episode. t00-00801: season 1, episode 15; TMDb lists 14 episodes in season 1. t00-00801 (season 1): \
+             TheDiscDB says episode 15, but names it \"Serenity\", and TMDb gives that name to episode 11."
         );
         assert!(check(&doc, &Overrides::default()).is_err());
     }

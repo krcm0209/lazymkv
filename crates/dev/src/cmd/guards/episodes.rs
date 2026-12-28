@@ -65,7 +65,8 @@ pub struct TvDisc {
     pub mapped: bool,
     /// TMDb's episodes of every season the disc names are in hand.
     pub answered: bool,
-    /// The plan asks nothing and TMDb lists every number (no `episode_unlisted`), so the disc is filed by itself today.
+    /// The plan asks nothing and TMDb lists every number (no `episode_unlisted`), so without PU-2's name and length
+    /// checks the disc is filed by itself.
     pub files_today: bool,
     pub episodes: Vec<EpisodeCheck>,
 }

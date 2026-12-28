@@ -563,6 +563,31 @@ fn a_misnumbered_title_whose_old_path_is_taken_files_with_no_collision_answer() 
     assert_eq!(fs::read(&earlier).unwrap(), b"filed before");
 }
 
+/// PU-2: the season's first disc files episodes 1 to 4. TheDiscDB numbers the second disc's first title 5 and names it
+/// "First", which TMDb gives to episode 1: the sheet proposes 1 and says that the earlier disc has it.
+#[test]
+fn a_proposed_number_the_first_disc_holds_is_said_on_the_second_discs_sheet() {
+    const SECOND: &str = "standin-second";
+    let all = ["movie-direct", "tv-mapped-season", "tv-mapped-season-d2"];
+    let h = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &all, json!({}));
+    answer_show(&h);
+    h.insert("tok0", DISC);
+    let first = format!("{}-1", h.fingerprint(DISC).to_ascii_lowercase());
+    ended_once(&h, &first);
+    assert_eq!(h.state_of(&first), "Filed", "{:?}", h.record(&first).message);
+    let mapped = fs::read_to_string(h.tools().join("thediscdb-season-d2.json")).unwrap();
+    assert_eq!(mapped.matches(r#""title":"Fifth""#).count(), 1, "{mapped}");
+    h.answer_disc(SECOND, &mapped.replace(r#""title":"Fifth""#, r#""title":"First""#));
+    h.insert("tok1", SECOND);
+    let id = format!("{}-1", h.fingerprint(SECOND).to_ascii_lowercase());
+    ended_once(&h, &id);
+    assert_eq!(h.state_of(&id), "NeedsReview", "{:?}", h.record(&id).message);
+    let mut c = client(&h);
+    let doc = sheet(&mut c, &id, json!({}));
+    let line = "name to episode 1; an earlier disc of this season has already taken episode 1.";
+    assert!(doc.points[0].sentence.ends_with(line), "{}", doc.points[0].sentence);
+}
+
 /// PU-2: `approve` with no answer on a job held for `episode_misnumbered` whose document cannot be built (its scan.txt
 /// is gone) is refused with the build's error, as one held for `tv_unmapped` is: TheDiscDB's wrong numbers are not
 /// filed, nothing is saved, and the job stays held.
@@ -610,7 +635,7 @@ fn an_extra_numbered_as_an_episode_is_held_and_filed_when_approved() {
     let doc = sheet(&mut c, &id, json!({}));
     let reasons: Vec<&[ReviewReason]> = doc.points.iter().map(|point| point.reasons.as_slice()).collect();
     assert_eq!(reasons, [off.as_slice()]);
-    let line = "this title runs 27 min, and TMDb gives season 1, episodes 5 to 6 1 h 28 min.";
+    let line = "this title runs 27 min, and TMDb gives 1 h 28 min for season 1, episodes 5 to 6.";
     assert!(doc.points[0].sentence.ends_with(line), "{}", doc.points[0].sentence);
     assert_eq!(approve(&mut c, &id, json!({})), None);
     ended(&h, &id);
