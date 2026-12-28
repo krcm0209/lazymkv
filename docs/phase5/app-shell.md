@@ -5,7 +5,7 @@ These are the notes of the desktop app's first pull request, krcm0209/lazymkv#98
 `docs/superpowers/plans/2026-12-27-tray-app-shell.md` ("the plan"). The owner approved the plan on 2026-12-27.
 
 A "ruling" is a decision with its reason and its cost if it is wrong. The plan's own are SH-R1 to SH-R13, those made
-while it was built SH-E1 to SH-E44. Both are in tables below.
+while it was built SH-E1 to SH-E46. Both are in tables below.
 
 ## What this pull request delivers
 
@@ -13,7 +13,7 @@ while it was built SH-E1 to SH-E44. Both are in tables below.
 
 - A double-click on it opens the window without a question from Windows.
 - The window can be closed, and the icon stays. The icon opens it again.
-- There is always one app at a time. A second start shows the window of the first.
+- Each signed-in user has one app at a time. A second start shows the window of the first.
 - It follows Windows' text size and contrast themes at once, and has a zoom of its own from 100% to 200%.
 - Every control on the page works by keyboard and has a name for a screen reader.
 
@@ -49,7 +49,7 @@ Minimize, Maximize and Close, because the app tells it which part of the bar is 
 
 **What it writes.** The folder `lazymkv-app` beside the engine's data folder, which only administrators can change. It
 holds `app.log`, the last run's log as `app.previous.log`, and the empty file `app-closed-once`. No title and no path is
-in the log.
+in the log. Of GPUI's reason for a window that did not open only Windows' error code is there (SH-E45).
 
 ## What CI runs, and what it measured
 
@@ -67,8 +67,8 @@ the two lock files. The job `notices` also makes the licence notices of the app'
 4. It really starts the trial program, with `.github/scripts/app-start.ps1`, on the runner's own desktop. The script
    tries a second start, closing and opening the window, a screen reader's presses, and the top bar. There it moves the
    mouse and presses its buttons and some keys through Windows, as a hand would. It goes by what the window says is
-   under the mouse, by the colors on the screen, and by the picture that the window gave the mouse last. The runner
-   itself shows no mouse.
+   under the mouse, by the colors on the screen, and by the picture that the window gave the mouse last. The runner has
+   a mouse, but Windows does not draw it there.
 
 | Step | First run, without a cache | Run on `cc870217`, with the cache |
 |---|---|---|
@@ -159,7 +159,12 @@ What the sitting changed:
 | The arrows stayed on Maximize, and the places did not come | Windows asks what is under the mouse before it tells the window of a move, and GPUI answers for the last place that it was told of. When the mouse rests after one quick move, the answer for the place before stays | the window tells GPUI of the mouse's place before it asks (SH-E43) |
 | At half a screen Help was not in the bar, and a line was below it | the bar had one limit with the cards, 980 px, and half of a screen that is 1920 wide has 960 | the bar has one row down to 640 px, and there is no line (SH-E44) |
 
-Neither of the two has been looked at on a PC since. For the first one there is a check in the start test.
+With one row in the bar there was a faint line below it too, which the whole-branch review found. The page is cut off at
+the bar, and the sign stood 8 px below that, so its glow ended there in a straight line. The sign now has room for all
+of its glow. It stands 31 px lower at 100%, and the bar and the carpet are where they were.
+
+None of this has been looked at on a PC since. For the arrows there is a check in the start test, and for the room above
+the sign one in the tests of the page.
 
 ## Rulings
 
@@ -206,7 +211,7 @@ no cost was named.
 | SH-E4 | The ring around the control with the focus has a color of its own, held by the contrast test on every ground. In a contrast theme it is the color of the window's text, the only one that Windows pairs with the window's color. | One color. |
 | SH-E5 | The page titles are with all other sentences, so the owner can read them as one list. | Nothing. |
 | SH-E6 | A message that comes before the icon is in the taskbar is kept, the last one only. At sign-in the taskbar can come late. | One field. |
-| SH-E7 | The icon's size is asked from Windows each time it is shown. A change of the screen's scale is not followed at once. | A slightly soft icon until its next change. |
+| SH-E7 | The icon's size is asked from Windows each time it is shown, for the scale of the screen where the taskbar is. After a new scale it is shown anew, since the taskbar then asks for all icons again. That is Microsoft's description, and nobody has looked at it on a PC. | A slightly soft icon until its next change. |
 | SH-E8 | The draft was opened during the review of the third task, not after it. CI answers what a reader cannot. | One CI run. |
 | SH-E9 | Which message a click means is settled in pull request 3, where a click leads to a job. Here every click opens the window. | Nothing now. |
 | SH-E10 | After Esc in the icon's menu the keyboard is back in the taskbar. | – |
@@ -239,11 +244,13 @@ no cost was named.
 | SH-E37 | **The owner's.** The app draws the window's top bar itself. The plan has the ruling in full. | The way back is Windows' own bar in the page's black. |
 | SH-E38 | In a contrast theme the button of a page that is not shown gets no line under it when the mouse is there. It would look like the current page. | One line. |
 | SH-E39 | The strip at the window's top edge belongs to the three buttons where they are. GPUI would change the window's size there, so the places to snap to would not come up. | One small hook on the window. |
-| SH-E40 | A window that fills the screen gets its right place again when the screen's scale changes. Else a part of Close could be cut off. | A few lines. |
+| SH-E40 | A window that fills the screen is put in its right place when the screen's scale changes. GPUI gives it the screen without the taskbar and leaves out its frame. By GPUI's source a part of Close would then be cut off, but nobody has seen that, and Windows may put it right by itself (SH-E46). | A few lines. |
 | SH-E41 | The window's menu at a right-click is opened with a message that Microsoft does not document. Other programs with a bar of their own open this menu themselves too. | Only that menu. Alt+Space does not depend on it. |
 | SH-E42 | A button is lit also after a quick move of the mouse from the page to the bar. A picture of the start test showed that it was not. | – |
 | SH-E43 | The window tells GPUI where the mouse is before it asks what is there, since GPUI's own answer is one move late. Snapping as good as with Windows' own bar was the owner's condition. This needs a guard: GPUI is told only when Windows asks ahead of a message of the mouse. So it is not told while the window itself looks for the mouse, or the messages could run in a circle; not when another program asks, or a real move could be lost; and not while a button is down, or GPUI would take it as let go. The other way was to let Windows ask again after a late answer. That comes too late for the first one, and needs a guard too. | A few lines in the hook on the window that is there for SH-E39. |
 | SH-E44 | The bar keeps its one row down to a width of 640 px and not 980, and no line is between the two rows below that. Half of a screen that is 1920 wide is the most common width of a snapped window, and all of the row fits there. | One number for each later page that makes the row longer. |
+| SH-E45 | When the window does not open, the log gets a fixed line and Windows' error code if there is one, and none of GPUI's own text. No path may be in the log (SH-R9), and nobody knows what GPUI puts into its text. The plan's task 9 has it otherwise. | Less to go by when a window fails on somebody's PC. |
+| SH-E46 | What SH-E40 does stays, though it may not be needed. On GitHub's runner Windows itself puts such a window in its place when it is given exactly the screen without the taskbar. That was at a scale that did not change. Which frame Windows takes at a new one is not known, and a new one was only tried by a person with SH-E40 in place. Where Windows has done it already, SH-E40 changes nothing. | About 25 lines that may never be needed. |
 
 ## The app's lock file
 
@@ -301,7 +308,14 @@ So both files give our own crates the same version of every crate they name. The
   the engine's reason for not starting.
 - **Pull request 3:** the pipe, the status page, the bulbs, titles that get smaller, the real text of the icon's
   tooltip, the page for "not running"; a click on a message that leads to its job (SH-E9); the release zip with the app,
-  the fonts' licences and the app's notices.
+  the fonts' licences and the app's notices. Also:
+  - `release.yml` leaves out changes of `crates/ui` and `crates/app-model` as long as the zip holds nothing of the app.
+    These two exceptions go;
+  - CI starts the shipped program once. Until now it starts only the trial program;
+  - `Page::ALL` becomes the one list of the pages. The bar still names each page by itself;
+  - a button, a card and a `Live` text take a name that is made while the program runs, as a list of jobs needs. Today
+    it has to stand in the source;
+  - version information in `app.rc`.
 - **Pull request 4:** all optical drives, mapped drive letters, the helper with ordinary rights for keys, Windows'
   folder dialog; another way to open a page if its address has a query (SH-E13).
 - **Pull request 5:** Help, and the checks by hand.
@@ -314,6 +328,8 @@ So both files give our own crates the same version of every crate they name. The
 
 - the program's folder, and `--install-tasks` for real. Each step of it can take up to 30 seconds;
 - `scripts/engine-task.ps1` still makes the task `lazymkv-engine` and must stop doing so then;
+- `--install-tasks` gives the engine's task only `--no-window`. A task that the script made with `-Data` also has
+  `--data DIR`. That must be carried over or refused, or the engine looks for its data in the usual folder;
 - the engine's task names the user by the account's number (SID). Windows takes it, but nobody has seen it fire at
   sign-in;
 - an ordinary program can make the folder `\lazymkv` in Task Scheduler first. What it can do there then is not known. In
@@ -341,15 +357,35 @@ So both files give our own crates the same version of every crate they name. The
 - One call in the test of the message boxes has no time limit of its own. A box that hangs would hold the test until the
   job's limit.
 - A second screen has not been tried, so neither has a window that goes to a screen with another scale.
+- After a quick move onto a button in the bar, the button can stay dark for one move of the mouse or two more. That
+  takes an app that was busy just then, and that Windows' own part of the bar asks to hear when the mouse leaves. Nobody
+  knows whether it does.
+- GPUI's source says that Windows can ask for the part under the mouse while GPUI draws, on the app's own thread. The
+  guard of SH-E43 cannot tell that from the question ahead of a move, so that move could be lost. The answer is then
+  late until the next move.
+- One failure can be told twice. When the app that the task starts refuses with a box of its own, the first process
+  hears nothing of it. It waits its 15 seconds, asks Windows' question and starts another app, which may refuse for the
+  same reason. The two processes would need a way to tell each other.
+- When two administrators are signed in at the same time, each has an app of their own, but the PC has one folder
+  `lazymkv-app`. Both apps then write into the same log, and the later start moves the log of the other one aside.
 
 ## Tests
 
-- On the Mac, `-p lazymkv-app-model`: 37 passed, and 1 for the lock files.
+- On the Mac, `-p lazymkv-app-model`: 39 passed, and 1 for the lock files.
 - On the Mac, `-p lazymkv-platform --lib --features fakes`: 187 passed, 1 ignored.
-- In `app.yml` on `0dd64ce6`: 47 passed plain and 53 with `demo`.
-- The start test passed on `cc870217`. On `0dd64ce6` it stopped where it looks at the mouse's picture, before the jump
-  from the window's edge to Maximize, since the runner shows no mouse. It reads the picture in another way now.
+- In `app.yml` on `67be3053` (run 52359687513): green with the whole start test, 47 passed plain and 53 with `demo`.
+- The runner has a mouse, and Windows only does not draw it: `SM_MOUSEPRESENT` is 1, and the flags of `GetCursorInfo`
+  are 2, which is `CURSOR_SUPPRESSED`. So the start test goes by the picture that the window gave the mouse last.
+- Without the told move (SH-E43) the start test is red, as it should be. In run 52364785654 it was taken out, and the
+  test stopped at the first jump from Help to Close. Three tests of `platform` were red too:
+  `the_first_answer_is_for_the_place_where_the_mouse_is`, `a_question_without_a_move_behind_it_tells_of_none` and
+  `windows_own_question_tells_of_the_mouse`. The check of the mouse's picture comes later in the start test and was not
+  reached, so nobody has seen it red by itself.
 - In `ci.yml` on `6a2f9f52`: green on three systems, with 6322 tests on Windows. In some runs GitHub had no machine for
   the macOS job, so it did not start.
+- In `ci.yml` on `67be3053`: one test red on Windows, the one of a window that fills the screen at a new scale. It had
+  never passed. Each push ends the run before it, and so between `20e4af02` and `67be3053` no run came to its end on
+  Windows. That is why it was found late (SH-E46).
+- The tests of the top bar that need a mouse fail in CI when there is none. Elsewhere they say "skipped" and pass.
 
 The Windows half and the app itself are compiled only in CI.
