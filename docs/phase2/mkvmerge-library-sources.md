@@ -23,8 +23,9 @@ Some words, as they are used here:
   building are LS-E1 to LS-E8.
 
 **The result.** The list is filled, a script checks it and writes the two files, the release workflow calls it, and the
-assembly attaches them. **Nothing of it has run in CI.** No package with the two files exists yet, and there is no tag
-and no release. See "What was not proven" and "The first run in CI".
+assembly attaches them. **All of it but the publish job ran in CI on 2026-12-28,** on Ubuntu and Windows; no macOS test
+ran. The test package was looked at file by file. There is no tag and no release. See "What was not proven" and "The
+first run in CI".
 
 ## What was built
 
@@ -171,8 +172,9 @@ None of them is the owner's beyond the five answers above. The plan gives each w
   the recipe's, so the file is the same. Why: `gmplib.org` was said to refuse the addresses of GitHub's machines. That
   was not tested. `curl` tries each file four times. It gives a try up when it has no connection after 30 seconds, or
   when less than 1000 bytes a second come for a minute. git tries to fetch the recipes three times, five seconds apart.
-  Why: a server that hangs could hold the job until its 30 minutes are over, and the recipes had one try only. Cost: a
-  very slow server is given up sooner.
+  git's tries have no time-out of their own. Why: a server that hangs could hold the job until its 30 minutes are over,
+  and the recipes had one try only. Cost: a very slow server is given up sooner, and a git server that hangs still holds
+  the job.
 
 ## MKVToolNix's own source: files that name others
 
@@ -291,20 +293,15 @@ the branch's newest one. No check reads a licence, so a changed licence, a new n
 
 ## What was not proven
 
-- **Nothing has run in CI.** No PowerShell, no Rust test, no GNU tar and no Ubuntu awk or bash has run any of it. So the
-  new tests, the assembly's checks, `7z` on the libraries' archive, `lazymkvctl licenses` with the large texts' file,
-  the cache and the two artifacts are untried.
-- **What did run,** on the development machine on 2026-12-28, with macOS's bash 3.2 and BSD tools: the self-test (165
-  passed); `fetch` without Boost, Qt and OpenSSL, where every hash matched; one download of GMP from its new address,
-  where the hash matched too; `check` over the real program and the whole list (15 libraries agree); and `bundle`
-  without Boost, Qt and OpenSSL (23 blocks).
-- **The texts and licences of Boost, OpenSSL and Qt are not held to their archives,** which were not downloaded: one
-  path of Boost, one of OpenSSL and 23 of Qt. The names of Qt's files come from a listing of its repository. A wrong
-  path fails `bundle`; a wrong licence line does not.
-- **The recipes' hash is of git's own output.** It was made with git 2.54.0 on the development machine. Whether the
-  runner's git makes the same bytes is not known; the job prints the runner's version before it fetches. If `fetch`
-  fails on the hash in the first run, compare the two archives before changing the manifest. `fetch` keeps no archive
-  with a wrong hash, so the runner's has to be saved by a run made for that.
+- **No macOS test ran on the first commit in CI.** GitHub gave the job no machine, and the owner chose to go on without
+  it. By hand, on the development machine with macOS's bash 3.2 and BSD tools, the self-test and `check` passed, and so
+  did `fetch` and `bundle` without Boost, Qt and OpenSSL.
+- **The cache has not been used yet.** Only a run on `main` fills it. The first run fetched everything.
+- **No check reads a licence line.** The texts of all 26 blocks were held to their archives, byte for byte. That a
+  `Licence:` line names the right licence is a reading.
+- **The recipes' hash is of git's own output.** git 2.54.0 on the development machine and git 2.56.1 on the runner made
+  the same bytes. A later git may not. If `fetch` fails on that hash, compare the two archives before changing the
+  manifest. `fetch` keeps no archive with a wrong hash, so the runner's has to be saved by a run made for that.
 - **A mark proves that some code of a library is there,** not which parts. `ogg` has none.
 - **Not every file of every library was read** for notices. One in a file that nobody opened would be missing.
 - **Two licence lines are simpler than the sources.** Two files of libdvdread allow the GPL "version 2 or version 3"
@@ -312,30 +309,42 @@ the branch's newest one. No check reads a licence, so a changed licence, a new n
   of `lib/lpc.c` too.
 - **GCC's notice is the menu driver's.** `gcc-runtime-copyright.txt` is taken from the compiler that built
   `menu-drive.exe`, not from the one that built `mkvmerge.exe`.
-- **The assembly's refusals of a wrong libraries' archive have not run.** A Windows test,
-  `the_library_sources_check_names_the_first_problem`, calls `Get-LibrarySourcesProblem` on made-up folders, and it has
-  not run yet. No test runs the refusals that stay in `assemble.ps1`: of the folder of the two files, and of an archive
-  that does not hold its one folder alone. Most of them are held as text.
+- **Some of the assembly's refusals have not run.** The Windows test `the_library_sources_check_names_the_first_problem`
+  ran and passed; it calls `Get-LibrarySourcesProblem` on made-up folders. No test runs the refusals that stay in
+  `assemble.ps1`: of the folder of the two files, and of an archive that does not hold its one folder alone. Most of
+  them are held as text.
 - **The publish job has never run,** since no tag exists. Its second download, its look for an earlier draft and its
   comparison of the names first run at the first tag. It looks at the 100 newest releases.
 - **The libraries' archive is not the same from run to run.** The files in it are pinned; the archive holds their times
   and the name of the account that made it, which is the runner's in CI.
 
-## The first run in CI: not run yet
-
-**Nothing here has been measured.** Whoever reads the first run fills it in. The plan's "Size and time" has the
-estimates.
+## The first run in CI: 2026-12-28
 
 | What | Measured |
 |---|---|
-| Commit, and the links of the CI and Release runs | to be filled in |
-| The check's line in the job `mkvmerge libraries` (expected: 15 libraries) | to be filled in |
-| Time of that job; of the package job; of the whole Release run | to be filled in |
-| Size of `mkvmerge-104.0-library-sources.tar`; of `mkvmerge-libraries.txt` | to be filled in |
-| Size of each of the two artifacts | to be filled in |
-| Tests passed on Windows, Ubuntu and macOS | to be filled in |
-| The smoke run's last line | to be filled in |
-| The package looked at file by file (the plan's Task 6, Step 3) | to be filled in |
+| Commit and runs | `11c69189`: [CI](https://github.com/krcm0209/lazymkv/actions/runs/52383443954), [Release](https://github.com/krcm0209/lazymkv/actions/runs/52383443835) |
+| The check's line | `mkvmerge.exe and the recipes agree with the list: 15 libraries` |
+| Time of the job `mkvmerge libraries` | 2 min 0 s, of which the fetch 33 s (nothing cached) and the two files 51 s |
+| Time of the package job; of the whole Release run | 10 min 14 s; 22 min 51 s |
+| `mkvmerge-104.0-library-sources.tar`; `mkvmerge-libraries.txt` | 359,372,800 bytes; 501,829 bytes |
+| The two artifacts, `lazymkv-release-dry-run` and `lazymkv-release-library-sources` | 93,094,599 bytes; 359,372,982 bytes |
+| The release zip | 54,045,399 bytes, 32 files |
+| Tests | Windows: 6674 passed, 17 ignored. Ubuntu: 6471 passed, 6 ignored. None failed. macOS: not run |
+| The two self-tests | 165 passed (this work's), 104 passed (the gate's) |
+| The smoke run's last line | `SMOKE-DONE status=ok` |
+
+The biggest archives are Boost's (199 MB), OpenSSL's (56 MB) and Qt's (51 MB).
+
+**The package, file by file.** Both artifacts were downloaded, and their digests were GitHub's. A script written for
+this look, not the repository's own, held the files to each other:
+
+- `SHA256SUMS` holds for its eleven files. `licenses\SOURCES.txt` has six lines, with the same hashes.
+- The libraries' archive holds the 15 archives, the recipes, `README.txt` and `SOURCES.txt`, and nothing else. Each
+  archive has the hash of the manifest, of `SOURCES.txt` and of its recipe's `$(PKG)_CHECKSUM`.
+- `mkvmerge-libraries.txt` is its first paragraph and 26 blocks with 58 texts, each byte for byte the file in its
+  archive. That includes Boost's one text, OpenSSL's one and Qt's 23.
+- `mkvmerge.exe` is the file that the job checked (`e95ad4c9…`).
+- No private name stands in any text of the package.
 
 ## Open with the owner
 
