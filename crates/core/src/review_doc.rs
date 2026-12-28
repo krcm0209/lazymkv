@@ -324,7 +324,8 @@ pub struct DocTitle {
     /// role (T36-R21, T36-E21, sentences 14 and 23). Not written when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_extracted: bool,
-    /// The decision's final path as it stands.
+    /// The decision's final path as it stands. None for a title held for `episode_misnumbered`, which does not take the
+    /// path of its wrong number (PU-2).
     pub final_path: Option<String>,
     /// The role as it stands, in the answers' own words: `not_wanted`, `episode`, `cut <name>` for a feature with an
     /// edition name that is not the theatrical cut (the decision's name, else the plan's), else `feature`. Empty at a
@@ -1167,13 +1168,14 @@ fn wanted(plan: &Plan, title: &TitleRecord) -> bool {
 }
 
 /// The final paths that the decisions of two or more wanted titles hold (T34-R9), each with its titles' keys in plan
-/// order.
-fn shared_paths(record: &JobRecord, plan: &Plan) -> Vec<(String, Vec<String>)> {
+/// order, but for the titles that do not take their decision's path (`moved`, PU-2).
+fn shared_paths(record: &JobRecord, plan: &Plan, moved: impl Fn(&str) -> bool) -> Vec<(String, Vec<String>)> {
     let mut groups: Vec<(String, Vec<String>)> = Vec::new();
     for planned in &plan.titles {
         let Some(title) = record.titles.iter().find(|title| title.key == planned.key) else { continue };
         let path = title.decision.as_ref().and_then(|decision| decision.path.as_ref());
-        let Some(path) = path.filter(|_| planned.role != PlannedRole::NotWanted) else { continue };
+        let takes = planned.role != PlannedRole::NotWanted && !moved(&title.key);
+        let Some(path) = path.filter(|_| takes) else { continue };
         match groups.iter_mut().find(|(shared, _)| same_path(shared, &path.path)) {
             Some((_, keys)) => keys.push(title.key.clone()),
             None => groups.push((path.path.clone(), vec![title.key.clone()])),
@@ -1249,11 +1251,12 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// wanted has only its title item. When the decisions of two titles hold one path, the path is the titles point's
 /// (T34-R9): path_collision is one of its reasons, its sentence ends with sentence 2, and the path gives no collision
 /// item or point. A held title whose decision holds episode_unlisted adds sentence 2 of T42-R2 to the titles point's
-/// sentence, and one held for episode_misnumbered its own line (PU-2, `review_tv::misnumbered`). A film's sheet of a TV
-/// plan whose scan lists a film-length title that was not ripped adds sentence 16; a show's sheet adds sentences 15 and
-/// 28 (`review_tv::episodes_more`). Err is `nothing_to_review`'s refusal first, and Err for a title or stream the scan
-/// lacks. A title whose final path is in `nothing_at` (and holds no file) has its
-/// collision point without an item and says nothing is there (phase 3 design, part 6.7). A job held after its copy gets
+/// sentence, and one held for episode_misnumbered its own line (PU-2, `review_tv::misnumbered`); the latter does not
+/// take its decision's path, so it has no collision item or point, no `final_path` and no part in a shared path. A
+/// film's sheet of a TV plan whose scan lists a film-length title that was not ripped adds sentence 16; a show's sheet
+/// adds sentences 15 and 28 (`review_tv::episodes_more`). Err is `nothing_to_review`'s refusal first, and Err for a
+/// title or stream the scan lacks. A title whose final path is in `nothing_at` (and holds no file) has its collision
+/// point without an item and says nothing is there (phase 3 design, part 6.7). A job held after its copy gets
 /// `after_copy`'s document. The identity's list on a filed job's sheet has no session default (Z4-7). On a held film's
 /// sheet whose titles point takes answers, `inputs.tmdb`'s running time, when it is the sheet's film's, gives each
 /// unsettled title its difference and maybe a proposal, and the point its sentence (`review_cuts::propose`; phase 4
@@ -1291,8 +1294,12 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
         }
         false => (None, BTreeMap::new()),
     };
+    // PU-2: a misnumbered title does not take its decision's path, which holds the wrong number, so nothing on the
+    // sheet speaks of that path. Decide looks at the path of the number the title is given.
+    let misnumbered = review_tv::misnumbered(inputs, plan);
+    let moved = |key: &str| misnumbered.iter().any(|(title, _)| title.key == key);
     // No reason raises a point on a filed job, so a shared path is the titles point's only on a held one.
-    let shared = if filed { Vec::new() } else { shared_paths(record, plan) };
+    let shared = if filed { Vec::new() } else { shared_paths(record, plan, moved) };
 
     let mut ordered: Vec<&TitleRecord> = record.titles.iter().collect();
     ordered.sort_by(|a, b| a.key.cmp(&b.key));
@@ -1317,19 +1324,20 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
         }
         // The final path of a title whose collision point has nothing at it: no collision item, only the sentence.
         let mut nothing_at: Option<String> = None;
-        // Whether the title's path is one another title's decision holds too (T34-R9).
-        let mut on_shared_path = false;
+        // Whether the title's path_collision is no point of its own: its path is one another title's decision holds too
+        // (T34-R9), or one it does not take.
+        let mut no_collision = moved(&title.key);
         if let Some(decision) = title.decision.as_ref().filter(|_| wanted(plan, title)) {
             items.extend(audio_items(&title.key, scanned, decision)?);
             items.extend(subtitle_items(inputs, &title.key, scanned, decision)?);
-            on_shared_path = decision.path.as_ref().is_some_and(|path| {
+            no_collision |= decision.path.as_ref().is_some_and(|path| {
                 shared.iter().any(|(shared, _)| same_path(shared, &path.path))
             });
             // A filed job has no collision item (ruling T33-R1), whatever its record still carries.
             if let Some(path) = decision
                 .path
                 .as_ref()
-                .filter(|_| !filed && !on_shared_path && reasons.contains(&ReviewReason::PathCollision))
+                .filter(|_| !filed && !no_collision && reasons.contains(&ReviewReason::PathCollision))
             {
                 if is_empty_spot(inputs, &path.path) {
                     nothing_at = Some(path.path.clone());
@@ -1345,12 +1353,12 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
                 .map(|item| item.id.clone())
                 .collect();
             // A filed job's reasons were approved with it, so none of them raises a point; a shared path's
-            // path_collision is the titles point's.
-            let shared_collision = |reason: ReviewReason| on_shared_path && reason == ReviewReason::PathCollision;
+            // path_collision is the titles point's, and a misnumbered title's is nobody's.
+            let not_here = |reason: ReviewReason| no_collision && reason == ReviewReason::PathCollision;
             let raised: Vec<ReviewReason> = reasons
                 .iter()
                 .copied()
-                .filter(|reason| !filed && raises(*reason, kind, !ids.is_empty()) && !shared_collision(*reason))
+                .filter(|reason| !filed && raises(*reason, kind, !ids.is_empty()) && !not_here(*reason))
                 .collect();
             let shown_anyway = every && matches!(kind, PointKind::Audio | PointKind::Subtitles) && !ids.is_empty();
             if raised.is_empty() && !shown_anyway {
@@ -1380,7 +1388,12 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
             staged_path: staged.cloned(),
             missing_from_copy: false,
             not_extracted: plan.mode == Mode::Copy && title.rip_index.is_none(),
-            final_path: title.decision.as_ref().and_then(|decision| decision.path.as_ref()).map(|path| path.path.clone()),
+            final_path: title
+                .decision
+                .as_ref()
+                .and_then(|decision| decision.path.as_ref())
+                .filter(|_| !moved(&title.key))
+                .map(|path| path.path.clone()),
             role,
             items,
             episode: line,
@@ -1463,7 +1476,6 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
             let raised = decision.reviews.contains(&ReviewReason::EpisodeUnlisted);
             Some(unlisted_line(&title.key, decision.unlisted.as_ref().filter(|_| raised)?))
         });
-        let misnumbered = review_tv::misnumbered(inputs, plan);
         let misnumbered = misnumbered.iter().map(|(title, held)| misnumbered_line(&title.key, held));
         let one_file = shared.iter().map(|(_, keys)| one_file(keys));
         let mut more: Vec<String> = unlisted.chain(misnumbered).chain(one_file).collect();

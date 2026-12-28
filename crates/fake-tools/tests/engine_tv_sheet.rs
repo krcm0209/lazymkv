@@ -515,22 +515,62 @@ fn approve_with_no_sheet_does_not_file_suggestions() {
     assert!(files_under(&h.shows()).is_empty(), "{:?}", files_under(&h.shows()));
 }
 
+/// Puts in a disc whose first title TheDiscDB numbers 1 and names "Fifth", which TMDb gives to episode 5; its other
+/// titles are the mapped season's. The held job's ID.
+fn held_misnumbered(h: &Harness) -> String {
+    const MISNUMBERED: &str = "standin-misnumbered";
+    answer_show(h);
+    let mapped = fs::read_to_string(h.tools().join("thediscdb-season-d1.json")).unwrap();
+    h.answer_disc(MISNUMBERED, &mapped.replace(r#""title":"First""#, r#""title":"Fifth""#));
+    let id = common::held(h, MISNUMBERED);
+    h.settle();
+    id
+}
+
+/// The reasons of each title's decision, in the record's order.
+fn decision_reasons(h: &Harness, id: &str) -> Vec<Vec<ReviewReason>> {
+    h.record(id).titles.iter().filter_map(|title| Some(title.decision.as_ref()?.reviews.clone())).collect()
+}
+
+/// PU-2: a disc that was filed wrongly before has its file in the library under TheDiscDB's number, so its new job
+/// holds `episode_misnumbered` and `path_collision` both. The sheet says nothing of that file, which the title will
+/// not replace, and the numbers the names fit file the title beside it with no collision answer.
+#[test]
+fn a_misnumbered_title_whose_old_path_is_taken_files_with_no_collision_answer() {
+    let h = harness();
+    let earlier = in_shows(&h, &episode_file("S01E01", Some("Fifth")));
+    fs::create_dir_all(earlier.parent().unwrap()).unwrap();
+    fs::write(&earlier, b"filed before").unwrap();
+    let id = held_misnumbered(&h);
+    let both = vec![ReviewReason::EpisodeMisnumbered, ReviewReason::PathCollision];
+    assert_eq!(decision_reasons(&h, &id), [both, vec![], vec![]]);
+    let mut c = client(&h);
+    let doc = sheet(&mut c, &id, json!({}));
+    let kinds: Vec<PointKind> = doc.points.iter().map(|point| point.kind).collect();
+    assert_eq!(kinds, [PointKind::Titles]);
+    let line = doc.titles[0].episode.as_ref().unwrap();
+    assert_eq!((line.episodes.as_slice(), line.suggested), (&[5][..], true));
+    assert!(approve(&mut c, &id, json!({})).is_some());
+    let answers = json!({"titles": [episodes(0, 1, &[5]), episodes(1, 1, &[2, 3]), episodes(2, 1, &[4])]});
+    assert_eq!(approve(&mut c, &id, answers), None);
+    ended(&h, &id);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    let filed: BTreeSet<String> =
+        [("S01E01", "Fifth"), ("S01E02-E03", "Second and Third"), ("S01E04", "Fourth"), ("S01E05", "Fifth")]
+            .map(|(code, name)| episode_file(code, Some(name)))
+            .into();
+    assert_eq!(files_under(&h.shows()), filed);
+    assert_eq!(fs::read(&earlier).unwrap(), b"filed before");
+}
+
 /// PU-2: `approve` with no answer on a job held for `episode_misnumbered` whose document cannot be built (its scan.txt
 /// is gone) is refused with the build's error, as one held for `tv_unmapped` is: TheDiscDB's wrong numbers are not
 /// filed, nothing is saved, and the job stays held.
 #[test]
 fn approve_with_no_sheet_does_not_file_misnumbered_episodes() {
-    const MISNUMBERED: &str = "standin-misnumbered";
     let h = harness();
-    answer_show(&h);
-    // TMDb gives the name of TheDiscDB's episode 1 to episode 5.
-    let mapped = fs::read_to_string(h.tools().join("thediscdb-season-d1.json")).unwrap();
-    h.answer_disc(MISNUMBERED, &mapped.replace(r#""title":"First""#, r#""title":"Fifth""#));
-    let id = common::held(&h, MISNUMBERED);
-    h.settle();
-    let held_for: Vec<Vec<ReviewReason>> =
-        h.record(&id).titles.iter().filter_map(|title| Some(title.decision.as_ref()?.reviews.clone())).collect();
-    assert_eq!(held_for, [vec![ReviewReason::EpisodeMisnumbered], vec![], vec![]]);
+    let id = held_misnumbered(&h);
+    assert_eq!(decision_reasons(&h, &id), [vec![ReviewReason::EpisodeMisnumbered], vec![], vec![]]);
     let scan = h.job_dir(&id).join("scan.txt");
     fs::remove_file(&scan).unwrap();
     let (before, transitions) = (folder_bytes(&h, &id), h.transitions(&id).len());

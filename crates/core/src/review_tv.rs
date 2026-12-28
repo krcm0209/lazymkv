@@ -132,18 +132,24 @@ fn fitting_numbers(
     found.iter().filter(|fitting| is_run(&fitting.episodes) && free(fitting)).cloned().collect()
 }
 
-/// The sheet's season and where it came from (design part 8.1): `with`'s; else the season the plan's episodes hold
-/// (the owner's when the plan's identity is the owner's or a title is remembered, TheDiscDB's when they stand, else
-/// the name's when it says the same, else the session's the planner found); else the disc name's; else the show's
-/// single open session's (`tv::find`); else none.
+/// The sheet's season and where it came from (design part 8.1): `with`'s; else `misnumbered`, the season TheDiscDB
+/// gives the first title held for `episode_misnumbered`, so that the sheet proposes its number also when a special or
+/// an earlier season comes first (PU-2); else the season the plan's episodes hold (the owner's when the plan's identity
+/// is the owner's or a title is remembered, TheDiscDB's when they stand, else the name's when it says the same, else
+/// the session's the planner found); else the disc name's; else the show's single open session's (`tv::find`); else
+/// none.
 fn sheet_season(
     plan: &Plan,
+    misnumbered: Option<u32>,
     with: &ReviewWith,
     show: Option<TmdbIdentity>,
     sessions: &[SeasonSession],
 ) -> (Option<u32>, SeasonFrom) {
     if let Some(season) = with.season {
         return (Some(season), SeasonFrom::Answer);
+    }
+    if let Some(season) = misnumbered {
+        return (Some(season), SeasonFrom::Discdb);
     }
     let named = plan.evidence.name.as_ref().and_then(|name| name.season);
     let owners = matches!(plan.identity.step, IdentityStep::Reviewed | IdentityStep::Remembered);
@@ -229,7 +235,8 @@ fn tmdb_missing(why: &str) -> String {
 fn block_of(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, Vec<TmdbEpisode>, Option<SeasonSession>) {
     let show = show_of(plan, &inputs.with);
     let sessions = tv::release(inputs.sessions, &inputs.record.fingerprint);
-    let (season, season_from) = sheet_season(plan, &inputs.with, show, &sessions);
+    let misnumbered = misnumbered(inputs, plan).first().map(|(_, held)| held.season);
+    let (season, season_from) = sheet_season(plan, misnumbered, &inputs.with, show, &sessions);
     let session = match (show, season) {
         (Some(show), Some(season)) => match tv::find(&sessions, show.id, Some(season)) {
             Found::Session(session) => Some(session.clone()),
@@ -1627,6 +1634,7 @@ mod tests {
         session_order: Vec<i64>,
         settings: Settings,
         search: Option<TmdbSearch>,
+        nothing_at: BTreeSet<String>,
         all: bool,
     }
 
@@ -1640,6 +1648,7 @@ mod tests {
                 session_order: vec![],
                 settings: Settings { tv_root: Some(r"M:\Shows".to_string()), ..Settings::default() },
                 search: None,
+                nothing_at: BTreeSet::new(),
                 all: false,
             }
         }
@@ -1670,7 +1679,7 @@ mod tests {
             lines,
             unread: &BTreeMap::new(),
             collisions: &none,
-            nothing_at: &BTreeSet::new(),
+            nothing_at: &given.nothing_at,
             all: given.all,
             rip: RipCheck::Kept,
             search: given.search.as_ref(),
@@ -2757,6 +2766,15 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         ])
     }
 
+    /// Title `at` of `record` numbered in `season` by TheDiscDB, in place of season 1.
+    fn number_in_season(record: &mut JobRecord, at: usize, season: u32) {
+        let PlannedRole::Episode(episode) = &mut record.plan.as_mut().unwrap().titles[at].role else { unreachable!() };
+        episode.season = Some(season);
+        if let Some(held) = record.titles[at].decision.as_mut().unwrap().misnumbered.as_mut() {
+            held.season = season;
+        }
+    }
+
     /// Each line's numbers and whether they are suggested, in the record's order.
     fn shown_lines(doc: &ReviewDoc) -> Vec<(Vec<u32>, bool)> {
         let lines = doc.titles.iter().map(|title| title.episode.as_ref().unwrap());
@@ -2877,8 +2895,8 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         assert!(doc.points.iter().all(|point| point.reasons.is_empty()), "{:?}", doc.points);
     }
 
-    /// The numbers are of the season TheDiscDB gives. On the sheet of another season, which the owner named, nothing is
-    /// proposed: Enter would file the title in a season the owner has just said it is not of.
+    /// The numbers are of the season TheDiscDB gives, so the sheet of another season proposes none of them. Here the
+    /// request names season 2: Enter would file the title in a season the owner has just said it is not of.
     #[test]
     fn the_sheet_of_another_season_proposes_no_fitting_number() {
         let (disc, record, given) = counted_from_the_pilot();
@@ -2887,6 +2905,146 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         assert_eq!(shown_lines(&doc), vec![(vec![], false); 3]);
         assert!(doc.titles.iter().all(|title| title.episode.as_ref().unwrap().season == Some(2)));
         assert!(check(&doc, &Overrides { season: Some(2), ..Overrides::default() }).is_err());
+    }
+
+    /// A special comes first in the plan, but the sheet opens on the misnumbered titles' season, so that their numbers
+    /// are proposed. The special stands in its own season, and answers that leave it out file it there.
+    #[test]
+    fn a_special_does_not_take_the_sheet_from_the_misnumbered_titles_season() {
+        let named = given(&[(1, episodes(1, &[11])), (2, episodes(1, &[1])), (3, episodes(1, &[2]))]);
+        let (disc, mut record, given) = wrongly_numbered(&[
+            (&[1], "Making the Show", None),
+            (&[1], "Serenity", Some(&[11])),
+            (&[2], "The Train Job", Some(&[1])),
+            (&[3], "Bushwhacked", Some(&[2])),
+        ]);
+        number_in_season(&mut record, 0, 0);
+        let doc = sheet(&record, &disc, &given);
+        let show = doc.show.as_ref().unwrap();
+        assert_eq!((show.season, show.season_from), (Some(1), SeasonFrom::Discdb));
+        assert_eq!(shown_lines(&doc), vec![(vec![1], false), (vec![11], true), (vec![1], true), (vec![2], true)]);
+        let seasons: Vec<Option<u32>> =
+            doc.titles.iter().map(|title| title.episode.as_ref().unwrap().season).collect();
+        assert_eq!(seasons, [Some(0), Some(1), Some(1), Some(1)]);
+        assert_eq!(doc.titles[0].items[0].stands, "s0e1");
+        let text = render(&doc);
+        let rows = r#"
+   TheDiscDB says season 1.
+   To check one, play it from: S:\staging\job-1\rip
+
+   Season?     [Enter = 1]
+   title 0   44:00   season 0 episode 1
+   title 2   44:00   episode 1            "The Train Job"   TMDb 44 min
+   title 3   44:00   episode 2            "Bushwhacked"     TMDb 44 min
+   title 1   44:00   episode 11           "Serenity"        TMDb 44 min
+"#;
+        assert!(text.contains(rows), "{text}");
+        // What Enter on every line sends, and the same answers without the special.
+        let special = TitleOverrideEntry { title: 0, role: episodes(0, &[1]) };
+        let sent = named_as_shown(&doc, named.clone());
+        assert_eq!(sent.titles, [vec![special], named.titles.clone()].concat());
+        assert_eq!(check(&doc, &named), Ok(()));
+        assert_eq!(check(&doc, &Overrides { season: Some(1), ..sent }), Ok(()));
+        // The season is TheDiscDB's also when the owner gave the show.
+        record.plan.as_mut().unwrap().identity.step = IdentityStep::Reviewed;
+        let show = sheet(&record, &disc, &given).show.unwrap();
+        assert_eq!((show.season, show.season_from), (Some(1), SeasonFrom::Discdb));
+        // A season the request names wins.
+        let with = ReviewWith { identity: None, season: Some(0) };
+        let doc = sheet(&record, &disc, &Given { with, ..given });
+        let show = doc.show.as_ref().unwrap();
+        assert_eq!((show.season, show.season_from), (Some(0), SeasonFrom::Answer));
+        assert_eq!(shown_lines(&doc), vec![(vec![1], false), (vec![], false), (vec![], false), (vec![], false)]);
+    }
+
+    /// Of several seasons the sheet is the first misnumbered title's. Another season's title stays open and empty, its
+    /// number takes none from the sheet's, and its line in the point names its season.
+    #[test]
+    fn misnumbered_titles_of_two_seasons_open_the_sheet_on_the_first_ones() {
+        let first = given(&[(1, episodes(2, &[11]))]);
+        let both = given(&[(1, episodes(2, &[11])), (2, episodes(3, &[11]))]);
+        let (disc, mut record, given) = wrongly_numbered(&[
+            (&[13], "Trash", None),
+            (&[4], "Serenity", Some(&[11])),
+            (&[1], "Another Name", Some(&[11])),
+        ]);
+        number_in_season(&mut record, 1, 2);
+        number_in_season(&mut record, 2, 3);
+        let doc = sheet(&record, &disc, &Given { tmdb: Some(by_name(2)), ..given });
+        assert_eq!(doc.show.as_ref().unwrap().season, Some(2));
+        assert_eq!(shown_lines(&doc), vec![(vec![13], false), (vec![11], true), (vec![], false)]);
+        assert_eq!(doc.titles[0].items[0].stands, "s1e13");
+        let line = "t02-00803: TheDiscDB says season 3, episode 1, but names it \"Another Name\", and TMDb gives that \
+                    name to episode 11.";
+        assert!(episodes_sentence_of(&doc).ends_with(line), "{}", episodes_sentence_of(&doc));
+        assert!(check(&doc, &first).is_err());
+        assert_eq!(check(&doc, &both), Ok(()));
+    }
+
+    /// A disc filed wrongly before is in the library under TheDiscDB's number. Its new job holds both reasons, but the
+    /// title will not take that path: no collision point, no path of its own, and no collision answer needed.
+    #[test]
+    fn a_misnumbered_title_has_no_collision_point() {
+        let every = given(&[(0, episodes(1, &[11])), (1, episodes(1, &[1])), (2, episodes(1, &[2]))]);
+        let (disc, mut record, given) = counted_from_the_pilot();
+        record.titles[0].decision.as_mut().unwrap().reviews.push(ReviewReason::PathCollision);
+        let nothing_at = BTreeSet::from(["X:/decided/0.mkv".to_string()]);
+        for nothing_at in [BTreeSet::new(), nothing_at] {
+            let doc = sheet(&record, &disc, &Given { nothing_at, ..counted_from_the_pilot().2 });
+            let kinds: Vec<(PointKind, &[ReviewReason])> =
+                doc.points.iter().map(|point| (point.kind, point.reasons.as_slice())).collect();
+            assert_eq!(kinds, [(PointKind::Titles, &[ReviewReason::EpisodeMisnumbered][..])]);
+            assert!(doc.titles[0].items.iter().all(|item| item.kind != ItemKind::Collision), "{:?}", doc.titles[0]);
+            assert_eq!(doc.titles[0].final_path, None);
+            assert!(doc.reasons.contains(&ReviewReason::PathCollision), "{:?}", doc.reasons);
+            assert_eq!(shown_lines(&doc), vec![(vec![11], true), (vec![1], true), (vec![2], true)]);
+            assert!(!render(&doc).contains("X:/decided/0.mkv"), "{}", render(&doc));
+            assert!(check(&doc, &Overrides::default()).is_err());
+            assert_eq!(check(&doc, &every), Ok(()));
+        }
+        // Filed or under another show, the path is the title's again.
+        let other = TmdbIdentity { kind: TmdbKind::Tv, id: 900402 };
+        let with = ReviewWith { identity: Some(other), season: None };
+        let doc = sheet(&record, &disc, &Given { with, ..given });
+        assert_eq!(doc.titles[0].final_path.as_deref(), Some("X:/decided/0.mkv"));
+    }
+
+    #[test]
+    fn a_standing_title_beside_a_misnumbered_one_keeps_its_collision_point() {
+        let (disc, mut record, given) =
+            wrongly_numbered(&[(&[1], "Serenity", Some(&[11])), (&[2], "Bushwhacked", None)]);
+        for title in &mut record.titles {
+            title.decision.as_mut().unwrap().reviews.push(ReviewReason::PathCollision);
+        }
+        let doc = sheet(&record, &disc, &given);
+        let collisions: Vec<Option<&str>> = doc
+            .points
+            .iter()
+            .filter(|point| point.kind == PointKind::Collision)
+            .map(|point| point.title_key.as_deref())
+            .collect();
+        assert_eq!(collisions, [Some("t01-00802")]);
+        assert_eq!(doc.titles[1].final_path.as_deref(), Some("X:/decided/1.mkv"));
+        assert!(doc.titles[1].items.iter().any(|item| item.kind == ItemKind::Collision), "{:?}", doc.titles[1]);
+    }
+
+    /// Two titles TheDiscDB gives one number and one name are decided onto one path, which neither takes: the sheet
+    /// does not say that they would be filed as one file.
+    #[test]
+    fn misnumbered_titles_on_one_path_are_not_said_to_be_filed_as_one() {
+        let (disc, mut record, given) =
+            wrongly_numbered(&[(&[1], "Serenity", Some(&[11])), (&[1], "Serenity", Some(&[11]))]);
+        for title in &mut record.titles {
+            let decision = title.decision.as_mut().unwrap();
+            decision.path.as_mut().unwrap().path = "X:/decided/one.mkv".to_string();
+            decision.reviews.push(ReviewReason::PathCollision);
+        }
+        let doc = sheet(&record, &disc, &given);
+        let kinds: Vec<(PointKind, &[ReviewReason])> =
+            doc.points.iter().map(|point| (point.kind, point.reasons.as_slice())).collect();
+        assert_eq!(kinds, [(PointKind::Titles, &[ReviewReason::EpisodeMisnumbered][..])]);
+        assert!(!episodes_sentence_of(&doc).contains("one file"), "{}", episodes_sentence_of(&doc));
+        assert_eq!(shown_lines(&doc), vec![(vec![], false), (vec![], false)]);
     }
 
     /// An earlier disc of the season holding the number does not take it from a title: a fitting number is proposed as
@@ -3943,7 +4101,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
             lines: &BTreeMap::new(),
             unread: &BTreeMap::new(),
             collisions: &none,
-            nothing_at: &BTreeSet::new(),
+            nothing_at: &given.nothing_at,
             all: given.all,
             rip: RipCheck::Kept,
             search: given.search.as_ref(),
