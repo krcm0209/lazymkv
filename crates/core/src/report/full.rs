@@ -1682,9 +1682,9 @@ mod tests {
             files.files.push(file("tmdb-record.json", r#"{ "title": "Zqtmdb Title" }"#));
             let made = made(&files, &planted_pc());
             let report = write(&made.report).to_lowercase();
-            let secrets = ["zqpers", "zqjos", "zqbox", "zqnas", "zqshare", "zq.example", "zqmail", "10.20.", "zqtmdb"];
-            for secret in secrets.into_iter().chain(["t-zq"]) {
-                assert!(!report.contains(secret), "{secret}, from {text}: {report}");
+            let words = ["zqpers", "zqjos", "zqbox", "zqnas", "zqshare", "zq.example", "zqmail", "10.20.", "zqtmdb"];
+            for word in words.into_iter().chain(["t-zq"]) {
+                assert!(!report.contains(word), "{word}, from {text}: {report}");
             }
             if tables_cut_it {
                 assert_eq!(made.left_out, Vec::<String>::new(), "{text}");
