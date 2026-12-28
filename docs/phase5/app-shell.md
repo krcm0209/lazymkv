@@ -37,14 +37,19 @@ Four are there for our own crates and not in the kit's file in this version: `fa
 2026-12-14 or before.
 
 - `gpui-kit` 1.1.0 and `gpui-base` 1.1.0 are built into the app. They are two parts of GPUI Kit, released together.
-  The kit asks for `gpui-base` from 1.1.0 on, so no older version fits.
-- 15 are only named in the lock file. They belong to features of the kit that the app leaves off, and a build for
-  Windows does not use them: `gpui-component`, `gpui-component-macros` and `gpui-kit-assets` 1.1.0, and the twelve
-  `gpui-fast` crates 0.1.24.
+  The kit asks for `gpui-base` from 1.1.0 on, so no older version fits. Both are allowed by the owner's exception of
+  2026-12-28 from the 14-day rule: it covers the kit, the crates the kit pins exactly, and `gpui-base`.
+- 15 are only named in the lock file. They belong to features of the kit that the app leaves off: `gpui-component`,
+  `gpui-component-macros` and `gpui-kit-assets` 1.1.0, and the twelve `gpui-fast` crates 0.1.24. The exception does not
+  cover them. They may stay in the file as long as no build for Windows uses them, and none does.
 
 `gpui` 0.3.0 and the crates that belong to it were released on 2026-12-09.
 
-**`serde` differs between the two files.** The root's `Cargo.lock` has 1.0.229, released on 2026-07-18 and withdrawn by
-its author on 2026-12-08, when 1.0.230 came out. The app's has 1.0.230, as the kit's does: cargo refuses to move to a
-withdrawn version. The test `our_crates_use_the_same_versions_in_both_locks` therefore fails for `serde`, and for no
-other of the 12 entries it compares.
+**`serde` moved in the root's lock file too.** The root's `Cargo.lock` had `serde`, `serde_core` and `serde_derive`
+1.0.229. That version was withdrawn on crates.io on 2026-12-08, with no reason given, and cargo does not move a lock
+file to a withdrawn version. The app's lock file has 1.0.230, released on the same day, as the kit's has. With the
+owner's yes of 2026-12-28 the root moved to 1.0.230 as well: the version and the checksum of these three entries, and
+nothing else in the file.
+
+So both files give our own crates the same version of every crate they name. The test
+`our_crates_use_the_same_versions_in_both_locks` compares the 12 entries and passes.
