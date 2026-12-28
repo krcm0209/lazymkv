@@ -1,22 +1,33 @@
 #!/usr/bin/env bash
-# The launcher inputs' digest self-test: runs inputs-digest.sh over made-up trees in a temporary folder (ROOT names
-# the tree; the real repository is not read, except by the last case) and counts the cases that hold. The cases: the
-# digest is 64 lower-case hex digits and stable; it moves when any one input changes by a byte (the toolchain file,
-# cargo's config, the launcher's lock entry, the lock entry of windows-sys at the launcher's version, that of
-# windows-link, a release profile section, the launcher's Cargo.toml, a file under src/, a file in a folder of src/,
-# and a file added under src/); it stays put for a change under tests/, in another crate, in another package's lock
-# entry (a second windows-sys among them), in a dev profile section or elsewhere in the root Cargo.toml; a byte moved
-# across the boundary of two files moves it; the launcher's dependency on another windows-sys moves it; tools whose
-# output ends in CRLF (carriage return, line feed) leave it as it is; a missing input, a lock entry not found, a
-# windows-sys version that cannot be decided, a missing or empty src/ make the script exit 1 with a message naming
-# what is wrong and print nothing on standard output; the root Cargo.toml's [workspace.package] and windows-sys line
-# move it and another workspace dependency does not; a missing one of the two, a windows-sys line over several lines
-# and a build.rs are refused; a file name with a space counts; a symbolic link under src/ is refused; an argument is a
-# usage error; a .cargo/config and a rust-toolchain without .toml are refused; in a git tree a file under src/ that is
-# untracked or ignored fails the script, naming the file, and passes once it is tracked, and a .git that git cannot
-# read fails it; the last case runs the script on the real tree and checks only the form and that two runs agree.
-# Needs bash, awk, find, sort, wc, tr, sed, and sha256sum or shasum; the git cases need git on PATH and are skipped
-# with a note on standard error when it is not.
+# The self-test of the launcher's two packaging scripts: runs inputs-digest.sh and build.sh over made-up trees in a
+# temporary folder (ROOT names the tree; the real repository is not read, except by the last digest case) and counts
+# the cases that hold.
+# The digest's cases: the digest is 64 lower-case hex digits and stable; it moves when any one input changes by a byte
+# (the toolchain file, cargo's config, the launcher's lock entry, the lock entry of windows-sys at the launcher's
+# version, that of windows-link, a release profile section, the launcher's Cargo.toml, a file under src/, a file in a
+# folder of src/, and a file added under src/); it stays put for a change under tests/, in another crate, in another
+# package's lock entry (a second windows-sys among them), in a dev profile section or elsewhere in the root Cargo.toml;
+# a byte moved across the boundary of two files moves it; the launcher's dependency on another windows-sys moves it;
+# tools whose output ends in CRLF (carriage return, line feed) leave it as it is; a missing input, a lock entry not
+# found, a windows-sys version that cannot be decided, a missing or empty src/ make the script exit 1 with a message
+# naming what is wrong and print nothing on standard output; the root Cargo.toml's [workspace.package] and windows-sys
+# line move it and another workspace dependency does not; a missing one of the two, a windows-sys line over several
+# lines and a build.rs are refused; a file name with a space counts; a symbolic link under src/ is refused; an argument
+# is a usage error; a .cargo/config and a rust-toolchain without .toml are refused; in a git tree a file under src/
+# that is untracked or ignored fails the script, naming the file, and passes once it is tracked, and a .git that git
+# cannot read fails it; a version bump (the version line of [workspace.package], of the launcher's lock entry, or
+# both) leaves it as it is, while another version of windows-sys or windows-link moves it or is refused; build.sh is
+# an input, so a byte appended to it moves the digest and a missing one is refused; a file under src/ that reads
+# CARGO_PKG_VERSION is refused, naming the file; so is a dependency that the digest does not follow (of the launcher, of
+# windows-sys, of windows-link), and a [patch...] or [replace] section of the root Cargo.toml; the last digest case runs
+# the script on the real tree and checks only the form and that two runs agree.
+# build.sh's cases, with a stand-in cargo and rustc first on PATH (nothing is compiled): it prints the two versions,
+# builds the launcher with one cargo call and copies the program into a folder it makes; each variable that would
+# change the build is refused by name, one in lower case too, without its value and before any call; on GitHub Actions
+# the refusal is an annotation as well; a program already in the folder is refused; a wrong number of arguments is a
+# usage error.
+# Needs bash, awk, grep, find, sort, wc, tr, sed, and sha256sum or shasum; the git cases need git on PATH and are
+# skipped with a note on standard error when it is not.
 # Prints "menu-launch self-test: <n> passed" and exits 0 when every case passes; else prints
 # "menu-launch self-test: case <n> failed: <what is wrong>" on stderr and exits 1. The self-test stops at the first
 # failing case.
@@ -26,6 +37,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 digest_script="$here/inputs-digest.sh"
+build_script="$here/build.sh"
 real_root="$(cd "$here/../.." && pwd)"
 
 work="$(mktemp -d)"
@@ -40,10 +52,12 @@ fail_case() {
 
 # fresh_tree: makes the made-up tree $tree anew: the single inputs, a lock with two windows-sys entries, a
 # windows-link entry and three other packages, a root Cargo.toml with a dev section and two release sections, three
-# files in src/ (one in a folder), a test, and another crate.
+# files in src/ (one in a folder), a test, another crate, and a build script.
 fresh_tree() {
   rm -rf "${tree:?}"
-  mkdir -p "$tree/.cargo" "$tree/crates/menu-launch/src/win" "$tree/crates/menu-launch/tests" "$tree/crates/other/src"
+  mkdir -p "$tree/.cargo" "$tree/crates/menu-launch/src/win" "$tree/crates/menu-launch/tests" "$tree/crates/other/src" \
+    "$tree/packaging/menu-launch"
+  printf '#!/bin/sh\necho build\n' > "$tree/packaging/menu-launch/build.sh"
   printf '[toolchain]\nchannel = "1.100.1"\n' > "$tree/rust-toolchain.toml"
   printf '[build]\nrustflags = ["-C", "target-feature=+crt-static"]\n' > "$tree/.cargo/config.toml"
   cat > "$tree/Cargo.lock" <<'LOCK'
@@ -95,6 +109,7 @@ members = ["crates/*"]
 
 [workspace.package]
 edition = "2021"
+version = "0.0.0"
 publish = false
 
 [workspace.dependencies]
@@ -120,6 +135,30 @@ TOML
   printf 'pub fn win() {}\n' > "$tree/crates/menu-launch/src/win/mod.rs"
   printf '#[test]\nfn t() {}\n' > "$tree/crates/menu-launch/tests/program.rs"
   printf 'pub fn other() {}\n' > "$tree/crates/other/src/lib.rs"
+}
+
+# bare_lock: replaces the tree's lock with one that holds one windows-sys, which the launcher's entry names bare.
+bare_lock() {
+  cat > "$tree/Cargo.lock" <<'LOCK'
+version = 4
+
+[[package]]
+name = "lazymkv-menu-launch"
+version = "0.0.0"
+dependencies = [
+ "windows-sys",
+]
+
+[[package]]
+name = "windows-link"
+version = "0.2.1"
+checksum = "aaaa"
+
+[[package]]
+name = "windows-sys"
+version = "0.61.2"
+checksum = "cccc"
+LOCK
 }
 
 # run_digest: runs the script over $tree; standard output is in $out, standard error in $err, the status in $status.
@@ -278,27 +317,7 @@ moves "the launcher's dependency on windows-sys 0.52.0"
 passed=$((passed + 1))
 
 # 16. With one windows-sys only, the launcher's bare "windows-sys" dependency is read, and that entry counts.
-fresh_tree
-cat > "$tree/Cargo.lock" <<'LOCK'
-version = 4
-
-[[package]]
-name = "lazymkv-menu-launch"
-version = "0.0.0"
-dependencies = [
- "windows-sys",
-]
-
-[[package]]
-name = "windows-link"
-version = "0.2.1"
-checksum = "aaaa"
-
-[[package]]
-name = "windows-sys"
-version = "0.61.2"
-checksum = "cccc"
-LOCK
+fresh_tree; bare_lock
 digest_ok; base="$digest"
 replace "$tree/Cargo.lock" 's/"cccc"/"cccd"/'
 moves "a changed checksum of the only windows-sys"
@@ -452,6 +471,187 @@ if command -v git >/dev/null 2>&1; then
 else
   echo "menu-launch self-test: git is not on PATH, the three git cases are skipped" >&2
 fi
+
+# A version bump leaves the digest as it is: the version line of [workspace.package], that of the launcher's lock
+# entry, and both together, as a release changes them.
+bump_toml() { replace "$tree/Cargo.toml" 's/^version = "0\.0\.0"$/version = "0.1.0"/'; }
+bump_lock() { replace "$tree/Cargo.lock" '/^name = "lazymkv-menu-launch"$/{n;s/0\.0\.0/0.1.0/;}'; }
+fresh_tree; digest_ok; base="$digest"
+bump_toml
+grep -q '^version = "0.1.0"$' "$tree/Cargo.toml" || fail_case "the made-up Cargo.toml was not bumped"
+stays "another version in [workspace.package]"
+passed=$((passed + 1))
+fresh_tree; bump_lock
+grep -q '^version = "0.1.0"$' "$tree/Cargo.lock" || fail_case "the made-up lock was not bumped"
+stays "another version in the launcher's lock entry"
+passed=$((passed + 1))
+bump_toml
+stays "another version in both places"
+passed=$((passed + 1))
+
+# Only those two version lines are left out. Another version of windows-sys moves the digest where the launcher names
+# it bare, and is refused where the launcher names the old version; another version of windows-link moves it.
+new_sys_version() { replace "$tree/Cargo.lock" '/^name = "windows-sys"$/{n;s/0\.61\.2/0.62.0/;}'; }
+fresh_tree; bare_lock; digest_ok; base="$digest"
+new_sys_version
+moves "another version of the only windows-sys"
+fresh_tree; new_sys_version
+refused "with another version of windows-sys than the launcher names" "windows-sys"
+passed=$((passed + 1))
+fresh_tree; digest_ok; base="$digest"
+replace "$tree/Cargo.lock" '/^name = "windows-link"$/{n;s/0\.2\.1/0.2.2/;}'
+moves "another version of windows-link"
+passed=$((passed + 1))
+
+# The build script is an input: a byte appended to it moves the digest, and a missing one is refused.
+fresh_tree; printf 'x' >> "$tree/packaging/menu-launch/build.sh"
+moves "a byte appended to packaging/menu-launch/build.sh"
+passed=$((passed + 1))
+fresh_tree; rm "${tree:?}/packaging/menu-launch/build.sh"
+refused "with packaging/menu-launch/build.sh missing" "packaging/menu-launch/build.sh"
+passed=$((passed + 1))
+
+# A file under src/ that reads the package's version is refused, naming the file: a version bump would change the
+# program and leave the digest.
+for f in crates/menu-launch/src/lib.rs crates/menu-launch/src/win/mod.rs; do
+  fresh_tree
+  printf 'pub const V: &str = env!("CARGO_PKG_VERSION");\n' >> "$tree/$f"
+  refused "with CARGO_PKG_VERSION in $f" "$f"
+  passed=$((passed + 1))
+done
+
+# The digest follows windows-sys, and through it windows-link, and nothing else: a further dependency of the launcher,
+# of windows-sys or of windows-link is refused, naming it.
+fresh_tree
+replace "$tree/Cargo.lock" '1,/"windows-sys 0.61.2"/s/^ "windows-sys 0.61.2",$/ "serde 1.0.2",\n&/'
+refused "with a second dependency of the launcher" "the launcher's lock entry depends on serde 1.0.2,"
+fresh_tree
+replace "$tree/Cargo.lock" '1,/"windows-sys 0.61.2"/s/^ "windows-sys 0.61.2",$/&\n "windows-sys 0.52.0",/'
+refused "with a second windows-sys of the launcher" "the launcher's lock entry depends on windows-sys 0.52.0,"
+passed=$((passed + 1))
+fresh_tree; replace "$tree/Cargo.lock" 's/^ "windows-link",$/&\n "windows-targets",/'
+refused "with a second dependency of windows-sys" "the lock entry of windows-sys depends on windows-targets,"
+passed=$((passed + 1))
+fresh_tree; replace "$tree/Cargo.lock" 's/^checksum = "aaaa"$/&\ndependencies = [\n "windows-core",\n]/'
+refused "with a dependency of windows-link" "the lock entry of windows-link depends on windows-core,"
+passed=$((passed + 1))
+
+# A [patch...] or [replace] section of the root Cargo.toml puts another source in a dependency's place: refused, naming
+# the section.
+for section in '[patch.crates-io]' '[ "patch".crates-io ]' '[replace]'; do
+  fresh_tree; printf '\n%s\nx = { path = "x" }\n' "$section" >> "$tree/Cargo.toml"
+  refused "with a $section section in Cargo.toml" "Cargo.toml has $section:"
+  passed=$((passed + 1))
+done
+
+# build.sh's cases. The stand-ins write each call to $calls; the stand-in cargo, asked to build, makes the program
+# under target/release of the folder it was started in.
+stand_in="$work/stand-in"
+calls="$work/calls"
+mkdir -p "$stand_in"
+cat > "$stand_in/cargo" <<'CARGO'
+#!/bin/sh
+echo "cargo $*" >> "$CALLS"
+if [ "$1" = build ]; then
+  mkdir -p target/release && echo program > target/release/lazymkv-menu-launch.exe
+fi
+CARGO
+cat > "$stand_in/rustc" <<'RUSTC'
+#!/bin/sh
+echo "rustc $*" >> "$CALLS"
+RUSTC
+chmod +x "$stand_in/cargo" "$stand_in/rustc"
+
+# run_build <NAME=value ... or empty> <arguments of build.sh>: runs build.sh over $tree with the stand-ins and, of
+# GITHUB_ACTIONS and the variables that steer cargo, rustc, rustup and the linker, only the ones given (separated by a
+# space, which no value holds); standard output is in $out, standard error in $err, the status in $status, the
+# stand-ins' calls in $calls. rustup sets RUSTUP_TOOLCHAIN for what it starts, so the names are cleared first.
+run_build() {
+  local settings="$1" steering='^(CARGO|RUSTC|RUSTFLAGS|(RUSTUP_TOOLCHAIN|LINK|_LINK_|GITHUB_ACTIONS)$)'
+  shift
+  : > "$calls"
+  status=0
+  (
+    for name in $(compgen -e | grep -iE "$steering" || true); do unset "$name"; done
+    for setting in $settings; do export "${setting?}"; done
+    CALLS="$calls" ROOT="$tree" PATH="$stand_in:$PATH" bash "$build_script" "$@"
+  ) >"$work/out" 2>"$work/err" || status=$?
+  out="$(tr -d '\r' < "$work/out")"
+  err="$(tr -d '\r' < "$work/err")"
+}
+
+# The two versions, then one build of the launcher alone; the program is copied into a folder the script makes.
+fresh_tree
+made="$work/made/out"
+run_build "" "$made"
+[ "$status" -eq 0 ] || fail_case "build.sh exited $status: $err"
+expected="$(printf '%s\n' 'rustc -Vv' 'cargo -V' 'cargo build --release --locked -p lazymkv-menu-launch')"
+[ "$(cat "$calls")" = "$expected" ] \
+  || fail_case "build.sh made these calls: $(cat "$calls")"
+cmp -s "$tree/target/release/lazymkv-menu-launch.exe" "$made/lazymkv-menu-launch.exe" \
+  || fail_case "build.sh did not copy the program into $made"
+passed=$((passed + 1))
+
+# A program already in the out folder is refused before any call, and left as it is.
+fresh_tree
+printf 'older\n' > "$made/lazymkv-menu-launch.exe"
+run_build "" "$made"
+[ "$status" -eq 1 ] || fail_case "with a program already in the out folder build.sh exited $status, not 1: $err"
+[ ! -s "$calls" ] || fail_case "with a program already in the out folder build.sh still made: $(cat "$calls")"
+[ "$(cat "$made/lazymkv-menu-launch.exe")" = older ] || fail_case "build.sh changed the program that was there"
+case "$err" in
+  *lazymkv-menu-launch.exe*) ;;
+  *) fail_case "the message '$err' does not name the program that was there" ;;
+esac
+passed=$((passed + 1))
+
+# Each variable that would change the build, or move where the program lands, is refused by its name, without its
+# value and before any call, on standard error alone. A name counts in lower case too, as it does on Windows.
+for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS \
+  CARGO_PROFILE_RELEASE_LTO RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC_WRAPPER \
+  CARGO_BUILD_TARGET CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR CARGO_BUILD_RUSTC CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER \
+  CARGO_INCREMENTAL RUSTUP_TOOLCHAIN RUSTC_BOOTSTRAP CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER LINK _LINK_ \
+  rustup_toolchain; do
+  fresh_tree
+  run_build "$name=secret-value" "$work/refused-$name"
+  [ "$status" -eq 1 ] || fail_case "with $name set build.sh exited $status, not 1: $out $err"
+  [ ! -s "$calls" ] || fail_case "with $name set build.sh still made: $(cat "$calls")"
+  case "$err" in
+    *"$name"*) ;;
+    *) fail_case "with $name set the message '$err' does not name it" ;;
+  esac
+  case "$out$err" in
+    *secret-value*) fail_case "with $name set build.sh printed its value: $out $err" ;;
+  esac
+  [ -z "$out" ] || fail_case "with $name set and outside GitHub Actions build.sh printed '$out' on standard output"
+  passed=$((passed + 1))
+done
+
+# On GitHub Actions a refusal is an annotation too: one line on standard output with the sentence of standard error.
+fresh_tree
+run_build "GITHUB_ACTIONS=true RUSTC_BOOTSTRAP=secret-value" "$work/refused-on-github"
+[ "$status" -eq 1 ] || fail_case "on GitHub Actions build.sh exited $status, not 1: $out $err"
+[ ! -s "$calls" ] || fail_case "on GitHub Actions build.sh still made: $(cat "$calls")"
+case "$err" in
+  *RUSTC_BOOTSTRAP*) ;;
+  *) fail_case "on GitHub Actions the message '$err' does not name RUSTC_BOOTSTRAP" ;;
+esac
+[ "$out" = "::error::$err" ] || fail_case "on GitHub Actions build.sh printed '$out', not '::error::$err'"
+case "$out$err" in
+  *secret-value*) fail_case "on GitHub Actions build.sh printed the variable's value: $out $err" ;;
+esac
+passed=$((passed + 1))
+
+# No out folder, an empty one, or a second argument is a usage error.
+fresh_tree
+run_build ""
+[ "$status" -eq 2 ] || fail_case "build.sh with no argument exited $status, not 2"
+run_build "" ""
+[ "$status" -eq 2 ] || fail_case "build.sh with an empty argument exited $status, not 2"
+run_build "" "$work/a" "$work/b"
+[ "$status" -eq 2 ] || fail_case "build.sh with two arguments exited $status, not 2"
+[ ! -s "$calls" ] || fail_case "a usage error still made: $(cat "$calls")"
+passed=$((passed + 1))
 
 # The last case: the real tree. Only the form and the agreement of two runs are checked, never the digest's value.
 real_status=0

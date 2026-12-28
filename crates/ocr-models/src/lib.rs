@@ -11,13 +11,16 @@ pub static DETECTION: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/text-det
 /// The embedded text-recognition model, the pinned bytes the build script wrote to OUT_DIR (design 10.11, 11.4; call 2, E3). Def: T5-7. Use: T5-8, T5-23.
 pub static RECOGNITION: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/text-recognition.onnx"));
 
-/// The attribution text of the two embedded models (CC-BY-SA-4.0, the models card, HierText), which export-models and licenses print (design 11.4; call 23, R4-commands-54). Def: T5-7. Use: T5-23.
+/// The attribution text of the two embedded models (CC-BY-SA-4.0, the ocrs project's own credit line, the two addresses of pins.rs), which export-models and licenses print (design 11.4; call 23, R4-commands-54). Def: T5-7. Use: T5-23.
 pub const ATTRIBUTION: &str = concat!(
     "lazymkv embeds the ocrs project's two optical character recognition (OCR) models, text-detection.onnx and ",
     "text-recognition.onnx, licensed under the Creative Commons Attribution-ShareAlike 4.0 International licence ",
     "(CC-BY-SA-4.0).\n",
-    "Source: https://huggingface.co/robertknight/ocrs\n",
-    "The models were trained on the HierText dataset (CC BY-SA 4.0) and on synthetic data.\n",
+    "Ocrs models (https://github.com/robertknight/ocrs-models), trained on the HierText dataset by Google Research. ",
+    "Licensed under CC BY-SA 4.0.\n",
+    "Source: https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx\n",
+    "Source: https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.onnx\n",
+    "They keep their own licence: lazymkv's MIT licence does not cover them.\n",
     "lazymkv ships them unmodified; lazymkvctl export-models writes out the embedded bytes as they are.\n",
 );
 
@@ -117,15 +120,24 @@ mod tests {
     }
 
     #[test]
-    fn the_attribution_names_the_licence_the_card_and_hiertext() {
-        for part in [
-            "the ocrs project's", DETECTION_NAME, RECOGNITION_NAME, "(CC-BY-SA-4.0)", "HierText dataset (CC BY-SA 4.0)",
-            "synthetic data", "ships them unmodified",
-        ] {
+    fn the_attribution_holds_the_projects_credit_and_the_sources_of_both_models() {
+        for part in
+            ["the ocrs project's", DETECTION_NAME, RECOGNITION_NAME, "(CC-BY-SA-4.0)", "ships them unmodified"]
+        {
             assert!(ATTRIBUTION.contains(part), "{part}");
         }
-        assert!(ATTRIBUTION.lines().any(|line| line == "Source: https://huggingface.co/robertknight/ocrs"), "{ATTRIBUTION}");
-        assert!(ATTRIBUTION.contains("https://huggingface.co/"), "{ATTRIBUTION}");
+        let lines: Vec<&str> = ATTRIBUTION.lines().collect();
+        for line in [
+            "Ocrs models (https://github.com/robertknight/ocrs-models), trained on the HierText dataset by Google \
+             Research. Licensed under CC BY-SA 4.0.",
+            &format!("Source: {DETECTION_URL}"),
+            &format!("Source: {RECOGNITION_URL}"),
+            "They keep their own licence: lazymkv's MIT licence does not cover them.",
+        ] {
+            assert!(lines.contains(&line), "{line}: {ATTRIBUTION}");
+        }
+        assert!(!ATTRIBUTION.contains("huggingface.co"), "{ATTRIBUTION}");
+        assert!(!ATTRIBUTION.contains("synthetic"), "{ATTRIBUTION}");
         assert!(ATTRIBUTION.ends_with('\n'));
     }
 
