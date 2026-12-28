@@ -238,6 +238,8 @@ macro_rules! decision {
             "/unlisted/episodes/*" => Number,
             // TMDb's count of the season's episodes.
             "/unlisted/listed" => Out,
+            // TMDb's running time is in it, and a `ShortFilm` does not read without that. A replay makes it again.
+            "/short" => Out,
             "/confidences/identity" => Number,
             "/confidences/title" => Number,
             "/confidences/track" => Number,

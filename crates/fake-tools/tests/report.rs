@@ -1644,7 +1644,7 @@ fn a_masked_path_keeps_only_the_names_of_fields() {
 
 /// The jobs that only the replay's tests need.
 static REPLAYED: LazyLock<Vec<Job>> = LazyLock::new(|| {
-    let runs: [fn() -> Job; 4] = [no_evidence, late_lookup, mapped_menu, foreign_film];
+    let runs: [fn() -> Job; 5] = [no_evidence, late_lookup, mapped_menu, foreign_film, half_a_film];
     std::thread::scope(|scope| {
         let threads = runs.map(|run| scope.spawn(run));
         threads.into_iter().map(|thread| thread.join().expect("a stand-in job")).collect()
@@ -1704,6 +1704,24 @@ fn foreign_record() -> Value {
     record
 }
 
+/// A disc with about two thirds of the film, by TMDb's running time, so the job is held.
+fn half_a_film() -> Job {
+    let folders = Folders::make();
+    let h = film_harness(&folders, &[], main_movie(), json!({}));
+    answer_anew(&h, &record_url(FILM), &long_record());
+    let id = film_in(&h, "NeedsReview");
+    let decision = h.record(&id).titles[0].decision.clone().unwrap();
+    assert_eq!(decision.reviews, [ReviewReason::FilmTooShort]);
+    folders.read(&h, "half-a-film", &id)
+}
+
+/// TMDb's record of the film with a running time of 2 h 59 min.
+fn long_record() -> Value {
+    let mut record = film_record();
+    record["runtime"] = json!(179);
+    record
+}
+
 /// A stand-in job by its name.
 fn job(name: &str) -> &'static Job {
     let more = REPLAYED.iter().filter(|job| job.name == name);
@@ -1752,7 +1770,11 @@ fn tmdb(film: Value) -> Arc<RecordedTransport> {
 
 /// The TMDb that knows this job's film.
 fn tmdb_for(job: &Job) -> Arc<RecordedTransport> {
-    tmdb(if job.name == "foreign-film" { foreign_record() } else { film_record() })
+    tmdb(match job.name {
+        "foreign-film" => foreign_record(),
+        "half-a-film" => long_record(),
+        _ => film_record(),
+    })
 }
 
 /// The PC of a maintainer: a folder that they work in and one for temporary files, both removed on drop. Its path and
@@ -1844,7 +1866,9 @@ fn differences(out: &str) -> Vec<&str> {
 /// PR-R9: today's rules give the plan and the decision of the report, the list of facts included.
 #[test]
 fn a_filed_film_replays_the_same() {
-    let names = ["filed", "tv", "tv-second", "copy", "two-subs", "no-evidence", "late-lookup", "foreign-film"];
+    let names = [
+        "filed", "tv", "tv-second", "copy", "two-subs", "no-evidence", "late-lookup", "foreign-film", "half-a-film",
+    ];
     let wrong = all_of(&names, |name| {
         let job = job(name);
         let text = report_of(job);
@@ -1911,6 +1935,7 @@ fn what_a_replay_gives_for_each_stand_in_job() {
         ("no-evidence", 0, SAME),
         ("late-lookup", 0, IDENTITY_ONLY),
         ("foreign-film", 0, SAME),
+        ("half-a-film", 0, SAME),
         ("mapped-menu", 0, SAME),
         // The library's file is moved aside, so the rules decide without it.
         ("replaced", 0, SAME),
