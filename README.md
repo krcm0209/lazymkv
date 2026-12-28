@@ -31,6 +31,9 @@ through, and the disc comes out by itself when it is done.
   versions and editions side by side.
 - **It asks when it is unsure.** A disc it cannot place is still ripped and ejected. The job is then held until you
   have answered a few plain questions, and the answers are remembered for that disc.
+- **One bad spot does not stop a disc.** The other titles are ripped, the disc comes out, and the message says which
+  title is missing. Clean the disc and put it in again: only that title is ripped. Nothing of a TV disc is filed until
+  its missing title is read.
 - **It looks after itself.** If the network share drops or the disk fills up, the job waits and carries on by itself.
   Old rips are cleaned up after a few days.
 - **Nothing to hunt down.** mkvmerge, FFmpeg and the OCR engine ship inside lazymkv, and nothing is downloaded while it
@@ -245,7 +248,7 @@ Then:
 | `lazymkvctl watch` | The same, live |
 | `lazymkvctl review JOB` | Show a held or filed job's sheet and answer its questions, a TV job's show, season and episodes included |
 | `lazymkvctl approve JOB` | Accept a held job as it stands |
-| `lazymkvctl retry JOB` | Try a failed job again, or check a waiting one now |
+| `lazymkvctl retry JOB` | Try a failed job again, or check a waiting one now. A job whose disc came out because a title could not be read needs no command: put the disc in again |
 | `lazymkvctl discard JOB` | Give up on a job and delete its rip; a filed film is never touched. Add `--remember "tv 12345"` to a held job and the disc is planned as that show (or `"movie 12345"`, as that film) when you put it in again |
 | `lazymkvctl rip-again JOB` | Let a disc that was already ripped be ripped again |
 | `lazymkvctl history` | Older finished jobs |

@@ -27,7 +27,8 @@ yet.
 A job that stalls, loses a share, runs out of room or hits read errors now ends where spec 10 says, and comes back by
 itself when the cause is gone, with no command from the owner.
 
-In more detail:
+In more detail, as built by this pull request (what a rip does after a read error or a silent run was changed by PU-5,
+`docs/phase5/unreadable-title.md`):
 
 - **The watchdogs of `makemkvcon`.** A rip whose progress stands still for `stall_timeout_s` (300) has its staging
   share asked. When the share does not answer, the rip is ended and the job waits in AwaitingShare. When it answers,
@@ -292,6 +293,10 @@ job fails as `MediaReadError` from `Ripping`:
 event: failed
 message: MakeMKV reported the title failed (exit code 1); try the other drive
 ```
+
+Changed 2026-12-28 by PU-5 (`docs/phase5/unreadable-title.md`): the job no longer stops at the first such title. The other titles
+are ripped, the disc is ejected and the message names what is missing. Read errors with no progress for
+`read_error_limit_min` (15) now end a rip. As built by this pull request:
 
 Read errors alone never end a rip; only the mark is set. A rip that printed no line at all for `exit_wait_min` is killed
 and fails the same way with `makemkvcon printed no line for exit_wait_min and was killed: process did not exit`.
