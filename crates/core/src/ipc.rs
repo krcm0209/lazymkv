@@ -158,6 +158,9 @@ pub enum Request {
         overrides: Option<Value>,
         /// The owner's answers to the review sheet's labels (phase 3 design, part 11), or None.
         labels: Option<Value>,
+        /// Every ID of the review sheet that the user gave a word for, with the word, also when it changes nothing
+        /// (the what-to-keep design, plan 3, KP3-R9). Empty without the key, as in an older `lazymkvctl`'s request.
+        named: BTreeMap<String, String>,
     },
     /// `review`: asks for a job's review document (phase 3 design, part 11). Def: P3-T6. Use: P3-T8, P3-T9, P3-T10,
     /// P3-T14.
@@ -254,7 +257,7 @@ struct CommandPayload {
     words: Vec<String>,
 }
 
-/// The payload of `review_action`.
+/// The payload of `review_action`: `overrides`, `labels` and `named` are optional.
 #[derive(serde::Deserialize)]
 struct ReviewPayload {
     job: String,
@@ -263,6 +266,8 @@ struct ReviewPayload {
     overrides: Option<Value>,
     #[serde(default)]
     labels: Option<Value>,
+    #[serde(default)]
+    named: Option<BTreeMap<String, String>>,
 }
 
 /// The payload of `review`: `all` is optional and reads as false (phase 3 design, part 11); `identity` and `season`
@@ -360,8 +365,8 @@ fn decode_request(kind: &str, payload: Value) -> Result<Request, String> {
         "shutdown" => Request::Shutdown { force: decode::<ShutdownPayload>(kind, payload)?.force },
         "command" => Request::Command { words: decode::<CommandPayload>(kind, payload)?.words },
         "review_action" => {
-            let ReviewPayload { job, action, overrides, labels } = decode(kind, payload)?;
-            Request::ReviewAction { job, action, overrides, labels }
+            let ReviewPayload { job, action, overrides, labels, named } = decode(kind, payload)?;
+            Request::ReviewAction { job, action, overrides, labels, named: named.unwrap_or_default() }
         }
         "review" => {
             let ReviewDocPayload { job, all, with } = decode(kind, payload)?;
@@ -816,6 +821,13 @@ mod tests {
     #[test]
     fn every_request_type_of_design_part_9_3_parses() {
         let job = || "a-1".to_string();
+        let approve = |overrides, labels, named: &[(&str, &str)]| Request::ReviewAction {
+            job: job(),
+            action: "approve".to_string(),
+            overrides,
+            labels,
+            named: named.iter().map(|(id, word)| (id.to_string(), word.to_string())).collect(),
+        };
         let cases: Vec<(&str, Request)> = vec![
             (r#"{"v":1,"type":"secret_set","id":2,"payload":{"name":"tmdb_token","value":"t0k"}}"#,
                 Request::SecretSet { name: "tmdb_token".to_string(), value: "t0k".to_string() }),
@@ -833,16 +845,20 @@ mod tests {
             (r#"{"v":1,"type":"command","id":2,"payload":{"words":["plan","--job","a-1"]}}"#,
                 Request::Command { words: vec!["plan".to_string(), "--job".to_string(), job()] }),
             (r#"{"v":1,"type":"review_action","id":2,"payload":{"job":"a-1","action":"approve"}}"#,
-                Request::ReviewAction { job: job(), action: "approve".to_string(), overrides: None, labels: None }),
+                approve(None, None, &[])),
             (r#"{"v":1,"type":"review_action","id":2,"payload":{"job":"a-1","action":"approve","overrides":{}}}"#,
-                Request::ReviewAction { job: job(), action: "approve".to_string(), overrides: Some(json!({})), labels: None }),
+                approve(Some(json!({})), None, &[])),
             (r#"{"v":1,"type":"review","id":2,"payload":{"job":"a-1"}}"#,
                 Request::Review { job: job(), all: false, with: ReviewWith::default() }),
             (r#"{"v":1,"type":"review","id":2,"payload":{"job":"a-1","all":true}}"#,
                 Request::Review { job: job(), all: true, with: ReviewWith::default() }),
             (r#"{"v":1,"type":"discard_preview","id":2,"payload":{"job":"a-1"}}"#, Request::DiscardPreview { job: job() }),
             (r#"{"v":1,"type":"review_action","id":2,"payload":{"job":"a-1","action":"approve","labels":[]}}"#,
-                Request::ReviewAction { job: job(), action: "approve".to_string(), overrides: None, labels: Some(json!([])) }),
+                approve(None, Some(json!([])), &[])),
+            (r#"{"v":1,"type":"review_action","id":2,"payload":{"job":"a-1","action":"approve","named":{"a":"keep"}}}"#,
+                approve(None, None, &[("a", "keep")])),
+            (r#"{"v":1,"type":"review_action","id":2,"payload":{"job":"a-1","action":"approve","named":null}}"#,
+                approve(None, None, &[])),
             (r#"{"v":1,"type":"sessions","id":2,"payload":null}"#, Request::Sessions),
             (r#"{"v":1,"type":"score","id":2,"payload":null}"#, Request::Score),
             (r#"{"v":1,"type":"session_action","id":2,"payload":{"id":"900201-s01","action":"close"}}"#,

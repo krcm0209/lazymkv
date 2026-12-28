@@ -933,6 +933,43 @@ fn a_lone_commentary_is_not_filed_as_the_film_s_sound() {
     assert_eq!(decide_chosen(&title, Some("es"), &dub, &left_out).reviews, Vec::new());
 }
 
+/// KP3-R13: the track that commentary_detected is about, for the review sheet.
+#[test]
+fn the_suspected_track_is_the_one_in_doubt() {
+    let title = title_of(&[video(), dd("spa", "6", "640 Kb/s"), dd("eng", "2", "192 Kb/s")]);
+    let facts = measured(&[(2, Verdict::CommentaryCrossLanguage)], 1);
+    let left_out = no_commentaries(|answers| answers.sound_languages = list(&["eng"]));
+    let decision = decide_chosen(&title, Some("es"), &facts, &left_out);
+    assert_eq!(decision.in_doubt, [2]);
+    assert_eq!(serde_json::to_value(&decision).unwrap()["in_doubt"], json!([2]));
+    // A dub is not suspected, a kept commentary is not asked about, and the rules from before ask of no track.
+    let dub = measured(&[(2, Verdict::Keep)], 1);
+    for (facts, answers) in [(&dub, left_out), (&facts, everything()), (&facts, today())] {
+        let decision = decide_chosen(&title, Some("es"), facts, &answers);
+        assert_eq!(decision.in_doubt, [0; 0], "{answers:?}");
+        assert_eq!(serde_json::to_value(&decision).unwrap().get("in_doubt"), None);
+    }
+    // Before the choices the same verdict raises the reason all the same.
+    let both = title_of(&[video(), dd("eng", "6", "640 Kb/s"), dd("eng", "2", "192 Kb/s")]);
+    let facts = measured(&[(2, Verdict::Commentary)], 1);
+    let decision = decide_chosen(&both, Some("en"), &facts, &today());
+    assert_eq!((decision.reviews, decision.in_doubt), (vec![ReviewReason::CommentaryDetected], vec![]));
+    // Two suspected tracks, in scan order; one that the user kept is settled.
+    let three = title_of(&[
+        video(),
+        dd("eng", "6", "640 Kb/s"),
+        dd("eng", "2", "192 Kb/s"),
+        dd("eng", "2", "192 Kb/s"),
+        dd("eng", "2", "192 Kb/s"),
+    ]);
+    let suspected = [(4, Verdict::Commentary), (2, Verdict::Commentary), (3, Verdict::Commentary)];
+    let kept = keep(3, 1);
+    let facts = AudioFacts { reviewed: Some(&kept), ..measured(&suspected, 1) };
+    let decision = decide_chosen(&three, Some("en"), &facts, &no_commentaries(|_| {}));
+    assert_eq!(decision.reviews, vec![ReviewReason::CommentaryDetected]);
+    assert_eq!(decision.in_doubt, [2, 4]);
+}
+
 #[test]
 fn a_keeper_of_everything_is_asked_nothing_about_measures() {
     let unclear = measured(&[(2, Verdict::ReferenceUnclear), (3, Verdict::Keep)], 1);

@@ -90,6 +90,7 @@ impl Session<'_> {
             let typed = self.read_line()?;
             if typed.is_empty() {
                 if let Some(season) = standing {
+                    self.by_enter.insert(SEASON_ID.to_string());
                     return Some(season);
                 }
             }
@@ -221,9 +222,13 @@ impl Session<'_> {
     /// `season=<n>`, each only when asked and answered (Enter on a default counts) or given. A show's sheet held for a
     /// track point alone sends its track answers only, as a film's does. At a hold after the copy the show is sent
     /// also when it is the one the sheet shows: the plan's identity there is usually unsettled, and an approval after
-    /// the copy approves no reason, so the job would be held again at the gate without it.
-    fn sheet_words(&self) -> Vec<(String, String)> {
+    /// the copy approves no reason, so the job would be held again at the gate without it. The user did not name that
+    /// one (KP3-E1).
+    fn sheet_words(&mut self) -> Vec<(String, String)> {
         let standing = self.built.identity.filter(|_| self.after_copy());
+        if self.picked.is_none() && standing.is_some() {
+            self.by_enter.insert(IDENTITY_ID.to_string());
+        }
         let identity = self.picked.or(standing).map(|identity| format!("{} {}", kind_word(identity.kind), identity.id));
         let identity = identity.map(|word| (IDENTITY_ID.to_string(), word));
         let season = self.season_given.map(|season| (SEASON_ID.to_string(), season.to_string()));
@@ -294,7 +299,10 @@ impl Session<'_> {
             let typed = self.read_line()?;
             if typed.is_empty() {
                 match as_shown(title, item, show, self.after_copy()) {
-                    Shown::Word(word) => return Some(Some(word)),
+                    Shown::Word(word) => {
+                        self.by_enter.insert(item.id.clone());
+                        return Some(Some(word));
+                    }
                     Shown::Unwritten => return Some(None),
                     Shown::Nothing => {
                         let _ = writeln!(self.out, "{NO_SUGGESTION}");
@@ -346,7 +354,8 @@ impl Session<'_> {
     /// `review_doc::group_question`. A changed answer is the group's: given for the group's first title, which
     /// `review_tv::expand_groups` repeats; when that title was answered not wanted, written out for each wanted title
     /// of the group, so that the not-wanted one gets none. `e` at the first question asks each title by itself instead
-    /// (`ask_each_title`). None when the input ended.
+    /// (`ask_each_title`). A typed word that is what stands goes into `confirmed` in the same way. None when the input
+    /// ended.
     fn ask_group(&mut self, point: &Point, not_wanted: &[String]) -> Option<Vec<(String, String)>> {
         let _ = writeln!(self.out, "{}", point.sentence);
         let wanted: Vec<String> = point.group.iter().filter(|key| !not_wanted.contains(key)).cloned().collect();
@@ -360,19 +369,20 @@ impl Session<'_> {
             let line = if at == 0 { review_doc::group_question(&item) } else { review_doc::question(&item) };
             let word = match self.ask_item_as(&item, &line, at == 0) {
                 Asked::Each => return self.ask_each_title(point, not_wanted),
-                Asked::Word(word) if word != item.stands => word,
-                Asked::Word(_) | Asked::Enter => continue,
+                Asked::Word(word) => word,
+                Asked::Enter => continue,
                 Asked::Ended => return None,
             };
+            let given = if word == item.stands { &mut self.confirmed } else { &mut words };
             if first_wanted {
-                words.push((item.id.clone(), word));
+                given.push((item.id.clone(), word));
                 continue;
             }
             let first_id = pairs.iter().find(|(_, id)| *id == item.id).map(|(first, _)| first.clone());
             for key in &wanted {
                 let at_key = review_tv::group_items(&self.doc, point, key);
                 let id = at_key.into_iter().find(|(first, _)| Some(first) == first_id.as_ref()).map(|(_, id)| id);
-                words.extend(id.map(|id| (id, word.clone())));
+                given.extend(id.map(|id| (id, word.clone())));
             }
         }
         Some(words)
@@ -380,7 +390,8 @@ impl Session<'_> {
 
     /// `e` (T43-R19, T43-E27): each wanted title of the group by itself, under its own line, each item shown with its
     /// own evidence and asked. Every title gets an explicit answer at every position, its standing word for Enter
-    /// included, so that no title's answer is repeated onto another. None when the input ended.
+    /// included, so that no title's answer is repeated onto another; Enter's are in `by_enter`. None when the input
+    /// ended.
     fn ask_each_title(&mut self, point: &Point, not_wanted: &[String]) -> Option<Vec<(String, String)>> {
         let mut words = Vec::new();
         for key in point.group.iter().filter(|key| !not_wanted.contains(key)) {
@@ -391,7 +402,10 @@ impl Session<'_> {
                 let _ = writeln!(self.out, "{}", track_row(&item));
                 match self.ask_item_as(&item, &review_doc::question(&item), false) {
                     Asked::Word(word) => words.push((item.id.clone(), word)),
-                    Asked::Enter | Asked::Each => words.push((item.id.clone(), item.stands.clone())),
+                    Asked::Enter | Asked::Each => {
+                        self.by_enter.insert(item.id.clone());
+                        words.push((item.id.clone(), item.stands.clone()));
+                    }
                     Asked::Ended => return None,
                 }
             }
@@ -399,12 +413,16 @@ impl Session<'_> {
         Some(words)
     }
 
-    /// `item`'s question: the (item ID, word) of an answer that changes it; Some(None) for Enter or its standing word;
-    /// None when the input ended.
+    /// `item`'s question: the (item ID, word) of an answer that changes it; Some(None) for Enter, and for its standing
+    /// word, which goes into `confirmed`; None when the input ended.
     fn answered(&mut self, item: &Item) -> Option<Option<(String, String)>> {
         match self.ask_item_as(item, &review_doc::question(item), false) {
             Asked::Word(word) if word != item.stands => Some(Some((item.id.clone(), word))),
-            Asked::Word(_) | Asked::Enter | Asked::Each => Some(None),
+            Asked::Word(word) => {
+                self.confirmed.push((item.id.clone(), word));
+                Some(None)
+            }
+            Asked::Enter | Asked::Each => Some(None),
             Asked::Ended => None,
         }
     }

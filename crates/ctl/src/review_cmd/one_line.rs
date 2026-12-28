@@ -198,7 +198,7 @@ pub(super) fn one_line(job: &str, words: &[(String, String)]) -> Option<String> 
 }
 
 /// The payload of the `review_action` of `action` (`approve`, or `refinalise` for a filed job) with `answers`: with no
-/// answers and no labels it carries neither key.
+/// answers, no labels or nothing that the user named it does not carry that key.
 pub(super) fn approval(job: &str, answers: &Answers, action: &str) -> Value {
     let mut payload = json!({"job": job, "action": action});
     if !answers.overrides.is_empty() {
@@ -206,6 +206,9 @@ pub(super) fn approval(job: &str, answers: &Answers, action: &str) -> Value {
     }
     if !answers.labels.is_empty() {
         payload["labels"] = serde_json::to_value(&answers.labels).expect("labels serialise");
+    }
+    if !answers.named.is_empty() {
+        payload["named"] = json!(answers.named);
     }
     payload
 }

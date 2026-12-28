@@ -1900,6 +1900,7 @@ const DAY: u64 = 86_400;
 
 /// movie-direct with `movie-direct-two-subs`, held for its ambiguous subtitles and approved with no answer, so filed
 /// with both subtitle tracks: the harness, a client that has had its snapshot, the filed job's ID and its library file.
+/// Its review.json holds that approval, which was asked about both tracks (KP3-R9).
 fn filed_two_subs() -> (Harness, Client, String, std::path::PathBuf) {
     let h = stand_in(&["movie-direct", "movie-direct-two-subs"], settings());
     let mut c = Client::open(&h);
@@ -1924,12 +1925,20 @@ fn refinalise_dropping(h: &Harness, id: &str) -> Value {
            "labels": [{"title": title, "stream": stream, "kind": "subtitle", "label": "commentary"}]})
 }
 
-/// Asserts that a refused `refinalise` left the filed job as it was: still Filed, no new transition, no answers file,
-/// no labels file, and its library file with the bytes it had.
+/// The actions of the reviews that `id`'s review.json holds, in their order.
+fn reviews_of(h: &Harness, id: &str) -> Vec<String> {
+    let review = fs::read_to_string(h.job_dir(id).join("review.json")).unwrap();
+    let review: Value = serde_json::from_str(&review).unwrap();
+    let action = |each: &Value| each["action"].as_str().unwrap().to_string();
+    review["reviews"].as_array().unwrap().iter().map(action).collect()
+}
+
+/// Asserts that a refused `refinalise` left the filed job as it was: still Filed, no new transition, no review beside
+/// its approval, no labels file, and its library file with the bytes it had.
 fn assert_still_filed(h: &Harness, id: &str, transitions: usize, target: &Path, bytes: &[u8]) {
     assert_eq!(h.record(id).state, State::Filed);
     assert_eq!(h.transitions(id).len(), transitions);
-    assert!(!h.job_dir(id).join("review.json").exists(), "no review.json was written");
+    assert_eq!(reviews_of(h, id), ["approve"], "no review was recorded");
     assert!(!h.job_dir(id).join("review-labels.json").exists(), "no review-labels.json was written");
     assert_eq!(fs::read(target).unwrap(), bytes, "the library file is untouched");
 }
@@ -1956,9 +1965,8 @@ fn refinalise_files_a_filed_job_again_with_the_answer() {
     let dir = h.job_dir(&id);
     let review: Value = serde_json::from_str(&fs::read_to_string(dir.join("review.json")).unwrap()).unwrap();
     let reviews = review["reviews"].as_array().unwrap();
-    assert_eq!(reviews.len(), 1, "{review}");
-    assert_eq!(reviews[0]["action"], json!("refinalise"));
-    assert_eq!(reviews[0]["time_unix"], json!(later));
+    assert_eq!(reviews_of(&h, &id), ["approve", "refinalise"], "{review}");
+    assert_eq!(reviews[1]["time_unix"], json!(later));
     let labels: Value = serde_json::from_str(&fs::read_to_string(dir.join("review-labels.json")).unwrap()).unwrap();
     assert_eq!(labels["labels"], json!([{"time_unix": later, "title_key": key, "stream": stream, "kind": "subtitle",
                                          "label": "commentary", "verdict": verdict}]));
@@ -2049,7 +2057,7 @@ fn a_second_refinalise_while_the_first_is_checked_is_refused() {
     other.snapshot();
     assert_eq!(other.err("review_action", refinalise_dropping(&h, &id)),
                format!("job {id} is already queued to file again"));
-    assert!(!h.job_dir(&id).join("review.json").exists(), "nothing is saved while the rip is checked");
+    assert_eq!(reviews_of(&h, &id), ["approve"], "nothing is saved while the rip is checked");
     gate.release();
     assert!(matches!(c.reply_to(first).1, Reply::Ok { .. }), "the first refinalise is accepted");
     c.until_state(Some(&id), "Filed");

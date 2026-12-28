@@ -880,6 +880,7 @@ mod tests {
             confidence,
             description_alignment: None,
             menu: Vec::new(),
+            in_doubt: Vec::new(),
         }
     }
 
@@ -898,6 +899,7 @@ mod tests {
             confidence,
             notes: Vec::new(),
             reviews: Vec::new(),
+            in_doubt: Vec::new(),
         }
     }
 

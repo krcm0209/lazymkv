@@ -78,7 +78,7 @@ use crate::menu_keep::{apply_note, hand_over, keep_for_job, NoteChange};
 use crate::menu_map::{disc_id_of, make_for_job, AgentSeam};
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
 use crate::restart::READ_BACK_LINE;
-use crate::review_store;
+use crate::review_store::{self, ReviewFile};
 use crate::room::{with_room, RoomDesk};
 use crate::selftest::{below_its_minimum, tool_version, version_args, JudgedTools, MakeMkv, VersionRun};
 use crate::space::{
@@ -3623,8 +3623,8 @@ impl Step<'_> {
     fn file(&self) -> Outcome {
         let failed = |failure| Event::FileFailed { failure };
         let plan = self.job_plan(failed)?;
-        let answers = review_store::read(&self.job.job_dir).map_err(|error| unknown(failed, error))?;
-        let answers = answers.map(|file| file.overrides).unwrap_or_default();
+        let review = review_store::read(&self.job.job_dir).map_err(|error| unknown(failed, error))?;
+        let answers = review.as_ref().map(|file| file.overrides.clone()).unwrap_or_default();
         let own = own_files(&self.job.record);
         // T34-R15: each wanted title's key and final path in this run. No settle deletes a file at one of them. A
         // wanted title with no decision or no path fails the step here, before anything in the library is touched.
@@ -3808,7 +3808,9 @@ impl Step<'_> {
                 self.settle_not_wanted(&planned.key, job_root, &finals)?;
             }
         }
-        self.remember_answers(plan, &answers);
+        if let Some(review) = &review {
+            self.remember_answers(plan, review);
+        }
         // T33-R7: a replace answer is used once; keep-both answers stay, so a re-filing keeps the copy label.
         match review_store::forget_collisions(&self.job.job_dir, &|answer| answer.action != Collision::Replace) {
             Ok(true) => self.log("the replace answers of this filing are used and forgotten"),
@@ -3818,18 +3820,21 @@ impl Step<'_> {
         Ok(event(Event::FileDone))
     }
 
-    /// Phase 3 design, part 6.6 (Def: P3-T12): once every title is filed, the job's review answers `answers` (any answer
+    /// Phase 3 design, part 6.6 (Def: P3-T12): once every title is filed, the answers of the job's `review` (any answer
     /// at all, a collision answer included: ruling T32-E14) become the disc's remembered decision,
     /// `<data>/remembered/<fingerprint>.json`, which a later job of the same disc applies. `remember` of the plan, the
     /// scan the plan was made from, the titles' decisions and the job's copy of the remembered file its plan applied
     /// builds it (T33-R12), `Store::write_remembered` replaces the file, never one of a newer format.
-    /// No answer writes nothing. An Err of either is the one job.log line `remember: <error>` and nothing else: the
-    /// job is filed whether or not the file is written, and no event or record edit follows from it.
-    fn remember_answers(&self, plan: &Plan, answers: &Overrides) {
-        if answers.is_empty() {
+    /// No answer writes nothing, unless a review of the job asked something or the user named something in it: what
+    /// was asked and left as it stood is decided too (the what-to-keep design, plan 3, KP3-R9). An Err of either is
+    /// the one job.log line `remember: <error>` and nothing else: the job is filed whether or not the file is written,
+    /// and no event or record edit follows from it.
+    fn remember_answers(&self, plan: &Plan, review: &ReviewFile) {
+        let decided = review.reviews.iter().any(|each| !each.asked.is_empty() || !each.named.is_empty());
+        if review.overrides.is_empty() && !decided {
             return;
         }
-        let built = self.remembered_decision(plan, answers);
+        let built = self.remembered_decision(plan, &review.overrides);
         if let Err(error) = built.and_then(|remembered| {
             self.steps.store.write_remembered(&remembered).map_err(|error| error.to_string())
         }) {

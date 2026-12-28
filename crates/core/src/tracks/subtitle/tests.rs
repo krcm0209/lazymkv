@@ -991,6 +991,7 @@ mod roles {
             confidence: SUBTITLE_ALIGNMENT_CONFIDENCE,
             notes: vec![],
             reviews: vec![],
+            in_doubt: Vec::new(),
         }
     }
 
@@ -1162,6 +1163,7 @@ mod roles {
                 confidence: 0.85,
                 notes: vec![],
                 reviews: vec![],
+                in_doubt: Vec::new(),
             }
         );
     }
@@ -1188,6 +1190,7 @@ mod roles {
                 confidence: 0.85,
                 notes: vec![],
                 reviews: vec![],
+                in_doubt: Vec::new(),
             }
         );
         let regular = &decision.kept[0];
@@ -1236,6 +1239,7 @@ mod roles {
                 confidence: 0.95,
                 notes: vec![],
                 reviews: vec![],
+                in_doubt: Vec::new(),
             }
         );
         // Without the record the count decides: stream 3 has more events.
@@ -1284,6 +1288,7 @@ mod roles {
                 confidence: 0.95,
                 notes: vec![],
                 reviews: vec![],
+                in_doubt: Vec::new(),
             }
         );
         let sdh = &decision.kept[0];
@@ -1338,6 +1343,7 @@ mod roles {
                 confidence: 0.90,
                 notes: vec![],
                 reviews: vec![],
+                in_doubt: Vec::new(),
             }
         );
     }
@@ -1370,6 +1376,7 @@ mod roles {
                 confidence: 0.90,
                 notes: vec![],
                 reviews: vec![],
+                in_doubt: Vec::new(),
             }
         );
         assert_eq!(decision.kept[0].name, "English");
@@ -1403,6 +1410,7 @@ mod roles {
                 confidence: 0.90,
                 notes: vec![],
                 reviews: vec![],
+                in_doubt: Vec::new(),
             }
         );
     }
@@ -1456,6 +1464,7 @@ mod roles {
                 confidence: 0.90,
                 notes: vec![],
                 reviews: vec![],
+                in_doubt: Vec::new(),
             }
         );
         let captions = &decision.kept[1];
@@ -1933,6 +1942,7 @@ mod roles {
                 confidence: 0.85,
                 notes: vec![],
                 reviews: vec![],
+                in_doubt: Vec::new(),
             }
         );
     }

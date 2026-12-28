@@ -442,6 +442,11 @@ pub struct Item {
     /// A held film's unsettled title's difference from TMDb's running time (T44-R4, T44-R6). Left out when None.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tmdb_diff: Option<TmdbDiff>,
+    /// Whether a reason of its point is about this item (the what-to-keep design, plan 3, KP3-R13): it was asked about
+    /// and does not only stand near a question (`asked_items`). Never of a filed job, and never of a title when the
+    /// job's own settings have no answers on what to keep. Left out when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_doubt: bool,
 }
 
 /// One piece of evidence for an item: `lines`, `unread`, `events`, `note`, `verdict` or `file` (phase 3 design, part
@@ -520,12 +525,17 @@ pub struct ReviewLabel {
     pub label: String,
 }
 
-/// The answers of one review: the overrides, and the labels of the answers that say what a track is (phase 3 design,
-/// parts 6.4 and 6.6). Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14.
+/// The answers of one review: the overrides, the labels of the answers that say what a track is (phase 3 design,
+/// parts 6.4 and 6.6), and what the user named. Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Answers {
     pub overrides: Overrides,
     pub labels: Vec<ReviewLabel>,
+    /// Every ID that the user gave a word for, with the word, also when the word is what stands and so changes nothing
+    /// (the what-to-keep design, plan 3, KP3-R9); a group's for each of its titles. An ID whose word came from Enter
+    /// is not in it (`answers_given`). Left out when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub named: BTreeMap<String, String>,
 }
 
 const AUDIO_ANSWERS: [&str; 4] = ["keep", "default", "commentary", "drop"];
@@ -942,6 +952,7 @@ fn track_item(key: &str, kind: ItemKind, title: u32, stream: u32) -> Item {
         evidence: Vec::new(),
         proposed: None,
         tmdb_diff: None,
+        in_doubt: false,
     }
 }
 
@@ -1047,7 +1058,41 @@ fn collision_item(inputs: &DocInputs<'_>, key: &str, title: u32, path: &str, cop
         evidence: file.map(|file| evidence("file", file.clone())).into_iter().collect(),
         proposed: None,
         tmdb_diff: None,
+        in_doubt: false,
     }
+}
+
+/// Of a title's tracks, the ones that `raised`, the reasons of its audio or its subtitles point, are about (KP3-R13):
+/// what the decision has in doubt for commentary_detected or subtitle_ambiguous. The other reasons of these points
+/// are about the title as a whole.
+fn tracks_asked_about(raised: &[ReviewReason], decision: Option<&FileDecision>) -> Vec<u32> {
+    let mut streams = Vec::new();
+    for reason in raised {
+        match (reason, decision) {
+            (ReviewReason::CommentaryDetected, Some(decision)) => streams.extend(&decision.audio.in_doubt),
+            (ReviewReason::SubtitleAmbiguous, Some(decision)) => streams.extend(&decision.subtitles.in_doubt),
+            _ => {}
+        }
+    }
+    streams
+}
+
+/// Marks every title and episode item of a titles point as asked about, when one of `raised` is a reason of the point
+/// and `settings`, the job's own, have the answers on what to keep (KP3-R13). A job from before the questions keeps
+/// its document as it was.
+fn ask_about_titles(titles: &mut [DocTitle], raised: &[ReviewReason], settings: &Settings) {
+    if raised.is_empty() || settings.keep.is_none() {
+        return;
+    }
+    for item in titles.iter_mut().flat_map(|title| &mut title.items) {
+        item.in_doubt |= matches!(item.kind, ItemKind::Title | ItemKind::Episode);
+    }
+}
+
+/// The IDs of the items that a reason is about (`Item.in_doubt`), of every title of `doc`: what the user was asked
+/// (the what-to-keep design, plan 3, KP3-R9 and R13).
+pub fn asked_items(doc: &ReviewDoc) -> BTreeSet<String> {
+    items_of(doc).filter(|item| item.in_doubt).map(|item| item.id.clone()).collect()
 }
 
 /// Whether the engine looked at `path` and found nothing there: it is in `nothing_at`, and no file is found at it
@@ -1119,6 +1164,7 @@ fn title_item(key: &str, scanned: &Title, staged: Option<&String>, role: &str) -
         evidence: Vec::new(),
         proposed: None,
         tmdb_diff: None,
+        in_doubt: false,
     }
 }
 
@@ -1217,8 +1263,10 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// `after_copy`'s document. The identity's list on a filed job's sheet has no session default (Z4-7). On a held film's
 /// sheet whose titles point takes answers, `inputs.tmdb`'s running time, when it is the sheet's film's, gives each
 /// unsettled title its difference and maybe a proposal, and the point its sentence (`review_cuts::propose`; phase 4
-/// design, part 9). Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7 and 11;
-/// pull request 4, Task 1.
+/// design, part 9). In doubt (`Item.in_doubt`) are the items that a reason of their point is about: a track the
+/// decision has in doubt (`tracks_asked_about`), and the titles of a titles point that a reason raised
+/// (`ask_about_titles`). Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7 and
+/// 11; pull request 4, Task 1.
 pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     let record = inputs.record;
     if let Some(refusal) = nothing_to_review(record) {
@@ -1305,6 +1353,10 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
                 .copied()
                 .filter(|reason| !filed && raises(*reason, kind, !ids.is_empty()) && !shared_collision(*reason))
                 .collect();
+            let doubted = tracks_asked_about(&raised, title.decision.as_ref());
+            for item in items.iter_mut().filter(|item| Some(item.kind) == item_kind(kind)) {
+                item.in_doubt = item.stream.is_some_and(|stream| doubted.contains(&stream));
+            }
             let shown_anyway = every && matches!(kind, PointKind::Audio | PointKind::Subtitles) && !ids.is_empty();
             if raised.is_empty() && !shown_anyway {
                 continue;
@@ -1376,6 +1428,7 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
         titles_raised.push(ReviewReason::PathCollision);
     }
     let titles_raised = sorted_unique(titles_raised);
+    ask_about_titles(&mut titles, &titles_raised, inputs.settings);
     let waiting = !filed && titles.iter().flat_map(|title| &title.items).any(review_tv::waits_for_an_answer);
     // A held show with no Shows folder says why nothing was filed, even when no reason is raised (design part 8.6).
     let nowhere = tv && !filed && review_tv::no_shows_folder(inputs.settings);
@@ -1484,6 +1537,7 @@ fn episode_item(
         evidence: Vec::new(),
         proposed: None,
         tmdb_diff: None,
+        in_doubt: false,
     }
 }
 
@@ -1513,7 +1567,8 @@ fn doc_identity(plan: &Plan, search: Option<&TmdbSearch>, session_order: &[i64])
 /// has an identity reason (or with `all`), answerable on either sheet (phase 4 design, part 8.2), and always the
 /// titles point, whose reasons are the job's titles reasons and copy_hash_errors when a title carries it (T36-R13),
 /// and whose sentence ends with sentence 16 (on a show's sheet, its show form after sentence 5, `COPIED_WHOLE_SHOW`).
-/// No track, collision or rip point: nothing is extracted yet. Changed: phase 4 pull request 4, Task 7.
+/// No track, collision or rip point: nothing is extracted yet. The titles are asked about as at the gate
+/// (`ask_about_titles`). Changed: phase 4 pull request 4, Task 7.
 fn after_copy(inputs: &DocInputs<'_>, plan: &Plan) -> Result<ReviewDoc, String> {
     let record = inputs.record;
     let tv = review_tv::sheet_kind(plan, &inputs.with) == Kind::Tv;
@@ -1585,6 +1640,7 @@ fn after_copy(inputs: &DocInputs<'_>, plan: &Plan) -> Result<ReviewDoc, String> 
         .copied()
         .filter(|reason| kind_of(*reason) == PointKind::Titles || *reason == ReviewReason::CopyHashErrors)
         .collect();
+    ask_about_titles(&mut titles, &titles_raised, inputs.settings);
     let (ids, sentence): (Vec<String>, String) = match tv {
         // A show's episode items in the order of their lines; the reasons' sentences but tv_unmapped's, which the
         // head line says, after sentence 5.
@@ -1766,9 +1822,25 @@ fn standing_role(item: &Item) -> Result<TitleRole, String> {
 /// Err `no item "<id>" on this sheet`, `"<word>" is not an answer for <id> (<the item's words>)`, or the episode or
 /// season answer's refusal. An answer to an item of a grouped track point's first title is first repeated for the
 /// group's other titles (`review_tv::expand_groups`, T43-R19), and everything above runs over the repeated answers.
+/// `Answers.named` holds every ID of the repeated answers with its word, also one equal to the item's `stands`: the
+/// user gave each of these words. For words of which Enter gave some there is `answers_given`.
 /// Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14, phase 3 pull request 4 Tasks 7, 12, 13. Changed: phase 4 pull
 /// request 3, Tasks 5 and 6, and its final review's correction round.
 pub fn answers_of(doc: &ReviewDoc, words: &[(String, String)]) -> Result<Answers, String> {
+    answers_given(doc, words, &BTreeSet::new())
+}
+
+/// `answers_of` for `words` of which Enter gave the ones for the IDs in `by_enter`: they are answers as the others are,
+/// but the user named nothing by them (KP3-E1). `Answers.named` leaves out these IDs and the ones that a group's answer
+/// from Enter is repeated for. The overrides, the labels and the refusals are the same.
+pub fn answers_given(
+    doc: &ReviewDoc,
+    words: &[(String, String)],
+    by_enter: &BTreeSet<String>,
+) -> Result<Answers, String> {
+    let typed: Vec<(String, String)> = words.iter().filter(|(id, _)| !by_enter.contains(id)).cloned().collect();
+    let of_the_user: BTreeMap<String, String> =
+        review_tv::expand_groups(doc, &typed).into_iter().filter(|(id, _)| !by_enter.contains(id)).collect();
     let expanded = review_tv::expand_groups(doc, words);
     let words = expanded.as_slice();
     let mut chosen: BTreeMap<&str, &str> = BTreeMap::new();
@@ -1867,7 +1939,7 @@ pub fn answers_of(doc: &ReviewDoc, words: &[(String, String)]) -> Result<Answers
     overrides.audio.sort_by_key(|entry| (entry.title, entry.stream));
     overrides.subtitles.sort_by_key(|entry| (entry.title, entry.stream));
     overrides.collision.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(Answers { overrides, labels })
+    Ok(Answers { overrides, labels, named: of_the_user })
 }
 
 /// The id a track override names: its title's key when the sheet shows the title, else the scan number.
@@ -2693,6 +2765,7 @@ mod tests {
             confidence: 0.95,
             description_alignment: None,
             menu: Vec::new(),
+            in_doubt: Vec::new(),
         };
         let subtitles = SubtitleDecision {
             kept: vec![kept_subtitle(9, 1224), kept_subtitle(33, 1410)],
@@ -2707,6 +2780,7 @@ mod tests {
             confidence: 0.60,
             notes: vec![],
             reviews: vec![ReviewReason::SubtitleAmbiguous],
+            in_doubt: Vec::new(),
         };
         let answers = crate::keep::Answers::before_choices(&Settings::default());
         let scanned = disc.title(SCAN_TITLE).unwrap();
@@ -3580,7 +3654,11 @@ mod tests {
                 ReviewLabel { title: SCAN_TITLE, stream: 33, kind: LabelKind::Subtitle, label: "commentary".to_string() },
             ]
         );
-        assert_eq!(answers_of(&doc, &words(&[("t00-00801 sub 9", "regular")])).unwrap(), Answers { overrides: Overrides::default(), labels: vec![] });
+        // The word that stands changes nothing and is named all the same.
+        let stands = words(&[("t00-00801 sub 9", "regular")]);
+        let only_named =
+            Answers { overrides: Overrides::default(), labels: vec![], named: stands.iter().cloned().collect() };
+        assert_eq!(answers_of(&doc, &stands).unwrap(), only_named);
         // A drop says what the owner wants, not what the track is: no label.
         let dropped = answers_of(&doc, &words(&[("t00-00801 sub 9", "drop")])).unwrap();
         assert!(dropped.labels.is_empty());
@@ -3682,7 +3760,11 @@ mod tests {
     fn the_word_commentary_is_an_answer_for_a_special_track_not_called_so() {
         const LETTERS: &str = "track 11 is:  r regular   s SDH   f forced   c commentary (dropped)   d drop";
         let eng = Some("eng");
-        let none = Answers { overrides: Overrides::default(), labels: vec![] };
+        let only_named = |word: &str| Answers {
+            overrides: Overrides::default(),
+            labels: vec![],
+            named: words(&[(ELEVEN, word)]).into_iter().collect(),
+        };
         for (role, commentary, stands, own_letter) in [
             (SubtitleRole::Special, true, "commentary", None),
             (SubtitleRole::Special, false, "special", Some("o other")),
@@ -3700,10 +3782,10 @@ mod tests {
             };
             assert_eq!(question(eleven), asked);
             // The word that stands is no answer.
-            assert_eq!(answers_of(&doc, &words(&[(ELEVEN, stands)])).unwrap(), none);
+            assert_eq!(answers_of(&doc, &words(&[(ELEVEN, stands)])).unwrap(), only_named(stands));
             let said = answers_of(&doc, &words(&[(ELEVEN, "commentary")])).unwrap();
             if commentary {
-                assert_eq!(said, none);
+                assert_eq!(said, only_named("commentary"));
                 continue;
             }
             assert_eq!(
@@ -3774,6 +3856,161 @@ mod tests {
             answers_of(&doc, &words(&[(SEASON_ID, "1")])).map(|_| ()),
             Err("no item \"season\" on this sheet".to_string())
         );
+    }
+
+    // ---- What was asked and what was named (the what-to-keep design, plan 3, Task 5; rulings KP3-R9, KP3-R13) ----
+
+    /// The document of `record` for a job whose own settings have the answers on what to keep.
+    fn doc_of_a_group(record: &JobRecord, disc: &Disc, all: bool) -> ReviewDoc {
+        let none = BTreeMap::new();
+        build(&DocInputs {
+            record,
+            disc,
+            staged: &none,
+            lines: &BTreeMap::new(),
+            unread: &BTreeMap::new(),
+            collisions: &none,
+            nothing_at: &BTreeSet::new(),
+            all,
+            rip: RipCheck::Kept,
+            search: None,
+            with: ReviewWith::default(),
+            tmdb: None,
+            tmdb_missing: None,
+            sessions: &[],
+            session_order: &[],
+            settings: &Settings { keep: Some(crate::keep::todays_answers()), ..shows_folder() },
+        })
+        .unwrap()
+    }
+
+    /// A point lists every track of its title, but only what a reason is about was asked (KP3-R13).
+    #[test]
+    fn only_what_a_reason_is_about_was_asked() {
+        use ReviewReason::*;
+        let asked = |doc: &ReviewDoc| asked_items(doc).into_iter().collect::<Vec<String>>();
+        let disc = film_disc();
+        // Three kept sound tracks, of which the second is in doubt.
+        let mut held = record(&disc);
+        let sound = &mut decided(&mut held).audio;
+        let mut third = sound.kept[1].clone();
+        third.stream = 12;
+        sound.kept.push(third);
+        sound.in_doubt = vec![8];
+        let commentary = ["t00-00801 audio 8"];
+        for (reasons, expected) in [
+            (vec![CommentaryDetected], &commentary[..]),
+            (vec![OriginalLanguageMissing], &[]),
+            (vec![NoWantedAudio], &[]),
+            (vec![AudioReferenceUnclear], &[]),
+            (vec![OriginalLanguageMissing, NoWantedAudio, CommentaryDetected], &commentary),
+            (vec![], &[]),
+        ] {
+            decided(&mut held).reviews = reasons.clone();
+            for all in [false, true] {
+                let doc = doc_of_a_group(&held, &disc, all);
+                let point = doc.points.iter().find(|point| point.kind == PointKind::Audio);
+                assert_eq!(point.map_or(0, |point| point.items.len()), if all || !reasons.is_empty() { 3 } else { 0 });
+                assert_eq!(asked(&doc), expected, "{reasons:?}");
+                // The key is written of the item in doubt alone.
+                let written = serde_json::to_string(&doc).unwrap().matches("\"in_doubt\":true").count();
+                assert_eq!(written, expected.len());
+                assert!(!serde_json::to_string(&doc).unwrap().contains("\"in_doubt\":false"));
+            }
+        }
+        // A subtitle track, and beside it a sound track whose reason the title does not carry.
+        decided(&mut held).subtitles.in_doubt = vec![33];
+        decided(&mut held).reviews = vec![SubtitleAmbiguous];
+        assert_eq!(asked(&doc_of_a_group(&held, &disc, true)), ["t00-00801 sub 33"]);
+        // A filed job was asked nothing more.
+        decided(&mut held).reviews = vec![CommentaryDetected, SubtitleAmbiguous];
+        assert_eq!(asked(&doc_of_a_group(&held, &disc, false)), ["t00-00801 audio 8", "t00-00801 sub 33"]);
+        (held.state, held.filed_unix) = (State::Filed, Some(1_800_001_000));
+        assert_eq!(asked(&doc_of_a_group(&held, &disc, false)), [""; 0]);
+
+        // A show's group of two titles: the track in doubt of each.
+        let two = rival_disc();
+        let mut show = rivals(&two);
+        let plan = show.plan.as_mut().unwrap();
+        (plan.kind, plan.reviews) = (Kind::Tv, vec![]);
+        plan.identity.tmdb = Some(TmdbIdentity { kind: TmdbKind::Tv, id: 1 });
+        for (episode, planned) in (1..).zip(&mut plan.titles) {
+            let name = None;
+            planned.role =
+                PlannedRole::Episode(crate::plan::tv::Episode { season: Some(1), episodes: vec![episode], name });
+        }
+        for title in &mut show.titles {
+            let decision = title.decision.as_mut().unwrap();
+            (decision.path, decision.reviews, decision.audio.in_doubt) = (None, vec![CommentaryDetected], vec![8]);
+        }
+        let doc = doc_of_a_group(&show, &two, false);
+        assert_eq!(audio_point(&doc).group, [KEY, RIVAL]);
+        assert_eq!(asked(&doc), ["t00-00801 audio 8", "t01-00805 audio 8"]);
+    }
+
+    /// A titles point asks about its titles, when a reason raised it (KP3-R13); a job without the answers on what to
+    /// keep has no such item, so its document stays as it was.
+    #[test]
+    fn a_title_was_asked_about_when_a_reason_raised_its_point() {
+        let asked = |doc: &ReviewDoc| asked_items(doc).into_iter().collect::<Vec<String>>();
+        let disc = rival_disc();
+        let mut held = rivals(&disc);
+        assert_eq!(asked(&doc_of_a_group(&held, &disc, false)), [FIRST_ID, SECOND_ID]);
+        // The two titles' one path is a reason of the point too.
+        held.plan.as_mut().unwrap().reviews = vec![];
+        assert_eq!(asked(&doc_of_a_group(&held, &disc, false)), [FIRST_ID, SECOND_ID]);
+        assert_eq!(asked(&rival_sheet(&disc)), [""; 0]);
+        // Without a reason the point is there with `all`, or for a title that waits for its number.
+        let film = film_disc();
+        let mut single = record(&film);
+        decided(&mut single).reviews = vec![];
+        let mut show = tv_record(&film);
+        for (record, all) in [(&single, true), (&show, false)] {
+            let doc = doc_of_a_group(record, &film, all);
+            assert!(doc.points.iter().any(|point| point.kind == PointKind::Titles && point.reasons.is_empty()));
+            assert_eq!(asked(&doc), [""; 0]);
+        }
+        show.plan.as_mut().unwrap().reviews = vec![ReviewReason::TvUnmapped];
+        assert_eq!(asked(&doc_of_a_group(&show, &film, false)), ["t00-00801 episode"]);
+        // A job held after its copy asks which title is the film.
+        let copy = copy_disc();
+        let held = copy_hold(&copy);
+        let ids: Vec<String> = COPY_KEYS.iter().map(|key| format!("{key} title")).collect();
+        assert_eq!(asked(&doc_of_a_group(&held, &copy, false)), ids);
+        assert_eq!(asked(&copy_doc(&held, &copy)), [""; 0]);
+    }
+
+    /// What the user named is every ID with its word, also when the word is what stands (KP3-R9).
+    #[test]
+    fn answers_of_names_every_id() {
+        let named = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> { words(pairs).into_iter().collect() };
+        let disc = film_disc();
+        let all = doc_of_all(&disc);
+        let given = [("t00-00801 audio 8", "keep")];
+        assert_eq!(item(&all, given[0].0).stands, "keep");
+        let answers = answers_of(&all, &words(&given)).unwrap();
+        assert_eq!(answers, Answers { overrides: Overrides::default(), labels: vec![], named: named(&given) });
+        // A word that changes something, the identity, and the later of two words for one item.
+        let given = [(IDENTITY_ID, "movie 2"), ("t00-00801 sub 9", "sdh"), ("t00-00801 sub 9", "drop")];
+        let answers = answers_of(&all, &words(&given)).unwrap();
+        assert_eq!(answers.named, named(&[given[0], given[2]]));
+        assert_eq!(answers.overrides.subtitles.len(), 1);
+        // No word, no name and no key, and answers without the key are read as before.
+        let nothing = answers_of(&all, &[]).unwrap();
+        let written = serde_json::to_value(&nothing).unwrap();
+        assert_eq!(written.get("named"), None);
+        assert_eq!(serde_json::from_value::<Answers>(written).unwrap(), nothing);
+
+        // A word that came from Enter is an answer all the same, and names nothing (KP3-E1).
+        let given = words(&[("t00-00801 audio 8", "default"), ("t00-00801 sub 9", "sdh")]);
+        let typed = answers_of(&all, &given).unwrap();
+        let entered = answers_given(&all, &given, &BTreeSet::from(["t00-00801 sub 9".to_string()])).unwrap();
+        assert_eq!((&entered.overrides, &entered.labels), (&typed.overrides, &typed.labels));
+        assert_eq!(entered.named, named(&[("t00-00801 audio 8", "default")]));
+        // A word the item does not offer is refused, whoever gave it.
+        let wrong = words(&[("t00-00801 sub 9", "louder")]);
+        let by_enter = BTreeSet::from(["t00-00801 sub 9".to_string()]);
+        assert_eq!(answers_given(&all, &wrong, &by_enter), answers_of(&all, &wrong));
     }
 
     /// An answers object naming one track or one path twice is refused: the first entry would otherwise win silently
@@ -4809,8 +5046,10 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
         }
         assert!(answers_of(&doc, &words(&[(SECOND_ID, &format!("cut {}", "a".repeat(32)))])).is_ok());
         // A word that names the same role as the title stands as gives nothing.
-        let same = answers_of(&doc, &words(&[(FIRST_ID, "cut Made Up Cut"), (SECOND_ID, "not_wanted")])).unwrap();
-        assert_eq!(same, Answers { overrides: Overrides::default(), labels: vec![] });
+        let stands = words(&[(FIRST_ID, "cut Made Up Cut"), (SECOND_ID, "not_wanted")]);
+        let named = stands.iter().cloned().collect();
+        let same = answers_of(&doc, &stands).unwrap();
+        assert_eq!(same, Answers { overrides: Overrides::default(), labels: vec![], named });
     }
 
     #[test]

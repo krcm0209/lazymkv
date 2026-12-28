@@ -18,6 +18,7 @@ use lazymkv_dev::evidence::Ctx;
 use lazymkv_platform::fakes::{MemoryConnector, MemoryIpc};
 use lazymkv_platform::{ConnectError, IpcStream, IpcTransport};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::thread::{self, JoinHandle};
 
@@ -46,6 +47,7 @@ fn item(kind: ItemKind, id: String, stream: Option<u32>, stands: &str, order: Op
         evidence: Vec::new(),
         proposed: None,
         tmdb_diff: None,
+        in_doubt: false,
     }
 }
 
@@ -256,6 +258,23 @@ fn answers_in_action(request: &Value, action: &str) -> (Overrides, Vec<ReviewLab
     (overrides, serde_json::from_value(labels).unwrap())
 }
 
+/// What a `review_action` says the user named, as (ID, word) by ID; empty when it carries no `named`. The key is never
+/// sent with nothing in it.
+fn named_in(request: &Value) -> Vec<(String, String)> {
+    let Some(named) = request["payload"].get("named") else { return Vec::new() };
+    let named: BTreeMap<String, String> = serde_json::from_value(named.clone()).unwrap();
+    assert!(!named.is_empty(), "{request}");
+    named.into_iter().collect()
+}
+
+/// `request` without what the user named: the guided questions and the printed line give the same answers, but Enter
+/// names nothing, and every word of the line is typed (KP3-E1).
+fn but_for_named(request: &Value) -> Value {
+    let mut request = request.clone();
+    request["payload"].as_object_mut().unwrap().remove("named");
+    request
+}
+
 fn sdh_and_commentary() -> (Overrides, Vec<ReviewLabel>) {
     let overrides = Overrides {
         subtitles: vec![
@@ -328,6 +347,75 @@ fn enter_keeps_every_item_and_yes_approves_unchanged() {
     assert_eq!(requests[1], json!({"v": 1, "type": "review_action", "id": 2,
                                     "payload": {"job": JOB, "action": "approve"}}));
     assert!(out.ends_with(&format!("lazymkvctl review {JOB} --yes\n{ACCEPTED}\n")), "{out}");
+}
+
+/// KP3-R9: a typed word is the user's answer also when it is what stands, and is sent as `named`; Enter names nothing.
+/// Nothing more is printed for it.
+#[test]
+fn a_typed_word_that_stands_is_sent_as_named() {
+    let named = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs.iter().map(|(id, word)| (id.to_string(), word.to_string())).collect()
+    };
+    let sent = |doc: &ReviewDoc, argv: &[&str], stdin: &str| {
+        let (code, out, err, requests) = review(argv, doc, vec![Say::Ok(Value::Null)], stdin, argv.len() == 2);
+        assert_eq!((code, err.as_str()), (0, ""), "{stdin:?}: {out}");
+        assert_eq!(kinds(&requests), ["review", "review_action"], "{stdin:?}");
+        (requests[1].clone(), out)
+    };
+    let guided = ["review", JOB];
+    let doc = audio_doc();
+    let (entered, printed) = sent(&doc, &guided, "\n\ny\n");
+    assert_eq!(entered["payload"], json!({"job": JOB, "action": "approve"}));
+    let (typed, out) = sent(&doc, &guided, "k\n\ny\n");
+    let keeps = json!({"t00-00801 audio 1": "keep"});
+    assert_eq!(typed["payload"], json!({"job": JOB, "action": "approve", "named": keeps}));
+    assert_eq!(out, printed);
+    // The same with `--answer`, and beside an answer that changes a track.
+    let (typed, _) = sent(&doc, &["review", JOB, "--answer", "audio 1=keep", "--yes"], "");
+    assert_eq!(typed["payload"], json!({"job": JOB, "action": "approve", "named": keeps}));
+    let (typed, _) = sent(&doc, &guided, "k\nd\ny\n");
+    assert_eq!(answers_in(&typed).0.audio.len(), 1);
+    assert_eq!(named_in(&typed), named(&[("t00-00801 audio 1", "keep"), ("t00-00801 audio 8", "drop")]));
+
+    // A show: Enter at the show, the season, the lines and the group names nothing, and neither does Enter after `e`.
+    let doc = grouped_doc();
+    for stdin in ["\n\n\n\n\n\n\ny\n", "\n\n\n\n\ne\n\n\n\n\n\n\ny\n"] {
+        assert_eq!(named_in(&sent(&doc, &guided, stdin).0), vec![], "{stdin:?}");
+    }
+    // The show, the season and a line as typed; a group's standing word for each title.
+    let (typed, _) = sent(&doc, &guided, "1\n3\n12-13\n\n\nr\n\ny\n");
+    let group = [("t00-00801 sub 4", "regular"), ("t01-00802 sub 4", "regular"), ("t02-00803 sub 4", "regular")];
+    let line = ("t00-00801 episode", "12-13");
+    let first = [("identity", "tv 900401"), ("season", "3"), line, group[0], group[1], group[2]];
+    assert_eq!(named_in(&typed), named(&first));
+    // But not for a title that is not wanted, whichever it is: it gets no track answer.
+    let (typed, _) = sent(&doc, &guided, "\n\n\nn\n\nr\n\ny\n");
+    assert_eq!(named_in(&typed), named(&[group[0], ("t01-00802 episode", "not_wanted"), group[2]]));
+    let (typed, _) = sent(&doc, &guided, "\n\nn\n\n\nr\n\ny\n");
+    assert_eq!(named_in(&typed), named(&[("t00-00801 episode", "not_wanted"), group[1], group[2]]));
+    // After `e` the one title whose word was typed.
+    let (typed, _) = sent(&doc, &guided, "\n\n\n\n\ne\n\n\nr\n\n\n\ny\n");
+    assert_eq!(named_in(&typed), named(&[group[1]]));
+
+    // Enter on a proposal sends its word, and names it only when the user typed the cut's name.
+    let (entered, _) = sent(&proposed_doc(["feature", "feature"]), &guided, "\n\nExtended Cut\ny\n");
+    assert_eq!(roles_in(&entered).len(), 2);
+    assert_eq!(named_in(&entered), named(&[("t01-00802 title", "cut Extended Cut")]));
+    // The show a copy hold sends unasked was not named.
+    let mut doc = copied(show_doc());
+    doc.points.retain(|point| point.kind != PointKind::Identity);
+    let (typed, _) = sent(&doc, &guided, "\n16\n\n\n");
+    assert_eq!(episodes_in(&typed).0, Some(SHOW));
+    assert_eq!(named_in(&typed), named(&[("t00-00801 episode", "16")]));
+
+    // A filed job stays as it is filed: nothing is sent.
+    let mut doc = audio_doc();
+    doc.held = HeldAs::Filed;
+    for (argv, stdin) in [(&guided[..], "k\nk\n"), (&["review", JOB, "--answer", "audio 1=keep", "--yes"], "")] {
+        let (code, out, err, requests) = review(argv, &doc, vec![], stdin, argv.len() == 2);
+        assert_eq!((code, err.as_str(), requests), (0, "", vec![review_request()]));
+        assert!(out.ends_with(&format!("{NO_CHANGE_FILED}\n")), "{out}");
+    }
 }
 
 #[test]
@@ -1139,7 +1227,7 @@ fn the_one_line_form_sends_the_same_request_as_the_guided_answers() {
     let (code, out, err, requests) =
         review(&["review", JOB, "--answer", &one, "--yes"], &doc, vec![Say::Ok(Value::Null)], "", false);
     assert_eq!((code, err.as_str(), out.as_str()), (0, "", format!("{ACCEPTED}\n").as_str()));
-    assert_eq!(requests[1], guided[1]);
+    assert_eq!(but_for_named(&requests[1]), but_for_named(&guided[1]));
     // Without --yes the answers are shown and nothing is sent.
     let (code, out, _, requests) = review(&["review", JOB, "--answer", &one], &doc, vec![], "", false);
     assert_eq!((code, requests), (0, vec![review_request()]));
@@ -1236,9 +1324,10 @@ fn enter_at_every_title_question_changes_nothing() {
     assert_eq!(requests[1], json!({"v": 1, "type": "review_action", "id": 2,
                                    "payload": {"job": JOB, "action": "approve"}}));
     assert!(out.contains("Your answers change nothing: the job would file as it stands.\n"), "{out}");
-    // An answer equal to how the title stands is no change either.
+    // An answer equal to how the title stands is no change either, but it is one the user named (KP3-R9).
     let (_, _, _, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "f\nn\ny\n", true);
-    assert_eq!(requests[1]["payload"], json!({"job": JOB, "action": "approve"}));
+    let named = json!({"t00-00801 title": "feature", "t01-00802 title": "not_wanted"});
+    assert_eq!(requests[1]["payload"], json!({"job": JOB, "action": "approve", "named": named}));
     // On a filed job nothing is sent.
     let mut filed = doc.clone();
     filed.held = HeldAs::Filed;
@@ -1732,7 +1821,7 @@ fn a_printed_plain_line_split_by_a_shell_sends_the_guided_request() {
     let argv: Vec<&str> = words[1..].iter().map(String::as_str).collect();
     let (code, _, err, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
     assert_eq!((code, err.as_str()), (0, ""), "{line}");
-    assert_eq!(requests[1], guided[1]);
+    assert_eq!(but_for_named(&requests[1]), but_for_named(&guided[1]));
 }
 
 /// Two titles that both stand as the film, so both are filed at one path.
@@ -1866,7 +1955,7 @@ fn enter_takes_a_proposed_film_and_asks_a_proposed_cuts_name() {
     let argv: Vec<&str> = words[1..].iter().map(String::as_str).collect();
     let (code, _, err, again) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
     assert_eq!((code, err.as_str()), (0, ""));
-    assert_eq!(again[1], requests[1]);
+    assert_eq!(but_for_named(&again[1]), but_for_named(&requests[1]));
 }
 
 /// `proposed_doc` with the identity question open over `three_listed`, built for the plan's film 900001.
@@ -2430,7 +2519,7 @@ fn the_letter_e_asks_each_title() {
     let argv: Vec<&str> = words[1..].iter().map(String::as_str).collect();
     let (code, _, err, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
     assert_eq!((code, err.as_str()), (0, ""), "{line}");
-    assert_eq!(requests[1], guided[1]);
+    assert_eq!(but_for_named(&requests[1]), but_for_named(&guided[1]));
     assert!(out.contains("Your answers:\nTitle t00-00801:\n  track 4: SDH\nFiles as: "), "{out}");
     // A change to a title other than the group's first is listed under that title too (ctl Important 1).
     let stdin = "\n\n\n\n\ne\ns\n\n\ns\n\n\ny\n";
@@ -2488,7 +2577,7 @@ fn the_one_line_form_sends_what_the_guided_answers_send() {
         let (code, out, err, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
         assert_eq!((code, err.as_str(), out), (0, "", format!("{ACCEPTED}\n")), "{line}");
         assert_eq!(kinds(&requests), ["review", "review_action"]);
-        assert_eq!(requests[1], guided[1], "{line}");
+        assert_eq!(but_for_named(&requests[1]), but_for_named(&guided[1]), "{line}");
     }
 }
 
@@ -2750,7 +2839,8 @@ fn a_track_answer_on_a_filed_show_with_a_title_in_another_season_is_sent_and_not
     // (d): the copied line holds each line's own word in the sheet's order, title 1's `s2e5` with them.
     assert!(out.contains("--answer \"season=3\" --answer \"t00-00801 episode=12-13\""), "{out}");
     assert!(out.contains("--answer \"t02-00803 episode=s2e5\""), "{out}");
-    assert_eq!(copied_line_request(&out, &doc, vec![Say::Ok(Value::Null)]), guided[1]);
+    let copied = copied_line_request(&out, &doc, vec![Say::Ok(Value::Null)]);
+    assert_eq!(but_for_named(&copied), but_for_named(&guided[1]));
 }
 
 /// T43-E62 (b): a filed show's season changed at the season question asks the sheet again for it; Enter on every line
@@ -2781,7 +2871,7 @@ fn another_season_with_enter_on_every_line_sends_every_line_in_its_own_season() 
     assert!(out.contains("--answer \"t00-00801 episode=s3e12-13\""), "{out}");
     // (d): run again, the line asks the sheet for season 2 as the guided run did, and sends the same request.
     let then = vec![Say::Ok(value_of(&again)), Say::Ok(Value::Null)];
-    assert_eq!(copied_line_request(&out, &doc, then), guided[2]);
+    assert_eq!(but_for_named(&copied_line_request(&out, &doc, then)), but_for_named(&guided[2]));
 }
 
 /// T43-E47: a show's sheet held for a track point alone sends that track's answer, and no identity, no season and no
@@ -2884,7 +2974,7 @@ fn a_copied_shows_printed_line_sends_the_same_request() {
     let argv: Vec<&str> = words[1..].iter().map(String::as_str).collect();
     let (code, out, err, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
     assert_eq!((code, err.as_str(), out.as_str()), (0, "", format!("{EXTRACTED}\n").as_str()));
-    assert_eq!(requests[1], guided[1]);
+    assert_eq!(but_for_named(&requests[1]), but_for_named(&guided[1]));
 }
 
 /// T44-E8: the one-line form at a show's copy hold sends only what was typed: with no `identity=` the request carries
@@ -3068,7 +3158,7 @@ fn a_groups_answer_skips_a_title_answered_not_wanted() {
         let words = shell_words(line);
         let argv: Vec<&str> = words[1..].iter().map(String::as_str).collect();
         let (_, _, _, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
-        assert_eq!(requests[1], guided[1], "{line}");
+        assert_eq!(but_for_named(&requests[1]), but_for_named(&guided[1]), "{line}");
     }
 }
 
@@ -3105,7 +3195,7 @@ fn enter_on_a_line_suggested_as_not_wanted_sends_what_n_sends() {
     let (code, typed_out, err, typed) =
         review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\nn\n\n\n\n\ny\n", true);
     assert_eq!((code, err.as_str()), (0, ""), "{typed_out}");
-    assert_eq!(entered[1], typed[1]);
+    assert_eq!(but_for_named(&entered[1]), but_for_named(&typed[1]));
     assert_eq!(printed_line(&out), printed_line(&typed_out));
     assert!(printed_line(&out).contains("--answer \"t00-00801 episode=not_wanted\""), "{out}");
     let roles = vec![(1, episodes_of(3, &[15])), (2, episodes_of(3, &[14])), (3, TitleRole::Ignored)];

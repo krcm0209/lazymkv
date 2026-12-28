@@ -204,6 +204,51 @@ fn a_second_review_changes_one_track_and_keeps_the_other_answer() {
     }
 }
 
+/// KP3-R9: an approval that only names a track with the word it stands as is recorded, in review.json and in the disc's
+/// remembered file, though it changes nothing; and so is one with nothing in it of a job whose two tracks were asked
+/// about. A job held for the file at its path alone was asked nothing: approved with nothing, it writes neither file.
+#[test]
+fn an_approval_that_only_confirms_writes_both_files() {
+    let settings = json!({"keep_tuning_evidence": false, "drive_settle_s": 0, "drive_ready_timeout_s": 1});
+    let one_track = || Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &["movie-direct"], settings.clone());
+    for (h, asks, confirms) in [(harness(), true, true), (harness(), true, false), (one_track(), false, false)] {
+        let (id, target) = hold_two_subs(&h);
+        let mut c = client(&h);
+        let doc = document(&mut c, &id);
+        let items = doc.titles.iter().flat_map(|title| &title.items);
+        let tracks: Vec<_> = items.filter(|item| item.kind == ItemKind::Subtitle).collect();
+        assert_eq!(tracks.iter().filter(|item| item.in_doubt).count(), if asks { 2 } else { 0 }, "{doc:?}");
+        fs::remove_file(&target).unwrap();
+        if asks {
+            common::file_with_both_subtitles(&h, &id);
+        }
+        let review = h.job_dir(&id).join("review.json");
+        let remembered = h.data().join("remembered").join(format!("{}.json", h.fingerprint("movie-direct")));
+        let mut approval = json!({"job": id, "action": "approve"});
+        if confirms {
+            // A name that is no item's is refused as an answer with it is, and nothing is written.
+            let wrong = json!({"job": id, "action": "approve", "named": {"t00-00800 sub 99": "regular"}});
+            assert_eq!(c.err("review_action", wrong), "no item \"t00-00800 sub 99\" on this sheet");
+            assert!(!review.exists());
+            approval["named"] = json!({tracks[0].id.clone(): tracks[0].stands});
+        }
+        c.ok("review_action", approval);
+        filed(&h, &id);
+        assert_eq!((review.is_file(), remembered.is_file()), (asks, asks), "{}", job_log(&h, &id));
+        if !asks {
+            continue;
+        }
+        assert_eq!(h.record(&id).titles[0].decision.as_ref().unwrap().subtitles.kept.len(), 2);
+        let written: Value = serde_json::from_str(&fs::read_to_string(&review).unwrap()).unwrap();
+        assert_eq!(overrides_from_value(&written["overrides"]).unwrap(), Overrides::default(), "{written}");
+        let reviews = written["reviews"].as_array().unwrap();
+        assert_eq!(reviews.len(), 1, "{written}");
+        assert_eq!(reviews[0]["asked"], json!([tracks[0].id, tracks[1].id]), "{written}");
+        let named = json!({tracks[0].id.clone(): tracks[0].stands});
+        assert_eq!(reviews[0].get("named"), confirms.then_some(&named), "{written}");
+    }
+}
+
 /// T35-R28: at most 8 review workers run at a time. With the staging share stalled, eight `review` requests for a filed
 /// job each wait on a worker; a ninth review request, and a `discard_preview`, which runs as a review worker too, are
 /// refused with sentence 4. Once the share answers the eight are answered, and the ended workers no longer count.

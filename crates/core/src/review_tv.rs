@@ -1296,8 +1296,8 @@ mod tests {
     use crate::review::ReviewReason;
     use crate::remembered::{Overrides, TitleOverrideEntry, TitleRole};
     use crate::review_doc::{
-        answers_of, build, check, group_question, letter_word, naming_every_title, question, render, DocInputs,
-        ItemKind, PointKind, ReviewDoc, ReviewWith, RipCheck, SeasonFrom, IDENTITY_ID, SEASON_ID,
+        answers_given, answers_of, build, check, group_question, letter_word, naming_every_title, question, render,
+        DocInputs, ItemKind, PointKind, ReviewDoc, ReviewWith, RipCheck, SeasonFrom, IDENTITY_ID, SEASON_ID,
     };
     use crate::remembered::SubtitleOverride;
     use crate::robot::parse;
@@ -2290,6 +2290,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
             confidence: 1.0,
             description_alignment: None,
             menu: Vec::new(),
+            in_doubt: Vec::new(),
         };
         let subtitles = SubtitleDecision {
             kept: vec![],
@@ -2304,6 +2305,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
             confidence: 1.0,
             notes: vec![],
             reviews: vec![],
+            in_doubt: Vec::new(),
         };
         FileDecision {
             title_key: key(disc, number),
@@ -3233,6 +3235,31 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         let answers = answers_of(&doc, &given).unwrap();
         assert_eq!(answers.overrides.subtitles.len(), 2);
         assert_eq!(check(&doc, &answers.overrides), Ok(()));
+    }
+
+    /// KP3-R9: a group's answer names the track of each title; one that came from Enter names none, and neither does
+    /// Enter for one title beside a word for the group (KP3-E1).
+    #[test]
+    fn a_groups_answer_names_every_id_it_reaches() {
+        let disc = subtitled(&[&[4, 5], &[6, 7]]);
+        let record = tracked(&disc, &[ReviewReason::SubtitleAmbiguous]);
+        let doc = sheet(&record, &disc, &Given::default());
+        let (first, second) = ("t00-00001 sub 5", "t01-00002 sub 7");
+        let named = |given: &[(&str, &str)], by_enter: &[&str]| -> Vec<(String, String)> {
+            let by_enter = by_enter.iter().map(|id| id.to_string()).collect();
+            let answers = answers_given(&doc, &words(given), &by_enter).unwrap();
+            assert_eq!(answers.overrides, answers_of(&doc, &words(given)).unwrap().overrides);
+            answers.named.into_iter().collect()
+        };
+        // The word that stands is repeated as any other.
+        for word in ["regular", "sdh"] {
+            assert_eq!(named(&[(first, word)], &[]), words(&[(first, word), (second, word)]));
+            assert_eq!(named(&[(first, word)], &[first]), vec![]);
+        }
+        let each = [(first, "sdh"), (second, "regular")];
+        assert_eq!(named(&each, &[]), words(&each));
+        assert_eq!(named(&each, &[second]), words(&[(first, "sdh")]));
+        assert_eq!(named(&each, &[first]), words(&[(second, "regular")]));
     }
 
     /// T43-R19: an answer to another title of the group is that title's alone, and it outranks the group's.

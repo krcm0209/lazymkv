@@ -1042,6 +1042,7 @@ fn title_decision(disposition: Disposition, reviews: Vec<ReviewReason>, path: bo
             confidence: 0.95,
             description_alignment: None,
             menu: Vec::new(),
+            in_doubt: Vec::new(),
         },
         subtitles: SubtitleDecision {
             kept: Vec::new(),
@@ -1056,6 +1057,7 @@ fn title_decision(disposition: Disposition, reviews: Vec<ReviewReason>, path: bo
             confidence: 0.95,
             notes: Vec::new(),
             reviews: Vec::new(),
+            in_doubt: Vec::new(),
         },
         layout: Layout { tracks: Vec::new(), chapters_kept: true },
         resolution: Some("1080p".to_string()),

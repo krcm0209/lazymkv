@@ -591,6 +591,11 @@ mod roles {
         pub notes: Vec<Noted>,
         /// subtitle_ambiguous, or nothing (sorted and unique).
         pub reviews: Vec<ReviewReason>,
+        /// The kept tracks that subtitle_ambiguous is raised about, ascending (the what-to-keep design, plan 3,
+        /// KP3-R13): those of each doubt that is asked about, but for a track with an override, which is settled.
+        /// Empty, and not written, without that reason and in the rules from before the choices.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub in_doubt: Vec<u32>,
     }
 
     /// Whether a verdict of the text rule carries a review of its own, as `text::before_yes` reads one: present and not
@@ -1189,8 +1194,9 @@ mod roles {
             .collect();
         let mut dropped: BTreeMap<u32, SubtitleDrop> = BTreeMap::new();
         let mut aside_lines: Vec<(u32, String)> = Vec::new();
-        // The kinds that each doubt leaves open; whether it is asked about is settled once, below.
-        let mut doubts: Vec<Vec<Kind>> = Vec::new();
+        // The kinds that each doubt leaves open, and the tracks it is about; whether it is asked about is settled once,
+        // below.
+        let mut doubts: Vec<(Vec<Kind>, Vec<u32>)> = Vec::new();
         let mut notes: Vec<Noted> = Vec::new();
 
         // 8.7's first sentence: every stream in a language that is not chosen is dropped, forced-only ones included.
@@ -1263,7 +1269,8 @@ mod roles {
         let (groups, between) = alignment_groups(&full_events, settings);
         let undecided = || vec![Kind::Ordinary, Kind::ForDeaf, Kind::Special, Kind::Further];
         if between {
-            doubts.push(undecided());
+            let of_pair = |&(a, b, _, which): &(u32, u32, f64, Band)| (which == Band::Between).then_some([a, b]);
+            doubts.push((undecided(), pairs.iter().filter_map(of_pair).flatten().collect()));
         }
 
         // "Dialogue group": with groups and no pick, a doubt, and the first group stands in for the regular and SDH
@@ -1277,7 +1284,7 @@ mod roles {
         let (dialogue_index, dialogue_pick) = match dialogue_group(&groups, &forced_parents, &tracks.described) {
             Some((index, pick)) => (Some(index), Some(pick)),
             None if !groups.is_empty() => {
-                doubts.push(undecided());
+                doubts.push((undecided(), full.clone()));
                 (Some(0), None)
             }
             None => (None, None),
@@ -1294,7 +1301,7 @@ mod roles {
         let says_sdh = |stream: u32| tracks.says(stream, DescriptionKind::Sdh);
         let mut chosen = group.clone();
         if chosen.len() > 2 {
-            doubts.push(vec![Kind::Ordinary, Kind::ForDeaf, Kind::Further]);
+            doubts.push((vec![Kind::Ordinary, Kind::ForDeaf, Kind::Further], group.clone()));
             let described_sdh: Vec<u32> = chosen.iter().copied().filter(|&stream| says_sdh(stream)).collect();
             let candidates = if described_sdh.is_empty() { &chosen } else { &described_sdh };
             let most = |stream: &u32| (count(*stream), std::cmp::Reverse(*stream));
@@ -1334,7 +1341,7 @@ mod roles {
                 }
                 _ => {
                     if count(*a) == count(*b) {
-                        doubts.push(vec![Kind::Ordinary, Kind::ForDeaf]);
+                        doubts.push((vec![Kind::Ordinary, Kind::ForDeaf], vec![*a, *b]));
                     }
                     let (fewer, more) = if count(*b) >= count(*a) { (*a, *b) } else { (*b, *a) };
                     regular = Some((fewer, by_events_rule));
@@ -1358,7 +1365,8 @@ mod roles {
                     let unmeasured = judged
                         .iter()
                         .any(|stream| !facts.removed.contains(stream) && !facts.events.contains_key(stream));
-                    doubts.push(ANY_KIND.into_iter().chain(unmeasured.then_some(Kind::Empty)).collect());
+                    let kinds = ANY_KIND.into_iter().chain(unmeasured.then_some(Kind::Empty)).collect();
+                    doubts.push((kinds, left_to_judge.clone()));
                 }
             }
         }
@@ -1506,7 +1514,7 @@ mod roles {
                 // from before the choices ask.
                 let only_its_kind = kinds.iter().all(|kind| matches!(kind, Kind::Ordinary | Kind::ForDeaf));
                 if answers.before_choices || !(only_its_kind && either_way.contains(&stream)) {
-                    doubts.push(kinds);
+                    doubts.push((kinds, vec![stream]));
                 }
                 notes.push(Noted {
                     note: Note::SubtitleTextDisagrees,
@@ -1523,7 +1531,8 @@ mod roles {
 
         // A doubt is asked about when some answer to it changes what is kept (the what-to-keep design, part 9.3); the
         // rules from before the choices always ask.
-        let asked = doubts.iter().any(|kinds| answers.before_choices || !treated_alike(kinds, answers));
+        doubts.retain(|(kinds, _)| answers.before_choices || !treated_alike(kinds, answers));
+        let asked = !doubts.is_empty();
 
         // The confidence table: a review first; then nothing left to count (no English stream at all, or flags
         // decided); then every counted stream kept by its flag or its description, or dropped by its description; then
@@ -1574,6 +1583,14 @@ mod roles {
             }
         }
         let reviews = if asked && !covered { vec![ReviewReason::SubtitleAmbiguous] } else { Vec::new() };
+        // What is asked about: the kept tracks of those doubts, but not one the user has settled.
+        let doubted: BTreeSet<u32> = doubts.into_iter().flat_map(|(_, streams)| streams).collect();
+        let is_asked = |stream: &u32| {
+            !answers.before_choices
+                && !overrides.contains_key(stream)
+                && kept.iter().any(|kept_track| kept_track.stream == *stream)
+        };
+        let in_doubt = doubted.into_iter().filter(is_asked).collect();
         let value = if covered { REMEMBERED_CONFIDENCE } else { confidence(case) };
 
         kept.sort_by_key(|kept_track| (place_of(title, &tracks.languages, kept_track), kept_track.stream));
@@ -1591,6 +1608,7 @@ mod roles {
             confidence: value,
             notes,
             reviews,
+            in_doubt,
         }
     }
 

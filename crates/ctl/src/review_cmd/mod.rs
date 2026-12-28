@@ -14,6 +14,7 @@ mod peer;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
 
 use lazymkv_core::lookup::tmdb::TmdbIdentity;
@@ -166,7 +167,10 @@ pub(crate) fn run(argv: &[String], env: Env) -> i32 {
     let job = options.job.clone();
     let input = BufReader::new(stdin);
     let (picked, season_given) = (None, None);
-    let session = Session { peer, doc, job, all: options.all, built, picked, season_given, input, out, err };
+    let (by_enter, confirmed) = (BTreeSet::new(), Vec::new());
+    let all = options.all;
+    let session =
+        Session { peer, doc, job, all, built, picked, season_given, by_enter, confirmed, input, out, err };
     if options.yes || !options.answers.is_empty() {
         session.on_the_command_line(&options)
     } else if interactive {
@@ -203,6 +207,12 @@ struct Session<'a> {
     /// The season the owner answered in this run (the season question, Enter on its standing season included, or
     /// `--answer season=`): what a show's approval carries (T43-E47).
     season_given: Option<u32>,
+    /// The IDs whose word Enter gave, or the sheet without a question: they are sent as answers, and the user named
+    /// nothing by them (KP3-E1).
+    by_enter: BTreeSet<String>,
+    /// The words the owner typed that are what the item stands as: they change nothing and are not printed, but they
+    /// are sent as named (KP3-R9).
+    confirmed: Vec<(String, String)>,
     input: BufReader<&'a mut dyn Read>,
     out: &'a mut dyn Write,
     err: &'a mut dyn Write,
@@ -321,12 +331,14 @@ impl Session<'_> {
         self.doc.titles.iter().filter(|title| title.items.iter().any(given_up)).map(|title| title.key.clone()).collect()
     }
 
-    /// The answers `words` give on this sheet (`review_doc::answers_of`); on a show's sheet with every other title
-    /// named as it stands (`review_doc::naming_every_title`, T43-R11), so the guided and the one-line forms send one
-    /// role per ripped title once one is named. A title whose line is a suggestion or shows nothing and that `words`
-    /// leave out is refused here, before anything is sent (`review_tv::every_title_named`: sentence 20, T43-E55).
+    /// The answers `words` and the `confirmed` ones give on this sheet (`review_doc::answers_given`, with the words
+    /// that came from Enter as such); on a show's sheet with every other title named as it stands
+    /// (`review_doc::naming_every_title`, T43-R11), so the guided and the one-line forms send one role per ripped title
+    /// once one is named. A title whose line is a suggestion or shows nothing and that `words` leave out is refused
+    /// here, before anything is sent (`review_tv::every_title_named`: sentence 20, T43-E55).
     fn answers_for(&self, words: &[(String, String)]) -> Result<Answers, String> {
-        let mut answers = review_doc::answers_of(&self.doc, words)?;
+        let given: Vec<(String, String)> = words.iter().chain(&self.confirmed).cloned().collect();
+        let mut answers = review_doc::answers_given(&self.doc, &given, &self.by_enter)?;
         if self.doc.show.is_some() {
             review_tv::every_title_named(&self.doc, &answers.overrides)?;
             let mut overrides = review_doc::naming_every_title(&self.doc, answers.overrides);
@@ -340,6 +352,12 @@ impl Session<'_> {
             overrides.audio.retain(|entry| !ignored.contains(&entry.title));
             overrides.subtitles.retain(|entry| !ignored.contains(&entry.title));
             answers.overrides = overrides;
+            for title in self.doc.titles.iter().filter(|title| ignored.contains(&title.scan_title)) {
+                let track = |item: &&Item| matches!(item.kind, ItemKind::Audio | ItemKind::Subtitle);
+                for item in title.items.iter().filter(track) {
+                    answers.named.remove(&item.id);
+                }
+            }
         }
         Ok(answers)
     }

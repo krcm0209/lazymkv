@@ -389,6 +389,10 @@ pub struct AudioDecision {
     /// design 5.4a, MR-11); empty, and not written, without one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub menu: Vec<MenuApplied>,
+    /// The kept tracks that commentary_detected is raised about, ascending (the what-to-keep design, plan 3, KP3-R13);
+    /// empty, and not written, without that reason and in the rules from before the choices.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub in_doubt: Vec<u32>,
 }
 
 /// A TheDiscDB track and a scan stream agree on kind, language (`norm_lang` of both; video compares none), codec
@@ -672,7 +676,8 @@ fn menu_kind(role: AudioRole) -> Option<SoundKind> {
 /// each language is picked (`first_tracks`): `sound_tracks: first` leaves out the others (`not_first`), and the tracks
 /// that stay are arranged once more with the picked ones in front of their languages (KP1-E11) and no suspected or only
 /// added one in front of the file while there is another (KP1-E20). What is noted and asked follows the answers (the
-/// what-to-keep design, part 9.3): `reference_in_doubt` before the menu, `noted_and_asked` on the last arrangement.
+/// what-to-keep design, part 9.3): `reference_in_doubt` before the menu, `noted_and_asked` on the last arrangement,
+/// which also gives `in_doubt`.
 ///
 /// Last come the kept tracks that are not the film's own sound (the what-to-keep design, part 9.4): `add_special`
 /// names them and places them after the others, and a simpler copy whose track did not stay is `Derived` (KP1-R5).
@@ -706,8 +711,9 @@ pub fn decide_audio(title: &Title, work: &Wanted, facts: &AudioFacts<'_>, answer
     let MenuSays { mut menu, notes: said, reviews: asked } =
         apply_menu(facts, answers, &overrides, matters, &mut sound, &mut arranged, arranged_without);
     let StepOne { mut dropped, mut kept_streams, special, added, foreign } = sound;
-    let (mut notes, mut reviews) = if answers.before_choices {
-        noted_before_choices(&arranged, work, facts, &languages)
+    let (mut notes, mut reviews, in_doubt) = if answers.before_choices {
+        let (notes, reviews) = noted_before_choices(&arranged, work, facts, &languages);
+        (notes, reviews, Vec::new())
     } else {
         // One track in front of each language, picked among what the menu left (KP1-E11), or that one alone; and a
         // clear one in front of them all (KP1-E20).
@@ -746,6 +752,7 @@ pub fn decide_audio(title: &Title, work: &Wanted, facts: &AudioFacts<'_>, answer
         confidence: confidence_of(&audio, &overrides),
         description_alignment,
         menu,
+        in_doubt,
     }
 }
 
@@ -1042,8 +1049,8 @@ fn not_first(
 /// What is noted and asked for chosen answers (the what-to-keep design, part 9.3) over `kept`, the film's own sound in
 /// final order, but for the doubt about the reference (`reference_in_doubt`): step 6's and D9's notes, then by stream
 /// what the counted verdicts say. A track the user kept is neither suspected nor noted. A suspected one raises
-/// commentary_detected while commentaries are left out, and else a note in place of step 6's guess on it. `foreign`
-/// is `StepOne.foreign`.
+/// commentary_detected while commentaries are left out, and else a note in place of step 6's guess on it. The third
+/// value is the tracks that commentary_detected is raised about, ascending (KP3-R13). `foreign` is `StepOne.foreign`.
 fn noted_and_asked(
     kept: &[AudioTrack],
     against: &Against,
@@ -1052,7 +1059,7 @@ fn noted_and_asked(
     languages: &TitleLanguages<'_>,
     overrides: &BTreeMap<u32, (AudioOverride, Source)>,
     foreign: bool,
-) -> (Vec<Noted>, Vec<ReviewReason>) {
+) -> (Vec<Noted>, Vec<ReviewReason>, Vec<u32>) {
     let judged: BTreeMap<u32, Verdict> = kept
         .iter()
         .filter(|track| !user_kept(overrides, track.stream))
@@ -1064,10 +1071,12 @@ fn noted_and_asked(
     let mut notes = notes_of(kept, languages, &suspected, Some(against));
     let programme: Vec<&AudioTrack> = kept.iter().filter(|track| !suspected.contains(&track.stream)).collect();
     let mut reviews = chosen_gaps(&programme, work, languages, overrides, foreign);
+    let mut in_doubt = Vec::new();
     for (&stream, &verdict) in &judged {
         if suspected.contains(&stream) {
             if answers.commentaries == KeepOrLeave::LeaveOut {
                 reviews.push(ReviewReason::CommentaryDetected);
+                in_doubt.push(stream);
                 continue;
             }
             notes.retain(|noted| (noted.note, noted.stream) != (Note::PossibleCommentary, Some(stream)));
@@ -1076,7 +1085,7 @@ fn noted_and_asked(
             push_note(&mut notes, note, stream, detail);
         }
     }
-    (notes, reviews)
+    (notes, reviews, in_doubt)
 }
 
 /// Step 6's gaps for chosen answers (the what-to-keep design, part 9.3), judged on `programme`, the kept tracks of the

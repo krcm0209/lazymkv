@@ -48,7 +48,10 @@ impl Session<'_> {
             let Some(typed) = self.read_line() else { return Identified::Ended };
             if typed.is_empty() {
                 return match default.and_then(|at| listed.get(at)) {
-                    Some(found) => picked(found),
+                    Some(found) => {
+                        self.by_enter.insert(IDENTITY_ID.to_string());
+                        picked(found)
+                    }
                     None => Identified::Enter,
                 };
             }

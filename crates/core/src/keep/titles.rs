@@ -413,6 +413,7 @@ mod tests {
                         confidence: 0.95,
                         description_alignment: None,
                         menu: Vec::new(),
+                        in_doubt: Vec::new(),
                     };
                     let subtitles = SubtitleDecision {
                         kept: Vec::new(),
@@ -427,6 +428,7 @@ mod tests {
                         confidence: 1.0,
                         notes: Vec::new(),
                         reviews: Vec::new(),
+                        in_doubt: Vec::new(),
                     };
                     let answers = Answers::before_choices(&Settings::default());
                     let title = disc.title(0).expect("the title");

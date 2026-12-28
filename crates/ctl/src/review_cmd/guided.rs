@@ -94,15 +94,17 @@ impl Session<'_> {
                 let _ = writeln!(self.out, "{}", self.title_line(&key));
                 named = Some(key.clone());
             }
-            let word = match self.ask_item(&item) {
-                Asked::Word(word) => word,
-                Asked::Enter | Asked::Each => item.stands.clone(),
+            let (word, typed) = match self.ask_item(&item) {
+                Asked::Word(word) => (word, true),
+                Asked::Enter | Asked::Each => (item.stands.clone(), false),
                 Asked::Ended => return self.nothing_changed(),
             };
             // A title with a proposal sends the word it was answered with, also one equal to what stands (T44-R7).
             // Only `feature` and `cut` are a proposal: an unknown word from a newer engine is none (`is_proposal`).
             if word != item.stands || is_proposal(&item) {
                 words.push((item.id.clone(), word.clone()));
+            } else if typed {
+                self.confirmed.push((item.id.clone(), word.clone()));
             }
             if is_title && word == "not_wanted" {
                 not_wanted.push(key);
@@ -136,7 +138,7 @@ impl Session<'_> {
             Verdict::Discard => return self.discard(),
             Verdict::Remember => return self.discard_remembering(),
         }
-        let answers = match review_doc::answers_of(&self.doc, &words) {
+        let answers = match self.answers_for(&words) {
             Ok(answers) => answers,
             Err(message) => return argument_error(self.err, "review", &message),
         };
@@ -200,9 +202,13 @@ impl Session<'_> {
             let _ = self.out.flush();
             let Some(typed) = self.read_line() else { return Asked::Ended };
             if typed.is_empty() {
-                // Enter takes the proposal the line shows (T44-R7); an item without one keeps what stands.
+                // Enter takes the proposal the line shows (T44-R7); an item without one keeps what stands. The user
+                // named nothing by it, but a proposed cut's name is typed (KP3-E1).
                 match item.proposed.as_deref().filter(|_| is_proposal(item)) {
-                    Some("feature") => return Asked::Word("feature".to_string()),
+                    Some("feature") => {
+                        self.by_enter.insert(item.id.clone());
+                        return Asked::Word("feature".to_string());
+                    }
                     Some("cut") => match self.ask_cut_name() {
                         CutName::Named(name) => return Asked::Word(format!("cut {name}")),
                         CutName::Back => continue,

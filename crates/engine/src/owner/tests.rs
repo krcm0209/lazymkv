@@ -872,6 +872,126 @@ fn a_request_whose_document_cannot_be_built_is_taken_and_engine_log_says_why() {
     assert_eq!(log.lines().filter(|logged| logged.ends_with(&line)).count(), 1, "{log}");
 }
 
+/// A film of one title with two English sound tracks, held at the disposition gate because the content rule takes the
+/// second one for a commentary, and its scan: as the rules decide it for a job with `settings`.
+fn held_for_a_commentary(id: &str, settings: &Settings) -> (lazymkv_core::record::JobRecord, String) {
+    use lazymkv_core::audio::rule::Verdict;
+    use lazymkv_core::decision::{decide, DecisionInputs};
+    use lazymkv_core::lookup::LookupInputs;
+    use lazymkv_core::plan::{plan, PlanInputs};
+    use lazymkv_core::testsupport::scan_text;
+    use lazymkv_core::tracks::audio::AudioFacts;
+    use lazymkv_core::tracks::subtitle::SubtitleFacts;
+    let video: &[(u32, &str)] = &[(1, "Video"), (5, "V_MPEG4/ISO/AVC"), (6, "Mpeg4"), (19, "1920x1080")];
+    let surround: &[(u32, &str)] =
+        &[(1, "Audio"), (3, "eng"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "640 Kb/s"), (14, "6")];
+    let stereo: &[(u32, &str)] =
+        &[(1, "Audio"), (3, "eng"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "192 Kb/s"), (14, "2")];
+    let attrs: &[(u32, &str)] = &[(8, "24"), (9, "1:58:42"), (11, "40000000000"), (16, "00801.mpls"), (26, "1")];
+    let scan = scan_text(&[(1, "Blu-ray disc")], &[(0, attrs, &[(0, video), (1, surround), (2, stereo)])]);
+    let typed = disc(&parse(&scan)).unwrap();
+    let library = Default::default();
+    let planned = plan(&PlanInputs {
+        disc: &typed,
+        fingerprint: None,
+        disc_id: None,
+        lookups: LookupInputs::default(),
+        remembered: None,
+        overrides: None,
+        earlier: None,
+        sessions: &[],
+        library: &library,
+        settings,
+    });
+    let planned = planned.unwrap();
+    let decision = decide(&DecisionInputs {
+        plan: &planned,
+        disc: &typed,
+        planned: &planned.titles[0],
+        title: typed.title(0).unwrap(),
+        audio: AudioFacts {
+            verdicts: BTreeMap::from([(2, Verdict::Commentary)]),
+            verdict_reference: Some(1),
+            ..AudioFacts::default()
+        },
+        subtitles: SubtitleFacts::default(),
+        record: None,
+        library: &library,
+        rip_reviews: vec![],
+        read_errors: vec![],
+        overrides: None,
+        remembered_differs: false,
+        settings,
+    });
+    let decision = decision.unwrap();
+    assert!(decision.reviews.contains(&ReviewReason::CommentaryDetected), "{:?}", decision.reviews);
+    let mut record = held_job(id, State::NeedsReview { held: Held::DispositionGate }, None).record;
+    record.filed_unix = None;
+    record.titles = vec![lazymkv_core::record::TitleRecord {
+        key: planned.titles[0].key.clone(),
+        scan_title: 0,
+        rip_index: Some(0),
+        attempts: 1,
+        verified: true,
+        verify_failures: 0,
+        read_errors: vec![],
+        rip_reviews: vec![],
+        decision: Some(decision),
+        filed: None,
+        in_library: None,
+        rip_started_ms: None,
+        copy_index: None,
+    }];
+    record.plan = Some(planned);
+    (record, scan)
+}
+
+/// KP3-R9 and KP3-R13: an approval without an answer of a job that a question holds is recorded, with the track that
+/// was asked about, before the job goes on. A job from before the questions on what to keep, whose own settings.json
+/// has no answers to them, records nothing.
+#[test]
+fn a_question_approved_as_it_stands_is_recorded() {
+    let h = Harness::new_scripted(vec![("Decide", StepScript::Hang), ("Decide", StepScript::Hang)], json!({}));
+    let of_the_group: serde_json::Value =
+        serde_json::from_slice(&fs::read(h.data().join("settings.json")).unwrap()).unwrap();
+    assert!(of_the_group["keep"].is_object(), "{of_the_group}");
+    let mut before = of_the_group.clone();
+    before.as_object_mut().unwrap().remove("keep");
+    let jobs = [("a-1", &of_the_group), ("b-1", &before)];
+    for (id, own) in jobs {
+        let (settings, _) = Settings::from_json(&own.to_string()).unwrap();
+        let (record, scan) = held_for_a_commentary(id, &settings);
+        fs::create_dir_all(h.job_dir(id)).unwrap();
+        for (name, text) in [
+            ("settings.json", own.to_string()),
+            ("scan.txt", scan),
+            ("state.json", serde_json::to_string(&record).unwrap()),
+        ] {
+            fs::write(h.job_dir(id).join(name), text).unwrap();
+        }
+    }
+    h.restart();
+    for (id, _) in jobs {
+        let answer = request(&h, "review_action", json!({"job": id, "action": "approve"}));
+        assert_eq!(answer["type"], json!("ok"), "{answer}");
+    }
+    let approved = |id: &str| {
+        h.transitions(id).into_iter().find_map(|line| match line.event {
+            Some(Event::ReviewApproved { overrides, .. }) => Some(overrides),
+            _ => None,
+        })
+    };
+    h.wait("the first job approved", |_| approved("a-1").is_some());
+    assert_eq!(approved("a-1"), Some(Overrides::default()));
+    let written = fs::read(h.job_dir("a-1").join("review.json")).unwrap();
+    let written: serde_json::Value = serde_json::from_slice(&written).unwrap();
+    let reviews = written["reviews"].as_array().unwrap();
+    assert_eq!(reviews.len(), 1, "{written}");
+    assert_eq!(reviews[0]["asked"], json!(["t00-00801 audio 2"]), "{written}");
+    assert_eq!(reviews[0].get("named"), None, "{written}");
+    assert!(!h.job_dir("b-1").join("review.json").exists());
+}
+
 /// T35-E9: a mark is taken only from the job's running step; a late mark of an ended or cancelled step, whose
 /// generation is not the running one, is dropped, and a job is marked once until its mark is cleared.
 #[test]

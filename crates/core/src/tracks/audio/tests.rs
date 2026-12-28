@@ -570,6 +570,7 @@ fn knowings_feature_keeps_its_english_5_1_and_drops_the_flagged_commentary_and_t
             confidence: 0.95,
             description_alignment: Some(Alignment::Full),
             menu: Vec::new(),
+            in_doubt: Vec::new(),
         }
     );
 }
@@ -652,6 +653,7 @@ fn smiles_feature_keeps_truehd_atmos_7_1_then_dolby_digital_5_1() {
             confidence: 0.95,
             description_alignment: Some(Alignment::Full),
             menu: Vec::new(),
+            in_doubt: Vec::new(),
         }
     );
 }
@@ -742,6 +744,7 @@ fn an_exact_duplicate_by_md5_is_dropped_and_the_first_copy_kept() {
             confidence: 0.95,
             description_alignment: None,
             menu: Vec::new(),
+            in_doubt: Vec::new(),
         }
     );
     // At planning time no MD5 is known: both lossless copies are kept.

@@ -131,6 +131,7 @@ mod tests {
                 evidence: Vec::new(),
                 proposed: None,
                 tmdb_diff: None,
+                in_doubt: false,
             }],
             episode: None,
         }
