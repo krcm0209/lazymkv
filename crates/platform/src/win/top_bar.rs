@@ -33,9 +33,9 @@ thread_local! {
 }
 
 /// Completes this thread's window until it is destroyed: Windows hears at once what is under the mouse, the window's
-/// three buttons get all of their box, what the mouse rests on stays lit, and a new scale of the screen does not push
-/// the buttons off it. It is for the thread that has the window, once for each window, when it has opened. False when
-/// there is no window or Windows refuses: then all goes on as GPUI has it.
+/// three buttons get all of their box, what the mouse rests on stays lit, and at a new scale of the screen a window
+/// that fills it goes where Windows would put it. It is for the thread that has the window, once for each window, when
+/// it has opened. False when there is no window or Windows refuses: then all goes on as GPUI has it.
 /// Def: the desktop app's shell, task 10b. Use: the same.
 pub fn complete_top_bar() -> bool {
     shown_window().is_some_and(complete)
@@ -148,8 +148,9 @@ fn tell_when_the_mouse_leaves(window: HWND, area: Area) -> bool {
 }
 
 /// Puts a window that fills the screen where Windows itself would put it on a screen with this scale. At a new scale
-/// GPUI gives such a window the screen without the taskbar and nothing more, but still takes the window's frame off
-/// what it draws in. So Close would be cut off by the screen's edge, and the other edges would show what is behind.
+/// GPUI gives such a window the screen without the taskbar and nothing more. Windows then puts it in the right place by
+/// itself, frame and all, but that was only seen at a scale that did not change. Which frame it takes at a new one is
+/// not known, and a new one was only tried by a person with this in place. So this stays (Ruling SH-E46).
 fn fill_the_screen(window: HWND, dpi: u32) {
     let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     // SAFETY: `screen` outlives the call and says how large it is. The other call reads the window and gives the screen
@@ -208,8 +209,9 @@ mod tests {
     const ON_CLOSE: (i32, i32) = (376, 30);
 
     /// Answers as GPUI does for a window that is 400 pixels wide, with Close in its last 48: for the strip at the top
-    /// by the place it is asked for, and below by the last move it was told of. It puts itself where GPUI puts a window
-    /// that fills the screen when the scale changes.
+    /// by the place it is asked for, and below by the last move it was told of. At a new scale it takes the screen
+    /// without the taskbar, less one pixel. GPUI gives a window that fills the screen all of that, but then Windows
+    /// puts the window in its own place, and the test needs one that is in another.
     unsafe extern "system" fn like_gpui(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match message {
             WM_NCHITTEST => {
@@ -244,7 +246,7 @@ mod tests {
                 let [left, top, right, bottom] = work_area(window);
                 let how = SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE;
                 // SAFETY: the window is this thread's, and with SWP_NOZORDER no other one is named.
-                unsafe { SetWindowPos(window, null_mut(), left, top, right - left, bottom - top, how) };
+                unsafe { SetWindowPos(window, null_mut(), left, top, right - left - 1, bottom - top - 1, how) };
                 0
             }
             // SAFETY: Windows called this function with exactly these values.
@@ -515,7 +517,7 @@ mod tests {
         };
         let by_windows = place();
         new_scale();
-        assert_eq!(place(), work_area(window));
+        assert_ne!(place(), by_windows);
         assert!(complete(window));
         new_scale();
         assert_eq!(place(), by_windows);
