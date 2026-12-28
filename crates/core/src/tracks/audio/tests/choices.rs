@@ -1,4 +1,4 @@
-//! Tests of the sound rule over the user's answers (the what-to-keep design, parts 5.1, 9.2 and 9.4).
+//! Tests of the sound rule over the user's answers (the what-to-keep design, parts 5.1 and 9.2 to 9.4).
 
 use super::*;
 use crate::keep::{KeepOrLeave, Language, SoundLanguages, SoundTracks};
@@ -68,6 +68,38 @@ fn record_of(tracks: &[(&str, &str)]) -> DiscDbTitle {
                            "language_code": "eng", "language": "English", "description": description}));
     }
     serde_json::from_value(json!({"index": 0, "tracks": listed})).unwrap()
+}
+
+/// Facts with these verdicts of the content rule, measured against stream `reference`.
+fn measured(verdicts: &[(u32, Verdict)], reference: u32) -> AudioFacts<'static> {
+    AudioFacts {
+        verdicts: verdicts.iter().copied().collect(),
+        verdict_reference: Some(reference),
+        ..AudioFacts::default()
+    }
+}
+
+/// The user's "keep" on one stream, at this place among the kept tracks.
+fn keep(stream: u32, order: u32) -> BTreeMap<u32, AudioOverride> {
+    BTreeMap::from([(stream, AudioOverride::Keep { order, default: false })])
+}
+
+/// The answers `everything()` but commentaries, which are left out, with an edit.
+fn no_commentaries(edit: impl FnOnce(&mut Answers)) -> Answers {
+    let mut answers = chosen(|answers| answers.commentaries = KeepOrLeave::LeaveOut);
+    edit(&mut answers);
+    answers
+}
+
+/// French (stream 1) and English (2) Dolby Digital 5.1 at 640 kb/s, and an English stereo track (3).
+fn dubbed_title() -> Title {
+    title_of(&[video(), dd("fra", "6", "640 Kb/s"), dd("eng", "6", "640 Kb/s"), dd("eng", "2", "224 Kb/s")])
+}
+
+/// Made-up packet MD5s that make streams 1 and 2 of `dubbed_title` the same track.
+fn dubbed_md5() -> BTreeMap<u32, String> {
+    let same = |stream| (stream, "dddd0000000000000000000000000004".to_string());
+    BTreeMap::from([same(1), same(2), (3, "eeee0000000000000000000000000005".to_string())])
 }
 
 #[test]
@@ -417,4 +449,529 @@ fn today_kept_tracks_in_unwanted_languages_are_one_group_with_those_without_one(
         vec![(Note::LosslessOriginalAvailable, None), (Note::LossyBeforeLossless, Some(3))]
     );
     assert_eq!(decision.reviews, Vec::new());
+}
+
+#[test]
+fn today_s_reference_stays() {
+    for (title, reference) in [(verdict_title(), Some(1)), (menu_title(), Some(1)), (no_language_title(), None)] {
+        assert_eq!(decide(&title, Some("en")).reference, reference);
+    }
+    let twins = AudioFacts { md5: twin_md5(), ..AudioFacts::default() };
+    assert_eq!(decide_with(&office_title_1(), &twins).reference, Some(1));
+    let twins = AudioFacts { md5: dubbed_md5(), ..AudioFacts::default() };
+    assert_eq!(decide_with(&dubbed_title(), &twins).reference, Some(2));
+}
+
+#[test]
+fn the_reference_is_the_same_before_and_after_the_measuring() {
+    let once = chosen(|answers| answers.same_track_twice = KeepOrLeave::LeaveOut);
+    let english = wanted_languages(Some("en"));
+    for (title, md5, expected) in [(dubbed_title(), dubbed_md5(), 2), (office_title_1(), twin_md5(), 1)] {
+        let role = || confirmed(AudioRole::Commentary, &["c010"], &["AUDIO: Commentary"]);
+        let menu = BTreeMap::from([(expected, role()), (3, role())]);
+        let verdicts = measured(&[(1, Verdict::Commentary), (3, Verdict::ReferenceUnclear)], 2);
+        for facts in [
+            AudioFacts::default(),
+            AudioFacts { md5: md5.clone(), ..AudioFacts::default() },
+            AudioFacts { veto_holds: true, ..verdicts.clone() },
+            AudioFacts { menu: menu.clone(), menu_play: Some(1), ..AudioFacts::default() },
+            AudioFacts { md5, menu, ..verdicts },
+        ] {
+            for answers in [&everything(), &once] {
+                assert_eq!(reference(&title, &english, &facts, answers), Some(expected), "{facts:?}");
+                assert_eq!(decide_chosen(&title, Some("en"), &facts, answers).reference, Some(expected), "{facts:?}");
+            }
+        }
+    }
+    // It is measured against also where it is left out as the same track as an earlier one.
+    let facts = AudioFacts { md5: dubbed_md5(), ..AudioFacts::default() };
+    let decision = decide_chosen(&dubbed_title(), Some("en"), &facts, &once);
+    assert_eq!(decision.dropped, vec![(2, AudioDrop::Duplicate { of: 1 })]);
+    assert_eq!(decision.reference, Some(2));
+}
+
+#[test]
+fn the_reference_is_the_film_s_own_language_also_when_it_is_left_out() {
+    let title = title_of(&[video(), truehd("spa", "6"), dd("deu", "6", "640 Kb/s")]);
+    let answers = chosen(|answers| answers.sound_languages = list(&["deu"]));
+    let decision = decide_chosen(&title, Some("es"), &AudioFacts::default(), &answers);
+    assert_eq!(order_of(&decision), vec![2]);
+    assert_eq!(decision.reference, Some(1));
+    // Never one that the user dropped or called a commentary, and never one that a mark names.
+    for word in [AudioOverride::Drop, AudioOverride::Commentary] {
+        let reviewed = BTreeMap::from([(1, word)]);
+        let facts = AudioFacts { reviewed: Some(&reviewed), ..AudioFacts::default() };
+        assert_eq!(reference(&title, &wanted_languages(Some("es")), &facts, &answers), Some(2));
+    }
+    let marked = title_of(&[video(), with(truehd("spa", "6"), 22, "1"), dd("deu", "6", "640 Kb/s")]);
+    assert_eq!(decide_chosen(&marked, Some("es"), &AudioFacts::default(), &answers).reference, Some(2));
+    // But for one the user kept: the word outranks the mark.
+    let reviewed = keep(1, 0);
+    let facts = AudioFacts { reviewed: Some(&reviewed), ..AudioFacts::default() };
+    assert_eq!(decide_chosen(&marked, Some("es"), &facts, &answers).reference, Some(1));
+}
+
+#[test]
+fn without_the_own_language_the_reference_is_the_first_chosen_one() {
+    let surround = |language| dd(language, "6", "640 Kb/s");
+    let title = title_of(&[video(), surround(""), truehd("fra", "8"), surround("eng"), surround("deu")]);
+    let reference_with = |languages: &[&str]| {
+        let answers = chosen(|answers| answers.sound_languages = list(languages));
+        decide_chosen(&title, Some("es"), &AudioFacts::default(), &answers).reference
+    };
+    assert_eq!(reference_with(&["own", "deu", "eng"]), Some(4));
+    assert_eq!(reference_with(&["own", "eng", "deu"]), Some(3));
+    // A track without a language never is, nor one in a language that is neither chosen nor the film's own.
+    assert_eq!(reference_with(&["own"]), None);
+}
+
+#[test]
+fn one_for_each_language_keeps_the_one_that_plays_first() {
+    let first = chosen(|answers| answers.sound_tracks = SoundTracks::First);
+    let decision = decide_chosen(&verdict_title(), Some("en"), &AudioFacts::default(), &first);
+    assert_eq!(order_of(&decision), vec![1]);
+    assert_eq!(decision.dropped, vec![(2, AudioDrop::NotFirst), (3, AudioDrop::NotFirst)]);
+    assert_eq!(decision.reviews, Vec::new());
+    assert_eq!(decision.notes, Vec::new());
+    let title = title_of(&[
+        video(),
+        dd("spa", "2", "192 Kb/s"),
+        truehd("eng", "8"),
+        dd("spa", "6", "640 Kb/s"),
+        dd("eng", "6", "640 Kb/s"),
+    ]);
+    let decision = decide_chosen(&title, Some("en"), &AudioFacts::default(), &first);
+    assert_eq!(order_of(&decision), vec![2, 3]);
+    assert_eq!(decision.dropped, vec![(1, AudioDrop::NotFirst), (4, AudioDrop::NotFirst)]);
+    assert_eq!(defaults(&decision), vec![true, false]);
+}
+
+#[test]
+fn one_for_each_language_leaves_special_and_nameless_tracks_alone() {
+    let nameless = || dd("", "2", "192 Kb/s");
+    let title =
+        title_of(&[video(), truehd("eng", "8"), flagged("1"), nameless(), dd("eng", "6", "640 Kb/s"), nameless()]);
+    let first = chosen(|answers| answers.sound_tracks = SoundTracks::First);
+    let decision = decide_chosen(&title, Some("en"), &AudioFacts::default(), &first);
+    assert_eq!(order_of(&decision), vec![1, 3, 5, 2]);
+    assert_eq!(kinds(&decision), vec![None, None, None, Some(SoundKind::Commentary)]);
+    assert_eq!(decision.dropped, vec![(4, AudioDrop::NotFirst)]);
+}
+
+#[test]
+fn a_suspected_track_is_not_the_first_one() {
+    let title =
+        title_of(&[video(), dd("spa", "6", "640 Kb/s"), dts_hd_ma("eng", "6"), dd("eng", "6", "640 Kb/s")]);
+    let facts = measured(&[(2, Verdict::Commentary), (3, Verdict::Keep)], 1);
+    let left_out = no_commentaries(|answers| answers.sound_tracks = SoundTracks::First);
+    let decision = decide_chosen(&title, Some("es"), &facts, &left_out);
+    assert_eq!(order_of(&decision), vec![1, 3]);
+    assert_eq!(decision.dropped, vec![(2, AudioDrop::NotFirst)]);
+    assert_eq!(decision.reviews, Vec::new());
+    let kept = chosen(|answers| answers.sound_tracks = SoundTracks::First);
+    let decision = decide_chosen(&title, Some("es"), &facts, &kept);
+    assert_eq!(order_of(&decision), vec![1, 2, 3]);
+    assert_eq!(kinds(&decision), vec![None, None, None]);
+    assert_eq!(decision.reviews, Vec::new());
+    assert_eq!(noted(&decision), vec![(Note::PossibleCommentary, Some(2))]);
+    // A verdict that does not count suspects nothing: the higher ranked track is the first one again.
+    let unmeasured = AudioFacts { veto_holds: true, ..facts };
+    assert_eq!(order_of(&decide_chosen(&title, Some("es"), &unmeasured, &left_out)), vec![1, 2]);
+}
+
+#[test]
+fn a_noted_track_is_the_first_one_only_when_the_others_are_no_better() {
+    let title =
+        title_of(&[video(), truehd("spa", "8"), dd("eng", "6", "640 Kb/s"), dd("eng", "2", "224 Kb/s")]);
+    let first = |edit: fn(&mut Answers)| {
+        no_commentaries(|answers| {
+            answers.sound_tracks = SoundTracks::First;
+            edit(answers);
+        })
+    };
+    let no_blind = first(|answers| answers.sound_for_blind = KeepOrLeave::LeaveOut);
+    let blind = first(|_| {});
+    for (verdict, answers, order) in [
+        (Verdict::AdPattern, &no_blind, vec![1, 3]),
+        (Verdict::NoteAd, &no_blind, vec![1, 3]),
+        // Kept beside the first one, for its kind is kept.
+        (Verdict::NoteAd, &blind, vec![1, 2, 3]),
+        (Verdict::NoteCommentary, &blind, vec![1, 3]),
+        (Verdict::Keep, &blind, vec![1, 2]),
+    ] {
+        let decision = decide_chosen(&title, Some("es"), &measured(&[(2, verdict)], 1), answers);
+        assert_eq!(order_of(&decision), order, "{verdict:?}");
+        assert_eq!(decision.reviews, Vec::new(), "{verdict:?}");
+        // Without a better one it is the first one, before one that is suspected.
+        let facts = measured(&[(2, Verdict::Commentary), (3, verdict)], 1);
+        let decision = decide_chosen(&title, Some("es"), &facts, answers);
+        assert_eq!(order_of(&decision), vec![1, 3], "{verdict:?}");
+    }
+    // With both suspected the first of them is kept, and asked about.
+    let facts = measured(&[(2, Verdict::Commentary), (3, Verdict::Commentary)], 1);
+    let decision = decide_chosen(&title, Some("es"), &facts, &blind);
+    assert_eq!(order_of(&decision), vec![1, 2]);
+    assert_eq!(decision.reviews, vec![ReviewReason::CommentaryDetected]);
+}
+
+#[test]
+fn a_suspected_track_that_is_alone_in_its_language_is_asked_about() {
+    let title = title_of(&[video(), dd("spa", "6", "640 Kb/s"), dts_hd_ma("eng", "6")]);
+    let facts = measured(&[(2, Verdict::Commentary)], 1);
+    let left_out = no_commentaries(|answers| answers.sound_tracks = SoundTracks::First);
+    let decision = decide_chosen(&title, Some("es"), &facts, &left_out);
+    assert_eq!(order_of(&decision), vec![1, 2]);
+    assert_eq!(decision.reviews, vec![ReviewReason::CommentaryDetected]);
+    let kept = chosen(|answers| answers.sound_tracks = SoundTracks::First);
+    let decision = decide_chosen(&title, Some("es"), &facts, &kept);
+    assert_eq!(order_of(&decision), vec![1, 2]);
+    assert_eq!(decision.reviews, Vec::new());
+    let on_two: Vec<&Noted> = decision.notes.iter().filter(|noted| noted.stream == Some(2)).collect();
+    assert_eq!(on_two.len(), 1, "{:?}", decision.notes);
+    assert_eq!(on_two[0].note, Note::PossibleCommentary);
+    assert_eq!(on_two[0].detail, "the content rule found the commentary pattern on stream 2 (commentary)");
+}
+
+#[test]
+fn what_the_measure_found_is_said_in_place_of_step_6_s_guess() {
+    // Step 6 notes stream 3 for its format alone; the content rule heard more.
+    let facts = measured(&[(3, Verdict::CommentaryCrossLanguage)], 1);
+    let decision = decide_chosen(&verdict_title(), Some("en"), &facts, &everything());
+    let detail = "the content rule found the commentary pattern on stream 3 (commentary-cross-language)".to_string();
+    assert_eq!(decision.notes, vec![Noted { note: Note::PossibleCommentary, stream: Some(3), detail }]);
+    assert_eq!(decision.reviews, Vec::new());
+}
+
+#[test]
+fn a_lone_commentary_is_not_filed_as_the_film_s_sound() {
+    let title = title_of(&[video(), dd("spa", "6", "640 Kb/s"), dd("eng", "2", "192 Kb/s")]);
+    let facts = measured(&[(2, Verdict::CommentaryCrossLanguage)], 1);
+    let left_out = no_commentaries(|answers| answers.sound_languages = list(&["eng"]));
+    let decision = decide_chosen(&title, Some("es"), &facts, &left_out);
+    assert_eq!(order_of(&decision), vec![2]);
+    assert_eq!(decision.reviews, vec![ReviewReason::NoWantedAudio, ReviewReason::CommentaryDetected]);
+    let kept = chosen(|answers| answers.sound_languages = list(&["eng"]));
+    let decision = decide_chosen(&title, Some("es"), &facts, &kept);
+    assert_eq!(order_of(&decision), vec![2]);
+    assert_eq!(decision.reviews, vec![ReviewReason::NoWantedAudio]);
+    // A dub is the film's sound.
+    let dub = measured(&[(2, Verdict::Keep)], 1);
+    assert_eq!(decide_chosen(&title, Some("es"), &dub, &left_out).reviews, Vec::new());
+}
+
+#[test]
+fn a_keeper_of_everything_is_asked_nothing_about_measures() {
+    let unclear = measured(&[(2, Verdict::ReferenceUnclear), (3, Verdict::Keep)], 1);
+    let vetoed = AudioFacts { veto_holds: true, ..measured(&[(2, Verdict::Commentary)], 1) };
+    let other = measured(&[(1, Verdict::Keep), (3, Verdict::Commentary)], 2);
+    for facts in [unclear, vetoed, other] {
+        let decision = decide_chosen(&verdict_title(), Some("en"), &facts, &everything());
+        assert_eq!(order_of(&decision), vec![1, 2, 3]);
+        assert_eq!(decision.reviews, Vec::new(), "{facts:?}");
+        // Who leaves commentaries out is asked, as today.
+        let decision = decide_chosen(&verdict_title(), Some("en"), &facts, &no_commentaries(|_| {}));
+        assert_eq!(decision.reviews, vec![ReviewReason::AudioReferenceUnclear], "{facts:?}");
+    }
+}
+
+#[test]
+fn an_unknown_own_language_adds_nothing_and_the_job_asks() {
+    let title = title_of(&[video(), dd("eng", "6", "640 Kb/s")]);
+    let answers = chosen(|answers| answers.sound_languages = list(&["own"]));
+    let decision = decide_chosen(&title, None, &AudioFacts::default(), &answers);
+    assert_eq!(decision.kept, Vec::new());
+    assert_eq!(decision.dropped, vec![(1, AudioDrop::UnwantedLanguage)]);
+    assert_eq!(decision.reviews, vec![ReviewReason::NoWantedAudio]);
+}
+
+#[test]
+fn an_english_film_with_only_a_german_track_misses_its_language() {
+    let german = || dd("deu", "6", "640 Kb/s");
+    let reviews = |title: &Title, languages: &[&str], original| {
+        let answers = chosen(|answers| answers.sound_languages = list(languages));
+        decide_chosen(title, Some(original), &AudioFacts::default(), &answers).reviews
+    };
+    let alone = title_of(&[video(), german()]);
+    assert_eq!(reviews(&alone, &["own", "deu"], "en"), vec![ReviewReason::OriginalLanguageMissing]);
+    let beside = title_of(&[video(), german(), dd("", "2", "192 Kb/s")]);
+    assert_eq!(reviews(&beside, &["own", "deu"], "en"), Vec::new());
+    // Nothing kept: `no_wanted_audio` says it. Not chosen: nothing is missed.
+    assert_eq!(reviews(&alone, &["own"], "en"), vec![ReviewReason::NoWantedAudio]);
+    assert_eq!(reviews(&alone, &["deu"], "en"), Vec::new());
+    // For another film a track without a language is not enough, as today.
+    assert_eq!(reviews(&beside, &["own", "deu"], "es"), vec![ReviewReason::OriginalLanguageMissing]);
+    assert_eq!(reviews(&beside, &["deu"], "es"), Vec::new());
+}
+
+#[test]
+fn a_nameless_track_is_not_enough_when_sound_was_left_out_for_its_language() {
+    let nameless = || dd("", "2", "192 Kb/s");
+    let own = chosen(|answers| answers.sound_languages = list(&["own"]));
+    let reviews = |title: &Title| decide_chosen(title, Some("en"), &AudioFacts::default(), &own).reviews;
+    let french = title_of(&[video(), dd("fra", "6", "640 Kb/s"), nameless()]);
+    assert_eq!(reviews(&french), vec![ReviewReason::NoWantedAudio]);
+    // A commentary that was left out for its language is no sound of the film.
+    let commentary = title_of(&[video(), with(dd("fra", "2", "192 Kb/s"), 22, "1"), nameless()]);
+    assert_eq!(reviews(&commentary), Vec::new());
+}
+
+#[test]
+fn a_track_the_user_kept_stays_beside_the_first_one() {
+    let first = no_commentaries(|answers| answers.sound_tracks = SoundTracks::First);
+    let quality = chosen(|answers| {
+        answers.sound_tracks = SoundTracks::First;
+        answers.first_track = FirstTrack::Quality;
+    });
+    let marked = title_of(&[video(), truehd("eng", "8"), flagged("1"), dd("eng", "6", "640 Kb/s")]);
+    let reviewed = keep(2, 1);
+    let facts = AudioFacts { reviewed: Some(&reviewed), ..AudioFacts::default() };
+    let decision = decide_chosen(&marked, Some("en"), &facts, &first);
+    assert_eq!(order_of(&decision), vec![1, 2]);
+    assert_eq!(decision.dropped, vec![(3, AudioDrop::NotFirst)]);
+    // The user's word adds a track and takes no other one's place: not by its order, not by its rank.
+    let reviewed = keep(2, 0);
+    let facts = AudioFacts { reviewed: Some(&reviewed), ..AudioFacts::default() };
+    assert_eq!(order_of(&decide_chosen(&marked, Some("en"), &facts, &first)), vec![2, 1]);
+    let better = title_of(&[video(), dd("eng", "6", "640 Kb/s"), with(truehd("eng", "2"), 22, "1")]);
+    for answers in [&first, &quality] {
+        let decision = decide_chosen(&better, Some("en"), &facts, answers);
+        assert_eq!(order_of(&decision), vec![2, 1]);
+        assert_eq!(decision.dropped, Vec::new());
+    }
+    // Nor does one that the measure suspects.
+    let suspected =
+        title_of(&[video(), dd("spa", "6", "640 Kb/s"), dts_hd_ma("eng", "6"), dd("eng", "6", "640 Kb/s")]);
+    let reviewed = keep(2, 1);
+    let facts = AudioFacts { reviewed: Some(&reviewed), ..measured(&[(2, Verdict::Commentary)], 1) };
+    let decision = decide_chosen(&suspected, Some("es"), &facts, &first);
+    assert_eq!(order_of(&decision), vec![1, 2, 3]);
+    assert_eq!(decision.reviews, Vec::new());
+    // The user's word on the first one itself changes nothing.
+    let reviewed = keep(1, 0);
+    let facts = AudioFacts { reviewed: Some(&reviewed), ..AudioFacts::default() };
+    assert_eq!(order_of(&decide_chosen(&verdict_title(), Some("en"), &facts, &first)), vec![1]);
+}
+
+#[test]
+fn a_track_the_user_kept_is_not_asked_about_again() {
+    let title = verdict_title();
+    let action = AudioOverride::Keep { order: 2, default: false };
+    let entries = vec![AudioOverrideEntry { signature: signature(&title.streams, 3), action }];
+    let facts = measured(&[(2, Verdict::Keep), (3, Verdict::Commentary)], 1);
+    let answers = no_commentaries(|_| {});
+    let asked = decide_chosen(&title, Some("en"), &facts, &answers);
+    assert_eq!(asked.reviews, vec![ReviewReason::CommentaryDetected]);
+    let facts = AudioFacts { remembered: Some(entries.as_slice()), ..facts };
+    let decision = decide_chosen(&title, Some("en"), &facts, &answers);
+    assert_eq!(order_of(&decision), vec![1, 2, 3]);
+    assert_eq!(decision.reviews, Vec::new());
+    // A doubt about the reference is another question, which the word on stream 3 does not answer.
+    let unclear = AudioFacts { verdicts: BTreeMap::from([(3, Verdict::ReferenceUnclear)]), ..facts };
+    let decision = decide_chosen(&title, Some("en"), &unclear, &answers);
+    assert_eq!(decision.reviews, vec![ReviewReason::AudioReferenceUnclear]);
+    // The only track has no language, on the disc or once the French one is left out.
+    let own = no_commentaries(|answers| answers.sound_languages = list(&["own"]));
+    let nameless = || dd("", "6", "640 Kb/s");
+    let kept = keep(1, 0);
+    let facts = AudioFacts { reviewed: Some(&kept), ..AudioFacts::default() };
+    for title in [title_of(&[video(), nameless()]), title_of(&[video(), nameless(), dd("fra", "6", "640 Kb/s")])] {
+        let decision = decide_chosen(&title, Some("en"), &facts, &own);
+        assert_eq!(order_of(&decision), vec![1]);
+        assert_eq!(decision.reviews, Vec::new());
+    }
+}
+
+#[test]
+fn a_kept_description_with_a_commentary_s_verdict_is_not_asked_about() {
+    let title = title_of(&[video(), truehd("eng", "8"), flagged("4")]);
+    let facts = measured(&[(2, Verdict::Commentary)], 1);
+    let decision = decide_chosen(&title, Some("en"), &facts, &no_commentaries(|_| {}));
+    assert_eq!(kinds(&decision), vec![None, Some(SoundKind::AudioDescription)]);
+    assert_eq!(decision.reviews, Vec::new());
+    assert_eq!(decision.notes, Vec::new());
+}
+
+#[test]
+fn a_measure_of_marked_tracks_alone_asks_nothing() {
+    let title = |third: Attrs| {
+        title_of(&[video(), truehd("eng", "8"), with(dd("eng", "6", "640 Kb/s"), 22, "1"), third])
+    };
+    let stereo = || dd("eng", "2", "224 Kb/s");
+    let (marked, open) = (title(with(stereo(), 22, "1")), title(stereo()));
+    let vetoed = AudioFacts { veto_holds: true, ..measured(&[(2, Verdict::Keep), (3, Verdict::Keep)], 1) };
+    let unclear = measured(&[(2, Verdict::ReferenceUnclear), (3, Verdict::ReferenceUnclear)], 1);
+    let other = measured(&[(3, Verdict::Keep)], 2);
+    let first = chosen(|answers| answers.sound_tracks = SoundTracks::First);
+    for facts in [vetoed, unclear, other] {
+        let decision = decide_chosen(&marked, Some("en"), &facts, &first);
+        assert_eq!(order_of(&decision), vec![1, 2, 3]);
+        assert_eq!(decision.reviews, Vec::new(), "{facts:?}");
+        let decision = decide_chosen(&open, Some("en"), &facts, &first);
+        assert_eq!(decision.dropped, vec![(3, AudioDrop::NotFirst)]);
+        assert_eq!(decision.reviews, vec![ReviewReason::AudioReferenceUnclear], "{facts:?}");
+    }
+}
+
+#[test]
+fn a_reference_in_a_language_left_out_still_has_to_be_clear() {
+    let title = title_of(&[video(), dd("spa", "6", "640 Kb/s"), dd("deu", "6", "640 Kb/s")]);
+    let facts = measured(&[(2, Verdict::ReferenceUnclear)], 1);
+    let with_languages = |languages: &[&str]| {
+        let answers = chosen(|answers| answers.sound_languages = list(languages));
+        decide_chosen(&title, Some("es"), &facts, &answers).reviews
+    };
+    assert_eq!(with_languages(&["deu"]), vec![ReviewReason::AudioReferenceUnclear]);
+    assert_eq!(with_languages(&["own", "deu"]), Vec::new());
+}
+
+#[test]
+fn no_english_is_noted_only_when_english_was_chosen() {
+    let spanish = || dd("spa", "6", "640 Kb/s");
+    let notes = |title: &Title, languages: &[&str], facts: &AudioFacts<'_>| {
+        let answers = chosen(|answers| answers.sound_languages = list(languages));
+        noted(&decide_chosen(title, Some("es"), facts, &answers))
+    };
+    let none = AudioFacts::default();
+    let missing = (Note::NoEnglishAudio, None);
+    let alone = title_of(&[video(), spanish()]);
+    assert_eq!(notes(&alone, &["own"], &none), Vec::new());
+    assert_eq!(notes(&alone, &["own", "eng"], &none), vec![missing]);
+    // A commentary is no English sound, whether a mark names it or the measure suspects it.
+    let marked = title_of(&[video(), spanish(), flagged("1")]);
+    assert_eq!(notes(&marked, &["own", "eng"], &none), vec![missing]);
+    let unmarked = title_of(&[video(), spanish(), dd("eng", "2", "192 Kb/s")]);
+    assert_eq!(notes(&unmarked, &["own", "eng"], &none), Vec::new());
+    let suspected = measured(&[(2, Verdict::Commentary)], 1);
+    let both = vec![missing, (Note::PossibleCommentary, Some(2))];
+    assert_eq!(notes(&unmarked, &["own", "eng"], &suspected), both);
+}
+
+#[test]
+fn the_menu_is_judged_against_the_reference_of_the_title() {
+    // The Spanish reference is left out, so the menu may drop the higher ranked German track, and the pick comes after.
+    let title =
+        title_of(&[video(), dd("spa", "6", "640 Kb/s"), dd("deu", "6", "640 Kb/s"), dd("deu", "6", "448 Kb/s")]);
+    let menu = BTreeMap::from([(2, confirmed(AudioRole::Commentary, &["c010"], &["AUDIO: Commentary"]))]);
+    let facts = AudioFacts { menu, ..measured(&[(2, Verdict::ReferenceUnclear), (3, Verdict::Keep)], 1) };
+    for tracks in [SoundTracks::Every, SoundTracks::First] {
+        let answers = no_commentaries(|answers| {
+            answers.sound_languages = list(&["deu"]);
+            answers.sound_tracks = tracks;
+        });
+        let decision = decide_chosen(&title, Some("es"), &facts, &answers);
+        assert_eq!(outcomes(&decision), vec![(2, MenuOutcome::Dropped)]);
+        assert_eq!(order_of(&decision), vec![3]);
+        assert_eq!(decision.reference, Some(1));
+        // The doubt about the reference outlasts the drop (EO-4).
+        assert_eq!(decision.reviews, vec![ReviewReason::AudioReferenceUnclear]);
+    }
+    // A drop that would move it is not made (MR-4), as in `a_drop_that_would_move_the_reference_is_not_made`.
+    let title =
+        title_of(&[video(), dd("eng", "1", "192 Kb/s"), dd("eng", "1", "640 Kb/s"), dd("eng", "2", "448 Kb/s")]);
+    let menu = BTreeMap::from([(1, confirmed(AudioRole::Commentary, &["c010"], &["AUDIO: Commentary"]))]);
+    let facts = AudioFacts { menu, ..AudioFacts::default() };
+    let decision = decide_chosen(&title, Some("en"), &facts, &no_commentaries(|_| {}));
+    assert_eq!(outcomes(&decision), vec![(1, MenuOutcome::ReferenceWouldChange)]);
+    assert_eq!((decision.reference, order_of(&decision)), (Some(3), vec![3, 2, 1]));
+}
+
+#[test]
+fn a_simpler_copy_of_a_track_that_is_not_the_first_goes_with_it() {
+    let first = chosen(|answers| answers.sound_tracks = SoundTracks::First);
+    let decision = decide_chosen(&office_title_1(), Some("en"), &AudioFacts::default(), &first);
+    assert_eq!(order_of(&decision), vec![1, 2]);
+    assert_eq!(decision.dropped, vec![(3, AudioDrop::NotFirst), (4, AudioDrop::Derived)]);
+}
+
+#[test]
+fn the_film_s_sound_is_never_a_copy_of_a_kept_commentary() {
+    let stereo = || dd("eng", "2", "192 Kb/s");
+    let same = |stream| (stream, "cccc0000000000000000000000000003".to_string());
+    let facts = AudioFacts { md5: BTreeMap::from([same(1), same(2)]), ..AudioFacts::default() };
+    let once = chosen(|answers| answers.same_track_twice = KeepOrLeave::LeaveOut);
+    let decision = decide_chosen(&title_of(&[video(), flagged("1"), stereo()]), Some("en"), &facts, &once);
+    assert_eq!(order_of(&decision), vec![2, 1]);
+    assert_eq!(decision.dropped, Vec::new());
+    let decision = decide_chosen(&title_of(&[video(), stereo(), flagged("1")]), Some("en"), &facts, &once);
+    assert_eq!(order_of(&decision), vec![1]);
+    assert_eq!(decision.dropped, vec![(2, AudioDrop::Duplicate { of: 1 })]);
+}
+
+#[test]
+fn special_tracks_stand_in_the_order_of_the_languages() {
+    let commentary = |language| with(dd(language, "2", "192 Kb/s"), 22, "1");
+    let title =
+        title_of(&[video(), commentary(""), commentary("fra"), commentary("eng"), dd("eng", "6", "640 Kb/s")]);
+    let decision = decide_chosen(&title, Some("en"), &AudioFacts::default(), &everything());
+    assert_eq!(order_of(&decision), vec![4, 3, 2, 1]);
+}
+
+#[test]
+fn two_copies_of_one_track_stand_behind_it_in_the_disc_s_order() {
+    let core = |bitrate| with(dts("eng", "6", bitrate), 22, "2304");
+    let title = title_of(&[video(), dts_hd_ma("eng", "6"), core("768 Kb/s"), core("1.5 Mb/s")]);
+    let decision = decide_chosen(&title, Some("en"), &AudioFacts::default(), &everything());
+    assert_eq!(order_of(&decision), vec![1, 2, 3]);
+}
+
+#[test]
+fn the_user_s_word_commentary_outranks_a_description() {
+    let title = title_of(&[video(), dd("eng", "6", "640 Kb/s"), dd("eng", "2", "192 Kb/s")]);
+    let record = record_of(&[("Surround 5.1", "English"), ("Stereo", "Descriptive Audio")]);
+    let word = BTreeMap::from([(2, AudioOverride::Commentary)]);
+    let facts = AudioFacts { discdb: Some(&record), reviewed: Some(&word), ..AudioFacts::default() };
+    let no_blind = chosen(|answers| answers.sound_for_blind = KeepOrLeave::LeaveOut);
+    let decision = decide_chosen(&title, Some("en"), &facts, &no_blind);
+    assert_eq!(kinds(&decision), vec![None, Some(SoundKind::Commentary)]);
+    assert_eq!(decision.dropped, Vec::new());
+}
+
+#[test]
+fn each_kind_left_out_alone_takes_only_its_own_tracks() {
+    let stereo = || dd("eng", "2", "192 Kb/s");
+    let title = title_of(&[
+        video(),
+        dd("eng", "6", "640 Kb/s"),
+        flagged("4"),
+        flagged("512"),
+        stereo(),
+        stereo(),
+        flagged("1"),
+    ]);
+    let record = record_of(&[
+        ("Surround 5.1", "English"),
+        ("Stereo", ""),
+        ("Stereo", ""),
+        ("Stereo", "Isolated Score"),
+        ("Stereo", "Music and Effects"),
+        ("Stereo", ""),
+    ]);
+    let facts = AudioFacts { discdb: Some(&record), ..AudioFacts::default() };
+    let leave_out = KeepOrLeave::LeaveOut;
+    let music = [DescriptionKind::IsolatedScore, DescriptionKind::MusicAndEffects];
+    let music = music.map(|kind| AudioDrop::Described { kind });
+    for (answers, dropped) in [
+        (chosen(|answers| answers.commentaries = leave_out), vec![(6, AudioDrop::Flagged { flags: 1 })]),
+        (chosen(|answers| answers.sound_for_blind = leave_out), vec![(2, AudioDrop::Flagged { flags: 4 })]),
+        (chosen(|answers| answers.music_only = leave_out), vec![(4, music[0].clone()), (5, music[1].clone())]),
+        (chosen(|answers| answers.picture_in_picture = leave_out), vec![(3, AudioDrop::Secondary)]),
+    ] {
+        assert_eq!(decide_chosen(&title, Some("en"), &facts, &answers).dropped, dropped);
+    }
+}
+
+#[test]
+fn the_user_s_keep_makes_a_copy_the_film_s_sound_and_a_moved_track_takes_its_copy_along() {
+    let title = office_title_1();
+    let decide_with_word = |word: BTreeMap<u32, AudioOverride>| {
+        let facts = AudioFacts { reviewed: Some(&word), ..AudioFacts::default() };
+        decide_chosen(&title, Some("en"), &facts, &everything())
+    };
+    let copy = Some(SoundKind::SimplerCopy);
+    let decision = decide_with_word(keep(2, 2));
+    assert_eq!(order_of(&decision), vec![1, 3, 4, 2]);
+    assert_eq!(kinds(&decision), vec![None, None, copy, None]);
+    let decision = decide_with_word(keep(3, 0));
+    assert_eq!(order_of(&decision), vec![3, 4, 1, 2]);
+    assert_eq!(kinds(&decision), vec![None, copy, None, copy]);
 }

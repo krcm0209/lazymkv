@@ -2,23 +2,24 @@
 //! language's tracks are ranked and guarded (steps 3 and 4), their order and flags (step 5), the notes and review
 //! reasons of step 6, and how the content rule's verdicts reach the decision ("Content", D15, D21, RP7). Step 1's
 //! TheDiscDB descriptions come through `align_descriptions` and `descriptions`, which Tasks 9 and 10 reuse for
-//! subtitles. D13's exact duplicates are found by packet MD5 (6.4 step 10a). Which languages are kept, their order and
-//! which track of a language ranks first come from the user's answers (`keep::Answers`; the what-to-keep design, parts
-//! 5.1, 6 and 9.2), of which `Answers::before_choices` holds D9's two settings; `AudioDrop::choice` names the choice
-//! behind each reason. A kept track that is not the film's own sound carries what it is (`AudioTrack.kind`; the same
-//! design, part 9.4). Spec 5's remembered decisions and spec 11's review overrides fix what they cover. A menu map's
-//! confirmed commentary or audio description drops its track whatever the content rule's verdict (menu maps design
-//! 5.4a, MR-1, MR-3, MR-4; the owner's rulings of 2026-11-24, MA-1 to MA-3 of the menu-alone plan). Written from the
-//! spec (RP20): `rank_key` and `guards` are the product's copy of steps 3 and 4 over scan facts, beside the
-//! Python-exact `audio::reference` that the content rule's goldens use. Used by Tasks 9, 11, 13 and 16.
+//! subtitles. D13's exact duplicates are found by packet MD5 (6.4 step 10a). Which languages are kept, their order,
+//! which track of a language ranks first, whether the others stay beside it and what is asked come from the user's
+//! answers (`keep::Answers`; the what-to-keep design, parts 5.1, 6, 9.2 and 9.3), of which `Answers::before_choices`
+//! holds D9's two settings; `AudioDrop::choice` names the choice behind each reason. A kept track that is not the
+//! film's own sound carries what it is (`AudioTrack.kind`; the same design, part 9.4). Spec 5's remembered decisions
+//! and spec 11's review overrides fix what they cover. A menu map's confirmed commentary or audio description drops its
+//! track whatever the content rule's verdict (menu maps design 5.4a, MR-1, MR-3, MR-4; the owner's rulings of
+//! 2026-11-24, MA-1 to MA-3 of the menu-alone plan). Written from the spec (RP20): `rank_key` and `guards` are the
+//! product's copy of steps 3 and 4 over scan facts, beside the Python-exact `audio::reference` that the content rule's
+//! goldens use. Used by Tasks 9, 11, 13 and 16.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
 use crate::audio::rule::Verdict;
 use crate::codec::{channel_layout, object_audio, tier, Codec, ObjectAudio, Tier};
 use crate::disc::{Flags, Stream, StreamKind, Title};
-use crate::keep::{Answers, FirstTrack, Governs, KeepOrLeave, Key, Languages};
+use crate::keep::{own_language, Answers, FirstTrack, Governs, KeepOrLeave, Key, Languages, SoundTracks};
 use crate::lang::{is_english, is_no_language, norm_lang, Wanted};
 use crate::lookup::discdb::{DiscDbTitle, DiscDbTrack};
 use crate::lookup::{description_kinds, DescriptionKind, REMEMBERED_CONFIDENCE};
@@ -354,9 +355,10 @@ pub struct AudioDecision {
     pub kept: Vec<AudioTrack>,
     /// Every dropped audio stream with its reason, in scan order; a menu drop (`AudioDrop::Menu`) among them.
     pub dropped: Vec<(u32, AudioDrop)>,
-    /// The programme reference (8.6 "Content"): the first track of the rule's order in the film's own language, else
-    /// the first one in a chosen language; None when no track in either is kept (no-language tracks are never the
-    /// reference).
+    /// The programme reference (8.6 "Content"), the track that others are measured against: the first of the rule's
+    /// order in the film's own language, else the first one in a chosen language; None without either (no-language
+    /// tracks are never the reference). It is what `reference` gives, so it can be a track that is left out; in the
+    /// rules from before the choices it is one of the kept tracks (KP1-R3).
     pub reference: Option<u32>,
     /// `facts.verdict_reference`, copied so the document shows what the verdicts were measured against.
     pub verdict_reference: Option<u32>,
@@ -597,26 +599,26 @@ fn described_kind(description: DescriptionKind) -> Option<SoundKind> {
 
 /// Spec 8.6 steps 1 to 6 and "Content" (RP7), in order: drop, each while its answer says so (derived 2048; flags 1, 2,
 /// 4; secondary 512; duplicates by equal MD5, one copy kept: `Duplicate { of }` names the first earlier stream with
-/// that MD5 that was kept; described Commentary, AudioDescription, IsolatedScore or MusicAndEffects through
-/// `descriptions` when the alignment is unique; a language `keep::Languages` does not hold; a remembered or review
-/// Drop; the word Commentary, `settle`); keep the rest and any no-language stream. What is kept although it is marked
-/// (`kinds_of`) waits for the end (`add_special`); steps 2 to 6 and "Content" see the film's own sound alone: rank
-/// with `rank_key`; guards G1 and G2; order by language (`Languages::place`: the answer `first_language`, then the
-/// order of the answer `sound_languages`; no language last), default on the very first track, original flag on the
-/// original-language tracks (the English ones for an English work); notes possible_commentary,
-/// lossless_original_available, no_english_audio, lossy_before_lossless (D9); reviews original_language_missing,
-/// no_wanted_audio; verdicts apply only when `facts.verdict_reference` and the decision's `reference` are both Some (a
-/// title without a kept track in the film's own or a chosen language has nothing to judge, spec 8.6 "Content"): when
-/// they differ (spec 15: evidence measured against another reference than the rule's own choice), or
-/// `facts.veto_holds` is true (D21: the rule confirms no commentary on the title), only audio_reference_unclear is
-/// raised and no verdict is mapped; otherwise, for the kept streams in a language (every group but NoLanguage, whose
-/// streams are not judged, spec 8.6 "Content"), ReferenceUnclear adds audio_reference_unclear, Commentary and
-/// CommentaryCrossLanguage add commentary_detected (nothing dropped, D15), AdPattern, NoteCommentary and NoteAd add
-/// notes; a remembered or review Keep { order, default } fixes the order and the default. Confidence 0.95, or
-/// lookup::REMEMBERED_CONFIDENCE (1.00) when every audio stream of the title has a remembered or review override. At
-/// planning time `facts` is empty and the ffprobe criterion is skipped (8.3). Reads every answer about sound (the
-/// what-to-keep design, part 6) but `sound_tracks`; the reference, the verdicts and the menu are decided as
-/// `Answers::before_choices` says, whatever the answers are. `work` says what the film's own language is.
+/// that MD5 that was kept, for the film's own sound only one that is the film's own sound too (KP1-E10); described
+/// Commentary, AudioDescription, IsolatedScore or MusicAndEffects through `descriptions` when the alignment is unique;
+/// a language `keep::Languages` does not hold; a remembered or review Drop; the word Commentary, `settle`); keep the
+/// rest and any no-language stream. What is kept although it is marked (`kinds_of`) waits for the end (`add_special`);
+/// steps 2 to 6 and "Content" see the film's own sound alone: rank with `rank_key`; guards G1 and G2; order by language
+/// (`Languages::place`: the answer `first_language`, then the order of the answer `sound_languages`; no language last),
+/// default on the very first track, original flag on the original-language tracks (the English ones for an English
+/// work); notes possible_commentary, lossless_original_available, no_english_audio, lossy_before_lossless (D9); reviews
+/// original_language_missing, no_wanted_audio; verdicts apply only when `facts.verdict_reference` and the decision's
+/// `reference` are both Some (a title without a kept track in the film's own or a chosen language has nothing to judge,
+/// spec 8.6 "Content"): when they differ (spec 15: evidence measured against another reference than the rule's own
+/// choice), or `facts.veto_holds` is true (D21: the rule confirms no commentary on the title), only
+/// audio_reference_unclear is raised and no verdict is mapped; otherwise, for the kept streams in a language (every
+/// group but NoLanguage, whose streams are not judged, spec 8.6 "Content"), ReferenceUnclear adds
+/// audio_reference_unclear, Commentary and CommentaryCrossLanguage add commentary_detected (nothing dropped, D15),
+/// AdPattern, NoteCommentary and NoteAd add notes; a remembered or review Keep { order, default } fixes the order and
+/// the default. Confidence 0.95, or lookup::REMEMBERED_CONFIDENCE (1.00) when every audio stream of the title has a
+/// remembered or review override. At planning time `facts` is empty and the ffprobe criterion is skipped (8.3). Reads
+/// every answer about sound (the what-to-keep design, part 6); the menu alone drops as `Answers::before_choices` says,
+/// whatever the answers are. `work` says what the film's own language is.
 ///
 /// Then the menu (menu maps design 5.4a; the owner's rulings of 2026-11-24; engine menu maps design parts 12 and 13):
 /// a confirmation in `facts.menu` of a commentary or an audio description (MR-1; a programme role is ignored and not
@@ -636,6 +638,11 @@ fn described_kind(description: DescriptionKind) -> Option<SoundKind> {
 /// D13's duplicates and the confidence are untouched (MR-14), and the verdicts apply to the tracks that remain as they
 /// do to any title. Without confirmations the decision is the one without the menu, `menu` empty.
 ///
+/// For chosen answers three things differ from the rules from before the choices (KP1-R3). The reference comes from the
+/// title (`reference`), not from the arrangement. After the menu, `sound_tracks: first` leaves out all but one track of
+/// each language (`not_first`), and the rest is arranged once more. What is noted and asked follows the answers (the
+/// what-to-keep design, part 9.3): `reference_in_doubt` before the menu, `noted_and_asked` on the last arrangement.
+///
 /// Last come the kept tracks that are not the film's own sound (the what-to-keep design, part 9.4): `add_special`
 /// names them and places them after the others, and a simpler copy whose track did not stay is `Derived` (KP1-R5).
 /// Def: T8. Use: T13, T16.
@@ -648,22 +655,33 @@ pub fn decide_audio(title: &Title, work: &Wanted, facts: &AudioFacts<'_>, answer
     let mut kept_streams: Vec<&Stream> = Vec::new();
     let mut special: Vec<(&Stream, Vec<SoundKind>)> = Vec::new();
     // The MD5 of every earlier stream that was kept, so a duplicate names a kept copy and one copy always survives
-    // (D13).
-    let mut packets: Vec<(u32, String)> = Vec::new();
+    // (D13), with whether that stream is the film's own sound.
+    let mut packets: Vec<(u32, String, bool)> = Vec::new();
+    // The streams that only the user's "keep" makes the film's own sound, and whether a track of that sound was left
+    // out for its language.
+    let mut added: BTreeSet<u32> = BTreeSet::new();
+    let mut foreign = false;
     let overrides = overrides_of(title, facts);
     for stream in &audio {
         let action = overrides.get(&stream.number);
+        let kinds = kinds_of(stream, &described, action);
         let md5 = facts.md5.get(&stream.number);
-        let twin = md5.and_then(|md5| packets.iter().find(|(_, seen)| seen == md5)).map(|(of, _)| *of);
+        // The film's own sound is no second copy of a kept commentary or the like (KP1-E10).
+        let twin = md5
+            .and_then(|md5| packets.iter().find(|(_, seen, own)| seen == md5 && (*own || !kinds.is_empty())))
+            .map(|(of, ..)| *of);
         let rule = rule_drop(title, stream, twin, action, &languages, &described, answers);
+        if user_kept(&overrides, stream.number) && (rule.is_some() || !kinds_of(stream, &described, None).is_empty()) {
+            added.insert(stream.number);
+        }
         if let Some(why) = settle(rule, action, answers) {
+            foreign |= kinds.is_empty() && why == AudioDrop::UnwantedLanguage;
             dropped.push((stream.number, why));
             continue;
         }
-        let kinds = kinds_of(stream, &described, action);
         // A simpler copy makes no later track the same track twice (KP1-R5).
         if let Some(md5) = md5.filter(|_| !kinds.contains(&SoundKind::SimplerCopy)) {
-            packets.push((stream.number, md5.clone()));
+            packets.push((stream.number, md5.clone(), kinds.is_empty()));
         }
         if kinds.is_empty() {
             kept_streams.push(*stream);
@@ -671,7 +689,22 @@ pub fn decide_audio(title: &Title, work: &Wanted, facts: &AudioFacts<'_>, answer
             special.push((*stream, kinds));
         }
     }
-    let mut arranged = arrange(&kept_streams, work, facts, answers, &languages, &overrides);
+    // One arrangement with its reference: for chosen answers the title's, `without` the streams the menu would drop.
+    let arranged_without = |streams: &[&Stream], without: &[u32]| {
+        let mut arranged = arrange(streams, work, facts, answers, &languages, &overrides);
+        if !answers.before_choices {
+            arranged.reference = reference_without(title, work, facts, answers, without);
+        }
+        arranged
+    };
+    let mut arranged = arranged_without(&kept_streams, &[]);
+    // Judged on all of these tracks: neither the menu's drop (EO-4) nor the pick of the first ones takes it back.
+    let doubted = if answers.before_choices {
+        let (_, reviews) = noted_before_choices(&arranged, work, facts, &languages);
+        reviews.contains(&ReviewReason::AudioReferenceUnclear)
+    } else {
+        reference_in_doubt(title, &arranged, facts, answers, &languages)
+    };
     let mut menu = menu_outcomes(facts, &arranged, &overrides);
     let candidates: Vec<u32> =
         menu.iter().filter(|applied| applied.outcome == MenuOutcome::Dropped).map(|applied| applied.stream).collect();
@@ -696,11 +729,11 @@ pub fn decide_audio(title: &Title, work: &Wanted, facts: &AudioFacts<'_>, answer
         } else {
             let remaining: Vec<&Stream> =
                 kept_streams.iter().copied().filter(|stream| !candidates.contains(&stream.number)).collect();
-            let second = arrange(&remaining, work, facts, answers, &languages, &overrides);
+            let second = arranged_without(&remaining, &candidates);
             // MA-2 before MR-4: a title without a reference has None in both arrangements, so only this protects it.
-            // It can no longer be reached (Ruling FR-1): a title with a reference keeps it, which is never a candidate,
-            // and one without keeps Play's stream, which EO-3 has made sure is kept and not a candidate. It stays as a
-            // guard (MA-2).
+            // In the rules from before the choices it can no longer be reached (Ruling FR-1): a title with a reference
+            // keeps it, which is never a candidate, and one without keeps Play's stream, which EO-3 has made sure is
+            // kept and not a candidate. For chosen answers it can: their reference may be a track that is left out.
             if second.kept.is_empty() {
                 Some(MenuOutcome::WouldLeaveNone)
             } else if second.reference != arranged.reference {
@@ -708,11 +741,8 @@ pub fn decide_audio(title: &Title, work: &Wanted, facts: &AudioFacts<'_>, answer
                 moved = Some(reference_moved_note(&candidates, arranged.reference, second.reference));
                 Some(MenuOutcome::ReferenceWouldChange)
             } else {
-                // EO-4: the menu's drop never removes the first arrangement's audio_reference_unclear.
-                if arranged.reviews.contains(&ReviewReason::AudioReferenceUnclear) {
-                    menu_reviews.push(ReviewReason::AudioReferenceUnclear);
-                }
                 arranged = second;
+                kept_streams = remaining;
                 for applied in menu.iter().filter(|applied| applied.outcome == MenuOutcome::Dropped) {
                     dropped.push((applied.stream, AudioDrop::Menu { role: applied.role }));
                 }
@@ -725,13 +755,27 @@ pub fn decide_audio(title: &Title, work: &Wanted, facts: &AudioFacts<'_>, answer
             }
         }
     }
+    let verdicts = counted_verdicts(facts, arranged.reference);
+    // One track for each language, picked among what the menu left (the what-to-keep design, part 5.1).
+    if answers.sound_tracks == SoundTracks::First {
+        let others = not_first(&arranged, &verdicts, answers, &languages, &overrides, &added);
+        kept_streams.retain(|stream| !others.contains(&stream.number));
+        arranged.kept = arrange(&kept_streams, work, facts, answers, &languages, &overrides).kept;
+        dropped.extend(others.into_iter().map(|stream| (stream, AudioDrop::NotFirst)));
+    }
+    let (mut notes, mut reviews) = if answers.before_choices {
+        noted_before_choices(&arranged, work, facts, &languages)
+    } else {
+        noted_and_asked(&arranged.kept, &verdicts, work, answers, &languages, &overrides, foreign)
+    };
+    if doubted {
+        reviews.push(ReviewReason::AudioReferenceUnclear);
+    }
     let left_behind = add_special(title, &special, work, facts, &languages, &mut arranged.kept);
     dropped.extend(left_behind.into_iter().map(|stream| (stream, AudioDrop::Derived)));
     dropped.sort_by_key(|(stream, _)| audio.iter().position(|candidate| candidate.number == *stream));
-    let mut notes = arranged.notes;
     notes.extend(menu_notes(facts, &menu));
     notes.extend(moved);
-    let mut reviews = arranged.reviews;
     reviews.extend(menu_reviews);
     AudioDecision {
         kept: arranged.kept,
@@ -770,21 +814,20 @@ impl<'a> TitleLanguages<'a> {
 }
 
 /// One arrangement of the film's own sound among the streams step 1 kept: the kept tracks in final order with their
-/// flags, the reference, the notes and the reviews (not yet sorted).
+/// flags, the rule's order and the reference.
 struct Arrangement {
     /// In final order, flags and names set.
     kept: Vec<AudioTrack>,
-    /// The programme reference of the rule's order (`reference_of`).
+    /// The streams in the rule's order, before the user's own places (`keep_orders`).
+    ranked: Vec<u32>,
+    /// The programme reference: of the rule's order (`reference_of`), in whose place `decide_audio` puts the title's
+    /// own for chosen answers (`reference_without`).
     reference: Option<u32>,
-    /// Step 6's, D9's and the verdicts' notes, in the order raised.
-    notes: Vec<Noted>,
-    /// Step 6's gaps and the verdicts' review reasons, unsorted.
-    reviews: Vec<ReviewReason>,
 }
 
-/// Steps 2 to 6 and "Content" over `streams`: rank, guards, order, reference, flags, the overrides' order and default,
-/// notes, gaps and verdicts. `decide_audio` calls it for step 1's kept streams that are the film's own sound and again
-/// without the menu's candidates (design 5.4a), so both arrangements come from the same steps.
+/// Steps 2 to 5 over `streams`: rank, guards, order, reference, flags, the overrides' order and default. `decide_audio`
+/// calls it for step 1's kept streams that are the film's own sound, again without the menu's candidates (design 5.4a)
+/// and again without the tracks that are not the first of their language, so all of them come from the same steps.
 fn arrange(
     streams: &[&Stream],
     work: &Wanted,
@@ -795,13 +838,192 @@ fn arrange(
 ) -> Arrangement {
     let tracks: Vec<AudioTrack> = streams.iter().map(|stream| track_of(stream, work, facts, languages)).collect();
     let ordered = rank_and_order(tracks, languages, answers.first_track);
+    let ranked = ordered.iter().map(|track| track.stream).collect();
     let reference = reference_of(&ordered, work, languages);
     let mut kept = finish(keep_orders(ordered, overrides), work);
     override_defaults(&mut kept, overrides);
-    let mut notes = notes_of(&kept, languages);
-    let mut reviews = gaps(&kept, work);
-    apply_verdicts(facts, reference, &kept, &mut notes, &mut reviews);
-    Arrangement { kept, reference, notes, reviews }
+    Arrangement { kept, ranked, reference }
+}
+
+/// The notes and reviews (not yet sorted) of the rules from before the choices (KP1-R3): step 6's and D9's notes and
+/// step 6's gaps, then what the verdicts add.
+fn noted_before_choices(
+    arranged: &Arrangement,
+    work: &Wanted,
+    facts: &AudioFacts<'_>,
+    languages: &TitleLanguages<'_>,
+) -> (Vec<Noted>, Vec<ReviewReason>) {
+    let mut notes = notes_of(&arranged.kept, languages, &BTreeSet::new());
+    let mut reviews = gaps(&arranged.kept, work);
+    apply_verdicts(facts, arranged.reference, &arranged.kept, &mut notes, &mut reviews);
+    (notes, reviews)
+}
+
+/// How much a verdict says against a track as the film's own sound (the what-to-keep design, part 5.1). In the derived
+/// order the pick of the first track prefers the smaller one, and no doubt at all to both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Doubt {
+    /// The content rule notes that it may be something else.
+    Noted,
+    /// The content rule finds the commentary pattern.
+    Suspected,
+}
+
+/// The doubt a verdict casts on its track, with what the track would then be; None for a verdict that casts none.
+fn doubt_of(verdict: Verdict) -> Option<(Doubt, SoundKind)> {
+    match verdict {
+        Verdict::Commentary | Verdict::CommentaryCrossLanguage => Some((Doubt::Suspected, SoundKind::Commentary)),
+        Verdict::NoteCommentary => Some((Doubt::Noted, SoundKind::Commentary)),
+        Verdict::AdPattern | Verdict::NoteAd => Some((Doubt::Noted, SoundKind::AudioDescription)),
+        Verdict::Duplicate | Verdict::ReferenceUnclear | Verdict::Keep | Verdict::NotJudged => None,
+    }
+}
+
+/// The verdicts that say something of their tracks for chosen answers: all of them when they were measured against the
+/// decision's `reference` and no veto holds (D21), else none.
+fn counted_verdicts(facts: &AudioFacts<'_>, reference: Option<u32>) -> BTreeMap<u32, Verdict> {
+    if reference.is_some() && facts.verdict_reference == reference && !facts.veto_holds {
+        facts.verdicts.clone()
+    } else {
+        BTreeMap::new()
+    }
+}
+
+/// Whether the measures leave it open which track is the film's sound, for chosen answers (the what-to-keep design,
+/// part 9.3), judged on the arrangement before the menu and before the first tracks are picked. The causes are those of
+/// `apply_verdicts`: a verdict of reference-unclear, D21's veto, or a measure against another track. A verdict counts
+/// only on a track of the film's own sound in a language, and the other two causes only beside such a verdict.
+fn reference_in_doubt(
+    title: &Title,
+    arranged: &Arrangement,
+    facts: &AudioFacts<'_>,
+    answers: &Answers,
+    languages: &TitleLanguages<'_>,
+) -> bool {
+    let (Some(measured), Some(reference)) = (facts.verdict_reference, arranged.reference) else {
+        return false;
+    };
+    let in_a_language = arranged.kept.iter().filter(|track| track.group != LangGroup::NoLanguage);
+    let verdicts: Vec<Verdict> =
+        in_a_language.filter_map(|track| facts.verdicts.get(&track.stream).copied()).collect();
+    let unclear = measured != reference || facts.veto_holds || verdicts.contains(&Verdict::ReferenceUnclear);
+    !verdicts.is_empty() && unclear && reference_matters(title, reference, answers, languages)
+}
+
+/// Whether a doubt about the reference can change what is kept (the what-to-keep design, part 9.3): commentaries are
+/// left out, one track for each language is kept, or the reference is in a language that is not kept, so that a lone
+/// commentary could pass for the film's sound (KP1-R10).
+fn reference_matters(title: &Title, reference: u32, answers: &Answers, languages: &TitleLanguages<'_>) -> bool {
+    let stream = title.streams.iter().find(|stream| stream.number == reference);
+    let language = stream.and_then(|stream| stream.language.as_deref());
+    answers.commentaries == KeepOrLeave::LeaveOut
+        || answers.sound_tracks == SoundTracks::First
+        || !language.is_some_and(|code| languages.kept.contains(code))
+}
+
+/// The streams that `sound_tracks: first` leaves out (the what-to-keep design, part 5.1). In each chosen language one
+/// track is picked: the first in the rule's order that no verdict speaks against, else the first noted one, else the
+/// first one. Of the others a suspected or noted one stays when the answer keeps what it would be, and one the user
+/// kept always does. The user's "keep" adds a track and takes no other one's place: a track that is the film's own
+/// sound only by that word (`added`) is not picked, a verdict speaks against a kept track all the same here, and the
+/// places the user gave do not count.
+fn not_first(
+    arranged: &Arrangement,
+    verdicts: &BTreeMap<u32, Verdict>,
+    answers: &Answers,
+    languages: &TitleLanguages<'_>,
+    overrides: &BTreeMap<u32, (AudioOverride, Source)>,
+    added: &BTreeSet<u32>,
+) -> Vec<u32> {
+    let doubt = |stream: u32| verdicts.get(&stream).and_then(|verdict| doubt_of(*verdict));
+    let degree = |stream: u32| doubt(stream).map(|(degree, _)| degree);
+    // The tracks in a chosen language, in the rule's order, with the place of the language.
+    let tracks: Vec<(usize, u32)> = arranged
+        .ranked
+        .iter()
+        .filter_map(|stream| arranged.kept.iter().find(|track| track.stream == *stream))
+        .filter_map(|track| Some((languages.place(track)?, track.stream)))
+        .collect();
+    let mut picked: BTreeMap<usize, u32> = BTreeMap::new();
+    for (place, stream) in tracks.iter().filter(|(_, stream)| !added.contains(stream)) {
+        let first = picked.entry(*place).or_insert(*stream);
+        if degree(*stream) < degree(*first) {
+            *first = *stream;
+        }
+    }
+    let stays = |place: usize, stream: u32| {
+        picked.get(&place) == Some(&stream)
+            || user_kept(overrides, stream)
+            || doubt(stream).is_some_and(|(_, kind)| answers.keeps(kind.key()) == Some(true))
+    };
+    tracks.into_iter().filter(|(place, stream)| !stays(*place, *stream)).map(|(_, stream)| stream).collect()
+}
+
+/// What is noted and asked for chosen answers (the what-to-keep design, part 9.3) over `kept`, the film's own sound in
+/// final order, but for the doubt about the reference (`reference_in_doubt`): step 6's and D9's notes, then by stream
+/// what the counted `verdicts` say. A track the user kept is neither suspected nor noted. A suspected one raises
+/// commentary_detected while commentaries are left out, and else a note in place of step 6's guess on it. `foreign`
+/// says that a track of the film's own sound was left out for its language.
+fn noted_and_asked(
+    kept: &[AudioTrack],
+    verdicts: &BTreeMap<u32, Verdict>,
+    work: &Wanted,
+    answers: &Answers,
+    languages: &TitleLanguages<'_>,
+    overrides: &BTreeMap<u32, (AudioOverride, Source)>,
+    foreign: bool,
+) -> (Vec<Noted>, Vec<ReviewReason>) {
+    let judged: BTreeMap<u32, Verdict> = kept
+        .iter()
+        .filter(|track| track.group != LangGroup::NoLanguage && !user_kept(overrides, track.stream))
+        .filter_map(|track| Some((track.stream, *verdicts.get(&track.stream)?)))
+        .collect();
+    let is_suspected = |verdict: Verdict| matches!(doubt_of(verdict), Some((Doubt::Suspected, _)));
+    let suspected: BTreeSet<u32> =
+        judged.iter().filter(|(_, verdict)| is_suspected(**verdict)).map(|(stream, _)| *stream).collect();
+    let mut notes = notes_of(kept, languages, &suspected);
+    let programme: Vec<&AudioTrack> = kept.iter().filter(|track| !suspected.contains(&track.stream)).collect();
+    let mut reviews = chosen_gaps(&programme, work, languages, overrides, foreign);
+    for (&stream, &verdict) in &judged {
+        if suspected.contains(&stream) {
+            if answers.commentaries == KeepOrLeave::LeaveOut {
+                reviews.push(ReviewReason::CommentaryDetected);
+                continue;
+            }
+            notes.retain(|noted| (noted.note, noted.stream) != (Note::PossibleCommentary, Some(stream)));
+        }
+        if let Some((note, detail)) = verdict_note(stream, verdict) {
+            push_note(&mut notes, note, stream, detail);
+        }
+    }
+    (notes, reviews)
+}
+
+/// Step 6's gaps for chosen answers (the what-to-keep design, part 9.3), judged on `programme`, the kept tracks of the
+/// film's own sound that nothing suspects. original_language_missing: the film's own language is known and chosen, and
+/// none of them is in it; for an English film a track without a language is enough, and nothing is missed when none is
+/// kept at all (KP1-R8). no_wanted_audio: none is kept, where one without a language does not count when a track was
+/// left out for its language (`foreign`), unless the user kept it.
+fn chosen_gaps(
+    programme: &[&AudioTrack],
+    work: &Wanted,
+    languages: &TitleLanguages<'_>,
+    overrides: &BTreeMap<u32, (AudioOverride, Source)>,
+    foreign: bool,
+) -> Vec<ReviewReason> {
+    let nameless = |track: &AudioTrack| is_no_language(track.language.as_deref());
+    let mut reviews = Vec::new();
+    let own_chosen = own_language(work).is_some_and(|codes| codes.iter().any(|code| languages.kept.contains(code)));
+    let own_kept = programme.iter().any(|track| in_own_language(track, work));
+    // Of the films whose own language is known, this is true of the English ones alone.
+    let excused = work.original_is_english && (programme.is_empty() || programme.iter().any(|track| nameless(track)));
+    if own_chosen && !own_kept && !excused {
+        reviews.push(ReviewReason::OriginalLanguageMissing);
+    }
+    if !programme.iter().any(|track| !foreign || !nameless(track) || user_kept(overrides, track.stream)) {
+        reviews.push(ReviewReason::NoWantedAudio);
+    }
+    reviews
 }
 
 /// Every confirmation of a commentary or an audio description in `facts.menu`, ascending stream, with its outcome on
@@ -913,7 +1135,7 @@ fn menu_outcome(stream: u32, first: &Arrangement, overrides: &BTreeMap<u32, (Aud
     if !first.kept.iter().any(|track| track.stream == stream) {
         return MenuOutcome::NotKept;
     }
-    if matches!(overrides.get(&stream), Some((AudioOverride::Keep { .. }, _))) {
+    if user_kept(overrides, stream) {
         return MenuOutcome::Overridden;
     }
     if first.reference == Some(stream) {
@@ -996,7 +1218,7 @@ fn kinds_of(
 }
 
 /// The track a simpler copy was made from: the nearest earlier sound track of the same language that is no copy itself
-/// (KP1-R5); None without one.
+/// (KP1-R5); None without one. The codes are compared as `norm_lang` gives them, since a copy has its track's own code.
 fn copied_from(title: &Title, stream: &Stream) -> Option<u32> {
     let language = norm_lang(stream.language.as_deref());
     title
@@ -1115,14 +1337,53 @@ fn in_own_language(track: &AudioTrack, work: &Wanted) -> bool {
     track.group == if english_work { LangGroup::English } else { LangGroup::Original }
 }
 
-/// The programme reference (8.6 "Content"; the what-to-keep design, part 9.2): the first track of the rule's order in
-/// the work's own language, else the first one in a chosen language; None when neither is kept.
+/// The programme reference of an arrangement, the decision's in the rules from before the choices (8.6 "Content";
+/// KP1-R3): the first track of the rule's order in the work's own language, else the first one in a chosen language;
+/// None when neither is kept.
 fn reference_of(ordered: &[AudioTrack], work: &Wanted, languages: &TitleLanguages<'_>) -> Option<u32> {
     ordered
         .iter()
         .find(|track| in_own_language(track, work))
         .or_else(|| ordered.iter().find(|track| languages.place(track).is_some()))
         .map(|track| track.stream)
+}
+
+/// The track that others are measured against (the what-to-keep design, part 9.2): the first of the rule's order in the
+/// work's own language, whether that language is kept or not, else the first one in a chosen language; None without
+/// either, so never a track without a language. It ranks the tracks that the disc's flags, TheDiscDB and the user do
+/// not mark, that are no simpler copy and that the user did not drop, and those the user said "keep" to. It reads
+/// neither the checksums nor the verdicts nor the menu, so it gives the same track before and after the measuring; it
+/// reads ffprobe's profiles, as the ranking does, which are there before anything is measured.
+/// `AudioDecision.reference` is this value but for `Answers::before_choices` (`reference_of`).
+pub fn reference(title: &Title, work: &Wanted, facts: &AudioFacts<'_>, answers: &Answers) -> Option<u32> {
+    reference_without(title, work, facts, answers, &[])
+}
+
+/// `reference` as if the title had no streams `without`. MR-4 compares its value without and with the menu's
+/// candidates.
+fn reference_without(
+    title: &Title,
+    work: &Wanted,
+    facts: &AudioFacts<'_>,
+    answers: &Answers,
+    without: &[u32],
+) -> Option<u32> {
+    let audio = title.streams_of(StreamKind::Audio);
+    let languages = TitleLanguages::of(&audio, work, answers);
+    let (_, described) = descriptions(title, facts.discdb);
+    let overrides = overrides_of(title, facts);
+    let ranks = |stream: &Stream| {
+        let action = overrides.get(&stream.number);
+        !without.contains(&stream.number)
+            && !matches!(action, Some((AudioOverride::Drop, _)))
+            && kinds_of(stream, &described, action).is_empty()
+    };
+    let tracks = audio.iter().filter(|stream| ranks(stream)).map(|stream| track_of(stream, work, facts, &languages));
+    // The own language is ranked by itself: one that is not kept has no place of its own in the order.
+    let (own, others): (Vec<AudioTrack>, Vec<AudioTrack>) = tracks.partition(|track| in_own_language(track, work));
+    let chosen: Vec<AudioTrack> = others.into_iter().filter(|track| languages.place(track).is_some()).collect();
+    let first = |tracks| rank_and_order(tracks, &languages, answers.first_track).first().map(|track| track.stream);
+    first(own).or_else(|| first(chosen))
 }
 
 /// 8.10's audio name: the display name of the codec the file holds, the object-based extension, the channel layout
@@ -1167,8 +1428,9 @@ fn language_word(track: &AudioTrack) -> &str {
 
 /// Step 6's notes and D9's note on the final order, in the spec's bullet order. The tracks of one language are compared
 /// with each other (`Languages::place`; those without a kept language as one), not those of one `LangGroup`, since two
-/// languages can both be `Other`.
-fn notes_of(kept: &[AudioTrack], languages: &TitleLanguages<'_>) -> Vec<Noted> {
+/// languages can both be `Other`. English is missed only where it is a chosen language, as it always was before the
+/// choices, and a `suspected` stream does not count there (KP1-E9).
+fn notes_of(kept: &[AudioTrack], languages: &TitleLanguages<'_>, suspected: &BTreeSet<u32>) -> Vec<Noted> {
     let mut notes = Vec::new();
     for track in kept {
         if !track.codec.lossless && track.channels <= 2 && !track.first_of_language {
@@ -1212,9 +1474,8 @@ fn notes_of(kept: &[AudioTrack], languages: &TitleLanguages<'_>) -> Vec<Noted> {
             });
         }
     }
-    let english = kept.iter().any(|track| track.group == LangGroup::English);
-    let original = kept.iter().any(|track| track.group == LangGroup::Original);
-    if !english && original {
+    let has = |group| kept.iter().any(|track| track.group == group && !suspected.contains(&track.stream));
+    if languages.kept.contains("eng") && !has(LangGroup::English) && has(LangGroup::Original) {
         notes.push(Noted {
             note: Note::NoEnglishAudio,
             stream: None,
@@ -1243,8 +1504,9 @@ fn notes_of(kept: &[AudioTrack], languages: &TitleLanguages<'_>) -> Vec<Noted> {
     notes
 }
 
-/// Step 6's gaps, judged on the kept tracks: original_language_missing when the original language is wanted and no
-/// kept track is in it; no_wanted_audio when nothing is kept.
+/// Step 6's gaps in the rules from before the choices, judged on the kept tracks: original_language_missing when the
+/// original language is wanted and no kept track is in it; no_wanted_audio when nothing is kept. `chosen_gaps` is the
+/// one for chosen answers.
 fn gaps(kept: &[AudioTrack], wanted: &Wanted) -> Vec<ReviewReason> {
     let mut reviews = Vec::new();
     if !wanted.original_is_english && !kept.iter().any(|track| track.group == LangGroup::Original) {
@@ -1263,14 +1525,31 @@ fn push_note(notes: &mut Vec<Noted>, note: Note, stream: u32, detail: String) {
     }
 }
 
-/// Spec 8.6 "Content" with RP7's mapping. Nothing without a measured reference. Nothing when the decision has no
-/// reference (no track in the film's own or a chosen language: nothing to judge, spec 8.6 Content). Verdicts measured
-/// against another stream than the decision's `reference` are not applied and raise audio_reference_unclear (spec 15).
-/// When D21's veto holds the rule confirms no commentary on the title: audio_reference_unclear and nothing else.
-/// Otherwise, for the kept streams in a language (every group but NoLanguage, whose streams are not judged, spec 8.6
-/// Content): reference-unclear raises audio_reference_unclear; commentary and commentary-cross-language raise
-/// commentary_detected and drop nothing (D15); ad-pattern and note-ad note possible_audio_description; note-commentary
-/// notes possible_commentary; duplicate, keep and not-judged add nothing (D13's drop is by MD5).
+/// The note that a verdict puts on its stream: ad-pattern and note-ad possible_audio_description, note-commentary
+/// possible_commentary, and so do commentary and commentary-cross-language where nothing is asked about them (the
+/// what-to-keep design, part 9.3); None for the others.
+fn verdict_note(stream: u32, verdict: Verdict) -> Option<(Note, String)> {
+    let (note, found) = match verdict {
+        Verdict::Commentary | Verdict::CommentaryCrossLanguage => {
+            (Note::PossibleCommentary, "found the commentary pattern")
+        }
+        Verdict::AdPattern => (Note::PossibleAudioDescription, "found the audio-description pattern"),
+        Verdict::NoteAd => (Note::PossibleAudioDescription, "notes a possible audio description"),
+        Verdict::NoteCommentary => (Note::PossibleCommentary, "notes a possible commentary"),
+        Verdict::Duplicate | Verdict::ReferenceUnclear | Verdict::Keep | Verdict::NotJudged => return None,
+    };
+    Some((note, format!("the content rule {found} on stream {stream} ({})", verdict.as_str())))
+}
+
+/// Spec 8.6 "Content" with RP7's mapping, in the rules from before the choices. Nothing without a measured reference.
+/// Nothing when the decision has no reference (no track in the film's own or a chosen language: nothing to judge, spec
+/// 8.6 Content). Verdicts measured against another stream than the decision's `reference` are not applied and raise
+/// audio_reference_unclear (spec 15). When D21's veto holds the rule confirms no commentary on the title:
+/// audio_reference_unclear and nothing else. Otherwise, for the kept streams in a language (every group but NoLanguage,
+/// whose streams are not judged, spec 8.6 Content): reference-unclear raises audio_reference_unclear; commentary and
+/// commentary-cross-language raise commentary_detected and drop nothing (D15); ad-pattern and note-ad note
+/// possible_audio_description; note-commentary notes possible_commentary; duplicate, keep and not-judged add nothing
+/// (D13's drop is by MD5).
 fn apply_verdicts(
     facts: &AudioFacts<'_>,
     reference: Option<u32>,
@@ -1295,25 +1574,11 @@ fn apply_verdicts(
         match verdict {
             Verdict::ReferenceUnclear => reviews.push(ReviewReason::AudioReferenceUnclear),
             Verdict::Commentary | Verdict::CommentaryCrossLanguage => reviews.push(ReviewReason::CommentaryDetected),
-            Verdict::AdPattern => push_note(
-                notes,
-                Note::PossibleAudioDescription,
-                stream,
-                format!("the content rule found the audio-description pattern on stream {stream} (ad-pattern)"),
-            ),
-            Verdict::NoteAd => push_note(
-                notes,
-                Note::PossibleAudioDescription,
-                stream,
-                format!("the content rule notes a possible audio description on stream {stream} (note-ad)"),
-            ),
-            Verdict::NoteCommentary => push_note(
-                notes,
-                Note::PossibleCommentary,
-                stream,
-                format!("the content rule notes a possible commentary on stream {stream} (note-commentary)"),
-            ),
-            Verdict::Duplicate | Verdict::Keep | Verdict::NotJudged => {}
+            _ => {
+                if let Some((note, detail)) = verdict_note(stream, verdict) {
+                    push_note(notes, note, stream, detail);
+                }
+            }
         }
     }
 }
@@ -1343,6 +1608,11 @@ fn overrides_of(title: &Title, facts: &AudioFacts<'_>) -> BTreeMap<u32, (AudioOv
         }
     }
     overrides
+}
+
+/// Whether the user said "keep" to this stream, in this job's review or for an earlier rip.
+fn user_kept(overrides: &BTreeMap<u32, (AudioOverride, Source)>, stream: u32) -> bool {
+    matches!(overrides.get(&stream), Some((AudioOverride::Keep { .. }, _)))
 }
 
 /// Step 1's outcome with the override: a Keep keeps the stream whatever step 1 says; otherwise step 1's reason stands;
