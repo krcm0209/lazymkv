@@ -3,11 +3,11 @@
 //! (PR-R2), and what it finds costs the part it stands in.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use super::look::{look, private_values, Private};
+use super::look::{look, look_plain, private_values, Found, Private};
 use super::text::{plain_name, write};
 use super::values::{clean, clean_lines, table, Shared};
 use super::{lines, Cuts, Form, Report, Section};
@@ -53,7 +53,7 @@ pub enum Cleaner {
     /// The hashes of the audio streams (`lines::streamhash`).
     StreamHash,
     /// The same from the folder of an audio level pass. It goes in as the title's own `streamhash.txt` when that is
-    /// missing.
+    /// missing or cannot be read.
     LevelStreamHash,
     /// The last lines of a remux, only when it failed (`lines::last_lines`).
     FailedRemux,
@@ -84,6 +84,14 @@ const MEASURED: &str = "measurements of the sound, and earlier attempts";
 const MENU: &str = "the map of the disc's menu, and what an agent program wrote";
 const HALF_WRITTEN: &str = "half-written files";
 const GOOD_REMUX: &str = "the output of a remux that did not fail";
+
+const NOT_READ: &str = "it could not be read";
+const NOT_UTF8: &str = "it is not UTF-8 text";
+const NOT_JSON: &str = "it is not whole JSON";
+const ODD: &str = "it does not hold what lazymkv writes there";
+const NO_NAME: &str = "it gives no name of the disc that may go in";
+const NO_VERSION: &str = "it gives no version that lazymkv can read";
+const COPY_IS_HERE: &str = " A copy of what it held is in its place.";
 
 /// The row of the exit files. Such a file goes in only beside the output of a call that another row names whole.
 const EXIT: &str = "*.exit.json";
@@ -220,8 +228,9 @@ fn part_fits(pattern: &str, part: &str) -> bool {
 pub struct Made {
     /// The report.
     pub report: Report,
-    /// The disc's name as the report shows it: its label, else its public name, else MakeMKV's name for it (PR-R3).
-    pub disc_name: Option<String>,
+    /// Each name of the disc that stands in the report (PR-R3), once: its label first, then MakeMKV's names for it, its
+    /// public name, what lazymkv made of these, and TheDiscDB's names. The command shows them all to the person.
+    pub disc_names: Vec<String>,
     /// What cleaning took out of the parts that went in.
     pub cuts: Cuts,
     /// A sentence for each part that was left out because something was wrong with it. None of them holds the value
@@ -266,17 +275,19 @@ pub fn full_report(files: &JobFiles, pc: &ThisPc, version: &str) -> Result<Made,
                 continue;
             }
         };
-        if let Some(found) = look(&part, &private) {
-            left_out.push(format!("A part was left out: its name held {found}."));
+        if let Some(found) = look_plain(&part, &private) {
+            left_out.push(held_in_name(found));
             continue;
         }
         let mut taken = Cuts::default();
         let text = match job[name] {
             Some(bytes) => cleaned(cleaner, bytes, &mut shared, &mut taken),
-            None => Err("it could not be read"),
+            None => Err(NOT_READ),
         };
+        // JSON and MakeMKV's output write a `\` as two.
+        let look = if matches!(cleaner, Values(_) | ValueLines(_) | MakeMkv) { look } else { look_plain };
         let text = text.map_err(str::to_string).and_then(|text| match look(&text, &private) {
-            Some(found) => Err(format!("after cleaning it still held {found}")),
+            Some(found) => Err(still_held(found)),
             None => Ok(text),
         });
         match text {
@@ -287,25 +298,48 @@ pub fn full_report(files: &JobFiles, pc: &ThisPc, version: &str) -> Result<Made,
                 if cleaner == MakeMkv && job[name].is_some_and(|bytes| std::str::from_utf8(bytes).is_err()) {
                     not_utf8.push(part.clone());
                 }
+                if cleaner == LevelStreamHash {
+                    // The title's own file was there, and something was wrong with it.
+                    let own = |line: &&mut String| line.starts_with(&format!("{part} was left out: "));
+                    if let Some(line) = left_out.iter_mut().find(own) {
+                        line.push_str(COPY_IS_HERE);
+                    }
+                }
                 sections.push(Section { name: part, text });
             }
-            Err(fault) => left_out.push(format!("{part} was left out: {fault}.")),
+            Err(fault) => left_out.push(left_out_line(&part, &fault)),
         }
     }
 
     let intro = introduction(version, cuts, &not_utf8, &left_out, &stay_out, &missing(&job, &sections));
-    let disc_name = disc_name(&sections);
+    let disc_names = disc_names(&sections);
+    let in_intro = look_plain(&intro, &private);
     let report = Report { form: Form::Full, intro, sections };
-    match look(&write(&report), &private) {
+    match in_intro.or_else(|| look(&write(&report), &private)) {
         Some(found) => Err(format!(
             "No report was made: after cleaning, its text still held {found}. This is a fault in lazymkv."
         )),
-        None => Ok(Made { report, disc_name, cuts, left_out }),
+        None => Ok(Made { report, disc_names, cuts, left_out }),
     }
 }
 
+/// What is wrong with a part in which the last look found something.
+fn still_held(found: Found) -> String {
+    format!("after cleaning it still held {found}")
+}
+
+/// The sentence for a part that was left out.
+fn left_out_line(part: &str, fault: &str) -> String {
+    format!("{part} was left out: {fault}.")
+}
+
+/// The sentence for a part whose name cannot be given.
+fn held_in_name(found: Found) -> String {
+    format!("A part was left out: its name held {found}.")
+}
+
 /// The name of a file's part in the report, or what the file is when it stays out: a remux that did not fail, or the
-/// hashes of a level folder when the title has its own already.
+/// hashes of a level folder when the title's own are in the report already.
 fn part_name(
     cleaner: Cleaner,
     name: &str,
@@ -318,8 +352,8 @@ fn part_name(
         LevelStreamHash => {
             let title = name.split('/').next().unwrap_or_default();
             let part = format!("{title}/streamhash.txt");
-            let is_there = job.contains_key(part.as_str()) || sections.iter().any(|section| section.name == part);
-            if is_there { Err(MEASURED) } else { Ok(part) }
+            // The row of the title's own file comes first, so that file is here unless something was wrong with it.
+            if sections.iter().any(|section| section.name == part) { Err(MEASURED) } else { Ok(part) }
         }
         FailedRemux => {
             let exit = job.get(format!("{name}{}", &EXIT[1..]).as_str()).copied().flatten().and_then(json);
@@ -333,12 +367,10 @@ fn part_name(
 
 /// A file's text as it goes into the report, or what is wrong with the file.
 fn cleaned(cleaner: Cleaner, bytes: &[u8], shared: &mut Shared, cuts: &mut Cuts) -> Result<String, &'static str> {
-    const NOT_JSON: &str = "it is not whole JSON";
-    const ODD: &str = "it does not hold what lazymkv writes there";
     let text = String::from_utf8_lossy(bytes);
     // `from_utf8_lossy` gives an owned text only when it had to replace something.
     if matches!(text, Cow::Owned(_)) && cleaner != MakeMkv {
-        return Err("it is not UTF-8 text");
+        return Err(NOT_UTF8);
     }
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text).replace("\r\n", "\n").replace('\r', "\n");
     match cleaner {
@@ -354,10 +386,10 @@ fn cleaned(cleaner: Cleaner, bytes: &[u8], shared: &mut Shared, cuts: &mut Cuts)
             if lines.is_empty() && !text.trim().is_empty() { Err(NOT_JSON) } else { Ok(lines) }
         }
         MakeMkv => Ok(lines::makemkv(&text, cuts)),
-        Bdmt => lines::bdmt(&text).ok_or("it gives no name of the disc that may go in"),
+        Bdmt => lines::bdmt(&text).ok_or(NO_NAME),
         Version => match lines::version(&text) {
             Some(version) => Ok(version + "\n"),
-            None => Err("it gives no version that lazymkv can read"),
+            None => Err(NO_VERSION),
         },
         LookupStatus => Ok(lines::lookup_status(&text)),
         Packets => lines::packets(&text).ok_or(ODD),
@@ -397,22 +429,36 @@ fn json(bytes: &[u8]) -> Option<Value> {
     serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)).ok()
 }
 
-/// The disc's name as the parts of a report show it (PR-R3).
-fn disc_name(sections: &[Section]) -> Option<String> {
-    let text = |name: &str| sections.iter().find(|section| section.name == name).map(|section| section.text.as_str());
-    let label = || Some(json(text("meta.json")?.as_bytes())?["volume_label"].as_str()?.to_string());
-    let public = || {
-        let mut names = sections.iter().filter(|section| section.name.starts_with("nav/"));
-        names.find_map(|section| crate::disc::bdmt_name(&section.text))
+/// The names of the disc that the parts of a report show as its own (PR-R3), each once. What cleaning cut is no name.
+fn disc_names(sections: &[Section]) -> Vec<String> {
+    let value = |name: &str| {
+        let section = sections.iter().find(|section| section.name == name);
+        section.and_then(|section| json(section.text.as_bytes())).unwrap_or_default()
     };
-    let makemkvs = || {
-        let scan = ["scan.txt", "copy-scan.txt"].iter().find_map(|name| text(name))?;
-        let value = scan.lines().find_map(|line| line.strip_prefix("CINFO:2,0,"))?;
+    let at = |value: &Value, path: &str| value.pointer(path).and_then(Value::as_str).map(str::to_string);
+
+    let mut names: Vec<String> = at(&value("meta.json"), "/volume_label").into_iter().collect();
+    // MakeMKV gives the disc's label (32), its name (2) and its line in the tree of titles (30).
+    let outputs = sections.iter().filter(|section| ruling(&section.name) == Some(&In(MakeMkv)));
+    let output: Vec<&str> = outputs.flat_map(|section| section.text.lines()).collect();
+    for head in ["CINFO:32,0,", "CINFO:2,0,", "CINFO:30,0,"] {
         // A quoted text of MakeMKV reads as one of JSON: only `"` and `\` are escaped.
-        serde_json::from_str::<String>(value).ok()
-    };
-    let named = |name: &String| !name.trim().is_empty();
-    label().filter(named).or_else(|| public().filter(named)).or_else(|| makemkvs().filter(named))
+        let texts = output.iter().filter_map(|line| line.strip_prefix(head));
+        names.extend(texts.filter_map(|text| serde_json::from_str::<String>(text).ok()));
+    }
+    let nav = sections.iter().filter(|section| section.name.starts_with("nav/"));
+    names.extend(nav.filter_map(|section| crate::disc::bdmt_name(&section.text)));
+    let read = &value("engine/state.json")["plan"]["evidence"]["name"];
+    names.extend(["/raw", "/cleaned", "/tagged"].iter().filter_map(|path| at(read, path)));
+    for answer in ["thediscdb-hash.json", "thediscdb-discid.json"].map(value) {
+        for record in answer.as_array().map_or(std::slice::from_ref(&answer), Vec::as_slice) {
+            let paths = ["/media/title", "/media/full_title", "/disc/name"];
+            names.extend(paths.iter().filter_map(|path| at(record, path)));
+        }
+    }
+    let mut seen = BTreeSet::new();
+    names.retain(|name| !name.trim().is_empty() && !name.contains(lines::CUT) && seen.insert(name.clone()));
+    names
 }
 
 // ---------------------------------------------------------------------- the introduction
@@ -565,7 +611,7 @@ fn introduction(
         lines.extend(left_out.iter().map(|line| format!("- {line}")));
     }
     if !stay_out.kinds.is_empty() || stay_out.unknown > 0 {
-        lines.extend([String::new(), "These files of the job never go into a report:".to_string()]);
+        lines.extend([String::new(), "These files of the job stay out:".to_string()]);
         for (kind, count) in &stay_out.kinds {
             lines.push(format!("- {}: {kind}", counted(*count, "file", "files")));
         }
@@ -590,7 +636,7 @@ mod tests {
 
     use super::*;
     use crate::disc::disc;
-    use crate::report::look::OWN_WORDS;
+    use crate::report::look::{Found, OWN_WORDS};
     use crate::report::{read, values};
     use crate::robot::parse;
 
@@ -834,7 +880,7 @@ mod tests {
         let made = made(&files, &pc("Zqperson"));
         assert_eq!(names(&made), ["engine/settings.json", "engine/state.json", "engine/transitions.jsonl"]);
         assert_eq!(made.left_out, Vec::<String>::new());
-        assert_eq!(made.disc_name, None);
+        assert_eq!(made.disc_names, Vec::<String>::new());
         assert!(made.report.intro.contains("no scan, no plan and no rip"), "{}", made.report.intro);
         assert!(section(&made, "engine/state.json").contains("\"updated_unix\": 60"));
         assert!(section(&made, "engine/transitions.jsonl").starts_with(r#"{"time_unix":1,"#));
@@ -910,7 +956,7 @@ mod tests {
         assert_eq!(made.left_out, Vec::<String>::new());
         let read = disc(&parse(&String::from_utf8_lossy(&bytes)));
         assert_eq!(read.as_ref().unwrap().name.as_deref(), Some("Synthetic Movie Caf\u{fffd}"));
-        assert_eq!(made.disc_name.as_deref(), Some("Synthetic Movie Caf\u{fffd}"));
+        assert_eq!(made.disc_names, ["SYNTHETIC_MOVIE", "Synthetic Movie Caf\u{fffd}", "Synthetic Movie"]);
         for name in outputs {
             assert_eq!(disc(&parse(section(&made, name))), read, "{name}");
             let line = format!("- {name} was not UTF-8 text: some of its letters were replaced.\n");
@@ -1009,6 +1055,22 @@ mod tests {
     }
 
     #[test]
+    fn a_level_folders_hashes_stand_in_for_a_file_that_cannot_be_read() {
+        let level = format!("1,a,MD5={}\n", "b".repeat(32));
+        let own = "t00-00800/streamhash.txt";
+        let mut unreadable = ripped(&[("t00-00800/audio-levels-20ms-1-2/streamhash.txt", &level)]);
+        let mut not_utf8 = unreadable.clone();
+        unreadable.unreadable.push(own.to_string());
+        not_utf8.files.push((own.to_string(), vec![0xff]));
+        for (files, fault) in [(unreadable, "it could not be read"), (not_utf8, "it is not UTF-8 text")] {
+            let made = made(&files, &ThisPc::default());
+            assert_eq!(section(&made, own), level);
+            let line = format!("{own} was left out: {fault}. A copy of what it held is in its place.");
+            assert_eq!(made.left_out, [line]);
+        }
+    }
+
+    #[test]
     fn packets_are_a_text_of_numbers() {
         let json = r#"{ "packets": [{ "pts_time": "1.5", "duration_time": "2.0", "size": "300", "zq": "Zq" }] }"#;
         let made = made(&ripped(&[("t00-00800/subs/sub-1.packets.json", json)]), &ThisPc::default());
@@ -1047,7 +1109,7 @@ mod tests {
 
     #[test]
     fn a_hit_in_the_introduction_is_an_error() {
-        for version in ["0.1.0 of Zqperson", "C:\\Zqfolder\\x"] {
+        for version in ["0.1.0 of Zqperson", "C:\\Zqfolder\\x", "0.1.0 Zqshare\\films"] {
             let error = full_report(&ripped(&[]), &pc("Zqperson"), version).unwrap_err();
             assert!(!error.contains("Zq"), "{error}");
             assert!(error.contains("the name of a Windows user") || error.contains("a path"), "{error}");
@@ -1064,7 +1126,75 @@ mod tests {
         let made = made(&files, &pc("John"));
         assert_eq!(made.left_out, Vec::<String>::new());
         assert!(section(&made, "scan.txt").contains("JOHN_WICK_UHD"));
-        assert_eq!(made.disc_name.as_deref(), Some("JOHN_WICK_UHD"));
+        assert_eq!(made.disc_names[0], "JOHN_WICK_UHD");
+    }
+
+    /// Every kind of file, with a disc, a track and a title of TMDb that hold the name of the user.
+    #[test]
+    fn a_user_called_john_loses_no_part_of_a_whole_job() {
+        let mut files = planted();
+        for (_, bytes) in &mut files.files {
+            if let Ok(text) = std::str::from_utf8(bytes) {
+                let text = text.replace("ZQ_FILM", "JOHN_WICK").replace("ZQ FILM", "JOHN WICK");
+                let text = text.replace("Zq Film", "John Wick").replace("Zqtmdb Title", "John Wick");
+                *bytes = text.replace("Zq's Surround", "John's Surround").into_bytes();
+            }
+        }
+        let dir = corpus().join("thediscdb-api");
+        let paths = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path());
+        let answers = paths.map(|path| std::fs::read_to_string(path).unwrap());
+        let of_john: Vec<String> = answers.filter(|text| text.contains("John Wick")).collect();
+        assert!(of_john.len() > 1);
+        for answer in of_john {
+            let is_list = answer.trim_start().starts_with('[');
+            let name = if is_list { "thediscdb-discid.json" } else { "thediscdb-hash.json" };
+            files.files.retain(|(file, _)| file != name);
+            files.files.push(file(name, &answer));
+        }
+        let queries = r#"{ "queries": ["JOHN WICK", "John Wick", "john wick 4k"], "results": [] }"#;
+        files.files.retain(|(file, _)| file != "tmdb-search.json");
+        files.files.push(file("tmdb-search.json", queries));
+        let mut pc = planted_pc();
+        pc.user_names.push("John".to_string());
+        let made = made(&files, &pc);
+        assert_eq!(made.left_out, Vec::<String>::new());
+        let text = write(&made.report);
+        for name in ["\"JOHN WICK\"", "\"John Wick\"", "\"john wick 4k\"", "John's Surround", "<di:name>John Wick</"] {
+            assert!(text.contains(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_disc_called_hack_sign_keeps_its_parts() {
+        let state = r#"{ "created_unix": 1800000000, "plan": { "evidence": { "name": { "raw": ".hack//SIGN" } } } }"#;
+        let files = [
+            ("scan.txt", "CINFO:2,0,\".hack//SIGN\"\n"),
+            ("nav/BDMV/META/DL/bdmt_eng.xml", "<di:name>.hack//SIGN</di:name>"),
+            ("state.json", state),
+        ];
+        let made = made(&job(&files), &pc("Zqperson"));
+        assert_eq!(made.left_out, Vec::<String>::new());
+        for name in ["scan.txt", "nav/BDMV/META/DL/bdmt_eng.xml", "engine/state.json"] {
+            assert!(section(&made, name).contains(".hack//SIGN"), "{name}");
+        }
+        assert_eq!(made.disc_names, [".hack//SIGN"]);
+    }
+
+    #[test]
+    fn an_episode_of_ordinary_words_costs_nothing() {
+        let plain = made(&planted(), &planted_pc());
+        let episodes = ["The Number", "The File", "The Reference", "Time of Day", "What Is Missing"];
+        let episodes = [&episodes[..], &["Zqtitle of the File"]].concat();
+        let episodes: Vec<Value> = episodes.iter().map(|name| serde_json::json!({ "name": name })).collect();
+        let record = serde_json::json!({ "seasons": [{ "episodes": episodes }] }).to_string();
+        let mut files = planted();
+        files.files.push(file("tmdb-record.json", &record));
+        let private = private_values(&files, &planted_pc());
+        let made = made(&files, &planted_pc());
+        assert_eq!(made.left_out, Vec::<String>::new());
+        assert_eq!(names(&made), names(&plain));
+        assert_eq!(section(&made, "t00-00800/decide.json"), section(&plain, "t00-00800/decide.json"));
+        assert_eq!(look("in Zqtitle of the File", &private), Some(Found::TmdbText));
     }
 
     #[test]
@@ -1081,16 +1211,35 @@ mod tests {
     // ------------------------------------------------------------------ what the report says
 
     #[test]
-    fn the_name_of_the_disc_is_the_one_in_the_report() {
-        let bdmt = "<di:name>Zq &amp; Film</di:name>";
-        let label = ("meta.json", r#"{ "volume_label": "ZQ_FILM" }"#);
-        let public = ("nav/BDMV/META/DL/bdmt_eng.xml", bdmt);
-        let scan = "CINFO:2,0,\"Zq \\\"Film\\\"\"\n";
-        let name = |files: &[(&str, &str)]| made(&job(files), &ThisPc::default()).disc_name;
-        assert_eq!(name(&[label, public, ("scan.txt", scan)]).as_deref(), Some("ZQ_FILM"));
-        assert_eq!(name(&[public, ("scan.txt", scan)]).as_deref(), Some("Zq & Film"));
-        assert_eq!(name(&[("scan.txt", scan)]).as_deref(), Some("Zq \"Film\""));
-        assert_eq!(name(&[("meta.json", r#"{ "volume_label": "" }"#)]), None);
+    fn the_names_of_the_disc_are_all_that_the_report_shows() {
+        let names = |files: &[(&str, &str)]| made(&job(files), &pc("Zqperson")).disc_names;
+        let bdmt = |name: &str| format!("<di:name>{name}</di:name>");
+        let (label, public) = (r#"{ "volume_label": "LOGICAL_VOLUME_ID" }"#, bdmt("Zq's Wedding"));
+        let two = [("meta.json", label), ("nav/BDMV/META/DL/bdmt_eng.xml", public.as_str())];
+        assert_eq!(names(&two), ["LOGICAL_VOLUME_ID", "Zq's Wedding"]);
+
+        let (scan, copy) = ("CINFO:2,0,\"Zq \\\"Film\\\"\"\nCINFO:32,0,\"ZQ_FILM\"\n", "CINFO:2,0,\"Zq on 2\"\n");
+        let state = r#"{ "plan": { "evidence": { "name": { "raw": "ZQ_FILM", "cleaned": "ZQ FILM" } } } }"#;
+        let record = r#"{ "media": { "title": "Zq Film", "full_title": "Zq One" }, "disc": { "name": "Zq 4K" } }"#;
+        let (german, list) = (bdmt("Zq &amp; Film"), format!("[{record}]"));
+        let all = [
+            ("meta.json", r#"{ "volume_label": "ZQ_FILM" }"#),
+            ("nav/BDMV/META/DL/bdmt_deu.xml", german.as_str()),
+            ("scan.txt", scan),
+            ("t00-00800/rip.txt", copy),
+            ("state.json", state),
+            ("thediscdb-hash.json", record),
+            ("thediscdb-discid.json", list.as_str()),
+        ];
+        let rest = ["Zq \"Film\"", "Zq on 2", "Zq & Film", "ZQ FILM", "Zq Film", "Zq One", "Zq 4K"];
+        assert_eq!(names(&all), [&["ZQ_FILM"], &rest[..]].concat());
+        // Without the label's own file, MakeMKV's line for it comes first.
+        assert_eq!(names(&[("scan.txt", scan)]), ["ZQ_FILM", "Zq \"Film\""]);
+
+        // What is cut, empty, or in a part that is left out is not in the report.
+        assert_eq!(names(&[("scan.txt", "CINFO:2,0,\"C:\\\\Zq\"\nCINFO:32,0,\"\"\n")]), Vec::<String>::new());
+        let hit = r#"{ "volume_label": "ZQ_FILM", "format": "Zqperson" }"#;
+        assert_eq!(names(&[("meta.json", hit)]), Vec::<String>::new());
     }
 
     #[test]
@@ -1210,9 +1359,8 @@ mod tests {
         let lower = text.to_lowercase();
         for value in [
             "zqpers", "zqjos", "zqlogged", "zqbox", "zqnas", "zqstage", "zqserial", "zqdrive", "zqdisk", "zqbuild",
-            "zqname",
-            "zqmail", "zqtmdb", "zqpremier", "zqline", "zq's own cut", "zqprogram", "zq.example", "1913", "2026-",
-            "1792", "qz", "192.168", ":\\", "\\\\", "/volumes", "/home", "t-zq", "ab12",
+            "zqname", "zqmail", "zqtmdb", "zqpremier", "zqline", "zq's own cut", "zqprogram", "zq.example", "1913",
+            "2026-", "1792", "qz", "192.168", ":\\", "\\\\", "/volumes", "/home", "t-zq", "ab12",
         ] {
             assert!(!lower.contains(value), "{value} is in the report:\n{text}");
         }
@@ -1358,6 +1506,50 @@ mod tests {
             }
         }
         assert!(count > 25, "{count}");
+    }
+
+    /// No title of TMDb can hit a sentence of the introduction, since the look searches no title that has only such
+    /// words. The names of the parts are the files' own, so one stands for all here.
+    #[test]
+    fn every_word_of_the_introduction_is_an_own_word() {
+        let mut texts = Vec::new();
+        let mut left_out: Vec<String> = [NOT_READ, NOT_UTF8, NOT_JSON, ODD, NO_NAME, NO_VERSION]
+            .map(|fault| left_out_line("scan.txt", fault))
+            .to_vec();
+        for found in [
+            Found::UserName, Found::ComputerName, Found::Folder, Found::Path, Found::Key, Found::Address,
+            Found::TmdbText,
+        ] {
+            left_out.push(left_out_line("scan.txt", &still_held(found)));
+            left_out.push(held_in_name(found));
+        }
+        left_out.push(format!("{}{COPY_IS_HERE}", left_out[0]));
+        let kinds: Vec<&'static str> = RULINGS
+            .iter()
+            .filter_map(|(_, ruling)| if let Ruling::Out(kind) = ruling { Some(*kind) } else { None })
+            .chain([GOOD_REMUX])
+            .collect();
+        for count in [0, 1, 2] {
+            let cuts = Cuts { paths: count, names: count, unknown: count };
+            let kinds = kinds.iter().map(|kind| (*kind, count as usize)).collect();
+            let stay_out = StayOut { unknown: count as usize, kinds };
+            texts.push(introduction("0.1.0", cuts, &["scan.txt".to_string()], &left_out, &stay_out, &[]));
+        }
+        let state = |name: &str| format!(r#"{{ "state": {{ "state": "{name}" }} }}"#);
+        for name in REACHED.map(|(name, _)| name).into_iter().chain(["Detected"]) {
+            let state = state(name);
+            let files = [("state.json", state.as_bytes())];
+            texts.push(missing(&files.into_iter().map(|(name, bytes)| (name, Some(bytes))).collect(), &[]).join("\n"));
+        }
+        texts.push(missing(&BTreeMap::new(), &[]).join("\n"));
+        let text = texts.join("\n");
+        for part in ["not be read", "nothing says how far", "did not get that far", "By its state", "in its place"] {
+            assert!(text.contains(part), "{part}");
+        }
+        for word in text.to_lowercase().split(|c: char| !c.is_alphanumeric() && c != '_') {
+            let letters = word.chars().filter(|c| c.is_alphabetic()).count();
+            assert!(word.is_ascii() && (letters <= 2 || OWN_WORDS.binary_search(&word).is_ok()), "{word}");
+        }
     }
 
     /// The words of a report that no disc and no person gave: of the introduction, of the names of the parts, of the

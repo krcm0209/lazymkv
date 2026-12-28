@@ -1,7 +1,9 @@
 //! The last look at a finished report (PR-R2). It knows nothing of the tables and the cleaners: it reads the finished
 //! text and searches it for the private values of this PC, for TMDb's texts, and for the shapes of paths, keys and
 //! addresses. It repairs nothing; what it finds costs the part it stands in. So that a mistake of the first net is not
-//! made here too, the search shares no pattern, no list and no helper with `lines`, `values` and `tables`.
+//! made here too, the search shares no pattern, no list and no helper with `lines`, `values` and `tables`. One list is
+//! theirs: `KNOWN_CUTS` of `values`. It serves only to gather the names of cuts that a person typed, for
+//! `Private::for_sentences`; the search never sees them.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -130,20 +132,20 @@ pub(super) const OWN_WORDS: &[&str] = &[
     "changed", "channel", "channels", "chapters", "characters", "check", "checked", "checking", "checkspace",
     "checksum", "chev", "choice", "choices", "cinema", "class", "clean", "cleaned", "cleaning", "clip", "clips",
     "closed", "code", "codec", "collision", "collisions", "colour", "combined", "comes", "command", "commands",
-    "comment", "commentary", "compare", "complete", "completed", "complex", "computer", "concealed", "confidence",
-    "confidences", "confirmed", "confirms", "connection", "container", "contains", "content", "contenthash", "continue",
-    "continuous", "control", "converted", "copied", "copy", "copydisc", "copydone", "copyfailed", "copying",
-    "copyright", "core", "corrections", "correlation", "corrupt", "corrupted", "could", "count", "counts", "cross",
-    "cue", "cues", "currently", "cut", "data", "database", "dataset", "date", "day", "days", "debug", "decide",
-    "decided", "decision", "decisiondone", "decisionfailed", "declared", "decrypt", "decrypted", "decryption",
-    "default", "delete", "deletedscene", "deletejobdata", "deletepartialfile", "derived", "described", "describes",
-    "description", "dest", "detail", "detected", "device", "devices", "dialogue", "did", "different", "digital",
-    "digitally", "direct", "directory", "disabled", "disc", "discard", "discarded", "discdb", "discid", "discs",
-    "display", "displaysize", "disposition", "does", "dolby", "done", "down", "download", "downloading", "downmix",
-    "drive", "driveincapable", "drives", "drop", "dropped", "dropping", "drv", "dts", "dubs", "dump", "duplicate",
-    "duration", "dvd", "eac3", "earlier", "edition", "effects", "eject", "ejected", "ejectfailed", "empty",
-    "emptycopydirectory", "emptytitledirectory", "enabled", "encountered", "encrypted", "encryption", "end", "eng",
-    "engine", "enginerestart", "english", "enough", "enter", "envelope", "episode", "episodes", "equal", "error",
+    "comment", "commentary", "comments", "compare", "complete", "completed", "complex", "computer", "concealed",
+    "confidence", "confidences", "confirmed", "confirms", "connection", "container", "contains", "content",
+    "contenthash", "continue", "continuous", "control", "converted", "copied", "copy", "copydisc", "copydone",
+    "copyfailed", "copying", "copyright", "core", "corrections", "correlation", "corrupt", "corrupted", "could",
+    "count", "counts", "cross", "cue", "cues", "currently", "cut", "data", "database", "dataset", "date", "day", "days",
+    "debug", "decide", "decided", "decision", "decisiondone", "decisionfailed", "declared", "decrypt", "decrypted",
+    "decryption", "default", "delete", "deletedscene", "deletejobdata", "deletepartialfile", "derived", "described",
+    "describes", "description", "dest", "detail", "detected", "device", "devices", "dialogue", "did", "different",
+    "digital", "digitally", "direct", "director", "directory", "disabled", "disc", "discard", "discarded", "discdb",
+    "discid", "discs", "display", "displaysize", "disposition", "does", "dolby", "done", "down", "download",
+    "downloading", "downmix", "drive", "driveincapable", "drives", "drop", "dropped", "dropping", "drv", "dts", "dubs",
+    "dump", "duplicate", "duration", "dvd", "eac3", "earlier", "edition", "effects", "eject", "ejected", "ejectfailed",
+    "empty", "emptycopydirectory", "emptytitledirectory", "enabled", "encountered", "encrypted", "encryption", "end",
+    "eng", "engine", "enginerestart", "english", "enough", "enter", "envelope", "episode", "episodes", "equal", "error",
     "errors", "evaluate", "evaluation", "event", "events", "every", "evidence", "exact", "exe", "existing", "exists",
     "exit", "expected", "experiment", "expired", "express", "extra", "extract", "extractfailed", "extracting",
     "extractsubtitleevidence", "extracttitle", "facts", "fail", "failed", "failure", "fake", "fallback", "false",
@@ -175,41 +177,42 @@ pub(super) const OWN_WORDS: &[&str] = &[
     "order", "original", "other", "out", "outcome", "output", "over", "overlap", "overlapping", "overridden",
     "overrides", "overwrite", "own", "owner", "pack", "packet", "packets", "padding", "pairing", "pairs", "parent",
     "parse", "parsing", "part", "partial", "parts", "patch", "path", "paths", "patient", "pattern", "pcm", "peer",
-    "pending", "period", "pgs", "phrase", "placed", "plain", "plan", "plandone", "planfailed", "planned", "plausible",
-    "playlist", "playlists", "please", "plex", "plus", "point", "position", "posix", "possible", "preceding", "present",
-    "previous", "printed", "private", "probe", "probedone", "probefailed", "problem", "process", "processed",
-    "processing", "profile", "profiles", "program", "programme", "programs", "progress", "progressive", "properties",
-    "protected", "protection", "pts", "public", "purchase", "queries", "question", "rank", "ranked", "rate", "raw",
-    "reached", "read", "readable", "reading", "reads", "real", "reason", "reasons", "recommended", "reconcile",
-    "record", "recordnote", "recovered", "reference", "refinalise", "refreshidentity", "region", "registration",
-    "regular", "related", "release", "remaining", "remembered", "removed", "remux", "remuxdone", "remuxfailed",
-    "remuxing", "replace", "replaced", "replay", "report", "reports", "request", "required", "rescan", "resolution",
-    "restart", "restrictions", "result", "results", "resumed", "retail", "retry", "reverse", "review", "reviewapproved",
-    "reviewdiscarded", "reviewed", "reviews", "revoked", "right", "rip", "ripagain", "ripping", "riptitle",
-    "ripverified", "rivals", "role", "row", "rows", "rule", "run", "runscan", "runtime", "same", "save", "saved",
-    "saving", "says", "scan", "scandone", "scanfailed", "scanned", "scanning", "scrambled", "scsi", "sdh", "search",
-    "season", "second", "secondary", "seconds", "section", "sector", "sectors", "seek", "segment", "segmentmap",
-    "segments", "selection", "send", "sent", "sentences", "serial", "series", "server", "session", "sessions", "set",
-    "setting", "settings", "share", "shareback", "sharelost", "shares", "shareware", "short", "should", "shows", "side",
-    "signature", "silent", "simple", "since", "single", "size", "skew", "skip", "skipped", "slow", "slug", "small",
-    "smi", "software", "some", "something", "sorry", "sound", "source", "sourcefile", "space", "spacefreed", "spaceok",
-    "spaceshort", "speech", "speed", "spoken", "staging", "stalled", "stands", "start", "started", "starttimer",
-    "state", "status", "stay", "stderr", "stdout", "step", "stereo", "stop", "stopped", "stream", "streamhash",
-    "streams", "structure", "sub", "subrip", "subs", "subset", "subtitle", "subtitled", "subtitles", "successful",
-    "successfully", "such", "suggested", "summary", "support", "supported", "surround", "swapped", "sync", "system",
-    "table", "tag", "tagged", "tags", "take", "taken", "tcount", "tenths", "terminate", "text", "than", "that", "the",
-    "theatrical", "thediscdb", "their", "them", "then", "there", "therefore", "these", "they", "this", "tier", "time",
-    "timed", "times", "timestamp", "timing", "title", "titleextracted", "titleripfailed", "titleripped", "titles",
-    "titleverified", "titleverifyfailed", "tmdb", "tmp", "too", "took", "tool", "toolfound", "toolmissing", "tools",
-    "track", "tracks", "trailer", "transcript", "transfer", "transitions", "transport", "tray", "treated", "trial",
-    "true", "truehd", "truncated", "trying", "tsv", "tuning", "turned", "twice", "two", "txt", "type", "typed", "uhd",
-    "unable", "unavailable", "unchecked", "unclear", "uncorrectable", "und", "unit", "unknown", "unlisted", "unlock",
-    "unmatched", "unsupported", "until", "untitled", "upc", "update", "updated", "upgrade", "useful", "user", "users",
-    "using", "utf", "valid", "value", "values", "verdict", "verdicts", "verified", "verify", "verifyfile", "version",
-    "versionmessage", "very", "veto", "video", "vob", "vobsub", "vobus", "volume", "vts", "wait", "waitfordisc",
-    "waiting", "want", "wanted", "warning", "was", "watched", "were", "what", "when", "where", "which", "while",
-    "whole", "why", "will", "win", "window", "windows", "with", "word", "wordlike", "words", "work", "working", "would",
-    "write", "writes", "writing", "written", "wrong", "wrote", "x64", "x86", "xml", "year", "yes", "you", "zero",
+    "pending", "period", "pgs", "phrase", "place", "placed", "plain", "plan", "plandone", "planfailed", "planned",
+    "plausible", "playlist", "playlists", "please", "plex", "plus", "point", "position", "posix", "possible",
+    "preceding", "present", "previous", "printed", "private", "probe", "probedone", "probefailed", "problem", "process",
+    "processed", "processing", "profile", "profiles", "program", "programme", "programs", "progress", "progressive",
+    "properties", "protected", "protection", "pts", "public", "purchase", "queries", "question", "rank", "ranked",
+    "rate", "raw", "reached", "read", "readable", "reading", "reads", "real", "reason", "reasons", "recommended",
+    "reconcile", "record", "recordnote", "recovered", "reference", "refinalise", "refreshidentity", "region",
+    "registration", "regular", "related", "release", "remaining", "remembered", "removed", "remux", "remuxdone",
+    "remuxfailed", "remuxing", "replace", "replaced", "replay", "report", "reports", "request", "required", "rescan",
+    "resolution", "restart", "restrictions", "result", "results", "resumed", "retail", "retry", "reverse", "review",
+    "reviewapproved", "reviewdiscarded", "reviewed", "reviews", "revoked", "right", "rip", "ripagain", "ripping",
+    "riptitle", "ripverified", "rivals", "role", "row", "rows", "rule", "run", "runscan", "runtime", "same", "save",
+    "saved", "saving", "says", "scan", "scandone", "scanfailed", "scanned", "scanning", "scrambled", "scsi", "sdh",
+    "search", "season", "second", "secondary", "seconds", "section", "sector", "sectors", "seek", "segment",
+    "segmentmap", "segments", "selection", "send", "sent", "sentences", "serial", "series", "server", "session",
+    "sessions", "set", "setting", "settings", "share", "shareback", "sharelost", "shares", "shareware", "short",
+    "should", "shows", "side", "signature", "silent", "simple", "since", "single", "size", "skew", "skip", "skipped",
+    "slow", "slug", "small", "smi", "software", "some", "something", "sorry", "sound", "source", "sourcefile", "space",
+    "spacefreed", "spaceok", "spaceshort", "speech", "speed", "spoken", "staging", "stalled", "stands", "start",
+    "started", "starttimer", "state", "status", "stay", "stderr", "stdout", "step", "stereo", "still", "stop",
+    "stopped", "stream", "streamhash", "streams", "structure", "sub", "subrip", "subs", "subset", "subtitle",
+    "subtitled", "subtitles", "successful", "successfully", "such", "suggested", "summary", "support", "supported",
+    "surround", "swapped", "sync", "system", "table", "tag", "tagged", "tags", "take", "taken", "tcount", "tenths",
+    "terminate", "text", "than", "that", "the", "theatrical", "thediscdb", "their", "them", "then", "there",
+    "therefore", "these", "they", "this", "tier", "time", "timed", "times", "timestamp", "timing", "title",
+    "titleextracted", "titleripfailed", "titleripped", "titles", "titleverified", "titleverifyfailed", "tmdb", "tmp",
+    "too", "took", "tool", "toolfound", "toolmissing", "tools", "track", "tracks", "trailer", "transcript", "transfer",
+    "transitions", "transport", "tray", "treated", "trial", "true", "truehd", "truncated", "trying", "tsv", "tuning",
+    "turned", "twice", "two", "txt", "type", "typed", "uhd", "unable", "unavailable", "unchecked", "unclear",
+    "uncorrectable", "und", "unit", "unknown", "unlisted", "unlock", "unmatched", "unsupported", "until", "untitled",
+    "upc", "update", "updated", "upgrade", "useful", "user", "users", "using", "utf", "valid", "value", "values",
+    "verdict", "verdicts", "verified", "verify", "verifyfile", "version", "versionmessage", "very", "veto", "video",
+    "vob", "vobsub", "vobus", "volume", "vts", "wait", "waitfordisc", "waiting", "want", "wanted", "warning", "was",
+    "watched", "were", "what", "when", "where", "which", "while", "whole", "why", "will", "win", "window", "windows",
+    "with", "word", "wordlike", "words", "work", "working", "would", "write", "writes", "writing", "written", "wrong",
+    "wrote", "x64", "x86", "xml", "year", "yes", "you", "zero",
 ];
 
 /// A pattern of this module.
@@ -236,7 +239,8 @@ static PATHS: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
-/// Two slashes with a name after them, and the scheme of an address before them.
+/// Two slashes with a name after them, and the scheme of an address before them. Without a scheme they count only when
+/// no letter or digit stands right before them: a disc can be called `.hack//SIGN`.
 static TWO_SLASHES: LazyLock<Regex> =
     LazyLock::new(|| shape(r#"(?:\b([a-z][a-z0-9+.-]*):)?//[^\s/"'<>\\]"#));
 
@@ -244,8 +248,8 @@ static TWO_SLASHES: LazyLock<Regex> =
 static TWO_PARTS: LazyLock<Regex> =
     LazyLock::new(|| shape(r#"(?:^|[\s"'`(\[{=,;|>])/([^\s/"'<>\\]+)/[^\s/"'<>]"#));
 
-/// A `\` before a letter or a digit, in a text whose escapes are read: a path without its start.
-static BACKSLASH: LazyLock<Regex> = LazyLock::new(|| shape(r"\\\w"));
+/// A `\` before a letter or a digit, in a text without escapes or whose escapes are read: a path without its start.
+static BACKSLASH: LazyLock<Regex> = LazyLock::new(|| shape(r"\\[\w\x{FFFD}]"));
 
 /// MakeMKV's key.
 static MAKEMKV_KEY: LazyLock<Regex> = LazyLock::new(|| shape(r"(?:^|[^\w])[tm]-[a-z0-9_@]{40,}"));
@@ -272,9 +276,12 @@ static HARMLESS: LazyLock<Regex> = LazyLock::new(|| {
 
 /// What of the private values, or of the shapes of paths, keys and addresses, a text still holds; None when it holds
 /// nothing (PR-R2). It reads the text as it stands, and once more with its escapes read (`\\` as `\`, `\"`, `\n` and
-/// `\u00e9`), so a value inside JSON or MakeMKV's output is found too. The disc's own names excuse a name, one of
-/// TMDb's texts and an IPv4 address inside them (PR-R4), and never a path, a key or another address. In a text that was
-/// not UTF-8 a value is found also with U+FFFD in the place of its letters outside ASCII.
+/// `\u00e9`), so a value inside JSON or MakeMKV's output is found too. One of the disc's own names excuses a name, one
+/// of TMDb's texts and an IPv4 address inside it, but only where it is a whole value (PR-R4). It never excuses a path,
+/// a key or another address. In a text that was not UTF-8 a value is found also with U+FFFD in the place of its letters
+/// outside ASCII.
+///
+/// In a text that is neither JSON nor MakeMKV's output a `\` starts no escape: `look_plain` is for those.
 pub fn look(text: &str, private: &Private) -> Option<Found> {
     let plain = found_in(&folded(text), private);
     let escaped = text.contains('\\').then(|| folded(&with_escapes_read(text)));
@@ -283,6 +290,12 @@ pub fn look(text: &str, private: &Private) -> Option<Found> {
         found_in(&text, private).into_iter().chain(rest).min()
     });
     plain.into_iter().chain(read).min()
+}
+
+/// `look` for a text without escapes, where `Zqshare\films` is a path and holds no `\f`.
+pub fn look_plain(text: &str, private: &Private) -> Option<Found> {
+    let path = BACKSLASH.is_match(&folded(text)).then_some(Found::Path);
+    look(text, private).into_iter().chain(path).min()
 }
 
 /// The first kind of `Found` that a folded text holds.
@@ -302,8 +315,13 @@ fn found_in(text: &str, private: &Private) -> Option<Found> {
         found.push(Found::Path);
     }
     for slashes in TWO_SLASHES.captures_iter(text) {
-        let is_web = slashes.get(1).is_some_and(|scheme| matches!(scheme.as_str(), "http" | "https"));
-        found.push(if is_web { Found::Address } else { Found::Path });
+        let start = slashes.get(0).map_or(0, |found| found.start());
+        let ends_a_name = text[..start].ends_with(|c: char| c.is_alphanumeric() || is_combining_mark(c));
+        match slashes.get(1).map(|scheme| scheme.as_str()) {
+            Some("http" | "https") => found.push(Found::Address),
+            None if ends_a_name => {}
+            _ => found.push(Found::Path),
+        }
     }
     if MAKEMKV_KEY.is_match(text) || TOKEN.find_iter(text).any(|token| token.len() >= 40) {
         found.push(Found::Key);
@@ -371,15 +389,22 @@ fn in_path(text: &str, token: usize, start: usize, end: usize) -> bool {
         && !text[..token].ends_with('<')
 }
 
-/// Whether what stands at `start` of a folded text lies inside a whole appearance of one of the disc's own names
-/// (PR-R4). `places` says where the same thing stands in those names.
+/// Whether what stands at `start` of a folded text lies inside one of the disc's own names, and that name is a whole
+/// value there (PR-R4): between two `"`, which can both have a `\` before them, or between `<di:name>` and `</`, as in
+/// a `bdmt` file. So a Danish track's `dan` does not excuse `by Dan` in a sentence. `places` says where the same thing
+/// stands in the disc's names.
 fn is_own(text: &str, start: usize, places: &[Place], private: &Private) -> bool {
     places.iter().any(|&(number, offset)| {
         let name = private.own[number].as_str();
         let Some(from) = start.checked_sub(offset) else { return false };
         let Some(after) = text.get(from..).and_then(|text| text.strip_prefix(name)) else { return false };
-        !(name.starts_with(is_word) && text[..from].ends_with(is_word))
-            && !(name.ends_with(is_word) && after.starts_with(is_word))
+        let before = &text[..from];
+        let in_quotes = if before.ends_with(r#"\""#) {
+            after.starts_with(r#"\""#)
+        } else {
+            before.ends_with('"') && after.starts_with('"')
+        };
+        in_quotes || (before.ends_with("name>") && after.starts_with("</"))
     })
 }
 
@@ -640,7 +665,8 @@ impl Gathered {
         }
     }
 
-    /// TMDb's texts, from its saved answers and from the copies in lazymkv's plan.
+    /// TMDb's texts, from its saved answers and from the copies in lazymkv's plan. The search leaves out the ordinary
+    /// ones (`is_ordinary`).
     fn take_tmdb(&mut self, files: &JobFiles) {
         let mut texts: Vec<String> = Vec::new();
         for (name, bytes) in &files.files {
@@ -655,7 +681,7 @@ impl Gathered {
             for text in [sanitise(&text, true), episode_title(&text), text] {
                 for phrase in spellings(&text) {
                     let phrase = trimmed(&phrase);
-                    if length(phrase) >= TMDB_MIN && !self.own.contains(phrase) && !is_numbered(phrase) {
+                    if length(phrase) >= TMDB_MIN && !is_ordinary(phrase) {
                         self.search(phrase, Found::TmdbText, false);
                     }
                 }
@@ -733,11 +759,15 @@ fn is_all_own(name: &str) -> bool {
     words.all(|word| OWN_WORDS.binary_search(&word).is_ok())
 }
 
-/// Whether one of TMDb's texts, folded, is no more than one of the own words, alone or with a number: `Commentary`, or
-/// the `Episode 3` that TMDb writes for an episode without a name.
-fn is_numbered(text: &str) -> bool {
-    let word = text.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ');
-    OWN_WORDS.binary_search(&word).is_ok()
+/// Whether each word of one of TMDb's texts, folded, is one that lazymkv or MakeMKV writes, a number, or a word with at
+/// most two letters. `The Number`, `Time of Day` and `Episode 3` are such texts. They say nothing, and the fixed texts
+/// of every report would hit them. A short word counts so only in ASCII, since no fixed text has another one: two
+/// letters of Japanese can be a whole name.
+fn is_ordinary(text: &str) -> bool {
+    text.split(|c| !is_word(c)).all(|word| {
+        let is_short = word.is_ascii() && word.chars().filter(|c| c.is_alphabetic()).count() <= 2;
+        is_short || OWN_WORDS.binary_search(&word).is_ok()
+    })
 }
 
 /// The names that Windows' short names can give a user, folded: `ZQPERS~1` for a name that is longer than eight
@@ -867,7 +897,9 @@ fn own_names(files: &JobFiles) -> BTreeSet<String> {
         for name in [short, name] {
             let json = name.replace('\\', r"\\").replace('"', "\\\"");
             let xml = name.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-            own.extend([name, json, xml].map(|name| folded(&name).trim().to_string()));
+            for name in [name, json, xml].map(|name| folded(&name)) {
+                own.extend([name.trim().to_string(), name]);
+            }
         }
     }
     // Of some languages lazymkv writes the other code: `ron` for a track that MakeMKV calls `rum`.
@@ -876,7 +908,7 @@ fn own_names(files: &JobFiles) -> BTreeSet<String> {
             own.insert(other.to_string());
         }
     }
-    own.remove("");
+    own.retain(|name| !name.trim().is_empty());
     own
 }
 
@@ -1132,10 +1164,51 @@ mod tests {
         for text in [scan, answer.as_str(), pretty.as_str(), "<di:name>Talk by \"John\" &amp; Zq</di:name>"] {
             assert_eq!(found_by("john", &files, text), None, "{text}");
         }
-        for text in ["by john", "John Wicked", "a John Wick by John", "John", "john-wick"] {
+        for text in ["by john", "John Wicked", "a John Wick by John", "John", "john-wick", "John Wick", "'John Wick'"] {
             assert_eq!(found_by("john", &files, text), Some(Found::UserName), "{text}");
         }
-        assert_eq!(found_by("john", &files, "D:\\John Wick\\x"), Some(Found::Path));
+        assert_eq!(found_by("john", &files, "D:\\John Wick\\x"), Some(Found::UserName));
+        assert_eq!(found_by("Zqperson", &files, "D:\\John Wick\\x"), Some(Found::Path));
+    }
+
+    #[test]
+    fn a_name_of_the_disc_excuses_a_hit_only_where_it_is_a_whole_value() {
+        let scan = concat!(
+            "SINFO:0,1,3,0,\"dan\"\nCINFO:2,0,\"Zqtmdb Title\"\n",
+            "CINFO:32,0,\"ZQBOX\"\nTINFO:0,2,0,\"10.0.0.1\"\n",
+        );
+        let files = job(&[("scan.txt", scan), ("tmdb.json", r#"{ "title": "Zqtmdb Title" }"#)]);
+        let pc = ThisPc { user_names: texts(&["Dan"]), computer_names: texts(&["zqbox"]), folders: Vec::new() };
+        let private = private_values(&files, &pc);
+        assert_eq!(look(scan, &private), None);
+        for (name, kind) in [
+            ("dan", Found::UserName),
+            ("ZQBOX", Found::ComputerName),
+            ("Zqtmdb Title", Found::TmdbText),
+            ("10.0.0.1", Found::Address),
+        ] {
+            for text in [
+                format!(r#"{{ "lang": "{name}" }}"#),
+                format!(r#"["{name}","{name}"]"#),
+                format!(r#"{{ "why": "it says \"{name}\" there" }}"#),
+                format!("<disclib><di:name>{name}</di:name></disclib>"),
+            ] {
+                assert_eq!(look(&text, &private), None, "{text}");
+            }
+            for text in [
+                format!(r#"MSG:1,0,0,"by {name} now","by {name} now""#),
+                format!(r#"{{ "why": "by {name}" }}"#),
+                format!(r#"{{ "why": "{name} now" }}"#),
+                format!(r#"{{ "why": "by \"{name}" }}"#),
+                format!(r#"{{ "why": "{name}\" now" }}"#),
+                format!("by {name}, now"),
+                format!("'{name}'"),
+                format!("<b>{name}</b>"),
+                name.to_string(),
+            ] {
+                assert_eq!(look(&text, &private), Some(kind), "{text}");
+            }
+        }
     }
 
     #[test]
@@ -1307,16 +1380,66 @@ mod tests {
             ("t00-00800/mkvmerge.json", r#"{ "tracks": [{ "properties": { "track_name": "zqshow name" } }] }"#),
         ];
         let private = private_values(&job(&files), &ThisPc::default());
-        for text in ["Zqfirst Part", "the zqfirst part!", "Zqplan Title", "Zqplan Title (1913)", "Zqthird: Part?"] {
+        for text in [
+            "Zqfirst Part",
+            "the zqfirst part!",
+            "Zqplan Title",
+            "Zqplan Title (1913)",
+            "Zqthird: Part?",
+            "by Zqsecond Part",
+            "Zqshow Name",
+        ] {
             assert_eq!(look(text, &private), Some(Found::TmdbText), "{text}");
         }
-        for text in ["Zqsecond Part", "Zqshow Name", "Zqlabel Name", "Zqfirst Parting"] {
+        for text in ["\"Zqsecond Part\"", "\"zqshow name\"", "Zqlabel Name", "Zqfirst Parting"] {
             assert_eq!(look(text, &private), None, "{text}");
         }
         let sentences = private.for_sentences();
         for text in ["Zqshow Name", "Zqsecond Part", "Zqthird: Part?", &sanitise("Zqthird: Part?", true)] {
             assert!(sentences.contains(&text.to_string()), "{text}");
         }
+    }
+
+    /// Such a title stands in the fixed texts of every report. A show has hundreds of names of episodes.
+    #[test]
+    fn a_title_of_ordinary_words_is_not_searched() {
+        let names = [
+            "The Number", "The File", "The Reference", "Time of Day", "What Is Missing", "Episode 12", "Commentary",
+            "The 2nd File", "24 of 48 to 96", "Zqtitle of the File", "Time à la", "Of ßß The Time",
+        ];
+        let episodes: Vec<Value> = names.iter().map(|name| json!({ "name": name })).collect();
+        let tmdb = json!({ "seasons": [{ "episodes": episodes }] }).to_string();
+        let private = private_values(&job(&[("tmdb.json", &tmdb)]), &ThisPc::default());
+        for name in &names[..9] {
+            assert_eq!(look(&format!("it is {name}, then"), &private), None, "{name}");
+        }
+        for name in &names[9..] {
+            assert_eq!(look(&format!("it is {name}, then"), &private), Some(Found::TmdbText), "{name}");
+        }
+    }
+
+    #[test]
+    fn two_slashes_after_a_letter_or_a_digit_are_no_path() {
+        for text in [".hack//SIGN", "\"raw\": \".hack//SIGN\"", "Zqé//x", "24//7"] {
+            assert_eq!(look(text, &Private::default()), None, "{text}");
+        }
+        for text in ["//zqserver", "a //zqserver", "\"//zqserver\"", ".//zqserver", "smb://zqserver", "a\\//zqserver"] {
+            assert_eq!(look(text, &Private::default()), Some(Found::Path), "{text}");
+        }
+    }
+
+    /// In JSON and in MakeMKV's output `\f` stands for one character; in any other text it starts a folder's name.
+    #[test]
+    fn a_text_without_escapes_is_read_as_it_stands() {
+        for text in ["cannot open Zqshare\\films", "cannot open Zqshare\\new", "Zqshare\\\u{fffd}t\u{fffd}"] {
+            assert_eq!(look_plain(text, &Private::default()), Some(Found::Path), "{text}");
+        }
+        assert_eq!(look_plain("by Zqperson", &private()), Some(Found::UserName));
+        assert_eq!(look_plain("C:\\Users\\Zqperson\\x", &private()), Some(Found::UserName));
+        for text in ["one \\ two", "\\===== x", "AC/DC, 24/7"] {
+            assert_eq!(look_plain(text, &private()), None, "{text}");
+        }
+        assert_eq!(look("{ \"why\": \"one\\ntwo\" }", &private()), None);
     }
 
     #[test]
