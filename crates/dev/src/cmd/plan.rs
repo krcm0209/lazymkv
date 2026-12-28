@@ -1642,11 +1642,11 @@ mod tests {
     fn a_settings_file_replaces_the_defaults_and_its_problems_are_printed_with_the_plan() {
         let tmp = Scratch::new("plan-settings");
         film_recording(&tmp, "rec");
-        // Spec 14's defaults: auto_threshold 0.85, so the 0.98 title confidence rips directly; keep_tuning_evidence on
-        // without a tuning_root is the one problem the defaults raise.
+        // Spec 14's defaults: auto_threshold 0.85, so the 0.98 title confidence rips directly; keep_tuning_evidence is
+        // off, so the defaults raise no problem.
         let doc = planned(&tmp, &PlanOptions::default());
         assert_eq!(doc.settings.auto_threshold, 0.85);
-        assert_eq!(doc.settings_problems.iter().map(|problem| problem.key.as_str()).collect::<Vec<_>>(), vec!["tuning_root"]);
+        assert_eq!(doc.settings_problems, Vec::<SettingsProblem>::new());
         assert_eq!((doc.plan.title_confidence, doc.plan.mode), (0.98, Mode::Direct));
         // A file naming two keys: every other key keeps its default, no problem is left, and 0.98 is below the bar, so
         // the film's one candidate is ripped directly (design part 8.1).
@@ -1663,10 +1663,11 @@ mod tests {
         assert_eq!(doc.settings_problems, Vec::<SettingsProblem>::new());
         assert_eq!((doc.plan.title_confidence, doc.plan.mode), (0.98, Mode::Direct));
         // A file whose only problem is validate's: printed, and the plan is made with those settings.
-        tmp.write("unset.json", r#"{"auto_threshold": 0.99}"#);
+        tmp.write("unset.json", r#"{"auto_threshold": 0.99, "keep_tuning_evidence": true}"#);
         let doc = planned(&tmp, &PlanOptions { settings: Some(PathBuf::from("unset.json")), ..PlanOptions::default() });
         assert_eq!(doc.settings.auto_threshold, 0.99);
-        assert_eq!(doc.settings_problems, Settings::default().validate());
+        let keys: Vec<&str> = doc.settings_problems.iter().map(|problem| problem.key.as_str()).collect();
+        assert_eq!(keys, vec!["tuning_root"]);
         assert_eq!(doc.plan.mode, Mode::Direct);
     }
 
@@ -2230,10 +2231,13 @@ mod tests {
     fn the_document_is_printed_as_json_with_indent_1_and_the_key_order_of_plan_doc() {
         let tmp = Scratch::new("plan-print");
         film_recording(&tmp, "rec");
+        // Evidence on without a tuning_root, so that the document holds one settings problem.
+        tmp.write("on.json", r#"{"keep_tuning_evidence": true}"#);
+        let options = PlanOptions { settings: Some(PathBuf::from("on.json")), ..PlanOptions::default() };
         let ctx = Ctx::for_test(&tmp.0);
         let rec = resolve_recording(&ctx, None, "rec").unwrap();
-        let doc = plan_doc(&ctx, &PlanSource::Recording(&rec), &PlanOptions::default()).unwrap();
-        let (code, out, err) = crate::testutil::call(run, &ctx, &["rec"]);
+        let doc = plan_doc(&ctx, &PlanSource::Recording(&rec), &options).unwrap();
+        let (code, out, err) = crate::testutil::call(run, &ctx, &["rec", "--settings", "on.json"]);
         assert_eq!((code, err.as_str()), (0, ""));
         // pyjson::dumps with indent 1, as decide prints its document (port spec 3.4).
         assert_eq!(out, format!("{}\n", dumps(&serde_json::to_value(&doc).unwrap(), Style::INDENT1_ASCII)));
