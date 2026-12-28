@@ -4,24 +4,33 @@
 
 use std::ptr::null_mut;
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    IsZoomed, SetWindowPos, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
-    WM_DPICHANGED, WM_NCDESTROY, WM_NCHITTEST,
+    GetCursorPos, IsZoomed, SetWindowPos, WindowFromPoint, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOZORDER, WM_DPICHANGED, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCHITTEST, WM_NCMOUSELEAVE,
+    WM_NCMOUSEMOVE,
 };
 
 use super::window::shown_window;
-use crate::top_bar::{filling, moved_down, part_at};
+use crate::top_bar::{filling, moved_down, part_at, Area, Mouse};
 
 /// Tells `procedure` on a window from any other that a program could put there with the same function. There is none.
 const NUMBER: usize = 1;
 
-/// Completes this thread's window until it is destroyed: its three buttons get all of their box, and a new scale of
-/// the screen does not push them off it. It is for the thread that has the window, once for each window, when it has
-/// opened. False when there is no window or Windows refuses: then all goes on as GPUI has it.
+thread_local! {
+    /// The mouse in this thread's window. The app has one window at a time.
+    static MOUSE: Mouse = Mouse::default();
+}
+
+/// Completes this thread's window until it is destroyed: its three buttons get all of their box, what the mouse rests
+/// on stays lit, and a new scale of the screen does not push the buttons off it. It is for the thread that has the
+/// window, once for each window, when it has opened. False when there is no window or Windows refuses: then all goes on
+/// as GPUI has it.
 /// Def: the desktop app's shell, task 10b. Use: the same.
 pub fn complete_top_bar() -> bool {
     shown_window().is_some_and(complete)
@@ -52,6 +61,18 @@ unsafe extern "system" fn procedure(
             let strip = frame(unsafe { GetDpiForWindow(window) }) + 1;
             pass_on(moved_down(lparam, strip))
         }),
+        WM_MOUSEMOVE | WM_NCMOUSEMOVE => {
+            let area = if message == WM_MOUSEMOVE { Area::Inside } else { Area::Frame };
+            MOUSE.with(|mouse| mouse.moved(area));
+            pass_on(lparam)
+        }
+        WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
+            let still_here = is_under_the_mouse(window);
+            match MOUSE.with(|mouse| mouse.left(still_here)) {
+                Some(area) if tell_when_the_mouse_leaves(window, area) => 0,
+                _ => pass_on(lparam),
+            }
+        }
         WM_DPICHANGED => {
             let answer = pass_on(lparam);
             // SAFETY: the call reads a window of this thread.
@@ -68,6 +89,29 @@ unsafe extern "system" fn procedure(
         }
         _ => pass_on(lparam),
     }
+}
+
+/// Whether the mouse is over this window now, and nothing lies between them, such as a menu or the places that Windows
+/// offers on Maximize.
+fn is_under_the_mouse(window: HWND) -> bool {
+    let mut place = POINT::default();
+    // SAFETY: `place` outlives the first call, which writes one POINT. The second takes it as two numbers.
+    unsafe { GetCursorPos(&mut place) != 0 && WindowFromPoint(place) == window }
+}
+
+/// Asks Windows to tell the window once when the mouse leaves this kind of area. False when Windows refuses.
+fn tell_when_the_mouse_leaves(window: HWND, area: Area) -> bool {
+    let mut asked = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: match area {
+            Area::Inside => TME_LEAVE,
+            Area::Frame => TME_LEAVE | TME_NONCLIENT,
+        },
+        hwndTrack: window,
+        dwHoverTime: 0,
+    };
+    // SAFETY: `asked` outlives the call and says how large it is.
+    unsafe { TrackMouseEvent(&mut asked) != 0 }
 }
 
 /// Puts a window that fills the screen where Windows itself would put it on a screen with this scale. At a new scale
@@ -97,6 +141,7 @@ fn frame(dpi: u32) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::ptr::null;
     use std::sync::Once;
 
@@ -110,6 +155,11 @@ mod tests {
     use super::super::wide;
     use super::*;
     use crate::top_bar::{CLOSE, MAXIMIZE, MINIMIZE, TOP, TOP_RIGHT};
+
+    thread_local! {
+        /// How often `like_gpui` was told that the mouse has left.
+        static LEFT: Cell<u32> = const { Cell::new(0) };
+    }
 
     /// Answers as GPUI does for a window at the screen's corner that is 400 pixels wide, with Close in its last 48, and
     /// puts itself where GPUI puts a window that fills the screen when the scale changes.
@@ -125,6 +175,11 @@ mod tests {
                     (false, 352..) => CLOSE,
                     (false, _) => HTCAPTION as isize,
                 }
+            }
+            WM_MOUSEMOVE | WM_NCMOUSEMOVE => 0,
+            WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
+                LEFT.set(LEFT.get() + 1);
+                0
             }
             WM_DPICHANGED => {
                 let [left, top, right, bottom] = work_area(window);
@@ -205,6 +260,25 @@ mod tests {
         assert_eq!(parts(places), [TOP, TOP, TOP_RIGHT, CLOSE, bar]);
         assert!(complete(window));
         assert_eq!(parts(places), [TOP, CLOSE, CLOSE, CLOSE, bar]);
+        destroy(window);
+    }
+
+    /// The mouse is never over a window that is not shown. That GPUI does not hear of it while the mouse is still there
+    /// is tested in `crate::top_bar`, and with the real mouse in the start test of the program.
+    #[test]
+    fn a_mouse_that_has_left_is_told_of() {
+        let window = window(WS_OVERLAPPEDWINDOW);
+        assert!(complete(window));
+        for left in [WM_MOUSELEAVE, WM_NCMOUSELEAVE] {
+            for moved in [WM_MOUSEMOVE, WM_NCMOUSEMOVE] {
+                let before = LEFT.get();
+                for message in [moved, left] {
+                    // SAFETY: the window is this thread's, and neither message carries an address.
+                    unsafe { SendMessageW(window, message, 0, 0) };
+                }
+                assert_eq!(LEFT.get(), before + 1, "{moved}, then {left}");
+            }
+        }
         destroy(window);
     }
 

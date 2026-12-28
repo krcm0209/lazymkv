@@ -12,6 +12,8 @@
 #    - Windows is told what is under the mouse: each of the three buttons, the ground that moves the window (the empty
 #      part and the name), and Status and Help as ordinary parts of the window. By this Windows 11 offers the places
 #      to snap the window to on Maximize. That offer itself is not looked at here.
+#    - What the mouse rests on is lit after one jump from Help to Close, and after one back. A press on Minimize shows,
+#      and does nothing when the mouse is moved off the button and let go there. This goes by the colors on the screen.
 #    - A click on Maximize makes the window fill the screen, and a double-click on the empty part puts it back.
 #    - Close is in the corner of the window, whether it fills the screen or not, and is not cut off.
 #    - Alt+Space and a right-click on the empty part open the window's menu, and Esc closes it.
@@ -26,8 +28,8 @@
 # Automation finds in the bar, and the names of the window's buttons.
 #
 # In 6 the script moves the real mouse, but only to places where the app's window is the one that is seen. For that it
-# keeps the window above all others meanwhile. It presses keys only while the window is in front. It counts on a screen
-# with a scale of 100%, as a runner's is.
+# keeps the window above all others meanwhile. It lets go of the mouse's button whatever happens. It presses keys only
+# while the window is in front. It counts on a screen with a scale of 100%, as a runner's is.
 #
 # A hosted runner's user is an administrator without Windows' question for raised rights. So this shows what the program
 # does once it has the rights, and nothing of how it gets them: not the task, not the question, not its refusals.
@@ -54,6 +56,7 @@ $data = Join-Path (Split-Path (Split-Path $Program)) 'data'
 $probe = Join-Path $data 'probe.txt'
 $log = Join-Path $data 'app.log'
 $started = New-Object 'System.Collections.Generic.List[System.Diagnostics.Process]'
+$pressed = @{ LetGo = 0 } # by what the mouse's button that is down is let go, or 0 while none is
 
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
 Add-Type -Namespace AppStart -Name User32 -MemberDefinition @'
@@ -335,14 +338,64 @@ function Move-Mouse([IntPtr]$Handle, [string]$Part, [int[]]$Place, [int]$Code) {
     }
 }
 
+# Moves the mouse to the middle of $Name in one jump and then by two pixels, and lets it rest. The window tells Windows
+# what is under the mouse by the move before, so only the second move is a step from the page to the bar for Windows, or
+# back. It is the last one, so nothing after it can light what it put out.
+function Move-MouseToRest([IntPtr]$Handle, $Bar, [string]$Name, [int]$Code) {
+    $x, $y = Get-Middle $Bar[$Name]
+    Move-Mouse $Handle $Name @($x, $y) $Code
+    if (-not [AppStart.User32]::SetCursorPos($x + 2, $y)) { throw 'the mouse cannot be moved' }
+    Start-Sleep -Milliseconds 500 # until the window has drawn what comes of it
+}
+
+# Presses a button of the mouse where it is.
+function Push-MouseButton([switch]$Right) {
+    $down, $up = if ($Right) { 0x08, 0x10 } else { 0x02, 0x04 } # MOUSEEVENTF_RIGHTDOWN and so on
+    $pressed.LetGo = $up
+    [AppStart.User32]::mouse_event($down, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 50
+}
+
+# Lets go of the button of the mouse that is down, if one is.
+function Undo-MouseButton {
+    if ($pressed.LetGo -eq 0) { return }
+    [AppStart.User32]::mouse_event($pressed.LetGo, 0, 0, 0, [UIntPtr]::Zero)
+    $pressed.LetGo = 0
+    Start-Sleep -Milliseconds 50
+}
+
 # Presses a button of the mouse where it is, and lets it go.
 function Invoke-Click([int]$Times = 1, [switch]$Right) {
-    $down, $up = if ($Right) { 0x08, 0x10 } else { 0x02, 0x04 } # MOUSEEVENTF_RIGHTDOWN and so on
     for ($i = 0; $i -lt $Times; $i++) {
-        foreach ($what in $down, $up) {
-            [AppStart.User32]::mouse_event($what, 0, 0, 0, [UIntPtr]::Zero)
-            Start-Sleep -Milliseconds 50
+        Push-MouseButton -Right:$Right
+        Undo-MouseButton
+    }
+}
+
+# The color of the screen at $Place, as red, green and blue. The mouse itself is not in it.
+function Get-Color([int[]]$Place) {
+    $pixel = [Drawing.Bitmap]::new(1, 1)
+    try {
+        $graphics = [Drawing.Graphics]::FromImage($pixel)
+        try { $graphics.CopyFromScreen($Place[0], $Place[1], 0, 0, $pixel.Size) } finally { $graphics.Dispose() }
+        $color = $pixel.GetPixel(0, 0)
+        return @([int]$color.R, [int]$color.G, [int]$color.B)
+    } finally {
+        $pixel.Dispose()
+    }
+}
+
+# Waits until the screen has $Color, which is #RRGGBB, at $Place. Red, green and blue can each be a little off. The
+# mouse is not moved meanwhile.
+function Wait-Color([string]$Part, [int[]]$Place, [string]$Color) {
+    $wanted = @(1, 3, 5 | ForEach-Object { [Convert]::ToInt32($Color.Substring($_, 2), 16) })
+    Wait-Until "$Color on $Part" {
+        $red, $green, $blue = Get-Color $Place
+        $off = @(($red - $wanted[0]), ($green - $wanted[1]), ($blue - $wanted[2]) | ForEach-Object { [Math]::Abs($_) })
+        if (($off | Measure-Object -Maximum).Maximum -gt 8) {
+            throw ('it is #{0:X2}{1:X2}{2:X2} at {3}, {4}' -f $red, $green, $blue, $Place[0], $Place[1])
         }
+        $true
     }
 }
 
@@ -363,6 +416,40 @@ function Close-Menu([Diagnostics.Process]$Process, [IntPtr]$Handle, [string]$Aft
         Start-Sleep -Milliseconds 300
         -not [AppStart.User32]::HasMenu($Process.Id) -and -not [AppStart.User32]::IsInMenu($Handle)
     }
+}
+
+# A place near the corner of one of the window's buttons, beside its sign.
+function Get-Corner($Part) {
+    $box = $Part.Current.BoundingRectangle
+    return @([int]($box.Left + 6), [int]($box.Top + 6))
+}
+
+# Looks at the colors that the mouse gives the buttons. They are in `NEON` in crates/app-model/src/colors.rs: `black` is
+# the bar's ground, `close_hover` and `hover` are under the mouse, and `pressed` is under a press.
+function Test-Looks([IntPtr]$Handle, $Bar) {
+    $onMinimize = Get-Corner $Bar['Minimize']
+    $onClose = Get-Corner $Bar['Close']
+    $box = $Bar['Help'].Current.BoundingRectangle
+    $onHelp = @([int]($box.Left + 14), [int](($box.Top + $box.Bottom) / 2)) # in its face, beside the letters
+
+    Move-MouseToRest $Handle $Bar 'Help' 1
+    Move-MouseToRest $Handle $Bar 'Close' 20
+    Save-Screen 'screen-mouse-on-close.png'
+    Wait-Color 'Close, where the mouse is' $onClose '#B3122E'
+    Move-MouseToRest $Handle $Bar 'Help' 1
+    Wait-Color 'Help, where the mouse is' $onHelp '#342B4F'
+    Wait-Color 'Close without the mouse' $onClose '#0E0B12'
+    '- The look: Close and Help are lit after one jump of the mouse, and only while it is there'
+
+    Move-MouseToRest $Handle $Bar 'Minimize' 8
+    Push-MouseButton
+    Wait-Color 'Minimize, which is pressed' $onMinimize '#241E36'
+    Move-Mouse $Handle 'the empty part' (Get-EmptyPlace $Bar) 2
+    Undo-MouseButton
+    Wait-Color 'Minimize without the mouse' $onMinimize '#0E0B12'
+    Start-Sleep -Seconds 1 # for what must not come
+    if ([AppStart.User32]::IsIconic($Handle)) { throw 'a press on Minimize, let go beside it, minimized the window' }
+    '- A press on Minimize: it shows, and does nothing when it is let go beside the button'
 }
 
 # Does all of 6 up to the click on Close, for which it leaves the mouse there.
@@ -397,11 +484,11 @@ function Test-Bar([Diagnostics.Process]$Process) {
     Move-Mouse $handle 'the empty part' (Get-EmptyPlace $bar) 2
     Move-Mouse $handle 'Help' (Get-Middle $bar['Help']) 1
     Move-Mouse $handle 'Close' (Get-Middle $bar['Close']) 20
-    Start-Sleep -Milliseconds 500 # until the button is drawn in its other color
-    Save-Screen 'screen-mouse-on-close.png'
     Move-Mouse $handle 'Maximize' (Get-Middle $bar['Maximize']) 9
     '- Under the mouse: Windows is told of each part of the bar'
+    Test-Looks $handle $bar
 
+    Move-Mouse $handle 'Maximize' (Get-Middle $bar['Maximize']) 9
     Invoke-Click
     Wait-Until 'the whole screen after a click on Maximize' { [AppStart.User32]::IsZoomed($handle) }
     $bar = Wait-Bar $window $handle 'Restore'
@@ -554,6 +641,7 @@ try {
     Save-Screen 'screen-at-the-failure.png'
     throw
 } finally {
+    Undo-MouseButton # down only after a failure
     # Still there only after a failure.
     foreach ($process in $started) {
         if (-not $process.HasExited) {

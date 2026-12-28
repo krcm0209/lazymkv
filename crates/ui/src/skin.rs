@@ -55,7 +55,8 @@ impl Skin {
     }
 
     /// What a view draws with. When the mouse leaves the window GPUI keeps its last place, so what was under it there
-    /// would go on answering to it. GPUI draws the window again when the mouse leaves it or comes back.
+    /// would go on answering to it. GPUI draws the window again when the mouse leaves it or comes back. By itself it
+    /// takes the way from the page to the bar for leaving too; `win::complete_top_bar` keeps that from it.
     pub fn now(window: &Window, cx: &App) -> Skin {
         let skin = *cx.global::<Skin>();
         Skin { mouse_here: skin.mouse_here || window.is_window_hovered(), ..skin }
