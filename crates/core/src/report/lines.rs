@@ -258,7 +258,12 @@ fn disc_value(kind: &str, rest: &str, cuts: &mut Cuts) -> Option<String> {
         cuts.paths += 1;
         written = quoted(CUT);
     } else if !code.is_some_and(|code| has_its_shape(kind, code, value)) {
-        count_cut(value, cuts);
+        // Not `count_cut`: here slashes inside a name are no path, and a path was looked for above.
+        if holds_address(value) {
+            cuts.paths += 1;
+        } else {
+            cuts.unknown += 1;
+        }
         written = quoted(CUT);
     }
     Some(format!("{head},{written}"))
@@ -1121,6 +1126,16 @@ mod tests {
         for param in ["file://C:\\\\Zqstage", "C:\\\\Users\\\\Zq\\\\log.txt", "/Zq/stage", "www.zq.example"] {
             let line = format!("MSG:1004,131072,1,\"Log saved as {param}\",\"Log saved as %1\",\"{param}\"\n");
             assert_eq!(robot(&line).1, Cuts { paths: 1, ..Cuts::default() }, "{param}");
+        }
+    }
+
+    /// In a value about the disc, slashes inside a name or a date are no path, so they do not count as one either.
+    #[test]
+    fn a_disc_value_that_is_cut_counts_as_a_path_only_when_it_holds_one() {
+        for (value, path) in [("V/H/S", false), ("07/04/2026", false), ("www.zq.example", true), ("C:\\\\Zq", true)] {
+            let (clean, cuts) = robot(&format!("CINFO:9999,0,\"{value}\"\n"));
+            assert_eq!(clean, "CINFO:9999,0,\"[cut]\"\n", "{value}");
+            assert_eq!(cuts, Cuts { paths: u32::from(path), unknown: u32::from(!path), ..Cuts::default() }, "{value}");
         }
     }
 
