@@ -44,7 +44,8 @@ impl Autostart for SchTasks {
             return Err(format!("{} is not there", spec.program.display()));
         }
         for spec in &specs {
-            refuse_changeable(&spec.program, &*self.host)?;
+            refuse_changeable(&spec.program, &*self.host)
+                .map_err(|reason| format!("{reason}, so no task is made for it (SH-R13)"))?;
         }
         // Until here nothing was changed.
         self.set.register(&specs, &register, &schtasks)
@@ -102,10 +103,11 @@ fn schtasks(arguments: &[&str]) -> Result<Ended, String> {
     run_to_end(&JobProcessGuard, &spawn, LIMIT)
 }
 
-/// CI's Windows runner has raised rights from the start. So the tasks are really made, read and removed here, while
-/// that one really starts its program, and that an ordinary program may ask for it, is left to the trial by hand.
+/// CI's Windows runner has raised rights from the start. So the tasks are really made, read and removed here. That one
+/// really starts its program is shown in `win::app`; that an ordinary program may ask for it is left to the trial by
+/// hand.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
     use std::process::Command;
 
@@ -124,8 +126,8 @@ mod tests {
     const TASKS: [(TaskKind, &str); 2] = [(TaskKind::Engine, "engine"), (TaskKind::App, "app")];
 
     /// Tasks and programs of one test's own. A drop takes all of it away, whatever the test left.
-    struct Trial {
-        tasks: SchTasks,
+    pub(crate) struct Trial {
+        pub(crate) tasks: SchTasks,
         /// The folder that holds the programs' folder.
         outer: PathBuf,
         user: String,
@@ -146,7 +148,7 @@ mod tests {
 
         /// A trial in a folder beside the Windows folder that only administrators can change, with a space, a letter
         /// outside ASCII and an `&` in its name.
-        fn protected() -> Trial {
+        pub(crate) fn protected() -> Trial {
             let windows = PathBuf::from(OsString::from_wide(&windows_folder().unwrap()));
             let drive = windows.ancestors().last().unwrap();
             let trial = Trial::new(drive.join(format!("{} Zoé & Co", test_name("tasks"))));
@@ -203,6 +205,22 @@ mod tests {
                 let changeable = kept.entries.iter().any(|entry| entry.sid == *user && entry.mask & WRITE_DAC != 0);
                 assert!(kept.owner == *user && changeable, "proves nothing, the old {name} is not the user's: {shown}");
             }
+        }
+
+        /// Makes only the engine's task, whose program gets `arguments` in place of the engine's.
+        pub(crate) fn make_engine(&self, arguments: String) {
+            let spec = TaskSpec { arguments, ..self.tasks.spec(TaskKind::Engine, &self.user) };
+            let made = register(&self.name("engine"), &task_xml(&spec), &task_sddl(TaskKind::Engine, &self.user));
+            assert_eq!(made, Ok(()));
+        }
+
+        /// What Task Scheduler says of the task `name`, for the text of a test that fails: its state (3 is ready, 4 is
+        /// running), how many of it run, and the result of its last run.
+        pub(crate) fn state(&self, name: &str) -> String {
+            let task = format!(r"$t = $s.GetFolder('\{}').GetTask('{name}')", self.tasks.set.folder);
+            let text = "'state {0}, {1} running, last result 0x{2:x}'";
+            let values = "$t.State, $t.GetInstances(0).Count, $t.LastTaskResult";
+            task_service(&format!("{task}; {text} -f {values}")).unwrap_or_else(|error| error)
         }
 
         /// The content that Task Scheduler keeps for the task `name`, and the same without the user. Only its plain
@@ -389,6 +407,7 @@ mod tests {
         let error = trial.tasks.install().unwrap_err();
         assert!(error.contains(&scratch.0.display().to_string()), "{error}");
         assert!(error.starts_with("an ordinary program could change "), "{error}");
+        assert!(error.ends_with(", so no task is made for it (SH-R13)"), "{error}");
         assert!(!there(&trial.name("engine")) && !there(&trial.name("app")), "a task was registered");
         assert!(there(trial.earlier()), "the earlier task was removed");
     }

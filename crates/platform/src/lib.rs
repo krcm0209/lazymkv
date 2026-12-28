@@ -569,6 +569,23 @@ pub trait Autostart {
     fn run(&self, kind: TaskKind) -> Result<(), RunError>;
 }
 
+/// The desktop app as the engine sees it (its design, part 7.1). `win::DesktopApp` is the real one, `fakes::FakeApp` a
+/// test's. Def: the desktop app's engine part, task 4. Use: the same, task 5.
+pub trait AppProgram: Send + Sync {
+    /// Whether an app runs in this session.
+    fn runs(&self) -> bool;
+    /// Starts it with raised rights and only its icon. Ok says that it was started, not that it came up. The text of an
+    /// error is a technical detail for the log.
+    fn start(&self) -> Result<(), String>;
+}
+
+/// The file name of the desktop app's program, which is beside the engine's.
+/// Def: the desktop app's engine part, task 4. Use: `TaskKind::App`; the same, task 5.
+pub const APP_PROGRAM: &str = "lazymkv.exe";
+/// The arguments with which the engine starts the app: it has raised rights already, and only its icon is wanted
+/// (Ruling SH-R3). Def: the desktop app's engine part, task 4. Use: the same, task 5.
+pub const QUIET_APP: [&str; 2] = ["--elevated", "--quiet"];
+
 /// What the engine asks of the machine it runs on (spec 4.3, design part 4.2): the clock, the calendar date and the
 /// local time, MakeMKV's registration key and debug log, the running programs, a disc's label, where each tool is
 /// installed by default, whether a non-elevated process of the user could write a path, and the optical drives.

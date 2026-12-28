@@ -139,7 +139,8 @@ pub fn signal_app(names: &AppNames, wait: Duration) -> bool {
 /// Whether an app holds the mutex `name`. The show event alone does not tell: every program of the user may open it,
 /// and one that keeps it open keeps it there after the app has ended, when nobody listens any more. The mutex may be
 /// opened by nobody without raised rights, whom Windows' refusal then tells that it is there.
-fn app_runs(name: &str) -> bool {
+/// Def: the desktop app's shell, task 4. Use: `signal_app`, `DesktopApp`.
+pub(crate) fn app_runs(name: &str) -> bool {
     let name = wide(name);
     // SAFETY: the name is NUL-terminated and outlives the call; a null result is checked below.
     let raw = unsafe { OpenMutexW(READ_CONTROL, 0, name.as_ptr()) };
@@ -233,7 +234,7 @@ fn refused(error: io::Error) -> Raise {
 /// CI's Windows runner has raised rights from the start. So what an ordinary program may do is read from the event's
 /// list here, and `raise_self`, which would start this test program again, is left to the trial by hand.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use std::process::Command;
@@ -257,7 +258,7 @@ mod tests {
     }
 
     /// Names that no other test and no app uses.
-    fn names() -> AppNames {
+    pub(crate) fn names() -> AppNames {
         let name = |tag| format!(r"Local\{}", test_name(tag));
         AppNames { mutex: name("app"), show_event: name("app-show") }
     }

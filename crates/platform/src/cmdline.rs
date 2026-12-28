@@ -1,6 +1,7 @@
 //! The two pieces of text a Windows process start is given besides its program (SC-2): the command line that
 //! `CommandLineToArgvW` splits back into the program and its arguments, and the environment block of
-//! `CREATE_UNICODE_ENVIRONMENT`. Pure, so every system compiles and tests them; `win::user_start` uses them.
+//! `CREATE_UNICODE_ENVIRONMENT`. Pure, so every system compiles and tests them; `win::user_start` and `win::app` use
+//! them.
 
 /// The refusal of a NUL in the program or an argument: no command line can carry one.
 const NUL_IN_LINE: &str = "a NUL in the program or an argument";
