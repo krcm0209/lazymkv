@@ -9,6 +9,7 @@ name: App
 # It keeps the program as the artifact lazymkv-app and the trial program, the one with `demo`, as lazymkv-app-trial.
 # The trial program is never in a release. The tests draw into the toolkit's own test window, since a hosted runner has
 # no desktop session. The time of each step that runs cargo is in the job's summary, with the size of what was built.
+# The plain test run also saves pictures of what the app draws, as the artifact lazymkv-app-pictures, to look at.
 #
 # It runs when something it builds from changes. A cache holds cargo's downloads and crates/ui/target, so that a run
 # with the same crates compiles only our own. Its key is made from the app's Cargo.lock and Cargo.toml, the toolchain
@@ -79,9 +80,20 @@ jobs:
       - name: Test
         env:
           RUST_MIN_STACK: '8388608'
+          LAZYMKV_PICTURES: ${{ runner.temp }}/app-pictures
         run: |
           cargo test --locked
           echo "- Test: $SECONDS s" >> "$GITHUB_STEP_SUMMARY"
+
+      # Also when a test failed, since the pictures may show why.
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lazymkv-app-pictures
+          path: ${{ runner.temp }}/app-pictures
+          retention-days: 14
+          if-no-files-found: ignore
 
       - name: Test with the feature demo
         env:
