@@ -18,7 +18,8 @@
 #    - After one jump from Help to the empty part a press there moves the window with the mouse.
 #    - The three buttons answer 2 pixels below the window's edge too, where the mouse changes the window's size beside
 #      them, and a click on Maximize works there. After one jump from the edge to Maximize the mouse has the arrow
-#      again, and not the two arrows for the size, without another move. This goes by the mouse's picture.
+#      again, and not the two arrows for the size, without another move. This goes by the picture that the window gave
+#      the mouse last. It is there also when Windows shows no mouse, as on a runner.
 #    - Close is in the corner of the window, whether it fills the screen or not, and is not cut off. When the window
 #      fills the screen Close goes to the screen's last pixel, also after the window was told of a new scale. The scale
 #      that it is told is the one it has.
@@ -111,8 +112,16 @@ public static extern void mouse_event(uint what, uint x, uint y, uint data, UInt
 public static extern void keybd_event(byte key, byte scan, uint what, UIntPtr extra);
 [DllImport("user32.dll")]
 public static extern bool GetCursorPos(out Place place);
-[DllImport("user32.dll")]
+[DllImport("user32.dll", SetLastError = true)]
 public static extern bool GetCursorInfo(ref MouseState state);
+[DllImport("user32.dll")]
+public static extern IntPtr GetCursor();
+[DllImport("user32.dll", SetLastError = true)]
+public static extern bool AttachThreadInput(uint thread, uint to, bool attach);
+[DllImport("kernel32.dll")]
+public static extern uint GetCurrentThreadId();
+[DllImport("user32.dll")]
+public static extern int GetSystemMetrics(int number);
 [DllImport("user32.dll")]
 public static extern IntPtr LoadCursorW(IntPtr module, IntPtr name);
 [DllImport("user32.dll")]
@@ -185,11 +194,31 @@ public static int[] MousePlace() {
     return new int[] { place.X, place.Y };
 }
 
-// The picture that the mouse has now, or zero while Windows shows no mouse.
-public static IntPtr MousePicture() {
+// The picture that the thread of this window gave the mouse last, also when Windows shows no mouse. Windows keeps one
+// for each thread, and GetCursor gives a thread its own. So this thread shares the input of the other one for as long
+// as it takes to read that. Windows forgets then which keys are down, and may take it for a move of the mouse.
+public static IntPtr PictureFrom(IntPtr window) {
+    uint process;
+    uint here = GetCurrentThreadId();
+    uint there = GetWindowThreadProcessId(window, out process);
+    if (!AttachThreadInput(here, there, true)) {
+        throw new InvalidOperationException("AttachThreadInput gave error " + Marshal.GetLastWin32Error());
+    }
+    IntPtr picture;
+    bool apart;
+    try { picture = GetCursor(); } finally { apart = AttachThreadInput(here, there, false); }
+    if (!apart) { throw new InvalidOperationException("the script still shares the window's input"); }
+    return picture;
+}
+
+// What Windows itself says of the mouse, to understand a failure by.
+public static string MouseFacts() {
     MouseState state = new MouseState();
     state.Size = Marshal.SizeOf(typeof(MouseState));
-    return GetCursorInfo(ref state) && state.Flags == 1 ? state.Picture : IntPtr.Zero; // CURSOR_SHOWING
+    string says = GetCursorInfo(ref state)
+        ? "flags " + state.Flags + " and picture " + state.Picture
+        : "error " + Marshal.GetLastWin32Error();
+    return "SM_MOUSEPRESENT is " + GetSystemMetrics(19) + ", GetCursorInfo gives " + says;
 }
 
 // The menu of this process that is on the screen, or zero. Its windows have a kind of their own.
@@ -386,9 +415,9 @@ function Get-EmptyPlace($Bar) {
 # of it. The mouse is not moved a second time for that. With -Rest it then stays there until the window has drawn what
 # comes of it.
 #
-# The window goes by the last place of the mouse that it was told of, for whatever place it is asked. Asked for the
-# mouse's own place it takes that as a move of the mouse. This asks for the place one pixel beside it, so that the
-# window says what it was told by Windows, and the question lights nothing.
+# The window goes by the last place of the mouse that it was told of, for whatever place it is asked. It takes only
+# Windows' own question as a move of the mouse, and not one from another program, such as this. So it says here what it
+# was told by Windows, and the question lights nothing.
 function Move-Mouse([IntPtr]$Handle, [string]$Part, [int[]]$Place, [int]$Code, [switch]$Rest) {
     $x, $y = $Place
     $done = @{ Moved = $false }
@@ -398,24 +427,23 @@ function Move-Mouse([IntPtr]$Handle, [string]$Part, [int[]]$Place, [int]$Code, [
             if (-not [AppStart.User32]::SetCursorPos($x, $y)) { throw 'the mouse cannot be moved' }
             $done.Moved = $true
         }
-        $says = [AppStart.User32]::PartAt($Handle, $x - 1, $y)
+        $says = [AppStart.User32]::PartAt($Handle, $x, $y)
         if ($says -ne $Code) { throw "it says $says at $x, $y" }
         $true
     }
     if ($Rest) { Start-Sleep -Milliseconds 500 }
 }
 
-# Waits until the mouse has the picture $Number of Windows' own. By it Windows shows what it takes the place under the
-# mouse for. The mouse is not moved meanwhile.
-function Wait-Picture([string]$What, [int]$Number) {
+# Makes sure that the picture that the window gave the mouse last is $Number of Windows' own. By it Windows shows what
+# it takes the place under the mouse for. Reads it once and says yes, or throws with all that is known of the mouse.
+function Confirm-Picture([IntPtr]$Handle, [string]$What, [int]$Number) {
     $wanted = [AppStart.User32]::LoadCursorW([IntPtr]::Zero, [IntPtr]$Number)
     if ($wanted -eq [IntPtr]::Zero) { throw "Windows has no picture $Number for the mouse" }
-    Wait-Until $What {
-        $picture = [AppStart.User32]::MousePicture()
-        if ($picture -eq [IntPtr]::Zero) { throw 'Windows shows no mouse' }
-        if ($picture -ne $wanted) { throw "the mouse has the picture $picture and not $wanted" }
-        $true
+    $picture = [AppStart.User32]::PictureFrom($Handle)
+    if ($picture -ne $wanted) {
+        throw "$What has the picture $picture and not $wanted ($([AppStart.User32]::MouseFacts()))"
     }
+    return $true
 }
 
 # Presses a button of the mouse where it is.
@@ -574,11 +602,18 @@ function Test-TopEdge([IntPtr]$Handle, $Bar) {
     # The empty part first, and only then its top, so that no button is what the window was told of last.
     Move-Mouse $Handle 'the empty part' (Get-EmptyPlace $Bar) 2
     Move-Mouse $Handle 'the top of the empty part' @((Get-EmptyPlace $Bar)[0], $top) 12
-    Wait-Picture 'the arrows for the size, with the mouse on the top of the empty part,' 32645 # IDC_SIZENS
+    "- The mouse here: $([AppStart.User32]::MouseFacts())"
+    $edge = 'the mouse on the top of the empty part'
+    Wait-Until "the arrows for the size, with $edge," { Confirm-Picture $Handle $edge 32645 } # IDC_SIZENS
+    # A second time, so that it is known that reading the picture does not change it.
+    Start-Sleep -Milliseconds 500
+    $null = Confirm-Picture $Handle "$edge, read again," 32645
     # What the window says after this one jump is right in any case, since it was told of the place by then. The
-    # picture shows what it said when Windows asked.
+    # picture shows what it said when Windows asked. It is read once, when Maximize is lit and so the jump is behind the
+    # window, since a second reading could find what comes of the first one.
     Move-Mouse $Handle 'the top of Maximize' @((Get-Middle $Bar['Maximize'])[0], $top) 9
-    Wait-Picture "the arrow, with the mouse on the top of Maximize after one jump from the edge," 32512 # IDC_ARROW
+    Wait-Color 'Maximize, with the mouse on its top' (Get-Corner $Bar['Maximize']) '#342B4F'
+    $null = Confirm-Picture $Handle 'the mouse on the top of Maximize, after one jump from the edge,' 32512 # IDC_ARROW
     Invoke-Click
     Wait-Until 'the whole screen after a click on the top of Maximize' { [AppStart.User32]::IsZoomed($Handle) }
     "- The window's top edge: it is the buttons' where they are, at once, and changes the size beside them"
