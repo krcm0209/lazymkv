@@ -1260,6 +1260,15 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_with_a_job_is_pushed_with_a_null_id_and_reads_back_equal() {
+        let sent = Snapshot { jobs: vec![job_summary(&record(State::Ripping, None))], overview: overview() };
+        let line = push_line(&Push::Snapshot(sent.clone()), Some(9));
+        let Ok(Reply::Push(envelope)) = read_reply(&line) else { panic!("not a push: {line}") };
+        assert_eq!((envelope.kind.as_str(), envelope.id), ("snapshot", None));
+        assert_eq!(serde_json::from_value::<Snapshot>(envelope.payload).unwrap(), sent);
+    }
+
+    #[test]
     fn progress_writes_the_whole_discs_part_after_the_steps() {
         let progress = Progress { job: "abc-1".to_string(), step: "CopyDisc".to_string(), title: None, fraction: 0.5,
             overall: Some(0.5) };

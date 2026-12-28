@@ -1424,6 +1424,7 @@ impl Step<'_> {
         self.check_cancel()?;
         let summary = &listing.summary;
         self.steps.makemkv.observe(summary.version.clone(), summary.licence.as_ref().map(|message| message.code));
+        self.steps.makemkv.drives_listed(&summary.drives);
         match listing.kill {
             Kill::ExitWait => return Err(unknown(failed, EXIT_WAIT_PASSED)),
             Kill::Limit => return Err(unknown(failed, LISTING_PAST_LIMIT)),

@@ -47,8 +47,20 @@ pub(crate) struct Arrival {
     pub label: String,
 }
 
+/// A walk that gave no fingerprint: the drive, its arrival number at the time, as `Arrival` has it, and why. Def: the
+/// desktop app's engine part, task 2. Use: the same.
+#[derive(Clone, Debug)]
+pub(crate) struct ArrivalFailure {
+    /// The drive's ID.
+    pub drive: String,
+    /// The drive's arrival number when the disc arrived.
+    pub number: u64,
+    /// What went wrong, for engine.log and the notification.
+    pub sentence: String,
+}
+
 /// Waits `settle`, waits up to `ready` for `root` to exist (polled every 100 ms), then `read_arrival`; sends the
-/// outcome as `Msg::Arrival`, a failure as (drive, sentence) (design part 5.4 step 1). A root still missing after
+/// outcome as `Msg::Arrival`, a failure as an `ArrivalFailure` (design part 5.4 step 1). A root still missing after
 /// `ready` fails with `the volume did not appear within drive_ready_timeout_s (<n> s)`. Def: T22. Use: T22, T25.
 pub(crate) fn spawn_arrival(
     drive: String,
@@ -66,13 +78,12 @@ pub(crate) fn spawn_arrival(
             if Instant::now() >= deadline {
                 let sentence =
                     format!("the volume did not appear within drive_ready_timeout_s ({} s)", ready.as_secs());
-                let _ = done.send(Msg::Arrival(Err((drive, sentence))));
+                let _ = done.send(Msg::Arrival(Err(ArrivalFailure { drive, number, sentence })));
                 return;
             }
             thread::sleep(READY_POLL);
         }
-        let outcome = read_arrival(&drive, &root, number, host.as_ref()).map_err(|sentence| (drive.clone(), sentence));
-        let _ = done.send(Msg::Arrival(outcome));
+        let _ = done.send(Msg::Arrival(read_arrival(&drive, &root, number, host.as_ref())));
     });
 }
 
@@ -80,8 +91,11 @@ pub(crate) fn spawn_arrival(
 /// fingerprint could not be computed: <io error>`; a fingerprint of None gives `the disc's fingerprint could not be
 /// computed: the volume holds no BDMV/STREAM or VIDEO_TS files`. The label is the host's, else empty.
 /// Def: T22. Use: T22, T25.
-pub(crate) fn read_arrival(drive: &str, root: &Path, number: u64, host: &dyn Host) -> Result<Arrival, String> {
-    let unreadable = |reason: String| format!("the disc's fingerprint could not be computed: {reason}");
+pub(crate) fn read_arrival(drive: &str, root: &Path, number: u64, host: &dyn Host) -> Result<Arrival, ArrivalFailure> {
+    let unreadable = |reason: String| {
+        let sentence = format!("the disc's fingerprint could not be computed: {reason}");
+        ArrivalFailure { drive: drive.to_string(), number, sentence }
+    };
     let files = list_files(root).map_err(|error| unreadable(error.to_string()))?;
     let unit_key = unit_key_file(&files).and_then(|file| fs::read(root.join(&file.path)).ok());
     let label = host.volume_label(root).unwrap_or_default();

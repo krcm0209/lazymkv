@@ -154,6 +154,13 @@ fn volume_information(letter: char) -> Result<(), u32> {
 /// One scan (Ruling W8): the optical drives whose volume answers, where a locked volume keeps its answer in `last`
 /// (Ruling T3-16-a).
 fn scan(last: &BTreeMap<String, PathBuf>) -> BTreeMap<String, PathBuf> {
+    optical_drives(|letter| volume_answers(volume_information(letter), last.contains_key(&drive_id(letter))))
+}
+
+/// The machine's optical drives that `answers` takes, as `ready_drives` gives them. Windows names a drive's kind
+/// without asking the drive, so with an `answers` that asks nothing it returns at once, disc or not. Def: T3-16, as
+/// `scan`; the desktop app's engine part, task 2. Use: the same, `WinHost::optical_drives`.
+pub(super) fn optical_drives(answers: impl Fn(char) -> bool) -> BTreeMap<String, PathBuf> {
     // SAFETY: GetLogicalDrives takes no argument.
     let mask = unsafe { GetLogicalDrives() };
     let kind = |letter: char| {
@@ -161,7 +168,7 @@ fn scan(last: &BTreeMap<String, PathBuf>) -> BTreeMap<String, PathBuf> {
         // SAFETY: `root` is NUL-terminated and outlives the call, which only reads it.
         unsafe { GetDriveTypeW(root.as_ptr()) }
     };
-    ready_drives(mask, kind, |letter| volume_answers(volume_information(letter), last.contains_key(&drive_id(letter))))
+    ready_drives(mask, kind, answers)
 }
 
 /// Runs `work` on this thread's watch and returns its result, or None when the thread has no watch or it is in use.

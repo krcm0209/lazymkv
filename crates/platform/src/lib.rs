@@ -571,8 +571,9 @@ pub trait Autostart {
 
 /// What the engine asks of the machine it runs on (spec 4.3, design part 4.2): the clock, the calendar date and the
 /// local time, MakeMKV's registration key and debug log, the running programs, a disc's label, where each tool is
-/// installed by default, and whether a non-elevated process of the user could write a path.
-/// Def: T8; T3-7 adds now_ms, local_time and user_writable. Use: T11, T22, T3-8, T3-9, T3-22, T3-23.
+/// installed by default, whether a non-elevated process of the user could write a path, and the optical drives.
+/// Def: T8; T3-7 adds now_ms, local_time and user_writable; the desktop app's engine part, task 2, adds optical_drives.
+/// Use: T11, T22, T3-8, T3-9, T3-22, T3-23.
 pub trait Host: Send + Sync {
     /// The current time, in seconds since the Unix epoch.
     fn now_unix(&self) -> u64;
@@ -597,6 +598,12 @@ pub trait Host: Send + Sync {
     /// file or a folder, delete a child, delete it, or change its access list or owner; for a file, write, append,
     /// delete it, or change its access list or owner. True when it cannot be told.
     fn user_writable(&self, path: &Path) -> bool;
+    /// The IDs of the optical drives, with a disc or without (`drive_id`'s form), sorted. It asks no drive, so an empty
+    /// or a busy one answers at once. None here, for a host that does not know its drives.
+    /// Def: the desktop app's engine part, task 2. Use: the same, the engine's drive thread.
+    fn optical_drives(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Everything the engine takes from the operating system, in one bundle (spec 4.3, design part 4.2). On Windows

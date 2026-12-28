@@ -121,12 +121,17 @@ impl MakeMkvState {
 pub(crate) struct MakeMkv {
     state: Mutex<MakeMkvState>,
     changed: AtomicBool,
+    /// Each drive's name by its ID, as the last listing said it (the desktop app's engine part, task 2).
+    names: Mutex<BTreeMap<String, String>>,
+    /// Raised when `names` changed, until the owner takes it.
+    named: AtomicBool,
 }
 
 impl MakeMkv {
     /// The shared state over `state` (S79). Def: T26. Use: T26.
     pub(crate) fn new(state: MakeMkvState) -> MakeMkv {
-        MakeMkv { state: Mutex::new(state), changed: AtomicBool::new(false) }
+        let (changed, named) = (AtomicBool::new(false), AtomicBool::new(false));
+        MakeMkv { state: Mutex::new(state), changed, names: Mutex::default(), named }
     }
 
     /// `MakeMkvState::observe` of a listing that printed a version; a change raises the flag (design part 3.7, S79). A
@@ -144,6 +149,38 @@ impl MakeMkv {
         self.changed.swap(false, Ordering::SeqCst)
     }
 
+    /// Takes the drives' names from a listing's `drives`, each DRV line's fields: the name is field 4 (`shown_name`),
+    /// the drive's ID field 6, empty for a slot with no drive. A listing without a DRV line says nothing about the
+    /// drives and changes nothing. Def: the desktop app's engine part, task 2. Use: the same (with every job's drive
+    /// listing in steps.rs).
+    pub(crate) fn drives_listed(&self, drives: &[Vec<String>]) {
+        if drives.is_empty() {
+            return;
+        }
+        let named = |fields: &Vec<String>| {
+            let drive = fields.get(6).filter(|drive| !drive.is_empty())?;
+            Some((drive.clone(), shown_name(fields.get(4)?)?))
+        };
+        let listed: BTreeMap<String, String> = drives.iter().filter_map(named).collect();
+        let mut names = lock(&self.names);
+        if *names != listed {
+            *names = listed;
+            self.named.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The name of `drive` in the last listing, None before the first one and for a drive it did not name. Def: the
+    /// desktop app's engine part, task 2. Use: the same.
+    pub(crate) fn drive_name(&self, drive: &str) -> Option<String> {
+        lock(&self.names).get(drive).cloned()
+    }
+
+    /// Whether a listing changed the names since the last call, lowering the flag. Def: the desktop app's engine part,
+    /// task 2. Use: the same.
+    pub(crate) fn take_named(&self) -> bool {
+        self.named.swap(false, Ordering::SeqCst)
+    }
+
     /// The last check marked busy, for a check that comes while a `makemkvcon` runs (design part 3.7, S80); without
     /// one, a busy check that is not ok, with `why`.
     fn busy(&self, why: &str) -> SelfTestCheck {
@@ -157,6 +194,26 @@ impl MakeMkv {
     fn set_last(&self, check: &SelfTestCheck) {
         lock(&self.state).last = Some(check.clone());
     }
+}
+
+/// The shortest last word of a drive's name that is taken for its serial number.
+const SERIAL_LETTERS: usize = 6;
+
+/// A drive's name as MakeMKV lists it, without the serial number at its end: a last word of `SERIAL_LETTERS` or more
+/// characters, only letters and digits, with a digit among them. None for an empty name. Def: the desktop app's engine
+/// part, task 2. Use: the same.
+fn shown_name(field: &str) -> Option<String> {
+    let name = field.trim();
+    let serial = |word: &str| {
+        word.len() >= SERIAL_LETTERS
+            && word.chars().all(|letter| letter.is_ascii_alphanumeric())
+            && word.chars().any(|letter| letter.is_ascii_digit())
+    };
+    let shown = match name.rsplit_once(' ') {
+        Some((rest, last)) if serial(last) => rest.trim_end(),
+        _ => name,
+    };
+    Some(shown.to_string()).filter(|shown| !shown.is_empty())
 }
 
 /// A check with no path, version or place, not busy.
@@ -637,6 +694,7 @@ impl CheckEnv {
             Ok(listing) => {
                 let summary = listing.summary;
                 self.makemkv.observe(summary.version.clone(), summary.licence.as_ref().map(|message| message.code));
+                self.makemkv.drives_listed(&summary.drives);
                 let minimum = &settings.makemkv_min_version;
                 let (ok, detail) = match (&summary.version, &summary.licence) {
                     // The listing printed its final message, so its summary is whole (M2; as steps.rs reads a job's).
@@ -1581,5 +1639,35 @@ pub(crate) mod tests {
         assert!(state.observe(Some("2.0.1".to_string()), None));
         assert!(state.observe(Some("2.0.1".to_string()), Some(5050)));
         assert!(!state.observe(Some("2.0.1".to_string()), Some(5050)));
+    }
+
+    #[test]
+    fn a_drives_name_is_shown_without_its_serial_number() {
+        let with_serial = shown_name("BD-RE EXAMPLE BD-RE XY40N 1.03 K9AB12C3456");
+        assert_eq!(with_serial, Some("BD-RE EXAMPLE BD-RE XY40N 1.03".into()));
+        assert_eq!(shown_name("BD-RE EXAMPLE XY40N"), Some("BD-RE EXAMPLE XY40N".into())); // no serial number
+        assert_eq!(shown_name("DVD EXAMPLE WRITER"), Some("DVD EXAMPLE WRITER".into())); // no digit
+        assert_eq!(shown_name("K9AB12C3456"), Some("K9AB12C3456".into())); // nothing else to show
+        assert_eq!(shown_name(""), None);
+    }
+
+    #[test]
+    fn the_last_listing_names_the_drives() {
+        let fields = |name: &str, drive: &str| {
+            ["0", "2", "999", "12", name, "A DISC", drive].map(str::to_string).to_vec()
+        };
+        let makemkv = MakeMkv::new(MakeMkvState { last: None, recorded: None, file: None });
+        assert_eq!((makemkv.drive_name("D:"), makemkv.take_named()), (None, false));
+        makemkv.drives_listed(&[fields("BD-RE EXAMPLE 1.03 K9AB12C3456", "D:"), fields("", "")]);
+        assert_eq!(makemkv.drive_name("D:").as_deref(), Some("BD-RE EXAMPLE 1.03"));
+        assert_eq!(makemkv.drive_name(""), None, "an empty slot is no drive");
+        assert_eq!((makemkv.take_named(), makemkv.take_named()), (true, false), "a change is told once");
+        // A makemkvcon that started and died lists nothing, and the same list is no change.
+        makemkv.drives_listed(&[]);
+        makemkv.drives_listed(&[fields("BD-RE EXAMPLE 1.03 K9AB12C3456", "D:")]);
+        assert_eq!(makemkv.drive_name("D:").as_deref(), Some("BD-RE EXAMPLE 1.03"));
+        assert!(!makemkv.take_named());
+        makemkv.drives_listed(&[fields("DVD EXAMPLE 2.00 Z8YX76W5432", "E:")]);
+        assert_eq!((makemkv.drive_name("D:"), makemkv.take_named()), (None, true));
     }
 }

@@ -23,9 +23,9 @@ use lazymkv_clients::{
 };
 use lazymkv_core::disc::disc;
 use lazymkv_core::ipc::{
-    is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, EngineInfo, JobSummary,
-    JobUpdate, Notification, OutputStream, Overview, Progress, Push, Request, SelfTest, Snapshot, StopReason,
-    CANCELLED, SECRET_NAMES, WEBHOOK_SECRETS,
+    is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, DriveState, DriveSummary,
+    EngineInfo, JobSummary, JobUpdate, Notification, OutputStream, Overview, Progress, Push, Request, SelfTest,
+    Snapshot, StopReason, CANCELLED, SECRET_NAMES, WEBHOOK_SECRETS,
 };
 use lazymkv_core::job::{
     job_id, job_lookup, new_job, reduce, Action, Event, FailureClass, Held, JobLookup, NotifyEvent, State, Tool,
@@ -51,7 +51,7 @@ use lazymkv_platform::{
 use lazymkv_tools::CancelToken;
 use serde_json::{json, Map, Value};
 
-use crate::arrival::{read_arrival, spawn_arrival, spawn_recording, Arrival, MenuKeeping};
+use crate::arrival::{read_arrival, spawn_arrival, spawn_recording, Arrival, ArrivalFailure, MenuKeeping};
 use crate::cleanup::{job_id_shaped, run_pass, without_roots, CleanupJob};
 use crate::discard::spawn_preview;
 use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PARTIAL_FOLDER};
@@ -98,6 +98,12 @@ use crate::{
 
 /// How long the drive thread waits for each drive event before it looks at its stop flag again.
 const DRIVE_POLL: Duration = Duration::from_millis(50);
+/// How often the drive thread asks for the list of optical drives, as `DRIVE_POLL_EVERY` for the discs in them. Def:
+/// the desktop app's engine part, task 2.
+const OPTICAL_EVERY: Duration = Duration::from_secs(2);
+/// The least time between two `overview` pushes. A new client and a stop do not wait for it (`on_connect`,
+/// `push_overview`). Def: the desktop app's engine part, task 2.
+const OVERVIEW_EVERY: Duration = Duration::from_secs(1);
 /// How often `EngineHandle::wait_until` looks at the jobs.
 const WAIT_POLL: Duration = Duration::from_millis(20);
 /// The minutes after which an event `unpersisted` kept is fed again (Ruling W23).
@@ -243,8 +249,11 @@ pub(crate) struct TestHooks {
 pub(crate) enum Msg {
     /// A drive event from the drive thread.
     Drive(DriveEvent),
-    /// A fingerprinted arrival, or a failed one as (drive, sentence).
-    Arrival(Result<Arrival, (String, String)>),
+    /// A fingerprinted arrival, or a failed one.
+    Arrival(Result<Arrival, ArrivalFailure>),
+    /// The optical drives there are, disc or not, from the drive thread: at its start and at each change. Def: the
+    /// desktop app's engine part, task 2.
+    Optical(Vec<String>),
     /// A worker's result, for the job's `generation` when it was handed.
     StepDone { job: String, generation: u64, result: StepResult },
     /// A running step's progress: the running action's serde tag, the title key and the fraction (S7).
@@ -475,6 +484,8 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         Arc::new(real.with_struggling(Arc::new(struggling)))
     });
     let Platform { drives, ejector, awake, host, secrets, shares, ipc, .. } = platform;
+    let started_unix = host.now_unix();
+    let drive_host = Arc::clone(&host);
     let notify_stop = notify.stop_flag();
     let (delivered, notifier_done) = channel::<()>();
     let notifications = spawn_notifier(Box::new(Delivered { sink: notify, _done: delivered }), Arc::clone(&store));
@@ -496,6 +507,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         env,
         clients: Arc::clone(&clients),
         ctl: config.ctl.clone(),
+        started_unix,
     };
     // L1: the discs already in a drive, read before the drive thread drains any event (design part 4.2).
     let present = drives.present();
@@ -520,7 +532,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         let _exit = owner_exit;
         owner.run(inbox)
     });
-    let drive = spawn_drive_thread(drives, sender.clone(), Arc::clone(&drive_stop));
+    let drive = spawn_drive_thread(drives, drive_host, sender.clone(), Arc::clone(&drive_stop));
     // Design part 5.9: the cleanup's schedule, a pass at start and then each period, when the configuration asks.
     let (cleanup_stop, cleanup_schedule) = match config.cleanup_minutes {
         Some(minutes) => {
@@ -1309,10 +1321,29 @@ fn spawn_cleanup_schedule(sender: Sender<Msg>, stop: Receiver<()>, period: Durat
     })
 }
 
-/// The drive thread (design part 4.4): it hands each drive event to the owner until `stop` is raised.
-fn spawn_drive_thread(mut drives: Box<dyn DriveWatcher>, sender: Sender<Msg>, stop: Arc<AtomicBool>) -> JoinHandle<()> {
+/// The drive thread (design part 4.4): it hands each drive event to the owner until `stop` is raised, and the list of
+/// optical drives at its start and whenever it has changed since, asked for every `OPTICAL_EVERY`. Def: T22. Changed:
+/// the desktop app's engine part, task 2 (the list).
+fn spawn_drive_thread(
+    mut drives: Box<dyn DriveWatcher>,
+    host: Arc<dyn Host>,
+    sender: Sender<Msg>,
+    stop: Arc<AtomicBool>,
+) -> JoinHandle<()> {
     thread::spawn(move || {
+        let mut told: Option<Vec<String>> = None;
+        let mut asked: Option<Instant> = None;
         while !stop.load(Ordering::SeqCst) {
+            if asked.is_none_or(|asked| asked.elapsed() >= OPTICAL_EVERY) {
+                asked = Some(Instant::now());
+                let list = host.optical_drives();
+                if told.as_ref() != Some(&list) {
+                    if sender.send(Msg::Optical(list.clone())).is_err() {
+                        break;
+                    }
+                    told = Some(list);
+                }
+            }
             if let Some(event) = drives.next(DRIVE_POLL) {
                 if sender.send(Msg::Drive(event)).is_err() {
                     break;
@@ -1365,6 +1396,8 @@ struct Parts {
     clients: Arc<Clients>,
     /// The `lazymkvctl` the `command` relay runs (`EngineConfig.ctl`, design part 9.5); None refuses `command`.
     ctl: Option<PathBuf>,
+    /// When the engine started, by the host's clock, which the overview shows (the desktop app's engine part, task 2).
+    started_unix: u64,
 }
 
 /// One job as the owner holds it.
@@ -1402,6 +1435,11 @@ struct Drive {
     root: Option<PathBuf>,
     /// Set while an eject of this drive runs: its removal is not fed (design part 5.2's Eject row).
     ejecting: bool,
+    /// What the overview shows of it: `Reading` from an arrival to the end of its walk, then `Disc`, also after a walk
+    /// that failed (EP-R5). Def: the desktop app's engine part, task 2.
+    state: DriveState,
+    /// The disc's label, once a walk has read one. Def: the desktop app's engine part, task 2.
+    label: Option<String>,
 }
 
 /// A step or recording thread the owner started and has not heard back from.
@@ -1858,6 +1896,17 @@ struct Owner {
     /// each is saved and taken at its grant (`grant_next`), or taken when the wait ends otherwise. Kept in memory
     /// only: a restart or a forced shutdown loses the queue and the answers together, and nothing of them was saved.
     refile_saves: BTreeMap<String, PendingRefile>,
+    /// The optical drives, disc or not, as the drive thread last listed them. Def: the desktop app's engine part, task
+    /// 2.
+    optical: Vec<String>,
+    /// When the overview may next go out; None while nothing it shows has changed (`mark_overview`). Def: the desktop
+    /// app's engine part, task 2.
+    overview_due: Option<Instant>,
+    /// When the last `overview` was pushed. Def: the desktop app's engine part, task 2.
+    overview_sent: Option<Instant>,
+    /// The line of the overview that went out last, pushed or in a new client's snapshot. Def: the desktop app's engine
+    /// part, task 2.
+    overview_line: Option<String>,
 }
 
 impl Owner {
@@ -1992,6 +2041,10 @@ impl Owner {
             answering: BTreeMap::new(),
             sheet_records: BTreeMap::new(),
             refile_saves: BTreeMap::new(),
+            optical: Vec::new(),
+            overview_due: None,
+            overview_sent: None,
+            overview_line: None,
         };
         owner.restart(present);
         owner
@@ -2023,13 +2076,15 @@ impl Owner {
             slot.number += 1;
             slot.root = Some(root.clone());
             let number = slot.number;
-            walked.push(read_arrival(&drive, &root, number, host.as_ref()).map_err(|sentence| (drive, sentence)));
+            let outcome = read_arrival(&drive, &root, number, host.as_ref());
+            self.note_walk(&outcome);
+            walked.push(outcome);
         }
         let discs: Vec<(String, Option<String>)> = walked
             .iter()
             .map(|walk| match walk {
                 Ok(arrival) => (arrival.drive.clone(), arrival.meta.fingerprint.clone()),
-                Err((drive, _)) => (drive.clone(), None),
+                Err(failure) => (failure.drive.clone(), None),
             })
             .collect();
         let emptied: Vec<String> = self
@@ -2139,7 +2194,7 @@ impl Owner {
         let arrivals = walked.into_iter().filter(|walk| {
             let drive = match walk {
                 Ok(arrival) => &arrival.drive,
-                Err((drive, _)) => drive,
+                Err(failure) => &failure.drive,
             };
             plan.arrivals.contains(drive)
         });
@@ -2180,17 +2235,25 @@ impl Owner {
     /// The loop: one message at a time, until `Msg::Stop`, the stop hook, which may already have stopped the restart
     /// sequence (`Owner::restart`), or a `shutdown` request. After the restart sequence and after each message, a
     /// changed MakeMKV version or key state is delivered (design part 3.7). While a forced shutdown waits for its
-    /// steps, only `quiet_message` runs, and the shutdown ends once no step runs (design part 3.8).
+    /// steps, only `quiet_message` runs, and the shutdown ends once no step runs (design part 3.8). What is due at a
+    /// time (`next_due`) runs when that time comes with no message, and after the first message that ends past it, so a
+    /// stream of messages never holds it up (EP-R3).
     fn run(mut self, inbox: Receiver<Msg>) {
         self.makemkv_changed();
         self.after_message();
         while !self.stopping {
-            let Ok(message) = inbox.recv() else {
-                break;
+            let received = match self.next_due() {
+                Some(due) => inbox.recv_timeout(due.saturating_duration_since(Instant::now())),
+                None => inbox.recv().map_err(RecvTimeoutError::from),
             };
-            if matches!(message, Msg::Stop) {
-                break;
-            }
+            let message = match received {
+                Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(message) => message,
+                Err(RecvTimeoutError::Timeout) => {
+                    self.on_due(Instant::now());
+                    continue;
+                }
+            };
             if self.quiet.is_some() {
                 self.quiet_message(message);
             } else {
@@ -2200,9 +2263,69 @@ impl Owner {
                 self.finish_shutdown();
             }
             self.makemkv_changed();
+            if self.parts.env.makemkv.take_named() {
+                self.mark_overview();
+            }
             self.after_message();
+            let now = Instant::now();
+            if self.next_due().is_some_and(|due| due <= now) {
+                self.on_due(now);
+            }
         }
         self.shut_down(&inbox);
+    }
+
+    /// When `on_due` has something to do next; None while nothing waits for a time, and while the engine stops, so the
+    /// loop then waits for messages only. Each thing that waits for a time adds its own here. Def: the desktop app's
+    /// engine part, task 2.
+    fn next_due(&self) -> Option<Instant> {
+        if self.quiet.is_some() || self.stopping {
+            return None;
+        }
+        self.overview_due.filter(|_| self.parts.clients.count() > 0)
+    }
+
+    /// Does what is due at `now`, and leaves nothing due at or before it, so the loop never spins. Def: the desktop
+    /// app's engine part, task 2.
+    fn on_due(&mut self, now: Instant) {
+        if self.overview_due.is_some_and(|due| due <= now) {
+            self.push_overview();
+        }
+    }
+
+    /// Something the overview shows may have changed: it is due `OVERVIEW_EVERY` after the last push, or now. Nothing
+    /// is built here, since that reads settings.json and the store of secrets (EP-R2). With no client nobody is owed
+    /// anything: the next one's snapshot has it all. Def: the desktop app's engine part, task 2.
+    fn mark_overview(&mut self) {
+        if self.overview_due.is_none() && self.parts.clients.count() > 0 {
+            let now = Instant::now();
+            self.overview_due = Some(self.overview_sent.map_or(now, |sent| (sent + OVERVIEW_EVERY).max(now)));
+        }
+    }
+
+    /// Pushes the overview a client is still owed; nothing when none is owed. Called when it is due, and at once before
+    /// a stop, after which nothing is due any more: a client's last word is then never an old state. Def: the desktop
+    /// app's engine part, task 2.
+    fn push_overview(&mut self) {
+        if self.overview_due.is_some() && self.parts.clients.count() > 0 {
+            let overview = self.overview();
+            self.tell_overview(&overview);
+        }
+    }
+
+    /// `overview` is what every client knows from here on: it is pushed to those there are, unless it is the one that
+    /// went out last. Def: the desktop app's engine part, task 2.
+    fn tell_overview(&mut self, overview: &Overview) {
+        self.overview_due = None;
+        let line = push_line(&Push::Overview(overview.clone()), None);
+        if self.overview_line.as_ref() == Some(&line) {
+            return;
+        }
+        if self.parts.clients.count() > 0 {
+            self.parts.clients.broadcast(&line);
+            self.overview_sent = Some(Instant::now());
+        }
+        self.overview_line = Some(line);
     }
 
     /// One message, outside a forced shutdown.
@@ -2212,6 +2335,10 @@ impl Owner {
             Msg::Drive(DriveEvent::Arrived { drive, root }) => self.on_arrived(drive, root),
             Msg::Drive(DriveEvent::Removed { drive }) => self.on_removed(&drive),
             Msg::Arrival(outcome) => self.on_arrival(outcome),
+            Msg::Optical(drives) => {
+                self.optical = drives;
+                self.mark_overview();
+            }
             Msg::StepDone { job, generation, result } => self.on_step_done(&job, generation, result),
             Msg::Progress { job, step, title, fraction } => self.on_progress(job, step, title, fraction),
             Msg::Struggling { job, generation } => self.on_struggling(&job, generation),
@@ -2322,6 +2449,7 @@ impl Owner {
             Msg::Drive(_)
             | Msg::Struggling { .. }
             | Msg::Arrival(_)
+            | Msg::Optical(_)
             | Msg::Timer { .. }
             | Msg::Refeed { .. }
             | Msg::WaitCheck { .. }
@@ -2671,8 +2799,10 @@ impl Owner {
 
     /// Stops a running command (`stop_command`, Ruling T3-22-d), cancels every running step and the running check,
     /// drops their results and waits for every step, recording, eject and check the owner started (design part 3.5),
-    /// writing the engine.log lines that come meanwhile, then releases KeepAwake and closes every client.
+    /// writing the engine.log lines that come meanwhile, then releases KeepAwake and closes every client. An overview
+    /// that is still owed goes out first.
     fn shut_down(&mut self, inbox: &Receiver<Msg>) {
+        self.push_overview();
         self.stop_command(NO_CLIENT);
         self.drive_stop.store(true, Ordering::SeqCst);
         for worker in &self.workers {
@@ -2735,12 +2865,28 @@ impl Owner {
         let slot = self.drive(&drive);
         slot.number += 1;
         slot.root = Some(root.clone());
+        (slot.state, slot.label) = (DriveState::Reading, None);
         let number = slot.number;
+        self.mark_overview();
         self.token.remove_drive(&drive);
         let (settings, _) = self.store.settings();
         let settle = Duration::from_secs(u64::from(settings.drive_settle_s));
         let ready = Duration::from_secs(u64::from(settings.drive_ready_timeout_s));
         spawn_arrival(drive, root, number, settle, ready, Arc::clone(&self.parts.host), self.sender.clone());
+    }
+
+    /// Notes in its drive that the walk `outcome` has ended, with the label it read. The walk of a disc that is gone,
+    /// or of one that another walk has begun for since, changes nothing. Def: the desktop app's engine part, task 2.
+    fn note_walk(&mut self, outcome: &Result<Arrival, ArrivalFailure>) {
+        let (drive, number, label) = match outcome {
+            Ok(arrival) => (&arrival.drive, arrival.number, arrival.label.as_str()),
+            Err(failure) => (&failure.drive, failure.number, ""),
+        };
+        if let Some(slot) = self.drives.get_mut(drive).filter(|slot| slot.number == number && slot.root.is_some()) {
+            slot.state = DriveState::Disc;
+            slot.label = Some(label.to_string()).filter(|label| !label.is_empty());
+            self.mark_overview();
+        }
     }
 
     /// Whether `arrival` is still the disc in its drive.
@@ -2752,9 +2898,10 @@ impl Owner {
     /// with no job. A stale success is dropped with a log line; a current one is recorded in drives.json and routed,
     /// except that the walk a `settings_set` started only notes a disc whose drive record holds its fingerprint with
     /// `handled` true (design part 9.4, L1a).
-    fn on_arrival(&mut self, outcome: Result<Arrival, (String, String)>) {
+    fn on_arrival(&mut self, outcome: Result<Arrival, ArrivalFailure>) {
+        self.note_walk(&outcome);
         match outcome {
-            Err((drive, sentence)) => {
+            Err(ArrivalFailure { drive, sentence, .. }) => {
                 self.store.log(&format!("{drive}: {sentence}"));
                 let failed = NotifyEvent::Failed { class: FailureClass::Unknown };
                 self.send(Notification {
@@ -3995,7 +4142,9 @@ impl Owner {
         let slot = self.drive(drive);
         slot.number += 1;
         slot.root = None;
+        (slot.state, slot.label) = (DriveState::Empty, None);
         let ejecting = slot.ejecting;
+        self.mark_overview();
         self.token.remove_drive(drive);
         self.record_drive(drive, None, false);
         let holder = self.token.holder().map(str::to_string);
@@ -4224,12 +4373,16 @@ impl Owner {
     }
 
     /// A client the serve thread accepted (design part 9.2): added to the clients and sent the snapshot before
-    /// anything else, then read by its own reader thread.
+    /// anything else, then read by its own reader thread. The clients already there get the snapshot's overview first,
+    /// if it is news to them: it counts as the one that went out last, so they would not hear of it later (EP-R2).
     fn on_connect(&mut self, stream: IpcStream) {
         let IpcStream { reader, writer } = stream;
         let clients = Arc::clone(&self.parts.clients);
+        let overview = self.overview();
+        self.tell_overview(&overview);
+        let jobs = snapshot_jobs(&self.records(), self.struggling.jobs());
         let client = clients.add(writer);
-        clients.send(client, push_line(&Push::Snapshot(self.snapshot()), None));
+        clients.send(client, push_line(&Push::Snapshot(Snapshot { jobs, overview }), None));
         spawn_reader(client, reader, clients, self.sender.clone());
     }
 
@@ -4238,18 +4391,35 @@ impl Owner {
         self.jobs.values().map(|job| job.record.clone()).collect()
     }
 
-    /// The snapshot (design part 9.2, S77): `snapshot_jobs`, the settings in force, `Settings::validate`'s problems and
-    /// the unset `staging_root`'s, the secrets' states and the last self-test.
-    fn snapshot(&self) -> Snapshot {
+    /// What a snapshot holds beside its jobs (design part 9.2, S77): the settings in force, `Settings::validate`'s
+    /// problems and the unset `staging_root`'s, the secrets' states, the last self-test, the engine's version and
+    /// start, and the drives. Def: T26, as the snapshot's; the desktop app's engine part, task 2.
+    fn overview(&self) -> Overview {
         let (settings, mut problems) = self.store.settings();
         if settings.staging_root.is_none() {
             problems.push(staging_unset());
         }
         let secrets = secret_states(self.parts.secrets.as_ref(), &self.share_secrets);
-        let jobs = snapshot_jobs(&self.records(), self.struggling.jobs());
         let selftest = self.selftest.clone();
-        let (engine, drives) = (EngineInfo::default(), Vec::new());
-        Snapshot { jobs, overview: Overview { settings, problems, secrets, selftest, engine, drives } }
+        let version = lazymkv_core::VERSION.to_string();
+        let engine = EngineInfo { version, started_unix: self.parts.started_unix };
+        Overview { settings, problems, secrets, selftest, engine, drives: self.drive_summaries() }
+    }
+
+    /// Every optical drive the host lists and every drive a disc is in, sorted by ID (EP-R4). A disc's drive that the
+    /// host does not list is shown all the same. Def: the desktop app's engine part, task 2.
+    fn drive_summaries(&self) -> Vec<DriveSummary> {
+        let with_disc = self.drives.iter().filter(|(_, slot)| slot.root.is_some()).map(|(drive, _)| drive);
+        let ids: BTreeSet<&String> = self.optical.iter().chain(with_disc).collect();
+        ids.into_iter()
+            .map(|id| {
+                let (state, label) = match self.drives.get(id) {
+                    Some(slot) => (slot.state, slot.label.clone()),
+                    None => (DriveState::Empty, None),
+                };
+                DriveSummary { drive: id.clone(), name: self.parts.env.makemkv.drive_name(id), state, label }
+            })
+            .collect()
     }
 
     /// Sends `client` the `ok` of `answer`'s result, or its `error` with no problems.
@@ -4520,6 +4690,7 @@ impl Owner {
                     self.parts.clients.send(client, reply_ok(id, result));
                     self.grant_next();
                     self.present_discs_arrive(&settings);
+                    self.mark_overview();
                     return;
                 }
             },
@@ -4578,6 +4749,7 @@ impl Owner {
         if !SECRET_NAMES.contains(&name) {
             self.share_secrets.insert(name.to_string());
         }
+        self.mark_overview();
         Ok(Value::Null)
     }
 
@@ -4589,6 +4761,7 @@ impl Owner {
         }
         self.parts.secrets.remove(name).map_err(|error| format!("{name} could not be removed: {error}"))?;
         self.share_secrets.remove(name);
+        self.mark_overview();
         Ok(Value::Null)
     }
 
@@ -5602,6 +5775,7 @@ impl Owner {
                 self.selftest = selftest.clone();
                 self.parts.clients.broadcast(&push_line(&Push::SelftestResult(selftest.clone()), None));
                 self.reply(client, id, Ok(serde_json::to_value(&selftest).unwrap_or(Value::Null)));
+                self.mark_overview();
                 self.deliver_tool_found(&selftest);
             }
             CheckOutcome::Recheck { job, event } => {
@@ -5761,6 +5935,7 @@ impl Owner {
             self.unmark(job);
         }
         self.drop_queued_refiles();
+        self.push_overview();
         self.quiet = Some(Quiet { client, id, cancelled });
     }
 
@@ -5789,8 +5964,10 @@ impl Owner {
     }
 
     /// Stops a running command that `shutdown` has not stopped (`stop_command`), refuses every queued check, closes
-    /// every client after what is queued for it, and stops the owner (design part 3.8).
+    /// every client after what is queued for it, an overview that is still owed among it, and stops the owner (design
+    /// part 3.8).
     fn close_and_stop(&mut self) {
+        self.push_overview();
         self.stop_command(NO_CLIENT);
         for PendingCheck { client, id, .. } in std::mem::take(&mut self.checks) {
             self.reply(client, id, Err(STOPPING.to_string()));

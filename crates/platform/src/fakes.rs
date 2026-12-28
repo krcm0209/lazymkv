@@ -777,12 +777,15 @@ struct HostState {
     app_key: Option<String>,
     debug_log: Option<PathBuf>,
     writable: BTreeSet<PathBuf>,
+    optical: Vec<String>,
+    optical_asked: usize,
 }
 
 /// A host with a date and a clock fixed until a test moves the clock (`set_now_ms`), and no registration key, no debug
 /// log, no running programs and no volume label until a test sets one (spec 4.3, design part 4.2). It knows no default
 /// install path. Its clock in milliseconds starts at `now_unix` times 1000, its local time is a clock reading read as
-/// UTC, and no path is user-writable until a test sets one. The date is a setting: moving the clock leaves it.
+/// UTC, no path is user-writable and it has no optical drive until a test sets one. The date is a setting: moving the
+/// clock leaves it.
 /// Def: T8. Use: T11, T13, T14, T22 to T29.
 pub struct FakeHost {
     local_date: String,
@@ -829,6 +832,18 @@ impl FakeHost {
     pub fn set_writable(&self, path: &Path) {
         lock(&self.state).writable.insert(path.to_path_buf());
     }
+
+    /// Sets the drives `optical_drives` reports, in any order. Def: the desktop app's engine part, task 2. Use: the
+    /// same.
+    pub fn set_optical_drives(&self, drives: &[&str]) {
+        lock(&self.state).optical = drives.iter().map(|drive| drive.to_string()).collect();
+    }
+
+    /// How often `optical_drives` has been asked, so a test can tell that a new list was read. Def: the desktop app's
+    /// engine part, task 2. Use: the same.
+    pub fn optical_asked(&self) -> usize {
+        lock(&self.state).optical_asked
+    }
 }
 
 impl Host for FakeHost {
@@ -870,6 +885,14 @@ impl Host for FakeHost {
 
     fn user_writable(&self, path: &Path) -> bool {
         lock(&self.state).writable.contains(path)
+    }
+
+    fn optical_drives(&self) -> Vec<String> {
+        let mut state = lock(&self.state);
+        state.optical_asked += 1;
+        let mut drives = state.optical.clone();
+        drives.sort();
+        drives
     }
 }
 

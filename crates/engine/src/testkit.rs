@@ -327,7 +327,13 @@ pub enum StepScript {
     /// Sleeps for the duration, then returns the result whether or not the step was cancelled: a CheckSpace or Eject
     /// that `cancel` does not stop (design parts 3.8, 9.4; Task 26).
     After(Duration, StepResult),
+    /// Reports its progress every 10 ms until the duration has passed or its cancel token is raised, then returns the
+    /// result: a rip's stream of messages to the owner thread. Def: the desktop app's engine part, task 2.
+    Reporting(Duration, StepResult),
 }
+
+/// How often a `StepScript::Reporting` step reports.
+const REPORT_EVERY: Duration = Duration::from_millis(10);
 
 /// One call of a scripted step (R22.2): the action's tag, state.json's state at the call and the number of
 /// transitions.jsonl lines then. Def: T22. Use: T22.
@@ -376,7 +382,7 @@ impl StepRunner for ScriptedSteps {
         job: &JobContext,
         action: &Action,
         cancel: CancelToken,
-        _progress: &(dyn Fn(Option<&str>, f64) + Sync),
+        progress: &(dyn Fn(Option<&str>, f64) + Sync),
     ) -> StepResult {
         let tag = action_tag(action);
         let state = read_record(&job.job_dir).map(|record| record.state.as_str().to_string()).unwrap_or_default();
@@ -400,6 +406,14 @@ impl StepRunner for ScriptedSteps {
             Some(StepScript::Panic(text)) => panic!("{text}"),
             Some(StepScript::After(pause, result)) => {
                 thread::sleep(pause);
+                result
+            }
+            Some(StepScript::Reporting(lasting, result)) => {
+                let start = Instant::now();
+                while start.elapsed() < lasting && !cancel.is_cancelled() {
+                    progress(None, (start.elapsed().as_secs_f64() / lasting.as_secs_f64()).min(1.0));
+                    thread::sleep(REPORT_EVERY);
+                }
                 result
             }
             None if NO_EVENT_ACTIONS.contains(&tag.as_str()) => StepResult { event: None, message: None },
