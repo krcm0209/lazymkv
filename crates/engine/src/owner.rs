@@ -1073,13 +1073,14 @@ fn review_answers(
 /// no answer against it (phase 2 took an empty approval with no document; T34-E14), and `store`'s engine.log gets the
 /// line `<id>: the review document could not be built to check the request: <error>`. But a plan held for
 /// `tv_unmapped` holds suggested numbers, which approving as it stands would file with no word from the owner (design
-/// part 8.3): while the job is held, its request is refused with the build's error (T43-E58); a filed job's is not, so
-/// `refinalise` still says `nothing_to_refile` (T43-E62). Def: phase 3 pull request 4, Task 7. Changed: phase 4 pull
-/// request 3, Task 7, and the final review's fix wave and its correction round.
+/// part 8.3), and a job held for `episode_misnumbered` holds TheDiscDB's wrong ones (PU-2): while the job is held, its
+/// request is refused with the build's error (T43-E58); a filed job's is not, so `refinalise` still says
+/// `nothing_to_refile` (T43-E62). Def: phase 3 pull request 4, Task 7. Changed: phase 4 pull request 3, Task 7, and the
+/// final review's fix wave and its correction round; phase 4b, PU-2.
 fn kept_or_discarded(store: &Store, record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<(), String> {
     match local_doc(record, job_dir, facts) {
         Ok(doc) => review_doc::check(&doc, &Overrides::default()),
-        Err(error) if unmapped_and_held(record) => Err(error),
+        Err(error) if held_for_its_numbers(record) => Err(error),
         Err(error) => {
             store.log(&format!("{}: the review document could not be built to check the request: {error}", record.id));
             Ok(())
@@ -1087,10 +1088,13 @@ fn kept_or_discarded(store: &Store, record: &JobRecord, job_dir: &Path, facts: &
     }
 }
 
-/// Whether `record` is held for review with a plan held for `tv_unmapped` (T43-E58, T43-E62).
-fn unmapped_and_held(record: &JobRecord) -> bool {
+/// Whether `record` is held for review with a plan held for `tv_unmapped` (T43-E58, T43-E62) or a title held for
+/// `episode_misnumbered` (PU-2).
+fn held_for_its_numbers(record: &JobRecord) -> bool {
     let unmapped = record.plan.as_ref().is_some_and(|plan| plan.reviews.contains(&ReviewReason::TvUnmapped));
-    unmapped && matches!(record.state, State::NeedsReview { .. })
+    let mut decisions = record.titles.iter().filter_map(|title| title.decision.as_ref());
+    let misnumbered = decisions.any(|decision| decision.misnumbered.is_some());
+    (unmapped || misnumbered) && matches!(record.state, State::NeedsReview { .. })
 }
 
 /// The job's review document from local files only: the record and the job folder's `scan.txt` (read as

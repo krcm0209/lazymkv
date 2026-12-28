@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::decision::{FileDecision, UnlistedEpisode};
+use crate::decision::{FileDecision, MisnumberedEpisode, UnlistedEpisode};
 use crate::disc::{Disc, Stream, Title};
 use crate::ipc::job_summary;
 use crate::job::{Held, State};
@@ -339,7 +339,8 @@ pub struct DocTitle {
 }
 
 /// A show's sheet's block (design part 8.1): the season, where it came from, TMDb's episodes of it, and what the
-/// suggestions follow and start from. Def: phase 4 pull request 3, Task 4. Use: Tasks 5, 7, 10.
+/// suggestions follow and start from (but for those that are the numbers the episodes' names fit, PU-2). Def: phase 4
+/// pull request 3, Task 4. Use: Tasks 5, 7, 10.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DocShow {
     pub season: Option<u32>,
@@ -350,7 +351,7 @@ pub struct DocShow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tmdb_missing: Option<String>,
     pub order: SuggestOrder,
-    /// The first episode a suggestion may take: the session's next free episode, or 1.
+    /// The first episode a suggestion in the disc's order may take: the session's next free episode, or 1.
     pub start: u32,
     /// The highest episode another disc holds in the session, None when no earlier disc is known.
     pub after: Option<u32>,
@@ -410,7 +411,8 @@ pub struct EpisodeLine {
     pub season: Option<u32>,
     /// What stands, else the sheet's suggestion; empty when there is neither.
     pub episodes: Vec<u32>,
-    /// Whether `episodes` is the sheet's suggestion, made when the sheet was built (Z4-3).
+    /// Whether `episodes` is the sheet's suggestion, made when the sheet was built (Z4-3): in the disc's order, or the
+    /// numbers the episode's name fits (PU-2).
     pub suggested: bool,
     /// Whether the title's length fits TMDb's running times of `episodes` (Z4-5); None when one is not known.
     pub fits: Option<bool>,
@@ -566,8 +568,12 @@ const TV_UNMAPPED: &str = "this looks like a TV disc, and no database says which
 const EPISODE_UNLISTED: &str = "TheDiscDB gives an episode number that TMDb's season does not list. Filed under that \
      number, a media server that reads TMDb may not find the episode. The number can be changed on this sheet, and \
      approving files it as it stands.";
-const EPISODE_MISNUMBERED: &str = "TheDiscDB gives an episode a number that TMDb gives to another episode, while its \
-     name is that of a different one. Filed as it stands, a media server would show the wrong episode.";
+/// `EPISODE_UNLISTED` on a sheet with a title that waits for an answer: `approve` is refused there.
+const EPISODE_UNLISTED_WAITING: &str = "TheDiscDB gives an episode number that TMDb's season does not list. Filed \
+     under that number, a media server that reads TMDb may not find the episode. The number can be changed on this \
+     sheet.";
+const EPISODE_MISNUMBERED: &str = "TheDiscDB's number for an episode does not fit its name: TMDb gives that name to \
+     another episode of the season. Filed as it stands, a media server would show the wrong episode.";
 const ORIGINAL_LANGUAGE_MISSING: &str =
     "the film's original language is wanted, but no audio track on the disc is in that language.";
 const NO_WANTED_AUDIO: &str = "no audio track is in a language you want, and none is without a language.";
@@ -769,6 +775,18 @@ fn unlisted_line(key: &str, unlisted: &UnlistedEpisode) -> String {
         Some(count) => format!("TMDb lists {count} episodes in season {season}."),
     };
     format!("{key}: season {season}, {numbers}; {listed}")
+}
+
+/// PU-2: one line for the title `key` held for `episode_misnumbered`: TheDiscDB's season, numbers and name, and the
+/// numbers TMDb gives that name.
+fn misnumbered_line(key: &str, held: &MisnumberedEpisode) -> String {
+    format!(
+        "{key}: TheDiscDB says season {}, {}, but names it \"{}\", and TMDb gives that name to {}.",
+        held.season,
+        episode_numbers_text(&held.episodes),
+        shown_text(&held.name),
+        episode_numbers_text(&held.fitting)
+    )
 }
 
 /// `text` with its first letter in lower case, for a sentence that follows a point's label; a text that starts with
@@ -1231,9 +1249,10 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// wanted has only its title item. When the decisions of two titles hold one path, the path is the titles point's
 /// (T34-R9): path_collision is one of its reasons, its sentence ends with sentence 2, and the path gives no collision
 /// item or point. A held title whose decision holds episode_unlisted adds sentence 2 of T42-R2 to the titles point's
-/// sentence. A film's sheet of a TV plan whose scan lists a film-length title that was not ripped adds sentence 16; a
-/// show's sheet adds sentences 15 and 28 (`review_tv::episodes_more`). Err is `nothing_to_review`'s refusal first, and
-/// Err for a title or stream the scan lacks. A title whose final path is in `nothing_at` (and holds no file) has its
+/// sentence, and one held for episode_misnumbered its own line (PU-2, `review_tv::misnumbered`). A film's sheet of a TV
+/// plan whose scan lists a film-length title that was not ripped adds sentence 16; a show's sheet adds sentences 15 and
+/// 28 (`review_tv::episodes_more`). Err is `nothing_to_review`'s refusal first, and Err for a title or stream the scan
+/// lacks. A title whose final path is in `nothing_at` (and holds no file) has its
 /// collision point without an item and says nothing is there (phase 3 design, part 6.7). A job held after its copy gets
 /// `after_copy`'s document. The identity's list on a filed job's sheet has no session default (Z4-7). On a held film's
 /// sheet whose titles point takes answers, `inputs.tmdb`'s running time, when it is the sheet's film's, gives each
@@ -1242,10 +1261,11 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// title of the scan is long enough to be the film, and, unless the job holds path_collision or a decision of it has no
 /// final path, that approving files it; sentence 16 follows when no such title was ripped and remembering the film gets
 /// at one (`review_cuts::remembering_helps`), and `ReviewDoc.not_ripped` then counts them. A sheet built for another
-/// film or show than the job's own leaves that reason out. When that sheet's film is too long for the ripped titles of
-/// a held job, no film-length title was left unripped and no title of the scan is long enough for it,
-/// `DocIdentity.short` is set and the identity point, then always shown, says so. Def: P3-T4. Use: P3-T5, P3-T8, P3-T9,
-/// P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7 and 11; pull request 4, Task 1; phase 4b, PU-1.
+/// film or show than the job's own leaves that reason and episode_misnumbered out. When that sheet's film is too long
+/// for the ripped titles of a held job, no film-length title was left unripped and no title of the scan is long enough
+/// for it, `DocIdentity.short` is set and the identity point, then always shown, says so. Def: P3-T4. Use: P3-T5,
+/// P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7 and 11; pull request 4, Task 1; phase 4b, PU-1
+/// and PU-2.
 pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     let record = inputs.record;
     if let Some(refusal) = nothing_to_review(record) {
@@ -1376,15 +1396,16 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     let mut identity_shown = doc_identity(plan, inputs.search, session_order);
     // PU-1: a sheet built for another film or show than the job's own measures the disc against that one, but not on a
     // filed job, which has no open point, nor when a film-length title was not ripped or any title of the scan is long
-    // enough for that film, since that title may be the whole film. The job's film_too_short is about its own film, so
-    // it raises nothing there.
+    // enough for that film, since that title may be the whole film. The job's film_too_short is about its own film and
+    // its episode_misnumbered about its own show's names (PU-2), so neither raises anything there.
     let other = inputs.with.identity.filter(|named| Some(*named) != plan.identity.tmdb);
     let measured = other.filter(|_| !filed && not_ripped == 0);
     let runtime = review_cuts::film_runtime(inputs.tmdb, measured)
         .filter(|minutes| review_cuts::long_enough(inputs.disc, inputs.settings, *minutes).is_empty());
     identity_shown.short = review_cuts::short_for_film(&titles, runtime);
     if other.is_some() {
-        job_reasons.retain(|reason| *reason != ReviewReason::FilmTooShort);
+        let its_own = [ReviewReason::FilmTooShort, ReviewReason::EpisodeMisnumbered];
+        job_reasons.retain(|reason| !its_own.contains(reason));
     }
     let job_reasons = sorted_unique(job_reasons);
     let raised = |kind: PointKind| -> Vec<ReviewReason> {
@@ -1434,14 +1455,18 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
                 .map(|planned| format!("{} title", planned.key))
                 .collect(),
         };
-        // Sentence 2 of T42-R2 for each held title, in plan order, then sentence 2 of T34-R9 for each shared path.
+        // Sentence 2 of T42-R2 for each held title, in plan order, then each misnumbered title's line, then sentence 2
+        // of T34-R9 for each shared path.
         let unlisted = plan.titles.iter().filter(|_| !filed).filter_map(|planned| {
             let title = record.titles.iter().find(|title| title.key == planned.key)?;
             let decision = title.decision.as_ref()?;
             let raised = decision.reviews.contains(&ReviewReason::EpisodeUnlisted);
             Some(unlisted_line(&title.key, decision.unlisted.as_ref().filter(|_| raised)?))
         });
-        let mut more: Vec<String> = unlisted.chain(shared.iter().map(|(_, keys)| one_file(keys))).collect();
+        let misnumbered = review_tv::misnumbered(inputs, plan);
+        let misnumbered = misnumbered.iter().map(|(title, held)| misnumbered_line(&title.key, held));
+        let one_file = shared.iter().map(|(_, keys)| one_file(keys));
+        let mut more: Vec<String> = unlisted.chain(misnumbered).chain(one_file).collect();
         let sentence = match tv {
             true => {
                 // The reasons' sentences but tv_unmapped's, which the head line says, and a shared path's, which
@@ -1449,7 +1474,10 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
                 let said = titles_raised
                     .iter()
                     .filter(|reason| !matches!(reason, ReviewReason::TvUnmapped | ReviewReason::PathCollision))
-                    .map(|reason| capitalised(sentence(*reason)));
+                    .map(|reason| match reason {
+                        ReviewReason::EpisodeUnlisted if waiting => EPISODE_UNLISTED_WAITING.to_string(),
+                        _ => capitalised(sentence(*reason)),
+                    });
                 let mut all: Vec<String> = said.chain(more).collect();
                 all.extend(review_tv::episodes_more(plan, not_ripped, inputs.settings));
                 review_tv::episodes_sentence(&titles, &all)
@@ -2450,6 +2478,21 @@ fn standing(item: &Item) -> String {
     }
 }
 
+/// `text` cut after each ". " outside double quotes: a name in quotes may hold one ("Our Mrs. Reynolds").
+fn sentences(text: &str) -> Vec<&str> {
+    let (mut found, mut from, mut quoted) = (Vec::new(), 0, false);
+    for (at, letter) in text.char_indices() {
+        quoted ^= letter == '"';
+        if letter == ' ' && !quoted && text[..at].ends_with('.') {
+            found.push(&text[from..=at]);
+            from = at + 1;
+        }
+    }
+    found.push(&text[from..]);
+    found.retain(|sentence| !sentence.is_empty());
+    found
+}
+
 /// The sheet of a review document (phase 3 design, part 6.3), without the questions: the head line, each point with
 /// its sentence, its rows and what stands, and the path each title files as. Every point is shown in the document's
 /// order, numbered from 1. An identity point's rows are the identity's list (sentence 3), a titles point's are its
@@ -2496,15 +2539,15 @@ pub fn render(doc: &ReviewDoc) -> String {
         let label = format!("{}. ", number + 1);
         let indent = " ".repeat(label.len());
         let body = point.sentence.as_str();
-        // One sentence per line; `split_inclusive` keeps each sentence's own full stop. The nothing-at-the-path sentence
+        // One sentence per line; `sentences` keeps each sentence's own full stop. The nothing-at-the-path sentence
         // holds a path, which may hold ". " ("Dr. X"), so its path part is kept whole and only its fixed part is split off.
         // Any later sentence that holds a path must be added to this guard, or its path is split at a ". " in it.
         let (whole, rest) = match body.strip_suffix(NOTHING_AT_PATH) {
             Some(path_part) if path_part.starts_with("Nothing is at ") => (path_part.trim_end(), NOTHING_AT_PATH),
             _ => ("", body),
         };
-        let sentences = Some(whole).filter(|text| !text.is_empty()).into_iter().chain(rest.split_inclusive(". "));
-        for (at, text) in sentences.enumerate() {
+        let lines = Some(whole).filter(|text| !text.is_empty()).into_iter().chain(sentences(rest));
+        for (at, text) in lines.enumerate() {
             out.push_str(if at == 0 { &label } else { &indent });
             out.push_str(text.trim_end());
             out.push('\n');

@@ -8,6 +8,7 @@ use common::{
     SKETCHES,
 };
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{HeldAs, ReviewDoc};
 use lazymkv_core::testsupport::{Scratch, ScratchExt};
 use lazymkv_ctl::{run, Env};
@@ -694,6 +695,73 @@ fn review_over_the_test_pipe_answers_a_tv_job() {
     for path in said {
         assert!(filed.iter().any(|at| Path::new(at) == Path::new(path)), "{path} is not among {filed:?}");
     }
+}
+
+/// A show whose season 1 has the pilot last, as TMDb lists some shows: its record, then the season. Title 1 of the
+/// mapped season's disc runs 88 minutes.
+const PILOT_SHOW: TmdbIdentity = TmdbIdentity { kind: TmdbKind::Tv, id: 900231 };
+const PILOT_RECORD: &str = r#"{"id":900231,"name":"Stand-in Pilot","original_name":"Stand-in Pilot",
+ "first_air_date":"2012-09-14","original_language":"en","seasons":[{"season_number":1,"episode_count":11}]}"#;
+const PILOT_LAST: &str = r#"{"season_number":1,"episodes":[
+ {"episode_number":1,"name":"The Train Job","runtime":88},
+ {"episode_number":2,"name":"Bushwhacked","runtime":44},
+ {"episode_number":3,"name":"Our Mrs. Reynolds","runtime":44},
+ {"episode_number":4,"name":"Jaynestown","runtime":44},
+ {"episode_number":5,"name":"Out of Gas","runtime":44},
+ {"episode_number":6,"name":"Shindig","runtime":44},
+ {"episode_number":7,"name":"Safe","runtime":44},
+ {"episode_number":8,"name":"Ariel","runtime":44},
+ {"episode_number":9,"name":"War Stories","runtime":44},
+ {"episode_number":10,"name":"Objects in Space","runtime":44},
+ {"episode_number":11,"name":"Serenity","runtime":44}]}"#;
+
+/// PU-2 over the test pipe: a disc TheDiscDB numbers from the pilot, which TMDb lists as episode 11, is held for
+/// `episode_misnumbered` alone. `approve` is refused and files nothing. `lazymkvctl review JOB` at a terminal proposes
+/// the numbers the names fit: Enter at the season and at each line, then `y`, files the three episodes under them,
+/// each with TMDb's name.
+#[test]
+fn a_wrongly_numbered_disc_is_filed_under_the_right_numbers_with_enter() {
+    const PILOT_FIRST: &str = "standin-pilot-first";
+    let all = ["movie-direct", "tv-mapped-season"];
+    let harness = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &all, json!({}));
+    let mapped = fs::read_to_string(harness.tools().join("thediscdb-season-d1.json")).unwrap();
+    let mapped = [
+        (r#""tmdb":"900201""#, r#""tmdb":"900231""#),
+        (r#""title":"First""#, r#""title":"Serenity""#),
+        (r#""title":"Second and Third""#, r#""title":"The Train Job""#),
+        (r#""episode":"2-3""#, r#""episode":"2""#),
+        (r#""title":"Fourth""#, r#""title":"Bushwhacked""#),
+        (r#""episode":"4""#, r#""episode":"3""#),
+    ]
+    .into_iter()
+    .fold(mapped, |body, (from, to)| {
+        assert_eq!(body.matches(from).count(), 1, "{from}");
+        body.replace(from, to)
+    });
+    harness.answer_disc(PILOT_FIRST, &mapped);
+    harness.answer_record(PILOT_SHOW, PILOT_RECORD.as_bytes());
+    harness.answer_season(PILOT_SHOW.id, 1, PILOT_LAST.as_bytes());
+    let id = common::held(&harness, PILOT_FIRST);
+    harness.settle();
+    let reasons: Vec<ReviewReason> = lazymkv_core::ipc::job_summary(&harness.record(&id)).review_reasons;
+    assert_eq!(reasons, [ReviewReason::EpisodeMisnumbered]);
+    let (code, out, err) = ctl(&harness, &["approve", id.as_str()], b"");
+    let refused = format!("job {id} has titles with no episode number yet. Answer them with: lazymkvctl review {id}");
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(err.contains(&refused), "{err}");
+    harness.settle();
+    assert_eq!((harness.state_of(&id).as_str(), files_below(&harness.shows())), ("NeedsReview", vec![]));
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str()], b"\n\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.ends_with("Accepted. The job is queued to file; watch it with: lazymkvctl watch\n"), "{out}");
+    filed(&harness, &id);
+    let wanted = ["S01E01 - The Train Job", "S01E02 - Bushwhacked", "S01E11 - Serenity"]
+        .map(|file| format!("Stand-in Pilot (2012) {{tmdb-900231}}/Season 01/Stand-in Pilot (2012) - {file}.mkv"));
+    assert_eq!(files_below(&harness.shows()), wanted);
+    let review = json_of(&fs::read_to_string(harness.job_dir(&id).join("review.json")).unwrap());
+    let episode =
+        |title: u32, number: u32| json!({"title": title, "role": "episodes", "season": 1, "episodes": [number]});
+    assert_eq!(review["overrides"]["titles"], json!([episode(0, 11), episode(1, 1), episode(2, 2)]), "{review}");
 }
 
 /// LO-R8 over the test pipe: `lazymkvctl review JOB` at a terminal on `tv-unknown-feature`, a UHD stand-in whose

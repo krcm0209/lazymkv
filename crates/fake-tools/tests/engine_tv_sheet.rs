@@ -515,6 +515,34 @@ fn approve_with_no_sheet_does_not_file_suggestions() {
     assert!(files_under(&h.shows()).is_empty(), "{:?}", files_under(&h.shows()));
 }
 
+/// PU-2: `approve` with no answer on a job held for `episode_misnumbered` whose document cannot be built (its scan.txt
+/// is gone) is refused with the build's error, as one held for `tv_unmapped` is: TheDiscDB's wrong numbers are not
+/// filed, nothing is saved, and the job stays held.
+#[test]
+fn approve_with_no_sheet_does_not_file_misnumbered_episodes() {
+    const MISNUMBERED: &str = "standin-misnumbered";
+    let h = harness();
+    answer_show(&h);
+    // TMDb gives the name of TheDiscDB's episode 1 to episode 5.
+    let mapped = fs::read_to_string(h.tools().join("thediscdb-season-d1.json")).unwrap();
+    h.answer_disc(MISNUMBERED, &mapped.replace(r#""title":"First""#, r#""title":"Fifth""#));
+    let id = common::held(&h, MISNUMBERED);
+    h.settle();
+    let held_for: Vec<Vec<ReviewReason>> =
+        h.record(&id).titles.iter().filter_map(|title| Some(title.decision.as_ref()?.reviews.clone())).collect();
+    assert_eq!(held_for, [vec![ReviewReason::EpisodeMisnumbered], vec![], vec![]]);
+    let scan = h.job_dir(&id).join("scan.txt");
+    fs::remove_file(&scan).unwrap();
+    let (before, transitions) = (folder_bytes(&h, &id), h.transitions(&id).len());
+    let mut c = client(&h);
+    let refused = c.err("review_action", json!({"job": id, "action": "approve"}));
+    assert!(refused.starts_with(&format!("{}: ", scan.display())), "{refused}");
+    h.settle();
+    assert_eq!(h.state_of(&id), "NeedsReview");
+    assert_eq!((folder_bytes(&h, &id), h.transitions(&id).len()), (before, transitions));
+    assert!(files_under(&h.shows()).is_empty(), "{:?}", files_under(&h.shows()));
+}
+
 /// T43-E61: the unknown TV disc answered with a film alone, no title given the film, is refused; the job stays held
 /// and nothing is saved.
 #[test]
