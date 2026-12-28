@@ -33,6 +33,10 @@
 # .cargo/config and a rust-toolchain without .toml (cargo and rustup read each of them in place of the .toml file that
 # is an input), and a symbolic link or anything but a regular file or a folder under src/ (cargo would compile what a
 # link points to).
+# The dependencies are followed one way only: the launcher's on windows-sys, windows-sys's on windows-link, and
+# windows-link has none. A lock entry of the three that names anything more is refused, since a new version of that
+# package would not move the digest. So is a [patch...] or [replace] section of the root Cargo.toml, with which cargo
+# takes a dependency from another source. Whoever adds one adds it to this list first.
 # A missing input, a lock entry that is not found (or found twice), a windows-sys version that cannot be decided and a
 # src/ with no file are failures, never an empty item. Inside a git work tree (and with git on PATH) a file under src/
 # that is untracked or ignored is a failure too, naming it, so that a stray file cannot slip into a digest unseen;
@@ -77,6 +81,12 @@ done
   || fail ".cargo/config exists: cargo would read it in place of .cargo/config.toml, and the digest has no place for it"
 [ ! -e "$root/rust-toolchain" ] \
   || fail "rust-toolchain exists: rustup would read it in place of the .toml, and the digest has no place for it"
+section="$(awk '
+  { line = $0; sub(/\r$/, "", line) }
+  line ~ /^[ \t]*\[[ \t]*["\047]?(patch|replace)/ { print line; exit }
+' "$root/Cargo.toml")" || fail "awk could not read Cargo.toml"
+[ -z "$section" ] \
+  || fail "Cargo.toml has $section: cargo would take a dependency from elsewhere, and the digest has no place for it"
 
 # In a git work tree no file under src/ may be untracked or ignored (files are listed, names relative to ROOT). A tree
 # with no .git entry (a made-up one) or no git on PATH is not checked; a .git that git cannot read is a failure.
@@ -132,6 +142,26 @@ lock_entry() {
   fi
 }
 
+# follows <entry file> <whose entry> <name or empty>: fails when the lock entry depends on anything but one package of
+# that name (with an empty name: on anything), naming it.
+follows() {
+  local other
+  other="$(awk -v keep="$3" '
+    { line = $0; sub(/\r$/, "", line) }
+    line ~ /^dependencies = \[/ { on = 1 }
+    on {
+      rest = line
+      while (match(rest, /"[^"]*"/)) {
+        dep = substr(rest, RSTART + 1, RLENGTH - 2); rest = substr(rest, RSTART + RLENGTH)
+        name = dep; sub(/ .*$/, "", name)
+        if (name != keep || n++) { print dep; exit }
+      }
+      if (line ~ /\]/) on = 0
+    }
+  ' "$1")" || fail "awk could not read $2"
+  [ -z "$other" ] || fail "$2 depends on $other, which the digest does not follow"
+}
+
 # without_version <file>: prints the file without the lines that start version = ", a section's own version.
 without_version() {
   awk '{ line = $0; sub(/\r$/, "", line) } line !~ /^version = "/ { print }' "$1"
@@ -154,10 +184,13 @@ dep="$(awk '
   }
 ' "$work/launch.entry")" || fail "awk could not read the launcher's lock entry"
 [ -n "$dep" ] || fail "the launcher's lock entry does not depend on windows-sys, so its version cannot be decided"
+follows "$work/launch.entry" "the launcher's lock entry" windows-sys
 lock_entry windows-sys "${dep#dep:}" "$work/sys.entry"
+follows "$work/sys.entry" "the lock entry of windows-sys" windows-link
 add_item Cargo.lock#windows-sys "$work/sys.entry"
 
 lock_entry windows-link "" "$work/link.entry"
+follows "$work/link.entry" "the lock entry of windows-link" ""
 add_item Cargo.lock#windows-link "$work/link.entry"
 
 # The root Cargo.toml's [workspace.package] section, header to the next header; it must exist.

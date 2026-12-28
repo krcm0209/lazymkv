@@ -18,12 +18,14 @@
 # cannot read fails it; a version bump (the version line of [workspace.package], of the launcher's lock entry, or
 # both) leaves it as it is, while another version of windows-sys or windows-link moves it or is refused; build.sh is
 # an input, so a byte appended to it moves the digest and a missing one is refused; a file under src/ that reads
-# CARGO_PKG_VERSION is refused, naming the file; the last digest case runs the script on the real tree and checks only
-# the form and that two runs agree.
+# CARGO_PKG_VERSION is refused, naming the file; so is a dependency that the digest does not follow (of the launcher, of
+# windows-sys, of windows-link), and a [patch...] or [replace] section of the root Cargo.toml; the last digest case runs
+# the script on the real tree and checks only the form and that two runs agree.
 # build.sh's cases, with a stand-in cargo and rustc first on PATH (nothing is compiled): it prints the two versions,
 # builds the launcher with one cargo call and copies the program into a folder it makes; each variable that would
-# change the build is refused by name, without its value and before any call; a program already in the folder is
-# refused; a wrong number of arguments is a usage error.
+# change the build is refused by name, one in lower case too, without its value and before any call; on GitHub Actions
+# the refusal is an annotation as well; a program already in the folder is refused; a wrong number of arguments is a
+# usage error.
 # Needs bash, awk, grep, find, sort, wc, tr, sed, and sha256sum or shasum; the git cases need git on PATH and are
 # skipped with a note on standard error when it is not.
 # Prints "menu-launch self-test: <n> passed" and exits 0 when every case passes; else prints
@@ -518,6 +520,30 @@ for f in crates/menu-launch/src/lib.rs crates/menu-launch/src/win/mod.rs; do
   passed=$((passed + 1))
 done
 
+# The digest follows windows-sys, and through it windows-link, and nothing else: a further dependency of the launcher,
+# of windows-sys or of windows-link is refused, naming it.
+fresh_tree
+replace "$tree/Cargo.lock" '1,/"windows-sys 0.61.2"/s/^ "windows-sys 0.61.2",$/ "serde 1.0.2",\n&/'
+refused "with a second dependency of the launcher" "the launcher's lock entry depends on serde 1.0.2,"
+fresh_tree
+replace "$tree/Cargo.lock" '1,/"windows-sys 0.61.2"/s/^ "windows-sys 0.61.2",$/&\n "windows-sys 0.52.0",/'
+refused "with a second windows-sys of the launcher" "the launcher's lock entry depends on windows-sys 0.52.0,"
+passed=$((passed + 1))
+fresh_tree; replace "$tree/Cargo.lock" 's/^ "windows-link",$/&\n "windows-targets",/'
+refused "with a second dependency of windows-sys" "the lock entry of windows-sys depends on windows-targets,"
+passed=$((passed + 1))
+fresh_tree; replace "$tree/Cargo.lock" 's/^checksum = "aaaa"$/&\ndependencies = [\n "windows-core",\n]/'
+refused "with a dependency of windows-link" "the lock entry of windows-link depends on windows-core,"
+passed=$((passed + 1))
+
+# A [patch...] or [replace] section of the root Cargo.toml puts another source in a dependency's place: refused, naming
+# the section.
+for section in '[patch.crates-io]' '[ "patch".crates-io ]' '[replace]'; do
+  fresh_tree; printf '\n%s\nx = { path = "x" }\n' "$section" >> "$tree/Cargo.toml"
+  refused "with a $section section in Cargo.toml" "Cargo.toml has $section:"
+  passed=$((passed + 1))
+done
+
 # build.sh's cases. The stand-ins write each call to $calls; the stand-in cargo, asked to build, makes the program
 # under target/release of the folder it was started in.
 stand_in="$work/stand-in"
@@ -536,17 +562,18 @@ echo "rustc $*" >> "$CALLS"
 RUSTC
 chmod +x "$stand_in/cargo" "$stand_in/rustc"
 
-# run_build <NAME=value or empty> <arguments of build.sh>: runs build.sh over $tree with the stand-ins and, of the
-# variables that steer cargo and rustc, only the one given; standard output is in $out, standard error in $err, the
-# status in $status, the stand-ins' calls in $calls.
+# run_build <NAME=value ... or empty> <arguments of build.sh>: runs build.sh over $tree with the stand-ins and, of
+# GITHUB_ACTIONS and the variables that steer cargo, rustc, rustup and the linker, only the ones given (separated by a
+# space, which no value holds); standard output is in $out, standard error in $err, the status in $status, the
+# stand-ins' calls in $calls. rustup sets RUSTUP_TOOLCHAIN for what it starts, so the names are cleared first.
 run_build() {
-  local setting="$1"
+  local settings="$1" steering='^(CARGO|RUSTC|RUSTFLAGS|(RUSTUP_TOOLCHAIN|LINK|_LINK_|GITHUB_ACTIONS)$)'
   shift
   : > "$calls"
   status=0
   (
-    for name in $(compgen -e | grep -E '^(CARGO|RUSTC|RUSTFLAGS)' || true); do unset "$name"; done
-    [ -z "$setting" ] || export "${setting?}"
+    for name in $(compgen -e | grep -iE "$steering" || true); do unset "$name"; done
+    for setting in $settings; do export "${setting?}"; done
     CALLS="$calls" ROOT="$tree" PATH="$stand_in:$PATH" bash "$build_script" "$@"
   ) >"$work/out" 2>"$work/err" || status=$?
   out="$(tr -d '\r' < "$work/out")"
@@ -579,11 +606,12 @@ esac
 passed=$((passed + 1))
 
 # Each variable that would change the build, or move where the program lands, is refused by its name, without its
-# value and before any call.
+# value and before any call, on standard error alone. A name counts in lower case too, as it does on Windows.
 for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS \
   CARGO_PROFILE_RELEASE_LTO RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC_WRAPPER \
   CARGO_BUILD_TARGET CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR CARGO_BUILD_RUSTC CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER \
-  CARGO_INCREMENTAL; do
+  CARGO_INCREMENTAL RUSTUP_TOOLCHAIN RUSTC_BOOTSTRAP CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER LINK _LINK_ \
+  rustup_toolchain; do
   fresh_tree
   run_build "$name=secret-value" "$work/refused-$name"
   [ "$status" -eq 1 ] || fail_case "with $name set build.sh exited $status, not 1: $out $err"
@@ -595,8 +623,24 @@ for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_TARGET
   case "$out$err" in
     *secret-value*) fail_case "with $name set build.sh printed its value: $out $err" ;;
   esac
+  [ -z "$out" ] || fail_case "with $name set and outside GitHub Actions build.sh printed '$out' on standard output"
   passed=$((passed + 1))
 done
+
+# On GitHub Actions a refusal is an annotation too: one line on standard output with the sentence of standard error.
+fresh_tree
+run_build "GITHUB_ACTIONS=true RUSTC_BOOTSTRAP=secret-value" "$work/refused-on-github"
+[ "$status" -eq 1 ] || fail_case "on GitHub Actions build.sh exited $status, not 1: $out $err"
+[ ! -s "$calls" ] || fail_case "on GitHub Actions build.sh still made: $(cat "$calls")"
+case "$err" in
+  *RUSTC_BOOTSTRAP*) ;;
+  *) fail_case "on GitHub Actions the message '$err' does not name RUSTC_BOOTSTRAP" ;;
+esac
+[ "$out" = "::error::$err" ] || fail_case "on GitHub Actions build.sh printed '$out', not '::error::$err'"
+case "$out$err" in
+  *secret-value*) fail_case "on GitHub Actions build.sh printed the variable's value: $out $err" ;;
+esac
+passed=$((passed + 1))
 
 # No out folder, an empty one, or a second argument is a usage error.
 fresh_tree
