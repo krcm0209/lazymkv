@@ -206,10 +206,20 @@ pub fn makemkv(text: &str, cuts: &mut Cuts) -> String {
                     out.push_str(piece);
                 }
             }
-            None => cuts.unknown += 1,
+            None => count_cut(line, cuts),
         }
     }
     out
+}
+
+/// Counts what is taken out: as a path when it holds a path or an address, else as unknown. It changes nothing of what
+/// is cut.
+pub(super) fn count_cut(text: &str, cuts: &mut Cuts) {
+    if holds_path(text, true) || holds_address(text) {
+        cuts.paths += 1;
+    } else {
+        cuts.unknown += 1;
+    }
 }
 
 /// A field as MakeMKV writes a text: in quotes, with a `\` before a `"` and a `\`.
@@ -248,7 +258,7 @@ fn disc_value(kind: &str, rest: &str, cuts: &mut Cuts) -> Option<String> {
         cuts.paths += 1;
         written = quoted(CUT);
     } else if !code.is_some_and(|code| has_its_shape(kind, code, value)) {
-        cuts.unknown += 1;
+        count_cut(value, cuts);
         written = quoted(CUT);
     }
     Some(format!("{head},{written}"))
@@ -282,7 +292,7 @@ fn drive(rest: &str) -> Option<String> {
 /// quote ends the line: MakeMKV writes nothing after the last text.
 fn message(rest: &str, cuts: &mut Cuts) -> Option<String> {
     let fields = split_fields(rest);
-    let [code, flags, count, _, after @ ..] = fields.as_slice() else {
+    let [code, flags, count, filled_in, after @ ..] = fields.as_slice() else {
         return None;
     };
     if ![code, flags, count].iter().all(|field| NUMBER.is_match(field)) || !rest.ends_with('"') {
@@ -303,7 +313,7 @@ fn message(rest: &str, cuts: &mut Cuts) -> Option<String> {
             (CUT, params)
         }
         None => {
-            cuts.unknown += 1;
+            count_cut(filled_in, cuts);
             (CUT, after)
         }
     };
@@ -312,7 +322,7 @@ fn message(rest: &str, cuts: &mut Cuts) -> Option<String> {
         if as_written && passes(number, i + 1, param) {
             kept.push(param.as_str());
         } else {
-            cuts.unknown += 1;
+            count_cut(param, cuts);
             kept.push(CUT);
         }
     }
@@ -412,7 +422,7 @@ pub fn sentence(text: &str, private: &[String], cuts: &mut Cuts) -> String {
     });
     let text = match quoted {
         Some(quote) => {
-            cuts.unknown += 1;
+            count_cut(&text[quote..], cuts);
             format!("{}{CUT}", &text[..quote])
         }
         None => text,
@@ -596,7 +606,9 @@ fn without_pieces(text: &str, cuts: &mut Cuts) -> String {
             out.push_str(HELD);
         } else {
             out.push_str(CUT);
-            cuts.unknown += u32::from(piece != CUT);
+            if piece != CUT {
+                count_cut(piece, cuts);
+            }
         }
         from = next;
     }
@@ -826,7 +838,7 @@ pub fn last_lines(text: &str, private: &[String], cuts: &mut Cuts) -> String {
     let lines = universal_lines(text);
     let last = &lines[lines.len().saturating_sub(LAST_LINES)..];
     let (known, other): (Vec<&str>, Vec<&str>) = last.iter().partition(|line| MKVMERGE.is_match(line));
-    cuts.unknown += other.iter().filter(|line| !line.is_empty()).count() as u32;
+    other.iter().filter(|line| !line.is_empty()).for_each(|line| count_cut(line, cuts));
     sentence(&known.into_iter().flat_map(|line| [line, "\n"]).collect::<String>(), private, cuts)
 }
 
@@ -1022,7 +1034,7 @@ mod tests {
         }
         let (clean, cuts) = robot(&line("OS error - D:/Zq/x"));
         assert_eq!(clean, line(CUT));
-        assert_eq!(cuts, Cuts { unknown: 1, ..Cuts::default() });
+        assert_eq!(cuts, Cuts { paths: 1, ..Cuts::default() });
         for code in [4007, 4008, 4047] {
             let phrase = "DTS-HD MA 5.1+core track #2 (24/7), removed.";
             let text = format!("MSG:{code},0,1,\"{phrase}\",\"%1\",\"{phrase}\"\n");
@@ -1041,7 +1053,7 @@ mod tests {
         let (clean, cuts) = robot(&line);
         let message = "Error '[cut]' occurred while writing '[cut]' at offset '[cut]'";
         assert_eq!(clean, format!("MSG:2018,0,3,\"{message}\",\"{format}\",\"[cut]\",\"[cut]\",\"[cut]\"\n"));
-        assert_eq!(cuts, Cuts { unknown: 3, ..Cuts::default() });
+        assert_eq!(cuts, Cuts { paths: 1, unknown: 2, ..Cuts::default() });
     }
 
     #[test]
@@ -1075,29 +1087,58 @@ mod tests {
 
     #[test]
     fn a_parameter_of_another_shape_than_the_table_asks_for_is_cut() {
-        for (code, param) in [
-            (1005, "MakeMKV v2.0.0 C:\\\\Zq"),
-            (3307, "Zqperson.mpls"),
-            (3307, "00800.mpls Zq"),
-            (3307, "Zq"),
-            (4047, "at /Zq/x"),
-            (4007, "at a/Zq/x"),
-            (4008, "at 10.1.2.3"),
-            (2003, "OS error - C:/Zq/x"),
-            (2003, "Posix error - /Zqx, not found"),
-            (2003, "Error (www.zq.example)"),
-            (5005, "1 Zq"),
-            (5005, ""),
-            (2003, "Zq's error"),
+        for (code, param, path) in [
+            (1005, "MakeMKV v2.0.0 C:\\\\Zq", true),
+            (3307, "Zqperson.mpls", false),
+            (3307, "00800.mpls Zq", false),
+            (3307, "Zq", false),
+            (4047, "at /Zq/x", true),
+            (4007, "at a/Zq/x", true),
+            (4008, "at 10.1.2.3", true),
+            (2003, "OS error - C:/Zq/x", true),
+            (2003, "Posix error - /Zqx, not found", true),
+            (2003, "Error (www.zq.example)", true),
+            (5005, "1 Zq", false),
+            (5005, "", false),
+            (2003, "Zq's error", false),
         ] {
             let (clean, cuts) = robot(&format!("MSG:{code},0,1,\"{param}\",\"%1\",\"{param}\"\n"));
             assert_eq!(clean, format!("MSG:{code},0,1,\"[cut]\",\"%1\",\"[cut]\"\n"), "{code} {param}");
-            assert_eq!(cuts.unknown, 1, "{code} {param}");
+            // One with a path or an address in it counts as a path.
+            let counted = Cuts { paths: u32::from(path), unknown: u32::from(!path), ..Cuts::default() };
+            assert_eq!(cuts, counted, "{code} {param}");
         }
         for (code, param) in [(3307, "01193.mpls(1)"), (3025, "00800.m2ts"), (3028, "1:59:10"), (3309, "1,2,15")] {
             let line = format!("MSG:{code},0,1,\"{param}\",\"%1\",\"{param}\"\n");
             assert_eq!(robot(&line), (line.clone(), Cuts::default()));
         }
+    }
+
+    /// MakeMKV says where it saves and where its log lies. A path that is cut from such a line is counted as a path, so
+    /// that the count says what went.
+    #[test]
+    fn a_cut_parameter_that_holds_a_path_or_an_address_counts_as_a_path() {
+        for param in ["file://C:\\\\Zqstage", "C:\\\\Users\\\\Zq\\\\log.txt", "/Zq/stage", "www.zq.example"] {
+            let line = format!("MSG:1004,131072,1,\"Log saved as {param}\",\"Log saved as %1\",\"{param}\"\n");
+            assert_eq!(robot(&line).1, Cuts { paths: 1, ..Cuts::default() }, "{param}");
+        }
+    }
+
+    /// The same for what else goes out and holds one: a line of no known kind, a message without a format, what follows
+    /// a panic's first quote, a piece in quotes and a line of mkvmerge's output.
+    #[test]
+    fn whatever_else_is_cut_with_a_path_or_an_address_counts_as_a_path() {
+        let one = Cuts { paths: 1, ..Cuts::default() };
+        assert_eq!(robot("Zqdebug C:\\Zq\\x\n").1, one);
+        assert_eq!(robot("MSG:2018,0,1,\"Failed on C:\\\\Zq\\\\x\"\n").1, one);
+        for text in ["the step panicked: 'C:\\Zq\\x", "It said 'www.zq.example' twice"] {
+            let mut cuts = Cuts::default();
+            sentence(text, &[], &mut cuts);
+            assert_eq!(cuts, one, "{text}");
+        }
+        let mut cuts = Cuts::default();
+        last_lines("Zqline of C:\\Zq\\x\n", &[], &mut cuts);
+        assert_eq!(cuts, one);
     }
 
     #[test]
@@ -1875,7 +1916,7 @@ mod tests {
         let line = r#"MSG:5014,0,2,"Saving 1 titles into \"D:\\Zq\"","Saving %1 titles into \"%2\"","1","D:\\Zq""#;
         let kept = r#"MSG:5014,0,2,"Saving [cut] titles into \"[cut]\"","Saving %1 titles into \"%2\"","[cut]""#;
         let kept = format!("{kept},\"[cut]\"");
-        assert_eq!(robot(line), (format!("{kept}\n"), Cuts { unknown: 2, ..Cuts::default() }));
+        assert_eq!(robot(line), (format!("{kept}\n"), Cuts { paths: 1, unknown: 1, ..Cuts::default() }));
     }
 
     /// A path whose backslashes are not doubled loses them when the line is read. It must not come through as a phrase.

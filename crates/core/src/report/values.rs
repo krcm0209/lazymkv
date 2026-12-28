@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 use serde_json::{Map, Number, Value};
 
-use super::lines::{holds_address, holds_path, holds_path_or_mail, sentence, CUT};
+use super::lines::{count_cut, holds_address, holds_path, holds_path_or_mail, sentence, CUT};
 use super::Cuts;
 use crate::audio::pass::LEVEL_PREFIX;
 use crate::disc::disc;
@@ -231,7 +231,7 @@ pub fn clean_lines(table: &Table, text: &str, shared: &mut Shared, cuts: &mut Cu
                 out.push_str(&clean(table, &value, shared, cuts).to_string());
                 out.push('\n');
             }
-            _ => cuts.unknown += 1,
+            _ => count_cut(line, cuts),
         }
     }
     out
@@ -345,7 +345,10 @@ impl Walk<'_> {
                 if !self.missing.contains(&path) {
                     self.missing.push(path);
                 }
-                self.unknown()
+                match value {
+                    Value::String(text) => self.taken_out(text),
+                    _ => self.unknown(),
+                }
             }
         }
     }
@@ -444,7 +447,7 @@ impl Walk<'_> {
                 let name = text.rsplit(['/', '\\']).next().unwrap_or_default();
                 let streams = name.strip_prefix(LEVEL_PREFIX).unwrap_or_default();
                 let fits = !streams.is_empty() && streams.bytes().all(|c| c.is_ascii_digit() || c == b'-');
-                if fits { Some(Value::from(name)) } else { self.unknown() }
+                if fits { Some(Value::from(name)) } else { self.taken_out(text) }
             }
             Pass::MadeAgain => text.starts_with(REFRESHED_IDENTITY).then(|| Value::from(REFRESHED_IDENTITY)),
             Pass::Number | Pass::Time | Pass::Blank | Pass::Out | Pass::Unread => self.taken_out(text),
@@ -971,7 +974,8 @@ pub(super) mod tests {
         passes(Pass::LevelFolder, json!("audio-levels-20ms-2-1-3-4"));
         becomes(Pass::LevelFolder, json!("C:\\Zq\\t00\\audio-levels-20ms-2-1"), json!("audio-levels-20ms-2-1"));
         becomes(Pass::LevelFolder, json!("/Users/Zq/audio-levels-20ms-1"), json!("audio-levels-20ms-1"));
-        for text in ["C:\\Zq\\Zqfolder", "audio-levels-20ms-", "audio-levels-20ms-1-Zq", "Zqaudio-levels-20ms-1"] {
+        is_a_path(Pass::LevelFolder, json!("C:\\Zq\\Zqfolder"));
+        for text in ["audio-levels-20ms-", "audio-levels-20ms-1-Zq", "Zqaudio-levels-20ms-1"] {
             stays_out(Pass::LevelFolder, json!(text));
         }
     }
@@ -1926,6 +1930,18 @@ pub(super) mod tests {
         let approved = clean(rows_of("transitions.jsonl"), &transitions()[8], &mut shared, &mut cuts);
         assert_eq!(approved["event"]["overrides"]["titles"][0]["edition"], own);
         assert_eq!(approved["event"]["overrides"]["collision"][0], json!({ "path": "", "action": "keep_both" }));
+    }
+
+    /// The count says what kind of thing went, for a value that has no ruling or does not fit its pass too.
+    #[test]
+    fn a_value_that_is_taken_out_with_a_path_in_it_counts_as_a_path() {
+        let one_path = Cuts { paths: 1, ..Cuts::default() };
+        assert_eq!(cleaned("state.json", &json!({ "zq_new": "C:\\Zq\\x" })).1, one_path);
+        assert_eq!(one(Pass::LevelFolder, json!("/Zq/other")), (None, one_path));
+        let mut cuts = Cuts::default();
+        let half = "{ \"message\": \"C:\\\\Zq";
+        assert_eq!(clean_lines(rows_of("transitions.jsonl"), half, &mut shared(), &mut cuts), "");
+        assert_eq!(cuts, one_path);
     }
 
     #[test]
