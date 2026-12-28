@@ -47,6 +47,9 @@ fn complete(window: HWND) -> bool {
     unsafe { SetWindowSubclass(window, Some(procedure), NUMBER, 0) != 0 }
 }
 
+/// PROOF, not to be kept: both cures are off.
+const REPAIRED: bool = false;
+
 /// Gets the messages of a window that `complete` was called with, on the window's thread.
 unsafe extern "system" fn procedure(
     window: HWND,
@@ -65,7 +68,7 @@ unsafe extern "system" fn procedure(
     }
     match message {
         WM_NCHITTEST => {
-            if let Some(place) = move_to_tell(window, lparam) {
+            if let Some(place) = move_to_tell(window, lparam).filter(|_| REPAIRED) {
                 // SAFETY: as for `pass_on`, with a message that carries a place in the window and no address. The 0
                 // says that no button of the mouse is down, which `move_to_tell` has made sure of.
                 unsafe { DefSubclassProc(window, WM_MOUSEMOVE, 0, place) };
@@ -86,7 +89,7 @@ unsafe extern "system" fn procedure(
         WM_DPICHANGED => {
             let answer = pass_on(lparam);
             // SAFETY: the call reads a window of this thread.
-            if unsafe { IsZoomed(window) } != 0 {
+            if REPAIRED && unsafe { IsZoomed(window) } != 0 {
                 fill_the_screen(window, wparam as u32 & 0xFFFF);
             }
             answer
@@ -233,6 +236,19 @@ mod tests {
                 0
             }
             WM_NCMOUSEMOVE => 0,
+            windows_sys::Win32::UI::WindowsAndMessaging::WM_WINDOWPOSCHANGING
+            | windows_sys::Win32::UI::WindowsAndMessaging::WM_WINDOWPOSCHANGED => {
+                let place = lparam as *const windows_sys::Win32::UI::WindowsAndMessaging::WINDOWPOS;
+                // SAFETY: the message carries the address of a WINDOWPOS.
+                let say = |when: &str| unsafe {
+                    let p = &*place;
+                    println!("PROBE   {message:#x} {when}: {} {} {} {} flags {:#x}", p.x, p.y, p.cx, p.cy, p.flags);
+                };
+                say("before");
+                let answer = unsafe { DefWindowProcW(window, message, wparam, lparam) };
+                say("after");
+                answer
+            }
             WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
                 LEFT.set(LEFT.get() + 1);
                 0
@@ -241,7 +257,8 @@ mod tests {
                 let [left, top, right, bottom] = work_area(window);
                 let how = SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE;
                 // SAFETY: the window is this thread's, and with SWP_NOZORDER no other one is named.
-                unsafe { SetWindowPos(window, null_mut(), left, top, right - left, bottom - top, how) };
+                let done = unsafe { SetWindowPos(window, null_mut(), left, top, right - left, bottom - top, how) };
+                println!("PROBE   SetWindowPos {done} {}", std::io::Error::last_os_error());
                 0
             }
             // SAFETY: Windows called this function with exactly these values.
@@ -491,6 +508,44 @@ mod tests {
             }
         }
         destroy(window);
+    }
+
+    #[test]
+    fn probe_what_windows_does_with_a_maximized_window() {
+        use windows_sys::Win32::UI::WindowsAndMessaging as w;
+        let gpui = w::WS_SYSMENU | w::WS_THICKFRAME | w::WS_MAXIMIZEBOX | w::WS_MINIMIZEBOX;
+        for (name, style) in [
+            ("test's, hidden", WS_OVERLAPPEDWINDOW | WS_MAXIMIZE),
+            ("test's, shown", WS_OVERLAPPEDWINDOW | WS_MAXIMIZE | w::WS_VISIBLE),
+            ("gpui's, hidden", gpui | WS_MAXIMIZE),
+            ("gpui's, shown", gpui | WS_MAXIMIZE | w::WS_VISIBLE),
+            ("popup, shown", WS_POPUP | WS_MAXIMIZE | w::WS_VISIBLE),
+        ] {
+            println!("PROBE {name}");
+            let window = window(style);
+            take_messages();
+            let say = |when: &str| {
+                let mut place = RECT::default();
+                unsafe { GetWindowRect(window, &mut place) };
+                let (zoomed, dpi) = unsafe { (IsZoomed(window), GetDpiForWindow(window)) };
+                let style = unsafe { w::GetWindowLongW(window, w::GWL_STYLE) };
+                println!("PROBE  {when}: {:?} work {:?} zoomed {zoomed} dpi {dpi} frame {} style {style:#x}",
+                    edges(place), work_area(window), frame(dpi));
+            };
+            say("made");
+            unsafe {
+                let dpi = GetDpiForWindow(window) as usize;
+                SendMessageW(window, WM_DPICHANGED, dpi << 16 | dpi, 0);
+            }
+            say("after the work area");
+            for smaller in [0, 1, 40] {
+                let [left, top, right, bottom] = work_area(window);
+                let how = SWP_NOZORDER | SWP_NOACTIVATE;
+                unsafe { SetWindowPos(window, null_mut(), left, top, right - left - smaller, bottom - top - smaller, how) };
+                say(&format!("after the work area less {smaller}, no new frame"));
+            }
+            destroy(window);
+        }
     }
 
     #[test]

@@ -85,49 +85,12 @@ jobs:
       # SECONDS is bash's own count since the step's shell started. RUST_MIN_STACK gives the tests' threads about the
       # stack that build.rs gives the program. --no-fail-fast runs the other test programs too when one fails, and the
       # one that makes the page's pictures may show why.
-      - name: Test
-        env:
-          RUST_MIN_STACK: '8388608'
-          LAZYMKV_PICTURES: ${{ runner.temp }}/app-pictures
-        run: |
-          cargo test --locked --no-fail-fast
-          echo "- Test: $SECONDS s" >> "$GITHUB_STEP_SUMMARY"
-
       # Also when a test failed, since the pictures may show why.
-      - name: Keep the pictures
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: lazymkv-app-pictures
-          path: ${{ runner.temp }}/app-pictures
-          retention-days: 14
-          if-no-files-found: ignore
-
-      - name: Test with the feature demo
-        env:
-          RUST_MIN_STACK: '8388608'
-          LAZYMKV_PICTURES: ${{ runner.temp }}/app-trial-pictures
-        run: |
-          cargo test --locked --no-fail-fast --features demo
-          echo "- Test with demo: $SECONDS s" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Keep the pictures with the trial's card
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: lazymkv-app-trial-pictures
-          path: ${{ runner.temp }}/app-trial-pictures
-          retention-days: 14
-          if-no-files-found: ignore
-
       # Both builds write target/release/lazymkv.exe, so each program is copied out at once.
-      - name: Build the program
-        run: |
-          cargo build --release --locked
-          kept="$(cygpath -u "$RUNNER_TEMP")/app"
-          mkdir "$kept"
-          cp target/release/lazymkv.exe "$kept/"
-          echo "- Build: $SECONDS s" >> "$GITHUB_STEP_SUMMARY"
+      - name: PROOF the platform's tests of the top bar, without the cures
+        working-directory: .
+        continue-on-error: true
+        run: cargo test --locked -p lazymkv-platform --lib -- win::top_bar --nocapture --test-threads=1
 
       - name: Build the trial program
         run: |
@@ -140,43 +103,6 @@ jobs:
       # As packaging/release/assemble.ps1 checks the release's programs: .cargo/config.toml links the Visual C++ runtime
       # statically, and a program that imports it does not start on a Windows without it. The names are read as bytes,
       # one character a byte (ISO 8859-1).
-      - name: Neither program needs the Visual C++ runtime
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $latin1 = [Text.Encoding]::GetEncoding(28591)
-          foreach ($kept in @('app', 'app-trial')) {
-            $program = Join-Path $env:RUNNER_TEMP "$kept\lazymkv.exe"
-            $programText = $latin1.GetString([IO.File]::ReadAllBytes($program))
-            foreach ($runtime in @('VCRUNTIME140', 'MSVCP140')) {
-              if ($programText.IndexOf($runtime, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                throw "$program holds the name $runtime, so it imports the Visual C++ runtime"
-              }
-            }
-          }
-
-      - name: Sizes
-        run: |
-          kept="$(cygpath -u "$RUNNER_TEMP")"
-          du -sh "$kept/app/lazymkv.exe" "$kept/app-trial/lazymkv.exe" target ~/.cargo/registry/cache |
-            awk '{ print "- " $2 ": " $1 }' >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Keep the program
-        uses: actions/upload-artifact@v4
-        with:
-          name: lazymkv-app
-          path: ${{ runner.temp }}/app/lazymkv.exe
-          retention-days: 14
-          if-no-files-found: error
-
-      - name: Keep the trial program
-        uses: actions/upload-artifact@v4
-        with:
-          name: lazymkv-app-trial
-          path: ${{ runner.temp }}/app-trial/lazymkv.exe
-          retention-days: 14
-          if-no-files-found: error
-
       # After both programs are kept, so that a failure here can be looked into with the same program. The script has
       # a limit for each of its waits, which are about 10 minutes together. It must come to its end, where it lets go of
       # the mouse and ends the program, so the step has more.
