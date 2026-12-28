@@ -532,10 +532,9 @@ fn a_film_given_alone_on_a_tv_disc_is_refused() {
     assert_eq!((folder_bytes(&h, &id), h.transitions(&id).len()), (before, transitions));
 }
 
-/// Design part 8.6 (T34-E12 lifted): a disc TheDiscDB maps with episode numbers and no season is held; a season answer
-/// alone fills the titles' season, and the job files.
-#[test]
-fn a_season_answer_alone_files_a_mapped_disc_whose_season_was_not_known() {
+/// A disc TheDiscDB maps with episode numbers and no season is held, approved with `overrides` and filed: the harness
+/// and the job's ID.
+fn mapped_without_a_season_filed(overrides: Value) -> (Harness, String) {
     const NO_SEASON: &str = "standin-no-season";
     let h = harness();
     answer_show(&h);
@@ -547,14 +546,36 @@ fn a_season_answer_alone_files_a_mapped_disc_whose_season_was_not_known() {
     h.settle();
     assert_eq!(h.state_of(&id), "NeedsReview", "{:?}", h.record(&id).message);
     let mut c = client(&h);
-    assert_eq!(approve(&mut c, &id, json!({"season": 1})), None);
+    assert_eq!(approve(&mut c, &id, overrides), None);
     ended(&h, &id);
     assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    (h, id)
+}
+
+/// Design part 8.6 (T34-E12 lifted): a disc TheDiscDB maps with episode numbers and no season is held; a season answer
+/// alone fills the titles' season, and the job files.
+#[test]
+fn a_season_answer_alone_files_a_mapped_disc_whose_season_was_not_known() {
+    let (h, _) = mapped_without_a_season_filed(json!({"season": 1}));
     // TheDiscDB's map names each episode, so these files carry the names engine_tv.rs's mapped test files.
-    let named = |code: &str, name: &str| format!("{SHOW_FOLDER}/Season 01/{STEM} - {code} - {name}.mkv");
-    let filed: BTreeSet<String> =
-        [named("S01E01", "First"), named("S01E02-E03", "Second and Third"), named("S01E04", "Fourth")].into();
+    let filed: BTreeSet<String> = [("S01E01", "First"), ("S01E02-E03", "Second and Third"), ("S01E04", "Fourth")]
+        .map(|(code, name)| episode_file(code, Some(name)))
+        .into();
     assert_eq!(files_under(&h.shows()), filed);
+}
+
+/// F1's rule for an approval (T43-R11): one title of the same disc is named beside the season, and the others are
+/// named as they stand, in the answered season, so review.json holds a role for every title.
+#[test]
+fn an_approval_naming_one_title_beside_lines_that_stand_names_the_others() {
+    let (h, id) = mapped_without_a_season_filed(json!({"season": 1, "titles": [episodes(2, 1, &[5])]}));
+    let filed: BTreeSet<String> = [("S01E01", "First"), ("S01E02-E03", "Second and Third"), ("S01E05", "Fifth")]
+        .map(|(code, name)| episode_file(code, Some(name)))
+        .into();
+    assert_eq!(files_under(&h.shows()), filed);
+    let review: Value = serde_json::from_str(&job_file(&h, &id, "review.json")).unwrap();
+    let named = json!([episodes(0, 1, &[1]), episodes(1, 1, &[2, 3]), episodes(2, 1, &[5])]);
+    assert_eq!(review["overrides"]["titles"], named);
 }
 
 /// Sentence 21 (Z4-12): two titles given one episode are refused by the engine, and nothing is saved.
@@ -1090,6 +1111,30 @@ fn a_mapped_job_given_another_show_files_the_names_its_sheet_shows() {
 #[test]
 fn a_mapped_job_given_another_show_alone_files_the_names_its_sheet_shows() {
     files_what_the_other_shows_sheet_shows(json!({"identity": OTHER}));
+}
+
+/// F1 (phase 4 pull request 5's notes): a change after filing that names one title of a job nobody has answered. The
+/// other titles stand with the numbers the database gave, so the engine names them as an approval does: each keeps its
+/// episode and its file, and review.json holds a role for every title.
+#[test]
+fn a_change_naming_one_title_of_an_unanswered_job_keeps_the_others_as_they_stand() {
+    let (h, id, mut c) = mapped_filed();
+    let state = refile(&h, &mut c, &id, json!({"titles": [episodes(2, 1, &[5])]}));
+    assert_eq!(state, "Filed", "{:?}", h.record(&id).message);
+    let filed: BTreeSet<String> = [("S01E01", "First"), ("S01E02-E03", "Second and Third"), ("S01E05", "Fifth")]
+        .map(|(code, name)| episode_file(code, Some(name)))
+        .into();
+    assert_eq!(files_under(&h.shows()), filed);
+    let review: Value = serde_json::from_str(&job_file(&h, &id, "review.json")).unwrap();
+    let named = json!([episodes(0, 1, &[1]), episodes(1, 1, &[2, 3]), episodes(2, 1, &[5])]);
+    assert_eq!(review["overrides"]["titles"], named);
+}
+
+/// F1 with another show in the same change: the show's record is fetched first, and the titles the change leaves out
+/// are named from the sheet built with it, so the files are the ones that sheet shows.
+#[test]
+fn a_mapped_job_given_another_show_and_one_title_files_the_names_its_sheet_shows() {
+    files_what_the_other_shows_sheet_shows(json!({"identity": OTHER, "titles": [episodes(2, 1, &[4])]}));
 }
 
 /// F16 (phase 4 pull request 5's notes): a disc is held as unknown and its job discarded with `remembered`; TheDiscDB
