@@ -9,6 +9,14 @@ use gpui_kit::{
 
 use crate::skin::{SIGN_FONT, Skin, color, rem};
 
+/// The blur of the sign's glow, in pixels at 100%. GPUI's radius is the blur's deviation, which is half of what CSS
+/// calls the radius: here 26 px.
+const GLOW: f32 = 13.0;
+
+/// How far beyond the sign GPUI draws the glow, in pixels at 100%: three times the deviation. Where the sign is nearer
+/// than this to a place where the page is cut off, the glow ends there in a straight line.
+pub const GLOW_REACH: f32 = 3.0 * GLOW;
+
 /// The sign; [`sign`] makes it.
 #[derive(IntoElement)]
 pub struct Sign {
@@ -95,9 +103,8 @@ impl Sign {
             .bg(color(palette.black))
             .p(rem(8.0))
             .when(lit && decorated, |tube| {
-                // GPUI's radius is the blur's deviation, which is half of what CSS calls the radius: here 26 px.
                 let glow = color(palette.pink).opacity(0.5);
-                tube.shadow(vec![BoxShadow::new(px(0.0), px(0.0), glow).blur_radius(px(13.0 * skin.factor()))])
+                tube.shadow(vec![BoxShadow::new(px(0.0), px(0.0), glow).blur_radius(px(GLOW * skin.factor()))])
             })
             .child(inner_tube)
     }

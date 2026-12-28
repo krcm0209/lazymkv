@@ -15,4 +15,4 @@ pub use card::card;
 pub use carpet::carpet;
 pub use live::Live;
 pub use picture::Picture;
-pub use sign::{Sign, sign};
+pub use sign::{GLOW_REACH, Sign, sign};

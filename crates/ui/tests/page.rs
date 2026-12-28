@@ -21,6 +21,7 @@ use lazymkv_app_model::colors::{Look, Rgb, look};
 use lazymkv_app_model::words;
 #[cfg(feature = "demo")]
 use lazymkv_ui::demo::{Wish, Wishes};
+use lazymkv_ui::parts::GLOW_REACH;
 use lazymkv_ui::{MainPage, Skin, register};
 
 #[path = "support/theme.rs"]
@@ -344,6 +345,22 @@ fn no_line_goes_across_the_window(cx: &mut TestAppContext) {
             widths.filter(|found| *found >= width - 1.0).count()
         });
         assert_eq!(lines, 0, "{width} px");
+    }
+}
+
+/// The page is cut off at the bar. With less room than it needs, the sign's glow would end there in a straight line, as
+/// if the bar had an edge.
+#[gpui_kit::test]
+fn the_signs_glow_has_all_of_its_room_below_the_bar(cx: &mut TestAppContext) {
+    start(cx);
+    for (width, text_percent) in
+        [(1920.0, 100), (1120.0, 100), (640.0, 100), (639.0, 100), (800.0, 125), (1280.0, 200), (640.0, 200)]
+    {
+        let mut cx = open(cx, width, 700.0, text_percent, look(None));
+        let room = f32::from(part(&mut cx, "sign").top() - part(&mut cx, "page").top());
+        let reach = GLOW_REACH * factor(&mut cx);
+        // GPUI rounds to whole pixels of the screen, which are half a px here.
+        assert!(room >= reach - 0.5, "{width} px, text at {text_percent}%: {room}, not {reach}");
     }
 }
 

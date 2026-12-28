@@ -14,7 +14,7 @@ use lazymkv_app_model::words;
 
 #[cfg(feature = "demo")]
 use crate::demo::Trial;
-use crate::parts::{ButtonKind, Picture, RING, bar, button, card, carpet, sign};
+use crate::parts::{ButtonKind, GLOW_REACH, Picture, RING, bar, button, card, carpet, sign};
 use crate::skin::{Skin, TEXT_FONT, color, rem};
 
 /// Below this width, in pixels at 100%, the cards stand in one column.
@@ -32,6 +32,9 @@ const WIDEST: f32 = 1280.0;
 /// How high the bar is where it holds everything, and each of the two rows where there are two, in pixels at 100%.
 const BAR: f32 = 72.0;
 const ROW: f32 = 56.0;
+
+/// The room above the first card or the sign, in pixels at 100%.
+const ABOVE: f32 = 8.0;
 
 /// The room between Help and the window's buttons, in pixels at 100%.
 const BESIDE_HELP: f32 = 18.0;
@@ -184,13 +187,16 @@ impl MainPage {
 
     fn main(&self, width: f32, side: f32, skin: &Skin) -> Div {
         let one_column = width < ONE_COLUMN;
+        // The page is cut off at the bar, so the sign's glow needs all of its room below that. Where there are two rows
+        // the second one belongs to the page, and is room enough.
+        let above = if self.page == Page::Status && width >= TWO_ROWS { GLOW_REACH } else { ABOVE };
         let main = in_the_middle()
             .debug_selector(|| "main".into())
             .flex()
             .flex_none()
             .flex_col()
             .gap(rem(24.0))
-            .pt(rem(8.0))
+            .pt(rem(above))
             .px(rem(side))
             .pb(rem(30.0));
         match self.page {
