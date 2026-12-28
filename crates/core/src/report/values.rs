@@ -10,12 +10,14 @@ use super::lines::{holds_address, holds_path, holds_path_or_mail, sentence, CUT}
 use super::Cuts;
 use crate::audio::pass::LEVEL_PREFIX;
 use crate::disc::disc;
+use crate::keep::Answers;
 use crate::lang::wanted_languages;
 use crate::lookup::discdb::DiscDbRecord;
 use crate::naming::edition_label;
 use crate::plan::movie::{by_database, is_theatrical};
 use crate::plan::REFRESHED_IDENTITY;
 use crate::robot::{Attrs, Scan};
+use crate::settings::Settings;
 
 pub use super::tables::TABLES;
 
@@ -512,7 +514,9 @@ fn cuts_of(record: &DiscDbRecord) -> Vec<String> {
         return Vec::new();
     };
     let matches = numbers.iter().map(|&number| (number, number)).collect();
-    let plan = by_database(record, &matches, &disc, &[], &wanted_languages(None), &BTreeSet::new());
+    // The answers change which title is ripped for a cut, not what the record calls it.
+    let answers = Answers::before_choices(&Settings::default());
+    let plan = by_database(record, &matches, &disc, &[], &wanted_languages(None), &BTreeSet::new(), &answers);
     plan.into_iter().flat_map(|plan| plan.features).filter_map(|feature| feature.edition).collect()
 }
 
@@ -544,7 +548,7 @@ pub(super) mod tests {
     use crate::record::{JobRecord, Transition};
     use crate::recording::files::{FfprobeStreams, Meta, MkvmergeIdent, OcrSummary, SubsIndexEntry, Summary};
     use crate::remembered::{Overrides, Remembered, TitleRole};
-    use crate::settings::{is_absolute_root, Settings};
+    use crate::settings::is_absolute_root;
     use crate::subtitle::text::SubsJson;
     use crate::verify::VerifyReport;
 
@@ -1120,7 +1124,8 @@ pub(super) mod tests {
             "subtitles": {
                 "kept": [{
                     "stream": 7, "role": "forced", "name": "Forced", "forced": true, "hearing_impaired": false,
-                    "default": true, "events": 24, "closed_captions": false, "parent": 8, "decided_by": "count",
+                    "commentary": true, "default": true, "events": 24, "closed_captions": false, "parent": 8,
+                    "decided_by": "count",
                 }],
                 "dropped": [[9, { "why": "other_language" }]],
                 "set_aside": [[10, "DVD closed-caption stream (codec CC; 8.7 \"Set aside first\")"]],

@@ -190,10 +190,11 @@ macro_rules! decision {
             "/audio/menu/*/outcome" => Word,
             "/subtitles/kept/*/stream" => Number,
             "/subtitles/kept/*/role" => Word,
-            // `tracks::SubtitleRole::name`.
+            // `tracks::subtitle_name`: a language and a kind of track.
             "/subtitles/kept/*/name" => Word,
             "/subtitles/kept/*/forced" => Word,
             "/subtitles/kept/*/hearing_impaired" => Word,
+            "/subtitles/kept/*/commentary" => Word,
             "/subtitles/kept/*/default" => Word,
             "/subtitles/kept/*/events" => Number,
             "/subtitles/kept/*/closed_captions" => Word,

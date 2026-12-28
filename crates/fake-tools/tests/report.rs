@@ -1240,6 +1240,7 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /titles/*/decision/subtitles/kept/*/name /titles/*/decision/subtitles/kept/*/forced \
          /titles/*/decision/subtitles/kept/*/hearing_impaired /titles/*/decision/subtitles/kept/*/default \
          /titles/*/decision/subtitles/kept/*/closed_captions /titles/*/decision/subtitles/kept/*/decided_by \
+         /titles/*/decision/subtitles/kept/*/commentary \
          /titles/*/decision/subtitles/dropped/*/1/why /titles/*/decision/subtitles/dialogue_pick \
          /titles/*/decision/subtitles/pairs/*/3 /titles/*/decision/subtitles/case \
          /titles/*/decision/subtitles/reviews/* /titles/*/decision/layout/tracks/*/kind \
@@ -1370,6 +1371,7 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /decision/decision/subtitles/kept/*/forced /decision/decision/subtitles/kept/*/hearing_impaired \
          /decision/decision/subtitles/kept/*/default /decision/decision/subtitles/kept/*/closed_captions \
          /decision/decision/subtitles/kept/*/decided_by /decision/decision/subtitles/dropped/*/1/why \
+         /decision/decision/subtitles/kept/*/commentary \
          /decision/decision/subtitles/dialogue_pick /decision/decision/subtitles/pairs/*/3 \
          /decision/decision/subtitles/case /decision/decision/subtitles/reviews/* \
          /decision/decision/layout/tracks/*/kind /decision/decision/layout/tracks/*/language \
