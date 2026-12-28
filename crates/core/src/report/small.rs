@@ -45,7 +45,8 @@ pub fn small_report(files: &JobFiles, pc: &ThisPc, version: &str) -> Result<Made
     let mut left_out = Vec::new();
     let form = small_form(&job, version, &mut left_out);
 
-    let intro = introduction(version, &job, &left_out);
+    let silent = form["titles_in_scan"].is_null() && job.get("scan.txt").is_some_and(Option::is_some);
+    let intro = introduction(version, &job, silent, &left_out);
     let section = Section { name: "small.json".to_string(), text: format!("{form:#}\n") };
     let report = Report { form: Form::Small, intro, sections: vec![section] };
     match look_plain(&report.intro, &private).or_else(|| look(&write(&report), &private)) {
@@ -56,7 +57,7 @@ pub fn small_report(files: &JobFiles, pc: &ThisPc, version: &str) -> Result<Made
 
 /// The words before the part, for the person who reads the report before they give it to anyone. Each of them is one of
 /// lazymkv's own words, as in the full form.
-fn introduction(version: &str, job: &Job, left_out: &[String]) -> String {
+fn introduction(version: &str, job: &Job, silent_scan: bool, left_out: &[String]) -> String {
     let mut lines = vec![
         format!("This is a problem report of lazymkv {version}, in the small form: what one job did, as text."),
         "It names no disc and nobody.".to_string(),
@@ -68,6 +69,9 @@ fn introduction(version: &str, job: &Job, left_out: &[String]) -> String {
     let missing: Vec<String> = missing.map(|name| format!("{name} is not here")).collect();
     if !missing.is_empty() {
         lines.extend([String::new(), format!("What is missing: {}.", listed(&missing))]);
+    }
+    if silent_scan {
+        lines.extend([String::new(), "scan.txt is here, but lazymkv reads nothing of the disc in it.".to_string()]);
     }
     if !left_out.is_empty() {
         lines.extend([String::new(), "Left out because something was wrong:".to_string()]);
@@ -434,7 +438,7 @@ mod tests {
     use crate::plan::{plan, Mode, Plan, PlanInputs};
     use crate::record::{FiledFile, JobRecord, TitleRecord, Transition, JOB_FORMAT};
     use crate::report::look::OWN_WORDS;
-    use crate::report::{read, write, Form};
+    use crate::report::{read, write, Form, RULINGS};
     use crate::review::{Note, Noted, ReviewReason};
     use crate::settings::Settings;
     use crate::verify::ReadError;
@@ -808,16 +812,30 @@ mod tests {
         "AwaitingSpace", "AwaitingMakeMkv", "AwaitingNetwork", "AwaitingLookup", "AwaitingTool", "Failed",
         "Discarded",
     ];
-    const EVENTS: [&str; 47] = [
+    const EVENTS: [&str; 51] = [
         "MediaArrived", "MediaRemoved", "FingerprintDone", "FingerprintFailed", "ScanDone", "ScanFailed", "PlanDone",
         "PlanFailed", "SpaceOk", "SpaceShort", "SpaceFreed", "TitleRipped", "TitleRipFailed", "TitleVerified",
         "TitleVerifyFailed", "CopyDone", "CopyFailed", "TitleExtracted", "ExtractFailed", "Ejected", "EjectFailed",
         "HoldForReview", "FilePhaseSlot", "ProbeDone", "ProbeFailed", "DecisionDone", "DecisionFailed", "RemuxDone",
         "RemuxFailed", "FileVerified", "FileVerifyFailed", "FileDone", "FileFailed", "FileCollided", "ShareLost",
         "ShareBack", "LicenceMessage", "VersionMessage", "MakeMkvChanged", "NetworkNeeded", "NetworkRetry",
-        "LookupPending", "LookupAnswered", "ToolMissing", "ToolFound", "ReviewApproved", "ReviewDiscarded",
+        "LookupPending", "LookupAnswered", "ToolMissing", "ToolFound", "ReviewApproved", "ReviewDiscarded", "Retry",
+        "RipAgain", "ReFinalise", "EngineRestart",
     ];
-    const MORE_EVENTS: [&str; 3] = ["Retry", "RipAgain", "ReFinalise"];
+
+    /// The words that an enum reads under its tag, from serde's own refusal of another word.
+    fn words_of<T: serde::de::DeserializeOwned>(tag: &str) -> BTreeSet<String> {
+        let other = Value::Object([(tag.to_string(), json!("Zq"))].into_iter().collect());
+        let refusal = serde_json::from_value::<T>(other).err().unwrap().to_string();
+        let (_, words) = refusal.split_once("expected one of ").unwrap();
+        words.split('`').skip(1).step_by(2).map(str::to_string).collect()
+    }
+
+    #[test]
+    fn the_guards_lists_are_the_enums_own() {
+        assert_eq!(words_of::<State>("state"), STATES.map(str::to_string).into());
+        assert_eq!(words_of::<Event>("event"), EVENTS.map(str::to_string).into());
+    }
 
     /// The texts of a small form that no fixed list has, each with the key that it stands under.
     fn outside(form: &Value) -> BTreeSet<String> {
@@ -875,8 +893,7 @@ mod tests {
             Some((event, state)) => (Some(event), state),
             None => (None, step),
         };
-        STATES.contains(&state)
-            && event.is_none_or(|event| EVENTS.contains(&event) || MORE_EVENTS.contains(&event))
+        STATES.contains(&state) && event.is_none_or(|event| EVENTS.contains(&event))
     }
 
     /// A job in which every text of a person or of a disc is a `Zq` word.
@@ -970,9 +987,67 @@ mod tests {
         assert_eq!(first, second);
     }
 
-    /// One spelling of each output of a call that the engine records an exit file for.
+    /// The rows of `RULINGS` whose file is no output of a call: no exit file stands beside it.
+    const NO_CALLS: [&str; 31] = [
+        "settings.json",
+        "state.json",
+        "transitions.jsonl",
+        "meta.json",
+        "nav/BDMV/META/DL/bdmt_<l>.xml",
+        "thediscdb-hash.json",
+        "thediscdb-discid.json",
+        "lookup-status.txt",
+        "tmdb-search.json",
+        "remembered.json",
+        "sessions.json",
+        "review.json",
+        "<t>/rip-summary.json",
+        "<t>/decide.json",
+        "<t>/subs/index.json",
+        "<t>/subs-ocr/summary.json",
+        "<t>/streamhash.txt",
+        "tmdb.json",
+        "tmdb-record.json",
+        "files.json",
+        "job.log",
+        "job.mmcp.xml",
+        "fallback.mmcp.xml",
+        "<t>/probe-summary.json",
+        "review-labels.json",
+        "menu-agent.json",
+        "menu-agent-plan.json",
+        "menu-agent.stop",
+        "menu-map.json",
+        "menu-off.tsv",
+        "copy-scan.txt.new",
+    ];
+
+    /// Every row of `RULINGS` whose file can have an exit file beside it names a tool, or stands in `NO_CALLS`.
     #[test]
     fn every_output_with_an_exit_file_names_its_tool() {
+        let rows: Vec<&str> = RULINGS.iter().map(|(pattern, _)| *pattern).collect();
+        for pattern in NO_CALLS {
+            assert!(rows.contains(&pattern), "{pattern} has no row any more");
+        }
+        let mut lacking = Vec::new();
+        for pattern in rows {
+            let places = [("<t>", "t00-00800"), ("<n>", "1"), ("<l>", "eng"), ("**", "x"), ("*", "1")];
+            let name = places.iter().fold(pattern.to_string(), |name, (place, text)| name.replace(place, text));
+            let exit = format!("{name}.exit.json");
+            if !matches!(ruling(&exit), Some(Ruling::In(_))) || NO_CALLS.contains(&pattern) {
+                continue;
+            }
+            let word = tool(&name);
+            if word == "other" || word.split(' ').any(|part| OWN_WORDS.binary_search(&part).is_err()) {
+                lacking.push(format!("{name}: {word}"));
+            }
+        }
+        assert_eq!(lacking, Vec::<String>::new());
+    }
+
+    /// One spelling of each output of a call that the engine records an exit file for.
+    #[test]
+    fn each_call_has_its_own_word() {
         for (output, word) in [
             ("scan.txt", "makemkv scan"),
             ("rescan-2.txt", "makemkv scan"),
@@ -994,12 +1069,7 @@ mod tests {
             ("ffprobe-version.txt", "ffprobe version"),
             ("ffmpeg-version.txt", "ffmpeg version"),
         ] {
-            let exit = format!("{output}.exit.json");
-            assert!(matches!(ruling(&exit), Some(Ruling::In(_))), "{exit}");
             assert_eq!(tool(output), word, "{output}");
-            for part in word.split(' ') {
-                assert!(OWN_WORDS.binary_search(&part).is_ok(), "{part}");
-            }
         }
     }
 
@@ -1043,6 +1113,18 @@ mod tests {
         for (scan, titles) in [failed, empty] {
             let made = made(&files(&[("scan.txt", scan)]));
             assert_eq!(form(&made)["titles_in_scan"], titles, "{scan}");
+        }
+    }
+
+    #[test]
+    fn a_scan_that_says_nothing_of_the_disc_is_named_in_the_introduction() {
+        let line = "scan.txt is here, but lazymkv reads nothing of the disc in it.\n";
+        let failed = made(&files(&[("scan.txt", "MSG:5010,0,0,\"Failed\",\"Failed\"\n")]));
+        assert!(failed.report.intro.contains(line), "{}", failed.report.intro);
+        assert_eq!(failed.left_out, Vec::<String>::new());
+        for job in [files(&[("scan.txt", "CINFO:1,6209,\"Blu-ray disc\"\n")]), early_job()] {
+            let intro = made(&job).report.intro;
+            assert!(!intro.contains("reads nothing"), "{intro}");
         }
     }
 
