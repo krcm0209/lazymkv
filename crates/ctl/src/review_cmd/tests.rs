@@ -2524,6 +2524,30 @@ fn a_typed_word_that_stands_and_says_more_is_an_answer() {
     assert_eq!(sound_in(&run(&doc, &guided, "\n\n\n\n\n\n\ny\n").0), []);
 }
 
+/// KP3-E24: a sound track in another language is on the sheet that `--all` asks for alone, so a line that repeats such
+/// a sheet's answers, or says how to answer it, asks for that sheet too.
+#[test]
+fn a_line_that_answers_a_sheet_of_all_items_asks_for_all() {
+    let mut doc = audio_doc();
+    doc.with_choices = true;
+    let line = |all: &str| format!("lazymkvctl review {JOB}{all} --answer \"{KEY} audio 8=drop\" --yes\n");
+    let hint = |all: &str| format!("To answer it, run lazymkvctl review {JOB}{all} at a terminal, or give --answer");
+    for all in ["", " --all"] {
+        let run = |more: &[&str], stdin: &str, interactive: bool| {
+            let argv = [&["review", JOB][..], if all.is_empty() { &[] } else { &["--all"] }, more].concat();
+            let (code, out, err, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], stdin, interactive);
+            assert_eq!((code, err.as_str()), (0, ""), "{out}");
+            assert_eq!(requests[0]["payload"]["all"], json!(!all.is_empty()));
+            out
+        };
+        let guided = run(&[], "\nd\ny\n", true);
+        assert!(guided.contains(&format!("without the questions:\n{}", line(all))), "{guided}");
+        let not_sent = run(&["--answer", "audio 8=drop"], "", false);
+        assert!(not_sent.ends_with(&format!("add --yes:\n{}", line(all))), "{not_sent}");
+        assert!(run(&[], "", false).contains(&hint(all)));
+    }
+}
+
 /// After `e` Enter sends what stands and gives no answer. The line that gives the answers again counts every word on it
 /// as typed, so it leaves such a word out; where a group's answer would then reach the track, no line is printed.
 #[test]

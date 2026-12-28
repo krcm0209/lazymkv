@@ -44,7 +44,7 @@ impl Session<'_> {
             Err(message) => return argument_error(self.err, "review", &message),
         };
         if !options.yes {
-            match one_line(&self.job, &words) {
+            match one_line(&self.job_again(), &words) {
                 Some(line) => {
                     let _ = writeln!(self.out, "Nothing was sent. To send these answers, add --yes:");
                     let _ = writeln!(self.out, "{line}");
@@ -186,8 +186,9 @@ pub(super) fn titled(found: &IdentityCandidate) -> String {
     }
 }
 
-/// The command line that gives `words` in one go: `lazymkvctl review JOB --answer "ID=WORD" ... --yes`. None when an
-/// answer holds a character that is not plain, which a shell may change inside double quotes (ruling T34-E28).
+/// The command line that gives `words` in one go: `lazymkvctl review JOB --answer "ID=WORD" ... --yes`, where `job` is
+/// `Session::job_again`'s. None when an answer holds a character that is not plain, which a shell may change inside
+/// double quotes (ruling T34-E28).
 pub(super) fn one_line(job: &str, words: &[(String, String)]) -> Option<String> {
     let plain = |text: &str| text.chars().all(|c| c.is_alphanumeric() || " .,-_()+=".contains(c));
     if !words.iter().all(|(id, word)| plain(id) && plain(word)) {

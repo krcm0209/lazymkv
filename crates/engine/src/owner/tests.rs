@@ -960,15 +960,16 @@ fn write_held_for_a_commentary(h: &Harness, id: &str, own: &serde_json::Value) {
     }
 }
 
-/// KP3-E20: the user calls the one listed sound track a commentary, and the title has another one in a language not
-/// chosen. The approval is taken, the decision made again has a reason that nobody approved, and the job waits again.
+/// KP3-E24: the user calls the one listed sound track a commentary, and the title has another one in a language not
+/// chosen. The approval is refused, and says how to see that track; the sheet of all items lists it, and with "keep" on
+/// it the approval is taken and recorded, and the decision is made again.
 #[test]
-fn a_movie_whose_own_sound_is_in_another_language_waits_again() {
+fn a_movie_whose_own_sound_is_in_another_language_is_filed_with_it() {
     use lazymkv_core::remembered::{AudioOverride, AudioTrackOverride};
     use lazymkv_core::tracks::audio::AudioDrop;
     let again = Event::DecisionDone {
         disposition: lazymkv_core::decision::Disposition::NeedsReview,
-        reasons: vec![ReviewReason::NoWantedAudio],
+        reasons: vec![ReviewReason::OriginalLanguageMissing],
         has_path: true,
     };
     let h = Harness::new_scripted(vec![("Decide", ok(again))], json!({}));
@@ -978,15 +979,40 @@ fn a_movie_whose_own_sound_is_in_another_language_waits_again() {
     let mut record = h.record("a-1");
     let audio = &mut record.titles[0].decision.as_mut().unwrap().audio;
     audio.kept.retain(|track| track.stream == 1);
-    audio.dropped = vec![(2, AudioDrop::UnwantedLanguage)];
+    (audio.dropped, audio.in_doubt) = (vec![(2, AudioDrop::UnwantedLanguage)], vec![1]);
     fs::write(h.job_dir("a-1").join("state.json"), serde_json::to_string(&record).unwrap()).unwrap();
     h.restart();
-    let overrides = Overrides {
-        audio: vec![AudioTrackOverride { title: 0, stream: 1, action: AudioOverride::Commentary }],
-        ..Overrides::default()
+    let approve = |answers: &[(u32, AudioOverride)], named: serde_json::Value| {
+        let audio = answers.iter().map(|(stream, action)| AudioTrackOverride {
+            title: 0,
+            stream: *stream,
+            action: action.clone(),
+        });
+        let overrides = Overrides { audio: audio.collect(), ..Overrides::default() };
+        let payload = json!({"job": "a-1", "action": "approve", "overrides": overrides, "named": named});
+        request(&h, "review_action", payload)
     };
-    let answer = request(&h, "review_action", json!({"job": "a-1", "action": "approve", "overrides": overrides}));
-    assert_eq!(answer["type"], json!("ok"), "{answer}");
+    let refused = approve(&[(1, AudioOverride::Commentary)], json!({"t00-00801 audio 1": "commentary"}));
+    let said = "title t00-00801 would have no sound. Keep at least one of its sound tracks. To see its sound tracks in \
+                other languages too, use --all.";
+    assert_eq!((&refused["type"], &refused["payload"]["message"]), (&json!("error"), &json!(said)), "{refused}");
+    assert!(!h.job_dir("a-1").join("review.json").exists());
+
+    let listed = |all: bool| {
+        let sheet = request(&h, "review", json!({"job": "a-1", "all": all}));
+        let items = &sheet["payload"]["result"]["titles"][0]["items"];
+        let items = items.as_array().unwrap_or_else(|| panic!("{sheet}"));
+        items.iter().any(|item| item["id"] == json!("t00-00801 audio 2"))
+    };
+    assert_eq!([false, true].map(listed), [false, true]);
+    let keep = AudioOverride::Keep { order: Some(1), default: false };
+    let named = json!({"t00-00801 audio 1": "commentary", "t00-00801 audio 2": "keep"});
+    let taken = approve(&[(1, AudioOverride::Commentary), (2, keep)], named.clone());
+    assert_eq!(taken["type"], json!("ok"), "{taken}");
+    let written = fs::read(h.job_dir("a-1").join("review.json")).unwrap();
+    let written: serde_json::Value = serde_json::from_slice(&written).unwrap();
+    assert_eq!(written["reviews"][0]["named"], named, "{written}");
+    assert_eq!(written["reviews"][0]["asked"], json!(["t00-00801 audio 1"]), "{written}");
     let decided_again = |h: &Harness| {
         let lines = h.transitions("a-1").into_iter();
         lines.filter(|line| matches!(line.event, Some(Event::DecisionDone { .. }))).map(|line| line.new).next()

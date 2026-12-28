@@ -1133,8 +1133,10 @@ fn unmapped_and_held(record: &JobRecord) -> bool {
 /// The job's review document from local files only: the record and the job folder's `scan.txt` (read as
 /// `Step::planned_scan` reads it) and saved search (`job_search`; T34-R12), with `facts`, and no staged paths,
 /// subtitle lines, unread reasons, colliding files or empty paths, since the owner thread never reads a share; a
-/// collision item needs only the decision's path and its `path_collision` reason. Def: P3-T8 (from `review_answers`).
-/// Use: phase 3 pull request 4, Task 7. Changed: phase 4 pull request 3, Tasks 4 and 7.
+/// collision item needs only the decision's path and its `path_collision` reason. It is the document to check answers
+/// against (`review_doc::build_to_check`), since the request does not say whether the sheet was asked for with `--all`.
+/// Def: P3-T8 (from `review_answers`). Use: phase 3 pull request 4, Task 7. Changed: phase 4 pull request 3, Tasks 4
+/// and 7.
 fn local_doc(record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<ReviewDoc, String> {
     let path = job_dir.join("scan.txt");
     let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -1161,7 +1163,7 @@ fn local_doc(record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<Rev
         session_order: &facts.session_order,
         settings: &facts.settings,
     };
-    review_doc::build(&inputs)
+    review_doc::build_to_check(&inputs)
 }
 
 /// The identity and season a document checked against `answers` is built for (phase 4 design, part 8.6): the

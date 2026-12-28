@@ -154,7 +154,7 @@ impl Session<'_> {
             let _ = writeln!(self.out, "{NO_LINE_AGAIN}");
             return;
         };
-        match one_line(&self.job, &self.in_document_order(words)) {
+        match one_line(&self.job_again(), &self.in_document_order(words)) {
             Some(line) => {
                 let _ = writeln!(self.out, "To give these answers again without the questions:");
                 let _ = writeln!(self.out, "{line}");

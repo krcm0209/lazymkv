@@ -234,6 +234,12 @@ impl Session<'_> {
         self.doc.held == HeldAs::AfterCopy
     }
 
+    /// The job as a printed command line names it: with `--all` where this sheet was asked for with it, since a sound
+    /// track in another language may be an item of that sheet alone (the what-to-keep design, plan 3, KP3-E24).
+    fn job_again(&self) -> String {
+        format!("{}{}", self.job, if self.all { " --all" } else { "" })
+    }
+
     /// The sheet, then a blank line. Standard output only: the sheet holds the owner's subtitle lines.
     fn print_sheet(&mut self) {
         let _ = writeln!(self.out, "{}", review_doc::render(&self.doc));
@@ -250,7 +256,7 @@ impl Session<'_> {
                     "To change it, run lazymkvctl review {} at a terminal, or give --answer ID=WORD and --yes. \
                      An ID is \"sub 9\" or \"audio 2\" for a track, \"title\" for a title, and \"identity\" for the \
                      film.",
-                    self.job
+                    self.job_again()
                 );
             }
             return 0;
@@ -260,7 +266,7 @@ impl Session<'_> {
             "To answer it, run lazymkvctl review {} at a terminal, or give --answer ID=WORD and --yes. \
              An ID is \"sub 9\" or \"audio 2\" for a track, \"title\" for a title, \"identity\" for the film, and \
              \"collision\" for a file already in the library.",
-            self.job
+            self.job_again()
         );
         0
     }

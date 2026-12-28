@@ -4,7 +4,7 @@
 use super::*;
 use crate::audio::rule::Verdict;
 use crate::decision::{decide, remember, DecisionInputs, Made};
-use crate::job::{decision_done, reduce, Action, Event};
+use crate::job::{decision_done, reduce, Event};
 use crate::keep::{todays_answers, Keep, Key};
 use crate::lookup::discdb::DiscDbTitle;
 use crate::menu::AudioRole;
@@ -23,6 +23,8 @@ const NO_SOUND_OF_TWO: &str = "title t00-00800 would have no sound. Keep at leas
      the title is not wanted.";
 const SPECIAL_ALONE: &str = "title t00-00800 would have only a commentary or another special track, not the movie's \
      own sound. Answer \"keep\" on that track to use it all the same, or keep another one.";
+/// How a refusal ends where the title has sound in a language that is not chosen and the sheet does not list it.
+const USE_ALL: &str = " To see its sound tracks in other languages too, use --all.";
 
 const SPA_AC3_6CH: &[(u32, &str)] =
     &[(1, "Audio"), (3, "spa"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "640 Kb/s"), (14, "6")];
@@ -33,9 +35,10 @@ const FRA_AC3_6CH: &[(u32, &str)] =
 /// A sound track without a language.
 const NAMELESS_AC3_2CH: &[(u32, &str)] =
     &[(1, "Audio"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "192 Kb/s"), (14, "2")];
-/// The disc's flags of a commentary, and of a description for blind viewers.
+/// The disc's flags of a commentary and of a description for blind viewers, and MakeMKV's of a simpler copy.
 const COMMENTARY: &str = "1";
 const DESCRIPTION: &str = "4";
+const SIMPLER_COPY: &str = "2048";
 
 /// `stream` with these flags.
 fn flagged(stream: &[(u32, &'static str)], flags: &'static str) -> Vec<(u32, &'static str)> {
@@ -92,6 +95,8 @@ struct Movie {
     menu: BTreeMap<u32, MenuConfirmation>,
     /// What the content rule heard on its sound tracks, against the track of the second value.
     heard: (BTreeMap<u32, Verdict>, Option<u32>),
+    /// The packet MD5 of its sound tracks.
+    md5: BTreeMap<u32, String>,
     discdb: Option<DiscDbTitle>,
     text: Option<BTreeMap<u32, Decision>>,
 }
@@ -116,7 +121,7 @@ impl Movie {
         plan.titles[0].key = MOVIE.to_string();
         plan.wanted = wanted_languages(Some(original));
         let (events, menu, heard) = (BTreeMap::new(), BTreeMap::new(), (BTreeMap::new(), None));
-        Movie { disc, plan, events, menu, heard, discdb: None, text: None }
+        Movie { disc, plan, events, menu, heard, md5: BTreeMap::new(), discdb: None, text: None }
     }
 
     /// An English movie with one sound track and, from stream 2 on, English subtitle tracks with these lines.
@@ -156,6 +161,7 @@ impl Movie {
                 menu: self.menu.clone(),
                 verdicts: self.heard.0.clone(),
                 verdict_reference: self.heard.1,
+                md5: self.md5.clone(),
                 remembered: remembered.map(|title| title.audio.as_slice()),
                 ..AudioFacts::default()
             },
@@ -221,10 +227,16 @@ fn settings_of(keep: Option<&Keep>) -> Settings {
     Settings { keep: keep.cloned(), ..shows_folder() }
 }
 
-/// The whole sheet of `record` for a job with these answers.
-fn sheet_of(record: &JobRecord, disc: &Disc, keep: Option<&Keep>) -> ReviewDoc {
+/// The document that `make` makes of `record` for a job with these answers, with `--all` or without it.
+fn made(
+    make: fn(&DocInputs<'_>) -> Result<ReviewDoc, String>,
+    all: bool,
+    record: &JobRecord,
+    disc: &Disc,
+    keep: Option<&Keep>,
+) -> ReviewDoc {
     let none = BTreeMap::new();
-    build(&DocInputs {
+    make(&DocInputs {
         record,
         disc,
         staged: &none,
@@ -232,7 +244,7 @@ fn sheet_of(record: &JobRecord, disc: &Disc, keep: Option<&Keep>) -> ReviewDoc {
         unread: &BTreeMap::new(),
         collisions: &none,
         nothing_at: &BTreeSet::new(),
-        all: true,
+        all,
         rip: RipCheck::Kept,
         search: None,
         with: ReviewWith::default(),
@@ -243,6 +255,21 @@ fn sheet_of(record: &JobRecord, disc: &Disc, keep: Option<&Keep>) -> ReviewDoc {
         settings: &settings_of(keep),
     })
     .unwrap()
+}
+
+/// The whole sheet of `record` for a job with these answers.
+fn sheet_of(record: &JobRecord, disc: &Disc, keep: Option<&Keep>) -> ReviewDoc {
+    made(build, true, record, disc, keep)
+}
+
+/// Its sheet without `--all`.
+fn short_sheet_of(record: &JobRecord, disc: &Disc, keep: Option<&Keep>) -> ReviewDoc {
+    made(build, false, record, disc, keep)
+}
+
+/// The document that the engine checks the answers against.
+fn checked_doc_of(record: &JobRecord, disc: &Disc, keep: Option<&Keep>) -> ReviewDoc {
+    made(build_to_check, false, record, disc, keep)
 }
 
 /// What `said` answers on `doc`.
@@ -433,6 +460,15 @@ fn a_missing_sound_is_named_as_it_is() {
         one of them");
     assert_eq!(first(&two, &german(&[])), format!("Audio: {several}"));
 
+    // Its simpler copy is no special track and does not count.
+    let copy = flagged(NAMELESS_AC3_2CH, SIMPLER_COPY);
+    let with_copy = Movie::of("es", &[SPA_AC3_6CH, NAMELESS_AC3_2CH, &copy]);
+    let keep = german(&[(Key::SimplerCopy, "keep")]);
+    let kept = with_copy.first(&keep).titles[0].decision.as_ref().unwrap().audio.kept.clone();
+    let kinds: Vec<Option<SoundKind>> = kept.iter().map(|track| track.kind).collect();
+    assert_eq!(kinds, [None, Some(SoundKind::SimplerCopy)]);
+    assert_eq!(first(&with_copy, &keep), format!("Audio: {NAMELESS}"));
+
     // Nothing is kept, but the disc has a special track in a chosen language, which the answers leave out.
     let marked = flagged(GER_AC3_2CH, COMMENTARY);
     let left_out = Movie::of("es", &[SPA_AC3_6CH, &marked]);
@@ -575,65 +611,146 @@ fn a_title_with_sound_is_not_approved_without_any() {
     assert_eq!(check(&doc, &roles(vec![entry(SECOND, TitleRole::Feature)])), Ok(()));
 }
 
-/// KP3-E20: the movie's own sound may be a track in another language, which the sheet does not list yet. So the answers
-/// that leave no listed track are taken, and the job waits again with those tracks on its sheet.
+/// KP3-E24: the movie's own sound may be a track in another language. `--all` lists it, a refusal without it says so,
+/// and the document that the engine checks takes an answer to it.
 #[test]
-fn a_title_with_sound_in_another_language_is_no_dead_end() {
+fn sound_in_another_language_is_listed_with_all() {
+    const OTHER_LANGUAGE: &str = "dropped: its language is not one you want";
     let movie = Movie::of("en", &[ENG_TRUEHD_ATMOS, FRA_AC3_6CH]);
     let (english, french) = (sound_id(1), sound_id(2));
     let gate = State::NeedsReview { held: Held::DispositionGate };
-    for (commentaries, word) in [("leave_out", "commentary"), ("keep", "commentary"), ("leave_out", "drop")] {
+    for (commentaries, word, refusal) in
+        [("leave_out", "commentary", NO_SOUND), ("keep", "commentary", SPECIAL_ALONE), ("leave_out", "drop", NO_SOUND)]
+    {
         let keep = group(&[(Key::Commentaries, commentaries)]);
         let held = movie.first(&keep);
         let decision = held.titles[0].decision.as_ref().unwrap();
         assert_eq!(decision.audio.dropped, [(2, AudioDrop::UnwantedLanguage)]);
         assert!(decision.reviews.is_empty());
-        let doc = movie.sheet(&held, &keep);
-        assert!(!has_item(&doc, &french) && doc.titles[0].sound_not_listed);
-        let said = answered(&doc, &[(english.clone(), word)]);
-        assert_eq!(check(&doc, &said.overrides), Ok(()), "{commentaries} {word}");
+        let all = movie.sheet(&held, &keep);
+        assert_eq!(stands(&all, &french), ("drop".to_string(), OTHER_LANGUAGE.to_string()));
+        let track = item(&all, &french);
+        assert!(track.out_by_rules && !track.in_doubt && !track.commentary_stays);
+        assert_eq!(audio_point(&all).items, [english.clone(), french.clone()]);
+        let short = short_sheet_of(&held, &movie.disc, Some(&keep));
+        assert!(!has_item(&short, &french));
+        let engines = checked_doc_of(&held, &movie.disc, Some(&keep));
 
-        // The decision made again is not filed: nobody approved its reason.
-        let again = movie.held(&keep, None, &said.overrides);
-        let decision = again.titles[0].decision.clone().unwrap();
-        assert_eq!(decision.reviews, [ReviewReason::NoWantedAudio]);
-        let approved = Event::ReviewApproved { overrides: said.overrides, approved_reasons: doc.reasons.clone() };
+        // The one English track is no longer the movie's own sound.
+        let mut said = vec![(english.clone(), word)];
+        assert_eq!(checked(&all, &said), Err(refusal.to_string()));
+        for doc in [&short, &engines] {
+            assert_eq!(checked(doc, &said), Err(format!("{refusal}{USE_ALL}")), "{commentaries} {word}");
+        }
+        // The French one is.
+        said.push((french.clone(), "keep"));
+        for doc in [&all, &engines] {
+            assert_eq!(checked(doc, &said), Ok(()), "{commentaries} {word}");
+        }
+        // The decision made again has it, and waits for a reason that is true: no sound is in the original language.
+        let overrides = answered(&engines, &said).overrides;
+        let again = movie.held(&keep, None, &overrides).titles[0].decision.clone().unwrap();
+        let own = again.audio.kept.iter().find(|track| track.stream == 2).unwrap();
+        assert_eq!(own.kind, None);
+        assert_eq!(again.reviews, [ReviewReason::OriginalLanguageMissing]);
+        let approved = Event::ReviewApproved { overrides, approved_reasons: engines.reasons.clone() };
         let (state, _) = reduce(&gate, &approved).unwrap();
-        let (state, actions) = reduce(&state, &decision_done(&[decision])).unwrap();
-        assert_eq!(state, gate);
-        assert!(actions.iter().all(|action| matches!(action, Action::Notify { .. })), "{actions:?}");
-        // Its sheet lists the French track, and is approved with it alone.
-        let doc = movie.sheet(&again, &keep);
-        assert_eq!(doc.reasons, [ReviewReason::NoWantedAudio]);
-        let other_language = "dropped: its language is not one you want";
-        assert_eq!(stands(&doc, &french), ("drop".to_string(), other_language.to_string()));
-        assert!(!doc.titles[0].sound_not_listed);
-        assert!(checked(&doc, &[]).is_err());
-        assert_eq!(checked(&doc, &[(french.clone(), "keep")]), Ok(()));
+        assert_eq!(reduce(&state, &decision_done(&[again])).unwrap().0, gate);
     }
 
-    // The document names it for a job with the answers on what to keep alone, and only where there is such a track.
+    // A filed job's sheet is the same.
     let keep = todays_answers();
-    let written = |doc: &ReviewDoc| serde_json::to_value(&doc.titles[0]).unwrap().get("sound_not_listed").cloned();
-    let held = movie.first(&keep);
-    assert_eq!(written(&movie.sheet(&held, &keep)), Some(serde_json::json!(true)));
-    assert_eq!(written(&sheet_of(&held, &movie.disc, None)), None);
-    let listed = Movie::of("en", &[ENG_TRUEHD_ATMOS, ENG_AC3_2CH]);
-    assert_eq!(written(&listed.sheet(&listed.first(&keep), &keep)), None);
+    let mut filed = movie.first(&keep);
+    (filed.state, filed.filed_unix) = (State::Filed, Some(1_800_001_000));
+    assert!(!has_item(&short_sheet_of(&filed, &movie.disc, Some(&keep)), &french));
+    assert!(has_item(&movie.sheet(&filed, &keep), &french));
+    let engines = checked_doc_of(&filed, &movie.disc, Some(&keep));
+    let called = (english, "commentary");
+    assert_eq!(checked(&engines, &[]), Ok(()));
+    assert_eq!(checked(&engines, &[called.clone()]), Err(format!("{NO_SOUND}{USE_ALL}")));
+    assert_eq!(checked(&engines, &[called, (french, "keep")]), Ok(()));
 
-    // An approval counts for the whole job. Where another title waits for no_wanted_audio already, the decision made
-    // again would be filed without sound, so the title is refused.
+    // Another title that waits for no_wanted_audio already makes no dead end of this one.
     let disc = rival_disc();
     let mut show = a_show(&disc);
+    decided(&mut show).reviews = vec![ReviewReason::NoWantedAudio];
     let second = show.titles[1].decision.as_mut().unwrap();
     second.audio.kept.retain(|track| track.stream == 1);
     second.audio.dropped = vec![(8, AudioDrop::UnwantedLanguage)];
-    let called = [(format!("{RIVAL} audio 1"), "commentary")];
-    let doc = sheet_of(&show, &disc, Some(&keep));
-    assert_eq!(checked(&doc, &called), Ok(()));
-    decided(&mut show).reviews = vec![ReviewReason::NoWantedAudio];
-    let doc = sheet_of(&show, &disc, Some(&keep));
-    assert_eq!(checked(&doc, &called), Err(NO_SOUND_OF_TWO.replace(MOVIE, RIVAL)));
+    let called = (format!("{RIVAL} audio 1"), "commentary");
+    let (all, engines) = (sheet_of(&show, &disc, Some(&keep)), checked_doc_of(&show, &disc, Some(&keep)));
+    let refusal = NO_SOUND_OF_TWO.replace(MOVIE, RIVAL);
+    assert_eq!(checked(&all, &[called.clone()]), Err(refusal.clone()));
+    assert_eq!(checked(&engines, &[called.clone()]), Err(format!("{refusal}{USE_ALL}")));
+    for doc in [&all, &engines] {
+        assert_eq!(checked(doc, &[called.clone(), (format!("{RIVAL} audio 8"), "keep")]), Ok(()));
+    }
+}
+
+/// KP3-E24: once the user calls the first track a commentary, the second one becomes the movie's own sound in the
+/// decision made again, though it is a commentary too, and that decision does not say that such a sound is missing. So
+/// an approval that leaves the second one without an answer is refused, whatever other sound the title has.
+#[test]
+fn a_track_without_an_answer_is_not_taken_for_the_movie_s_own_sound() {
+    let named = Movie::of("en", &[ENG_TRUEHD_ATMOS, ENG_AC3_2CH, FRA_AC3_6CH]).calls(2, AudioRole::Commentary);
+    let mut copied = Movie::of("en", &[ENG_TRUEHD_ATMOS, ENG_TRUEHD_ATMOS, FRA_AC3_6CH]);
+    copied.md5 = BTreeMap::from([(1, "a1".to_string()), (2, "a1".to_string()), (3, "b2".to_string())]);
+    for (movie, why) in [(named, "the menu"), (copied, "a second copy")] {
+        for (commentaries, refusal) in [("keep", SPECIAL_ALONE), ("leave_out", NO_SOUND)] {
+            let keep = group(&[(Key::Commentaries, commentaries)]);
+            let held = movie.first(&keep);
+            let doc = checked_doc_of(&held, &movie.disc, Some(&keep));
+            assert_eq!(item(&doc, &sound_id(1)).stands, "default");
+            assert_ne!(item(&doc, &sound_id(2)).stands, "default");
+            let said = answered(&doc, &[(sound_id(1), "commentary")]);
+            assert_eq!(check(&doc, &said.overrides), Err(format!("{refusal}{USE_ALL}")), "{why}, {commentaries}");
+            let again = movie.held(&keep, None, &said.overrides).titles[0].decision.clone().unwrap();
+            let own = again.audio.kept.iter().find(|track| track.stream == 2).unwrap();
+            assert_eq!(own.kind, None, "{why}, {commentaries}");
+            assert!(!again.reviews.contains(&ReviewReason::NoWantedAudio), "{why}, {commentaries}");
+        }
+    }
+}
+
+/// KP3-E24: the document that the engine checks is the sheet without `--all`, but for the tracks in other languages.
+/// A job from before the questions on what to keep has them on no document.
+#[test]
+fn the_document_the_engine_checks_asks_what_the_sheet_asks() {
+    let keep = todays_answers();
+    let movie = Movie::of("en", &[ENG_TRUEHD_ATMOS, ENG_AC3_2CH, FRA_AC3_6CH]).talks_over(1, 2);
+    let held = movie.first(&keep);
+    let french = sound_id(3);
+    let short = short_sheet_of(&held, &movie.disc, Some(&keep));
+    let mut engines = checked_doc_of(&held, &movie.disc, Some(&keep));
+    assert!(has_item(&engines, &french) && !has_item(&short, &french));
+    assert_eq!(audio_point(&engines).items, [sound_id(1), sound_id(2)]);
+    assert_eq!(asked_items(&engines), BTreeSet::from([sound_id(2)]));
+    engines.titles[0].items.retain(|item| item.id != french);
+    assert_eq!(engines, short);
+    // The sheet says that the track is there, for a job with the answers on what to keep alone.
+    let written = |doc: &ReviewDoc| serde_json::to_value(&doc.titles[0]).unwrap().get("sound_not_listed").cloned();
+    assert_eq!(written(&short), Some(serde_json::json!(true)));
+    assert_eq!(written(&movie.sheet(&held, &keep)), None);
+    let listed = Movie::of("en", &[ENG_TRUEHD_ATMOS, ENG_AC3_2CH]);
+    assert_eq!(written(&short_sheet_of(&listed.first(&keep), &listed.disc, Some(&keep))), None);
+    let before = short_sheet_of(&held, &movie.disc, None);
+    assert_eq!(checked_doc_of(&held, &movie.disc, None), before);
+    assert_eq!((written(&before), has_item(&sheet_of(&held, &movie.disc, None), &french)), (None, false));
+
+    // Two titles with the same tracks are one point on both.
+    let disc = rival_disc();
+    let mut show = a_show(&disc);
+    for title in &mut show.titles {
+        let decision = title.decision.as_mut().unwrap();
+        decision.reviews = vec![ReviewReason::CommentaryDetected];
+        decision.audio.kept.retain(|track| track.stream == 1);
+        decision.audio.dropped = vec![(8, AudioDrop::UnwantedLanguage)];
+    }
+    let engines = checked_doc_of(&show, &disc, Some(&keep));
+    assert!([KEY, RIVAL].iter().all(|key| has_item(&engines, &format!("{key} audio 8"))));
+    let sound = engines.points.iter().filter(|point| point.kind == PointKind::Audio);
+    assert_eq!(sound.map(|point| (point.group.len(), point.items.len())).collect::<Vec<_>>(), [(2, 1)]);
+    assert_eq!(engines.points, short_sheet_of(&show, &disc, Some(&keep)).points);
 }
 
 /// KP3-R11: what the rules left out at the last rip is not called the user's answer.
@@ -923,27 +1040,7 @@ fn titles_whose_sound_differs_in_kind_are_no_group() {
     let disc = rival_disc();
     let keep = group(&[(Key::Commentaries, "keep"), (Key::SoundForBlind, "keep")]);
     let groups = |show: &JobRecord| {
-        let none = BTreeMap::new();
-        let settings = settings_of(Some(&keep));
-        let doc = build(&DocInputs {
-            record: show,
-            disc: &disc,
-            staged: &none,
-            lines: &BTreeMap::new(),
-            unread: &BTreeMap::new(),
-            collisions: &none,
-            nothing_at: &BTreeSet::new(),
-            all: false,
-            rip: RipCheck::Kept,
-            search: None,
-            with: ReviewWith::default(),
-            tmdb: None,
-            tmdb_missing: None,
-            sessions: &[],
-            session_order: &[],
-            settings: &settings,
-        })
-        .unwrap();
+        let doc = short_sheet_of(show, &disc, Some(&keep));
         let sound = doc.points.iter().filter(|point| point.kind == PointKind::Audio);
         sound.map(|point| (point.group.len(), point.sentence.clone())).collect::<Vec<_>>()
     };
