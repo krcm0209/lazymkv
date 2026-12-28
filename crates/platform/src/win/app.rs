@@ -1,10 +1,11 @@
 //! The engine's way to start the desktop app, and to see whether it runs (the desktop app's design, part 7.1).
 //!
 //! The tools end with the engine, each in a Job Object of its own (`job`). The app must outlive it: it tells the user
-//! that the engine is gone and starts it again. So it is put in no Job Object, and it gets no handle of the engine.
-//! std's `Command` cannot do the second: with it, a new program always gets every handle of this process that can be
-//! inherited, and one that the engine itself inherited can be, such as a pipe for its output. That pipe would stay open
-//! as long as the app runs. So `CreateProcessW` is called here.
+//! that the engine is gone and starts it again. So the engine puts it in no Job Object. It stays in one that the engine
+//! itself is in, though, such as one that Task Scheduler may have made for the engine's task. And it gets no handle of
+//! the engine. std's `Command` cannot do that: with it, a new program always gets every handle of this process that can
+//! be inherited, and one that the engine itself inherited can be, such as a pipe for its output. That pipe would stay
+//! open as long as the app runs. So `CreateProcessW` is called here.
 
 use std::io;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
@@ -17,7 +18,7 @@ use windows_sys::Win32::System::Threading::{
     STARTUPINFOW,
 };
 
-use super::instance::app_runs;
+use super::instance::held_by_app;
 use super::user_start::environment_block;
 use super::wide;
 use crate::cmdline::windows_command_line;
@@ -25,11 +26,12 @@ use crate::security::AppNames;
 use crate::tasks::refuse_changeable;
 use crate::{AppProgram, Host};
 
-/// The desktop app beside the engine. A start gives it the engine's raised rights, so it is refused when an ordinary
-/// program could change the program's file or a folder above it (Ruling SH-R13, `tasks::refuse_changeable`), and the
-/// app gets only the variables that the tools get too (`security::child_environment`). It starts in the program's own
-/// folder and at normal priority, though the engine's task runs the engine below normal: a window has to answer at
-/// once. Def: the desktop app's engine part, task 4. Use: the same, task 5.
+/// The desktop app beside the engine, for an engine with raised rights. A start gives the app those rights, so it is
+/// refused when an ordinary program could change the program's file or a folder above it (Ruling SH-R13,
+/// `tasks::refuse_changeable`), and the app gets only the variables that the tools get too
+/// (`security::child_environment`). It starts in the program's own folder and at normal priority, though the engine's
+/// task runs the engine below normal: a window has to answer at once.
+/// Def: the desktop app's engine part, task 4. Use: the same, task 5.
 pub struct DesktopApp {
     program: PathBuf,
     arguments: Vec<String>,
@@ -46,19 +48,26 @@ impl DesktopApp {
 }
 
 impl AppProgram for DesktopApp {
+    /// A mutex that refuses the engine is not an app's. It counts as no app, so that the engine starts one, which then
+    /// finds its name taken and ends, and the engine tells of that. As a yes it would keep the engine waiting for ever.
     fn runs(&self) -> bool {
-        app_runs(&self.names.mutex)
+        held_by_app(&self.names.mutex).unwrap_or(false)
     }
 
     fn start(&self) -> Result<(), String> {
-        refuse_changeable(&self.program, &*self.host)
-            .map_err(|reason| format!("{reason}, so the desktop app is not started"))?;
-        create(&self.program, &self.arguments)
+        let program = self.program.display();
+        let refused = |reason: String| format!("{reason}, so the desktop app is not started");
+        // First, since the host says of a file that is not there that an ordinary program could change it.
+        if !self.program.is_file() {
+            return Err(refused(format!("{program} is not there")));
+        }
+        refuse_changeable(&self.program, &*self.host).map_err(refused)?;
+        create(&self.program, &self.arguments).map_err(|reason| format!("{program} was not started: {reason}"))
     }
 }
 
 /// Starts `program` with `arguments` and leaves it to itself: this process keeps no handle of it, and it gets none of
-/// this process's, nor a console window. Err names the program.
+/// this process's, nor a console window. Err is the reason alone, without the program's name.
 fn create(program: &Path, arguments: &[String]) -> Result<(), String> {
     let mut line = wide(windows_command_line(&program.to_string_lossy(), arguments)?);
     let block = environment_block(&[])?;
@@ -85,8 +94,7 @@ fn create(program: &Path, arguments: &[String]) -> Result<(), String> {
         )
     };
     if made == 0 {
-        let error = io::Error::last_os_error();
-        return Err(format!("Windows did not start {}: {error}", program.display()));
+        return Err(io::Error::last_os_error().to_string());
     }
     // SAFETY: a successful call opened both handles for this process, and nothing else owns them. They close here,
     // which does not touch the new process.
@@ -99,12 +107,14 @@ fn create(program: &Path, arguments: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io::Write;
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::ptr::null_mut;
     use std::time::{Duration, Instant};
 
     use lazymkv_core::testsupport::Scratch;
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS};
 
     use super::*;
@@ -113,8 +123,9 @@ mod tests {
     use crate::testutil::{ci_factor, within};
     use crate::win::instance::tests::names;
     use crate::win::job::tests::{ended_within, open_process, read_limits};
+    use crate::win::mutex::tests::hold_mutex;
     use crate::win::tasks::tests::Trial;
-    use crate::win::AppInstance;
+    use crate::win::{own_token, AppInstance, WinHost};
     use crate::{write_atomic, Autostart, TaskKind, APP_PROGRAM, QUIET_APP, TEMP_SUFFIX};
 
     /// The arguments that make a copy run only `app_stand_in`.
@@ -126,6 +137,8 @@ mod tests {
     /// It also ends after this time, which is longer than all waits of a test together. It has no `CI` variable, so
     /// this does not scale.
     const STAYS_AT_MOST: Duration = Duration::from_secs(600);
+    /// How long a second start of the engine's task may take before the task is asked again.
+    const ASK_AGAIN: Duration = Duration::from_secs(5);
     /// How long a drop waits for the stand-ins to end.
     const ENDS_WITHIN: Duration = Duration::from_secs(10);
     /// How often a wait looks.
@@ -145,8 +158,8 @@ mod tests {
         DesktopApp::new(program, &AS_APP, names(), Arc::new(host))
     }
 
-    /// The two programs of one test in its folder. A drop ends the app's stand-ins and waits until both files can be
-    /// removed, so that the folder can go after it.
+    /// The two programs of one test in its folder. A drop ends the app's stand-ins and waits for their end, so that the
+    /// folder can go after it.
     struct Stand(PathBuf);
 
     impl Stand {
@@ -194,35 +207,47 @@ mod tests {
             files.map(|path| fs::read_to_string(path).unwrap()).collect()
         }
 
-        /// The text of the first such file, once it is there.
+        /// Whether there are `count` such files within `bound`.
+        fn came(&self, start: &str, count: usize, bound: Duration) -> bool {
+            soon(bound, || self.written(start).len() >= count)
+        }
+
+        /// The text of one such file, once there is one.
         fn first(&self, start: &str) -> String {
-            let until = Instant::now() + limit();
-            loop {
-                if let Some(text) = self.written(start).pop() {
-                    return text;
-                }
-                assert!(Instant::now() < until, "no file {start} came within {:?}", limit());
-                std::thread::sleep(LOOK);
-            }
+            assert!(self.came(start, 1, limit()), "no file {start} came within {:?}", limit());
+            self.written(start).remove(0)
         }
 
         /// Lets every app of this folder end.
         fn let_go(&self) {
             let _ = fs::remove_file(self.0.join(STAY));
         }
+
+        /// Whether both programs have ended within `bound`, every copy of them, also one that was only just started:
+        /// Windows does not open the file of a running program for writing.
+        fn all_ended(&self, bound: Duration) -> bool {
+            let free = |program: &PathBuf| fs::OpenOptions::new().write(true).open(program).is_ok();
+            soon(bound, || self.programs().iter().all(free))
+        }
+    }
+
+    /// Whether `done` says yes within `bound`.
+    fn soon(bound: Duration, done: impl Fn() -> bool) -> bool {
+        let until = Instant::now() + bound;
+        while !done() {
+            if Instant::now() > until {
+                return false;
+            }
+            std::thread::sleep(LOOK);
+        }
+        true
     }
 
     /// It ignores every error, since it also runs while a failed assertion unwinds.
     impl Drop for Stand {
         fn drop(&mut self) {
             self.let_go();
-            let until = Instant::now() + ENDS_WITHIN;
-            for program in self.programs() {
-                // Windows does not remove the file of a program that runs.
-                while fs::remove_file(&program).is_err() && program.exists() && Instant::now() < until {
-                    std::thread::sleep(LOOK);
-                }
-            }
+            self.all_ended(ENDS_WITHIN);
         }
     }
 
@@ -334,17 +359,33 @@ mod tests {
         let error = app(program.clone(), Some(&scratch.0)).start().unwrap_err();
         let folder = scratch.0.display();
         assert_eq!(error, format!("an ordinary program could change {folder}, so the desktop app is not started"));
-        // The same program where nobody can change it: the one that runs now is the only one that ever did.
+        // The same program where nobody can change it. Each copy writes its file before it ends, so once all have ended
+        // there is one file for each that ever ran.
         assert_eq!(app(program, None).start(), Ok(()));
         stand.first("app-");
+        stand.let_go();
+        assert!(stand.all_ended(limit()), "an app did not end");
         assert_eq!(stand.written("app-").len(), 1);
     }
 
+    /// With the real host, for which an ordinary program could change whatever is not there.
     #[test]
-    fn a_program_that_is_not_there_is_an_error_with_its_name() {
+    fn a_program_that_is_not_there_is_named_as_missing() {
         let scratch = Scratch::new("app-absent");
-        let error = app(scratch.0.join("absent.exe"), None).start().unwrap_err();
-        assert!(error.contains("absent.exe") && error.contains("os error 2"), "{error}");
+        let program = scratch.0.join(APP_PROGRAM);
+        let error = DesktopApp::new(program.clone(), &QUIET_APP, names(), Arc::new(WinHost::new())).start();
+        assert_eq!(error, Err(format!("{} is not there, so the desktop app is not started", program.display())));
+    }
+
+    #[test]
+    fn a_start_that_fails_names_the_program() {
+        let scratch = Scratch::new("app-fails");
+        let program = scratch.0.join(APP_PROGRAM);
+        fs::write(&program, "never started").unwrap();
+        let host = Arc::new(FakeHost::new("2026-12-28", 0));
+        let error = DesktopApp::new(program.clone(), &["a\0b"], names(), host).start();
+        let reason = "a NUL in the program or an argument";
+        assert_eq!(error, Err(format!("{} was not started: {reason}", program.display())));
     }
 
     #[test]
@@ -359,37 +400,51 @@ mod tests {
         assert!(!app.runs());
     }
 
+    /// Any program of the user can take the name with a mutex that refuses everybody. The engine must not wait for that
+    /// one as for an app that runs. The list denies OWNER RIGHTS too, else its owner could still read it.
+    #[test]
+    fn a_mutex_that_refuses_the_engine_is_no_app() {
+        let names = names();
+        let _held = hold_mutex(&names.mutex, &format!("O:{}D:P(D;;GA;;;OW)", own_token().unwrap().user_sid));
+        assert_eq!(held_by_app(&names.mutex), Err(ERROR_ACCESS_DENIED), "proves nothing, it was not refused");
+        let host = Arc::new(FakeHost::new("2026-12-28", 0));
+        assert!(!DesktopApp::new(PathBuf::from(r"C:\bin\lazymkv.exe"), &QUIET_APP, names, host).runs());
+    }
+
     /// The engine's task ignores a start while Task Scheduler sees an instance of it. If the app counted as a part of
-    /// that, "Start lazymkv" would do nothing after a crash of the engine, as long as the app runs.
+    /// that, "Start lazymkv" would do nothing after a crash of the engine, as long as the app runs. It writes one line
+    /// past the harness's capture: how often the task had to be asked, for the app that will ask it.
     #[test]
     fn a_task_can_start_again_while_the_app_its_program_started_still_runs() {
         let trial = Trial::protected();
         let stand = Stand::new(&trial.tasks.programs);
         trial.make_engine(AS_STARTER.join(" "));
         assert_eq!(trial.tasks.run(TaskKind::Engine), Ok(()));
-        let until = Instant::now() + limit();
-        while stand.written("starter-").is_empty() {
-            assert!(Instant::now() < until, "the task did not start its program: {}", trial.state("engine"));
-            std::thread::sleep(LOOK);
-        }
+        let started = stand.came("starter-", 1, limit());
+        assert!(started, "the task did not start its program: {}", trial.state("engine"));
         let first = stand.first("starter-");
         assert_eq!(value(&first, "start "), "Ok(())");
         let app = stand.first("app-");
         let process = open_process(value(&app, "pid ").parse().unwrap());
 
-        // Task Scheduler sees the end of the program a moment late and ignores a start until then. So it is asked more
-        // than once.
-        let until = Instant::now() + limit();
-        let mut asked = Ok(());
-        while stand.written("starter-").len() < 2 && Instant::now() < until {
-            asked = trial.tasks.run(TaskKind::Engine);
-            std::thread::sleep(Duration::from_secs(2));
+        // Task Scheduler may see the end of the program a moment late, and ignores a start until then. So it is asked
+        // more than once.
+        let begun = Instant::now();
+        let (mut again, mut requests, mut answer) = (false, 0, Ok(()));
+        while !again && begun.elapsed() < limit() {
+            requests += 1;
+            answer = trial.tasks.run(TaskKind::Engine);
+            again = stand.came("starter-", 2, ASK_AGAIN);
         }
+        let asked = format!("asked {requests} times in {:.1?}, the last answer {answer:?}", begun.elapsed());
         assert!(
-            stand.written("starter-").len() >= 2,
-            "the task did not start again ({asked:?}): {}\nits program: {first}\nthe app: {app}",
+            again,
+            "the task did not start again, {asked}: {}\nits program: {first}\nthe app: {app}",
             trial.state("engine")
         );
-        assert!(!ended_within(&process, Duration::ZERO), "the first app had ended, so this shows nothing");
+        assert!(!ended_within(&process, Duration::ZERO), "the first app had ended, so this shows nothing: {asked}");
+        let jobs = format!("the engine's job {}, the app's job {}", value(&first, "job "), value(&app, "job "));
+        let line = format!("the engine's task started again beside a running app: {asked}; {jobs}\n");
+        let _ = std::io::stderr().write_all(line.as_bytes());
     }
 }

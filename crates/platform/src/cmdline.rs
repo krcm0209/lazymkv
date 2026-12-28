@@ -19,7 +19,7 @@ const NUL_IN_VALUE: &str = "a variable value holding NUL";
 /// empty or holds a space, a tab or a double quote. Inside quotes, a double quote is written as a backslash and the
 /// quote, and the backslashes just before a double quote or the closing quote are doubled; every other backslash is
 /// written as it stands. Err for a NUL anywhere, and for a double quote in the program. Def: the engine step's task 3.
-/// Use: `win::user_start`.
+/// Use: `win::user_start`, `win::app`.
 pub fn windows_command_line(program: &str, args: &[String]) -> Result<String, &'static str> {
     if program.contains('\0') || args.iter().any(|arg| arg.contains('\0')) {
         return Err(NUL_IN_LINE);
