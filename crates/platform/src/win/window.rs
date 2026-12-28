@@ -43,7 +43,7 @@ pub fn open_window_menu() {
 
 /// This thread's window that is shown and has a menu of its own, None when there is none. The app has at most one.
 /// Its message boxes are on threads of their own, and the windows that GPUI and Windows keep beside it are hidden.
-fn shown_window() -> Option<HWND> {
+pub(super) fn shown_window() -> Option<HWND> {
     let mut found: HWND = null_mut();
     // SAFETY: `take` is called before this call returns, on this thread, with the address of `found`, which nothing
     // else uses meanwhile.

@@ -1,0 +1,156 @@
+//! What GPUI leaves out in a window whose top bar the program draws itself (the desktop app's design, part 5.2). Every
+//! message of the window comes here first. GPUI still gets it, and its answer holds, but for the few cases below.
+//! What is decided in them is in `crate::top_bar`, which every system tests.
+
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows_sys::Win32::UI::WindowsAndMessaging::{SM_CXPADDEDBORDER, SM_CXSIZEFRAME, WM_NCDESTROY, WM_NCHITTEST};
+
+use super::window::shown_window;
+use crate::top_bar::{moved_down, part_at};
+
+/// Tells `procedure` on a window from any other that a program could put there with the same function. There is none.
+const NUMBER: usize = 1;
+
+/// Completes this thread's window until it is destroyed: its three buttons get all of their box. It is for the thread
+/// that has the window, once for each window, when it has opened. False when there is no window or Windows refuses:
+/// then all goes on as GPUI has it.
+/// Def: the desktop app's shell, task 10b. Use: the same.
+pub fn complete_top_bar() -> bool {
+    shown_window().is_some_and(complete)
+}
+
+fn complete(window: HWND) -> bool {
+    // SAFETY: the window is this thread's, as the call asks for. `procedure` is a function of the program, so it is
+    // there as long as any window, and the number that goes with it is no address.
+    unsafe { SetWindowSubclass(window, Some(procedure), NUMBER, 0) != 0 }
+}
+
+/// Gets the messages of a window that `complete` was called with, on the window's thread.
+unsafe extern "system" fn procedure(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _number: usize,
+    _kept: usize,
+) -> LRESULT {
+    // What GPUI answers, for the message as it came or with another place in it.
+    // SAFETY: Windows called this function for a message of `window`, and only then the call is allowed. `lparam` is
+    // the one that came with it, or for WM_NCHITTEST another place on the screen, which is no address.
+    let pass_on = |lparam| unsafe { DefSubclassProc(window, message, wparam, lparam) };
+    match message {
+        WM_NCHITTEST => part_at(pass_on(lparam), || {
+            // SAFETY: the call reads a number of this window.
+            let strip = frame(unsafe { GetDpiForWindow(window) }) + 1;
+            pass_on(moved_down(lparam, strip))
+        }),
+        WM_NCDESTROY => {
+            // SAFETY: as in `complete`, with the same function and number. Windows allows it from inside `procedure`,
+            // and wants it before the window is gone; the message still goes on to GPUI.
+            unsafe { RemoveWindowSubclass(window, Some(procedure), NUMBER) };
+            pass_on(lparam)
+        }
+        _ => pass_on(lparam),
+    }
+}
+
+/// How wide the edge is by which the mouse changes a window's size, in pixels of a screen with this scale. GPUI
+/// reckons in the same way, and says of one row more that it is the edge.
+fn frame(dpi: u32) -> i32 {
+    // SAFETY: both calls take two numbers and give one.
+    unsafe { GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ptr::{null, null_mut};
+    use std::sync::Once;
+
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SendMessageW, HTCAPTION, HTCLOSE, HTMAXBUTTON,
+        HTMINBUTTON, HTTOP, HTTOPRIGHT, WINDOW_STYLE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    };
+
+    use super::super::wide;
+    use super::*;
+    use crate::top_bar::{CLOSE, MAXIMIZE, MINIMIZE, TOP, TOP_RIGHT};
+
+    /// Answers as GPUI does for a window at the screen's corner that is 400 pixels wide, with Close in its last 48.
+    unsafe extern "system" fn like_gpui(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        match message {
+            WM_NCHITTEST => {
+                let (left, top) = (lparam & 0xFFFF, lparam >> 16);
+                // SAFETY: the call reads a number of this window.
+                let strip = 0..=frame(unsafe { GetDpiForWindow(window) }) as isize;
+                match (strip.contains(&top), left) {
+                    (true, 384..) => TOP_RIGHT,
+                    (true, _) => TOP,
+                    (false, 352..) => CLOSE,
+                    (false, _) => HTCAPTION as isize,
+                }
+            }
+            // SAFETY: Windows called this function with exactly these values.
+            _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+        }
+    }
+
+    /// A window of this thread that answers as `like_gpui` does, not shown.
+    fn window(style: WINDOW_STYLE) -> HWND {
+        static CLASS: Once = Once::new();
+        let name = wide("lazymkv-test-top-bar");
+        // SAFETY: a null name asks for the program itself.
+        let module = unsafe { GetModuleHandleW(null()) };
+        CLASS.call_once(|| {
+            let class = WNDCLASSW {
+                style: 0,
+                lpfnWndProc: Some(like_gpui),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: module,
+                hIcon: null_mut(),
+                hCursor: null_mut(),
+                hbrBackground: null_mut(),
+                lpszMenuName: null(),
+                lpszClassName: name.as_ptr(),
+            };
+            // SAFETY: `class` and the name it points at outlive the call, which copies them, and the procedure is a
+            // function of the program.
+            assert_ne!(unsafe { RegisterClassW(&class) }, 0, "{}", std::io::Error::last_os_error());
+        });
+        // SAFETY: the name is NUL-terminated and outlives the call. The nulls say that the window has no title, owner,
+        // menu or parameter.
+        let window = unsafe {
+            CreateWindowExW(0, name.as_ptr(), null(), style, 0, 0, 400, 300, null_mut(), null_mut(), module, null())
+        };
+        assert!(!window.is_null(), "{}", std::io::Error::last_os_error());
+        window
+    }
+
+    fn destroy(window: HWND) {
+        // SAFETY: the window was made on this thread and is destroyed once.
+        assert_ne!(unsafe { DestroyWindow(window) }, 0, "{}", std::io::Error::last_os_error());
+    }
+
+    #[test]
+    fn the_parts_have_windows_own_numbers() {
+        let windows = [HTTOP, HTTOPRIGHT, HTMINBUTTON, HTMAXBUTTON, HTCLOSE].map(|part| part as isize);
+        assert_eq!([TOP, TOP_RIGHT, MINIMIZE, MAXIMIZE, CLOSE], windows);
+    }
+
+    #[test]
+    fn close_has_the_strip_above_it_too() {
+        let window = window(WS_OVERLAPPEDWINDOW);
+        // SAFETY: the window is this thread's, and the message carries a place and no address.
+        let part = |left: isize, top: isize| unsafe { SendMessageW(window, WM_NCHITTEST, 0, top << 16 | left) };
+        let places = [(100, 2), (360, 2), (390, 2), (360, 30), (100, 30)];
+        let parts = |places: [(isize, isize); 5]| places.map(|(left, top)| part(left, top));
+        let bar = HTCAPTION as isize;
+        assert_eq!(parts(places), [TOP, TOP, TOP_RIGHT, CLOSE, bar]);
+        assert!(complete(window));
+        assert_eq!(parts(places), [TOP, CLOSE, CLOSE, CLOSE, bar]);
+        destroy(window);
+    }
+}

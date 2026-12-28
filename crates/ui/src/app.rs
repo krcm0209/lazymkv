@@ -290,6 +290,9 @@ impl Running {
             Happened::SecondStart => Event::Open,
             Happened::Opened(Ok(window)) => {
                 self.window = Some(window);
+                if !win::complete_top_bar() {
+                    self.records.line("the window's top bar is left as GPUI has it");
+                }
                 self.records.probe.line("window open");
                 Event::WindowOpened
             }

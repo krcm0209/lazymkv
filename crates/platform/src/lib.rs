@@ -50,6 +50,12 @@ pub use tray::{Tray, TrayEvent, TrayIcon, TrayIcons, TrayMessage, TrayView, Tray
 /// app's model, and the same, task 9.
 pub mod look;
 
+/// What the desktop app's window needs beside GPUI, since the app draws its top bar itself (its design, part 5.2): the
+/// parts that need no Windows call, compiled and tested on every system. `win::top_bar` makes the Windows calls.
+/// Def: the desktop app's shell, task 10b. Use: the same.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod top_bar;
+
 /// Which web addresses the desktop app opens. `win::open_link` opens them. Def: the desktop app's shell, task 4. Use:
 /// the same, task 9.
 pub mod links;
