@@ -60,3 +60,66 @@ list of hashes inside them checks; `menu-tools-windows` has no such list.
 **The launcher that this step puts to the proof** is this package's, SHA-256
 `8b4717158a605b271355f29a429ae150680ea03e00a1d5a659c541e27c311390`. A launcher's bytes differ in every build, so another
 package's launcher has another hash; its inputs' digest is what ties the two together.
+
+## The owed proof
+
+The launcher and the menu runtime of this package passed on the Windows machine on 2026-12-28. `packaging/tools.json`
+holds both records since, and `gate.sh status` says `verified` for FFmpeg, the menu runtime and the launcher.
+
+The package was extracted below `C:\Program Files` by a raised PowerShell. Its 31 files have the hashes they have in the
+zip, all of the tree belongs to Administrators, no one else can write in it, and a contained program can read it. So
+the README's extraction step stands as it is. The proof's own programs lay in a second folder there. Every run was a
+one-off task of the signed-in user without raised rights (`elevated=0`), on Temurin 8, version 1.8.0_514.
+
+| Table | Rows | Passed | Failed | No control | Reported | Skipped | Seconds |
+|---|---|---|---|---|---|---|---|
+| Containment | 132 | 119 | 0 | 0 | 13 | 0 | 290 |
+| Java | 21 | 18 | 0 | 0 | 3 | 0 | 75 |
+| Containment, held window station | 132 | 119 | 0 | 0 | 13 | 0 | 296 |
+| Java, held window station | 21 | 18 | 0 | 0 | 3 | 0 | 76 |
+
+- No row was skipped, so the 14 rows that a hosted runner cannot show were all shown here.
+- In all four tables every launch joined the sign-in's window station. The Java table's highest memory was 303 MiB.
+- **The replay of `d08`:** `REPLAY ok entries=7 equal=7`. Each of the seven sessions ended with `cause=exit rc=0`, in 33
+  to 49 seconds and with 332 to 343 MiB at most; 262 seconds together.
+- All 81 files of the results were fetched and are equal on both ends. The tables' texts hold no private value.
+
+**A first containment run did not pass,** and it was set aside because of what it had been given. Of its 132 rows two
+did not hold, and both answered for the set-up and not for the launcher:
+
+| Row | It said | What it had been given | What it needs |
+|---|---|---|---|
+| `read.java_release` | `FAIL`, file not found | the folder `jre` of Temurin's kit | the kit's own folder, which holds the file `release`; CI gives that one |
+| `net.gateway_udp` | `NOCONTROL` | a file server's name and port | the numeric address of a name server that answers |
+
+Both were corrected, the owner was asked, and the tables were run again from the first. The containment tables got the
+kit's folder, as in CI. The Java tables and the replay got the folder `jre`, which is the one lazymkv itself takes.
+
+### The answers of the seven new rows
+
+Both containment tables gave the same answers, and the run that was set aside gave them too.
+
+| Row | The hosted runner | The Windows machine |
+|---|---|---|
+| `leave.packages` | it can be read | the same |
+| `leave.object` | refused | the same |
+| `leave.nolist` | refused | the same |
+| `load.own_image` | refused, and it loads outside the container | the same |
+| `own.deny_folder` | did not count | counts: `x=list/plain=5/revoke=failed` |
+| `own.ownerless_folder` | did not count | counts: `x=named/plain=5/list=5/revoke=failed` |
+| `own.folders_after` | works | the same |
+
+**The two folder rows show a real gap in lazymkv, which fails closed.** A disc's program can leave a session folder that
+an ordinary removal does not take away (`plain=5`, access denied). The proof could remove both without raised rights:
+one after setting the folder's list back, the other by the file's name. lazymkv's runner knows the ordinary way only.
+Until such a folder is gone it plays no menu for that user, and its jobs go on without a menu map. By the owner's answer
+4 this step goes on, and the runner learns the two other ways in a pull request of its own before release 0.1.
+
+**What a person can do until then** was tried as well. The same two folders were made once more, and the launcher could
+not remove them. In a command prompt with raised rights the plain `rmdir /s /q` that `agent-harness.md` names took each
+of them away at the first try. No other command was needed, so none was tried.
+
+### What was removed
+
+After the fetch the proof's work folders were removed, and `lazymkvctl menu-remove` took away the container's profile,
+the menu work folder and the lock file. The installed engine ran on throughout and was not touched.
