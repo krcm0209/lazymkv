@@ -36,8 +36,9 @@
 #     url (https:// and more, with no white space) or a sha256 of 64 lower-case hex digits. status and the two hash
 #     commands say nothing about it.
 #     This is one half of the lock: the gate sees that the sources are listed, not that a release attaches them. The
-#     assembly, assemble.ps1, holds the other half. It attaches the archive of what is listed, after holding every file
-#     in it to the manifest, and it fails on a list that is missing or empty, so no package is made without the sources.
+#     assembly, assemble.ps1, holds the other half. It attaches the archive of what is listed, after holding every
+#     listed file in it to the manifest, and it fails on a list that is missing or empty, so no package is made without
+#     the sources.
 #   gate.sh menu-runtime-hashes <dir>
 #     Checks the menu runtime's built files against the manifest. menu_runtime.built.files must name exactly the three
 #     files above, each a path relative to <dir> (java/... for the two Java archives); they are read in the manifest's

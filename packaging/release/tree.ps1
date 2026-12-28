@@ -10,6 +10,9 @@
 #                                       first file it lacks, or else the first thing in it that no release ships.
 #   Get-LibrarySourcesText <manifest>   SOURCES.txt of the archive of the sources of the libraries inside mkvmerge.exe:
 #                                       what packaging/mkvmerge/libraries.sh list prints for that manifest.
+#   Get-LibrarySourcesProblem <folder> <list>
+#                                       '' when that archive's one folder, unpacked, holds what <list> says, the text of
+#                                       Get-LibrarySourcesText; otherwise the first thing that is wrong with it.
 #
 # It only defines functions: it sets no preference and runs nothing when dot-sourced, and each function takes what it
 # needs as parameters. It parses under Windows PowerShell 5.1 as well as PowerShell 7.
@@ -83,6 +86,50 @@ function Get-LibrarySourcesText($Manifest) {
     $commit = [string]$recipes.commit
     $text += "$($recipes.sha256)  mxe-$($commit.Substring(0, 9)).tar`n"
     return $text
+}
+
+# The first problem of $Folder, the archive's one folder, unpacked (LS-R7), or ''. $Folder is an absolute path and $List
+# the text of Get-LibrarySourcesText. In this order: SOURCES.txt is $List byte for byte; each file that $List names is
+# there, and README.txt; nothing else is there; and each file that $List names has its SHA-256, in the list's order.
+# Names are compared with their letter case. Hidden files and folders count, and a link is never one of the files.
+function Get-LibrarySourcesProblem([string]$Folder, [string]$List) {
+    $copy = Join-Path $Folder 'SOURCES.txt'
+    if (-not (Test-Path -LiteralPath $copy -PathType Leaf)) {
+        return 'the archive of the library sources lacks SOURCES.txt'
+    }
+    # UTF-8 without a byte order mark.
+    $utf8 = New-Object System.Text.UTF8Encoding -ArgumentList $false
+    $wantList = [Convert]::ToBase64String($utf8.GetBytes($List))
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($copy)) -cne $wantList) {
+        return 'the archive of the library sources holds another list than packaging/tools.json'
+    }
+    # Each line of the list is "<sha256>  <file>"; the files are the listed archives and the recipes' archive.
+    $files = @()
+    foreach ($line in $List.TrimEnd([char]10).Split([char]10)) {
+        $sha256, $name = $line -split '  ', 2
+        $files += [pscustomobject]@{ Name = $name; Sha256 = $sha256 }
+    }
+    $names = @($files | ForEach-Object { $_.Name })
+    foreach ($wanted in ($names + @('README.txt'))) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Folder $wanted) -PathType Leaf)) {
+            return "the archive of the library sources lacks $wanted"
+        }
+    }
+    $expected = $names + @('SOURCES.txt', 'README.txt')
+    foreach ($entry in @(Get-ChildItem -LiteralPath $Folder -Force -ErrorAction Stop)) {
+        if ($expected -cnotcontains $entry.Name -or $entry.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+            return "the archive of the library sources holds $($entry.Name), which the list does not name"
+        }
+    }
+    foreach ($file in $files) {
+        $path = Join-Path $Folder $file.Name
+        $got = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($got -cne $file.Sha256) {
+            return ("the archive of the library sources holds $($file.Name) with SHA-256 $got, " +
+                "not the manifest's $($file.Sha256)")
+        }
+    }
+    return ''
 }
 
 # The first problem of the folder $Tree, or '': first the listed files it lacks, in the list's order, then what it holds

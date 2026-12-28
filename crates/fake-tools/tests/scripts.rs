@@ -1642,10 +1642,12 @@ fn the_manifest_lists_each_library_once() {
 /// LS-R7: the gate sees that the sources of the libraries inside `mkvmerge.exe` are listed, and the assembly attaches
 /// what is listed. Right after it has read the manifest it refuses a list that is missing or empty, before the first
 /// folder of the tree is made and before the first download. Before that folder too, it refuses a `-MkvmergeLibraries`
-/// with more than its two files, with a link, or with an empty file of licence texts. Before anything is copied into
-/// `-Out`, it holds the unpacked archive's `SOURCES.txt` to `Get-LibrarySourcesText` and each listed file to its
-/// SHA-256, and refuses a missing and an unlisted file. The archive is one of the assets, its line is in
-/// `licenses\SOURCES.txt`, and the file of the licence texts is in `licenses\`. Textual, on every system.
+/// with more than its two files, with a link, or with an empty file of licence texts. Before the first download and
+/// before anything is copied into `-Out`, it unpacks the archive, refuses anything beside its one folder, and throws
+/// what `Get-LibrarySourcesProblem` finds wrong with that folder, given the text of `Get-LibrarySourcesText`
+/// (`the_library_sources_check_names_the_first_problem` runs that function on Windows). The archive is one of the
+/// assets, its line is in `licenses\SOURCES.txt`, and the file of the licence texts is in `licenses\`. Textual, on
+/// every system.
 #[test]
 fn the_assembly_attaches_the_library_sources() {
     let path = release_file("assemble.ps1");
@@ -1691,27 +1693,26 @@ fn the_assembly_attaches_the_library_sources() {
     let into_out = first("the first copy into -Out", &|line| {
         line.starts_with("Copy-Bytes ") && names_variable(line, "$Out")
     });
-    // The unlisted file's refusal is found by its condition: the folder above the archive's one has the same sentence.
-    let unlisted = line_at(
-        "if ($libraryExpected -cnotcontains $entry.Name -or \
-         $entry.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {",
+    let unpacked = line_at("& 7z x $libraryArchive \"-o$libraryUnpacked\" -y");
+    let beside = line_at(
+        "if ($entry.Name -cne $libraryName -or $entry.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {",
     );
     assert_eq!(
-        code[unlisted + 1],
+        code[beside + 1],
         "throw \"the archive of the library sources holds $($entry.Name), which the list does not name\""
     );
-    // Each step of the check of the unpacked archive, in the script's order.
-    let steps = [
-        line_at("$listText = Get-LibrarySourcesText $manifest"),
-        line_at("if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($listCopy)) -cne $wantList) {"),
-        line_at("throw 'the archive of the library sources holds another list than packaging/tools.json'"),
-        line_at("throw \"the archive of the library sources lacks $file\""),
-        unlisted,
-        line_at("$got = Get-Sha256 (Join-Path $libraryFolder $library.Name)"),
-        line_at("if ($got -cne $want) { throw \"$($library.Name) in it has SHA-256 $got, not the manifest's $want\" }"),
-    ];
-    assert!(steps.windows(2).all(|pair| pair[0] < pair[1]), "the steps' order: {steps:?}");
-    assert!(steps[steps.len() - 1] < into_out, "-Out gets a file before the archive is checked: {}", code[into_out]);
+    let listed = line_at("$libraryList = Get-LibrarySourcesText $manifest");
+    assert_eq!(
+        code[listed + 1..listed + 3],
+        [
+            "$libraryProblem = Get-LibrarySourcesProblem $libraryFolder $libraryList",
+            "if ($libraryProblem -ne '') { throw $libraryProblem }",
+        ],
+        "the folder is held to the list, and what is wrong with it ends the assembly"
+    );
+    assert!(unpacked < beside && beside < listed, "the steps' order: {unpacked}, {beside}, {listed}");
+    assert!(listed + 2 < fetched, "something is fetched before the archive is checked: {}", code[fetched]);
+    assert!(listed + 2 < into_out, "-Out gets a file before the archive is checked: {}", code[into_out]);
 
     line_at("$libraryName = \"mkvmerge-$mkvVersion-library-sources\"");
     line_at("$libraryArchiveName = \"$libraryName.tar\"");
@@ -1742,6 +1743,87 @@ fn the_library_sources_text_is_the_scripts() {
     );
     let output = define_and_call(&release_file("tree.ps1"), &["Get-LibrarySourcesText"], &[], &call);
     assert_eq!(output, "equal");
+}
+
+/// LS-R7: `Get-LibrarySourcesProblem` passes a folder with the two listed files, `README.txt` and a `SOURCES.txt` that
+/// is the list, and otherwise names the first problem: `SOURCES.txt` missing or another list, a listed file or
+/// `README.txt` missing, anything more (a folder, a name in another letter case and a hidden file too), or a file with
+/// another SHA-256. The problems are made from the last kind to the first, and the earlier ones stay, so the answers
+/// show the order too; only the extra things take each other's place. The three hashes are those of the texts `a`, `b`
+/// and `c`. The folder is made inside the PowerShell call in the temp folder and removed afterwards.
+#[cfg(windows)]
+#[test]
+fn the_library_sources_check_names_the_first_problem() {
+    let folder = std::env::temp_dir().join(unique("lazymkv-library-sources"));
+    let of_a = "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb";
+    let of_b = "3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d";
+    let of_c = "2e7d2c03a9507ae265ecf5b5356885a53393a2029d241394997265a1a25aefc6";
+    let call = format!(
+        "$root = '{folder}'\r\n\
+         $list = \"{of_a}  made-a.tar`n{of_b}  made-b.tar`n\"\r\n\
+         function Say([string]$label) {{ $label + ': ' + (Get-LibrarySourcesProblem $root $list) }}\r\n\
+         function Put([string]$file, [string]$text) {{ [IO.File]::WriteAllText((Join-Path $root $file), $text) }}\r\n\
+         function Drop([string]$file) {{ Remove-Item -LiteralPath (Join-Path $root $file) -Recurse -Force }}\r\n\
+         New-Item -ItemType Directory -Path $root | Out-Null\r\n\
+         try {{\r\n\
+             Put 'SOURCES.txt' $list\r\n\
+             Put 'README.txt' 'made up'\r\n\
+             Put 'made-a.tar' 'a'\r\n\
+             Put 'made-b.tar' 'b'\r\n\
+             Say 'full'\r\n\
+             Put 'made-b.tar' 'c'\r\n\
+             Say 'second changed'\r\n\
+             Put 'made-a.tar' 'c'\r\n\
+             Say 'both changed'\r\n\
+             Put 'extra.txt' ''\r\n\
+             Say 'extra'\r\n\
+             Drop 'extra.txt'\r\n\
+             New-Item -ItemType Directory -Path (Join-Path $root 'folder') | Out-Null\r\n\
+             Say 'folder instead'\r\n\
+             Drop 'folder'\r\n\
+             Drop 'made-b.tar'\r\n\
+             Put 'MADE-b.tar' 'b'\r\n\
+             Say 'other case instead'\r\n\
+             Drop 'MADE-b.tar'\r\n\
+             Put 'made-b.tar' 'c'\r\n\
+             Put 'hidden.txt' ''\r\n\
+             (Get-Item -LiteralPath (Join-Path $root 'hidden.txt')).Attributes = 'Hidden'\r\n\
+             Say 'hidden instead'\r\n\
+             Drop 'README.txt'\r\n\
+             Say 'no readme'\r\n\
+             Drop 'made-b.tar'\r\n\
+             Say 'no made-b'\r\n\
+             Put 'SOURCES.txt' ($list.Replace(\"`n\", \"`r`n\"))\r\n\
+             Say 'other list'\r\n\
+             Drop 'SOURCES.txt'\r\n\
+             Say 'no list'\r\n\
+         }} finally {{\r\n\
+             Remove-Item -LiteralPath $root -Recurse -Force\r\n\
+         }}",
+        folder = quoted(&folder),
+    );
+    let output = define_and_call(&release_file("tree.ps1"), &["Get-LibrarySourcesProblem"], &[], &call);
+    let archive = "the archive of the library sources";
+    let unlisted = "which the list does not name";
+    assert_eq!(
+        output.lines().map(str::trim).collect::<Vec<_>>(),
+        [
+            "full:".to_owned(),
+            format!("second changed: {archive} holds made-b.tar with SHA-256 {of_c}, not the manifest's {of_b}"),
+            format!("both changed: {archive} holds made-a.tar with SHA-256 {of_c}, not the manifest's {of_a}"),
+            format!("extra: {archive} holds extra.txt, {unlisted}"),
+            format!("folder instead: {archive} holds folder, {unlisted}"),
+            format!("other case instead: {archive} holds MADE-b.tar, {unlisted}"),
+            format!("hidden instead: {archive} holds hidden.txt, {unlisted}"),
+            format!("no readme: {archive} lacks README.txt"),
+            format!("no made-b: {archive} lacks made-b.tar"),
+            format!("other list: {archive} holds another list than packaging/tools.json"),
+            format!("no list: {archive} lacks SOURCES.txt"),
+        ],
+        "{}",
+        redacted(&output)
+    );
+    assert!(!folder.exists(), "the call left {}", redacted(&folder.display().to_string()));
 }
 
 /// MR4-R4 and MR4-R6: the release workflow builds the launcher by its own script before the five programs, so no

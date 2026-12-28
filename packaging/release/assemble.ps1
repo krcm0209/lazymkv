@@ -7,8 +7,8 @@
 # of the steps below it refuses a manifest whose mkvtoolnix.library_sources is missing or empty. Before the first
 # download it refuses a -MkvmergeLibraries that does not hold exactly mkvmerge-<version>-library-sources.tar (the
 # version is MKVToolNix's) and mkvmerge-libraries.txt, the second not empty, and it unpacks the first and holds it to
-# the manifest: its SOURCES.txt to tree.ps1's Get-LibrarySourcesText byte for byte, each file that the list names to
-# its SHA-256, and no file beside those but SOURCES.txt and README.txt.
+# the manifest with tree.ps1's Get-LibrarySourcesProblem: its SOURCES.txt to Get-LibrarySourcesText byte for byte, each
+# file that the list names to its SHA-256, and no file beside those but SOURCES.txt and README.txt.
 #
 #   1. Fetches the MKVToolNix portable archive and the five source archives (MKVToolNix, FFmpeg, zlib, libbluray,
 #      FreeType) named in packaging/tools.json with curl.exe, and fails unless each SHA-256 (Secure Hash Algorithm 256)
@@ -128,7 +128,8 @@ function Read-Utf8([string]$Path) {
 # The pinned archives' functions, shared with ffmpeg.yml's smoke job: Get-Sha256, Get-UrlLeaf, Get-Pinned,
 # Get-ArchiveEntries, Select-TopEntry and Get-Mkvmerge (the review of pull request #21 (X8)).
 . (Join-Path $PSScriptRoot 'archive.ps1')
-# What a release tree holds: Get-RuntimeNames, Get-RuntimeText and Get-ReleaseProblem; and Get-LibrarySourcesText.
+# What a release tree holds: Get-RuntimeNames, Get-RuntimeText and Get-ReleaseProblem; and what the archive of the
+# library sources holds: Get-LibrarySourcesText and Get-LibrarySourcesProblem.
 . (Join-Path $PSScriptRoot 'tree.ps1')
 
 $Bin = Get-FullPath $Bin
@@ -234,8 +235,8 @@ foreach ($folder in @($downloads, $unpacked, $treeBin, $resources, $treeRuntime,
 }
 
 # The libraries' archive is unpacked and held to the manifest before anything is fetched (LS-R7), so what is listed and
-# what is attached cannot differ. It holds one folder. In it SOURCES.txt is the list's text byte for byte, each file
-# that the list names has its SHA-256, and besides those and SOURCES.txt there is README.txt and nothing else.
+# what is attached cannot differ. It holds one folder and nothing beside it, and Get-LibrarySourcesProblem finds nothing
+# wrong with that folder.
 $libraryUnpacked = Join-Path $unpacked 'mkvmerge-libraries'
 & 7z x $libraryArchive "-o$libraryUnpacked" -y
 if ($LASTEXITCODE -ne 0) { throw "7z could not unpack $libraryArchive (exit $LASTEXITCODE)" }
@@ -248,39 +249,12 @@ foreach ($entry in @(Get-ChildItem -LiteralPath $libraryUnpacked -Force)) {
         throw "the archive of the library sources holds $($entry.Name), which the list does not name"
     }
 }
-$listText = Get-LibrarySourcesText $manifest
-$listCopy = Join-Path $libraryFolder 'SOURCES.txt'
-if (-not (Test-Path -LiteralPath $listCopy -PathType Leaf)) {
-    throw 'the archive of the library sources lacks SOURCES.txt'
-}
-$wantList = [Convert]::ToBase64String($utf8.GetBytes($listText))
-if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($listCopy)) -cne $wantList) {
-    throw 'the archive of the library sources holds another list than packaging/tools.json'
-}
-# Each line of the list is "<sha256>  <file>"; the files are the listed archives and the recipes' archive.
-$libraryFiles = @()
-foreach ($line in $listText.TrimEnd([char]10).Split([char]10)) {
-    $sha256, $file = $line -split '  ', 2
-    $libraryFiles += [pscustomobject]@{ Name = $file; Sha256 = $sha256 }
-}
-$libraryNames = @($libraryFiles | ForEach-Object { $_.Name })
-foreach ($file in ($libraryNames + @('README.txt'))) {
-    if (-not (Test-Path -LiteralPath (Join-Path $libraryFolder $file) -PathType Leaf)) {
-        throw "the archive of the library sources lacks $file"
-    }
-}
-$libraryExpected = $libraryNames + @('SOURCES.txt', 'README.txt')
-foreach ($entry in @(Get-ChildItem -LiteralPath $libraryFolder -Force)) {
-    if ($libraryExpected -cnotcontains $entry.Name -or $entry.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
-        throw "the archive of the library sources holds $($entry.Name), which the list does not name"
-    }
-}
-foreach ($library in $libraryFiles) {
-    $want = $library.Sha256
-    $got = Get-Sha256 (Join-Path $libraryFolder $library.Name)
-    if ($got -cne $want) { throw "$($library.Name) in it has SHA-256 $got, not the manifest's $want" }
-}
-Write-Host "the libraries' archive: SOURCES.txt as the manifest lists, $($libraryFiles.Count) files as it pins them"
+$libraryList = Get-LibrarySourcesText $manifest
+$libraryProblem = Get-LibrarySourcesProblem $libraryFolder $libraryList
+if ($libraryProblem -ne '') { throw $libraryProblem }
+# The list has one line for each file.
+$libraryCount = Get-Count $libraryList "`n"
+Write-Host "the libraries' archive: SOURCES.txt as the manifest lists, $libraryCount files as it pins them"
 
 # Steps 1 and 2 for the portable archive, by archive.ps1's Get-Mkvmerge (the review of pull request #21 (X8)): the
 # archive is fetched into downloads\ and checked before anything reads it, and mkvmerge.exe alone is extracted into
