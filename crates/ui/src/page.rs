@@ -4,9 +4,9 @@
 use gpui_kit::base::{Button, ScrollBounce, TestTextExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, Role,
-    ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Text, Window, canvas, div,
-    point, px, relative,
+    Context, Div, FocusHandle, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point,
+    Render, Role, ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Text, Window,
+    canvas, div, point, px, relative,
 };
 use lazymkv_app_model::pages::Page;
 use lazymkv_app_model::window_buttons::size_at;
@@ -39,6 +39,9 @@ const NAME_MARGIN: f32 = 15.96;
 /// What the window shows.
 pub struct MainPage {
     page: Page,
+    /// Of Status and of Help. The kit's button would make its own for the place where it is, and lose it in the other
+    /// layout, where the button is in another part of the window.
+    focus: [FocusHandle; 2],
     scroll: ScrollHandle,
     name: Picture,
     carpet: Picture,
@@ -63,6 +66,7 @@ impl MainPage {
         });
         MainPage {
             page: Page::Status,
+            focus: [cx.focus_handle(), cx.focus_handle()],
             scroll: ScrollHandle::new(),
             name: Picture::new(include_bytes!("../assets/name.svg")),
             carpet: Picture::new(include_bytes!("../assets/carpet.svg")),
@@ -135,16 +139,18 @@ impl MainPage {
 
     /// The buttons of the pages: Status, then Help.
     fn ways(&self, skin: &Skin, cx: &Context<Self>) -> [Button; 2] {
-        let to_page = |id: &'static str, kind: ButtonKind, page: Page| {
+        let to_page = |id: &'static str, kind: ButtonKind, page: Page, focus: &FocusHandle| {
             let view = cx.weak_entity();
-            button(id, kind, page.title(), skin, move |_, cx| {
+            let button = button(id, kind, page.title(), skin, move |_, cx| {
                 // An error means that the page is gone, and its button with it.
                 let _ = view.update(cx, |view, cx| view.show(page, cx));
-            })
+            });
+            button.track_focus(focus)
         };
-        let status = to_page("status", ButtonKind::Nav { current: self.page == Page::Status }, Page::Status);
+        let [status, help] = &self.focus;
+        let status = to_page("status", ButtonKind::Nav { current: self.page == Page::Status }, Page::Status, status);
         // Help looks the same on its own page, but a screen reader is told of it as of the others.
-        let help = to_page("help", ButtonKind::Quiet, Page::Help)
+        let help = to_page("help", ButtonKind::Quiet, Page::Help, help)
             .when(self.page == Page::Help, |help| help.aria_description(words::CURRENT_PAGE));
         [status, help]
     }

@@ -327,6 +327,51 @@ fn the_keyboard_reaches_everything_in_reading_order(cx: &mut TestAppContext) {
     assert!(shown(&mut cx).iter().any(|text| text.text() == words::CARD_TEXT));
 }
 
+/// A wide window has Status and Help in the bar, a narrow one in the row below it. The focus goes with its button, or
+/// the keyboard would have to begin again at each step over the border.
+#[gpui_kit::test]
+fn the_focus_stays_on_help_when_the_text_size_moves_it(cx: &mut TestAppContext) {
+    start(cx);
+    // At 110% this width has the room of 964 px, which is a narrow window.
+    let mut cx = open(cx, 1060.0, 700.0, 100, look(None));
+    assert!(cx.debug_bounds("second-row").is_none());
+    press(&mut cx, "tab");
+    press(&mut cx, "tab");
+    for (key, narrow) in [("ctrl-+", true), ("ctrl--", false), ("ctrl-+", true)] {
+        press(&mut cx, key);
+        assert_eq!(cx.debug_bounds("second-row").is_some(), narrow, "{key}");
+        assert_eq!(focused(&mut cx).label(), Some(words::PAGE_HELP), "{key}");
+        press(&mut cx, "enter");
+        assert!(sees(&mut cx, words::HELP_TEXT), "{key}");
+        // To the first page and back to Help, which is still the button after Status.
+        press(&mut cx, "shift-tab");
+        press(&mut cx, "enter");
+        assert!(!sees(&mut cx, words::HELP_TEXT), "{key}");
+        press(&mut cx, "tab");
+    }
+}
+
+/// The same at a new size of the window, as when it is dragged smaller or put on one half of the screen.
+#[gpui_kit::test]
+fn the_focus_stays_on_status_when_the_windows_size_moves_it(cx: &mut TestAppContext) {
+    start(cx);
+    let mut cx = open(cx, 1120.0, 700.0, 100, look(None));
+    press(&mut cx, "tab");
+    for (width, narrow) in [(960.0, true), (1120.0, false)] {
+        // From Status to the page of Help, and only with the focus back to Status.
+        for key in ["tab", "enter", "shift-tab"] {
+            press(&mut cx, key);
+        }
+        assert!(sees(&mut cx, words::HELP_TEXT));
+        cx.simulate_resize(size(px(width), px(700.0)));
+        draw(&mut cx);
+        assert_eq!(cx.debug_bounds("second-row").is_some(), narrow, "{width} px");
+        assert_eq!(focused(&mut cx).label(), Some(words::PAGE_STATUS), "{width} px");
+        press(&mut cx, "enter");
+        assert!(!sees(&mut cx, words::HELP_TEXT), "{width} px");
+    }
+}
+
 /// The ring is the outer edge of the button's own box, so nothing moves when it appears.
 #[gpui_kit::test]
 fn the_focus_ring_has_its_own_color_and_moves_nothing(cx: &mut TestAppContext) {
