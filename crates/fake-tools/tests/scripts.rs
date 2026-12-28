@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use lazymkv_platform::security::{folder_sddl, run_folder_sddl};
+use lazymkv_tools::menu_run::runtime::{parse_runtime_file, Layout};
 
 fn script() -> (PathBuf, String) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("scripts").join("engine-task.ps1");
@@ -1339,6 +1340,25 @@ fn the_runtime_files_text_is_the_designs() {
     assert_eq!(text, expected);
 }
 
+/// MR4-R7, from the reader's side: the menu tool's reader takes the text that the release's writer is held to, and
+/// finds in it the driver, libbluray's version and the three files with their values.
+#[test]
+fn the_menu_tool_reads_the_runtime_file_a_release_writes() {
+    let path = release_file("fixtures/runtime.json");
+    let bytes = fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let file = parse_runtime_file(&bytes, &path).expect("the reader takes the fixture");
+    assert_eq!(file.layout, Layout::V2);
+    assert_eq!(file.driver, "menu-drive.exe");
+    assert_eq!(file.libbluray.as_deref(), Some("1.5.0"));
+    let files: Vec<(&str, &str)> = file.files.iter().map(|(name, hash)| (name.as_str(), hash.as_str())).collect();
+    let (driver, player, windows) = ("1".repeat(64), "2".repeat(64), "3".repeat(64));
+    assert_eq!(files, [
+        ("java/libbluray-awt-j2se-1.5.0.jar", windows.as_str()),
+        ("java/libbluray-j2se-1.5.0.jar", player.as_str()),
+        ("menu-drive.exe", driver.as_str()),
+    ]);
+}
+
 /// MR4-R7: what `Get-RuntimeText` writes is the fixture, byte for byte. PowerShell compares the bytes itself, since
 /// `define_and_call` trims what is printed, which would hide the last line feed.
 #[cfg(windows)]
@@ -1647,5 +1667,37 @@ fn the_smoke_run_asks_the_shipped_launcher() {
         "Contains('left_out=')",
     ] {
         at(part);
+    }
+}
+
+/// MR4-R12: the smoke run starts the engine on a fresh data folder, so agent mode is off and the menu rows pass either
+/// way; it therefore holds two of them to what they found. Their details are the engine's words, which the engine joins
+/// from the parts looked for here. Textual, on every system.
+#[test]
+fn the_smoke_run_reads_what_the_menu_rows_found() {
+    let path = release_file("smoke.ps1");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let code = code_lines(&text).join("\n");
+    for part in [
+        "Name = 'menu_runtime'",
+        "Name = 'menu_launcher'",
+        "Name = 'menu_access'",
+        "Name = 'menu_java'",
+        "'menu-runtime\\runtime.json'",
+        "'agent mode is off; found, files unchanged'",
+        "'agent mode is off; beside the engine'",
+    ] {
+        assert!(code.contains(part), "smoke.ps1 lacks {part}");
+    }
+    let engine = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("engine").join("src");
+    let engine = engine.join("selftest_menu.rs");
+    let source = fs::read_to_string(&engine).unwrap_or_else(|error| panic!("{}: {error}", engine.display()));
+    for part in [
+        r#"const MODE_OFF: &str = "agent mode is off; ";"#,
+        r#"const FILES_UNCHANGED: &str = "found, files unchanged";"#,
+        r#"const LAUNCHER_BESIDE: &str = "beside the engine";"#,
+        r#"format!("{MODE_OFF}{}", row.detail)"#,
+    ] {
+        assert!(source.contains(part), "selftest_menu.rs lacks {part}");
     }
 }
