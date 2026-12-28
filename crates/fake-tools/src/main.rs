@@ -9,6 +9,12 @@ use std::process::ExitCode;
 use std::time::Duration;
 use std::{env, fs, thread};
 
+/// The least size of the counter file, filled up with spaces, which JSON allows at its end; the fullest scenario's
+/// counts take about half of it. A later run then writes as many bytes as the file holds. Without it the file grew by
+/// a byte when a count went from 9 to 10, and a read at that moment on Windows got the new counts cut at the old size,
+/// `{"0":10` (CI, 2026-12-28).
+const COUNTER_BYTES: usize = 256;
+
 /// The lines of a file in the scenario folder, each with its newline, or none when the response names no file.
 fn read_lines(dir: &Path, file: &Option<String>) -> Result<Vec<Vec<u8>>, String> {
     let Some(file) = file else { return Ok(Vec::new()) };
@@ -89,7 +95,8 @@ fn run() -> Result<i32, String> {
     let args: Vec<String> = env::args().skip(1).collect();
     let response = select(&scenario, &args, &mut calls)
         .ok_or_else(|| format!("{tool}: no response matches {args:?}"))?;
-    let counted = serde_json::to_vec(&calls).map_err(|error| error.to_string())?;
+    let mut counted = serde_json::to_vec(&calls).map_err(|error| error.to_string())?;
+    counted.resize(counted.len().max(COUNTER_BYTES), b' ');
     // Written over the old counts in one call, never emptied first: a run killed here must not leave the next run a
     // counter it cannot read. The counts only grow, so no old byte is left behind the new ones.
     OpenOptions::new()
