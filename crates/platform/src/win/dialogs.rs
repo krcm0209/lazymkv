@@ -1,11 +1,12 @@
 //! Windows' own message boxes, for what the desktop app says before it has a window and for the question before it
 //! closes (its design, part 7). The sentences come from the caller.
 
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, IDYES, MB_DEFBUTTON2, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MESSAGEBOX_RESULT,
-    MESSAGEBOX_STYLE,
+    CreateWindowExW, DestroyWindow, MessageBoxW, IDYES, MB_DEFBUTTON2, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
+    MESSAGEBOX_RESULT, MESSAGEBOX_STYLE, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::wide;
@@ -26,26 +27,64 @@ pub fn ask(title: &str, text: &str) -> bool {
 
 /// Shows a message box with the buttons of `style` and returns the button pressed, 0 when it is not shown. Windows does
 /// not let a program that Task Scheduler started take the front, so MB_SETFOREGROUND alone could leave the box behind
-/// other windows; MB_TOPMOST keeps it above them.
+/// other windows. MB_TOPMOST is to keep it above them and did not always do so in CI, so the box also belongs to an
+/// `Owner`, since Windows keeps a window above the one it belongs to (Ruling SH-E25).
 fn message_box(title: &str, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     let (title, text) = (wide(title), wide(text));
-    // SAFETY: both texts are NUL-terminated and outlive the call, which only reads them; the null says that the box
-    // belongs to no window.
-    unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), style | MB_SETFOREGROUND | MB_TOPMOST) }
+    let owner = Owner::new();
+    // SAFETY: both texts are NUL-terminated and outlive the call, which only reads them; the owner is this thread's own
+    // window, or null, which says that the box belongs to no window.
+    unsafe { MessageBoxW(owner.0, text.as_ptr(), title.as_ptr(), style | MB_SETFOREGROUND | MB_TOPMOST) }
+}
+
+/// The window a message box belongs to: above the windows that are not topmost, without a title, and never shown. It is
+/// made and destroyed on the box's own thread, as Windows asks. Null when Windows makes none; the box is shown all the
+/// same then.
+struct Owner(HWND);
+
+impl Owner {
+    fn new() -> Owner {
+        let class = wide("STATIC");
+        // SAFETY: the class is one of Windows' own, and its name is NUL-terminated and outlives the call. The nulls say
+        // that the window has no title, owner, menu, module or parameter.
+        Owner(unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST,
+                class.as_ptr(),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            )
+        })
+    }
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: the window came from this value's CreateWindowExW on this same thread, since the value never
+            // leaves `message_box`, and is destroyed once, here.
+            unsafe { DestroyWindow(self.0) };
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io;
-    use std::ptr::null;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, FindWindowW, GetDlgItem, GetForegroundWindow, GetWindowLongW, PostMessageW,
-        SendMessageW, SetWindowPos, DC_HASDEFID, DM_GETDEFID, GWL_EXSTYLE, HWND_TOPMOST, IDCANCEL, IDNO, IDOK,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WINDOW_EX_STYLE, WM_CLOSE, WM_COMMAND, WS_EX_TOPMOST, WS_POPUP,
+        FindWindowW, GetDlgItem, GetForegroundWindow, GetWindow, GetWindowLongW, IsWindow, IsWindowVisible,
+        PostMessageW, SendMessageW, DC_HASDEFID, DM_GETDEFID, GWL_EXSTYLE, GW_OWNER, IDCANCEL, IDNO, IDOK,
+        WINDOW_EX_STYLE, WM_CLOSE, WM_COMMAND,
     };
 
     use super::*;
@@ -68,59 +107,12 @@ mod tests {
         unsafe { GetWindowLongW(window, GWL_EXSTYLE) as WINDOW_EX_STYLE }
     }
 
-    /// Whether Windows puts a window of this test's own above the others. It is asked as the window is made and, when
-    /// that does not do it, with SetWindowPos. The text gives the window's extended style after each way tried. The
-    /// window is never shown.
-    fn own_window_above() -> io::Result<(bool, String)> {
-        let class = wide("STATIC");
-        let (width, height) = (10, 10);
-        // SAFETY: the class is one of Windows' own, and its name is NUL-terminated and outlives the call. The nulls say
-        // that the window has no title, owner, menu, module or parameter.
-        let window = unsafe {
-            CreateWindowExW(
-                WS_EX_TOPMOST,
-                class.as_ptr(),
-                null(),
-                WS_POPUP,
-                0,
-                0,
-                width,
-                height,
-                null_mut(),
-                null_mut(),
-                null_mut(),
-                null(),
-            )
-        };
-        if window.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        let mut style = extended_style(window);
-        let mut styles = format!("{style:#x} as made");
-        if style & WS_EX_TOPMOST == 0 {
-            let only_above = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-            // SAFETY: the window is this thread's own and open; the call takes numbers besides it.
-            let moved = unsafe { SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, only_above) };
-            let refusal = (moved == 0).then(io::Error::last_os_error);
-            style = extended_style(window);
-            styles += &format!(", {style:#x} after SetWindowPos");
-            if let Some(refusal) = refusal {
-                styles += &format!(" (refused: {refusal})");
-            }
-        }
-        // SAFETY: this thread made the window, and it is destroyed once.
-        unsafe { DestroyWindow(window) };
-        Ok((style & WS_EX_TOPMOST != 0, styles))
-    }
-
     /// Shows a box with `show` and closes it: with its button `button`, or for None as the X in its corner does it
     /// (Ruling SH-E24). The id that DM_GETDEFID gives will not do for that: in CI it was 1 for a box with only OK, and
     /// the box stayed open on it. Its one button probably has the id 2, IDCANCEL. When no box appears, a line says so.
     ///
-    /// Another line says when the box is not above the other windows, and whether a window of the test's own gets there
-    /// on the same desktop. That is no failure: in one CI run the boxes were not above the others for 20 seconds, in
-    /// the next they were at once, on the same image of the runner. The cause is not known; the trial by hand looks at
-    /// it.
+    /// A box that comes up must be above the other windows, and must belong to a window that nobody sees and that is
+    /// gone once the box is closed (Ruling SH-E25).
     fn press<T: Send + 'static>(
         button: Option<MESSAGEBOX_RESULT>,
         show: impl FnOnce(&str) -> T + Send + 'static,
@@ -158,23 +150,19 @@ mod tests {
             assert!(start.elapsed() < limit, "the box names no default button: {default:#x}");
             std::thread::sleep(Duration::from_millis(20));
         };
+        // SAFETY: the call takes a window and a number, and gives a window or null.
+        let owner = unsafe { GetWindow(window, GW_OWNER) };
+        assert!(!owner.is_null(), "the box belongs to no window");
+        // SAFETY: the call reads one flag of a window.
+        assert_eq!(unsafe { IsWindowVisible(owner) }, 0, "the window that the box belongs to is shown");
         let start = Instant::now();
-        let mut style = extended_style(window);
-        while style & WS_EX_TOPMOST == 0 && start.elapsed() < Duration::from_secs(1) * ci_factor() {
-            std::thread::sleep(Duration::from_millis(20));
-            style = extended_style(window);
-        }
-        if style & WS_EX_TOPMOST == 0 {
+        while extended_style(window) & WS_EX_TOPMOST == 0 {
             // SAFETY: the call takes nothing and gives a window or null.
             let in_front = unsafe { GetForegroundWindow() } == window;
-            // The own window is tried while the box is still there, so that both meet the same desktop.
-            let (case, own) = match own_window_above() {
-                Ok((true, styles)) => ("only the box is not above the others, a window of the test's own is", styles),
-                Ok((false, styles)) => ("neither the box nor a window of the test's own is above the others", styles),
-                Err(error) => ("the box is not above the others", format!("could not be made: {error}")),
-            };
-            let styles = format!("extended styles: the box {style:#x}, the test's own window {own}");
-            skip(&format!("{case}; {styles}; the box is in front: {in_front}"));
+            let styles = format!("{:#x}, its owner's {:#x}", extended_style(window), extended_style(owner));
+            let state = format!("its extended style is {styles}; it is in front: {in_front}");
+            assert!(start.elapsed() < limit, "the box is not above the other windows: {state}");
+            std::thread::sleep(Duration::from_millis(20));
         }
         let (message, id, name) = match button {
             Some(button) => (WM_COMMAND, button as usize, format!("WM_COMMAND with the id {button}")),
@@ -190,6 +178,8 @@ mod tests {
             let style = extended_style(window);
             panic!("no answer after {name}: {error}; of the ids 1 and 2 the box has {ids:?}, extended style {style:#x}")
         });
+        // SAFETY: the call only reads whether the handle names a window.
+        assert_eq!(unsafe { IsWindow(owner) }, 0, "the window that the box belonged to is still there");
         Shown::Pressed(default, answer)
     }
 
