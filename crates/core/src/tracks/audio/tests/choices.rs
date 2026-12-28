@@ -1083,6 +1083,105 @@ fn a_menu_that_disputes_the_reference_marks_nothing() {
 }
 
 #[test]
+fn the_menu_s_word_on_the_reference_s_twin_disputes_it() {
+    // The English reference, stream 2, is left out as the same track as the French stream 1, which has its packets.
+    let once = |answers: &mut Answers| answers.same_track_twice = KeepOrLeave::LeaveOut;
+    let twins = |roles: &[(u32, AudioRole)]| AudioFacts { md5: dubbed_md5(), ..named_by_menu(roles) };
+    let twin = [(1, AudioRole::Commentary)];
+    let decision = decide_chosen(&dubbed_title(), Some("en"), &twins(&twin), &no_commentaries(once));
+    assert_eq!((decision.reference, outcomes(&decision)), (Some(2), vec![(1, MenuOutcome::Reference)]));
+    assert_eq!((order_of(&decision), kinds(&decision)), (vec![3, 1], vec![None, None]));
+    assert_eq!(decision.dropped, vec![(2, AudioDrop::Duplicate { of: 1 })]);
+    assert_eq!(decision.reviews, vec![ReviewReason::AudioReferenceUnclear]);
+    assert_eq!(noted(&decision).last().copied(), CONFLICT_ON_1);
+    // As for a disputed reference the others are refused with it, and nothing is asked where nothing can change.
+    let both = twins(&[(1, AudioRole::Commentary), (3, AudioRole::Commentary)]);
+    let decision = decide_chosen(&dubbed_title(), Some("en"), &both, &chosen(once));
+    assert_eq!(outcomes(&decision), vec![(1, MenuOutcome::Reference), (3, MenuOutcome::ReferenceDisputed)]);
+    assert_eq!((order_of(&decision), kinds(&decision)), (vec![3, 1], vec![None, None]));
+    assert_eq!(decision.reviews, Vec::new());
+    // Alone it is the reference all the same, and not the last track that a drop would take.
+    let alone = title_of(&[video(), dd("fra", "6", "640 Kb/s"), dd("eng", "6", "640 Kb/s")]);
+    let decision = decide_chosen(&alone, Some("en"), &twins(&twin), &no_commentaries(once));
+    assert_eq!((order_of(&decision), outcomes(&decision)), (vec![1], vec![(1, MenuOutcome::Reference)]));
+    // The user's "keep" outranks the menu here too.
+    let reviewed = keep(1, 1);
+    let facts = AudioFacts { reviewed: Some(&reviewed), ..twins(&twin) };
+    let decision = decide_chosen(&dubbed_title(), Some("en"), &facts, &no_commentaries(once));
+    assert_eq!((order_of(&decision), outcomes(&decision)), (vec![3, 1], vec![(1, MenuOutcome::Overridden)]));
+    assert_eq!(decision.reviews, Vec::new());
+}
+
+#[test]
+fn the_menu_s_word_on_a_track_with_the_reference_s_packets_is_its_word_on_the_reference() {
+    let same = |roles: &[(u32, AudioRole)]| AudioFacts { md5: dubbed_md5(), ..named_by_menu(roles) };
+    let unclear = || vec![ReviewReason::AudioReferenceUnclear];
+    // The Spanish reference is left out for its language, and German stream 2 is the same track.
+    let title =
+        title_of(&[video(), dd("spa", "6", "640 Kb/s"), dd("deu", "6", "640 Kb/s"), dd("deu", "2", "224 Kb/s")]);
+    let german = |answers: &mut Answers| answers.sound_languages = list(&["deu"]);
+    for answers in [chosen(german), no_commentaries(german)] {
+        let decision = decide_chosen(&title, Some("es"), &same(&[(2, AudioRole::Commentary)]), &answers);
+        assert_eq!((decision.reference, outcomes(&decision)), (Some(1), vec![(2, MenuOutcome::Reference)]));
+        assert_eq!((order_of(&decision), kinds(&decision)), (vec![2, 3], vec![None, None]));
+        assert_eq!(decision.dropped, vec![(1, AudioDrop::UnwantedLanguage)]);
+        assert_eq!(decision.reviews, unclear());
+        let detail = "the disc's menu calls stream 2, the same track as the programme reference, stream 1, a \
+                      commentary (\"AUDIO: Commentary\"); nothing was dropped on the menu's word";
+        assert_eq!(decision.notes.last().map(|noted| (noted.stream, noted.detail.as_str())), Some((Some(2), detail)));
+    }
+    // Both are kept: the English reference, stream 2, and French stream 1.
+    let french = same(&[(1, AudioRole::Commentary)]);
+    for (answers, reviews) in [(everything(), Vec::new()), (no_commentaries(|_| {}), unclear())] {
+        let decision = decide_chosen(&dubbed_title(), Some("en"), &french, &answers);
+        assert_eq!((decision.reference, outcomes(&decision)), (Some(2), vec![(1, MenuOutcome::Reference)]));
+        assert_eq!((order_of(&decision), kinds(&decision)), (vec![2, 3, 1], vec![None, None, None]));
+        assert_eq!((decision.dropped, decision.reviews), (Vec::new(), reviews));
+    }
+    // The menu may also name the one that is left out as the same track as the kept reference.
+    let once = no_commentaries(|answers| answers.same_track_twice = KeepOrLeave::LeaveOut);
+    let facts = AudioFacts { md5: twin_md5(), ..named_by_menu(&[(3, AudioRole::Commentary)]) };
+    let decision = decide_chosen(&office_title_1(), Some("en"), &facts, &once);
+    assert_eq!((decision.reference, outcomes(&decision)), (Some(1), vec![(3, MenuOutcome::Reference)]));
+    assert_eq!((order_of(&decision), decision.reviews), (vec![1, 2], unclear()));
+    // Without the reference's own checksum nothing is known to be the same track.
+    let mut facts = french.clone();
+    facts.md5.remove(&2);
+    let decision = decide_chosen(&dubbed_title(), Some("en"), &facts, &no_commentaries(|_| {}));
+    assert_eq!((order_of(&decision), outcomes(&decision)), (vec![2, 3], vec![(1, MenuOutcome::Dropped)]));
+    // Today a track that is left out is not kept, whatever its packets are.
+    let decision = decide_chosen(&dubbed_title(), Some("en"), &french, &today());
+    assert_eq!((order_of(&decision), outcomes(&decision)), (vec![2, 3], vec![(1, MenuOutcome::NotKept)]));
+    assert_eq!(decision.reviews, Vec::new());
+}
+
+#[test]
+fn a_refused_word_of_the_menu_is_asked_about_when_a_kind_it_names_is_left_out() {
+    let no_blind = chosen(|answers| answers.sound_for_blind = KeepOrLeave::LeaveOut);
+    let (commentary, blind) = (AudioRole::Commentary, AudioRole::AudioDescription);
+    let unclear = || vec![ReviewReason::AudioReferenceUnclear];
+    // On the reference (stream 1), on the other candidate, or on both of them.
+    for (first, second, reviews) in [
+        (blind, blind, unclear()),
+        (blind, commentary, unclear()),
+        (commentary, blind, unclear()),
+        (commentary, commentary, Vec::new()),
+    ] {
+        let facts = named_by_menu(&[(1, first), (2, second)]);
+        let decision = decide_chosen(&menu_title(), Some("en"), &facts, &no_blind);
+        assert_eq!(outcomes(&decision), vec![(1, MenuOutcome::Reference), (2, MenuOutcome::ReferenceDisputed)]);
+        assert_eq!((order_of(&decision), decision.dropped.len()), (vec![1, 2, 3], 0));
+        assert_eq!(decision.reviews, reviews, "{first:?}, {second:?}");
+        assert_eq!(decide_chosen(&menu_title(), Some("en"), &facts, &everything()).reviews, Vec::new());
+    }
+    // A track that is left out anyway asks nothing.
+    let title = title_of(&[video(), truehd("eng", "8"), flagged("4")]);
+    let decision = decide_chosen(&title, Some("en"), &named_by_menu(&[(1, commentary), (2, blind)]), &no_blind);
+    assert_eq!(outcomes(&decision), vec![(1, MenuOutcome::Reference), (2, MenuOutcome::NotKept)]);
+    assert_eq!(decision.reviews, Vec::new());
+}
+
+#[test]
 fn a_marked_track_the_flags_name_too_has_one_kind() {
     let title = title_of(&[video(), truehd("eng", "8"), flagged("1")]);
     let decision = decide_chosen(&title, Some("en"), &named_by_menu(&[(2, AudioRole::Commentary)]), &everything());
@@ -1179,21 +1278,29 @@ fn a_mark_that_would_move_the_reference_is_not_made() {
     // The title of `a_drop_that_would_move_the_reference_is_not_made`: without stream 1 the reference would be 2.
     let title =
         title_of(&[video(), dd("eng", "1", "192 Kb/s"), dd("eng", "1", "640 Kb/s"), dd("eng", "2", "448 Kb/s")]);
-    let facts = named_by_menu(&[(1, AudioRole::Commentary)]);
+    let (commentary, blind) = (AudioRole::Commentary, AudioRole::AudioDescription);
     let unclear = vec![ReviewReason::AudioReferenceUnclear];
     let first = chosen(|answers| answers.sound_tracks = SoundTracks::First);
-    // Asked only where the reference can change what is kept (KP1-R10); noted in every case.
-    for (answers, order, reviews) in [
-        (everything(), vec![3, 2, 1], Vec::new()),
-        (no_commentaries(|_| {}), vec![3, 2, 1], unclear.clone()),
-        (first, vec![3], unclear),
+    let no_blind = chosen(|answers| answers.sound_for_blind = KeepOrLeave::LeaveOut);
+    // Asked only where the reference can change what is kept (KP1-R10), or where the menu's kind is left out (KP1-E17);
+    // noted in every case.
+    for (role, answers, order, reviews) in [
+        (commentary, everything(), vec![3, 2, 1], Vec::new()),
+        (commentary, no_commentaries(|_| {}), vec![3, 2, 1], unclear.clone()),
+        (commentary, first, vec![3], unclear.clone()),
+        (commentary, no_blind.clone(), vec![3, 2, 1], Vec::new()),
+        (blind, no_blind, vec![3, 2, 1], unclear),
     ] {
+        let facts = named_by_menu(&[(1, role)]);
         let decision = decide_chosen(&title, Some("en"), &facts, &answers);
         assert_eq!(outcomes(&decision), vec![(1, MenuOutcome::ReferenceWouldChange)]);
         assert_eq!((decision.reference, order_of(&decision)), (Some(3), order));
         assert!(kinds(&decision).iter().all(Option::is_none));
         assert_eq!(decision.reviews, reviews);
-        assert_eq!(noted(&decision).last(), Some(&(Note::MenuReferenceConflict, None)));
+        let detail = "without the tracks the menu names (stream 1) the audio reference would move from 3 to 2; the \
+                      tracks stay as they are";
+        let moved = Noted { note: Note::MenuReferenceConflict, stream: None, detail: detail.to_string() };
+        assert_eq!(decision.notes.last(), Some(&moved));
     }
 }
 
@@ -1267,7 +1374,14 @@ fn a_simpler_copy_goes_with_the_track_the_menu_drops() {
     assert_eq!(order_of(&decision), vec![1, 2, 3, 4]);
     let copy = Some(SoundKind::SimplerCopy);
     assert_eq!(kinds(&decision), vec![None, copy, Some(SoundKind::Commentary), copy]);
-    // One that the menu names itself is no track of its own: it goes with its track all the same.
+    // One that the menu calls a commentary is called so, right behind its own track, which stays.
+    let facts = named_by_menu(&[(2, AudioRole::Commentary)]);
+    let decision = decide_chosen(&title, Some("en"), &facts, &everything());
+    assert_eq!(outcomes(&decision), vec![(2, MenuOutcome::Marked)]);
+    assert_eq!(order_of(&decision), vec![1, 2, 3, 4]);
+    assert_eq!(kinds(&decision), vec![None, Some(SoundKind::Commentary), None, copy]);
+    assert_eq!(names(&decision)[1], "Commentary (DTS 5.1)");
+    // It goes with its track all the same.
     let facts = named_by_menu(&[(3, AudioRole::Commentary), (4, AudioRole::AudioDescription)]);
     let decision = decide_chosen(&title, Some("en"), &facts, &no_commentaries(|_| {}));
     assert_eq!(decision.dropped, vec![menu_drop, (4, AudioDrop::Derived)]);

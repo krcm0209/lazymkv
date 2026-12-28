@@ -171,13 +171,14 @@ impl AudioDrop {
 
 /// What became of a menu confirmation in `decide_audio` (menu maps design 5.4a, MR-1, MR-3, MR-4, MR-11; MA-1 to MA-3
 /// of the menu-alone plan; engine menu maps design part 13, EO-3, EO-5, EO-11). `Reference`, `NotKept` and `Overridden`
-/// are checked in this order (`menu_outcome`), the first that holds being the outcome; a confirmation none of them
-/// holds for is a candidate, whatever the content rule's verdict (MA-1). The candidates of a title are refused
-/// together, the first that holds: every one is `ReferenceDisputed` when a confirmation of the title is `Reference`
-/// (EO-11); `NoReference` when the title has no programme reference and Play's stream is not known, not kept or itself
-/// a candidate (EO-3, Ruling FR-1); `WouldLeaveNone` when dropping one would leave none of the film's own sound (MA-2);
-/// `ReferenceWouldChange` when the reference would move without them (MR-4). Else each is `Dropped` or `Marked`, as the
-/// answer for the kind the menu names says (the what-to-keep design, part 5.1).
+/// are checked in this order (`menu_outcome`), the first that holds being the outcome, but a reference the user said
+/// "keep" to is `Overridden`; a confirmation none of them holds for is a candidate, whatever the content rule's verdict
+/// (MA-1). The candidates of a title are refused together, the first that holds: every one is `ReferenceDisputed` when
+/// a confirmation of the title is `Reference` (EO-11); `NoReference` when the title has no programme reference and
+/// Play's stream is not known, not kept or itself a candidate (EO-3, Ruling FR-1); `WouldLeaveNone` when dropping one
+/// would leave none of the film's own sound (MA-2); `ReferenceWouldChange` when the reference would move without them
+/// (MR-4). Else each is `Dropped` or `Marked`, as the answer for the kind the menu names says (the what-to-keep design,
+/// part 5.1).
 /// Def: menu-role Task 4, menu-alone Task 1, engine menu maps Task 3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -194,8 +195,9 @@ pub enum MenuOutcome {
     /// that is kept as one (KP1-R4).
     Overridden,
     /// The stream is the decision's programme reference, which the menu never drops or marks, also where it is left out
-    /// for its language; the note `menu_reference_conflict` says so, and the job is held with audio_reference_unclear
-    /// (EO-5) where the reference can change what is kept (KP1-R10).
+    /// for its language; or, for chosen answers, it has the same packets as the reference (KP1-E16). The note
+    /// `menu_reference_conflict` says so, and the job is held with audio_reference_unclear (EO-5) where the reference
+    /// can change what is kept (KP1-R10) or a kind the menu names is left out (KP1-E17).
     Reference,
     /// The menu also confirms the title's programme reference as a commentary or an audio description, so no
     /// candidate of the title is dropped or marked (EO-11).
@@ -210,7 +212,7 @@ pub enum MenuOutcome {
     /// and the job is held with no_wanted_audio. In the rules from before the choices it can no longer be reached: with
     /// a reference the reference stays, being never a candidate, and without one `NoReference` refuses first unless
     /// Play's stream is a kept track that is no candidate (Ruling FR-1). For chosen answers it can: their reference may
-    /// be in a language that is left out, or be left out as the same track twice.
+    /// be in a language that is left out.
     WouldLeaveNone,
 }
 
@@ -640,23 +642,25 @@ fn menu_kind(role: AudioRole) -> Option<SoundKind> {
 /// Then the menu (`apply_menu`; menu maps design 5.4a; the owner's rulings of 2026-11-24; engine menu maps design parts
 /// 12 and 13): a confirmation in `facts.menu` of a commentary or an audio description (MR-1; a programme role is
 /// ignored and not listed) makes its stream a candidate when the stream is kept, the user gave it no word that outranks
-/// the menu (MR-3, KP1-R4) and it is not the reference, whatever its language group and whatever the content rule's
-/// verdicts, D21's veto or the measured reference say (MA-1); otherwise its outcome says why not (`MenuOutcome`). The
-/// candidates are then refused together, the first that holds: when a confirmation is on the reference, each is
-/// `ReferenceDisputed` (EO-11); when the first arrangement has no reference and `facts.menu_play` is None, not a kept
-/// stream or itself a candidate, each is `NoReference` (EO-3, Ruling FR-1). Otherwise the kept streams without the
-/// candidates are arranged again by the same steps 2 to 6 and "Content": when that keeps no track and one of the film's
-/// own sound would be dropped, nothing is dropped or marked and no_wanted_audio is raised (MA-2, which only chosen
-/// answers can reach); else when its reference differs from the first's, nothing is dropped or marked (MR-4); else it
-/// is the decision and each candidate is dropped as `AudioDrop::Menu` when its kind is left out, or else marked with
-/// that kind, and when the first arrangement raised audio_reference_unclear the decision keeps it (EO-4; the
-/// commentary_detected of a stream that leaves goes with it). A confirmation on the reference, and candidates without
-/// which the reference would move, add audio_reference_unclear (EO-5) where the reference can change what is kept
-/// (`reference_matters`, KP1-R10), which it always can in the rules from before the choices. Notes follow the
-/// arrangement's own, ascending stream: `menu_dropped` for each dropped stream (EO-2), `menu_reference_conflict` for a
-/// confirmation on the reference and one, naming no stream, for a reference that would move (EO-5); the other outcomes
-/// raise none. Step 1, D13's duplicates and the confidence are untouched (MR-14), and the verdicts apply to the tracks
-/// that remain as they do to any title. Without confirmations the decision is the one without the menu, `menu` empty.
+/// the menu (MR-3, KP1-R4) and it is not the reference, nor, for chosen answers, a stream with the same packets
+/// (KP1-E16), whatever its language group and whatever the content rule's verdicts, D21's veto or the measured
+/// reference say (MA-1); otherwise its outcome says why not (`MenuOutcome`). The candidates are then refused together,
+/// the first that holds: when a confirmation is on the reference, each is `ReferenceDisputed` (EO-11); when the first
+/// arrangement has no reference and `facts.menu_play` is None, not a kept stream or itself a candidate, each is
+/// `NoReference` (EO-3, Ruling FR-1). Otherwise the kept streams without the candidates are arranged again by the same
+/// steps 2 to 6 and "Content": when that keeps no track and one of the film's own sound would be dropped, nothing is
+/// dropped or marked and no_wanted_audio is raised (MA-2, which only chosen answers can reach); else when its reference
+/// differs from the first's, nothing is dropped or marked (MR-4); else it is the decision and each candidate is dropped
+/// as `AudioDrop::Menu` when its kind is left out, or else marked with that kind, and when the first arrangement raised
+/// audio_reference_unclear the decision keeps it (EO-4; the commentary_detected of a stream that leaves goes with it).
+/// A confirmation on the reference, and candidates without which the reference would move, add audio_reference_unclear
+/// (EO-5) where the reference can change what is kept (`reference_matters`, KP1-R10), which it always can in the rules
+/// from before the choices, or where a kind the menu names on the reference or a candidate is left out (KP1-E17). Notes
+/// follow the arrangement's own, ascending stream: `menu_dropped` for each dropped stream (EO-2),
+/// `menu_reference_conflict` for a confirmation on the reference and one, naming no stream, for a reference that would
+/// move (EO-5); the other outcomes raise none. Step 1, D13's duplicates and the confidence are untouched (MR-14), and
+/// the verdicts apply to the tracks that remain as they do to any title. Without confirmations the decision is the one
+/// without the menu, `menu` empty.
 ///
 /// For chosen answers three things differ from the rules from before the choices (KP1-R3). The reference comes from the
 /// title (`reference`), not from the arrangement. After the menu, one track of each language is picked
@@ -951,8 +955,8 @@ fn reference_in_doubt(
 
 /// Whether a doubt about the reference can change what is kept (the what-to-keep design, part 9.3): commentaries are
 /// left out, one track for each language is kept, or the reference is in a language that is not kept, so that a lone
-/// commentary could pass for the film's sound (KP1-R10). The menu's doubts ask only where this holds, too; in the rules
-/// from before the choices it always does, since they leave commentaries out.
+/// commentary could pass for the film's sound (KP1-R10). In the rules from before the choices it always holds, since
+/// they leave commentaries out.
 fn reference_matters(title: &Title, reference: u32, answers: &Answers, languages: &TitleLanguages<'_>) -> bool {
     let stream = title.streams.iter().find(|stream| stream.number == reference);
     let language = stream.and_then(|stream| stream.language.as_deref());
@@ -1094,13 +1098,20 @@ fn apply_menu(
 ) -> MenuSays {
     let mut menu = menu_outcomes(facts, arranged, &sound.special, answers, overrides);
     let is_candidate = |applied: &MenuApplied| matches!(applied.outcome, MenuOutcome::Dropped | MenuOutcome::Marked);
+    // A doubt about the reference is asked about also where the menu names a kind on it, or on a candidate, that is
+    // left out: the drop that is refused is then what the user asked for (KP1-E17).
+    let left_out = |role: AudioRole| menu_kind(role).is_some_and(|kind| answers.keeps(kind.key()) == Some(false));
+    let asks = matters
+        || menu.iter().any(|applied| {
+            (applied.outcome == MenuOutcome::Reference || is_candidate(applied)) && left_out(applied.role)
+        });
     let candidates: Vec<u32> =
         menu.iter().filter(|applied| is_candidate(applied)).map(|applied| applied.stream).collect();
     let mut moved: Option<Noted> = None;
     let mut reviews: Vec<ReviewReason> = Vec::new();
     // The menu disputes the reference (EO-5, EO-11).
     let disputed = menu.iter().any(|applied| applied.outcome == MenuOutcome::Reference);
-    if disputed && matters {
+    if disputed && asks {
         reviews.push(ReviewReason::AudioReferenceUnclear);
     }
     if !candidates.is_empty() {
@@ -1121,15 +1132,15 @@ fn apply_menu(
             // MA-2 before MR-4: a title without a reference has None in both arrangements, so only this protects it.
             // In the rules from before the choices it can no longer be reached (Ruling FR-1): a title with a reference
             // keeps it, which is never a candidate, and one without keeps Play's stream, which EO-3 has made sure is
-            // kept and not a candidate. For chosen answers it can: their reference may be a track that is left out.
+            // kept and not a candidate. For chosen answers it can: their reference may be in a language left out.
             if drops_own && second.kept.is_empty() {
                 reviews.push(ReviewReason::NoWantedAudio);
                 Some(MenuOutcome::WouldLeaveNone)
             } else if second.reference != arranged.reference {
-                if matters {
+                if asks {
                     reviews.push(ReviewReason::AudioReferenceUnclear);
                 }
-                moved = Some(reference_moved_note(&candidates, arranged.reference, second.reference));
+                moved = Some(reference_moved_note(&candidates, arranged.reference, second.reference, answers));
                 Some(MenuOutcome::ReferenceWouldChange)
             } else {
                 *arranged = second;
@@ -1143,7 +1154,7 @@ fn apply_menu(
             }
         }
     }
-    let mut notes = menu_notes(facts, &menu);
+    let mut notes = menu_notes(facts, &menu, arranged.reference);
     notes.extend(moved);
     MenuSays { menu, notes, reviews }
 }
@@ -1180,7 +1191,9 @@ fn drop_or_mark(sound: &mut StepOne<'_>, menu: &[MenuApplied]) {
 /// Every confirmation of a commentary or an audio description in `facts.menu`, ascending stream, with its outcome on
 /// the `first` arrangement and the `special` tracks beside it (design 5.4a, MR-1, MR-3, MA-1): `Dropped` or `Marked` is
 /// a candidate, which `apply_menu` keeps or turns into `ReferenceDisputed` (EO-11), `NoReference` (EO-3),
-/// `WouldLeaveNone` (MA-2, which only chosen answers can reach) or `ReferenceWouldChange` (MR-4). A programme
+/// `WouldLeaveNone` (MA-2, which only chosen answers can reach) or `ReferenceWouldChange` (MR-4). For chosen answers a
+/// stream with the reference's packets (equal `facts.md5`) counts as the reference, whatever became of either: what the
+/// menu says of the one it says of the other (KP1-E16). A reference without a checksum has no such stream. A programme
 /// confirmation is not listed.
 fn menu_outcomes(
     facts: &AudioFacts<'_>,
@@ -1189,6 +1202,7 @@ fn menu_outcomes(
     answers: &Answers,
     overrides: &BTreeMap<u32, (AudioOverride, Source)>,
 ) -> Vec<MenuApplied> {
+    let packets = first.reference.and_then(|reference| facts.md5.get(&reference)).filter(|_| !answers.before_choices);
     let mut menu = Vec::new();
     for (&stream, confirmation) in &facts.menu {
         let Some(kind) = menu_kind(confirmation.role) else {
@@ -1196,7 +1210,8 @@ fn menu_outcomes(
         };
         let kept = first.kept.iter().any(|track| track.stream == stream)
             || special.iter().any(|(other, _)| other.number == stream);
-        let is_reference = first.reference == Some(stream);
+        let is_reference =
+            first.reference == Some(stream) || packets.is_some_and(|packets| facts.md5.get(&stream) == Some(packets));
         menu.push(MenuApplied {
             stream,
             role: confirmation.role,
@@ -1208,9 +1223,9 @@ fn menu_outcomes(
 }
 
 /// The notes of the listed confirmations, ascending stream (engine menu maps design part 12): `menu_dropped` for each
-/// `Dropped` stream (EO-2) and `menu_reference_conflict` for each `Reference` stream (EO-5); the other outcomes raise
-/// none (EM-9).
-fn menu_notes(facts: &AudioFacts<'_>, menu: &[MenuApplied]) -> Vec<Noted> {
+/// `Dropped` stream (EO-2) and `menu_reference_conflict` for each `Reference` stream (EO-5), which is the `reference`
+/// or has its packets (KP1-E16); the other outcomes raise none (EM-9).
+fn menu_notes(facts: &AudioFacts<'_>, menu: &[MenuApplied], reference: Option<u32>) -> Vec<Noted> {
     let mut notes = Vec::new();
     for applied in menu {
         let labels = facts.menu.get(&applied.stream).map(|confirmation| labels_text(&confirmation.labels));
@@ -1221,14 +1236,20 @@ fn menu_notes(facts: &AudioFacts<'_>, menu: &[MenuApplied]) -> Vec<Noted> {
                 Note::MenuDropped,
                 format!("the disc's menu calls stream {} {role}{labels}; dropped on the menu's word", applied.stream),
             ),
-            MenuOutcome::Reference => (
-                Note::MenuReferenceConflict,
-                format!(
-                    "the disc's menu calls stream {}, the programme reference, {role}{labels}; nothing was dropped on \
-                     the menu's word",
-                    applied.stream
-                ),
-            ),
+            MenuOutcome::Reference => {
+                let place = match reference.filter(|reference| *reference != applied.stream) {
+                    Some(reference) => format!("the same track as the programme reference, stream {reference}"),
+                    None => "the programme reference".to_string(),
+                };
+                (
+                    Note::MenuReferenceConflict,
+                    format!(
+                        "the disc's menu calls stream {}, {place}, {role}{labels}; nothing was dropped on the menu's \
+                         word",
+                        applied.stream
+                    ),
+                )
+            }
             _ => continue,
         };
         notes.push(Noted { note, stream: Some(applied.stream), detail });
@@ -1236,23 +1257,26 @@ fn menu_notes(facts: &AudioFacts<'_>, menu: &[MenuApplied]) -> Vec<Noted> {
     notes
 }
 
-/// The note `menu_reference_conflict` naming no stream for a drop of `candidates` that would move the reference from
+/// The note `menu_reference_conflict` naming no stream for `candidates` without which the reference would move from
 /// `first` to `second` (EO-5): "(stream 3)" for one candidate, "(streams 3, 4)" for more, "none" for a reference that
-/// would be lost.
-fn reference_moved_note(candidates: &[u32], first: Option<u32>, second: Option<u32>) -> Noted {
+/// would be lost. For chosen answers it has its own words, since the tracks may be ones that would only be marked.
+fn reference_moved_note(candidates: &[u32], first: Option<u32>, second: Option<u32>, answers: &Answers) -> Noted {
     let listed: Vec<String> = candidates.iter().map(u32::to_string).collect();
     let streams = if listed.len() == 1 { format!("stream {}", listed[0]) } else { format!("streams {}", listed.join(", ")) };
     let reference = |stream: Option<u32>| stream.map_or_else(|| "none".to_string(), |stream| stream.to_string());
-    Noted {
-        note: Note::MenuReferenceConflict,
-        stream: None,
-        detail: format!(
-            "dropping the tracks the menu confirms ({streams}) would change the programme reference from {} to {}; none \
-             dropped",
-            reference(first),
-            reference(second)
-        ),
-    }
+    let (first, second) = (reference(first), reference(second));
+    let detail = if answers.before_choices {
+        format!(
+            "dropping the tracks the menu confirms ({streams}) would change the programme reference from {first} to \
+             {second}; none dropped"
+        )
+    } else {
+        format!(
+            "without the tracks the menu names ({streams}) the audio reference would move from {first} to {second}; \
+             the tracks stay as they are"
+        )
+    };
+    Noted { note: Note::MenuReferenceConflict, stream: None, detail }
 }
 
 /// The role as a note's sentence names it: "a commentary" or "an audio description" (a programme role is never
