@@ -1173,7 +1173,8 @@ fn step_failure(state: &State, event: &Event) -> Option<Failure> {
 /// the state that failed with `resume(from, true)`'s actions, except a DriveIncapable failure (10.2 "no retry"); the disc
 /// inserted again (either drive) resumes a MediaReadError failure as a Return. Phase 2 performs a disc-phase action only
 /// with the job's disc in a drive; when the disc is gone it performs none and feeds MediaRemoved, which gives
-/// [WaitForDisc].
+/// [WaitForDisc]. The engine feeds no Retry of a MediaReadError failure of the disc phase then: that job waits for its
+/// disc as it is (PU5-R12).
 fn failures(state: &State, event: &Event) -> Option<(State, Vec<Action>)> {
     if let Some(failure) = step_failure(state, event) {
         return Some(outcome(failure, state));

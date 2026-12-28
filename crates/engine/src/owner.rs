@@ -63,8 +63,8 @@ use crate::ipc_server::{
     no_running_step, no_session,
     not_a_review_action, not_a_secret, not_cancellable, not_filed, not_held, not_held_to_remember, nothing_to_refile,
     reviews_busy, rip_deleted, rip_deleted_early, rip_missing, rip_unchecked, secret_states, session_action_unknown,
-    session_rows, settings_refused, snapshot_jobs, spawn_reader, spawn_serve, staging_unset, steps_running, Clients,
-    ProgressGate, CLIENT_DRAIN,
+    session_rows, settings_refused, snapshot_jobs, spawn_reader, spawn_serve, staging_unset, steps_running,
+    waits_for_its_disc, Clients, ProgressGate, CLIENT_DRAIN,
     NO_CLIENT, SEARCH_NEEDS_A_NAME, STOPPING, UI_QUIT_REFUSED,
 };
 use crate::menu_map::{set_access_at_start, AgentSeam};
@@ -1377,6 +1377,16 @@ impl Job {
     fn note_disc(&mut self, drive: &str) {
         self.disc = Some(drive.to_string());
         self.record.drive = drive.to_string();
+    }
+
+    /// Whether the job failed on a read error in its disc phase and its disc is in no drive, so it waits for the disc,
+    /// which resumes it when it is put in again. A Retry could only put it into that disc-phase state with no disc,
+    /// which loses its message and leaves a job that cannot be discarded (PU5-R12). Def: PU5-T7. Use: `retry`,
+    /// `deliver`.
+    fn failed_with_its_disc_out(&self) -> bool {
+        self.disc.is_none()
+            && matches!(&self.record.state, State::Failed { class: FailureClass::MediaReadError, from }
+                if from.is_disc_phase())
     }
 }
 
@@ -3012,12 +3022,13 @@ impl Owner {
     /// PU5-R5), then the record actions (RefreshIdentity's refreshed plan among them, and DeleteJobData's pending
     /// dataset copy made `TuningCopy::Dropped`, phase 3 design, part 6.8), for ReFinalise each title's `in_library`
     /// taken from its `filed` when it has none (ruling T33-R4), `filed_unix` on entering Filed, `updated_unix`, the
-    /// message, then `Store::persist`; then a gate's sessions written (T42-R8), the promises released or rebuilt and
-    /// the stop hook. None when it could not be persisted, or when the stop hook stopped the engine. All of it is
-    /// applied to a copy of the record, which becomes the job's record only once persisted, so a transition that could
-    /// not be persisted takes its posted edits with it (RR1-16). A transition whose state.json was replaced but whose
-    /// transitions line was lost counts as persisted, with the engine.log line `<id>: the transitions line of <event>
-    /// into <state> was lost: <error>` (review round 1, V1, RR1-3). One that could not be persisted writes its
+    /// message, then `Store::persist`; then, when a successful eject ends in Failed, the job's disc noted as out, as
+    /// the drive reports it only later (PU5-R12); then a gate's sessions written (T42-R8), the promises released or
+    /// rebuilt and the stop hook. None when it could not be persisted, or when the stop hook stopped the engine. All of
+    /// it is applied to a copy of the record, which becomes the job's record only once persisted, so a transition that
+    /// could not be persisted takes its posted edits with it (RR1-16). A transition whose state.json was replaced but
+    /// whose transitions line was lost counts as persisted, with the engine.log line `<id>: the transitions line of
+    /// <event> into <state> was lost: <error>` (review round 1, V1, RR1-3). One that could not be persisted writes its
     /// engine.log line and gives the token back; a new job is then removed (S29), and an existing one goes to
     /// `unpersisted`. A persisted transition takes the job's kept event out of `refeed`, unless it leaves the state as
     /// it was and runs only ArmRipAgain or a RecordNote (review round 1 of pull request 3, V7): a `rip_again` on an
@@ -3130,6 +3141,10 @@ impl Owner {
         lock(&self.shown).insert(id.to_string(), record.clone());
         if let Some(job) = self.jobs.get_mut(id) {
             job.record = record;
+            // PU5-R12: the disc is out before its drive reports it, so a `retry` in between is refused as one after it.
+            if transition.event == Some(Event::Ejected) && matches!(transition.new, State::Failed { .. }) {
+                job.disc = None;
+            }
         }
         // T42-R8 (phase 4 design, part 7.3, Z4-1): a job that leaves the gate towards filing writes its sessions
         // here, after its transition is persisted and before the stop hook or any of its actions.
@@ -3440,8 +3455,9 @@ impl Owner {
         rebuild_promises(&mut promises, shares, &job.record, &job.settings, &job_dir);
     }
 
-    /// Releases the token `id` holds although it cannot go on (its folder or a transition could not be written), so
-    /// it never holds every later disc behind it, and routes what waited.
+    /// Releases the token `id` holds although it cannot go on (its folder or a transition could not be written, or its
+    /// Retry was dropped because its disc is out, PU5-R12), so it never holds every later disc behind it, and routes
+    /// what waited.
     fn give_back(&mut self, id: &str) {
         let next = self.token.after(id, &State::Discarded, &[]);
         self.route_queue(next);
@@ -4597,15 +4613,19 @@ impl Owner {
     }
 
     /// `retry` (design part 9.4, L3, S81). A failed job gets Retry: through the token's queue when its failed step is a
-    /// disc-phase step, through the slot's queue otherwise. A waiting job's condition is checked again: a lookup round
-    /// in AwaitingLookup, NetworkRetry in AwaitingNetwork, and a re-check (`CheckEnv::recheck`) for the others, whose
-    /// reply waits for it. Every other state is refused.
+    /// disc-phase step, through the slot's queue otherwise. A job that waits for its disc
+    /// (`Job::failed_with_its_disc_out`) is refused with that sentence, and nothing of it changes (PU5-R12). A waiting
+    /// job's condition is checked again: a lookup round in AwaitingLookup, NetworkRetry in AwaitingNetwork, and a
+    /// re-check (`CheckEnv::recheck`) for the others, whose reply waits for it. Every other state is refused.
     fn retry(&mut self, client: u64, id: Option<u64>, job_id: &str) {
         let Some(job) = self.jobs.get(job_id) else {
             return self.reply(client, id, Err(no_job(job_id)));
         };
         let state = job.record.state.clone();
         match &state {
+            State::Failed { .. } if job.failed_with_its_disc_out() => {
+                self.reply(client, id, Err(waits_for_its_disc(job_id)))
+            }
             State::Failed { from, .. } if reduce(&state, &Event::Retry).is_ok() => {
                 if from.is_disc_phase() {
                     self.deliver(job_id, Event::Retry);
@@ -4634,12 +4654,14 @@ impl Owner {
     /// part 5.4, way (d), L3). An event into a state that `needs_token`, a disc-phase state or Extracting (T36-R16),
     /// needs the disc phase's token: while another job holds it, it waits in the token's queue (once per job); with
     /// the token, a job whose disc is in no drive runs no disc-phase action (`without_disc`), and an event into
-    /// Extracting is fed, as an extraction reads the copy, not the disc. Any other event is fed at once. A job that
-    /// holds a place in the slot only for this event (`placed`) gives it back when the event is at last refused or its
-    /// transition cannot be persisted: it leaves the slot, job.log gets the line `grant_next` writes for such an event
-    /// (`<event> left the slot's queue: it is <state>`, or `<event> was not delivered: its transition could not be
-    /// persisted`), and the slot is granted again, so no place is held with nothing left to free it. Changed: phase 3
-    /// pull request 6, Task 11.
+    /// Extracting is fed, as an extraction reads the copy, not the disc. A Retry whose job waits for its disc by now
+    /// (`Job::failed_with_its_disc_out`: the disc was taken out while the Retry waited in the queue) is dropped:
+    /// job.log gets the sentence that refuses a `retry`, the job stays as it is, and the token goes to what waits next
+    /// (PU5-R12). Any other event is fed at once. A job that holds a place in the slot only for this event (`placed`)
+    /// gives it back when the event is at last refused or its transition cannot be persisted: it leaves the slot,
+    /// job.log gets the line `grant_next` writes for such an event (`<event> left the slot's queue: it is <state>`, or
+    /// `<event> was not delivered: its transition could not be persisted`), and the slot is granted again, so no place
+    /// is held with nothing left to free it. Changed: phase 3 pull request 6, Task 11; PU5-T7.
     fn deliver(&mut self, id: &str, event: Event) {
         let Some(job) = self.jobs.get(id) else {
             self.placed.remove(id);
@@ -4668,6 +4690,10 @@ impl Owner {
             }
             return;
         }
+        if event == Event::Retry && job.failed_with_its_disc_out() {
+            self.store.job_log(id, &waits_for_its_disc(id));
+            return self.give_back(id);
+        }
         if new.is_disc_phase() && job.disc.is_none() {
             return self.without_disc(id, event);
         }
@@ -4691,7 +4717,8 @@ impl Owner {
     }
 
     /// A Retry or return delivered while the job's disc is in no drive (design part 5.4): its transition is persisted
-    /// with only its notifications performed, then MediaRemoved is fed, whose WaitForDisc frees the token.
+    /// with only its notifications performed, then MediaRemoved is fed, whose WaitForDisc frees the token. The Retry of
+    /// a job that failed on a read error never comes here, since `deliver` drops it (PU5-R12).
     fn without_disc(&mut self, id: &str, event: Event) {
         let Some(job) = self.jobs.get(id) else {
             return;

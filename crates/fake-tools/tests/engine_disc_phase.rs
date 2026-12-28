@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{copy_only, end_hangs_after_10_s, hanging, hold_without_watchdogs, wait_taken};
+use common::{copy_only, end_hangs_after_10_s, hanging, hold_without_watchdogs, wait_taken, Client};
 use lazymkv_clients::record_url;
 use lazymkv_core::job::{Action, Event, Failure, FailureClass, Held, NotifyEvent, OutputCause, State, Tool, WaitReason};
 use lazymkv_core::record::Transition;
@@ -576,6 +576,44 @@ fn a_copy_that_fails_on_read_errors_ejects_and_a_second_time_falls_back() {
     assert!(log.contains("the copy failed a second time on a read error: direct mode for 1 titles"), "{log}");
     assert!(h.staging().join(&id).join("rip").join(KEY).join("title_t00.mkv").is_file());
     assert_eq!(h.ejector().calls(), ["tok0", "tok0"], "after the first copy and after the rip");
+}
+
+/// PU5-R5, T36-R15: the engine stops right after the write of the copy's first read failure, before the eject. The disc
+/// is still in at the restart, so the copy runs again at once. Its failure is the second one, and the job falls back
+/// to direct mode with the disc in: there is one eject, after the rip.
+#[test]
+fn a_restart_before_the_eject_of_a_failed_copy_keeps_its_count() {
+    let h = fallback_harness("movie-direct-copy-read-errors", 1);
+    h.insert("tok0", "movie-direct");
+    h.run_until_event("the first CopyFailed", |event| matches!(event, Event::CopyFailed { second: false, .. }));
+    let id = movie_id(&h);
+    let record = h.record(&id);
+    assert_eq!((record.state, record.copy_read_failures), (State::Copying, 1));
+    assert!(h.ejector().calls().is_empty(), "{:?}", h.ejector().calls());
+    h.restart();
+    wait_ripped_directly(&h, &id);
+    assert_fell_back(&h, &id);
+    assert_eq!(h.record(&id).copy_read_failures, 2);
+    assert_eq!(h.ejector().calls(), ["tok0"]);
+    let lines = h.transitions(&id);
+    let at = |event: Event| lines.iter().position(|line| line.event.as_ref() == Some(&event)).unwrap();
+    assert!(at(Event::TitleRipped) < at(Event::Ejected), "{lines:?}");
+}
+
+/// PU5-R12: a job whose copy could not be read waits for its disc as one with an unread title does, so a `retry` with
+/// the disc out is refused with sentence 6 and changes nothing.
+#[test]
+fn a_retry_of_a_failed_copy_with_the_disc_out_is_refused() {
+    let h = copy_harness(Some("movie-direct-copy-read-errors"));
+    let id = copy_unread(&h, COPY_FAILED);
+    let (before, lines) = (h.record(&id), h.transitions(&id).len());
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let refusal = format!("job {id} waits for its disc; put it in again and it goes on by itself");
+    assert_eq!(c.err("retry", json!({"job": id})), refusal);
+    h.settle();
+    assert_eq!(h.record(&id), before);
+    assert_eq!(h.transitions(&id).len(), lines);
 }
 
 /// PU5-R8: the job may wait for weeks, so nothing of a copy that failed on read errors stays on staging. The stand-in's

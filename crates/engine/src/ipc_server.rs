@@ -215,6 +215,13 @@ pub(crate) fn no_retry(id: &str, state: &State) -> String {
     format!("job {id} is {}; retry takes a failed or waiting job that can run again (design part 9.4)", state.as_str())
 }
 
+/// A `retry` of a job that failed on a read error in its disc phase while its disc is in no drive (PU5-R12): the disc
+/// put in again resumes the job, so there is nothing to retry before that. It answers the request, and job.log gets it
+/// for a Retry that waited for the token until the disc was out. Def: PU5-T7. Use: owner.rs.
+pub(crate) fn waits_for_its_disc(id: &str) -> String {
+    format!("job {id} waits for its disc; put it in again and it goes on by itself")
+}
+
 /// A `rip_again` of a job still in its disc phase (design part 9.4). Def: T26. Use: T26.
 pub(crate) fn no_rip_again(id: &str, state: &State) -> String {
     format!("job {id} is {}; rip_again takes a job past its disc phase (design part 9.4)", state.as_str())
