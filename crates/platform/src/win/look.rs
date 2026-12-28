@@ -85,8 +85,9 @@ fn text_size(key: &str) -> u32 {
     text_percent((status == ERROR_SUCCESS).then_some(number))
 }
 
-/// A watch on Windows' size of text, on a thread of its own. Dropping it ends and joins the thread, so it must not be
-/// dropped inside `on_change`, which runs on that thread. Def: the desktop app's shell, task 4. Use: the same, task 9.
+/// A watch on Windows' size of text, on a thread of its own. Dropping it ends and joins the thread. `on_change` runs on
+/// that thread, so it must neither drop this value nor wait for the thread that drops it.
+/// Def: the desktop app's shell, task 4. Use: the same, task 9.
 pub struct TextSizeWatch {
     _listener: Listener,
 }

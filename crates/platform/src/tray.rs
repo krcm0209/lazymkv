@@ -62,7 +62,8 @@ pub enum TrayEvent {
 pub trait Tray: Send {
     /// Makes `view` what the icon shows.
     fn show(&self, view: &TrayView);
-    /// Shows `message` from the icon.
+    /// Shows `message` from the icon. One that the taskbar refuses is tried once more after the icon was added again,
+    /// unless a newer one came meanwhile. One that is refused twice is dropped, and the caller is not told.
     fn message(&self, message: &TrayMessage);
 }
 

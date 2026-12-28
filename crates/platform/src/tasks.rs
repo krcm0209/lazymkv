@@ -102,7 +102,9 @@ impl TaskSet {
             let task = self.task(spec.kind);
             remove(call, &task)?;
             register(&task, &task_xml(spec), &task_sddl(spec.kind, &spec.user_sid)).map_err(|error| {
-                let gone = "the task is now missing, or not to be relied on, and installing again repairs it";
+                // No promise that it helps: a task that can be neither removed nor looked up keeps its name.
+                let gone = "the task is now missing, or not to be relied on: install again, and if that fails too, \
+                            remove the task by hand in Task Scheduler first";
                 format!("registering the task {task}: {error}; {gone}")
             })?;
         }
@@ -537,7 +539,8 @@ mod tests {
     const EARLIER: &str = "lazymkv-engine";
     const BOTH: [&str; 2] = [r"lazymkv\app", r"lazymkv\engine"];
     /// What follows the reason when a task could not be made.
-    const GONE: &str = "; the task is now missing, or not to be relied on, and installing again repairs it";
+    const GONE: &str = "; the task is now missing, or not to be relied on: install again, and if that fails too, \
+                        remove the task by hand in Task Scheduler first";
 
     #[test]
     fn each_task_is_removed_and_made_anew_and_the_earlier_one_goes_last() {
@@ -611,6 +614,19 @@ mod tests {
         let error = format!(r"registering the task lazymkv\app: RegisterTask failed with 0x800700b7{GONE}");
         assert_eq!(done, Err(error));
         assert_eq!(*scheduler.calls.borrow(), [r"/Delete /TN lazymkv\app /F", r"register lazymkv\app"]);
+    }
+
+    /// A task that can be neither removed nor looked up counts as gone, but it keeps its name. So each installation ends
+    /// the same way, and the error must not promise that the next one helps.
+    #[test]
+    fn a_task_that_shows_nothing_and_stays_is_the_same_error_each_time() {
+        let hidden = [r"/Delete /TN lazymkv\app", r"/Query /TN lazymkv\app"];
+        let scheduler = Scheduler::with(&[EARLIER, BOTH[0], BOTH[1]]).refusing(&hidden);
+        let error = format!(r"registering the task lazymkv\app: RegisterTask failed with 0x800700b7{GONE}");
+        for _ in 0..2 {
+            assert_eq!(registered(&scheduler), Err(error.clone()));
+            assert_eq!(scheduler.tasks(), [EARLIER, BOTH[0], BOTH[1]]);
+        }
     }
 
     #[test]
