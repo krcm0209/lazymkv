@@ -1,6 +1,12 @@
 //! The page in GPUI's test window: that nothing is cut off, the keyboard, what a screen reader is given, the size and
 //! a contrast theme. The test window sets text in a font of its own, 0.6 of its size wide for each letter, which is
 //! wider than the app's fonts are.
+//!
+//! With the feature `demo` the status page has one more card, the trial's. The tests know of it by `TRIAL_TEXTS` and
+//! `TRIAL_BUTTONS`, which are empty in the plain build, and by the tests at the end of this file.
+
+#[cfg(feature = "demo")]
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gpui_kit::base::Root;
 use gpui_kit::base::test_support::{TextSnapshot, texts};
@@ -9,10 +15,24 @@ use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AppContext as _, Hsla, Role, TestAppContext, VisualTestContext, px, rgb, size};
 use lazymkv_app_model::colors::{Look, Rgb, look};
 use lazymkv_app_model::words;
+#[cfg(feature = "demo")]
+use lazymkv_ui::demo::{Wish, Wishes};
 use lazymkv_ui::{MainPage, Skin, register};
 
 #[path = "support/theme.rs"]
 mod theme;
+
+/// The names of the trial card's buttons, in their order.
+#[cfg(feature = "demo")]
+const TRIAL_BUTTONS: [&str; 5] = {
+    use words::trial::{CHANGE, END, NEXT_ICON, OPEN_PAGE, SEND_MESSAGE};
+    [SEND_MESSAGE, NEXT_ICON, OPEN_PAGE, CHANGE, END]
+};
+#[cfg(not(feature = "demo"))]
+const TRIAL_BUTTONS: [&str; 0] = [];
+
+/// How many texts the trial's card has: two above its buttons, one on each and one below them.
+const TRIAL_TEXTS: usize = if cfg!(feature = "demo") { 8 } else { 0 };
 
 fn start(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
@@ -104,7 +124,8 @@ fn nothing_is_cut_off_at_any_width(cx: &mut TestAppContext) {
         let mut cx = open(cx, width, 700.0, text_percent, look(None));
         let at = format!("{width} px, text at {text_percent}%");
         let texts = shown(&mut cx);
-        assert_eq!(texts.len(), 6, "{at}: {texts:?}"); // two on the buttons, two on the sign, two on the card
+        // Two on the buttons, two on the sign, two on the card.
+        assert_eq!(texts.len(), 6 + TRIAL_TEXTS, "{at}: {texts:?}");
         for text in &texts {
             let bounds = text.bounds();
             assert!(bounds.left() >= px(0.0) && bounds.right() <= px(width), "{at}: {text:?}");
@@ -117,7 +138,7 @@ fn nothing_is_cut_off_at_any_width(cx: &mut TestAppContext) {
         let carpet = cx.debug_bounds("carpet").expect("the carpet");
         assert!(carpet.bottom() >= px(699.5), "{at}: {carpet:?}");
         let controls = controls(&mut cx);
-        assert_eq!(controls.len(), 2, "{at}: {controls:?}");
+        assert_eq!(controls.len(), 2 + TRIAL_BUTTONS.len(), "{at}: {controls:?}");
         for control in &controls {
             let bounds = control.bounds();
             assert!(control.label().is_some_and(|label| !label.is_empty()), "{at}: {control:?}");
@@ -139,12 +160,15 @@ fn nothing_is_cut_off_at_any_width(cx: &mut TestAppContext) {
 fn the_keyboard_reaches_everything_in_reading_order(cx: &mut TestAppContext) {
     start(cx);
     let mut cx = open(cx, 640.0, 480.0, 200, look(None));
-    for expected in [words::PAGE_STATUS, words::PAGE_HELP, words::PAGE_STATUS, words::PAGE_HELP] {
+    let first = [words::PAGE_STATUS, words::PAGE_HELP];
+    // The plain page does not scroll for its two buttons. A page that did can stand between two points of the screen.
+    let slack = px(if cfg!(feature = "demo") { 0.5 } else { 0.0 });
+    for expected in first.into_iter().chain(TRIAL_BUTTONS).chain(first) {
         press(&mut cx, "tab");
         let control = focused(&mut cx);
         assert_eq!(control.label(), Some(expected));
         let bounds = control.bounds();
-        assert!(bounds.top() >= px(0.0) && bounds.bottom() <= px(480.0), "{control:?} is out of view");
+        assert!(bounds.top() >= -slack && bounds.bottom() <= px(480.0) + slack, "{control:?} is out of view");
     }
     press(&mut cx, "enter");
     assert!(sees(&mut cx, words::HELP_TEXT));
@@ -186,7 +210,7 @@ fn the_focus_ring_has_its_own_color_and_moves_nothing(cx: &mut TestAppContext) {
     assert_eq!(places(&mut cx), before);
 }
 
-/// Below the two buttons there is only text, which the focus never goes to.
+/// The card's text is below what is seen at first, and the focus never goes to it.
 #[gpui_kit::test]
 fn the_keyboard_scrolls_the_page(cx: &mut TestAppContext) {
     start(cx);
@@ -214,7 +238,8 @@ fn the_keyboard_scrolls_the_page(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_screen_reader_gets_names_and_no_decoration(cx: &mut TestAppContext) {
     start(cx);
-    let status = [
+    let changes = words::trial::changes(0);
+    let mut status = vec![
         ["Window", "", ""], // the test's window has no title
         ["Image", words::NAME, ""],
         ["Button", words::PAGE_STATUS, words::CURRENT_PAGE],
@@ -224,6 +249,11 @@ fn a_screen_reader_gets_names_and_no_decoration(cx: &mut TestAppContext) {
         ["Heading", words::CARD_HEADING, ""],
         ["Label", words::CARD_TEXT, ""],
     ];
+    if cfg!(feature = "demo") {
+        status.extend([["Heading", words::trial::HEADING, ""], ["Label", words::trial::TITLE, ""]]);
+        status.extend(TRIAL_BUTTONS.map(|name| ["Button", name, ""]));
+        status.push(["Label", &changes, ""]);
+    }
     let help = [
         ["Window", "", ""],
         ["Image", words::NAME, ""],
@@ -283,4 +313,56 @@ fn a_contrast_theme_has_no_glow_and_no_carpet(cx: &mut TestAppContext) {
     let mut decorated = open(cx, 1280.0, 700.0, 100, look(None));
     assert!(decorated.debug_bounds("carpet").is_some());
     assert!(!sees(&mut decorated, words::NAME));
+}
+
+/// Every button of the trial's card but "Change every second" asks the app for what is on it.
+#[cfg(feature = "demo")]
+#[gpui_kit::test]
+fn the_trials_buttons_ask_by_keyboard(cx: &mut TestAppContext) {
+    start(cx);
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let hears = asked.clone();
+    cx.set_global(Wishes(Box::new(move |wish| hears.borrow_mut().push(wish))));
+    let mut cx = open(cx, 640.0, 700.0, 200, look(None));
+    press(&mut cx, "tab");
+    press(&mut cx, "tab");
+    for name in TRIAL_BUTTONS {
+        press(&mut cx, "tab");
+        assert_eq!(focused(&mut cx).label(), Some(name));
+        press(&mut cx, "enter");
+    }
+    assert_eq!(*asked.borrow(), [Wish::Message, Wish::NextIcon, Wish::WebPage, Wish::End]);
+}
+
+/// "Change every second" starts the changes of the card's last line and stops them.
+#[cfg(feature = "demo")]
+#[gpui_kit::test]
+fn the_trials_line_changes_once_a_second(cx: &mut TestAppContext) {
+    start(cx);
+    let mut cx = open(cx, 1280.0, 700.0, 100, look(None));
+    let wait = |cx: &mut VisualTestContext, seconds: u64| {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(seconds));
+        cx.run_until_parked();
+        draw(cx);
+    };
+    let says = |cx: &mut VisualTestContext, count: u32| {
+        let line = words::trial::changes(count);
+        shown(cx).iter().any(|text| text.text() == line)
+    };
+    let place = TRIAL_BUTTONS.iter().position(|name| *name == words::trial::CHANGE).expect("the card has the button");
+    for _ in 0..2 + place + 1 {
+        press(&mut cx, "tab");
+    }
+    assert_eq!(focused(&mut cx).label(), Some(words::trial::CHANGE));
+    wait(&mut cx, 3);
+    assert!(says(&mut cx, 0));
+    press(&mut cx, "enter");
+    for count in 1..=3 {
+        wait(&mut cx, 1);
+        assert!(says(&mut cx, count));
+    }
+    press(&mut cx, "enter");
+    wait(&mut cx, 3);
+    assert!(says(&mut cx, 3));
 }

@@ -82,7 +82,8 @@ pub fn button(
             .font_weight(FontWeight::SEMIBOLD),
     };
     let ring = color(palette.ring);
-    let shown = Text::new_inaccessible(label.clone()).test_text(label.clone());
+    // Where a button gets less room than its label needs, the label wraps.
+    let shown = div().min_w_0().text_center().child(Text::new_inaccessible(label.clone()).test_text(label.clone()));
     let button = Button::new(id)
         .accessibility_label(label)
         .p(rem(RING / 2.0))

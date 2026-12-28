@@ -10,6 +10,8 @@ use gpui_kit::{
 use lazymkv_app_model::pages::Page;
 use lazymkv_app_model::words;
 
+#[cfg(feature = "demo")]
+use crate::demo::Trial;
 use crate::parts::{ButtonKind, Picture, RING, button, card, carpet, sign};
 use crate::skin::{Skin, TEXT_FONT, color, rem};
 
@@ -28,6 +30,9 @@ pub struct MainPage {
     name: Picture,
     carpet: Picture,
     _scroll_keys: Subscription,
+    /// What the card of the trial program holds.
+    #[cfg(feature = "demo")]
+    pub(crate) trial: Trial,
 }
 
 impl MainPage {
@@ -49,6 +54,8 @@ impl MainPage {
             name: Picture::new(include_bytes!("../assets/name.svg")),
             carpet: Picture::new(include_bytes!("../assets/carpet.svg")),
             _scroll_keys: scroll_keys,
+            #[cfg(feature = "demo")]
+            trial: Trial::new(cx.weak_entity()),
         }
     }
 
@@ -147,9 +154,14 @@ impl MainPage {
             .px(rem(side))
             .pb(rem(30.0));
         match self.page {
-            Page::Status => main
-                .child(sign(words::SIGN_SMALL, words::SIGN_TITLE, true, skin))
-                .child(cards(narrow, [card("today", 2, words::CARD_HEADING, words::CARD_TEXT, skin)])),
+            Page::Status => {
+                let today = card("today", 2, words::CARD_HEADING, words::CARD_TEXT, skin);
+                #[cfg(not(feature = "demo"))]
+                let shown = [today];
+                #[cfg(feature = "demo")]
+                let shown = [today, self.trial.card(skin)];
+                main.child(sign(words::SIGN_SMALL, words::SIGN_TITLE, true, skin)).child(cards(narrow, shown))
+            }
             Page::Help => {
                 main.child(cards(narrow, [card("help-text", 1, words::PAGE_HELP, words::HELP_TEXT, skin)]))
             }

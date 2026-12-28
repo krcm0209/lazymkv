@@ -51,18 +51,26 @@ enum Shows {
     Status,
     Help,
     UnlitSign,
+    /// The trial's card, which is on the status page.
+    #[cfg(feature = "demo")]
+    Trial,
 }
 
 /// A picture to make: its file's name, the window's size, Windows' text size, a contrast theme or not, and what it
 /// shows.
 struct Shot(&'static str, (f32, f32), u32, bool, Shows);
 
-const SHOTS: [Shot; 5] = [
+const SHOTS: &[Shot] = &[
     Shot("page-1120x760.bmp", (1120.0, 760.0), 100, false, Shows::Status),
     Shot("page-640x700-text-200.bmp", (640.0, 700.0), 200, false, Shows::Status),
     Shot("page-1120x760-contrast.bmp", (1120.0, 760.0), 100, true, Shows::Status),
     Shot("help-1120x760.bmp", (1120.0, 760.0), 100, false, Shows::Help),
     Shot("unlit-sign.bmp", (1120.0, 320.0), 100, false, Shows::UnlitSign),
+    // They show in which fonts Windows sets the letters that the app's own do not have.
+    #[cfg(feature = "demo")]
+    Shot("trial-1120x760.bmp", (1120.0, 760.0), 100, false, Shows::Trial),
+    #[cfg(feature = "demo")]
+    Shot("trial-640x700-text-200.bmp", (640.0, 700.0), 200, false, Shows::Trial),
 ];
 
 #[test]
@@ -71,7 +79,7 @@ fn the_real_page_in_pictures() {
         return;
     };
     // None from an earlier run may pass for one of this run.
-    for Shot(name, ..) in &SHOTS {
+    for Shot(name, ..) in SHOTS {
         let old = folder.join(name);
         if old.exists() {
             fs::remove_file(&old).expect("an old picture is deleted");
@@ -92,7 +100,7 @@ fn the_real_page_in_pictures() {
     let ended = wait(&mut child);
     let said = String::from_utf8_lossy(&fs::read(&log_file).expect("what the program said")).into_owned();
     if ended.is_some_and(|status| status.success()) {
-        for Shot(name, ..) in &SHOTS {
+        for Shot(name, ..) in SHOTS {
             assert!(folder.join(name).is_file(), "{name} is missing\n{said}");
         }
         return;
@@ -164,7 +172,7 @@ fn draws_the_pictures() {
 }
 
 async fn draw_all(folder: &Path, cx: &mut AsyncApp) -> gpui_kit::Result<()> {
-    for shot in &SHOTS {
+    for shot in SHOTS {
         draw(shot, folder.join(shot.0), cx).await?;
     }
     Ok(())
@@ -195,11 +203,17 @@ async fn draw(shot: &Shot, file: PathBuf, cx: &mut AsyncApp) -> gpui_kit::Result
     // Windows tells a new window its size and scale in messages, which come in between.
     cx.background_executor().timer(Duration::from_millis(300)).await;
     window.update(cx, |_, window, cx| -> gpui_kit::Result<()> {
-        if shows == Shows::Help {
-            // By keyboard, so that the picture has the focus ring as well.
-            for key in ["tab", "tab", "enter"] {
-                window.press(key, cx);
-            }
+        // By keyboard, so that the picture has the focus ring as well.
+        let keys: &[&str] = match shows {
+            Shows::Status | Shows::UnlitSign => &[],
+            Shows::Help => &["tab", "tab", "enter"],
+            // To the card's first button, which brings the title above it into view too.
+            #[cfg(feature = "demo")]
+            Shows::Trial => &["tab", "tab", "tab"],
+        };
+        for key in keys {
+            window.press(key, cx);
+            window.render_frame(cx);
         }
         window.render_frame(cx);
         let image = window.render_to_image()?;
