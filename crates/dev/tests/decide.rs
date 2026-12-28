@@ -544,7 +544,7 @@ fn short_circuit_2() -> RecordingExpectation {
 
 /// The Office season 3 disc 3 (Blu-ray): TheDiscDB by fingerprint, TMDb show 2316, mapped episodes. e16-stereo is title
 /// 0 (S03E16), rehearsal title 1 (S03E15, the twin DTS-HD MA tracks), t3-all-tracks title 3 (S03E12-E13, whose
-/// two-episode name has a slash that 8.9 removes). The title keys are built from the playlists of `disc`, the
+/// two-episode name has a slash, which 8.9 files as ` & `). The title keys are built from the playlists of `disc`, the
 /// recording's own scan, and the episode names in the file names from `names`, TheDiscDB's Episode items by source
 /// file, both read when the test runs (RP21: which title is which playlist, and the episode names, stay in the clone).
 fn the_office(disc: &Disc, names: &BTreeMap<String, String>) -> RecordingExpectation {
@@ -555,12 +555,12 @@ fn the_office(disc: &Disc, names: &BTreeMap<String, String>) -> RecordingExpecta
         title_key(position, disc.title(title).unwrap_or_else(|sentence| panic!("{sentence}")), disc.is_dvd)
     };
     let show = r"\\unas-pro\media\Shows\The Office (2005) {tmdb-2316}\Season 03\The Office (2005)";
-    // The file name of title `title`, holding `episodes`: TheDiscDB's episode name of its playlist, with the slash 8.9
-    // removes from a component.
+    // The file name of title `title`, holding `episodes`: TheDiscDB's episode name of its playlist, with ` & ` for the
+    // slash between two episodes' names (8.9).
     let file = |title: u32, episodes: &str| {
         let playlist = disc.title(title).ok().and_then(|found| found.source_file.clone()).expect("a title with a playlist");
         let name = names.get(&playlist).unwrap_or_else(|| panic!("TheDiscDB's answer names no episode for {playlist}"));
-        format!("{show} - {episodes} - {}.mkv", name.replace('/', ""))
+        format!("{show} - {episodes} - {}.mkv", name.replace('/', " & "))
     };
     RecordingExpectation {
         plan: PlanExpectation {

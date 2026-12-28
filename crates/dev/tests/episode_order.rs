@@ -6,10 +6,15 @@ use std::path::{Path, PathBuf};
 
 use lazymkv_core::plan::tv::{leave_out, DiscFormat, LeaveOut};
 use lazymkv_core::testsupport::scan_text;
+use lazymkv_core::plan::kind::Group;
 use lazymkv_dev::cmd::episode_order::{
-    chosen_form, disc_order, leave_out_rows, run, DiscOrder, FormCounts, LeaveOutRow, Skipped, Wholly,
+    chosen_form, disc_order, leave_out_rows, play_all_by_length, play_all_disc, run, Caught, DiscOrder, FormCounts,
+    LeaveOutRow, PlayAllDisc, PlayAllRule, SaysTv, Skipped, Wholly,
 };
 use lazymkv_dev::evidence::Ctx;
+
+mod made_up_disc;
+use made_up_disc::Row;
 
 fn series() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/thediscdb/series")
@@ -324,7 +329,11 @@ fn the_report_prints_a_second_table_after_the_first_with_counts_only() {
     assert_eq!((code, err.as_str()), (0, ""));
     let lines: Vec<&str> = out.lines().collect();
     let blank = lines.iter().position(|line| line.is_empty()).unwrap_or_else(|| panic!("{out}"));
-    let second: Vec<Vec<&str>> = lines[blank + 1..].iter().map(|line| line.split_whitespace().collect()).collect();
+    let second: Vec<Vec<&str>> = lines[blank + 1..]
+        .iter()
+        .take_while(|line| !line.is_empty())
+        .map(|line| line.split_whitespace().collect())
+        .collect();
     assert!(second[0].iter().any(|word| word.starts_with("height")), "{out}");
     let names: Vec<&str> = second[1..].iter().map(|words| words[0]).collect();
     assert_eq!(names, ["dvd", "blu-ray", "uhd", "all"], "{out}");
@@ -389,4 +398,251 @@ fn the_table_of_forms_is_what_the_measured_counts_choose() {
     for (format, row) in [(DiscFormat::Dvd, dvd), (DiscFormat::BluRay, blu_ray), (DiscFormat::Uhd, uhd)] {
         assert_eq!(leave_out(format), chosen_form(&row), "{format:?}");
     }
+}
+
+/// Groups of these lengths in seconds, titles 1, 2 and so on, as a DVD's.
+fn lengths(seconds: &[u32]) -> Vec<Group> {
+    let group = |(at, seconds): (u32, &u32)| Group {
+        key: format!("{at:02}:1-8"),
+        segment_map: "1-8".to_string(),
+        segments: Vec::new(),
+        titles: vec![at],
+        seconds: *seconds,
+        truncated: false,
+    };
+    (1u32..).zip(seconds).map(group).collect()
+}
+
+/// The titles `play_all_by_length` finds among groups of these lengths, the parts of any length.
+fn play_alls(seconds: &[u32], slack: u32) -> Vec<u32> {
+    let groups = lengths(seconds);
+    play_all_by_length(&groups.iter().collect::<Vec<&Group>>(), PlayAllRule { slack, alike: false })
+}
+
+/// The same with parts of about one length only, at 3 seconds.
+fn play_alls_alike(seconds: &[u32]) -> Vec<u32> {
+    let groups = lengths(seconds);
+    play_all_by_length(&groups.iter().collect::<Vec<&Group>>(), PlayAllRule { slack: 3, alike: true })
+}
+
+const M: u32 = 60;
+
+/// The rule as the design's section 16.1 words it.
+const PROPOSED: PlayAllRule = PlayAllRule { slack: 3, alike: false };
+
+#[test]
+fn a_title_as_long_as_two_or_more_titles_in_a_row_is_a_play_all_by_length() {
+    // Four episodes and their play-all, first or last.
+    assert_eq!(play_alls(&[88 * M, 22 * M, 22 * M, 22 * M, 22 * M], 3), [1]);
+    assert_eq!(play_alls(&[22 * M, 22 * M, 22 * M, 22 * M, 88 * M], 3), [5]);
+    // Three seconds off either way are within the slack, four are not.
+    assert_eq!(play_alls(&[44 * M + 3, 22 * M, 22 * M], 3), [1]);
+    assert_eq!(play_alls(&[44 * M - 3, 22 * M, 22 * M], 3), [1]);
+    assert_eq!(play_alls(&[44 * M + 4, 22 * M, 22 * M], 3), [0u32; 0]);
+    // The play-all may be longer than an episode can be.
+    assert_eq!(play_alls(&[45 * M, 45 * M, 45 * M, 135 * M], 3), [4]);
+}
+
+#[test]
+fn a_title_that_is_no_sum_of_episode_length_titles_in_a_row_is_no_play_all_by_length() {
+    // As long as one other title.
+    assert_eq!(play_alls(&[22 * M, 22 * M, 22 * M], 3), [0u32; 0]);
+    // The two parts do not lie side by side.
+    assert_eq!(play_alls(&[22 * M, 30 * M, 22 * M, 44 * M], 3), [0u32; 0]);
+    // Parts shorter than an episode do not count.
+    assert_eq!(play_alls(&[20 * M, 10 * M, 10 * M], 3), [0u32; 0]);
+}
+
+#[test]
+fn a_play_all_that_lies_between_the_parts_of_another_is_taken_out_first() {
+    // Title 3 is titles 4 and 5; title 1 is titles 2, 4, 5 and 6, side by side only once title 3 is out.
+    assert_eq!(play_alls(&[86 * M, 22 * M, 41 * M, 20 * M, 21 * M, 23 * M], 3), [1, 3]);
+}
+
+#[test]
+fn a_play_all_may_be_a_part_of_another() {
+    // Title 3 is titles 1 and 2, and title 4 is all three.
+    assert_eq!(play_alls(&[22 * M, 22 * M, 44 * M, 88 * M], 3), [3, 4]);
+}
+
+#[test]
+fn parts_alike_are_at_most_15_percent_apart() {
+    // Two reels of deleted scenes that happen to add up to an episode are no parts of a play-all.
+    assert_eq!(play_alls(&[44 * M, 16 * M, 28 * M], 3), [1]);
+    assert_eq!(play_alls_alike(&[44 * M, 16 * M, 28 * M]), [0u32; 0]);
+    // Exactly 15% apart is alike, one second more is not.
+    assert_eq!(play_alls_alike(&[1300 + 1495, 1300, 1495]), [1]);
+    assert_eq!(play_alls_alike(&[1300 + 1496, 1300, 1496]), [0u32; 0]);
+    // The shortest and the longest of the whole run count, not neighbours.
+    assert_eq!(play_alls_alike(&[1000 + 1100 + 1200, 1000, 1100, 1200]), [0u32; 0]);
+}
+
+/// A made-up DVD whose label names no season, read with the rule at 3 seconds and parts of any length.
+fn dvd_with(rows: &[Row<'_>]) -> PlayAllDisc {
+    let made = made_up_disc::made_up(true, "MADE_UP", rows);
+    play_all_disc(&made.log.unwrap(), &made.record.unwrap(), "made-up", PROPOSED).unwrap()
+}
+
+#[test]
+fn a_dvds_play_all_title_makes_the_disc_right_and_tv() {
+    let found = dvd_with(&[
+        (88, None),
+        (22, Some((1, "1"))),
+        (22, Some((1, "2"))),
+        (22, Some((1, "3"))),
+        (22, Some((1, "4"))),
+    ]);
+    let expected = PlayAllDisc {
+        format: DiscFormat::Dvd,
+        film: false,
+        episodes: 4,
+        right_today: false,
+        right_with: true,
+        caught: Caught { others: 1, repeats: 0, episodes: 0 },
+        structure: SaysTv { today: false, with: true, with_rule_3_1: true },
+        with_name: SaysTv { today: false, with: true, with_rule_3_1: true },
+    };
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_play_all_labelled_with_the_episodes_of_its_parts_is_a_repeat() {
+    let found = dvd_with(&[(22, Some((1, "1"))), (23, Some((1, "2"))), (45, Some((1, "1-2")))]);
+    assert_eq!(found.caught, Caught { others: 0, repeats: 1, episodes: 0 });
+    assert_eq!((found.right_today, found.right_with), (false, true));
+}
+
+#[test]
+fn a_double_episode_as_long_as_two_others_is_lost() {
+    let found = dvd_with(&[(22, Some((1, "1"))), (22, Some((1, "2"))), (22, Some((1, "3"))), (44, Some((1, "4-5")))]);
+    assert_eq!(found.caught, Caught { others: 0, repeats: 0, episodes: 1 });
+    assert_eq!((found.right_today, found.right_with), (true, false));
+}
+
+#[test]
+fn a_caught_title_whose_label_lists_two_episodes_makes_no_disc_right() {
+    // `4 & 5` is a label the first tables cannot read; the title is an episode all the same.
+    let found = dvd_with(&[(22, Some((1, "1"))), (22, Some((1, "2"))), (22, Some((1, "3"))), (44, Some((1, "4 & 5")))]);
+    assert_eq!(found.caught, Caught { others: 0, repeats: 0, episodes: 1 });
+    assert_eq!((found.right_today, found.right_with), (false, false));
+}
+
+#[test]
+fn a_blu_ray_is_judged_by_its_segments_its_pictures_and_its_playlists() {
+    let made = made_up_disc::untidy_blu_ray("MADE_UP");
+    let found = play_all_disc(&made.log.unwrap(), &made.record.unwrap(), "made-up", PROPOSED).unwrap();
+    // The segments' play-all is no suggestion, the smaller picture is left out, and the playlists give the order. Only
+    // rule 3.1's play-all by segments makes the disc TV today: its length breaks 8.2's 15%.
+    let tv = SaysTv { today: true, with: true, with_rule_3_1: true };
+    let expected = PlayAllDisc {
+        format: DiscFormat::BluRay,
+        film: false,
+        episodes: 3,
+        right_today: true,
+        right_with: true,
+        caught: Caught::default(),
+        structure: tv,
+        with_name: tv,
+    };
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn two_episodes_and_their_play_all_are_tv_by_rule_3_1_only() {
+    let found = dvd_with(&[(45, Some((1, "1"))), (45, Some((1, "2"))), (90, None)]);
+    assert_eq!(found.structure, SaysTv { today: false, with: false, with_rule_3_1: true });
+}
+
+#[test]
+fn a_season_in_the_discs_name_makes_it_tv_without_the_rule() {
+    let rows: [Row<'_>; 3] = [(45, Some((1, "1"))), (45, Some((1, "2"))), (90, None)];
+    let made = made_up_disc::made_up(true, "MADE_UP_S1_D1", &rows);
+    let found = play_all_disc(&made.log.unwrap(), &made.record.unwrap(), "made-up", PROPOSED).unwrap();
+    assert_eq!(found.with_name, SaysTv { today: true, with: true, with_rule_3_1: true });
+}
+
+/// The words of each line of the table whose heading starts with this word.
+fn table<'a>(out: &'a str, heading: &str) -> Vec<Vec<&'a str>> {
+    let lines = out.lines().skip_while(|line| !line.starts_with(heading)).skip(1).take_while(|line| !line.is_empty());
+    lines.map(|line| line.split_whitespace().collect()).collect()
+}
+
+#[test]
+fn the_report_prints_the_play_all_rules_counts_and_names_no_show() {
+    let dir = scratch("play-all");
+    let rows: [Row<'_>; 4] = [(66, None), (22, Some((1, "1"))), (22, Some((1, "2"))), (22, Some((1, "3")))];
+    let one = "Made Up One (2001)";
+    for (show, stem) in [(one, "disc01"), (one, "disc02"), ("Made Up Two (2002)", "disc01")] {
+        let release = dir.join(show).join("set");
+        fs::create_dir_all(&release).unwrap();
+        let made = made_up_disc::made_up(true, "MADE_UP", &rows);
+        fs::write(release.join(format!("{stem}.txt")), made.log.unwrap()).unwrap();
+        fs::write(release.join(format!("{stem}.json")), made.record.unwrap()).unwrap();
+    }
+    let (code, out, err) = call(&[&dir.to_string_lossy()]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    // Format, slack, the parts; discs, right today, right with the rule, gained, lost; caught: no episode, repeats,
+    // episodes; the discs and the shows with a title caught.
+    let play_all = table(&out, "play-all");
+    assert_eq!(play_all.len(), 24, "{out}");
+    let row = |format: &str, slack: &str, parts: &str| {
+        play_all.iter().find(|words| words[..3] == [format, slack, parts]).unwrap()[3..].to_vec()
+    };
+    assert_eq!(row("dvd", "3", "any"), ["3", "0", "3", "3", "0", "3", "0", "0", "3", "2"], "{out}");
+    assert_eq!(row("dvd", "3", "alike"), row("dvd", "3", "any"), "{out}");
+    assert_eq!(row("all", "3", "any"), row("dvd", "3", "any"), "{out}");
+    assert_eq!(row("uhd", "3", "any"), ["0"; 10], "{out}");
+    // Format, the parts; discs; TV by the titles today, with the rule in 8.2, with it in rule 3.1 too; the same with
+    // the name's season marker.
+    let kind = table(&out, "tv by");
+    assert_eq!(kind[0], ["dvd", "any", "3", "0", "3", "3", "0", "3", "3"], "{out}");
+    assert_eq!(kind.len(), 8, "{out}");
+    assert!(!out.contains("Made"), "{out}");
+}
+
+/// The same made-up disc with title 1 as the record's main movie.
+fn as_film(rows: &[Row<'_>]) -> (String, String) {
+    let made = made_up_disc::made_up(true, "MADE_UP", rows);
+    let record = made.record.unwrap().replacen(r#""Type": "Extra""#, r#""Type": "MainMovie""#, 1);
+    (made.log.unwrap(), record)
+}
+
+#[test]
+fn a_disc_with_a_main_movie_and_no_episode_is_a_film_disc() {
+    let read = |rows: &[Row<'_>]| {
+        let (log, record) = as_film(rows);
+        play_all_disc(&log, &record, "made-up", PROPOSED).unwrap()
+    };
+    // A film given in two halves as well is as long as the two together: rule 3.1 by length would call it TV.
+    let film = read(&[(100, None), (50, None), (50, None)]);
+    assert!(film.film);
+    assert_eq!(film.structure, SaysTv { today: false, with: false, with_rule_3_1: true });
+    // Three documentaries as long as the film together: 8.2 calls it TV once the film is out.
+    assert_eq!(
+        read(&[(90, None), (30, None), (30, None), (30, None)]).structure,
+        SaysTv { today: false, with: true, with_rule_3_1: true }
+    );
+    assert!(!read(&[(100, None), (22, Some((1, "1")))]).film, "a disc with an episode");
+    assert!(!dvd_with(&[(100, None), (50, None)]).film, "a disc with no main movie");
+}
+
+#[test]
+fn the_report_counts_the_film_discs_the_rule_would_make_tv() {
+    let dir = scratch("films");
+    let discs: [&[Row<'_>]; 3] =
+        [&[(100, None), (50, None), (50, None)], &[(90, None), (30, None), (30, None), (30, None)], &[(100, None)]];
+    for (at, rows) in discs.into_iter().enumerate() {
+        let (log, record) = as_film(rows);
+        fs::write(dir.join(format!("disc0{at}.txt")), log).unwrap();
+        fs::write(dir.join(format!("disc0{at}.json")), record).unwrap();
+    }
+    let (code, out, err) = call(&[&dir.to_string_lossy()]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    // Format, the parts; the film discs; TV by the titles today, with the rule in 8.2, with it in rule 3.1 too; the
+    // same with the name's season marker.
+    let films = table(&out, "films");
+    assert_eq!(films.len(), 8, "{out}");
+    assert_eq!(films[0], ["dvd", "any", "3", "0", "1", "2", "0", "1", "2"], "{out}");
+    assert_eq!(films[3], ["all", "any", "3", "0", "1", "2", "0", "1", "2"], "{out}");
+    assert_eq!(table(&out, "tv by")[3][2], "0", "a film disc is no disc of episodes: {out}");
 }
