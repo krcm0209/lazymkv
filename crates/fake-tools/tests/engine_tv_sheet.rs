@@ -1261,7 +1261,7 @@ fn a_filed_episode_marked_not_wanted_has_its_file_deleted() {
 fn a_filed_tv_job_is_given_a_film_and_its_file_moves_to_the_films_folder() {
     let h = harness();
     let (id, mut c) = filed_tv(&h);
-    // Title 0 runs 44 min, and so does the film: a longer one would be held (PU-1).
+    // Title 0 runs 44 min, and so does the film: one of 119 min would be held (PU-1).
     h.http().answer(&record_url(FILM), 200, &common::film_of(&h, 44));
     let titles = json!([{"title": 0, "role": "feature"}, not_wanted(1), not_wanted(2), not_wanted(4)]);
     let state = refile(&h, &mut c, &id, json!({"identity": FILM, "titles": titles}));
@@ -1468,7 +1468,7 @@ fn sessions_holding(h: &Harness, fingerprint: &str) -> Vec<String> {
 fn a_disc_planned_as_tv_is_answered_as_a_film_and_filed() {
     let h = harness();
     let id = held(&h);
-    // Title 0 runs 44 min, and so does the film: a longer one would be held (PU-1).
+    // Title 0 runs 44 min, and so does the film: one of 119 min would be held (PU-1).
     h.http().answer(&record_url(FILM), 200, &common::film_of(&h, 44));
     let mut c = client(&h);
     let titles = json!([{"title": 0, "role": "feature"}, not_wanted(1), not_wanted(2), not_wanted(4)]);
