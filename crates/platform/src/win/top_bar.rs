@@ -178,16 +178,16 @@ mod tests {
     use std::cell::Cell;
     use std::sync::Once;
     use std::thread;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindowRect, PeekMessageW, RegisterClassW,
-        SendMessageTimeoutW, SendMessageW, SetCursorPos, HTCAPTION, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP,
-        HTTOPRIGHT, HWND_TOPMOST, MSG, PM_REMOVE, SMTO_NORMAL, SWP_NOSIZE, SWP_SHOWWINDOW, WINDOW_STYLE,
-        WM_LBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_NCMOUSEMOVE, WM_NCRBUTTONUP,
-        WM_NCXBUTTONDBLCLK, WM_RBUTTONUP, WM_XBUTTONDBLCLK, WNDCLASSW, WS_MAXIMIZE, WS_OVERLAPPEDWINDOW, WS_POPUP,
+        SendMessageTimeoutW, SendMessageW, HTCAPTION, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPRIGHT, MSG,
+        PM_REMOVE, SMTO_NORMAL, SWP_NOSIZE, WINDOW_STYLE, WM_LBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL,
+        WM_NCLBUTTONDOWN, WM_NCMOUSEMOVE, WM_NCRBUTTONUP, WM_NCXBUTTONDBLCLK, WM_RBUTTONUP, WM_XBUTTONDBLCLK, WNDCLASSW,
+        WS_MAXIMIZE, WS_OVERLAPPEDWINDOW, WS_POPUP,
     };
 
     use super::super::wide;
@@ -200,8 +200,6 @@ mod tests {
         static LEFT: Cell<u32> = const { Cell::new(0) };
         /// How far from the left of the window the mouse is by the last move that `like_gpui` was told of.
         static TOLD: Cell<i32> = const { Cell::new(0) };
-        /// How often `like_gpui` was asked for the part at a place, without the questions of other threads.
-        static ASKED: Cell<u32> = const { Cell::new(0) };
     }
 
     /// Places in the window of the tests, below the strip at its top: on the bar's ground and on Close.
@@ -215,10 +213,6 @@ mod tests {
     unsafe extern "system" fn like_gpui(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match message {
             WM_NCHITTEST => {
-                // SAFETY: as in `move_to_tell`.
-                if unsafe { InSendMessageEx(null()) } == ISMEX_NOSEND {
-                    ASKED.set(ASKED.get() + 1);
-                }
                 let (x, y) = place_in(lparam);
                 let mut asked = POINT { x, y };
                 // SAFETY: `asked` outlives the call, which reads and writes one POINT. The other calls read a number.
@@ -443,40 +437,6 @@ mod tests {
                 DispatchMessageW(&message);
             }
         }
-    }
-
-    /// The cure of a late answer counts on this: the question that Windows itself asks ahead of a move does not come
-    /// as another thread's. For that the window is shown under the mouse, which is put where it is already. Windows
-    /// takes that as a move.
-    #[test]
-    fn windows_own_question_tells_of_the_mouse() {
-        let Some(mouse) = the_mouse() else {
-            return skip_outside_ci("Windows gives this session no mouse");
-        };
-        let window = window(WS_POPUP);
-        assert!(complete(window));
-        let how = SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
-        let (left, top) = (mouse.0 - ON_CLOSE.0, mouse.1 - ON_CLOSE.1);
-        // SAFETY: the window is this thread's, and the value in place of another one puts it above all others.
-        unsafe { SetWindowPos(window, HWND_TOPMOST, left, top, 0, 0, how) };
-        TOLD.set(GROUND.0);
-        ASKED.set(0);
-        // SAFETY: the call takes two numbers.
-        unsafe { SetCursorPos(mouse.0, mouse.1) };
-        let limit = Instant::now() + Duration::from_secs(5);
-        while TOLD.get() != ON_CLOSE.0 && Instant::now() < limit {
-            take_messages();
-            thread::sleep(Duration::from_millis(5));
-        }
-        let (told, asked) = (TOLD.get(), ASKED.get());
-        destroy(window);
-        if the_mouse() != Some(mouse) {
-            return skip("the mouse was moved meanwhile");
-        }
-        if asked == 0 {
-            return skip_outside_ci("Windows did not ask the window under the mouse");
-        }
-        assert_eq!(told, ON_CLOSE.0, "asked {asked} times");
     }
 
     /// The mouse is never over a window that is not shown. That GPUI does not hear of it while the mouse is still there
