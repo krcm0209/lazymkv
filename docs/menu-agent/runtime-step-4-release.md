@@ -29,6 +29,8 @@ built it from commit `04578bc3`, and it was checked file by file on the developm
 runtime were proven on the Windows machine, which is step 5's, and until the sources of the libraries inside
 `mkvmerge.exe` are listed and attached, which is a piece of work of its own. There is no tag and no release. Nothing of
 this step ran on the Windows machine.
+(Later work, since 2026-12-28, lists those sources and attaches them:
+[the notes of the libraries' sources](../phase2/mkvmerge-library-sources.md).)
 
 ## What was built, and from what
 

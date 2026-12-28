@@ -226,21 +226,29 @@ sentences now count one file more: `not the nineteen files` and `not the eleven 
 
 ## The next change of the MKVToolNix pin
 
-For 104.0 the list and the program agree. At the next version they will not, the job fails and no package is made.
+For 104.0 the list and the program agree. A version built from another branch of the recipes will not: the job fails and
+no package is made. A version built from a branch of the same name can pass, and the job reads the pinned commit, not
+the branch's newest one. No check reads a licence, so a changed licence, a new notice or a new name in MKVToolNix's
+`src/` does not fail the job. A green job does not replace step 2, or the reading of the texts in step 5.
 
 **The steps.**
 
 1. In `packaging/tools.json`, change `mkvtoolnix.version`, `portable` and `source`. In `.github/workflows/ci.yml`,
    change `MKVTOOLNIX_VERSION` (macOS), `MKVTOOLNIX_URL` and `MKVTOOLNIX_SHA256` (Windows).
 2. Find the recipes' branch: the new `mkvmerge.exe` names it, as `usr-master-...`. Pin `mkvtoolnix.recipes`: the branch,
-   the commit (the branch's last one, unless the author says otherwise) and the SHA-256. When that hash is wrong,
-   `fetch` prints the one that `git archive` makes.
+   the commit (the branch's last one, unless the author says otherwise) and the SHA-256. For a commit that is new to the
+   manifest, `fetch` prints the SHA-256 that `git archive` makes of it; take that one. When the hash of a commit that is
+   pinned already does not fit, another git may be the cause: compare the two archives before changing the manifest
+   ("What was not proven").
 3. Run the two commands until the second one agrees, and change the list by the table below. It fetches about 400 MB.
 
    ```bash
    bash packaging/mkvmerge/libraries.sh fetch <downloads>
    bash packaging/mkvmerge/libraries.sh check <downloads> <mkvmerge.exe>
    ```
+
+   When `check` agrees, run `fetch` once more, into an empty folder: that proves the addresses, which `check` does not.
+   A file that is there with the right hash is kept, and its address is not tried.
 
 4. A new mark must not stand in MKVToolNix's own `src/` or `lib/`, or in another library, or it proves nothing.
 5. Write the two files with `bash packaging/mkvmerge/libraries.sh bundle <downloads> <out>`. The script sees a text that
@@ -250,14 +258,15 @@ For 104.0 the list and the program agree. At the next version they will not, the
 6. When the number of libraries changes, change `the_manifest_lists_each_library_once` in `scripts.rs`, which holds 15.
    The same test holds the `zlib` entry equal to the zlib that FFmpeg is built from. If the recipes move to another
    zlib, one of the two must change.
-7. Change the version in parts 11.1 and 11.4 of the phase 2 design, and in the notes that name the new files.
+7. Change the version in parts 11.1 and 11.4 of the phase 2 design, in part 4.4 of the lazymkv design
+   (`2026-10-04-lazymkv-design.md`), and in the notes that name the new files.
 
 **What differs, and what to do.**
 
 | What the job says | What to do |
 |---|---|
 | `mkvmerge.exe names the recipe folders <found>, not usr-<branch>` | pin that branch and its commit |
-| `<name>: the recipe says <version> <sha256>, the manifest <version> <sha256>` | take the recipe's |
+| `<name>: the recipe says <version> <sha256>, the manifest <version> <sha256>` | take the recipe's version and hash, and change the entry's `url` and `file` to that version's archive; `check` compares neither |
 | `mkvmerge.exe does not hold <name>'s mark "<mark>"` | look in the program: another version, or not in it any more |
 | `<name> needs <other>, which is neither in library_sources nor in not_inside` (`<name>` is `mkvmerge` for `build.sh`) | look in the program, then list it on one side |
 | `mkvmerge.exe holds "<mark>", and <name> is in not_inside` | it is in the program now: list it in `library_sources` |
@@ -278,11 +287,15 @@ For 104.0 the list and the program agree. At the next version they will not, the
   new tests, the assembly's checks, `7z` on the libraries' archive, `lazymkvctl licenses` with the large texts' file,
   the cache and the two artifacts are untried.
 - **What did run,** on the development machine on 2026-12-28, with macOS's bash 3.2 and BSD tools: the self-test (164
-  passed); `check` over the real program and the whole list (15 libraries agree); and `bundle` without Boost, Qt and
-  OpenSSL (23 blocks).
+  passed); `fetch` without Boost, Qt and OpenSSL, where every hash matched; `check` over the real program and the whole
+  list (15 libraries agree); and `bundle` without those three (23 blocks).
 - **The texts and licences of Boost, OpenSSL and Qt are not held to their archives,** which were not downloaded: one
   path of Boost, one of OpenSSL and 23 of Qt. The names of Qt's files come from a listing of its repository. A wrong
   path fails `bundle`; a wrong licence line does not.
+- **The recipes' hash is of git's own output.** It was made with git 2.54.0 on the development machine. Whether the
+  runner's git makes the same bytes is not known. If `fetch` fails on it in the first run, compare the two archives
+  before changing the manifest. `fetch` keeps no archive with a wrong hash, so the runner's has to be saved by a run
+  made for that.
 - **A mark proves that some code of a library is there,** not which parts. `ogg` has none.
 - **Not every file of every library was read** for notices. One in a file that nobody opened would be missing.
 - **Two licence lines are simpler than the sources.** Two files of libdvdread allow the GPL "version 2 or version 3"
@@ -315,7 +328,9 @@ estimates.
 ## Open with the owner
 
 - **libdvdcss** (answer 1): a lawyer's answer before the tag of release 0.1. Some countries have laws on passing on
-  tools that undo copy protection (general knowledge, not read for this work).
+  tools that undo copy protection (general knowledge, not read for this work). The test packages of this public
+  repository hold the program already. From this work's first push on they hold libdvdcss's source too, for anyone
+  signed in to GitHub. The owner did not say that the push should wait for the lawyer. The push is asked for by name.
 - **OpenSSL beside the GPL 2** (answer 2): the two licences may not go together in one program. The note to
   MKVToolNix's author is the owner's to send, and the question goes to the lawyer too.
 - **WavPack.** `src/common/wavpack.h` and `wavpack.cpp` say that they are "based on a software from David Bryant".

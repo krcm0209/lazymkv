@@ -263,7 +263,9 @@ Windows machine with a disc's menu files. The two `inputs-digest.sh` scripts in 
 
 **A new MKVToolNix version** changes more than its pins in `packaging/tools.json`: `ci.yml` names the version too, and
 the list of the libraries inside `mkvmerge.exe`, with its recipes, marks, licences and texts, must follow the new
-program. The job of `.github/workflows/mkvmerge-libraries.yml` fails and says what differs;
+program. The job of `.github/workflows/mkvmerge-libraries.yml` fails when it finds a difference, and says what differs.
+It does not find all of them: a new version can pass it, and no check in it reads a licence, so a changed licence, a new
+notice or a new name in MKVToolNix's source does not fail it. A green job does not replace reading the texts.
 [The next change of the MKVToolNix pin](docs/phase2/mkvmerge-library-sources.md#the-next-change-of-the-mkvtoolnix-pin)
 has the steps.
 
