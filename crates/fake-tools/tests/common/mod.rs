@@ -204,11 +204,19 @@ pub fn title<'a>(record: &'a JobRecord, key: &str) -> &'a TitleRecord {
     })
 }
 
-/// Inserts `disc` in tok0 and waits until its job is held for review (`NeedsReview`): the job's ID.
+/// The state the job's last line in transitions.jsonl goes into, as `State::as_str`; "" while it has none. The engine
+/// replaces state.json before it appends that line (`Store::persist`), so a test that reads the transitions after a
+/// wait waits on this state and not on `Harness::state_of`, which can be one line ahead (Rulings T9-R2, T-CI-5).
+pub fn logged_state(h: &Harness, id: &str) -> String {
+    h.transitions(id).last().map(|line| line.new.as_str().to_string()).unwrap_or_default()
+}
+
+/// Inserts `disc` in tok0 and waits until its job is held for review (`NeedsReview`) and the hold's line is in
+/// transitions.jsonl (`logged_state`): the job's ID.
 pub fn held(h: &Harness, disc: &str) -> String {
     h.insert("tok0", disc);
     let id = format!("{}-1", h.fingerprint(disc).to_ascii_lowercase());
-    h.wait("the job is held", |h| h.state_of(&id) == "NeedsReview");
+    h.wait("the job is held", |h| logged_state(h, &id) == "NeedsReview");
     id
 }
 
