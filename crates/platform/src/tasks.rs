@@ -133,12 +133,11 @@ fn is_there(call: Call, task: &str) -> Result<bool, String> {
     Ok(ended.code == Some(0))
 }
 
-/// Removes the task `task` if it is there.
+/// Removes the task `task` if it is there. The removal comes first and the lookup only after one that failed, since a
+/// lookup can fail for other reasons than a missing task, and must not pass for a removal.
 fn remove(call: Call, task: &str) -> Result<(), String> {
-    if !is_there(call, task)? {
-        return Ok(());
-    }
-    step(call, &format!("the task {task} could not be removed"), &["/Delete", "/TN", task, "/F"])
+    let removed = step(call, &format!("the task {task} could not be removed"), &["/Delete", "/TN", task, "/F"]);
+    removed.or_else(|error| if is_there(call, task).unwrap_or(true) { Err(error) } else { Ok(()) })
 }
 
 /// One call that must succeed. Err begins with `what`.
@@ -175,7 +174,7 @@ pub fn task_xml(spec: &TaskSpec) -> String {
     // Not Path::parent, which knows no backslash on Linux and macOS.
     let folder = xml_text(program.rsplit_once('\\').map_or("", |(folder, _)| folder));
     let (program, arguments, user) = (xml_text(&program), xml_text(&spec.arguments), xml_text(&spec.user_sid));
-    let descriptor = xml_text(&task_sddl(&spec.user_sid));
+    let descriptor = xml_text(&task_sddl(spec.kind, &spec.user_sid));
     let (trigger, instances, priority) = match spec.kind {
         TaskKind::Engine => {
             let at_sign_in = format!(
@@ -217,19 +216,20 @@ pub fn utf16_file(text: &str) -> Vec<u8> {
 /// a question. Err names the file or folder.
 ///
 /// Only a path that begins with a drive and a backslash is accepted, since of another the folders above it are not
-/// known. One with `%`, `$` or `/` is refused too: Task Scheduler puts the values of variables in place of `%NAME%`,
-/// and those a program of the user can set, and of `$(Arg0)`; and Windows takes `/` for a backslash.
+/// known. One that Windows would not take as it is written is refused too: Task Scheduler puts the values of variables,
+/// which a program of the user can set, in place of `%NAME%`, puts others in place of `$(Arg0)`, and makes one `$` of
+/// `$$` (MS-TSCH, part 2.5.9); and `/` counts as a backslash.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn refuse_changeable(program: &Path, host: &dyn Host) -> Result<(), String> {
     /// Where the first backslash is, the one of the drive's root.
     const ROOT: usize = 2;
-    let plain = |path: &&str| {
-        matches!(path.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic())
-            && !path.contains(['%', '$', '/'])
-    };
-    let Some(mut path) = program.to_str().filter(plain) else {
-        return Err(format!("{} is not a plain path on a drive, so no task is made for it", program.display()));
-    };
+    let mut path = program.to_str().ok_or_else(|| format!("the path {} is not Unicode", program.display()))?;
+    if !matches!(path.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic()) {
+        return Err(format!("{path} is not a full path on a drive, so no task is made for it"));
+    }
+    if let Some(part) = ["%", "$(", "$$", "/"].into_iter().find(|&part| path.contains(part)) {
+        return Err(format!("{path} holds {part}, so no task is made for it"));
+    }
     loop {
         if host.user_writable(Path::new(path)) {
             return Err(format!("an ordinary program could change {path}, so no task is made for it (SH-R13)"));
@@ -239,6 +239,15 @@ pub(crate) fn refuse_changeable(program: &Path, host: &dyn Host) -> Result<(), S
             _ => return Ok(()),
         }
     }
+}
+
+/// What `work` gives, or, when it fails, what it gives at a second try after `wait`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn second_try<T, E>(wait: Duration, work: impl Fn() -> Result<T, E>) -> Result<T, E> {
+    work().or_else(|_| {
+        std::thread::sleep(wait);
+        work()
+    })
 }
 
 /// How a program ended, and what it said.
@@ -293,7 +302,7 @@ fn one_line(errors: &[u8], output: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::BTreeSet;
     use std::fs;
     use std::io::{self, Read};
@@ -337,10 +346,17 @@ mod tests {
         assert!(app.contains("<Priority>5</Priority>"));
     }
 
+    /// Whoever may start a task may also end it, so an ordinary program may start only the app's (Ruling SH-E16).
+    /// Administrators own both, since an owner could change the list (Ruling SH-E15).
     #[test]
-    fn a_task_can_be_started_but_not_changed_by_an_ordinary_program() {
-        let descriptor = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;S-1-5-21-1)";
-        assert!(task_xml(&any()).contains(&format!("<SecurityDescriptor>{descriptor}</SecurityDescriptor>")));
+    fn an_ordinary_program_can_start_the_app_and_only_read_the_engines_task() {
+        for (kind, descriptor) in [
+            (TaskKind::App, "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;S-1-5-21-1)"),
+            (TaskKind::Engine, "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GR;;;S-1-5-21-1)"),
+        ] {
+            let xml = task_xml(&TaskSpec { kind, ..any() });
+            assert!(xml.contains(&format!("<SecurityDescriptor>{descriptor}</SecurityDescriptor>")), "{xml}");
+        }
     }
 
     #[test]
@@ -414,11 +430,18 @@ mod tests {
     #[test]
     fn a_path_that_is_not_plain_is_refused() {
         let host = FakeHost::new("2026-12-27", 0);
-        for odd in [r"bin\lazymkv.exe", r"\\server\share\lazymkv.exe", r"\\?\C:\bin\lazymkv.exe", "C:lazymkv.exe",
-            r"C:\a/b\lazymkv.exe", r"C:\%TEMP%\lazymkv.exe", r"C:\$(Arg0)\lazymkv.exe", ""] {
-            assert!(refuse_changeable(Path::new(odd), &host).is_err(), "{odd}");
+        for odd in [r"bin\lazymkv.exe", r"\\server\share\lazymkv.exe", r"\\?\C:\bin\lazymkv.exe", "C:lazymkv.exe", ""] {
+            let error = refuse_changeable(Path::new(odd), &host).unwrap_err();
+            assert_eq!(error, format!("{odd} is not a full path on a drive, so no task is made for it"));
         }
-        assert_eq!(refuse_changeable(Path::new(r"d:\Zoé & Co (1)\lazymkv.exe"), &host), Ok(()));
+        for (odd, part) in [(r"C:\a/b\lazymkv.exe", "/"), (r"C:\%TEMP%\lazymkv.exe", "%"),
+            (r"C:\$(Arg0)\lazymkv.exe", "$("), (r"C:\a$$b\lazymkv.exe", "$$")] {
+            let error = refuse_changeable(Path::new(odd), &host).unwrap_err();
+            assert_eq!(error, format!("{odd} holds {part}, so no task is made for it"));
+        }
+        for plain in [r"d:\Zoé & Co (1)\lazymkv.exe", r"C:\a$b\$c\lazymkv.exe"] {
+            assert_eq!(refuse_changeable(Path::new(plain), &host), Ok(()), "{plain}");
+        }
     }
 
     /// Stands in for schtasks.exe: the tasks that are there, every call so far, and the calls that fail.
@@ -538,6 +561,16 @@ mod tests {
         }
     }
 
+    /// A lookup can fail although the task is there. It must not pass for a removal.
+    #[test]
+    fn a_lookup_that_fails_leaves_no_task_behind() {
+        let scheduler = Scheduler::with(&[EARLIER, BOTH[0], BOTH[1]]).refusing(&["/Query"]);
+        assert_eq!(TaskSet::release().unregister(&|arguments| scheduler.call(arguments)), Ok(()));
+        assert_eq!(scheduler.tasks(), [EARLIER]);
+        assert_eq!(registered(&scheduler).0, Ok(()));
+        assert_eq!(scheduler.tasks(), BOTH);
+    }
+
     #[test]
     fn a_task_that_cannot_be_removed_does_not_keep_the_other() {
         let scheduler = Scheduler::with(&BOTH).refusing(&[r"/Delete /TN lazymkv\engine"]);
@@ -564,6 +597,18 @@ mod tests {
         assert!(matches!(set.start(TaskKind::App, &|arguments| silent.call(arguments)), Err(RunError::Failed(_))));
         assert!(set.unregister(&|arguments| silent.call(arguments)).is_err());
         assert!(registered(&silent).0.is_err());
+    }
+
+    #[test]
+    fn a_failure_gets_one_second_try() {
+        for (failures, tries, last) in [(0, 1, Ok(1)), (1, 2, Ok(2)), (2, 2, Err(2)), (3, 2, Err(2))] {
+            let tried = Cell::new(0);
+            let done = second_try(Duration::ZERO, || {
+                tried.set(tried.get() + 1);
+                if tried.get() > failures { Ok(tried.get()) } else { Err(tried.get()) }
+            });
+            assert_eq!((done, tried.get()), (last, tries), "{failures} failures");
+        }
     }
 
     /// The longest wait for something that must happen.

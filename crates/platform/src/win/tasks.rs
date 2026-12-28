@@ -9,18 +9,20 @@ use std::time::Duration;
 
 use super::folder::windows_folder;
 use super::{own_token, protect_data_folder, JobProcessGuard};
-use crate::tasks::{refuse_changeable, run_to_end, Ended};
+use crate::tasks::{refuse_changeable, run_to_end, second_try, Ended};
 use crate::{Autostart, Host, RunError, Spawn, TaskKind, TaskSet, TaskSpec};
 
 /// How long one run of schtasks.exe may take.
 const LIMIT: Duration = Duration::from_secs(30);
+/// How long `install` waits before its second try to protect the data folder.
+const PAUSE: Duration = Duration::from_millis(500);
 
 /// The tasks of `set` in Windows' Task Scheduler, for the user who runs this. `install` and `remove` need raised
-/// rights, `run` does not. `install` first checks that each program is there and that no ordinary program could change
-/// it (Ruling SH-R13), and changes nothing when one fails; then it makes `data` the protected folder that
-/// `protect_data_folder` describes, writes the tasks' XML files there for as long as schtasks.exe reads them, and last
-/// removes the earlier task. `remove` leaves the set's empty folder in Task Scheduler, since schtasks.exe cannot remove
-/// one. Def: the desktop app's shell, task 5. Use: the same, task 9.
+/// rights, and so does `run` for the engine's task, but not for the app's. `install` first checks that each program is
+/// there and that no ordinary program could change it (Ruling SH-R13), and changes nothing when one fails; then it
+/// makes `data` the protected folder that `protect_data_folder` describes, writes the tasks' XML files there for as
+/// long as schtasks.exe reads them, and last removes the earlier task. `remove` leaves the set's empty folder in Task
+/// Scheduler, since schtasks.exe cannot remove one. Def: the desktop app's shell, task 5. Use: the same, task 9.
 pub struct SchTasks {
     /// The names.
     pub set: TaskSet,
@@ -45,7 +47,9 @@ impl Autostart for SchTasks {
             refuse_changeable(&spec.program, &*self.host)?;
         }
         // Until here nothing was changed.
-        protect_data_folder(&self.data, &own.user_sid)?;
+        // A second try, since the engine writes temporary files there, and one that goes while the folder is being read
+        // is an error.
+        second_try(PAUSE, || protect_data_folder(&self.data, &own.user_sid))?;
         self.set.register(&specs, &self.data, &schtasks)
     }
 
@@ -103,12 +107,17 @@ mod tests {
 
     use lazymkv_core::testsupport::Scratch;
     use windows_sys::Win32::Foundation::{GENERIC_EXECUTE, GENERIC_READ};
-    use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_EXECUTE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, WRITE_DAC,
+    };
 
     use super::*;
     use crate::security::{owner_allowed, task_sddl, test_name};
     use crate::tasks::{task_xml, utf16_file};
-    use crate::win::{read_descriptor, Descriptor, WinHost};
+    use crate::win::{read_descriptor, Descriptor, ReadBack, WinHost};
+
+    /// Both tasks and their names in Task Scheduler.
+    const TASKS: [(TaskKind, &str); 2] = [(TaskKind::Engine, "engine"), (TaskKind::App, "app")];
 
     /// Tasks, programs and a data folder of one test's own. A drop takes all of it away, whatever the test left.
     struct Trial {
@@ -146,7 +155,7 @@ mod tests {
         /// Makes the programs' folder with two copies of `stand_in`.
         fn put_programs(&self) {
             fs::create_dir(&self.tasks.programs).unwrap();
-            for kind in [TaskKind::Engine, TaskKind::App] {
+            for (kind, _) in TASKS {
                 fs::copy(stand_in(), self.tasks.programs.join(kind.program())).unwrap();
             }
         }
@@ -159,21 +168,61 @@ mod tests {
             self.tasks.set.earlier.as_deref().unwrap()
         }
 
+        /// Registers the task `task` as `xml` says.
+        fn register(&self, task: &str, xml: &str) {
+            let file = self.outer.join("before.xml");
+            fs::write(&file, utf16_file(xml)).unwrap();
+            let made = schtasks(&["/Create", "/TN", task, "/XML", file.to_str().unwrap(), "/F"]).unwrap();
+            assert_eq!(made.code, Some(0), "{}", made.said);
+            assert!(there(task));
+        }
+
         /// Registers the earlier task, as an older version left it. Its program is Windows' own: a run that is cut off
         /// leaves no task with raised rights whose program anyone can change.
         fn make_earlier(&self) {
-            let file = self.outer.join("earlier.xml");
             let spec = TaskSpec { program: stand_in(), ..self.tasks.spec(TaskKind::Engine, &self.user) };
-            fs::write(&file, utf16_file(&task_xml(&spec))).unwrap();
-            let made = schtasks(&["/Create", "/TN", self.earlier(), "/XML", file.to_str().unwrap(), "/F"]).unwrap();
-            assert_eq!(made.code, Some(0), "{}", made.said);
-            assert!(there(self.earlier()));
+            self.register(self.earlier(), &task_xml(&spec));
+        }
+
+        /// The owner and the access list that Task Scheduler really keeps for the task `name`, which may hold more than
+        /// the XML asked for; and the same as text, without the user.
+        fn descriptor(&self, name: &str) -> (ReadBack, String) {
+            // 5 asks for the owner (1) and the list (4).
+            let folder = &self.tasks.set.folder;
+            let script = format!(r"$s.GetFolder('\{folder}').GetTask('{name}').GetSecurityDescriptor(5)");
+            let sddl = task_service(&script).unwrap();
+            let sddl = sddl.trim();
+            let shown = sddl.replace(&self.user, "the user");
+            assert!(sddl.starts_with("O:"), "{name}: no descriptor came: {shown}");
+            let kept = Descriptor::from_sddl(sddl).unwrap_or_else(|error| panic!("{name}: {error}: {shown}"));
+            (read_descriptor(kept.as_ptr()), shown)
+        }
+
+        /// Checks that an ordinary program can change neither task, and can start, and so end, only the app's: whoever
+        /// can change a task has the highest rights, and its owner can change its list.
+        fn check_descriptors(&self) {
+            const READ: u32 = FILE_GENERIC_READ | GENERIC_READ;
+            for (kind, name) in TASKS {
+                let (kept, shown) = self.descriptor(name);
+                assert!(owner_allowed(&kept.owner), "{name} is owned by neither Administrators nor SYSTEM: {shown}");
+                let mut granted = 0;
+                for entry in kept.entries.iter().filter(|entry| !owner_allowed(&entry.sid)) {
+                    assert!(entry.kind == 0 && entry.sid == self.user, "{name} has an entry too many: {shown}");
+                    granted |= entry.mask;
+                }
+                let starts = granted & (FILE_EXECUTE | GENERIC_EXECUTE) != 0;
+                assert_eq!(starts, kind == TaskKind::App, "{name}: who can start it: {shown}");
+                let allowed = if starts { READ | FILE_GENERIC_EXECUTE | GENERIC_EXECUTE } else { READ };
+                assert_eq!(granted & !allowed, 0, "{name} can be changed: {shown}");
+                assert_ne!(granted & READ, 0, "{name} cannot be read: {shown}");
+            }
         }
     }
 
+    /// It ignores every error: it also runs while a failed assertion unwinds, when a panic would end all tests.
     impl Drop for Trial {
         fn drop(&mut self) {
-            for task in [self.earlier(), &self.name("engine"), &self.name("app")] {
+            for task in [self.name("engine"), self.name("app")].iter().chain(&self.tasks.set.earlier) {
                 let _ = schtasks(&["/Delete", "/TN", task, "/F"]);
             }
             let _ = task_service(&format!(r"$s.GetFolder('\').DeleteFolder('{}', 0)", self.tasks.set.folder));
@@ -198,13 +247,14 @@ mod tests {
     }
 
     /// What a program of the system folder prints, errors included, read without the code under test.
-    fn output_of(program: &str, arguments: &[&str]) -> String {
-        let output = Command::new(system_folder().unwrap().join(program)).args(arguments).output().unwrap();
-        String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned()
+    fn output_of(program: &str, arguments: &[&str]) -> Result<String, String> {
+        let mut command = Command::new(system_folder()?.join(program));
+        let output = command.args(arguments).output().map_err(|error| format!("{program}: {error}"))?;
+        Ok(String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned())
     }
 
     /// What `script` prints; its `$s` is Task Scheduler's own interface for scripts.
-    fn task_service(script: &str) -> String {
+    fn task_service(script: &str) -> Result<String, String> {
         let script = format!("$s = New-Object -ComObject Schedule.Service; $s.Connect(); {script}");
         output_of(r"WindowsPowerShell\v1.0\powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &script])
     }
@@ -216,11 +266,11 @@ mod tests {
         assert_eq!(trial.tasks.run(TaskKind::App), Err(RunError::Missing));
 
         assert_eq!(trial.tasks.install(), Ok(()));
-        for (name, program) in [("engine", "lazymkv-engine.exe"), ("app", "lazymkv.exe")] {
+        for ((kind, name), program) in TASKS.into_iter().zip(["lazymkv-engine.exe", "lazymkv.exe"]) {
             // Only plain letters are compared: the others come in the letters of the console.
-            let xml = output_of("schtasks.exe", &["/Query", "/TN", &trial.name(name), "/XML"]);
+            let xml = output_of("schtasks.exe", &["/Query", "/TN", &trial.name(name), "/XML"]).unwrap();
             let shown = xml.replace(&trial.user, "the user");
-            assert!(xml.contains(&task_sddl(&trial.user)), "{shown}");
+            assert!(xml.contains(&task_sddl(kind, &trial.user)), "{shown}");
             assert!(xml.contains(&format!(r"\bin\{program}</Command>")), "{shown}");
         }
         assert!(!there(trial.earlier()), "the earlier task is still there");
@@ -235,31 +285,30 @@ mod tests {
         assert_eq!(trial.tasks.remove(), Ok(()), "with nothing left to remove");
     }
 
-    /// The descriptor that Task Scheduler really keeps, which may hold more than the XML asked for: whoever owns the
-    /// task could change its list, and whoever can change the task has the highest rights.
     #[test]
-    fn an_ordinary_program_can_change_neither_task() {
-        const READ_AND_START: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE | GENERIC_READ | GENERIC_EXECUTE;
+    fn an_ordinary_program_can_change_neither_task_and_start_only_the_app() {
         let trial = Trial::protected();
         assert_eq!(trial.tasks.install(), Ok(()));
-        for name in ["engine", "app"] {
-            // 5 asks for the owner (1) and the list (4).
-            let folder = &trial.tasks.set.folder;
-            let script = format!(r"$s.GetFolder('\{folder}').GetTask('{name}').GetSecurityDescriptor(5)");
-            let sddl = task_service(&script);
-            let sddl = sddl.trim();
-            let shown = sddl.replace(&trial.user, "the user");
-            assert!(sddl.starts_with("O:"), "{name}: no descriptor came: {shown}");
-            let kept = Descriptor::from_sddl(sddl).unwrap_or_else(|error| panic!("{name}: {error}: {shown}"));
-            let kept = read_descriptor(kept.as_ptr());
-            assert!(owner_allowed(&kept.owner), "{name} is owned by neither Administrators nor SYSTEM: {shown}");
-            let others: Vec<_> = kept.entries.iter().filter(|entry| !owner_allowed(&entry.sid)).collect();
-            assert!(!others.is_empty(), "{name} is not open to the user: {shown}");
-            for entry in others {
-                assert!(entry.sid == trial.user, "{name} is open to another account: {shown}");
-                assert_eq!(entry.mask & !READ_AND_START, 0, "{name} can be changed: {shown}");
-            }
+        trial.check_descriptors();
+    }
+
+    /// Ruling SH-E15: who owned the tasks that were there before has no hold on the new ones. The old ones ask for no
+    /// raised rights, so a run that is cut off leaves no task that could be changed into something harmful.
+    #[test]
+    fn tasks_that_the_user_owns_are_taken_over() {
+        let trial = Trial::protected();
+        let user = &trial.user;
+        for (kind, name) in TASKS {
+            let theirs = format!("O:{user}D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{user})");
+            let spec = TaskSpec { program: stand_in(), ..trial.tasks.spec(kind, user) };
+            let xml = task_xml(&spec).replace(&task_sddl(kind, user), &theirs);
+            trial.register(&trial.name(name), &xml.replace("HighestAvailable", "LeastPrivilege"));
+            let (kept, shown) = trial.descriptor(name);
+            let changeable = kept.entries.iter().any(|entry| entry.sid == *user && entry.mask & WRITE_DAC != 0);
+            assert!(kept.owner == *user && changeable, "proves nothing, the old {name} is not the user's: {shown}");
         }
+        assert_eq!(trial.tasks.install(), Ok(()));
+        trial.check_descriptors();
     }
 
     /// Ruling SH-R13: the folder for temporary files belongs to the user.

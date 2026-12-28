@@ -488,8 +488,8 @@ pub trait Autostart {
     fn install(&self) -> Result<(), String>;
     /// Removes the tasks, which needs raised rights. Ok also when they are not there.
     fn remove(&self) -> Result<(), String>;
-    /// Starts the task `kind` now, which any program of the user may do. Ok says that the start was accepted, not that
-    /// the program runs.
+    /// Starts the task `kind` now. The app's any program of the user may start; the engine's needs raised rights, and
+    /// `Failed` comes without them. Ok says that the start was accepted, not that the program runs.
     fn run(&self, kind: TaskKind) -> Result<(), RunError>;
 }
 

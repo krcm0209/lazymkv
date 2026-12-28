@@ -5,7 +5,7 @@
 use std::ffi::{OsStr, OsString};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::{ConnectError, UserStartError};
+use crate::{ConnectError, TaskKind, UserStartError};
 
 /// The SID (security identifier) of the LocalSystem account (design part 3.5). Def: T3-2. Use: T3-2, T3-11.
 pub const SYSTEM_SID: &str = "S-1-5-18";
@@ -38,12 +38,17 @@ pub fn show_event_sddl(owner_sid: &str) -> String {
     format!("O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;{SHOW_EVENT_RIGHTS:#x};;;{owner_sid})S:(ML;;NW;;;ME)")
 }
 
-/// The descriptor of a task in Task Scheduler (the desktop app's design, part 7.1): full access for SYSTEM and
-/// Administrators; `owner_sid`, whose programs without raised rights start the app through its task, may read and start
-/// it, but not change or remove it, since it starts a program with the highest rights.
-/// Def: the desktop app's shell, task 5. Use: `tasks::task_xml`.
-pub fn task_sddl(owner_sid: &str) -> String {
-    format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;{owner_sid})")
+/// The descriptor of the task `kind` in Task Scheduler (the desktop app's design, part 7.1): owner Administrators,
+/// since an owner can change the list (Ruling SH-E15), and full access for SYSTEM and Administrators. `user_sid`, whose
+/// programs without raised rights start the app through its task, may read and start that one, which includes ending
+/// it. The engine's task the user may only read, so that no such program can end the engine in the middle of a disc
+/// (Ruling SH-E16). Def: the desktop app's shell, task 5. Use: `tasks::task_xml`.
+pub fn task_sddl(kind: TaskKind, user_sid: &str) -> String {
+    let rights = match kind {
+        TaskKind::Engine => "GR",
+        TaskKind::App => "GRGX",
+    };
+    format!("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;{rights};;;{user_sid})")
 }
 
 /// The data folder's access list: protected from the parent's, inherited by everything below, full control for

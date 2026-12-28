@@ -67,7 +67,7 @@ pub(crate) use token::{elevation_type, linked_token, own_session, sid_string, to
 #[cfg(test)]
 pub(crate) use host::{owned, set_medium_integrity};
 #[cfg(test)]
-pub(crate) use token::{read_descriptor, read_handle, read_path, AclEntry};
+pub(crate) use token::{read_descriptor, read_handle, read_path, AclEntry, ReadBack};
 
 /// winnt.h's `MAXIMUM_ALLOWED`: an access check returns every right granted (design part 3.6). Def: T3-7. Use: T3-7.
 pub(crate) const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
