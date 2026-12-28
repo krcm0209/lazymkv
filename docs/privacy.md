@@ -1,0 +1,187 @@
+# What leaves your PC
+
+lazymkv has no account of its own, collects no statistics and sends no crash reports. It sends a few short requests to
+two websites to find out which film or show a disc is, and a message to an address of your own if you set one. This
+page lists all of it: what is sent, to whom, why, when, and how to turn it off where that is possible. It describes the
+code as it is today.
+
+| To whom | What | When | How to turn it off |
+|---|---|---|---|
+| [TheDiscDB](#thediscdb) | Two codes worked out from the disc | A new job for a disc | There is no switch today |
+| [TMDb](#tmdb) | Your TMDb token, the disc's name, what you type in a review | A new job, a review, a self-test | Remove the token; new discs are then ripped but not filed |
+| [Your webhook](#your-webhook) | A short message about each job, with the film's title, and at times a file's full path | Only if you set one | Remove the webhook |
+| [Your network share](#your-own-storage) | The films, the rips and what was read from their subtitles; more with tuning evidence on | Only if you choose a share | Choose a local folder |
+| [MakeMKV's own servers](#makemkv) | What MakeMKV sends is not known to us | When MakeMKV runs | In MakeMKV's preferences |
+| [Your AI agent's service](#agent-mode) | Pictures and text from the disc's menu | Only in agent mode, which is off | Leave it off |
+
+Every request that lazymkv makes itself names the program and its version (`lazymkv/0.0.0`). Beyond that it holds only
+what this page lists. As with any website, the other side also sees your internet address. The two websites are always
+asked over an encrypted connection (HTTPS). If any program on your PC crashes, Windows itself may report that to
+Microsoft, as your Windows settings say.
+
+## TheDiscDB
+
+[TheDiscDB](https://thediscdb.com/) is a public database of discs. lazymkv asks it `thediscdb.com/api` two questions:
+
+- **By fingerprint:** a code worked out from the sizes of the disc's video files.
+- **By disc ID:** a code worked out from one small key file on the disc (Blu-ray and 4K only). The file itself is not
+  sent.
+
+**Why:** if the disc is listed, the answer says which film or show it is and what each title on it holds.
+
+**When:** each time lazymkv starts a new job for a disc, while the disc is being scanned. If no answer comes, it asks
+again when the disc is ripped, then every hour until it has one, and at once when you run `lazymkvctl retry`. A disc it
+has already ripped is given back and nothing is asked, unless you told lazymkv to rip that disc again, discarded the
+earlier job, or the earlier rip failed.
+
+**Turning it off:** there is no setting for this today.
+
+## TMDb
+
+[TMDb](https://www.themoviedb.org/) is a public database of films and shows. lazymkv sends requests to
+`api.themoviedb.org`, each with your own TMDb token, so TMDb can tell that they come from your account. They hold one of
+these:
+
+- **The disc's name,** as the disc itself gives it, tidied up for a search. A disc somebody made at home has a name too:
+  if its label is "Anna's birthday", that is what is searched for. This is done even when TheDiscDB knows the disc, and
+  sometimes in two forms. A name that says nothing, such as `DVD_VIDEO`, is not sent. When TheDiscDB knows the disc but
+  not its TMDb number, the title from TheDiscDB is searched for as well.
+- **The disc's volume label,** when you open a review, the disc's own name found nothing and the label says something
+  else. It is searched for again each time you open that review.
+- **The words you type** when you search for a film or a show in a review.
+- **The number of a film or show, and season numbers,** to fetch its title, year, original language, running time
+  and episodes.
+- **Nothing but the token,** when the self-test checks that the token works.
+
+**Why:** the title and year are what the file is named after, the running time shows whether lazymkv picked the right
+title, and the original language decides which audio is kept.
+
+**When:** for each new job, and again every hour while an answer is missing; when you search for, look at or choose a
+film or a show in a review; when you approve a job or file it again; when you run the self-test; and when a saved answer
+is more than six months old and is needed again.
+
+**Turning it off:** run `lazymkvctl secret unset tmdb_token`. Without a token lazymkv asks TMDb nothing. It still rips
+a new disc and gives it back, but the job then waits, or is held for you, and is not filed until you set a token again.
+
+## Your webhook
+
+If you give lazymkv a webhook address, such as Home Assistant's, it sends a short message there when something happens
+to a disc: ripped, already ripped, filed, held for you, waiting, going on again, failed, or not ejected. This is a
+complete example (the film is made up):
+
+```json
+{
+  "event": "filed",
+  "job_id": "3f9a61c20b7d4e58a1c6d2e9f0b47a13-1",
+  "fingerprint": "3F9A61C20B7D4E58A1C6D2E9F0B47A13",
+  "title": "Film",
+  "drive": "D:",
+  "message": "filed at \\\\nas\\media\\Movies\\Film (2019) {tmdb-12345}\\Film (2019) {tmdb-12345} - 2160p.mkv",
+  "time": 1767225600
+}
+```
+
+As the example shows, **the message can hold a full path,** with the name of your server and your folders. For a show it
+names the show, the season, the episodes and the show's folder. A message about a problem can hold a path too, or a line
+that a tool printed, or the web address of a search with the disc's name in it. Some messages have one more field, with
+the reason.
+
+**Why:** so that you hear about a disc without looking at the PC.
+
+**When:** at each such event. A message that does not arrive is tried three times. The self-test only checks that the
+address accepts a connection; it sends no message.
+
+**Turning it off:** set no webhook, or remove it with `lazymkvctl secret unset ha_webhook_url` and
+`lazymkvctl secret unset webhook_url`. If you use one, prefer an address on your own network or one that starts with
+`https://`. What the other side does next, such as passing the message on to your phone, is up to that service.
+
+## Your own storage
+
+lazymkv writes to the folders you name in its settings. If one of them is on a network share, the files go to that
+machine, together with the user name and password you gave for the share when it asks for them. Nothing goes to a
+storage service that you did not choose.
+
+What goes there:
+
+- **`staging_root`:** the rips and whole-disc copies in progress, with the subtitle tracks, pictures of the subtitles
+  and the text read from them. They stay until the rip is deleted.
+- **`movies_root` and `tv_root`:** the finished films and episodes.
+- **`tuning_root`,** with `keep_tuning_evidence` on: small copies of each audio track, the subtitle tracks, pictures of
+  the subtitles, the text read from them, and a copy of nearly all that lazymkv keeps about the job, such as its logs,
+  MakeMKV's logs, the disc's file list, the websites' answers and your review answers. The setting is on unless you turn
+  it off; the [README's settings](../README.md#getting-started) turn it off. That folder is for you alone, and lazymkv
+  sends it nowhere else.
+
+The self-test also writes a small file in each of these folders and deletes it again. Apart from the tuning copy, the
+settings, logs and job records of lazymkv stay on this PC, in `C:\ProgramData\lazymkv`.
+
+## MakeMKV
+
+[MakeMKV](https://www.makemkv.com/) is a separate program that you install yourself, and it uses the internet on its
+own. In runs we recorded, it fetched files it needs to read discs, and it said when a new version was out. What it
+sends when it does so is for its maker to say; lazymkv does not see it. lazymkv hands MakeMKV a drive or a folder, the
+paths it should write to and a few options.
+
+**Turning it off:** MakeMKV has its own setting. Its [forum](https://forum.makemkv.com/forum/viewtopic.php?p=159584)
+names it as Preferences, General, "Enable Internet access". lazymkv does not change that setting. In our one test with
+MakeMKV cut off from the internet, a 4K disc it had never seen was still scanned; another disc may need a key that
+MakeMKV has to fetch.
+
+## Agent mode
+
+[Agent mode](../README.md#agent-mode-read-the-discs-own-menu) lets an AI agent program of your own look at a disc's
+menu. It is off until you name a program in `menu_agent_command`, and it cannot be used with today's release zip alone,
+because the part that plays a menu is not in it yet.
+
+When it is on, lazymkv itself still sends nothing for it. It starts your program and gives it:
+
+- written instructions, which are the same for every disc;
+- a work folder with a list of what to check and, at times, pictures of the menu; its path holds your Windows user name
+  and the job's ID, which contains the disc's fingerprint;
+- a command that plays the disc's menu and returns **pictures of the menu and lines from the menu player's log**;
+- Windows' usual variables, such as your user name, your PC's name and the paths of your folders;
+- the variables you listed by name in `menu_agent_env`, such as a key your program needs.
+
+**Your program then sends what it likes to its maker's service.** lazymkv neither sees nor limits that. The program
+also runs with your own rights, so it could read any file you can read; how you set it up is the only limit. It uses
+the sign-in it already has. A subscription plan works, and is generally much cheaper than paying by use if you rip many
+discs. Read [Before you turn it on](menu-agent/agent-harness.md#before-you-turn-it-on) first.
+
+**Turning it off:** set `"menu_agent_command": []`.
+
+## What stays with you
+
+- **Subtitle text.** lazymkv reads subtitles on your PC, with text recognition that is part of the program. The text is
+  in no request, and lazymkv puts it in no message. It is kept with the rip in your `staging_root` folder until the rip
+  is deleted, and in your `tuning_root` folder if you keep tuning evidence. If such a folder is on a network share, the
+  text is on that share.
+- **Video and audio.** They go only to the folders you named. Small working copies of the audio are made in lazymkv's
+  own folder on this PC and then deleted.
+- **What is in your library.** No request and no message holds a list of your films. Before it files a film, lazymkv
+  looks into that one film's folder. If a file is already there, the message to your webhook says that the path is
+  taken.
+- **File paths.** Neither website is ever sent one. Your webhook can be, as shown above.
+- **Your MakeMKV key.** lazymkv reads it for one purpose: to remove it from the MakeMKV logs that it keeps.
+- **Your token, webhook addresses and share passwords.** They are kept in Windows Credential Manager. The token goes
+  only to TMDb, a webhook address is used only to reach that webhook, and a password goes only to its share.
+
+lazymkv downloads no program, no update and no model while it runs, and it does not look for a new version of itself.
+Everything it needs is in the release zip, apart from MakeMKV, Java, and the two things agent mode needs: the menu
+player and your agent program.
+
+## If you build lazymkv yourself
+
+Building is different from running. Rust's tools download the compiler and the libraries that lazymkv uses, and the
+build downloads two text recognition models from their project's storage, unless you give it copies. The workflow that
+makes the release zip runs on GitHub's machines and also downloads FFmpeg, zlib and MKVToolNix from their own sites.
+None of this knows anything about your discs. The tests ask no website anything, apart from a few that are marked to be
+run by hand.
+
+The developers' tool `lazymkv-dev`, and `lazymkvctl` when you point it at a recording folder, can ask TMDb again for an
+answer that is older than six months. They do so only with a token that you put in the variable `TMDB_TOKEN`.
+
+## Planned
+
+- **A check for a new version,** which you can turn off and which installs nothing. This page will describe it.
+- **A problem report:** a command that writes a file about one job, for you to read and to attach to a bug report
+  yourself. lazymkv will send it nowhere.

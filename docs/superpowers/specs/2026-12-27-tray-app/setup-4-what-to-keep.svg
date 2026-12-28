@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 1096" role="img" xml:space="preserve"><title>Set-up step 4: what to keep</title>
+<defs><filter id="glow" x="-20%" y="-60%" width="140%" height="220%"><feGaussianBlur stdDeviation="8"/></filter></defs>
+<rect x="0" y="0" width="1280" height="1096" rx="0" fill="#0e0b12"/>
+<text x="32" y="53.1" font-family="'Tilt Neon', 'Trebuchet MS', sans-serif" font-size="38" font-weight="400" textLength="136" lengthAdjust="spacingAndGlyphs" fill="#ff5a78" filter="url(#glow)" opacity=".8" aria-hidden="true">lazymkv</text>
+<text x="32" y="53.1" font-family="'Tilt Neon', 'Trebuchet MS', sans-serif" font-size="38" font-weight="400" textLength="136" lengthAdjust="spacingAndGlyphs" fill="#ff5a78">lazymkv</text>
+<text x="206" y="45.2" font-family="Barlow, 'Segoe UI', sans-serif" font-size="19" font-weight="600" textLength="54.9" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">Status</text>
+<line x1="288.9" x2="357.8" y1="62" y2="62" stroke="#ff5a78" stroke-width="4"/>
+<text x="294.9" y="45.2" font-family="Barlow, 'Segoe UI', sans-serif" font-size="19" font-weight="600" textLength="56.9" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Set-up</text>
+<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" x="1047.7" y="29" color="#3be3d0"><path d="M4 12.5l5.2 5.2L20 7"/></svg>
+<text x="1077.7" y="47" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="600" textLength="64.6" lengthAdjust="spacingAndGlyphs" fill="#3be3d0">Running</text>
+<rect x="1175.3" y="19" width="71.7" height="42" rx="7" fill="#0e0b12"/>
+<rect x="1175.3" y="19" width="71.7" height="42" rx="7" fill="none" stroke="#8a7f9c" stroke-width="2"/>
+<text x="1194.3" y="47" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="600" textLength="33.7" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Help</text>
+<rect x="33" y="93" width="38" height="38" rx="5" fill="none" stroke="#3be3d0" stroke-width="2"/>
+<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" x="41" y="101" color="#3be3d0"><path d="M4 12.5l5.2 5.2L20 7"/></svg>
+<text x="86" y="109.4" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="74.8" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">MakeMKV</text>
+<text x="86" y="128.9" font-family="Barlow, 'Segoe UI', sans-serif" font-size="15" font-weight="400" textLength="33.4" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">Done</text>
+<rect x="33" y="151" width="38" height="38" rx="5" fill="none" stroke="#3be3d0" stroke-width="2"/>
+<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" x="41" y="159" color="#3be3d0"><path d="M4 12.5l5.2 5.2L20 7"/></svg>
+<text x="86" y="167.4" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="58" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Folders</text>
+<text x="86" y="186.9" font-family="Barlow, 'Segoe UI', sans-serif" font-size="15" font-weight="400" textLength="33.4" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">Done</text>
+<rect x="33" y="209" width="38" height="38" rx="5" fill="none" stroke="#3be3d0" stroke-width="2"/>
+<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" x="41" y="217" color="#3be3d0"><path d="M4 12.5l5.2 5.2L20 7"/></svg>
+<text x="86" y="225.4" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="100.4" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Movie names</text>
+<text x="86" y="244.9" font-family="Barlow, 'Segoe UI', sans-serif" font-size="15" font-weight="400" textLength="33.4" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">Done</text>
+<rect x="32" y="266" width="40" height="40" rx="6" fill="#ffc53d"/>
+<text x="46.1" y="295.6" font-family="Anton, Impact, 'Arial Narrow', sans-serif" font-size="24" font-weight="700" textLength="11.9" lengthAdjust="spacingAndGlyphs" fill="#15101c">4</text>
+<text x="86" y="283.4" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="104.4" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">What to keep</text>
+<text x="86" y="302.9" font-family="Barlow, 'Segoe UI', sans-serif" font-size="15" font-weight="400" textLength="28.8" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">Now</text>
+<rect x="33" y="325" width="38" height="38" rx="5" fill="none" stroke="#8a7f9c" stroke-width="2"/>
+<text x="46.6" y="353" font-family="Anton, Impact, 'Arial Narrow', sans-serif" font-size="22" font-weight="400" textLength="10.9" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">5</text>
+<text x="86" y="341.4" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="76.3" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">Messages</text>
+<text x="86" y="360.9" font-family="Barlow, 'Segoe UI', sans-serif" font-size="15" font-weight="400" textLength="107.8" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">You can skip this</text>
+<rect x="33" y="383" width="38" height="38" rx="5" fill="none" stroke="#8a7f9c" stroke-width="2"/>
+<text x="46.6" y="411" font-family="Anton, Impact, 'Arial Narrow', sans-serif" font-size="22" font-weight="400" textLength="10.9" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">6</text>
+<text x="86" y="408.8" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="85.1" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">Last check</text>
+<rect x="304.4" y="92" width="941.6" height="146.5" rx="12" fill="none" stroke="#ff5a78" stroke-opacity="0.45" stroke-width="12" filter="url(#glow)"/>
+<rect x="304.4" y="92" width="941.6" height="146.5" rx="12" fill="none" stroke="#ff5a78" stroke-width="4"/>
+<rect x="312.4" y="100" width="925.6" height="130.5" rx="6" fill="#fff3d6"/>
+<line x1="338.4" x2="1212" y1="148.6" y2="148.6" stroke="#cdbe9c" stroke-width="2"/>
+<text x="338.4" y="135" font-family="Anton, Impact, 'Arial Narrow', sans-serif" font-size="23" font-weight="400" textLength="103.3" lengthAdjust="spacingAndGlyphs" fill="#b3122e">STEP 4 OF 6</text>
+<text x="338.4" y="206.6" font-family="Anton, Impact, 'Arial Narrow', sans-serif" font-size="46" font-weight="400" textLength="527.9" lengthAdjust="spacingAndGlyphs" fill="#15101c">WHAT SHOULD LAZYMKV KEEP?</text>
+<text x="302.4" y="283.5" font-family="Barlow, 'Segoe UI', sans-serif" font-size="19" font-weight="400" textLength="381.2" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Choose one. You can change your answer later.</text>
+<rect x="303.9" y="305.5" width="460.8" height="160" rx="10.5" fill="#1a1522"/>
+<rect x="303.9" y="305.5" width="460.8" height="160" rx="10.5" fill="none" stroke="#8a7f9c" stroke-width="3"/>
+<rect x="330.9" y="331.5" width="25" height="25" rx="12.5" fill="none" stroke="#c9bfd6" stroke-width="3"/>
+<text x="375.4" y="352" font-family="Barlow, 'Segoe UI', sans-serif" font-size="23" font-weight="700" textLength="165.2" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Keep everything</text>
+<text x="375.4" y="383.8" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="333.4" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Every sound track and every subtitle on the</text>
+<text x="375.4" y="409.9" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="360.1" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">disc. The files are larger. Up to three questions</text>
+<text x="375.4" y="436" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="50.3" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">follow.</text>
+<rect x="785.7" y="305.5" width="460.8" height="160" rx="10.5" fill="#1a1522"/>
+<rect x="785.7" y="305.5" width="460.8" height="160" rx="10.5" fill="none" stroke="#8a7f9c" stroke-width="3"/>
+<rect x="812.7" y="331.5" width="25" height="25" rx="12.5" fill="none" stroke="#c9bfd6" stroke-width="3"/>
+<text x="857.2" y="352" font-family="Barlow, 'Segoe UI', sans-serif" font-size="23" font-weight="700" textLength="149.7" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Let me choose</text>
+<text x="857.2" y="383.8" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="347.3" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">A few short questions, such as the languages</text>
+<text x="857.2" y="409.9" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="301.9" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">you want to hear and read. The files are</text>
+<text x="857.2" y="436" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="61.6" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">smaller.</text>
+<rect x="303.4" y="490.1" width="943.6" height="61.5" rx="7" fill="#08060b"/>
+<rect x="303.4" y="490.1" width="943.6" height="61.5" rx="7" fill="none" stroke="#8a7f9c" stroke-width="2"/>
+<text x="326.4" y="528.1" font-family="Barlow, 'Segoe UI', sans-serif" font-size="19" font-weight="700" textLength="110.3" lengthAdjust="spacingAndGlyphs" fill="#ffc53d">Your answer:</text>
+<text x="440.5" y="528.1" font-family="Barlow, 'Segoe UI', sans-serif" font-size="19" font-weight="400" textLength="492.7" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">nothing chosen yet. lazymkv copies no disc until you choose.</text>
+<rect x="303.4" y="575.6" width="89.9" height="46" rx="7" fill="#0e0b12"/>
+<rect x="303.4" y="575.6" width="89.9" height="46" rx="7" fill="none" stroke="#3be3d0" stroke-width="2"/>
+<text x="328.4" y="605.6" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="39.9" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Back</text>
+<rect x="1159.1" y="575.6" width="87.9" height="46" rx="7" fill="#ffc53d"/>
+<rect x="1159.1" y="575.6" width="87.9" height="46" rx="7" fill="none" stroke="#ffc53d" stroke-width="2"/>
+<text x="1184.1" y="605.6" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="37.9" lengthAdjust="spacingAndGlyphs" fill="#15101c">Next</text>
+<rect x="0" y="984" width="1280" height="112" fill="#150d26" opacity="1"/>
+<svg aria-hidden="true" width="1280" height="112" x="0" y="984" color="#f7f1e6"><defs><pattern id="carpet" width="420" height="112" patternUnits="userSpaceOnUse">
+<path d="M10 40c9-24 22-24 30 0s21 24 30 0" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#3BE3D0"/>
+<path d="M104 18l28 8-21 20Z" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FFC53D"/>
+<path d="M160 44l13-15 13 15 13-15 13 15" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FF5A78"/>
+<path d="M250 14c24-8 36 10 20 21s-6 27 17 22" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#9A7BFF"/>
+<circle cx="326" cy="28" r="12" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#3BE3D0"/>
+<path d="M372 16l17 17M389 16l-17 17" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FF5A78"/>
+<path d="M22 88l32-11" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FFC53D"/>
+<circle cx="84" cy="82" r="9" fill="#9A7BFF"/>
+<path d="M116 86c9-20 21-20 29 0s20 20 29 0" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#3BE3D0"/>
+<path d="M206 72l26 12-24 14Z" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FF5A78"/>
+<path d="M262 96l12-15 12 15 12-15 12 15" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FFC53D"/>
+<circle cx="342" cy="82" r="11" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#9A7BFF"/>
+<path d="M378 74l24 20" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#3BE3D0"/>
+<circle cx="88" cy="52" r="5" fill="#FF5A78"/><circle cx="146" cy="60" r="4" fill="#3BE3D0"/><circle cx="190" cy="14" r="4" fill="#FFC53D"/><circle cx="232" cy="52" r="6" fill="#FFC53D"/><circle cx="302" cy="62" r="4" fill="#3BE3D0"/><circle cx="356" cy="50" r="5" fill="#FFC53D"/><circle cx="404" cy="54" r="5" fill="#9A7BFF"/>
+</pattern></defs><rect width="100%" height="112" fill="url(#carpet)"/></svg>
+</svg>

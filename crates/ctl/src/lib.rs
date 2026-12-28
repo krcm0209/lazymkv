@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 mod engine_cmds;
 pub mod licenses;
+pub mod menu_remove;
 pub mod models;
 mod review_cmd;
 mod share_login;
@@ -37,9 +38,9 @@ pub struct Env<'a> {
 /// The commands lazymkvctl runs itself through lazymkv-dev's dispatcher (design part 9.5, P23). Def: T27. Use: T27, T28.
 pub const LOCAL_COMMANDS: [&str; 3] = ["plan", "decide", "retune"];
 
-/// The commands lazymkvctl runs itself with what it carries (design parts 9.6, 11.4; ARCH-17; OR-3): no engine and no
-/// lazymkv-dev. Def: T5-23; OR-3. Use: T5-23, T5-26, OR-3.
-pub const OWN_COMMANDS: [&str; 3] = ["licenses", "export-models", "share-login"];
+/// The commands lazymkvctl runs itself with what it carries (design parts 9.6, 11.4; ARCH-17; OR-3; MR3-R22): no
+/// engine and no lazymkv-dev. Def: T5-23; OR-3. Use: T5-23, T5-26, OR-3.
+pub const OWN_COMMANDS: [&str; 4] = ["licenses", "export-models", "share-login", "menu-remove"];
 
 /// The message of exit 4 when this build has no engine transport (design part 4.2, S38). Def: T27. Use: T27, T28.
 pub const NO_TRANSPORT: &str = "lazymkvctl: no engine transport exists in this build";
@@ -79,6 +80,7 @@ commands run here (design parts 9.5, 9.6):
   licenses [--models]
   export-models DIR
   share-login SHARE
+  menu-remove      remove agent mode's container profile and its work folder (run without administrator rights)
 ";
 
 /// Writes `lazymkvctl --help`'s words: USAGE, then one indented line per `ENGINE_COMMANDS` synopsis (PF-33).
@@ -90,15 +92,16 @@ fn write_usage(w: &mut dyn Write) {
     }
 }
 
-/// lazymkvctl's entry with no vault: `run_with_vault(argv, env, None)`, so `share-login` exits 4 with NO_VAULT.
-/// Def: T27. Use: T27, T28.
+/// lazymkvctl's entry with nothing of the machine's: `run_with(argv, env, None, None)`, so `share-login` exits 4 with
+/// NO_VAULT and `menu-remove` exits 4 as off Windows. Def: T27. Use: T27, T28.
 pub fn run(argv: &[String], env: Env) -> i32 {
-    run_with_vault(argv, env, None)
+    run_with(argv, env, None, None)
 }
 
 /// lazymkvctl's entry: `argv` excludes the program name; returns the exit code of design part 9.6. `vault` is where
-/// `share-login` stores a share's login (OR-3); None when the build has none. Def: T27; OR-3. Use: T27, T28, OR-3.
-pub fn run_with_vault(argv: &[String], env: Env, vault: Option<Vault>) -> i32 {
+/// `share-login` stores a share's login (OR-3); None when the build has none. `removal` is what `menu-remove` needs
+/// from the machine (MR3-R22); None off Windows. Def: T27; OR-3. Use: T27, T28, OR-3.
+pub fn run_with(argv: &[String], env: Env, vault: Option<Vault>, removal: Option<menu_remove::Removal>) -> i32 {
     let Some(name) = argv.first() else {
         write_usage(env.err);
         return 2;
@@ -109,6 +112,9 @@ pub fn run_with_vault(argv: &[String], env: Env, vault: Option<Vault>) -> i32 {
     }
     if name == "share-login" {
         return share_login::run(argv, env, vault);
+    }
+    if name == "menu-remove" {
+        return menu_remove::run(argv, env, removal);
     }
     if OWN_COMMANDS.contains(&name.as_str()) {
         return own(argv, env);

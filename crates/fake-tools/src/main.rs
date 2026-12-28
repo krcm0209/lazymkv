@@ -2,11 +2,18 @@ mod scenario;
 
 use scenario::{parse_timing, schedule, select, Create, Scenario, Stream};
 use std::collections::BTreeMap;
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 use std::{env, fs, thread};
+
+/// The least size of the counter file, filled up with spaces, which JSON allows at its end; the fullest scenario's
+/// counts take about half of it. A later run then writes as many bytes as the file holds. Without it the file grew by
+/// a byte when a count went from 9 to 10, and a read at that moment on Windows got the new counts cut at the old size,
+/// `{"0":10` (CI, 2026-12-28).
+const COUNTER_BYTES: usize = 256;
 
 /// The lines of a file in the scenario folder, each with its newline, or none when the response names no file.
 fn read_lines(dir: &Path, file: &Option<String>) -> Result<Vec<Vec<u8>>, String> {
@@ -65,9 +72,20 @@ fn run() -> Result<i32, String> {
     let scenario: Scenario = serde_json::from_str(&scenario_text)
         .map_err(|error| format!("{}: {error}", scenario_path.display()))?;
 
-    // The counter file says how many runs each group of matching responses has had.
+    // The counter file says how many runs each group of matching responses has had. A run killed between making the
+    // file and writing it leaves it empty, and has counted nothing. One run at a time reads and writes it, under a lock
+    // on a file of its own, because on Windows a lock on the counter would keep a test from reading it.
     let calls_path = dir.join(format!("{tool}.calls.json"));
+    let lock_path = dir.join(format!("{tool}.calls.lock"));
+    let one_at_a_time = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .and_then(|file| file.lock().map(|()| file))
+        .map_err(|error| format!("{}: {error}", lock_path.display()))?;
     let mut calls: BTreeMap<String, u64> = match fs::read(&calls_path) {
+        Ok(bytes) if bytes.is_empty() => BTreeMap::new(),
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map_err(|error| format!("{}: {error}", calls_path.display()))?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
@@ -77,8 +95,18 @@ fn run() -> Result<i32, String> {
     let args: Vec<String> = env::args().skip(1).collect();
     let response = select(&scenario, &args, &mut calls)
         .ok_or_else(|| format!("{tool}: no response matches {args:?}"))?;
-    let counted = serde_json::to_vec(&calls).map_err(|error| error.to_string())?;
-    fs::write(&calls_path, counted).map_err(|error| format!("{}: {error}", calls_path.display()))?;
+    let mut counted = serde_json::to_vec(&calls).map_err(|error| error.to_string())?;
+    counted.resize(counted.len().max(COUNTER_BYTES), b' ');
+    // Written over the old counts in one call, never emptied first: a run killed here must not leave the next run a
+    // counter it cannot read. The counts only grow, so no old byte is left behind the new ones.
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&calls_path)
+        .and_then(|mut file| file.write_all(&counted))
+        .map_err(|error| format!("{}: {error}", calls_path.display()))?;
+    drop(one_at_a_time);
 
     if response.stop_after_line.is_some() && response.hang_after_line.is_some() {
         return Err("a response may not have both stop_after_line and hang_after_line".to_string());

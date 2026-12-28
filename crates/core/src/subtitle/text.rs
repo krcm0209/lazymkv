@@ -1463,6 +1463,10 @@ pub struct Decision {
     pub note: Option<String>,
 }
 
+/// The note of a track that `decide` drops for its words. The other notes of a "drop" say that the track is not English
+/// or that it is a partial one, so this one alone names a commentary (`tracks::subtitle`).
+pub const COMMENTARY_NOTE: &str = "commentary or trivia: other words and other timing";
+
 /// out[n] = {'role': role, 'review': review, 'note': note} (a later put replaces an earlier one). Py: decide's put.
 fn put(out: &mut BTreeMap<i64, Decision>, n: i64, role: Role, review: bool, note: Option<&str>) {
     out.insert(n, Decision { role, review: review.then(|| AMBIGUOUS.to_string()), note: note.map(str::to_string) });
@@ -1692,7 +1696,7 @@ pub fn decide(tracks: &[Track], orig_lang: Option<&str>, rule: &Rule) -> BTreeMa
                     && m.lang == "en"
                     && orig_lang == Some("en")
                 {
-                    put(&mut out, tn, Role::Drop, false, Some("commentary or trivia: other words and other timing"));
+                    put(&mut out, tn, Role::Drop, false, Some(COMMENTARY_NOTE));
                 } else {
                     let mut why = "outside the dialogue group".to_string();
                     if orig_lang != Some("en") {

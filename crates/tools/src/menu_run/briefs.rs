@@ -253,6 +253,7 @@ mod tests {
                 pg_lang: "zzz".to_string(),
             },
             maxsec: SESSION_SECONDS,
+            places: None,
         }
     }
 

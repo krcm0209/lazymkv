@@ -129,8 +129,9 @@ pub const MUTEX_NAME: &str = r"Global\lazymkv-engine";
 /// `HKCU\Environment` and `Volatile Environment` shape (`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP` and
 /// PATH's user part), so a non-elevated process of the owner can still choose where an elevated child that follows
 /// one of them reads or writes; building the values from HKLM and the token is left for later, the deferred item V1
-/// extends in docs/phase2/engine.md (the round's final review (W1)). Def: PR #14 review round 1 (V1). Use: PR #14
-/// review round 1 (V1).
+/// extends in docs/phase2/engine.md (the round's final review (W1)). `SystemRoot` and `windir` alone are right already:
+/// the engine takes them from Windows as it starts (`win::set_windows_folder_variables`). Def: PR #14 review round 1
+/// (V1). Use: PR #14 review round 1 (V1).
 pub const CHILD_ENV_NAMES: [&str; 31] = [
     "SystemRoot",
     "windir",

@@ -66,7 +66,7 @@ use crate::ipc_server::{
     ProgressGate, CLIENT_DRAIN,
     NO_CLIENT, SEARCH_NEEDS_A_NAME, STOPPING, UI_QUIT_REFUSED,
 };
-use crate::menu_map::AgentSeam;
+use crate::menu_map::{set_access_at_start, AgentSeam};
 use crate::notify::{self, spawn_notifier, NotifySink, NOTIFY_DRAIN_S};
 use crate::relay::{
     child_words, command_answer, command_job, not_started, spawn_command_refetch, spawn_relay, spawn_retune_refetch,
@@ -78,12 +78,13 @@ use crate::restart::{holds_slot, plan_restart, reads_drive, rebuild_book};
 use crate::review_build::{spawn_review, Built, ReviewJob};
 use crate::review_store::{self, label_entries, LabelEntry, Reviewed};
 use crate::room::{deleted_early, Ask, EngineDesk, RoomDesk, RoomEnd, RoomGrant};
+use crate::score::{spawn_score, HeldJob};
 use crate::selftest::{
     first_selftest, not_checked, CheckEnv, JudgedTools, MakeMkv, MakeMkvState, RecheckJob, RoomLog,
 };
 use crate::space::{rebuild_promises, released_steps, volume_of, Promises, PromisedStep};
 use crate::staged;
-use crate::steps::{spawn_round, staged_keys, RealSteps};
+use crate::steps::{spawn_round, staged_keys, RealSteps, RoundWait};
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::PersistFaults;
 use crate::store::{console_mirror, MirrorDrain, Persisted, Store, CONSOLE_DRAIN, CONSOLE_QUEUE};
@@ -106,8 +107,8 @@ const REFEED_MINUTES: u32 = 1;
 const WEBHOOK_VALUE_SHAPE: &str = "the value must be an http or https URL with a host";
 
 /// The most review workers that run at a time (T35-R28): `review`, `identity_search`, `discard_preview`, a
-/// `refinalise`'s check of the rip and an approval's fetch of its identity's record. Another such request is refused
-/// with sentence 4 while that many still run. Def: T35-15. Use: T35-15.
+/// `refinalise`'s check of the rip and an approval's fetch of its identity's record. A `score`'s worker is counted with
+/// them (LF-T8). Another such request is refused with sentence 4 while that many still run. Def: T35-15. Use: T35-15.
 pub(crate) const REVIEW_WORKERS_MOST: usize = 8;
 
 /// The actions whose step returns no event, so their result writes no `returned no event` line (design part 5.2, PF-6:
@@ -128,6 +129,9 @@ pub(crate) const KILLED_HOLDER: &str = "the killed MakeMKV step";
 /// The start of the message of a step, recording or eject that panicked (R22.11): the owner writes an engine.log line
 /// naming the job for every result whose message holds it. Def: T22. Use: T22.
 pub(crate) const PANICKED: &str = "the step panicked: ";
+
+/// Before the text of a panic in the thread that opens the menu runtime's folder to the container (MR3-R10).
+const ENTRY_PANICKED: &str = "agent mode: opening the menu runtime's folder to the container panicked: ";
 
 /// The text a caught panic carries: its `&str` or `String` payload, else a fixed sentence (R22.11). Def: T22. Use: T22.
 pub(crate) fn panic_text(payload: &(dyn Any + Send)) -> String {
@@ -225,11 +229,13 @@ pub(crate) struct TestHooks {
     /// The replacing rename File makes over the job's own file at a title's final path; None renames with
     /// `rename_replacing` (ruling T33-R5). Def: T33-10.
     pub(crate) file_replace: Option<RenameFn>,
+    /// Called by RunScan with the end of the lookup round it started, before it goes on; None starts the round beside
+    /// the scan (`RealSteps::with_round_wait`, Ruling R29.c2c). Def: R29.c2c.
+    pub(crate) round_wait: Option<RoundWait>,
     /// Sent the job's id once at the end of each refresh of its tuning recordings, whatever its end (design part 7.5).
     /// Def: T5-20. Use: T5-20.
     pub(crate) refresh_done: Option<Sender<String>>,
-    /// The seam MakeMenuMap uses in place of the native one (`RealSteps::with_agent_seam`). Def: the engine step's
-    /// task 7.
+    /// The seam MakeMenuMap and the start use in place of `AgentSeam::native`. Def: the engine step's task 7.
     pub(crate) agent_seam: Option<AgentSeam>,
 }
 
@@ -308,6 +314,9 @@ pub(crate) enum Msg {
     /// `fetched` is the record the worker fetched for `job`'s sheet, kept in memory for the approval that follows
     /// (T43-R14). Def: P3-T9. Use: P3-T13, P3-T14, P3-T16. Changed: phase 4 pull request 3, Task 7.
     ReviewBuilt { client: u64, id: Option<u64>, job: String, answer: Result<Value, String>, fetched: Option<Fetched> },
+    /// A `score` worker ended (LF-R21): the answer to the request `id` of `client`, the counts or why there are none.
+    /// Def: LF-T8. Use: `Owner::score`.
+    Scored { client: u64, id: Option<u64>, answer: Result<Value, String> },
     /// A `discard_preview` worker ended (phase 3 design, part 6.8; ruling T32-R7): the answer to the request `id` of
     /// `client`, `{"bytes": n, "files": n}` or `{"unknown": "<reason>"}`. Def: P3-T10. Use: P3-T15, P3-T16.
     DiscardPreviewed { client: u64, id: Option<u64>, answer: Value },
@@ -364,9 +373,10 @@ pub fn start(config: EngineConfig, services: Services) -> io::Result<EngineHandl
 /// line `engine started (lazymkv <version>)` and deletes `<data>\work\`, runs the MakeMKV check to its end (design
 /// part 3.7, S79, PF-28) and then the restart sequence (design part 5.10, Ruling S70; `Owner::load`) before it
 /// returns, so a restart's EngineRestart lines are persisted by then (design part 3.5); the IPC server's serve thread
-/// starts last (Task 26). With
-/// `services.steps` None it runs the real runner, `RealSteps` (Task 23), over the owner's Outbox, the space promises,
-/// the last scan's Java use and the MakeMKV state, which the owner keeps for the self-test. Def: T22. Use: T22.
+/// starts last (Task 26). With agent mode on, a thread of its own opens the release's menu runtime to the container
+/// (MR3-R10). With `services.steps` None it runs the real runner, `RealSteps` (Task 23), over the owner's Outbox, the
+/// space promises, the last scan's Java use and the MakeMKV state, which the owner keeps for the self-test. Def: T22.
+/// Use: T22.
 pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: TestHooks) -> io::Result<EngineHandle> {
     let Services { platform, http, notify, timers, steps } = services;
     let clock = Arc::clone(&platform.host);
@@ -391,7 +401,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
     let (copy_done, copy_with) = (hooks.copy_done, hooks.copy_with);
     let refresh_done = hooks.refresh_done;
     let (file_rename, file_replace) = (hooks.file_rename, hooks.file_replace);
-    let agent_seam = hooks.agent_seam;
+    let round_wait = hooks.round_wait;
     store.log(&format!("engine started (lazymkv {})", env!("CARGO_PKG_VERSION")));
     remove_work_folder(&store, &config.data);
     let outbox = Outbox::default();
@@ -409,6 +419,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         Some(id) => room_store.job_log(id, &line),
         None => room_store.log(&line),
     });
+    let agent = hooks.agent_seam.unwrap_or_else(|| AgentSeam::native(&config));
     let env = CheckEnv {
         data: config.data.clone(),
         resources: config.resources.clone(),
@@ -425,24 +436,42 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         judged: Arc::clone(&judged),
         room: Arc::clone(&room),
         room_log,
+        agent: agent.clone(),
     };
+    let settings = store.settings().0;
+    // MR3-R10: on a thread of its own, so the start neither waits for the access entry nor fails with it. A panic is
+    // caught and logged, as an eject's is.
+    let (seam, host, own, log) = (agent.clone(), Arc::clone(&platform.host), settings.clone(), Arc::clone(&store));
+    let access_entry = thread::spawn(move || {
+        let set = || set_access_at_start(&seam, &*host, &own, &mut |line| log.log(line));
+        if let Err(payload) = panic::catch_unwind(AssertUnwindSafe(set)) {
+            log.log(&format!("{ENTRY_PANICKED}{}", panic_text(&*payload)));
+        }
+    });
     // PF-28: the MakeMKV check at start runs to its end before any step runs or any client is accepted (S79).
-    let selftest = first_selftest(env.makemkv_check(&store.settings().0, false));
+    let selftest = first_selftest(env.makemkv_check(&settings, false));
     let steps = steps.unwrap_or_else(|| {
         let (store, outbox, promises) = (Arc::clone(&store), outbox.clone(), Arc::clone(&promises));
         let (http, java_in_use, makemkv) = (Arc::clone(&http), Arc::clone(&java_in_use), Arc::clone(&makemkv));
-        let real =
-            RealSteps::new(&config, &platform, http, store, outbox, promises, java_in_use, makemkv, judged, room);
+        let real = RealSteps::new(
+            &config,
+            &platform,
+            http,
+            store,
+            outbox,
+            promises,
+            java_in_use,
+            makemkv,
+            judged,
+            room,
+            agent,
+        );
         // T35-R12: a rip's struggling drive reaches the owner thread as `Msg::Struggling`.
         let marks = sender.clone();
         let struggling = move |job: &str, generation: u64| {
             let _ = marks.send(Msg::Struggling { job: job.to_string(), generation });
         };
-        let real = real.with_file_rename(file_rename).with_file_replace(file_replace);
-        let real = match agent_seam {
-            Some(seam) => real.with_agent_seam(seam),
-            None => real,
-        };
+        let real = real.with_file_rename(file_rename).with_file_replace(file_replace).with_round_wait(round_wait);
         Arc::new(real.with_struggling(Arc::new(struggling)))
     });
     let Platform { drives, ejector, awake, host, secrets, shares, ipc, .. } = platform;
@@ -512,6 +541,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         drive_stop,
         cleanup_stop,
         cleanup_schedule,
+        access_entry,
         notifier_done,
         notify_stop,
         #[cfg(any(test, feature = "testkit"))]
@@ -542,6 +572,8 @@ pub struct EngineHandle {
     cleanup_stop: Option<Sender<()>>,
     /// The cleanup's schedule thread (design part 5.9); None when `EngineConfig.cleanup_minutes` is None.
     cleanup_schedule: Option<JoinHandle<()>>,
+    /// The thread that opens the release's menu runtime to the container (MR3-R10), which ends by itself.
+    access_entry: JoinHandle<()>,
     /// Closes when the notifier thread has delivered its last notification and ended.
     notifier_done: Receiver<()>,
     /// The sink's stop flag, raised first by `stop` so the sink skips its waits (design part 8.6; Ruling T4-R13);
@@ -658,14 +690,16 @@ impl EngineHandle {
     /// for every step, recording, eject, check and cleanup pass it started, closes every client, and the notifier
     /// delivers what was raised, waited for at most `NOTIFY_DRAIN_S` (spec 12: a restart loses a notification still
     /// being retried). Last, `stop` waits at most `CLIENT_DRAIN` for the closed clients' writers to write what was
-    /// queued, such as `shutdown`'s `ok` (design parts 3.8, 9.4), writes `engine stopped`, then waits at most
+    /// queued, such as `shutdown`'s `ok` (design parts 3.8, 9.4), and without a bound for the thread that opens the
+    /// menu runtime's folder to the container (MR3-R10), since a process that ends while Windows hands the entry on
+    /// would leave files without it that no later look finds; it writes `engine stopped`, then waits at most
     /// CONSOLE_DRAIN for the console mirror (review round 1 of pull request 3, V5). An arrival still waiting for its
-    /// volume is not waited for: it only reads, and its late result goes nowhere. The relay's refetch thread
-    /// is not waited for either (PR #15 review round 1, R1), nor a `review` worker, which only reads (phase 3 design,
-    /// part 6.2). A step, recording or eject that
-    /// panics still reports (R22.11), so stop never waits on one. A notifier still retrying when the drain bound passes
-    /// may append its `was not delivered` lines after `engine stopped`. Err when the serve, drive or owner thread
-    /// panicked.
+    /// volume is not waited for: it only reads, and its late result goes nowhere. The relay's refetch thread is not
+    /// waited for either (PR #15 review round 1, R1), nor a `review` worker, which only reads (phase 3 design, part
+    /// 6.2). A step, recording or eject that panics still reports (R22.11), so stop never waits on one. A panic at that
+    /// access entry is a line of the engine's log, as an eject's is, and no `Err` here. A notifier still retrying when
+    /// the drain bound passes may append its `was not delivered` lines after `engine stopped`. Err when the serve,
+    /// drive or owner thread panicked.
     /// Def: T22, T3-10, PR #14 review round 1 (V5), T4-11, T4-12, P3-T9. Use: T22 to T29, T3-23, T4-11, T4-12.
     pub fn stop(self) -> io::Result<()> {
         let EngineHandle {
@@ -675,6 +709,7 @@ impl EngineHandle {
             drive_stop,
             cleanup_stop,
             cleanup_schedule,
+            access_entry,
             notifier_done,
             notify_stop,
             store,
@@ -700,6 +735,7 @@ impl EngineHandle {
         let owner = owner.join();
         let _ = notifier_done.recv_timeout(Duration::from_secs(NOTIFY_DRAIN_S));
         clients.drain(CLIENT_DRAIN);
+        let _ = access_entry.join();
         store.log("engine stopped");
         if let Some(mirror) = &mirror {
             let _ = mirror.drain(CONSOLE_DRAIN);
@@ -1689,6 +1725,10 @@ struct Owner {
     shown: Arc<Mutex<BTreeMap<String, JobRecord>>>,
     drive_stop: Arc<AtomicBool>,
     jobs: BTreeMap<String, Job>,
+    /// The IDs of the job folders the store refused at the start, which the score counts as gaps (LF-R16). Def: LF-T8.
+    refused: Vec<String>,
+    /// The jobs folder itself could not be read at the start, so no job is known and `score` is refused. Def: LF-T8.
+    jobs_unread: bool,
     drives: BTreeMap<String, Drive>,
     drive_records: DrivesFile,
     /// False when drives.json was refused: the records are then kept in memory only (design part 7.4).
@@ -1783,8 +1823,8 @@ struct Owner {
     /// Sent the job's id at the end of each refresh, for the testkit (`TestHooks::refresh_done`).
     refresh_done: Option<Sender<String>>,
     /// The running `review` workers (phase 3 design, part 6.2), dropped when they end and left running by a stop,
-    /// which does not wait for them: they only read, and a share can stall a read (design part 4.4). Def: P3-T9.
-    /// Use: P3-T13, P3-T14, P3-T16.
+    /// which does not wait for them: they only read, and a share can stall a read (design part 4.4). A `score`'s
+    /// worker is kept here too (LF-T8). Def: P3-T9. Use: P3-T13, P3-T14, P3-T16.
     reviews: Vec<JoinHandle<()>>,
     /// The `refinalise` requests whose rip check runs, by job (ruling T33-R3), each taken by its `Msg::RefileChecked`.
     /// Kept in memory only: a restart loses them, and nothing of them was saved (ruling T33-R15). Def: T33-12.
@@ -1827,6 +1867,8 @@ impl Owner {
         refresh_done: Option<Sender<String>>,
     ) -> Owner {
         let mut jobs = BTreeMap::new();
+        let mut refused = Vec::new();
+        let mut jobs_unread = false;
         for loaded in store.load_jobs() {
             match loaded {
                 Ok(record) => {
@@ -1857,7 +1899,13 @@ impl Owner {
                     let job = Job { record, settings, generation: 0, disc: None, lookups, edits: Vec::new() };
                     jobs.insert(job.record.id.clone(), job);
                 }
-                Err(error) => store.log(&format!("a job is refused and left alone: {error}")),
+                Err(job) => {
+                    store.log(&format!("a job is refused and left alone: {}", job.reason));
+                    match job.id {
+                        Some(id) => refused.push(id),
+                        None => jobs_unread = true,
+                    }
+                }
             }
         }
         let slots = SlotQueue::new(store.settings().0.file_phase_concurrency as usize);
@@ -1878,6 +1926,8 @@ impl Owner {
             shown,
             drive_stop,
             jobs,
+            refused,
+            jobs_unread,
             drives: BTreeMap::new(),
             drive_records,
             drives_writable,
@@ -2177,6 +2227,7 @@ impl Owner {
             Msg::DiscardPreviewed { client, id, answer } => self.reply(client, id, Ok(answer)),
             Msg::RefileChecked { client, id, job, checked } => self.refile_checked(client, id, &job, checked),
             Msg::IdentitySearched { client, id, answer } => self.reply(client, id, answer),
+            Msg::Scored { client, id, answer } => self.reply(client, id, answer),
             Msg::IdentityFetched { client, id, job, fetched } => self.identity_fetched(client, id, &job, fetched),
             Msg::RoomAsk { for_job, volume, free, ask, reply } => {
                 let _ = reply.send(self.room_for(&for_job, &volume, free, &ask));
@@ -2227,6 +2278,8 @@ impl Owner {
             Msg::DiscardPreviewed { client, id, answer } => self.reply(client, id, Ok(answer)),
             // A search sent before the shutdown began still answers its request, as a review does: it saved nothing.
             Msg::IdentitySearched { client, id, answer } => self.reply(client, id, answer),
+            // So does a score counted before the shutdown began: it changed nothing.
+            Msg::Scored { client, id, answer } => self.reply(client, id, answer),
             // A re-filing checked during a forced shutdown is refused: nothing of it was saved (ruling T33-R3).
             Msg::RefileChecked { client, id, job, .. } => {
                 self.refiles.remove(&job);
@@ -3728,6 +3781,37 @@ impl Owner {
         self.reviews.push(spawn_preview(job_id.to_string(), staging_root, shares, answer));
     }
 
+    /// `score` (PU-7; LF-R20, LF-R21): a settings.json that cannot be read refuses the request with its problem, since
+    /// the defaults would put every disc under other library folders. So does a jobs folder that could not be read at
+    /// the start, since the counts would say nothing was filed. Else the owner gives what it holds of each job
+    /// under the settings now and the refused jobs' IDs, and `spawn_score` reads the job folders on a thread of its
+    /// own, kept in `reviews` with the review workers, which a stop does not wait for. Its answer comes back as
+    /// `Msg::Scored` and goes to `client` only. It changes nothing. Def: LF-T8.
+    fn score(&mut self, client: u64, id: Option<u64>) {
+        let now = match self.store.settings_file() {
+            Ok((now, _)) => now,
+            Err(unreadable) => {
+                let message = "the score cannot be counted: the settings file cannot be read";
+                let line = reply_error(id, message, &[unreadable]);
+                return self.parts.clients.send(client, line);
+            }
+        };
+        if self.jobs_unread {
+            // The reason holds a path, so it stays in engine.log.
+            let message = "the score cannot be counted: the job folders could not be read when the engine started";
+            return self.reply(client, id, Err(message.to_string()));
+        }
+        if let Err(busy) = self.review_room() {
+            return self.reply(client, id, Err(busy));
+        }
+        let jobs = self.jobs.values().map(|job| HeldJob::of(&job.record, &job.settings, &now)).collect();
+        let sender = self.sender.clone();
+        let answer = move |answer| {
+            let _ = sender.send(Msg::Scored { client, id, answer });
+        };
+        self.reviews.push(spawn_score(jobs, self.refused.clone(), Arc::clone(&self.store), answer));
+    }
+
     /// Room for one more review worker (T35-R28): the ended workers are dropped from `reviews` first, then
     /// `REVIEW_WORKERS_MOST` that still run refuse the request with sentence 4. Called before a request that starts a
     /// review worker keeps anything of it, after its own refusals. Def: T35-15. Use: T35-15.
@@ -4187,6 +4271,7 @@ impl Owner {
             Request::DiscardPreview { job } => return self.discard_preview(client, id, &job),
             Request::IdentitySearch { job, query } => return self.identity_search(client, id, &job, query),
             Request::Sessions => self.sessions(),
+            Request::Score => return self.score(client, id),
             Request::SessionAction { id: session, action } => self.session_action(&session, &action),
             Request::UiQuit => Err(UI_QUIT_REFUSED.to_string()),
         };
@@ -5008,9 +5093,11 @@ impl Owner {
     /// for their identity and season with `tmdb` (a record fetched for them) or the record in hand, then named for
     /// every title (`review_doc::naming_every_title`): on a show's sheet, every ripped title they leave out takes the
     /// line the sheet shows; at a hold after the copy, a film's or a show's, every title they leave out is not wanted
-    /// (T36-R9, T44-R19). On a film's sheet held at the gate they are kept as given. Err is `local_doc`'s or `check`'s
-    /// refusal. Def: phase 4 pull request 3, Task 7 (from phase 3 pull request 6, Task 9's `approval`). Changed: phase
-    /// 4 pull request 4, Task 8 (words only).
+    /// (T36-R9, T44-R19). On a film's sheet held at the gate, or filed, they are kept as given, since `check` refuses
+    /// answers that leave out one of its titles. Err is `local_doc`'s or `check`'s refusal. Every request that carries
+    /// title answers is saved through it: an approval (`take_approval`) and a re-filing (`refile_kept`, F1). Def: phase
+    /// 4 pull request 3, Task 7 (from phase 3 pull request 6, Task 9's `approval`). Changed: phase 4 pull request 4,
+    /// Task 8 (words only).
     fn named_answers(&self, job_id: &str, answers: Overrides, tmdb: Option<TmdbRecord>) -> Result<Overrides, String> {
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
         let facts = self.doc_facts(job_id, answered_with(&answers), tmdb).ok_or_else(|| no_job(job_id))?;
@@ -5174,10 +5261,12 @@ impl Owner {
     /// refused gives its refusal (sentence 18, ruling T34-R11); a staging share that did not answer gives
     /// `rip_unchecked`, a rip past its retention `rip_deleted`, a rip deleted early to make room `rip_deleted_early`
     /// (T35-R24) and a title folder with no ripped file `rip_missing`, and nothing is written. With the rip kept, the
-    /// answers, labels, reasons, time and fetched record are kept in `refile_saves`, the job waits for the file-phase
+    /// answers are checked again and named for every title with the record they need (`named_answers`, as an approval's
+    /// are: finding F1 of phase 4's acceptance), whose refusal refuses the request; then they, the labels, the
+    /// reasons, the time and the fetched record are kept in `refile_saves`, the job waits for the file-phase
     /// slot with ReFinalise (`wait_for_slot`) and the answer is `ok`. Nothing is written yet: the grant saves them
     /// (`save_refile`, ruling T33-E19), in the same code path whether the slot is free at once or granted later.
-    /// Def: T33-12. Changed: phase 3 pull request 4, Task 11; T35-4.
+    /// Def: T33-12. Changed: phase 3 pull request 4, Task 11; T35-4; F1.
     fn refile_checked(
         &mut self,
         client: u64,
@@ -5210,6 +5299,9 @@ impl Owner {
             RipState::DeletedEarly { on_unix } => return Err(rip_deleted_early(job_id, on_unix)),
             RipState::Kept => {}
         }
+        // F1: a show's titles that the answers leave out are named as they stand, as `take_approval` names them; the
+        // plan is made again from review.json, which must then name every title.
+        pending.answers = self.named_answers(job_id, pending.answers, fetched.as_ref().map(|held| held.record.clone()))?;
         pending.fetched = fetched;
         let approved_reasons = pending.reasons.clone();
         self.refile_saves.insert(job_id.to_string(), pending);

@@ -40,7 +40,8 @@ Task 0 (the start) and Task 15 (these notes) make no code commit. The commits ar
   made: 3724 passed, 0 failed, 5 ignored.
 - **Task 1, remember carries the earlier answers over.** `decision::remember` takes the remembered file the job's plan
   applied. A dropped audio track that file marked as commentary is stored as commentary again, and a title it ignored
-  is kept. Commit `8ac12e1` "core: remember carries an earlier file's commentary and ignored titles over".
+  is kept. (Since what-to-keep's pull request 2 the same holds for a subtitle.) Commit `8ac12e1` "core: remember
+  carries an earlier file's commentary and ignored titles over".
 - **Task 2, a newer remembered file is refused.** The store refuses to overwrite a remembered file of another major
   format, as the drives file does; the job still files and `job.log` says why. The engine hands `remember` the job's
   own copy of the remembered file. Commit `51b70da` "engine: a newer remembered file is refused, and remember reads the
@@ -325,7 +326,8 @@ or withdraws another, it is marked.
   stay untouched, and so does the dataset of a discarded job whose copy had landed before the discard.
 - **T33-R12 (what is carried over).** `remember` takes the remembered file the job's plan applied (the job folder's
   `remembered.json`). An audio track that file marked as commentary, dropped again and not answered in this job, is
-  stored as commentary, but only where that file's track answers applied (the second-rip rule). A title that file
+  stored as commentary, but only where that file's track answers applied (the second-rip rule); since what-to-keep's
+  pull request 2 the same holds for a subtitle (KP2-R9). A title that file
   ignored is kept as it was, unless the new file already holds that title. With an answer of the job's own for which
   titles to file, nothing is carried for titles. A job copy that cannot be read writes no remembered file and says so
   in `job.log`.

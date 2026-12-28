@@ -301,6 +301,13 @@ pub fn run_round(
         if searched.has_tagged_form() {
             book.states.entry(Lookup::TaggedSearch).or_insert(LookupState::NotAsked);
         }
+    } else {
+        // A search kept from a version that did not read the name as generic (PU-14) is never asked, so it cannot wait.
+        for lookup in [Lookup::Search, Lookup::TaggedSearch] {
+            if book.asks(lookup) {
+                book.states.remove(&lookup);
+            }
+        }
     }
 
     if book.asks(Lookup::Dischash) {
@@ -679,6 +686,23 @@ mod tests {
             assert_eq!(book.states.keys().copied().collect::<Vec<Lookup>>(), [Lookup::Dischash, Lookup::Discid]);
             assert_eq!(book.pending(), (false, false));
         }
+    }
+
+    /// PU-14: an earlier version searched `1917 - Ultra HD Blu-ray™` whole, and this one reads the name as `1917`,
+    /// which has no letter and is never searched. A search still waiting from then is dropped, or the job would wait
+    /// for an answer that no round asks for.
+    #[test]
+    fn a_waiting_search_of_a_name_that_is_now_generic_is_dropped() {
+        let t = RecordedTransport::new();
+        misses(&t);
+        let waiting = LookupState::Pending { reason: PendingReason::Timeout };
+        let mut book = LookupBook::default();
+        book.states.insert(Lookup::Search, waiting.clone());
+        book.states.insert(Lookup::TaggedSearch, waiting);
+        let saved = round(&t, &mut book, &chain(Some(DISC_ID), Some("1917 - Ultra HD Blu-ray™")));
+        assert_eq!(urls(&t), [dischash_url(FP), discid_url(DISC_ID)]);
+        assert_eq!(book.pending(), (false, false));
+        assert_eq!(last_status(&saved), ["dischash 404", "discid 404"]);
     }
 
     #[test]

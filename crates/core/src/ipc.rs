@@ -187,6 +187,9 @@ pub enum Request {
     },
     /// `sessions`: the stored season sessions, as rows (phase 4 design, part 12; T42-R12).
     Sessions,
+    /// `score`: how many discs were filed without a question, after one and after a failure, and why lazymkv asked
+    /// (PU-7, design 16.1; LF-R21).
+    Score,
     /// `session_action`: close or forget one stored season session (phase 4 design, part 12; T42-R13).
     SessionAction {
         /// The session's ID: its file name without `.json`.
@@ -316,6 +319,7 @@ pub fn parse_request(line: &str) -> Result<(Option<u64>, Request), String> {
         "run_selftest" => Request::RunSelftest,
         "ui_quit" => Request::UiQuit,
         "sessions" => Request::Sessions,
+        "score" => Request::Score,
         "settings_set" | "secret_set" | "secret_unset" | "retry" | "cancel" | "discard" | "rip_again" | "history"
         | "shutdown" | "command" | "review_action" | "review" | "discard_preview" | "identity_search"
         | "session_action" => {
@@ -840,6 +844,7 @@ mod tests {
             (r#"{"v":1,"type":"review_action","id":2,"payload":{"job":"a-1","action":"approve","labels":[]}}"#,
                 Request::ReviewAction { job: job(), action: "approve".to_string(), overrides: None, labels: Some(json!([])) }),
             (r#"{"v":1,"type":"sessions","id":2,"payload":null}"#, Request::Sessions),
+            (r#"{"v":1,"type":"score","id":2,"payload":null}"#, Request::Score),
             (r#"{"v":1,"type":"session_action","id":2,"payload":{"id":"900201-s01","action":"close"}}"#,
                 Request::SessionAction { id: "900201-s01".to_string(), action: "close".to_string() }),
             (r#"{"v":1,"type":"ui_quit","id":2,"payload":null}"#, Request::UiQuit),
