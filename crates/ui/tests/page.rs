@@ -571,8 +571,9 @@ const CLOSE_HOVER: Rgb = Rgb(7, 8, 9);
 const CLOSE_PRESSED: Rgb = Rgb(10, 11, 12);
 const ON_HIGHLIGHT: Rgb = Rgb(13, 14, 15);
 
-/// The mouse gives each of the window's buttons a ground on all of its box, and only while it is there. A press lasts
-/// for GPUI until it hears that the mouse button is let go, which it does not when that happens outside the window.
+/// The mouse gives each of the window's buttons a ground on all of its box, and only while it is there. A press shows
+/// only while the mouse is on the button too, and it ends when the mouse leaves the window, where it can be let go
+/// without GPUI hearing of it.
 #[gpui_kit::test]
 fn the_windows_buttons_answer_to_the_mouse(cx: &mut TestAppContext) {
     start(cx);
@@ -621,12 +622,18 @@ fn the_windows_buttons_answer_to_the_mouse(cx: &mut TestAppContext) {
             move_mouse(&mut cx, away);
             assert!(nothing(&mut cx), "{button:?}");
         }
-        // The mouse left the window from one of them.
-        move_mouse(&mut cx, buttons[2].bounds().center());
-        assert!(!nothing(&mut cx));
+        // The mouse leaves the window from Close, which it pressed, and comes back there.
+        let close = buttons[2].bounds();
+        move_mouse(&mut cx, close.center());
+        cx.update(|window, cx| window.pointer_down(close.center(), MouseButton::Left, cx));
+        assert!(is_on(&mut cx, CLOSE_PRESSED, close, 0.0), "{:?}", ground(&mut cx, CLOSE_PRESSED));
         cx.update(|_, cx| cx.set_global(Skin::new(look, 100)));
         draw(&mut cx);
         assert!(nothing(&mut cx));
+        cx.update(|_, cx| cx.set_global(Skin::new(look, 100).with_mouse()));
+        draw(&mut cx);
+        assert!(is_on(&mut cx, CLOSE_HOVER, close, 0.0), "{:?}", ground(&mut cx, CLOSE_HOVER));
+        assert!(ground(&mut cx, CLOSE_PRESSED).is_empty());
     }
 }
 

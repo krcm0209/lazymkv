@@ -4,14 +4,13 @@
 //! Windows asks the program what is under the mouse, and GPUI answers with the `window_control_area` of the element
 //! there. So Windows still moves the window, makes it fill the screen at a double-click and offers the places to snap
 //! it to on Maximize, and the presses of the mouse on the three buttons go the way they go in any window. That lasts
-//! only as long as nothing here handles the mouse itself: a listener for clicks would take them from Windows.
+//! only as long as nothing here handles the mouse's left button itself, or it would take the button from Windows.
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AccessibleAction, Bounds, Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, PathBuilder,
-    Pixels, Role, StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea, canvas, div, fill, point,
-    px, size,
+    AccessibleAction, Bounds, Div, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, Pixels, Role,
+    StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea, canvas, div, fill, point, px, size,
 };
 use lazymkv_app_model::colors::{Look, Rgb};
 use lazymkv_app_model::window_buttons::{LINE_WIDTH, Sign, WindowButton, size_at};
@@ -22,15 +21,6 @@ use crate::skin::{Skin, color, rem};
 /// right. All of it moves the window but the buttons, and but each control in `row`, which must `occlude`: GPUI goes
 /// by the first area it painted at the place of the mouse, which is the ground, unless something there hides it.
 pub(crate) fn bar(height: f32, row: Div, skin: &Skin, window: &Window) -> Div {
-    let ground = div()
-        .absolute()
-        .inset_0()
-        .window_control_area(WindowControlArea::Drag)
-        // Windows leaves this one thing to a program that draws its own bar.
-        .on_mouse_up(MouseButton::Right, |_, _, cx| {
-            cx.stop_propagation();
-            open_menu();
-        });
     let buttons = WindowButton::of(window.is_maximized()).map(|button| window_button(button, skin, window));
     // The ground is beside the others and not around them, or it would be under the mouse wherever they are.
     div()
@@ -40,9 +30,26 @@ pub(crate) fn bar(height: f32, row: Div, skin: &Skin, window: &Window) -> Div {
         .flex_col()
         .w_full()
         .h(rem(height))
-        .child(ground)
+        .child(ground(open_menu))
         .child(row)
         .child(div().absolute().top_0().right_0().flex().children(buttons))
+}
+
+/// What moves the window, as large as the element around it. Windows leaves one thing to a program that draws its own
+/// bar, which is `open_menu`: it comes at a right-click, when the button went down here and is let go here.
+fn ground(open_menu: impl Fn() + 'static) -> impl IntoElement {
+    div()
+        .id("ground")
+        .absolute()
+        .inset_0()
+        .window_control_area(WindowControlArea::Drag)
+        // GPUI tells of the middle button here too.
+        .on_aux_click(move |click, _, cx| {
+            if click.is_right_click() {
+                cx.stop_propagation();
+                open_menu();
+            }
+        })
 }
 
 /// A button's colors: of its sign at rest and on the ground that the mouse gives it, and of that ground under the mouse
@@ -78,8 +85,9 @@ fn window_button(button: WindowButton, skin: &Skin, window: &Window) -> impl Int
     let factor = skin.factor();
     let (width, height) = size_at(factor);
     let sign = canvas(|_, _, _| (), move |bounds, (), window, _| paint_sign(button, factor, bounds, window));
-    // When the mouse leaves the window while its button is held, GPUI does not hear that it is let go, and the element
-    // stays pressed. So the ground of a pressed button is inside one that only the mouse on the button makes visible.
+    // For GPUI an element is pressed until the mouse's button is let go, also while the mouse is dragged off it. So the
+    // ground of a pressed button is inside one that only the mouse on the button makes visible. A press ends when the
+    // mouse leaves the window: then neither is made, and GPUI forgets what it knew of them.
     let pressed = div().id("pressed").size_full().bg(color(colors.pressed)).opacity(0.0);
     // The `hover` changes nothing and must stay. GPUI tells an element of a press only when the element has a place of
     // its own under the mouse, and `active` alone does not give it one. This place does not hide the button's, so
@@ -171,7 +179,8 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use gpui_kit::{Empty, TestAppContext};
+    use gpui_kit::test::TestEventExt as _;
+    use gpui_kit::{Context, Empty, MouseButton, Render, TestAppContext, VisualTestContext};
     use lazymkv_app_model::colors::{NEON, look};
     use lazymkv_platform::look::SystemColors;
 
@@ -244,5 +253,40 @@ mod tests {
     fn a_press_on_maximize_reaches_the_window(cx: &mut TestAppContext) {
         let window = cx.open_window(size(px(640.0), px(480.0)), |_, _| Empty);
         let _ = window.update(cx, |_, window, _| press(WindowButton::Maximize, window));
+    }
+
+    /// The bar's ground on the left half of a window, with a count of how often it opens the menu.
+    struct HalfGround(Rc<Cell<u32>>);
+
+    impl Render for HalfGround {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let opened = self.0.clone();
+            let ground = ground(move || opened.set(opened.get() + 1));
+            div().size_full().child(div().relative().w(px(320.0)).h_full().child(ground))
+        }
+    }
+
+    /// As on Windows' own bar. What the menu then is, the start test of the real program shows.
+    #[gpui_kit::test]
+    fn the_menu_opens_only_when_the_right_button_goes_down_and_up_on_the_ground(cx: &mut TestAppContext) {
+        let opened = Rc::new(Cell::new(0));
+        let count = opened.clone();
+        let window = cx.open_window(size(px(640.0), px(480.0)), move |_, _| HalfGround(count));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let (ground, beside) = (point(px(100.0), px(100.0)), point(px(500.0), px(100.0)));
+        for (button, down, up, expected) in [
+            (MouseButton::Right, ground, ground, 1),
+            (MouseButton::Right, beside, ground, 0),
+            (MouseButton::Right, ground, beside, 0),
+            (MouseButton::Left, ground, ground, 0),
+            (MouseButton::Middle, ground, ground, 0),
+            (MouseButton::Right, ground, ground, 1),
+        ] {
+            cx.update(|window, cx| {
+                window.pointer_down(down, button, cx);
+                window.pointer_up(up, button, cx);
+            });
+            assert_eq!(opened.replace(0), expected, "{button:?} from {down:?} to {up:?}");
+        }
     }
 }

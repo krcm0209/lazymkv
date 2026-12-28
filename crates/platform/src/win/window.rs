@@ -17,7 +17,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 /// The message that opens a window's menu at a place on the screen. Microsoft does not document it. It is what the
 /// taskbar sends to a window, and `DefWindowProcW` answers it. The documented way, `TrackPopupMenuEx`, would leave it
-/// to this program which entries can be chosen, and would hold the thread until the menu is closed.
+/// to this program which entries can be chosen. Should Windows ever stop answering this message, only the right-click
+/// on the bar is lost: Alt+Space opens the same menu without it.
 const WM_POPUPSYSTEMMENU: u32 = 0x0313;
 
 /// Gives this thread's window, which fills the screen, its old size back. Without such a window nothing happens.
