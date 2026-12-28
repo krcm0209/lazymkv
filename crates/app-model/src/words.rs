@@ -3,6 +3,8 @@
 
 /// The program's name.
 pub const NAME: &str = "lazymkv";
+/// All the program says when it is built for another system.
+pub const ONLY_WINDOWS: &str = "The lazymkv app runs on Windows only.";
 
 /// The title of the status page.
 pub const PAGE_STATUS: &str = "Status";
