@@ -966,9 +966,8 @@ fn copy_line(state: &State, event: &Event) -> Option<(State, Vec<Action>)> {
 /// deleting the partial file and notifying with the job's reasons (6.4 step 14; phase 3 design, parts 6.7 and 6.8,
 /// spec 10.1. Def: P3-T3. Use: P3-T10, P3-T11); Re-finalise takes a filed job back to a Decided that approves the
 /// filed decision's reasons (without film_too_short and episode_length_off when the answers name another film or show,
-/// PU-1 and PU-2); Rip again arms a new job
-/// for a filed, held or file-phase job, one that failed in its file phase, or a waiting job returning to a file-phase
-/// state (6.1 step 2 counts each as past the disc phase), and leaves its state.
+/// PU-1 and PU-2); Rip again arms a new job for a filed, held or file-phase job, one that failed in its file phase, or
+/// a waiting job returning to a file-phase state (6.1 step 2 counts each as past the disc phase), and leaves its state.
 fn review_line(state: &State, event: &Event) -> Option<(State, Vec<Action>)> {
     let next = match (state, event) {
         (State::NeedsReview { held: Held::DispositionGate }, Event::ReviewApproved { approved_reasons, .. }) => {

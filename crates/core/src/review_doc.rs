@@ -784,13 +784,13 @@ fn unlisted_line(key: &str, unlisted: &UnlistedEpisode) -> String {
 
 /// PU-2: one line for the title `key` held for `episode_misnumbered`: its season, which the disc's name or the owner
 /// gave where TheDiscDB gives none, TheDiscDB's numbers and name, and the numbers TMDb gives that name. `taken` are
-/// the numbers proposed for it that an earlier disc of the season holds, and `discs` how many discs hold them: they
+/// the numbers proposed for it that another disc of the season holds, and `discs` how many discs hold them: they
 /// follow on the same line, since Enter would file a second episode under such a number.
 fn misnumbered_line(key: &str, held: &MisnumberedEpisode, (taken, discs): (Vec<u32>, usize)) -> String {
     let earlier = match discs {
         0 => String::new(),
-        1 => format!("; an earlier disc of this season has already taken {}", episode_numbers_text(&taken)),
-        _ => format!("; earlier discs of this season have already taken {}", episode_numbers_text(&taken)),
+        1 => format!("; another disc of this season has already taken {}", episode_numbers_text(&taken)),
+        _ => format!("; other discs of this season have already taken {}", episode_numbers_text(&taken)),
     };
     format!(
         "{key} (season {}): TheDiscDB says {}, but names it \"{}\", and TMDb gives that name to {}{earlier}.",
@@ -1507,7 +1507,7 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
             let shown = titles.iter().find(|shown| shown.key == title.key);
             let line = shown.and_then(|shown| shown.episode.as_ref()).filter(|line| line.suggested);
             let proposed = line.map_or(&[][..], |line| &line.episodes);
-            let taken = review_tv::taken_earlier(inputs, plan, held.season, proposed);
+            let taken = review_tv::taken_by_others(inputs, plan, held.season, proposed);
             misnumbered_line(&title.key, held, taken)
         });
         // The reason is not raised on a filed job's sheet or one built for another show, which say nothing of it.

@@ -132,9 +132,9 @@ fn fitting_numbers(
     found.iter().filter(|fitting| is_run(&fitting.episodes) && free(fitting)).cloned().collect()
 }
 
-/// Of `proposed`, the numbers suggested for a title held for `episode_misnumbered`, those that an earlier disc of the
+/// Of `proposed`, the numbers suggested for a title held for `episode_misnumbered`, those that another disc of the
 /// plan's show and of `season` holds, and how many discs hold them (PU-2). This job's own entries never count.
-pub(crate) fn taken_earlier(inputs: &DocInputs<'_>, plan: &Plan, season: u32, proposed: &[u32]) -> (Vec<u32>, usize) {
+pub(crate) fn taken_by_others(inputs: &DocInputs<'_>, plan: &Plan, season: u32, proposed: &[u32]) -> (Vec<u32>, usize) {
     let sessions = tv::release(inputs.sessions, &inputs.record.fingerprint);
     let found = show_of(plan, &inputs.with).map(|show| tv::find(&sessions, show.id, Some(season)));
     let Some(Found::Session(session)) = found else { return (Vec::new(), 0) };
@@ -329,7 +329,7 @@ fn open_line(block: &DocShow, suggestion: Option<&tv::Suggested>, seconds: Optio
 /// skipped, and a title the picture rule leaves out gets no numbers and `left_out`, its reason (LO-R7). A ripped
 /// title of no episode length gets an empty line. A title held for `episode_misnumbered` (`misnumbered`) is none of
 /// these: its number does not stand, and its line is a suggestion of the numbers its name fits (`fitting_numbers`,
-/// also when an earlier disc holds one, as for a number that stands), which the other suggestions skip, or empty.
+/// also when another disc holds one, as for a number that stands), which the other suggestions skip, or empty.
 /// `fits` is `tv::fits` over TMDb's running times of the line's episodes of the sheet's season. `file` is what
 /// approving files (T43-E17): for numbers that stand, on a sheet built for the plan's own identity, the title's
 /// decision's path, else the path named with the plan's own episode name first (`named_path`); for a suggestion, or on
@@ -3062,26 +3062,26 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         assert_eq!(shown_lines(&doc), vec![(vec![], false), (vec![], false)]);
     }
 
-    /// An earlier disc of the season holding the number does not take it from a title: a fitting number is proposed as
+    /// Another disc of the season holding the number does not take it from a title: a fitting number is proposed as
     /// a number that stands is kept (title 1's). A file at the same path then holds the job for `path_collision`.
     #[test]
-    fn a_fitting_number_an_earlier_disc_holds_is_proposed_as_a_standing_one_is_kept() {
+    fn a_fitting_number_another_disc_holds_is_proposed_as_a_standing_one_is_kept() {
         let (disc, record, given) =
             wrongly_numbered(&[(&[1], "Serenity", Some(&[11])), (&[12], "Heart of Gold", None)]);
         let given = Given { sessions: vec![session(1, OTHER, 11..=12)], ..given };
         let doc = sheet(&record, &disc, &given);
         assert_eq!(shown_lines(&doc), vec![(vec![11], true), (vec![12], false)]);
-        // Enter would file a second episode 11 beside the earlier disc's file, whose name differs, so the sheet says
+        // Enter would file a second episode 11 beside the other disc's file, whose name differs, so the sheet says
         // it on the title's line. Nothing is said of episode 12, which stands.
         let line = "t00-00801 (season 1): TheDiscDB says episode 1, but names it \"Serenity\", and TMDb gives that \
-                    name to episode 11; an earlier disc of this season has already taken episode 11.";
+                    name to episode 11; another disc of this season has already taken episode 11.";
         assert!(episodes_sentence_of(&doc).ends_with(line), "{}", episodes_sentence_of(&doc));
         assert_eq!(episodes_sentence_of(&doc).matches("already taken").count(), 1);
         let text = render(&doc);
         assert!(text.contains(&format!("\n   {line}\n")), "{text}");
     }
 
-    /// What the sheet of `titles` says of the numbers an earlier disc holds, after the line's last `; `.
+    /// What the sheet of `titles` says of the numbers another disc holds, after the line's last `; `.
     fn taken_said(titles: &[Mapped], sessions: Vec<SeasonSession>) -> Option<String> {
         let (disc, record, given) = wrongly_numbered(titles);
         let doc = sheet(&record, &disc, &Given { sessions, ..given });
@@ -3109,16 +3109,16 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
     }
 
     /// Of several numbers proposed for one title, those that are held are said, as `episode_numbers_text` words them;
-    /// numbers held by more than one earlier disc are not said to be one disc's.
+    /// numbers held by more than one other disc are not said to be one disc's.
     #[test]
     fn the_held_numbers_of_a_title_of_several_episodes_are_said() {
         let two: &[Mapped] = &[(&[1, 2], "Our Mrs. Reynolds / Jaynestown", Some(&[3, 4]))];
-        let one_disc = |numbers: &str| Some(format!("an earlier disc of this season has already taken {numbers}."));
+        let one_disc = |numbers: &str| Some(format!("another disc of this season has already taken {numbers}."));
         assert_eq!(taken_said(two, vec![session(1, OTHER, 4..=4)]), one_disc("episode 4"));
         assert_eq!(taken_said(two, vec![session(1, OTHER, 3..=4)]), one_disc("episodes 3 to 4"));
         let mut both = session(1, OTHER, 3..=3);
         tv::assign(&mut both, "FP-THIRD", &[(4, 0)]);
-        let two_discs = "earlier discs of this season have already taken episodes 3 to 4.";
+        let two_discs = "other discs of this season have already taken episodes 3 to 4.";
         assert_eq!(taken_said(two, vec![both]), Some(two_discs.to_string()));
         let three: &[Mapped] = &[(&[1, 2, 3], "Safe / Ariel / War Stories", Some(&[5, 6, 7]))];
         let mut apart = session(1, OTHER, 5..=5);

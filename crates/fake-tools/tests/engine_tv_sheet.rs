@@ -584,7 +584,7 @@ fn a_proposed_number_the_first_disc_holds_is_said_on_the_second_discs_sheet() {
     assert_eq!(h.state_of(&id), "NeedsReview", "{:?}", h.record(&id).message);
     let mut c = client(&h);
     let doc = sheet(&mut c, &id, json!({}));
-    let line = "name to episode 1; an earlier disc of this season has already taken episode 1.";
+    let line = "name to episode 1; another disc of this season has already taken episode 1.";
     assert!(doc.points[0].sentence.ends_with(line), "{}", doc.points[0].sentence);
 }
 
