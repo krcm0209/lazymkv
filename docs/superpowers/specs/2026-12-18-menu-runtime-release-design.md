@@ -189,6 +189,18 @@ It names a digest of the launcher's inputs instead: its source files, the unsafe
 toolchain's pin and the lock's entry for `windows-sys`. What exactly the digest covers is the plan's; a change to
 any code the launcher is built from must move it (RR-5).
 
+Amended 2026-12-28 by step 4 (`docs/menu-agent/runtime-step-4-release.md`), two points:
+
+- **The launcher is built alone and first,** not with the release's other programs, by one script that both workflows
+  call, `packaging/menu-launch/build.sh`. A build together with other packages can change its bytes.
+- **What the digest covers.** The launcher's own `Cargo.toml` and every file of its `src` folder; the build script;
+  `rust-toolchain.toml` and `.cargo/config.toml`; the lock's entries of the launcher, `windows-sys` and `windows-link`;
+  and from the root `Cargo.toml` the section `[workspace.package]`, the `windows-sys` line and every section of the
+  release profile. **lazymkv's version is not in it** (the owner's answer of 2026-12-27): its two lines, in the root
+  `Cargo.toml` and in the lock's entry of the launcher, are left out, or every release would void the proof. The
+  digest's script refuses a launcher whose source reads the version. It also refuses a dependency that it does not
+  follow, and a `[patch]` or `[replace]` section in the root `Cargo.toml`.
+
 **The driver and the two Java archives** are built from pinned sources in a build job of their own, as FFmpeg is
 (RD-3, RD-4):
 
@@ -221,7 +233,8 @@ any code the launcher is built from must move it (RR-5).
   - for the launcher: a change to its code moves the digest and empties it. The check is the containment table,
     the Java table and the first disc's replays (RR-5).
 
-  The gate computes both digests from the checkout it publishes.
+  The gate computes both digests from the checkout it publishes. (as built 2026-12-28 by step 4: the gate judges both
+  parts beside FFmpeg, and both `verified` records are empty until step 5)
 - **libbluray is built unchanged.** A patch, if one is ever needed, is a file in `packaging/menu-runtime/`, named in
   the notice of part 9.
 
@@ -565,6 +578,16 @@ holds changes with it:
 - `scripts/engine-task.ps1`, the maintainer's script: its five required programs and its eight files of a release
   tree;
 - `packaging/release/gate.sh` and `packaging/tools.json`: the new block and the launcher's digest.
+
+*Amended 2026-12-28 by step 4, as built:*
+
+- **The tree's exact list** is in one file, `packaging/release/tree.ps1`, with 31 names: six programs in `bin\`, three
+  tools in `resources\`, four files in `menu-runtime\`, and 18 files in `licenses\` in place of ten. The assembly
+  refuses a tree with a file more or less. The maintainer's script asks for the thirteen that the engine uses.
+- **The four tries that step 2 owed before a release** (`docs/menu-agent/runtime-step-2-launcher.md`, "Known limits of
+  the launcher") are seven rows of the containment table, which has 132 rows now. Their answers on a hosted runner are
+  in `docs/menu-agent/runtime-step-4-release.md`. The answers that count are the Windows machine's, in step 5.
+- **The proof of the launcher is owed again** and is run at the start of step 5, with the package's own programs.
 
 *The stop before it:* the plan.
 *It ends with:* a dry-run package that holds the runtime, checked file by file.
