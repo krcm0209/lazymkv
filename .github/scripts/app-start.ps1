@@ -12,8 +12,8 @@
 #    of such a press, since GPUI's test window cannot make one.
 #
 # At any time a line `window failed` is a failure, told with the reason from the app's log, and so is a crash in that
-# log. Everything else is only printed: whether the taskbar took the icon, a picture of the screen, the memory and the
-# processor time of the 30 s, and the names of the window's buttons.
+# log. Everything else is only printed: whose window is in front once the app's is open, whether the taskbar took the
+# icon, a picture of the screen, the memory and the processor time of the 30 s, and the names of the window's buttons.
 #
 # A hosted runner's user is an administrator without Windows' question for raised rights. So this shows what the program
 # does once it has the rights, and nothing of how it gets them: not the task, not the question, not its refusals.
@@ -125,6 +125,35 @@ function Invoke-HiddenButton([Diagnostics.Process]$Process, [string]$Name, [int]
     }
 }
 
+# Says whether the window in front of all others belongs to $Process. The program writes `window open` just before it
+# asks for the front, so this waits up to 3 s for it. What a hosted runner gives is not known yet, so nothing here is a
+# failure.
+function Get-Front([Diagnostics.Process]$Process) {
+    try {
+        $user32 = Add-Type -Namespace AppStart -Name User32 -PassThru -MemberDefinition @'
+[DllImport("user32.dll")]
+public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")]
+public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+'@
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        while ($true) {
+            [uint32]$owner = 0 # stays 0 when no window is in front
+            $null = $user32::GetWindowThreadProcessId($user32::GetForegroundWindow(), [ref]$owner)
+            if ($owner -eq $Process.Id) {
+                "- In front: the app's window, after $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) s"
+                return
+            }
+            if ($clock.Elapsed.TotalSeconds -ge 3) { break }
+            Start-Sleep -Milliseconds 200
+        }
+        if ($owner -eq 0) { "- In front: no window, so not the app's"; return }
+        "- In front: not the app's window but one of $((Get-Process -Id $owner).ProcessName)"
+    } catch {
+        "- In front: not known, $($_.Exception.Message)"
+    }
+}
+
 # Saves a picture of the whole screen. It is only to look at, so none is no failure.
 function Save-Screen([string]$Name) {
     try {
@@ -155,6 +184,7 @@ try {
     "- Start: ``started`` after $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) s"
     Wait-Happened $app 'window open' 60
     "- Window: ``window open`` after $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) s"
+    Get-Front $app # before the second start, which asks for the front once more
 
     Start-Again
     Start-Sleep -Seconds 3 # for what the second start asks of the first
