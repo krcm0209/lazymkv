@@ -1,0 +1,229 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 1754" role="img" xml:space="preserve"><title>Colors, letters and controls</title>
+<defs><filter id="glow" x="-20%" y="-60%" width="140%" height="220%"><feGaussianBlur stdDeviation="8"/></filter></defs>
+<rect x="0" y="0" width="1280" height="1754" rx="0" fill="#0e0b12"/>
+<text x="32" y="75" font-family="Anton, Impact, 'Arial Narrow', sans-serif" font-size="46" font-weight="400" textLength="543.9" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">COLORS, LETTERS AND CONTROLS</text>
+<rect x="33" y="105.9" width="595" height="639.8" rx="11" fill="#1a1522"/>
+<rect x="33" y="105.9" width="595" height="639.8" rx="11" fill="none" stroke="#8a7f9c" stroke-width="2"/>
+<text x="56" y="149.9" font-family="Barlow, 'Segoe UI', sans-serif" font-size="23" font-weight="700" textLength="146.2" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Colors on dark</text>
+<line x1="56" x2="242.7" y1="237.9" y2="237.9" stroke="#8a7f9c" stroke-width="2"/>
+<text x="56" y="210" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="600" textLength="39.7" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Color</text>
+<line x1="242.7" x2="407.3" y1="237.9" y2="237.9" stroke="#8a7f9c" stroke-width="2"/>
+<text x="242.7" y="210" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="600" textLength="48.7" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Where</text>
+<line x1="407.3" x2="473.2" y1="237.9" y2="237.9" stroke="#8a7f9c" stroke-width="2"/>
+<text x="407.3" y="197.6" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="600" textLength="19.8" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">On</text>
+<text x="407.3" y="222.3" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="600" textLength="40.3" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">black</text>
+<line x1="473.2" x2="539.1" y1="237.9" y2="237.9" stroke="#8a7f9c" stroke-width="2"/>
+<text x="473.2" y="197.6" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="600" textLength="32.1" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">On a</text>
+<text x="473.2" y="222.3" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="600" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">card</text>
+<line x1="539.1" x2="605" y1="237.9" y2="237.9" stroke="#8a7f9c" stroke-width="2"/>
+<text x="539.1" y="197.6" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="600" textLength="36.1" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Must</text>
+<text x="539.1" y="222.3" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="600" textLength="42.5" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">reach</text>
+<line x1="56" x2="242.7" y1="307.3" y2="307.3" stroke="#3a3148" stroke-width="2"/>
+<rect x="57" y="256.6" width="32" height="32" rx="16" fill="#f7f1e6"/>
+<rect x="57" y="256.6" width="32" height="32" rx="16" fill="none" stroke="#f7f1e6" stroke-width="2"/>
+<text x="102" y="266.9" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="600" textLength="108" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Popcorn white</text>
+<text x="102" y="291.6" font-family="Barlow, 'Segoe UI', sans-serif" font-size="15" font-weight="400" textLength="56.1" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">#F7F1E6</text>
+<line x1="242.7" x2="407.3" y1="307.3" y2="307.3" stroke="#3a3148" stroke-width="2"/>
+<text x="242.7" y="279.3" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="31.6" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Text</text>
+<line x1="407.3" x2="473.2" y1="307.3" y2="307.3" stroke="#3a3148" stroke-width="2"/>
+<text x="407.3" y="279.3" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="26.7" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">17.3</text>
+<line x1="473.2" x2="539.1" y1="307.3" y2="307.3" stroke="#3a3148" stroke-width="2"/>
+<text x="473.2" y="279.3" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="28.3" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">15.9</text>
+<line x1="539.1" x2="605" y1="307.3" y2="307.3" stroke="#3a3148" stroke-width="2"/>
+<text x="539.1" y="279.3" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="22.8" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">4.5</text>
+<line x1="56" x2="242.7" y1="376.7" y2="376.7" stroke="#3a3148" stroke-width="2"/>
+<rect x="57" y="326" width="32" height="32" rx="16" fill="#c9bfd6"/>
+<rect x="57" y="326" width="32" height="32" rx="16" fill="none" stroke="#f7f1e6" stroke-width="2"/>
+<text x="102" y="336.3" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="600" textLength="36.8" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Dusk</text>
+<text x="102" y="361" font-family="Barlow, 'Segoe UI', sans-serif" font-size="15" font-weight="400" textLength="61.7" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">#C9BFD6</text>
+<line x1="242.7" x2="407.3" y1="376.7" y2="376.7" stroke="#3a3148" stroke-width="2"/>
+<text x="242.7" y="348.7" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="77.2" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Side notes</text>
+<line x1="407.3" x2="473.2" y1="376.7" y2="376.7" stroke="#3a3148" stroke-width="2"/>
+<text x="407.3" y="348.7" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="25.7" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">11.0</text>
+<line x1="473.2" x2="539.1" y1="376.7" y2="376.7" stroke="#3a3148" stroke-width="2"/>
+<text x="473.2" y="348.7" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="26.2" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">10.1</text>
+<line x1="539.1" x2="605" y1="376.7" y2="376.7" stroke="#3a3148" stroke-width="2"/>
+<text x="539.1" y="348.7" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="22.8" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">4.5</text>
+<line x1="56" x2="242.7" y1="446.1" y2="446.1" stroke="#3a3148" stroke-width="2"/>
+<rect x="57" y="395.4" width="32" height="32" rx="16" fill="#3be3d0"/>
+<rect x="57" y="395.4" width="32" height="32" rx="16" fill="none" stroke="#f7f1e6" stroke-width="2"/>
+<text x="102" y="405.7" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="600" textLength="68.1" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Teal tube</text>
+<text x="102" y="430.3" font-family="Barlow, 'Segoe UI', sans-serif" font-size="15" font-weight="400" textLength="61.6" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">#3BE3D0</text>
+<line x1="242.7" x2="407.3" y1="446.1" y2="446.1" stroke="#3a3148" stroke-width="2"/>
+<text x="242.7" y="405.8" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="149.6" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Works, links, second</text>
+<text x="242.7" y="430.4" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="49" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">button</text>
+<line x1="407.3" x2="473.2" y1="446.1" y2="446.1" stroke="#3a3148" stroke-width="2"/>
+<text x="407.3" y="418.1" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="25.8" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">12.1</text>
+<line x1="473.2" x2="539.1" y1="446.1" y2="446.1" stroke="#3a3148" stroke-width="2"/>
+<text x="473.2" y="418.1" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="22.6" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">11.1</text>
+<line x1="539.1" x2="605" y1="446.1" y2="446.1" stroke="#3a3148" stroke-width="2"/>
+<text x="539.1" y="418.1" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="22.8" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">4.5</text>
+<line x1="56" x2="242.7" y1="515.5" y2="515.5" stroke="#3a3148" stroke-width="2"/>
+<rect x="57" y="464.8" width="32" height="32" rx="16" fill="#ffc53d"/>
+<rect x="57" y="464.8" width="32" height="32" rx="16" fill="none" stroke="#f7f1e6" stroke-width="2"/>
+<text x="102" y="475.1" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="600" textLength="69" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Bulb gold</text>
+<text x="102" y="499.7" font-family="Barlow, 'Segoe UI', sans-serif" font-size="15" font-weight="400" textLength="60.7" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">#FFC53D</text>
+<line x1="242.7" x2="407.3" y1="515.5" y2="515.5" stroke="#3a3148" stroke-width="2"/>
+<text x="242.7" y="475.1" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="90.8" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Main button,</text>
+<text x="242.7" y="499.8" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="114.3" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">progress, digits</text>
+<line x1="407.3" x2="473.2" y1="515.5" y2="515.5" stroke="#3a3148" stroke-width="2"/>
+<text x="407.3" y="487.5" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="28.5" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">12.3</text>
+<line x1="473.2" x2="539.1" y1="515.5" y2="515.5" stroke="#3a3148" stroke-width="2"/>
+<text x="473.2" y="487.5" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="25.4" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">11.3</text>
+<line x1="539.1" x2="605" y1="515.5" y2="515.5" stroke="#3a3148" stroke-width="2"/>
+<text x="539.1" y="487.5" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="22.8" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">4.5</text>
+<line x1="56" x2="242.7" y1="584.9" y2="584.9" stroke="#3a3148" stroke-width="2"/>
+<rect x="57" y="534.2" width="32" height="32" rx="16" fill="#ff5a78"/>
+<rect x="57" y="534.2" width="32" height="32" rx="16" fill="none" stroke="#f7f1e6" stroke-width="2"/>
+<text x="102" y="544.5" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="600" textLength="70.2" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Pink tube</text>
+<text x="102" y="569.1" font-family="Barlow, 'Segoe UI', sans-serif" font-size="15" font-weight="400" textLength="58.7" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">#FF5A78</text>
+<line x1="242.7" x2="407.3" y1="584.9" y2="584.9" stroke="#3a3148" stroke-width="2"/>
+<text x="242.7" y="544.5" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="105.5" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Frame of what</text>
+<text x="242.7" y="569.2" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="74" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">needs you</text>
+<line x1="407.3" x2="473.2" y1="584.9" y2="584.9" stroke="#3a3148" stroke-width="2"/>
+<text x="407.3" y="556.9" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="22.9" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">6.4</text>
+<line x1="473.2" x2="539.1" y1="584.9" y2="584.9" stroke="#3a3148" stroke-width="2"/>
+<text x="473.2" y="556.9" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="22.3" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">5.9</text>
+<line x1="539.1" x2="605" y1="584.9" y2="584.9" stroke="#3a3148" stroke-width="2"/>
+<text x="539.1" y="556.9" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="8.8" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">3</text>
+<line x1="56" x2="242.7" y1="654.3" y2="654.3" stroke="#3a3148" stroke-width="2"/>
+<rect x="57" y="603.6" width="32" height="32" rx="16" fill="#ff9c8f"/>
+<rect x="57" y="603.6" width="32" height="32" rx="16" fill="none" stroke="#f7f1e6" stroke-width="2"/>
+<text x="102" y="613.9" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="600" textLength="70.6" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Exit coral</text>
+<text x="102" y="638.5" font-family="Barlow, 'Segoe UI', sans-serif" font-size="15" font-weight="400" textLength="60.2" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">#FF9C8F</text>
+<line x1="242.7" x2="407.3" y1="654.3" y2="654.3" stroke="#3a3148" stroke-width="2"/>
+<text x="242.7" y="626.3" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="69.9" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Problems</text>
+<line x1="407.3" x2="473.2" y1="654.3" y2="654.3" stroke="#3a3148" stroke-width="2"/>
+<text x="407.3" y="626.3" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="22.3" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">9.6</text>
+<line x1="473.2" x2="539.1" y1="654.3" y2="654.3" stroke="#3a3148" stroke-width="2"/>
+<text x="473.2" y="626.3" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="22.5" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">8.8</text>
+<line x1="539.1" x2="605" y1="654.3" y2="654.3" stroke="#3a3148" stroke-width="2"/>
+<text x="539.1" y="626.3" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="22.8" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">4.5</text>
+<rect x="57" y="673" width="32" height="32" rx="16" fill="#8a7f9c"/>
+<rect x="57" y="673" width="32" height="32" rx="16" fill="none" stroke="#f7f1e6" stroke-width="2"/>
+<text x="102" y="683.3" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="600" textLength="62.3" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Tube off</text>
+<text x="102" y="707.9" font-family="Barlow, 'Segoe UI', sans-serif" font-size="15" font-weight="400" textLength="59.3" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">#8A7F9C</text>
+<text x="242.7" y="683.3" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="139" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Edges of fields and</text>
+<text x="242.7" y="708" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="41.1" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">cards</text>
+<text x="407.3" y="695.6" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="22.6" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">5.2</text>
+<text x="473.2" y="695.6" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="22.1" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">4.7</text>
+<text x="539.1" y="695.6" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="8.8" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">3</text>
+<rect x="33" y="769.7" width="595" height="347.1" rx="11" fill="#1a1522"/>
+<rect x="33" y="769.7" width="595" height="347.1" rx="11" fill="none" stroke="#8a7f9c" stroke-width="2"/>
+<text x="56" y="813.7" font-family="Barlow, 'Segoe UI', sans-serif" font-size="23" font-weight="700" textLength="86.6" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Controls</text>
+<rect x="57" y="834.4" width="110.5" height="46" rx="7" fill="#ffc53d"/>
+<rect x="57" y="834.4" width="110.5" height="46" rx="7" fill="none" stroke="#ffc53d" stroke-width="2"/>
+<text x="82" y="864.4" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="60.5" lengthAdjust="spacingAndGlyphs" fill="#15101c">Answer</text>
+<text x="246" y="864.4" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="91.8" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Main button</text>
+<rect x="57" y="896.4" width="109.7" height="46" rx="7" fill="#0e0b12"/>
+<rect x="57" y="896.4" width="109.7" height="46" rx="7" fill="none" stroke="#3be3d0" stroke-width="2"/>
+<text x="82" y="926.4" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="59.7" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Browse</text>
+<text x="246" y="926.4" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="114.1" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Second button</text>
+<rect x="57" y="960.5" width="110.5" height="46" rx="7" fill="#ffc53d"/>
+<rect x="57" y="960.5" width="110.5" height="46" rx="7" fill="none" stroke="#ffc53d" stroke-width="2"/>
+<rect x="51.5" y="955" width="121.5" height="57" rx="11" fill="none" stroke="#fff3d6" stroke-width="3"/>
+<text x="82" y="990.5" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="60.5" lengthAdjust="spacingAndGlyphs" fill="#15101c">Answer</text>
+<text x="246" y="977.4" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="352.4" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Reached by keyboard: a cream ring, 3 px, with</text>
+<text x="246" y="1003.5" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="41.6" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">a gap</text>
+<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" x="56" y="1023.6" color="#3be3d0"><path d="M4 12.5l5.2 5.2L20 7"/></svg>
+<text x="86" y="1043.6" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="600" textLength="49.7" lengthAdjust="spacingAndGlyphs" fill="#3be3d0">Works</text>
+<text x="246" y="1044.6" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="214.9" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Good: check mark and word</text>
+<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" x="56" y="1065.7" color="#ff9c8f"><path d="M12 3.2L22 20.5H2Z"/><path d="M12 10v4.6"/><path d="M12 17.6v.1"/></svg>
+<text x="86" y="1085.7" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="600" textLength="66.3" lengthAdjust="spacingAndGlyphs" fill="#ff9c8f">Problem</text>
+<text x="246" y="1086.7" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="174.5" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Bad: triangle and word</text>
+<rect x="652" y="105.9" width="595" height="412.6" rx="11" fill="#1a1522"/>
+<rect x="652" y="105.9" width="595" height="412.6" rx="11" fill="none" stroke="#8a7f9c" stroke-width="2"/>
+<text x="675" y="149.9" font-family="Barlow, 'Segoe UI', sans-serif" font-size="23" font-weight="700" textLength="200.1" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Dark letters on light</text>
+<line x1="675" x2="982.5" y1="213.3" y2="213.3" stroke="#8a7f9c" stroke-width="2"/>
+<text x="675" y="197.6" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="600" textLength="107" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">On lit surfaces</text>
+<line x1="982.5" x2="1103.2" y1="213.3" y2="213.3" stroke="#8a7f9c" stroke-width="2"/>
+<text x="982.5" y="197.6" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="600" textLength="65.3" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Contrast</text>
+<line x1="1103.2" x2="1224" y1="213.3" y2="213.3" stroke="#8a7f9c" stroke-width="2"/>
+<text x="1103.2" y="197.6" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="600" textLength="82" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Must reach</text>
+<line x1="675" x2="982.5" y1="269.9" y2="269.9" stroke="#3a3148" stroke-width="2"/>
+<rect x="675" y="223.3" width="114.8" height="36.6" rx="6" fill="#fff3d6"/>
+<text x="689" y="248.3" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="700" textLength="86.8" lengthAdjust="spacingAndGlyphs" fill="#15101c">Sign letters</text>
+<line x1="982.5" x2="1103.2" y1="269.9" y2="269.9" stroke="#3a3148" stroke-width="2"/>
+<text x="982.5" y="248.3" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="28.3" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">16.9</text>
+<line x1="1103.2" x2="1224" y1="269.9" y2="269.9" stroke="#3a3148" stroke-width="2"/>
+<text x="1103.2" y="248.3" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="22.8" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">4.5</text>
+<line x1="675" x2="982.5" y1="326.6" y2="326.6" stroke="#3a3148" stroke-width="2"/>
+<rect x="675" y="279.9" width="145.9" height="36.6" rx="6" fill="#fff3d6"/>
+<text x="689" y="304.9" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="700" textLength="117.9" lengthAdjust="spacingAndGlyphs" fill="#b3122e">Red sign letters</text>
+<line x1="982.5" x2="1103.2" y1="326.6" y2="326.6" stroke="#3a3148" stroke-width="2"/>
+<text x="982.5" y="304.9" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="22.6" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">6.2</text>
+<line x1="1103.2" x2="1224" y1="326.6" y2="326.6" stroke="#3a3148" stroke-width="2"/>
+<text x="1103.2" y="304.9" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="22.8" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">4.5</text>
+<line x1="675" x2="982.5" y1="383.2" y2="383.2" stroke="#3a3148" stroke-width="2"/>
+<rect x="675" y="336.6" width="116.6" height="36.6" rx="6" fill="#ffc53d"/>
+<text x="689" y="361.6" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="700" textLength="88.6" lengthAdjust="spacingAndGlyphs" fill="#15101c">Main button</text>
+<line x1="982.5" x2="1103.2" y1="383.2" y2="383.2" stroke="#3a3148" stroke-width="2"/>
+<text x="982.5" y="361.6" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="25.5" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">11.8</text>
+<line x1="1103.2" x2="1224" y1="383.2" y2="383.2" stroke="#3a3148" stroke-width="2"/>
+<text x="1103.2" y="361.6" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="22.8" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">4.5</text>
+<line x1="675" x2="982.5" y1="439.8" y2="439.8" stroke="#3a3148" stroke-width="2"/>
+<rect x="675" y="393.2" width="106" height="36.6" rx="6" fill="#3be3d0"/>
+<text x="689" y="418.2" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="700" textLength="78" lengthAdjust="spacingAndGlyphs" fill="#15101c">Teal ticket</text>
+<line x1="982.5" x2="1103.2" y1="439.8" y2="439.8" stroke="#3a3148" stroke-width="2"/>
+<text x="982.5" y="418.2" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="25.4" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">11.6</text>
+<line x1="1103.2" x2="1224" y1="439.8" y2="439.8" stroke="#3a3148" stroke-width="2"/>
+<text x="1103.2" y="418.2" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="22.8" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">4.5</text>
+<rect x="675" y="449.8" width="137" height="36.6" rx="6" fill="#cfc8bc"/>
+<text x="689" y="474.8" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="700" textLength="109" lengthAdjust="spacingAndGlyphs" fill="#15101c">Sign, lights off</text>
+<text x="982.5" y="474.8" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="25.8" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">11.2</text>
+<text x="1103.2" y="474.8" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="400" textLength="22.8" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">4.5</text>
+<rect x="652" y="542.5" width="595" height="574.3" rx="11" fill="#1a1522"/>
+<rect x="652" y="542.5" width="595" height="574.3" rx="11" fill="none" stroke="#8a7f9c" stroke-width="2"/>
+<text x="675" y="586.5" font-family="Barlow, 'Segoe UI', sans-serif" font-size="23" font-weight="700" textLength="75.5" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Letters</text>
+<text x="675" y="662.2" font-family="'Tilt Neon', 'Trebuchet MS', sans-serif" font-size="60" font-weight="400" textLength="214.8" lengthAdjust="spacingAndGlyphs" fill="#ff5a78" filter="url(#glow)" opacity=".8" aria-hidden="true">lazymkv</text>
+<text x="675" y="662.2" font-family="'Tilt Neon', 'Trebuchet MS', sans-serif" font-size="60" font-weight="400" textLength="214.8" lengthAdjust="spacingAndGlyphs" fill="#ff5a78">lazymkv</text>
+<text x="675" y="695.2" font-family="Barlow, 'Segoe UI', sans-serif" font-size="16" font-weight="400" textLength="172.8" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">Tilt Neon. The name only.</text>
+<text x="675" y="765.4" font-family="Anton, Impact, 'Arial Narrow', sans-serif" font-size="52" font-weight="400" textLength="275.5" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">NOW SHOWING</text>
+<text x="675" y="794.2" font-family="Barlow, 'Segoe UI', sans-serif" font-size="16" font-weight="400" textLength="275.1" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">Anton. Letters on the sign, 23 px and up.</text>
+<text x="675" y="873.4" font-family="'Jersey 10', 'Courier New', monospace" font-size="72" font-weight="700" textLength="304.7" lengthAdjust="spacingAndGlyphs" fill="#ffc53d">62% 8:40 PM</text>
+<text x="675" y="916.2" font-family="Barlow, 'Segoe UI', sans-serif" font-size="16" font-weight="400" textLength="210.4" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">Jersey 10. Digits, 42 px and up.</text>
+<text x="675" y="961.4" font-family="Barlow, 'Segoe UI', sans-serif" font-size="27" font-weight="600" textLength="284.6" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Which one do you want?</text>
+<text x="675" y="986.4" font-family="Barlow, 'Segoe UI', sans-serif" font-size="16" font-weight="400" textLength="285.6" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">Barlow. Everything you read, 15 px and up.</text>
+<rect x="33" y="1140.8" width="1214" height="463.9" rx="11" fill="#1a1522"/>
+<rect x="33" y="1140.8" width="1214" height="463.9" rx="11" fill="none" stroke="#8a7f9c" stroke-width="2"/>
+<text x="56" y="1184.8" font-family="Barlow, 'Segoe UI', sans-serif" font-size="23" font-weight="700" textLength="452.4" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">What the app must do for WCAG 2.2, level AA</text>
+<text x="56" y="1224.5" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="33.4" lengthAdjust="spacingAndGlyphs" fill="#ffc53d">1.4.1</text>
+<text x="56" y="1250.6" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="474.3" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">No state is shown by color alone. Each has a mark and a word.</text>
+<text x="658" y="1224.5" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="84.9" lengthAdjust="spacingAndGlyphs" fill="#ffc53d">1.4.3, 1.4.11</text>
+<text x="658" y="1250.6" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="214.1" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Contrast as measured here.</text>
+<text x="56" y="1292.7" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="89.9" lengthAdjust="spacingAndGlyphs" fill="#ffc53d">1.4.4, 1.4.10</text>
+<text x="56" y="1318.8" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="550.6" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Text grows to 200%. Cards move into one column and nothing is cut off.</text>
+<text x="658" y="1292.7" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="131.3" lengthAdjust="spacingAndGlyphs" fill="#ffc53d">2.1.1, 2.4.7, 2.4.11</text>
+<text x="658" y="1318.8" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="436.3" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Everything works by keyboard. The ring is always in view.</text>
+<text x="56" y="1360.9" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="84.2" lengthAdjust="spacingAndGlyphs" fill="#ffc53d">2.2.2, 2.3.1</text>
+<text x="56" y="1387" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="517.9" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Nothing blinks, scrolls or flickers. A bulb lights once, when the copy</text>
+<text x="56" y="1413.1" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="78.3" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">moves on.</text>
+<text x="658" y="1360.9" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="39.3" lengthAdjust="spacingAndGlyphs" fill="#ffc53d">2.5.8</text>
+<text x="658" y="1387" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="398.2" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Buttons are at least 44 px high. The rule asks for 24.</text>
+<text x="56" y="1455.2" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="82.8" lengthAdjust="spacingAndGlyphs" fill="#ffc53d">3.3.1, 3.3.3</text>
+<text x="56" y="1481.3" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="349.9" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">A problem says what is wrong and what to do.</text>
+<text x="658" y="1455.2" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="38.9" lengthAdjust="spacingAndGlyphs" fill="#ffc53d">3.3.8</text>
+<text x="658" y="1481.3" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="358" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Keys and passwords can be pasted and shown.</text>
+<text x="56" y="1523.4" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="36.7" lengthAdjust="spacingAndGlyphs" fill="#ffc53d">4.1.3</text>
+<text x="56" y="1549.5" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="331" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Changes are announced to screen readers.</text>
+<text x="658" y="1523.4" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="72.4" lengthAdjust="spacingAndGlyphs" fill="#ffc53d">Windows</text>
+<text x="658" y="1549.5" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="549.4" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">With a Windows contrast theme on, glow and carpet go and the theme's</text>
+<text x="658" y="1575.6" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="123.4" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">colors are used.</text>
+<rect x="0" y="1642" width="1280" height="112" fill="#150d26" opacity="1"/>
+<svg aria-hidden="true" width="1280" height="112" x="0" y="1642" color="#f7f1e6"><defs><pattern id="carpet" width="420" height="112" patternUnits="userSpaceOnUse">
+<path d="M10 40c9-24 22-24 30 0s21 24 30 0" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#3BE3D0"/>
+<path d="M104 18l28 8-21 20Z" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FFC53D"/>
+<path d="M160 44l13-15 13 15 13-15 13 15" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FF5A78"/>
+<path d="M250 14c24-8 36 10 20 21s-6 27 17 22" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#9A7BFF"/>
+<circle cx="326" cy="28" r="12" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#3BE3D0"/>
+<path d="M372 16l17 17M389 16l-17 17" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FF5A78"/>
+<path d="M22 88l32-11" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FFC53D"/>
+<circle cx="84" cy="82" r="9" fill="#9A7BFF"/>
+<path d="M116 86c9-20 21-20 29 0s20 20 29 0" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#3BE3D0"/>
+<path d="M206 72l26 12-24 14Z" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FF5A78"/>
+<path d="M262 96l12-15 12 15 12-15 12 15" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FFC53D"/>
+<circle cx="342" cy="82" r="11" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#9A7BFF"/>
+<path d="M378 74l24 20" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#3BE3D0"/>
+<circle cx="88" cy="52" r="5" fill="#FF5A78"/><circle cx="146" cy="60" r="4" fill="#3BE3D0"/><circle cx="190" cy="14" r="4" fill="#FFC53D"/><circle cx="232" cy="52" r="6" fill="#FFC53D"/><circle cx="302" cy="62" r="4" fill="#3BE3D0"/><circle cx="356" cy="50" r="5" fill="#FFC53D"/><circle cx="404" cy="54" r="5" fill="#9A7BFF"/>
+</pattern></defs><rect width="100%" height="112" fill="url(#carpet)"/></svg>
+</svg>

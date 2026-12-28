@@ -153,7 +153,8 @@ fn the_review_of_two_rivals_holds_a_title_item_for_each() {
     assert!(items.clone().all(|item| item.kind != ItemKind::Collision), "{:?}", doc.titles);
     assert!(doc.points.iter().all(|point| point.kind != PointKind::Collision), "{:?}", doc.points);
     let title = "Synthetic Movie".to_string();
-    let film = IdentityCandidate { kind: TmdbKind::Movie, id: 900001, title, year: Some(2001), last_filed: false };
+    let (kind, year) = (TmdbKind::Movie, Some(2001));
+    let film = IdentityCandidate { kind, id: 900001, title, year, last_filed: false, by_label: false };
     assert_eq!(doc.identity.candidates, [film]);
 }
 
@@ -907,6 +908,116 @@ fn a_job_with_no_identity_is_given_one_and_filed() {
     assert_eq!(remembered(&h)["tmdb"], json!({"kind": "movie", "id": 900001}), "{}", remembered(&h));
 }
 
+/// The query the label of `other_label`'s disc is searched with.
+const LABEL: &str = "OTHER LABEL";
+
+/// Gives the disc of `movie-direct` the volume label `OTHER_LABEL`, which its own name `Synthetic Movie` does not hold.
+/// The jobs inserted after it are scanned with it.
+fn other_label(h: &Harness) {
+    let path = h.tools().join("scan.txt");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("CINFO:32,0,\"SYNTHETIC_MOVIE\""), "{text}");
+    fs::write(&path, text.replace("CINFO:32,0,\"SYNTHETIC_MOVIE\"", "CINFO:32,0,\"OTHER_LABEL\"")).unwrap();
+}
+
+/// How often TMDb was searched for the label.
+fn label_searches(h: &Harness) -> usize {
+    let url = lazymkv_clients::search_url(LABEL);
+    h.http().requests().into_iter().filter(|(asked, _)| *asked == url).count()
+}
+
+fn sheet_of(c: &mut Client, id: &str, more: serde_json::Value) -> ReviewDoc {
+    let mut payload = json!({"job": id});
+    payload.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    serde_json::from_value(c.ok("review", payload)).expect("a review document")
+}
+
+/// PU-14 (B1): when the disc's own name finds nothing, the sheet lists what the volume label finds. The label is
+/// searched once for the sheet, after the job is held; nothing is saved and nothing is filed by it. The owner's pick
+/// files the film, and the sheet built for a pick does not search the label again.
+#[test]
+fn the_sheet_lists_what_the_discs_label_finds() {
+    let h = harness(&["movie-direct", "movie-direct-no-identity"]);
+    other_label(&h);
+    h.http().answer(
+        &lazymkv_clients::search_url(LABEL),
+        200,
+        br#"{"results": [
+            {"media_type": "movie", "id": 900001, "title": "Synthetic Movie", "release_date": "2001-02-03"}
+        ]}"#,
+    );
+    let (id, transitions, files) = held_with_no_identity(&h);
+    assert_eq!(label_searches(&h), 0, "the lookups do not search the label");
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let doc = sheet_of(&mut c, &id, json!({}));
+    let title = "Synthetic Movie".to_string();
+    let kind = TmdbKind::Movie;
+    let film = IdentityCandidate { kind, id: 900001, title, year: Some(2001), last_filed: false, by_label: true };
+    assert_eq!((doc.identity.candidates, doc.identity.label_unanswered), (vec![film], None));
+    assert_eq!(label_searches(&h), 1);
+    assert_unchanged(&h, &id, &transitions, &files);
+    // An approval that names no film holds the job again: the one film the label found is not taken for it.
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    h.wait("the job held again", |h| review_reasons(h, &id).len() == 2);
+    assert_eq!(h.state_of(&id), "NeedsReview");
+    assert!(film_folder(&h).is_empty());
+    assert_eq!(label_searches(&h), 1);
+
+    h.http().answer(&film_url(900001), 200, &synthetic_record(&h));
+    sheet_of(&mut c, &id, json!({"identity": {"kind": "movie", "id": 900001}}));
+    assert_eq!(label_searches(&h), 1, "the sheet of a picked film asks nothing for the label");
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": film_answer(900001)}));
+    filed(&h, &id);
+    assert_eq!(film_folder(&h), [PLAIN]);
+}
+
+/// PU14-S5: TMDb not answering for the label still gives the sheet, which says so.
+#[test]
+fn a_label_search_with_no_answer_still_gives_the_sheet() {
+    let h = harness(&["movie-direct", "movie-direct-no-identity"]);
+    other_label(&h);
+    h.http().fail(&lazymkv_clients::search_url(LABEL), lazymkv_clients::TransportError::Timeout);
+    let (id, transitions, files) = held_with_no_identity(&h);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let doc = sheet_of(&mut c, &id, json!({}));
+    assert_eq!(doc.identity.candidates, []);
+    assert_eq!(doc.identity.label_unanswered.as_deref(), Some("no answer within 10 s"));
+    assert_unchanged(&h, &id, &transitions, &files);
+}
+
+/// PU14-S2: a job whose name left plausible films does not search the label.
+#[test]
+fn a_job_with_plausible_films_does_not_search_the_label() {
+    let h = harness(&["movie-direct", "movie-direct-two-films"]);
+    other_label(&h);
+    let id = held(&h, "movie-direct");
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let doc = sheet_of(&mut c, &id, json!({}));
+    assert_eq!(doc.identity.candidates.len(), 2);
+    assert!(doc.identity.candidates.iter().all(|row| !row.by_label));
+    assert_eq!(label_searches(&h), 0);
+}
+
+/// PU14-S2: a job whose film is known does not search the label, though its sheet still takes another film.
+#[test]
+fn a_job_with_its_film_known_does_not_search_the_label() {
+    let h = harness(&["movie-direct"]);
+    other_label(&h);
+    h.insert("tok0", "movie-direct");
+    let id = format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase());
+    filed(&h, &id);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let doc = sheet_of(&mut c, &id, json!({}));
+    assert!(doc.identity.tmdb.is_some());
+    assert!(doc.points.iter().any(|point| point.kind == PointKind::Identity && point.answerable), "{:?}", doc.points);
+    assert!(doc.identity.candidates.iter().all(|row| !row.by_label));
+    assert_eq!(label_searches(&h), 0);
+}
+
 /// Review Focus 2: TMDb not answering refuses the answer with sentence 18's first form and changes nothing; the same
 /// answer, sent again once TMDb answers, files the job.
 #[test]
@@ -1092,7 +1203,8 @@ fn a_job_with_two_plausible_films_is_given_the_second_and_filed() {
     c.snapshot();
     let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id}))).expect("a review document");
     let film = |id, year| {
-        IdentityCandidate { kind: TmdbKind::Movie, id, title: "Synthetic Movie".into(), year, last_filed: false }
+        let (kind, title) = (TmdbKind::Movie, "Synthetic Movie".to_string());
+        IdentityCandidate { kind, id, title, year, last_filed: false, by_label: false }
     };
     assert_eq!(doc.identity.candidates, [film(900001, Some(2001)), film(900002, Some(1961))]);
     let words = [(lazymkv_core::review_doc::IDENTITY_ID.to_string(), "2".to_string())];

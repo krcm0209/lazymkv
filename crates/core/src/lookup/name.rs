@@ -16,6 +16,9 @@
 
 use std::collections::BTreeSet;
 
+use unicode_normalization::char::canonical_combining_class;
+use unicode_normalization::UnicodeNormalization;
+
 use crate::lookup::tmdb::TmdbSearchResult;
 
 /// One piece of a name (see the module doc): a run of ASCII digits or a run of other characters, inside one hyphen
@@ -379,6 +382,37 @@ pub fn plausible(result: &TmdbSearchResult, cleaned: &str) -> bool {
     !wanted.is_empty() && (fold_name(result.display_title()) == wanted || fold_name(result.original()) == wanted)
 }
 
+/// `text` with "&" read as "and" and its letters without their accents: `fold_name` of the rest (PU-14, ruling B2 of
+/// 2026-12-27). For the order of a list only: `plausible`, which decides what may file, does not call it.
+fn even_name(text: &str) -> String {
+    let spelled = text.to_lowercase().replace('&', " and ").replace('ß', "ss");
+    let plain: String = spelled.nfkd().filter(|&c| canonical_combining_class(c) == 0).collect();
+    fold_name(&plain)
+}
+
+/// Whether `result` is `plausible` for `name`, or would be with accents and "&" evened out on both sides (`even_name`):
+/// `AMELIE` fits `Amélie`. It never makes a result plausible; the review sheet lists such a result of the label's
+/// search first (PU14-S4). Pure. Def: PU-14. Use: `review_doc::add_label_results`.
+pub fn evenly_equal(result: &TmdbSearchResult, name: &str) -> bool {
+    let wanted = even_name(name);
+    let even = |title: &str| !wanted.is_empty() && even_name(title) == wanted;
+    plausible(result, name) || even(result.display_title()) || even(result.original())
+}
+
+/// The disc's `volume_label`, read as a name, when TMDb is worth asking for it because `name` found nothing: a
+/// suggestion on the review sheet only (PU-14, ruling B1 of 2026-12-27; PU14-S2, S3). Its cleaned form is what is
+/// searched. None when the name came from the label itself, when there is no label or it is generic, and when it folds
+/// to a form of the name that was searched. Pure. Def: PU-14. Use: the engine's review worker.
+pub fn label_to_search(name: &DiscName, volume_label: Option<&str>) -> Option<DiscName> {
+    if name.source == NameSource::VolumeLabel {
+        return None;
+    }
+    let label = disc_name(None, volume_label).filter(|label| !label.generic)?;
+    let folded = fold_name(&label.cleaned);
+    let searched = !name.generic && [&name.cleaned, &name.tagged].iter().any(|form| fold_name(form) == folded);
+    (!searched).then_some(label)
+}
+
 /// Where the disc's own name came from (8.1 "the bdmt disc name, else the volume label"). Def: T4. Use: T4, T7.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -479,6 +513,56 @@ pub fn disc_name(bdmt: Option<&str>, volume_label: Option<&str>) -> Option<DiscN
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn the_label_is_searched_only_when_it_says_something_else() {
+        let query = |name: &str, label: Option<&str>| {
+            label_to_search(&disc_name(Some(name), label).unwrap(), label).map(|label| label.cleaned)
+        };
+        assert_eq!(
+            query("Example Show: Season Three", Some("EXAMPLE_SHOW_S3D2")).as_deref(),
+            Some("EXAMPLE SHOW")
+        );
+        // A generic name was never searched, so any label with letters says something else.
+        assert_eq!(query("Disc 1", Some("EXAMPLE_FILM")).as_deref(), Some("EXAMPLE FILM"));
+        for (name, label) in [
+            ("Example Show", Some("EXAMPLE_SHOW")),
+            ("Example Show", Some("EXAMPLE_SHOW_S1_D1")),
+            ("Piranha 3D", Some("PIRANHA")),
+            ("Example Show", Some("DVD_VIDEO")),
+            ("Example Show", Some("  ")),
+            ("Example Show", None),
+        ] {
+            assert_eq!(query(name, label), None, "{name} {label:?}");
+        }
+        // The label was the name, so it was searched already.
+        let named = disc_name(None, Some("EXAMPLE_SHOW")).unwrap();
+        assert_eq!(label_to_search(&named, Some("EXAMPLE_SHOW")), None);
+    }
+
+    #[test]
+    fn accents_and_the_ampersand_are_evened_out() {
+        let titled = |title: &str| -> TmdbSearchResult {
+            serde_json::from_value(serde_json::json!({"media_type": "movie", "id": 1, "title": title})).unwrap()
+        };
+        for (title, name) in [
+            ("Amélie", "AMELIE"),
+            ("Amelie", "AMÉLIE"),
+            ("Romeo & Juliet", "ROMEO AND JULIET"),
+            ("Romeo and Juliet", "ROMEO & JULIET"),
+            ("Made Up Straße", "MADE UP STRASSE"),
+        ] {
+            assert!(evenly_equal(&titled(title), name), "{title} {name}");
+            assert!(!plausible(&titled(title), name), "{title} {name}: only the list's order knows this");
+        }
+        // Whatever `plausible` takes is taken here too.
+        for (title, name) in [("Example™", "EXAMPLE"), ("Romeo & Juliet", "ROMEO JULIET"), ("Example", "EXAMPLE")] {
+            assert!(plausible(&titled(title), name) && evenly_equal(&titled(title), name), "{title} {name}");
+        }
+        assert!(!evenly_equal(&titled("Amélie"), "AMELIE 2"));
+        assert!(!evenly_equal(&titled("&"), ""));
+        assert!(!evenly_equal(&titled(""), ""));
+    }
 
     #[test]
     fn a_season_number_is_parsed_from_every_spelling() {
