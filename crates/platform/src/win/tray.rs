@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::io;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
@@ -85,8 +86,8 @@ struct Icon {
     taskbar_created: u32,
     /// What `WinTray`'s two calls left. Locked for a moment only, so those calls never wait for the taskbar.
     given: Arc<Mutex<TrayGiven>>,
-    /// Whether the taskbar has the icon, as far as its last answer tells.
-    in_taskbar: Cell<bool>,
+    /// Whether the taskbar has the icon, as far as its last answer tells. Only the window thread changes it.
+    in_taskbar: Arc<AtomicBool>,
     /// The tag of the last message the taskbar took, which `TrayEvent::MessageClicked` gives back.
     tag: RefCell<Option<String>>,
     /// Whether the timer `LOOK` runs.
@@ -112,6 +113,8 @@ thread_local! {
 pub struct WinTray {
     /// What the window thread shows next.
     given: Arc<Mutex<TrayGiven>>,
+    /// The window thread's own answer to `in_taskbar`.
+    in_taskbar: Arc<AtomicBool>,
     /// The window (its HWND as a number, so the value can move to another thread), which drop stops with `STOP`.
     window: usize,
     /// The window thread, joined on drop.
@@ -142,6 +145,7 @@ impl WinTray {
         taskbar: Taskbar,
     ) -> io::Result<WinTray> {
         let given = Arc::new(Mutex::new(TrayGiven::new(view)));
+        let in_taskbar = Arc::new(AtomicBool::new(false));
         let icon = Icon {
             words,
             icons,
@@ -149,7 +153,7 @@ impl WinTray {
             taskbar,
             taskbar_created: taskbar_created()?,
             given: Arc::clone(&given),
-            in_taskbar: Cell::new(false),
+            in_taskbar: Arc::clone(&in_taskbar),
             tag: RefCell::new(None),
             look_waits: Cell::new(false),
             menu_open: Cell::new(false),
@@ -158,7 +162,7 @@ impl WinTray {
         let (report, started) = mpsc::channel();
         let thread = std::thread::Builder::new().name("lazymkv-tray".into()).spawn(move || run(icon, report))?;
         match started.recv() {
-            Ok(Ok(window)) => Ok(WinTray { given, window, thread: Some(thread) }),
+            Ok(Ok(window)) => Ok(WinTray { given, in_taskbar, window, thread: Some(thread) }),
             Ok(Err(error)) => {
                 let _ = thread.join();
                 Err(error)
@@ -168,6 +172,12 @@ impl WinTray {
                 Err(io::Error::other("the icon's thread ended before its window was ready"))
             }
         }
+    }
+
+    /// Whether the taskbar has the icon, as far as its last answer tells: false until it took it, and again while an
+    /// icon that it lost is tried anew. Def: the desktop app's shell, task 9. Use: the same, for the trial program.
+    pub fn in_taskbar(&self) -> bool {
+        self.in_taskbar.load(Ordering::SeqCst)
     }
 
     /// Tells the window thread that `given` holds something new.
@@ -383,7 +393,7 @@ fn add(window: HWND, icon: &Icon) {
     if !((icon.taskbar)(NIM_ADD, &shown) && (icon.taskbar)(NIM_SETVERSION, &version)) {
         return lost(window, icon);
     }
-    icon.in_taskbar.set(true);
+    icon.in_taskbar.store(true, Ordering::SeqCst);
     // SAFETY: `window` is this thread's window; the call only fails when the window has no such timer.
     unsafe { KillTimer(window, RETRY) };
     show_messages(window, icon);
@@ -392,14 +402,14 @@ fn add(window: HWND, icon: &Icon) {
 /// Takes the icon for not being in the taskbar, and starts the timer that tries to add it. Should Windows refuse the
 /// timer, the next `TaskbarCreated` still adds the icon.
 fn lost(window: HWND, icon: &Icon) {
-    icon.in_taskbar.set(false);
+    icon.in_taskbar.store(false, Ordering::SeqCst);
     // SAFETY: `window` is this thread's window; with no timer procedure, the timer posts WM_TIMER to it.
     unsafe { SetTimer(window, RETRY, RETRY_EVERY, None) };
 }
 
 /// Shows what `WinTray`'s calls left. While the taskbar does not have the icon, it all waits for `add`.
 fn given(window: HWND, icon: &Icon) {
-    if !icon.in_taskbar.get() {
+    if !icon.in_taskbar.load(Ordering::SeqCst) {
         return;
     }
     let changed = lock(&icon.given).take_view();
@@ -523,7 +533,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
         WM_TIMER if wparam == LOOK => look_settled(window, &icon),
         WM_TIMER if wparam == RETRY => {
             // A tick can still be on its way when the icon was added meanwhile.
-            if !icon.in_taskbar.get() {
+            if !icon.in_taskbar.load(Ordering::SeqCst) {
                 add(window, &icon);
             }
         }
@@ -672,7 +682,6 @@ fn pump(window: HWND) {
 /// answers as the test wants. Each icon has its own, since the tests run side by side in one process.
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
     use std::time::{Duration, Instant};
 
@@ -858,6 +867,23 @@ mod tests {
         }
         // Two waits lie between three tries. The lower bound leaves room for a coarse clock.
         assert!(started.elapsed() > Duration::from_secs(3), "three tries within {:?}", started.elapsed());
+        drop_in_time(tray);
+    }
+
+    /// The answer is given a moment after the taskbar has the icon, hence the wait.
+    #[test]
+    fn the_icon_says_whether_the_taskbar_has_it() {
+        let there = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&there);
+        let (tray, told, _heard) = icon_with(move |_| seen.load(Ordering::SeqCst));
+        assert_eq!([next(&told).what, next(&told).what], [NIM_DELETE, NIM_ADD], "the first try, which is refused");
+        assert!(!tray.in_taskbar());
+        there.store(true, Ordering::SeqCst);
+        let started = Instant::now();
+        while !tray.in_taskbar() {
+            assert!(started.elapsed() < limit(), "the taskbar took the icon, and nothing says so");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         drop_in_time(tray);
     }
 
