@@ -7,7 +7,7 @@ use super::*;
 use crate::keep::{DeafSubtitles, FirstSubtitles, KeepOrLeave, Language, SubtitleLanguages};
 use crate::lang::{language_name, wanted_languages};
 use crate::review::{Note, ReviewReason};
-use crate::subtitle::text::{Decision, Role};
+use crate::subtitle::text::{Decision, Role, COMMENTARY_NOTE};
 use crate::tracks::audio::{decide_audio, AudioFacts};
 use crate::tracks::layout::layout;
 
@@ -72,10 +72,24 @@ fn third_events() -> Vec<f64> {
     times(1100, 10.0, 6.0)
 }
 
-/// The text rule's decision for one stream, without a review.
+/// The text rule's decision for one stream, without a review. Its "drop" is the one of a commentary.
 fn read_as(role: Role) -> Decision {
-    Decision { role, review: None, note: None }
+    Decision { role, review: None, note: (role == Role::Drop).then(|| COMMENTARY_NOTE.to_string()) }
 }
+
+/// The same with a review of its own: the text is not sure.
+fn unsure_of(role: Role) -> Decision {
+    Decision { review: Some("subtitle_ambiguous".to_string()), ..read_as(role) }
+}
+
+/// The text rule's "drop" for another reason than a commentary.
+fn dropped_as(note: &str) -> Decision {
+    Decision { role: Role::Drop, review: None, note: Some(note.to_string()) }
+}
+
+/// The two other notes of the text rule's "drop".
+const NOT_ENGLISH: &str = "not English (tag und)";
+const PARTIAL: &str = "partial_subtitle_dropped";
 
 /// TheDiscDB's record of `title`, which describes these streams so.
 fn record_of(title: &Title, described: &[(u32, &str)]) -> DiscDbTitle {
@@ -183,6 +197,12 @@ fn a_commentary_that_is_named_as_one_says_so() {
     let text = BTreeMap::from([(1, read_as(Role::Regular)), (2, read_as(Role::Sdh)), (3, read_as(Role::Drop))]);
     let read = SubtitleFacts { text: Some(&text), ..evidence.clone() };
     named(&three, &read, 3, "alignment");
+    // Its other reasons to drop a track name no commentary.
+    for note in [NOT_ENGLISH, PARTIAL] {
+        let text = BTreeMap::from([(3, dropped_as(note))]);
+        let other = SubtitleFacts { text: Some(&text), ..evidence.clone() };
+        assert_eq!(names(&decide(&three, &other, &everything()))[2], (3, "English (Other)"), "{note}");
+    }
     // No text of the title is used while one of its streams is unread.
     let unread = SubtitleFacts { unread: BTreeMap::from([(1, "no packets".to_string())]), ..read };
     assert_eq!(names(&decide(&three, &unread, &everything()))[2], (3, "English (Other)"));
@@ -213,6 +233,37 @@ fn one_kind_of_dialogue_is_kept_when_the_language_has_both() {
     let record = record_of(&both, &[(1, "English SDH")]);
     let doubtful = SubtitleFacts { discdb: Some(&record), ..facts(vec![(1, a), (2, b)]) };
     assert_eq!(names(&decide(&both, &doubtful, &for_deaf)), [(2, "English"), (1, "English (SDH)")]);
+}
+
+#[test]
+fn a_nameless_track_counts_as_an_english_one() {
+    let title = bluray(&[VIDEO, ENGLISH, NAMELESS]);
+    let evidence = facts(vec![(1, regular_events()), (2, sdh_events())]);
+    let kept = |kind| {
+        let decision = decide(&title, &evidence, &chosen(|answers| answers.subtitles_for_deaf = kind));
+        (streams(&decision), decision.dropped)
+    };
+    assert_eq!(kept(DeafSubtitles::Ordinary), (vec![1], vec![(2, SubtitleDrop::NotThatKind)]));
+    assert_eq!(kept(DeafSubtitles::ForDeaf), (vec![2], vec![(1, SubtitleDrop::NotThatKind)]));
+}
+
+#[test]
+fn an_empty_track_takes_no_other_one_s_place() {
+    let title = dvd(&[VIDEO, ("vobsub", "eng", 0), ("cc", "eng", 0)]);
+    let ordinary = chosen(|answers| answers.subtitles_for_deaf = DeafSubtitles::Ordinary);
+    let for_deaf = chosen(|answers| answers.subtitles_for_deaf = DeafSubtitles::ForDeaf);
+    // Closed captions with nothing in them, and then ordinary subtitles with nothing in them.
+    let no_captions = facts(vec![(1, regular_events()), (2, vec![])]);
+    let only_captions = facts(vec![(1, vec![]), (2, times(900, 10.0, 6.0))]);
+    let kept = |evidence: &SubtitleFacts<'_>, answers: &Answers| streams(&decide(&title, evidence, answers));
+    assert_eq!([kept(&no_captions, &for_deaf), kept(&only_captions, &ordinary)], [[1, 2], [1, 2]]);
+    // The empty track itself goes when its kind is left out.
+    assert_eq!([kept(&no_captions, &ordinary), kept(&only_captions, &for_deaf)], [[1], [2]]);
+    // Captions that MakeMKV removed as empty.
+    let removed = SubtitleFacts { removed: BTreeSet::from([2]), ..facts(vec![(1, regular_events())]) };
+    assert!(kept(&removed, &for_deaf).contains(&1));
+    // A track that nobody measured is not known to be empty.
+    assert_eq!(kept(&SubtitleFacts::default(), &for_deaf), [2]);
 }
 
 #[test]
@@ -298,6 +349,21 @@ fn the_marks_say_what_a_track_in_another_language_is() {
             (4, SubtitleDrop::OutsideDialogueGroup),
         ]
     );
+}
+
+#[test]
+fn several_closed_captions_of_a_language_are_all_for_the_deaf() {
+    let ordinary = chosen(|answers| answers.subtitles_for_deaf = DeafSubtitles::Ordinary);
+    let nothing = SubtitleFacts::default();
+    let alone = dvd(&[VIDEO, ("cc", "deu", 0), ("cc", "deu", 0)]);
+    for answers in [&everything(), &ordinary] {
+        assert_eq!(names(&decide(&alone, &nothing, answers)), [(1, "German (SDH)"), (2, "German (SDH)")]);
+    }
+    let beside = dvd(&[VIDEO, ("cc", "deu", 0), ("cc", "deu", 0), ("vobsub", "deu", 0)]);
+    assert_eq!(streams(&decide(&beside, &nothing, &everything())), [3, 1, 2]);
+    let decision = decide(&beside, &nothing, &ordinary);
+    assert_eq!(streams(&decision), [3]);
+    assert_eq!(decision.dropped, [(1, SubtitleDrop::NotThatKind), (2, SubtitleDrop::NotThatKind)]);
 }
 
 #[test]
@@ -462,6 +528,75 @@ fn a_doubt_is_asked_only_when_the_kinds_are_treated_differently() {
     );
     let no_parts = chosen(|answers| answers.foreign_parts = KeepOrLeave::LeaveOut);
     assert_eq!(decide(&two, &evidence, &no_parts).reviews, [ReviewReason::SubtitleAmbiguous]);
+}
+
+/// The answers that leave out one thing, each with a word for it, after the ones that keep everything.
+fn leaving_out() -> [(&'static str, Answers); 6] {
+    [
+        ("nothing", everything()),
+        ("special", chosen(|answers| answers.special_subtitles = KeepOrLeave::LeaveOut)),
+        ("further", chosen(|answers| answers.further_subtitles = KeepOrLeave::LeaveOut)),
+        ("parts", chosen(|answers| answers.foreign_parts = KeepOrLeave::LeaveOut)),
+        ("for the deaf", chosen(|answers| answers.subtitles_for_deaf = DeafSubtitles::Ordinary)),
+        ("ordinary", chosen(|answers| answers.subtitles_for_deaf = DeafSubtitles::ForDeaf)),
+    ]
+}
+
+/// What the answers must leave out for this title to be asked about.
+fn asked_without(title: &Title, evidence: &SubtitleFacts<'_>) -> Vec<&'static str> {
+    let asks = |answers: &Answers| decide(title, evidence, answers).reviews == [ReviewReason::SubtitleAmbiguous];
+    leaving_out().iter().filter(|(_, answers)| asks(answers)).map(|(word, _)| *word).collect()
+}
+
+#[test]
+fn a_pair_in_between_and_a_missing_pick_are_each_a_doubt() {
+    let two = bluray(&[VIDEO, ENGLISH, ENGLISH]);
+    let three = bluray(&[VIDEO, ENGLISH, ENGLISH, ENGLISH]);
+    let between = facts(vec![(1, regular_events()), (2, sdh_events()), (3, between_events().1)]);
+    let no_pick = facts(vec![(1, regular_events()), (2, other_events())]);
+    // Each has its own cause and not the other one's.
+    let causes = |title: &Title, evidence: &SubtitleFacts<'_>| {
+        let decision = decide(title, evidence, &everything());
+        (decision.pairs.iter().any(|pair| pair.3 == Band::Between), decision.dialogue_pick.is_none())
+    };
+    assert_eq!([causes(&three, &between), causes(&two, &no_pick)], [(true, false), (false, true)]);
+    let expected = vec!["special", "further", "for the deaf", "ordinary"];
+    assert_eq!([asked_without(&three, &between), asked_without(&two, &no_pick)], [expected.clone(), expected]);
+}
+
+#[test]
+fn a_track_that_the_text_calls_not_english_is_asked_about_when_it_stays() {
+    let foreign = BTreeMap::from([(2, dropped_as(NOT_ENGLISH))]);
+    let title = bluray(&[VIDEO, ENGLISH, NAMELESS]);
+    let evidence = facts(vec![(1, regular_events()), (2, sdh_events())]);
+    let read = SubtitleFacts { text: Some(&foreign), ..evidence.clone() };
+    // It is the one for the deaf by its timing, and goes when that kind is left out.
+    assert_eq!(asked_without(&title, &read), ["nothing", "special", "further", "parts", "ordinary"]);
+    // The only dialogue stays whichever kind is wanted.
+    let only = bluray(&[VIDEO, ("pgs", "eng", 4096), NAMELESS]);
+    let short = facts(vec![(1, times(20, 100.0, 60.0)), (2, regular_events())]);
+    let read = SubtitleFacts { text: Some(&foreign), ..short };
+    assert_eq!(names(&decide(&only, &read, &everything())), [(1, "English (Forced)"), (2, "English")]);
+    assert_eq!(asked_without(&only, &read), ["nothing", "special", "further", "parts", "for the deaf", "ordinary"]);
+    // One that the text calls partial would be a further track.
+    let partial = BTreeMap::from([(2, dropped_as(PARTIAL))]);
+    let read = SubtitleFacts { text: Some(&partial), ..evidence };
+    assert_eq!(asked_without(&title, &read), ["further", "for the deaf"]);
+}
+
+#[test]
+fn a_text_that_is_unsure_leaves_its_kinds_open() {
+    let title = bluray(&[VIDEO, ENGLISH, ENGLISH]);
+    // Two full tracks of one dialogue, each with the role that its timing gives it.
+    let text = BTreeMap::from([(1, unsure_of(Role::Regular)), (2, unsure_of(Role::Sdh))]);
+    let evidence = facts(vec![(1, regular_events()), (2, sdh_events())]);
+    let read = SubtitleFacts { text: Some(&text), ..evidence };
+    assert_eq!(asked_without(&title, &read), ["for the deaf", "ordinary"]);
+    // A track for the parts in another language can be anything.
+    let text = BTreeMap::from([(2, unsure_of(Role::Forced))]);
+    let evidence = facts(vec![(1, regular_events()), (2, times(20, 100.0, 60.0))]);
+    let read = SubtitleFacts { text: Some(&text), ..evidence };
+    assert_eq!(asked_without(&title, &read), ["special", "further", "parts", "for the deaf", "ordinary"]);
 }
 
 #[test]
