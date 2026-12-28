@@ -1,8 +1,232 @@
 # Phase 5a: the desktop app's shell
 
 These are the notes of the desktop app's first pull request, krcm0209/lazymkv#98. The design is
-`docs/superpowers/specs/2026-12-27-tray-app-design.md`, the plan
-`docs/superpowers/plans/2026-12-27-tray-app-shell.md`.
+`docs/superpowers/specs/2026-12-27-tray-app-design.md` ("the design"), the plan
+`docs/superpowers/plans/2026-12-27-tray-app-shell.md` ("the plan"). The owner approved the plan on 2026-12-27.
+
+A "ruling" is a decision with its reason and its cost if it is wrong. The plan's own are SH-R1 to SH-R13, those made
+while it was built SH-E1 to SH-E42. Both are in tables below.
+
+## What this pull request delivers
+
+`lazymkv.exe` exists. It is an icon beside the clock and one window in the approved look.
+
+- A double-click on it opens the window without a question from Windows.
+- The window can be closed, and the icon stays. The icon opens it again.
+- There is always one app at a time. A second start shows the window of the first.
+- It follows Windows' text size and contrast themes at once, and has a zoom of its own from 100% to 200%.
+- Every control on the page works by keyboard and has a name for a screen reader.
+
+It does nothing with a disc yet. The app does not talk to the engine, and the release zip does not carry it. The status
+page holds one sign and one card, and Help says that it comes later. What each later pull request adds is in the last
+sections.
+
+## How it fits together
+
+| Part | What it holds |
+|---|---|
+| `crates/app-model` | what the app decides and says: the arguments and what a start does, what follows from each event, colors and their contrast, sizes, every sentence, the log. No Windows call and no GPUI, so it is tested on all three systems |
+| `crates/platform` | the Windows calls: icon and messages, one app at a time, text size and contrast themes, message boxes, web pages, the two tasks, and what the window's top bar needs beside GPUI |
+| `crates/ui` | the program: it draws, and carries out what `app-model` decides. A workspace of its own with its own lock file |
+
+**A start.** The app needs highest rights, since the engine has them. Started by the user it has none. It first asks an
+app that already runs to show its window. If there is none, it starts the task `lazymkv\app`, which Task Scheduler runs
+with highest rights and without a question, and waits up to 15 seconds for that app to answer. If that fails, Windows
+asks its usual question.
+
+**The two tasks.** `lazymkv\engine` starts the engine 30 seconds after sign-in. `lazymkv\app` starts the app and has no
+trigger. `lazymkv.exe --install-tasks` makes both and `--remove-tasks` removes them; that is for the installer, and
+nothing calls it yet. An ordinary program may start the app's task and only read the engine's.
+
+**While it runs.** Clicks, a second start, the window's opening and closing and the answers of message boxes all go
+through one channel to one thread. There `Shell` in `app-model` says what to do next. So two quick clicks open one
+window, and that is tested without a window.
+
+**With the window closed** the app lets its graphics go. Only the icon and a few waiting threads stay.
+
+**The top bar** is the app's own. Windows still moves and snaps the window and takes the presses of the mouse on
+Minimize, Maximize and Close, because the app tells it which part of the bar is which.
+
+**What it writes.** The folder `lazymkv-app` beside the engine's data folder, which only administrators can change. It
+holds `app.log`, the last run's log as `app.previous.log`, and the empty file `app-closed-once`. No title and no path is
+in the log.
+
+## What CI runs, and what it measured
+
+**`ci.yml`** tests `app-model` and `platform` with the rest of the workspace on three systems. One test there compares
+the two lock files. The job `notices` also makes the licence notices of the app's crates and compares them with
+`crates/ui/crate-notices.txt`.
+
+**`app.yml`** is the app's own job, on Windows. It runs when something changes that the app is built from.
+
+1. It tests the app twice, plain and with the feature `demo`. That feature makes the trial program, which has buttons to
+   try things with and names of its own. It is never in a release.
+2. It keeps pictures of the pages, to look at. A green run does not prove that they were made: the test says "skipped"
+   when Windows gives it no graphics.
+3. It builds both programs and checks that neither needs the Visual C++ runtime.
+4. It really starts the trial program, with `.github/scripts/app-start.ps1`, on the runner's own desktop. The script
+   tries a second start, closing and opening the window, a screen reader's presses, and the top bar with a real mouse
+   and real keys, down to the colors under the mouse.
+
+| Step | First run, without a cache | Run on `cc870217`, with the cache |
+|---|---|---|
+| The tests | 4 min 24 s, with everything compiled for the first time | 1 min 25 s |
+| The tests with `demo` | 9 s | 38 s |
+| The program | 8 min 38 s | 1 min 3 s |
+| The trial program | 6 s | 6 s |
+| The start of the trial program | not there yet | 54 s |
+| The whole job | 14 min 7 s | 5 min 8 s |
+| The program as a zipped artifact | 5.1 MB | 6.2 MB |
+
+Both runs are of 2026-12-28. The first one had a window that showed only the name. The cache has 1.2 GB; GitHub keeps
+10 GB for the whole repository. A run that fails saves no cache.
+
+What the start test measured on GitHub's machine, which has 4 processors:
+
+| Commit | Window open after | Processor time in 30 s | Working set | Private memory |
+|---|---|---|---|---|
+| `6a2f9f52` | 0.3 s | 0.09 s | 49 MB | 31 MB |
+| `0d5b9b66` | 0.3 s | 0.14 s | 49 MB | 30 MB |
+| `cbc1829c` | 0.1 s | 0.09 s | 47 MB | 31 MB |
+| `cc870217` | 0.2 s | 0.06 s | 51 MB | 34 MB |
+
+The working set is what the program has in the PC's memory at that moment. Private memory is what it alone has asked
+for, in the memory or put aside by Windows.
+
+One licence came that the root's list does not have: BSD-2-Clause, for `arrayref`, as the plan expected. The others are
+Apache-2.0, BSD-3-Clause, MIT, Unicode-3.0 and Zlib.
+
+## The trial on the owner's Windows PC
+
+The trial program ran with a task, a folder and names of its own. The engine and its task were not touched.
+
+### First sitting
+
+On 2026-12-28, with the program of `0d5b9b66`, on Windows 11 with a screen of 1920 by 1080 at 100% and 4 processors.
+Windows' question for administrators (User Account Control) was switched on.
+
+| # | What was tried | What came of it |
+|---|---|---|
+| 1 | A double-click on the program | It opened, and Windows asked nothing |
+| 2 | The look, and a line with Cyrillic and Japanese letters | Right, but the window was too short for its page |
+| 3 | A test message, with another window on top | The message came, and a click on it brought the window to the front |
+| 4 | "Open a web page", then the end of the app | The browser stayed open. The page had opened behind the app's window |
+| 5 | A second double-click, then the window closed | The icon was there and a message said so. The window had opened behind Explorer's |
+| 6 | Explorer restarted | The icon came back |
+| 7 | Windows' text size to 150% and back | The text grew without a restart |
+| 8 | A contrast theme and back | Everything was readable |
+| 9 | The window open, with a change each second, for 600 s | 0.57% of the processor, 0.66% in the highest minute (limit 5%); 27 MB of private memory, 23 MB working set (limit 120 MB) |
+| 10 | The window closed, for 600 s | 0% of the processor, at most 0.01% in a minute (limit 0.5%); 10 MB of private memory, 5 MB working set |
+
+Rows 9 and 10 show that the graphics are really let go when the window closes (SH-R8).
+
+After the sitting the task and the folder were removed. The PC was as before, and the engine's task was unchanged.
+
+What the sitting changed:
+
+| Found | Cause | Now |
+|---|---|---|
+| The first window was too short, and the carpet was cut off | the trial's page was about 815 px high and the window 760; the carpet had a fixed height | the window is 1120 by 900, and the carpet takes only the room that is left (SH-E35) |
+| The carpet had another color than the page; the owner did not like it | the design had a ground for it | it lies on the page's black |
+| A web page opened behind the app | the app did not hand on the right to come to the front | it does, right before it opens the page |
+| After a double-click the window opened behind Explorer's | nothing asked for the front once the window was there | the app asks for it |
+| Buttons did not answer to the mouse; the owner missed it | neither the design nor the plan had it | a look under the mouse and one while pressed (SH-E34) |
+| The owner wanted the app's own bar at the top | a wish, no fault | the app draws it (SH-E37) |
+
+### Second sitting
+
+Still to come. It looks at:
+
+- the double-click and the web page: do both come to the front;
+- the carpet: whole, and on the page's color;
+- the looks under the mouse and while pressed: are they plain enough;
+- the places that Windows offers for the window on Maximize, also at the very top edge of the button;
+- Windows with the arrow keys;
+- moving the window, a double-click and a right-click on the bar;
+- a new scale of the screen while the window fills it;
+- a screen reader's voice on the page and on the window's three buttons.
+
+## Rulings
+
+### The owner's decisions
+
+| Date | Decision |
+|---|---|
+| 2026-12-27 | The plan with its recommended answers: GPUI Kit without its styled layer, the licence BSD-2-Clause for `arrayref` in the app's list, the fonts, the first lock file made on the Mac |
+| 2026-12-28 | An exception from the 14-day rule for GPUI Kit 1.1.0. It covers the kit, the crates that the kit pins exactly, and `gpui-base` 1.1.0 (SH-E22). So the work on the app began at once and not on 2027-01-04 |
+| 2026-12-28 | `serde` 1.0.230 in the root's lock file, since 1.0.229 was withdrawn |
+| 2026-12-28 | The app draws the window's top bar itself, as long as snapping, keyboard, screen reader and contrast themes stay as good as with Windows' own (SH-E37) |
+
+The owner has not ruled on the others by name. For the greatest width of the page (SH-E36) the owner was asked and did
+not object.
+
+### The plan's rulings
+
+The plan has them in full, and the owner approved it with them. A dash in the last column of the two tables means that
+no cost was named.
+
+| Ruling | What was decided, and why | If it is wrong |
+|---|---|---|
+| SH-R1 | The kit's styled layer is left out, since the look is our own. That saves about 64 crates. | Two parts are ours to keep: the styles of the controls, and the element that tells a screen reader of a change. |
+| SH-R2 | The lock file starts from the kit's own, so the app is built from the versions its makers tested. | Newer versions come with an upgrade of the kit. |
+| SH-R3 | Who starts the app is told by an argument: `--elevated` for the task, and `--quiet` as well for the engine, which wants only the icon. | One argument. |
+| SH-R4 | The app's task allows a second instance. Else a click in the first second after sign-in would be lost. | A program that starts and ends at once. |
+| SH-R5 | The app's task has priority 5, which is normal. Task Scheduler's usual 7 is below normal. | One number. |
+| SH-R6 | A standard account and a missing task are told in Windows' own boxes, before there is a window. | The page for it comes with pull request 3. |
+| SH-R7 | The app reads Windows' text size itself, since GPUI does not. With the app's own zoom it goes up to 225%. | – |
+| SH-R8 | No graphics while the window is closed. | The other way is to ask for them once and keep them. The first sitting showed that it is not needed. |
+| SH-R9 | The app keeps a small log. Without it a crash of a program without a console leaves no trace. | – |
+| SH-R10 | "lazymkv keeps working" is said once on each PC. | One file. |
+| SH-R11 | The release zip does not carry the app yet. An empty page is of no use to anyone. | – |
+| SH-R12 | The kit's test window counts every letter as 0.6 of the font size, so real letters are looked at in pictures and in the trial. | A text that is cut off with real letters would be seen late. |
+| SH-R13 | The tasks are only made for programs that no ordinary program can change. Else such a program could put its own in that place and get highest rights without a question. | An installation in another folder is refused. |
+
+### The rulings made while it was built
+
+| Ruling | What was decided, and why | If it is wrong |
+|---|---|---|
+| SH-E1 | A start that is to make the tasks and has no rights gives the same answers as any start that asked for them. So the installer gets exit code 1 and a sentence. | One line. |
+| SH-E2 | After the app was told to end, nothing more happens. Else closing the icon with the window open would say "lazymkv keeps working". | One test. |
+| SH-E3 | The draft pull request was opened early and each task pushed after its review, since Windows code is compiled only in CI. | A few more CI runs. |
+| SH-E4 | The ring around the control with the focus has a color of its own, held by the contrast test on every ground. In a contrast theme it is the color of the window's text, the only one that Windows pairs with the window's color. | One color. |
+| SH-E5 | The page titles are with all other sentences, so the owner can read them as one list. | Nothing. |
+| SH-E6 | A message that comes before the icon is in the taskbar is kept, the last one only. At sign-in the taskbar can come late. | One field. |
+| SH-E7 | The icon's size is asked from Windows each time it is shown. A change of the screen's scale is not followed at once. | A slightly soft icon until its next change. |
+| SH-E8 | The draft was opened during the review of the third task, not after it. CI answers what a reader cannot. | One CI run. |
+| SH-E9 | Which message a click means is settled in pull request 3, where a click leads to a job. Here every click opens the window. | Nothing now. |
+| SH-E10 | After Esc in the icon's menu the keyboard is back in the taskbar. | – |
+| SH-E11 | An ordinary program may send the signal that shows the window, but not wait for it. The plan's rights had both, and a program that waits could swallow every signal. | One number and one test. |
+| SH-E12 | A program of the same user that takes the app's name first keeps the app from starting. That is accepted, as it is for the engine. The app says so. That program gains no rights and cannot touch the engine or a disc. | The PC has to be restarted. |
+| SH-E13 | Web addresses with `?`, `=`, `&` or `#` are refused. For an address with a query Explorer can open a folder in place of the browser. | Nothing now. Pull request 4 needs another way if a page has such an address. |
+| SH-E14 | The small points of the fourth task's review were taken at once. | – |
+| SH-E15 | The tasks belong to Administrators and not to the user. An owner can always change who may do what. | – |
+| SH-E16 | The user may start the app's task and only read the engine's. The right to start a task is also the right to end it, and a program without rights must not stop a disc in work. That the app's own task can be ended is accepted. | One more question from Windows, if something without rights ever has to start the engine. |
+| SH-E17 | The small points of the fifth task's review were taken at once. | – |
+| SH-E18 | The tasks are made through Task Scheduler's own programming interface and not with `schtasks.exe`. That one left the old owner and the old rights on a task that was there. Looking up, starting and removing stay with `schtasks.exe`. | One small module with unsafe code. |
+| SH-E19 | When a message box is not above other windows in CI, the test compares it with a window of its own. SH-E24 and SH-E25 replaced this. | – |
+| SH-E20 | The app sets `SystemRoot` and `windir` to the folder that Windows itself names. The user's environment can hold another one, and a program with highest rights might load parts of Windows from there. | Nothing. |
+| SH-E21 | Two small points went into the same commit. | – |
+| SH-E22 | The owner's exception is read narrowly: GPUI Kit 1.1.0 and what it pins exactly. Any other crate younger than 14 days is taken in an older version, or the owner is asked. | One question. |
+| SH-E23 | Each task is removed first and then made, and a name that is taken again in between is an error. Task Scheduler's own interface also keeps the old owner and the old rights of a task that is there. | For a moment a task is missing. If making it fails, it stays missing, and the error says so. |
+| SH-E24 | A box that is not above other windows did not fail the test, since it changed from run to run. SH-E25 replaced this. | – |
+| SH-E25 | A message box belongs to a hidden window that is above all others. Since then the test asks for it again, and it has held in CI. | The trial would show a box behind a window. |
+| SH-E26 | Four of five small points on the CI job were taken. The fifth stays: a run that fails saves no cache. | One slow run. |
+| SH-E27 | The name's glow was drawn again to match the approved one, with the small points on the pictures. The app icon keeps its glow and its cream ring. | – |
+| SH-E28 | A screen reader says "Current page" after the name of the button of the page that is shown. Windows tells "selected" only of tabs, lists and trees. | One sentence. |
+| SH-E29 | Eight of eleven small points on the page were taken at once. | – |
+| SH-E30 | Help says "Current page" too while it is shown. | Nothing. |
+| SH-E31 | No scrollbar yet. The one page is longer than the window only with large text or in a small window, and wheel, touch and keyboard scroll it. | The next pull request brings one. |
+| SH-E32 | The app has a folder of its own, `lazymkv-app`, beside the engine's. In the engine's folder a file that the engine was just writing could make the check of the folder fail. A refusal is told, and the app runs on without a log. | One more folder for the uninstaller. |
+| SH-E33 | The start test requires the window, closes and opens it again, and ends the app by a button through Windows' interface for screen readers. | – |
+| SH-E34 | Every button has a look under the mouse and one while it is pressed. Nothing moves or is animated. Every later control needs both too. | A look at the colors. |
+| SH-E35 | The carpet takes only the room that the page leaves, at most 112 px, and is left out below 40. So it is never cut off and never makes the page scroll. | – |
+| SH-E36 | The page is at most 1280 px wide and stands in the middle. Only the carpet goes across the whole window. | One number. |
+| SH-E37 | **The owner's.** The app draws the window's top bar itself. The plan has the ruling in full. | The way back is Windows' own bar in the page's black. |
+| SH-E38 | In a contrast theme the button of a page that is not shown gets no line under it when the mouse is there. It would look like the current page. | One line. |
+| SH-E39 | The strip at the window's top edge belongs to the three buttons where they are. GPUI would change the window's size there, so the places to snap to would not come up. | One small hook on the window. |
+| SH-E40 | A window that fills the screen gets its right place again when the screen's scale changes. Else a part of Close could be cut off. | A few lines. |
+| SH-E41 | The window's menu at a right-click is opened with a message that Microsoft does not document. Other programs with a bar of their own open this menu themselves too. | Only that menu. Alt+Space does not depend on it. |
+| SH-E42 | A button is lit also after a quick move of the mouse from the page to the bar. A picture of the start test showed that it was not. | – |
 
 ## The app's lock file
 
@@ -54,19 +278,60 @@ nothing else in the file.
 So both files give our own crates the same version of every crate they name. The test
 `our_crates_use_the_same_versions_in_both_locks` compares the nine crates they name and passes.
 
-## The app's CI job
+## What the next pull requests take
 
-The first run of `app.yml`, on 2026-12-28 and without a cache, with one window that shows only the name:
+- **Pull request 2:** the engine starts the app with `--quiet`; `hello` and `ui_quit`; one version constant in `core`;
+  the engine's reason for not starting.
+- **Pull request 3:** the pipe, the status page, the bulbs, titles that get smaller, the real text of the icon's
+  tooltip, the page for "not running"; a click on a message that leads to its job (SH-E9); the release zip with the app,
+  the fonts' licences and the app's notices.
+- **Pull request 4:** all optical drives, mapped drive letters, the helper with ordinary rights for keys, Windows'
+  folder dialog; another way to open a page if its address has a query (SH-E13).
+- **Pull request 5:** Help, and the checks by hand.
+- **The first pull request with a page longer than the window:** a scrollbar that one can see, with a contrast of 3 to 1
+  and 24 px to press on (SH-E31). With it goes a small fault: after a zoom the focused Status or Help can be out of view
+  until the next Tab.
+- **Every later control:** a look under the mouse and one while it is pressed (SH-E34).
 
-| Step | Time |
-|---|---|
-| The tests, with everything compiled for the first time | 4 min 24 s |
-| The tests with the feature `demo` | 9 s |
-| The program | 8 min 38 s |
-| The trial program | 6 s |
-| The whole job | 14 min 7 s |
+**The pull request with the installer:**
 
-The cache it saved has 1.2 GB; GitHub keeps 10 GB for the whole repository. The program is 5.1 MB as a zipped
-artifact.
+- the program's folder, and `--install-tasks` for real. Each step of it can take up to 30 seconds;
+- `scripts/engine-task.ps1` still makes the task `lazymkv-engine` and must stop doing so then;
+- the engine's task names the user by the account's number (SID). Windows takes it, but nobody has seen it fire at
+  sign-in;
+- an ordinary program can make the folder `\lazymkv` in Task Scheduler first. What it can do there then is not known. In
+  the trial the folder had Task Scheduler's own rights, by which any signed-in user may write to it. The task in it had
+  ours;
+- a task of our name whose rights leave out Administrators: can it be removed? If not, each installation fails with an
+  error, and nothing is taken over;
+- when a removal and the look-up after it both fail, the task counts as gone. For the earlier task `lazymkv-engine` that
+  could leave two engine tasks without an error;
+- the uninstaller also removes the folder `lazymkv-app`.
 
-One licence came that the root's list does not have: BSD-2-Clause, for `arrayref`, as the plan expected.
+## What stays open
+
+- Whether the zoom is remembered between starts, and where. Today it is not.
+- Windows 11 can put a new icon behind the small arrow beside the clock. "You find it beside the clock" is then not
+  quite true. In the trial the icon was found.
+- A program that takes the app's name first keeps it from starting (SH-E12).
+- With User Account Control switched off the app cannot open a web page with ordinary rights. It shows the address in a
+  box instead.
+- A taskbar that always refuses the newer kind of icon (`NIM_SETVERSION`) would make the icon come and go.
+- At its start the app drops the variables that are not Windows' own, but keeps `SystemDrive`, `ComSpec` and
+  `ProgramData` as the user's environment has them. The place of its own folder does not come from them.
+- When the folder `lazymkv-app` is refused, "lazymkv keeps working" is said again in each run.
+- A right press on the bar that is let go outside the window is remembered until the next button is let go in it.
+- One call in the test of the message boxes has no time limit of its own. A box that hangs would hold the test until the
+  job's limit.
+- A real change of the screen's scale and a second screen have not been tried. The start test only sends Windows'
+  message for it.
+
+## Tests
+
+- On the Mac, `-p lazymkv-app-model`: 37 passed, and 1 for the lock files.
+- On the Mac, `-p lazymkv-platform --lib --features fakes`: 184 passed, 1 ignored.
+- In `app.yml` on `cc870217`: 45 passed plain and 51 with `demo`, and the start test.
+- In `ci.yml` on `6a2f9f52`: green on three systems, with 6322 tests on Windows. In some runs GitHub had no machine for
+  the macOS job, so it did not start.
+
+The Windows half and the app itself are compiled only in CI.
