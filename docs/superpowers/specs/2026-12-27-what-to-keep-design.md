@@ -200,7 +200,7 @@ One new key, `keep`, an object. Every value is `null` until the user answers. `n
 
 They live in `core::keep::questions`: for each its key, its page, its text, a detail line, whether one answer or several can be given, its answers with what each gives and leaves out, and when it is shown. No other place holds a question's text. The app links `core`, so nothing goes over IPC but the answers.
 
-The wording is the owner's to read before it is merged (KO-8). Every text says "movie", not "film", as the owner decided for the app (its design, TO-4). Two lines stand above the first question: "lazymkv copies a movie from the disc into your library. These questions are about what goes into the file." The pages on sound and subtitles each show this line once, with the value of `retention_days`: "What is left out can be had again only from the disc, or from lazymkv's own copy, which is deleted 7 days after the movie is filed, or earlier when room is needed." The page on the rest of the disc shows: "What is left out here is not copied at all. It can be had again only from the disc."
+The wording is the owner's to read before it is merged (KO-8). Every text says "movie", not "film", as the owner decided for the app (its design, TO-4). Three lines stand above the first question: "lazymkv copies a movie from the disc into your library. These questions are about what goes into the file. lazymkv starts no new disc until every question is answered." (the third: KP3-E30) The pages on sound and subtitles each show this line once, with the value of `retention_days`: "What is left out can be had again only from the disc, or from lazymkv's own copy, which is deleted 7 days after the movie is filed, or earlier when room is needed." The page on the rest of the disc shows: "What is left out here is not copied at all. It can be had again only from the disc."
 
 **First.**
 
@@ -208,7 +208,7 @@ The wording is the owner's to read before it is merged (KO-8). Every text says "
 |---|---|
 | `scope`: Should lazymkv keep everything that is on a disc, or do you want to choose? | **Everything.** You get every version of the movie that lazymkv finds, every sound track, all subtitles and all extras. Only clips under two minutes are left out. / **I choose.** You get what you pick in the next questions, and the rest is left out. |
 
-A detail line says what each costs: "Everything makes larger files and takes longer. Choosing takes up to 16 more questions, a few at a time." The three questions on what plays first come with either answer.
+A detail line says what each costs: "Everything makes larger files and takes longer. After it come 3 more questions, after choosing up to 17, a few at a time." (the numbers are those of today's questions, and a test counts them: KP3-E30) The three questions on what plays first come with either answer.
 
 **Sound.** Several answers can be given to the first question.
 
@@ -274,7 +274,7 @@ A list that lacks the film's own language is accepted: a German film collection 
 
 **Saying it back.** `core::keep::say_back(&Answers, retention_days)` builds a few sentences from the answers, one each for sound, subtitles, versions and extras, then one for everything left out. It is shown before the answers are saved, and any time later. The sentence on tracks lazymkv is not sure about stands there whenever a kind is left out that it can be unsure about (KP3-E4). With `retention_days` 0 the copy "is deleted soon after the movie is filed". An example:
 
-> You get the sound in the movie's own language and in German, every track of them. German plays first. Of two tracks in one language, the one for more speakers plays first. Tracks on which the makers talk over the movie are kept.
+> You get the sound in the movie's own language and in German, every ordinary track of them. German plays first. Of two tracks in one language, the one for more speakers plays first. Tracks on which the makers talk over the movie are kept.
 > You get subtitles in German. They show by themselves when a movie plays in another language. If a language has ordinary ones and ones for the deaf and hard of hearing, you get both. Subtitles for the parts in another language are kept.
 > You get every version of a movie that lazymkv finds.
 > Left out of the file: sound in other languages, the voice that describes the picture for blind viewers, tracks with only music or only music and effects, the sound of a small second picture, simpler copies, second copies of a track, subtitles in other languages, subtitles that are no dialogue, and further subtitles. They can be had again only from the disc, or from lazymkv's own copy, which is deleted 7 days after the movie is filed, or earlier when room is needed. Where lazymkv is not sure what a track is, the track stays in or lazymkv asks you.
@@ -284,7 +284,7 @@ A list that lacks the film's own language is accepted: a German film collection 
 
 - The engine tests `Keep::open()` where a new job would be made: the `NewJob` arm of `route`. While a question is open no job is made and the disc stays in the drive. A disc that comes back for a job that exists, and one ripped already, go on as today.
 - The snapshot gains `keep_open`, the keys still open, and `discs_waiting`, one entry for each drive whose disc waits at the gate, with the drive, the disc's label and the reason in a sentence. This also covers a disc that waits for `staging_root` or for a setting with a problem.
-- One notification for each time a disc is put in, however often the settings change while it waits: `waiting` with the new reason `answers`: "The disc in drive D: waits. lazymkv has to know first what to keep. Answer its questions in the app, or with lazymkvctl keep ask."
+- One notification for each time a disc is put in, however often the settings change while it waits: `waiting` with the new reason `answers`: "The disc in drive D: waits. lazymkv has to know first what to keep. Answer its questions with lazymkvctl keep ask." ("in the app, or" comes with the app.)
 - When the last answer is saved, `present_discs_arrive` starts the waiting disc, as it does for `staging_root`.
 - Jobs that exist go on: each has its own answers.
 - The same gate asks a second thing, for the app (its design, 9.2): while the setting `setup_done` is not on, no new job starts, and the snapshot says "the set-up is not finished yet." An installation with a `staging_root` from before the key counts as set up. It sends no notification.
@@ -294,9 +294,9 @@ A list that lacks the film's own language is accepted: a German film collection 
 | Command | What it does |
 |---|---|
 | `keep` | says back what is kept, and names the questions still open |
-| `keep ask` | asks the open questions, then says the answers back and asks whether to save them; nothing is saved without a `y` |
+| `keep ask` | asks the open questions, then says the answers back and asks whether to save them; nothing is saved without a `y`; when the save fails, the answers are printed as one `keep set` line (KP3-E28) |
 | `keep ask --all` | asks every question again; Enter leaves the earlier answer as it is, and the earlier answer is shown |
-| `keep set KEY=VALUE ...` | changes single answers, then says them back |
+| `keep set KEY=VALUE ...` | changes single answers, then says them back, also while other questions are open (KP3-E29); `KEY=` opens a question again |
 | `keep --json` | the group as stored, the open questions and the said-back sentences |
 
 ```
@@ -305,8 +305,8 @@ Sound, 3 of 4
 Some discs have a track on which the makers talk over the movie. What should happen to it?
 
   a  Keep it.       You get it as a further sound track, if it is in one of your languages.
-  b  Leave it out.  The file is without it. Where lazymkv is not sure what a track is, the track stays in
-                    or lazymkv asks you.
+  b  Leave it out.  The file is without it. Where lazymkv is not sure what a track is, the track
+                    stays in or lazymkv asks you.
 
 a or b, or Enter to leave this open:
 ```
@@ -328,7 +328,11 @@ A job keeps its answers, so a change counts from the next disc. Nothing filed is
 - The general answers it was made under.
 - The user's word "commentary", beside keep or drop, for sound and subtitles. Else a commentary that was kept would come back as a plain "keep" after the user changed the general answer.
 
-While these are still the user's general answers, the file applies whole, as today. Else only the user's own entries apply, with the film's identity, and the rest is decided anew. A file without the mark cannot say who decided. Plan 3 puts it to the owner again whose its entries are once an answer has changed (its question 2): reading them all as the user's would leave every newly chosen language and every commentary out of a second rip.
+While these are still the user's general answers, the file applies whole, as today. Else only the user's own entries apply, with the film's identity, and the rest is decided anew. A file without the mark cannot say who decided. The owner decided on 2026-12-27 (plan 3, question 2, KP3-R11) that its entries then count as lazymkv's own: reading them all as the user's would leave every newly chosen language and every commentary out of a second rip. Only what the older rules cannot have written stays the user's.
+
+**What is recorded at an approval** (KP3-R9, KP3-E11, KP3-E23). `review.json` holds `asked`, what the sheet asked about, and `named`, what the user said, also when nothing changes by it. An approval with either writes the remembered file. A "keep" of the user in a file that is not read whole counts without the place and the default that the rules wrote beside it (KP3-R14). While the general answers are the same, a disc that was approved is settled for its subtitles, unless the new job answers about them.
+
+**No title without its own sound** (KC-9, KP3-R10, KP3-E19, KP3-E24). An approval or a re-filing that would leave a wanted title without the movie's own sound is refused. The refusal names the way out: "keep" on a special track, "not wanted" where another title is left, or `--all`, which lists the sound tracks in other languages too.
 
 ### 9.2 Other languages
 
