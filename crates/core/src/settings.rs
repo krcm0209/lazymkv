@@ -579,7 +579,7 @@ impl Settings {
                     Value::Null => {}
                     Value::Object(group) => {
                         for (inner, value) in group {
-                            read_alone::<Keep>(inner, value).map_err(|err| format!("{KEEP}.{inner}: {err}"))?;
+                            read_answer(inner, value)?;
                         }
                     }
                     _ => return Err(format!("{KEEP}: {KEEP_NOT_FORM}")),
@@ -598,12 +598,26 @@ const KEEP: &str = "keep";
 /// A `keep` that is neither an object nor null. serde alone would read a list as the group, its items in the group's
 /// order.
 const KEEP_NOT_FORM: &str = "it is not an object of answers";
+/// The key that says that the set-up is finished.
+const SETUP_DONE: &str = "setup_done";
 
 /// Reads a `T` with only `key`, for serde's message about that key.
 fn read_alone<T: serde::de::DeserializeOwned>(key: &str, value: &Value) -> serde_json::Result<T> {
     let mut one = Map::new();
     one.insert(key.to_string(), value.clone());
     serde_json::from_value(Value::Object(one))
+}
+
+/// Reads one key of the group. Err names it once: a sentence on languages begins with its key, "sound_languages is ..",
+/// and says "it is .." behind `keep.<key>`.
+fn read_answer(key: &str, value: &Value) -> Result<(), String> {
+    read_alone::<Keep>(key, value).map(|_| ()).map_err(|err| {
+        let said = err.to_string();
+        match said.strip_prefix(&format!("{key} is ")) {
+            Some(rest) => format!("{KEEP}.{key}: it is {rest}"),
+            None => format!("{KEEP}.{key}: {said}"),
+        }
+    })
 }
 
 /// The two keys that have left section 14, in the struct's order, each with its place in the group (the what-to-keep
@@ -658,6 +672,7 @@ impl Settings {
     /// opens every question. Err changes nothing: for a key that has left section 14, for a result that does not read
     /// and for one with a problem. `keep.asked` is set here, whatever `changes` say of it: to `SET` once every question
     /// is answered, else it stays as it was, and a fresh group has none (the what-to-keep design, parts 6 and 9.7).
+    /// Null for `setup_done` leaves it as it was (KP3-E9).
     pub fn changed(&self, changes: Map<String, Value>) -> Result<Settings, ChangeRefused> {
         let old: Vec<SettingsProblem> = OLD_KEYS
             .iter()
@@ -672,6 +687,9 @@ impl Settings {
         let mut merged = serde_json::to_value(self).map_err(|err| ChangeRefused::Unreadable(err.to_string()))?;
         if let Value::Object(object) = &mut merged {
             for (key, value) in changes {
+                if key == SETUP_DONE && value.is_null() {
+                    continue;
+                }
                 if let (Some(Value::Object(current)), Value::Object(inner)) = (object.get_mut(&key), &value) {
                     current.extend(inner.clone());
                     continue;
@@ -1695,7 +1713,11 @@ mod tests {
         let chosen = absent.changed(changes(json!({"staging_root": "/srv/staging"}))).unwrap();
         assert_eq!(chosen.setup_done, Some(false));
         let finished = chosen.changed(changes(json!({"setup_done": true}))).unwrap();
-        assert_eq!(finished, Settings { setup_done: Some(true), ..chosen });
+        assert_eq!(finished, Settings { setup_done: Some(true), ..chosen.clone() });
+        // KP3-E9: null leaves it as it was.
+        for before in [&chosen, &finished] {
+            assert_eq!(before.changed(changes(json!({"setup_done": null}))).as_ref(), Ok(before));
+        }
         let written = serde_json::to_string(&finished).unwrap();
         assert!(written.ends_with(r#","setup_done":true}"#), "{written}");
     }
@@ -1710,6 +1732,15 @@ mod tests {
         let unknown = refused(r#"{"keep": {"commentary": "keep"}, "cache": 512}"#);
         let named = "keep.commentary: unknown field `commentary`, expected one of `scope`";
         assert!(unknown.starts_with(named), "{unknown}");
+        // The sentences on languages name their key themselves, and here it stands in front of them.
+        for (key, sentence) in [
+            ("sound_languages", r#"it is "every", or a list of "own" and language codes"#),
+            ("first_language", r#"it is "own" or one language code"#),
+            ("first_subtitles", r#"it is "none", "own" or one language code"#),
+            ("subtitle_languages", r#"it is "every", "none", or a list of "own" and language codes"#),
+        ] {
+            assert_eq!(refused(&json!({ "keep": { key: 5 } }).to_string()), format!("keep.{key}: {sentence}"));
+        }
         // serde alone would read a list as the group, its items in the group's order.
         for text in [r#"{"keep": []}"#, r#"{"keep": ["everything"]}"#, r#"{"keep": "everything"}"#] {
             assert_eq!(refused(text), "keep: it is not an object of answers", "{text}");

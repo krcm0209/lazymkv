@@ -3020,6 +3020,25 @@ fn a_selftest_probes_each_library_root_inside_lazymkv_partial() {
     assert_eq!(left, vec![std::ffi::OsString::from(".lazymkv-partial")]);
 }
 
+/// KP3-E10: an installation without a tuning_root needs none while no tuning evidence is kept.
+#[test]
+fn a_selftest_without_tuning_evidence_needs_no_tuning_root() {
+    for (evidence, ok, detail) in [
+        (false, true, "not set, and not needed: no tuning evidence is kept"),
+        (true, false, "tuning_root is unset"),
+    ] {
+        let mut settings = settings();
+        settings["keep_tuning_evidence"] = json!(evidence);
+        settings["tuning_root"] = Value::Null;
+        let h = stand_in(&["movie-direct"], settings);
+        let mut c = Client::open(&h);
+        c.snapshot();
+        let result = c.ok("run_selftest", Value::Null);
+        let found = check(&result, "tuning_root");
+        assert_eq!((&found["ok"], &found["detail"]), (&json!(ok), &json!(detail)), "{found}");
+    }
+}
+
 /// T42-R16: a set `tv_root` is probed inside its `.lazymkv-partial`, and nothing else is left in the Shows folder.
 #[test]
 fn a_selftest_probes_the_shows_folder_when_it_is_set() {

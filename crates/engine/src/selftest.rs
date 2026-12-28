@@ -448,6 +448,24 @@ pub(crate) fn tv_root_check(
     }
 }
 
+/// The detail of the `tuning_root` check when it is not set and no tuning evidence is kept (KP3-E10).
+pub(crate) const TUNING_ROOT_NOT_NEEDED: &str = "not set, and not needed: no tuning evidence is kept";
+
+/// The self-test's check of `tuning_root` (KP3-E10): `root_check` as an engine folder, but when it is not set and
+/// `evidence`, the setting `keep_tuning_evidence`, is off, it passes with `TUNING_ROOT_NOT_NEEDED` and asks nothing of
+/// a share.
+pub(crate) fn tuning_root_check(
+    root: Option<&str>,
+    evidence: bool,
+    shares: &dyn ShareConnector,
+    down: &mut BTreeMap<String, String>,
+) -> SelfTestCheck {
+    match root {
+        None if !evidence => check("tuning_root", true, TUNING_ROOT_NOT_NEEDED.to_string()),
+        _ => root_check("tuning_root", root, false, shares, down),
+    }
+}
+
 /// The words of a transport error, for a check's detail.
 fn transport_text(error: &TransportError) -> String {
     match error {
@@ -704,9 +722,9 @@ impl CheckEnv {
     }
 
     /// Every check of spec 13's self-test that needs no disc, in S80's order: the MakeMKV check (`busy` while a
-    /// `makemkvcon` runs), mkvmerge, ffprobe, ffmpeg, java, the three roots, `tv_root` (`tv_root_check`, T42-R16), the
-    /// TMDb token and the two webhooks (design part 9.4, S53; design part 8.6, Ruling T4-R14), then the four of agent
-    /// mode's menu runtime (`menu_checks`, MR3-R21).
+    /// `makemkvcon` runs), mkvmerge, ffprobe, ffmpeg, java, the three roots (`tuning_root` by `tuning_root_check`,
+    /// KP3-E10), `tv_root` (`tv_root_check`, T42-R16), the TMDb token and the two webhooks (design part 9.4, S53;
+    /// design part 8.6, Ruling T4-R14), then the four of agent mode's menu runtime (`menu_checks`, MR3-R21).
     /// `listed` runs once the MakeMKV check has ended, so the owner can free the disc-phase token the check holds
     /// (Ruling R26.c1). The root checks share one `down` map, made here, so a share that did not answer is asked
     /// once in this self-test; nothing is kept across self-tests or shared with jobs and re-checks (review round 1 of
@@ -719,7 +737,8 @@ impl CheckEnv {
         let shares = self.shares.as_ref();
         let mut down = BTreeMap::new();
         checks.push(root_check("staging_root", settings.staging_root.as_deref(), false, shares, &mut down));
-        checks.push(root_check("tuning_root", settings.tuning_root.as_deref(), false, shares, &mut down));
+        let (tuning, evidence) = (settings.tuning_root.as_deref(), settings.keep_tuning_evidence);
+        checks.push(tuning_root_check(tuning, evidence, shares, &mut down));
         checks.push(root_check("movies_root", settings.movies_root.as_deref(), true, shares, &mut down));
         checks.push(tv_root_check(settings.tv_root.as_deref(), shares, &mut down));
         checks.push(token_check(self.http.as_ref(), self.secrets.get("tmdb_token").as_deref()));
@@ -1083,6 +1102,27 @@ pub(crate) mod tests {
     #[test]
     fn an_unset_root_fails_its_check() {
         assert!(!root_check("tuning_root", None, false, &FakeShares::new(), &mut BTreeMap::new()).ok);
+    }
+
+    /// KP3-E10: without tuning evidence a missing `tuning_root` passes and says that it is not needed. Every other case
+    /// is `root_check`'s.
+    #[test]
+    fn a_tuning_root_that_is_not_needed_passes_and_says_so() {
+        let s = Scratch::new("probe-tuning");
+        let shares = FakeShares::new();
+        let row = |root: Option<&str>, evidence: bool| tuning_root_check(root, evidence, &shares, &mut BTreeMap::new());
+        let said = "not set, and not needed: no tuning evidence is kept";
+        assert_eq!(row(None, false), super::check("tuning_root", true, said.to_string()));
+        assert_eq!(row(None, true), super::check("tuning_root", false, "tuning_root is unset".to_string()));
+        let missing = s.0.join("no").join("tuning");
+        for (root, ok) in [(&s.0, true), (&missing, false)] {
+            let root = root.to_str();
+            let probed = root_check("tuning_root", root, false, &shares, &mut BTreeMap::new());
+            assert_eq!(probed.ok, ok, "{}", probed.detail);
+            for evidence in [false, true] {
+                assert_eq!(row(root, evidence), probed);
+            }
+        }
     }
 
     /// Review round 1 of pull request 3 (R36): within one self-test, a root on a volume whose share did not answer
