@@ -1,13 +1,15 @@
 # What a release tree holds, and the text of its menu-runtime\runtime.json (notes of release step 4, MR4-R3 and
-# MR4-R7 to MR4-R9). It is for assemble.ps1: the runtime file it writes, and the list it holds the whole tree to, both
-# ways, before it makes the zip.
+# MR4-R7 to MR4-R9). It is for assemble.ps1: the runtime file it writes, the list it holds the whole tree to, both
+# ways, before it makes the zip, and the list it holds the archive of the library sources to (LS-R7).
 #
 #   Get-RuntimeNames <version>          the menu runtime's three files, for libbluray's version, written with /.
 #   Get-RuntimeText <version> <hashes>  the text of runtime.json: <hashes> are the three files' SHA-256 (Secure Hash
 #                                       Algorithm 256) values in lower-case hex, in the names' order.
-#   Get-ReleaseFiles <version>          the tree's 31 files, for libbluray's version, written with \, in ordinal order.
+#   Get-ReleaseFiles <version>          the tree's 32 files, for libbluray's version, written with \, in ordinal order.
 #   Get-ReleaseProblem <tree> <version> '' when the folder <tree> holds those files and nothing else; otherwise the
 #                                       first file it lacks, or else the first thing in it that no release ships.
+#   Get-LibrarySourcesText <manifest>   SOURCES.txt of the archive of the sources of the libraries inside mkvmerge.exe:
+#                                       what packaging/mkvmerge/libraries.sh list prints for that manifest.
 #
 # It only defines functions: it sets no preference and runs nothing when dot-sourced, and each function takes what it
 # needs as parameters. It parses under Windows PowerShell 5.1 as well as PowerShell 7.
@@ -47,16 +49,16 @@ function Get-RuntimeText([string]$Version, [string[]]$Hashes) {
     return ($lines -join "`n") + "`n"
 }
 
-# The 31 files of a release tree (MR4-R8), relative to its top folder.
+# The 32 files of a release tree (MR4-R8), relative to its top folder.
 function Get-ReleaseFiles([string]$Version) {
     $programs = 'lazymkv-engine.exe', 'lazymkvctl.exe', 'lazymkv-ocr.exe', 'lazymkv-menu-run.exe',
         'lazymkv-menu.exe', 'lazymkv-menu-launch.exe'
     $resources = 'mkvmerge.exe', 'ffprobe.exe', 'ffmpeg.exe'
     $runtime = @('runtime.json') + @(Get-RuntimeNames $Version)
-    # The three texts of the repository, the seven of the bundled tools, and the eight of the menu runtime (MR4-R9).
+    # The three texts of the repository, the eight of the bundled tools, and the eight of the menu runtime (MR4-R9).
     $licences = 'lazymkv-LICENSE.txt', 'ocrs-models.txt', 'crate-notices.txt',
-        'mkvtoolnix-COPYING.txt', 'ffmpeg-COPYING.LGPLv2.1.txt', 'ffmpeg-LICENSE.md', 'ffmpeg-build-settings.txt',
-        'zlib-LICENSE.txt', 'mingw-w64-runtime-copyright.txt', 'SOURCES.txt',
+        'mkvtoolnix-COPYING.txt', 'mkvmerge-libraries.txt', 'ffmpeg-COPYING.LGPLv2.1.txt', 'ffmpeg-LICENSE.md',
+        'ffmpeg-build-settings.txt', 'zlib-LICENSE.txt', 'mingw-w64-runtime-copyright.txt', 'SOURCES.txt',
         'libbluray-COPYING.txt', 'asm-LICENSE.txt', 'freetype-LICENSE.TXT', 'freetype-FTL.TXT',
         'freetype-other-notices.txt', 'gcc-runtime-copyright.txt', 'menu-runtime-notice.txt',
         'menu-runtime-build-settings.txt'
@@ -67,6 +69,20 @@ function Get-ReleaseFiles([string]$Version) {
     # Sort-Object would sort by the culture's rules.
     [Array]::Sort($files, [StringComparer]::Ordinal)
     return $files
+}
+
+# SOURCES.txt of the archive of the library sources, as libraries.sh list prints it (LS-R7): "<sha256>  <file>" for each
+# entry of mkvtoolnix.library_sources, in the manifest's order, then for the recipes' archive, mxe-<the commit's first
+# nine digits>.tar, each line ended by one line feed. $Manifest is packaging/tools.json parsed with ConvertFrom-Json.
+function Get-LibrarySourcesText($Manifest) {
+    $text = ''
+    foreach ($library in $Manifest.mkvtoolnix.library_sources) {
+        $text += "$($library.sha256)  $($library.file)`n"
+    }
+    $recipes = $Manifest.mkvtoolnix.recipes
+    $commit = [string]$recipes.commit
+    $text += "$($recipes.sha256)  mxe-$($commit.Substring(0, 9)).tar`n"
+    return $text
 }
 
 # The first problem of the folder $Tree, or '': first the listed files it lacks, in the list's order, then what it holds

@@ -9,6 +9,7 @@
 //! `audio-levels.ps1`'s two roots (Task 5) are read on every system and parsed on Windows, never run.
 //! `packaging/release/tree.ps1`, what a release tree holds, is parsed on Windows, and its functions are called there;
 //! the runtime file's text it writes, `packaging/release/fixtures/runtime.json`, is read on every system. On Windows,
+//! the text it writes for the archive of the library sources is held to `packaging/mkvmerge/fixtures/SOURCES.txt`, and
 //! `engine-task.ps1`'s list of a tree's files is held against its list.
 //! `packaging/release/assemble.ps1`, `packaging/release/smoke.ps1` and `.github/workflows/release.yml` are read as
 //! text on every system.
@@ -1398,11 +1399,11 @@ fn the_runtime_files_writer_refuses_a_wrong_value() {
     );
 }
 
-/// MR4-R8: a release tree's 31 files, in ordinal order: 6 in `bin\`, 3 in `resources\`, 4 in `menu-runtime\`, 18 in
+/// MR4-R8: a release tree's 32 files, in ordinal order: 6 in `bin\`, 3 in `resources\`, 4 in `menu-runtime\`, 19 in
 /// `licenses\`, none of them a test program.
 #[cfg(windows)]
 #[test]
-fn the_release_list_holds_thirty_one_files() {
+fn the_release_list_holds_thirty_two_files() {
     let output = define_and_call(
         &release_file("tree.ps1"),
         &["Get-ReleaseFiles", "Get-RuntimeNames"],
@@ -1410,14 +1411,15 @@ fn the_release_list_holds_thirty_one_files() {
         "Get-ReleaseFiles '1.5.0'",
     );
     let files = output.lines().map(str::trim).collect::<Vec<_>>();
-    assert_eq!(files.len(), 31, "{output}");
-    for (folder, count) in [(r"bin\", 6), (r"resources\", 3), (r"menu-runtime\", 4), (r"licenses\", 18)] {
+    assert_eq!(files.len(), 32, "{output}");
+    for (folder, count) in [(r"bin\", 6), (r"resources\", 3), (r"menu-runtime\", 4), (r"licenses\", 19)] {
         assert_eq!(files.iter().filter(|file| file.starts_with(folder)).count(), count, "{folder}: {output}");
     }
     let mut ordered = files.clone();
     ordered.sort_unstable();
     ordered.dedup();
     assert_eq!(files, ordered, "not in ordinal order, each path once");
+    assert!(files.contains(&r"licenses\mkvmerge-libraries.txt"), "{output}");
     assert!(files.iter().all(|file| !file.to_ascii_lowercase().contains("test")), "{output}");
 }
 
@@ -1637,37 +1639,109 @@ fn the_manifest_lists_each_library_once() {
     assert_eq!(zlib["sha256"], manifest["ffmpeg"]["zlib"]["sha256"]);
 }
 
-/// MR4-E6: the gate opens its lock on the sources of the libraries inside `mkvmerge.exe` for a list alone, and the
-/// assembly does not attach these sources yet. So the assembly refuses a list right after it has read the manifest,
-/// before the first folder of the tree is made and before the first download. An empty list passes, since the gate
-/// takes it for none. Textual, on every system.
+/// LS-R7: the gate sees that the sources of the libraries inside `mkvmerge.exe` are listed, and the assembly attaches
+/// what is listed. Right after it has read the manifest it refuses a list that is missing or empty, before the first
+/// folder of the tree is made and before the first download. Before that folder too, it refuses a `-MkvmergeLibraries`
+/// with more than its two files, with a link, or with an empty file of licence texts. Before anything is copied into
+/// `-Out`, it holds the unpacked archive's `SOURCES.txt` to `Get-LibrarySourcesText` and each listed file to its
+/// SHA-256, and refuses a missing and an unlisted file. The archive is one of the assets, its line is in
+/// `licenses\SOURCES.txt`, and the file of the licence texts is in `licenses\`. Textual, on every system.
 #[test]
-fn the_assembly_refuses_listed_library_sources() {
+fn the_assembly_attaches_the_library_sources() {
     let path = release_file("assemble.ps1");
     let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    assert!(!text.contains("does not attach them yet"), "the assembly still refuses a list");
     let code = code_lines(&text);
     // The place of the first code line that `matches`.
     let first = |what: &str, matches: &dyn Fn(&str) -> bool| -> usize {
         code.iter().position(|line| matches(line)).unwrap_or_else(|| panic!("no code line is {what}"))
     };
+    // The place of the first code line that is `whole`.
+    let line_at = |whole: &str| -> usize { first(whole, &|line| line == whole) };
+
     let read = first("the manifest's reading", &|line| line.starts_with("$manifest = "));
     assert_eq!(
         code[read + 1..read + 3],
         [
-            "$librarySources = $manifest.mkvtoolnix.library_sources",
-            "if ($null -ne $librarySources -and @($librarySources).Count -ne 0) {",
+            "$librarySources = @($manifest.mkvtoolnix.library_sources | Where-Object { $null -ne $_ })",
+            "if ($librarySources.Count -eq 0) {",
         ],
         "the check stands right after the manifest's reading"
     );
     assert!(code[read + 3].starts_with("throw "), "{}", code[read + 3]);
-    let sentence = code[read + 3..].iter().take_while(|line| **line != "}").copied().collect::<Vec<_>>().join(" ");
-    for part in ["mkvtoolnix.library_sources", "mkvmerge.exe", "does not attach them yet"] {
-        assert!(sentence.contains(part), "the sentence lacks {part}: {sentence}");
-    }
+    // The thrown sentence is written as quoted pieces that PowerShell joins.
+    let thrown = code[read + 3..].iter().take_while(|line| **line != "}").copied().collect::<Vec<_>>().join(" ");
+    let sentence: String = thrown.split('\'').skip(1).step_by(2).collect();
+    assert_eq!(
+        sentence,
+        "mkvtoolnix.library_sources lists nothing, and a release attaches the sources of the libraries inside \
+         mkvmerge.exe"
+    );
     let made = first("the first folder", &|line| line.starts_with("New-Folder "));
     let fetched = first("the first download", &|line| line.contains("Get-Mkvmerge ") || line.contains("Get-Pinned "));
     assert!(read + 3 < made, "a folder is made before the check: {}", code[made]);
     assert!(read + 3 < fetched, "something is fetched before the check: {}", code[fetched]);
+
+    let exact = line_at("if ($libraryEntries.Count -ne 2 -or $libraryLinks.Count -ne 0) {");
+    let empty = line_at(
+        "if ((Get-Item -LiteralPath $libraryTexts -Force).Length -eq 0) { throw \"$libraryTexts is empty\" }",
+    );
+    assert!(exact < made && empty < made, "a folder is made before -MkvmergeLibraries is checked: {}", code[made]);
+
+    let into_out = first("the first copy into -Out", &|line| {
+        line.starts_with("Copy-Bytes ") && names_variable(line, "$Out")
+    });
+    // The unlisted file's refusal is found by its condition: the folder above the archive's one has the same sentence.
+    let unlisted = line_at(
+        "if ($libraryExpected -cnotcontains $entry.Name -or \
+         $entry.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {",
+    );
+    assert_eq!(
+        code[unlisted + 1],
+        "throw \"the archive of the library sources holds $($entry.Name), which the list does not name\""
+    );
+    // Each step of the check of the unpacked archive, in the script's order.
+    let steps = [
+        line_at("$listText = Get-LibrarySourcesText $manifest"),
+        line_at("if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($listCopy)) -cne $wantList) {"),
+        line_at("throw 'the archive of the library sources holds another list than packaging/tools.json'"),
+        line_at("throw \"the archive of the library sources lacks $file\""),
+        unlisted,
+        line_at("$got = Get-Sha256 (Join-Path $libraryFolder $library.Name)"),
+        line_at("if ($got -cne $want) { throw \"$($library.Name) in it has SHA-256 $got, not the manifest's $want\" }"),
+    ];
+    assert!(steps.windows(2).all(|pair| pair[0] < pair[1]), "the steps' order: {steps:?}");
+    assert!(steps[steps.len() - 1] < into_out, "-Out gets a file before the archive is checked: {}", code[into_out]);
+
+    line_at("$libraryName = \"mkvmerge-$mkvVersion-library-sources\"");
+    line_at("$libraryArchiveName = \"$libraryName.tar\"");
+    line_at("Copy-Bytes $libraryArchive (Join-Path $Out $libraryArchiveName)");
+    line_at("[string[]]$wanted = @($zipName, $libraryArchiveName) + @($sources | ForEach-Object { $_.Name }) +");
+    let sixth = line_at("$sourceLines += \"$(Get-Sha256 $libraryArchive)  $libraryArchiveName`n\"");
+    let written = first("the writing of licenses\\SOURCES.txt", &|line| {
+        line.starts_with("[IO.File]::WriteAllBytes((Join-Path $licenses 'SOURCES.txt')")
+    });
+    assert!(sixth < written, "licenses\\SOURCES.txt is written without the archive's line");
+    line_at("Copy-Bytes $libraryTexts (Join-Path $licenses 'mkvmerge-libraries.txt')");
+}
+
+/// LS-R7: what `Get-LibrarySourcesText` returns for the made-up manifest of `packaging/mkvmerge` is that folder's
+/// `SOURCES.txt`, byte for byte, which `packaging/mkvmerge/selftest.sh` holds `libraries.sh list` to. PowerShell
+/// compares the bytes itself, as above.
+#[cfg(windows)]
+#[test]
+fn the_library_sources_text_is_the_scripts() {
+    let call = format!(
+        "$manifest = [IO.File]::ReadAllText('{manifest}') | ConvertFrom-Json\r\n\
+         $text = Get-LibrarySourcesText $manifest\r\n\
+         $have = [Convert]::ToBase64String((New-Object System.Text.UTF8Encoding -ArgumentList $false).GetBytes($text))\r\n\
+         $want = [Convert]::ToBase64String([IO.File]::ReadAllBytes('{list}'))\r\n\
+         if ($have -ceq $want) {{ 'equal' }} else {{ 'differ: ' + $have }}",
+        manifest = quoted(&release_file("../mkvmerge/fixtures/tools.json")),
+        list = quoted(&release_file("../mkvmerge/fixtures/SOURCES.txt")),
+    );
+    let output = define_and_call(&release_file("tree.ps1"), &["Get-LibrarySourcesText"], &[], &call);
+    assert_eq!(output, "equal");
 }
 
 /// MR4-R4 and MR4-R6: the release workflow builds the launcher by its own script before the five programs, so no
