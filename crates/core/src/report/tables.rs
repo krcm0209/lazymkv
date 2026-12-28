@@ -351,12 +351,15 @@ const JOB: &[Row] = &[
     ("/titles/*/in_library/mtime_unix", Time),
     ("/titles/*/rip_started_ms", Time),
     ("/titles/*/copy_index", Number),
+    ("/titles/*/read_failures", Number),
     ("/filed_unix", Time),
     // Paths in the library.
     ("/collisions", Blank),
     ("/tuning_copy", Word),
     ("/rip_deleted_unix", Time),
     ("/copy_read_failures", Number),
+    ("/titles_read", Number),
+    ("/unread", Word),
 ];
 
 /// `plan::Plan` in `state.json`, but for its notes and its session.
@@ -519,6 +522,7 @@ const SETTINGS: &[Row] = &[
     ("/stall_timeout_s", Number),
     ("/read_error_rate", Number),
     ("/exit_wait_min", Number),
+    ("/read_error_limit_min", Number),
     // Typed by a person, but a job starts only with a version of the form N.N.N (`Settings::validate`).
     ("/makemkv_min_version", Segments),
     ("/menu_agent_command", Out),

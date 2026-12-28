@@ -130,6 +130,7 @@ Made while it was built. They were reported to the owner, who has not ruled on t
 | PU5-E6. The eject has no time limit of its own | MakeMKV has ended by then, so the drive answered, and no recording shows an eject that hangs | No message until the drive answers; until then `cancel` is refused and a stop of the engine waits |
 | PU5-E7. A copy's read failure does not set the mark `unread` | Nothing kept is at stake before a title is verified | After the fall back, a silent drive makes the next insertion a new job, as before |
 | PU5-E8. The limit also counts time before the first read error | The rule the owner approved | A title that might have been read is named as missing; its `rip.txt` shows it |
+| PU5-E9. A problem report shows `read_failures`, `titles_read`, `unread` and `read_error_limit_min` | Numbers and one yes or no; they explain why a disc came out | A reader learns how often titles could not be read |
 
 ## Known limits
 
@@ -190,8 +191,8 @@ hangs.
 
 ## For whoever comes next
 
-- The problem report (krcm0209/lazymkv#109, a draft on 2026-12-28) lists every key of a job folder. Whoever merges
-  second adds `read_failures`, `titles_read`, `unread` and `read_error_limit_min` to its table.
+- The problem report (`lazymkvctl report`) lists every key of a job's files. This change's keys, its setting and its two
+  events are in `crates/core/src/report/`; a later key needs its own row there.
 - The desktop app can show "waits for a title" by the class `MediaReadError` with a title whose `read_failures` is
   not 0. There is no state of its own for it (PU5-R1).
 - PU-3 rewords every message. The sentences here are in `core::unread`.

@@ -1223,7 +1223,7 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
     (
         "state.json",
         Pass::Word,
-        "/format /id /fingerprint /disc_id /rip_again /profile /titles/*/key /titles/*/verified \
+        "/format /id /fingerprint /disc_id /rip_again /unread /profile /titles/*/key /titles/*/verified \
          /state/state /state/mode /state/after_copy /state/approved/* /state/held /state/class /state/from/state \
          /state/from/mode /state/from/after_copy /state/from/approved/* /state/from/held /state/from/class \
          /state/return_to/state /state/return_to/mode /state/return_to/after_copy /state/return_to/approved/* \
