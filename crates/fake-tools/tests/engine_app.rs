@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 
 /// A disc name `Harness::insert` builds a synthetic volume for, labelled `MOVIE-DIRECT`.
 const DISC_A: &str = "movie-direct";
+const STOPPING: &str = "the engine is stopping (design part 3.8)";
 /// How long a test listens before it says that no overview came: longer than the second between two of them.
 const SILENCE: Duration = Duration::from_millis(1500);
 
@@ -253,7 +254,7 @@ fn a_listing_cut_short_keeps_the_names_of_the_other_drives() {
  {"args_contain":["info","disc:9999"],"stdout":"drive-list-two.txt"},
  {"args_contain":["info","disc:9999"],"stdout":"drive-list-two.txt","hang_after_line":1}]}"#;
     fs::write(h.tools().join("makemkvcon64.json"), scenario).unwrap();
-    h.set_limits(Limits { no_line: Duration::from_secs(1) * ci_factor(), ..patient_limits() });
+    h.set_limits(Limits { no_line: Duration::from_secs(2) * ci_factor(), ..patient_limits() });
     h.host().set_optical_drives(&["tok0", "tok1"]);
     h.restart();
     let names = |h: &Harness| {
@@ -295,7 +296,8 @@ fn a_client_gets_the_last_state_before_the_engine_stops() {
         set_minlength(&mut c, 200);
         set_minlength(&mut c, 201);
         stop(&h, &mut c);
-        let (_, news) = c.to_the_end();
+        let (last, news) = c.to_the_end();
+        assert_eq!(last.map(|envelope| envelope.kind).as_deref(), Some("stopping"), "{way}: {news:?}");
         let last = news.iter().rev().find(|envelope| envelope.kind == "overview");
         assert_eq!(last.map(|envelope| minlength(&envelope.payload)), Some(201), "{way}");
     }
@@ -334,6 +336,24 @@ fn a_stop_says_why() {
         assert_eq!((last.kind.as_str(), &last.payload), ("stopping", &json!({"reason": reason})), "{way}");
         assert_eq!(news.iter().filter(|envelope| envelope.kind == "stopping").count(), 1, "{way}: {news:?}");
     }
+}
+
+/// The step goes on after its cancel, so the forced shutdown still waits for it when the program stops the engine.
+#[test]
+fn a_stop_while_a_forced_shutdown_waits_keeps_its_reason() {
+    let slow = StepResult { event: None, message: None };
+    let h = scripted(vec![("RunScan", StepScript::After(Duration::from_secs(3) * ci_factor(), slow))]);
+    let (mut c, _) = opened(&h);
+    h.insert("tok0", DISC_A);
+    h.wait("the scan runs", |h| h.steps().calls() == ["RunScan"]);
+    c.send("shutdown", json!({"force": true, "reason": "restart"}));
+    // A request is refused only while the forced shutdown waits.
+    assert_eq!(c.err("history", json!({})), STOPPING);
+    h.restart();
+    let (last, news) = c.to_the_end();
+    let last = last.unwrap_or_else(|| panic!("the last line is no push of the news: {news:?}"));
+    assert_eq!((last.kind.as_str(), &last.payload), ("stopping", &json!({"reason": "restart"})));
+    assert_eq!(news.iter().filter(|envelope| envelope.kind == "stopping").count(), 1, "{news:?}");
 }
 
 // ---- Notices and the message channels ----

@@ -223,9 +223,9 @@ fn tv_sentence(record: &JobRecord) -> Option<String> {
 }
 
 /// The notifier thread (design part 4.4): it drains the channel in order into the sink, each notification with the
-/// channels settings.json has on when its turn comes, writes `undelivered_line` of
-/// each notification the sink refuses through `store`, the one writer of engine.log (design part 3.5), and ends once
-/// every sender is gone. Def: T22; T3-21 adds `store`. Use: T22, T3-21.
+/// channels settings.json has on when its turn comes, writes `undelivered_line` of each notification the sink refuses
+/// through `store`, the one writer of engine.log (design part 3.5), and ends once every sender is gone. Def: T22; T3-21
+/// adds `store`. Use: T22, T3-21.
 pub(crate) fn spawn_notifier(sink: Box<dyn NotifySink>, store: Arc<Store>) -> Sender<Notification> {
     let (sender, notifications) = channel::<Notification>();
     thread::spawn(move || {

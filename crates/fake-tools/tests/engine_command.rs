@@ -688,6 +688,26 @@ fn a_shutdown_kills_the_running_command_and_answers_it_stopping() {
     assert!(last.is_none() && news.iter().all(|envelope| envelope.kind != "stopping"), "once: {news:?}");
 }
 
+/// The second change is still due when the engine stops, and the command's client is closed before the others: it gets
+/// the last state first all the same, then `stopping`.
+#[test]
+fn a_running_commands_client_gets_the_last_state_before_the_last_word() {
+    let (h, id) = filed();
+    let mut a = client(&h);
+    let command = a.send("command", json!({"words": ["plan", "--job", id, "--relay-hang"]}));
+    assert_eq!(a.output(), pair("stdout", "relay hang line"));
+    let mut b = client(&h);
+    b.ok("settings_set", json!({"minlength_s": 200}));
+    b.ok("settings_set", json!({"minlength_s": 201}));
+    assert_eq!(b.ok("shutdown", json!({"force": false})), Value::Null);
+    a.reply_to(command);
+    let (last, news) = a.to_the_end();
+    assert_eq!(last.map(|envelope| envelope.kind).as_deref(), Some("stopping"), "{news:?}");
+    let before = &news[news.len() - 2];
+    let seen = (before.kind.as_str(), &before.payload["settings"]["minlength_s"]);
+    assert_eq!(seen, ("overview", &json!(201)), "{news:?}");
+}
+
 #[test]
 fn ctl_plan_job_prints_the_childs_lines_and_exits_with_its_code() {
     let (h, id) = filed();

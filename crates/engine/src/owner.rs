@@ -1810,7 +1810,8 @@ struct Owner {
     threads: Vec<JoinHandle<()>>,
     awake_held: bool,
     stopping: bool,
-    /// Whether the clients have been told `stopping` (`say_stopping`). Def: the desktop app's engine part, task 3.
+    /// Whether the clients have been told `stopping` (`say_stopping_and_close`). Def: the desktop app's engine part,
+    /// task 3.
     said_stopping: bool,
     /// At most one progress push a second per job (design part 9.2).
     gate: ProgressGate,
@@ -2851,8 +2852,7 @@ impl Owner {
             self.parts.awake.release();
             self.awake_held = false;
         }
-        self.say_stopping(reason);
-        self.parts.clients.close_all();
+        self.say_stopping_and_close(reason);
         // No step runs any more, and a lookup round's late end goes nowhere: a stopped engine is not busy (R24.c1).
         self.parts.busy.store(false, Ordering::SeqCst);
     }
@@ -5925,12 +5925,12 @@ impl Owner {
         running.dedup();
         if running.is_empty() {
             self.reply(client, id, Ok(Value::Null));
-            self.stop_command(client, reason);
-            return self.close_and_stop(reason);
+            return self.close_and_stop(client, reason);
         }
         if !force {
             return self.reply(client, id, Err(steps_running(&running)));
         }
+        self.push_overview();
         self.stop_command(client, reason);
         if let Some(cancel) = &self.check_cancel {
             cancel.cancel();
@@ -5955,7 +5955,6 @@ impl Owner {
             self.unmark(job);
         }
         self.drop_queued_refiles();
-        self.push_overview();
         self.quiet = Some(Quiet { client, id, reason, cancelled });
     }
 
@@ -5980,38 +5979,41 @@ impl Owner {
             }
         }
         self.reply(quiet.client, quiet.id, Ok(Value::Null));
-        self.close_and_stop(quiet.reason);
+        self.close_and_stop(NO_CLIENT, quiet.reason);
     }
 
-    /// Stops a running command that `shutdown` has not stopped (`stop_command`), refuses every queued check, closes
-    /// every client after what is queued for it, an overview that is still owed and then `stopping` among it, and stops
-    /// the owner (design part 3.8).
-    fn close_and_stop(&mut self, reason: StopReason) {
+    /// Stops a running command that `shutdown` has not stopped (`stop_command`, which gets `asker`), refuses every
+    /// queued check, closes every client after what is queued for it, an overview that is still owed and then
+    /// `stopping` among it, and stops the owner (design part 3.8). The overview goes first: `stop_command` closes the
+    /// command's client.
+    fn close_and_stop(&mut self, asker: u64, reason: StopReason) {
         self.push_overview();
-        self.stop_command(NO_CLIENT, reason);
+        self.stop_command(asker, reason);
         for PendingCheck { client, id, .. } in std::mem::take(&mut self.checks) {
             self.reply(client, id, Err(STOPPING.to_string()));
         }
-        self.say_stopping(reason);
-        self.parts.clients.close_all();
+        self.say_stopping_and_close(reason);
         self.stopping = true;
         self.drive_stop.store(true, Ordering::SeqCst);
     }
 
-    /// Tells every client that the engine stops on purpose and why, once however many ways the stop goes through. It is
-    /// the last line before their connections end. Def: the desktop app's engine part, task 3.
-    fn say_stopping(&mut self, reason: StopReason) {
-        if !std::mem::replace(&mut self.said_stopping, true) {
-            self.parts.clients.broadcast(&stopping_line(reason));
+    /// Closes every client, and tells each one first that the engine stops on purpose and why: the last line before
+    /// its connection ends, said once however many ways the stop goes through. Def: the desktop app's engine part,
+    /// task 3.
+    fn say_stopping_and_close(&mut self, reason: StopReason) {
+        if std::mem::replace(&mut self.said_stopping, true) {
+            self.parts.clients.close_all();
+        } else {
+            self.parts.clients.close_all_after(&stopping_line(reason));
         }
     }
 
     /// A stop of the running command (Ruling T3-22-d): its child is killed, its `command` gets ipc_server's
-    /// `STOPPING`, and its client is told `stopping` with `reason`, since `say_stopping` comes too late for it, and
-    /// closed, so a relay thread waiting on a client that never reads cannot hold the
-    /// stop. The client of the `shutdown` being answered, `asker`, is not closed here, since that would lose the
-    /// `shutdown`'s `ok`; `close_and_stop`'s `close_all` closes it after that `ok` (Ruling PF3-S21-22-4). `NO_CLIENT`
-    /// closes the command's client whoever it is. Nothing when no command runs.
+    /// `STOPPING`, and its client is told `stopping` with `reason`, since `say_stopping_and_close` comes too late for
+    /// it, and closed, so a relay thread waiting on a client that never reads cannot hold the stop. The client of the
+    /// `shutdown` being answered, `asker`, is not closed here, since that would lose the `shutdown`'s `ok`;
+    /// `close_and_stop` closes it after that `ok` (Ruling PF3-S21-22-4). `NO_CLIENT` closes the command's client
+    /// whoever it is. Nothing when no command runs.
     fn stop_command(&mut self, asker: u64, reason: StopReason) {
         let Some(command) = self.command.take() else {
             return;
@@ -6019,8 +6021,7 @@ impl Owner {
         self.kill_command(&command);
         self.reply(command.client, command.id, Err(STOPPING.to_string()));
         if command.client != asker {
-            self.parts.clients.send(command.client, stopping_line(reason));
-            self.parts.clients.close(command.client);
+            self.parts.clients.close_after(command.client, stopping_line(reason));
         }
     }
 
