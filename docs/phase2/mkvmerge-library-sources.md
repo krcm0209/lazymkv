@@ -20,7 +20,7 @@ Some words, as they are used here:
 - **The libraries' archive**: `mkvmerge-104.0-library-sources.tar`, their sources.
 - **The texts' file**: `mkvmerge-libraries.txt`, their licence texts. A **block** is its part for one library.
 - **A ruling**: a decision with its reason and its cost if it is wrong. The plan's are LS-R1 to LS-R9; those made while
-  building are LS-E1 to LS-E7.
+  building are LS-E1 to LS-E8.
 
 **The result.** The list is filled, a script checks it and writes the two files, the release workflow calls it, and the
 assembly attaches them. **Nothing of it has run in CI.** No package with the two files exists yet, and there is no tag
@@ -32,11 +32,11 @@ and no release. See "What was not proven" and "The first run in CI".
 |---|---|---|
 | The list | `packaging/tools.json` | `recipes`, 15 entries of `library_sources`, 11 of `not_inside`, 11 of `own_libraries` (8 with a `folder`) |
 | The script | `packaging/mkvmerge/libraries.sh` | `list`, `fetch`, `check` and `bundle` |
-| Its self-test | `packaging/mkvmerge/selftest.sh`, `fixtures/` | 164 cases over made-up files, without a network |
+| Its self-test | `packaging/mkvmerge/selftest.sh`, `fixtures/` | 165 cases over made-up files, without a network |
 | Its workflow | `.github/workflows/mkvmerge-libraries.yml` | Self-test, fetch, check, write the two files, upload them |
 | The release workflow | `.github/workflows/release.yml` | Calls it, uploads two artifacts; the publish job checks the draft |
 | The assembly | `packaging/release/assemble.ps1` | A parameter `-MkvmergeLibraries`; attaches the two files |
-| The tree's list | `packaging/release/tree.ps1` | 32 files, and `Get-LibrarySourcesText` |
+| The tree's list | `packaging/release/tree.ps1` | 32 files; `Get-LibrarySourcesText` and `Get-LibrarySourcesProblem` for the libraries' archive |
 | The gate | `packaging/release/gate.sh` | A comment only |
 | The tests | `crates/fake-tools/tests/scripts.rs` | The list, the assembly, the tree and both workflows |
 
@@ -125,7 +125,7 @@ None of them is the owner's beyond the five answers above. The plan gives each w
   planned: LS-E6.
 - **LS-R9 (the cache).** As planned, except the key: LS-E5.
 
-## Rulings made while building (LS-E1 to LS-E7)
+## Rulings made while building (LS-E1 to LS-E8)
 
 - **LS-E1 (how a recipe's needs are read).** Every line that assigns to `$(PKG)_DEPS`, or in `build.sh` to
   `MKVTOOLNIX_DEPENDENCIES`, is read by itself, indented or not. Only make's balanced `$(...)` groups are taken out,
@@ -165,7 +165,14 @@ None of them is the owner's beyond the five answers above. The plan gives each w
   tag the wrong one could be read. Cost: after a broken upload the owner deletes the draft before the job runs again.
 - **LS-E7 (the assembly looks first).** The libraries' folder is refused, and the archive is unpacked and held to the
   manifest, before anything is downloaded. `README.txt` must be in the archive, and an empty texts' file is refused.
-  Why: a wrong archive then fails in seconds. Cost: none.
+  Why: a wrong archive then fails in seconds. Cost: none. The unpacked folder is held to the manifest by a function of
+  `tree.ps1`, `Get-LibrarySourcesProblem`, so that a test can run it.
+- **LS-E8 (where from, and how often).** GMP is fetched from `ftp.gnu.org`; its recipe names `gmplib.org`. The hash is
+  the recipe's, so the file is the same. Why: `gmplib.org` was said to refuse the addresses of GitHub's machines. That
+  was not tested. `curl` tries each file four times. It gives a try up when it has no connection after 30 seconds, or
+  when less than 1000 bytes a second come for a minute. git tries to fetch the recipes three times, five seconds apart.
+  Why: a server that hangs could hold the job until its 30 minutes are over, and the recipes had one try only. Cost: a
+  very slow server is given up sooner.
 
 ## MKVToolNix's own source: files that name others
 
@@ -195,9 +202,10 @@ The sentences of `libraries.sh check` are in the next section, with what to do a
 | `libraries.sh` | `usage: bash packaging/mkvmerge/libraries.sh list \| fetch <downloads> \| check <downloads> <mkvmerge.exe> \| bundle <downloads> <out>` | a wrong call; exit 2 |
 | | `libraries: <what is wrong> in <manifest>`, such as `libraries: two entries are named <name> in <manifest>` | a broken manifest; exit 2 |
 | | `libraries: <file> is not a file`, `libraries: <tool> is not on PATH` and other `libraries: ...` sentences | a missing file or tool, or a tool that failed; exit 2 |
-| | `<file>: could not be fetched from <url>` | `fetch`; exit 1 |
+| | `<file>: could not be fetched from <url>` | `fetch`, after four tries; exit 1 |
 | | `<file>: what <url> serves has SHA-256 <got>, the manifest <want>` | `fetch`; exit 1 |
-| | `<tar>: git could not fetch <commit> from <url>`, `<tar>: git could not make the archive of <commit>` | `fetch`, the recipes; exit 1 |
+| | `<tar>: git could not fetch <commit> from <url>` | `fetch`, the recipes, after three tries; exit 1 |
+| | `<tar>: git could not make the archive of <commit>` | `fetch`, the recipes; exit 1 |
 | | `<tar>: what git archive makes of <commit> has SHA-256 <got>, the manifest <want>` | `fetch`, the recipes; exit 1 |
 | | `<file>: has SHA-256 <got>, the manifest <want>` | `check` and `bundle`, before a download is used; exit 1 |
 | | `<name>: <file> holds no text <path>` | `bundle`: a text is not there or is empty; exit 1 |
@@ -214,7 +222,7 @@ The sentences of `libraries.sh check` are in the next section, with what to do a
 | | `the archive of the library sources lacks <name>` | its folder, `SOURCES.txt`, `README.txt` or a listed file |
 | | `the archive of the library sources holds <name>, which the list does not name` | |
 | | `the archive of the library sources holds another list than packaging/tools.json` | its `SOURCES.txt` differs |
-| | `<file> in it has SHA-256 <got>, not the manifest's <want>` | |
+| | `the archive of the library sources holds <file> with SHA-256 <got>, not the manifest's <want>` | |
 | | `the libraries' archive: SOURCES.txt as the manifest lists, <n> files as it pins them` | all of the above holds |
 | `release.yml`, publish | `a release or a draft of <tag> is there already. An incomplete draft must be deleted by hand first; this job deletes nothing.` | before the draft is made |
 | | `the draft's files could not be read; gh release create ended with status <n>. A draft, if there is one, must be deleted by hand; this job deletes nothing.` | |
@@ -286,16 +294,17 @@ the branch's newest one. No check reads a licence, so a changed licence, a new n
 - **Nothing has run in CI.** No PowerShell, no Rust test, no GNU tar and no Ubuntu awk or bash has run any of it. So the
   new tests, the assembly's checks, `7z` on the libraries' archive, `lazymkvctl licenses` with the large texts' file,
   the cache and the two artifacts are untried.
-- **What did run,** on the development machine on 2026-12-28, with macOS's bash 3.2 and BSD tools: the self-test (164
-  passed); `fetch` without Boost, Qt and OpenSSL, where every hash matched; `check` over the real program and the whole
-  list (15 libraries agree); and `bundle` without those three (23 blocks).
+- **What did run,** on the development machine on 2026-12-28, with macOS's bash 3.2 and BSD tools: the self-test (165
+  passed); `fetch` without Boost, Qt and OpenSSL, where every hash matched; one download of GMP from its new address,
+  where the hash matched too; `check` over the real program and the whole list (15 libraries agree); and `bundle`
+  without Boost, Qt and OpenSSL (23 blocks).
 - **The texts and licences of Boost, OpenSSL and Qt are not held to their archives,** which were not downloaded: one
   path of Boost, one of OpenSSL and 23 of Qt. The names of Qt's files come from a listing of its repository. A wrong
   path fails `bundle`; a wrong licence line does not.
 - **The recipes' hash is of git's own output.** It was made with git 2.54.0 on the development machine. Whether the
-  runner's git makes the same bytes is not known. If `fetch` fails on it in the first run, compare the two archives
-  before changing the manifest. `fetch` keeps no archive with a wrong hash, so the runner's has to be saved by a run
-  made for that.
+  runner's git makes the same bytes is not known; the job prints the runner's version before it fetches. If `fetch`
+  fails on the hash in the first run, compare the two archives before changing the manifest. `fetch` keeps no archive
+  with a wrong hash, so the runner's has to be saved by a run made for that.
 - **A mark proves that some code of a library is there,** not which parts. `ogg` has none.
 - **Not every file of every library was read** for notices. One in a file that nobody opened would be missing.
 - **Two licence lines are simpler than the sources.** Two files of libdvdread allow the GPL "version 2 or version 3"
@@ -303,7 +312,10 @@ the branch's newest one. No check reads a licence, so a changed licence, a new n
   of `lib/lpc.c` too.
 - **GCC's notice is the menu driver's.** `gcc-runtime-copyright.txt` is taken from the compiler that built
   `menu-drive.exe`, not from the one that built `mkvmerge.exe`.
-- **No test runs the assembly's refusals** of a wrong libraries' archive; the tests hold them as text.
+- **The assembly's refusals of a wrong libraries' archive have not run.** A Windows test,
+  `the_library_sources_check_names_the_first_problem`, calls `Get-LibrarySourcesProblem` on made-up folders, and it has
+  not run yet. No test runs the refusals that stay in `assemble.ps1`: of the folder of the two files, and of an archive
+  that does not hold its one folder alone. Most of them are held as text.
 - **The publish job has never run,** since no tag exists. Its second download, its look for an earlier draft and its
   comparison of the names first run at the first tag. It looks at the 100 newest releases.
 - **The libraries' archive is not the same from run to run.** The files in it are pinned; the archive holds their times
@@ -337,4 +349,4 @@ estimates.
   Whether code of WavPack's, which is under a BSD licence, was copied is not known. No BSD text of WavPack is in any
   file. This is a question for MKVToolNix's author. The draft of the note in the plan does not ask it.
 - **The commit of the recipes** is an inference, and the draft note asks about it.
-- The rulings LS-R1 to LS-R9 and LS-E1 to LS-E7, beyond the five answers.
+- The rulings LS-R1 to LS-R9 and LS-E1 to LS-E8, beyond the five answers.

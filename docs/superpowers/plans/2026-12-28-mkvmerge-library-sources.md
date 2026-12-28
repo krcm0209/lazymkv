@@ -461,7 +461,7 @@ and in `tree.ps1` `Get-LibrarySourcesText($Manifest)`, which returns what `libra
   `SHA256SUMS` holds for eleven files over both artifacts; the zip has 32 files; the six lines of `SOURCES.txt`; every
   archive inside the big file has the recipe's `$(PKG)_CHECKSUM`; the 25 blocks of `mkvmerge-libraries.txt` against the
   archives; no private name in any text.
-- [ ] **Step 4: One review of the whole branch** by a fresh reviewer on Opus, who gets the diff, this plan and the
+- [ ] **Step 4: One review of the whole branch** by a fresh reviewer, who gets the diff, this plan and the
   package, and is asked for one thing above all: a library, a licence text or a notice that is missing.
 - [ ] **Step 5: Report** to the owner: the pull request, the numbers, the answers still open (questions 1 and 2), and
   that after the merge only the two `verified` records, the version and the tag stand before release 0.1.
