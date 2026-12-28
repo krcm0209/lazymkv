@@ -29,15 +29,21 @@ sheets, scripts, filters or files outside themselves.
 
 ### `name.svg`
 
-The word "lazymkv" in pink, with a glow. The viewBox is 420 by 153 units; 100 units are the font's size. The file's
-width and height are 0.38 of that, which is the name at 38 px. The letters begin 30 units from the left edge; the
+The word "lazymkv" in pink, with a glow. The viewBox is 444 by 177 units; 100 units are the font's size. The file's
+width and height are 0.38 of that, which is the name at 38 px. The letters begin 42 units from the left edge; the
 space around them holds the glow.
 
 The outlines are those of Tilt Neon's default instance, from `ofl/tiltneon/TiltNeon[XROT,YROT].ttf` at the commit
 above (blob `2cbff4386f663efd9caaa20dfd4fde9f333b6e89`). A short script read the font's `cmap`, `loca`, `glyf` and
-`hmtx` tables, placed the letters by their advance widths and wrote each quadratic curve as `Q`. The glow is the same
-outline stroked 24 times with round joins, from 60 units wide and faint to 2.5 units wide and stronger. Their
-opacities were worked out so that together they fade from about 0.6 at the letters to nothing.
+`hmtx` tables, placed the letters by their advance widths and wrote each quadratic curve as `Q`.
+
+The glow follows the design's drawings, which blur the letters by 8 px at 38 px with an opacity of 0.8. Here a pink
+rectangle shows through a mask. In the mask the same outline is stroked 20 times with round joins, from 83.6 units
+wide and nearly black to 2.2 wide and a grey of 20 percent. The strokes are opaque, so each covers the one before it.
+Many faint strokes laid over each other would be rounded at every step in 8-bit color, which turns the pink red.
+
+The glow is 0.2 at the letters and fades to nothing 16 px away. Unlike a blur it does not add up between letters, so
+there and inside the "a" it is fainter than in the drawings. The letters keep a contrast of at least 5 against it.
 
 ### `carpet.svg`
 
@@ -54,9 +60,10 @@ They differ in shape, so they can be told apart without color. A thin dark edge 
 `app` is the program's own icon: the disc of `ready`, in the name's pink, with a glow and a ring around its hole.
 
 Each `.ico` holds 16, 20, 24, 32, 48 and 256 px. The `.svg` beside it is the drawing of the large sizes (32, 48 and
-256). The sizes below 32 are drawn on their own, with their edges on whole pixels: the glow and the ring of `app`
-are left out, the badge is larger for its disc, and its mark is made of whole pixels. The pictures below 256 px are
-32-bit bitmaps with a mask, the one of 256 px is a PNG.
+256). The pictures of 16, 20 and 24 px come from the drawings in `icons/small/`, named `<name>-<size>.svg`. Those are
+drawn on their own, with their edges on whole pixels: the glow and the ring of `app` are left out, the badge is larger
+for its disc, and its mark is made of whole pixels. The pictures below 256 px are 32-bit bitmaps with a mask, the one
+of 256 px is a PNG.
 
 To make them again: draw each SVG on a canvas at the wanted size in a browser (headless Chrome was used), take the
 pixels, and put them into an `.ico` file.
