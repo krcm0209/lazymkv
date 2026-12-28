@@ -506,9 +506,9 @@ mod tests {
         assert_eq!(take_down(&removal, &machine.launcher(), &gone, false), Err(said));
     }
 
-    /// What Windows' own `rmdir /s /q` does with links below the folder it deletes. The documents give no command for a
-    /// work folder that must be deleted as an administrator until this has answered: it must remove a link and never
-    /// what the link points to.
+    /// What Windows' own `rmdir /s /q` does with links below the folder it deletes. The documents give that command for
+    /// a work folder that must be deleted as an administrator, and rely on this: it must remove a link and never what
+    /// the link points to.
     #[cfg(windows)]
     #[test]
     fn rmdir_removes_a_link_and_not_what_it_points_to() {
