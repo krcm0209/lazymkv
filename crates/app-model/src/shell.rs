@@ -258,11 +258,14 @@ mod tests {
         assert_eq!(shell.on(Event::WindowClosed), [Command::Message(words::KEEPS_WORKING), Command::RememberClosed]);
     }
 
+    /// Nobody saw it, so it does not count as the first close either.
     #[test]
     fn a_window_closed_before_it_was_reported_open_can_be_opened_again() {
-        let mut shell = Shell::new(true);
+        let mut shell = Shell::new(false);
         shell.on(Event::Open);
         assert_eq!(shell.on(Event::WindowClosed), []);
         assert_eq!(shell.on(Event::Open), [Command::OpenWindow]);
+        shell.on(Event::WindowOpened);
+        assert_eq!(shell.on(Event::WindowClosed), [Command::Message(words::KEEPS_WORKING), Command::RememberClosed]);
     }
 }

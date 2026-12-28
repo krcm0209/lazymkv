@@ -68,6 +68,17 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A folder in the place of the last run's log lets nothing be moved there.
+    #[test]
+    fn a_log_that_cannot_be_kept_aside_is_continued() {
+        let dir = folder("continued");
+        fs::create_dir_all(dir.join("app.previous.log").join("in the way")).unwrap();
+        AppLog::start(&dir, "t1").line("t2", "a");
+        AppLog::start(&dir, "t3").line("t4", "b");
+        assert_eq!(fs::read_to_string(dir.join("app.log")).unwrap(), "t1 started\nt2 a\nt3 started\nt4 b\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn one_entry_is_one_line() {
         let dir = folder("lines");

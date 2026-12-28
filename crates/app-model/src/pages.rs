@@ -27,7 +27,6 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::words;
 
     #[test]
     fn the_status_page_comes_before_help() {

@@ -276,14 +276,13 @@ mod tests {
         // cross on the two grounds of the button that closes the window.
         let pairs = pairs(&look(None));
         assert_eq!(pairs.len(), 40);
-        let rings: Vec<_> = pairs.into_iter().filter(|pair| pair.front == NEON.ring).collect();
-        let ring_pairs: Vec<_> = rings.iter().filter(|pair| pair.name.starts_with("ring on ")).collect();
-        assert_eq!(ring_pairs.iter().map(|pair| pair.back).collect::<Vec<_>>(), [
+        let rings: Vec<_> = pairs.iter().filter(|pair| pair.name.starts_with("ring on ")).collect();
+        assert_eq!(rings.iter().map(|pair| pair.back).collect::<Vec<_>>(), [
             NEON.black,
             NEON.card,
             NEON.sign_black
         ]);
-        assert!(ring_pairs.iter().all(|pair| pair.limit == 3.0));
+        assert!(rings.iter().all(|pair| pair.front == NEON.ring && pair.limit == 3.0));
         assert_eq!(NEON.ring, Rgb(0xFF, 0xF3, 0xD6));
     }
 
