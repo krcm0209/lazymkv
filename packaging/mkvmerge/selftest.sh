@@ -8,10 +8,11 @@
 # other bytes or none; check agrees over the matching set and says what differs, in exact words, when the program, a
 # recipe or the manifest differs; a need counts however its line is written, and check does not agree when it could not
 # look (a recipe or a line of it missing, another assignment to the needs, a group that is not closed); a broken
-# manifest is exit 2.
+# manifest is exit 2; bundle leaves the archive with exactly its files and the licence texts byte for byte, and leaves
+# nothing when a download, a text or the folders under MKVToolNix's lib/ are not as the manifest says.
 # Prints "mkvmerge self-test: <n> passed" and exits 0 when every case passes; exits 1 at the first failure, with the
 # expected and the printed output.
-# Needs bash, git, jq, tar with xz, curl, and sha256sum or shasum.
+# Needs bash, git, jq, tar with xz, curl, iconv, and sha256sum or shasum.
 # Usage: bash packaging/mkvmerge/selftest.sh
 set -euo pipefail
 [ "$#" -eq 0 ] || { echo "usage: bash packaging/mkvmerge/selftest.sh" >&2; exit 2; }
@@ -96,10 +97,20 @@ holds() {
 # --- the made-up files that are served ---
 
 served="$work/served"
-mkdir -p "$served" "$work/tree/made-a-1.0" "$work/tree/made-b-2.0" "$work/tree/mkvtoolnix-9.9/lib/made-own"
+mkdir -p "$served" "$work/tree/made-a-1.0/doc" "$work/tree/made-b-2.0" "$work/tree/mkvtoolnix-9.9/lib/made-own" \
+  "$work/tree/mkvtoolnix-9.9/src"
 printf 'made-a, a made-up licence\n' > "$work/tree/made-a-1.0/LICENSE"
+# Letters outside ASCII (American Standard Code for Information Interchange) in UTF-8, and no newline at the end.
+printf 'made-a, a notice: \302\251 J\303\266rg' > "$work/tree/made-a-1.0/doc/NOTICE"
 printf 'made-b, a made-up licence\n' > "$work/tree/made-b-2.0/LICENSE"
+: > "$work/tree/made-b-2.0/EMPTY"
+# The same letter as above in Latin-1.
+printf 'made-b, a notice: \251\n' > "$work/tree/made-b-2.0/LATIN1"
 printf 'made-own, a made-up licence\n' > "$work/tree/mkvtoolnix-9.9/lib/made-own/LICENSE"
+# A file directly under lib/ is no library's folder.
+printf 'made-up build notes\n' > "$work/tree/mkvtoolnix-9.9/lib/README"
+printf '/* made-part, a made-up licence */\nint made_part;\n' > "$work/tree/mkvtoolnix-9.9/src/made-part.c"
+printf 'the made-up licence of the whole\n' > "$work/tree/mkvtoolnix-9.9/COPYING"
 a_file="made-a-1.0.tar.gz"
 b_file="made-b-2.0.tar.gz"
 portable_file="made-mkvtoolnix-64-bit-9.9.7z"
@@ -409,6 +420,7 @@ broken() {
   changed "$1"
   check "$made" "libraries: $2 in $made" 2 list
   check "$made" "libraries: $2 in $made" 2 check "$dl" "$exe"
+  check "$made" "libraries: $2 in $made" 2 bundle "$dl" "$work/never"
 }
 broken 'del(.mkvtoolnix.library_sources[0].file)' "mkvtoolnix.library_sources[0] has no file"
 broken '.mkvtoolnix.library_sources[1].file = .mkvtoolnix.library_sources[0].file' "two files are named $a_file"
@@ -428,12 +440,177 @@ broken '.mkvtoolnix.library_sources[0].sha256 = "ab"' \
   "mkvtoolnix.library_sources[0] has no sha256 of 64 lower-case hex digits"
 broken '.mkvtoolnix.library_sources = []' "mkvtoolnix.library_sources is not a list with entries"
 broken 'del(.mkvtoolnix.recipes.commit)' "mkvtoolnix.recipes has no commit of 40 lower-case hex digits"
+# The version is part of the two files' names.
+broken '.mkvtoolnix.version = "9/9"' "mkvtoolnix has a version that is not a plain name"
+# What bundle writes down and reads out of the archives.
+first='mkvtoolnix.library_sources[0]'
+broken 'del(.mkvtoolnix.library_sources[0].licence)' "$first has no licence"
+broken '.mkvtoolnix.library_sources[0].licence = " "' "$first has no licence"
+broken 'del(.mkvtoolnix.library_sources[0].texts)' "$first has no texts"
+broken '.mkvtoolnix.library_sources[0].texts = []' "$first has no texts"
+for path in '""' '"/LICENSE"' '"../LICENSE"' '"doc/../../LICENSE"' '"LIC*"' '"a\nb"' 7; do
+  broken ".mkvtoolnix.library_sources[0].texts = [$path]" "$first has a text that is not a path below its archive"
+done
+broken 'del(.mkvtoolnix.own_libraries)' "mkvtoolnix.own_libraries is not a list with entries"
+broken '.mkvtoolnix.own_libraries = []' "mkvtoolnix.own_libraries is not a list with entries"
+own='mkvtoolnix.own_libraries[0]'
+broken 'del(.mkvtoolnix.own_libraries[0].name)' "$own has no name"
+broken 'del(.mkvtoolnix.own_libraries[0].licence)' "$own has no licence"
+broken 'del(.mkvtoolnix.own_libraries[0].texts)' "$own has no texts"
+broken '.mkvtoolnix.own_libraries[0].texts = ["../x"]' "$own has a text that is not a path below its archive"
+broken '.mkvtoolnix.own_libraries[0].folder = "made-own"' "$own has a folder that is not lib/<name>"
+broken '.mkvtoolnix.own_libraries[0].folder = "lib/a/b"' "$own has a folder that is not lib/<name>"
 
 # A manifest that jq cannot read, and a usage error.
 printf '{' > "$work/not-json"
 holds "$work/not-json" "libraries: jq could not read $work/not-json" 2 list
-usage="usage: bash packaging/mkvmerge/libraries.sh list | fetch <downloads> | check <downloads> <mkvmerge.exe>"
+usage="usage: bash packaging/mkvmerge/libraries.sh list | fetch <downloads> | check <downloads> <mkvmerge.exe> |"
+usage="$usage bundle <downloads> <out>"
 check "$manifest" "$usage" 2
 check "$manifest" "$usage" 2 check "$dl"
+check "$manifest" "$usage" 2 bundle "$dl"
+
+# --- case 11: bundle, the archive of the sources ---
+
+release="$work/release"
+top="mkvmerge-9.9-library-sources"
+texts_file="mkvmerge-libraries.txt"
+check "$manifest" "" 0 bundle "$dl" "$release"
+
+# The folder holds the two files and nothing else.
+two_files() {
+  local listed
+  listed="$(cd "$release" && LC_ALL=C ls -A)"
+  [ "$listed" = "$top.tar
+$texts_file" ] || fail_case "bundle left these files: $listed"
+}
+two_files
+
+listed="$(tar -tf "$release/$top.tar" | LC_ALL=C sort)"
+wanted="$(printf '%s\n' "$top/" "$top/README.txt" "$top/SOURCES.txt" "$top/$a_file" "$top/$b_file" "$top/$first_tar" |
+  LC_ALL=C sort)"
+[ "$listed" = "$wanted" ] || fail_case "the archive holds: $listed"
+mkdir "$work/unpacked"
+tar -xf "$release/$top.tar" -C "$work/unpacked"
+for name in "$a_file" "$b_file" "$first_tar"; do
+  cmp -s "$work/unpacked/$top/$name" "$dl/$name" || fail_case "$name in the archive is not the download"
+done
+MANIFEST="$manifest" bash "$script" list > "$work/list"
+cmp -s "$work/unpacked/$top/SOURCES.txt" "$work/list" || fail_case "SOURCES.txt is not what list prints"
+cat > "$work/readme" <<EOF
+These are the sources of the libraries inside mkvmerge.exe 9.9, the official 64-bit Windows program of MKVToolNix,
+which lazymkv ships unchanged. Each archive is the one that the author's build recipes name, unchanged. SOURCES.txt
+lists them with their SHA-256 values.
+The recipes and their patches are in $first_tar: file://$repo, branch master-made-1, commit $commit.
+MKVToolNix's own source is a file of its own in the same release: mkvtoolnix-9.9.tar.xz.
+EOF
+cmp -s "$work/unpacked/$top/README.txt" "$work/readme" || {
+  diff "$work/readme" "$work/unpacked/$top/README.txt" >&2 || true
+  fail_case "README.txt is not the expected one"
+}
+pass
+
+# --- case 12: bundle, the file of the licence texts ---
+
+rule="$(printf '%080d' 0)"
+rule="${rule//0/=}"
+own_source="inside mkvtoolnix-9.9.tar.xz"
+# block <name and version> <licence> <source>
+block() { printf '\n%s\n%s\nLicence: %s\nSource: %s\n' "$rule" "$1" "$2" "$3"; }
+# text <path of the text> <file that holds its bytes>
+text() {
+  printf -- '--- %s ---\n' "$1"
+  cat "$2"
+}
+a_tree="$work/tree/made-a-1.0"
+own_tree="$work/tree/mkvtoolnix-9.9"
+{
+  cat <<EOF
+These are the licence texts of the libraries inside mkvmerge.exe 9.9, the official 64-bit Windows program of
+MKVToolNix, which lazymkv ships unchanged. The sources of those libraries are in
+$top.tar, a file of the same release; those of the libraries in MKVToolNix's own source are
+in mkvtoolnix-9.9.tar.xz, another file of it. The program also holds parts of GCC's runtime libraries, whose notice
+is gcc-runtime-copyright.txt.
+EOF
+  block "made-a 1.0" MIT "$a_file"
+  text LICENSE "$a_tree/LICENSE"
+  text doc/NOTICE "$a_tree/doc/NOTICE"
+  # A text that does not end in a newline gets one, so that the next line stands alone.
+  echo
+  block "made-b 2.0" Zlib "$b_file"
+  text LICENSE "$work/tree/made-b-2.0/LICENSE"
+  block made-own MIT "$own_source"
+  text lib/made-own/LICENSE "$own_tree/lib/made-own/LICENSE"
+  # Two entries name this one, as several do in the real list.
+  text COPYING "$own_tree/COPYING"
+  block made-part GPL-2.0-or-later "$own_source"
+  text src/made-part.c "$own_tree/src/made-part.c"
+  text COPYING "$own_tree/COPYING"
+} > "$work/texts"
+cmp -s "$release/$texts_file" "$work/texts" || {
+  diff "$work/texts" "$release/$texts_file" >&2 || true
+  fail_case "$texts_file is not the expected one"
+}
+pass
+
+# An empty folder is taken as a missing one is; a folder with something in it, or a file, is a wrong call.
+rm -rf "${release:?}"
+mkdir "$release"
+check "$manifest" "" 0 bundle "$dl" "$release"
+two_files
+check "$manifest" "libraries: $release is not an empty folder" 2 bundle "$dl" "$release"
+two_files
+check "$manifest" "libraries: $work/texts is not an empty folder" 2 bundle "$dl" "$work/texts"
+
+# no_bundle <manifest> <output> <exit> [<downloads>]: bundle says that and leaves no file.
+no_bundle() {
+  local left=""
+  rm -rf "${release:?}"
+  check "$1" "$2" "$3" bundle "${4:-$dl}" "$release"
+  [ ! -e "$release" ] || left="$(ls -A "$release")"
+  [ -z "$left" ] || fail_case "bundle failed and left: $left"
+}
+
+# --- case 13: a text that is not there, or is empty ---
+
+changed '.mkvtoolnix.library_sources[0].texts += ["NO-SUCH"]'
+no_bundle "$made" "made-a: $a_file holds no text NO-SUCH" 1
+changed '.mkvtoolnix.library_sources[1].texts = ["EMPTY"]'
+no_bundle "$made" "made-b: $b_file holds no text EMPTY" 1
+changed '.mkvtoolnix.own_libraries[0].texts = ["lib/made-own/NO-SUCH"]'
+no_bundle "$made" "made-own: $source_file holds no text lib/made-own/NO-SUCH" 1
+# A folder is no text, also when a file in it is unpacked. Every text that is missing is named.
+changed '.mkvtoolnix.library_sources[0].texts = ["doc/NOTICE", "doc"]
+  | .mkvtoolnix.own_libraries[1].texts = ["src/no-such.c"]'
+no_bundle "$made" "made-a: $a_file holds no text doc
+made-part: $source_file holds no text src/no-such.c" 1
+
+# --- case 14: a text that is not UTF-8 ---
+
+changed '.mkvtoolnix.library_sources[1].texts = ["LICENSE", "LATIN1"]'
+no_bundle "$made" "made-b: LATIN1 is not UTF-8" 1
+
+# --- case 15: a download with a wrong hash ---
+
+cp -R "$dl" "$work/dl-wrong"
+printf 'wrong\n' > "$work/dl-wrong/$b_file"
+wrong_sha="$(sha "$work/dl-wrong/$b_file")"
+no_bundle "$manifest" "$b_file: has SHA-256 $wrong_sha, the manifest $b_sha" 1 "$work/dl-wrong"
+# MKVToolNix's source and the recipes' archive too.
+cp "$dl/$b_file" "$work/dl-wrong/$b_file"
+printf 'wrong\n' > "$work/dl-wrong/$source_file"
+printf 'wrong\n' > "$work/dl-wrong/$first_tar"
+no_bundle "$manifest" "$first_tar: has SHA-256 $wrong_sha, the manifest $tar_sha
+$source_file: has SHA-256 $wrong_sha, the manifest $(sha "$served/$source_file")" 1 "$work/dl-wrong"
+cp "$dl/$first_tar" "$work/dl-wrong/$first_tar"
+rm "$work/dl-wrong/$source_file"
+no_bundle "$manifest" "libraries: $work/dl-wrong/$source_file is not a file" 2 "$work/dl-wrong"
+
+# --- case 16: the folders under MKVToolNix's lib/ ---
+
+changed 'del(.mkvtoolnix.own_libraries[0].folder)'
+no_bundle "$made" "mkvtoolnix-9.9 holds lib/made-own, which own_libraries does not name" 1
+changed '.mkvtoolnix.own_libraries[1].folder = "lib/made-gone"'
+no_bundle "$made" "own_libraries names lib/made-gone, which mkvtoolnix-9.9 does not hold" 1
 
 echo "mkvmerge self-test: $passed passed"

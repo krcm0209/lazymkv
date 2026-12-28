@@ -28,18 +28,30 @@
 #     What check cannot read is a difference too: a recipe, or a line of one, that is not there, any other assignment
 #     to those variables, and a "$(" that is not closed. The recipes' archive is read only when its hash is the
 #     manifest's.
+#   libraries.sh bundle <downloads> <out>
+#     Leaves in <out>, which must be empty or not there, the two files a release gets and nothing else:
+#     mkvmerge-<version>-library-sources.tar, one folder of that name with every file that list names, SOURCES.txt
+#     (what list prints) and README.txt; and mkvmerge-libraries.txt, which for each entry of library_sources and then of
+#     own_libraries gives its name, licence and source and each of its texts, byte for byte. texts are paths below the
+#     one top folder of the library's archive, for own_libraries of MKVToolNix's source, whose folders directly under
+#     lib/ must be exactly the folder values. A download whose hash is not the manifest's, a text that is not there, is
+#     empty or is not UTF-8 (the 8-bit Unicode Transformation Format) and a folder that differs are printed on stderr
+#     with exit status 1, and then <out> holds no file.
 #
 # MANIFEST names the manifest (default packaging/tools.json). A broken manifest, a missing file and a wrong call are
 # exit 2, with what is wrong. Every jq output goes through tr -d '\r', since jq on Windows ends its lines with CRLF.
-# Needs bash, jq, git, tar, awk, grep, curl, and sha256sum or shasum.
-# Usage: bash packaging/mkvmerge/libraries.sh list | fetch <downloads> | check <downloads> <mkvmerge.exe>
+# Needs bash, jq, git, tar, awk, grep, curl, iconv, and sha256sum or shasum. tar must read every kind of archive that
+# the list names: GNU tar needs lzip for .tar.lz.
+# Usage: bash packaging/mkvmerge/libraries.sh list | fetch <downloads> | check <downloads> <mkvmerge.exe> |
+#   bundle <downloads> <out>
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 manifest="${MANIFEST:-$here/../tools.json}"
 
 usage() {
-  echo "usage: bash packaging/mkvmerge/libraries.sh list | fetch <downloads> | check <downloads> <mkvmerge.exe>" >&2
+  local forms="list | fetch <downloads> | check <downloads> <mkvmerge.exe> | bundle <downloads> <out>"
+  echo "usage: bash packaging/mkvmerge/libraries.sh $forms" >&2
   exit 2
 }
 error() { echo "libraries: $*" >&2; exit 2; }
@@ -76,7 +88,15 @@ check_manifest() {
     def hex($n): type == "string" and length == $n and (test("[^0-9a-f]") | not);
     def sentence: type == "string" and test("[^[:space:]]") and (test("[\r\n]") | not);
     def marks: type == "array" and all(.[]; type == "string" and length > 0 and (test("[\r\n]") | not));
+    # A path that stays below the folder it starts in, with nothing that tar would take for a pattern.
+    def below: type == "string" and length > 0 and (test("[[:cntrl:]*?\\[\\]\\\\]") | not)
+      and (split("/") | all(.[]; . != "" and . != "." and . != ".."));
     def lacks($at; $key; ok): if (.[$key] | ok) then empty else "\($at) has no \($key)" end;
+    def licensed($at):
+      lacks($at; "licence"; sentence),
+      if (.texts | type) != "array" or .texts == [] then "\($at) has no texts"
+      elif .texts | all(.[]; below) | not then "\($at) has a text that is not a path below its archive"
+      else empty end;
     def pinned($at):
       if type != "object" then "\($at) is not an object"
       else
@@ -104,7 +124,17 @@ check_manifest() {
         pinned($at),
         if (.marks | marks | not) then "\($at) has no list of marks"
         elif .marks == [] and (.why | sentence | not) then "\($at) has no marks and no why"
-        else empty end
+        else empty end,
+        licensed($at)
+      end;
+    def own($at):
+      if type != "object" then "\($at) is not an object"
+      else
+        lacks($at; "name"; word),
+        if has("folder") and (.folder | type == "string" and test("^lib/[^/[:space:][:cntrl:]]+$") | not)
+        then "\($at) has a folder that is not lib/<name>"
+        else empty end,
+        licensed($at)
       end;
     def other($at):
       if type != "object" then "\($at) is not an object"
@@ -120,6 +150,9 @@ check_manifest() {
       if (.mkvtoolnix | type) != "object" then "there is no mkvtoolnix"
       else .mkvtoolnix
         | lacks("mkvtoolnix"; "version"; word),
+          if (.version | word) and (.version | plain | not)
+          then "mkvtoolnix has a version that is not a plain name"
+          else empty end,
           (.portable | whole("mkvtoolnix.portable")),
           (.source | whole("mkvtoolnix.source")),
           (.recipes | recipes("mkvtoolnix.recipes")),
@@ -130,6 +163,10 @@ check_manifest() {
           end,
           if (.not_inside | type) != "array" then "mkvtoolnix.not_inside is not a list"
           else .not_inside | to_entries[] | "mkvtoolnix.not_inside[\(.key)]" as $at | .value | other($at)
+          end,
+          if (.own_libraries | type) != "array" or .own_libraries == []
+          then "mkvtoolnix.own_libraries is not a list with entries"
+          else .own_libraries | to_entries[] | "mkvtoolnix.own_libraries[\(.key)]" as $at | .value | own($at)
           end,
           ([.library_sources[].file, (.portable.url, .source.url | split("/") | last),
             "mxe-\(.recipes.commit[0:9]).tar"]
@@ -475,6 +512,184 @@ cmd_check() {
   echo "mkvmerge.exe and the recipes agree with the list: $looked libraries"
 }
 
+# The line above each library's block in the texts' file.
+rule="$(printf '%080d' 0)"
+rule="${rule//0/=}"
+
+# held <downloads> <file> <sha256>: a difference when the download has another hash.
+held() {
+  local got
+  got="$(file_sha256 "$1/$2")"
+  [ "$got" = "$3" ] || differs "$2: has SHA-256 $got, the manifest $3"
+}
+
+# unpack <archive> <folder> <paths, one a line>: extracts into the new folder those of the paths that the archive holds
+# below its one top folder, sets unpacked to where they are, and leaves the archive's listing in <folder>.list.
+unpacked=""
+unpack() {
+  local archive="$1" folder="$2" top path paths members=()
+  mkdir "$folder"
+  tar -tf "$archive" > "$folder.list" || error "tar could not read $archive"
+  top="$(head -n 1 "$folder.list")"
+  top="${top%%/*}"
+  # Each path once: GNU tar takes a second mention of one for a file that is not there.
+  paths="$(LC_ALL=C sort -u <<< "$3")"
+  while IFS= read -r path; do
+    ! grep -qxF -- "$top/$path" "$folder.list" || members[${#members[@]}]="$top/$path"
+  done <<< "$paths"
+  [ "${#members[@]}" -eq 0 ] || tar -xf "$archive" -C "$folder" "${members[@]}" || error "tar could not unpack $archive"
+  unpacked="$folder/$top"
+}
+
+# add_block <to> <name> <heading> <licence> <source> <the archive's file name> <texts, one a line>: adds a library's
+# block to the file <to>, its texts read below $unpacked.
+add_block() {
+  local to="$1" name="$2" file="$6" path text
+  printf '\n%s\n%s\nLicence: %s\nSource: %s\n' "$rule" "$3" "$4" "$5" >> "$to"
+  while IFS= read -r path; do
+    text="$unpacked/$path"
+    if [ ! -f "$text" ] || [ ! -s "$text" ]; then
+      differs "$name: $file holds no text $path"
+    elif ! iconv -f UTF-8 -t UTF-8 < "$text" > /dev/null 2>&1; then
+      differs "$name: $path is not UTF-8"
+    else
+      printf -- '--- %s ---\n' "$path"
+      cat "$text"
+      # The next line stands alone even after a text that does not end its last one.
+      [ -z "$(tail -c 1 "$text")" ] || echo
+    fi >> "$to"
+  done <<< "$7"
+}
+
+# entry_texts <library_sources or own_libraries> <index>: prints that entry's texts, one a line.
+entry_texts() {
+  # The $ names are jq's.
+  # shellcheck disable=SC2016
+  query --arg list "$1" --argjson i "$2" '.mkvtoolnix[$list][$i].texts[]'
+}
+
+# check_folders <the listing of MKVToolNix's source> <its top folder> <version>: the folders directly under its lib/
+# are the folder values of own_libraries, no more and no fewer.
+check_folders() {
+  local there named folder
+  there="$(awk -F/ -v top="$2" '$1 == top && $2 == "lib" && NF > 3 { print "lib/" $3 }' "$1" | LC_ALL=C sort -u)"
+  named="$(query '.mkvtoolnix.own_libraries[] | .folder // empty')"
+  while IFS= read -r folder; do
+    [ -z "$folder" ] || grep -qxF -- "$folder" <<< "$named" ||
+      differs "mkvtoolnix-$3 holds $folder, which own_libraries does not name"
+  done <<< "$there"
+  while IFS= read -r folder; do
+    [ -z "$folder" ] || grep -qxF -- "$folder" <<< "$there" ||
+      differs "own_libraries names $folder, which mkvtoolnix-$3 does not hold"
+  done <<< "$named"
+}
+
+# write_texts <downloads> <folder to unpack in> <to> <version> <MKVToolNix's source's file name>
+write_texts() {
+  local downloads="$1" work="$2" to="$3" version="$4" source_file="$5"
+  local name its_version file licence texts own wanted i=0
+  cat > "$to" <<EOF
+These are the licence texts of the libraries inside mkvmerge.exe $version, the official 64-bit Windows program of
+MKVToolNix, which lazymkv ships unchanged. The sources of those libraries are in
+mkvmerge-$version-library-sources.tar, a file of the same release; those of the libraries in MKVToolNix's own source are
+in mkvtoolnix-$version.tar.xz, another file of it. The program also holds parts of GCC's runtime libraries, whose notice
+is gcc-runtime-copyright.txt.
+EOF
+  while IFS=$'\t' read -r name its_version _ file _ _; do
+    # The $ names are jq's.
+    # shellcheck disable=SC2016
+    licence="$(query --argjson i "$i" '.mkvtoolnix.library_sources[$i].licence')"
+    texts="$(entry_texts library_sources "$i")"
+    unpack "$downloads/$file" "$work/$i" "$texts"
+    add_block "$to" "$name" "$name $its_version" "$licence" "$file" "$file" "$texts"
+    i=$((i + 1))
+  done <<< "$libraries"
+  # MKVToolNix's source is unpacked once, for every text that own_libraries names.
+  wanted="$(query '.mkvtoolnix.own_libraries[].texts[]')"
+  unpack "$downloads/$source_file" "$work/own" "$wanted"
+  check_folders "$work/own.list" "${unpacked##*/}" "$version"
+  own="$(query '.mkvtoolnix.own_libraries[] | [.name, .licence] | @tsv')"
+  i=0
+  while IFS=$'\t' read -r name licence; do
+    texts="$(entry_texts own_libraries "$i")"
+    add_block "$to" "$name" "$name" "$licence" "inside mkvtoolnix-$version.tar.xz" "$source_file" "$texts"
+    i=$((i + 1))
+  done <<< "$own"
+}
+
+# write_readme <version>
+write_readme() {
+  local url branch
+  url="$(query .mkvtoolnix.recipes.url)"
+  branch="$(query .mkvtoolnix.recipes.branch)"
+  cat <<EOF
+These are the sources of the libraries inside mkvmerge.exe $1, the official 64-bit Windows program of MKVToolNix,
+which lazymkv ships unchanged. Each archive is the one that the author's build recipes name, unchanged. SOURCES.txt
+lists them with their SHA-256 values.
+The recipes and their patches are in $recipes_tar: $url, branch $branch, commit $commit.
+MKVToolNix's own source is a file of its own in the same release: mkvtoolnix-$1.tar.xz.
+EOF
+}
+
+# bundle_into <downloads> <an empty folder> <version> <MKVToolNix's source's file name>: makes the two files in the
+# folder, or ends the shell with exit status 1 or 2.
+bundle_into() {
+  local downloads="$1" work="$2" version="$3" source_file="$4" top="mkvmerge-$3-library-sources"
+  local file
+  # The texts first: what can differ is found before the large files are copied.
+  write_texts "$downloads" "$work" "$work/mkvmerge-libraries.txt" "$version" "$source_file"
+  [ "$differences" -eq 0 ] || exit 1
+  mkdir "$work/$top"
+  while IFS=$'\t' read -r _ _ _ file _ _; do
+    cp "$downloads/$file" "$work/$top/$file"
+  done <<< "$libraries"
+  cp "$downloads/$recipes_tar" "$work/$top/$recipes_tar"
+  cmd_list > "$work/$top/SOURCES.txt"
+  write_readme "$version" > "$work/$top/README.txt"
+  # ustar holds no extended attributes; the variable keeps macOS's tar from adding them as files named ._<name>.
+  COPYFILE_DISABLE=1 tar --format=ustar -cf "$work/$top.tar" -C "$work" "$top" || error "tar could not make $top.tar"
+}
+
+cmd_bundle() {
+  local downloads="$1" out="$2" version source_url source_sha source_file tool
+  local file sha work top status
+  for tool in tar iconv; do
+    command -v "$tool" >/dev/null 2>&1 || error "$tool is not on PATH"
+  done
+  [ ! -e "$out" ] || { [ -d "$out" ] && [ -z "$(ls -A "$out")" ]; } || error "$out is not an empty folder"
+  version="$(query .mkvtoolnix.version)"
+  source_url="$(query .mkvtoolnix.source.url)"
+  source_sha="$(query .mkvtoolnix.source.sha256)"
+  source_file="${source_url##*/}"
+  # Every download is used only with the manifest's hash.
+  while IFS=$'\t' read -r _ _ _ file _ sha; do
+    held "$downloads" "$file" "$sha"
+  done <<< "$libraries"
+  held "$downloads" "$recipes_tar" "$recipes_sha"
+  held "$downloads" "$source_file" "$source_sha"
+  [ "$differences" -eq 0 ] || exit 1
+
+  mkdir -p -- "$out"
+  work="$(mktemp -d "$out/.bundle.XXXXXX")" || error "mktemp could not make a folder in $out"
+  # The files are made in a shell of their own, where set -e holds, so that the folder is removed however that ends.
+  # There is no EXIT trap, for the reason at fetch_recipes.
+  set +e
+  (
+    set -e
+    bundle_into "$downloads" "$work" "$version" "$source_file"
+  )
+  status=$?
+  set -e
+  top="mkvmerge-$version-library-sources"
+  # Both files or neither.
+  if [ "$status" -eq 0 ] && ! mv "$work/$top.tar" "$work/mkvmerge-libraries.txt" "$out/"; then
+    rm -f "${out:?}/${top:?}.tar" "${out:?}/mkvmerge-libraries.txt"
+    status=2
+  fi
+  rm -rf "${work:?}"
+  exit "$status"
+}
+
 case "${1:-}" in
   list)
     [ "$#" -eq 1 ] || usage
@@ -490,6 +705,11 @@ case "${1:-}" in
     [ "$#" -eq 3 ] || usage
     read_manifest
     cmd_check "$2" "$3"
+    ;;
+  bundle)
+    [ "$#" -eq 3 ] || usage
+    read_manifest
+    cmd_bundle "$2" "$3"
     ;;
   *)
     usage
