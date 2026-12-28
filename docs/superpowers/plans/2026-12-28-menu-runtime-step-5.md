@@ -24,6 +24,9 @@ plan was written against its head `302330bc`; Task 1 compares.
 
 ## Six questions for the owner
 
+**Answered on 2026-12-28:** the owner approved the plan with the recommended answer to all six, carried out by one
+session.
+
 The plan is written for the recommended answer of each. A push, a download, a start of a workflow, a paid run and
 everything on the Windows machine are asked again by name at their own stops (Task 0).
 
@@ -80,7 +83,7 @@ everything on the Windows machine are asked again by name at their own stops (Ta
 
 ## This plan's rulings (MR5-R1 to MR5-R14)
 
-None is the owner's until the plan is approved.
+The owner approved the plan as a whole on 2026-12-28; the questions named the six points above and not each ruling.
 
 - **MR5-R1 (the package).** A Release run started by hand on `main`, not the pull request's last package. Why: the
   package then names a commit of `main`, and it becomes the installed build. Cost: one more CI run.
