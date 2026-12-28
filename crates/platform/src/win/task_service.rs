@@ -78,7 +78,8 @@ const _: () = {
 /// is taken is an error, 0x800700b7, and the task that has it stays as it was. A registration over that task would
 /// replace its content, but Windows, against its own description (MS-TSCH, part 3.2.5.4.2), leaves the owner and the
 /// access list as they were, whatever `sddl` says. Needs raised rights for a task that asks for the highest. Folders of
-/// `path` that are missing are made with the same `sddl` (the same part); one that is there keeps its own.
+/// `path` that are missing are made too. The same part gives them `sddl` as well, but in the trial such a folder had
+/// the access list that it inherits. One that is there keeps its own.
 ///
 /// It starts COM for its thread, which may not have been set up for COM in another way, so it is called on a thread of
 /// its own; it also has no limit of its own (`tasks::answer_within` gives it both). A process with raised rights gets

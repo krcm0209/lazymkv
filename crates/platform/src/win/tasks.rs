@@ -21,9 +21,10 @@ const LIMIT: Duration = Duration::from_secs(30);
 /// rights, and so does `run` for the engine's task, but not for the app's. `install` first checks that each program is
 /// there and that no ordinary program could change it (Ruling SH-R13), and changes nothing when one fails; then it
 /// removes each task that is there and makes it anew, so that content, owner and access list are ours, whoever made a
-/// task of that name before (Ruling SH-E23); last it removes the earlier task. The set's folder in Task Scheduler is
-/// made with the descriptor of the task that comes first, and one that is there keeps its own. `remove` leaves it
-/// there, empty, since schtasks.exe cannot remove one. Def: the desktop app's shell, task 5. Use: the same, task 9.
+/// task of that name before (Ruling SH-E23); last it removes the earlier task. The set's folder in Task Scheduler gets
+/// the access list that Windows lets it inherit and not that of our tasks, as the trial showed; one that is there
+/// keeps its own. `remove` leaves it there, empty, since schtasks.exe cannot remove one.
+/// Def: the desktop app's shell, task 5. Use: the same, task 9.
 pub struct SchTasks {
     /// The names.
     pub set: TaskSet,
