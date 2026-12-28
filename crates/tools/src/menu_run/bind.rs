@@ -180,6 +180,7 @@ mod tests {
                 pg_lang: "eng".to_string(),
             },
             maxsec: 300,
+            places: None,
         };
         (binding, scratch.0.join("program"))
     }

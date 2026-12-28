@@ -81,8 +81,8 @@ use crate::steps::RoundWait;
 use crate::store::{PersistFault, PersistFaults};
 use crate::tuning::CopyFn;
 use crate::{
-    AgentSeam, EngineConfig, JobContext, NotifySink, Services, ShutdownHandle, StepResult, StepRunner, Timers,
-    WebhookSink,
+    AgentSeam, EngineConfig, JobContext, NotifySink, RuntimeAccess, Services, ShutdownHandle, StepResult, StepRunner,
+    Timers, WebhookSink,
 };
 
 /// A rename `Harness::file_rename_with` or `Harness::file_replace_with` armed: Some is the rename's result, None leaves
@@ -221,6 +221,20 @@ impl MemorySink {
 impl NotifySink for MemorySink {
     fn deliver(&mut self, notification: &Notification) -> Result<(), String> {
         lock(&self.list).push(notification.clone());
+        Ok(())
+    }
+}
+
+/// The access entry of a test's `AgentSeam` (`set_agent_seam`): it is there on every folder, so none is added and no
+/// access list of the machine is touched. Def: menu runtime step 3, Task 9.
+pub struct EntryThere;
+
+impl RuntimeAccess for EntryThere {
+    fn present(&self, _: &Path) -> io::Result<bool> {
+        Ok(true)
+    }
+
+    fn add(&self, _: &Path) -> io::Result<()> {
         Ok(())
     }
 }
@@ -738,6 +752,8 @@ impl Harness {
             ocr_cap_override: self.ocr_cap,
             menu_run: None,
             menu: None,
+            menu_launch: None,
+            menu_runtime: None,
         };
         let hook = Arc::clone(&self.hook);
         let stop_after: StopAfter = Arc::new(move |transition: &Transition| {
@@ -810,7 +826,7 @@ impl Harness {
 
     /// Stops the running engine, if any, and joins its threads; a native run still going is stopped as the drop stops
     /// it (Ruling T3-23-c).
-    fn stop(&self) {
+    pub(crate) fn stop(&self) {
         #[cfg(windows)]
         if let Some(outcome) = self.stop_native() {
             assert_eq!(outcome, Ok(0), "the harness's native engine stops");

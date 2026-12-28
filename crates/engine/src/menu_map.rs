@@ -2,16 +2,16 @@
 //! by the runner `lazymkv-menu-run`, started with the logged-on user's ordinary rights (SC-1, SC-2), and read back
 //! into the job folder as `menu-map.json`, which Decide reads (SC-19).
 //!
-//! The step goes through its gates in order (SC-7), writes its mark `menu-agent.json` and the plan file into the job
-//! folder, starts the runner once for the job, ever (SC-6), waits for it (SC-15), and reads back its end record and
-//! its map as files of a folder the user can write (SC-5). Every line starts `menu map: ` (SC-8); a gate or an end
+//! The step goes through its gates in order (SC-7, MR3-R6), writes its mark `menu-agent.json` and the plan file into
+//! the job folder, starts the runner once for the job, ever (SC-6), waits for it (SC-15), and reads back its end record
+//! and its map as files of a folder the user can write (SC-5). Every line starts `menu map: ` (SC-8); a gate or an end
 //! writes one, a run two, and a job that waits for another job's run one more before them. The note
 //! `menu_map_not_used` is set with the line, removed when a map is put in place, and left as it is when the mode is
 //! off, when the job kept no menu files (SC-9) and when a cancel ends the step. A job whose mark says a run was started
 //! and not ended keeps a map that was made all the same. The step never fails and never holds a job, and it always
 //! returns: every end goes on to Decide.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -24,17 +24,23 @@ use lazymkv_core::menu::{identity, read, DiscId, Identity, FILE_NAME, MAP_MAX_BY
 use lazymkv_core::record::JobRecord;
 use lazymkv_core::settings::Settings;
 use lazymkv_platform::{
-    native_user_starter, read_plain, write_atomic, GuardedChild, Host, UserSpawn, UserStarter, PLAIN_TOO_LARGE,
+    machine_registry_text, native_user_starter, read_plain, write_atomic, GuardedChild, Host, UserSpawn, UserStarter,
+    PLAIN_TOO_LARGE,
 };
 use lazymkv_tools::menu_agent::command::AgentCommands;
 use lazymkv_tools::menu_agent::job::{
     job_home, named_env, refusal_of, run_folder, JobEnd, JobPlan, END_FILE, PLAN_FILE, STOP_FILE,
 };
+use lazymkv_tools::menu_run::runtime::Layout;
 use lazymkv_tools::menu_run::Profile;
 use lazymkv_tools::{CancelToken, MENU_FILES_DIR};
 use serde_json::{json, Value};
 
 use crate::menu_keep::NoteChange;
+use crate::menu_runtime::{open_to_container, run_places, ContainerAccess};
+pub(crate) use crate::menu_runtime::{found_runtime, set_access_at_start};
+pub use crate::menu_runtime::{RuntimeAccess, LAUNCHER_NAME, MENU_PROFILE, MENU_WORK_DIR};
+use crate::EngineConfig;
 
 /// The engine's mark in the job folder, written before the runner is started (SC-6).
 pub const MARK_FILE: &str = "menu-agent.json";
@@ -70,8 +76,6 @@ const NOT_ENDED_LINE: &str = "menu map: the run could not be ended";
 const NO_MENU_FILES: &str = "the job kept no menu files";
 /// A job without a disc ID.
 const NO_DISC_ID: &str = "the disc has no disc ID, so no map could act";
-/// No `tool_paths.menu_runtime`.
-const NO_RUNTIME: &str = "no menu runtime is named (tool_paths.menu_runtime)";
 /// After a program's name: it is not a file beside the engine.
 const NOT_BESIDE: &str = "is not beside the engine";
 /// After a program's name: `Host::user_writable` calls it or its folder writable.
@@ -79,7 +83,7 @@ const CHANGEABLE: &str = "can be changed without administrator rights";
 /// Before `AgentCommands::check`'s sentence.
 const REFUSED: &str = "the agent command is refused: ";
 /// HOME is not known (SC-4).
-const NO_HOME: &str = "the user's own folder is not known (LOCALAPPDATA is not set where the engine runs)";
+pub(crate) const NO_HOME: &str = "the user's own folder is not known (LOCALAPPDATA is not set where the engine runs)";
 /// The mark, the plan file or the map cannot be written into the job folder.
 const UNWRITABLE: &str = "the job folder cannot be written";
 /// The runner did not end within its time (SC-15).
@@ -137,6 +141,19 @@ pub struct AgentSeam {
     pub menu: Option<PathBuf>,
     /// The text recognition worker `lazymkv-ocr`, the one the engine uses.
     pub worker: Option<PathBuf>,
+    /// `lazymkv-menu-launch` beside the engine, which plays a runtime of the second form (MR3-R1).
+    pub launcher: Option<PathBuf>,
+    /// Where the release's runtime file stands beside the engine (MR3-R4); None is as if it were not there.
+    pub release_runtime: Option<PathBuf>,
+    /// The work folder of a runtime of the second form, beside HOME (MR3-R1); the runner makes it. None when HOME is
+    /// not known.
+    pub menu_work: Option<PathBuf>,
+    /// The `PATH` in which a Java 8 is looked for last (MR3-R7).
+    pub path_var: Option<OsString>,
+    /// A text value of the machine's registry, by its key and its name (MR3-R7).
+    pub registry: Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>,
+    /// The access entry on the folder of the release's runtime (MR3-R10).
+    pub access: Arc<dyn RuntimeAccess>,
     /// One agent run at a time, whatever `file_phase_concurrency` is (SC-14).
     pub lock: Arc<Mutex<()>>,
     /// The engine's own environment: the value of a name, when it is set.
@@ -144,22 +161,25 @@ pub struct AgentSeam {
 }
 
 impl AgentSeam {
-    /// The engine's seam (SC-2, SC-4, SC-14): `native_user_starter()`, HOME by `agent_home` from the engine's own
-    /// `LOCALAPPDATA` and the data folder `data`, the programs `runner`, `menu` and `worker`, a lock of its own and
-    /// the process's environment.
-    pub(crate) fn native(
-        data: &Path,
-        runner: Option<PathBuf>,
-        menu: Option<PathBuf>,
-        worker: Option<PathBuf>,
-    ) -> AgentSeam {
+    /// The engine's seam (SC-2, SC-4, SC-14; MR3-R4, MR3-R7, MR3-R10): `native_user_starter()`, HOME by `agent_home`
+    /// from the engine's own `LOCALAPPDATA` and the data folder, the menu work folder beside it, the programs and the
+    /// runtime file of the configuration, a lock of its own, the process's environment, the machine's registry and the
+    /// real access entry.
+    pub(crate) fn native(config: &EngineConfig) -> AgentSeam {
         let local = std::env::var_os("LOCALAPPDATA");
+        let home = agent_home(cfg!(windows), local.as_deref(), &config.data);
         AgentSeam {
             starter: native_user_starter(),
-            home: agent_home(cfg!(windows), local.as_deref(), data),
-            runner,
-            menu,
-            worker,
+            menu_work: home.as_deref().map(menu_work_of),
+            home,
+            runner: config.menu_run.clone(),
+            menu: config.menu.clone(),
+            worker: config.ocr.clone(),
+            launcher: config.menu_launch.clone(),
+            release_runtime: config.menu_runtime.clone(),
+            path_var: config.path_var.clone(),
+            registry: Arc::new(machine_registry_text),
+            access: Arc::new(ContainerAccess),
             lock: Arc::default(),
             env: Arc::new(|name: &str| std::env::var(name).ok()),
         }
@@ -174,6 +194,11 @@ pub(crate) fn agent_home(windows: bool, local: Option<&OsStr>, data: &Path) -> O
     }
     let local = Path::new(local?);
     local.is_absolute().then(|| local.join("lazymkv").join("menu-agent"))
+}
+
+/// The menu work folder that stands beside `home` (MR3-R1).
+fn menu_work_of(home: &Path) -> PathBuf {
+    home.with_file_name(MENU_WORK_DIR)
 }
 
 /// Where a run stands in the mark (SC-6).
@@ -353,8 +378,9 @@ fn make_with(
     let Some(disc_id) = disc_id_of(record) else {
         return said(log, not_made(NO_DISC_ID));
     };
-    let Some(runtime) = settings.tool_paths.menu_runtime.as_deref().filter(|runtime| !runtime.trim().is_empty()) else {
-        return said(log, not_made(NO_RUNTIME));
+    let found = match found_runtime(seam, host, settings) {
+        Ok(found) => found,
+        Err(reason) => return said(log, not_made(&reason)),
     };
     let programs = beside(host, RUNNER_NAME, seam.runner.as_deref()).and_then(|runner| {
         Ok((runner, beside(host, MENU_NAME, seam.menu.as_deref())?, beside(host, WORKER_NAME, seam.worker.as_deref())?))
@@ -362,6 +388,17 @@ fn make_with(
     let (runner, menu, worker) = match programs {
         Ok(programs) => programs,
         Err(reason) => return said(log, not_made(&reason)),
+    };
+    // A runtime file of the first form names its own launcher and Java.
+    let places = match found.parsed.layout {
+        Layout::V1 => None,
+        Layout::V2 => {
+            let launcher = beside(host, LAUNCHER_NAME, seam.launcher.as_deref());
+            match launcher.and_then(|launcher| run_places(seam, host, settings, &found, launcher)) {
+                Ok(places) => Some(places),
+                Err(reason) => return said(log, not_made(&reason)),
+            }
+        }
     };
     let setting = &settings.menu_agent_command;
     let commands = AgentCommands {
@@ -372,7 +409,9 @@ fn make_with(
     if let Err(sentence) = commands.check() {
         return said(log, not_made(&format!("{REFUSED}{sentence}")));
     }
-    let Some(home) = &seam.home else {
+    // The menu work folder stands beside HOME, so the one is not known without the other.
+    let no_work = places.as_ref().is_some_and(|places| places.menu_work.is_none());
+    let Some(home) = seam.home.as_ref().filter(|_| !no_work) else {
         return said(log, not_made(NO_HOME));
     };
     // SC-14: one run at a time; a job that waits says so once and answers a cancel with nothing more written.
@@ -382,6 +421,10 @@ fn make_with(
     // A folder of this job in HOME is a run the engine did not mark (its mark lost): the runner would refuse it.
     if fs::symlink_metadata(job_home(home, &record.id)).is_ok() {
         return said(log, not_made(HOME_TAKEN));
+    }
+    // The last gate, since it may change something (MR3-R10).
+    if let Err(reason) = open_to_container(seam, &found) {
+        return said(log, not_made(&reason));
     }
     let started_unix = host.now_unix();
     let line = STARTED_LINE.to_string();
@@ -397,7 +440,7 @@ fn make_with(
         job: record.id.clone(),
         job_dir: job_dir.to_path_buf(),
         home: home.clone(),
-        runtime: PathBuf::from(runtime),
+        runtime: places.as_ref().map_or(found.file, |places| places.runtime.clone()),
         disc_id_sha1: disc_id.to_string(),
         date: host.local_date(),
         commands,
@@ -406,6 +449,10 @@ fn make_with(
         worker,
         keep_days: settings.retention_days,
         profile: profile(),
+        launcher: places.as_ref().map(|places| path_text(&places.launcher)),
+        java_home: places.as_ref().map(|places| path_text(&places.java_home)),
+        menu_work: places.as_ref().and_then(|places| places.menu_work.as_deref()).map(path_text),
+        java_version: places.map(|places| places.java_version),
     };
     let (plan_file, stop_file) = (job_dir.join(PLAN_FILE), job_dir.join(STOP_FILE));
     if write_atomic(&plan_file, &plan.to_json()).is_err() {
@@ -494,6 +541,11 @@ fn after_a_stop(
     said(log, end(not_made(CUT_SHORT), Outcome::NoMap))
 }
 
+/// The text of a path in the plan file.
+fn path_text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
 /// Writes `line` with `log` and gives the note's change that sets the note with it (SC-8).
 fn said(log: &mut dyn FnMut(&str), line: String) -> NoteChange {
     log(&line);
@@ -502,7 +554,7 @@ fn said(log: &mut dyn FnMut(&str), line: String) -> NoteChange {
 
 /// The program `name` at `path` (SC-7): Err is the gate's reason when it is not a file or when `host.user_writable`
 /// calls it or its folder writable, as `find_tool` judges a file (W17).
-fn beside(host: &dyn Host, name: &str, path: Option<&Path>) -> Result<PathBuf, String> {
+pub(crate) fn beside(host: &dyn Host, name: &str, path: Option<&Path>) -> Result<PathBuf, String> {
     match path.filter(|path| path.is_file()) {
         None => Err(format!("{name} {NOT_BESIDE}")),
         Some(path) if host.user_writable(path) || path.parent().is_some_and(|folder| host.user_writable(folder)) => {
@@ -711,6 +763,11 @@ mod tests {
     use lazymkv_platform::fakes::{kill_handle, FakeHost};
     use lazymkv_platform::{KillHandle, UserStartError};
     use lazymkv_tools::menu_agent::job::read_plan;
+    use lazymkv_tools::menu_run::places::real_path;
+
+    use crate::menu_runtime::testparts::{
+        java, link_dir, registry_of, release, v1_file, v2_folder, Access, X64, X86,
+    };
 
     /// The fixture map's disc ID, in lower case: the job's.
     const DISC: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -787,14 +844,20 @@ mod tests {
         }
     }
 
-    /// One job with the mode on that passes every gate: its folder with `menu-files`, its disc ID, a runtime, the
-    /// three programs as files in `<scratch>/bin`, an agent command of a full path and HOME `<scratch>/home`.
+    /// A menu work folder within its bound, which a folder below the system's temporary one may not be. The engine only
+    /// looks at its spelling.
+    const MENU_WORK: &str = if cfg!(windows) { r"C:\made up\menu-work" } else { "/made up/menu-work" };
+
+    /// One job with the mode on that passes every gate: its folder with `menu-files`, its disc ID, a named runtime file
+    /// of the first form, the three programs as files in `<scratch>/bin`, an agent command of a full path and HOME
+    /// `<scratch>/home`. There is no launcher, no release's runtime and no Java.
     struct Case {
         scratch: Scratch,
         job_dir: PathBuf,
         home: PathBuf,
         seam: AgentSeam,
         starter: Arc<Starter>,
+        access: Arc<Access>,
         settings: Settings,
         record: JobRecord,
         host: FakeHost,
@@ -807,6 +870,7 @@ mod tests {
         let (runner, menu, worker) = (bin(RUNNER_NAME), bin(MENU_NAME), bin(WORKER_NAME));
         let (calls, killed) = (AtomicUsize::new(0), Arc::default());
         let starter = Arc::new(Starter { calls, spawns: Mutex::default(), run, killed, code: AtomicI32::new(0) });
+        let access = Arc::new(Access::default());
         let home = scratch.0.join("home");
         let seam = AgentSeam {
             starter: Arc::clone(&starter) as _,
@@ -814,6 +878,12 @@ mod tests {
             runner: Some(runner),
             menu: Some(menu),
             worker: Some(worker),
+            launcher: None,
+            release_runtime: None,
+            menu_work: Some(PathBuf::from(MENU_WORK)),
+            path_var: None,
+            registry: Arc::new(|_: &str, _: &str| None),
+            access: Arc::clone(&access) as _,
             lock: Arc::default(),
             env: Arc::new(|_: &str| None),
         };
@@ -822,7 +892,7 @@ mod tests {
             menu_agent_command: AgentCommandSetting::One(vec![agent, "{brief}".to_string()]),
             ..Settings::default()
         };
-        settings.tool_paths.menu_runtime = Some(scratch.0.join("runtime.json").display().to_string());
+        settings.tool_paths.menu_runtime = Some(v1_file(&scratch, "runtime.json").display().to_string());
         let record = JobRecord {
             format: "lazymkv job v1".to_string(),
             id: JOB.to_string(),
@@ -846,7 +916,25 @@ mod tests {
         };
         let job_dir = scratch.0.join("jobs").join(JOB);
         let host = FakeHost::new("2026-12-16", 1_800_000_000);
-        Case { scratch, job_dir, home, seam, starter, settings, record, host }
+        Case { scratch, job_dir, home, seam, starter, access, settings, record, host }
+    }
+
+    /// `case` with no runtime named: the release's stands beside the engine, with the launcher, and the registry names
+    /// a Java 8.
+    fn release_case(tag: &str, run: Option<RunFn>) -> Case {
+        let mut case = case(tag, run);
+        case.settings.tool_paths.menu_runtime = None;
+        case.seam.release_runtime = Some(release(&case.scratch, "release"));
+        case.seam.launcher = Some(case.scratch.write_path(&format!("bin/{LAUNCHER_NAME}"), "program"));
+        case.seam.registry = registry_of(&java(&case.scratch, "java", "1.8.0_471", X64));
+        case
+    }
+
+    /// Turns `case` to its next job, `job`, which the engine has not seen.
+    fn next_job(case: &mut Case, job: &str) {
+        case.scratch.write(&format!("jobs/{job}/menu-files/BDMV/JAR/00000.jar"), "PK-jar");
+        case.record.id = job.to_string();
+        case.job_dir = case.scratch.0.join("jobs").join(job);
     }
 
     /// The step on `case` with `cancel` and the waits `limit` and `stop_wait`: the note's change and the lines.
@@ -958,7 +1046,7 @@ mod tests {
             ("blank-disc-id", Box::new(|case: &mut Case| case.record.disc_id = Some(" ".to_string())),
                 not_made("the disc has no disc ID, so no map could act"), true),
             ("runtime", Box::new(|case: &mut Case| case.settings.tool_paths.menu_runtime = None),
-                not_made("no menu runtime is named (tool_paths.menu_runtime)"), true),
+                not_made("no menu runtime was found"), true),
             ("runner", Box::new(|case: &mut Case| case.seam.runner = None),
                 not_made("lazymkv-menu-run is not beside the engine"), true),
             ("menu", Box::new(|case: &mut Case| case.seam.menu = Some(case.scratch.0.join("bin/missing"))),
@@ -985,11 +1073,207 @@ mod tests {
             arrange(&mut gate);
             let expected = if noted { set(&line) } else { NoteChange::Leave };
             assert_eq!(step(&gate), (expected, vec![line.clone()]), "{tag}");
-            assert_eq!(gate.starter.calls(), 0, "{tag}");
+            assert_eq!((gate.starter.calls(), gate.access.calls()), (0, (0, 0)), "{tag}");
             assert!(no_mark(&gate), "{tag}");
             assert!(!gate.job_dir.join(PLAN_FILE).exists(), "{tag}");
             assert!(!gate.job_dir.join(FILE_NAME).exists(), "{tag}");
         }
+    }
+
+    /// The gates of the runtime and of what a runtime of the second form needs (MR3-R6): each its line, no start, no
+    /// mark, and no entry but in the last, where adding it fails.
+    #[test]
+    fn each_gate_of_the_releases_runtime_writes_its_line_and_starts_nothing() {
+        let gates: Vec<(&str, Box<dyn Fn(&mut Case)>, &str)> = vec![
+            ("none", Box::new(|case: &mut Case| {
+                fs::remove_file(case.seam.release_runtime.as_ref().unwrap()).unwrap();
+            }), "no menu runtime was found"),
+            ("writable", Box::new(|case: &mut Case| {
+                case.host.set_writable(case.seam.release_runtime.as_ref().unwrap().parent().unwrap());
+            }), "the menu runtime beside the engine can be changed without administrator rights"),
+            ("unread", Box::new(|case: &mut Case| {
+                let other = r#"{"form": "lazymkv menu runtime v9"}"#;
+                fs::write(case.seam.release_runtime.as_ref().unwrap(), other).unwrap();
+            }), "the menu runtime file cannot be read: the runtime file is of another form"),
+            ("launcher", Box::new(|case: &mut Case| case.seam.launcher = None),
+                "lazymkv-menu-launch is not beside the engine"),
+            ("launcher-writable", Box::new(|case: &mut Case| {
+                case.host.set_writable(case.seam.launcher.as_deref().unwrap());
+            }), "lazymkv-menu-launch can be changed without administrator rights"),
+            ("java-none", Box::new(|case: &mut Case| case.seam.registry = Arc::new(|_: &str, _: &str| None)),
+                "no Java 8 was found: no Java was found"),
+            ("java-other", Box::new(|case: &mut Case| {
+                case.seam.registry = registry_of(&java(&case.scratch, "newer", "17.0.9", X64));
+            }), "no Java 8 was found: found Java 17.0.9"),
+            ("java-32", Box::new(|case: &mut Case| {
+                case.seam.registry = registry_of(&java(&case.scratch, "small", "1.8.0_471", X86));
+            }), "no Java 8 was found: the Java 8 found is not 64-bit"),
+            ("programs-path", Box::new(|case: &mut Case| {
+                case.seam.release_runtime = Some(release(&case.scratch, "a;release"));
+            }), "the menu runtime's folder cannot be used: its path has a semicolon"),
+            ("java-path", Box::new(|case: &mut Case| {
+                case.seam.registry = registry_of(&java(&case.scratch, "caf\u{e9}", "1.8.0_471", X64));
+            }), "Java's folder cannot be used: its path has a letter outside ASCII"),
+            ("work-path", Box::new(|case: &mut Case| {
+                case.seam.menu_work = Some(PathBuf::from(format!("{MENU_WORK}{}", "k".repeat(100))));
+            }), "the menu work folder cannot be used: its path is too long"),
+            ("entry", Box::new(|case: &mut Case| {
+                *case.access.add_fault.lock().unwrap() = Some(io::Error::from_raw_os_error(5));
+            }), "the menu runtime's folder could not be opened to the container (Windows error 5)"),
+        ];
+        for (tag, arrange, reason) in gates {
+            let mut gate = release_case(&format!("menu-map-release-{tag}"), Some(never_ends()));
+            arrange(&mut gate);
+            let line = format!("menu map: not made: {reason}");
+            assert_eq!(step(&gate), (set(&line), vec![line.clone()]), "{tag}");
+            assert_eq!(gate.starter.calls(), 0, "{tag}");
+            assert_eq!(gate.access.calls(), if tag == "entry" { (1, 1) } else { (0, 0) }, "{tag}");
+            assert!(no_mark(&gate) && !gate.job_dir.join(PLAN_FILE).exists(), "{tag}");
+        }
+    }
+
+    /// Review Focus 1: a user whose own folder has a letter outside ASCII.
+    #[test]
+    fn a_work_folder_outside_ascii_gets_its_line_and_starts_nothing() {
+        let mut case = release_case("menu-map-work-ascii", Some(never_ends()));
+        case.seam.menu_work = Some(PathBuf::from("/made up/caf\u{e9}/menu-work"));
+        let line = "menu map: not made: the menu work folder cannot be used: its path has a letter outside ASCII";
+        assert_eq!(step(&case), (set(line), vec![line.to_string()]));
+        assert_eq!((case.starter.calls(), case.access.calls()), (0, (0, 0)));
+        assert!(no_mark(&case));
+    }
+
+    /// The gates of the command, of HOME and of a folder already there come after those of the runtime and before the
+    /// entry. Without HOME the menu work folder is not known either, and one line says both.
+    #[test]
+    fn the_gates_of_the_command_and_of_home_stand_before_the_entry() {
+        let no_home = "the user's own folder is not known (LOCALAPPDATA is not set where the engine runs)";
+        let refused = format!("the agent command is refused: {}", refused_sentence());
+        let gates: Vec<(&str, Box<dyn Fn(&mut Case)>, &str)> = vec![
+            ("no-home", Box::new(|case: &mut Case| {
+                (case.seam.home, case.seam.menu_work) = (None, None);
+            }), no_home),
+            ("no-work", Box::new(|case: &mut Case| case.seam.menu_work = None), no_home),
+            ("command", Box::new(|case: &mut Case| {
+                case.settings.menu_agent_command = AgentCommandSetting::One(vec!["agent".to_string()]);
+            }), &refused),
+            ("home-taken", Box::new(|case: &mut Case| fs::create_dir_all(job_home(&case.home, JOB)).unwrap()),
+                "the user's folder already holds a run for this job"),
+        ];
+        for (tag, arrange, reason) in gates {
+            let mut gate = release_case(&format!("menu-map-between-{tag}"), Some(never_ends()));
+            arrange(&mut gate);
+            let line = format!("menu map: not made: {reason}");
+            assert_eq!(step(&gate), (set(&line), vec![line.clone()]), "{tag}");
+            assert_eq!((gate.starter.calls(), gate.access.calls()), (0, (0, 0)), "{tag}");
+            // A Java that is missing is said first.
+            gate.seam.registry = Arc::new(|_: &str, _: &str| None);
+            let line = "menu map: not made: no Java 8 was found: no Java was found";
+            assert_eq!(step(&gate), (set(line), vec![line.to_string()]), "{tag}");
+        }
+    }
+
+    #[test]
+    fn the_plan_file_holds_the_four_places_for_v2_and_nulls_for_v1() {
+        let made = || Some(leaves(end_of(true, "finish", "done"), Some(map_of(DISC))));
+        let plan_of = |case: &Case| {
+            assert_eq!(step(case).0, NoteChange::Remove);
+            serde_json::from_slice::<Value>(&fs::read(case.job_dir.join(PLAN_FILE)).unwrap()).unwrap()
+        };
+        let case = release_case("menu-map-places-v2", made());
+        let plan = plan_of(&case);
+        let real = |rel: &str| real_path(&case.scratch.0.join(rel)).unwrap().display().to_string();
+        // The runtime file is handed on by its real path, though the engine spells it by way of `bin`.
+        assert_eq!(plan["runtime"], json!(real("release/menu-runtime/runtime.json")));
+        assert_eq!(plan["launcher"], json!(case.seam.launcher.as_ref().unwrap()));
+        assert_eq!((&plan["java_home"], &plan["java_version"]), (&json!(real("java")), &json!("1.8.0_471")));
+        assert_eq!(plan["menu_work"], json!(MENU_WORK));
+        assert!(!Path::new(MENU_WORK).exists(), "the engine makes no folder");
+        let case = self::case("menu-map-places-v1", made());
+        let plan = plan_of(&case);
+        assert_eq!(plan["runtime"], json!(case.scratch.0.join("runtime.json")));
+        for key in ["launcher", "java_home", "java_version", "menu_work"] {
+            assert_eq!(plan.get(key), Some(&Value::Null), "{key}");
+        }
+    }
+
+    #[test]
+    fn the_entry_is_added_once_and_only_on_the_releases_folder() {
+        let made = || Some(leaves(end_of(true, "finish", "done"), Some(map_of(DISC))));
+        let mut case = release_case("menu-map-entry", made());
+        assert_eq!(step(&case).0, NoteChange::Remove);
+        assert_eq!(case.access.calls(), (1, 1));
+        let folder = real_path(&case.scratch.0.join("release").join("menu-runtime")).unwrap();
+        assert_eq!(*case.access.adds.lock().unwrap(), std::slice::from_ref(&folder));
+        next_job(&mut case, "job-2");
+        assert_eq!(step(&case).0, NoteChange::Remove);
+        assert_eq!(case.access.calls(), (2, 1), "the second job only looks");
+        assert_eq!(*case.access.looks.lock().unwrap(), [folder.clone(), folder]);
+        // A runtime of the second form that a setting names is the user's own to open.
+        next_job(&mut case, "job-3");
+        let named = v2_folder(&case.scratch, "own");
+        case.settings.tool_paths.menu_runtime = Some(named.display().to_string());
+        assert_eq!(step(&case).0, NoteChange::Remove);
+        assert_eq!(case.access.calls(), (2, 1));
+        assert_eq!(case.starter.calls(), 3);
+    }
+
+    /// The wait for the lock can last as long as another job's run. A link that comes into the folder's place meanwhile
+    /// changes nothing of what the plan file and the entry name: the folder that was looked at, so that the platform
+    /// meets the link itself there and refuses it.
+    #[test]
+    fn a_folder_replaced_during_the_wait_for_the_lock_is_not_followed() {
+        let case = release_case("menu-map-swapped", Some(leaves(end_of(true, "finish", "done"), Some(map_of(DISC)))));
+        let elsewhere = v2_folder(&case.scratch, "elsewhere").parent().unwrap().to_path_buf();
+        let folder = real_path(&case.scratch.0.join("release").join("menu-runtime")).unwrap();
+        let mut held = Some(case.seam.lock.lock().unwrap());
+        let mut linked = false;
+        let mut log = |line: &str| {
+            // The line of the wait: the runtime was looked at, and the entry was not.
+            if line == WAITING_LINE {
+                assert_eq!(case.access.calls(), (0, 0));
+                fs::rename(&folder, case.scratch.0.join("looked at")).unwrap();
+                linked = link_dir(&elsewhere, &folder);
+                held.take();
+            }
+        };
+        let (seam, host, settings) = (&case.seam, &case.host, &case.settings);
+        make_for_job(seam, host, &case.job_dir, &case.record, settings, &CancelToken::default(), &mut log);
+        assert!(held.is_none(), "the job never waited for the lock");
+        if !linked {
+            return;
+        }
+        assert_eq!(*case.access.looks.lock().unwrap(), std::slice::from_ref(&folder));
+        assert_eq!(*case.access.adds.lock().unwrap(), std::slice::from_ref(&folder));
+        assert_eq!(read_plan(&case.job_dir.join(PLAN_FILE)).unwrap().runtime, folder.join("runtime.json"));
+    }
+
+    /// Every other test of a runtime file of the first form starts its runner without them too; here the file is named
+    /// by the setting, and then stands in the release's place, where it is held to the look at its folder and no more.
+    #[test]
+    fn a_v1_runtime_needs_no_launcher_and_no_java() {
+        let mut case = case("menu-map-v1", Some(leaves(end_of(true, "finish", "done"), Some(map_of(DISC)))));
+        assert!(case.seam.launcher.is_none() && (case.seam.registry)("any key", "any value").is_none());
+        // Its places are its own, so the menu work folder is not looked at either.
+        case.seam.menu_work = None;
+        assert_eq!(step(&case).0, NoteChange::Remove);
+        next_job(&mut case, "job-2");
+        case.settings.tool_paths.menu_runtime = None;
+        case.seam.release_runtime = Some(v1_file(&case.scratch, "release/menu-runtime/runtime.json"));
+        assert_eq!(step(&case).0, NoteChange::Remove);
+        assert_eq!((case.starter.calls(), case.access.calls()), (2, (0, 0)));
+    }
+
+    /// The launcher derives the container's identity from the same profile name as the engine, and its lock is named
+    /// after the program the engine looks for (MR3-R25).
+    #[test]
+    fn the_names_are_the_launchers() {
+        let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("menu-launch").join("src");
+        let sid = fs::read_to_string(sources.join("win").join("sid.rs")).unwrap();
+        assert!(sid.contains(&format!("\"{MENU_PROFILE}\"")));
+        let launch = fs::read_to_string(sources.join("launch.rs")).unwrap();
+        assert!(launch.contains(&format!("\"{LAUNCHER_NAME}.lock\"")));
+        assert_eq!((MENU_PROFILE, LAUNCHER_NAME), ("lazymkv.menu", "lazymkv-menu-launch"));
     }
 
     /// `AgentCommands::check`'s sentence for a program that is not a full path.
@@ -1372,6 +1656,7 @@ mod tests {
         assert_eq!(agent_home(true, None, data), None);
         assert_eq!(agent_home(true, Some(OsStr::new("")), data), None);
         assert_eq!(agent_home(true, Some(OsStr::new("relative")), data), None);
+        assert_eq!(menu_work_of(&local.join("lazymkv").join("menu-agent")), local.join("lazymkv").join("menu-work"));
     }
 
     #[test]

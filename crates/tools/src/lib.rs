@@ -15,6 +15,9 @@ pub mod menu_agent;
 /// Building a menu map from an agent's answers (agent mode step 4). Def: MB-4.
 pub mod menu_build;
 mod menu_files;
+/// Finding the Java 8 that plays a disc's menu in agent mode, without starting anything (MR3-R7). Def: menu runtime
+/// step 3, Task 7.
+pub mod menu_java;
 /// Sessions through a contained runtime and the disc tree they play (agent mode step 4, pull request 2).
 pub mod menu_run;
 /// The mkvmerge drivers: the identification, the remux and step 10's subtitle extraction (design parts 5.3, 5.7,
@@ -77,6 +80,22 @@ pub(crate) mod testutil {
         #[cfg(windows)]
         let made = std::os::windows::fs::symlink_file(target, at);
         made.map_err(|e| skip(&format!("a link could not be made ({:?})", e.kind()))).is_ok()
+    }
+
+    /// A made-up runtime of which only the form and the work folder mean something.
+    pub fn runtime_at(layout: crate::menu_run::runtime::Layout, work: PathBuf) -> crate::menu_run::runtime::Runtime {
+        crate::menu_run::runtime::Runtime {
+            layout,
+            programs: PathBuf::new(),
+            work,
+            launcher: PathBuf::new(),
+            java_home: None,
+            result: crate::menu_run::runtime::ResultForm::LastLine,
+            launcher_options: Vec::new(),
+            driver: String::new(),
+            files: Default::default(),
+            libbluray: None,
+        }
     }
 
     /// A fresh, empty folder under the system temporary folder, named by `tag`, the process id and a count.

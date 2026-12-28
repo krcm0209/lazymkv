@@ -7,23 +7,28 @@
 mod common;
 
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use common::menu::{profile, runtime, MenuRoot};
+use common::menu::{profile, runtime, runtime_v2, MenuRoot};
 use lazymkv_core::ipc::OutputStream;
 use lazymkv_core::menu::answer::ANSWER_FORM;
 use lazymkv_core::settings::Settings;
 use lazymkv_engine::testkit::ci_factor;
 use lazymkv_platform::fakes::FakeHost;
-use lazymkv_platform::StdProcessGuard;
+use lazymkv_platform::{native_guard, GuardedChild, KillHandle, ProcessGuard, Spawn, StdProcessGuard};
 use lazymkv_tools::menu_agent::command::AgentCommands;
 use lazymkv_tools::menu_agent::job::{
     job_home, named_env, prune, run_folder, run_job, JobEnd, JobPlan, END_FILE, JOB_FORM, MARK_FILE, MARK_FORM,
     PLAN_FILE, STOP_FILE,
 };
+use lazymkv_tools::menu_run::setup::{ask_setup, SetupEnd};
 use lazymkv_tools::menu_run::tree::listing_sig;
+use lazymkv_tools::menu_run::BUSY_TRIES;
 use lazymkv_tools::{CancelToken, Limits, ToolCtx};
 use serde_json::{json, Value};
 
@@ -128,7 +133,17 @@ fn job(tag: &str) -> Job {
 }
 
 fn job_with(tag: &str, fault: Option<&str>) -> Job {
-    let m = runtime(tag, "last-line");
+    job_on(runtime(tag, "last-line"), fault)
+}
+
+/// A job on a runtime of the second form, whose work folder is not there yet: the runner makes it.
+fn job_v2(tag: &str, fault: Option<&str>) -> Job {
+    let m = runtime_v2(tag);
+    fs::remove_dir_all(m.root()).unwrap();
+    job_on(m, fault)
+}
+
+fn job_on(m: MenuRoot, fault: Option<&str>) -> Job {
     let job_dir = m.scratch.0.join("a job folder");
     fs::create_dir_all(job_dir.join("nav/BDMV")).unwrap();
     fs::create_dir_all(job_dir.join("menu-files/BDMV/JAR")).unwrap();
@@ -169,6 +184,8 @@ impl Job {
     }
 
     fn plan(&self) -> JobPlan {
+        let text = |path: &Path| path.to_str().unwrap().to_string();
+        let places = self.m.places();
         JobPlan {
             job: JOB.to_string(),
             job_dir: self.job_dir.clone(),
@@ -182,6 +199,10 @@ impl Job {
             worker: self.worker.clone(),
             keep_days: 7,
             profile: profile(),
+            launcher: places.as_ref().map(|places| text(&places.launcher)),
+            java_home: places.as_ref().map(|places| text(&places.java_home)),
+            java_version: places.as_ref().map(|_| "1.8.0_471".to_string()),
+            menu_work: places.as_ref().map(|places| text(&places.work)),
         }
     }
 
@@ -624,4 +645,219 @@ fn a_job_marks_its_own_folder() {
     assert!(!end.ok);
     let mark: Value = serde_json::from_slice(&fs::read(job_home(&j.home, JOB).join(MARK_FILE)).unwrap()).unwrap();
     assert_eq!(mark, json!({"form": MARK_FORM, "job": JOB}));
+}
+
+/// The words the stand-in launcher wrote down, one a call.
+fn calls(j: &Job) -> Vec<String> {
+    let text = fs::read_to_string(j.root().join("fake-launch-calls.txt")).unwrap_or_default();
+    text.lines().map(str::to_string).collect()
+}
+
+/// Makes the work folder of a v2 job and says how the stand-in launcher answers.
+fn launcher_orders(j: &Job, orders: Value) {
+    fs::create_dir_all(j.root()).unwrap();
+    fs::write(j.root().join("fake-launch.json"), orders.to_string()).unwrap();
+}
+
+#[test]
+fn a_v2_job_sets_up_once_and_plays_through_the_launcher() {
+    let j = job_v2("job-v2", None);
+    assert!(!j.root().exists());
+    let (end, lines) = j.run();
+    assert!(j.root().is_dir(), "the runner made the work folder");
+    let calls = calls(&j);
+    assert_eq!(calls.get(..2), Some(&["setup".to_string(), "launch".to_string()][..]), "{calls:?} {end:?} {lines:?}");
+    assert_eq!(calls.iter().filter(|word| *word == "setup").count(), 1);
+    assert_eq!(outcome(&end), (true, "finish", "done"), "{lines:?}");
+    assert_eq!(j.end_record(), end);
+    assert!(!j.root().join("uncleaned.txt").exists() && !j.root().join("kept").exists());
+    assert!(!j.tree().exists(), "the tree was removed");
+}
+
+#[test]
+fn a_refused_profile_ends_the_job_at_set_up() {
+    let j = job_v2("job-v2-refused", None);
+    launcher_orders(&j, json!({"setup": "fail"}));
+    let (end, _) = j.run();
+    let reason = "the container profile could not be made (call=CreateAppContainerProfile error=5)";
+    assert_eq!(outcome(&end), (false, "set-up", reason));
+    assert_eq!(j.end_record(), end);
+    assert_eq!(calls(&j), ["setup"]);
+    assert_eq!(j.agent_starts(), 0);
+    assert!(!j.tree().exists());
+}
+
+#[test]
+fn every_other_answer_of_the_set_up_ends_the_job_there() {
+    for (order, reason) in [
+        ("garbage", "the launcher gave no answer"),
+        ("silent", "the launcher gave no answer"),
+        ("test-build", "the container profile could not be made (call=test_build error=0)"),
+    ] {
+        let j = job_v2(&format!("job-v2-{order}"), None);
+        launcher_orders(&j, json!({"setup": order}));
+        let (end, _) = j.run();
+        assert_eq!(outcome(&end), (false, "set-up", reason), "{order}");
+        assert_eq!(calls(&j), ["setup"], "{order}");
+    }
+}
+
+#[test]
+fn a_failed_first_session_names_the_launchers_cause() {
+    let j = job_v2("job-v2-late-setup", Some("late-setup"));
+    let (end, _) = j.run();
+    let reason = "the menu runtime did not play a first session \
+                  (cause=setup rc=70 call=CreateProcessAsUserW error=267)";
+    assert_eq!(outcome(&end), (false, "first-session", reason));
+    assert_eq!(j.agent_starts(), 0);
+}
+
+#[test]
+fn a_first_session_without_a_line_says_so() {
+    let j = job_v2("job-v2-no-line", Some("no-line"));
+    let (end, _) = j.run();
+    assert_eq!(outcome(&end), (false, "first-session", "the menu runtime did not play a first session (no line)"));
+}
+
+#[test]
+fn a_busy_set_up_is_tried_again() {
+    let j = job_v2("job-v2-busy", None);
+    launcher_orders(&j, json!({"busy_first": 1}));
+    let (end, _) = j.run();
+    assert_eq!(outcome(&end), (true, "finish", "done"));
+    assert_eq!(calls(&j).get(..3).map(|words| words.join(" ")), Some("setup setup launch".to_string()));
+}
+
+/// How many times the stand-in launcher was asked for a set-up.
+fn set_ups(j: &Job) -> u32 {
+    calls(j).iter().filter(|word| *word == "setup").count() as u32
+}
+
+/// A guard that counts, for each process it starts, its end and the dropping of each of its two output streams.
+struct Counting(Arc<dyn ProcessGuard>, Arc<AtomicUsize>);
+
+/// A child of `Counting`.
+struct CountedChild(Box<dyn GuardedChild>, Arc<AtomicUsize>);
+
+impl ProcessGuard for Counting {
+    fn spawn(&self, spawn: &Spawn) -> io::Result<Box<dyn GuardedChild>> {
+        Ok(Box::new(CountedChild(self.0.spawn(spawn)?, Arc::clone(&self.1))))
+    }
+}
+
+impl GuardedChild for CountedChild {
+    fn take_stdout(&mut self) -> Box<dyn Read + Send> {
+        Box::new(CountedStream(self.0.take_stdout(), Arc::clone(&self.1)))
+    }
+
+    fn take_stderr(&mut self) -> Box<dyn Read + Send> {
+        Box::new(CountedStream(self.0.take_stderr(), Arc::clone(&self.1)))
+    }
+
+    fn killer(&self) -> KillHandle {
+        self.0.killer()
+    }
+
+    fn wait(&mut self) -> io::Result<Option<i32>> {
+        let waited = self.0.wait();
+        self.1.fetch_add(1, Ordering::SeqCst);
+        waited
+    }
+}
+
+/// One stream of a child of `Counting`; it is counted when it is dropped, after its reader kept all of it.
+struct CountedStream(Box<dyn Read + Send>, Arc<AtomicUsize>);
+
+impl Read for CountedStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Drop for CountedStream {
+    fn drop(&mut self) {
+        self.1.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn a_launcher_that_stays_busy_is_given_up_after_its_tries() {
+    let j = job_v2("job-v2-always-busy", None);
+    launcher_orders(&j, json!({"busy_first": 1000}));
+    // A new program's first start can be slow, so it is made before the tries are timed.
+    let warm = Command::new(j.m.launcher()).arg("--teardown").arg("--work").arg(j.root()).output().unwrap();
+    assert!(!warm.stdout.is_empty());
+    // The tries end at their count or once that many pauses have passed, whichever comes first. Each try takes its own
+    // time besides the pause, so here the time ends them, after about 0.9 s, short of the count. How few tries that
+    // leaves depends on how long a launch takes, down to one when the first is slow.
+    let never = || false;
+    let pause = Duration::from_millis(30);
+    assert_eq!(ask_setup(j.m.launcher(), j.root(), &StdProcessGuard, &never, pause), SetupEnd::Busy);
+    assert!((1..BUSY_TRIES).contains(&set_ups(&j)), "{:?}", calls(&j));
+
+    // The cancel comes only once the first launcher has ended by itself and its whole answer was read, so it cannot end
+    // that launcher; without it the pause would be a minute.
+    let before = set_ups(&j);
+    let ended = Arc::new(AtomicUsize::new(0));
+    let guard = Counting(native_guard(), Arc::clone(&ended));
+    let cancel = || ended.load(Ordering::SeqCst) >= 3;
+    let started = Instant::now();
+    let end = ask_setup(j.m.launcher(), j.root(), &guard, &cancel, Duration::from_secs(60));
+    assert!(started.elapsed() < Duration::from_secs(30), "{:?}", started.elapsed());
+    assert_eq!(end, SetupEnd::Busy);
+    assert_eq!(set_ups(&j), before + 1, "no second try");
+}
+
+#[test]
+fn a_v2_runtime_needs_a_plan_with_places_and_a_work_folder_it_can_make() {
+    let j = job_v2("job-v2-places", None);
+    let none = JobPlan { launcher: None, java_home: None, java_version: None, menu_work: None, ..j.plan() };
+    let (end, _) = j.run_plan(&none, false, CancelToken::default(), &|_: &str| None);
+    assert_eq!(outcome(&end), (false, "runtime", "the job plan does not fit the runtime file"));
+    fs::remove_dir_all(job_home(&j.home, JOB)).unwrap();
+    fs::write(j.root(), "a file").unwrap();
+    let (end, _) = j.run();
+    assert_eq!(outcome(&end), (false, "runtime", "the menu work folder cannot be made"));
+    assert_eq!(j.end_record(), end);
+    assert!(calls(&j).is_empty());
+}
+
+#[test]
+fn a_v2_work_folder_may_not_hold_home_nor_home_the_programs() {
+    let mut j = job_v2("job-v2-inside", None);
+    let scratch = j.m.scratch.0.clone();
+    // HOME is the release's folder, which holds the programs' folder.
+    j.home = scratch.join("rel");
+    let (end, _) = j.run();
+    assert_eq!(outcome(&end), (false, "runtime", "the runtime's root lies inside the work folder"));
+    // HOME lies inside the programs' folder.
+    j.home = scratch.join("rel/menu-runtime/home");
+    let (end, _) = j.run();
+    assert_eq!(outcome(&end), (false, "runtime", "the work folder lies inside the runtime's root"));
+    // HOME lies inside the menu work folder.
+    j.home = j.root().join("home");
+    let (end, _) = j.run();
+    assert_eq!(outcome(&end), (false, "runtime", "the work folder lies inside the runtime's root"));
+    // The menu work folder, which the runner makes, lies inside HOME.
+    j.home = scratch.join("a home");
+    let work = j.home.join("menu work").to_str().unwrap().to_string();
+    let plan = JobPlan { menu_work: Some(work), ..j.plan() };
+    let (end, _) = j.run_plan(&plan, false, CancelToken::default(), &|_: &str| None);
+    assert_eq!(outcome(&end), (false, "runtime", "the runtime's root lies inside the work folder"));
+    assert!(calls(&j).is_empty());
+}
+
+#[test]
+fn a_refused_first_session_names_the_refusal() {
+    let j = job_v2("job-v2-unclean", None);
+    // A session is noted whose folder cannot be deleted: a file stands where its job's folder would be.
+    fs::create_dir_all(j.root().join("run")).unwrap();
+    fs::write(j.root().join("run/old"), "a file").unwrap();
+    fs::write(j.root().join("uncleaned.txt"), "old/a/e001\n").unwrap();
+    let (end, _) = j.run();
+    let reason = "the menu runtime did not play a first session (a session's folder could not be removed)";
+    assert_eq!(outcome(&end), (false, "first-session", reason));
+    assert_eq!(j.end_record(), end);
+    assert_eq!(calls(&j), ["setup"], "no session was launched");
+    assert_eq!(j.agent_starts(), 0);
 }

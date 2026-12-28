@@ -4,8 +4,9 @@
 //! Rulings T6-R4, T6-R5) and a tool whose version run did not complete failing its check (the review of pull request
 //! #21 (X3)), the write, rename and delete probe of the three roots and of `tv_root` when it is set (T42-R16), the
 //! TMDb token's check, the two webhooks' connection checks (Ruling T4-R14), and what a `retry` re-checks for a
-//! waiting job. Every run is recorded capture-style under `<data>/selftest/` (design part 7.2). The owner thread runs
-//! none of this itself: it hands each self-test and re-check to a thread of its own (design part 4.4).
+//! waiting job, and, last, the four rows about agent mode's menu runtime (`selftest_menu`). Every run is recorded
+//! capture-style under `<data>/selftest/` (design part 7.2). The owner thread runs none of this itself: it hands each
+//! self-test and re-check to a thread of its own (design part 4.4).
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -32,7 +33,9 @@ use lazymkv_tools::{
 use serde_json::{json, Value};
 
 use crate::file_phase::PARTIAL_FOLDER;
+use crate::menu_map::AgentSeam;
 use crate::room::{with_room, RoomDesk};
+use crate::selftest_menu::{menu_checks, MENU_CHECKS};
 use crate::space::{
     extract_check, make_root, planned_check, planned_remux_promise, rip_check, rip_promise, staged_bytes,
     staged_remux_check, unreachable, volume_of, Promises, SpaceCheck,
@@ -48,6 +51,8 @@ const DRIVE_LIST_FILE: &str = "drive-list.txt";
 /// The root probe's file, and its name after the rename (spec 7).
 const PROBE_FILE: &str = "lazymkv-selftest.probe";
 const PROBE_RENAMED: &str = "lazymkv-selftest.probe.renamed";
+/// The detail of a check that the check's cancel token kept from running.
+const CANCELLED_UNRUN: &str = "the self-test was cancelled before this check ran";
 /// The detail of a check that has not run since the engine started (S80).
 const NOT_CHECKED: &str = "not checked since the engine started";
 
@@ -155,7 +160,7 @@ impl MakeMkv {
 }
 
 /// A check with no path, version or place, not busy.
-fn check(name: &str, ok: bool, detail: String) -> SelfTestCheck {
+pub(crate) fn check(name: &str, ok: bool, detail: String) -> SelfTestCheck {
     SelfTestCheck { name: name.to_string(), ok, detail, path: None, version: None, found: None, busy: false }
 }
 
@@ -165,17 +170,18 @@ pub(crate) fn not_checked(name: &str) -> SelfTestCheck {
 }
 
 /// The self-test a start shows until the first `run_selftest` (S80): `makemkv`, the check at start, then the other
-/// eleven checks `not_checked`, in S80's order: the nine of S80 with `tv_root` after `movies_root` (T42-R16), then one
-/// per webhook secret (Ruling T4-R14). Def: T26. Use: T26. Changed: phase 4 pull request 2 (`tv_root`).
+/// fifteen checks `not_checked`, in S80's order: the nine of S80 with `tv_root` after `movies_root` (T42-R16), then one
+/// per webhook secret (Ruling T4-R14), then the four of agent mode's menu runtime (MR3-R21). Def: T26. Use: T26.
+/// Changed: phase 4 pull request 2 (`tv_root`), menu runtime step 3 (the last four).
 pub(crate) fn first_selftest(makemkv: SelfTestCheck) -> SelfTest {
     let roots = ["staging_root", "tuning_root", "movies_root", "tv_root"];
     let others = ["mkvmerge", "ffprobe", "ffmpeg", "java"].into_iter().chain(roots).chain(["tmdb_token"]);
-    let names = others.chain(WEBHOOK_SECRETS);
+    let names = others.chain(WEBHOOK_SECRETS).chain(MENU_CHECKS);
     SelfTest { checks: std::iter::once(makemkv).chain(names.map(not_checked)).collect() }
 }
 
 /// The serde spelling of `found`, as the check's `found` shows it (design part 9.2).
-fn found_text(found: Found) -> Option<String> {
+pub(crate) fn found_text(found: Found) -> Option<String> {
     serde_json::to_value(found).ok().and_then(|value| value.as_str().map(str::to_string))
 }
 
@@ -550,6 +556,8 @@ pub(crate) struct CheckEnv {
     pub(crate) room: Arc<dyn RoomDesk>,
     /// Where that re-check writes sentences 18 and 19: a job's `job.log`, or `engine.log` for None (T35-R25).
     pub(crate) room_log: RoomLog,
+    /// Agent mode's seam, shared with the steps: the self-test's last four rows look for the menu runtime through it.
+    pub(crate) agent: AgentSeam,
 }
 
 /// What `with_room` writes through, from a thread that is not the owner's: a line for the job's `job.log`, or for
@@ -666,7 +674,7 @@ impl CheckEnv {
     fn tool_check(&self, settings: &Settings, tool: Tool) -> SelfTestCheck {
         let name = tool.as_str();
         if self.cancel.is_cancelled() {
-            return check(name, false, "the self-test was cancelled before this check ran".to_string());
+            return check(name, false, CANCELLED_UNRUN.to_string());
         }
         let mut found = match self.locate(tool, settings) {
             None => check(name, false, format!("{name} was not found")),
@@ -697,7 +705,8 @@ impl CheckEnv {
 
     /// Every check of spec 13's self-test that needs no disc, in S80's order: the MakeMKV check (`busy` while a
     /// `makemkvcon` runs), mkvmerge, ffprobe, ffmpeg, java, the three roots, `tv_root` (`tv_root_check`, T42-R16), the
-    /// TMDb token and the two webhooks (design part 9.4, S53; design part 8.6, Ruling T4-R14).
+    /// TMDb token and the two webhooks (design part 9.4, S53; design part 8.6, Ruling T4-R14), then the four of agent
+    /// mode's menu runtime (`menu_checks`, MR3-R21).
     /// `listed` runs once the MakeMKV check has ended, so the owner can free the disc-phase token the check holds
     /// (Ruling R26.c1). The root checks share one `down` map, made here, so a share that did not answer is asked
     /// once in this self-test; nothing is kept across self-tests or shared with jobs and re-checks (review round 1 of
@@ -716,6 +725,12 @@ impl CheckEnv {
         checks.push(token_check(self.http.as_ref(), self.secrets.get("tmdb_token").as_deref()));
         for name in WEBHOOK_SECRETS {
             checks.push(webhook_check(self.http.as_ref(), name, self.secrets.get(name).as_deref()));
+        }
+        // They hash the runtime's files, and the engine's stop waits for this thread.
+        if self.cancel.is_cancelled() {
+            checks.extend(MENU_CHECKS.map(|name| check(name, false, CANCELLED_UNRUN.to_string())));
+        } else {
+            checks.extend(menu_checks(&self.agent, self.host.as_ref(), settings));
         }
         SelfTest { checks }
     }
@@ -903,11 +918,13 @@ fn space_freed(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use lazymkv_clients::RecordedTransport;
     use lazymkv_core::testsupport::Scratch;
     use lazymkv_platform::fakes::FakeShares;
+
+    use crate::menu_runtime::testparts::bare_seam;
 
     const HOOK: &str = "http://ha.local:8123/api/webhook/hook-sentinel-7f3a";
 
@@ -984,13 +1001,14 @@ mod tests {
         assert!(http.connects().is_empty());
     }
 
-    /// T42-R16: `tv_root` is the ninth of twelve checks, after `movies_root`.
+    /// T42-R16: `tv_root` is the ninth check, after `movies_root`; agent mode's four stand last.
     #[test]
-    fn a_start_lists_the_twelve_checks_as_not_checked() {
+    fn a_start_lists_the_sixteen_checks_as_not_checked() {
         let first = first_selftest(not_checked("makemkvcon"));
         let names: Vec<&str> = first.checks.iter().map(|check| check.name.as_str()).collect();
         assert_eq!(names, ["makemkvcon", "mkvmerge", "ffprobe", "ffmpeg", "java", "staging_root", "tuning_root",
-                           "movies_root", "tv_root", "tmdb_token", "ha_webhook_url", "webhook_url"]);
+                           "movies_root", "tv_root", "tmdb_token", "ha_webhook_url", "webhook_url", "menu_runtime",
+                           "menu_launcher", "menu_access", "menu_java"]);
         for check in &first.checks[1..] {
             assert_eq!((check.ok, check.detail.as_str()), (false, "not checked since the engine started"), "{}", check.name);
         }
@@ -1436,7 +1454,7 @@ mod tests {
     }
 
     /// A CheckEnv over fakes and `data`, with a memory of judged tools of its own.
-    fn fake_env(data: &Path) -> CheckEnv {
+    pub(crate) fn fake_env(data: &Path) -> CheckEnv {
         CheckEnv {
             data: data.to_path_buf(),
             resources: None,
@@ -1453,6 +1471,7 @@ mod tests {
             judged: Arc::new(JudgedTools::default()),
             room: Arc::new(crate::room::NoRoom),
             room_log: Arc::new(|_, _| {}),
+            agent: bare_seam(&Arc::default()),
         }
     }
 
