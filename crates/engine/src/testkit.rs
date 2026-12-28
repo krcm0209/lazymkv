@@ -1835,6 +1835,7 @@ pub fn patient_limits() -> Limits {
         stall: patient,
         no_line: patient,
         read_error_rate: 20,
+        read_errors: patient,
     }
 }
 

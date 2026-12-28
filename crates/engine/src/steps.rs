@@ -1424,8 +1424,8 @@ impl Step<'_> {
             Kill::ExitWait => return Err(unknown(failed, EXIT_WAIT_PASSED)),
             Kill::Limit => return Err(unknown(failed, LISTING_PAST_LIMIT)),
             Kill::NoLine => return Err(unknown(failed, LISTING_SILENT)),
-            // Only a rip is killed for silence or a lost share.
-            Kill::None | Kill::LineKill | Kill::Cancel | Kill::Silence | Kill::ShareLost => {}
+            // Only a rip and a copy are killed for silence, a lost share or read errors.
+            Kill::None | Kill::LineKill | Kill::Cancel | Kill::Silence | Kill::ShareLost | Kill::ReadErrors => {}
         }
         match listing.index {
             Some(index) => {

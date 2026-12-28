@@ -113,6 +113,9 @@ pub struct Limits {
     /// How many read errors a rip may report within 60 s before its drive is marked struggling (`read_error_rate`;
     /// T35-R8).
     pub read_error_rate: u32,
+    /// How long a rip or a copy that has printed a read error may go without a moved `PRGV` before it is ended
+    /// (`read_error_limit_min`; PU5-R13).
+    pub read_errors: Duration,
 }
 
 impl Limits {
@@ -127,6 +130,7 @@ impl Limits {
             stall: Duration::from_secs(u64::from(settings.stall_timeout_s)),
             no_line: Duration::from_secs(u64::from(settings.stall_timeout_s)),
             read_error_rate: settings.read_error_rate,
+            read_errors: Duration::from_secs(u64::from(settings.read_error_limit_min) * 60),
         }
     }
 }
@@ -510,6 +514,7 @@ mod tests {
                 stall: Duration::from_secs(300),
                 no_line: Duration::from_secs(300),
                 read_error_rate: 20,
+                read_errors: Duration::from_secs(15 * 60),
             }
         );
         let short = Settings { scan_timeout_min: 2, exit_wait_min: 3, ..Settings::default() };

@@ -507,7 +507,14 @@ pub fn hanging(h: &Harness, needle: &str, lines: u64) -> String {
 /// by Task 10 of phase 3's pull request 6, which holds an extraction.
 pub fn hold_without_watchdogs(h: &Harness) {
     let held = Duration::from_secs(600);
-    h.set_limits(Limits { scan: held, exit_wait: held, stall: held, no_line: held, ..patient_limits() });
+    h.set_limits(Limits {
+        scan: held,
+        exit_wait: held,
+        stall: held,
+        no_line: held,
+        read_errors: held,
+        ..patient_limits()
+    });
     h.restart();
 }
 

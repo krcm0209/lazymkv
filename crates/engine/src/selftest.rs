@@ -1207,7 +1207,7 @@ pub(crate) mod tests {
         let guard = lazymkv_platform::native_guard();
         let second = Duration::from_secs(1);
         let limits = Limits { header: second * 10, scan: second, exit_wait: second, after_kill: Duration::ZERO,
-            stall: second, no_line: second, read_error_rate: 20 };
+            stall: second, no_line: second, read_error_rate: 20, read_errors: second };
         let on_output = |_: OutputStream, _: &str| {};
         let on_progress = |_: f64| {};
         let ctx = ToolCtx {
