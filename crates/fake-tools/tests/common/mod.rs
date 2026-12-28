@@ -145,9 +145,14 @@ impl Client {
     }
 
     /// The payload of the next `overview` push, or None when none came within `wait`, which is not scaled: a test that
-    /// waits for something to happen multiplies by `ci_factor` itself.
+    /// waits for something to happen multiplies by `ci_factor` itself. A closed connection is a panic, so that "none
+    /// came" never passes for an engine that died.
     pub fn next_overview_within(&mut self, wait: Duration) -> Option<Value> {
-        self.next_news("overview", Instant::now() + wait).ok()
+        match self.next_news("overview", Instant::now() + wait) {
+            Ok(overview) => Some(overview),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => panic!("the engine closed the connection"),
+        }
     }
 
     /// The payload of the next `notice` push; a panic names the timeout (as `line`'s) or the closed connection.

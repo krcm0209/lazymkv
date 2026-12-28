@@ -5,13 +5,17 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{Client, WAIT};
 use lazymkv_core::job::Event;
-use lazymkv_engine::testkit::{ci_factor, Harness, StepScript};
+use lazymkv_engine::testkit::{ci_factor, patient_limits, Harness, StepScript};
 use lazymkv_engine::StepResult;
 use lazymkv_platform::SecretStore;
+use lazymkv_tools::makemkv::LISTING_SILENT;
+use lazymkv_tools::Limits;
 use serde_json::{json, Value};
 
 /// A disc name `Harness::insert` builds a synthetic volume for, labelled `MOVIE-DIRECT`.
@@ -145,6 +149,45 @@ fn overviews_come_through_a_stream_of_progress() {
     assert_eq!(h.steps().calls(), ["RunScan"], "the scan still runs");
 }
 
+/// The owner is held in a message past the time the overview is due, with a request waiting behind it, so its inbox is
+/// not empty when it is done with the message. Only a look after that message puts the overview before the reply.
+#[test]
+fn an_overview_that_fell_due_goes_out_before_the_next_message_is_handled() {
+    let h = scripted(vec![("RunScan", StepScript::Hang)]);
+    let (held, release) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (mut c, _) = opened(&h);
+    set_minlength(&mut c, 200);
+    c.until_overview(|o| minlength(o) == 200);
+    let (in_persist, go) = (Arc::clone(&held), Arc::clone(&release));
+    // The hook runs on the owner thread, at the first transition of the disc's job.
+    h.refuse_persists(move |_, _| {
+        if !in_persist.swap(true, Ordering::SeqCst) {
+            let start = Instant::now();
+            while !go.load(Ordering::SeqCst) && start.elapsed() < WAIT * ci_factor() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        false
+    });
+    set_minlength(&mut c, 201);
+    h.insert("tok0", DISC_A);
+    h.deliver();
+    h.wait("the owner is held", |_| held.load(Ordering::SeqCst));
+    std::thread::sleep(SILENCE);
+    let id = c.send("history", json!({}));
+    // Time for the client's reader to hand the request to the owner's inbox.
+    std::thread::sleep(Duration::from_millis(300) * ci_factor());
+    release.store(true, Ordering::SeqCst);
+    loop {
+        let line = c.lines.recv_timeout(WAIT * ci_factor()).expect("a line before the overview");
+        let value: Value = serde_json::from_str(&line).unwrap();
+        assert!(value["id"] != json!(id), "the reply came before the overview that was due");
+        if value["type"] == json!("overview") && minlength(&value["payload"]) == 201 {
+            break;
+        }
+    }
+}
+
 #[test]
 fn setting_the_same_value_sends_nothing() {
     let h = scripted(vec![]);
@@ -191,6 +234,40 @@ fn the_engine_says_its_version_and_when_it_started() {
     h.host().set_now_ms(1_792_800_060_000);
     set_minlength(&mut c, 200);
     assert_eq!(c.next_overview()["engine"], engine, "the start stays when the clock goes on");
+}
+
+/// A listing the engine killed for silence can hold only some of the drives, so it names none.
+#[test]
+fn a_listing_cut_short_keeps_the_names_of_the_other_drives() {
+    let h = stand_in(&[DISC_A]);
+    let drives = concat!(
+        "DRV:0,2,999,12,\"BD-RE SYNTHETIC DRIVE 1.00 SERIAL\",\"SYNTHETIC_MOVIE\",\"tok0\"\n",
+        "DRV:1,0,999,0,\"DVD SYNTHETIC WRITER 2.00\",\"\",\"tok1\"\n",
+    );
+    let whole = format!("{drives}MSG:5010,0,0,\"Failed to open disc\",\"Failed to open disc\"\n");
+    fs::write(h.tools().join("drive-list-two.txt"), whole).unwrap();
+    // The check at the next start lists both drives; the job's listing prints the first and then nothing more. The
+    // stand-in's counter already holds the run of the check at this start.
+    let scenario = r#"{"responses":[
+ {"args_contain":["info","disc:9999"],"stdout":"drive-list-two.txt"},
+ {"args_contain":["info","disc:9999"],"stdout":"drive-list-two.txt"},
+ {"args_contain":["info","disc:9999"],"stdout":"drive-list-two.txt","hang_after_line":1}]}"#;
+    fs::write(h.tools().join("makemkvcon64.json"), scenario).unwrap();
+    h.set_limits(Limits { no_line: Duration::from_secs(1) * ci_factor(), ..patient_limits() });
+    h.host().set_optical_drives(&["tok0", "tok1"]);
+    h.restart();
+    let names = |h: &Harness| {
+        let (_, snapshot) = opened(h);
+        let drives = snapshot["drives"].as_array().unwrap().clone();
+        drives.iter().map(|drive| drive["name"].clone()).collect::<Vec<_>>()
+    };
+    let both = [json!("BD-RE SYNTHETIC DRIVE 1.00 SERIAL"), json!("DVD SYNTHETIC WRITER 2.00")];
+    h.wait("the check at start names both drives", |h| names(h) == both);
+    h.insert("tok0", DISC_A);
+    let id = format!("{}-1", h.fingerprint(DISC_A).to_ascii_lowercase());
+    h.wait("the listing is killed", |h| h.state_of(&id) == "Failed");
+    assert_eq!(h.record(&id).message.as_deref(), Some(LISTING_SILENT));
+    assert_eq!(names(&h), both);
 }
 
 // ---- A stop ----
