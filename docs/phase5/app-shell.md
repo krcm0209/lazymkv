@@ -65,8 +65,10 @@ the two lock files. The job `notices` also makes the licence notices of the app'
    when Windows gives it no graphics.
 3. It builds both programs and checks that neither needs the Visual C++ runtime.
 4. It really starts the trial program, with `.github/scripts/app-start.ps1`, on the runner's own desktop. The script
-   tries a second start, closing and opening the window, a screen reader's presses, and the top bar with a real mouse
-   and real keys, down to the colors under the mouse and the mouse's own picture.
+   tries a second start, closing and opening the window, a screen reader's presses, and the top bar. There it moves the
+   mouse and presses its buttons and some keys through Windows, as a hand would. It goes by what the window says is
+   under the mouse, by the colors on the screen, and by the picture that the window gave the mouse last. The runner
+   itself shows no mouse.
 
 | Step | First run, without a cache | Run on `cc870217`, with the cache |
 |---|---|---|
@@ -240,7 +242,7 @@ no cost was named.
 | SH-E40 | A window that fills the screen gets its right place again when the screen's scale changes. Else a part of Close could be cut off. | A few lines. |
 | SH-E41 | The window's menu at a right-click is opened with a message that Microsoft does not document. Other programs with a bar of their own open this menu themselves too. | Only that menu. Alt+Space does not depend on it. |
 | SH-E42 | A button is lit also after a quick move of the mouse from the page to the bar. A picture of the start test showed that it was not. | – |
-| SH-E43 | The window tells GPUI where the mouse is before it asks what is there, since GPUI's own answer is one move late. Snapping as good as with Windows' own bar was the owner's condition. The other way was to let Windows ask again after a late answer. That comes too late for the first one and needs a guard against a circle. | A few lines in the hook on the window that is there for SH-E39. |
+| SH-E43 | The window tells GPUI where the mouse is before it asks what is there, since GPUI's own answer is one move late. Snapping as good as with Windows' own bar was the owner's condition. This needs a guard: GPUI is told only when Windows asks ahead of a message of the mouse. So it is not told while the window itself looks for the mouse, or the messages could run in a circle; not when another program asks, or a real move could be lost; and not while a button is down, or GPUI would take it as let go. The other way was to let Windows ask again after a late answer. That comes too late for the first one, and needs a guard too. | A few lines in the hook on the window that is there for SH-E39. |
 | SH-E44 | The bar keeps its one row down to a width of 640 px and not 980, and no line is between the two rows below that. Half of a screen that is 1920 wide is the most common width of a snapped window, and all of the row fits there. | One number for each later page that makes the row longer. |
 
 ## The app's lock file
@@ -343,8 +345,10 @@ So both files give our own crates the same version of every crate they name. The
 ## Tests
 
 - On the Mac, `-p lazymkv-app-model`: 37 passed, and 1 for the lock files.
-- On the Mac, `-p lazymkv-platform --lib --features fakes`: 186 passed, 1 ignored.
-- In `app.yml` on `cc870217`: 45 passed plain and 51 with `demo`, and the start test.
+- On the Mac, `-p lazymkv-platform --lib --features fakes`: 187 passed, 1 ignored.
+- In `app.yml` on `0dd64ce6`: 47 passed plain and 53 with `demo`.
+- The start test passed on `cc870217`. On `0dd64ce6` it stopped where it looks at the mouse's picture, before the jump
+  from the window's edge to Maximize, since the runner shows no mouse. It reads the picture in another way now.
 - In `ci.yml` on `6a2f9f52`: green on three systems, with 6322 tests on Windows. In some runs GitHub had no machine for
   the macOS job, so it did not start.
 
