@@ -80,6 +80,56 @@ pub fn iso639(code: &str) -> Option<&'static [&'static str]> {
     ISO639.iter().find(|(two, _)| *two == code).map(|(_, three)| *three)
 }
 
+/// The English name of each language of `ISO639`, by its code as `norm_lang` gives it, in the order of the codes (the
+/// what-to-keep design, part 9.2). The names are those of the Library of Congress's ISO 639-2 code list: its first
+/// one, up to a semicolon, without what stands in brackets and with a word after a comma put first, but a more usual
+/// one for `bih`, `ell`, `gla`, `pan` and `pus`. The list lacks `hbs`, `mol` and `yue`.
+pub const LANGUAGE_NAMES: &[(&str, &str)] = &[
+    ("aar", "Afar"), ("abk", "Abkhazian"), ("afr", "Afrikaans"), ("aka", "Akan"), ("amh", "Amharic"), ("ara", "Arabic"),
+    ("arg", "Aragonese"), ("asm", "Assamese"), ("ava", "Avaric"), ("ave", "Avestan"), ("aym", "Aymara"),
+    ("aze", "Azerbaijani"), ("bak", "Bashkir"), ("bam", "Bambara"), ("bel", "Belarusian"), ("ben", "Bengali"),
+    ("bih", "Bihari"), ("bis", "Bislama"), ("bod", "Tibetan"), ("bos", "Bosnian"), ("bre", "Breton"),
+    ("bul", "Bulgarian"), ("cat", "Catalan"), ("ces", "Czech"), ("cha", "Chamorro"), ("che", "Chechen"),
+    ("chu", "Church Slavic"), ("chv", "Chuvash"), ("cor", "Cornish"), ("cos", "Corsican"), ("cre", "Cree"),
+    ("cym", "Welsh"), ("dan", "Danish"), ("deu", "German"), ("div", "Divehi"), ("dzo", "Dzongkha"), ("ell", "Greek"),
+    ("eng", "English"), ("epo", "Esperanto"), ("est", "Estonian"), ("eus", "Basque"), ("ewe", "Ewe"),
+    ("fao", "Faroese"), ("fas", "Persian"), ("fij", "Fijian"), ("fil", "Filipino"), ("fin", "Finnish"),
+    ("fra", "French"), ("fry", "Western Frisian"), ("ful", "Fulah"), ("gla", "Scottish Gaelic"), ("gle", "Irish"),
+    ("glg", "Galician"), ("glv", "Manx"), ("grn", "Guarani"), ("guj", "Gujarati"), ("hat", "Haitian"), ("hau", "Hausa"),
+    ("hbs", "Serbo-Croatian"), ("heb", "Hebrew"), ("her", "Herero"), ("hin", "Hindi"), ("hmo", "Hiri Motu"),
+    ("hrv", "Croatian"), ("hun", "Hungarian"), ("hye", "Armenian"), ("ibo", "Igbo"), ("ido", "Ido"),
+    ("iii", "Sichuan Yi"), ("iku", "Inuktitut"), ("ile", "Interlingue"), ("ina", "Interlingua"), ("ind", "Indonesian"),
+    ("ipk", "Inupiaq"), ("isl", "Icelandic"), ("ita", "Italian"), ("jav", "Javanese"), ("jpn", "Japanese"),
+    ("kal", "Kalaallisut"), ("kan", "Kannada"), ("kas", "Kashmiri"), ("kat", "Georgian"), ("kau", "Kanuri"),
+    ("kaz", "Kazakh"), ("khm", "Central Khmer"), ("kik", "Kikuyu"), ("kin", "Kinyarwanda"), ("kir", "Kirghiz"),
+    ("kom", "Komi"), ("kon", "Kongo"), ("kor", "Korean"), ("kua", "Kuanyama"), ("kur", "Kurdish"), ("lao", "Lao"),
+    ("lat", "Latin"), ("lav", "Latvian"), ("lim", "Limburgan"), ("lin", "Lingala"), ("lit", "Lithuanian"),
+    ("ltz", "Luxembourgish"), ("lub", "Luba-Katanga"), ("lug", "Ganda"), ("mah", "Marshallese"), ("mal", "Malayalam"),
+    ("mar", "Marathi"), ("mkd", "Macedonian"), ("mlg", "Malagasy"), ("mlt", "Maltese"), ("mol", "Moldavian"),
+    ("mon", "Mongolian"), ("mri", "Maori"), ("msa", "Malay"), ("mya", "Burmese"), ("nau", "Nauru"), ("nav", "Navajo"),
+    ("nbl", "South Ndebele"), ("nde", "North Ndebele"), ("ndo", "Ndonga"), ("nep", "Nepali"), ("nld", "Dutch"),
+    ("nno", "Norwegian Nynorsk"), ("nob", "Norwegian Bokmål"), ("nor", "Norwegian"), ("nya", "Chichewa"),
+    ("oci", "Occitan"), ("oji", "Ojibwa"), ("ori", "Oriya"), ("orm", "Oromo"), ("oss", "Ossetian"), ("pan", "Punjabi"),
+    ("pli", "Pali"), ("pol", "Polish"), ("por", "Portuguese"), ("pus", "Pashto"), ("que", "Quechua"),
+    ("roh", "Romansh"), ("ron", "Romanian"), ("run", "Rundi"), ("rus", "Russian"), ("sag", "Sango"),
+    ("san", "Sanskrit"), ("sin", "Sinhala"), ("slk", "Slovak"), ("slv", "Slovenian"), ("sme", "Northern Sami"),
+    ("smo", "Samoan"), ("sna", "Shona"), ("snd", "Sindhi"), ("som", "Somali"), ("sot", "Southern Sotho"),
+    ("spa", "Spanish"), ("sqi", "Albanian"), ("srd", "Sardinian"), ("srp", "Serbian"), ("ssw", "Swati"),
+    ("sun", "Sundanese"), ("swa", "Swahili"), ("swe", "Swedish"), ("tah", "Tahitian"), ("tam", "Tamil"),
+    ("tat", "Tatar"), ("tel", "Telugu"), ("tgk", "Tajik"), ("tgl", "Tagalog"), ("tha", "Thai"), ("tir", "Tigrinya"),
+    ("ton", "Tonga"), ("tsn", "Tswana"), ("tso", "Tsonga"), ("tuk", "Turkmen"), ("tur", "Turkish"), ("twi", "Twi"),
+    ("uig", "Uighur"), ("ukr", "Ukrainian"), ("urd", "Urdu"), ("uzb", "Uzbek"), ("ven", "Venda"), ("vie", "Vietnamese"),
+    ("vol", "Volapük"), ("wln", "Walloon"), ("wol", "Wolof"), ("xho", "Xhosa"), ("yid", "Yiddish"), ("yor", "Yoruba"),
+    ("yue", "Cantonese"), ("zha", "Zhuang"), ("zho", "Chinese"), ("zul", "Zulu"),
+];
+
+/// The English name of a language by either of its three-letter codes, in any case; None for a code that
+/// `LANGUAGE_NAMES` lacks.
+pub fn language_name(code: &str) -> Option<&'static str> {
+    let code = norm_lang(Some(code));
+    LANGUAGE_NAMES.iter().find(|(listed, _)| *listed == code).map(|(_, name)| *name)
+}
+
 /// The wanted languages of one work (R4, spec 8.6 "Languages"): English always, plus the original language when TMDb
 /// gives one that is not English. Built by `wanted_languages`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -165,6 +215,28 @@ mod tests {
         assert_eq!(norm_lang(Some("eng")), "eng");
         assert_eq!(norm_lang(Some("ZXX")), "zxx");
         assert_eq!(norm_lang(Some("fra")), "fra");
+    }
+
+    #[test]
+    fn every_language_of_the_table_has_one_name() {
+        let codes: std::collections::BTreeSet<String> =
+            ISO639.iter().flat_map(|(_, three)| three.iter()).map(|code| norm_lang(Some(code))).collect();
+        assert_eq!(codes.len(), 188);
+        assert_eq!(LANGUAGE_NAMES.iter().map(|(code, _)| *code).collect::<Vec<_>>(), codes.iter().collect::<Vec<_>>());
+        assert!(LANGUAGE_NAMES.iter().all(|(_, name)| !name.is_empty()));
+    }
+
+    #[test]
+    fn a_language_is_named_by_either_code() {
+        for (code, name) in [
+            ("fra", "French"), ("nld", "Dutch"), ("dut", "Dutch"), ("zho", "Chinese"), ("chi", "Chinese"),
+            ("yue", "Cantonese"), ("ell", "Greek"), ("nob", "Norwegian Bokmål"), ("deu", "German"), ("GER", "German"),
+        ] {
+            assert_eq!(language_name(code), Some(name), "{code}");
+        }
+        for code in ["und", "mul", "", "qqq"] {
+            assert_eq!(language_name(code), None, "{code:?}");
+        }
     }
 
     #[test]

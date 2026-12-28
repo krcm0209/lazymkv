@@ -188,7 +188,8 @@ pub fn identity_confidence(
 /// fills it from the structural pass before the TMDb match (6.1 step 5's order). Def: T4. Use: T4, T7.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RuntimeFacts {
-    /// The planned features or cuts, seconds, in plan order.
+    /// The planned features or cuts, seconds, in plan order, then the shorter versions that an answer leaves out (the
+    /// what-to-keep design, part 9.6).
     pub feature_seconds: Vec<u32>,
     /// The longest rival, seconds, for a movie with no planned feature.
     pub longest_rival_seconds: Option<u32>,
