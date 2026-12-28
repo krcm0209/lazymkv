@@ -503,7 +503,8 @@ function Test-Looks([IntPtr]$Handle, $Bar) {
     Wait-Color 'Close without the mouse' $onClose '#0E0B12'
     '- The look: Close and Help are lit after one jump of the mouse, and only while it is there'
 
-    Move-MouseToRest $Handle $Bar 'Minimize' 8
+    # One jump from Help and no move after it, so that the press is the first that Windows says of the bar.
+    Move-Mouse $Handle 'Minimize' (Get-Middle $Bar['Minimize']) 8
     Push-MouseButton
     Wait-Color 'Minimize, which is pressed' $onMinimize '#241E36'
     Move-Mouse $Handle 'the empty part' (Get-EmptyPlace $Bar) 2

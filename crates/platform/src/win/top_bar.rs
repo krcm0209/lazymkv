@@ -12,12 +12,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, IsZoomed, SetWindowPos, WindowFromPoint, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOZORDER, WM_DPICHANGED, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCHITTEST, WM_NCMOUSELEAVE,
-    WM_NCMOUSEMOVE,
+    SWP_NOACTIVATE, SWP_NOZORDER, WM_DPICHANGED, WM_NCDESTROY, WM_NCHITTEST, WM_NCMOUSELEAVE,
 };
 
 use super::window::shown_window;
-use crate::top_bar::{filling, moved_down, part_at, Area, Mouse};
+use crate::top_bar::{area_of, filling, moved_down, part_at, Area, Mouse};
 
 /// Tells `procedure` on a window from any other that a program could put there with the same function. There is none.
 const NUMBER: usize = 1;
@@ -55,17 +54,15 @@ unsafe extern "system" fn procedure(
     // SAFETY: Windows called this function for a message of `window`, and only then the call is allowed. `lparam` is
     // the one that came with it, or for WM_NCHITTEST another place on the screen, which is no address.
     let pass_on = |lparam| unsafe { DefSubclassProc(window, message, wparam, lparam) };
+    if let Some(area) = area_of(message) {
+        MOUSE.with(|mouse| mouse.is_in(area));
+    }
     match message {
         WM_NCHITTEST => part_at(pass_on(lparam), || {
             // SAFETY: the call reads a number of this window.
             let strip = frame(unsafe { GetDpiForWindow(window) }) + 1;
             pass_on(moved_down(lparam, strip))
         }),
-        WM_MOUSEMOVE | WM_NCMOUSEMOVE => {
-            let area = if message == WM_MOUSEMOVE { Area::Inside } else { Area::Frame };
-            MOUSE.with(|mouse| mouse.moved(area));
-            pass_on(lparam)
-        }
         WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
             let still_here = is_under_the_mouse(window);
             match MOUSE.with(|mouse| mouse.left(still_here)) {
@@ -148,8 +145,9 @@ mod tests {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowRect, RegisterClassW, SendMessageW, HTCAPTION,
-        HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPRIGHT, WINDOW_STYLE, WNDCLASSW, WS_MAXIMIZE,
-        WS_OVERLAPPEDWINDOW,
+        HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPRIGHT, WINDOW_STYLE, WM_LBUTTONDOWN, WM_MOUSEHWHEEL,
+        WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_NCMOUSEMOVE, WM_NCRBUTTONUP, WM_NCXBUTTONDBLCLK, WM_RBUTTONUP,
+        WM_XBUTTONDBLCLK, WNDCLASSW, WS_MAXIMIZE, WS_OVERLAPPEDWINDOW,
     };
 
     use super::super::wide;
@@ -247,6 +245,19 @@ mod tests {
     fn the_parts_have_windows_own_numbers() {
         let windows = [HTTOP, HTTOPRIGHT, HTMINBUTTON, HTMAXBUTTON, HTCLOSE].map(|part| part as isize);
         assert_eq!([TOP, TOP_RIGHT, MINIMIZE, MAXIMIZE, CLOSE], windows);
+    }
+
+    #[test]
+    fn the_mouses_messages_have_windows_own_numbers() {
+        for message in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDBLCLK] {
+            assert_eq!(area_of(message), Some(Area::Inside), "{message}");
+        }
+        for message in [WM_NCMOUSEMOVE, WM_NCLBUTTONDOWN, WM_NCRBUTTONUP, WM_NCXBUTTONDBLCLK] {
+            assert_eq!(area_of(message), Some(Area::Frame), "{message}");
+        }
+        for message in [WM_MOUSEWHEEL, WM_MOUSEHWHEEL, WM_MOUSELEAVE, WM_NCMOUSELEAVE] {
+            assert_eq!(area_of(message), None, "{message}");
+        }
     }
 
     #[test]

@@ -49,6 +49,17 @@ pub(crate) enum Area {
     Frame,
 }
 
+/// Where the mouse is by a message of this number: a move of it or a press of one of its buttons, for which Windows has
+/// one row of numbers for each kind. None for any other message, also for the wheel's, which goes to the window that
+/// has the keyboard.
+pub(crate) const fn area_of(message: u32) -> Option<Area> {
+    match message {
+        0x0200..=0x0209 | 0x020B..=0x020D => Some(Area::Inside),
+        0x00A0..=0x00A9 | 0x00AB..=0x00AD => Some(Area::Frame),
+        _ => None,
+    }
+}
+
 /// The mouse in a window, as far as the window's messages tell of it.
 ///
 /// GPUI asks Windows to tell when the mouse leaves the kind of area where it came in, and takes the answer to mean that
@@ -56,24 +67,26 @@ pub(crate) enum Area {
 /// more until it moves again. After a quick move to Close it rests there, and Close is not lit.
 #[derive(Default)]
 pub(crate) struct Mouse {
-    /// Where its last move was, until Windows says once that it has left.
-    last_move: Cell<Option<Area>>,
+    /// Where its last message was, until Windows says once that it has left.
+    last: Cell<Option<Area>>,
 }
 
 impl Mouse {
-    /// The window is told of a move of the mouse there.
-    pub(crate) fn moved(&self, area: Area) {
-        self.last_move.set(Some(area));
+    /// The window is told of the mouse there: of a move, or of a button that is pressed or let go. A press can be the
+    /// first message from an area, since after one quick move Windows still goes by the place where the mouse was.
+    pub(crate) fn is_in(&self, area: Area) {
+        self.last.set(Some(area));
     }
 
     /// The window is told that the mouse has left an area. For None GPUI is to hear of it. For an area it is not, since
     /// the mouse is still in the window, and Windows is to be asked to tell when it leaves this one.
     ///
-    /// That is the area of the last move and not what the window would answer for the mouse's place now, since Windows
-    /// goes by that move too: asked for another area it would tell at once that the mouse is not there. Should it do so
-    /// all the same, that message goes to GPUI, since no move came between the two. So they never run in a circle.
+    /// That is the area of the mouse's last message and not what the window would answer for its place now, since
+    /// Windows goes by that message too: asked for another area it would tell at once that the mouse is not there.
+    /// Should it do so all the same, that goes to GPUI, since no message of the mouse came between. So they never run
+    /// in a circle.
     pub(crate) fn left(&self, over_the_window: bool) -> Option<Area> {
-        self.last_move.take().filter(|_| over_the_window)
+        self.last.take().filter(|_| over_the_window)
     }
 }
 
@@ -140,19 +153,32 @@ mod tests {
     impl Window {
         /// The mouse moves, and the window takes the message of that, which can come before those that wait.
         fn moves(&mut self, to: Option<Area>) {
-            if self.watched.is_some() && self.watched != to {
-                self.watched = None;
-                self.waiting += 1;
-            }
-            self.seen = to;
+            self.is_seen(to);
             if let Some(area) = to {
-                self.mouse.moved(area);
+                self.mouse.is_in(area);
                 // As GPUI's `start_tracking_mouse`.
                 if !self.lit {
                     self.lit = true;
                     self.watch(area);
                 }
             }
+        }
+
+        /// One of the mouse's buttons is pressed or let go. GPUI does not begin to watch then.
+        fn takes(&mut self, message: u32) {
+            let area = if message < 0x0200 { Area::Frame } else { Area::Inside };
+            self.is_seen(Some(area));
+            if let Some(area) = area_of(message) {
+                self.mouse.is_in(area);
+            }
+        }
+
+        fn is_seen(&mut self, at: Option<Area>) {
+            if self.watched.is_some() && self.watched != at {
+                self.watched = None;
+                self.waiting += 1;
+            }
+            self.seen = at;
         }
 
         /// `TrackMouseEvent`. When the mouse is not in that area by what Windows knows, it tells at once.
@@ -188,6 +214,35 @@ mod tests {
             window.moves(to);
             window.takes_all(to.is_some());
             assert_eq!(window.lit, lit, "{to:?}");
+        }
+    }
+
+    /// After one quick move from Help to Close Windows still says that the mouse is on the page. The press is the first
+    /// message that says where it is.
+    #[test]
+    fn a_button_is_lit_when_it_is_pressed_right_after_a_quick_move() {
+        for (from, press) in [(Area::Inside, 0x00A1), (Area::Frame, 0x0201)] {
+            let mut window = Window::default();
+            window.moves(Some(from));
+            window.takes(press);
+            window.takes_all(true);
+            assert!(window.lit, "from {from:?}");
+        }
+    }
+
+    #[test]
+    fn each_message_of_the_mouse_but_the_wheels_says_where_it_is() {
+        // The move, then each button pressed, let go and pressed twice. In the page 10 is the wheel.
+        let of_the_mouse = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13];
+        for message in 0..=0x0400 {
+            let expected = if of_the_mouse.map(|number| 0x0200 + number).contains(&message) {
+                Some(Area::Inside)
+            } else if of_the_mouse.map(|number| 0x00A0 + number).contains(&message) {
+                Some(Area::Frame)
+            } else {
+                None
+            };
+            assert_eq!(area_of(message), expected, "{message:#06X}");
         }
     }
 
