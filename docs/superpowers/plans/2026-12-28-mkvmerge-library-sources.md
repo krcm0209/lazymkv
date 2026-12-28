@@ -24,6 +24,9 @@ the script tests only. No new crate, no change to `Cargo.lock`.
 
 Nothing is built before the owner approves this plan. Every push, pull request and download is asked by name.
 
+**The owner answered on 2026-12-28: "Approve as recommended".** That approves the plan and takes the recommended answer
+to each question; each is written out below.
+
 1. **`mkvmerge.exe` does hold libdvdcss, the library that undoes the copy protection of DVDs. May release 0.1 pass it
    on?** lazymkv never uses it: only `mkvmerge` reading chapters straight from a DVD does. Its licence, the GPL, is met
    by this plan. The open point is another one: some countries, the United States among them, have laws on passing on
@@ -38,6 +41,9 @@ Nothing is built before the owner approves this plan. Every push, pull request a
      Boost, Qt's core and nine or so more libraries in CI, a proof on the Windows machine, and the same again at every
      update. Most of this plan would still be needed. It would get a plan of its own.
    - Leaving `mkvmerge.exe` out would go against decision D17: users install nothing by hand but MakeMKV.
+   - **Answer: as recommended.** The official program stays, this plan is built, and a lawyer answers before the tag of
+     release 0.1. The owner did not say that the push of Task 6 should wait for the lawyer; Stop 4 asks for that push by
+     name and says again that libdvdcss's source goes out with it.
 2. **`mkvmerge.exe` also holds OpenSSL, which step 4's plan did not list. Send its author a question?** MKVToolNix is
    under the GPL 2, OpenSSL under the Apache License 2.0, and the Free Software Foundation holds that the two do not go
    together in one program. The author can speak for his own code; parts of MKVToolNix and libdvdread belong to others.
@@ -46,15 +52,19 @@ Nothing is built before the owner approves this plan. Every push, pull request a
      The question goes to the lawyer of question 1 too, if there is one.
    - Or wait for the answer before release 0.1, or send nothing.
    - The two questions hang together: a `mkvmerge` of our own (question 1) could probably leave OpenSSL out as well.
+   - **Answer: as recommended.** The owner sends the note; release 0.1 does not wait for the reply.
 3. **When does building start?** This plan changes files that pull request krcm0209/lazymkv#100 changes.
    - **Recommended: after that pull request is merged.**
+   - **Answer: as recommended.**
 4. **May the sources be downloaded on the development machine, about 90 MB, to write and try the script?** That is
    the small libraries, the recipes and MKVToolNix's two archives. Boost, OpenSSL and Qt (306 MB) are left out there; CI
    fetches everything.
    - **Recommended: yes.** No means that each try is a push and a CI run.
+   - **Answer: yes,** so Stop 3 is passed.
 5. **How is it built?**
    - **Recommended: subagent-driven,** a fresh reviewer for each task. A wrong licence list is a mistake that no user
      would report.
+   - **Answer: as recommended.**
 
 ## What was found (read on 2026-12-28)
 
@@ -204,10 +214,10 @@ made.
 
 ### Task 0: The stops
 
-- [ ] **Stop 1:** the owner approved this plan and answered the five questions. Write the answers under the questions.
+- [x] **Stop 1:** the owner approved this plan and answered the five questions. Write the answers under the questions.
 - [ ] **Stop 2:** pull request krcm0209/lazymkv#100 is merged. Bring this branch up to `main` and check that
   `assemble.ps1` still holds the MR4-E6 check and `gate.sh` still holds `library_sources_listed`.
-- [ ] **Stop 3 (Task 1):** the downloads on the development machine, if question 4 is a yes.
+- [x] **Stop 3 (Task 1):** the downloads on the development machine, if question 4 is a yes.
 - [ ] **Stop 4 (Task 6):** the push and the pull request, asked by name.
 
 ### Task 1: The list, and the check against recipes and program
