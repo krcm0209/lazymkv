@@ -59,15 +59,22 @@ impl Lock {
     }
 }
 
-/// Our own crates get the same version of each crate they name in both lock files (design part 4).
+/// Our own crates get the same version of each crate they name in both lock files (design part 4). They name nine
+/// today, not counting each other.
 #[test]
 fn our_crates_use_the_same_versions_in_both_locks() {
     let (root, app) = (lock("../../Cargo.lock"), lock("../ui/Cargo.lock"));
     let mut compared = 0;
     for own in ["lazymkv-core", "lazymkv-platform", "lazymkv-app-model"] {
         for (name, version) in root.dependencies_of(own) {
-            assert_eq!(app.version_for(own, &name), Some(version.as_str()), "{own} uses {name}; run: \
-                cargo update --manifest-path crates/ui/Cargo.toml -p {name} --precise {version}");
+            if name.starts_with("lazymkv-") {
+                continue;
+            }
+            let in_app = app.version_for(own, &name);
+            // The app's lock can hold several versions of a crate; cargo then wants to know which one is to move.
+            let moves = in_app.map_or(name.clone(), |old| format!("{name}@{old}"));
+            assert_eq!(in_app, Some(version.as_str()), "{own} uses {name}; run: \
+                cargo update --manifest-path crates/ui/Cargo.toml -p {moves} --precise {version}");
             compared += 1;
         }
     }

@@ -384,6 +384,6 @@ jobs:
         shell: bash
         run: |
           if ! diff -u crates/ui/crate-notices.txt app-crate-notices.txt; then
-            echo "::error::crates/ui/crate-notices.txt differs from the generated notices; commit this run's artifact app-crate-notices as that file"
+            echo "::error::crates/ui/crate-notices.txt differs; commit this run's artifact app-crate-notices as it"
             exit 1
           fi

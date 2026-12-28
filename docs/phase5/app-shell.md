@@ -52,4 +52,4 @@ owner's yes of 2026-12-28 the root moved to 1.0.230 as well: the version and the
 nothing else in the file.
 
 So both files give our own crates the same version of every crate they name. The test
-`our_crates_use_the_same_versions_in_both_locks` compares the 12 entries and passes.
+`our_crates_use_the_same_versions_in_both_locks` compares the nine crates they name and passes.

@@ -10,8 +10,9 @@ name: App
 # The trial program is never in a release. The tests draw into the toolkit's own test window, since a hosted runner has
 # no desktop session. The time of each step that runs cargo is in the job's summary, with the size of what was built.
 #
-# It runs when something it builds from changes. A cache keyed by both lock files and the toolchain pin holds cargo's
-# downloads and crates/ui/target, so that a run with the same crates compiles only our own.
+# It runs when something it builds from changes. A cache holds cargo's downloads and crates/ui/target, so that a run
+# with the same crates compiles only our own. Its key is made from the app's Cargo.lock and Cargo.toml, the toolchain
+# pin and .cargo/config.toml. The root's Cargo.lock is not in it, since the app is not built from that file.
 
 on:
   push:
@@ -69,7 +70,9 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             crates/ui/target
-          key: app-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'crates/ui/Cargo.lock', 'rust-toolchain.toml') }}
+          key: >-
+            app-${{ runner.os }}-${{ hashFiles('crates/ui/Cargo.lock', 'crates/ui/Cargo.toml',
+            'rust-toolchain.toml', '.cargo/config.toml') }}
 
       # SECONDS is bash's own count since the step's shell started. RUST_MIN_STACK gives the tests' threads about the
       # stack that build.rs gives the program.
