@@ -1502,7 +1502,12 @@ mod roles {
                 if kinds.contains(&Kind::Empty) && either_way.contains(&stream) {
                     kinds.extend([Kind::Ordinary, Kind::ForDeaf]);
                 }
-                doubts.push(kinds);
+                // A track that stays whichever kind of dialogue it is has no doubt between the two (KP2-E22). The rules
+                // from before the choices ask.
+                let only_its_kind = kinds.iter().all(|kind| matches!(kind, Kind::Ordinary | Kind::ForDeaf));
+                if answers.before_choices || !(only_its_kind && either_way.contains(&stream)) {
+                    doubts.push(kinds);
+                }
                 notes.push(Noted {
                     note: Note::SubtitleTextDisagrees,
                     stream: Some(stream),

@@ -634,6 +634,30 @@ fn a_text_that_is_unsure_leaves_its_kinds_open() {
 }
 
 #[test]
+fn the_only_dialogue_is_not_asked_about_for_its_kind() {
+    let only = bluray(&[VIDEO, ("pgs", "eng", 4096), NAMELESS]);
+    let short = facts(vec![(1, times(20, 100.0, 60.0)), (2, regular_events())]);
+    // It stays whichever kind is wanted, so it does not matter which of the two the text calls it.
+    for verdict in [read_as(Role::Sdh), unsure_of(Role::Regular)] {
+        let text = BTreeMap::from([(2, verdict)]);
+        let read = SubtitleFacts { text: Some(&text), ..short.clone() };
+        assert_eq!(asked_without(&only, &read), Vec::<&str>::new(), "{text:?}");
+        for answers in [everything(), today()] {
+            let notes = decide(&only, &read, &answers).notes;
+            let said = notes.iter().filter(|noted| noted.note == Note::SubtitleTextDisagrees);
+            assert_eq!(said.map(|noted| noted.stream).collect::<Vec<_>>(), [Some(2)], "{text:?}");
+        }
+        assert_eq!(decide(&only, &read, &today()).reviews, [ReviewReason::SubtitleAmbiguous], "{text:?}");
+    }
+    // Of a pair, one kind goes with the other answer, so the doubt is asked about.
+    let pair = bluray(&[VIDEO, ENGLISH, ENGLISH]);
+    let text = BTreeMap::from([(2, read_as(Role::Regular))]);
+    let evidence = facts(vec![(1, regular_events()), (2, sdh_events())]);
+    let read = SubtitleFacts { text: Some(&text), ..evidence };
+    assert_eq!(asked_without(&pair, &read), ["for the deaf", "ordinary"]);
+}
+
+#[test]
 fn a_doubt_that_changes_nothing_does_not_lower_the_confidence() {
     let title = bluray(&[VIDEO, ENGLISH, ENGLISH]);
     let (a, b) = between_events();

@@ -927,11 +927,14 @@ fn lists_one_film(record: &DiscDbRecord) -> bool {
 }
 
 /// Whether an item title is that of `film` or of a version of it: it holds the film's title and, beside it, nothing or
-/// one of `EDITION_WORDS` (KP2-R10). A second film can have an edition too, so what stands behind the film's title must
-/// not name another film (KP2-E17). A wrong yes would lose a film, a wrong no only asks.
+/// one of `EDITION_WORDS` (KP2-R10). A second film can have an edition too, so what stands in front of the film's title
+/// must be blank or name an edition, and what stands behind it must not name another film (KP2-E17). A wrong yes would
+/// lose a film, a wrong no only asks.
 fn names_a_version(item_title: &str, film: &str) -> bool {
     let Some(at) = find_word_ignoring_ascii_case(item_title, film) else { return false };
+    let before = item_title[..at].trim();
     item_edition(item_title, Some(film)).map_or(true, |rest| has_edition_word(&rest))
+        && (before.is_empty() || has_edition_word(before))
         && !names_another_film(&item_title[at + film.len()..])
 }
 

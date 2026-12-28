@@ -456,6 +456,10 @@ fn two_movies_on_one_disc_are_asked_about() {
         "Red Door Part Two Extended Cut",
         "Red Door [1982] - Revenge, Extended Cut",
         "Red Door No. 2 Extended Cut",
+        // Words in front of the film's title that name no edition can make another film of it too.
+        "Return to Red Door (Extended Cut)",
+        "Beyond the Red Door: Unrated",
+        "The Red Door (Extended Cut)",
     ];
     for cuts in [Cuts::Longest, Cuts::Cinema] {
         for second in another_film {
