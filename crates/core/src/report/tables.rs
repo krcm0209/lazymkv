@@ -695,7 +695,8 @@ const DECIDE: &[Row] = &[
 /// `recording::files::MkvmergeIdent`: only what lazymkv reads. Of a tag it reads the name alone, so MakeMKV's
 /// statistics tags keep their names, without the values: one of them is the date of the rip.
 const MKVMERGE: &[Row] = &[
-    // All else that mkvmerge says. The file's name and title are among it, and the date on which it was made.
+    // All else that mkvmerge says. The file's name and title are among it, and the date on which it was made. `UNREAD`
+    // in `crates/fake-tools/tests/report.rs` lists those fields, so that a field that lazymkv reads is not among them.
     ("/**", Out),
     ("/tracks/*/id", Number),
     ("/tracks/*/type", Word),
@@ -707,6 +708,9 @@ const MKVMERGE: &[Row] = &[
     ("/tracks/*/properties/forced_track", Word),
     ("/tracks/*/properties/flag_hearing_impaired", Word),
     ("/tracks/*/properties/flag_original", Word),
+    // `verify::verify_final` reads these of the remuxed file's sound tracks.
+    ("/tracks/*/properties/flag_commentary", Word),
+    ("/tracks/*/properties/flag_visual_impaired", Word),
     ("/tracks/*/properties/tag_bps", Blank),
     ("/tracks/*/properties/tag_duration", Blank),
     ("/tracks/*/properties/tag_number_of_bytes", Blank),
@@ -804,7 +808,8 @@ pub const TABLES: &[Table] = &[
             ("/streams/*/channel_layout", Word),
             ("/streams/*/tags/title", Disc),
             ("/streams/*/tags/language", Word),
-            // All else that ffprobe says. The file's name is among it, and tags with the date of the rip.
+            // All else that ffprobe says. The file's name is among it, and tags with the date of the rip. `UNREAD`
+            // lists these fields too.
             ("/**", Out),
         ],
     },

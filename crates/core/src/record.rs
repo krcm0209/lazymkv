@@ -47,6 +47,19 @@ pub fn check_format(document: &serde_json::Value, expected: &str) -> Result<(), 
     }
 }
 
+/// Whether `id` is shaped like a job ID (K3; design part 5.9): 32 lower-case hexadecimal digits, a dash, and a decimal
+/// number of 1 or more without a leading zero. A pass leaves any other name alone. Def: T4-11. Use: T4-11.
+pub fn job_id_shaped(id: &str) -> bool {
+    let Some((fingerprint, number)) = id.split_once('-') else {
+        return false;
+    };
+    fingerprint.len() == 32
+        && fingerprint.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        && !number.is_empty()
+        && number.bytes().all(|byte| byte.is_ascii_digit())
+        && !number.starts_with('0')
+}
+
 /// The state of a job's copy to `<tuning_root>\dataset\<job id>\` (design parts 7.3, 7.5; call 10; T5-R14): pending
 /// from the unit's DecisionDone of a job whose own settings keep tuning evidence until every file has landed, then
 /// done; or dropped, when the job was discarded while its copy was pending (phase 3 design, part 6.8). Def: T5-19,
@@ -265,6 +278,28 @@ mod tests {
     use crate::review::{Note, Noted};
     use serde_json::json;
     use std::collections::BTreeMap;
+
+    fn id(n: u64) -> String {
+        format!("{n:032x}-1")
+    }
+
+    #[test]
+    fn job_id_shaped_takes_only_a_fingerprint_and_a_number() {
+        assert!(job_id_shaped(&id(1)));
+        assert!(job_id_shaped(&format!("{:032x}-12", 7)));
+        for refused in [
+            "..".to_string(),
+            "abc-1".to_string(),
+            // An upper-case hex digit is not a job ID (id(1) holds no hex letter, so it is upper-cased from 0xab).
+            id(0xab).to_ascii_uppercase(),
+            format!("{:032x}-0", 1),
+            format!("{:032x}-01", 1),
+            format!("{:032x}", 1),
+            format!("{:031x}-1", 1),
+        ] {
+            assert!(!job_id_shaped(&refused), "{refused}");
+        }
+    }
 
     fn job() -> JobRecord {
         JobRecord {

@@ -3,12 +3,15 @@
 //! give with what the report says. A replay proves the rules and not the measuring (PR-R9): it takes the `audio` and
 //! `subtitles` parts of each recorded decision as they are.
 //!
-//! A report can come from anyone, so every name in it is checked before the first file is written, by the same rules on
-//! every system. TMDb's answers are in no report: `replay` asks TMDb for them again, with the token of `TMDB_TOKEN`.
+//! A report can come from anyone. So only the parts that lazymkv writes itself become files, their names are checked
+//! before the first one is written, by the same rules on every system, and no control character of a report reaches the
+//! terminal. A replay starts no program.
+//!
+//! TMDb's answers are in no report: `replay` asks TMDb for them again, with the token of `TMDB_TOKEN`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -19,9 +22,10 @@ use lazymkv_clients::{
 use lazymkv_core::lang::wanted_languages;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
 use lazymkv_core::plan::{Plan, PlannedRole};
+use lazymkv_core::record::job_id_shaped;
 use lazymkv_core::report::lines::packets_back;
-use lazymkv_core::report::values::{clean, table, Shared};
-use lazymkv_core::report::{private_values, read, Cuts, Form, JobFiles, Section, ThisPc};
+use lazymkv_core::report::values::{clean, table, without_ruling, Shared};
+use lazymkv_core::report::{file_of_part, private_values, read, Cuts, Form, JobFiles, Section, ThisPc};
 use lazymkv_core::review::ReviewReason;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -30,7 +34,7 @@ use crate::cmd::compare_job::{compare, Mode};
 use crate::cmd::decide::{decide_doc, recorded_decide_inputs};
 use crate::cmd::plan::{plan_doc, read_sessions, PlanOptions, PlanSource};
 use crate::evidence::{os_error_text, resolve_recording, Ctx};
-use crate::runner::RealRunner;
+use crate::runner::{Output, Runner};
 use crate::stale::TMDB_TOKEN_VAR;
 use crate::{usage_error, Args};
 
@@ -55,8 +59,9 @@ optional arguments:
 
 A report holds nothing that TMDb answered. With the environment variable TMDB_TOKEN, replay asks TMDb again.
 
-exit status: 0 when the report was opened, or the replay gives the same; 1 when the replay gives something else; 2 for
-an argument error, and for a file that cannot be read, is a small report, or lacks what a plan needs.
+exit status: 0 when the report was opened, or the replay gives the same; 1 when the replay gives something else, or a
+title could not be decided again; 2 for an argument error, and for a file that cannot be read, is a small report, has a
+part that lazymkv does not write, or lacks what a plan needs.
 ";
 
 const SCAN: &str = "scan.txt";
@@ -73,6 +78,11 @@ const RECORD: &str = "tmdb-record.json";
 /// The longest part of a name. Windows takes 255, and a whole path there has to stay short too.
 const PART_MAX: usize = 200;
 
+/// The most lookups at TMDb that a replay makes. How many there are comes from the file, and each is a request with the
+/// maintainer's token. A job of lazymkv makes one for its film or show, three searches at most, and one for each season
+/// of a show; the longest shows have some 70.
+const LOOKUPS_MAX: usize = 100;
+
 const IN_NO_REPORT: &str =
     "What TMDb answered is in no report. A replay asks TMDb again, with the token in TMDB_TOKEN.";
 /// The last line of a replay that found no difference.
@@ -82,11 +92,16 @@ const NO_TOKEN: &str =
 /// What a replay proves, and what it has to do without (PR-R9).
 const PROVES: &str = "A replay proves the rules and not the measuring: what was measured in the sound and the \
                       subtitles is taken from the report. What the library held and the map of the disc's menu are in \
-                      no report.";
+                      no report. Names, paths, typed names and what a sentence quotes are cut on both sides, so they \
+                      are not compared.";
 const MET_LIBRARY: &str = "The engine found something in the library for this job. The replay decides without it, so a \
                            difference can come from there.";
 const HAD_MAP: &str = "The engine read a map of the disc's menu for this job. The replay decides without it, so a \
                        difference can come from there.";
+
+/// `fill` gives the season's count of episodes, and the engine can have planned without one.
+const SEASONS_COUNT: &str = "The report does not say whether the engine knew how many episodes the season has. The \
+                             replay took TMDb's number, so a difference in the session can come from there.";
 
 /// `lazymkv-dev report` (PU-11).
 pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
@@ -104,9 +119,26 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
         _ => replay(ctx, job, folder.as_deref(), out),
     });
     result.unwrap_or_else(|line| {
-        let _ = writeln!(err, "lazymkv-dev {NAME}: error: {line}");
+        print(err, &format!("lazymkv-dev {NAME}: error: {line}"));
         2
     })
+}
+
+/// Prints one line. What stands in a report can be an order for a terminal: to move the cursor, to hide a line, to
+/// turn the text around. So each such character is shown by its number.
+fn print(to: &mut dyn Write, line: &str) {
+    let turns = |c: char| {
+        matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
+    let mut shown = String::with_capacity(line.len());
+    for c in line.chars() {
+        if c.is_control() || turns(c) {
+            shown.extend(c.escape_unicode());
+        } else {
+            shown.push(c);
+        }
+    }
+    let _ = writeln!(to, "{shown}");
 }
 
 /// The report's file, the folder, and whether to replay; `open` always has a folder.
@@ -145,14 +177,19 @@ impl Job {
                         replay."
                 .to_string());
         }
+        let unknown = report.sections.iter().map(|part| part.name.clone()).find(|name| file_of_part(name).is_none());
         let files: Vec<(String, String)> = report.sections.into_iter().map(file_of).collect();
         check_names(files.iter().map(|(name, _)| name.as_str()))?;
+        if let Some(name) = unknown {
+            return Err(format!("The report has a part `{name}`, and lazymkv writes no part of that name."));
+        }
         let mut job = Job { id: String::new(), files: files.into_iter().collect() };
         job.id = job.own_id()?;
         Ok(job)
     }
 
-    /// The ID that the job's record gives, else that of a decision. A report without both opens under a fixed name.
+    /// The ID that the job's record gives, else that of a decision, in the form that the engine gives it. A report
+    /// without both opens under a fixed name.
     fn own_id(&self) -> Result<String, String> {
         let state = self.json(STATE);
         let decided = self.decisions().find_map(|(_, decision)| decision.get("slug").cloned());
@@ -160,9 +197,8 @@ impl Job {
             return Ok("job".to_string());
         };
         let id = id.as_str().unwrap_or_default();
-        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
-        if id.is_empty() || !id.chars().all(plain) || part_fault(id).is_some() {
-            return Err(format!("The report gives {id:?} as the ID of its job, and no folder can have that name."));
+        if !job_id_shaped(id) {
+            return Err(format!("The report gives {id:?} as the ID of its job, and lazymkv makes no such ID."));
         }
         Ok(id.to_string())
     }
@@ -308,16 +344,14 @@ impl Drop for Place {
 fn open(ctx: &Ctx, job: &Job, folder: &str, out: &mut dyn Write) -> Result<i32, String> {
     let place = Place::named(ctx, folder)?;
     job.write(&place)?;
-    let _ = writeln!(out, "{}", opened(job, &place));
+    print(out, &opened(job, &place));
     if !Asked::of(job).is_nothing() {
-        let _ = writeln!(out, "{IN_NO_REPORT}");
+        print(out, IN_NO_REPORT);
     }
     let lacks = lacks(job);
-    for line in lacks.stop.iter().chain(&lacks.lines) {
-        let _ = writeln!(out, "{line}");
-    }
+    lacks.stop.iter().chain(&lacks.lines).for_each(|line| print(out, line));
     if lacks.stop.is_none() && lacks.lines.is_empty() {
-        let _ = writeln!(out, "It has all that a replay needs.");
+        print(out, "It has all that a replay needs.");
     }
     Ok(0)
 }
@@ -419,7 +453,8 @@ fn lacks(job: &Job) -> Lacks {
 
 // ---------------------------------------------------------------------- TMDb
 
-/// Whether a line of `lookup-status.txt` is TMDb's. The others are TheDiscDB's.
+/// Whether a line of `lookup-status.txt` is a lookup at TMDb that a replay can make again. The others are TheDiscDB's,
+/// and `tmdb-replaced`, which is TMDb's too: it names a record that the job had put aside, so no plan reads it.
 fn is_tmdbs(line: &str) -> bool {
     let lookup = line.split_whitespace().next().unwrap_or_default();
     ["tmdb", "search", "search-tagged", "search-entry"].contains(&lookup) || lookup.starts_with("season-")
@@ -460,6 +495,11 @@ impl Asked {
         }
     }
 
+    /// How many requests `again` makes at most: the record and its seasons, and the searches.
+    fn lookups(&self) -> usize {
+        self.record.map_or(0, |_| 1 + self.seasons.len()) + self.queries.len()
+    }
+
     fn is_nothing(&self) -> bool {
         self.record.is_none() && self.queries.is_empty()
     }
@@ -495,8 +535,10 @@ impl Asked {
 }
 
 /// Puts back what the report's plan and sessions had from TMDb, and what no report has: the names, the year, the
-/// original language with the languages that lazymkv wants for it, and how many episodes a season has.
-fn fill(state: &mut Value, sessions: &mut Value, record: &TmdbRecord) {
+/// original language with the languages that lazymkv wants for it, and how many episodes a season has. It says whether
+/// it gave the plan's session such a count: a report has none, also when the engine had none.
+fn fill(state: &mut Value, sessions: &mut Value, record: &TmdbRecord) -> bool {
+    let mut gave_count = false;
     let show = (record.identity.kind == TmdbKind::Tv).then_some(record.identity.id);
     let episodes = |season: u32| record.season(season).and_then(|season| season.episode_count);
     if let Ok(mut plan) = Plan::deserialize(&state["plan"]) {
@@ -514,6 +556,7 @@ fn fill(state: &mut Value, sessions: &mut Value, record: &TmdbRecord) {
             }
         }
         if let Some(session) = plan.session.as_mut().filter(|session| Some(session.show_id) == show) {
+            gave_count = session.episode_count.is_none() && episodes(session.season).is_some();
             session.episode_count = session.episode_count.or_else(|| episodes(session.season));
         }
         state["plan"] = json!(plan);
@@ -525,6 +568,7 @@ fn fill(state: &mut Value, sessions: &mut Value, record: &TmdbRecord) {
             entry["episode_count"] = json!(count);
         }
     }
+    gave_count
 }
 
 // ---------------------------------------------------------------------- the replay
@@ -559,18 +603,24 @@ fn replay(ctx: &Ctx, job: Job, folder: Option<&str>, out: &mut dyn Write) -> Res
     if let Some(stop) = lacks.stop {
         return Err(stop);
     }
+    let asked = Asked::of(&job);
+    let token = ctx.env.get(TMDB_TOKEN_VAR).filter(|token| !token.is_empty());
+    if token.is_some() && asked.lookups() > LOOKUPS_MAX {
+        return Err(format!(
+            "The report asks for {} lookups at TMDb. A replay makes at most {LOOKUPS_MAX}, since no job of lazymkv \
+             needs more.",
+            asked.lookups()
+        ));
+    }
     let place = match folder {
         Some(folder) => Place::named(ctx, folder)?,
         None => Place::temporary(ctx)?,
     };
-    let mut say = |line: &str| {
-        let _ = writeln!(out, "{line}");
-    };
+    let mut say = |line: &str| print(out, line);
     lacks.lines.iter().for_each(|line| say(line));
 
     let mut again = job.clone();
-    let asked = Asked::of(&job);
-    let token = ctx.env.get(TMDB_TOKEN_VAR).filter(|token| !token.is_empty());
+    let mut gave_count = false;
     let answers = match token {
         _ if asked.is_nothing() => Ok((None, Vec::new())),
         Some(token) => asked.again(ctx, token).map_err(|why| {
@@ -584,7 +634,7 @@ fn replay(ctx: &Ctx, job: Job, folder: Option<&str>, out: &mut dyn Write) -> Res
             again.files.extend(files.into_iter().map(text));
             if let Some(record) = record {
                 let (mut state, mut sessions) = (job.json(STATE), job.json(SESSIONS));
-                fill(&mut state, &mut sessions, &record);
+                gave_count = fill(&mut state, &mut sessions, &record);
                 again.files.insert(STATE.to_string(), format!("{state:#}\n"));
                 if sessions.is_object() {
                     again.files.insert(SESSIONS.to_string(), format!("{sessions:#}\n"));
@@ -601,7 +651,7 @@ fn replay(ctx: &Ctx, job: Job, folder: Option<&str>, out: &mut dyn Write) -> Res
     if !place.temporary {
         say(&opened(&again, &place));
     }
-    let places = decide_again(&job, &again, &lacks.titles, &place, &mut say)?;
+    let compared = decide_again(&job, &again, &lacks.titles, &place, &mut say)?;
 
     if met_library(&job) {
         say(MET_LIBRARY);
@@ -609,29 +659,102 @@ fn replay(ctx: &Ctx, job: Job, folder: Option<&str>, out: &mut dyn Write) -> Res
     if job.decisions().any(|(_, decision)| !decision["menu"].is_null()) {
         say(HAD_MAP);
     }
-    say(PROVES);
-    if places == 0 {
-        say(SAME);
-        return Ok(0);
+    if gave_count && compared.in_session {
+        say(SEASONS_COUNT);
     }
-    say(&format!("The replay differs from the report in {}.", counted(places, "place")));
-    Ok(1)
+    if let Some(line) = compared.no_ruling_line() {
+        say(&line);
+    }
+    say(PROVES);
+    let (code, last) = compared.verdict();
+    say(&last);
+    Ok(code)
 }
 
-/// Plans and decides the opened job, and compares with what the report says: how many places differ. `again` is what
-/// lies in the folder, with TMDb's answers. `left` are the titles that cannot be decided again.
+/// What a replay compared, and what it could not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Compared {
+    /// In how many places the two sides differ.
+    differences: usize,
+    /// Whether one of them is in the plan's session.
+    in_session: bool,
+    /// Whether only the identity was compared of the plan.
+    identity_only: bool,
+    /// How many decisions were compared.
+    decisions: usize,
+    /// How many titles have a decision in the report and could not be decided again.
+    undecided: usize,
+    /// How many titles have none, since nobody wanted them or the job did not get that far.
+    without_decision: usize,
+    /// How many fields of the replay's own results have no ruling, so that no report may hold them.
+    no_ruling: usize,
+}
+
+impl Compared {
+    /// What the replay's own results hold that no ruling lets into a report, so that no difference can show it.
+    fn no_ruling_line(&self) -> Option<String> {
+        let (have, were) = if self.no_ruling == 1 { ("has", "was") } else { ("have", "were") };
+        let fields = counted(self.no_ruling, "field");
+        let what = format!("{have} no ruling for a report and {were} not compared.");
+        (self.no_ruling > 0).then(|| format!("{fields} of the replay's own results {what}"))
+    }
+
+    /// The exit code and the last line. The line says that all is the same only when all was compared: a title that
+    /// today's code cannot decide any more is no success.
+    fn verdict(&self) -> (i32, String) {
+        let mut rest: Vec<String> = Vec::new();
+        if self.identity_only {
+            rest.push("The rest of the plan was not compared: the job was planned with a lookup pending.".to_string());
+        }
+        if self.decisions + self.undecided == 0 {
+            rest.push("Nothing else was compared: the job has no decision.".to_string());
+        } else if self.without_decision > 0 {
+            let have = if self.without_decision == 1 { "has" } else { "have" };
+            rest.push(format!("{} {have} no decision to compare.", counted(self.without_decision, "title")));
+        }
+        if self.undecided > 0 {
+            rest.push(format!("{} could not be decided again.", counted(self.undecided, "title")));
+        }
+        let first = match (self.differences, self.decisions) {
+            (0, _) if rest.is_empty() => SAME.to_string(),
+            (0, decisions) => {
+                let plan = if self.identity_only { "The plan's identity" } else { "The plan" };
+                let what = match decisions {
+                    0 => format!("{plan} is"),
+                    _ => format!("{plan} and {} are", counted(decisions, "decision")),
+                };
+                format!("{what} the same as in the report.")
+            }
+            (places, _) => format!("The replay differs from the report in {}.", counted(places, "place")),
+        };
+        rest.insert(0, first);
+        (i32::from(self.differences + self.undecided > 0), rest.join(" "))
+    }
+}
+
+/// The runner of a replay, which decides over files alone: it starts no program, whatever a report holds.
+struct NoProgram;
+
+impl Runner for NoProgram {
+    fn run(&self, program: &str, _: &[String], _: Option<&Path>) -> io::Result<Output> {
+        Err(io::Error::new(ErrorKind::Unsupported, format!("{program}: a replay starts no program")))
+    }
+}
+
+/// Plans and decides the opened job, and compares with what the report says. `again` is what lies in the folder, with
+/// TMDb's answers. `left` are the titles that cannot be decided again.
 fn decide_again(
     job: &Job,
     again: &Job,
     left: &BTreeSet<String>,
     place: &Place,
     say: &mut dyn FnMut(&str),
-) -> Result<usize, String> {
+) -> Result<Compared, String> {
     // Every path is taken from the folder that holds the job's, so no message shows where that is.
     let ctx = Ctx {
         cwd: place.dir.clone(),
         env: BTreeMap::new(),
-        runner: Box::new(RealRunner),
+        runner: Box::new(NoProgram),
         clock: None,
         http: None,
     };
@@ -658,8 +781,10 @@ fn decide_again(
             }
         }
     }
+    let mut without_decision = 0;
     if let Some(titles) = state["titles"].as_array_mut() {
         titles.retain(|title| title["key"].as_str().is_none_or(|key| !left.contains(key)));
+        without_decision = titles.iter().filter(|title| !recorded.iter().any(|(key, _)| title["key"] == **key)).count();
     }
     let report = compare(&state, &recorded, &plan, &own, Mode::Whole)?;
     if report.differences > 0 {
@@ -667,7 +792,15 @@ fn decide_again(
     }
     // The last line is the verdict of `compare-job`.
     report.lines.iter().take(report.lines.len().saturating_sub(1)).for_each(|line| say(line));
-    Ok(report.differences)
+    Ok(Compared {
+        differences: report.differences,
+        in_session: report.lines.iter().any(|line| line.starts_with("plan: /session")),
+        identity_only: report.identity_only,
+        decisions: recorded.len(),
+        undecided: left.len(),
+        without_decision,
+        no_ruling: cleaner.no_ruling.len(),
+    })
 }
 
 /// Whether the engine found something in the library: a file at the place of a title, which then held the job or was
@@ -687,6 +820,8 @@ fn met_library(job: &Job) -> bool {
 /// Cleans what the replay made as the report was cleaned, so that both sides read the same.
 struct Cleaner {
     shared: Shared,
+    /// The fields so far that no row names, by their file. `Cuts` would not do: it counts the quotes of a sentence too.
+    no_ruling: BTreeSet<(String, String)>,
 }
 
 impl Cleaner {
@@ -700,12 +835,16 @@ impl Cleaner {
         for answer in ["thediscdb-hash.json", "thediscdb-discid.json"] {
             shared.take_discdb_cuts(&job.json(answer));
         }
-        Cleaner { shared }
+        Cleaner { shared, no_ruling: BTreeSet::new() }
     }
 
     /// The value as the file `file` of a report would hold it.
     fn clean(&mut self, file: &str, value: &Value) -> Value {
-        table(file).map(|table| clean(table, value, &mut self.shared, &mut Cuts::default())).unwrap_or_default()
+        let Some(table) = table(file) else {
+            return Value::Null;
+        };
+        self.no_ruling.extend(without_ruling(table, value).into_iter().map(|path| (file.to_string(), path)));
+        clean(table, value, &mut self.shared, &mut Cuts::default())
     }
 }
 
@@ -764,7 +903,7 @@ mod tests {
         let mut state = json!({"id": "job", "plan": plan(SHOW)});
         let mut sessions = json!({"sessions": [session(900201, 1), session(900201, 2), session(7, 1)]});
         Plan::deserialize(&state["plan"]).unwrap();
-        fill(&mut state, &mut sessions, &record());
+        assert!(fill(&mut state, &mut sessions, &record()));
         let plan = &state["plan"];
         let identity = &plan["identity"];
         assert_eq!((&identity["title"], &identity["year"]), (&json!("Zq Vale"), &json!(2011)));
@@ -784,7 +923,7 @@ mod tests {
         let other = TmdbIdentity { id: 7, ..SHOW };
         let mut state = json!({"plan": plan(other)});
         let before = json!(Plan::deserialize(&state["plan"]).unwrap());
-        fill(&mut state, &mut Value::Null, &record());
+        assert!(!fill(&mut state, &mut Value::Null, &record()));
         assert_eq!(state["plan"], before);
     }
 
@@ -823,6 +962,110 @@ mod tests {
         tmp.write("job/engine/sessions.json", &sessions.to_string());
         let options = replay_options(&ctx, "job");
         assert!(options.tmdb_search.is_some() && options.sessions.is_some() && options.planned.is_some());
+    }
+
+    /// Most of these are refused as no part of a report too, so each one is tried here with its own reason.
+    #[test]
+    fn a_name_that_a_disk_cannot_hold_is_refused_with_the_reason() {
+        let fault = |names: &[&str]| check_names(names.iter().copied()).err().unwrap_or_default();
+        let taken = ["scan.txt", "console.txt", "com10", "com", "a.b/c", "nullx", "a/b", "a/c", "engine/state.json"];
+        assert_eq!(fault(&taken), "");
+        for name in ["NUL", "con", "CON.txt", "a/Aux.tar.gz", "com1", "LPT9.x", "prn/x"] {
+            assert!(fault(&[name]).ends_with(": Windows keeps this name for itself."), "{name}: {}", fault(&[name]));
+        }
+        for name in ["a.", "a./x", "a/b...", "...", "a "] {
+            assert!(fault(&[name]).ends_with(": a name cannot end in a dot or a space."), "{name}: {}", fault(&[name]));
+        }
+        assert!(fault(&[&"a".repeat(PART_MAX + 1)]).ends_with(": the name is too long."));
+        assert_eq!(fault(&[&"a".repeat(PART_MAX)]), "");
+        for names in [
+            ["a", "a"], ["a", "A"], ["a/b", "a/B"], ["a/b", "A/c"], ["a", "a/b"], ["a/b", "a"], ["A", "a/b"],
+        ] {
+            let said = fault(&names);
+            assert!(said.ends_with("another part has the same name or folder."), "{names:?}: {said}");
+        }
+        for name in ["state.json", "State.JSON"] {
+            assert!(fault(&[name]).contains("that of the engine is `engine/state.json`"), "{name}: {}", fault(&[name]));
+        }
+    }
+
+    /// Only a replay that compared all may say that all is the same, and only a title that could not be decided again
+    /// or a difference fails it.
+    #[test]
+    fn the_last_line_says_what_was_compared() {
+        let all = Compared { decisions: 2, ..Compared::default() };
+        let none = Compared::default();
+        for (compared, code, line) in [
+            (all, 0, SAME),
+            (Compared { no_ruling: 3, ..all }, 0, SAME),
+            (
+                Compared { without_decision: 1, ..all },
+                0,
+                "The plan and 2 decisions are the same as in the report. 1 title has no decision to compare.",
+            ),
+            (
+                Compared { without_decision: 2, ..none },
+                0,
+                "The plan is the same as in the report. Nothing else was compared: the job has no decision.",
+            ),
+            (
+                Compared { identity_only: true, decisions: 1, ..none },
+                0,
+                "The plan's identity and 1 decision are the same as in the report. The rest of the plan was not \
+                 compared: the job was planned with a lookup pending.",
+            ),
+            (
+                Compared { undecided: 1, without_decision: 2, ..none },
+                1,
+                "The plan is the same as in the report. 2 titles have no decision to compare. 1 title could not be \
+                 decided again.",
+            ),
+            (Compared { differences: 1, ..all }, 1, "The replay differs from the report in 1 place."),
+            (
+                Compared { differences: 3, undecided: 2, ..all },
+                1,
+                "The replay differs from the report in 3 places. 2 titles could not be decided again.",
+            ),
+        ] {
+            assert_eq!(compared.verdict(), (code, line.to_string()), "{compared:?}");
+        }
+    }
+
+    /// A field that the rules gain has no ruling at first. It is on the replay's side alone, so it is counted.
+    #[test]
+    fn a_field_of_the_replay_without_a_ruling_is_counted() {
+        let mut cleaner = Cleaner::new(&job(&[]), "");
+        let plan = json!({"plan": plan(SHOW)});
+        cleaner.clean("state.json", &plan);
+        // What a sentence quotes is cut by a ruling, so it does not count.
+        let quote = json!({"decision": {"decision": {"notes": [{"detail": "stream 2 is kept (8.7 \"Zqtext\")"}]}}});
+        let cut = cleaner.clean("decide.json", &quote);
+        assert_eq!(cut["decision"]["decision"]["notes"][0]["detail"], "stream 2 is kept (8.7 [cut])");
+        assert_eq!(cleaner.no_ruling.len(), 0);
+        let mut newer = plan.clone();
+        newer["plan"]["zqnew"] = json!({"zq": 1});
+        assert_eq!(cleaner.clean("state.json", &newer), cleaner.clean("state.json", &plan));
+        assert_eq!(cleaner.no_ruling.len(), 1);
+        let line = |no_ruling| Compared { no_ruling, ..Compared::default() }.no_ruling_line();
+        assert_eq!(line(0), None);
+        let one = "1 field of the replay's own results has no ruling for a report and was not compared.";
+        assert_eq!(line(1).as_deref(), Some(one));
+        let two = "2 fields of the replay's own results have no ruling for a report and were not compared.";
+        assert_eq!(line(2).as_deref(), Some(two));
+    }
+
+    #[test]
+    fn a_line_holds_no_order_for_the_terminal() {
+        let mut out = Vec::new();
+        print(&mut out, "a\u{1b}[2J\u{7f}\u{9b}\r\nb\u{202e}\u{200b}\u{feff} é 映\t.");
+        let line = "a\\u{1b}[2J\\u{7f}\\u{9b}\\u{d}\\u{a}b\\u{202e}\\u{200b}\\u{feff} é 映\\u{9}.\n";
+        assert_eq!(String::from_utf8(out).unwrap(), line);
+    }
+
+    #[test]
+    fn a_replay_starts_no_program() {
+        let error = NoProgram.run("lazymkv-dev-report-test", &[], None).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
     }
 
     #[test]

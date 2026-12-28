@@ -372,6 +372,25 @@ fn part_name(
     }
 }
 
+/// The file of a job that a part of a full report stands for, by the part's name; None when no full report has a part
+/// of that name. So whoever writes a report's parts to a disk writes only names that lazymkv gave, and a report made by
+/// a hand cannot bring a `.git/config` or another file that a program obeys.
+pub fn file_of_part(part: &str) -> Option<String> {
+    let file = match (part.strip_prefix("engine/"), part.strip_suffix(".packets.txt")) {
+        (Some(name), _) if ENGINES.contains(&name) => return Some(name.to_string()),
+        (_, Some(stream)) => format!("{stream}.packets.json"),
+        _ => part.to_string(),
+    };
+    match ruling(&file)? {
+        // An engine's file outside `engine/`, packets that are still JSON, and the hashes of a level folder have
+        // another name in a report.
+        In(_) if ENGINES.contains(&file.as_str()) => None,
+        In(Packets) if file == part => None,
+        In(LevelStreamHash) | Out(_) => None,
+        In(_) => Some(file),
+    }
+}
+
 /// A file's text as it goes into the report, or what is wrong with the file.
 fn cleaned(cleaner: Cleaner, bytes: &[u8], shared: &mut Shared, cuts: &mut Cuts) -> Result<String, &'static str> {
     let text = String::from_utf8_lossy(bytes);
@@ -1564,6 +1583,30 @@ mod tests {
         for word in text.to_lowercase().split(|c: char| !c.is_alphanumeric() && c != '_') {
             let letters = word.chars().filter(|c| c.is_alphabetic()).count();
             assert!(word.is_ascii() && (letters <= 2 || OWN_WORDS.binary_search(&word).is_ok()), "{word}");
+        }
+    }
+
+    /// `file_of_part` turns `part_name` around for every file that goes in, and knows no other name.
+    #[test]
+    fn every_part_of_a_report_leads_back_to_its_file() {
+        let job = ripped(&[("t00-00800/subs/sub-3.packets.json", r#"{"packets": []}"#)]);
+        let own: BTreeSet<&str> = job.files.iter().map(|(name, _)| name.as_str()).collect();
+        let report = made(&job, &ThisPc::default()).report;
+        assert_eq!(report.sections.len(), 6);
+        for section in &report.sections {
+            let file = file_of_part(&section.name);
+            assert!(file.as_deref().is_some_and(|file| own.contains(file)), "{} {file:?}", section.name);
+        }
+        assert_eq!(file_of_part("engine/state.json").as_deref(), Some("state.json"));
+        assert_eq!(file_of_part("t00-a/subs/sub-3.packets.txt").as_deref(), Some("t00-a/subs/sub-3.packets.json"));
+        assert_eq!(file_of_part("scan.txt.exit.json").as_deref(), Some("scan.txt.exit.json"));
+        for name in [
+            "", ".git/config", "HEAD", "config", "engine", "engine/", "engine/scan.txt", "engine/engine/state.json",
+            "state.json", "settings.json", "tmdb.json", "job.log", "nav/x", "t00-a", "t00-a/x", "t0-a/rip.txt",
+            "t00-a/b/rip.txt", "t00-a/subs/sub-3.packets.json", "t00-a/subs/x.packets.txt", "scan.packets.txt",
+            "t00-a/audio-levels-20ms-1/streamhash.txt", "x.exit.json", ".git/config.exit.json",
+        ] {
+            assert_eq!(file_of_part(name), None, "{name}");
         }
     }
 

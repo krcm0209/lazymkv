@@ -1278,6 +1278,7 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
         Pass::Word,
         "/tracks/*/type /tracks/*/codec /tracks/*/properties/language /tracks/*/properties/default_track \
          /tracks/*/properties/forced_track /tracks/*/properties/flag_hearing_impaired \
+         /tracks/*/properties/flag_commentary /tracks/*/properties/flag_visual_impaired \
          /tracks/*/properties/flag_original",
     ),
     (
@@ -1355,46 +1356,184 @@ fn the_rows_that_pass_a_text_are_these() {
 
 // ---------------------------------------------------------------------- the private recordings
 
-/// PR-R1 on real jobs: the private clone of recordings holds folders of whole jobs, and each value of theirs that has a
-/// table has a ruling. It says how many there are and at which fields, and never a value, a path or a folder's name.
-#[test]
-fn no_recorded_job_has_a_value_without_a_ruling() {
+/// The folder of the private recordings; None when it is not here.
+fn recordings() -> Option<PathBuf> {
     let mut ctx = Ctx::for_test(&std::env::current_dir().expect("a current directory"));
     if let Ok(value) = std::env::var("LAZYMKV_EVIDENCE") {
         ctx.env.insert("LAZYMKV_EVIDENCE".to_string(), value);
     }
-    let Ok(evidence) = resolve_evidence(&ctx, None) else {
-        return skip("the private recordings are not here");
+    resolve_evidence(&ctx, None).ok()
+}
+
+/// `values_of` for a recorded file, with how many of its texts are no JSON: a message may not hold any of them.
+fn recorded_values(name: &str, bytes: &[u8]) -> Option<(&'static str, Vec<Value>, usize)> {
+    let (file, lines) = match ruling(name) {
+        Some(Ruling::In(Cleaner::Values(file))) => (*file, false),
+        Some(Ruling::In(Cleaner::ValueLines(file))) => (*file, true),
+        _ => return None,
     };
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.trim_start_matches('\u{feff}');
+    let texts: Vec<&str> = if lines { text.lines().collect() } else { vec![text] };
+    let texts: Vec<&str> = texts.into_iter().filter(|text| !text.trim().is_empty()).collect();
+    let values: Vec<Value> = texts.iter().filter_map(|text| serde_json::from_str(text).ok()).collect();
+    let unreadable = texts.len() - values.len();
+    Some((file, values, unreadable))
+}
+
+/// PR-R1 on real jobs: the private clone of recordings holds folders of whole jobs, and each value of theirs that has a
+/// table has a ruling. It says how many there are and at which fields, and never a value, a path or a folder's name.
+#[test]
+fn no_recorded_job_has_a_value_without_a_ruling() {
+    let Some(evidence) = recordings() else { return skip("the private recordings are not here") };
     let jobs = job_folders(&evidence);
-    let (mut files, mut unreadable) = (0, 0);
+    let (mut files, mut no_json) = (0, 0);
     let mut without: BTreeMap<String, usize> = BTreeMap::new();
+    let mut unread: BTreeSet<String> = BTreeSet::new();
     for job in &jobs {
         for name in common::files_under(job) {
-            let (file, lines) = match ruling(&name) {
-                Some(Ruling::In(Cleaner::Values(file))) => (*file, false),
-                Some(Ruling::In(Cleaner::ValueLines(file))) => (*file, true),
-                _ => continue,
-            };
-            files += 1;
             let bytes = fs::read(job.join(&name)).unwrap_or_default();
-            let text = String::from_utf8_lossy(&bytes);
-            let text = text.trim_start_matches('\u{feff}');
-            let texts: Vec<&str> = if lines { text.lines().collect() } else { vec![text] };
-            for text in texts.into_iter().filter(|text| !text.trim().is_empty()) {
-                let Ok(value) = serde_json::from_str::<Value>(text) else {
-                    unreadable += 1;
-                    continue;
-                };
-                for path in without_ruling(table(file).unwrap(), &value) {
+            let Some((file, values, unreadable)) = recorded_values(&name, &bytes) else { continue };
+            files += 1;
+            no_json += unreadable;
+            for value in &values {
+                for path in without_ruling(table(file).unwrap(), value) {
                     *without.entry(format!("{file} {}", masked(&path))).or_default() += 1;
                 }
+                unread.extend(unread_paths(file, value).iter().map(|path| format!("{file} {}", masked(path))));
             }
         }
     }
-    eprintln!("private recordings: {} jobs, {files} files, {unreadable} texts that are no JSON", jobs.len());
-    assert!(!jobs.is_empty() && unreadable == 0, "{} jobs, {unreadable} texts that are no JSON", jobs.len());
+    eprintln!("private recordings: {} jobs, {files} files, {no_json} texts that are no JSON", jobs.len());
+    assert!(!jobs.is_empty() && no_json == 0, "{} jobs, {no_json} texts that are no JSON", jobs.len());
     assert!(without.is_empty(), "nobody decided about {without:#?}");
+    let new: Vec<&String> = unread.iter().filter(|path| !is_known_unread(path)).collect();
+    assert!(new.is_empty(), "the tools write these, and nobody decided about them: {new:#?}");
+}
+
+/// The fields of mkvmerge and ffprobe that lazymkv does not read, written out by hand. The row `/**` keeps them out of
+/// every report, and with it any other field; so one that is not here fails a test, and somebody decides whether
+/// lazymkv reads it. What it reads needs a row of its own, or a replay goes by another file than the engine did. Each
+/// line is a file, a place in it, and the fields there.
+const UNREAD: &[(&str, &str, &str)] = &[
+    (
+        "mkvmerge.json", "/",
+        "attachments errors file_name global_tags identification_format_version track_tags warnings",
+    ),
+    ("mkvmerge.json", "/container/", "recognized supported type"),
+    (
+        "mkvmerge.json", "/container/properties/",
+        "container_type date_local date_utc is_providing_timestamps muxing_application segment_uid timestamp_scale \
+         title writing_application",
+    ),
+    (
+        "mkvmerge.json", "/tracks/*/properties/",
+        "audio_bits_per_sample audio_sampling_frequency codec_id codec_private_data codec_private_length \
+         content_encoding_algorithms default_duration display_dimensions display_unit enabled_track language_ietf \
+         minimum_timestamp num_index_entries number packetizer pixel_dimensions uid",
+    ),
+    (
+        "ffprobe-streams.json", "/format/",
+        "bit_rate duration filename format_long_name format_name nb_programs nb_stream_groups nb_streams \
+         probe_score size start_time",
+    ),
+    ("ffprobe-streams.json", "/format/tags/", "creation_time encoder title"),
+    (
+        "ffprobe-streams.json", "/streams/*/",
+        "avg_frame_rate bit_rate bits_per_raw_sample bits_per_sample codec_long_name codec_tag codec_tag_string \
+         display_aspect_ratio dmix_mode duration duration_ts extradata_size has_b_frames height initial_padding \
+         level loro_cmixlev loro_surmixlev ltrt_cmixlev ltrt_surmixlev mime_codec_string r_frame_rate \
+         sample_aspect_ratio sample_fmt sample_rate start_pts start_time time_base width",
+    ),
+    (
+        "ffprobe-streams.json", "/streams/*/disposition/",
+        "attached_pic captions clean_effects comment default dependent descriptions dub forced hearing_impaired \
+         karaoke lyrics metadata multilayer non_diegetic original still_image timed_thumbnails visual_impaired",
+    ),
+    (
+        "ffprobe-streams.json", "/streams/*/side_data_list/*/",
+        "bl_present_flag dv_bl_signal_compatibility_id dv_level dv_md_compression dv_profile dv_version_major \
+         dv_version_minor el_present_flag rpu_present_flag side_data_type",
+    ),
+    (
+        "ffprobe-streams.json", "/streams/*/tags/",
+        "BPS-eng DURATION-eng NUMBER_OF_BYTES-eng NUMBER_OF_FRAMES-eng SOURCE_ID-eng _STATISTICS_TAGS-eng \
+         _STATISTICS_WRITING_APP-eng _STATISTICS_WRITING_DATE_UTC-eng",
+    ),
+];
+
+/// Whether `UNREAD` has the field; `path` begins with the name of its file.
+fn is_known_unread(path: &str) -> bool {
+    path.split_once(' ').is_some_and(|(file, path)| {
+        UNREAD.iter().filter(|(own, ..)| *own == file).any(|(_, place, fields)| {
+            path.strip_prefix(place).is_some_and(|field| fields.split_whitespace().any(|known| known == field))
+        })
+    })
+}
+
+/// The paths of a file's values that only the row `/**` matches, down to the last value, with `*` for a place in a
+/// list. None for a table without that row.
+fn unread_paths(file: &str, value: &Value) -> BTreeSet<String> {
+    static OTHERS: LazyLock<Vec<Table>> = LazyLock::new(|| {
+        let blanket = TABLES.iter().filter(|table| table.rows.iter().any(|(path, _)| *path == "/**"));
+        blanket.map(|table| {
+            let rows: Vec<_> = table.rows.iter().filter(|(path, _)| *path != "/**").copied().collect();
+            Table { file: table.file, rows: rows.leak() }
+        }).collect()
+    });
+    let mut paths = BTreeSet::new();
+    let Some(others) = OTHERS.iter().find(|table| table.file == file) else { return paths };
+    for path in without_ruling(others, value) {
+        let steps: Vec<&str> = path.split('/').skip(1).collect();
+        last_values(value, &steps, String::new(), &mut paths);
+    }
+    paths
+}
+
+/// The paths of the last values below `steps`.
+fn last_values(value: &Value, steps: &[&str], path: String, paths: &mut BTreeSet<String>) {
+    let below = |step: &str| format!("{path}/{step}");
+    match (steps.split_first(), value) {
+        (Some((_, steps)), Value::Array(list)) => {
+            list.iter().for_each(|item| last_values(item, steps, below("*"), paths));
+        }
+        (Some((step, steps)), _) => {
+            value.get(step).into_iter().for_each(|field| last_values(field, steps, below(step), paths));
+        }
+        (None, Value::Array(list)) if !list.is_empty() => {
+            list.iter().for_each(|item| last_values(item, steps, below("*"), paths));
+        }
+        (None, Value::Object(fields)) if !fields.is_empty() => {
+            fields.iter().for_each(|(key, field)| last_values(field, steps, below(key), paths));
+        }
+        (None, _) => {
+            paths.insert(path);
+        }
+    }
+}
+
+/// The same for the stand-in jobs, whose files are always here.
+#[test]
+fn every_field_of_a_tool_that_no_row_names_is_known() {
+    let mut unread: BTreeSet<String> = BTreeSet::new();
+    for (name, bytes) in JOBS.iter().chain(REPLAYED.iter()).flat_map(|job| &job.files.files) {
+        let Some((file, values)) = values_of(name, bytes) else { continue };
+        unread.extend(values.iter().flat_map(|value| unread_paths(file, value)).map(|path| format!("{file} {path}")));
+    }
+    let new: Vec<&String> = unread.iter().filter(|path| !is_known_unread(path)).collect();
+    assert!(new.is_empty(), "nobody decided about {new:#?}");
+    // A field that is not in the list is seen, wherever it stands.
+    let changed = json!({"streams": [{"index": 0, "zq": 1, "disposition": {"default": 1, "zq": 0}}], "zq": [{"a": 1}]});
+    let changed = unread_paths("ffprobe-streams.json", &changed);
+    let known = |path: &String| is_known_unread(&format!("ffprobe-streams.json {path}"));
+    let (known, new): (Vec<&String>, Vec<&String>) = changed.iter().partition(|path| known(path));
+    assert_eq!(known, ["/streams/*/disposition/default"]);
+    assert_eq!(new, ["/streams/*/disposition/zq", "/streams/*/zq", "/zq/*/a"]);
+    // `verify::verify_final` reads these of the remuxed file.
+    for flag in ["flag_commentary", "flag_visual_impaired", "flag_hearing_impaired", "flag_original"] {
+        let read = json!({"tracks": [{"id": 1, "properties": {flag: true}}]});
+        assert_eq!(unread_paths("mkvmerge.json", &read), BTreeSet::new(), "{flag}");
+    }
 }
 
 /// The folders below `folder` that an engine's job lies in. A hidden folder, such as git's own, is not searched.
@@ -1408,19 +1547,24 @@ fn job_folders(folder: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// A path of `without_ruling` in which only the names of fields stay: any other key could be a name.
+/// A path in which only the names of fields that lazymkv or a tool has stay: any other key could be a name.
 fn masked(path: &str) -> String {
-    let is_field = |step: &str| step.starts_with(|c: char| c.is_ascii_lowercase())
-        && step.len() <= 32
-        && step.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
-    let shown = |step| if ["", "*"].contains(&step) || is_field(step) { step } else { "<key>" };
+    static FIELDS: LazyLock<BTreeSet<&str>> = LazyLock::new(|| {
+        let rows = TABLES.iter().flat_map(|table| table.rows).map(|(path, _)| *path);
+        let unread = UNREAD.iter().flat_map(|(_, place, fields)| fields.split_whitespace().chain([*place]));
+        rows.chain(unread).flat_map(|path| path.split('/')).collect()
+    });
+    let shown = |step| if FIELDS.contains(step) { step } else { "<key>" };
     path.split('/').map(shown).collect::<Vec<_>>().join("/")
 }
 
 #[test]
 fn a_masked_path_keeps_only_the_names_of_fields() {
-    assert_eq!(masked("/plan/titles/*/role_2"), "/plan/titles/*/role_2");
+    assert_eq!(masked("/plan/titles/*/episodes"), "/plan/titles/*/episodes");
+    assert_eq!(masked("/streams/*/disposition/forced"), "/streams/*/disposition/forced");
     assert_eq!(masked("/C:\\Zqfilms/Zq/zq name/ä/9"), "/<key>/<key>/<key>/<key>/<key>");
+    // A name in small letters looks like a field.
+    assert_eq!(masked("/plan/zqname/zq_film_2"), "/plan/<key>/<key>");
 }
 
 // ---------------------------------------------------------------------- the replay
@@ -1606,6 +1750,15 @@ fn replay(text: &str, http: &Arc<RecordedTransport>) -> Ran {
 
 /// The last line of a replay that found no difference.
 const SAME: &str = "The replay gives the same as the report.";
+/// How the last line starts when something differs.
+const DIFFERS: &str = "The replay differs from the report in";
+/// The last line when there was less to compare.
+const ONLY_THE_PLAN: &str =
+    "The plan is the same as in the report. Nothing else was compared: the job has no decision.";
+const ONE_AND_ONE: &str =
+    "The plan and 1 decision are the same as in the report. 1 title has no decision to compare.";
+const IDENTITY_ONLY: &str = "The plan's identity and 1 decision are the same as in the report. The rest of the plan \
+                             was not compared: the job was planned with a lookup pending.";
 /// What a replay says when TMDb cannot be asked.
 const NO_TOKEN: &str =
     "No TMDB_TOKEN: the film or show cannot be looked up, so the plan will differ where TMDb decided.";
@@ -1630,8 +1783,16 @@ fn a_filed_film_replays_the_same() {
         let undecided = keys.filter(|key| job.json(&format!("{key}/decide.json")).is_null());
         let undecided: Vec<String> =
             undecided.map(|key| format!("not compared: title {key} has no decide.json")).collect();
-        let left = ran.out.lines().filter(|line| line.contains("not compared") || line.contains("cannot be"));
-        let same = ran.out.lines().last() == Some(SAME) && left.eq(undecided.iter().map(String::as_str));
+        let left = ran.out.lines().filter(|line| line.starts_with("not compared") || line.contains("cannot be"));
+        // The last line says all is the same only when all was compared.
+        let last = match (*name, undecided.len(), titles.len() - undecided.len()) {
+            ("late-lookup", ..) => IDENTITY_ONLY.to_string(),
+            (_, 0, _) => SAME.to_string(),
+            (_, 1, 1) => ONE_AND_ONE.to_string(),
+            (_, 1, decisions) => ONE_AND_ONE.replace("1 decision", &format!("{decisions} decisions")),
+            other => panic!("{other:?}"),
+        };
+        let same = ran.out.lines().last() == Some(&last) && left.eq(undecided.iter().map(String::as_str));
         let too_few = undecided.len() == titles.len();
         if ran.code != 0 || !same || too_few || !ran.err.is_empty() || !http.unrecorded().is_empty() {
             return vec![format!("{name}: {} {}{} {:?}", ran.code, ran.out, ran.err, http.unrecorded())];
@@ -1670,21 +1831,23 @@ fn what_a_replay_gives_for_each_stand_in_job() {
     let expected = [
         ("filed", 0, SAME),
         ("two-subs", 0, SAME),
-        ("tv", 0, SAME),
-        ("tv-second", 0, SAME),
-        ("copy", 0, SAME),
+        // Each of these has a title that nobody wanted.
+        ("tv", 0, "The plan and 3 decisions are the same as in the report. 1 title has no decision to compare."),
+        ("tv-second", 0, "The plan and 3 decisions are the same as in the report. 1 title has no decision to compare."),
+        ("copy", 0, ONE_AND_ONE),
         ("no-evidence", 0, SAME),
-        ("late-lookup", 0, SAME),
+        ("late-lookup", 0, IDENTITY_ONLY),
         ("foreign-film", 0, SAME),
         ("mapped-menu", 0, SAME),
         // The library's file is moved aside, so the rules decide without it.
         ("replaced", 0, SAME),
         // These met the library, which is in no report.
-        ("collision", 1, "The replay differs from the report in"),
-        ("discarded", 1, "The replay differs from the report in"),
+        ("collision", 1, DIFFERS),
+        ("discarded", 1, DIFFERS),
         // These have a plan and no decision.
-        ("unread-library", 0, SAME),
-        ("no-rip", 0, SAME),
+        ("unread-library", 0, ONLY_THE_PLAN),
+        ("no-rip", 0, ONLY_THE_PLAN),
+        // This one was decided before its remux failed.
         ("no-remux", 0, SAME),
         // These have no plan.
         ("no-scan", 2, "This report has no plan: the job did not get that far."),
@@ -1696,11 +1859,64 @@ fn what_a_replay_gives_for_each_stand_in_job() {
         let (_, code, end) = expected.iter().find(|(name, ..)| *name == job.name).expect("a row for the job");
         let ran = replay(&report_of(job), &tmdb_for(job));
         let last = ran.out.lines().chain(ran.err.lines()).last().unwrap_or_default();
-        if ran.code == *code && last.contains(end) { Vec::new() } else {
+        let ends = last == *end || (*code == 2 && last.ends_with(end)) || (*end == DIFFERS && last.starts_with(end));
+        // Every field of a plan and a decision has its ruling. The words are those of the command's own test.
+        let all_ruled = !ran.out.contains("no ruling for a report");
+        if ran.code == *code && ends && all_ruled { Vec::new() } else {
             vec![format!("{}: {}\n{}{}", job.name, ran.code, ran.out, ran.err)]
         }
     });
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A title that the engine decided and the replay cannot decide is no success, whatever else is the same: today's code
+/// may be what no longer reads the report.
+#[test]
+fn a_title_that_cannot_be_decided_again_is_never_the_same() {
+    let film = "The plan is the same as in the report. 1 title could not be decided again.";
+    let last = |ran: &Ran| ran.out.lines().last().unwrap_or_default().to_string();
+    let (t, text) = ("t00-00800", report_of(job("two-subs")));
+    for part in ["mkvmerge.json", "rip-summary.json", "decide.json"] {
+        let ran = replay(&without_parts(&text, |name| name == format!("{t}/{part}")), &tmdb(film_record()));
+        assert_eq!((ran.code, last(&ran).as_str()), (1, film), "{part}: {}{}", ran.out, ran.err);
+        assert!(ran.out.contains(&format!("{t} cannot be decided again: {t}/{part} is not here.\n")), "{}", ran.out);
+    }
+    // A recorded part that today's code does not read.
+    for (part, value) in [("/audio", json!("changed")), ("/subtitles", json!(["changed"]))] {
+        let ran = replay(&with_value(&text, &format!("{t}/decide.json"), part, value), &tmdb(film_record()));
+        assert_eq!((ran.code, last(&ran).as_str()), (1, film), "{part}: {}{}", ran.out, ran.err);
+        let why = format!("{t} cannot be decided again: {t}/decide.json: {part}: ");
+        assert!(ran.out.lines().any(|line| line.starts_with(&why)), "{}", ran.out);
+        assert!(!ran.out.contains(SAME), "{}", ran.out);
+    }
+    // The other titles are still compared, and a difference is still counted. The disc has three episodes, and a title
+    // that nobody wanted.
+    let text = report_of(job("tv"));
+    let broken = with_value(&text, "t00-00801/decide.json", "/audio", json!("changed"));
+    let ran = replay(&broken, &tmdb(film_record()));
+    let rest = "1 title has no decision to compare. 1 title could not be decided again.";
+    let two = format!("The plan and 2 decisions are the same as in the report. {rest}");
+    assert_eq!((ran.code, last(&ran)), (1, two), "{}{}", ran.out, ran.err);
+    let changed = with_value(&broken, "engine/state.json", "/plan/title_confidence", json!(0.123));
+    let ran = replay(&changed, &tmdb(film_record()));
+    let both = format!("The replay differs from the report in 1 place. {rest}");
+    assert_eq!((ran.code, last(&ran)), (1, both), "{}{}", ran.out, ran.err);
+}
+
+/// PR-R9: the engine may not have known how many episodes the season has, and the report does not say.
+#[test]
+fn a_difference_in_a_session_names_the_count_of_episodes() {
+    let line = "The report does not say whether the engine knew how many episodes the season has. The replay took \
+                TMDb's number, so a difference in the session can come from there.";
+    let says = |ran: &Ran| ran.out.lines().any(|said| said == line);
+    let text = report_of(job("tv-second"));
+    assert!(!says(&replay(&text, &tmdb(film_record()))));
+    let closed = with_value(&text, "engine/state.json", "/plan/session/closed", json!(false));
+    let ran = replay(&closed, &tmdb(film_record()));
+    assert!(ran.code == 1 && says(&ran), "{}", ran.out);
+    let other = with_value(&text, "engine/state.json", "/plan/title_confidence", json!(0.123));
+    let ran = replay(&other, &tmdb(film_record()));
+    assert!(ran.code == 1 && !says(&ran), "{}", ran.out);
 }
 
 /// Neither the library nor the map of the disc's menu is in a report, so a replay names them (PR-R9).
@@ -1708,7 +1924,8 @@ fn what_a_replay_gives_for_each_stand_in_job() {
 fn a_job_that_met_the_library_or_a_menu_map_says_so() {
     let library = "The engine found something in the library for this job";
     let map = "The engine read a map of the disc's menu for this job";
-    let never = "What the library held and the map of the disc's menu are in no report.";
+    let never = "What the library held and the map of the disc's menu are in no report. Names, paths, typed names and \
+                 what a sentence quotes are cut on both sides, so they are not compared.";
     for (name, met_library, had_map) in
         [("filed", false, false), ("collision", true, false), ("replaced", true, false), ("mapped-menu", false, true)]
     {
@@ -1830,10 +2047,9 @@ fn a_report_with_a_section_deleted_says_what_it_lacks() {
     says(&format!("{t}/ffprobe-streams.json"), 1, &used("ffprobe-streams.json"));
     says(&format!("{t}/subs/"), 1, &used("subs/index.json"));
     // A title without these cannot be decided again; the plan is still compared.
-    let cannot = |part: &str| format!("{t} cannot be decided again: {t}/{part} is not here.");
-    says(&format!("{t}/mkvmerge.json"), 0, &cannot("mkvmerge.json"));
-    says(&format!("{t}/rip-summary.json"), 0, &cannot("rip-summary.json"));
-    says(&format!("{t}/decide.json"), 0, &format!("{t} cannot be decided again: {t}/decide.json is not here."));
+    for part in ["mkvmerge.json", "rip-summary.json", "decide.json"] {
+        says(&format!("{t}/{part}"), 1, &format!("{t} cannot be decided again: {t}/{part} is not here."));
+    }
     // A list of packets with a line that a hand has changed is no list any more, and the report still opens.
     let mut changed = read(&text).unwrap();
     let packets = changed.sections.iter_mut().find(|part| part.name.ends_with("/sub-1.packets.txt")).unwrap();
@@ -1898,8 +2114,11 @@ fn hand_made(names: &[&str]) -> String {
     format!("lazymkv report v1 (full)\n{parts}===== end =====\n")
 }
 
+/// A job's ID, as the engine makes them.
+const JOB_ID: &str = "0123456789abcdef0123456789abcdef-1";
+
 /// `open` and `replay` write only what they checked before: no name leaves the folder, and none is refused on one
-/// system and written on another.
+/// system and written on another. `cmd::report` has the test of each reason.
 #[test]
 fn open_writes_only_inside_its_folder() {
     let state = |id: &str| {
@@ -1911,35 +2130,129 @@ fn open_writes_only_inside_its_folder() {
     let unread = ["../x", "a/../x", "./x", "/x", "x/", "C:x", "a\\b", "a//b", "a b", "é", "", "C:/x", "//nas/x", ".."];
     texts.extend(unread.iter().map(|name| hand_made(&["scan.txt", name])));
     // What Windows cannot hold.
-    let windows = ["NUL", "con", "CON.txt", "a/Aux.tar.gz", "com1", "LPT9.x", "prn/x", "a.", "a./x", "a/b...", "..."];
+    let windows = ["NUL", "con", "CON.txt", "a/Aux.tar.gz", "com1", "LPT9.x", "prn/x", "a.", "t00-x./rip.txt", "..."];
     texts.extend(windows.iter().map(|name| hand_made(&["scan.txt", name])));
     // Two names for one file, and a file that would have to be a folder.
     let pairs = [
-        ["a", "a"], ["a", "A"], ["a/b", "a/B"], ["a/b", "A/c"], ["a", "a/b"], ["a/b", "a"], ["A", "a/b"],
-        ["a/sub-1.packets.txt", "a/sub-1.packets.json"], ["scan.txt", "SCAN.TXT"],
+        ["scan.txt", "scan.txt"], ["scan.txt", "SCAN.TXT"], ["t00-a/rip.txt", "t00-A/rip.txt"],
+        ["t00-a/rip.txt", "t00-A/extract.txt"], ["t00-a", "t00-a/rip.txt"],
+        ["t00-a/subs/sub-1.packets.txt", "t00-a/subs/sub-1.packets.json"],
     ];
     texts.extend(pairs.iter().map(|names| hand_made(names)));
     // The mark of the engine's own folder (PR-R13).
     texts.extend(["state.json", "State.JSON"].iter().map(|name| hand_made(&["scan.txt", name])));
-    texts.push(hand_made(&["scan.txt", &"a".repeat(300)]));
-    // The folder has the job's ID as its name.
-    texts.extend(["../x", "/x", "C:x", "a/b", "a\\b", "..", ".", "", "NUL", "x.", "x "].iter().map(|id| state(id)));
+    texts.push(hand_made(&["scan.txt", &format!("t00-{}/rip.txt", "a".repeat(300))]));
+    // The folder has the job's ID as its name, and only the engine makes one.
+    let ids = [
+        "../x", "/x", "C:x", "a/b", "a\\b", "..", ".", "", "NUL", "x.", "x ", ".git", "job", "0123-1",
+        "0123456789ABCDEF0123456789ABCDEF-1", "0123456789abcdef0123456789abcdef-0",
+    ];
+    texts.extend(ids.iter().map(|id| state(id)));
     for text in &texts {
-        let desk = Desk::with(text);
-        for words in [&["open", "report.txt", "--out", "opened"][..], &["replay", "report.txt", "--out", "opened"]] {
-            let ran = desk.run(words, None);
-            assert_eq!((ran.code, ran.out.as_str()), (2, ""), "{text}{}", ran.err);
-            assert!(ran.err.starts_with("lazymkv-dev report: error: "), "{text}{}", ran.err);
-            assert_eq!(desk.files().len(), 1, "{text}{:?}", desk.files());
-            assert!(!desk.work().join("opened").exists(), "{text}");
-        }
+        is_refused(text, "");
     }
-    // Names that only look like those are taken.
-    let desk = Desk::with(&hand_made(&["console.txt", "com10", "a.b/c", "nullx", ".hidden", "t00-00800/a_b-c.1"]));
+    let desk = Desk::with(&state(JOB_ID));
     let ran = desk.run(&["open", "report.txt", "--out", "opened"], None);
     assert_eq!((ran.code, ran.err.as_str()), (0, ""), "{}", ran.out);
-    assert_eq!(desk.files().len(), 7, "{:?}", desk.files());
-    assert!(desk.files().iter().all(|file| *file == "work/report.txt" || file.starts_with("work/opened/")));
+    assert_eq!(common::files_under(&desk.work().join("opened")).len(), 2);
+}
+
+/// `open` and `replay` refuse the report, with this in the message, before they write anything.
+fn is_refused(text: &str, why: &str) {
+    let desk = Desk::with(text);
+    for words in [&["open", "report.txt", "--out", "opened"][..], &["replay", "report.txt", "--out", "opened"]] {
+        let ran = desk.run(words, None);
+        assert_eq!((ran.code, ran.out.as_str()), (2, ""), "{text}{}", ran.err);
+        assert!(ran.err.starts_with("lazymkv-dev report: error: ") && ran.err.contains(why), "{text}{}", ran.err);
+        assert_eq!(desk.files().len(), 1, "{text}{:?}", desk.files());
+        assert!(!desk.work().join("opened").exists(), "{text}");
+    }
+}
+
+/// A folder can hold orders for the programs that look into it: git runs what `core.fsmonitor` of a `.git/config`
+/// names, and many shells ask git at each prompt. So only a part that lazymkv writes itself becomes a file.
+#[test]
+fn a_part_that_no_report_has_is_refused() {
+    let git = [".git/HEAD", ".git/config", ".git/objects/x", ".git/refs/x"];
+    let bare = ["HEAD", "config", "objects/x", "refs/x"];
+    is_refused(&hand_made(&git), "`.git/HEAD`");
+    is_refused(&hand_made(&bare), "`HEAD`");
+    let editors = [".vscode/tasks.json", ".envrc", "CLAUDE.md", ".claude/settings.json", ".hidden", "Makefile"];
+    // These are near to names that a report has. `tmdb.json` and `job.log` stay out of every report.
+    let near = [
+        "console.txt", "scan.txt.bak", "engine/scan.txt", "engine/x", "settings.json", "review.json", "tmdb.json",
+        "job.log", "nav/x", "t0-a/rip.txt", "t00-a/x", "t00-a/subs/sub-1.packets.json", "t00-a/subs/x.packets.txt",
+        "t00-a/audio-levels-20ms-1/streamhash.txt", "x.exit.json", "t00-a/.git/config",
+    ];
+    for name in git.iter().chain(&bare).chain(&editors).chain(&near) {
+        is_refused(&hand_made(&["scan.txt", name]), &format!("`{name}`"));
+    }
+}
+
+/// Every part of the stand-in jobs' reports is one that lazymkv writes, so no such report is refused.
+#[test]
+fn every_part_of_a_whole_report_is_taken() {
+    for job in JOBS.iter().chain(REPLAYED.iter()) {
+        let text = report_of(job);
+        let desk = Desk::with(&text);
+        let ran = desk.run(&["open", "report.txt", "--out", "opened"], None);
+        assert_eq!((ran.code, ran.err.as_str()), (0, ""), "{}: {}", job.name, ran.out);
+        let parts = read(&text).unwrap().sections.len();
+        assert_eq!(common::files_under(&desk.work().join("opened")).len(), parts, "{}", job.name);
+    }
+}
+
+/// A report can come from anyone, and what a terminal reads as an order stands in it like any other text.
+#[test]
+fn no_control_character_of_a_report_reaches_the_terminal() {
+    let evil = "\u{1b}]0;x\u{7}\u{9b}2J\r\n\u{202e}";
+    let (t, text) = ("t00-00800", report_of(job("two-subs")));
+    let reports = [
+        with_value(&text, "engine/state.json", "/titles/0/key", json!(evil)),
+        with_value(&text, &format!("{t}/decide.json"), "/subtitles", json!({"reading": evil, "streams": evil})),
+        with_value(&text, "engine/settings.json", "/auto_threshold", json!(evil)),
+        with_value(&text, "engine/state.json", "/id", json!(evil)),
+        with_value(&text, &format!("{t}/decide.json"), "/decision/decision/disposition", json!(evil)),
+    ];
+    let mut shown = 0;
+    for text in &reports {
+        let desk = Desk::with(text);
+        for words in [&["open", "report.txt", "--out", "opened"][..], &["replay", "report.txt"]] {
+            let ran = desk.run(words, Some(&tmdb(film_record())));
+            let said = format!("{}{}", ran.out, ran.err);
+            let odd = |c: char| (c.is_control() && c != '\n') || c == '\u{202e}';
+            assert!(!said.contains(odd), "{words:?}: {said:?}");
+            shown += usize::from(said.contains("\\u{1b}") || said.contains("\\u001b"));
+        }
+    }
+    assert!(shown >= 4, "{shown}");
+}
+
+/// The number of lookups comes from the file, and each is a request with the maintainer's token.
+#[test]
+fn a_report_that_asks_for_too_many_lookups_is_refused() {
+    let queries: Vec<String> = (0..200).map(|number| format!("query {number}")).collect();
+    let text = with_value(&report_of(job("late-lookup")), "tmdb-search.json", "/queries", json!(queries));
+    let seasons: String = (1..=200).map(|season| format!("season-{season} 200\n")).collect();
+    let mut shows = read(&report_of(job("tv"))).unwrap();
+    shows.sections.iter_mut().find(|part| part.name == "lookup-status.txt").unwrap().text += &seasons;
+    for text in [text, write(&shows)] {
+        let http = tmdb(film_record());
+        let ran = replay(&text, &http);
+        assert_eq!((ran.code, ran.out.as_str()), (2, ""), "{}", ran.err);
+        assert!(ran.err.contains("lookups at TMDb") && ran.err.contains("at most 100"), "{}", ran.err);
+        assert_eq!(http.requests(), Vec::new());
+    }
+}
+
+/// `Desk::run` looks for the temporary folder after each run. Here the plan is refused once the folder is made.
+#[test]
+fn a_replay_that_fails_leaves_no_temporary_folder() {
+    let mut report = read(&report_of(job("tv"))).unwrap();
+    report.sections.iter_mut().find(|part| part.name == "engine/review.json").unwrap().text = "{\n".to_string();
+    let ran = replay(&write(&report), &tmdb(film_record()));
+    assert_eq!(ran.code, 2, "{}", ran.out);
+    assert!(ran.err.contains("/engine/review.json: "), "{}", ran.err);
 }
 
 #[test]

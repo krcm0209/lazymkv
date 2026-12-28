@@ -1429,6 +1429,7 @@ pub(super) mod tests {
                 { "id": 1, "type": "audio", "codec": "TrueHD Atmos", "properties": {
                     "language": "eng", "audio_channels": 8, "track_name": "Zq's Surround 7.1",
                     "flag_hearing_impaired": false, "flag_original": true,
+                    "flag_commentary": true, "flag_visual_impaired": false,
                 } },
             ],
             "chapters": [{ "num_entries": 20 }], "container": { "properties": { "duration": 7_200_500_000_000_i64 } },

@@ -195,8 +195,8 @@ pub struct DecideDoc {
     pub decision: DecisionEntry,
     /// The menu map of `--menu` for the label's title, or why it was skipped (menu maps design 5.4, 5.4a): the last key
     /// and absent without a map (RP14's append-only precedent). Its confirmed roles change the `decision` key only;
-    /// every other key is the same with a map or without one. The engine never sets it, so in decide.json it would sit
-    /// before `EngineDecideDoc`'s two keys.
+    /// every other key is the same with a map or without one. The engine sets it when the job's folder has a map
+    /// (`file_phase::job_menu`), so in decide.json it sits before `EngineDecideDoc`'s two keys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub menu: Option<MenuEntry>,
 }
