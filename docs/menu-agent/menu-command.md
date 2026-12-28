@@ -6,30 +6,39 @@ uses, the one command `lazymkv-menu` that the agent runs, the state file that bi
 three developer verbs `tree`, `replay` and `bind` of `lazymkv-dev menu`. A fourth verb, `run`, which starts the user's
 agent program, is described under "The verb `menu run`"; after it come the runner `lazymkv-menu-run`, which the engine
 starts for a rip job, and the fifth verb, `user-start`. It is written from the code of
-`lazymkv-tools::menu_run` (`runtime.rs`, `session.rs`, `launch.rs`, `command.rs`, `replay.rs`, `tree.rs`) and the verbs
-in `crates/dev/src/cmd/menu_run.rs`; the verb `run` is written from `lazymkv-tools::menu_agent` and
-`crates/dev/src/cmd/menu_agent.rs`. The notes of the pull request that built it are
-`docs/menu-agent/step-4-session-tool.md`. The rulings named here (ST-n, Tn-n) are listed there with their costs.
-Every example below is made up.
+`lazymkv-tools::menu_run` (`runtime.rs`, `places.rs`, `session.rs`, `rebuild.rs`, `setup.rs`, `launch.rs`,
+`command.rs`, `replay.rs`, `tree.rs`) and the verbs in `crates/dev/src/cmd/menu_run.rs`; the verb `run` is written from
+`lazymkv-tools::menu_agent` and `crates/dev/src/cmd/menu_agent.rs`. The notes of the pull request that built it are
+`docs/menu-agent/step-4-session-tool.md`. The rulings named here (ST-n, Tn-n) are listed there with their costs. The
+second form of the runtime file, and all that came with it, is step 3 of the menu runtime; its notes, with the rulings
+MR3-n, are `docs/menu-agent/runtime-step-3-engine.md`. Every example below is made up.
 
 ## What the pieces are
 
-- A **runtime** is the owner's own build of a launcher, a driver and the files they need. lazymkv does not build it
-  here and knows it only through the runtime file. The launcher contains the driver; the driver plays a disc's Java
-  menu headlessly from a key script and writes a log and pictures.
+- A **runtime** is a driver and the files it needs, which a launcher starts. The launcher contains the driver; the
+  driver plays a disc's Java menu headlessly from a key script and writes a log and pictures. lazymkv knows a runtime
+  only through its **runtime file**, which has two forms. The **first form** describes a user's own build, launcher
+  included. The **second form** is the one for a release: the driver and the Java archives that lazymkv's CI builds,
+  started by lazymkv's own launcher, `lazymkv-menu-launch`, on Windows only.
+- The **menu work folder** belongs to the second form only. It holds the disc trees and the sessions, apart from the
+  programs, and is called `WORK` below. It is not a role's work folder, which is the folder an agent writes in.
 - A **session** is one script played once on one disc tree. It has a folder of its own.
 - The **command** `lazymkv-menu` is the one program an agent is allowed to run. It plays or checks sessions of one job
   for one role and counts them.
 - A **role** is `explorer` (writes scripts and plays them) or `checker` (runs a map's stored scripts by id and gets
   one picture of each back).
 
-Nothing in this part, up to the verb `run`, starts an agent program. A session needs a launcher, and no pull request
-ships one: the runtime file names where the owner put it. What an agent program is started with, and what its set-up
-must hold, is `docs/menu-agent/agent-harness.md`.
+Nothing in this part, up to the verb `run`, starts an agent program. A session needs a launcher. The source of
+lazymkv's own is in `crates/menu-launch`; no release holds it yet, nor a runtime (that is step 4 of the menu runtime). A
+runtime file of the first form names the launcher that its owner put beside the driver. What an agent program is
+started with, and what its set-up must hold, is `docs/menu-agent/agent-harness.md`.
 
 ## The runtime file
 
-One JSON file (ST-6), a plain file with one link and at most 1 MiB, read with exactly these keys and no others:
+One JSON file (ST-6), a plain file with one link and at most 1 MiB. Its `form` says which of the two forms it has, and
+is read before the other keys. Each form is read with exactly its own keys and no others.
+
+### The first form
 
 ```json
 {
@@ -72,15 +81,81 @@ not a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0` to `COM9` or `LPT0
 or without an extension (`nul.txt` is refused too).
 Such a name is the same on every system and cannot climb out of a folder.
 
-The command line the launcher gets, in order (`launcher_args`): for `last-line` only, `--time-cap T` where `T` is the
-session's seconds plus the grace (60 s); then `launcher_options`; then the disc tree, the session folder, the driver,
-the disc tree, the session folder again, the session's `script.txt`, `-maxsec M`, `-persist` with the session's
-`state`, and the player's profile as `-region R -country C -menulang L -audiolang L -pglang L` (ST-10). The launcher
-runs with the runtime's root as its working folder, at normal priority (ST-14). On Unix it gets nothing of the
-caller's environment: its only variable is `PATH=/usr/bin:/bin` (FW-2). On Windows it gets the few variables the
-platform's process guard passes to every child (`CHILD_ENV_NAMES`). It is ended by lazymkv after `M` plus
-the grace (`exit-code`) or `M` plus twice the grace (`last-line`), or at once when the caller cancels. Each of its two
-output streams is kept in memory, the last 8 MiB. A session is given 300 seconds by default and 1 to 3,600 at most.
+### The second form (MR3-R2)
+
+```json
+{
+ "form": "lazymkv menu runtime v2",
+ "result": "last-line",
+ "driver": "menu-drive.exe",
+ "libbluray": "1.5.0",
+ "files": {
+  "menu-drive.exe": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+  "java/player.jar": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+ }
+}
+```
+
+- `form` is `lazymkv menu runtime v2` (`RUNTIME_FORM_V2`).
+- `result` is `last-line`, the only word allowed.
+- `driver` is one plain name that ends in `.exe`, and a key of `files`.
+- `libbluray` is the version of the library that plays the menu: digits and dots, 1 to 16 characters. It goes into a
+  map's `made` block.
+- `files` is as in the first form, but a name is one plain name or two joined by `/`, and the launcher is not among
+  them.
+
+The file names no folder. Its driver and files stand in the folder that the file itself is in, the **programs' folder**.
+Three more places are needed, and the caller gives them (`Places`):
+
+| Place | What it is | Who gives it for a rip job |
+|---|---|---|
+| the launcher | `lazymkv-menu-launch.exe` | the engine: the one beside itself |
+| the menu work folder `WORK` | where the disc trees and the sessions are | the engine names `%LOCALAPPDATA%\lazymkv\menu-work`; the runner makes it |
+| Java's home | the folder that holds `bin\server\jvm.dll` of a 64-bit Java 8 | the engine finds it (`agent-harness.md`, point 9) |
+
+The engine hands them to the runner in the plan file, and a role's state file hands them to `lazymkv-menu`. A developer
+gives them to `lazymkv-dev menu replay`, `bind` and `run` as `--launcher`, `--menu-work` and `--java-home`. Without them
+a file of the second form is refused.
+
+### The sentences of a file that does not read
+
+| Form | Sentences |
+|---|---|
+| both | `the runtime file is not a plain file`, `the runtime file has more than one link`, `the runtime file is too large`, `the runtime file cannot be read`, `the runtime file is not JSON`, `the runtime file is not an object`, `the runtime file is of another form`, `the runtime file does not hold exactly its keys` |
+| first | `the runtime's root is not an absolute path`, `the runtime's result is not last-line or exit-code`, `the runtime's launcher options are not a list of strings`, `the runtime's files are not an object`, `the runtime's files hold a bad name or hash`, `the runtime's launcher is not a relative name`, `the runtime's driver is not a relative name`, `the runtime's launcher or driver is not among its files` |
+| second | `the runtime file's result is not last-line`, `the runtime file's driver is not one program name`, `the runtime file's files are not of their form`, `the runtime file's driver is not one of its files`, `the runtime file's libbluray is not a version`, `the runtime file needs a launcher, a work folder and Java's folder` |
+
+### The launcher's command line
+
+**In the first form** the launcher gets, in order (`launcher_args`): for `last-line` only, `--time-cap T` where `T` is
+the session's seconds plus the grace (60 s); then `launcher_options`; then the disc tree, the session folder, the
+driver, the disc tree, the session folder again, the session's `script.txt`, `-maxsec M`, `-persist` with the session's
+`state`, and the player's profile as `-region R -country C -menulang L -audiolang L -pglang L` (ST-10). It is ended by
+lazymkv after `M` plus the grace (`exit-code`) or `M` plus twice the grace (`last-line`).
+
+**In the second form** it gets (`launcher_args_v2`, MR3-R12):
+
+```text
+lazymkv-menu-launch.exe --time-cap T --programs PROGRAMS --work WORK --java-home HOME DISC SESSION PROGRAMS\DRIVER
+    DISC SESSION SESSION\script.txt -maxsec M -persist SESSION\state -region R -country C -menulang L -audiolang L
+    -pglang L
+```
+
+`T` is `M` plus 60 here too. The launcher's other limits (memory, written bytes, the drive's free space) keep its own
+defaults. It is ended by lazymkv after `M` + 60 + 180 seconds: the 180 are for its work before and after the program,
+outside its own cap (MR3-R17). What the launcher checks and what it answers is in
+`docs/menu-agent/runtime-step-2-launcher.md`.
+
+**A busy launcher (MR3-R14).** lazymkv's launcher runs once at a time for each user. While another launch of that user
+goes on it answers `cause=setup call=busy` and starts nothing. lazymkv then starts it again every second with the same
+session folder, at most 30 launches in all and none more than 30 seconds after the first. After that the session did
+not run.
+
+**In both forms** the launcher runs at normal priority (ST-14), with the runtime's root (first form) or `WORK` (second
+form) as its working folder. On Unix it gets nothing of the caller's environment: its only variable is
+`PATH=/usr/bin:/bin` (FW-2). On Windows it gets the few variables the platform's process guard passes to every child
+(`CHILD_ENV_NAMES`). It is ended at once when the caller cancels. Each of its two output streams is kept in memory, the
+last 8 MiB. A session is given 300 seconds by default and 1 to 3,600 at most.
 
 **A requirement on a launcher of the `last-line` kind (T3-1).** lazymkv takes the last line that starts with `SBRUN
 rc=` of the launcher's standard output as the launcher's verdict. The launcher therefore must not pass the contained
@@ -88,11 +163,12 @@ program's output through to its own standard output: a disc's program that could
 session ran and how it ended. The Windows launcher writes the program's output into the session folder unless it is
 asked to show it; a runtime file must not ask for it (no `--show-output` among the `launcher_options`). Nothing in the
 code checks this. If a runtime file broke it, the harm would be one session counted as run; the effect of a session is
-read from its log, never from that line.
+read from its log, never from that line. A file of the second form has no options, and lazymkv's own launcher has no
+switch that shows the output.
 
 ## The layout (ST-7)
 
-Everything a session touches is under the runtime's root:
+In the first form everything a session touches is under the runtime's root:
 
 ```text
 ROOT/disc/NAME                    a disc tree: the files a rip job kept, and a stand-in for every video clip
@@ -101,12 +177,25 @@ ROOT/run/session.lock             held (an exclusive file lock) while a launcher
 ROOT/run/JOB/FOLDER/SESSION       a session
 ```
 
+In the second form the programs stay in the programs' folder, which nothing of a session is written in, and `WORK`
+stands in the root's place. **Below, `ROOT/disc` and `ROOT/run` mean `WORK/disc` and `WORK/run` when the runtime file is
+of the second form.** `WORK` holds three more things:
+
+```text
+WORK/disc, WORK/run               as above; session.lock is held until the session's folder is rebuilt
+WORK/launch.lock                  the launcher's own lock; its second one, one for each user, is the file
+                                  lazymkv-menu-launch.lock in the user's local application data folder
+WORK/uncleaned.txt                the sessions whose folder still has to be deleted, one a line
+WORK/kept/JOB+FOLDER+SESSION      the runner's copy of a session's files, while the session's folder is rebuilt
+```
+
 `NAME`, `JOB`, `FOLDER` and `SESSION` are plain names. `FOLDER` is the role's folder (`explorer-1`, `checker-1`) or a
 replay's (`replay-N`). `SESSION` is `eNNN` (an explorer's, three digits from `e001`), `v-ID-K` (a checker's run `K` of
 the id `ID`) or `ID-K` (a replay's run `K` of an entry). A session is given as two or three plain names, `JOB/SESSION`
 or `JOB/FOLDER/SESSION`. The Windows launcher takes the disc and the session folder only under its root's `disc`, `run`
 or `test` folder, at most four folders below the root, with no space and in the folders' exact letter case (the
-Windows step's measurements); this layout meets that.
+Windows step's measurements); this layout meets that. That is the first form's Windows launcher. lazymkv's own, which
+plays the second form, takes paths with a space and holds them to the rules in its notes.
 
 Before a session is made, in this order: the names are checked; `ROOT/disc` and the disc tree must be real folders
 (else `the disc is not a folder of the runtime`); no existing part of the session's path below `ROOT/run` may be a link
@@ -117,13 +206,29 @@ are still not one atomic step: a file changed between them is not seen. The sess
 `script.txt` as a byte-for-byte copy of the script, written new. A refusal at any of these steps makes no session
 folder and leaves the lock free.
 
+The second form adds three steps. Before the folders are looked at, every path on the launcher's command line must be
+valid text, and the session folder's path at most 200 characters. Once the lock is taken, the sessions named in
+`uncleaned.txt` are deleted first, and nothing is played while one of them stays. And the session's own name is written
+into `uncleaned.txt` just before its folder is made.
+
+The fixed words of a refused session are, for both forms, the names' and the folders'
+(`the disc is not a folder of the runtime`, `the session folder exists` and others), `the runtime's files changed`, and
+`the launcher cannot be started: <kind>`. The second form has these too:
+
+- `a path of the runtime is not plain text`
+- `the session's path is too long`
+- `the work folder could not be written`
+- `the launcher is a test build`: its last line holds `left_out=`, which only a build made for the launcher's own tests
+  prints, with a part of the containment left out. Its session folder is deleted.
+- `a session's folder could not be removed`: a session named in `uncleaned.txt` could not be deleted.
+
 ### The disc tree
 
 `lazymkv-dev menu tree` makes `ROOT/disc/NAME` from a job's folder (below). It is the files the job kept under `nav/`
 and `menu-files/`, copied to the same paths, and an empty sparse file for every clip that the job's listing names under
 `BDMV/STREAM`, of the listed size, so that a player finds a clip of the right length and the tree takes no space for it
 (ST-18). On Windows a stand-in is marked sparse before it gets its length, and a file system that refuses the mark (FAT,
-exFAT) refuses the tree. A tree is a copy under the runtime's root; it is not used where the job keeps its files.
+exFAT) refuses the tree. A tree is a copy under `ROOT`; it is not used where the job keeps its files.
 
 ### What a session folder holds afterwards
 
@@ -141,12 +246,50 @@ exFAT) refuses the tree. A tree is a copy under the runtime's root; it is not us
 - Whatever else the contained program wrote. Everything in the folder is untrusted: lazymkv looks at it without
   following a link and reads a file only if it is a plain file with one link.
 
+With a runtime of the second form the folder is rebuilt after the launch, and then holds less (next section).
+
 The session's end, as the command and the replayer read it (`SessionEnd`): the result code (the last line's `rc`, or
 the launcher's exit; `-9` when lazymkv ended it in the `exit-code` form; `-1` when there is none), the cause, the
 processes left (`left`, at least 1 when an output stream outlived the launcher), the seconds, and whether the session
 **ran**. When the session folder is no longer a real folder after the launch (a link or nothing stands there), nothing
 is read from it and the end says the folder was **replaced**; a folder that is still a real folder but cannot be listed
-is not that, and gives only reasons for what could not be read.
+is not that, and gives only reasons for what could not be read. The second form keeps the whole last line of the
+launcher too (`LastLine`): `call`, `error`, `reason`, `peak_mb`, `left_out`, `program_rc`, `ran`, `floor`, `tree`,
+`revoke`, `status` and `station` beside the four words above, and the line's own text (printable ASCII, at most 1,024
+bytes).
+
+### The rebuild of a session's folder (second form, MR3-R15)
+
+A disc's program can leave files in its session folder that a later program could open. So after every launch, still
+under `session.lock`, lazymkv puts a new folder in the place of the old one:
+
+1. It copies what it keeps into `WORK/kept/JOB+FOLDER+SESSION`: `script.txt`, `log.txt`, `stdout.txt`, the pictures that
+   lazymkv itself converted in this session, and `launch.txt`, which holds the launcher's last line. Each is read as a
+   plain file with one link, of at most 64 MiB. A missing one is left out. One that is there but refused is left out and
+   named in a small file `left-out.txt`; so are the three text files when the session folder was replaced.
+2. It deletes the old folder whole.
+3. It moves the copy to the old folder's name, and takes the session's line out of `uncleaned.txt`.
+
+Afterwards the folder holds nothing that the disc's program made beyond the files named above: no `state` folder, no
+cache of the driver's, no access list.
+
+On Windows a folder cannot be renamed or deleted while another program, a virus scanner say, has a file in it open. When
+Windows says so (its errors 5, 32 and 33), a deletion or a move is tried again every 100 milliseconds. One rebuild waits
+at most five seconds in all for that, and so does one clearing of the list before a session. A cancel is not looked at
+during those seconds. Any other error of a deletion or a move, and an error of a read, is tried 10 times, 10
+milliseconds apart.
+
+**When it does not work.** The session's name stays in `uncleaned.txt`, and the next session of that `WORK`, of this job
+or a later one, tries the deletion first. While it fails, every session is refused with `a session's folder could not be
+removed`. A line of `uncleaned.txt` is a session's two or three plain names joined by `/`; a line of another form, or
+one whose path leads through a link, deletes nothing and holds every session back in the same way. What to do then is
+in `agent-harness.md` ("Taking the mode's set-up away"). Three cases:
+
+- The copy could not be made: the session folder stays as the launch left it, and the next session deletes it, its logs
+  with it.
+- The old folder could not be deleted: the copy stays under `WORK/kept`, and the job's end takes the logs from there.
+- The session left a process running: nothing is copied or deleted, since that process may hold the folder. The session
+  has no `launch.txt`, and the next session deletes its folder.
 
 ### What counts as not run (ST-16)
 
@@ -155,6 +298,11 @@ driver could not prepare Java). Without a last line (`exit-code`), a session did
 `log.txt`. If a `last-line` launcher printed no last line, the cause is `killed` when lazymkv ended it (the session ran
 and its time ran out) and `setup` otherwise (a launcher that ended without its line did not run). A session that did not
 run is not counted against the agent and is written into the state as a fault (below).
+
+The second form reads three more words of the line (`ran_of`, MR3-R13). `left_out=` is a test build's mark: the session
+is refused. `ran=1` says that the launcher failed only after the program had ended: the session ran, whatever the cause,
+unless `program_rc`, the result the launcher had before its own failure, is 66. `program_rc` without `ran=1` is the
+program's own code: that session ran too, whatever the cause, unless the code is 66.
 
 ## The command
 
@@ -183,7 +331,12 @@ A role is bound by `lazymkv-dev menu bind` (below), which does these things in o
    not already hold a file named like the program or like the state. The work folder must not lie in `DIR`, and
    nothing the command trusts may stand in the work folder, which the agent can write anywhere (T8-3): not the
    runtime file, not the runtime's root, not the program, and for a checker not the map's folder (equal paths count
-   as inside). Nor may the work folder lie inside the runtime's root (FW-4).
+   as inside). With a runtime file of the second form the programs' folder and the menu work folder are held to the
+   rule in the root's place, and the launcher and Java's home join them. Nor may the work folder lie inside the
+   runtime's root (FW-4), or inside the programs' folder, the menu work folder or Java's home. Each path is compared
+   both as its real path and as it is spelled, so a link that stands in the agent's work folder counts as inside it
+   wherever it leads, and so does a link whose end cannot be found. One case is not seen: a link outside the work
+   folder that leads to a link inside it, which leads out again.
 2. It prepares the **work folder**: `BRIEF.md` (the role's brief), and for the explorer an empty folder `scripts`, for
    the checker the file `ids.txt` (one id on a line, each line ended by a line feed). Each is written new.
 3. It copies the program into `DIR` as a **real copy**, a new file always named `lazymkv-menu` (with `.exe` on
@@ -287,17 +440,18 @@ bound by the verb's default). Nothing is printed of the log.
 Every verb holds the standard library's exclusive lock on the state file from its first read to its last write, the
 session included, so one role's sessions run one at a time. Before a session the command saves, in the state, the new
 number, the new `used`, a check's session name and a **mark** `running = {"session": NAME, "until": T}`, where `T` is
-the start plus the session's seconds plus 120. The mark is cleared when the session ends. The mark's time is taken
-before the wait for the root's lock (B-M4), so a session that waited long for the lock and whose command was then
-killed can outlive its mark.
+the start plus the session's seconds plus the **mark's grace** (`mark_grace`): 120 seconds in the first form of the
+runtime file and 270 in the second (60 for the launcher's cap, 180 outside it and 30 for the tries of a busy launcher).
+The mark is cleared when the session ends. The mark's time is taken before the wait for `ROOT/run/session.lock` (B-M4),
+so a session that waited long for the lock and whose command was then killed can outlive its mark.
 
 A command that was killed leaves its mark (and, if it was killed after the launcher started, perhaps a session that is
 still running). Nothing here catches a signal. The next command finds the mark when it takes the lock, prints `waiting N
-s for an earlier session to end` and sleeps until `T`, never more than the session's seconds plus 120 from now whatever
-the file says; a mark without a readable `until` is waited out for the whole bound. The wait is only in `play` and
-`check`, after the runtime check; `status` never sleeps for a mark, though it waits for the lock like every verb. After
-a killed command the next one waits for up to the session's seconds plus 120 (7 minutes at the default 300). Nothing is
-taken back for the dead command's session.
+s for an earlier session to end` and sleeps until `T`, never more than the session's seconds plus the mark's grace from
+now whatever the file says; a mark without a readable `until` is waited out for the whole bound. The wait is only in
+`play` and `check`, after the runtime check; `status` never sleeps for a mark, though it waits for the lock like every
+verb. At the default of 300 seconds a session, the command after a killed one waits up to 420 seconds in the first form
+and up to 570 in the second. Nothing is taken back for the dead command's session.
 
 A session that **did not run**, or that `run_session` refused, is taken back: `used` and a check's session name are
 given back, but never the session's number (the next session gets a new number). The refusal printed is `the session
@@ -309,15 +463,18 @@ or that does not parse is the runtime stop (`STOP: the menu runtime changed`, ex
 
 ### The state file
 
-A JSON object of exactly these 18 keys, at most 1 MiB; a state with a missing, extra or ill-typed key is "not bound".
+A JSON object of exactly these 21 keys, at most 1 MiB; a state with a missing, extra or ill-typed key is "not bound".
 Every value is read within bounds, so no content makes the command panic; what the state names (runtime file, work
 folder, scripts) is trusted. This example is made up:
 
 ```json
 {
- "form": "lazymkv menu command state v1",
+ "form": "lazymkv menu command state v2",
  "role": "explorer",
  "runtime": "/made-up/runtime.json",
+ "launcher": null,
+ "java_home": null,
+ "menu_work": null,
  "disc": "d01",
  "job": "job",
  "folder": "explorer-1",
@@ -336,7 +493,9 @@ folder, scripts) is trusted. This example is made up:
 }
 ```
 
-- `form` is `lazymkv menu command state v1`. `role` is `explorer` or `checker`.
+- `form` is `lazymkv menu command state v2`. `role` is `explorer` or `checker`.
+- `launcher`, `java_home` and `menu_work` are the three places that a runtime file of the second form needs. All three
+  are absolute paths, or all three are `null` for a file of the first form (MR3-R19).
 - `runtime` and `work` are absolute paths; `disc`, `job` and `folder` are plain names (`folder` is `explorer-1` or
   `checker-1` unless the bind said otherwise); `maxsec` is the driver's seconds, 1 to 3,600.
 - `profile` is the player's profile of every session (ST-10): `region` is `A`, `B` or `C`, `country` two letters and
@@ -374,7 +533,10 @@ folder and put in place by one rename, or not at all. Prints `tree copied=N stan
 
 ```text
 lazymkv-dev menu replay MAP --runtime FILE --disc NAME --job NAME [--runs N] [--only ID]... [--apply]
+    [--launcher FILE --menu-work DIR --java-home DIR]
 ```
+
+The last three options are described under "A runtime file of the second form", below.
 
 Plays every scripted entry of the map folder `MAP` again, `N` times each (1 to 9, 3 when not given), as the sessions
 `JOB/replay-N/ID-K` of the runtime (`N` is the first free folder number, `K` the run). The player's profile is the map's
@@ -386,6 +548,9 @@ again to make it agree (ST-13). It prints one line for each entry, `ID VERDICT r
 - `no-effect`: a run that ran gives no effect;
 - `not-run`: a run did not run, or there is none;
 - `no-stored-effect`: the map's entry has no stored effect to compare with.
+
+With a runtime file of the second form the line goes on with the words of the launcher's line of the entry's last run:
+`cause=WORD rc=N peak_mb=M station=new` (or `station=joined`). A word that the launcher's line did not hold is left out.
 
 A session that started and did not run is a `not-run` run of its entry, and the replay goes on.
 
@@ -405,6 +570,7 @@ exit is 1 when it was refused.
 ```text
 lazymkv-dev menu bind explorer|checker DIR --runtime FILE --disc NAME --job NAME --work DIR [--program FILE]
     [--folder NAME] [--cap N] [--maxsec N] [--map DIR --ids ID,ID,...]
+    [--launcher FILE --menu-work DIR --java-home DIR]
 ```
 
 Binds a role as described under "How a role is bound". `DIR` is the **command folder**, not a state file (T8-1). It
@@ -437,17 +603,42 @@ before the first thing is made makes nothing at all.
   were kept. `--map` and `--ids` with the explorer are a usage error.
 
 It prints `BIND ok` and exits 0, or `BIND failed: REASON` and exits 1. `REASON` is one fixed sentence without a path:
-`the program lazymkv-menu was not found beside lazymkv-dev`, `the program file cannot be read`, `the map cannot be
-read`, `no id has a script in the map`, `the disc, the job and the folder must be plain names`, `the cap must be at
-least 1`, `the runtime file does not read`, `the command folder must not be inside the work folder`, `the work folder is
-inside the command folder`, `the runtime file is inside the work folder`, `the runtime root is inside the work folder`,
-`the map is inside the work folder`, `the work folder is inside the runtime root`, `the program is inside the work
-folder`, `the role's folder exists already`, `the disc is not a folder of the runtime`, `the command folder cannot be
-made`, `the command folder holds the program or the
-state file already`, `the work folder already holds a file this bind would write`, `the work folder cannot be prepared`,
-`the program cannot be copied`, or a refusal of the state's own binding (`the state file ...`). A usage error (a missing
+`the program lazymkv-menu was not found beside lazymkv-dev`, `the program file cannot be read`,
+`the map cannot be read`, `no id has a script in the map`, `the disc, the job and the folder must be plain names`,
+`the cap must be at least 1`, `the runtime file does not read`, `the command folder must not be inside the work folder`,
+`the work folder is inside the command folder`, `the runtime file is inside the work folder`,
+`the runtime root is inside the work folder`, `the map is inside the work folder`,
+`the work folder is inside the runtime root`, `the program is inside the work folder`,
+`the role's folder exists already`, `the disc is not a folder of the runtime`, `the command folder cannot be made`,
+`the command folder holds the program or the state file already`,
+`the work folder already holds a file this bind would write`, `the work folder cannot be prepared`,
+`the program cannot be copied`, the sentences of "A runtime file of the second form" below, or a refusal of the state's
+own binding (`the state file ...`, or `the launcher, Java's folder and the menu work folder must be absolute paths`). In
+these sentences "the runtime root" stands for every place of a file of the second form too. A usage error (a missing
 argument, a role that is not `explorer` or `checker`, a `--cap` below 1, a `--maxsec` outside 1 to 3,600, an empty id in
 `--ids`, or an id that is not letters and digits only, such as one with a space) exits 2.
+
+### A runtime file of the second form (MR3-R23)
+
+`replay`, `bind` and the verb `run` below take the three places that such a file needs:
+
+- `--launcher FILE`: the launcher. It is made a full path.
+- `--menu-work DIR`: the menu work folder, which must exist. The disc tree `--disc` names stands in its `disc` folder.
+- `--java-home DIR`: Java's home, which must exist.
+
+All three are given or none. Some without the others are a usage error, exit 2:
+`--launcher, --menu-work and --java-home go together`. The two folders and the runtime file's own path are made real
+paths, since the launcher refuses a path through a link; how long a path may be is left to the launcher. The refusals,
+each as the verb's `REASON` with exit 1:
+
+- `a runtime file of the first form names its own launcher`: the options were given for a file of the first form.
+- `the runtime file needs a launcher, a work folder and Java's folder`: they were not given for one of the second.
+- `the menu runtime's folder cannot be used: its path cannot be read`, `the menu work folder cannot be used: ...` and
+  `Java's folder cannot be used: ...`, with the same end: the path could not be made real, or it leads to the network.
+
+These verbs do not ask the launcher for its set-up, so the container's profile must be there already: a rip job's run
+makes it, and so does `lazymkv-menu-launch --setup --work DIR`. Nor do they add the access entry to the programs' folder
+(`agent-harness.md`, "What the mode leaves on your machine").
 
 ## The verb `menu run`
 
@@ -459,7 +650,7 @@ reading in dispute, the reader, between the stages of the map builder. The notes
 ```text
 lazymkv-dev menu run [-h] RUN --runtime FILE --disc NAME --job NAME --agent FILE [--slug NAME] [--disc-id SHA1]
     [--listing-sig SIG] [--region R] [--country C] [--menu-lang L] [--audio-lang L] [--pg-lang L] [--program FILE]
-    [--worker FILE] [--keep-sessions]
+    [--worker FILE] [--keep-sessions] [--launcher FILE --menu-work DIR --java-home DIR]
 ```
 
 - `RUN` is the run folder. It must not exist and its parent must; a relative path is made full against the current
@@ -483,6 +674,9 @@ lazymkv-dev menu run [-h] RUN --runtime FILE --disc NAME --job NAME --agent FILE
   they are the files named `lazymkv-menu` and `lazymkv-ocr` (with `.exe` on Windows) beside the running `lazymkv-dev`.
   The worker is looked at only when a frame is to be read, so it need not exist for a menu that has none.
 - `--keep-sessions` leaves the job's session folders in place after their logs are copied (below).
+- `--launcher`, `--menu-work` and `--java-home` are as for `replay` and `bind`. With a runtime file of the second form
+  the map's `made` block names libbluray's version from the runtime file, and its `java` is `null`: this verb takes
+  Java's folder as given and reads no version from it.
 - The date put in the map is today's, in UTC. The time stops are the defaults (below).
 
 ### What it prints and its exit codes
@@ -522,7 +716,9 @@ RUN/reader/                         the reader's folder: work/ (BRIEF.md, ids.tx
                                     answer.json; no cmd/, since the reader has no command; only for a reading in dispute
 RUN/guard/                          frames.txt (the list of the guard's pictures), lines.jsonl (what the worker read)
                                     and worker.out; only when a frame was read
-RUN/sessions/FOLDER/SESSION/        a copy of log.txt, script.txt and stdout.txt of every session of the job
+RUN/sessions/FOLDER/SESSION/        a copy of log.txt, script.txt and stdout.txt of every session of the job, and of
+                                    launch.txt, the launcher's last line, with a runtime of the second form, for a
+                                    session whose folder was rebuilt or has the runner's copy
 ```
 
 `FOLDER` and `SESSION` are the session folders' own names (`explorer-1/e001`, `checker-1/v-c001-1`, `play/v-play-1`,
@@ -574,15 +770,22 @@ a build stage starts only after every contained process of every session has end
 ### The logs are kept before anything is removed
 
 At the end of a run, also of one that failed after its first stage, the `finish` stage copies the `log.txt`,
-`script.txt` and `stdout.txt` of every session of the job into `RUN/sessions`, each read as a plain file of at most 64
-MiB, written new, read back and compared. A run refused in its first stage made nothing and has no `finish`. Each
-folder below `RUN/sessions` is made new by the copy and looked at again before a file is written in it, so a link
-planted in the run folder is never written through: it counts as a copy that failed. Only when every copy was written
-and read back equal are the job's session folders (`ROOT/run/JOB`) removed. Nothing is removed when a copy fails, when
-a session left a process running or a role's state could not be read (a session may still be writing its log), or
-when `--keep-sessions` is given; `run.json` says which (`logs_kept`, `sessions_removed`, `process_left`). The copies
-of the command in the role folders are removed after the session folders, in any case, but only through role folders
-and command folders that are real folders, not links. The disc tree is not the run's to remove.
+`script.txt`, `stdout.txt` and `launch.txt` of every session of the job into `RUN/sessions`, each read as a plain file
+of at most 64 MiB, written new, read back and compared; a file that is not there is passed over. With a runtime of the
+second form a session's files are taken from `WORK/kept` when the runner's copy is still there, and the logs count as
+not all kept when a session holds `left-out.txt`, or when `WORK/kept` cannot be listed or `uncleaned.txt` cannot be
+read. `launch.txt` is taken only from the runner's copy and from a folder that was rebuilt, which is one that
+`uncleaned.txt` does not name: anywhere else, and with a runtime of the first form, a file of that name is the disc's
+program's own, and it is neither copied nor counted. One case is not seen: a session
+whose copy failed, or whose command was ended before the rebuild, is deleted with its logs by the next session, and the
+record does not say so. A run refused in its first stage made nothing and has no `finish`. Each folder below
+`RUN/sessions` is made new by the copy and looked at again before a file is written in it, so a link planted in the run
+folder is never written through: it counts as a copy that failed. Only when every copy was written and read back equal
+are the job's session folders (`ROOT/run/JOB`) removed. Nothing is removed when a copy fails, when a session left a
+process running or a role's state could not be read (a session may still be writing its log), or when `--keep-sessions`
+is given; `run.json` says which (`logs_kept`, `sessions_removed`, `process_left`). The copies of the command in the role
+folders are removed after the session folders, in any case, but only through role folders and command folders that are
+real folders, not links. The disc tree is not the run's to remove.
 
 ### Every fixed sentence a run can end with
 
@@ -590,16 +793,14 @@ Each is one sentence that holds no path, label, reading or agent output. The las
 
 - **Stage `prepare`, refused before anything is made**: `the agent file cannot be read` and `the agent command is not of
   its form` (the verb's own); `the run folder is not a full path`; `the run folder exists`; `a name of the run is not a
-  plain name`; `the date is not of the form YYYY-MM-DD`; the runtime file's refusals (`the runtime file is not a plain
-  file`, `... has more than one link`, `... is too large`, `... cannot be read`, `... is not JSON`, `... is not an
-  object`, `... does not hold exactly its keys`, `... is of another form`, and the sentences about its root, result,
-  launcher options, files, launcher and driver); `the runtime's files changed`; `the disc is not a folder of the
-  runtime`; `the job has sessions already` (also when another run made `ROOT/run/JOB` between the look and the run's
-  own claim of it); the command's refusals for every role (`the agent command is empty`, `the agent command's program
-  is empty`, `the agent command's program names a placeholder`, `the agent command's program is not a full path`, `the
-  agent command's program is a batch file`, `the agent command never names {brief}`, `a path is not plain text`); `the
-  program is not a plain file`; and, once the run folder is to be made, `the run folder cannot be written` (it may end
-  a later stage too).
+  plain name`; `the date is not of the form YYYY-MM-DD`; the runtime file's refusals ("The sentences of a file that does
+  not read") and those of "A runtime file of the second form"; `the runtime's files changed`; `the disc is not a folder
+  of the runtime`; `the job has sessions already` (also when another run made `ROOT/run/JOB` between the look and the
+  run's own claim of it); the command's refusals for every role (`the agent command is empty`, `the agent command's
+  program is empty`, `the agent command's program names a placeholder`, `the agent command's program is not a full
+  path`, `the agent command's program is a batch file`, `the agent command never names {brief}`, `a path is not plain
+  text`); `the program is not a plain file`; and, once the run folder is to be made, `the run folder cannot be written`
+  (it may end a later stage too).
 - **A role** (stages `explore`, `check`, `third-reading`): `not started` (the program did not start); `ended at the time
   stop`; `cancelled`; `the state cannot be read`; `a session left a process running`; `the work folder holds a program
   named as the command`; `the session folder holds something else`; `more sessions than the limit`; `bad answer`;
@@ -652,21 +853,24 @@ Anything else prints `usage: lazymkv-menu-run job PLANFILE | lazymkv-menu-run ri
 ### `job PLANFILE`
 
 `PLANFILE` is the plan file `menu-agent-plan.json` that the engine wrote into the job folder, a plain file of at most 1
-MiB. It holds exactly the keys `form` (`lazymkv menu agent job v1`), `job` (the job's ID, which is also the disc tree's
+MiB. It holds exactly 17 keys: `form` (`lazymkv menu agent job v2`), `job` (the job's ID, which is also the disc tree's
 name and the run's job name), `job_dir` (the job folder), `home`, `runtime`, `disc_id_sha1`, `date`, `commands` (an
-object with `explorer` and the roles that have their own command), `env` (names of variables, never values), `menu`
-(the program bound as `lazymkv-menu`), `worker` (the text recognition worker), `keep_days` and `profile`. A plan that
-cannot be read, is not of its form or is of another form prints `lazymkv-menu-run: ` and one of the sentences
-`the job plan cannot be read`, `the job plan is not of its form`, `the job plan is of another form` on standard error
-and exits 15.
+object with `explorer` and the roles that have their own command), `env` (names of variables, never values), `menu` (the
+program bound as `lazymkv-menu`), `worker` (the text recognition worker), `keep_days`, `profile`, and four that a
+runtime file of the second form needs and that are all `null` for one of the first (MR3-R9): `launcher`, `java_home`,
+`java_version` (the version the engine read, such as `1.8.0_471`) and `menu_work`. A plan of the earlier form
+`lazymkv menu agent job v1` is refused. A plan that cannot be read, is not of its form or is of another form prints
+`lazymkv-menu-run: ` and one of the sentences `the job plan cannot be read`, `the job plan is not of its form`,
+`the job plan is of another form` on standard error and exits 15.
 
 The program reads the plan, then looks for the **stop file** `menu-agent.stop` in the job folder twice a second on a
-thread of its own and, when it is there, cancels the job. A cancel ends a role and a session at once, but never the
-wait after a role (see "The time stops and the limits"), which can last up to 420 seconds (a session's 300 seconds and
-120 more). A stop that comes while that wait is running is not answered until it ends, so the engine, which waits 20
-seconds after it asks the runner to stop, ends the runner first. Then no end record is written: the disc tree
-`ROOT/disc/<job>`, the sessions `ROOT/run/<job>` and the run's folder `HOME/<job>` (which has no end record) stay until
-a later runner's clean-up removes what a cut-short job left (below).
+thread of its own and, when it is there, cancels the job. A cancel ends a role and a session at once, but never the wait
+after a role (see "The time stops and the limits"), which can last up to 570 seconds with a runtime of the second form
+(a session's 300 seconds and 270 more) and up to 420 with one of the first. A stop that comes while that wait is running
+is not answered until it ends, so the engine, which waits 20 seconds after it asks the runner to stop, ends the runner
+first. Then no end record is written: the disc tree `ROOT/disc/<job>`, the sessions `ROOT/run/<job>` and the run's
+folder `HOME/<job>` (which has no end record) stay until a later runner's clean-up removes what a cut-short job left
+(below).
 
 It runs the job and prints its lines, each starting with `JOB ` or one of the run's own (`ROLE`, `STAGE`, `RUN`), on
 standard output; nobody reads them, since the engine gets no stream from a program started with the user's rights.
@@ -696,19 +900,31 @@ ends the job there with a fixed sentence:
 |---|---|---|
 | `rights` | Refuses to work when this process has raised rights. No end record: nothing was made, so `end.json` never holds `rights`. Exit code 10 | `the runner has raised rights` |
 | `plan` | The job's name must be a plain name, and so must `<job>.first`. The plan is checked whole (below), before anything is made. HOME is made. `HOME/run.lock` is locked without waiting. `HOME/<job>` is made and, first of all in it, the runner's mark `runner.json`. No end record is written for a refusal in this stage, so `end.json` never holds `plan`. Exit codes 11 to 14 and 16 | `the job's name is refused`, `the job plan is refused`, `the work folder cannot be made`, `another agent run is going`, `a folder of this job exists already` |
-| `runtime` | Reads the runtime file; refuses a HOME inside the runtime's root, a root inside HOME and a job folder inside HOME; removes what earlier jobs of this HOME left (below); checks the runtime's files against their hashes | the runtime file's refusals, `the work folder lies inside the runtime's root`, `the runtime's root lies inside the work folder`, `the job folder lies inside the work folder`, `the runtime's files changed` |
+| `runtime` | Reads the runtime file. For one of the second form it makes the menu work folder, that one folder only: its parent must be there, and a link or a file of that name is refused. Refuses a HOME inside the runtime's root, a root inside HOME and a job folder inside HOME (in the second form the programs' folder and the menu work folder each count as a root); removes what earlier jobs of this HOME left (below); checks the runtime's files against their hashes | the runtime file's refusals, `the job plan does not fit the runtime file` (the second form, and a plan without its places), `the menu work folder cannot be made`, `the work folder lies inside the runtime's root`, `the runtime's root lies inside the work folder`, `the job folder lies inside the work folder`, `the runtime's files changed` |
+| `set-up` | The second form only (MR3-R11). Runs `LAUNCHER --setup --work WORK`, which makes the container's profile, or finds it there, and takes the container's entries off the profile's own folder and key. It is asked for at every job. Each try is ended after 60 seconds; a busy launcher is tried again as for a session. Only exit 0 with a last line that begins `SBRUN setup ok ` and holds no `left_out=` counts. A line of a launch (`SBRUN rc=`) with `call=` and `error=`, which the launcher prints when it fails before it knows what it was asked for, is read as that failure | `the container profile could not be made (call=NAME error=E)`, `the launcher was busy`, `the launcher gave no answer` (no such line, an `ok` line with another exit code, or a launcher that did not start or was ended) |
 | `tree` | Makes `ROOT/disc/<job>` from the job folder's `nav` and `menu-files` and `files.json` (the same tree `menu tree` makes), and computes the listing signature | the tree's sentences |
-| `first-session` | Plays one session of 60 seconds, `<job>.first/s1`, with the script `wait 3000` then `state`. It counts when it ran and left no process. No agent is started unless it counts | `the menu runtime did not play a first session` |
+| `first-session` | Plays one session of 60 seconds, `<job>.first/s1`, with the script `wait 3000` then `state`. It counts when it ran and left no process. No agent is started unless it counts | `the menu runtime did not play a first session`; with a runtime of the second form the sentence goes on with the cause in parentheses (below) |
 | the run's stages | `run_disc` as the verb `menu run` runs it, with the plan's commands, the player's profile (region `A`, country `us`, `eng` for the menu, audio and subtitles) and the variables the plan names that are set in the runner's own environment, the disc ID and the listing signature in the map, and no `--keep-sessions` | the sentences of "Every fixed sentence a run can end with" |
 | `clean-up` | Removes the disc tree, whatever the end. Also the stage of the record that prunes a cut-short job | `the run was cut short` |
 
 The **check of the plan** in stage `plan` runs after the name check and before HOME is made, in this order, and the
 first that fails ends the job: `home`, `job_dir` and `runtime` are full paths; the commands pass the same check as the
 verb `run`'s (`AgentCommands::check`, whose fixed sentences are in "Every fixed sentence a run can end with"); `date` is
-of the form `YYYY-MM-DD`; `menu` and `worker` are existing regular files. The runner prints one line `JOB plan refused:
-<which>`, where `<which>` is one of the words `home`, `job_dir`, `runtime`, `date`, `menu` and `worker` (the plan's key)
-or the fixed sentence of the command's check, and ends with the stage `plan`, the sentence `the job plan is refused` and
-exit code 16. It makes nothing (no HOME, no lock, no tree) and starts no agent.
+of the form `YYYY-MM-DD`; `menu` and `worker` are existing regular files; `launcher`, `java_home` and `menu_work` are
+all there and full paths, or all `null`, and then `java_version` is `null` too. The runner prints one line `JOB plan
+refused: <which>`, where `<which>` is one of the words `home`, `job_dir`, `runtime`, `date`, `menu`, `worker`,
+`launcher`, `java_home`, `menu_work` and `java_version` (the plan's key) or the fixed sentence of the command's check,
+and ends with the stage `plan`, the sentence `the job plan is refused` and exit code 16. It makes nothing (no HOME, no
+lock, no tree) and starts no agent.
+
+The **cause of a failed first session** (second form) stands in parentheses after `the menu runtime did not play a first
+session`:
+
+- the words of the launcher's last line, `cause=WORD rc=N`, then `call=NAME error=E` or `reason=WORD`, then
+  `revoke=failed` and `left=N` when they apply; for example `(cause=setup rc=70 call=CreateProcessAsUserW error=267)`.
+  The words of `call=` and `reason=` are listed in `docs/menu-agent/runtime-step-2-launcher.md`;
+- `no line`, when the launcher ended without one;
+- the refusal's own words, when the session was refused, for example `(a session's folder could not be removed)`.
 
 The **listing signature** is the SHA-256, as lower-case hex, of one line `path|size` for every file of the job's
 `files.json`, the paths as the listing spells them, the lines sorted by their bytes, each ended by a line feed. A map
@@ -716,10 +932,10 @@ made from a capture carries the capture tool's own form of it (`docs/menu-maps/f
 give different values for one disc.
 
 The **end record** `HOME/<job>/end.json` is written last, with the lock still held, whenever `HOME/<job>` could be made:
-`{"form": "lazymkv menu agent job end v1", "ok", "stage", "reason", "seconds"}`, where `stage` is `runtime`, `tree`,
-`first-session`, `clean-up` or one of `run.json`'s stages (never `rights` or `plan`, which write no record) and
-`reason` is a fixed sentence (or `done`). The record holds no path, label or
-anything an agent wrote. The run folder is `HOME/<job>/run`, laid out as in "The run folder"; its map is
+`{"form": "lazymkv menu agent job end v1", "ok", "stage", "reason", "seconds"}`, where `stage` is `runtime`, `set-up`,
+`tree`, `first-session`, `clean-up` or one of `run.json`'s stages (never `rights` or `plan`, which write no record) and
+`reason` is a fixed sentence (or `done`), with the launcher's words where a row above says so. The record holds no path,
+label or anything an agent wrote. The run folder is `HOME/<job>/run`, laid out as in "The run folder"; its map is
 `HOME/<job>/run/map/menu-map.json`. The engine reads these two files back, and nothing else of the run.
 
 **What the runner removes, and when.**
@@ -727,6 +943,10 @@ anything an agent wrote. The run folder is `HOME/<job>/run`, laid out as in "The
 - The disc tree `ROOT/disc/<job>`, at every end it reaches after the tree was made.
 - The run's session folders, after their logs are copied (the verb `run`'s rule).
 - The first session's folder, whatever its end.
+- With a runtime of the second form, `WORK/kept` whole, before the runtime's files are checked: the copies in it are of
+  sessions of earlier jobs. It is removed under `WORK/run/session.lock`, never through a link. A job of another HOME on
+  the same menu work folder loses its copies there too. The menu work folder itself stays (`agent-harness.md`, "Taking
+  the mode's set-up away").
 - Under the lock, after the runtime file is read and before its files are checked, for each folder of HOME that the
   runner marked (a real folder with a plain-file `runner.json` of form `lazymkv menu agent job folder v1` naming that
   folder; a link, a file or an unmarked folder is never touched, whatever its age; the running job's own folder is

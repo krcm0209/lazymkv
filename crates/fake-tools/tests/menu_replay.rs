@@ -7,7 +7,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::menu::{runtime, runtime_with, MenuRoot, DRIVER_NAME};
+use common::menu::{runtime, runtime_v2, runtime_with, MenuRoot, DRIVER_NAME};
 use lazymkv_core::menu::write::to_text;
 use lazymkv_core::menu::{validate, FILE_NAME};
 use lazymkv_dev::evidence::Ctx;
@@ -385,4 +385,53 @@ fn apply_is_refused_when_a_run_did_not_run() {
     assert_eq!(out.lines().last(), Some("REPLAY failed: a session did not run"), "{out}");
     assert!(!out.contains("replay replayed"), "{out}");
     assert_eq!(fs::read(map_dir.join(FILE_NAME)).unwrap(), before);
+}
+
+/// `verb` on a runtime of the second form, with the three options that give its places.
+fn verb_v2(m: &MenuRoot, map_dir: &Path, more: &[&str]) -> (i32, String, String) {
+    let places = m.places().unwrap();
+    let mut argv = vec!["--launcher", places.launcher.to_str().unwrap()];
+    argv.extend(["--menu-work", places.work.to_str().unwrap(), "--java-home", places.java_home.to_str().unwrap()]);
+    argv.extend(more);
+    verb(m, map_dir, &argv)
+}
+
+#[test]
+fn a_v2_replay_prints_the_launchers_words() {
+    let m = runtime_v2("replay-v2-words");
+    let map_dir = made_map(&m, true);
+    let (code, out, err) = verb_v2(&m, &map_dir, &[]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 3, "{out}");
+    for (line, start) in lines.iter().zip(["play equal runs=3 seconds=", "c001 equal runs=3 seconds="]) {
+        assert!(line.starts_with(start), "{out}");
+        assert!(line.ends_with(" cause=exit rc=0 peak_mb=1 station=new"), "{out}");
+    }
+    assert_eq!(lines[2], "REPLAY ok entries=2 equal=2");
+    // A run without a last line gives no words.
+    m.add_disc("d01", Some("no-line"));
+    let (code, out, _) = verb_v2(&m, &map_dir, &["--runs", "1", "--only", "play"]);
+    assert_eq!(code, 1, "{out}");
+    let line = out.lines().next().unwrap();
+    assert!(line.starts_with("play not-run runs=1 seconds=") && !line.contains("cause="), "{out}");
+    // A replay of the first form says nothing of the launcher, though its launcher prints a last line too.
+    let v1 = runtime("replay-v1-words", "last-line");
+    let (code, out, _) = verb(&v1, &made_map(&v1, true), &["--runs", "1"]);
+    assert_eq!(code, 0, "{out}");
+    for line in out.lines().take(2) {
+        assert_eq!(line.split(' ').count(), 4, "{out}");
+    }
+}
+
+#[test]
+fn a_v2_replay_hands_on_the_real_folder_of_a_runtime_file_spelled_with_dots() {
+    let mut m = runtime_v2("replay-v2-dots");
+    let map_dir = made_map(&m, true);
+    // The stand-in refuses a programs' folder with `..` in it, as the launcher does.
+    let programs = m.runtime_file.parent().unwrap().to_path_buf();
+    m.runtime_file = programs.join("..").join("menu-runtime").join("runtime.json");
+    let (code, out, err) = verb_v2(&m, &map_dir, &["--runs", "1"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(out.lines().last(), Some("REPLAY ok entries=2 equal=2"), "{out}");
 }

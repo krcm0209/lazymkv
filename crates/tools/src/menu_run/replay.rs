@@ -16,6 +16,7 @@ use lazymkv_core::menu::Effect;
 use lazymkv_platform::{read_plain, ProcessGuard};
 use serde_json::Value;
 
+use super::launch::LastLine;
 use super::runtime::Runtime;
 use super::session::{run_session, Pictures, SessionRefused, SessionRequest};
 use super::{plain_name, Profile, SESSIONS_DIR};
@@ -61,6 +62,8 @@ pub struct RunOutcome {
     /// The effect the session's log gives, or the reason it gives none (the log's own fixed words, or `another
     /// script`).
     pub effect: Result<Effect, String>,
+    /// The launcher's whole last line, as `SessionEnd::line` has it.
+    pub line: Option<LastLine>,
 }
 
 /// The runs of one entry: its id (`play` or a choice's) and its runs in order.
@@ -87,13 +90,16 @@ pub enum Verdict {
     NoStoredEffect,
 }
 
-/// The words a session's refusal ends the replay with (fixed words, no path; FW-5).
-fn refusal_words(refused: SessionRefused) -> String {
+/// The words a session's refusal ends the replay with (fixed words, no path; FW-5), and that the end record of a job
+/// holds for a first session that was refused.
+pub(crate) fn refusal_words(refused: SessionRefused) -> String {
     match refused {
         SessionRefused::Name(words) => words.to_string(),
         SessionRefused::Exists => "the session folder exists".to_string(),
         SessionRefused::NotStarted(words) => words,
         SessionRefused::RuntimeChanged(_) => "the runtime's files changed".to_string(),
+        SessionRefused::TestBuild => "the launcher is a test build".to_string(),
+        SessionRefused::Unclean => "a session's folder could not be removed".to_string(),
     }
 }
 
@@ -147,7 +153,7 @@ pub fn replay_map(
     if ![plan.disc, plan.job, plan.folder].into_iter().all(plain_name) {
         return Err("a name of the replay is not a plain name".to_string());
     }
-    let sessions = rt.root.join(SESSIONS_DIR).join(plan.job).join(plan.folder);
+    let sessions = rt.work.join(SESSIONS_DIR).join(plan.job).join(plan.folder);
     if fs::symlink_metadata(&sessions).is_ok() {
         return Err("the replay folder exists".to_string());
     }
@@ -202,6 +208,7 @@ pub fn replay_map(
                 } else {
                     Err("another script".to_string())
                 },
+                line: end.line,
             });
         }
         done.push(EntryRuns { id: id.clone(), runs });

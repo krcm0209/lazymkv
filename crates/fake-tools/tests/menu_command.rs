@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use common::menu::{launcher_name, profile, runtime_with, MenuRoot, MENU_SCRIPT};
+use common::menu::{launcher_name, profile, runtime_v2, runtime_with, MenuRoot, MENU_SCRIPT};
 use lazymkv_platform::native_guard;
 use lazymkv_tools::menu_build::picture::read_png;
 use lazymkv_tools::menu_build::CheckEntry;
@@ -54,6 +54,7 @@ fn binding(m: &MenuRoot, folder: &str, work: &Path) -> Binding {
         work: work.to_path_buf(),
         profile: profile(),
         maxsec: 60,
+        places: m.places(),
     }
 }
 
@@ -128,6 +129,58 @@ fn play_runs_a_session_shows_its_lines_and_copies_its_pictures() {
     assert_eq!(fs::read(b.session_dir("explorer-1/e001").join("script.txt")).unwrap(), MENU_SCRIPT);
     // Every line of standard output but the last is a shown log line: plain ASCII only.
     assert!(out.bytes().all(|byte| byte == b'\n' || (0x20..=0x7e).contains(&byte)));
+}
+
+/// An explorer of one session on a runtime of the second form, with `MENU_SCRIPT` as `work/scripts/a.txt`.
+fn explorer_v2(tag: &str) -> Bound {
+    let m = runtime_v2(tag);
+    let work = m.scratch.0.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let state = m.state_file("explorer");
+    bind_explorer(&state, &binding(&m, "explorer-1", &work), 1).unwrap();
+    let bound = Bound { m, state, work };
+    bound.write("scripts/a.txt", MENU_SCRIPT);
+    bound
+}
+
+#[test]
+fn play_runs_through_the_launcher_of_the_state() {
+    let b = explorer_v2("command-v2-play");
+    let (code, out, err) = menu(&b.state, &["play", "scripts/a.txt"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.lines().last().unwrap().ends_with("s pictures 1"), "{out}");
+    assert!(b.work.join("shots/e001/a1.png").is_file());
+    let text = fs::read_to_string(b.m.root().join("fake-launch-args.txt")).unwrap();
+    let args: Vec<&str> = text.lines().collect();
+    let places = b.m.places().unwrap();
+    let programs = b.m.runtime_file.parent().unwrap();
+    for (option, folder) in [("--programs", programs), ("--work", &places.work), ("--java-home", &places.java_home)] {
+        let at = args.iter().position(|arg| *arg == option).unwrap_or_else(|| panic!("{option} in {args:?}"));
+        assert_eq!(args[at + 1], folder.to_str().unwrap(), "{option}");
+    }
+}
+
+#[test]
+fn the_state_file_holds_its_21_keys() {
+    let keys = [
+        "cap", "checks", "closed", "disc", "entries", "fault", "folder", "form", "java_home", "job", "launcher",
+        "maxsec", "menu_work", "names", "profile", "role", "running", "runtime", "runtime_sha", "used", "work",
+    ];
+    let v2 = explorer_v2("command-keys-v2");
+    let v1 = explorer("command-keys-v1", None, 1);
+    let places = v2.m.places().unwrap();
+    let held = [("launcher", &places.launcher), ("java_home", &places.java_home), ("menu_work", &places.work)];
+    for (b, is_v2) in [(&v2, true), (&v1, false)] {
+        let state = state_json(&b.state);
+        let mut found: Vec<&str> = state.as_object().unwrap().keys().map(String::as_str).collect();
+        found.sort_unstable();
+        assert_eq!(found, keys);
+        assert_eq!(state["form"], json!("lazymkv menu command state v2"));
+        for (key, path) in held {
+            let expected = if is_v2 { json!(path.to_str().unwrap()) } else { Value::Null };
+            assert_eq!(state[key], expected, "{key}");
+        }
+    }
 }
 
 #[test]
@@ -466,7 +519,7 @@ fn a_runtime_file_changed_or_removed_after_the_bind_stops_with_69() {
     let mut bytes = fs::read(&b.m.runtime_file).unwrap();
     bytes.push(b' ');
     fs::write(&b.m.runtime_file, &bytes).unwrap();
-    assert!(read_runtime(&b.m.runtime_file).is_ok());
+    assert!(read_runtime(&b.m.runtime_file, None).is_ok());
     assert_eq!(menu(&b.state, &["play", "scripts/a.txt"]), stopped);
     untouched(&b);
     // A valid runtime file that names another launcher, whose hash is right.
@@ -477,7 +530,7 @@ fn a_runtime_file_changed_or_removed_after_the_bind_stops_with_69() {
     value["launcher"] = json!("bin/other");
     value["files"]["bin/other"] = json!(sha256_hex(&fs::read(&other).unwrap()));
     fs::write(&b.m.runtime_file, serde_json::to_vec(&value).unwrap()).unwrap();
-    assert!(read_runtime(&b.m.runtime_file).is_ok());
+    assert!(read_runtime(&b.m.runtime_file, None).is_ok());
     assert_eq!(menu(&b.state, &["play", "scripts/a.txt"]), stopped);
     untouched(&b);
     // A runtime file removed.
@@ -545,7 +598,7 @@ fn no_state_or_a_state_of_another_form_is_not_bound() {
     assert_eq!(call(Some(&b.work), &["status"]), not_bound);
     let mut other = state_json(&b.state);
     assert_eq!(other["form"], json!(STATE_FORM));
-    other["form"] = json!("lazymkv menu command state v2");
+    other["form"] = json!("lazymkv menu command state v3");
     fs::write(&b.state, serde_json::to_vec(&other).unwrap()).unwrap();
     assert_eq!(call(Some(&b.state), &["play", "scripts/a.txt"]), not_bound);
     fs::write(&b.state, b"not json").unwrap();
