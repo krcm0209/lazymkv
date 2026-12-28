@@ -25,7 +25,7 @@ Actions.
   `lazymkv-dev` and shows which disc it is; the small form can do neither. Neither holds a person's name, a path, a
   key, subtitle text or TMDb's data. `CONTRIBUTING.md` then asks for this file in place of the raw output."
 - No new crate: `Cargo.lock` does not change. `core` stays pure: no file, no clock, no environment. Lines are at most
-  120 columns. The Mac has no clippy and no rustfmt; CI has.
+  120 columns. There is no clippy and no rustfmt, on the Mac or in CI.
 - **Builds.** The owner wants few local builds. A task builds and tests only the crate it changes, with one target
   folder for the whole plan (the worktree's own; never one shared with another worktree):
   `env CI=1 RUSTUP_AUTO_INSTALL=0 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 PATH="$HOME/.cargo/bin:$PATH"
@@ -77,6 +77,9 @@ The places of TMDb's number, for question 3: the plan's identity, its plausible 
 TheDiscDB's external IDs; and the note `compat_tag_omitted`. With answer (b) each of them is taken out.
 
 ## This plan's rulings
+
+The rulings that were made while this was built, PR-E1 to PR-E16, are in `docs/phase5/problem-report.md`. PR-E2 changes
+Task 2, PR-E3 narrows PR-R6, and PR-E4 narrows PR-R4.
 
 - **PR-R1. What has no ruling stays out.** A file name that the table does not know is not read. A JSON value with no
   ruling is left out. The report counts and names what was left out (names of files, never their content).
@@ -176,7 +179,8 @@ The command prints this and nothing more (full form; the values are made up):
 ```
 Wrote C:\Users\you\lazymkv-report-1f0c22aa-1.txt (212 KB).
 It is about the disc "EXAMPLE_FILM". If that name says something you do not want to share, use --small.
-Taken out: 14 paths, 2 names of this PC, 31 values that lazymkv does not know. Left out: 23 files.
+Taken out: 14 paths and addresses, 2 names of this PC and titles from TMDb, 31 values that lazymkv does not know. Left
+out: 23 files.
 Nothing was sent. Open the file and read it before you give it to anyone.
 ```
 
@@ -268,7 +272,8 @@ content line that starts with `=====` or with `\=` gets one `\` in front, and `r
 
 `makemkv`, by line:
 
-- `CINFO`, `TINFO`, `SINFO`, `TCOUNT` pass as they are.
+- `CINFO`, `TINFO`, `SINFO`, `TCOUNT` pass as they are. *(Changed while it was built: an attribute passes only when its
+  code is on a list. See PR-E2 in `docs/phase5/problem-report.md`.)*
 - `MSG` is written anew by PR-R5 from this table; a code that is not in it keeps its number, flags, count and format,
   and all its parameters become `[cut]`:
 
@@ -619,8 +624,8 @@ Exit codes: 0 the same, 1 different, 2 the file cannot be read, is a small repor
   `lazymkv-report-small.txt`; a name that is taken gets ` (2)` and so on. `--to` names another file; one that exists is
   refused. No file is ever written over.
 - Exit codes: 0 written; 1 the job or the file could not be read or written; 2 an argument is wrong.
-- A job that does not exist gives: `There is no job JOB here. lazymkvctl history lists them. A disc that lazymkv could
-  not read at all gets no job, and so no report.`
+- A job that does not exist gives: `There is no job JOB here. lazymkvctl status lists the jobs, and lazymkvctl history
+  the older ones. A disc that lazymkv could not read at all gets no job, and so no report.`
 
 - [ ] **Step 1: Failing tests** in `tests.rs`:
   - `report_writes_the_file_and_says_what_is_in_it`: the four lines of "What the person sees", checked as text.

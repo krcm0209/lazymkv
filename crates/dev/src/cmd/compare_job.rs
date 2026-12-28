@@ -27,6 +27,8 @@ pub struct Report {
     pub lines: Vec<String>,
     /// How many of the lines are differences (the prefixed `plan: ` and `decide <key>: ` lines).
     pub differences: usize,
+    /// Whether only the plan's identity was compared, since the job was planned with a lookup pending.
+    pub identity_only: bool,
 }
 
 /// The first line of a report on a job planned with a lookup pending (design part 12.7).
@@ -134,7 +136,7 @@ pub fn compare(
         }
     }
     lines.push(if count == 0 { "compare-job: no difference".to_string() } else { format!("compare-job: {} difference(s)", count) });
-    Ok(Report { lines, differences: count })
+    Ok(Report { lines, differences: count, identity_only: pending })
 }
 
 /// The title keys of state.json's `titles`, in order; Err when the list is absent or not an array, or a title has no

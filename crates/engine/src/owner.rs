@@ -35,7 +35,9 @@ use lazymkv_core::plan::season::{episode_numbers_text, plan_seasons, sessions_in
 use lazymkv_core::plan::tv::{self, SeasonSession};
 use lazymkv_core::plan::{Kind, Plan};
 use lazymkv_core::profile::JOB_PROFILE_FILE;
-use lazymkv_core::record::{DriveRecord, DrivesFile, JobRecord, Transition, TuningCopy, DRIVES_FORMAT, JOB_FORMAT};
+use lazymkv_core::record::{
+    job_id_shaped, DriveRecord, DrivesFile, JobRecord, Transition, TuningCopy, DRIVES_FORMAT, JOB_FORMAT,
+};
 use lazymkv_core::remembered::{overrides_from_value, Overrides, Remembered, TitleRole};
 use lazymkv_core::review::{Note, Noted, ReviewReason};
 use lazymkv_core::review_doc::{self, DocInputs, ReviewLabel, ReviewWith, RipCheck};
@@ -53,7 +55,7 @@ use lazymkv_tools::CancelToken;
 use serde_json::{json, Map, Value};
 
 use crate::arrival::{read_arrival, spawn_arrival, spawn_recording, Arrival, MenuKeeping};
-use crate::cleanup::{job_id_shaped, run_pass, without_roots, CleanupJob};
+use crate::cleanup::{run_pass, without_roots, CleanupJob};
 use crate::discard::spawn_preview;
 use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PARTIAL_FOLDER};
 use crate::identity::{spawn_fetch, spawn_search, take_record, Fetched};
