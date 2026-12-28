@@ -460,6 +460,8 @@ broken 'del(.mkvtoolnix.own_libraries[0].texts)' "$own has no texts"
 broken '.mkvtoolnix.own_libraries[0].texts = ["../x"]' "$own has a text that is not a path below its archive"
 broken '.mkvtoolnix.own_libraries[0].folder = "made-own"' "$own has a folder that is not lib/<name>"
 broken '.mkvtoolnix.own_libraries[0].folder = "lib/a/b"' "$own has a folder that is not lib/<name>"
+# Its block would be printed twice.
+broken '.mkvtoolnix.own_libraries[1].name = "made-own"' "two entries are named made-own"
 
 # A manifest that jq cannot read, and a usage error.
 printf '{' > "$work/not-json"
@@ -530,7 +532,8 @@ These are the licence texts of the libraries inside mkvmerge.exe 9.9, the offici
 MKVToolNix, which lazymkv ships unchanged. The sources of those libraries are in
 $top.tar, a file of the same release; those of the libraries in MKVToolNix's own source are
 in mkvtoolnix-9.9.tar.xz, another file of it. The program also holds parts of GCC's runtime libraries, whose notice
-is gcc-runtime-copyright.txt.
+is gcc-runtime-copyright.txt. The holders of the copyright in the libraries under the GPL and the LGPL are named in
+their sources.
 EOF
   block "made-a 1.0" MIT "$a_file"
   text LICENSE "$a_tree/LICENSE"

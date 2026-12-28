@@ -36,7 +36,8 @@
 #     one top folder of the library's archive, for own_libraries of MKVToolNix's source, whose folders directly under
 #     lib/ must be exactly the folder values. A download whose hash is not the manifest's, a text that is not there, is
 #     empty or is not UTF-8 (the 8-bit Unicode Transformation Format) and a folder that differs are printed on stderr
-#     with exit status 1, and then <out> holds no file.
+#     with exit status 1, and then <out> holds no file. A bundle that is interrupted leaves a hidden folder
+#     .bundle.<six letters> in <out>, which the next run refuses as not empty.
 #
 # MANIFEST names the manifest (default packaging/tools.json). A broken manifest, a missing file and a wrong call are
 # exit 2, with what is wrong. Every jq output goes through tr -d '\r', since jq on Windows ends its lines with CRLF.
@@ -172,6 +173,8 @@ check_manifest() {
             "mxe-\(.recipes.commit[0:9]).tar"]
             | group_by(.)[] | select(length > 1) | "two files are named \(.[0])"),
           ([.library_sources[].name, .not_inside[].name]
+            | group_by(.)[] | select(length > 1) | "two entries are named \(.[0])"),
+          ([.own_libraries[].name]
             | group_by(.)[] | select(length > 1) | "two entries are named \(.[0])")
       end;
     first(problems) // "ok"')"
@@ -593,7 +596,8 @@ These are the licence texts of the libraries inside mkvmerge.exe $version, the o
 MKVToolNix, which lazymkv ships unchanged. The sources of those libraries are in
 mkvmerge-$version-library-sources.tar, a file of the same release; those of the libraries in MKVToolNix's own source are
 in mkvtoolnix-$version.tar.xz, another file of it. The program also holds parts of GCC's runtime libraries, whose notice
-is gcc-runtime-copyright.txt.
+is gcc-runtime-copyright.txt. The holders of the copyright in the libraries under the GPL and the LGPL are named in
+their sources.
 EOF
   while IFS=$'\t' read -r name its_version _ file _ _; do
     # The $ names are jq's.
