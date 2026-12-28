@@ -92,9 +92,10 @@ type ArmedRename = Arc<dyn Fn(&Path, &Path) -> Option<io::Result<()>> + Send + S
 const POLL: Duration = Duration::from_millis(20);
 /// How often a hanging scripted step looks at its cancel token.
 const HANG_POLL: Duration = Duration::from_millis(5);
-/// `wait`'s cap, times `ci_factor`.
+/// How long `wait` goes on while nothing it watches changes, times `ci_factor`, and the cap of the harness's other
+/// short waits.
 const WAIT_CAP: Duration = Duration::from_secs(10);
-/// `run_until`'s cap, times `ci_factor`.
+/// `run_until`'s cap and `wait`'s longest time, times `ci_factor`.
 const RUN_UNTIL_CAP: Duration = Duration::from_secs(60);
 /// How long `settle` needs everything unchanged.
 const QUIET: Duration = Duration::from_millis(300);
@@ -1161,17 +1162,15 @@ impl Harness {
         &self.steps
     }
 
-    /// Polls every 20 ms until `done` holds; panics naming `what` after 10 s, 40 s under CI (`ci_factor`). Def: T22.
-    /// Use: T22 to T29.
+    /// Polls every 20 ms until `done` holds; panics naming `what` once nothing `settle` watches has changed for 10 s,
+    /// 40 s under CI (`ci_factor`), and after 60 s, 240 s under CI, in any case. The short cap is not one for the
+    /// whole wait: a TV job makes some 50 to 90 tool runs one after another, which at the second a tool can take to
+    /// start on a Windows CI runner is more than 40 s for a healthy job. Def: T22. Use: T22 to T29.
     pub fn wait(&self, what: &str, done: impl Fn(&Harness) -> bool) {
         self.deliver();
-        let cap = WAIT_CAP * ci_factor();
-        let deadline = Instant::now() + cap;
-        while !done(self) {
-            if Instant::now() >= deadline {
-                panic!("waited {cap:?} for {what}");
-            }
-            thread::sleep(POLL);
+        let (quiet, most) = (WAIT_CAP * ci_factor(), RUN_UNTIL_CAP * ci_factor());
+        if let Err(waited) = waited_for(quiet, most, || thread::sleep(POLL), || self.quiet_marks(), || done(self)) {
+            panic!("waited {waited} for {what}");
         }
     }
 
@@ -2086,6 +2085,36 @@ impl ProcessGuard for TestGuard {
     }
 }
 
+/// `Harness::wait`'s rule: Ok once `found` holds, Err with how long it waited once `marks` stayed the same for `quiet`,
+/// or once `most` has passed in all. Both are counted in looks, one per `POLL`, as in `looked_for`.
+fn waited_for<M: PartialEq>(
+    quiet: Duration,
+    most: Duration,
+    pause: impl Fn(),
+    marks: impl Fn() -> M,
+    found: impl Fn() -> bool,
+) -> Result<(), String> {
+    let looks = |time: Duration| time.as_millis() / POLL.as_millis();
+    let (mut last, mut unchanged) = (marks(), 0);
+    for _ in 0..looks(most) {
+        if found() {
+            return Ok(());
+        }
+        if unchanged >= looks(quiet) {
+            return Err(format!("{quiet:?} without progress"));
+        }
+        pause();
+        let now = marks();
+        unchanged = if now == last { unchanged + 1 } else { 0 };
+        last = now;
+    }
+    if found() {
+        Ok(())
+    } else {
+        Err(format!("{most:?}"))
+    }
+}
+
 /// Whether `found` came true in the looks that fit in `cap` at one per `POLL`, with `pause` between two looks. It
 /// counts the looks and reads no clock: a runner that stands still, even for longer than `cap`, costs one look.
 fn looked_for(cap: Duration, pause: impl Fn(), found: impl Fn() -> bool) -> bool {
@@ -2304,10 +2333,37 @@ fn merge_settings(defaults: &mut Value, given: Value) {
 
 #[cfg(test)]
 mod tests {
-    use super::{answered, looked_for, lookup_urls_by_kind, LookupUrls, WaitedUrls, POLL};
+    use super::{answered, looked_for, lookup_urls_by_kind, waited_for, LookupUrls, WaitedUrls, POLL};
     use lazymkv_core::testsupport::Scratch;
     use std::cell::Cell;
     use std::collections::{BTreeMap, BTreeSet};
+
+    /// A slow job can need longer than `wait`'s short cap in all, as a TV job did on Windows CI on 2026-12-27. The wait
+    /// goes on for as long as the job's files change.
+    #[test]
+    fn a_wait_goes_on_while_the_job_makes_progress() {
+        let looks = Cell::new(0);
+        let found = || {
+            looks.set(looks.get() + 1);
+            looks.get() == 30
+        };
+        let ended = waited_for(POLL * 5, POLL * 100, || (), || looks.get() / 4, found);
+        assert_eq!((ended, looks.get()), (Ok(()), 30));
+    }
+
+    #[test]
+    fn a_wait_ends_without_progress_and_at_its_longest_time() {
+        let looks = Cell::new(0);
+        let never = || {
+            looks.set(looks.get() + 1);
+            false
+        };
+        // The files change up to the third look only, and then at every look.
+        let ended = waited_for(POLL * 5, POLL * 100, || (), || looks.get().min(3), never);
+        assert_eq!((ended, looks.replace(0)), (Err("100ms without progress".to_string()), 9));
+        let ended = waited_for(POLL * 5, POLL * 100, || (), || looks.get(), never);
+        assert_eq!((ended, looks.get()), (Err("2s".to_string()), 101));
+    }
 
     /// A runner that stands still for longer than a scan's whole wait for its lookups takes one look of it, not all, so
     /// lookups that go on after the pause are still waited for. Without them the disc is planned as unmapped, and a rip
