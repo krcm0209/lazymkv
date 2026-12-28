@@ -199,7 +199,7 @@ mod tests {
         static LEFT: Cell<u32> = const { Cell::new(0) };
         /// How far from the left of the window the mouse is by the last move that `like_gpui` was told of.
         static TOLD: Cell<i32> = const { Cell::new(0) };
-        /// How often `like_gpui` was asked for the part at a place.
+        /// How often `like_gpui` was asked for the part at a place, without the questions of other threads.
         static ASKED: Cell<u32> = const { Cell::new(0) };
     }
 
@@ -213,7 +213,10 @@ mod tests {
     unsafe extern "system" fn like_gpui(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match message {
             WM_NCHITTEST => {
-                ASKED.set(ASKED.get() + 1);
+                // SAFETY: as in `move_to_tell`.
+                if unsafe { InSendMessageEx(null()) } == ISMEX_NOSEND {
+                    ASKED.set(ASKED.get() + 1);
+                }
                 let (x, y) = place_in(lparam);
                 let mut asked = POINT { x, y };
                 // SAFETY: `asked` outlives the call, which reads and writes one POINT. The other calls read a number.
