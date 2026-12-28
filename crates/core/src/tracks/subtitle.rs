@@ -45,6 +45,9 @@ pub struct SubtitleFacts<'a> {
     /// The remembered overrides of this title (spec 5): the `RememberedTitle.subtitles` of the remembered title
     /// `remembered::matched_titles` matched to this scan title.
     pub remembered: Option<&'a [SubtitleOverrideEntry]>,
+    /// Whether the file with those overrides settles the title's subtitles (`Remembered::settles_subtitles`, KP3-E23):
+    /// as long as `reviewed` has no answer, `decide_subtitles` asks nothing about them.
+    pub settled: bool,
     /// The owner's Override tracks for this title (spec 11), by scan stream; they win over remembered ones. Task 13 passes
     /// `overrides.subtitles_of(title.number)` (that title's entries of `Overrides.subtitles`, by stream).
     pub reviewed: Option<&'a BTreeMap<u32, SubtitleOverride>>,
@@ -1184,8 +1187,10 @@ mod roles {
     /// overrides come last, for a track in any language (`by_override`). A doubt of 8.7 raises subtitle_ambiguous only
     /// when the answers keep some of the kinds in doubt and leave out others (`treated_alike`), and not when the
     /// overrides settle it (KP3-E14): when at least one of its tracks has one and no kept or unmeasured track of it is
-    /// without. The same said of the dialogue group settles a doubt about tracks of it that are all left out. The case
-    /// follows the doubts that are left.
+    /// without. The same said of the dialogue group settles a doubt about tracks of it that are all left out. Without
+    /// an answer of this job, a remembered file made under the same answers settles every doubt, and the confidence is
+    /// the remembered one, also with a track that has no override (`facts.settled`, KP3-E23). The case follows the
+    /// doubts that are left.
     /// `Answers::before_choices` always raises it, and changes nothing of the above. The case and the confidence speak
     /// of the judged tracks alone. The settings hold the limits of the timing.
     pub fn decide_subtitles(
@@ -1559,9 +1564,12 @@ mod roles {
         // the confidence is 1.00 and the review they answer is settled (8.8). In the rules from before the choices the
         // case stays the rule's all the same. For chosen answers it follows the doubts that are left, below. A stream
         // MakeMKV removed (facts.removed) is not in the file, and the owner's Override tracks choose among the file's
-        // tracks, so coverage never waits for it.
+        // tracks, so coverage never waits for it. A file that settles the title covers it too (KP3-E23). But an answer
+        // of this job can bring back a track that has no entry in the file, so then the doubts are judged below.
         let in_file: Vec<u32> = judged.iter().copied().filter(|stream| !facts.removed.contains(stream)).collect();
-        let covered = !in_file.is_empty() && in_file.iter().all(|stream| overrides.contains_key(stream));
+        let settled = facts.settled && facts.reviewed.is_none_or(BTreeMap::is_empty);
+        let covered =
+            !in_file.is_empty() && (settled || in_file.iter().all(|stream| overrides.contains_key(stream)));
         let remembered_by = marks_of(title, facts, answers, overrides);
         let mut called_commentary = Vec::new();
         for (&stream, (action, by)) in overrides {
@@ -1586,10 +1594,11 @@ mod roles {
         }
 
         // A doubt is asked about when some answer to it changes what is kept (the what-to-keep design, part 9.3), and
-        // when the overrides do not settle it. A track that the answers leave out for its kind has no override in the
-        // next rip (KP2-E16), so it keeps no doubt open (KP3-E14). A doubt about such tracks alone, as the text can
-        // cast one, is settled with their dialogue group. A track that nobody measured could hold subtitles that would
-        // be lost, so only its own override settles it. The rules from before the choices always ask.
+        // when neither the file nor the overrides settle it. A track that the answers leave out for its kind has no
+        // override in the next rip (KP2-E16), so it keeps no doubt open (KP3-E14). A doubt about such tracks alone, as
+        // the text can cast one, is settled with their dialogue group. A track that nobody measured could hold
+        // subtitles that would be lost, so of the overrides only its own settles it. The rules from before the choices
+        // always ask.
         let has_override = |stream: &u32| overrides.contains_key(stream);
         let is_kept = |stream: &u32| kept.iter().any(|kept_track| kept_track.stream == *stream);
         let is_open = |stream: &u32| !has_override(stream) && (is_kept(stream) || is_unmeasured(stream));
@@ -1599,7 +1608,7 @@ mod roles {
         let is_settled =
             |streams: &[u32]| decided_on(streams) || (left_out_of_group(streams) && decided_on(&group));
         doubts.retain(|(kinds, streams)| {
-            answers.before_choices || !(treated_alike(kinds, answers) || is_settled(streams))
+            answers.before_choices || !(settled || treated_alike(kinds, answers) || is_settled(streams))
         });
         let asked = !doubts.is_empty();
 

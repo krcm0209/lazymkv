@@ -4124,12 +4124,15 @@ mod tests {
         use std::borrow::Cow;
 
         use crate::keep::Key;
+        use crate::lookup::discdb::DiscDbTitle;
         use crate::subtitle::text;
 
         const GER_AC3_6CH: &[(u32, &str)] =
             &[(1, "Audio"), (3, "deu"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "640 Kb/s"), (14, "6")];
         const ENG_STEREO: &[(u32, &str)] =
             &[(1, "Audio"), (3, "eng"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "192 Kb/s"), (14, "2")];
+        const ENG_CC: &[(u32, &str)] =
+            &[(1, "Subtitles"), (3, "eng"), (5, "S_CC608/DVD"), (6, "CC"), (7, "Closed Captions")];
 
         /// `ENG_STEREO` with these flags.
         fn flagged(flags: &'static str) -> Vec<(u32, &'static str)> {
@@ -4155,20 +4158,37 @@ mod tests {
             md5: BTreeMap<u32, String>,
             /// What the text rule reads its subtitle streams as; empty when no text was read.
             text: BTreeMap<u32, text::Decision>,
+            /// TheDiscDB's record of it.
+            discdb: Option<DiscDbTitle>,
         }
 
         impl Movie {
             /// The movie with these streams after the picture (stream 0), and a TMDb original language.
             fn of(original: &str, streams: &[&[(u32, &str)]]) -> Movie {
-                let picture = std::iter::once(HD_VIDEO).chain(streams.iter().copied());
-                let streams: Vec<(u32, &[(u32, &str)])> = (0..).zip(picture).collect();
                 let title: &[(u32, &str)] =
                     &[(8, "24"), (9, "1:58:42"), (11, "40000000000"), (16, "00800.mpls"), (26, "1,2,3")];
-                let text = scan_text(&[(1, "Blu-ray disc")], &[(0, title, &streams)]);
+                Movie::on("Blu-ray disc", title, original, &[&[HD_VIDEO], streams].concat())
+            }
+
+            /// An English movie on a DVD with an English subtitle track (stream 2) and closed captions of the same
+            /// dialogue (stream 3).
+            fn with_closed_captions() -> Movie {
+                let title: &[(u32, &str)] =
+                    &[(8, "20"), (9, "1:38:12"), (11, "6000000000"), (24, "01"), (26, "1")];
+                let mut movie = Movie::on("DVD disc", title, "en", &[DVD_VIDEO, ENG_AC3_6CH, ENG_VOBSUB, ENG_CC]);
+                movie.events = BTreeMap::from([(2, dialogue()), (3, dialogue())]);
+                movie
+            }
+
+            /// The movie on a disc of this type, its title with these attributes and streams.
+            fn on(disc_type: &str, title: &[(u32, &str)], original: &str, streams: &[&[(u32, &str)]]) -> Movie {
+                let streams: Vec<(u32, &[(u32, &str)])> = (0..).zip(streams.iter().copied()).collect();
+                let text = scan_text(&[(1, disc_type)], &[(0, title, &streams)]);
                 let disc = disc(&parse(&text)).unwrap();
                 let mut plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
                 plan.wanted = wanted_languages(Some(original));
-                Movie { disc, plan, events: BTreeMap::new(), md5: BTreeMap::new(), text: BTreeMap::new() }
+                let (events, md5, text) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+                Movie { disc, plan, events, md5, text, discdb: None }
             }
 
             /// An English movie with this many English subtitle tracks from stream 2 on, which all hold one dialogue
@@ -4177,8 +4197,7 @@ mod tests {
                 let mut streams = vec![ENG_PGS; tracks + 1];
                 streams[0] = ENG_AC3_6CH;
                 let mut movie = Movie::of("en", &streams);
-                let dialogue: Vec<f64> = (0..1000).map(|line| 10.0 + 6.0 * f64::from(line)).collect();
-                movie.events = (2..).take(tracks).map(|stream| (stream, dialogue.clone())).collect();
+                movie.events = (2..).take(tracks).map(|stream| (stream, dialogue())).collect();
                 movie
             }
 
@@ -4196,6 +4215,7 @@ mod tests {
                 let now = settings.answers().unwrap();
                 let earlier = earlier.map(|earlier| earlier.under(&now, &self.disc, &self.plan.wanted));
                 let matched = earlier.as_deref().map(|earlier| matched_titles(earlier, &self.disc)).unwrap_or_default();
+                let settles = |earlier: &Remembered| earlier.settles_subtitles(&now, &self.disc, 0);
                 let original_language = self.plan.wanted.original_two_letter.clone();
                 let record = TmdbRecord { original_language, ..film_record(12345, "Film", 2010, None) };
                 let library = LibraryFacts::default();
@@ -4203,8 +4223,10 @@ mod tests {
                 input.audio.remembered = matched.get(&0).map(|title| title.audio.as_slice());
                 input.audio.md5 = self.md5.clone();
                 input.subtitles.remembered = matched.get(&0).map(|title| title.subtitles.as_slice());
+                input.subtitles.settled = earlier.as_deref().is_some_and(settles);
                 input.subtitles.events = self.events.clone();
                 input.subtitles.text = Some(&self.text).filter(|text| !text.is_empty());
+                input.subtitles.discdb = self.discdb.as_ref();
                 input.overrides = Some(answers);
                 decide(&input).unwrap()
             }
@@ -4225,6 +4247,11 @@ mod tests {
             fn read<'a>(&self, file: &'a Remembered, keep: &Keep) -> Cow<'a, Remembered> {
                 file.under(&keep.answers().unwrap(), &self.disc, &self.plan.wanted)
             }
+        }
+
+        /// The times of the 1000 lines of a movie.
+        fn dialogue() -> Vec<f64> {
+            (0..1000).map(|line| 10.0 + 6.0 * f64::from(line)).collect()
         }
 
         /// What `remember` reads for a job under `keep` whose reviews asked about and named these IDs.
@@ -4281,6 +4308,7 @@ mod tests {
 
         const USER: Option<By> = Some(By::User);
         const RULES: Option<By> = Some(By::Rules);
+        const AMBIGUOUS: &[ReviewReason] = &[ReviewReason::SubtitleAmbiguous];
 
         #[test]
         fn a_file_says_who_decided_each_entry() {
@@ -4627,6 +4655,97 @@ mod tests {
                 let next = movie.decided(now, Some(&file), &nothing);
                 assert_eq!((kept_subtitle_streams(&next), next.reviews), (vec![2], vec![]));
             }
+        }
+
+        /// `movie` is held for its subtitles alone under `keep`, keeps these and is approved as it stands. The next two
+        /// rips under the same answers are not held, the second one after an approval about something else. The file
+        /// of the first job.
+        fn approved_once(movie: &Movie, keep: &Keep, kept: &[u32]) -> Remembered {
+            let nothing = Overrides::default();
+            let first = movie.decided(keep, None, &nothing);
+            assert_eq!((kept_subtitle_streams(&first).as_slice(), &first.reviews[..]), (kept, AMBIGUOUS));
+            let asked = first.subtitles.in_doubt.iter().map(|stream| format!("{} sub {stream}", first.title_key));
+            let approved = Made { asked: asked.collect(), ..made(keep, &[], &[]) };
+            let file = movie.stored(&first, &nothing, &approved);
+            let mut latest = file.clone();
+            for rip in [2, 3] {
+                let next = movie.decided(keep, Some(&latest), &nothing);
+                assert!(next.reviews.is_empty(), "rip {rip}: {:?}", next.reviews);
+                assert_eq!(kept_subtitle_streams(&next), kept, "rip {rip}");
+                assert_eq!((next.subtitles.confidence, next.subtitles.in_doubt.len()), (1.0, 0), "rip {rip}");
+                let approved = Made { earlier: Some(&latest), ..made(keep, &[], &[]) };
+                latest = movie.stored(&next, &nothing, &approved);
+            }
+            file
+        }
+
+        /// KP3-E23: the closed captions are kept and are no track of the dialogue group, so no entry of the file is
+        /// about the doubt that the text casts on the other track.
+        #[test]
+        fn closed_captions_are_asked_about_once() {
+            let movie = Movie::with_closed_captions().read_as(text::Role::Sdh);
+            let keep = group(&[(Key::SubtitlesForDeaf, "for_deaf")]);
+            let file = approved_once(&movie, &keep, &[3]);
+            // Another answer about subtitles: the doubt is judged again, and the track in doubt is a kept one now.
+            let ordinary = group(&[(Key::SubtitlesForDeaf, "ordinary")]);
+            let changed = movie.decided(&ordinary, Some(&file), &Overrides::default());
+            assert_eq!((kept_subtitle_streams(&changed), &changed.reviews[..]), (vec![2], AMBIGUOUS));
+            assert_eq!(changed.subtitles.in_doubt, [2]);
+            // The closed captions turn out to be a commentary. The other track comes back, whichever kind it is.
+            let correction = subtitle(3, SubtitleOverride::Commentary);
+            let corrected = movie.decided(&keep, Some(&file), &correction);
+            assert_eq!((kept_subtitle_streams(&corrected), corrected.reviews), (vec![2], vec![]));
+            // The rules from before the choices ask as they did.
+            assert!(file.settles_subtitles(&keep.answers().unwrap(), &movie.disc, 0));
+            let before = Answers::before_choices(&Settings::default());
+            assert!(!file.settles_subtitles(&before, &movie.disc, 0));
+        }
+
+        /// KP3-E23: TheDiscDB describes stream 2 as the track for the deaf, and the text reads it as an ordinary one.
+        /// Stream 3 is in between by its timing, so it is kept and is no track of the dialogue group.
+        #[test]
+        fn a_described_track_is_asked_about_once() {
+            let mut movie = Movie::of("en", &[ENG_AC3_6CH, ENG_PGS, ENG_PGS]);
+            let other = (0..600).map(|line| 3012.5 + 6.0 * f64::from(line));
+            let in_between = dialogue().into_iter().take(500).chain(other).collect();
+            movie.events = BTreeMap::from([(2, dialogue()), (3, in_between)]);
+            let pgs = |index: u32, description: Option<&str>| {
+                json!({"index": index, "type": "Subtitles", "name": "HDMV PGS Subtitles", "language_code": "eng",
+                       "language": "English", "description": description})
+            };
+            let tracks = json!([
+                {"index": 0, "type": "Video", "name": "Mpeg4 AVC High@L4.1"},
+                {"index": 1, "type": "Audio", "name": "Dolby Digital", "audio_type": "Surround 5.1",
+                 "language_code": "eng", "language": "English"},
+                pgs(2, Some("English SDH")),
+                pgs(3, None)
+            ]);
+            movie.discdb = Some(serde_json::from_value(json!({"index": 0, "tracks": tracks})).unwrap());
+            let movie = movie.read_as(text::Role::Regular);
+            let keep = group(&[(Key::SubtitlesForDeaf, "ordinary")]);
+            let file = approved_once(&movie, &keep, &[3]);
+            let for_deaf = group(&[(Key::SubtitlesForDeaf, "for_deaf")]);
+            let changed = movie.decided(&for_deaf, Some(&file), &Overrides::default());
+            assert_eq!((kept_subtitle_streams(&changed), &changed.reviews[..]), (vec![3, 2], AMBIGUOUS));
+            assert_eq!(changed.subtitles.in_doubt, [2]);
+            // Stream 3 turns out to be a commentary. The other track comes back with its doubt.
+            let correction = subtitle(3, SubtitleOverride::Commentary);
+            let corrected = movie.decided(&keep, Some(&file), &correction);
+            assert_eq!((kept_subtitle_streams(&corrected), &corrected.reviews[..]), (vec![2], AMBIGUOUS));
+            assert_eq!(corrected.subtitles.in_doubt, [2]);
+        }
+
+        /// A title that the job of the file did not want has no entry in it, and nobody approved its tracks.
+        #[test]
+        fn a_title_that_was_not_filed_is_asked_about() {
+            let movie = Movie::of_equal_subtitles(2);
+            let (keep, nothing) = (group(&[(Key::SubtitlesForDeaf, "ordinary")]), Overrides::default());
+            let mut file = approved_once(&movie, &keep, &[2]);
+            let title = &mut file.titles[0];
+            title.role = TitleRole::Ignored;
+            (title.audio, title.subtitles) = (Vec::new(), Vec::new());
+            let wanted_now = movie.decided(&keep, Some(&file), &nothing);
+            assert_eq!((&wanted_now.reviews[..], wanted_now.subtitles.in_doubt), (AMBIGUOUS, vec![2]));
         }
 
         #[test]

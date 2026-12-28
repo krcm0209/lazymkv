@@ -26,13 +26,22 @@ pub(crate) struct Reviewed {
     pub time_unix: u64,
     pub action: String,
     pub reasons: Vec<ReviewReason>,
-    /// The IDs of the items that the reasons were about (`review_doc::asked_items`), sorted; empty for a re-filing.
+    /// The IDs of the items that the reasons were about (`review_doc::asked_items`), sorted; empty for a re-filing, and
+    /// for a question that names no item (`ask_about_tracks`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asked: Vec<String>,
     /// Every item ID that the user gave a word for, with the word, also when the word is what stands
     /// (`review_doc::Answers.named`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub named: BTreeMap<String, String>,
+}
+
+/// Whether one of these reasons is a question about a title's tracks. An approval answers it also when it names no
+/// track, so that `asked` is empty: for a job whose own settings have the answers on what to keep, that review is
+/// recorded and remembered like one with an item in doubt (the what-to-keep design, plan 3, KP3-R9).
+pub(crate) fn ask_about_tracks(reasons: &[ReviewReason]) -> bool {
+    let about_tracks = [ReviewReason::SubtitleAmbiguous, ReviewReason::CommentaryDetected];
+    reasons.iter().any(|reason| about_tracks.contains(reason))
 }
 
 /// `review.json` (phase 3 design, part 6.4): `REVIEW_FORMAT`, the merged answers of every review, and the reviews in

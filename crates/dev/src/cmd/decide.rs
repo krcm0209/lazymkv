@@ -963,9 +963,10 @@ struct ContentVerdicts {
 /// remembered title matched to the label's title, re-keyed to the narrowed title (`remembered_overrides`; spec 5, F10,
 /// the PR #6 review's V14); without one, or with no matched title, the facts carry none, as before; a matched title
 /// remembered for another list of streams gives none either and sets `DecisionInputs.remembered_differs`, which holds
-/// the title (the remembered-stream-list design). `decision::decide`
-/// then gives the FileDecision, and `decision::same_path_reviews` runs over the job's decisions as phase 2's engine
-/// runs it (decide holds one title, so it adds nothing here). With `--menu`, the roles of the menu section's block
+/// the title (the remembered-stream-list design). `SubtitleFacts.settled` says whether the file settles the title's
+/// subtitles (`Remembered::settles_subtitles`). `decision::decide` then gives the FileDecision, and
+/// `decision::same_path_reviews` runs over the job's decisions as phase 2's engine runs it (decide holds one title, so
+/// it adds nothing here). With `--menu`, the roles of the menu section's block
 /// (`title_menu`) that the block confirms when it acts give `AudioFacts.menu` and `FactsSummary.menu_streams` (design
 /// 5.4a, MR-5, MR-8); without a map, or where the block does not act or is skipped, both are empty and the decision
 /// is the one without a map. Err with the sentence of an input that could not be read, or decide's.
@@ -983,6 +984,7 @@ fn decision_section(inputs: &DecideInputs, plan: &PlanDoc, doc: &DecideDoc) -> R
     let remembered = inputs.remembered.as_ref().map(|found| found.under(&now, &typed, &plan.plan.wanted));
     let (remembered_audio, remembered_subtitles, remembered_differs) =
         remembered_overrides(remembered.as_deref(), &typed, scanned, &title);
+    let settled = remembered.as_deref().is_some_and(|found| found.settles_subtitles(&now, &typed, number));
     // MSG:4047's removals as decide's own reconcile section counted them (6.2 step 7): not computed a second time.
     let removed: BTreeSet<u32> = doc.reconcile.dropped.iter().map(|row| row.stream).collect();
     let md5 = md5_by_stream(inputs.file.level_md5.as_ref().map_err(Clone::clone)?, &report);
@@ -1065,6 +1067,7 @@ fn decision_section(inputs: &DecideInputs, plan: &PlanDoc, doc: &DecideDoc) -> R
             discdb,
             text: (!text.is_empty()).then_some(&text),
             remembered: remembered_subtitles.as_deref(),
+            settled,
             reviewed: None,
             unread,
         },
@@ -3617,6 +3620,36 @@ SINFO:0,4,6,0,"PGS"
         let next = serde_json::to_value(&results_of(&doc.decision).decision).unwrap();
         assert_eq!(next["audio"]["remembered_by"], json!([[1, "rules"], [2, "user"]]));
         assert_eq!(next["subtitles"]["remembered_by"], json!([[3, "rules"], [4, "rules"]]));
+    }
+
+    /// KP3-E23: a file made under the job's own answers settles the subtitles of its title, also a track that has no
+    /// entry in it. Under other answers it does not.
+    #[test]
+    fn a_file_read_whole_settles_the_subtitles_of_its_title() {
+        let tmp = Scratch::new("remembered-whole");
+        let root = tmp.0.clone();
+        disc_german(&root);
+        let typed = disc::disc(&parse(&fs::read_to_string(root.join("recs/german/scan.txt")).unwrap())).unwrap();
+        let sound = [(1, AudioOverride::Keep { order: Some(0), default: false })];
+        let mut file = remembered_for(&typed.title(0).unwrap().streams, &sound, &[]);
+        file.keep = Some(todays_answers());
+        write(&root.join("remembered.json"), serde_json::to_string(&file).unwrap());
+        let ctx = Ctx::for_test(&root);
+        let rec = resolve_recording(&ctx, None, "recs/german").unwrap();
+        let options = PlanOptions {
+            settings: Some("settings.json".into()),
+            remembered: Some("remembered.json".into()),
+            ..PlanOptions::default()
+        };
+        for (commentaries, confidence) in [("leave_out", 1.0), ("keep", 0.9)] {
+            let mut keep = todays_answers();
+            keep.set(Key::Commentaries, Some(commentaries)).unwrap();
+            write(&root.join("settings.json"), json!({"keep": keep}).to_string());
+            let doc = decide_doc(&read_decide_inputs(&ctx, &rec, "all-tracks", None, None, &options).unwrap());
+            let subtitles = &results_of(&doc.decision).decision.subtitles;
+            assert_eq!(subtitles.kept.iter().map(|track| track.stream).collect::<Vec<u32>>(), [3], "{commentaries}");
+            assert_eq!(subtitles.confidence, confidence, "{commentaries}");
+        }
     }
 
     /// Whether any track of `decision` was decided by a remembered answer.

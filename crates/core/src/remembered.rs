@@ -484,6 +484,20 @@ impl Remembered {
         Cow::Owned(own)
     }
 
+    /// Whether the file settles the subtitles of scan title `title` for a job under `now` that has no answer of its own
+    /// about them (`SubtitleFacts.settled`; the what-to-keep design, plan 3, KP3-E23). It does when it is read whole
+    /// and has track answers that apply to the title (`track_answers`): the user approved the job that wrote it, and a
+    /// track without an entry was left out by the same marks under the same answers. A title without any track answer
+    /// was not filed by that job, so nobody approved its tracks. False for a job from before the choices, whose files
+    /// have an entry for every track.
+    pub fn settles_subtitles(&self, now: &Answers, disc: &Disc, title: u32) -> bool {
+        let applies = match track_answers(self, disc, title) {
+            TrackAnswers::Given(found) => !(found.audio.is_empty() && found.subtitles.is_empty()),
+            TrackAnswers::Unmatched | TrackAnswers::Differ => false,
+        };
+        applies && !now.before_choices && self.is_whole(now)
+    }
+
     /// Whether a job under `now` takes the file's list of titles: true for a file that is whole and for a list by
     /// `User`, false for one by `Rules`. For a list without a mark: false when `cuts` is not `Every` and two or more of
     /// its titles are the feature or a cut, since the rules may have kept them all (KP3-R11). A file with a group can

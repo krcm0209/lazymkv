@@ -15,7 +15,7 @@ use lazymkv_core::remembered::{
     overrides_from_value, Overrides, SubtitleOverride, SubtitleTrackOverride, TitleOverrideEntry, TitleRole,
 };
 use lazymkv_core::review::ReviewReason;
-use lazymkv_core::review_doc::{answers_of, HeldAs, ItemKind, LabelKind, ReviewDoc, ReviewLabel};
+use lazymkv_core::review_doc::{answers_of, asked_items, HeldAs, ItemKind, LabelKind, ReviewDoc, ReviewLabel};
 use lazymkv_engine::testkit::{ci_factor, Harness};
 use lazymkv_platform::Reach;
 use serde_json::{json, Value};
@@ -280,6 +280,58 @@ fn a_question_approved_as_it_stands_is_not_asked_at_the_next_rip() {
     };
     assert_eq!(kept(&after), kept(&before));
     assert!(after.subtitles.kept.iter().all(|track| track.decided_by == "remembered"), "{:?}", after.subtitles);
+}
+
+/// KP3-R9 for a question that names no track: neither subtitle track has a line, so none is kept and nothing on the
+/// sheet is in doubt. An approval with nothing in it is recorded all the same, and the disc's remembered file is
+/// written, so the next rip is held for the first job's file alone. A job from before the questions on what to keep
+/// writes no such file, also when a label puts its review into review.json.
+#[test]
+fn a_question_that_names_no_track_is_not_asked_at_the_next_rip() {
+    for of_the_group in [true, false] {
+        let h = harness();
+        let no_line = r#"{"packets": [{"pts_time": "3.000000", "duration_time": "0.000000", "size": "30"}]}"#;
+        for packets in ["packets-s0.json", "packets-s1.json"] {
+            fs::write(h.tools().join(packets), no_line).unwrap();
+        }
+        let fingerprint = h.fingerprint("movie-direct");
+        let [first, second] = [1, 2].map(|n| format!("{}-{n}", fingerprint.to_ascii_lowercase()));
+        let decided = |id: &str| h.record(id).titles[0].decision.clone().unwrap();
+        h.insert("tok0", "movie-direct");
+        h.wait("the job is held", |h| h.state_of(&first) == "NeedsReview");
+        assert_eq!(decided(&first).reviews, [ReviewReason::SubtitleAmbiguous]);
+        let mut approval = json!({"job": first, "action": "approve"});
+        if !of_the_group {
+            let path = h.job_dir(&first).join("settings.json");
+            let mut own: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert!(own.as_object_mut().unwrap().remove("keep").is_some());
+            fs::write(&path, own.to_string()).unwrap();
+            h.restart();
+            approval["labels"] = json!([{"title": 0, "stream": 1, "kind": "audio", "label": "commentary"}]);
+        }
+        let mut c = client(&h);
+        let doc = document(&mut c, &first);
+        assert!(asked_items(&doc).is_empty(), "{doc:?}");
+        c.ok("review_action", approval);
+        filed(&h, &first);
+        assert!(decided(&first).subtitles.kept.is_empty());
+        let review = fs::read_to_string(h.job_dir(&first).join("review.json")).expect("review.json is written");
+        let review: Value = serde_json::from_str(&review).unwrap();
+        assert_eq!(review["reviews"][0]["reasons"], json!(["subtitle_ambiguous"]), "{review}");
+        assert_eq!((review["reviews"][0].get("asked"), review["reviews"][0].get("named")), (None, None), "{review}");
+        let remembered = h.data().join("remembered").join(format!("{fingerprint}.json"));
+        assert_eq!(remembered.is_file(), of_the_group, "{}", job_log(&h, &first));
+        if of_the_group {
+            let remembered: Value = serde_json::from_str(&fs::read_to_string(remembered).unwrap()).unwrap();
+            let entries = remembered["titles"][0]["subtitles"].as_array().unwrap();
+            assert!(entries.iter().all(|entry| entry["by"] == "rules"), "{remembered}");
+            c.ok("rip_again", json!({"job": first}));
+            h.remove("tok0");
+            h.insert("tok0", "movie-direct");
+            h.wait("the second job is held", |h| h.job_ids().contains(&second) && h.state_of(&second) == "NeedsReview");
+            assert_eq!(decided(&second).reviews, [ReviewReason::PathCollision]);
+        }
+    }
 }
 
 /// T35-R28: at most 8 review workers run at a time. With the staging share stalled, eight `review` requests for a filed

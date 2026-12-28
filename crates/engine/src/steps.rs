@@ -78,7 +78,7 @@ use crate::menu_keep::{apply_note, hand_over, keep_for_job, NoteChange};
 use crate::menu_map::{disc_id_of, make_for_job, AgentSeam};
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
 use crate::restart::READ_BACK_LINE;
-use crate::review_store::{self, ReviewFile};
+use crate::review_store::{self, ReviewFile, Reviewed};
 use crate::room::{with_room, RoomDesk};
 use crate::selftest::{below_its_minimum, tool_version, version_args, JudgedTools, MakeMkv, VersionRun};
 use crate::space::{
@@ -3826,11 +3826,15 @@ impl Step<'_> {
     /// scan the plan was made from, the titles' decisions and the job's copy of the remembered file its plan applied
     /// builds it (T33-R12), `Store::write_remembered` replaces the file, never one of a newer format.
     /// No answer writes nothing, unless a review of the job asked something or the user named something in it: what
-    /// was asked and left as it stood is decided too (the what-to-keep design, plan 3, KP3-R9). An Err of either is
+    /// was asked and left as it stood is decided too (the what-to-keep design, plan 3, KP3-R9). For a job with a group
+    /// of answers a question about tracks counts also when it named none (`ask_about_tracks`). An Err of either is
     /// the one job.log line `remember: <error>` and nothing else: the job is filed whether or not the file is written,
     /// and no event or record edit follows from it.
     fn remember_answers(&self, plan: &Plan, review: &ReviewFile) {
-        let decided = review.reviews.iter().any(|each| !each.asked.is_empty() || !each.named.is_empty());
+        let has_group = self.job.settings.keep.is_some();
+        let about_tracks = |each: &Reviewed| has_group && review_store::ask_about_tracks(&each.reasons);
+        let is_decided = |each: &Reviewed| !each.asked.is_empty() || !each.named.is_empty() || about_tracks(each);
+        let decided = review.reviews.iter().any(is_decided);
         if review.overrides.is_empty() && !decided {
             return;
         }

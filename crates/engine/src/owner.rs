@@ -5041,7 +5041,8 @@ impl Owner {
     /// is read only for a job whose own settings have the answers on what to keep. With no answers, no labels (each
     /// absent, null or empty) and nothing named, `check`'s refusal of no answer is given (`left_as_it_stands`: on a
     /// show's sheet with an episode still waiting for a number, sentence 24, T43-R12). Then, when such a job's document
-    /// asked about an item, the approval is Some with what was asked, to be taken and recorded (the what-to-keep
+    /// asked about an item, or a reason is about tracks (`review_store::ask_about_tracks`), the approval is Some with
+    /// what was asked, to be taken and recorded (the what-to-keep
     /// design, plan 3, KP3-R9); otherwise it waits for the slot with `ReviewApproved`, default overrides and the job's
     /// summary's review reasons, no file is written, as in phase 2, and the answer is None. Any other approval is
     /// checked against the job's review document built for the answers' identity and season with the record in hand
@@ -5096,7 +5097,8 @@ impl Owner {
         let (doc, entries) = if answers.is_empty() && labels.is_empty() && named_nothing {
             // `check`'s refusal of no answer: sentence 24 while an episode waits for a number.
             let doc = left_as_it_stands(&self.store, &record, &job_dir, &facts)?;
-            let asked = |doc: &ReviewDoc| recorded && !review_doc::asked_items(doc).is_empty();
+            let about_tracks = review_store::ask_about_tracks(&reasons);
+            let asked = |doc: &ReviewDoc| recorded && (about_tracks || !review_doc::asked_items(doc).is_empty());
             let Some(doc) = doc.filter(asked) else {
                 let approved = Event::ReviewApproved { overrides: Overrides::default(), approved_reasons: reasons };
                 self.wait_for_slot(job_id, approved);
