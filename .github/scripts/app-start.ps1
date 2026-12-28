@@ -4,8 +4,8 @@
 #    `window open`.
 # 2. The second start gets the same arguments. It must end within 5 s with exit code 0, since the first one runs.
 # 3. The first one must still run after 30 s more, in which nobody touches it, and only one window opened so far.
-# 4. Its window is closed as with the X. The program must write `window closed` within 10 s and go on running. It lets
-#    go of the graphics then.
+# 4. Close in the window's own bar is pressed as a screen reader does it. The program must write `window closed` within
+#    10 s and go on running. It lets go of the graphics then.
 # 5. One more start, with code 0 within 5 s, must open the window again within 10 s. So the graphics come back.
 # 6. The bar at the top of the window, which the app draws itself, must do what Windows' own does:
 #    - Minimize, Maximize and Restore work when they are pressed as a screen reader does it.
@@ -15,8 +15,13 @@
 #    - What the mouse rests on is lit after one jump from Help to Close, and after one back. A press on Minimize shows,
 #      and does nothing when the mouse is moved off the button and let go there. This goes by the colors on the screen.
 #    - A click on Maximize makes the window fill the screen, and a double-click on the empty part puts it back.
-#    - Close is in the corner of the window, whether it fills the screen or not, and is not cut off.
-#    - Alt+Space and a right-click on the empty part open the window's menu, and Esc closes it.
+#    - The three buttons answer 2 pixels below the window's edge too, where the mouse changes the window's size beside
+#      them, and a click on Maximize works there.
+#    - Close is in the corner of the window, whether it fills the screen or not, and is not cut off. When the window
+#      fills the screen Close goes to the screen's last pixel, also after the window was told of a new scale. The scale
+#      that it is told is the one it has.
+#    - Alt+Space and a right-click on the empty part open the window's menu, the second one at the mouse, and Esc closes
+#      it.
 #    - A click on Close closes the window, and the program goes on running as in 4.
 # 7. The window is opened again as in 5 and made so small that the button "End this app" is below its edge, and the
 #    button is pressed as a screen reader does it. The program must end within 15 s with exit code 0 and have written
@@ -100,9 +105,15 @@ public static extern void mouse_event(uint what, uint x, uint y, uint data, UInt
 [DllImport("user32.dll")]
 public static extern void keybd_event(byte key, byte scan, uint what, UIntPtr extra);
 [DllImport("user32.dll")]
+public static extern bool GetCursorPos(out Place place);
+[DllImport("user32.dll")]
 public static extern IntPtr WindowFromPoint(Place place);
 [DllImport("user32.dll")]
 public static extern IntPtr GetAncestor(IntPtr window, uint which);
+[DllImport("user32.dll")]
+public static extern uint GetDpiForWindow(IntPtr window);
+[DllImport("user32.dll")]
+public static extern bool GetWindowRect(IntPtr window, out Box box);
 [DllImport("user32.dll")]
 public static extern bool GetClientRect(IntPtr window, out Box box);
 [DllImport("user32.dll")]
@@ -114,6 +125,9 @@ public static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string ki
 [DllImport("user32.dll")]
 public static extern IntPtr SendMessageTimeoutW(
     IntPtr window, uint message, IntPtr first, IntPtr second, uint how, uint limit, out IntPtr answer);
+[DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
+public static extern IntPtr SendMessageWithBox(
+    IntPtr window, uint message, IntPtr first, ref Box second, uint how, uint limit, out IntPtr answer);
 
 // The program's window that is seen at this place of the screen, or the one of another program that covers it.
 public static IntPtr WindowAt(int x, int y) {
@@ -136,15 +150,45 @@ public static int[] InsideOf(IntPtr window) {
     return new int[] { corner.X, corner.Y, corner.X + box.Right, corner.Y + box.Bottom };
 }
 
-// Whether a menu of this process is on the screen. Its windows have a kind of their own.
-public static bool HasMenu(int process) {
+// Tells a window that fills the screen of a new scale (WM_DPICHANGED), which is the one it has. A place for the window
+// goes with the message, for one that does not fill the screen, and that is the place it has too. False when the window
+// does not fill the screen or does not take the message within 2 s.
+public static bool TellScale(IntPtr window) {
+    Box place;
+    IntPtr answer;
+    if (!IsZoomed(window) || !GetWindowRect(window, out place)) { return false; }
+    uint dpi = GetDpiForWindow(window);
+    IntPtr both = (IntPtr)(long)((dpi << 16) | dpi);
+    return SendMessageWithBox(window, 0x2E0, both, ref place, 2, 2000, out answer) != IntPtr.Zero; // SMTO_ABORTIFHUNG
+}
+
+// Where the mouse is.
+public static int[] MousePlace() {
+    Place place;
+    if (!GetCursorPos(out place)) { return new int[2]; }
+    return new int[] { place.X, place.Y };
+}
+
+// The menu of this process that is on the screen, or zero. Its windows have a kind of their own.
+public static IntPtr MenuOf(int process) {
     IntPtr menu = IntPtr.Zero;
     while ((menu = FindWindowExW(IntPtr.Zero, menu, "#32768", null)) != IntPtr.Zero) {
         uint owner;
         GetWindowThreadProcessId(menu, out owner);
-        if (owner == process && IsWindowVisible(menu)) { return true; }
+        if (owner == process && IsWindowVisible(menu)) { return menu; }
     }
-    return false;
+    return IntPtr.Zero;
+}
+
+public static bool HasMenu(int process) {
+    return MenuOf(process) != IntPtr.Zero;
+}
+
+// The edges of that menu: left, top, right and bottom.
+public static int[] MenuEdges(int process) {
+    Box box;
+    if (!GetWindowRect(MenuOf(process), out box)) { return new int[4]; }
+    return new int[] { box.Left, box.Top, box.Right, box.Bottom };
 }
 
 // Whether the keys go to a menu of this window, also while none is on the screen.
@@ -323,12 +367,13 @@ function Get-EmptyPlace($Bar) {
 }
 
 # Moves the mouse to $Place, which is on $Part of the app's window, and waits until the window says $Code of it. The
-# window goes by the last move of the mouse that it heard of, so there is always one more, by a pixel.
+# window goes by the last move of the mouse that it heard of, so there is always one more, by a pixel. It goes to the
+# left, since the screen can end to the right.
 function Move-Mouse([IntPtr]$Handle, [string]$Part, [int[]]$Place, [int]$Code) {
     $last = @{ Beside = 1 }
     Wait-Until "$Code from the window for the mouse on $Part" {
         $last.Beside = 1 - $last.Beside
-        $x, $y = ($Place[0] + $last.Beside), $Place[1]
+        $x, $y = ($Place[0] - $last.Beside), $Place[1]
         if ([AppStart.User32]::WindowAt($x, $y) -ne $Handle) { throw "another window is at $x, $y" }
         if (-not [AppStart.User32]::SetCursorPos($x, $y)) { throw 'the mouse cannot be moved' }
         Start-Sleep -Milliseconds 100
@@ -407,10 +452,27 @@ function Send-Keys([IntPtr]$Handle, [byte[]]$Keys) {
     foreach ($key in $Keys) { [AppStart.User32]::keybd_event($key, 0, 2, [UIntPtr]::Zero) } # KEYEVENTF_KEYUP
 }
 
-# Waits for the window's menu after $After, and closes it with Esc. After Alt+Space Windows can take a second Esc: the
-# first one closes the menu, and the keys still go to the place where it was.
-function Close-Menu([Diagnostics.Process]$Process, [IntPtr]$Handle, [string]$After) {
+# Whether two places on the screen are the same, but for the few pixels that a menu's shadow or round corner can take.
+function Test-Near([int]$One, [int]$Other) {
+    return [Math]::Abs($One - $Other) -le 12
+}
+
+# Waits for the window's menu after $After, and closes it with Esc. With -AtMouse one of the menu's corners must be
+# where the mouse is, or where the screen ends, since Windows moves a menu in from there. After Alt+Space Windows can
+# take a second Esc: the first one closes the menu, and the keys still go to the place where it was.
+function Close-Menu([Diagnostics.Process]$Process, [IntPtr]$Handle, [string]$After, [switch]$AtMouse) {
     Wait-Until "the window's menu after $After" { [AppStart.User32]::HasMenu($Process.Id) }
+    if ($AtMouse) {
+        Wait-Until 'a corner of the menu at the mouse' {
+            $left, $top, $right, $bottom = [AppStart.User32]::MenuEdges($Process.Id)
+            $x, $y = [AppStart.User32]::MousePlace()
+            $screen = [Windows.Forms.Screen]::FromHandle($Handle).Bounds
+            $across = (Test-Near $left $x) -or (Test-Near $right $x) -or (Test-Near $right $screen.Right)
+            $down = (Test-Near $top $y) -or (Test-Near $bottom $y) -or (Test-Near $bottom $screen.Bottom)
+            if (-not ($across -and $down)) { throw "it is from $left, $top to $right, $bottom, the mouse at $x, $y" }
+            $true
+        }
+    }
     Wait-Until "the end of the menu after $After" {
         Send-Keys $Handle 0x1B
         Start-Sleep -Milliseconds 300
@@ -450,6 +512,30 @@ function Test-Looks([IntPtr]$Handle, $Bar) {
     Start-Sleep -Seconds 1 # for what must not come
     if ([AppStart.User32]::IsIconic($Handle)) { throw 'a press on Minimize, let go beside it, minimized the window' }
     '- A press on Minimize: it shows, and does nothing when it is let go beside the button'
+}
+
+# Tries the bar 2 pixels below the window's edge, and leaves the window filling the screen by a click on Maximize there.
+function Test-TopEdge([IntPtr]$Handle, $Bar) {
+    $top = [AppStart.User32]::InsideOf($Handle)[1] + 2
+    # HTMINBUTTON, HTCLOSE, HTTOP and HTMAXBUTTON.
+    Move-Mouse $Handle 'the top of Minimize' @((Get-Middle $Bar['Minimize'])[0], $top) 8
+    Move-Mouse $Handle 'the top of Close' @((Get-Middle $Bar['Close'])[0], $top) 20
+    Move-Mouse $Handle 'the top of the empty part' @((Get-EmptyPlace $Bar)[0], $top) 12
+    Move-Mouse $Handle 'the top of Maximize' @((Get-Middle $Bar['Maximize'])[0], $top) 9
+    Invoke-Click
+    Wait-Until 'the whole screen after a click on the top of Maximize' { [AppStart.User32]::IsZoomed($Handle) }
+    "- The window's top edge: it is the buttons' where they are, and changes the size beside them"
+}
+
+# Makes sure that Close ends where the screen ends, while the window fills it, and that the last pixel there is Close.
+function Test-RightEdge([IntPtr]$Handle, $Bar, [string]$When) {
+    $end = [Windows.Forms.Screen]::FromHandle($Handle).WorkingArea.Right
+    Wait-Until "the end of Close at the screen's end $When" {
+        $right = $Bar['Close'].Current.BoundingRectangle.Right
+        if ([Math]::Abs($right - $end) -ge 1) { throw "Close ends at $right, and the screen at $end" }
+        $true
+    }
+    Move-Mouse $Handle "the last pixel of Close $When" @(($end - 1), (Get-Middle $Bar['Close'])[1]) 20
 }
 
 # Does all of 6 up to the click on Close, for which it leaves the mouse there.
@@ -498,12 +584,23 @@ function Test-Bar([Diagnostics.Process]$Process) {
     $bar = Wait-Bar $window $handle 'Maximize'
     '- The mouse: a click on Maximize and a double-click on the empty part work'
 
+    Test-TopEdge $handle $bar
+    $bar = Wait-Bar $window $handle 'Restore'
+    Test-RightEdge $handle $bar 'before a new scale'
+    if (-not [AppStart.User32]::TellScale($handle)) { throw 'the window did not take the message of a new scale' }
+    Start-Sleep -Seconds 1 # until UI Automation has what comes of it, and not still the places from before
+    Test-RightEdge $handle $bar 'after a new scale'
+    Invoke-Button $bar['Restore']
+    Wait-Until 'the old size after a new scale' { -not [AppStart.User32]::IsZoomed($handle) }
+    $bar = Wait-Bar $window $handle 'Maximize'
+    "- The window on the whole screen: Close goes to the screen's last pixel, also after a new scale"
+
     Send-Keys $handle 0x12, 0x20 # Alt and Space
     Close-Menu $Process $handle 'Alt+Space'
     Move-Mouse $handle 'the empty part' (Get-EmptyPlace $bar) 2
     Invoke-Click -Right
-    Close-Menu $Process $handle 'a right-click'
-    "- The window's menu: Alt+Space and a right-click open it, and Esc closes it"
+    Close-Menu $Process $handle 'a right-click' -AtMouse
+    "- The window's menu: Alt+Space and a right-click open it, the second one at the mouse, and Esc closes it"
 
     Move-Mouse $handle 'Close' (Get-Middle $bar['Close']) 20
 }
@@ -615,8 +712,10 @@ try {
     $windows = @($happened -eq 'window open').Count
     if ($windows -gt 1) { throw "$windows windows were opened" }
 
-    $app.Refresh() # or it would remember what its window was before
-    if (-not $app.CloseMainWindow()) { throw 'the program has no window that can be closed' }
+    $window = Get-Window $app
+    # The program tells of its parts only a moment after the first question.
+    $bar = Wait-Bar $window ([IntPtr]$window.Current.NativeWindowHandle) 'Maximize' -Seconds 15
+    Invoke-Button $bar['Close']
     Wait-Closed $app 1
     Open-Again $app 2
 

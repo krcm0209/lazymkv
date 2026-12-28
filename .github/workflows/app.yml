@@ -178,9 +178,10 @@ jobs:
           if-no-files-found: error
 
       # After both programs are kept, so that a failure here can be looked into with the same program. The script has
-      # a limit for each of its waits, which are under 8 minutes together.
+      # a limit for each of its waits, which are about 10 minutes together. It must come to its end, where it lets go of
+      # the mouse and ends the program, so the step has more.
       - name: Start the trial program
-        timeout-minutes: 10
+        timeout-minutes: 15
         shell: pwsh
         run: |
           $start = Join-Path $env:GITHUB_WORKSPACE '.github/scripts/app-start.ps1'
