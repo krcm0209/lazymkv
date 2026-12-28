@@ -86,8 +86,8 @@ function Wait-Happened([Diagnostics.Process]$Process, [string]$Line, [int]$Secon
     }
 }
 
-# Makes the window of $Process as small as it can be, waits until the button $Name is out of view, and presses it as a
-# screen reader does: through UI Automation. Prints the names of all buttons in their order; Windows' own in the title
+# Makes the window of $Process as small as it can be, waits until the button $Name is below its edge, and presses it as
+# a screen reader does: through UI Automation. Prints the names of all buttons in their order; Windows' own in the title
 # bar may be among them. The program tells of its buttons only a moment after the first question, and of their new
 # places a moment after the new size, so this asks for up to $Seconds. One question to a program that hangs can take
 # longer than that, but UI Automation has limits of its own.
@@ -108,14 +108,18 @@ function Invoke-HiddenButton([Diagnostics.Process]$Process, [string]$Name, [int]
         $place = [Array]::IndexOf($names, $Name)
         if ($place -ge 0) {
             $button = $buttons[$place]
-            if (-not $window.Current.BoundingRectangle.IntersectsWith($button.Current.BoundingRectangle)) {
+            $view = $window.Current.BoundingRectangle
+            $box = $button.Current.BoundingRectangle
+            # Below the window and not beside it: until the page is drawn at the new size the button has its old place,
+            # which is beside the small window, and there a click at its middle would still reach it.
+            if ($box.Top -ge $view.Bottom -and $box.Left -ge $view.Left -and $box.Right -le $view.Right) {
                 "- Buttons: $($names -join ', ')"
                 $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
                 return
             }
         }
         if ($clock.Elapsed.TotalSeconds -ge $Seconds) {
-            throw "no button `"$Name`" out of view after $Seconds s; the buttons: $($names -join ', ')"
+            throw "no button `"$Name`" below the window's edge after $Seconds s; the buttons: $($names -join ', ')"
         }
         Start-Sleep -Milliseconds 500
     }
