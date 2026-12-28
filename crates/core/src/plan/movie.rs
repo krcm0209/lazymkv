@@ -205,6 +205,8 @@ const VERSIONS_MAX: u32 = 4;
 /// The words that an item title of TheDiscDB has beside the film's title when it names a version of that film
 /// (KP2-R10).
 const EDITION_WORDS: [&str; 7] = ["Cut", "Version", "Edition", "Theatrical", "Extended", "Unrated", "Uncut"];
+/// The hyphen, and the en and the em dash.
+const DASHES: [char; 3] = ['-', '\u{2013}', '\u{2014}'];
 
 /// One feature or cut to rip. Spec 8.3, 8.4. Def: T5. Use: T7, T11, T13.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -901,15 +903,14 @@ fn version_to_keep(disc: &Disc, discdb: Option<&DiscDbRecord>, found: &MoviePlan
     if discdb.is_some_and(|record| !lists_one_film(record)) {
         return None;
     }
-    // `by_database` plans the main movies first and the cuts that TheDiscDB does not list after them.
     let main_movies = match found.rule {
-        TitleRule::Database => discdb.map_or(0, |record| record.main_movies().len()),
-        TitleRule::Labels | TitleRule::Structure => 0,
+        TitleRule::Database => discdb.map_or_else(Vec::new, main_movies_with_edition),
+        TitleRule::Labels | TitleRule::Structure => Vec::new(),
     };
     match cuts {
         Cuts::Every => None,
         Cuts::Longest => longest_version(&found.feature_seconds),
-        Cuts::Cinema => cinema_version(disc, &found.features, main_movies),
+        Cuts::Cinema => cinema_version(disc, &found.features, &main_movies),
     }
 }
 
@@ -939,20 +940,31 @@ fn has_edition_word(text: &str) -> bool {
     EDITION_WORDS.iter().any(|word| find_word_ignoring_ascii_case(text, word).is_some())
 }
 
-/// KP2-E17: whether the text behind a film's title makes it the title of another film. It does with a film's number
-/// right behind the title, with the word Part, or where its first piece names no edition.
+/// KP2-E17: whether the text behind a film's title makes it the title of another film. It does with the word Part, or
+/// where its first piece holds a film's number or names no edition.
 fn names_another_film(behind: &str) -> bool {
-    starts_with_a_film_number(behind)
-        || find_word_ignoring_ascii_case(behind, "Part").is_some()
-        || first_piece(behind).is_some_and(|piece| !has_edition_word(piece))
+    find_word_ignoring_ascii_case(behind, "Part").is_some()
+        || first_piece(behind).is_some_and(|piece| has_a_film_number(piece) || !has_edition_word(piece))
 }
 
-/// Whether a text begins, after blanks only, with a whole word of one or two digits, or of the letters I, V and X only.
-fn starts_with_a_film_number(text: &str) -> bool {
-    let word = text.trim_start().split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default();
-    let digits = word.len() <= 2 && word.chars().all(|c| c.is_ascii_digit());
-    let roman = word.chars().all(|c| matches!(c.to_ascii_uppercase(), 'I' | 'V' | 'X'));
-    !word.is_empty() && (digits || roman)
+/// Whether a text holds, as a whole word, one or two digits or only the letters I, V and X. A number of discs, as in
+/// "2-Disc Edition", does not count.
+fn has_a_film_number(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(start) = rest.find(char::is_alphanumeric) {
+        let from_word = &rest[start..];
+        let end = from_word.find(|c: char| !c.is_alphanumeric()).unwrap_or(from_word.len());
+        let (word, behind) = from_word.split_at(end);
+        let digits = word.len() <= 2 && word.chars().all(|c| c.is_ascii_digit());
+        let roman = word.chars().all(|c| matches!(c.to_ascii_uppercase(), 'I' | 'V' | 'X'));
+        let of_discs =
+            behind.strip_prefix(DASHES).is_some_and(|next| find_word_ignoring_ascii_case(next, "Disc") == Some(0));
+        if (digits || roman) && !of_discs {
+            return true;
+        }
+        rest = behind;
+    }
+    false
 }
 
 /// The first piece of a text. Pieces end at a bracket, a colon, a comma or a dash between blanks. An empty piece does
@@ -979,11 +991,21 @@ fn ends_a_piece(text: &str, at: usize, c: char) -> bool {
     let blank = |beside: Option<char>| beside.is_some_and(char::is_whitespace);
     match c {
         '(' | ')' | '[' | ']' | ':' | ',' => true,
-        '-' | '\u{2013}' | '\u{2014}' => {
-            blank(text[..at].chars().next_back()) && blank(text[at + c.len_utf8()..].chars().next())
+        _ => {
+            DASHES.contains(&c)
+                && blank(text[..at].chars().next_back())
+                && blank(text[at + c.len_utf8()..].chars().next())
         }
-        _ => false,
     }
+}
+
+/// For each of TheDiscDB's main movies, in the order in which `by_database` plans them, whether its own item title
+/// names an edition. A planned edition does not tell: it can come from a label too.
+fn main_movies_with_edition(record: &DiscDbRecord) -> Vec<bool> {
+    let film = record.media.as_ref().and_then(|media| media.title.as_deref());
+    let main_movies = record.main_movies();
+    let items = main_movies.iter().map(|title| title.item.as_ref());
+    items.map(|item| item.is_some_and(|item| item_edition(&item.title, film).is_some())).collect()
 }
 
 /// Where the longest of these lengths stands. None where another one is within `SAME_LENGTH_S` of it, or where one is
@@ -1028,15 +1050,18 @@ fn version_name(disc: &Disc, feature: &Feature) -> VersionName {
 
 /// Where the cinema version stands among the features: the only one named as it, or, where none is, the only one
 /// without a name if every other one is named as something else. The planner's `theatrical` mark is no name. The first
-/// `main_movies` features are TheDiscDB's main movies. Beside one of them without a name a label alone is not enough:
-/// TheDiscDB calls that one the film and the label another, so lazymkv asks (KP2-E20).
-fn cinema_version(disc: &Disc, features: &[Feature], main_movies: usize) -> Option<usize> {
+/// features are TheDiscDB's main movies, one for each of `main_movies` (`main_movies_with_edition`), and the cuts that
+/// it does not list stand after them. Beside a main movie without a name a label alone is not enough: TheDiscDB calls
+/// that one the film and the label another, so lazymkv asks, unless TheDiscDB's own item title names the cinema version
+/// (KP2-E20).
+fn cinema_version(disc: &Disc, features: &[Feature], main_movies: &[bool]) -> Option<usize> {
     let names: Vec<VersionName> = features.iter().map(|feature| version_name(disc, feature)).collect();
     if names.contains(&VersionName::Cinema) {
         let at = only_one(names.iter().map(|name| *name == VersionName::Cinema))?;
-        let mut listed = names.iter().take(main_movies);
+        let mut listed = names.iter().take(main_movies.len());
         let disputed = listed.any(|name| matches!(name, VersionName::Nameless | VersionName::Unknown));
-        return (features[at].edition.is_some() || !disputed).then_some(at);
+        let named_by_item_title = main_movies.get(at) == Some(&true);
+        return (named_by_item_title || !disputed).then_some(at);
     }
     let nameless = only_one(names.iter().map(|name| *name == VersionName::Nameless))?;
     let others_named = names.iter().filter(|name| **name == VersionName::Another).count() == names.len() - 1;
@@ -1245,11 +1270,19 @@ fn is_a_stretch_of(group: &Group, whole: &Group) -> bool {
     length > 0 && length < whole.segments.len() && whole.segments.windows(length).any(|part| part == group.segments)
 }
 
+/// Whether `whole` itself is a play-all of episodes (`play_all_of_episodes`), made of titles that are a stretch of it.
+/// A play-all elsewhere on the disc, or of only a part of `whole`, says nothing about it (KP2-E21).
+fn plays_episodes_in_a_row(whole: &Group, groups: &[Group], dvd: bool) -> bool {
+    let stretches = groups.iter().filter(|group| is_a_stretch_of(group, whole));
+    let whole_first: Vec<Group> = std::iter::once(whole).chain(stretches).cloned().collect();
+    play_all_of_episodes(&whole_first, dvd) == Some(0)
+}
+
 /// The kept groups `below` the rival band, each held against the longest feature (the what-to-keep design, part 9.6).
 /// The versions go to `add_versions`. A part of the film is left out with a note, and where every version is wanted so
-/// is a title that counts as an extra, but not on a DVD, where nothing can be told. Where rule 3.1 reads a title as
-/// episodes in a row and is not asked, since someone calls the disc a film, a title that plays one stretch of the
-/// longest one is a piece of it and no version, so a disc of episodes does not become a film with many versions.
+/// is a title that counts as an extra, but not on a DVD, where nothing can be told. Where rule 3.1 reads the longest
+/// title as episodes in a row and is not asked, since someone calls the disc a film, a title that plays one stretch of
+/// it is a piece of it and no version, so a disc of episodes does not become a film with many versions.
 fn judge_shorter(
     disc: &Disc,
     groups: &[Group],
@@ -1261,7 +1294,7 @@ fn judge_shorter(
 ) {
     let Some(at) = longest_feature(found) else { return };
     let (longest, film) = (rivals[at], found.features[at].title);
-    let in_a_row = play_all_of_episodes(groups, disc.is_dvd).is_some();
+    let in_a_row = plays_episodes_in_a_row(longest, groups, disc.is_dvd);
     let mut versions = Vec::new();
     for &group in below {
         let title = choose_title(disc, group).0;

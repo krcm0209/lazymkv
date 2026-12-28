@@ -97,6 +97,12 @@ fn by_clips(shorter: &[&str]) -> Disc {
     structure_disc(&rows)
 }
 
+/// Rule 3's plan of a disc that someone calls a movie, so that rule 3.1 is not asked.
+fn called_a_movie(disc: &Disc, cuts: Cuts) -> MoviePlan {
+    let settings = Settings::default();
+    by_structure_as_movie(disc, &groups_of(disc, &settings), &settings, &versions(cuts))
+}
+
 /// The planned titles.
 fn titles(found: &MoviePlan) -> Vec<u32> {
     found.features.iter().map(|feature| feature.title).collect()
@@ -399,6 +405,18 @@ fn cinema_goes_by_names() {
     let worded = found_as(&two, "Film", &[(1, "Film"), (2, "Film (Theatrical Version)")], None, &cinema);
     assert_eq!(asked(&worded), (vec![2], 0.98, vec![]));
 
+    // Between two main movies it is the same where only a label names one of them. TheDiscDB calls both the film.
+    let same_name = vec![ReviewReason::TitleAmbiguous, ReviewReason::MultipleFeatures];
+    for (first, second, reviews) in [
+        ("", "FPL_MainFeature", &same_name),
+        ("FPL_MainFeature_XYZ", "FPL_MainFeature_R", &same_name),
+        ("FPL_MainFeature", "", &unclear),
+    ] {
+        let disc = lasting(&[(1, 6600, first), (2, 6000, second)]);
+        let listed = found_as(&disc, "Film", &[(1, "Film"), (2, "Film")], None, &cinema);
+        assert_eq!(asked(&listed), (vec![1, 2], 0.60, reviews.clone()), "{first:?} {second:?}");
+    }
+
     // Nobody knows what `_XYZ` is, so the main movie beside it need not be the cinema version.
     let disc = lasting(&[(1, 6000, ""), (2, 6600, "FPL_MainFeature_XYZ")]);
     let unknown = found(&disc, &[1], None, &cinema);
@@ -437,6 +455,7 @@ fn two_movies_on_one_disc_are_asked_about() {
         "Red Door ii extended cut",
         "Red Door Part Two Extended Cut",
         "Red Door [1982] - Revenge, Extended Cut",
+        "Red Door No. 2 Extended Cut",
     ];
     for cuts in [Cuts::Longest, Cuts::Cinema] {
         for second in another_film {
@@ -451,6 +470,7 @@ fn two_movies_on_one_disc_are_asked_about() {
         "Red Door (1982) Theatrical Cut",
         "Red Door 20th Anniversary Edition",
         "Red Door (2-Disc Edition)",
+        "Red Door 2-Disc Edition",
         "Red Door - Extended Cut",
         "Red Door: The Director's Cut",
         "Red Door (Extended Cut)",
@@ -461,6 +481,28 @@ fn two_movies_on_one_disc_are_asked_about() {
         let settled = found_as(&disc, "Red Door", &listed, None, &versions(Cuts::Longest));
         assert_eq!((titles(&settled), settled.confidence, settled.reviews), (vec![2], 0.98, vec![]), "{second}");
     }
+}
+
+#[test]
+fn a_number_in_an_item_title_counts_movies_unless_it_counts_discs() {
+    let versions = [
+        "Red Door 2-Disc Edition",
+        "Red Door 2\u{2013}disc Extended Edition",
+        "Red Door 100 Minute Version",
+        // Nothing tells "Returns" from "Ultimate", so this one stays a version.
+        "Red Door Returns Extended Cut",
+    ];
+    let other_films = [
+        "Red Door No. 2 Extended Cut",
+        "Red Door Chapter IV Extended Cut",
+        "Red Door - Extended Cut 3",
+        "Red Door 2 Disc Edition",
+        "Red Door 2-Discovery Edition",
+        "Red Door 2 2-Disc Edition",
+    ];
+    let all = versions.iter().chain(&other_films).copied();
+    let settled: Vec<&str> = all.filter(|item_title| names_a_version(item_title, "Red Door")).collect();
+    assert_eq!(settled, versions);
 }
 
 #[test]
@@ -810,4 +852,68 @@ fn two_titles_that_play_episodes_in_a_row_make_no_versions() {
     };
     let details: Vec<String> = movie.notes.into_iter().map(|noted| noted.detail).collect();
     assert_eq!(details, [1, 3, 4, 5, 6].map(played));
+}
+
+#[test]
+fn the_order_of_the_titles_makes_no_piece_a_version() {
+    // The disc of the test above with its titles in another order: first the numbers of the title with the first two
+    // episodes and of the one with all four, then those of the episodes.
+    for (half, whole, episodes) in [(2, 1, [3, 4, 5, 6]), (6, 5, [1, 2, 3, 4]), (5, 6, [4, 3, 2, 1])] {
+        let disc = structure_disc(&[
+            (half, "1:50:00", "16", "1,2,3,4", &[ENG_AC3]),
+            (whole, "3:40:00", "32", "1,2,3,4,5,6,7,8", &[ENG_AC3]),
+            (episodes[0], "0:55:00", "8", "1,2", &[ENG_AC3]),
+            (episodes[1], "0:55:00", "8", "3,4", &[ENG_AC3]),
+            (episodes[2], "0:55:00", "8", "5,6", &[ENG_AC3]),
+            (episodes[3], "0:55:00", "8", "7,8", &[ENG_AC3]),
+        ]);
+        for cuts in [Cuts::Every, Cuts::Longest, Cuts::Cinema] {
+            let movie = called_a_movie(&disc, cuts);
+            let planned = (titles(&movie), movie.confidence, movie.reviews, movie.left_out);
+            assert_eq!(planned, (vec![whole], 0.85, vec![], vec![]), "{whole} {cuts:?}");
+            assert_eq!(movie.notes.len(), 5, "{whole} {cuts:?}");
+        }
+    }
+}
+
+/// Asserts what each answer makes of a disc that someone calls a movie and that has two versions of it: title
+/// `shorter`, 100 minutes long, and title `longest`.
+fn assert_two_versions(disc: &Disc, shorter: u32, longest: u32) {
+    for (cuts, reason) in [(Cuts::Every, ReviewReason::UnnamedCut), (Cuts::Cinema, ReviewReason::MultipleFeatures)] {
+        let both = called_a_movie(disc, cuts);
+        assert_eq!((titles(&both), both.notes), (vec![longest, shorter], vec![]), "{cuts:?}");
+        assert_eq!((both.confidence, both.reviews, both.left_out), (0.60, vec![reason], vec![]), "{cuts:?}");
+    }
+    let one = called_a_movie(disc, Cuts::Longest);
+    assert_eq!((titles(&one), one.notes), (vec![longest], vec![]));
+    assert_eq!((one.confidence, one.reviews, one.left_out), (0.85, vec![], vec![(shorter, Some(6000))]));
+}
+
+#[test]
+fn a_play_all_of_extras_makes_no_version_a_piece() {
+    // Two featurettes of 20 minutes, and a title that plays them in a row (KP2-E21).
+    for (film, longer, extras) in [(1, 2, [3, 4, 5]), (5, 4, [1, 2, 3])] {
+        let disc = structure_disc(&[
+            (film, "1:40:00", "16", "1,2,3", &[ENG_AC3]),
+            (longer, "1:55:00", "16", "1,2,3,4", &[ENG_AC3]),
+            (extras[0], "0:20:00", "4", "10", &[ENG_AC3]),
+            (extras[1], "0:20:00", "4", "11", &[ENG_AC3]),
+            (extras[2], "0:40:00", "8", "10,11", &[ENG_AC3]),
+        ]);
+        assert_two_versions(&disc, film, longer);
+    }
+}
+
+#[test]
+fn a_play_all_inside_the_longest_title_makes_no_version_a_piece() {
+    // Titles 3 and 4 are the longest title's last two clips, and title 5 plays them in a row. The longest title itself
+    // is more than that, so it is no play-all, and title 1 is a version (KP2-E21).
+    let disc = structure_disc(&[
+        (1, "1:40:00", "16", "1,2,3", &[ENG_AC3]),
+        (2, "2:20:00", "16", "1,2,3,4,5,6", &[ENG_AC3]),
+        (3, "0:15:00", "4", "5", &[ENG_AC3]),
+        (4, "0:15:00", "4", "6", &[ENG_AC3]),
+        (5, "0:30:00", "8", "5,6", &[ENG_AC3]),
+    ]);
+    assert_two_versions(&disc, 1, 2);
 }
