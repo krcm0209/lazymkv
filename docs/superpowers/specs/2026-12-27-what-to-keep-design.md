@@ -272,7 +272,7 @@ A detail line says what each costs: "Everything makes larger files and takes lon
 
 A list that lacks the film's own language is accepted: a German film collection may be German only. No single disc is filed silent either, nor with nothing but a commentary. When no programme sound would be kept, the job is held with `no_wanted_audio`, and the sheet offers the languages the disc has (KO-3). The review also refuses to drop every sound track of a title that has sound (KC-9).
 
-**Saying it back.** `core::keep::say_back(&Answers, retention_days)` builds a few sentences from the answers, one each for sound, subtitles, versions and extras, then one for everything left out. It is shown before the answers are saved, and any time later. An example:
+**Saying it back.** `core::keep::say_back(&Answers, retention_days)` builds a few sentences from the answers, one each for sound, subtitles, versions and extras, then one for everything left out. It is shown before the answers are saved, and any time later. The sentence on tracks lazymkv is not sure about stands there whenever a kind is left out that it can be unsure about (KP3-E4). With `retention_days` 0 the copy "is deleted soon after the movie is filed". An example:
 
 > You get the sound in the movie's own language and in German, every track of them. German plays first. Of two tracks in one language, the one for more speakers plays first. Tracks on which the makers talk over the movie are kept.
 > You get subtitles in German. They show by themselves when a movie plays in another language. If a language has ordinary ones and ones for the deaf and hard of hearing, you get both. Subtitles for the parts in another language are kept.
