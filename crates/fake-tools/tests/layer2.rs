@@ -392,13 +392,21 @@ fn real_mkvmerge_identifies_and_remuxes_a_lavfi_file() {
     // The layout puts the English stereo first and the Spanish 5.1 second, so the remux reorders the tracks.
     let track = |stream: u32, kind: StreamKind, language: Option<&str>, name: Option<&str>, default: bool, original: bool| {
         OutputTrack { stream, kind, language: language.map(String::from), name: name.map(String::from), default,
-            forced: false, hearing_impaired: false, original }
+            forced: false, hearing_impaired: false, original, commentary: false, visual_impaired: false }
     };
     let layout = Layout {
         tracks: vec![
             track(0, StreamKind::Video, None, None, true, false),
-            track(2, StreamKind::Audio, Some("eng"), Some("Stereo"), true, false),
-            track(1, StreamKind::Audio, Some("spa"), Some("Surround 5.1"), false, true),
+            // Each sound track has one of the two sound flags, so that the real program proves both options, and that
+            // the names of the two properties are right: `verify` reads an absent one as no.
+            OutputTrack {
+                visual_impaired: true,
+                ..track(2, StreamKind::Audio, Some("eng"), Some("Stereo"), true, false)
+            },
+            OutputTrack {
+                commentary: true,
+                ..track(1, StreamKind::Audio, Some("spa"), Some("Surround 5.1"), false, true)
+            },
         ],
         chapters_kept: true,
     };
@@ -419,16 +427,21 @@ fn real_mkvmerge_identifies_and_remuxes_a_lavfi_file() {
             json!({"id": t.id, "type": t.r#type, "language": p("language"), "name": p("track_name"),
                 "default": p("default_track"), "forced": p("forced_track"),
                 "hearing_impaired": p("flag_hearing_impaired"), "original": p("flag_original"),
+                "commentary": p("flag_commentary").unwrap_or(json!(false)),
+                "visual_impaired": p("flag_visual_impaired").unwrap_or(json!(false)),
                 "channels": p("audio_channels")})
         })
         .collect();
     assert_eq!(facts, [
         json!({"id": 0, "type": "video", "language": "und", "name": null, "default": true, "forced": false,
-            "hearing_impaired": false, "original": false, "channels": null}),
+            "hearing_impaired": false, "original": false, "commentary": false, "visual_impaired": false,
+            "channels": null}),
         json!({"id": 1, "type": "audio", "language": "eng", "name": "Stereo", "default": true, "forced": false,
-            "hearing_impaired": false, "original": false, "channels": 2}),
+            "hearing_impaired": false, "original": false, "commentary": false, "visual_impaired": true,
+            "channels": 2}),
         json!({"id": 2, "type": "audio", "language": "spa", "name": "Surround 5.1", "default": false, "forced": false,
-            "hearing_impaired": false, "original": true, "channels": 6}),
+            "hearing_impaired": false, "original": true, "commentary": true, "visual_impaired": false,
+            "channels": 6}),
     ]);
     let final_seconds = out.container.properties.duration as f64 / 1e9;
     assert!((2.9..=3.1).contains(&final_seconds), "{final_seconds} s");
@@ -479,7 +492,7 @@ fn real_mkvmerge_writes_a_second_remux_that_replaces_the_first() {
         read_errors: Vec::new(), ok: true };
     let track = |stream: u32, kind: StreamKind, language: Option<&str>, default: bool| OutputTrack {
         stream, kind, language: language.map(String::from), name: None, default, forced: false,
-        hearing_impaired: false, original: false,
+        hearing_impaired: false, original: false, commentary: false, visual_impaired: false,
     };
     let video = track(0, StreamKind::Video, None, true);
     let english = track(2, StreamKind::Audio, Some("eng"), true);

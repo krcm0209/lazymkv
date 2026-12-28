@@ -76,7 +76,8 @@ pub struct StreamSignature {
     pub position: u32,
 }
 
-/// An audio override (spec 11 "Override tracks": keep with order and default, drop, or mark as commentary, which drops it). Def: T6. Use: T8, T13, T14.
+/// An audio override (spec 11 "Override tracks": keep with order and default, drop, or mark as commentary). Def: T6.
+/// Use: T8, T13, T14.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case", tag = "action")]
 pub enum AudioOverride {
@@ -84,7 +85,8 @@ pub enum AudioOverride {
     Drop,
     /// Kept at `order` among the kept audio tracks (0 first); the default track when `default`.
     Keep { order: u32, default: bool },
-    /// Marked as commentary: dropped (spec 11).
+    /// Marked as commentary (spec 11): it says what the track is, and the general answer for commentaries whether it is
+    /// kept (the what-to-keep design, part 5.1). In the rules from before the choices it is dropped.
     Commentary,
 }
 

@@ -17,7 +17,9 @@ use lazymkv_platform::{write_atomic, Reach, ShareConnector, TEMP_SUFFIX};
 use lazymkv_tools::menu_agent::job::{PLAN_FILE, STOP_FILE};
 use lazymkv_tools::{MENU_FILES_DIR, MENU_FILES_NEW};
 
-use crate::staged::{copy_checked, copy_checked_with, copy_into_job, evidence_file, tuning_dir, PARTIAL};
+use crate::staged::{
+    copy_checked, copy_checked_shared, copy_checked_with, copy_into_job, evidence_file, tuning_dir, PARTIAL,
+};
 use crate::step10a::PROXY_JSON;
 
 /// The dataset tree's folder under `tuning_root` (design part 7.5). Def: T5-19. Use: T5-19, T5-22, T33-R11.
@@ -431,7 +433,7 @@ fn refresh_file(
         return Ok(());
     }
     to.parent().map_or(Ok(()), fs::create_dir_all).map_err(|error| at(&to, &error))?;
-    copy_checked(&from, &to).map_err(|error| at(&to, &error))?;
+    copy_checked_shared(&from, &to).map_err(|error| at(&to, &error))?;
     match known {
         Some(index) => files[index] = entry,
         None => files.push(entry),
@@ -763,6 +765,7 @@ mod tests {
     /// The recordings refresh (design part 7.5; call 11; T5-R15, T5-R16).
     mod refresh {
         use super::super::*;
+        use crate::store::Store;
         use lazymkv_core::testsupport::{Scratch, ScratchExt};
         use lazymkv_dev::evidence::Ctx;
         use lazymkv_dev::stale::{refresh_copies, JOB_STATE_FILE};
@@ -1007,6 +1010,38 @@ mod tests {
             assert_eq!(fs::read(target.join("t00-x").join("decide.json")).unwrap(), b"b");
             assert_eq!(fs::read(target.join("state.json")).unwrap(), b"a");
             assert_eq!(listed(&target), ["state.json", "t00-x/decide.json"]);
+        }
+
+        /// CI run 52202017933: the engine goes on writing job.log while a refresh copies it. Each line is kept, which a
+        /// copy that shuts writers out costs on Windows, since `Store::job_log` ignores its errors; and each refresh
+        /// lands, though the file grows under it, with a copy that is a whole earlier job.log.
+        #[test]
+        fn job_log_lines_written_while_the_refresh_copies_the_file_are_all_kept() {
+            let (scratch, job, target) = folders("refresh-beside-writes", &[]);
+            // Big enough that lines come during each copy.
+            scratch.write(&format!("jobs/{ID}/job.log"), "an earlier line\n".repeat(1 << 16));
+            let store = Store::new(scratch.0.clone(), Arc::new(|| 0), None);
+            let ended = AtomicBool::new(false);
+            let (written, refreshes) = thread::scope(|scope| {
+                let writer = scope.spawn(|| {
+                    let mut written = 0;
+                    while !ended.load(Ordering::SeqCst) {
+                        store.job_log(ID, &format!("line {written}"));
+                        written += 1;
+                    }
+                    written
+                });
+                let refreshes: Vec<_> = (0..20).map(|_| refresh_recordings(&job, &target)).collect();
+                ended.store(true, Ordering::SeqCst);
+                (writer.join().unwrap(), refreshes)
+            });
+            let log = fs::read_to_string(job.join("job.log")).unwrap();
+            let kept = log.lines().filter(|line| line.starts_with("line ")).count();
+            assert_eq!(kept, written, "job.log lost {} of {written} lines", written - kept);
+            let failed: Vec<String> = refreshes.into_iter().filter_map(|end| Some(end.err()?.to_string())).collect();
+            assert!(failed.is_empty(), "{} of 20 refreshes failed, the first: {}", failed.len(), failed[0]);
+            let copied = fs::read_to_string(target.join("job.log")).unwrap();
+            assert!(log.starts_with(&copied) && copied.ends_with('\n'), "the copy is not an earlier job.log");
         }
 
         /// T5-R67: a refresh of a folder another refresh holds, as a relayed retune's against the owner's, waits until

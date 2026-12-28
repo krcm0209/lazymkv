@@ -274,6 +274,8 @@ Then:
   Jellyfin otherwise keeps the old file's list of tracks, and playing with one of them fails.
 - **Languages.** The wanted languages are English and the film's original language, and only English subtitles are
   kept. These are not settings yet; [they will be](#what-ends-up-in-the-file).
+- **Privacy.** [What leaves your PC](docs/privacy.md) lists all that lazymkv sends, to whom, why, and what you can
+  turn off.
 - **Tuning evidence.** The settings above turn `keep_tuning_evidence` off, which is the simple choice. With it on
   (the default), lazymkv also measures every audio track, which is what lets it ask about a likely commentary, and
   keeps what it measured so that its rules can be tuned later. That needs a `tuning_root` folder outside staging and

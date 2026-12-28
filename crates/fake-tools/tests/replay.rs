@@ -2,6 +2,7 @@ use lazymkv_core::testsupport::{Scratch, ScratchExt};
 // Every direct run of a freshly copied stand-in goes through `retry_busy` (Rulings R29.c3, R29.c4).
 use lazymkv_engine::testkit::ci_factor;
 use lazymkv_engine::testkit::retry_busy;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -176,8 +177,12 @@ fn the_same_arguments_get_the_next_response_by_a_counter_in_the_scenario_folder(
     let codes: Vec<_> = (0..3).map(|_| run_in(&tool, None, &["-J", "title_t00.mkv"]).status.code()).collect();
 
     assert_eq!(codes, [Some(1), Some(0), Some(0)]);
-    let calls: serde_json::Value = serde_json::from_slice(&fs::read(dir.0.join("mkvmerge.calls.json")).unwrap()).unwrap();
-    assert_eq!(calls, serde_json::json!({"0": 3}));
+    assert_eq!(counts(&dir), serde_json::json!({"0": 3}));
+}
+
+/// The counts in `dir`'s mkvmerge.calls.json, whose end is filled up with spaces.
+fn counts(dir: &Scratch) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(dir.0.join("mkvmerge.calls.json")).unwrap()).unwrap()
 }
 
 const IDENTIFY: &str = r#"{"responses":[{"args_contain":["-J"]}]}"#;
@@ -194,12 +199,13 @@ fn a_counter_left_empty_by_a_killed_run_counts_as_no_run() {
     let ident = run_in(&tool, None, &["-J", "title_t00.mkv"]);
 
     assert_eq!((ident.status.code(), String::from_utf8_lossy(&ident.stderr).as_ref()), (Some(0), ""));
-    assert_eq!(fs::read_to_string(dir.0.join("mkvmerge.calls.json")).unwrap(), r#"{"0":1}"#);
+    assert_eq!(counts(&dir), serde_json::json!({"0": 1}));
 }
 
 /// A run never leaves the counter without its earlier counts, not even for a moment, so a run killed at any point
 /// leaves a counter the next run can read. The reader stands for the kill: what one read call finds, a kill can leave
-/// (`fs::read` makes two, and can join the counts of two runs).
+/// (`fs::read` makes two, and can join the counts of two runs). The counter's size stays the same, also from 9 runs to
+/// 10: on Windows a read beside a write that made the file longer got the new counts cut at the old size.
 #[test]
 fn the_counter_is_whole_at_every_moment_of_a_later_run() {
     let dir = Scratch::new("fake-count-whole");
@@ -208,6 +214,8 @@ fn the_counter_is_whole_at_every_moment_of_a_later_run() {
     let calls = dir.0.join("mkvmerge.calls.json");
     let identify = || assert_eq!(run_in(&tool, None, &["-J", "title_t00.mkv"]).status.code(), Some(0));
     identify();
+    let size = || fs::metadata(&calls).unwrap().len();
+    let mut sizes = BTreeSet::from([size()]);
     let done = AtomicBool::new(false);
 
     let broken = thread::scope(|scope| {
@@ -222,13 +230,17 @@ fn the_counter_is_whole_at_every_moment_of_a_later_run() {
             }
             broken
         });
-        (0..60).for_each(|_| identify());
+        (0..60).for_each(|_| {
+            identify();
+            sizes.insert(size());
+        });
         done.store(true, Ordering::SeqCst);
         reader.join().unwrap()
     });
 
     assert_eq!(broken, Vec::<String>::new());
-    assert_eq!(fs::read_to_string(&calls).unwrap(), r#"{"0":61}"#);
+    assert_eq!(counts(&dir), serde_json::json!({"0": 61}));
+    assert_eq!(sizes, [size()].into(), "the counter's size changed");
 }
 
 /// Two runs of one tool at the same time are both counted, so neither writes an older, shorter count over a newer one.
@@ -248,7 +260,7 @@ fn runs_at_the_same_time_are_all_counted() {
         }
     });
 
-    assert_eq!(fs::read_to_string(dir.0.join("mkvmerge.calls.json")).unwrap(), r#"{"0":60}"#);
+    assert_eq!(counts(&dir), serde_json::json!({"0": 60}));
 }
 
 #[test]
