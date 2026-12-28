@@ -1,18 +1,34 @@
 //! The strip of carpet at the bottom of the page: decoration, so it has neither a role nor an id.
 
 use gpui_kit::{
-    Bounds, ContentMask, Div, InteractiveElement as _, ParentElement as _, Styled as _, canvas, div, point, px, size,
+    Bounds, ContainerQuery, ContentMask, Div, InteractiveElement as _, ParentElement as _, Styled as _, canvas,
+    container_query, div, point, px, size,
 };
 
 use super::Picture;
 use crate::skin::rem;
 
-/// The tile's width and height in the file; it repeats sideways.
+/// The tile's width and height in the file; it repeats sideways. The strip is as high as this, in pixels at 100%.
 const TILE: (f32, f32) = (420.0, 112.0);
 
-/// The carpet, as wide as the page and after everything else on it. It lies on the page's own ground.
-pub fn carpet(picture: &Picture) -> Div {
+/// The least height of the strip, in pixels at 100%. With less room there is none.
+const LEAST: f32 = 40.0;
+
+/// The carpet, as wide as the page and at the bottom of it, on the page's own ground. It is the last child of the
+/// page's column and gets the room that the rest leaves in the window, which is none when the page is longer than that.
+/// So it never makes the page scroll: with too little room the strip is lower and its drawing smaller, not cut.
+pub fn carpet(picture: &Picture) -> ContainerQuery {
     let picture = picture.clone();
+    let room = container_query(move |room, window, _| {
+        let pixels = |length: f32| rem(length).to_pixels(window.rem_size());
+        let strip = (room.height >= pixels(LEAST)).then(|| tiles(picture).h(room.height.min(pixels(TILE.1))));
+        div().size_full().flex().flex_col().justify_end().children(strip)
+    });
+    room.h_auto().flex_grow_1()
+}
+
+/// The tiles beside each other, as high as the element.
+fn tiles(picture: Picture) -> Div {
     let tiles = canvas(
         |_, _, _| (),
         move |bounds, (), window, cx| {
@@ -32,11 +48,5 @@ pub fn carpet(picture: &Picture) -> Div {
             });
         },
     );
-    div()
-        .debug_selector(|| "carpet".into())
-        .flex_none()
-        .w_full()
-        .h(rem(TILE.1))
-        .mt_auto()
-        .child(tiles.size_full())
+    div().debug_selector(|| "carpet".into()).flex_none().w_full().child(tiles.size_full())
 }

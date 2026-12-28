@@ -146,6 +146,7 @@ impl MainPage {
 
     fn main(&self, side: f32, narrow: bool, skin: &Skin) -> Div {
         let main = div()
+            .debug_selector(|| "main".into())
             .flex()
             .flex_none()
             .flex_col()
@@ -242,9 +243,9 @@ mod tests {
     #[gpui_kit::test]
     fn a_scrolled_page_is_drawn_at_once(cx: &mut TestAppContext) {
         let (page, mut cx) = open(cx);
-        let before = cx.debug_bounds("carpet").expect("the carpet");
+        let before = cx.debug_bounds("sign").expect("the sign");
         page.update(&mut cx, |page, cx| page.scroll_by_key("end", px(32.0), cx));
-        let after = cx.debug_bounds("carpet").expect("the carpet");
+        let after = cx.debug_bounds("sign").expect("the sign");
         assert!(after.top() < before.top(), "{before:?}, then {after:?}");
     }
 }

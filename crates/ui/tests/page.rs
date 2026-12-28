@@ -130,13 +130,8 @@ fn nothing_is_cut_off_at_any_width(cx: &mut TestAppContext) {
             let bounds = text.bounds();
             assert!(bounds.left() >= px(0.0) && bounds.right() <= px(width), "{at}: {text:?}");
         }
-        for part in ["sign", "carpet"] {
-            let bounds = cx.debug_bounds(part).expect(part);
-            assert!(bounds.left() >= px(0.0) && bounds.right() <= px(width), "{at}: {part} {bounds:?}");
-        }
-        // The carpet is at the bottom, also of a page that is shorter than the window.
-        let carpet = cx.debug_bounds("carpet").expect("the carpet");
-        assert!(carpet.bottom() >= px(699.5), "{at}: {carpet:?}");
+        let sign = cx.debug_bounds("sign").expect("the sign");
+        assert!(sign.left() >= px(0.0) && sign.right() <= px(width), "{at}: {sign:?}");
         let controls = controls(&mut cx);
         assert_eq!(controls.len(), 2 + TRIAL_BUTTONS.len(), "{at}: {controls:?}");
         for control in &controls {
@@ -210,6 +205,44 @@ fn the_focus_ring_has_its_own_color_and_moves_nothing(cx: &mut TestAppContext) {
     assert_eq!(places(&mut cx), before);
 }
 
+/// The carpet gets the room that the rest of the page leaves. Where that is little it is lower, then it is gone, and
+/// the page scrolls for its content alone.
+#[gpui_kit::test]
+fn the_carpet_never_makes_the_page_scroll(cx: &mut TestAppContext) {
+    start(cx);
+    for (width, text_percent) in [(1280.0, 100), (640.0, 200)] {
+        // How high the page is without its carpet, whatever the window's height is.
+        let mut any = open(cx, width, 700.0, text_percent, look(None));
+        let content = f32::from(any.debug_bounds("main").expect("the content").bottom());
+        // The room below that in the window and the strip's height, in pixels at 100%.
+        for (room, strip) in [
+            (300.0, Some(112.0)),
+            (112.0, Some(112.0)),
+            (80.0, Some(80.0)),
+            (41.0, Some(41.0)),
+            (39.0, None),
+            (0.0, None),
+            (-100.0, None),
+        ] {
+            let factor = text_percent as f32 / 100.0;
+            let height = content + room * factor;
+            let at = format!("{width} px, text at {text_percent}%, {room} px of room");
+            let mut cx = open(cx, width, height, text_percent, look(None));
+            let carpet = cx.debug_bounds("carpet");
+            assert_eq!(carpet.is_some(), strip.is_some(), "{at}: {carpet:?}");
+            if let (Some(carpet), Some(strip)) = (carpet, strip) {
+                assert!((f32::from(carpet.size.height) - strip * factor).abs() <= 1.0, "{at}: {carpet:?}");
+                assert!((f32::from(carpet.bottom()) - height).abs() <= 1.0, "{at}: {carpet:?}");
+                assert_eq!((carpet.left(), carpet.right()), (px(0.0), px(width)), "{at}");
+            }
+            // As far down as the page goes: not at all where the content fits, else to the content's end.
+            press(&mut cx, "end");
+            let end = f32::from(cx.debug_bounds("main").expect("the content").bottom());
+            assert!((end - content.min(height)).abs() <= 1.0, "{at}: {end}, not {}", content.min(height));
+        }
+    }
+}
+
 /// The card's text is below what is seen at first, and the focus never goes to it.
 #[gpui_kit::test]
 fn the_keyboard_scrolls_the_page(cx: &mut TestAppContext) {
@@ -218,8 +251,8 @@ fn the_keyboard_scrolls_the_page(cx: &mut TestAppContext) {
     assert!(sees(&mut cx, words::PAGE_HELP) && !sees(&mut cx, words::CARD_TEXT));
     press(&mut cx, "end");
     assert!(!sees(&mut cx, words::PAGE_HELP));
-    let carpet = cx.debug_bounds("carpet").expect("the carpet");
-    assert!((f32::from(carpet.bottom()) - 480.0).abs() < 1.0, "{carpet:?}");
+    let main = cx.debug_bounds("main").expect("the content");
+    assert!((f32::from(main.bottom()) - 480.0).abs() < 1.0, "{main:?}");
     // A button that gets the focus comes back into view, all of it.
     press(&mut cx, "tab");
     let bounds = focused(&mut cx).bounds();
@@ -306,11 +339,12 @@ fn a_new_text_size_is_drawn_at_once(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_contrast_theme_has_no_glow_and_no_carpet(cx: &mut TestAppContext) {
     start(cx);
-    let mut plain = open(cx, 1280.0, 700.0, 100, theme::contrast_look());
+    // High enough that the page leaves room for the carpet.
+    let mut plain = open(cx, 1280.0, 2000.0, 100, theme::contrast_look());
     assert!(plain.debug_bounds("carpet").is_none());
     assert!(plain.debug_bounds("sign").is_some());
     assert!(sees(&mut plain, words::NAME));
-    let mut decorated = open(cx, 1280.0, 700.0, 100, look(None));
+    let mut decorated = open(cx, 1280.0, 2000.0, 100, look(None));
     assert!(decorated.debug_bounds("carpet").is_some());
     assert!(!sees(&mut decorated, words::NAME));
 }
