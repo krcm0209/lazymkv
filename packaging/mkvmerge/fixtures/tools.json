@@ -1,0 +1,27 @@
+{
+  "mkvtoolnix": {
+    "version": "9.9",
+    "portable": { "url": "https://made.invalid/windows/made-mkvtoolnix-64-bit-9.9.7z",
+                  "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" },
+    "source": { "url": "https://made.invalid/sources/made-mkvtoolnix-9.9.tar.xz",
+                "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" },
+    "recipes": { "branch": "master-made-1",
+                 "commit": "0123456789abcdef0123456789abcdef01234567",
+                 "url": "https://made.invalid/made-mxe",
+                 "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" },
+    "library_sources": [
+      { "name": "made-a", "version": "1.0", "recipe": "src/made-a.mk", "file": "made-a-1.0.tar.gz",
+        "url": "https://made.invalid/made-a-1.0.tar.gz",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "marks": ["made-a 1.0 says hello", "-made-a: 100% [sure]"], "licence": "MIT", "texts": ["LICENSE"] },
+      { "name": "made-b", "version": "2.0", "recipe": "src/made-b.mk", "file": "made-b-2.0.tar.gz",
+        "url": "https://made.invalid/made-b-2.0.tar.gz",
+        "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "marks": ["made-b 2.0's own words"], "licence": "Zlib", "texts": ["LICENSE"] }
+    ],
+    "not_inside": [ { "name": "made-d", "why": "only the made-up graphical program uses it",
+                      "marks": ["made-d was here"] } ],
+    "own_libraries": [ { "name": "made-own", "folder": "lib/made-own", "licence": "MIT",
+                         "texts": ["lib/made-own/LICENSE"] } ]
+  }
+}

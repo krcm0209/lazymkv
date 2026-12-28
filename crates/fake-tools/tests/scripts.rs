@@ -13,6 +13,7 @@
 //! `packaging/release/assemble.ps1`, `packaging/release/smoke.ps1` and `.github/workflows/release.yml` are read as
 //! text on every system.
 
+use std::collections::BTreeSet;
 use std::fs;
 #[cfg(windows)]
 use std::path::Path;
@@ -1597,6 +1598,43 @@ fn the_assembly_takes_the_launcher_from_its_own_build_alone() {
     assert!(last_into_tree < checked, "the tree is checked before: {}", code[last_into_tree]);
     let zipped = at("the zip", &|line| line.starts_with("& 7z a -tzip "));
     assert!(checked < zipped, "the zip is made before the tree is checked");
+}
+
+/// The list of the libraries inside `mkvmerge.exe`, `mkvtoolnix.library_sources`: fifteen entries, each name and file
+/// once and none of them in `not_inside` too, each with a licence, the texts of it, and a mark that the program holds or
+/// a reason for having none. zlib's archive is the one that FFmpeg is built from. `packaging/mkvmerge/libraries.sh`
+/// holds the list to the recipes and the program.
+#[test]
+fn the_manifest_lists_each_library_once() {
+    let path = release_file("../tools.json");
+    let manifest = fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest).expect("tools.json is JSON");
+    let filled = |value: &serde_json::Value| value.as_str().is_some_and(|text| !text.is_empty());
+
+    let listed = manifest["mkvtoolnix"]["library_sources"].as_array().expect("library_sources is a list");
+    assert_eq!(listed.len(), 15, "the libraries inside mkvmerge.exe");
+    let mut names = BTreeSet::new();
+    let mut files = BTreeSet::new();
+    for library in listed {
+        let name = library["name"].as_str().expect("a library's name");
+        assert!(names.insert(name), "{name} is listed twice");
+        let file = library["file"].as_str().unwrap_or_else(|| panic!("{name} has no file"));
+        assert!(files.insert(file), "two entries have the file {file}");
+        assert!(filled(&library["licence"]), "{name} has no licence");
+        let texts = library["texts"].as_array().unwrap_or_else(|| panic!("{name} has no list of texts"));
+        assert!(!texts.is_empty() && texts.iter().all(filled), "{name} has no texts: {texts:?}");
+        let marks = library["marks"].as_array().unwrap_or_else(|| panic!("{name} has no list of marks"));
+        assert!(!marks.is_empty() || filled(&library["why"]), "{name} has neither a mark nor a why");
+    }
+
+    for other in manifest["mkvtoolnix"]["not_inside"].as_array().expect("not_inside is a list") {
+        let name = other["name"].as_str().expect("a name in not_inside");
+        assert!(!names.contains(name), "{name} is in library_sources and in not_inside");
+    }
+
+    let zlib = listed.iter().find(|library| library["name"] == "zlib").expect("zlib is listed");
+    assert_eq!(zlib["url"], manifest["ffmpeg"]["zlib"]["url"]);
+    assert_eq!(zlib["sha256"], manifest["ffmpeg"]["zlib"]["sha256"]);
 }
 
 /// MR4-E6: the gate opens its lock on the sources of the libraries inside `mkvmerge.exe` for a list alone, and the
