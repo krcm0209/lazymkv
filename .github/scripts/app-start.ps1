@@ -613,10 +613,7 @@ function Test-TopEdge([IntPtr]$Handle, $Bar) {
     # window, since a second reading could find what comes of the first one.
     Move-Mouse $Handle 'the top of Maximize' @((Get-Middle $Bar['Maximize'])[0], $top) 9
     Wait-Color 'Maximize, with the mouse on its top' (Get-Corner $Bar['Maximize']) '#342B4F'
-    try {
-        $null = Confirm-Picture $Handle 'the mouse on the top of Maximize, after one jump from the edge,' 32512
-        '- PROOF 1: the arrow is there WITHOUT the cure, so the check proves nothing'
-    } catch { "- PROOF 1: red without the cure: $($_.Exception.Message)" }
+    $null = Confirm-Picture $Handle 'the mouse on the top of Maximize, after one jump from the edge,' 32512 # IDC_ARROW
     Invoke-Click
     Wait-Until 'the whole screen after a click on the top of Maximize' { [AppStart.User32]::IsZoomed($Handle) }
     "- The window's top edge: it is the buttons' where they are, at once, and changes the size beside them"
@@ -686,14 +683,9 @@ function Test-Bar([Diagnostics.Process]$Process) {
     Test-TopEdge $handle $bar
     $bar = Wait-Bar $window $handle 'Restore'
     Test-RightEdge $handle $bar 'before a new scale'
-    "- PROOF 2: before, the window is at $([AppStart.User32]::EdgesOf($handle)), Close ends at $($bar['Close'].Current.BoundingRectangle.Right)"
     if (-not [AppStart.User32]::TellScale($handle)) { throw 'the window did not take the message of a new scale' }
     Start-Sleep -Seconds 1 # until UI Automation has what comes of it, and not still the places from before
-    "- PROOF 2: after, the window is at $([AppStart.User32]::EdgesOf($handle)), Close ends at $($bar['Close'].Current.BoundingRectangle.Right)"
-    try {
-        Test-RightEdge $handle $bar 'after a new scale'
-        '- PROOF 2: Close is whole WITHOUT the cure'
-    } catch { "- PROOF 2: red without the cure: $($_.Exception.Message)" }
+    Test-RightEdge $handle $bar 'after a new scale'
     Invoke-Button $bar['Restore']
     Wait-Until 'the old size after a new scale' { -not [AppStart.User32]::IsZoomed($handle) }
     $bar = Wait-Bar $window $handle 'Maximize'
