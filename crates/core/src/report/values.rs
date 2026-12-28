@@ -535,6 +535,7 @@ pub(super) mod tests {
     use super::*;
     use crate::audio::report::FolderJson;
     use crate::decision::FileDecision;
+    use crate::job::{new_job, reduce, Action, Event, FailureClass, OutputCause, State, Tool};
     use crate::lookup::discdb::{parse_discid, parse_dischash};
     use crate::plan::movie::{edition_of, is_theatrical, Suffix};
     use crate::plan::tv::{assign, SeasonSession};
@@ -1057,9 +1058,12 @@ pub(super) mod tests {
     fn every_table_has_one_row_for_each_path() {
         for table in TABLES {
             let mut seen: Vec<&str> = Vec::new();
-            for (path, _) in table.rows {
+            for (path, pass) in table.rows {
                 assert!(path.starts_with('/') && !path.ends_with('/') && !path.contains("//"), "{} {path}", table.file);
                 assert!(!path[..path.len() - 1].contains("**") || path.ends_with("/**"), "{} {path}", table.file);
+                // A row for fields that nobody has named yet can only take them out (PR-R1).
+                let takes_out = matches!(pass, Pass::Out | Pass::Blank);
+                assert!(!path.contains("**") || takes_out, "{} {path} passes a field without a ruling", table.file);
                 assert!(!seen.contains(path), "{} {path} stands twice", table.file);
                 seen.push(path);
             }
@@ -1273,6 +1277,7 @@ pub(super) mod tests {
                     { "action": "StartTimer", "minutes": 15 }, { "action": "RecordNote", "note": "old_file_kept" },
                     { "action": "Notify", "event": { "event": "needs_review", "reasons": ["read_errors"] } },
                     { "action": "Notify", "event": { "event": "waiting", "reason": "share" } },
+                    { "action": "Notify", "event": { "event": "failed", "class": "Unknown" } },
                 ],
             })
         };
@@ -1513,6 +1518,14 @@ pub(super) mod tests {
         serde_json::from_value(part(&out)).unwrap_or_else(|error| panic!("{file} {at}, cleaned: {error}\n{out:#}"))
     }
 
+    /// The words that an enum reads under its tag, from serde's own refusal of another word.
+    pub(in crate::report) fn words_of<T: DeserializeOwned>(tag: &str) -> BTreeSet<String> {
+        let other = Value::Object([(tag.to_string(), json!("Zq"))].into_iter().collect());
+        let refusal = serde_json::from_value::<T>(other).err().unwrap().to_string();
+        let (_, words) = refusal.split_once("expected one of ").unwrap();
+        words.split('`').skip(1).step_by(2).map(str::to_string).collect()
+    }
+
     // ------------------------------------------------------------------ the files
 
     #[test]
@@ -1661,6 +1674,13 @@ pub(super) mod tests {
         for (file, head) in [("thediscdb-hash.json", "dischash-"), ("thediscdb-discid.json", "discid-")] {
             files.extend(answers(head).into_iter().map(|(_, text)| (file, serde_json::from_str(&text).unwrap())));
         }
+        let mut every = json!({
+            "state": "Zq", "mode": "copy", "after_copy": true, "approved": ["read_errors"], "held": "after_copy",
+            "class": "Unknown",
+        });
+        (every["from"], every["return_to"]) = (every.clone(), every.clone());
+        files.push(("state.json", json!({ "state": every })));
+        files.push(("transitions.jsonl", json!({ "old": every, "new": every })));
         let mut left_over = Vec::new();
         for table in TABLES {
             for (path, _) in table.rows {
@@ -1671,6 +1691,109 @@ pub(super) mod tests {
             }
         }
         assert_eq!(left_over, []);
+    }
+
+    /// PR-R1 for the states and the actions of a job. `I never said that` has the shape of a `Word`, so only the paths
+    /// of the rows can keep it out.
+    #[test]
+    fn a_field_of_a_state_or_an_action_that_no_row_names_stays_out() {
+        let failed =
+            json!({ "state": "Failed", "class": "Unknown", "from": { "state": "Ejected", "after_copy": true } });
+        let waits =
+            json!({ "state": "AwaitingSpace", "return_to": { "state": "Decided", "approved": ["read_errors"] } });
+        let actions = json!([
+            { "action": "StartTimer", "minutes": 10 },
+            { "action": "Notify", "event": { "event": "waiting", "reason": "space" } },
+        ]);
+        let line = |old: &Value, new: &Value| json!({ "old": old, "new": new, "actions": actions });
+        let files: [(&str, Value, &[&str]); 4] = [
+            ("state.json", json!({ "state": failed }), &["/state", "/state/from"]),
+            ("state.json", json!({ "state": waits }), &["/state", "/state/return_to"]),
+            ("transitions.jsonl", line(&failed, &waits), &["/old", "/old/from", "/new", "/new/return_to"]),
+            (
+                "transitions.jsonl",
+                line(&waits, &failed),
+                &["/old", "/old/return_to", "/new", "/new/from", "/actions/0", "/actions/1", "/actions/1/event"],
+            ),
+        ];
+        let said = "I never said that";
+        assert!(is_word(said));
+        let mut passed = Vec::new();
+        for (file, whole, places) in files {
+            assert_eq!(cleaned(file, &whole), (whole.clone(), Cuts::default()), "{file}");
+            for place in places {
+                for new in [json!(said), json!([said]), json!({ "er": said })] {
+                    let mut more = whole.clone();
+                    more.pointer_mut(place).unwrap()["said"] = new.clone();
+                    let path = format!("{place}/said").replace("/0/", "/*/").replace("/1/", "/*/");
+                    let out = (cleaned(file, &more), without_ruling(rows_of(file), &more));
+                    if out != ((whole.clone(), Cuts { unknown: 1, ..Cuts::default() }), vec![path]) {
+                        passed.push(format!("{file} {place}/said = {new}"));
+                    }
+                }
+            }
+        }
+        assert_eq!(passed, Vec::<String>::new());
+    }
+
+    /// Every state and every action that `job::reduce` can give, from a new job on: each has a row for each of its
+    /// fields, so a state that holds another one never holds a third.
+    #[test]
+    fn every_state_and_every_action_of_a_job_passes_as_it_is() {
+        let outputs = OutputCause::ALL.map(|cause| (FailureClass::Output, Some(cause)));
+        let failures = FailureClass::ALL.map(|class| (class, None)).into_iter().chain(outputs);
+        // The fields of every event at once; each event reads its own.
+        let mut fields = Vec::new();
+        for ((class, output), tool) in failures.flat_map(|failure| Tool::ALL.map(|tool| (failure, tool))) {
+            for (yes, mode, disposition) in [(true, "copy", "auto_file"), (false, "direct", "needs_review")] {
+                fields.push(json!({
+                    "failure": { "class": class, "output": output }, "tool": tool, "mode": mode, "last": yes,
+                    "second": yes, "scan_listed_titles": yes, "hash_errors": yes, "disposition": disposition,
+                    "has_path": yes, "reasons": ["read_errors"], "approved_reasons": ["read_errors"],
+                    "disc_present": yes, "overrides": overrides(),
+                }));
+            }
+        }
+        let mut events: Vec<Event> = Vec::new();
+        for name in words_of::<Event>("event") {
+            for mut event in fields.iter().cloned() {
+                event["event"] = json!(name);
+                let event = serde_json::from_value(event).unwrap();
+                if !events.contains(&event) {
+                    events.push(event);
+                }
+            }
+        }
+        let (first, begun) = new_job();
+        let (mut states, mut actions) = (vec![first], begun);
+        let mut at = 0;
+        while let Some(state) = states.get(at).cloned() {
+            for (new, asked) in events.iter().filter_map(|event| reduce(&state, event).ok()) {
+                if !states.contains(&new) {
+                    states.push(new);
+                }
+                for action in asked {
+                    if !actions.contains(&action) {
+                        actions.push(action);
+                    }
+                }
+            }
+            at += 1;
+        }
+        let names: BTreeSet<String> = states.iter().map(|state| state.as_str().to_string()).collect();
+        assert_eq!(names, words_of::<State>("state"));
+        let actions = json!(actions);
+        let names: BTreeSet<String> =
+            actions.as_array().unwrap().iter().map(|action| action["action"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names, words_of::<Action>("action"));
+        for state in states {
+            for (file, value) in [
+                ("state.json", json!({ "state": state })),
+                ("transitions.jsonl", json!({ "old": state, "new": state, "actions": actions })),
+            ] {
+                assert_eq!(cleaned(file, &value), (value, Cuts::default()), "{file}");
+            }
+        }
     }
 
     /// A replay cleans its own results with the same tables, and compares the two.

@@ -126,6 +126,31 @@ macro_rules! overrides {
     };
 }
 
+/// The fields of `job::State`: names of lazymkv's own lists, and one yes or no.
+macro_rules! state_fields {
+    ($at:expr) => {
+        under!($at;
+            "/state" => Word,
+            "/mode" => Word,
+            "/after_copy" => Word,
+            "/approved/*" => Word,
+            "/held" => Word,
+            "/class" => Word,
+        )
+    };
+}
+
+/// `job::State`. A failed or a waiting state holds the one before it, which was at work and so holds no third.
+macro_rules! state {
+    ($at:expr) => {
+        rows!(
+            state_fields!($at),
+            state_fields!(concat!($at, "/from")),
+            state_fields!(concat!($at, "/return_to")),
+        )
+    };
+}
+
 /// `decision::FileDecision`.
 macro_rules! decision {
     ($at:expr) => {
@@ -290,7 +315,7 @@ macro_rules! discdb {
     };
 }
 
-/// `record::JobRecord` but for its plan and its titles' decisions.
+/// `record::JobRecord` but for its state, its plan and its titles' decisions.
 const JOB: &[Row] = &[
     ("/format", Word),
     ("/id", Word),
@@ -300,8 +325,6 @@ const JOB: &[Row] = &[
     ("/drive", Blank),
     ("/created_unix", Time),
     ("/updated_unix", Time),
-    // `job::State`: a state can hold the one before it.
-    ("/state/**", Word),
     ("/message", Sentence),
     ("/rip_again", Word),
     // The name of a file that lazymkv writes, no path.
@@ -402,7 +425,7 @@ const PLAN: &[Row] = &[
     ("/plan/evidence/kind_match_fit", Word),
 ];
 
-/// `record::Transition` but for the answers of a review.
+/// `record::Transition` but for its two states and the answers of a review.
 const TRANSITION: &[Row] = &[
     ("/time_unix", Time),
     // `job::Event`.
@@ -420,11 +443,14 @@ const TRANSITION: &[Row] = &[
     ("/event/tool", Word),
     ("/event/approved_reasons/*", Word),
     ("/event/disc_present", Word),
-    // `job::State` and `job::Action`: names of lazymkv, and one number.
-    ("/old/**", Word),
-    ("/new/**", Word),
-    ("/actions/**", Word),
+    // `job::Action`, with `job::NotifyEvent` in it.
+    ("/actions/*/action", Word),
     ("/actions/*/minutes", Number),
+    ("/actions/*/note", Word),
+    ("/actions/*/event/event", Word),
+    ("/actions/*/event/reasons/*", Word),
+    ("/actions/*/event/reason", Word),
+    ("/actions/*/event/class", Word),
 ];
 
 /// `review.json` but for its answers (`engine::review_store::ReviewFile`).
@@ -693,6 +719,7 @@ pub const TABLES: &[Table] = &[
         file: "state.json",
         rows: rows!(
             JOB,
+            state!("/state"),
             notes!("/notes"),
             read_errors!("/titles/*/read_errors"),
             decision!("/titles/*/decision"),
@@ -701,7 +728,10 @@ pub const TABLES: &[Table] = &[
             session!("/plan/session"),
         ),
     },
-    Table { file: "transitions.jsonl", rows: rows!(TRANSITION, overrides!("/event/overrides")) },
+    Table {
+        file: "transitions.jsonl",
+        rows: rows!(TRANSITION, state!("/old"), state!("/new"), overrides!("/event/overrides")),
+    },
     Table { file: "review.json", rows: rows!(REVIEW, overrides!("/overrides")) },
     Table {
         file: "remembered.json",

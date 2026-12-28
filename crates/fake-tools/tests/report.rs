@@ -710,6 +710,9 @@ fn plants_of(private: &Private) -> impl Iterator<Item = Plant> + '_ {
 /// or text of TMDb's comes through in either form. The plant is in every file at once, in one place of each at a time,
 /// so that a part that is left out for one plant hides no other. The tables and cleaners may leave a plant to the last
 /// look, which then keeps that part out; but there is always a report.
+///
+/// Each plant is tried in every job. The five jobs that are enough to try every file ruling are most of the work, so
+/// to plant only those would save less than a third of this file's time.
 #[test]
 fn nothing_planted_comes_through() {
     let mut runs = Vec::new();
@@ -1041,7 +1044,11 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
     (
         "state.json",
         Pass::Word,
-        "/format /id /fingerprint /disc_id /state/** /rip_again /profile /titles/*/key /titles/*/verified \
+        "/format /id /fingerprint /disc_id /rip_again /profile /titles/*/key /titles/*/verified \
+         /state/state /state/mode /state/after_copy /state/approved/* /state/held /state/class /state/from/state \
+         /state/from/mode /state/from/after_copy /state/from/approved/* /state/from/held /state/from/class \
+         /state/return_to/state /state/return_to/mode /state/return_to/after_copy /state/return_to/approved/* \
+         /state/return_to/held /state/return_to/class \
          /titles/*/rip_reviews/* /tuning_copy /notes/*/note /titles/*/decision/title_key \
          /titles/*/decision/audio/kept/*/language /titles/*/decision/audio/kept/*/group \
          /titles/*/decision/audio/kept/*/tier /titles/*/decision/audio/kept/*/object \
@@ -1079,7 +1086,16 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
         Pass::Word,
         "/event/event /event/failure/class /event/failure/output /event/mode /event/last /event/second \
          /event/scan_listed_titles /event/hash_errors /event/reasons/* /event/disposition /event/has_path /event/tool \
-         /event/approved_reasons/* /event/disc_present /old/** /new/** /actions/** /event/overrides/identity/kind \
+         /event/approved_reasons/* /event/disc_present /event/overrides/identity/kind \
+         /old/state /old/mode /old/after_copy /old/approved/* /old/held /old/class /old/from/state /old/from/mode \
+         /old/from/after_copy /old/from/approved/* /old/from/held /old/from/class /old/return_to/state \
+         /old/return_to/mode /old/return_to/after_copy /old/return_to/approved/* /old/return_to/held \
+         /old/return_to/class /new/state /new/mode /new/after_copy /new/approved/* /new/held /new/class \
+         /new/from/state /new/from/mode /new/from/after_copy /new/from/approved/* /new/from/held /new/from/class \
+         /new/return_to/state /new/return_to/mode /new/return_to/after_copy /new/return_to/approved/* \
+         /new/return_to/held /new/return_to/class \
+         /actions/*/action /actions/*/note /actions/*/event/event /actions/*/event/reasons/* \
+         /actions/*/event/reason /actions/*/event/class \
          /event/overrides/titles/*/role /event/overrides/audio/*/action /event/overrides/audio/*/default \
          /event/overrides/subtitles/*/action /event/overrides/subtitles/*/role /event/overrides/collision/*/action",
     ),

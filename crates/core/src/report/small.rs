@@ -438,6 +438,7 @@ mod tests {
     use crate::plan::{plan, Mode, Plan, PlanInputs};
     use crate::record::{FiledFile, JobRecord, TitleRecord, Transition, JOB_FORMAT};
     use crate::report::look::OWN_WORDS;
+    use crate::report::values::tests::words_of;
     use crate::report::{read, write, Form, RULINGS};
     use crate::review::{Note, Noted, ReviewReason};
     use crate::settings::Settings;
@@ -822,14 +823,6 @@ mod tests {
         "LookupPending", "LookupAnswered", "ToolMissing", "ToolFound", "ReviewApproved", "ReviewDiscarded", "Retry",
         "RipAgain", "ReFinalise", "EngineRestart",
     ];
-
-    /// The words that an enum reads under its tag, from serde's own refusal of another word.
-    fn words_of<T: serde::de::DeserializeOwned>(tag: &str) -> BTreeSet<String> {
-        let other = Value::Object([(tag.to_string(), json!("Zq"))].into_iter().collect());
-        let refusal = serde_json::from_value::<T>(other).err().unwrap().to_string();
-        let (_, words) = refusal.split_once("expected one of ").unwrap();
-        words.split('`').skip(1).step_by(2).map(str::to_string).collect()
-    }
 
     #[test]
     fn the_guards_lists_are_the_enums_own() {
