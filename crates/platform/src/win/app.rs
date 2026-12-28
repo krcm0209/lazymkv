@@ -56,13 +56,12 @@ impl AppProgram for DesktopApp {
 
     fn start(&self) -> Result<(), String> {
         let program = self.program.display();
-        let refused = |reason: String| format!("{reason}, so the desktop app is not started");
         // First, since the host says of a file that is not there that an ordinary program could change it.
         if !self.program.is_file() {
-            return Err(refused(format!("{program} is not there")));
+            return Err(format!("{program} is not there"));
         }
-        refuse_changeable(&self.program, &*self.host).map_err(refused)?;
-        create(&self.program, &self.arguments).map_err(|reason| format!("{program} was not started: {reason}"))
+        refuse_changeable(&self.program, &*self.host)?;
+        create(&self.program, &self.arguments).map_err(|reason| format!("{program}: {reason}"))
     }
 }
 
@@ -357,8 +356,7 @@ mod tests {
         let stand = Stand::new(&scratch.0);
         let [_, program] = stand.programs();
         let error = app(program.clone(), Some(&scratch.0)).start().unwrap_err();
-        let folder = scratch.0.display();
-        assert_eq!(error, format!("an ordinary program could change {folder}, so the desktop app is not started"));
+        assert_eq!(error, format!("an ordinary program could change {}", scratch.0.display()));
         // The same program where nobody can change it. Each copy writes its file before it ends, so once all have ended
         // there is one file for each that ever ran.
         assert_eq!(app(program, None).start(), Ok(()));
@@ -374,7 +372,7 @@ mod tests {
         let scratch = Scratch::new("app-absent");
         let program = scratch.0.join(APP_PROGRAM);
         let error = DesktopApp::new(program.clone(), &QUIET_APP, names(), Arc::new(WinHost::new())).start();
-        assert_eq!(error, Err(format!("{} is not there, so the desktop app is not started", program.display())));
+        assert_eq!(error, Err(format!("{} is not there", program.display())));
     }
 
     #[test]
@@ -384,8 +382,18 @@ mod tests {
         fs::write(&program, "never started").unwrap();
         let host = Arc::new(FakeHost::new("2026-12-28", 0));
         let error = DesktopApp::new(program.clone(), &["a\0b"], names(), host).start();
-        let reason = "a NUL in the program or an argument";
-        assert_eq!(error, Err(format!("{} was not started: {reason}", program.display())));
+        assert_eq!(error, Err(format!("{}: a NUL in the program or an argument", program.display())));
+    }
+
+    #[test]
+    fn a_program_that_windows_cannot_start_is_an_error_with_windows_reason() {
+        let scratch = Scratch::new("app-no-program");
+        let program = scratch.0.join(APP_PROGRAM);
+        fs::write(&program, "a text and no program").unwrap();
+        let host = Arc::new(FakeHost::new("2026-12-28", 0));
+        let error = DesktopApp::new(program.clone(), &QUIET_APP, names(), host).start().unwrap_err();
+        assert!(error.starts_with(&format!("{}: ", program.display())), "{error}");
+        assert!(error.contains("os error 193"), "{error}");
     }
 
     #[test]

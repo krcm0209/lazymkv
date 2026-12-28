@@ -320,6 +320,7 @@ struct AppState {
     starts: usize,
     refusal: Option<String>,
     stays_down: bool,
+    takes: Duration,
 }
 
 /// A desktop app that is no program: a start makes it run, unless a test says otherwise. Clones share one state, so a
@@ -356,6 +357,12 @@ impl FakeApp {
     pub fn comes_up(&self, comes: bool) {
         lock(&self.state).stays_down = !comes;
     }
+
+    /// Makes every start last `takes` before it does anything, as a virus scan of the program can.
+    /// Def: the desktop app's engine part, task 5.
+    pub fn start_takes(&self, takes: Duration) {
+        lock(&self.state).takes = takes;
+    }
 }
 
 impl AppProgram for FakeApp {
@@ -364,8 +371,13 @@ impl AppProgram for FakeApp {
     }
 
     fn start(&self) -> Result<(), String> {
+        let takes = {
+            let mut state = lock(&self.state);
+            state.starts += 1;
+            state.takes
+        };
+        std::thread::sleep(takes);
         let mut state = lock(&self.state);
-        state.starts += 1;
         if let Some(text) = &state.refusal {
             return Err(text.clone());
         }

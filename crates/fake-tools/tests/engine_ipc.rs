@@ -2851,11 +2851,11 @@ fn no_subtitle_line_reaches_a_log_or_a_push() {
 }
 
 #[test]
-fn ui_quit_is_refused_naming_phase_5() {
+fn ui_quit_is_refused_to_a_client_that_is_not_the_app() {
     let h = scripted(vec![]);
     let mut c = Client::open(&h);
     c.snapshot();
-    assert_eq!(c.err("ui_quit", Value::Null), "ui_quit waits for phase 5's user interface (R-A8)");
+    assert_eq!(c.err("ui_quit", Value::Null), "ui_quit is for the desktop app, after its hello");
 }
 
 // ---- Self-test (design parts 3.7, 9.4) ----

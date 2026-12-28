@@ -20,20 +20,20 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use lazymkv_clients::{HttpTransport, UreqTransport};
-use lazymkv_platform::security::TokenFacts;
+use lazymkv_platform::security::{AppNames, TokenFacts};
 use lazymkv_platform::win::{
     fail_critical_errors, hide_console_window, on_console_stop, own_token, program_data, protect_data_folder,
-    set_windows_folder_variables, share_connector, CredentialStore, EngineMutex, MutexRefusal, PipeServer, WinDrives,
-    WinEjector, WinHost, WinKeepAwake,
+    set_windows_folder_variables, share_connector, CredentialStore, DesktopApp, EngineMutex, MutexRefusal, PipeServer,
+    WinDrives, WinEjector, WinHost, WinKeepAwake,
 };
 use lazymkv_platform::{
-    native_guard, Bounded, DriveWatcher, Ejector, Platform, ProcessGuard, SecretStore, MUTEX_NAME, PIPE_NAME,
-    SHARE_CALL_LIMIT,
+    native_guard, AppProgram, Bounded, DriveWatcher, Ejector, Host, Platform, ProcessGuard, SecretStore, APP_PROGRAM,
+    MUTEX_NAME, PIPE_NAME, QUIET_APP, SHARE_CALL_LIMIT,
 };
 
 use crate::{
-    start, start_args, EngineConfig, NotifySink, Services, ShutdownHandle, StdTimers, WebhookSink, CLEANUP_MINUTES,
-    LAUNCHER_NAME, USAGE,
+    start, start_args, AppTimes, EngineConfig, NotifySink, Services, ShutdownHandle, StartArgs, StdTimers, WebhookSink,
+    CLEANUP_MINUTES, LAUNCHER_NAME, USAGE,
 };
 
 /// A start whose token is not elevated (design part 3.2; Ruling W3). Def: T3-23. Use: T3-23.
@@ -46,6 +46,9 @@ pub const STOPPED_STARTING: &str = "lazymkv-engine: stopped by the console while
 /// A start with no `--data` whose registry gives no ProgramData folder (design part 3.1; Ruling W1, amended after the
 /// whole-branch review (F2)).
 const NO_PROGRAM_DATA: &str = "lazymkv-engine: the registry's ProgramData could not be read; give --data DIR";
+/// The line of engine.log of an engine in the background that has no desktop app to start. Def: the desktop app's
+/// engine part, task 5.
+const NO_APP: &str = "the desktop app is not beside the engine";
 
 /// What `run_with` builds the engine from; each None takes the production part (Rulings W26, W27; design parts 8.1,
 /// 8.6). Def: T3-23; T4-17 adds notify and cleanup_minutes. Use: T3-23, T4-17.
@@ -82,6 +85,9 @@ pub struct NativeOptions {
     /// What `--no-window` calls first (OR-10). None: `win::hide_console_window`, its answer ignored (a process with no
     /// console window has nothing to hide).
     pub hide_window: Option<Box<dyn FnOnce() + Send>>,
+    /// The desktop app an engine with `--no-window` starts and keeps open. None: `win::DesktopApp` beside the engine.
+    /// Def: the desktop app's engine part, task 5.
+    pub app: Option<Arc<dyn AppProgram>>,
 }
 
 impl NativeOptions {
@@ -104,6 +110,7 @@ impl NativeOptions {
             program_data_var: None,
             cleanup_minutes: Some(CLEANUP_MINUTES),
             hide_window: None,
+            app: None,
         }
     }
 }
@@ -113,9 +120,9 @@ impl NativeOptions {
 /// (`set_windows_folder_variables`, design part 3.5), the arguments, with `--no-window` the console window hidden
 /// (`NativeOptions::hide_window`), the elevation check, the default data folder's place when no `--data` is given
 /// (whole-branch review F2), the mutex, the data folder, the first pipe instance, the console handler, the process's
-/// critical-error mode (`fail_critical_errors`, review round 1 of pull request 3, V6), then `start`. Returns 0 after a
-/// clean stop, 1 for a refusal or a failed start, and 2 for a usage error; every refusal's text goes to `err` (Step 3
-/// lists them). Def: T3-23; T4-17. Use: T3-23, T4-17.
+/// critical-error mode (`fail_critical_errors`, review round 1 of pull request 3, V6), then `start`, with `--no-window`
+/// also of the desktop app (`desktop_app`). Returns 0 after a clean stop, 1 for a refusal or a failed start, and 2 for
+/// a usage error; every refusal's text goes to `err` (Step 3 lists them). Def: T3-23; T4-17. Use: T3-23, T4-17.
 pub fn run_with(args: &[String], err: &mut dyn Write, mut options: NativeOptions) -> i32 {
     // Design part 3.5: first of all, while no other thread of the engine runs and no Windows call that would follow a
     // foreign folder was made. Every tool the engine starts inherits the two.
@@ -138,7 +145,7 @@ pub fn run_with(args: &[String], err: &mut dyn Write, mut options: NativeOptions
             }
         }
     }
-    match run(parsed.data, options) {
+    match run(parsed, options) {
         Ok(()) => 0,
         Err(text) => {
             let _ = writeln!(err, "{text}");
@@ -149,7 +156,8 @@ pub fn run_with(args: &[String], err: &mut dyn Write, mut options: NativeOptions
 
 /// `run_with` after the arguments (Ruling W3's order): Err is the refusal's or the failure's start-up text. The mutex
 /// is held until this returns, on every path, so the engine releases it on exit (design part 3.8).
-fn run(data: Option<String>, options: NativeOptions) -> Result<(), String> {
+fn run(args: StartArgs, options: NativeOptions) -> Result<(), String> {
+    let StartArgs { data, no_window } = args;
     let NativeOptions {
         mutex,
         pipe,
@@ -165,6 +173,7 @@ fn run(data: Option<String>, options: NativeOptions) -> Result<(), String> {
         program_data_var,
         cleanup_minutes,
         hide_window: _,
+        app,
     } = options;
     // Design part 3.2; Ruling W3: the check only reads the token, so it comes before the mutex, the first step with an
     // effect.
@@ -216,6 +225,13 @@ fn run(data: Option<String>, options: NativeOptions) -> Result<(), String> {
     // consumer, the steps, the checks and the self-test, reads it through `Platform.shares`. Each of its calls answers
     // within 30 s, or counts as unreachable (T35-R16).
     let shares = Arc::new(Bounded::new(share_connector(Arc::clone(&secrets)), SHARE_CALL_LIMIT));
+    let host: Arc<dyn Host> = Arc::new(WinHost::new());
+    let paths = std::env::current_exe().ok().map(|exe| binary_paths(&exe));
+    let beside = |path: fn(&BinaryPaths) -> &PathBuf| paths.as_ref().map(|paths| path(paths).clone());
+    let (app, no_app) = match desktop_app(no_window, app, beside(|paths| &paths.app), Arc::clone(&host)) {
+        Ok(app) => (app, None),
+        Err(line) => (None, Some(line)),
+    };
     let platform = Platform {
         drives,
         ejector,
@@ -224,11 +240,10 @@ fn run(data: Option<String>, options: NativeOptions) -> Result<(), String> {
         shares,
         secrets,
         ipc: Arc::new(ipc),
-        host: Arc::new(WinHost::new()),
+        host,
     };
-    let services = Services { platform, http, notify, timers: Arc::new(StdTimers), steps: None };
-    let paths = std::env::current_exe().ok().map(|exe| binary_paths(&exe));
-    let beside = |path: fn(&BinaryPaths) -> &PathBuf| paths.as_ref().map(|paths| path(paths).clone());
+    let app = app.map(|app| (app, AppTimes::default()));
+    let services = Services { platform, http, notify, timers: Arc::new(StdTimers), steps: None, app };
     let console: Box<dyn Write + Send> = match console {
         Some(console) => console,
         None => Box::new(io::stderr()),
@@ -249,9 +264,31 @@ fn run(data: Option<String>, options: NativeOptions) -> Result<(), String> {
         menu_runtime: beside(|paths| &paths.menu_runtime),
     };
     let engine = start(config, services).map_err(|error| could_not_start(&error))?;
+    if let Some(line) = no_app {
+        engine.log(line);
+    }
     *lock(&slot) = Some(engine.shutdown_handle());
     engine.wait_for_exit(None);
     engine.stop().map_err(|error| format!("lazymkv-engine: the engine did not stop cleanly: {error}"))
+}
+
+/// The desktop app this engine starts and keeps open: none without `no_window`, since an engine in a window was started
+/// by hand; else `given`, a test's own; else the program at `beside`. Err is the line for engine.log when that is not
+/// there. Def: the desktop app's engine part, task 5.
+fn desktop_app(
+    no_window: bool,
+    given: Option<Arc<dyn AppProgram>>,
+    beside: Option<PathBuf>,
+    host: Arc<dyn Host>,
+) -> Result<Option<Arc<dyn AppProgram>>, &'static str> {
+    if !no_window {
+        return Ok(None);
+    }
+    if given.is_some() {
+        return Ok(given);
+    }
+    let program = beside.filter(|program| program.is_file()).ok_or(NO_APP)?;
+    Ok(Some(Arc::new(DesktopApp::new(program, &QUIET_APP, AppNames::release(), host))))
 }
 
 /// The data folder of a start with no `--data` (design part 3.1; Ruling W1, amended after the whole-branch review
@@ -342,6 +379,8 @@ pub(crate) struct BinaryPaths {
     pub menu_launch: PathBuf,
     /// The runtime file in the folder `menu-runtime` beside the executable's folder (MR3-R1).
     pub menu_runtime: PathBuf,
+    /// The desktop app, `APP_PROGRAM`, beside the executable. Def: the desktop app's engine part, task 5.
+    pub app: PathBuf,
 }
 
 /// The release's files around the running executable `exe` (design parts 9.5, 10.7, 11.5; Ruling W26; SC-1; MR3-R4):
@@ -358,15 +397,19 @@ pub(crate) fn binary_paths(exe: &Path) -> BinaryPaths {
         menu: sibling("lazymkv-menu"),
         menu_launch: sibling(LAUNCHER_NAME),
         menu_runtime: folder.join("..").join("menu-runtime").join("runtime.json"),
+        app: folder.join(APP_PROGRAM),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::io;
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
+    use lazymkv_core::testsupport::Scratch;
+    use lazymkv_platform::fakes::{FakeApp, FakeHost};
     use lazymkv_platform::win::MutexRefusal;
 
     use super::*;
@@ -439,6 +482,25 @@ mod tests {
         assert_eq!(CLEANUP_MINUTES, 60);
     }
 
+    /// It only looks for the file and starts nothing.
+    #[test]
+    fn only_a_background_engine_starts_an_app_and_only_one_that_is_there() {
+        let scratch = Scratch::new("native-app");
+        let program = scratch.0.join(APP_PROGRAM);
+        let host = || Arc::new(FakeHost::new("2026-12-28", 0));
+        let beside = |no_window| desktop_app(no_window, None, Some(program.clone()), host()).map(|app| app.is_some());
+        assert_eq!(beside(true), Err("the desktop app is not beside the engine"));
+        assert_eq!(beside(false), Ok(false), "an engine in a window says nothing of the app");
+        fs::write(&program, "").unwrap();
+        assert_eq!(beside(true), Ok(true));
+        assert_eq!(beside(false), Ok(false));
+        let unknown = desktop_app(true, None, None, host());
+        assert_eq!(unknown.err(), Some("the desktop app is not beside the engine"));
+        let fake = || Some(Arc::new(FakeApp::new()) as Arc<dyn AppProgram>);
+        assert!(desktop_app(true, fake(), None, host()).unwrap().is_some(), "a test's own needs no file");
+        assert!(desktop_app(false, fake(), None, host()).unwrap().is_none());
+    }
+
     #[test]
     fn binary_paths_gives_the_siblings_and_the_two_folders() {
         let expected = BinaryPaths {
@@ -449,6 +511,7 @@ mod tests {
             menu: PathBuf::from(r"C:\lazymkv\bin\lazymkv-menu.exe"),
             menu_launch: PathBuf::from(r"C:\lazymkv\bin\lazymkv-menu-launch.exe"),
             menu_runtime: PathBuf::from(r"C:\lazymkv\bin\..\menu-runtime\runtime.json"),
+            app: PathBuf::from(r"C:\lazymkv\bin\lazymkv.exe"),
         };
         assert_eq!(binary_paths(Path::new(r"C:\lazymkv\bin\lazymkv-engine.exe")), expected);
     }

@@ -23,9 +23,9 @@ use lazymkv_clients::{
 };
 use lazymkv_core::disc::disc;
 use lazymkv_core::ipc::{
-    is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, DriveState, DriveSummary,
-    EngineInfo, JobSummary, JobUpdate, Notification, OutputStream, Overview, Progress, Push, Request, SelfTest,
-    Snapshot, StopReason, Stopping, CANCELLED, SECRET_NAMES, WEBHOOK_SECRETS,
+    is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, ClientKind, DriveState,
+    DriveSummary, EngineInfo, JobSummary, JobUpdate, Notification, OutputStream, Overview, Progress, Push, Request,
+    SelfTest, Snapshot, StopReason, Stopping, CANCELLED, SECRET_NAMES, WEBHOOK_SECRETS,
 };
 use lazymkv_core::job::{
     job_id, job_lookup, new_job, reduce, Action, Event, FailureClass, Held, JobLookup, NotifyEvent, State, Tool,
@@ -46,12 +46,13 @@ use lazymkv_core::snapshot::DiscMeta;
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_dev::cmd::sheet::{job_record, job_search};
 use lazymkv_platform::{
-    DriveEvent, DriveWatcher, Ejector, Host, IpcStream, IpcTransport, KeepAwake, Platform, Reach, SecretStore,
-    ShareConnector, Spawn,
+    AppProgram, DriveEvent, DriveWatcher, Ejector, Host, IpcStream, IpcTransport, KeepAwake, Platform, Reach,
+    SecretStore, ShareConnector, Spawn,
 };
 use lazymkv_tools::CancelToken;
 use serde_json::{json, Map, Value};
 
+use crate::app_run::{AppKeeper, AppStep, AppTimes};
 use crate::arrival::{read_arrival, spawn_arrival, spawn_recording, Arrival, ArrivalFailure, MenuKeeping};
 use crate::cleanup::{job_id_shaped, run_pass, without_roots, CleanupJob};
 use crate::discard::spawn_preview;
@@ -65,7 +66,7 @@ use crate::ipc_server::{
     reviews_busy, rip_deleted, rip_deleted_early, rip_missing, rip_unchecked, secret_states, session_action_unknown,
     session_rows, settings_refused, snapshot_jobs, spawn_reader, spawn_serve, staging_unset, steps_running, Clients,
     ProgressGate, CLIENT_DRAIN,
-    HELLO_NOT_ANSWERED, NO_CLIENT, SEARCH_NEEDS_A_NAME, STOPPING, UI_QUIT_REFUSED,
+    NO_CLIENT, SEARCH_NEEDS_A_NAME, STOPPING, UI_QUIT_REFUSED,
 };
 use crate::menu_map::{set_access_at_start, AgentSeam};
 use crate::notify::{self, spawn_notifier, NotifySink, NOTIFY_DRAIN_S};
@@ -132,6 +133,9 @@ pub(crate) const CHECK_HOLDER: &str = "the MakeMKV check";
 /// has reported (design part 5.3: "After any kill the engine waits 10 s before the next `makemkvcon` call"; the pause
 /// runs inside the killed step): never a job ID, as `CHECK_HOLDER`. Def: T22. Use: T22.
 pub(crate) const KILLED_HOLDER: &str = "the killed MakeMKV step";
+
+/// The line of engine.log after the last try to keep the desktop app open. Def: the desktop app's engine part, task 5.
+const APP_GIVEN_UP: &str = "the desktop app did not stay open; no more tries until the engine's next start";
 
 /// The line of `stopping` with `reason`.
 fn stopping_line(reason: StopReason) -> String {
@@ -210,6 +214,9 @@ pub struct Services {
     pub timers: Arc<dyn Timers>,
     /// The step runner; None for the real one (Task 23).
     pub steps: Option<Arc<dyn StepRunner>>,
+    /// The desktop app this engine starts and keeps open, and its times; None for an engine that starts none. Def: the
+    /// desktop app's engine part, task 5.
+    pub app: Option<(Arc<dyn AppProgram>, AppTimes)>,
 }
 
 /// Called by the owner after each persisted transition, before its actions run; true makes the owner run none of
@@ -393,7 +400,7 @@ pub fn start(config: EngineConfig, services: Services) -> io::Result<EngineHandl
 /// space promises, the last scan's Java use and the MakeMKV state, which the owner keeps for the self-test. Def: T22.
 /// Use: T22.
 pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: TestHooks) -> io::Result<EngineHandle> {
-    let Services { platform, http, notify, timers, steps } = services;
+    let Services { platform, http, notify, timers, steps, app } = services;
     let clock = Arc::clone(&platform.host);
     // Review round 1 of pull request 3 (V5): the console is written by a mirror thread of its own, so no engine
     // thread waits on a console that takes no output.
@@ -513,6 +520,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         env,
         clients: Arc::clone(&clients),
         ctl: config.ctl.clone(),
+        app,
         started_unix,
     };
     // L1: the discs already in a drive, read before the drive thread drains any event (design part 4.2).
@@ -618,6 +626,12 @@ pub struct EngineHandle {
 }
 
 impl EngineHandle {
+    /// Writes `line` to engine.log. Def: the desktop app's engine part, task 5. Use: `native::run`.
+    #[cfg(windows)]
+    pub(crate) fn log(&self, line: &str) {
+        self.store.log(line);
+    }
+
     /// `job_summary` of each job's record, by id (design part 9.3). Def: T22. Use: T22 to T29.
     pub fn jobs(&self) -> Vec<JobSummary> {
         lock(&self.jobs).values().map(job_summary).collect()
@@ -1402,6 +1416,8 @@ struct Parts {
     clients: Arc<Clients>,
     /// The `lazymkvctl` the `command` relay runs (`EngineConfig.ctl`, design part 9.5); None refuses `command`.
     ctl: Option<PathBuf>,
+    /// The desktop app and its times (`Services.app`); None starts none. Def: the desktop app's engine part, task 5.
+    app: Option<(Arc<dyn AppProgram>, AppTimes)>,
     /// When the engine started, by the host's clock, which the overview shows (the desktop app's engine part, task 2).
     started_unix: u64,
 }
@@ -1918,6 +1934,11 @@ struct Owner {
     /// The line of the overview that went out last, pushed or in a new client's snapshot. Def: the desktop app's engine
     /// part, task 2.
     overview_line: Option<String>,
+    /// Which clients are the desktop app, and when to look for one. An engine that starts none (`Parts::app`) still
+    /// knows by it who may send `ui_quit`. Def: the desktop app's engine part, task 5.
+    keeper: AppKeeper,
+    /// The thread of the last start of the desktop app. Def: the desktop app's engine part, task 5.
+    app_start: Option<JoinHandle<()>>,
 }
 
 impl Owner {
@@ -1995,6 +2016,7 @@ impl Owner {
                 (DrivesFile { format, drives: BTreeMap::new(), drive_incapable: Vec::new() }, false)
             }
         };
+        let times = parts.app.as_ref().map(|(_, times)| *times).unwrap_or_default();
         let mut owner = Owner {
             store,
             parts,
@@ -2057,6 +2079,8 @@ impl Owner {
             overview_due: None,
             overview_sent: None,
             overview_line: None,
+            keeper: AppKeeper::new(times, Instant::now()),
+            app_start: None,
         };
         owner.restart(present);
         owner
@@ -2294,7 +2318,9 @@ impl Owner {
         if self.quiet.is_some() || self.stopping {
             return None;
         }
-        self.overview_due.filter(|_| self.parts.clients.count() > 0)
+        let overview = self.overview_due.filter(|_| self.parts.clients.count() > 0);
+        let app = self.parts.app.as_ref().and(self.keeper.due());
+        overview.into_iter().chain(app).min()
     }
 
     /// Does what is due at `now`, and leaves nothing due at or before it, so the loop never spins. Def: the desktop
@@ -2302,6 +2328,33 @@ impl Owner {
     fn on_due(&mut self, now: Instant) {
         if self.overview_due.is_some_and(|due| due <= now) {
             self.push_overview();
+        }
+        if self.keeper.due().is_some_and(|due| due <= now) {
+            self.look_for_app(now);
+        }
+    }
+
+    /// A look for the desktop app that is due at `now`: starts one when none runs, on a thread of its own, since
+    /// Windows can take long to start a program. As long as it takes, that start counts as an app that runs, so there
+    /// is never a second one beside it. Def: the desktop app's engine part, task 5.
+    fn look_for_app(&mut self, now: Instant) {
+        let Some((app, _)) = &self.parts.app else {
+            return;
+        };
+        let starting = self.app_start.as_ref().is_some_and(|start| !start.is_finished());
+        match self.keeper.look(starting || app.runs(), now) {
+            Some(AppStep::Start) => {
+                let (app, owner) = (Arc::clone(app), self.sender.clone());
+                self.app_start = Some(thread::spawn(move || {
+                    let line = match app.start() {
+                        Ok(()) => "the desktop app was started".to_string(),
+                        Err(error) => format!("the desktop app could not be started: {error}"),
+                    };
+                    let _ = owner.send(Msg::Log(line));
+                }));
+            }
+            Some(AppStep::GiveUp) => self.store.log(APP_GIVEN_UP),
+            None => {}
         }
     }
 
@@ -2371,7 +2424,10 @@ impl Owner {
             Msg::CommandRefetched { client, id, words, refetched, warnings } => {
                 self.on_command_refetched(client, id, words, refetched, warnings)
             }
-            Msg::Gone { client } => self.kill_command_of(client),
+            Msg::Gone { client } => {
+                self.kill_command_of(client);
+                self.keeper.gone(client, Instant::now());
+            }
             Msg::Cleanup => self.start_cleanup(),
             Msg::CleanupDone => self.cleanup_ended(),
             Msg::TuningCopy => self.start_copies(),
@@ -2811,8 +2867,9 @@ impl Owner {
 
     /// Stops a running command (`stop_command`, Ruling T3-22-d), cancels every running step and the running check,
     /// drops their results and waits for every step, recording, eject and check the owner started (design part 3.5),
-    /// writing the engine.log lines that come meanwhile, then releases KeepAwake and closes every client. An overview
-    /// that is still owed goes out first, and `stopping` last, unless `close_and_stop` sent both.
+    /// and for a start of the desktop app, writing the engine.log lines that come while a step or an eject still runs,
+    /// then releases KeepAwake and closes every client. An overview that is still owed goes out first, and `stopping`
+    /// last, unless `close_and_stop` sent both.
     fn shut_down(&mut self, inbox: &Receiver<Msg>) {
         // A stop while a forced shutdown waits keeps that shutdown's reason.
         let reason = self.quiet.as_ref().map_or(StopReason::Stop, |quiet| quiet.reason);
@@ -2842,7 +2899,7 @@ impl Owner {
                 Err(_) => break,
             }
         }
-        for thread in self.threads.drain(..) {
+        for thread in self.threads.drain(..).chain(self.app_start.take()) {
             let _ = thread.join();
         }
         // A review worker only reads, so it is not waited for: a stalled share would hold the stop (phase 3 design,
@@ -4421,9 +4478,33 @@ impl Owner {
         }
         let secrets = secret_states(self.parts.secrets.as_ref(), &self.share_secrets);
         let selftest = self.selftest.clone();
-        let version = lazymkv_core::VERSION.to_string();
-        let engine = EngineInfo { version, started_unix: self.parts.started_unix };
-        Overview { settings, problems, secrets, selftest, engine, drives: self.drive_summaries() }
+        Overview { settings, problems, secrets, selftest, engine: self.engine_info(), drives: self.drive_summaries() }
+    }
+
+    /// The engine's version and start, for the overview and the answer to `hello`.
+    fn engine_info(&self) -> EngineInfo {
+        EngineInfo { version: lazymkv_core::VERSION.to_string(), started_unix: self.parts.started_unix }
+    }
+
+    /// `hello`: every client gets the engine's version and start. One that says it is the desktop app is believed
+    /// (EP-R9). Def: the desktop app's engine part, task 5.
+    fn hello(&mut self, client: u64, kind: ClientKind, version: &str) -> Value {
+        if kind == ClientKind::App && !self.keeper.is_app(client) {
+            self.keeper.hello(client);
+            self.store.log(&format!("the desktop app said hello ({version})"));
+        }
+        serde_json::to_value(self.engine_info()).unwrap_or(Value::Null)
+    }
+
+    /// `ui_quit`: the user closed the desktop app's icon, so the engine does not open it again. Only the app may say
+    /// so. Def: the desktop app's engine part, task 5.
+    fn ui_quit(&mut self, client: u64) -> Result<Value, String> {
+        if !self.keeper.is_app(client) {
+            return Err(UI_QUIT_REFUSED.to_string());
+        }
+        self.keeper.quit();
+        self.store.log("the desktop app was closed by the user");
+        Ok(Value::Null)
     }
 
     /// Every optical drive the host lists and every drive a disc is in, sorted by ID (EP-R4). A disc's drive that the
@@ -4483,8 +4564,8 @@ impl Owner {
             Request::Sessions => self.sessions(),
             Request::Score => return self.score(client, id),
             Request::SessionAction { id: session, action } => self.session_action(&session, &action),
-            Request::UiQuit => Err(UI_QUIT_REFUSED.to_string()),
-            Request::Hello { .. } => Err(HELLO_NOT_ANSWERED.to_string()),
+            Request::UiQuit => self.ui_quit(client),
+            Request::Hello { client: kind, version } => Ok(self.hello(client, kind, &version)),
         };
         self.reply(client, id, answer);
     }

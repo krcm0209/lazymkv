@@ -48,11 +48,9 @@ pub(crate) const NO_CLIENT: u64 = 0;
 /// How often a job may push progress (design part 9.2).
 const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 
-/// `ui_quit`'s refusal (Ruling S76). Def: T26. Use: T26.
-pub(crate) const UI_QUIT_REFUSED: &str = "ui_quit waits for phase 5's user interface (R-A8)";
-/// `hello`'s refusal until the engine watches the desktop app. Def: the desktop app's engine part, task 1. Use: the
-/// desktop app's engine part, task 5, which answers it.
-pub(crate) const HELLO_NOT_ANSWERED: &str = "hello is not answered yet";
+/// `ui_quit`'s refusal to a client that is not the app (Ruling S76). Def: T26. Use: T26. Changed: the desktop app's
+/// engine part, task 5.
+pub(crate) const UI_QUIT_REFUSED: &str = "ui_quit is for the desktop app, after its hello";
 /// The reply to a request that comes while a forced shutdown waits for its steps (design part 3.8). Def: T26.
 /// Use: T26.
 pub(crate) const STOPPING: &str = "the engine is stopping (design part 3.8)";

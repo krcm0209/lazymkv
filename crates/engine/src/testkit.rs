@@ -46,8 +46,8 @@ use lazymkv_core::settings::Messages;
 use lazymkv_core::snapshot::{disc_meta, unit_key_file};
 use lazymkv_core::testsupport::{default_profile_xml, ustar_build};
 use lazymkv_platform::fakes::{
-    CountingKeepAwake, DriveScript, FakeHost, FakeShares, MemoryConnector, MemoryIpc, MemorySecrets, RecordingEjector,
-    ScriptedDrives,
+    CountingKeepAwake, DriveScript, FakeApp, FakeHost, FakeShares, MemoryConnector, MemoryIpc, MemorySecrets,
+    RecordingEjector, ScriptedDrives,
 };
 use lazymkv_platform::{
     native_guard, rename_no_replace, rename_replacing, Bounded, DriveEvent, DriveWatcher, GuardedChild, Platform,
@@ -82,8 +82,8 @@ use crate::steps::RoundWait;
 use crate::store::{PersistFault, PersistFaults};
 use crate::tuning::CopyFn;
 use crate::{
-    AgentSeam, EngineConfig, JobContext, NotifySink, RuntimeAccess, Services, ShutdownHandle, StepResult, StepRunner,
-    Timers, WebhookSink,
+    AgentSeam, AppTimes, EngineConfig, JobContext, NotifySink, RuntimeAccess, Services, ShutdownHandle, StepResult,
+    StepRunner, Timers, WebhookSink,
 };
 
 /// A rename `Harness::file_rename_with` or `Harness::file_replace_with` armed: Some is the rename's result, None leaves
@@ -572,6 +572,8 @@ pub struct Harness {
     /// The seam MakeMenuMap uses in every engine the next `start` makes (`set_agent_seam`); None leaves the native
     /// seam, whose programs the harness does not give, so with the mode off nothing of the step shows.
     agent_seam: Mutex<Option<AgentSeam>>,
+    /// The desktop app every engine gets from the next `start` on, with its times; None until `use_app`.
+    app: Mutex<Option<(FakeApp, AppTimes)>>,
     /// The native run's thread, which returns `run_with`'s exit code (`new_native`); None for every other harness and
     /// once `native_exit`, `stop` or the drop took it.
     #[cfg(windows)]
@@ -754,6 +756,7 @@ impl Harness {
             notify,
             timers: Arc::clone(&self.timers) as _,
             steps: self.scripted.then(|| Arc::clone(&self.steps) as _),
+            app: lock(&self.app).clone().map(|(app, times)| (Arc::new(app) as _, times)),
         };
         let config = EngineConfig {
             data: self.data.clone(),
@@ -1509,6 +1512,15 @@ impl Harness {
         *lock(&self.agent_seam) = Some(seam);
     }
 
+    /// From the next `start`, an engine that starts the desktop app and keeps it open with `times`: the app is the fake
+    /// returned here, which does not run yet, so a test calls this and then `restart()`. Without it an engine starts
+    /// none. Def: the desktop app's engine part, task 5.
+    pub fn use_app(&self, times: AppTimes) -> FakeApp {
+        let app = FakeApp::new();
+        *lock(&self.app) = Some((app.clone(), times));
+        app
+    }
+
     /// Makes the next `start` wrap the fake shares in `Bounded::new(.., limit)`, as the native engine wraps its
     /// connector with `SHARE_CALL_LIMIT`, so a test calls it and then `restart()` before it inserts a disc. A test
     /// gives a short limit, never the real 30 s. `shares` still gives the fake (T35-R16). Def: T35-6. Use: T35-6.
@@ -1672,18 +1684,45 @@ impl Harness {
     /// waits until no other is alive.
     /// Def: T3-23; T4-17. Use: T3-23, T4-17.
     pub fn new_native(fake_tool: &Path, scenarios: &[&str], settings: Value, pipe: &str) -> Harness {
-        Harness::native_with(fake_tool, scenarios, settings, pipe, false)
+        Harness::native_with(fake_tool, scenarios, settings, pipe, |_, _| {})
     }
 
     /// `new_native`, except that `NativeOptions.notify` is None, so the binary builds its own `WebhookSink` over the
     /// harness's `MemorySecrets` and recorded transport (design part 8.6; W26 replaced); its waits are real, so a test
     /// answers the webhook 2xx. Def: T4-17. Use: T4-17.
     pub fn new_native_with_webhook_sink(fake_tool: &Path, scenarios: &[&str], settings: Value, pipe: &str) -> Harness {
-        Harness::native_with(fake_tool, scenarios, settings, pipe, true)
+        Harness::native_with(fake_tool, scenarios, settings, pipe, |_, options| options.notify = None)
     }
 
-    /// `new_native`'s body; `webhook_sink` leaves `NativeOptions.notify` None (`new_native_with_webhook_sink`).
-    fn native_with(fake_tool: &Path, scenarios: &[&str], settings: Value, pipe: &str, webhook_sink: bool) -> Harness {
+    /// `new_native` with a fake desktop app, returned beside it, as `NativeOptions.app`. With `background` the engine
+    /// gets `--no-window` too, which hides no window here. Def: the desktop app's engine part, task 5.
+    pub fn new_native_with_app(
+        fake_tool: &Path,
+        scenarios: &[&str],
+        settings: Value,
+        pipe: &str,
+        background: bool,
+    ) -> (Harness, FakeApp) {
+        let app = FakeApp::new();
+        let given = app.clone();
+        let harness = Harness::native_with(fake_tool, scenarios, settings, pipe, move |args, options| {
+            options.app = Some(Arc::new(given));
+            options.hide_window = Some(Box::new(|| {}));
+            if background {
+                args.push("--no-window".to_string());
+            }
+        });
+        (harness, app)
+    }
+
+    /// `new_native`'s body; `change` may change the arguments and the options before the start.
+    fn native_with(
+        fake_tool: &Path,
+        scenarios: &[&str],
+        settings: Value,
+        pipe: &str,
+        change: impl FnOnce(&mut Vec<String>, &mut NativeOptions),
+    ) -> Harness {
         let slot = NativeSlot::take();
         let mut harness = Harness::prepared(fake_tool, scenarios, settings, false);
         harness.native_slot = Some(slot);
@@ -1704,7 +1743,7 @@ impl Harness {
             *lock(&kept) = Some(handler);
             Ok(())
         };
-        let options = NativeOptions {
+        let mut options = NativeOptions {
             mutex,
             pipe: pipe.to_string(),
             drives: Some(Box::new(drives)),
@@ -1712,16 +1751,17 @@ impl Harness {
             processes: Some(Arc::clone(&harness.processes)),
             secrets: Some(Arc::clone(&harness.secrets) as _),
             http: Some(Arc::clone(&harness.http) as _),
-            notify: (!webhook_sink)
-                .then(|| Box::new(MemorySink { list: Arc::clone(&harness.sent) }) as Box<dyn NotifySink>),
+            notify: Some(Box::new(MemorySink { list: Arc::clone(&harness.sent) })),
             console: Some(Box::new(harness.console_buffer())),
             console_stop: Some(Box::new(console_stop)),
             token: None,
             program_data_var: None,
             cleanup_minutes: None,
             hide_window: None,
+            app: None,
         };
-        let args = vec!["--data".to_string(), harness.data.display().to_string()];
+        let mut args = vec!["--data".to_string(), harness.data.display().to_string()];
+        change(&mut args, &mut options);
         let stderr = Arc::new(Mutex::new(Vec::new()));
         let mut err = ConsoleBuffer { buffer: Arc::clone(&stderr), hold: ConsoleHold::default() };
         let run = thread::spawn(move || run_with(&args, &mut err, options));
@@ -2022,6 +2062,7 @@ impl Folders {
             rename_fault: Arc::default(),
             replace_fault: Arc::default(),
             agent_seam: Mutex::default(),
+            app: Mutex::default(),
             #[cfg(windows)]
             native: Mutex::default(),
             #[cfg(windows)]

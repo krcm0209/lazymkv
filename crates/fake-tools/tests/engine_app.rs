@@ -1,5 +1,5 @@
-//! What the engine tells a connected client without being asked, over the in-memory transport (the desktop app's
-//! design, part 11; the desktop app's engine part, tasks 2 to 5).
+//! What the engine tells a connected client without being asked, and how it keeps the desktop app open, over the
+//! in-memory transport (the desktop app's design, parts 7 and 11; the desktop app's engine part, tasks 2 to 5).
 
 mod common;
 
@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use common::{Client, WAIT};
 use lazymkv_core::job::Event;
 use lazymkv_engine::testkit::{ci_factor, patient_limits, Harness, StepScript};
-use lazymkv_engine::StepResult;
-use lazymkv_platform::SecretStore;
+use lazymkv_engine::{AppTimes, StepResult};
+use lazymkv_platform::{AppProgram, SecretStore};
 use lazymkv_tools::makemkv::LISTING_SILENT;
 use lazymkv_tools::Limits;
 use serde_json::{json, Value};
@@ -563,4 +563,151 @@ fn a_drives_name_comes_with_makemkvs_listing() {
     let named = c.next_overview();
     assert_eq!(named["drives"][0]["name"], json!("BD-RE SYNTHETIC DRIVE 1.00 SERIAL"));
     assert_eq!(drives(&named), drives(&disc), "nothing else has changed");
+}
+
+// ---- The desktop app ----
+
+const NOT_THE_APP: &str = "ui_quit is for the desktop app, after its hello";
+const STARTED: &str = "the desktop app was started";
+const SAID_HELLO: &str = "the desktop app said hello (0.0.0)";
+const GAVE_UP: &str = "the desktop app did not stay open; no more tries until the engine's next start";
+/// Short waits, so that a test sees many looks. The three more starts in ten minutes are the real ones.
+const QUICK: AppTimes = AppTimes {
+    look: Duration::from_millis(200),
+    again: Duration::from_millis(50),
+    window: Duration::from_secs(600),
+    most: 3,
+};
+
+fn hello_as(client: &str) -> Value {
+    json!({"client": client, "version": "0.0.0"})
+}
+
+/// What engine.log says of the desktop app, without the times.
+fn app_lines(h: &Harness) -> Vec<String> {
+    let said = |line: &str| line.split_once(' ').map(|(_, said)| said.to_string());
+    h.engine_log().lines().filter_map(said).filter(|said| said.starts_with("the desktop app ")).collect()
+}
+
+/// A client that said hello as the app.
+fn app_client(h: &Harness) -> Client {
+    let (mut client, _) = opened(h);
+    client.ok("hello", hello_as("app"));
+    client
+}
+
+#[test]
+fn hello_is_answered_with_the_engines_version_and_start() {
+    let h = scripted(vec![]);
+    let (mut c, snapshot) = opened(&h);
+    let engine = json!({"version": lazymkv_core::VERSION, "started_unix": 1_792_800_000});
+    assert_eq!(c.ok("hello", hello_as("else")), engine);
+    assert_eq!(app_lines(&h), [""; 0], "another client changes nothing");
+    for _ in 0..2 {
+        assert_eq!(c.ok("hello", hello_as("app")), engine);
+    }
+    assert_eq!(snapshot["engine"], engine);
+    assert_eq!(app_lines(&h), [SAID_HELLO], "one line for each app, not for each hello");
+}
+
+#[test]
+fn only_the_app_may_close_the_icon() {
+    let h = scripted(vec![]);
+    let ((mut silent, _), (mut other, _)) = (opened(&h), opened(&h));
+    other.ok("hello", hello_as("else"));
+    let mut app = app_client(&h);
+    for client in [&mut silent, &mut other] {
+        assert_eq!(client.err("ui_quit", Value::Null), NOT_THE_APP);
+    }
+    assert_eq!(app_lines(&h), [SAID_HELLO]);
+    assert_eq!(app.ok("ui_quit", Value::Null), Value::Null);
+    assert_eq!(app_lines(&h), [SAID_HELLO, "the desktop app was closed by the user"]);
+}
+
+#[test]
+fn the_engine_starts_the_app_and_starts_it_again_after_a_crash() {
+    let h = scripted(vec![]);
+    let app = h.use_app(QUICK);
+    h.restart();
+    h.wait("the app is started", |h| app_lines(h) == [STARTED]);
+    let client = app_client(&h);
+    app.set_runs(false);
+    drop(client);
+    h.wait("the app is started again", |h| app_lines(h) == [STARTED, SAID_HELLO, STARTED]);
+    // This one runs and says no hello, so the engine looks again and again, and starts none beside it.
+    std::thread::sleep(QUICK.look * 5);
+    assert_eq!(app.starts(), 2);
+}
+
+#[test]
+fn an_app_the_user_closed_is_watched_again_once_the_user_opens_it() {
+    let h = scripted(vec![]);
+    let app = h.use_app(QUICK);
+    h.restart();
+    h.wait("the app is started", |h| app_lines(h) == [STARTED]);
+    let mut client = app_client(&h);
+    client.ok("ui_quit", Value::Null);
+    app.set_runs(false);
+    drop(client);
+    std::thread::sleep(QUICK.look * 5);
+    assert_eq!(app.starts(), 1, "the user closed it");
+    app.set_runs(true);
+    let client = app_client(&h);
+    app.set_runs(false);
+    drop(client);
+    h.wait("the app is started again", |_| app.starts() == 2);
+}
+
+#[test]
+fn a_start_that_fails_is_one_line_in_the_log_for_each_try_and_no_disc_waits() {
+    let h = stand_in(&[DISC_A]);
+    let app = h.use_app(QUICK);
+    app.fail_start(Some("no such program"));
+    h.restart();
+    h.insert("tok0", DISC_A);
+    h.wait("the disc is filed", |h| h.job_ids().first().is_some_and(|id| h.state_of(id) == "Filed"));
+    h.wait("the engine gives up", |h| app_lines(h).len() == 5);
+    std::thread::sleep(QUICK.look * 5);
+    let lines = app_lines(&h);
+    let count = |line: &str| lines.iter().filter(|said| *said == line).count();
+    let failed = count("the desktop app could not be started: no such program");
+    assert_eq!((failed, count(GAVE_UP), lines.len(), app.starts()), (4, 1, 5, 4), "{lines:?}");
+}
+
+/// A virus scan can hold up a start for longer than the ten seconds between two looks.
+#[test]
+fn a_start_that_lasts_gets_no_second_one_beside_it() {
+    let h = scripted(vec![]);
+    let app = h.use_app(QUICK);
+    app.start_takes(QUICK.look * 5);
+    h.restart();
+    h.wait("the app runs", |_| app.runs());
+    assert_eq!(app.starts(), 1);
+}
+
+#[test]
+fn an_engine_without_an_app_program_starts_nothing() {
+    let h = scripted(vec![]);
+    drop(app_client(&h));
+    std::thread::sleep(SILENCE);
+    assert_eq!(app_lines(&h), [SAID_HELLO]);
+}
+
+/// The app runs and has said no hello, so a look for it is always due. It ends while the engine waits for its step.
+#[test]
+fn a_stopping_engine_starts_nothing() {
+    let slow = StepResult { event: None, message: None };
+    let h = scripted(vec![("RunScan", StepScript::After(Duration::from_secs(3) * ci_factor(), slow))]);
+    let app = h.use_app(QUICK);
+    h.restart();
+    h.wait("the app is started", |h| app_lines(h) == [STARTED]);
+    let (mut c, _) = opened(&h);
+    h.insert("tok0", DISC_A);
+    h.wait("the scan runs", |h| h.steps().calls() == ["RunScan"]);
+    c.send("shutdown", json!({"force": true}));
+    // A request is refused only while the forced shutdown waits.
+    assert_eq!(c.err("history", json!({})), STOPPING);
+    app.set_runs(false);
+    assert!(h.wait_for_exit(WAIT * ci_factor()), "the engine did not stop");
+    assert_eq!(app.starts(), 1);
 }

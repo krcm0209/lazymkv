@@ -575,7 +575,8 @@ pub trait AppProgram: Send + Sync {
     /// Whether an app runs in this session.
     fn runs(&self) -> bool;
     /// Starts it with raised rights and only its icon. Ok says that it was started, not that it came up. The text of an
-    /// error is a technical detail for the log.
+    /// error is the bare reason, a technical detail for the log: the caller puts before it that the app was not
+    /// started.
     fn start(&self) -> Result<(), String>;
 }
 
