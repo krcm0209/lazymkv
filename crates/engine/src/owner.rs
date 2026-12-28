@@ -1133,6 +1133,15 @@ fn answered_with(answers: &Overrides) -> ReviewWith {
     ReviewWith { identity: answers.identity, season: answers.season }
 }
 
+/// The reasons an approval or a re-filing with `answers` approves (PU-1): `shown`, the reasons of the sheet it
+/// answers, without `film_too_short` when the answers name another film than `plan`'s, since that reason was given for
+/// the length of the plan's film. The plan's own film named again keeps it. Def: phase 4b, Task 5.
+fn approved_with(plan: Option<&Plan>, answers: &Overrides, shown: &[ReviewReason]) -> Vec<ReviewReason> {
+    let planned = plan.and_then(|plan| plan.identity.tmdb);
+    let another = answers.identity.is_some() && answers.identity != planned;
+    shown.iter().copied().filter(|reason| !another || *reason != ReviewReason::FilmTooShort).collect()
+}
+
 /// The show or film an approval's answers need the record of, with the seasons they name (T43-R13): the answered
 /// identity, else, when the answers name a season, the plan's show. The seasons are the answered season first, then
 /// each season an episode answer names, sorted and once each; none for a film. None when there is no such identity.
@@ -1690,7 +1699,7 @@ enum RecordSource {
 }
 
 /// An approval with an identity answer that waits while TMDb is asked for the film's record (ruling T34-R11): its
-/// answers and label entries, checked against the held job's document, the reasons the approval approves and the
+/// answers and label entries, checked against the held job's document, the reasons the sheet showed and the
 /// request's time. Nothing of it is written before the record is in hand (`identity_fetched`). `after_copy`: the job
 /// is held after its copy, so the answers name every title and the approval approves no reason (T36-R9, T36-R10).
 /// Def: phase 3 pull request 4, Task 11. Changed: phase 3 pull request 6, Task 9.
@@ -5115,13 +5124,14 @@ impl Owner {
     /// `lookup-status.txt` written and the job's lookup book made again from the job folder (`take_record`, T34-E22),
     /// and the job's sheet record is dropped; then the review is recorded in `review.json` (`review_store::record`),
     /// the labels appended to `review-labels.json`, and the job waits for the slot with `ReviewApproved`, the merged
-    /// answers and the approved reasons. A write that fails refuses the request.
+    /// answers and the approved reasons: those the sheet showed, without `film_too_short` when the answers name another
+    /// film (`approved_with`, PU-1), while `review.json` keeps all of them. A write that fails refuses the request.
     /// One window stays (the notes' known limits): when `review.json` cannot be written after the record's files were,
     /// those files name an identity the plan does not until an identity is answered again. An approval after the copy
     /// needs the job still held after its copy, reads no labels file, appends no label, and its ReviewApproved carries
     /// no approved reason (T36-R10), so a decision that still has a reason is held at the gate. Def: phase 3 pull
     /// request 4, Task 11 (from `review_action`, T26, P3-T8). Changed: phase 3 pull request 6, Task 9; phase 4 pull
-    /// request 3, Task 7.
+    /// request 3, Task 7; phase 4b, Task 5.
     fn take_approval(
         &mut self,
         job_id: &str,
@@ -5134,6 +5144,7 @@ impl Owner {
             return Err(not_held(job_id, &job.record.state));
         }
         let lookups = Arc::clone(&job.lookups);
+        let plan = job.record.plan.clone();
         let job_dir = self.store.job_dir(job_id);
         if !pending.after_copy {
             review_store::read_labels(&job_dir)?;
@@ -5150,7 +5161,7 @@ impl Owner {
             review_store::append_labels(&job_dir, &entries)?;
         }
         // T36-R10: an approval after the copy approves no reason, so a decision that still has one is held at the gate.
-        let approved_reasons = if after_copy { Vec::new() } else { reasons };
+        let approved_reasons = if after_copy { Vec::new() } else { approved_with(plan.as_ref(), &answers, &reasons) };
         self.wait_for_slot(job_id, Event::ReviewApproved { overrides: file.overrides, approved_reasons });
         Ok(Value::Null)
     }
@@ -5170,7 +5181,8 @@ impl Owner {
     /// record first and checks the rip (`checked_rip`) only when the fetch succeeded (ruling T34-R11). The request is
     /// answered when the worker ends (`refile_checked`). Nothing is written before the file-phase slot is granted to
     /// the job (`save_refile`, ruling T33-E19): the fetched record waits in the pending re-filing. The reasons are the
-    /// filed job's summary's, which its filed decision approved. Def: T33-12. Changed: phase 3 pull request 4, Task 11.
+    /// filed job's summary's, which its filed decision approved; `refile_kept` takes `film_too_short` out of what is
+    /// approved when another film is named (PU-1). Def: T33-12. Changed: phase 3 pull request 4, Task 11.
     fn refinalise(
         &mut self,
         client: u64,
@@ -5264,9 +5276,10 @@ impl Owner {
     /// answers are checked again and named for every title with the record they need (`named_answers`, as an approval's
     /// are: finding F1 of phase 4's acceptance), whose refusal refuses the request; then they, the labels, the
     /// reasons, the time and the fetched record are kept in `refile_saves`, the job waits for the file-phase
-    /// slot with ReFinalise (`wait_for_slot`) and the answer is `ok`. Nothing is written yet: the grant saves them
-    /// (`save_refile`, ruling T33-E19), in the same code path whether the slot is free at once or granted later.
-    /// Def: T33-12. Changed: phase 3 pull request 4, Task 11; T35-4; F1.
+    /// slot with ReFinalise (`wait_for_slot`) and the answer is `ok`. ReFinalise approves the reasons without
+    /// `film_too_short` when the answers name another film (`approved_with`). Nothing is written yet: the grant saves
+    /// them (`save_refile`, ruling T33-E19), in the same code path whether the slot is free at once or granted later.
+    /// Def: T33-12. Changed: phase 3 pull request 4, Task 11; T35-4; F1; phase 4b, Task 5.
     fn refile_checked(
         &mut self,
         client: u64,
@@ -5303,7 +5316,7 @@ impl Owner {
         // plan is made again from review.json, which must then name every title.
         pending.answers = self.named_answers(job_id, pending.answers, fetched.as_ref().map(|held| held.record.clone()))?;
         pending.fetched = fetched;
-        let approved_reasons = pending.reasons.clone();
+        let approved_reasons = approved_with(job.record.plan.as_ref(), &pending.answers, &pending.reasons);
         self.refile_saves.insert(job_id.to_string(), pending);
         self.wait_for_slot(job_id, Event::ReFinalise { approved_reasons });
         Ok(Value::Null)

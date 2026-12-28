@@ -333,7 +333,7 @@ First applicable rule:
    7. Otherwise the rivals are largely different content: 0.60, review reason `multiple_features`.
 4. **Runtime sanity.** Once TMDb is known, a feature chosen by rule 3 whose duration is more than 10% from the TMDb runtime drops to 0.60 with `title_ambiguous`.
 
-   Planned: a film whose every planned title is under 75% of the TMDb runtime is held, whichever rule chose the title (PU-1, phase 4b).
+   A film that is far too short is held (PU-1, phase 4b): when every title filed as the film runs under 75% of the TMDb runtime, whichever rule chose it, the job is held with `film_too_short`. The title confidence is not changed. The check runs at the Decide step (6.4 step 11), so it also sees a runtime that arrives after the plan, and a film or titles the owner names in review. A film filed from a remembered decision is not checked again, unless the job's own answers name a film or titles.
 
 Duration alone never decides between rivals: decoy playlists can match the real one in duration and size.
 
@@ -347,7 +347,7 @@ The note `title_left_out` names a version that the answer leaves out, a part of 
 
 ### 8.4 Cuts
 
-Each genuine cut is planned and filed as an edition (D2; with other answers only the version the user wants, 8.3). Edition names come from TheDiscDB's title for the item, else from the label table in 8.3, else from the owner in review (on a disc TheDiscDB knows, a labelled cut it does not list as a main movie gets no name from the label table: the owner names it, 8.3 rule 1, ruling OR5). They are sanitised like titles and capped at 32 characters.
+Each genuine cut is planned and filed as an edition (D2; with other answers only the version the user wants, 8.3). Edition names come from TheDiscDB's title for the item, else from the label table in 8.3, else from the owner in review (on a disc TheDiscDB knows, a labelled cut it does not list as a main movie gets no name from the label table: the owner names it, 8.3 rule 1, ruling OR5). They are sanitised like titles and capped at 32 characters. A title in TheDiscDB that differs from the film's own title only in punctuation or spaces names no edition (PU-1, phase 4b).
 
 Edition naming is decided per film, not per job, so that copies filed from different discs group correctly:
 
@@ -455,6 +455,7 @@ A job files automatically only if it has no review reason and all three confiden
 |---|---|
 | `identity_unknown`, `identity_ambiguous` | 8.1 |
 | `title_ambiguous`, `multiple_features`, `unnamed_cut` | 8.3; `title_ambiguous` also 8.2, a film that only a TMDb match made a film |
+| `film_too_short` | 8.3 rule 4 |
 | `tv_unmapped`, `episode_unlisted` | 8.5 |
 | `original_language_missing`, `no_wanted_audio` | 8.6 |
 | `audio_reference_unclear` | 8.6 (the content rule's veto, D21; since 2026-11-24 also the menu against the programme reference, and kept through a menu drop: "Content") |
@@ -657,6 +658,8 @@ Every external process runs under `ProcessGuard`. Only one `makemkvcon` runs at 
 ## 11. Review queue
 
 A held job keeps, in its job folder and staging: the rip or disc copy, the scan output, navigation-file copies, database answers (a TMDb copy older than six months is deleted and fetched again when needed, 8.1), the plan with reasons and confidences, probe output and subtitle evidence.
+
+The sheet says how short a film is that is held with `film_too_short` (8.3 rule 4): "This disc holds 1 h 46 min of a film that runs 2 h 59 min. It may be one of two discs." For the job's own film this stands at the titles, with "Approving files it as it stands." when nothing else keeps it from filing. For another film the owner names in review it stands beside that answer, before the owner approves; it is left out when a title long enough to be a film was not ripped. An approval that names another film does not approve that film's length: when the disc is far too short for it, the job is held once more, and an approval that names no other film then files it. The same holds when a filed job is given another film (Re-finalise). The job's own film named again is not held again (PU-1, phase 4b).
 
 Actions, reached through `lazymkvctl review`, which prints a job's review document and asks its open points, beside `approve`, `discard` and the other commands of the phase 3 design's part 11 (phase 3 design, Y2). On the sheet Enter takes what a line shows: where a line shows a proposal (8.4), a suggestion (8.5) or the default show (Z4-7), that is what Enter gives, and `lazymkvctl` sends it as an explicit answer; on any other line Enter keeps the item as it stands (phase 4 design, Z4-13, which amends the phase 3 design's part 6.3).
 
@@ -870,7 +873,7 @@ Made after lazymkv was compared feature by feature with Engram (section 20), and
 
 **Phase 4b: guards against filing wrongly without a question**
 
-- **PU-1. A film that is far too short is held** (8.1, 8.3 rule 4, 8.4, 8.8, 11). When every planned title of a film is under 75% of TMDb's running time, the job is held, also when TheDiscDB or a label named the title; rule 4 looks today only at titles that rule 3 chose. The sheet says: "This disc holds 1 h 46 min of a film that runs 2 h 59 min. It may be one of two discs." The check runs again when TMDb's answer arrives after the plan, and when the owner names the film in review, where the sentence stands beside the answer (this amends T34-R7). In the same pull request, TheDiscDB's name for a title is no longer taken as a cut's name when it differs from the film's own title only in punctuation. Study count: the rule holds 47 of 3,682 listed film discs, among them all 34 known halves of films split over two discs, and about two of the 47 needlessly. Joining the halves is not planned.
+- **PU-1. A film that is far too short is held** (8.1, 8.3 rule 4, 8.4, 8.8, 11). When every planned title of a film is under 75% of TMDb's running time, the job is held, also when TheDiscDB or a label named the title; rule 4 looks today only at titles that rule 3 chose. The sheet says: "This disc holds 1 h 46 min of a film that runs 2 h 59 min. It may be one of two discs." The check runs again when TMDb's answer arrives after the plan, and when the owner names the film in review, where the sentence stands beside the answer (this amends T34-R7). In the same pull request, TheDiscDB's name for a title is no longer taken as a cut's name when it differs from the film's own title only in punctuation. Study count: the rule holds 47 of 3,682 listed film discs, among them all 34 known halves of films split over two discs, and about two of the 47 needlessly. Joining the halves is not planned. Both parts are built (8.3 rule 4, 8.4, 11).
 - **PU-2. A listed episode's number is checked against its name and length** (8.5, Z4-6). A disc that TheDiscDB maps still files by itself, unless the episode's name there is the name of another episode in TMDb's season. Then the job is held with the fitting number proposed. Why: the Firefly DVD in `corpus/thediscdb/` lists "Serenity" (1 h 26 min) as season 1 episode 1, a number that TMDb gives to "The Train Job", and lazymkv would file it so (read in the code, not run). A length holds a job by itself only when it is far outside 8.5's 15% mark, and only if the count shows that this is rarely wrong: two right titles were outside the mark at phase 4's acceptance, and the owner left it a mark (F7). The first step is that count, of the right discs each rule would hold; the goal is under 2%, and no rule is built before it. The related fault F16 has its own fix, [krcm0209/lazymkv#85](https://github.com/krcm0209/lazymkv/pull/85).
 - **PU-3. Every message in plain words, with the film's or show's name first** (9.4, 10.2, 12). "The Office: the disc is out. I need to know which season this is", in place of `held for review: tv_unmapped`. An expired MakeMKV key and a disc of the wrong region get the steps that solve them. The key's messages have a class already; the region's (`3032`) has none, because no recorded disc has printed it (9.4), so it must be recognised first. One `lazymkvctl` command sends a test message to every channel. The fields of the JSON stay as they are; only `message` changes. The owner reads the wording before it is merged.
 

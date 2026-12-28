@@ -1555,12 +1555,16 @@ mod tests {
         assert_eq!(title_key(0, dvd.title(3).unwrap(), true), "t00-title03");
     }
 
+    use crate::decision::{decide, DecisionInputs};
     use crate::fingerprint::{content_hash, hashed_files};
     use crate::keep::{Cuts, KeepOrLeave, Language, SoundLanguages};
     use crate::lookup::name::disc_name;
     use crate::lookup::tmdb::{parse_movie, parse_search, parse_tv, TmdbSearch};
     use crate::lookup::IdentityStep;
+    use crate::plan::guards::ShortFilm;
     use crate::testsupport::{scan_text_with_messages, search_json, tmdb_movie_json, tmdb_tv_json};
+    use crate::tracks::audio::AudioFacts;
+    use crate::tracks::subtitle::SubtitleFacts;
     use serde_json::json;
     use std::collections::BTreeMap;
 
@@ -5417,6 +5421,58 @@ mod tests {
         let once = again_with(&first, &shows);
         assert_eq!((once.kind, once.kind_source), (Kind::Tv, KindSource::Owner));
         assert_eq!(again_with(&once, &shows), once);
+    }
+
+    #[test]
+    fn a_title_the_answers_make_the_film_is_the_one_measured() {
+        // PU-1: TMDb gives the film 150 min, so 75% is 112 min 30 s. Title 1 runs 120 min, title 2 110. The answers
+        // first leave title 2 out, then make it the film in title 1's place: a real plan made again each time, then the
+        // decision over it.
+        let disc = plain_disc("MADE_UP_FILM", &[120, 110]);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let (search, record) = (made_up_film_search(), made_up_film(Some(150)));
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let again_with = |earlier: &Plan, answers: &Overrides| {
+            let mut again = inputs(&disc, searched(name.as_ref(), &search, Some(&record)), &settings, &library);
+            again.overrides = Some(answers);
+            again.earlier = Some(earlier);
+            run(&again)
+        };
+        let decided = |plan: &Plan, answers: &Overrides| {
+            let planned = plan.wanted_titles().next().expect("a wanted title");
+            let decision = decide(&DecisionInputs {
+                plan,
+                disc: &disc,
+                planned,
+                title: disc.title(planned.title).unwrap(),
+                audio: AudioFacts::default(),
+                subtitles: SubtitleFacts::default(),
+                record: Some(&record),
+                library: &library,
+                rip_reviews: Vec::new(),
+                read_errors: Vec::new(),
+                overrides: Some(answers),
+                remembered_differs: false,
+                settings: &settings,
+            })
+            .unwrap();
+            (planned.title, decision.reviews.contains(&ReviewReason::FilmTooShort), decision.short)
+        };
+        let first = plan_with(&disc, searched(name.as_ref(), &search, Some(&record)));
+        assert_eq!(first.titles.iter().map(|title| title.title).collect::<Vec<_>>(), vec![1, 2]);
+
+        let long = title_roles(&[(1, TitleRole::Feature), (2, TitleRole::Ignored)]);
+        let once = again_with(&first, &long);
+        assert_eq!(once.titles[1].role, PlannedRole::NotWanted);
+        assert_eq!(decided(&once, &long), (1, false, None));
+
+        let short = title_roles(&[(1, TitleRole::Ignored), (2, TitleRole::Feature)]);
+        let twice = again_with(&once, &short);
+        assert_eq!(twice.titles[0].role, PlannedRole::NotWanted);
+        assert_eq!(decided(&twice, &short), (2, true, Some(ShortFilm { seconds: 6600, runtime_min: 150 })));
+
+        // The other way round the film is long enough again.
+        assert_eq!(decided(&again_with(&twice, &long), &long), (1, false, None));
     }
 
     #[test]
