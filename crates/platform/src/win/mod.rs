@@ -45,6 +45,7 @@ mod tasks;
 mod token;
 mod tray;
 mod user_start;
+mod window;
 
 pub use awake::WinKeepAwake;
 pub use client::PipeConnector;
@@ -69,6 +70,7 @@ pub use tasks::SchTasks;
 pub use token::own_token;
 pub use tray::WinTray;
 pub use user_start::DesktopStarter;
+pub use window::{open_window_menu, restore_window};
 pub(crate) use token::{elevation_type, linked_token, own_session, sid_string, token_of_process, Descriptor};
 #[cfg(test)]
 pub(crate) use host::{owned, set_medium_integrity};
