@@ -258,6 +258,7 @@ Then:
 | `lazymkvctl discard JOB` | Give up on a job and delete its rip; a filed film is never touched. Add `--remember "tv 12345"` to a held job and the disc is planned as that show (or `"movie 12345"`, as that film) when you put it in again |
 | `lazymkvctl rip-again JOB` | Let a disc that was already ripped be ripped again |
 | `lazymkvctl history` | Older finished jobs |
+| `lazymkvctl report JOB` | Write a text file about one job for a bug report, without your account's name and your folders; it is sent nowhere. `--small` leaves out which disc it is |
 | `lazymkvctl score` | How many discs were filed without a question, why the others asked, and how many were corrected later; the counts are sent nowhere |
 | `lazymkvctl sessions` | The seasons started from TV discs, with the episodes each has so far |
 | `lazymkvctl sessions close ID` | Mark a season as complete |
@@ -295,8 +296,9 @@ Then:
 
 ## Contributing
 
-Bug reports, scan logs from discs that lazymkv gets wrong, and code are all welcome. [CONTRIBUTING.md](CONTRIBUTING.md)
-covers building from source, the tests, the layout of the code and where the design is written down.
+Bug reports, problem reports about discs that lazymkv gets wrong, and code are all welcome.
+[CONTRIBUTING.md](CONTRIBUTING.md) covers building from source, the tests, the layout of the code and where the design
+is written down.
 
 ## Credits
 

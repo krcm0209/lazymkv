@@ -38,5 +38,7 @@ pub mod episode_replay;
 pub mod guards;
 /// The count of what the disc's own Play button would decide (PU-17's first step).
 pub mod play_count;
+/// The problem report of a job, opened and replayed (PU-11).
+pub mod report;
 #[cfg(feature = "ocr-trial")]
 pub mod ocr_trial;
