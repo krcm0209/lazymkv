@@ -18,6 +18,10 @@ use crate::skin::{Skin, TEXT_FONT, color, rem};
 /// Below this width, in pixels at 100%, the cards stand in one column.
 const NARROW: f32 = 980.0;
 
+/// The greatest width of all but the carpet, in pixels at 100%. In a wider window it stands in the middle, since the
+/// sign and the cards would otherwise stretch across a large screen (Ruling SH-E36).
+const WIDEST: f32 = 1280.0;
+
 /// The name's file at the size it has on the page, in pixels at 100% (assets/README.md): its width and height, and
 /// the margin on each side that holds the glow.
 const NAME_FILE: (f32, f32) = (168.72, 67.26);
@@ -97,7 +101,8 @@ impl MainPage {
         // Help looks the same on its own page, but a screen reader is told of it as of the others.
         let help = to_page("help", ButtonKind::Quiet, Page::Help)
             .when(self.page == Page::Help, |help| help.aria_description(words::CURRENT_PAGE));
-        div()
+        in_the_middle()
+            .debug_selector(|| "header".into())
             .flex()
             .flex_none()
             .flex_wrap()
@@ -145,7 +150,7 @@ impl MainPage {
     }
 
     fn main(&self, side: f32, narrow: bool, skin: &Skin) -> Div {
-        let main = div()
+        let main = in_the_middle()
             .debug_selector(|| "main".into())
             .flex()
             .flex_none()
@@ -201,6 +206,11 @@ impl Render for MainPage {
         // scrolls the page with it, in place of GPUI's own way. Despite its name nothing bounces on Windows.
         ScrollBounce::new("scroll", &self.scroll, page)
     }
+}
+
+/// A part of the page's column that is as wide as the window, up to the greatest width.
+fn in_the_middle() -> Div {
+    div().w_full().max_w(rem(WIDEST)).mx_auto()
 }
 
 /// The cards beside each other, or one below the other in a narrow window.

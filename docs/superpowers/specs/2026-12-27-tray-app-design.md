@@ -119,7 +119,7 @@ GPUI draws the glow of a frame, but it has no glow for text. The name "lazymkv" 
 | 1.1.1, 4.1.2 | every control has a role and a name; pictures without meaning are hidden from screen readers |
 | 1.4.1 | no state by color alone: each has a mark and a word |
 | 1.4.3, 1.4.11 | the table above, held by a test |
-| 1.4.4, 1.4.10 | text up to 200%; below 980 px of width the cards form one column; no sideways scrolling, down to 320 px in the drawings |
+| 1.4.4, 1.4.10 | text up to 200%; below 980 px of width the cards form one column; no sideways scrolling, down to 320 px in the drawings; all but the carpet is at most 1280 px wide, which grows with the text, and stands in the middle (Ruling SH-E36) |
 | 2.1.1, 2.1.2, 2.4.3 | everything by keyboard, in reading order, with no trap |
 | 2.4.7, 2.4.11 | a cream ring, 3 px wide, 3 px away from the control; the page scrolls so that it is never hidden |
 | 2.2.2, 2.3.1 | nothing blinks, scrolls or flickers |

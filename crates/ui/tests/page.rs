@@ -355,6 +355,23 @@ fn the_carpet_never_makes_the_page_scroll(cx: &mut TestAppContext) {
     }
 }
 
+/// In a very wide window the content is no wider than its limit, which grows with the text, and stands in the middle.
+#[gpui_kit::test]
+fn the_content_has_a_greatest_width_and_the_carpet_has_none(cx: &mut TestAppContext) {
+    start(cx);
+    // The window's width, the text size, and the room beside the content on each side.
+    for (width, text_percent, beside) in [(1280.0, 100, 0.0), (1920.0, 100, 320.0), (1920.0, 150, 0.0)] {
+        // High enough that the page leaves room for the carpet.
+        let mut cx = open(cx, width, 2000.0, text_percent, look(None));
+        for (part, left) in [("header", beside), ("main", beside), ("carpet", 0.0)] {
+            let bounds = cx.debug_bounds(part).unwrap_or_else(|| panic!("no {part}"));
+            let at = format!("{width} px, text at {text_percent}%, {part}: {bounds:?}");
+            assert!((f32::from(bounds.left()) - left).abs() <= 0.5, "{at}");
+            assert!((f32::from(bounds.right()) - (width - left)).abs() <= 0.5, "{at}");
+        }
+    }
+}
+
 /// The card's text is below what is seen at first, and the focus never goes to it.
 #[gpui_kit::test]
 fn the_keyboard_scrolls_the_page(cx: &mut TestAppContext) {
