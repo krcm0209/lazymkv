@@ -305,14 +305,15 @@ pub struct PlanInputs<'a> {
 /// mode is design part 8.1's (`mode`), and a film ripped directly below the threshold lists its whole candidate set,
 /// each feature followed by the titles still in the running in its group (T34-R2), as does a film in copy mode
 /// (T36-R7). With `inputs.earlier` the plan is made again after the rip from this work and the earlier plan
-/// (`made_again`, T34-R6). Err when the disc has no title at all, and for a plan made again whose title roles leave a
-/// ripped title out. Assigned titles replace the planned ones whole (the owner's Assign titles when it names any title,
-/// else the remembered titles when the scan matches every one of them that is not Ignored): their review reasons go
-/// with them, a title they name that the scan lacks is left out, and they make the disc TV when they assign only
-/// episodes and a movie when they assign only features (a sentence says so when the kind changes); assigned episodes
-/// with a TMDb show identity join the season session as a mapped plan's do (8.5 "or in review"). Def: T7. Use: T15.
+/// (`made_again`, T34-R6). Err when the disc has no title at all, for settings with an open question on what to keep
+/// (`Settings::answers`), and for a plan made again whose title roles leave a ripped title out. Assigned titles replace
+/// the planned ones whole (the owner's Assign titles when it names any title, else the remembered titles when the scan
+/// matches every one of them that is not Ignored): their review reasons go with them, a title they name that the scan
+/// lacks is left out, and they make the disc TV when they assign only episodes and a movie when they assign only
+/// features (a sentence says so when the kind changes); assigned episodes with a TMDb show identity join the season
+/// session as a mapped plan's do (8.5 "or in review"). Def: T7. Use: T15.
 pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
-    plan_with(inputs, &Answers::before_choices(inputs.settings))
+    plan_with(inputs, &inputs.settings.answers()?)
 }
 
 /// `plan` with the user's answers (the what-to-keep design, parts 5.3, 9.4 and 9.6). `Answers::before_choices` gives
@@ -1555,7 +1556,7 @@ mod tests {
     }
 
     use crate::fingerprint::{content_hash, hashed_files};
-    use crate::keep::{Cuts, KeepOrLeave, Language, SoundLanguages};
+    use crate::keep::{todays_answers, Cuts, Keep, KeepOrLeave, Language, SoundLanguages};
     use crate::lookup::name::disc_name;
     use crate::lookup::tmdb::{parse_movie, parse_search, parse_tv, TmdbSearch};
     use crate::lookup::IdentityStep;
@@ -2205,6 +2206,25 @@ mod tests {
         let two = chosen(SoundLanguages::List(vec![Language::Code("eng".to_string()), Language::Own]));
         let lacks = "title 2, another variant of title 1, has Spanish sound that title 1 lacks";
         assert_eq!(run_with(&tie, &two), (1, 1, vec![lacks.to_string()]));
+    }
+
+    /// The answers are those of the settings, and an open question stops the plan (KP3-R1).
+    #[test]
+    fn a_plan_follows_the_answers_of_its_settings() {
+        let (disc, library) = (orphanage(), LibraryFacts::default());
+        let (search, database, spanish) = (orphanage_search(), orphanage_database(), orphanage_record("es", Some(100)));
+        let planned = |keep: Option<Keep>| {
+            let settings = Settings { keep, ..Settings::default() };
+            let name = disc_name(None, disc.volume_label.as_deref());
+            let mut lookups = searched(name.as_ref(), &search, Some(&spanish));
+            lookups.discdb_by_fingerprint = Some(&database);
+            super::plan(&inputs(&disc, lookups, &settings, &library)).map(|plan| plan.titles[0].title)
+        };
+        let own = Some(SoundLanguages::List(vec![Language::Own]));
+        assert_eq!(planned(None), Ok(1));
+        assert_eq!(planned(Some(Keep { sound_languages: own, ..todays_answers() })), Ok(2));
+        let open = planned(Some(Keep { cuts: None, ..todays_answers() })).unwrap_err();
+        assert!(open.starts_with("not every question on what to keep is answered: cuts."), "{open}");
     }
 
     #[test]

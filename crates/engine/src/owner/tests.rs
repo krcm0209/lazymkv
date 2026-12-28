@@ -368,6 +368,35 @@ fn a_volume_that_never_appears_fails_after_drive_ready_timeout_s() {
     assert!(h.ejector().calls().is_empty());
 }
 
+/// KP3-R15: a job whose own settings.json is gone or does not read has the installation's answers; one that reads has
+/// its own, by the rules from before the choices when it holds none.
+#[test]
+fn job_settings_follow_the_installation_when_a_job_s_own_do_not_read() {
+    use lazymkv_core::keep::{todays_answers, Answers, Keep, KeepOrLeave};
+    use lazymkv_core::testsupport::Scratch;
+    let s = Scratch::new("job-settings");
+    let store = Store::new(s.0.clone(), Arc::new(|| 7), None);
+    let job = s.0.join("jobs").join("a-1");
+    fs::create_dir_all(&job).unwrap();
+    let answered = Keep { commentaries: Some(KeepOrLeave::Keep), ..todays_answers() };
+    let open = Keep { cuts: None, ..todays_answers() };
+    let sentence = "not every question on what to keep is answered: cuts. Answer them with lazymkvctl keep ask";
+    for (keep, answers) in [(answered.clone(), Ok(answered.answers().unwrap())), (open, Err(sentence.to_string()))] {
+        store.write_settings(&Settings { keep: Some(keep), ..Settings::default() }).unwrap();
+        for own in [None, Some("{")] {
+            let _ = fs::remove_file(job.join("settings.json"));
+            if let Some(text) = own {
+                fs::write(job.join("settings.json"), text).unwrap();
+            }
+            assert_eq!(job_settings(&store, &job).answers(), answers, "{own:?}");
+        }
+        fs::write(job.join("settings.json"), r#"{"prefer_most_channels": false}"#).unwrap();
+        let own = Settings { prefer_most_channels: Some(false), ..Settings::default() };
+        assert_eq!(job_settings(&store, &job), own);
+        assert_eq!(own.answers(), Ok(Answers::before_choices(&own)));
+    }
+}
+
 #[test]
 fn no_job_starts_while_settings_have_a_problem_or_staging_root_is_unset() {
     let h = Harness::new_scripted(vec![], json!({"staging_root": null}));

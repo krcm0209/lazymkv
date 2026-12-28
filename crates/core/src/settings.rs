@@ -4,7 +4,11 @@
 //! an unknown key is refused. Every pure rule of phase 1 takes `&Settings` and reads only the keys its doc names;
 //! the fixed values of spec 14 ("Fixed values, not settings") are constants of the rules that use them, never
 //! fields here. `path_inside` is lexical (Open point 20): it resolves no link and no mapped drive. Written from the
-//! spec (RP20); used by every rule, by Task 15 (`--settings FILE`) and by Tasks 16 and 18 (`text_rule`).
+//! spec (RP20); used by every rule, by Task 15 (`--settings FILE`) and by Tasks 16 and 18 (`text_rule`). The user's
+//! answers on what to keep are one group of them, `keep` (the what-to-keep design, part 6).
+
+use crate::keep::{Answers, Keep, SET};
+use serde_json::{Map, Value};
 
 /// The edition layout of spec 8.9's table (setting `edition_style`, spec 14). The serde and `as_str` spelling is the
 /// table's lower-case name.
@@ -119,7 +123,6 @@ impl<'de> serde::Deserialize<'de> for AgentCommandSetting {
     /// named only when it is printable ASCII of at most 64 characters.
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<AgentCommandSetting, D::Error> {
         use serde::de::Error;
-        use serde_json::Value;
         let texts = |value: &Value, not_list: &str, not_text: &str| -> Result<Vec<String>, D::Error> {
             let items = value.as_array().ok_or_else(|| D::Error::custom(not_list))?;
             let text = |item: &Value| item.as_str().map(str::to_string).ok_or_else(|| D::Error::custom(not_text));
@@ -200,6 +203,15 @@ impl AgentCommandSetting {
 /// Every key of spec 14 with its default (`Settings::default()` is the table's Default column), in the table's
 /// order. A settings file may name only the keys it changes: absent keys take the default (`#[serde(default)]`); an
 /// unknown key is refused (`deny_unknown_fields`).
+///
+/// Two keys here have left section 14: `prefer_most_channels` and `original_language_first`, whose places are
+/// `keep.first_track` and `keep.first_language` (the what-to-keep design, part 6). They are still read, so that a
+/// settings file and a job folder from before the user's choices load, and so that such a job is planned, decided and
+/// written back by them as before (KP3-R2). `for_installation` drops them and `changed` refuses them by name.
+///
+/// A missing `keep` has two meanings (KP3-R1). In a job folder and in `lazymkv-dev --settings` it means "made before
+/// the choices", and `answers` gives the rules from then. In an installation it means that no question is answered yet,
+/// which `for_installation` writes as a group whose every question is open.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
@@ -224,10 +236,18 @@ pub struct Settings {
     pub feature_min_minutes: u32,
     /// true: D9, a TMDb-only identification may file automatically (8.1 caps it at 0.84 when false).
     pub tmdb_only_autofile: bool,
-    /// true: D9, channel count is compared before fidelity tier when ordering audio (8.6 step 3).
-    pub prefer_most_channels: bool,
-    /// true: D9, original-language audio first for non-English works (8.6 step 5).
-    pub original_language_first: bool,
+    /// No setting any more, only read from what was written before the choices: D9, whether channel count is compared
+    /// before fidelity tier when ordering audio (8.6 step 3). None is on. Its place is `keep.first_track`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefer_most_channels: Option<bool>,
+    /// No setting any more, as the one above: D9, whether original-language audio comes first for non-English works
+    /// (8.6 step 5). None is on. Its place is `keep.first_language`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_language_first: Option<bool>,
+    /// None: the user's answers on what to keep (the what-to-keep design, part 6). None is "made before the choices";
+    /// an installation always has the group (`for_installation`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep: Option<Keep>,
     /// 300: the start-time tolerance of subtitle alignment, in milliseconds (8.7 "Alignment").
     pub subs_tolerance_ms: u32,
     /// 0.70: two full tracks aligned at least this much are in the same group (8.7; provisional, EXP-06 not run).
@@ -242,7 +262,7 @@ pub struct Settings {
     pub jellyfin10_compat: bool,
     /// 7: days the raw data of filed jobs is kept (7 "Retention").
     pub retention_days: u32,
-    /// true: D16, keep the tuning evidence of every ripped title (6.4 step 10a, 7 "Tuning evidence").
+    /// false: D16, keep the tuning evidence of every ripped title (6.4 step 10a, 7 "Tuning evidence").
     pub keep_tuning_evidence: bool,
     /// None: where the tuning evidence is kept; required while keep_tuning_evidence is on; not inside staging_root or
     /// a library root (7, 14).
@@ -274,6 +294,10 @@ pub struct Settings {
     pub menu_agent_env: Vec<String>,
     /// Auto: overrides for the external programs (spec 14 "tool paths").
     pub tool_paths: ToolPaths,
+    /// None: whether the set-up is finished, which a new disc waits for (the what-to-keep design, part 8; KP3-R16). An
+    /// installation always has it (`for_installation`); no rule and no job reads it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup_done: Option<bool>,
 }
 
 impl Default for Settings {
@@ -289,8 +313,9 @@ impl Default for Settings {
             direct_candidates_max: 4,
             feature_min_minutes: 45,
             tmdb_only_autofile: true,
-            prefer_most_channels: true,
-            original_language_first: true,
+            prefer_most_channels: None,
+            original_language_first: None,
+            keep: None,
             subs_tolerance_ms: 300,
             subs_same_min: 0.70,
             subs_diff_max: 0.30,
@@ -298,7 +323,7 @@ impl Default for Settings {
             edition_style: EditionStyle::Jellyfin,
             jellyfin10_compat: false,
             retention_days: 7,
-            keep_tuning_evidence: true,
+            keep_tuning_evidence: false,
             tuning_root: None,
             file_phase_concurrency: 1,
             drive_settle_s: 10,
@@ -311,6 +336,7 @@ impl Default for Settings {
             menu_agent_command: AgentCommandSetting::default(),
             menu_agent_env: Vec::new(),
             tool_paths: ToolPaths::default(),
+            setup_done: None,
         }
     }
 }
@@ -399,15 +425,14 @@ impl Settings {
     /// tv_root, or equal to one (one problem per root, by `path_inside`); movies_root and tv_root, when set, blank
     /// (`configured_root`) or not absolute (`is_absolute_root`): a final path is never built under either (8.9);
     /// minlength_s 0; auto_threshold outside
-    /// 0.0..=1.0 (not-a-number included); feature_min_minutes 0; subs_diff_max above subs_same_min; tuning_root
+    /// 0.0..=1.0 (not-a-number included); feature_min_minutes 0; each of `Keep::problems` under the key `keep`, where
+    /// an open question is none; subs_diff_max above subs_same_min; tuning_root
     /// absent or blank (no path component, so it is inside nothing) while keep_tuning_evidence is on; a set tuning_root
     /// inside staging_root or a library root, whatever keep_tuning_evidence says (one problem per root);
     /// file_phase_concurrency 0; scan_timeout_min, stall_timeout_s or exit_wait_min 0 (T35-R13); makemkv_min_version
     /// not `N.N.N` (`version_triple`); menu_agent_command set (a list, or `explorer`) with a blank first
-    /// item, the program (KF-1). Empty when valid.
-    /// `Settings::default().validate()` is exactly one problem, keyed `tuning_root` (spec 14's defaults turn
-    /// keep_tuning_evidence on and leave tuning_root unset); `lazymkv-dev plan` prints the problems and plans with
-    /// them. Spec 7, 14, Open point 21.
+    /// item, the program (KF-1). Empty when valid, as `Settings::default().validate()` is; `lazymkv-dev plan` prints
+    /// the problems and plans with them. Spec 7, 14, Open point 21.
     pub fn validate(&self) -> Vec<SettingsProblem> {
         let mut problems = Vec::new();
         if let Some(staging) = &self.staging_root {
@@ -456,6 +481,9 @@ impl Settings {
                 "feature_min_minutes",
                 "feature_min_minutes is 0: the shortest feature must be at least 1 minute (spec 8.3)",
             ));
+        }
+        if let Some(keep) = &self.keep {
+            problems.extend(keep.problems().into_iter().map(|refused| problem("keep", refused)));
         }
         if self.subs_diff_max > self.subs_same_min {
             problems.push(problem(
@@ -537,24 +565,132 @@ impl Settings {
     /// value. Err, one sentence, only when the text cannot be read: text that is not JSON (serde_json's message),
     /// text that is not one JSON object, or a key the settings lack or whose value cannot be read into its type
     /// (`<key>: <serde's message>`, the first such key in the text's order: each key is read on its own as a Settings
-    /// with only that key, so serde's message is tied to it). Ok holds the settings with validate()'s problems,
-    /// possibly none: a caller that needs a valid file checks the vector, and `lazymkv-dev plan` (Task 15) prints
-    /// them and plans anyway. Spec 14.
+    /// with only that key, so serde's message is tied to it; so is each key of the group `keep`, which is named as
+    /// `keep.<key>`). Ok holds the settings with validate()'s problems, possibly none: a caller that needs a valid file
+    /// checks the vector, and `lazymkv-dev plan` (Task 15) prints them and plans anyway. Spec 14.
     pub fn from_json(text: &str) -> Result<(Settings, Vec<SettingsProblem>), String> {
-        let value: serde_json::Value = serde_json::from_str(text).map_err(|err| err.to_string())?;
-        let serde_json::Value::Object(map) = value else {
+        let value: Value = serde_json::from_str(text).map_err(|err| err.to_string())?;
+        let Value::Object(map) = value else {
             return Err("a settings file is one JSON object of spec 14's keys".to_string());
         };
         for (key, value) in &map {
-            let mut one = serde_json::Map::new();
-            one.insert(key.clone(), value.clone());
-            if let Err(err) = serde_json::from_value::<Settings>(serde_json::Value::Object(one)) {
-                return Err(format!("{key}: {err}"));
+            if key == KEEP {
+                match value {
+                    Value::Null => {}
+                    Value::Object(group) => {
+                        for (inner, value) in group {
+                            read_alone::<Keep>(inner, value).map_err(|err| format!("{KEEP}.{inner}: {err}"))?;
+                        }
+                    }
+                    _ => return Err(format!("{KEEP}: {KEEP_NOT_FORM}")),
+                }
             }
+            read_alone::<Settings>(key, value).map_err(|err| format!("{key}: {err}"))?;
         }
-        let settings: Settings = serde_json::from_value(serde_json::Value::Object(map)).map_err(|err| err.to_string())?;
+        let settings: Settings = serde_json::from_value(Value::Object(map)).map_err(|err| err.to_string())?;
         let problems = settings.validate();
         Ok((settings, problems))
+    }
+}
+
+/// The key of the group with the user's answers on what to keep.
+const KEEP: &str = "keep";
+/// A `keep` that is neither an object nor null. serde alone would read a list as the group, its items in the group's
+/// order.
+const KEEP_NOT_FORM: &str = "it is not an object of answers";
+
+/// Reads a `T` with only `key`, for serde's message about that key.
+fn read_alone<T: serde::de::DeserializeOwned>(key: &str, value: &Value) -> serde_json::Result<T> {
+    let mut one = Map::new();
+    one.insert(key.to_string(), value.clone());
+    serde_json::from_value(Value::Object(one))
+}
+
+/// The two keys that have left section 14, in the struct's order, each with its place in the group (the what-to-keep
+/// design, part 6).
+const OLD_KEYS: [(&str, &str); 2] = [
+    ("prefer_most_channels", "keep.first_track: \"speakers\" or \"quality\""),
+    ("original_language_first", "keep.first_language: \"own\" or a language"),
+];
+
+/// Why `Settings::changed` changes nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChangeRefused {
+    /// The settings with the changes do not read: `Settings::from_json`'s sentence.
+    Unreadable(String),
+    /// They read and have these problems, or the changes name a key that has left section 14.
+    Problems(Vec<SettingsProblem>),
+}
+
+impl Settings {
+    /// The answers that `plan` and `decide` follow (the what-to-keep design, part 6): those of the group, or
+    /// `Answers::before_choices` for settings without one (KP3-R1). Err, for a group with an open question, is a
+    /// sentence that names each of them.
+    pub fn answers(&self) -> Result<Answers, String> {
+        let Some(keep) = &self.keep else {
+            return Ok(Answers::before_choices(self));
+        };
+        keep.answers().map_err(|open| {
+            let open: Vec<&str> = open.into_iter().map(|key| key.as_str()).collect();
+            format!(
+                "not every question on what to keep is answered: {}. Answer them with lazymkvctl keep ask",
+                open.join(", ")
+            )
+        })
+    }
+
+    /// These settings as an installation's: a group and `setup_done` in every case, and no old key. A missing group has
+    /// every question open (KP3-R1). A missing `setup_done` is on when `staging_root` is set (`configured_root`), since
+    /// such an installation was set up before the key was there, else off (KP3-R16). Never for a job folder's settings.
+    pub fn for_installation(self) -> Settings {
+        let set_up = configured_root(self.staging_root.as_deref()).is_some();
+        Settings {
+            prefer_most_channels: None,
+            original_language_first: None,
+            keep: Some(self.keep.unwrap_or_default()),
+            setup_done: Some(self.setup_done.unwrap_or(set_up)),
+            ..self
+        }
+    }
+
+    /// An installation's settings with `changes`, which name only the keys they change. They are merged in one level
+    /// deep, so an object such as `tool_paths` or `keep` changes only the keys it names, and null in place of the group
+    /// opens every question. Err changes nothing: for a key that has left section 14, for a result that does not read
+    /// and for one with a problem. `keep.asked` is set here, whatever `changes` say of it: to `SET` once every question
+    /// is answered, else it stays as it was, and a fresh group has none (the what-to-keep design, parts 6 and 9.7).
+    pub fn changed(&self, changes: Map<String, Value>) -> Result<Settings, ChangeRefused> {
+        let old: Vec<SettingsProblem> = OLD_KEYS
+            .iter()
+            .filter(|(key, _)| changes.contains_key(*key))
+            .map(|(key, place)| problem(key, format!("{key} is no setting any more. Its place is {place}.")))
+            .collect();
+        if !old.is_empty() {
+            return Err(ChangeRefused::Problems(old));
+        }
+        let fresh = changes.get(KEEP).is_some_and(Value::is_null);
+        let asked = self.keep.as_ref().filter(|_| !fresh).and_then(|keep| keep.asked);
+        let mut merged = serde_json::to_value(self).map_err(|err| ChangeRefused::Unreadable(err.to_string()))?;
+        if let Value::Object(object) = &mut merged {
+            for (key, value) in changes {
+                if let (Some(Value::Object(current)), Value::Object(inner)) = (object.get_mut(&key), &value) {
+                    current.extend(inner.clone());
+                    continue;
+                }
+                object.insert(key, value);
+            }
+        }
+        let (settings, problems) = Settings::from_json(&merged.to_string()).map_err(ChangeRefused::Unreadable)?;
+        if !problems.is_empty() {
+            return Err(ChangeRefused::Problems(problems));
+        }
+        let mut settings = settings.for_installation();
+        if let Some(keep) = &mut settings.keep {
+            keep.asked = asked;
+            if keep.open().is_empty() && keep.unasked().is_empty() {
+                keep.asked = Some(SET);
+            }
+        }
+        Ok(settings)
     }
 }
 
@@ -582,6 +718,8 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keep::{todays_answers, FirstTrack, KeepOrLeave, Key, Language, SoundLanguages, SubtitleLanguages};
+    use serde_json::json;
 
     #[test]
     fn every_default_is_the_default_column_of_spec_14() {
@@ -595,8 +733,8 @@ mod tests {
         assert_eq!(settings.direct_candidates_max, 4);
         assert_eq!(settings.feature_min_minutes, 45);
         assert!(settings.tmdb_only_autofile);
-        assert!(settings.prefer_most_channels);
-        assert!(settings.original_language_first);
+        assert_eq!((settings.prefer_most_channels, settings.original_language_first), (None, None));
+        assert_eq!((&settings.keep, settings.setup_done), (&None, None));
         assert_eq!(settings.subs_tolerance_ms, 300);
         assert_eq!(settings.subs_same_min, 0.70);
         assert_eq!(settings.subs_diff_max, 0.30);
@@ -604,7 +742,7 @@ mod tests {
         assert_eq!(settings.edition_style, EditionStyle::Jellyfin);
         assert!(!settings.jellyfin10_compat);
         assert_eq!(settings.retention_days, 7);
-        assert!(settings.keep_tuning_evidence);
+        assert!(!settings.keep_tuning_evidence);
         assert_eq!(settings.tuning_root, None);
         assert_eq!(settings.file_phase_concurrency, 1);
         assert_eq!(settings.drive_settle_s, 10);
@@ -631,10 +769,9 @@ mod tests {
             concat!(
                 r#"{"staging_root":null,"movies_root":null,"tv_root":null,"minlength_s":120,"cache_mb":1024,"#,
                 r#""auto_threshold":0.85,"direct_candidates_max":4,"feature_min_minutes":45,"#,
-                r#""tmdb_only_autofile":true,"#,
-                r#""prefer_most_channels":true,"original_language_first":true,"subs_tolerance_ms":300,"#,
+                r#""tmdb_only_autofile":true,"subs_tolerance_ms":300,"#,
                 r#""subs_same_min":0.7,"subs_diff_max":0.3,"sub_clear_max_bytes":64,"edition_style":"jellyfin","#,
-                r#""jellyfin10_compat":false,"retention_days":7,"keep_tuning_evidence":true,"tuning_root":null,"#,
+                r#""jellyfin10_compat":false,"retention_days":7,"keep_tuning_evidence":false,"tuning_root":null,"#,
                 r#""file_phase_concurrency":1,"drive_settle_s":10,"drive_ready_timeout_s":120,"scan_timeout_min":30,"#,
                 r#""stall_timeout_s":300,"read_error_rate":20,"exit_wait_min":30,"makemkv_min_version":"2.0.0","#,
                 r#""menu_agent_command":[],"menu_agent_env":[],"#,
@@ -903,9 +1040,10 @@ mod tests {
     }
 
     #[test]
-    fn the_defaults_raise_exactly_the_tuning_root_problem() {
+    fn the_defaults_raise_no_problem_and_evidence_without_a_root_raises_one() {
+        assert_eq!(Settings::default().validate(), Vec::new());
         assert_eq!(
-            Settings::default().validate(),
+            Settings { keep_tuning_evidence: true, ..Settings::default() }.validate(),
             vec![problem_of(
                 "tuning_root",
                 "tuning_root is not set: it is required while keep_tuning_evidence is on (spec 7, 14)"
@@ -917,7 +1055,7 @@ mod tests {
     fn a_blank_tuning_root_is_not_set() {
         for text in ["", "/", r"\\"] {
             assert_eq!(
-                Settings { tuning_root: root(text), ..Settings::default() }.validate(),
+                Settings { tuning_root: root(text), keep_tuning_evidence: true, ..Settings::default() }.validate(),
                 vec![problem_of(
                     "tuning_root",
                     "tuning_root is not set: it is required while keep_tuning_evidence is on (spec 7, 14)"
@@ -926,15 +1064,15 @@ mod tests {
             );
         }
         assert_eq!(
-            Settings { tuning_root: root(""), keep_tuning_evidence: false, ..Settings::default() }.validate(),
+            Settings { tuning_root: root(""), ..Settings::default() }.validate(),
             Vec::new()
         );
     }
 
     #[test]
-    fn a_tuning_root_or_keep_tuning_evidence_off_leaves_the_defaults_valid() {
+    fn a_tuning_root_is_no_problem_with_the_evidence_on_or_off() {
         assert_eq!(valid().validate(), Vec::new());
-        assert_eq!(Settings { keep_tuning_evidence: false, ..Settings::default() }.validate(), Vec::new());
+        assert_eq!(Settings { keep_tuning_evidence: true, ..valid() }.validate(), Vec::new());
     }
 
     #[test]
@@ -1057,6 +1195,7 @@ mod tests {
         let settings = Settings {
             staging_root: root(r"\\unas-pro\media\lazymkv-staging"),
             tuning_root: root(r"\\unas-pro\media\lazymkv-staging\tuning"),
+            keep_tuning_evidence: true,
             ..Settings::default()
         };
         let expected = vec![problem_of(
@@ -1205,7 +1344,13 @@ mod tests {
             minlength_s: 0,
             auto_threshold: 2.0,
             feature_min_minutes: 0,
+            keep: Some(Keep {
+                sound_languages: Some(SoundLanguages::List(vec![])),
+                subtitle_languages: Some(SubtitleLanguages::List(vec![])),
+                ..Keep::default()
+            }),
             subs_diff_max: 0.9,
+            keep_tuning_evidence: true,
             file_phase_concurrency: 0,
             makemkv_min_version: "x".to_string(),
             ..Settings::default()
@@ -1218,20 +1363,24 @@ mod tests {
                 "minlength_s",
                 "auto_threshold",
                 "feature_min_minutes",
+                "keep",
+                "keep",
                 "subs_diff_max",
                 "tuning_root",
                 "file_phase_concurrency",
                 "makemkv_min_version",
             ]
         );
-        assert_eq!(problems.len(), 8);
+        let of_the_group: Vec<&str> =
+            problems.iter().filter(|problem| problem.key == "keep").map(|problem| problem.problem.as_str()).collect();
+        assert_eq!(of_the_group, settings.keep.unwrap().problems());
     }
 
     #[test]
     fn a_settings_file_naming_one_key_keeps_every_other_default() {
         assert_eq!(
-            Settings::from_json(r#"{"keep_tuning_evidence": false}"#),
-            Ok((Settings { keep_tuning_evidence: false, ..Settings::default() }, vec![]))
+            Settings::from_json(r#"{"tmdb_only_autofile": false}"#),
+            Ok((Settings { tmdb_only_autofile: false, ..Settings::default() }, vec![]))
         );
     }
 
@@ -1267,11 +1416,8 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_settings_file_is_the_defaults_with_their_one_problem() {
-        let (settings, problems) = Settings::from_json("{}").unwrap();
-        assert_eq!(settings, Settings::default());
-        assert_eq!(problems, Settings::default().validate());
-        assert_eq!(keys(&problems), ["tuning_root"]);
+    fn an_empty_settings_file_is_the_defaults_without_a_problem() {
+        assert_eq!(Settings::from_json("{}"), Ok((Settings::default(), vec![])));
     }
 
     #[test]
@@ -1353,8 +1499,9 @@ mod tests {
 
     #[test]
     fn a_settings_file_with_only_validate_problems_still_reads() {
-        let (settings, problems) = Settings::from_json(r#"{"auto_threshold": 1.5}"#).unwrap();
-        assert_eq!(settings, Settings { auto_threshold: 1.5, ..Settings::default() });
+        let (settings, problems) =
+            Settings::from_json(r#"{"auto_threshold": 1.5, "keep_tuning_evidence": true}"#).unwrap();
+        assert_eq!(settings, Settings { auto_threshold: 1.5, keep_tuning_evidence: true, ..Settings::default() });
         assert_eq!(keys(&problems), ["auto_threshold", "tuning_root"]);
     }
 
@@ -1394,5 +1541,179 @@ mod tests {
         assert_eq!(rule.FULL_SHARE, 0.10);
         assert_eq!(rule.FORCED_MAX_EVENTS, 150);
         assert_eq!(Rule { CLEAR_MAX_BYTES: 64, TOL_S: 0.300, SAME_MIN: 0.70, DIFF_MAX: 0.30, ..rule }, Rule::default());
+    }
+
+    /// The keys that `changes` names, as `changed` takes them.
+    fn changes(changes: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        changes.as_object().unwrap().clone()
+    }
+
+    /// An installation whose every question is answered.
+    fn answered() -> Settings {
+        Settings { keep: Some(todays_answers()), ..Settings::default() }.for_installation()
+    }
+
+    /// KP3-R1 and KP3-R2: one file from before the choices, read as a job folder's and as an installation's.
+    #[test]
+    fn an_old_job_folder_keeps_todays_rules_and_an_old_installation_is_asked() {
+        let (old, problems) = Settings::from_json(r#"{"prefer_most_channels": false}"#).unwrap();
+        assert_eq!(problems, vec![]);
+        let answers = old.answers().unwrap();
+        assert_eq!(answers, Answers::before_choices(&old));
+        assert!(answers.before_choices);
+        assert_eq!((answers.first_track, answers.first_language), (FirstTrack::Quality, Language::Own));
+        let written = serde_json::to_value(&old).unwrap();
+        assert_eq!(written["prefer_most_channels"], false);
+        for key in ["original_language_first", "keep", "setup_done"] {
+            assert_eq!(written.get(key), None, "{key}");
+        }
+
+        let asked = old.for_installation();
+        assert_eq!(asked.keep.as_ref().unwrap().open(), Key::ALL[..18]);
+        let written = serde_json::to_value(&asked).unwrap();
+        for key in ["prefer_most_channels", "original_language_first"] {
+            assert_eq!(written.get(key), None, "{key}");
+        }
+
+        // The whole file, as every job folder from before holds it, comes back byte for byte.
+        let whole = serde_json::to_string(&Settings::default())
+            .unwrap()
+            .replace(
+                r#""subs_tolerance_ms""#,
+                r#""prefer_most_channels":true,"original_language_first":false,"subs_tolerance_ms""#,
+            )
+            .replace(r#""keep_tuning_evidence":false"#, r#""keep_tuning_evidence":true"#);
+        let (old, _) = Settings::from_json(&whole).unwrap();
+        assert_eq!((old.prefer_most_channels, old.original_language_first), (Some(true), Some(false)));
+        assert_eq!(serde_json::to_string(&old).unwrap(), whole);
+    }
+
+    #[test]
+    fn a_group_with_an_open_question_gives_no_answers() {
+        let refused = |keep| Settings { keep: Some(keep), ..Settings::default() }.answers().unwrap_err();
+        assert_eq!(
+            refused(Keep { cuts: None, ..todays_answers() }),
+            "not every question on what to keep is answered: cuts. Answer them with lazymkvctl keep ask"
+        );
+        assert_eq!(
+            refused(Keep { commentaries: None, cuts: None, ..todays_answers() }),
+            "not every question on what to keep is answered: commentaries, cuts. Answer them with lazymkvctl keep ask"
+        );
+        let fresh = refused(Keep::default());
+        assert!(fresh.contains(" answered: scope, sound_languages, sound_tracks, "), "{fresh}");
+        // An old key beside a group counts for nothing.
+        let both = Settings { prefer_most_channels: Some(false), ..answered() };
+        assert_eq!(both.answers(), Ok(todays_answers().answers().unwrap()));
+    }
+
+    #[test]
+    fn the_old_keys_are_refused_by_name() {
+        let track = problem_of(
+            "prefer_most_channels",
+            "prefer_most_channels is no setting any more. Its place is keep.first_track: \"speakers\" or \"quality\".",
+        );
+        let language = problem_of(
+            "original_language_first",
+            "original_language_first is no setting any more. Its place is keep.first_language: \"own\" or a language.",
+        );
+        for (change, refused) in [
+            (json!({"prefer_most_channels": true}), vec![track.clone()]),
+            (json!({"original_language_first": null}), vec![language.clone()]),
+            (
+                json!({"original_language_first": true, "minlength_s": 0, "prefer_most_channels": true}),
+                vec![track, language],
+            ),
+        ] {
+            assert_eq!(answered().changed(changes(change)), Err(ChangeRefused::Problems(refused)));
+        }
+    }
+
+    #[test]
+    fn a_change_of_one_answer_leaves_the_others() {
+        let before = answered();
+        let after = before.changed(changes(json!({"keep": {"commentaries": "keep"}}))).unwrap();
+        let keep = Keep { commentaries: Some(KeepOrLeave::Keep), ..todays_answers() };
+        assert_eq!(after, Settings { keep: Some(keep), ..before.clone() });
+        assert_eq!(before.changed(changes(json!({"keep": {"asked": 9}}))), Ok(before.clone()));
+        assert_eq!(before.changed(changes(json!({"keep": null}))).unwrap().keep, Some(Keep::default()));
+
+        // `asked` is set with the last answer, and stays when a question opens again.
+        let fresh = Settings::default().for_installation();
+        assert_eq!(fresh.changed(changes(json!({"keep": {"asked": 9}}))), Ok(fresh.clone()));
+        let mut all = serde_json::to_value(todays_answers()).unwrap();
+        all["cuts"] = json!(null);
+        let but_one = fresh.changed(changes(json!({ "keep": all }))).unwrap();
+        assert_eq!(but_one.keep, Some(Keep { cuts: None, asked: None, ..todays_answers() }));
+        let last = but_one.changed(changes(json!({"keep": {"cuts": "every", "asked": null}}))).unwrap();
+        assert_eq!(last.keep, Some(Keep { asked: Some(SET), ..todays_answers() }));
+        assert_eq!(SET, 1);
+        let opened = last.changed(changes(json!({"keep": {"cuts": null}}))).unwrap();
+        assert_eq!(opened.keep, Some(Keep { cuts: None, asked: Some(1), ..todays_answers() }));
+
+        // What is wrong is refused, and the other objects are merged one level deep too.
+        assert_eq!(
+            before.changed(changes(json!({"keep": {"commentaries": "yes"}}))),
+            Err(ChangeRefused::Unreadable(
+                "keep.commentaries: unknown variant `yes`, expected `keep` or `leave_out`".to_string()
+            ))
+        );
+        assert_eq!(
+            before.changed(changes(json!({"keep": {"first_language": "deu"}}))),
+            Err(ChangeRefused::Problems(vec![problem_of(
+                "keep",
+                "German cannot play first, because sound in German is not kept."
+            )]))
+        );
+        let paths = before.changed(changes(json!({"tool_paths": {"java": "j"}}))).unwrap();
+        let paths = paths.changed(changes(json!({"tool_paths": {"ffmpeg": "f"}}))).unwrap().tool_paths;
+        assert_eq!((paths.java.as_deref(), paths.ffmpeg.as_deref()), (Some("j"), Some("f")));
+    }
+
+    #[test]
+    fn an_open_question_is_no_problem() {
+        let fresh = Settings::default().for_installation();
+        assert_eq!(fresh.validate(), Vec::new());
+        assert_eq!(fresh.changed(changes(json!({"cache_mb": 512}))), Ok(Settings { cache_mb: 512, ..fresh }));
+    }
+
+    /// KP3-R16.
+    #[test]
+    fn an_installation_from_before_counts_as_set_up() {
+        let done = |text: &str| Settings::from_json(text).unwrap().0.for_installation().setup_done;
+        assert_eq!(done(r#"{"staging_root": "/srv/staging"}"#), Some(true));
+        assert_eq!(done(r#"{"cache_mb": 512}"#), Some(false));
+        assert_eq!(done(r#"{"staging_root": " "}"#), Some(false));
+        assert_eq!(done(r#"{"staging_root": "/srv/staging", "setup_done": false}"#), Some(false));
+        let absent = Settings::default().for_installation();
+        assert_eq!(absent.setup_done, Some(false));
+
+        let (job, _) = Settings::from_json(r#"{"staging_root": "/srv/staging"}"#).unwrap();
+        assert_eq!(job.setup_done, None);
+        assert_eq!(serde_json::to_value(&job).unwrap().get("setup_done"), None);
+
+        // A folder chosen later is not the end of the set-up.
+        let chosen = absent.changed(changes(json!({"staging_root": "/srv/staging"}))).unwrap();
+        assert_eq!(chosen.setup_done, Some(false));
+        let finished = chosen.changed(changes(json!({"setup_done": true}))).unwrap();
+        assert_eq!(finished, Settings { setup_done: Some(true), ..chosen });
+        let written = serde_json::to_string(&finished).unwrap();
+        assert!(written.ends_with(r#","setup_done":true}"#), "{written}");
+    }
+
+    #[test]
+    fn a_wrong_word_in_the_group_names_its_key() {
+        let refused = |text: &str| Settings::from_json(text).unwrap_err();
+        assert_eq!(
+            refused(r#"{"keep": {"scope": "choose", "commentaries": "yes", "cuts": 5}}"#),
+            "keep.commentaries: unknown variant `yes`, expected `keep` or `leave_out`"
+        );
+        let unknown = refused(r#"{"keep": {"commentary": "keep"}, "cache": 512}"#);
+        let named = "keep.commentary: unknown field `commentary`, expected one of `scope`";
+        assert!(unknown.starts_with(named), "{unknown}");
+        // serde alone would read a list as the group, its items in the group's order.
+        for text in [r#"{"keep": []}"#, r#"{"keep": ["everything"]}"#, r#"{"keep": "everything"}"#] {
+            assert_eq!(refused(text), "keep: it is not an object of answers", "{text}");
+        }
+        assert_eq!(Settings::from_json(r#"{"keep": null}"#), Ok((Settings::default(), vec![])));
     }
 }

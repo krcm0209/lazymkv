@@ -461,30 +461,32 @@ impl Store {
 
     /// `<data>/settings.json` through `Settings::from_json` (design parts 3.5, 7.4). Absent gives
     /// `Settings::default()` with its `validate()`. An unreadable file gives `Settings::default()` and one problem
-    /// { key: "settings.json", problem: "<path>: <error>" } (Task 21's ruling), which is `settings_file`'s Err.
-    /// Def: T21. Use: T22, T23, T25, T26.
+    /// { key: "settings.json", problem: "<path>: <error>" } (Task 21's ruling), which is `settings_file`'s Err. In
+    /// every case they are an installation's, through `Settings::for_installation` (KP3-R1): with the group `keep`,
+    /// whose questions are all open where the file has none. Def: T21. Use: T22, T23, T25, T26.
     pub(crate) fn settings(&self) -> (Settings, Vec<SettingsProblem>) {
-        self.settings_file().unwrap_or_else(|problem| (Settings::default(), vec![problem]))
+        self.settings_file().unwrap_or_else(|problem| (Settings::default().for_installation(), vec![problem]))
     }
 
     /// `<data>/settings.json` as the file says (review round 1, V13): Ok with the file's settings and `validate()`'s
     /// problems, or with `Settings::default()` and its problems when the file is absent; Err with the one problem
     /// { key: "settings.json", problem: "<path>: <error>" } when it cannot be read: not JSON, an unknown or ill-typed
     /// key, not UTF-8, a byte-order mark, or a read error other than NotFound. `settings_set` never merges into the
-    /// stand-in defaults of an unreadable file (design part 7.4: reported, never overwritten). Def: PR #6 review (V13).
-    /// Use: owner.rs (`settings_set`, `route`).
+    /// stand-in defaults of an unreadable file (design part 7.4: reported, never overwritten). What it gives has been
+    /// through `Settings::for_installation` (KP3-R1). Def: PR #6 review (V13). Use: owner.rs (`settings_set`, `route`).
     pub(crate) fn settings_file(&self) -> Result<(Settings, Vec<SettingsProblem>), SettingsProblem> {
         let path = self.data.join(SETTINGS_FILE);
         let unreadable = |error: String| SettingsProblem { key: SETTINGS_FILE.to_string(), problem: at(&path, error) };
-        match fs::read_to_string(&path) {
-            Ok(text) => Settings::from_json(&text).map_err(unreadable),
+        let (settings, problems) = match fs::read_to_string(&path) {
+            Ok(text) => Settings::from_json(&text).map_err(unreadable)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let settings = Settings::default();
                 let problems = settings.validate();
-                Ok((settings, problems))
+                (settings, problems)
             }
-            Err(error) => Err(unreadable(error.to_string())),
-        }
+            Err(error) => return Err(unreadable(error.to_string())),
+        };
+        Ok((settings.for_installation(), problems))
     }
 
     /// Replaces `<data>/settings.json` (design part 7.4): `write_atomic` of `to_vec_pretty(settings)` plus "\n", with
@@ -835,6 +837,7 @@ mod tests {
     use std::sync::{mpsc, Arc, Condvar, Mutex};
 
     use lazymkv_core::job::{Action, Event, State};
+    use lazymkv_core::keep::Keep;
     use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
     use lazymkv_core::plan::tv::AssignedEpisode;
     use lazymkv_core::record::{DriveRecord, DrivesFile, JobRecord, TitleRecord, Transition, DRIVES_FORMAT, JOB_FORMAT};
@@ -1260,11 +1263,9 @@ mod tests {
         let tmp = Temp::new("settings");
         let store = store_in(&tmp.0);
         let (defaults, problems) = store.settings();
-        assert_eq!(defaults, Settings::default());
-        assert_eq!(problems.iter().map(|problem| problem.key.as_str()).collect::<Vec<_>>(), ["tuning_root"]);
-        let mut changed = Settings::default();
+        assert_eq!((&defaults, problems), (&Settings::default().for_installation(), vec![]));
+        let mut changed = defaults;
         changed.cache_mb = 512;
-        changed.keep_tuning_evidence = false;
         store.write_settings(&changed).unwrap();
         let value: Value = serde_json::from_slice(&fs::read(tmp.0.join("settings.json")).unwrap()).unwrap();
         assert!(value.get("format").is_none(), "{value}");
@@ -1278,7 +1279,7 @@ mod tests {
         let store = store_in(&tmp.0);
         fs::write(tmp.0.join("settings.json"), "{").unwrap();
         let (settings, problems) = store.settings();
-        assert_eq!(settings, Settings::default());
+        assert_eq!(settings, Settings::default().for_installation());
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert_eq!(problems[0].key, "settings.json");
         let path = tmp.0.join("settings.json");
@@ -1286,7 +1287,8 @@ mod tests {
     }
 
     /// Review round 1 (V13): `settings_file` reads an absent file as the defaults and a readable one with its problems,
-    /// and gives an unreadable one as its one `settings.json` problem, which `settings` turns into the defaults.
+    /// and gives an unreadable one as its one `settings.json` problem, which `settings` turns into the defaults. All
+    /// three are an installation's settings, with a group whose every question is open (KP3-R1).
     #[test]
     fn settings_file_is_err_for_an_unreadable_file_and_ok_for_an_absent_one() {
         let tmp = Temp::new("settings-file");
@@ -1295,16 +1297,18 @@ mod tests {
         let keys =
             |problems: &[SettingsProblem]| problems.iter().map(|problem| problem.key.clone()).collect::<Vec<_>>();
         let (absent, problems) = store.settings_file().unwrap();
-        assert_eq!((absent, keys(&problems)), (Settings::default(), vec!["tuning_root".to_string()]));
-        fs::write(&path, r#"{"file_phase_concurrency": 0, "keep_tuning_evidence": false}"#).unwrap();
+        assert_eq!((&absent, problems), (&Settings::default().for_installation(), vec![]));
+        assert_eq!(absent.keep, Some(Keep::default()));
+        fs::write(&path, r#"{"file_phase_concurrency": 0, "prefer_most_channels": false}"#).unwrap();
         let (read, problems) = store.settings_file().unwrap();
         assert_eq!((read.file_phase_concurrency, keys(&problems)), (0, vec!["file_phase_concurrency".to_string()]));
+        assert_eq!((read.keep, read.prefer_most_channels), (Some(Keep::default()), None));
         for text in ["{", r#"{"movie_root": "x"}"#, "\u{feff}{}"] {
             fs::write(&path, text).unwrap();
             let problem = store.settings_file().unwrap_err();
             assert_eq!(problem.key, "settings.json", "{text}");
             assert!(problem.problem.starts_with(&format!("{}: ", path.display())), "{text}: {problem:?}");
-            assert_eq!(store.settings(), (Settings::default(), vec![problem]), "{text}");
+            assert_eq!(store.settings(), (Settings::default().for_installation(), vec![problem]), "{text}");
         }
     }
 

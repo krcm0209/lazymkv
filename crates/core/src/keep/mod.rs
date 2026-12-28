@@ -227,8 +227,9 @@ pub struct Answers {
 }
 
 impl Answers {
-    /// The fixed rules from before the choices, with the two old settings (the what-to-keep design, part 6). For job
-    /// folders written before the change, replays and golden files; never for a new job.
+    /// The fixed rules from before the choices, with the two old settings, each on where it is missing (the
+    /// what-to-keep design, part 6). For job folders written before the change, replays and golden files; never for a
+    /// new job.
     pub fn before_choices(settings: &Settings) -> Answers {
         let english = || Language::Code("eng".to_string());
         Answers {
@@ -240,8 +241,14 @@ impl Answers {
             picture_in_picture: KeepOrLeave::LeaveOut,
             simpler_copy: KeepOrLeave::LeaveOut,
             same_track_twice: KeepOrLeave::LeaveOut,
-            first_language: if settings.original_language_first { Language::Own } else { english() },
-            first_track: if settings.prefer_most_channels { FirstTrack::Speakers } else { FirstTrack::Quality },
+            first_language: match settings.original_language_first {
+                Some(false) => english(),
+                Some(true) | None => Language::Own,
+            },
+            first_track: match settings.prefer_most_channels {
+                Some(false) => FirstTrack::Quality,
+                Some(true) | None => FirstTrack::Speakers,
+            },
             first_subtitles: FirstSubtitles::Language(english()),
             subtitle_languages: SubtitleLanguages::List(vec![english()]),
             subtitles_for_deaf: DeafSubtitles::Both,
@@ -348,7 +355,8 @@ mod tests {
         assert_eq!(today.subtitle_languages, SubtitleLanguages::List(vec![Language::Code("eng".into())]));
         assert_eq!((today.subtitles_for_deaf, today.cuts), (DeafSubtitles::Both, Cuts::Every));
         assert!(today.before_choices);
-        let other = Settings { prefer_most_channels: false, original_language_first: false, ..Settings::default() };
+        let off = Some(false);
+        let other = Settings { prefer_most_channels: off, original_language_first: off, ..Settings::default() };
         let other = Answers::before_choices(&other);
         assert_eq!((other.first_language, other.first_track), (Language::Code("eng".into()), FirstTrack::Quality));
     }

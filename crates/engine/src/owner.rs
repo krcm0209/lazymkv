@@ -1221,7 +1221,8 @@ fn remove_work_folder(store: &Store, data: &Path) {
     }
 }
 
-/// The settings a loaded job started with, from its own settings.json (ENG-19), else the engine's.
+/// The settings a loaded job started with, from its own settings.json (ENG-19), else the engine's, and with them its
+/// answers on what to keep (KP3-R15).
 fn job_settings(store: &Store, job_dir: &Path) -> Settings {
     fs::read_to_string(job_dir.join("settings.json"))
         .ok()

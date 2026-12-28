@@ -374,7 +374,8 @@ mod tests {
         for film in ISO639.iter().map(|(two, _)| Some(*two)).chain([None, Some("xx"), Some("qq")]) {
             let wanted = wanted_languages(film);
             for original_language_first in [true, false] {
-                let settings = Settings { original_language_first, ..Settings::default() };
+                let settings =
+                    Settings { original_language_first: Some(original_language_first), ..Settings::default() };
                 let kept = Languages::of_sound(&Answers::before_choices(&settings), &wanted);
                 for code in &codes {
                     assert_eq!(kept.contains(code), wanted.contains(code), "{film:?} {original_language_first} {code}");

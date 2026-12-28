@@ -331,7 +331,7 @@ fn the_rank_key_orders_channels_tier_object_depth_rate_lossy_bitrate_then_positi
 
 #[test]
 fn with_prefer_most_channels_off_tier_comes_before_channels() {
-    let answers = Answers::before_choices(&Settings { prefer_most_channels: false, ..Settings::default() });
+    let answers = Answers::before_choices(&Settings { prefer_most_channels: Some(false), ..Settings::default() });
     let ac3 = ranked(3, AC3, 6, Some(640), None, false);
     assert_eq!(rank_key(&ac3, answers.first_track), (2, -6, 1, 0, -48000, -640, 3));
     let mut atmos = ranked(1, TRUEHD, 8, Some(128), Some(24), true);
@@ -428,7 +428,8 @@ fn the_guards_apply_whatever_prefer_most_channels_says() {
     // the first of its language, before it.
     let title = title_of(&[video(), dd("eng", "1", "192 Kb/s"), dd("eng", "2", "192 Kb/s")]);
     for prefer_most_channels in [true, false] {
-        let answers = Answers::before_choices(&Settings { prefer_most_channels, ..Settings::default() });
+        let settings = Settings { prefer_most_channels: Some(prefer_most_channels), ..Settings::default() };
+        let answers = Answers::before_choices(&settings);
         let decision = decide_audio(&title, &wanted_languages(Some("en")), &AudioFacts::default(), &answers);
         assert_eq!(order_of(&decision), vec![1, 2]);
         let key = |track| rank_key(track, answers.first_track);
@@ -843,7 +844,7 @@ fn original_language_first_puts_the_spanish_track_first_and_makes_it_the_default
 #[test]
 fn with_original_language_first_off_english_comes_first_and_the_spanish_track_keeps_its_original_flag() {
     let title = knowing_feature(&corpus(&format!("{KNOWING}.txt")));
-    let answers = Answers::before_choices(&Settings { original_language_first: false, ..Settings::default() });
+    let answers = Answers::before_choices(&Settings { original_language_first: Some(false), ..Settings::default() });
     let decision = decide_audio(&title, &wanted_languages(Some("es")), &AudioFacts::default(), &answers);
     assert_eq!(order_of(&decision), vec![1, 2]);
     assert_eq!(defaults(&decision), vec![true, false]);
@@ -881,7 +882,7 @@ fn with_prefer_most_channels_on_a_lossy_7_1_leads_a_lossless_5_1_with_both_notes
 #[test]
 fn with_prefer_most_channels_off_the_lossless_5_1_leads_and_nothing_is_noted() {
     let title = title_of(&[video(), truehd("eng", "6"), eac3("eng", "8", "1024 Kb/s")]);
-    let answers = Answers::before_choices(&Settings { prefer_most_channels: false, ..Settings::default() });
+    let answers = Answers::before_choices(&Settings { prefer_most_channels: Some(false), ..Settings::default() });
     let decision = decide_audio(&title, &wanted_languages(Some("en")), &AudioFacts::default(), &answers);
     assert_eq!(order_of(&decision), vec![1, 2]);
     assert_eq!(decision.notes, Vec::new());

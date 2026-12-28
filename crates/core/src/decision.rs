@@ -12,7 +12,6 @@
 use std::collections::BTreeMap;
 
 use crate::disc::{Disc, Title};
-use crate::keep::Answers;
 use crate::lang::wanted_languages;
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
 use crate::lookup::REMEMBERED_CONFIDENCE;
@@ -206,7 +205,7 @@ pub const COPY_LABEL_MAX: u32 = 99;
 /// planning (a lookup that was pending, or the owner's Set identity) gives its original language; the plan's without a
 /// record; R4, 8.6 "Languages") and decide_subtitles (facts with `reviewed` set from
 /// `overrides.audio_of(title.number)` and `overrides.subtitles_of(title.number)`), layout (all three with the same
-/// languages and answers: `Answers::before_choices` of the settings, today's rules), the path (movie_path for a
+/// languages and answers, those of the settings, `Settings::answers`), the path (movie_path for a
 /// feature, tv_path for an episode, by the filed role: the owner's Assign titles when it names any title, which then wins
 /// whole as in a re-plan (Err for a planned title it ignores or does not name), else the planned role; no path when the
 /// record's kind does not match the role (a movie record for a feature, a show record for an episode); resolution from
@@ -232,7 +231,8 @@ pub const COPY_LABEL_MAX: u32 = 99;
 /// the role the title is filed under exactly as Task 7's re-plan applies it (Open point 32), and that role chooses
 /// movie_path or tv_path; a decision without a path is NeedsReview (a job with no final path cannot be filed; Open point
 /// 38). Err for a planned title that is not in the plan or not the scan title given, a title the owner ignored or left
-/// out of an Assign titles, a discarded job, or a record of another identity than the job's. Def: T13. Use: T16.
+/// out of an Assign titles, a discarded job, a record of another identity than the job's, or settings with an open
+/// question on what to keep (`Settings::answers`). Def: T13. Use: T16.
 pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
     let plan = inputs.plan;
     let planned = inputs.planned;
@@ -285,7 +285,7 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
         Some(record) => wanted_languages(record.original_language.as_deref()),
         None => plan.wanted.clone(),
     };
-    let answers = Answers::before_choices(settings);
+    let answers = settings.answers()?;
     let audio = decide_audio(title, &wanted, &audio_facts, &answers);
     let subtitles = decide_subtitles(title, &wanted, &subtitle_facts, &answers, settings);
     let track_layout = layout(title, &wanted, &audio, &subtitles, &answers);
@@ -851,6 +851,7 @@ mod tests {
 
     use crate::codec::Family;
     use crate::disc::{disc, StreamKind};
+    use crate::keep::{todays_answers, Keep, SubtitleLanguages};
     use crate::lookup::tmdb::{TmdbEpisode, TmdbSeason};
     use crate::lookup::{Identity, IdentityStep, Kind, RuntimeFacts};
     use crate::plan::movie::{is_theatrical, TitleRule};
@@ -1277,6 +1278,26 @@ mod tests {
         assert!(decision.notes.is_empty(), "{:?}", decision.notes);
         assert!(decision.read_errors.is_empty());
         assert_eq!(decision.disposition, Disposition::AutoFile);
+    }
+
+    /// The answers are those of the settings, and an open question stops the decision (KP3-R1).
+    #[test]
+    fn a_decision_follows_the_answers_of_its_settings() {
+        let disc = film_disc();
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let library = LibraryFacts::default();
+        let subtitles = |keep: Option<Keep>| {
+            let settings = Settings { keep, ..settings() };
+            let decided = decide(&inputs(&plan, &disc, 0, Some(&record), &library, &settings));
+            decided.map(|decision| decision.subtitles.kept.len())
+        };
+        assert_eq!(subtitles(None), Ok(1));
+        assert_eq!(subtitles(Some(todays_answers())), Ok(1));
+        let none = Keep { subtitle_languages: Some(SubtitleLanguages::None), ..todays_answers() };
+        assert_eq!(subtitles(Some(none)), Ok(0));
+        let open = subtitles(Some(Keep { cuts: None, ..todays_answers() })).unwrap_err();
+        assert!(open.starts_with("not every question on what to keep is answered: cuts."), "{open}");
     }
 
     #[test]
