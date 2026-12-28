@@ -53,3 +53,20 @@ nothing else in the file.
 
 So both files give our own crates the same version of every crate they name. The test
 `our_crates_use_the_same_versions_in_both_locks` compares the nine crates they name and passes.
+
+## The app's CI job
+
+The first run of `app.yml`, on 2026-12-28 and without a cache, with one window that shows only the name:
+
+| Step | Time |
+|---|---|
+| The tests, with everything compiled for the first time | 4 min 24 s |
+| The tests with the feature `demo` | 9 s |
+| The program | 8 min 38 s |
+| The trial program | 6 s |
+| The whole job | 14 min 7 s |
+
+The cache it saved has 1.2 GB; GitHub keeps 10 GB for the whole repository. The program is 5.1 MB as a zipped
+artifact.
+
+One licence came that the root's list does not have: BSD-2-Clause, for `arrayref`, as the plan expected.
