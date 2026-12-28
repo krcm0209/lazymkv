@@ -14,7 +14,7 @@ name: App
 # lazymkv-app-trial-pictures from the one with `demo`, which has the trial's card as well.
 #
 # Last, the trial program is really started, by .github/scripts/app-start.ps1, which says what that proves and what it
-# does not. Its results are in the job's summary; a picture of the screen and the app's log are in lazymkv-app-start.
+# does not. Its results are in the job's summary; pictures of the screen and the app's log are in lazymkv-app-start.
 #
 # It runs when something it builds from changes. A cache holds cargo's downloads and crates/ui/target, so that a run
 # with the same crates compiles only our own. Its key is made from the app's Cargo.lock and Cargo.toml, the toolchain
@@ -178,7 +178,7 @@ jobs:
           if-no-files-found: error
 
       # After both programs are kept, so that a failure here can be looked into with the same program. The script has
-      # a limit for each of its waits, which are under 5 minutes together.
+      # a limit for each of its waits, which are under 8 minutes together.
       - name: Start the trial program
         timeout-minutes: 10
         shell: pwsh
@@ -188,7 +188,7 @@ jobs:
           & $start -Program $program -Kept (Join-Path $env:RUNNER_TEMP 'app-start') |
             Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
-      - name: Keep the picture of the start and the app's log
+      - name: Keep the pictures of the start and the app's log
         if: always()
         uses: actions/upload-artifact@v4
         with:

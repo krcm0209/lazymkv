@@ -7,19 +7,33 @@
 # 4. Its window is closed as with the X. The program must write `window closed` within 10 s and go on running. It lets
 #    go of the graphics then.
 # 5. One more start, with code 0 within 5 s, must open the window again within 10 s. So the graphics come back.
-# 6. The window is made so small that the button "End this app" is below its edge, and the button is pressed as a screen
-#    reader does it. The program must end within 15 s with exit code 0 and have written `ended`. This is the only test
-#    of such a press, since GPUI's test window cannot make one.
+# 6. The bar at the top of the window, which the app draws itself, must do what Windows' own does:
+#    - Minimize, Maximize and Restore work when they are pressed as a screen reader does it.
+#    - Windows is told what is under the mouse: each of the three buttons, the ground that moves the window (the empty
+#      part and the name), and Status and Help as ordinary parts of the window. By this Windows 11 offers the places
+#      to snap the window to on Maximize. That offer itself is not looked at here.
+#    - A click on Maximize makes the window fill the screen, and a double-click on the empty part puts it back.
+#    - Close is in the corner of the window, whether it fills the screen or not, and is not cut off.
+#    - Alt+Space and a right-click on the empty part open the window's menu, and Esc closes it.
+#    - A click on Close closes the window, and the program goes on running as in 4.
+# 7. The window is opened again as in 5 and made so small that the button "End this app" is below its edge, and the
+#    button is pressed as a screen reader does it. The program must end within 15 s with exit code 0 and have written
+#    `ended`. This press and those in 6 are the only tests of their kind, since GPUI's test window cannot make one.
 #
 # At any time a line `window failed` is a failure, told with the reason from the app's log, and so is a crash in that
 # log. Everything else is only printed: whose window is in front once the app's is open, whether the taskbar took the
-# icon, a picture of the screen, the memory and the processor time of the 30 s, and the names of the window's buttons.
+# icon, a picture of the screen and one with the mouse on Close, the memory and the processor time of the 30 s, what UI
+# Automation finds in the bar, and the names of the window's buttons.
+#
+# In 6 the script moves the real mouse, but only to places where the app's window is the one that is seen. For that it
+# keeps the window above all others meanwhile. It presses keys only while the window is in front. It counts on a screen
+# with a scale of 100%, as a runner's is.
 #
 # A hosted runner's user is an administrator without Windows' question for raised rights. So this shows what the program
 # does once it has the rights, and nothing of how it gets them: not the task, not the question, not its refusals.
 #
 # The program makes its own data folder, `data` beside the folder it is in, and the probe file is in there. -Kept gets
-# the picture, the probe file and the app's log, also after a failure. The script ends each program it started,
+# the pictures, the probe file and the app's log, also after a failure. The script ends each program it started,
 # whatever happens, and no other. Its output is one line for each result, as a list for the job's summary. It needs a
 # desktop, which a hosted Windows runner has.
 #
@@ -40,6 +54,105 @@ $data = Join-Path (Split-Path (Split-Path $Program)) 'data'
 $probe = Join-Path $data 'probe.txt'
 $log = Join-Path $data 'app.log'
 $started = New-Object 'System.Collections.Generic.List[System.Diagnostics.Process]'
+
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+Add-Type -Namespace AppStart -Name User32 -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)]
+public struct Place { public int X; public int Y; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct Box { public int Left; public int Top; public int Right; public int Bottom; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct ThreadState {
+    public int Size;
+    public uint Flags;
+    public IntPtr Active;
+    public IntPtr Focus;
+    public IntPtr Capture;
+    public IntPtr MenuOwner;
+    public IntPtr MoveSize;
+    public IntPtr Caret;
+    public Box CaretBox;
+}
+
+[DllImport("user32.dll")]
+public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")]
+public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+[DllImport("user32.dll")]
+public static extern bool IsIconic(IntPtr window);
+[DllImport("user32.dll")]
+public static extern bool IsZoomed(IntPtr window);
+[DllImport("user32.dll")]
+public static extern bool IsWindowVisible(IntPtr window);
+[DllImport("user32.dll")]
+public static extern bool ShowWindowAsync(IntPtr window, int how);
+[DllImport("user32.dll")]
+public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint how);
+[DllImport("user32.dll")]
+public static extern bool SetCursorPos(int x, int y);
+[DllImport("user32.dll")]
+public static extern void mouse_event(uint what, uint x, uint y, uint data, UIntPtr extra);
+[DllImport("user32.dll")]
+public static extern void keybd_event(byte key, byte scan, uint what, UIntPtr extra);
+[DllImport("user32.dll")]
+public static extern IntPtr WindowFromPoint(Place place);
+[DllImport("user32.dll")]
+public static extern IntPtr GetAncestor(IntPtr window, uint which);
+[DllImport("user32.dll")]
+public static extern bool GetClientRect(IntPtr window, out Box box);
+[DllImport("user32.dll")]
+public static extern bool ClientToScreen(IntPtr window, ref Place place);
+[DllImport("user32.dll")]
+public static extern bool GetGUIThreadInfo(uint thread, ref ThreadState state);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+public static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string kind, string title);
+[DllImport("user32.dll")]
+public static extern IntPtr SendMessageTimeoutW(
+    IntPtr window, uint message, IntPtr first, IntPtr second, uint how, uint limit, out IntPtr answer);
+
+// The program's window that is seen at this place of the screen, or the one of another program that covers it.
+public static IntPtr WindowAt(int x, int y) {
+    return GetAncestor(WindowFromPoint(new Place { X = x, Y = y }), 2); // GA_ROOT
+}
+
+// What the window says is at this place (WM_NCHITTEST), or -1 when it does not answer within 2 s.
+public static int PartAt(IntPtr window, int x, int y) {
+    IntPtr answer;
+    IntPtr place = (IntPtr)((y << 16) | (x & 0xFFFF));
+    IntPtr done = SendMessageTimeoutW(window, 0x84, IntPtr.Zero, place, 2, 2000, out answer); // SMTO_ABORTIFHUNG
+    return done == IntPtr.Zero ? -1 : (int)answer;
+}
+
+// The edges of what the window draws in, on the screen: left, top, right and bottom.
+public static int[] InsideOf(IntPtr window) {
+    Box box;
+    Place corner = new Place();
+    if (!GetClientRect(window, out box) || !ClientToScreen(window, ref corner)) { return new int[4]; }
+    return new int[] { corner.X, corner.Y, corner.X + box.Right, corner.Y + box.Bottom };
+}
+
+// Whether a menu of this process is on the screen. Its windows have a kind of their own.
+public static bool HasMenu(int process) {
+    IntPtr menu = IntPtr.Zero;
+    while ((menu = FindWindowExW(IntPtr.Zero, menu, "#32768", null)) != IntPtr.Zero) {
+        uint owner;
+        GetWindowThreadProcessId(menu, out owner);
+        if (owner == process && IsWindowVisible(menu)) { return true; }
+    }
+    return false;
+}
+
+// Whether the keys go to a menu of this window, also while none is on the screen.
+public static bool IsInMenu(IntPtr window) {
+    uint process;
+    ThreadState state = new ThreadState();
+    state.Size = Marshal.SizeOf(typeof(ThreadState));
+    bool known = GetGUIThreadInfo(GetWindowThreadProcessId(window, out process), ref state);
+    return known && (state.Flags & 0x1C) != 0; // GUI_INMENUMODE, GUI_SYSTEMMENUMODE and GUI_POPUPMENUMODE
+}
+'@
 
 # The lines of the probe file so far. The file is opened so that the program can still write to it.
 function Get-Happened {
@@ -86,24 +199,241 @@ function Wait-Happened([Diagnostics.Process]$Process, [string]$Line, [int]$Secon
     }
 }
 
-# Makes the window of $Process as small as it can be, waits until the button $Name is below its edge, and presses it as
-# a screen reader does: through UI Automation. Prints the names of all buttons in their order; Windows' own in the title
-# bar may be among them. The program tells of its buttons only a moment after the first question, and of their new
-# places a moment after the new size, so this asks for up to $Seconds. One question to a program that hangs can take
-# longer than that, but UI Automation has limits of its own.
-function Invoke-HiddenButton([Diagnostics.Process]$Process, [string]$Name, [int]$Seconds) {
-    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+# Waits until the window is closed for the $Times. time, and makes sure that the program goes on without it.
+function Wait-Closed([Diagnostics.Process]$Process, [int]$Times) {
+    Wait-Happened $Process 'window closed' 10 -Times $Times
+    if ($Process.WaitForExit(2000)) { throw "the program ended with its window, with code $($Process.ExitCode)" }
+    '- Window closed: the program still runs'
+}
+
+# Starts the program once more, which must open the window for the $Times. time.
+function Open-Again([Diagnostics.Process]$Process, [int]$Times) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    Start-Again
+    Wait-Happened $Process 'window open' 10 -Times $Times
+    "- Window again: ``window open`` after $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) s"
+}
+
+# The window of $Process, as UI Automation has it.
+function Get-Window([Diagnostics.Process]$Process) {
     $element = [Windows.Automation.AutomationElement]
-    $scope = [Windows.Automation.TreeScope]
     $ofProcess = [Windows.Automation.PropertyCondition]::new($element::ProcessIdProperty, $Process.Id)
-    $isButton = [Windows.Automation.PropertyCondition]::new(
-        $element::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
-    $window = $element::RootElement.FindFirst($scope::Children, $ofProcess)
+    $window = $element::RootElement.FindFirst([Windows.Automation.TreeScope]::Children, $ofProcess)
     if ($null -eq $window) { throw 'UI Automation finds no window of the program' }
+    return $window
+}
+
+# Presses a button as a screen reader does: through UI Automation.
+function Invoke-Button($Button) {
+    $Button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+
+# Asks $Is again and again until it says yes, for up to $Seconds. Where it throws, that is the reason for a no.
+function Wait-Until([string]$What, [scriptblock]$Is, [int]$Seconds = 5) {
+    $waited = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        $why = ''
+        try { if (& $Is) { return } } catch { $why = ": $($_.Exception.Message)" }
+        if ($waited.Elapsed.TotalSeconds -ge $Seconds) { throw "$What did not come within $Seconds s$why" }
+        Start-Sleep -Milliseconds 200
+    }
+}
+
+# Every part of $Window that UI Automation has, from the whole of it down.
+function Get-Parts($Window) {
+    $all = [Windows.Automation.Condition]::TrueCondition
+    return @($Window.FindAll([Windows.Automation.TreeScope]::Descendants, $all))
+}
+
+# Waits until the bar of $Window has the button $Size, which is Maximize or Restore, and Close is in the window's
+# corner, on the screen. Gives the parts of the bar by their names. UI Automation may add the buttons of a title bar of
+# Windows' own, which have the same names. Those are left out.
+function Wait-Bar($Window, [IntPtr]$Handle, [string]$Size, [int]$Seconds = 5) {
+    $found = @{}
+    Wait-Until "the bar with `"$Size`"" -Seconds $Seconds -Is {
+        $titleBar = [Windows.Automation.ControlType]::TitleBar
+        $walker = [Windows.Automation.TreeWalker]::ControlViewWalker
+        $wanted = @('lazymkv', 'Status', 'Help', 'Minimize', $Size, 'Close')
+        $bar = @{}
+        foreach ($part in Get-Parts $Window) {
+            $name = $part.Current.Name
+            if ($name -notin $wanted -or $part.Current.ControlType -eq $titleBar) { continue }
+            $around = $walker.GetParent($part)
+            if ($null -ne $around -and $around.Current.ControlType -eq $titleBar) { continue }
+            $bar[$name] = $part
+        }
+        $missing = @($wanted | Where-Object { -not $bar.ContainsKey($_) })
+        if ($missing.Count -gt 0) { throw "no $($missing -join ', ')" }
+        $box = $bar['Close'].Current.BoundingRectangle
+        $inside = [AppStart.User32]::InsideOf($Handle)
+        if ([Math]::Abs($box.Right - $inside[2]) -gt 1 -or [Math]::Abs($box.Top - $inside[1]) -gt 1) {
+            throw "Close has its corner at $($box.Right), $($box.Top), and the window at $($inside[2]), $($inside[1])"
+        }
+        $screen = [Windows.Forms.Screen]::FromHandle($Handle).Bounds
+        if ($box.Right -gt $screen.Right -or $box.Top -lt $screen.Top) {
+            throw "Close has its corner at $($box.Right), $($box.Top), which is not on the screen"
+        }
+        $found.Bar = $bar
+        $true
+    }
+    return $found.Bar
+}
+
+# Prints what UI Automation has in the first 72 pixels of the window, which is the bar. It is only to look at: whether
+# there are buttons of Windows' own beside the app's.
+function Show-Bar($Window, [IntPtr]$Handle) {
+    try {
+        $end = [AppStart.User32]::InsideOf($Handle)[1] + 72
+        $parts = foreach ($part in Get-Parts $Window) {
+            $box = $part.Current.BoundingRectangle
+            if (-not $box.IsEmpty -and $box.Top -ge $end) { continue }
+            $kind = $part.Current.ControlType.ProgrammaticName -replace '^ControlType\.'
+            "$kind `"$($part.Current.Name)`"$(if ($box.IsEmpty) { ' (no place)' })"
+        }
+        "- In the bar: $($parts -join ', ')"
+    } catch {
+        "- In the bar: not known, $($_.Exception.Message)"
+    }
+}
+
+# The middle of a part, on the screen.
+function Get-Middle($Part) {
+    $box = $Part.Current.BoundingRectangle
+    return @([int](($box.Left + $box.Right) / 2), [int](($box.Top + $box.Bottom) / 2))
+}
+
+# The middle of the widest room between two parts of $Bar, on the line through the middle of the window's buttons.
+function Get-EmptyPlace($Bar) {
+    $x, $y = Get-Middle $Bar['Minimize']
+    $boxes = @('lazymkv', 'Status', 'Help', 'Minimize' | ForEach-Object { $Bar[$_].Current.BoundingRectangle })
+    $boxes = @($boxes | Where-Object { $_.Top -le $y -and $_.Bottom -ge $y } | Sort-Object -Property Left)
+    $widest = 0
+    for ($i = 1; $i -lt $boxes.Count; $i++) {
+        $room = $boxes[$i].Left - $boxes[$i - 1].Right
+        if ($room -gt $widest) {
+            $widest = $room
+            $x = [int]($boxes[$i].Left - $room / 2)
+        }
+    }
+    if ($widest -lt 20) { throw "the bar has no empty part, only $widest pixels" }
+    return @($x, $y)
+}
+
+# Moves the mouse to $Place, which is on $Part of the app's window, and waits until the window says $Code of it. The
+# window goes by the last move of the mouse that it heard of, so there is always one more, by a pixel.
+function Move-Mouse([IntPtr]$Handle, [string]$Part, [int[]]$Place, [int]$Code) {
+    $last = @{ Beside = 1 }
+    Wait-Until "$Code from the window for the mouse on $Part" {
+        $last.Beside = 1 - $last.Beside
+        $x, $y = ($Place[0] + $last.Beside), $Place[1]
+        if ([AppStart.User32]::WindowAt($x, $y) -ne $Handle) { throw "another window is at $x, $y" }
+        if (-not [AppStart.User32]::SetCursorPos($x, $y)) { throw 'the mouse cannot be moved' }
+        Start-Sleep -Milliseconds 100
+        $says = [AppStart.User32]::PartAt($Handle, $x, $y)
+        if ($says -ne $Code) { throw "it says $says at $x, $y" }
+        $true
+    }
+}
+
+# Presses a button of the mouse where it is, and lets it go.
+function Invoke-Click([int]$Times = 1, [switch]$Right) {
+    $down, $up = if ($Right) { 0x08, 0x10 } else { 0x02, 0x04 } # MOUSEEVENTF_RIGHTDOWN and so on
+    for ($i = 0; $i -lt $Times; $i++) {
+        foreach ($what in $down, $up) {
+            [AppStart.User32]::mouse_event($what, 0, 0, 0, [UIntPtr]::Zero)
+            Start-Sleep -Milliseconds 50
+        }
+    }
+}
+
+# Presses these keys one after the other and lets them go in the other order, while the app's window is in front.
+function Send-Keys([IntPtr]$Handle, [byte[]]$Keys) {
+    Wait-Until "the app's window in front" { [AppStart.User32]::GetForegroundWindow() -eq $Handle }
+    foreach ($key in $Keys) { [AppStart.User32]::keybd_event($key, 0, 0, [UIntPtr]::Zero) }
+    [Array]::Reverse($Keys)
+    foreach ($key in $Keys) { [AppStart.User32]::keybd_event($key, 0, 2, [UIntPtr]::Zero) } # KEYEVENTF_KEYUP
+}
+
+# Waits for the window's menu after $After, and closes it with Esc. After Alt+Space Windows can take a second Esc: the
+# first one closes the menu, and the keys still go to the place where it was.
+function Close-Menu([Diagnostics.Process]$Process, [IntPtr]$Handle, [string]$After) {
+    Wait-Until "the window's menu after $After" { [AppStart.User32]::HasMenu($Process.Id) }
+    Wait-Until "the end of the menu after $After" {
+        Send-Keys $Handle 0x1B
+        Start-Sleep -Milliseconds 300
+        -not [AppStart.User32]::HasMenu($Process.Id) -and -not [AppStart.User32]::IsInMenu($Handle)
+    }
+}
+
+# Does all of 6 up to the click on Close, for which it leaves the mouse there.
+function Test-Bar([Diagnostics.Process]$Process) {
+    $window = Get-Window $Process
+    $handle = [IntPtr]$window.Current.NativeWindowHandle
+    # The program tells of its parts only a moment after the first question.
+    $bar = Wait-Bar $window $handle 'Maximize' -Seconds 15
+    Show-Bar $window $handle
+
+    Invoke-Button $bar['Minimize']
+    Wait-Until 'the window in the taskbar' { [AppStart.User32]::IsIconic($handle) }
+    $null = [AppStart.User32]::ShowWindowAsync($handle, 9) # SW_RESTORE
+    Wait-Until 'the window back from the taskbar' { -not [AppStart.User32]::IsIconic($handle) }
+    $bar = Wait-Bar $window $handle 'Maximize'
+    Invoke-Button $bar['Maximize']
+    Wait-Until 'the window on the whole screen' { [AppStart.User32]::IsZoomed($handle) }
+    $bar = Wait-Bar $window $handle 'Restore'
+    Invoke-Button $bar['Restore']
+    Wait-Until 'the old size after Restore' { -not [AppStart.User32]::IsZoomed($handle) }
+    $bar = Wait-Bar $window $handle 'Maximize'
+    "- A screen reader's presses: Minimize, Maximize and Restore work"
+
+    # Above the windows of all other programs until it is closed, so that no click goes to one of them. HWND_TOPMOST;
+    # SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE and SWP_ASYNCWINDOWPOS.
+    $null = [AppStart.User32]::SetWindowPos($handle, [IntPtr](-1), 0, 0, 0, 0, 0x4013)
+
+    # HTMINBUTTON, HTCAPTION, HTCLIENT, HTCLOSE and HTMAXBUTTON.
+    Move-Mouse $handle 'Minimize' (Get-Middle $bar['Minimize']) 8
+    Move-Mouse $handle 'the name' (Get-Middle $bar['lazymkv']) 2
+    Move-Mouse $handle 'Status' (Get-Middle $bar['Status']) 1
+    Move-Mouse $handle 'the empty part' (Get-EmptyPlace $bar) 2
+    Move-Mouse $handle 'Help' (Get-Middle $bar['Help']) 1
+    Move-Mouse $handle 'Close' (Get-Middle $bar['Close']) 20
+    Start-Sleep -Milliseconds 500 # until the button is drawn in its other color
+    Save-Screen 'screen-mouse-on-close.png'
+    Move-Mouse $handle 'Maximize' (Get-Middle $bar['Maximize']) 9
+    '- Under the mouse: Windows is told of each part of the bar'
+
+    Invoke-Click
+    Wait-Until 'the whole screen after a click on Maximize' { [AppStart.User32]::IsZoomed($handle) }
+    $bar = Wait-Bar $window $handle 'Restore'
+    Move-Mouse $handle 'the empty part' (Get-EmptyPlace $bar) 2
+    Invoke-Click -Times 2
+    Wait-Until 'the old size after a double-click' { -not [AppStart.User32]::IsZoomed($handle) }
+    $bar = Wait-Bar $window $handle 'Maximize'
+    '- The mouse: a click on Maximize and a double-click on the empty part work'
+
+    Send-Keys $handle 0x12, 0x20 # Alt and Space
+    Close-Menu $Process $handle 'Alt+Space'
+    Move-Mouse $handle 'the empty part' (Get-EmptyPlace $bar) 2
+    Invoke-Click -Right
+    Close-Menu $Process $handle 'a right-click'
+    "- The window's menu: Alt+Space and a right-click open it, and Esc closes it"
+
+    Move-Mouse $handle 'Close' (Get-Middle $bar['Close']) 20
+}
+
+# Makes the window of $Process as small as it can be, waits until the button $Name is below its edge, and presses it as
+# a screen reader does. Prints the names of all buttons in their order, with the window's own. The program tells of its
+# buttons only a moment after the first question, and of their new places a moment after the new size, so this asks for
+# up to $Seconds. One question to a program that hangs can take longer than that, but UI Automation has limits of its
+# own.
+function Invoke-HiddenButton([Diagnostics.Process]$Process, [string]$Name, [int]$Seconds) {
+    $isButton = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
+    $window = Get-Window $Process
     $window.GetCurrentPattern([Windows.Automation.TransformPattern]::Pattern).Resize(640, 480)
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while ($true) {
-        $buttons = @($window.FindAll($scope::Descendants, $isButton))
+        $buttons = @($window.FindAll([Windows.Automation.TreeScope]::Descendants, $isButton))
         $names = @($buttons | ForEach-Object { $_.Current.Name })
         $place = [Array]::IndexOf($names, $Name)
         if ($place -ge 0) {
@@ -114,7 +444,7 @@ function Invoke-HiddenButton([Diagnostics.Process]$Process, [string]$Name, [int]
             # which is beside the small window, and there a click at its middle would still reach it.
             if ($box.Top -ge $view.Bottom -and $box.Left -ge $view.Left -and $box.Right -le $view.Right) {
                 "- Buttons: $($names -join ', ')"
-                $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                Invoke-Button $button
                 return
             }
         }
@@ -130,16 +460,11 @@ function Invoke-HiddenButton([Diagnostics.Process]$Process, [string]$Name, [int]
 # failure.
 function Get-Front([Diagnostics.Process]$Process) {
     try {
-        $user32 = Add-Type -Namespace AppStart -Name User32 -PassThru -MemberDefinition @'
-[DllImport("user32.dll")]
-public static extern IntPtr GetForegroundWindow();
-[DllImport("user32.dll")]
-public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
-'@
         $clock = [Diagnostics.Stopwatch]::StartNew()
         while ($true) {
             [uint32]$owner = 0 # stays 0 when no window is in front
-            $null = $user32::GetWindowThreadProcessId($user32::GetForegroundWindow(), [ref]$owner)
+            $front = [AppStart.User32]::GetForegroundWindow()
+            $null = [AppStart.User32]::GetWindowThreadProcessId($front, [ref]$owner)
             if ($owner -eq $Process.Id) {
                 "- In front: the app's window, after $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) s"
                 return
@@ -157,7 +482,6 @@ public static extern uint GetWindowThreadProcessId(IntPtr window, out uint proce
 # Saves a picture of the whole screen. It is only to look at, so none is no failure.
 function Save-Screen([string]$Name) {
     try {
-        Add-Type -AssemblyName System.Windows.Forms, System.Drawing
         $screen = [Windows.Forms.SystemInformation]::VirtualScreen
         $picture = [Drawing.Bitmap]::new($screen.Width, $screen.Height)
         try {
@@ -206,14 +530,13 @@ try {
 
     $app.Refresh() # or it would remember what its window was before
     if (-not $app.CloseMainWindow()) { throw 'the program has no window that can be closed' }
-    Wait-Happened $app 'window closed' 10
-    if ($app.WaitForExit(2000)) { throw "the program ended with its window, with code $($app.ExitCode)" }
-    '- Window closed: the program still runs'
+    Wait-Closed $app 1
+    Open-Again $app 2
 
-    $clock.Restart()
-    Start-Again
-    Wait-Happened $app 'window open' 10 -Times 2
-    "- Window again: ``window open`` after $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) s"
+    Test-Bar $app
+    Invoke-Click
+    Wait-Closed $app 2
+    Open-Again $app 3
 
     Invoke-HiddenButton $app 'End this app' 15
     $clock.Restart()
