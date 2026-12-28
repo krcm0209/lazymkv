@@ -1,0 +1,1 @@
+This file is replaced by the artifact app-crate-notices of the first run of ci.yml's notices job.

@@ -25,7 +25,9 @@ name: CI
 # restore that cache (calls 2 and 3). lazymkv-ocr (rten and ocrs) builds, and its worker runs over a made-up
 # Matroska file, on ubuntu only, with the ocr-trial feature's build and test: the run's one rten build (F1, call 23;
 # T5-R27). macOS and Windows build and test the rest of the workspace. The notices job regenerates the crate
-# notices with cargo-about and fails when they differ from crates/ctl/crate-notices.txt (E1, call 26).
+# notices with cargo-about and fails when they differ from crates/ctl/crate-notices.txt (E1, call 26), and does the
+# same for the desktop app, whose crates are in a lock file of their own, with crates/ui/crate-notices.txt. app.yml
+# builds and tests the app.
 
 on:
   push:
@@ -327,6 +329,10 @@ jobs:
     # with about.toml and about.hbs. The job uploads the generated file as the artifact crate-notices, then fails when
     # it differs from crates/ctl/crate-notices.txt, so a dependency bump that changes the crate set or a licence is red
     # until that file is refreshed, by one commit of this artifact.
+    #
+    # The desktop app's crates get a second file in the same way, from crates/ui/Cargo.lock with crates/ui/about.toml:
+    # the artifact app-crate-notices, compared with crates/ui/crate-notices.txt. Both artifacts are uploaded before
+    # either comparison, so one run gives both files.
     name: crate notices
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -353,10 +359,31 @@ jobs:
           path: crate-notices.txt
           if-no-files-found: error
 
+      - name: Generate the app's crate notices
+        run: |
+          cargo about generate --locked --manifest-path crates/ui/Cargo.toml --config crates/ui/about.toml \
+            about.hbs -o app-crate-notices.txt
+          git diff --exit-code crates/ui/Cargo.lock
+
+      - name: Upload the app's generated notices
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-crate-notices
+          path: app-crate-notices.txt
+          if-no-files-found: error
+
       - name: Compare with the committed notices
         shell: bash
         run: |
           if ! diff -u crates/ctl/crate-notices.txt crate-notices.txt; then
             echo "::error::crates/ctl/crate-notices.txt differs from the generated notices; commit this run's artifact crate-notices as that file (call 26)"
+            exit 1
+          fi
+
+      - name: Compare the app's with the committed notices
+        shell: bash
+        run: |
+          if ! diff -u crates/ui/crate-notices.txt app-crate-notices.txt; then
+            echo "::error::crates/ui/crate-notices.txt differs from the generated notices; commit this run's artifact app-crate-notices as that file"
             exit 1
           fi

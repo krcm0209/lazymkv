@@ -1,0 +1,145 @@
+name: App
+
+# Builds and tests the desktop app on Windows (its design, part 13.2). The app is a workspace of its own, crates/ui,
+# with a lock file of its own, so that no job of ci.yml builds its toolkit's several hundred crates. ci.yml tests the
+# two crates that hold what the app decides (crates/app-model) and its Windows calls (crates/platform), compares the
+# two lock files, and makes the notices of the app's crates.
+#
+# The one job runs the tests twice, plain and with the feature `demo`, and builds the program twice in the same way.
+# It keeps the program as the artifact lazymkv-app and the trial program, the one with `demo`, as lazymkv-app-trial.
+# The trial program is never in a release. The tests draw into the toolkit's own test window, since a hosted runner has
+# no desktop session. The time of each step that runs cargo is in the job's summary, with the size of what was built.
+#
+# It runs when something it builds from changes. A cache keyed by both lock files and the toolchain pin holds cargo's
+# downloads and crates/ui/target, so that a run with the same crates compiles only our own.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/ui/**'
+      - 'crates/app-model/**'
+      - 'crates/core/**'
+      - 'crates/platform/**'
+      - 'Cargo.toml'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - '.github/workflows/app.yml'
+  pull_request:
+    paths:
+      - 'crates/ui/**'
+      - 'crates/app-model/**'
+      - 'crates/core/**'
+      - 'crates/platform/**'
+      - 'Cargo.toml'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - '.github/workflows/app.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: app (windows)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+        working-directory: crates/ui
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+          cargo --version
+
+      - name: Restore cargo's downloads and what was built
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            crates/ui/target
+          key: app-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'crates/ui/Cargo.lock', 'rust-toolchain.toml') }}
+
+      # SECONDS is bash's own count since the step's shell started. RUST_MIN_STACK gives the tests' threads about the
+      # stack that build.rs gives the program.
+      - name: Test
+        env:
+          RUST_MIN_STACK: '8388608'
+        run: |
+          cargo test --locked
+          echo "- Test: $SECONDS s" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Test with the feature demo
+        env:
+          RUST_MIN_STACK: '8388608'
+        run: |
+          cargo test --locked --features demo
+          echo "- Test with demo: $SECONDS s" >> "$GITHUB_STEP_SUMMARY"
+
+      # Both builds write target/release/lazymkv.exe, so each program is copied out at once.
+      - name: Build the program
+        run: |
+          cargo build --release --locked
+          kept="$(cygpath -u "$RUNNER_TEMP")/app"
+          mkdir "$kept"
+          cp target/release/lazymkv.exe "$kept/"
+          echo "- Build: $SECONDS s" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build the trial program
+        run: |
+          cargo build --release --locked --features demo
+          kept="$(cygpath -u "$RUNNER_TEMP")/app-trial"
+          mkdir "$kept"
+          cp target/release/lazymkv.exe "$kept/"
+          echo "- Build with demo: $SECONDS s" >> "$GITHUB_STEP_SUMMARY"
+
+      # As packaging/release/assemble.ps1 checks the release's programs: .cargo/config.toml links the Visual C++ runtime
+      # statically, and a program that imports it does not start on a Windows without it. The names are read as bytes,
+      # one character a byte (ISO 8859-1).
+      - name: Neither program needs the Visual C++ runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $latin1 = [Text.Encoding]::GetEncoding(28591)
+          foreach ($kept in @('app', 'app-trial')) {
+            $program = Join-Path $env:RUNNER_TEMP "$kept\lazymkv.exe"
+            $programText = $latin1.GetString([IO.File]::ReadAllBytes($program))
+            foreach ($runtime in @('VCRUNTIME140', 'MSVCP140')) {
+              if ($programText.IndexOf($runtime, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                throw "$program holds the name $runtime, so it imports the Visual C++ runtime"
+              }
+            }
+          }
+
+      - name: Sizes
+        run: |
+          kept="$(cygpath -u "$RUNNER_TEMP")"
+          du -sh "$kept/app/lazymkv.exe" "$kept/app-trial/lazymkv.exe" target ~/.cargo/registry/cache |
+            awk '{ print "- " $2 ": " $1 }' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the program
+        uses: actions/upload-artifact@v4
+        with:
+          name: lazymkv-app
+          path: ${{ runner.temp }}/app/lazymkv.exe
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Keep the trial program
+        uses: actions/upload-artifact@v4
+        with:
+          name: lazymkv-app-trial
+          path: ${{ runner.temp }}/app-trial/lazymkv.exe
+          retention-days: 14
+          if-no-files-found: error
