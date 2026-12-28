@@ -798,6 +798,37 @@ fn index_drift_rescans_as_rescan_2_and_rips_the_mapped_index() {
     assert_eq!(h.record(&id).titles[0].rip_index, Some(1));
 }
 
+/// The text of `<name>` in the title folder `dir`, with `\n` line ends.
+fn output_of(dir: &Path, name: &str) -> String {
+    fs::read_to_string(dir.join(name)).unwrap_or_else(|error| panic!("{name}: {error}")).replace("\r\n", "\n")
+}
+
+/// F14 of phase 4's acceptance: the run the index guard stopped keeps its output and its run files under its own name,
+/// and `rip.txt` is the run that made the title.
+#[test]
+fn a_run_stopped_by_the_index_guard_keeps_its_output_beside_the_rips() {
+    let h = harness(&["movie-direct-drift"], json!({"keep_tuning_evidence": true}));
+    let log = h.tools().join("MakeMKV_log.txt");
+    fs::write(&log, b"debug line\n").unwrap();
+    // As in the debug log's own test: FakeHost's clock is fixed, so the log is dated after every call (S61).
+    let after_start = std::time::UNIX_EPOCH + Duration::from_secs(h.host().now_unix() + 60);
+    fs::File::options().write(true).open(&log).unwrap().set_modified(after_start).unwrap();
+    h.host().set_debug_log(&log);
+    let id = run_to(&h, "Ejected");
+    let title = h.job_dir(&id).join(KEY);
+    let stopped = output_of(&title, "rip-stopped-1.txt");
+    assert!(stopped.contains("added as title #1") && !stopped.contains("1 titles saved"), "{stopped}");
+    assert!(output_of(&title, "rip.txt").contains("Copy complete. 1 titles saved."));
+    for run in ["rip-stopped-1.txt", "rip.txt"] {
+        for suffix in [".stderr", ".timing.jsonl", ".exit.json", ".makemkv-debug.txt"] {
+            assert!(title.join(format!("{run}{suffix}")).is_file(), "{run}{suffix}");
+        }
+    }
+    assert!(!title.join("rip-stopped-2.txt").exists());
+    let job_log = job_log_of(&h, &id);
+    assert!(job_log.contains(&format!("{KEY}: the stopped run's output was kept as rip-stopped-1.txt")), "{job_log}");
+}
+
 /// T45-E12: the scan and the rip add a playlist before the planned file and then skip it (`MSG:3309`), so the planned
 /// file's `3307` number is one more than its index. The index guard passes: no rescan.
 #[test]
@@ -824,6 +855,69 @@ fn a_third_mismatch_fails_the_title_as_unknown() {
     assert_eq!(record.message.as_deref(), Some("the index guard found t00-00800 moved three times"));
     let dir = h.job_dir(&id);
     assert!(dir.join("rescan-2.txt").is_file() && dir.join("rescan-3.txt").is_file() && !dir.join("rescan-4.txt").exists());
+}
+
+/// A harness whose rip's first, second and later runs begin with the line `run 1`, `run 2` and `run 3`, each stopped by
+/// the index guard.
+fn stopped_thrice() -> Harness {
+    let h = harness(&["movie-direct-drift-thrice"], json!({}));
+    let path = h.tools().join("makemkvcon64.json");
+    let mut scenario = json_of(&path);
+    let responses = scenario["responses"].as_array_mut().unwrap();
+    let at = responses.iter().position(|response| response["stdout"] == "rip.txt").unwrap();
+    let rip = responses.remove(at);
+    let text = fs::read_to_string(h.tools().join("rip.txt")).unwrap();
+    for n in 1..=3 {
+        fs::write(h.tools().join(format!("rip-run-{n}.txt")), format!("MSG:1,0,0,\"run {n}\"\n{text}")).unwrap();
+        let mut response = rip.clone();
+        response["stdout"] = json!(format!("rip-run-{n}.txt"));
+        responses.push(response);
+    }
+    fs::write(&path, scenario.to_string()).unwrap();
+    h
+}
+
+/// Asserts that `<name>` in the title folder `dir` is the output of `stopped_thrice`'s run `n`.
+fn assert_run(dir: &Path, name: &str, n: usize) {
+    let output = output_of(dir, name);
+    assert!(output.starts_with(&format!("MSG:1,0,0,\"run {n}\"\n")), "{name}: {output}");
+    assert!(dir.join(format!("{name}.exit.json")).is_file(), "{name}.exit.json");
+}
+
+/// F14: of three stopped runs the first two keep their output under their own names, and the third's is `rip.txt`, so
+/// the title's log is still the last run's.
+#[test]
+fn each_of_three_runs_stopped_by_the_index_guard_keeps_its_own_output() {
+    let h = stopped_thrice();
+    let id = run_to(&h, "Failed");
+    assert_eq!(h.record(&id).message.as_deref(), Some("the index guard found t00-00800 moved three times"));
+    let title = h.job_dir(&id).join(KEY);
+    for (name, n) in [("rip-stopped-1.txt", 1), ("rip-stopped-2.txt", 2), ("rip.txt", 3)] {
+        assert_run(&title, name, n);
+    }
+    assert!(!title.join("rip-stopped-3.txt").exists());
+}
+
+/// F14: a stopped run's output whose next run never began, so that there is no `rip.txt`, belongs to the earlier
+/// attempt: a retry moves it aside, and the new attempt counts its own stopped runs from 1.
+#[test]
+fn a_retry_moves_a_stopped_runs_output_aside_when_no_later_run_began() {
+    let h = stopped_thrice();
+    let id = run_to(&h, "Failed");
+    h.settle();
+    let title = h.job_dir(&id).join(KEY);
+    for file in ["rip.txt", "rip.txt.stderr", "rip.txt.timing.jsonl", "rip.txt.exit.json"] {
+        fs::remove_file(title.join(file)).unwrap();
+    }
+    let mut c = common::Client::open(&h);
+    c.snapshot();
+    c.ok("retry", json!({"job": id}));
+    let failed = |h: &Harness| h.transitions(&id).iter().filter(|line| line.new.as_str() == "Failed").count();
+    h.wait("the retry's failure", |h| failed(h) == 2);
+    assert_run(&title.join("attempt-1"), "rip-stopped-1.txt", 1);
+    assert_run(&title.join("attempt-1"), "rip-stopped-2.txt", 2);
+    assert_run(&title, "rip-stopped-1.txt", 3);
+    assert!(title.join("rip-stopped-2.txt").is_file() && !title.join("rip-stopped-3.txt").exists());
 }
 
 /// Design part 9.5, T35-R26: with no filed rip to delete, the job waits, and its message and the `waiting`

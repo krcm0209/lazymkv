@@ -256,6 +256,8 @@ A commentary on some episodes, or two English subtitle tracks on all of them, wo
 
 The engine checks the answers against the job as in the phase 3 design's part 6.4, with these for TV: a show answer's record is in hand; every wanted title has a season and at least one episode; no two titles name one episode; no answer mixes film and episode roles. A season answer alone (T34-E12, lifted) fills the titles that have none.
 
+Once the answers name one title, the job is planned again from a role for every title. The engine therefore completes answers that leave titles out before it saves them, the same way for `approve` and for `refinalise`: on a show's sheet a title left out keeps what its line stands as (not wanted, or numbers that a database gave, a remembered decision holds or the job was filed with), and at a hold after the copy it is not wanted (T36-R9, T44-R19). It refuses the request, and saves nothing, where nothing stands: a show's line that is a suggestion or empty (T43-E55), and any title of a film's sheet, held or filed (T34-R8). Until 2026-12-27 `refinalise` was checked by these rules but saved as sent, and the job ended `Failed` (finding F1, `docs/phase4/acceptance.md`).
+
 It then plans again with the answers, writes the session (part 7.3), decides every wanted title, and files or holds again, as the phase 3 design's part 6.5 says. A job is held again, with a sentence saying what is missing, when a title still has no path: no show, no season, or no Shows folder set.
 
 Remember is automatic, as for a film (Z6): once the job is filed, its episode roles and track answers are stored against the fingerprint, and the same disc later files by itself.
