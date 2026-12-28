@@ -19,6 +19,8 @@ pub(crate) const CLOSE: isize = 20;
 /// asks first and tells after. So the answer would be for the place before. When the mouse rests after one move from
 /// the window's top edge to Maximize, Windows would go on taking its place for the edge: the arrows stay, and the
 /// places to snap the window to do not come.
+///
+/// Not every question is one at which GPUI may be told: `Mouse::may_be_told` decides that.
 pub(crate) fn move_before(asked: isize, mouse: (i32, i32), corner: (i32, i32)) -> Option<isize> {
     (place_in(asked) == mouse).then(|| as_message(mouse.0 - corner.0, mouse.1 - corner.1))
 }
@@ -91,6 +93,8 @@ pub(crate) const fn area_of(message: u32) -> Option<Area> {
 pub(crate) struct Mouse {
     /// Where its last message was, until Windows says once that it has left.
     last: Cell<Option<Area>>,
+    /// Whether the window looks for the mouse just now.
+    sought: Cell<bool>,
 }
 
 impl Mouse {
@@ -105,15 +109,42 @@ impl Mouse {
     ///
     /// That is the area of the mouse's last message and not what the window would answer for its place now, since
     /// Windows goes by that message too: asked for another area it would tell at once that the mouse is not there.
-    /// Should it do so all the same, that goes to GPUI, since no message of the mouse came between. So they never run
-    /// in a circle.
+    /// Should it do so all the same, that goes to GPUI, since no message of the mouse came between. So they do not run
+    /// in a circle, as long as GPUI is told of no move meanwhile (`may_be_told`).
     pub(crate) fn left(&self, over_the_window: bool) -> Option<Area> {
         self.last.take().filter(|_| over_the_window)
+    }
+
+    /// Looks whether the mouse is over the window, as `finds` says. For that Windows asks the window for the part at
+    /// the mouse's place, though no message of the mouse comes next.
+    pub(crate) fn look(&self, finds: impl FnOnce() -> bool) -> bool {
+        let before = self.sought.replace(true);
+        let found = finds();
+        self.sought.set(before);
+        found
+    }
+
+    /// Whether GPUI may be told of the mouse (`move_before`) when the window is asked for the part at a place. It may
+    /// ahead of a message of the mouse, where Windows asks on the window's own thread, and with no button down. When
+    /// it is not told, it answers for the place before until that message comes, as it does without all this.
+    ///
+    /// - While the window looks for the mouse because it has left an area, GPUI would ask Windows to tell when it
+    ///   leaves the page. If Windows does not have it there yet, it tells at once. Then the window looks again, and so
+    ///   on without end. Windows hands out what it tells before the mouse's and the keyboard's messages, so the window
+    ///   would take neither.
+    /// - Another thread, so mostly another program, can ask while GPUI draws or tells a screen reader what is new. GPUI
+    ///   cannot take a move then, but keeps its place, and drops the message of the real move as a repeat.
+    /// - The move that GPUI is told of says that no button is down. While one is, a scrollbar or a selection of text
+    ///   would take it as let go.
+    pub(crate) fn may_be_told(&self, by_another_thread: bool, button_down: bool) -> bool {
+        !by_another_thread && !button_down && !self.sought.get()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::*;
 
     /// Other answers of a window: nothing it knows of, its page, its bar, and the edge at its left.
@@ -216,7 +247,7 @@ mod tests {
     /// Windows and GPUI around a `Mouse`, as far as the mouse's leaving goes.
     #[derive(Default)]
     struct Window {
-        mouse: Mouse,
+        mouse: Rc<Mouse>,
         /// Where Windows saw the mouse last. None is outside of the window, or where something lies over it.
         seen: Option<Area>,
         /// Where Windows is to tell when the mouse leaves. It tells once.
@@ -228,19 +259,42 @@ mod tests {
         /// Whether GPUI was not told of a move before Windows went by the answer (`move_before`), since the mouse had
         /// moved on already.
         late: bool,
+        /// Whether Windows' own part of the bar asks too to be told when the mouse leaves it.
+        two_watch: bool,
     }
 
     impl Window {
         /// The mouse moves, and the window takes the message of that, which can come before those that wait.
         fn moves(&mut self, to: Option<Area>) {
             if to.is_some() && !self.late {
-                self.gpui_hears_of_a_move(Area::Inside);
+                self.is_asked();
             }
             self.is_seen(to);
             if let Some(area) = to {
                 self.mouse.is_in(area);
                 self.gpui_hears_of_a_move(area);
+                if self.two_watch && area == Area::Frame {
+                    self.watch(area);
+                }
             }
+        }
+
+        /// The window is asked on its own thread for the part at the mouse's place, with no button down.
+        fn is_asked(&mut self) {
+            if self.mouse.may_be_told(false, false) {
+                self.gpui_hears_of_a_move(Area::Inside);
+            }
+        }
+
+        /// To find the mouse, Windows asks the window, when nothing lies over it there.
+        fn looks(&mut self, over_the_window: bool) -> bool {
+            let mouse = Rc::clone(&self.mouse);
+            mouse.look(|| {
+                if over_the_window {
+                    self.is_asked();
+                }
+                over_the_window
+            })
         }
 
         /// As GPUI's `start_tracking_mouse`.
@@ -284,11 +338,30 @@ mod tests {
                 self.waiting -= 1;
                 taken += 1;
                 assert!(taken <= 10, "they run in a circle");
-                match self.mouse.left(over_the_window) {
+                let still_here = self.looks(over_the_window);
+                match self.mouse.left(still_here) {
                     Some(area) => self.watch(area),
                     None => self.lit = false,
                 }
             }
+        }
+    }
+
+    #[test]
+    fn gpui_is_told_only_ahead_of_a_message_of_the_mouse() {
+        let mouse = Mouse::default();
+        let told = || {
+            // Whether another thread asks, and whether a button is down.
+            [(false, false), (true, false), (false, true), (true, true)].map(|(by, down)| mouse.may_be_told(by, down))
+        };
+        assert_eq!(told(), [true, false, false, false]);
+        for found in [true, false] {
+            let looked = mouse.look(|| {
+                assert_eq!(told(), [false; 4]);
+                found
+            });
+            assert_eq!(looked, found);
+            assert_eq!(told(), [true, false, false, false], "after a look");
         }
     }
 
@@ -333,29 +406,46 @@ mod tests {
         }
     }
 
-    /// Up to five moves in a row. After each one the window takes what waits or does not come to it, and GPUI hears of
-    /// each one early or late.
+    /// Up to four moves in a row, of which GPUI hears early or late. What waits after a move the window takes at once,
+    /// or when the mouse is at the next place already and Windows has not told of that yet, or not before that.
+    ///
+    /// Windows hands out what waits before the next move. GPUI turns that round only while it is busy. If Windows' own
+    /// part of the bar asks too, the light can then be missing until the mouse moves again.
     #[test]
     fn after_any_moves_the_mouse_is_where_it_is() {
-        let areas = [None, Some(Area::Inside), Some(Area::Frame)];
-        let steps = areas.map(|to| [(true, true), (true, false), (false, true), (false, false)].map(|how| (to, how)));
-        let steps = steps.concat();
-        for moves in 1..=5 {
-            for mut number in 0..steps.len().pow(moves) {
-                let mut window = Window::default();
-                let mut done = Vec::new();
-                for _ in 0..moves {
-                    let (to, (takes, late)) = steps[number % steps.len()];
-                    number /= steps.len();
-                    done.push((to, takes, late));
-                    window.late = late;
-                    window.moves(to);
-                    if takes {
-                        window.takes_all(to.is_some());
+        #[derive(Clone, Copy, Debug)]
+        enum Takes {
+            AtOnce,
+            WithTheMouseAhead,
+            Later,
+        }
+        let mut steps = Vec::new();
+        for to in [None, Some(Area::Inside), Some(Area::Frame)] {
+            for takes in [Takes::AtOnce, Takes::WithTheMouseAhead, Takes::Later] {
+                steps.extend([true, false].map(|late| (to, takes, late)));
+            }
+        }
+        for two_watch in [false, true] {
+            for moves in 1..=4 {
+                for number in 0..steps.len().pow(moves) {
+                    let done: Vec<_> = (0..moves).map(|at| steps[number / steps.len().pow(at) % steps.len()]).collect();
+                    let mut window = Window { two_watch, ..Window::default() };
+                    for (at, &(to, takes, late)) in done.iter().enumerate() {
+                        window.late = late;
+                        window.moves(to);
+                        match (takes, done.get(at + 1)) {
+                            (Takes::AtOnce, _) => window.takes_all(to.is_some()),
+                            (Takes::WithTheMouseAhead, Some((next, ..))) => window.takes_all(next.is_some()),
+                            _ => {}
+                        }
+                    }
+                    let here = window.seen.is_some();
+                    window.takes_all(here);
+                    let turned_round = done.iter().any(|(_, takes, _)| matches!(takes, Takes::Later));
+                    if window.lit || !two_watch || !turned_round {
+                        assert_eq!(window.lit, here, "{done:?}, {two_watch}");
                     }
                 }
-                window.takes_all(window.seen.is_some());
-                assert_eq!(window.lit, window.seen.is_some(), "{done:?}");
             }
         }
     }
@@ -364,16 +454,18 @@ mod tests {
     /// answers at once that it is not there. That answer goes to GPUI, and the move comes next.
     #[test]
     fn a_mouse_that_went_out_and_came_back_is_there_with_its_next_move() {
-        for before in [Area::Inside, Area::Frame] {
-            for after in [Area::Inside, Area::Frame] {
-                let mut window = Window::default();
-                window.moves(Some(before));
-                window.moves(None);
-                window.takes_all(true);
-                assert!(!window.lit, "{before:?}");
-                window.moves(Some(after));
-                window.takes_all(true);
-                assert!(window.lit, "{before:?}, then {after:?}");
+        for two_watch in [false, true] {
+            for before in [Area::Inside, Area::Frame] {
+                for after in [Area::Inside, Area::Frame] {
+                    let mut window = Window { two_watch, ..Window::default() };
+                    window.moves(Some(before));
+                    window.moves(None);
+                    window.takes_all(true);
+                    assert!(!window.lit, "{before:?}, {two_watch}");
+                    window.moves(Some(after));
+                    window.takes_all(true);
+                    assert!(window.lit, "{before:?}, then {after:?}, {two_watch}");
+                }
             }
         }
     }
