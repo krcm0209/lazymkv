@@ -4,14 +4,16 @@
 //! title per cut (0.90, or 0.60 with `unnamed_cut`); rule 3 chooses among the groups of 8.2 by structure (play all,
 //! feature length, rivals, chapters and stream supersets, segment difference: 0.85, or 0.60 with `title_ambiguous` or
 //! `multiple_features`);
-//! rule 4 lowers a structural choice that is more than 10% from TMDb's runtime. `edition_names` applies 8.4's three
-//! naming rules over `LibraryFacts`, the library facts phase 2 reads (RP18). Used by the planner (Task 7), naming
-//! (Task 11) and the decision (Task 13).
+//! rule 4 lowers a structural choice that is more than 10% from TMDb's runtime. The user's answers choose among the
+//! variants of a cut (the what-to-keep design, part 9.4): rule 2 and `take_variants` read them. `edition_names` applies
+//! 8.4's three naming rules over `LibraryFacts`, the library facts phase 2 reads (RP18). Used by the planner (Task 7),
+//! naming (Task 11) and the decision (Task 13).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::disc::{Disc, StreamKind, Title};
-use crate::lang::{is_english, Wanted, ISO639};
+use crate::keep::{Answers, KeepOrLeave, Languages};
+use crate::lang::{is_english, language_name, Wanted, ISO639};
 use crate::lookup::discdb::DiscDbRecord;
 use crate::lookup::within;
 use crate::review::{sorted_unique, Note, Noted, ReviewReason};
@@ -224,6 +226,10 @@ pub struct MoviePlan {
     pub confidence: f64,
     pub reviews: Vec<ReviewReason>,
     pub notes: Vec<Noted>,
+    /// The versions of the film that an answer leaves out, each with its duration (the what-to-keep design, part 9.6).
+    /// Empty until the versions follow the answers (what-to-keep plan 2, T7).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<(u32, Option<u32>)>,
     /// Rule 3's rival groups (keys), for the evidence and the runtime facts.
     pub rivals: Vec<String>,
     pub evidence: Vec<String>,
@@ -280,8 +286,9 @@ impl MoviePlan {
 /// (2026-10-19): when such a cut is planned, a main movie whose edition is None because its own label suffix is Other
 /// or it carries no label is marked theatrical false, with an evidence sentence, so `edition_names` gives it no
 /// "Theatrical Cut" and the owner names both cuts; a main movie the label table names "Theatrical Cut" (the bare
-/// `FPL_MainFeature` and `_R` rows) stays theatrical, and without an unlisted cut the Task 5 ruling stands. Def: T5.
-/// Use: T5, T7.
+/// `FPL_MainFeature` and `_R` rows) stays theatrical, and without an unlisted cut the Task 5 ruling stands. `answers`
+/// reach `by_labels` only: the listed title stands here, and `take_variants` puts another variant of its cut in its
+/// place. Def: T5. Use: T5, T7.
 pub fn by_database(
     record: &DiscDbRecord,
     matches: &BTreeMap<u32, u32>,
@@ -289,6 +296,7 @@ pub fn by_database(
     groups: &[Group],
     wanted: &Wanted,
     candidates: &BTreeSet<u32>,
+    answers: &Answers,
 ) -> Option<MoviePlan> {
     let main_movies = record.main_movies();
     if main_movies.is_empty() {
@@ -368,7 +376,7 @@ pub fn by_database(
     // J16: the main titles join the candidates here, so a main title the 8.2 filter leaves out still anchors its own
     // label cut, and its dub variants are not taken for a cut TheDiscDB does not list.
     let anchored: BTreeSet<u32> = candidates.union(&main_titles).copied().collect();
-    if let Some(labelled) = by_labels(disc, wanted, &anchored) {
+    if let Some(labelled) = by_labels(disc, wanted, &anchored, answers) {
         for (cut, seconds) in labelled.features.into_iter().zip(labelled.feature_seconds) {
             if std::iter::once(&cut.title).chain(&cut.siblings).any(|number| listed.contains(number)) {
                 continue;
@@ -425,6 +433,7 @@ pub fn by_database(
         confidence,
         reviews: sorted_unique(reviews),
         notes,
+        left_out: Vec::new(),
         rivals: Vec::new(),
         evidence,
     })
@@ -510,14 +519,20 @@ fn find_word_ignoring_ascii_case(haystack: &str, needle: &str) -> Option<usize> 
 /// Rule 2: only when `disc.java_in_use`; the labels of the titles in `candidates` (the 8.2 candidate filter's titles: a
 /// labelled menu loop, or a labelled title shorter than `minlength_s` or without a duration, is not planned, ruling J5)
 /// grouped by suffix without the language code, one cut per group, in order of each cut's lowest title number; within a
-/// cut the variant whose audio covers the most of `wanted`'s languages, then the one without a language suffix, then
-/// the lower title number; Narrative variants ignored (the `_Narrative` suffix, and
-/// a trailing Narrative token after another suffix, `Label.narrative`, ruling G5). Exactly one cut 0.90; several
-/// with recognised suffixes 0.90 as editions, except that two cuts given the same edition name (the `none` and `_R` rows
-/// are both "Theatrical Cut") make it 0.60 with title_ambiguous (Review Focus 8); any Other suffix 0.60 with unnamed_cut.
+/// cut the variant whose audio covers the most of the sound languages that `answers` choose for a work of `wanted`,
+/// then the one without a language suffix, then the lower title number (`variant_rank`); Narrative variants ignored
+/// (the `_Narrative` suffix, and a trailing Narrative token after another suffix, `Label.narrative`, ruling G5).
+/// Exactly one cut 0.90; several with recognised suffixes 0.90 as editions, except that two cuts given the same edition
+/// name (the `none` and `_R` rows are both "Theatrical Cut") make it 0.60 with title_ambiguous (Review Focus 8); any
+/// Other suffix 0.60 with unnamed_cut.
 /// None when no candidate's label is found. When Java was not reported, returns None and plan::plan adds the note
 /// LabelRuleUnavailable. Spec 8.3 rule 2. Def: T5. Use: T5, T7.
-pub fn by_labels(disc: &Disc, wanted: &Wanted, candidates: &BTreeSet<u32>) -> Option<MoviePlan> {
+pub fn by_labels(
+    disc: &Disc,
+    wanted: &Wanted,
+    candidates: &BTreeSet<u32>,
+    answers: &Answers,
+) -> Option<MoviePlan> {
     if !disc.java_in_use {
         return None;
     }
@@ -526,11 +541,12 @@ pub fn by_labels(disc: &Disc, wanted: &Wanted, candidates: &BTreeSet<u32>) -> Op
         .values()
         .filter(|title| candidates.contains(&title.number))
         .filter_map(|title| parse_label(title.number, title.comment.as_deref()?).map(|label| (label, title)))
-        .filter(|(label, _)| label.suffix != Suffix::Narrative && !label.narrative)
+        .filter(|(label, _)| !is_narrative(label))
         .collect();
     if labels.is_empty() {
         return None;
     }
+    let languages = Languages::of_sound(answers, wanted);
     // The labels are in title order, so a cut's first label is its lowest title number.
     let mut cuts: Vec<(Suffix, Vec<usize>)> = Vec::new();
     for (index, (label, _)) in labels.iter().enumerate() {
@@ -547,7 +563,7 @@ pub fn by_labels(disc: &Disc, wanted: &Wanted, candidates: &BTreeSet<u32>) -> Op
     for (cut, members) in &cuts {
         let chosen = *members.iter().max_by_key(|&&index| {
             let (label, title) = &labels[index];
-            (coverage(title, wanted), label.language.is_none(), std::cmp::Reverse(label.title))
+            variant_rank(label, title, &languages)
         })?;
         let (label, title) = &labels[chosen];
         let titles: Vec<u32> = members.iter().map(|&index| labels[index].0.title).collect();
@@ -578,15 +594,17 @@ pub fn by_labels(disc: &Disc, wanted: &Wanted, candidates: &BTreeSet<u32>) -> Op
         confidence,
         reviews: sorted_unique(reviews),
         notes: Vec::new(),
+        left_out: Vec::new(),
         rivals: Vec::new(),
         evidence,
     })
 }
 
-/// The cut a suffix belongs to: a dub variant (a suffix that is only a language code) belongs to the cut without a suffix.
+/// The cut a suffix belongs to: a dub variant (a suffix that is only a language code) and the bare `_Narrative` belong
+/// to the cut without a suffix.
 fn cut_of(suffix: &Suffix) -> Suffix {
     match suffix {
-        Suffix::Language(_) => Suffix::None,
+        Suffix::Language(_) | Suffix::Narrative => Suffix::None,
         other => other.clone(),
     }
 }
@@ -604,15 +622,183 @@ fn label_text(cut: &Suffix) -> String {
     }
 }
 
-/// How many of the wanted languages a title's audio covers: English when an audio stream carries an English code
-/// (`lang::is_english`, "eng" or "en" in any case, SR4), and the original language when it is not English and an audio
-/// stream carries one of its codes (8.3 rule 2, 8.6 "Languages").
-fn coverage(title: &Title, wanted: &Wanted) -> usize {
-    let audio = title.streams_of(StreamKind::Audio);
-    let languages: Vec<&str> = audio.iter().filter_map(|stream| stream.language.as_deref()).collect();
-    let english = languages.iter().any(|code| is_english(code));
-    let original = !wanted.original_is_english && languages.iter().any(|code| wanted.is_original(code));
-    usize::from(english) + usize::from(original)
+/// Whether a label names the variant of its cut with audio description: the `_Narrative` suffix, or a Narrative token
+/// after another suffix (G5).
+fn is_narrative(label: &Label) -> bool {
+    label.narrative || label.suffix == Suffix::Narrative
+}
+
+/// How a cut's variants are ranked, the greatest first (8.3 rule 2): the chosen languages that its sound has, then no
+/// language suffix, then the lower title number.
+fn variant_rank(label: &Label, title: &Title, languages: &Languages) -> (usize, bool, std::cmp::Reverse<u32>) {
+    (coverage(title, languages), label.language.is_none(), std::cmp::Reverse(label.title))
+}
+
+/// How many of the chosen languages a title's sound has, each counted once (8.3 rule 2; the what-to-keep design, parts
+/// 9.2 and 9.4): the different places that `Languages::place` gives its codes. With every language kept that is each
+/// language of the title.
+fn coverage(title: &Title, languages: &Languages) -> usize {
+    let codes = sound_codes(title);
+    codes.iter().filter_map(|code| languages.place(code, &codes)).collect::<BTreeSet<usize>>().len()
+}
+
+/// The language codes of a title's audio streams, in scan order.
+fn sound_codes(title: &Title) -> Vec<&str> {
+    title.streams_of(StreamKind::Audio).into_iter().filter_map(|stream| stream.language.as_deref()).collect()
+}
+
+/// The chosen languages whose sound `other` has and `kept` lacks, by their names, each once: "Japanese", "Spanish and
+/// French". None when there is none.
+fn sound_only_in(other: &Title, kept: &Title, languages: &Languages) -> Option<String> {
+    let (others, own) = (sound_codes(other), sound_codes(kept));
+    // One order for both titles, so that a place means the same language in each.
+    let disc: Vec<&str> = own.iter().chain(&others).copied().collect();
+    let mut had: BTreeSet<usize> = own.iter().filter_map(|code| languages.place(code, &disc)).collect();
+    let mut names = Vec::new();
+    for code in others {
+        if languages.place(code, &disc).is_some_and(|place| had.insert(place)) {
+            names.push(if is_english(code) { "English" } else { language_name(code).unwrap_or(code) });
+        }
+    }
+    let last = names.pop()?;
+    Some(if names.is_empty() { last.to_string() } else { format!("{} and {last}", names.join(", ")) })
+}
+
+/// Scan title `number` with the label its comment carries; None without a label, and while Java is not in use, since
+/// labels are trusted only then (9.4).
+fn label_of(disc: &Disc, number: u32) -> Option<(Label, &Title)> {
+    if !disc.java_in_use {
+        return None;
+    }
+    let title = disc.titles.get(&number)?;
+    Some((parse_label(number, title.comment.as_deref()?)?, title))
+}
+
+/// The other variants of the cut that `label` names, in title order: the `candidates` whose own label names that cut,
+/// those with audio description or the plain ones as `narrative` says, without the titles `found` plans or leaves out.
+fn variants<'a>(
+    disc: &'a Disc,
+    found: &MoviePlan,
+    label: &Label,
+    narrative: bool,
+    candidates: &BTreeSet<u32>,
+) -> Vec<(Label, &'a Title)> {
+    let cut = cut_of(&label.suffix);
+    candidates
+        .iter()
+        .filter(|&&number| found.features.iter().all(|feature| feature.title != number))
+        .filter(|&&number| found.left_out.iter().all(|(title, _)| *title != number))
+        .filter_map(|&number| label_of(disc, number))
+        .filter(|(other, _)| cut_of(&other.suffix) == cut && is_narrative(other) == narrative)
+        .collect()
+}
+
+/// Puts another variant of its cut in the place of feature `at`: the title and its duration change, the title that
+/// stood there joins the siblings, and the edition and the theatrical mark stay, since the cut is the same.
+fn put_in_place(found: &mut MoviePlan, at: usize, title: &Title) {
+    let feature = &mut found.features[at];
+    let before = std::mem::replace(&mut feature.title, title.number);
+    feature.siblings.retain(|&sibling| sibling != title.number);
+    feature.siblings.push(before);
+    feature.siblings.sort_unstable();
+    found.feature_seconds[at] = title.seconds;
+}
+
+/// The variant of each labelled cut that the answers ask for, once the film is known as `work` (the what-to-keep
+/// design, part 9.4). First the languages, for a plan of rule 1 only, since rule 2 chose by them already: the plain
+/// variant among `candidates` that `variant_rank` puts first takes the planned title's place when its sound has more of
+/// the chosen languages, but never one that is a planned title of rule 1 itself. Then, where sound for blind viewers is
+/// kept, the cut's first variant with audio description that has every track of the plain one takes that one's place.
+/// Rule 3 plans no title with a plain label, so nothing here applies to it. With the rules from before the choices
+/// nothing changes. Def: what-to-keep plan 2, T6. Use: `plan::plan_with`.
+pub fn take_variants(
+    disc: &Disc,
+    found: &mut MoviePlan,
+    work: &Wanted,
+    candidates: &BTreeSet<u32>,
+    answers: &Answers,
+) {
+    if answers.before_choices {
+        return;
+    }
+    if found.rule == TitleRule::Database {
+        let languages = Languages::of_sound(answers, work);
+        let listed: BTreeSet<u32> = found.features.iter().map(|feature| feature.title).collect();
+        for at in 0..found.features.len() {
+            let Some((label, title)) = label_of(disc, found.features[at].title) else { continue };
+            let best = variants(disc, found, &label, false, candidates)
+                .into_iter()
+                .filter(|(_, other)| !listed.contains(&other.number))
+                .max_by_key(|(label, other)| variant_rank(label, other, &languages));
+            let Some((_, other)) = best else { continue };
+            if coverage(other, &languages) > coverage(title, &languages) {
+                found.evidence.push(format!(
+                    "title {} has sound in more of the chosen languages than title {}, another variant of its cut",
+                    other.number, title.number
+                ));
+                put_in_place(found, at, other);
+            }
+        }
+    }
+    if answers.sound_for_blind != KeepOrLeave::Keep {
+        return;
+    }
+    for at in 0..found.features.len() {
+        let Some((label, title)) = label_of(disc, found.features[at].title) else { continue };
+        if is_narrative(&label) {
+            continue;
+        }
+        let tracks = title.signature_counts();
+        let described = variants(disc, found, &label, true, candidates)
+            .into_iter()
+            .find(|(_, other)| holds_all(&other.signature_counts(), &tracks));
+        if let Some((_, other)) = described {
+            found.evidence.push(format!(
+                "title {}, with audio description, has all tracks of title {}",
+                other.number, title.number
+            ));
+            put_in_place(found, at, other);
+        }
+    }
+}
+
+/// The notes on the variants that `take_variants` left out (the what-to-keep design, part 9.4, KP2-R6): one for each
+/// plain variant of a planned cut whose sound has a chosen language that the planned title lacks, and, where sound for
+/// blind viewers is kept, one for each variant with audio description that lacks a track of the plain title that is
+/// planned. None with the rules from before the choices. Def: what-to-keep plan 2, T6. Use: `plan::plan_with`.
+pub fn variant_notes(
+    disc: &Disc,
+    found: &MoviePlan,
+    work: &Wanted,
+    candidates: &BTreeSet<u32>,
+    answers: &Answers,
+) -> Vec<Noted> {
+    if answers.before_choices {
+        return Vec::new();
+    }
+    let languages = Languages::of_sound(answers, work);
+    let mut details = Vec::new();
+    for (label, title) in found.features.iter().filter_map(|feature| label_of(disc, feature.title)) {
+        let kept = title.number;
+        for (_, other) in variants(disc, found, &label, false, candidates) {
+            if let Some(sound) = sound_only_in(other, title, &languages) {
+                details.push(format!(
+                    "title {}, another variant of title {kept}, has {sound} sound that title {kept} lacks",
+                    other.number
+                ));
+            }
+        }
+        if answers.sound_for_blind == KeepOrLeave::Keep && !is_narrative(&label) {
+            for (_, other) in variants(disc, found, &label, true, candidates) {
+                details.push(format!(
+                    "title {}, the variant with audio description, lacks a track of title {kept}, so title {kept} is \
+                     kept",
+                    other.number
+                ));
+            }
+        }
+    }
+    details.into_iter().map(|detail| Noted { note: Note::TitleLeftOut, stream: None, detail }).collect()
 }
 
 /// What rule 3 found. Def: T5. Use: T7.
@@ -627,11 +813,11 @@ pub enum StructureOutcome {
 /// Rule 3 on the groups: 3.1 under OR1 (a "play all" title of episode-length parts, `kind::play_all_of_episodes`; the disc
 /// is TV); then `by_structure_as_movie`'s 3.2 to 3.7. A play-all of shorter parts, such as an extras playlist, is an
 /// ordinary group here. Reads `settings.feature_min_minutes` only. Def: T5. Use: T5, T7.
-pub fn by_structure(disc: &Disc, groups: &[Group], settings: &Settings) -> StructureOutcome {
+pub fn by_structure(disc: &Disc, groups: &[Group], settings: &Settings, answers: &Answers) -> StructureOutcome {
     if let Some(group) = play_all_of_episodes(groups, disc.is_dvd) {
         return StructureOutcome::PlayAll { group };
     }
-    StructureOutcome::Plan(by_structure_as_movie(disc, groups, settings))
+    StructureOutcome::Plan(by_structure_as_movie(disc, groups, settings, answers))
 }
 
 /// Rule 3 without 3.1, for a disc that is a movie whatever its groups' shape (8.2 "TheDiscDB states the kind when it
@@ -643,8 +829,9 @@ pub fn by_structure(disc: &Disc, groups: &[Group], settings: &Settings) -> Struc
 /// `plan::plan` holds it at 0.60 with title_ambiguous through `MoviePlan::hold_ambiguous`, ruling G1); 3.6 every pair's
 /// segment_difference <= 0.25 gives 0.60 title_ambiguous; 3.7 else 0.60
 /// multiple_features. Reads `settings.feature_min_minutes` only. No group at all (no candidate) gives a plan with no
-/// feature, 0.60 and title_ambiguous. Def: T5. Use: T5, T7.
-pub fn by_structure_as_movie(disc: &Disc, groups: &[Group], settings: &Settings) -> MoviePlan {
+/// feature, 0.60 and title_ambiguous. The answers are not read yet: T7 of what-to-keep plan 2 finds the shorter
+/// versions with them. Def: T5. Use: T5, T7.
+pub fn by_structure_as_movie(disc: &Disc, groups: &[Group], settings: &Settings, _answers: &Answers) -> MoviePlan {
     if groups.is_empty() {
         return MoviePlan {
             rule: TitleRule::Structure,
@@ -653,6 +840,7 @@ pub fn by_structure_as_movie(disc: &Disc, groups: &[Group], settings: &Settings)
             confidence: AMBIGUOUS_TITLE_CONFIDENCE,
             reviews: vec![ReviewReason::TitleAmbiguous],
             notes: Vec::new(),
+            left_out: Vec::new(),
             rivals: Vec::new(),
             evidence: vec!["no title passed the candidate filter".to_string()],
         };
@@ -723,6 +911,7 @@ pub fn by_structure_as_movie(disc: &Disc, groups: &[Group], settings: &Settings)
         confidence,
         reviews: sorted_unique(reviews),
         notes: Vec::new(),
+        left_out: Vec::new(),
         rivals: rivals.iter().map(|group| group.key.clone()).collect(),
         evidence,
     }
@@ -757,11 +946,8 @@ fn choose_title(disc: &Disc, group: &Group) -> (u32, &'static str, Vec<u32>) {
         return (remaining[0].number, "the title with chapters", Vec::new());
     }
     let signatures: Vec<BTreeMap<_, u32>> = remaining.iter().map(|title| title.signature_counts()).collect();
-    let covers = |wide: &BTreeMap<_, u32>, narrow: &BTreeMap<_, u32>| {
-        narrow.iter().all(|(signature, count)| wide.get(signature).is_some_and(|have| have >= count))
-    };
     let covering = (0..remaining.len()).find(|&index| {
-        (0..remaining.len()).all(|other| other == index || covers(&signatures[index], &signatures[other]))
+        (0..remaining.len()).all(|other| other == index || holds_all(&signatures[index], &signatures[other]))
     });
     match covering {
         Some(index) => (remaining[index].number, "its streams cover every other title's", Vec::new()),
@@ -771,6 +957,12 @@ fn choose_title(disc: &Disc, group: &Group) -> (u32, &'static str, Vec<u32>) {
             remaining[1..].iter().map(|title| title.number).collect(),
         ),
     }
+}
+
+/// Whether a title with the streams `wide` (`Title::signature_counts`) holds every stream of one with `narrow`: at
+/// least as many of each signature.
+fn holds_all<K: Ord>(wide: &BTreeMap<K, u32>, narrow: &BTreeMap<K, u32>) -> bool {
+    narrow.iter().all(|(signature, count)| wide.get(signature).is_some_and(|have| have >= count))
 }
 
 /// Segments in exactly one of the two lists, divided by the longer list's length; 0.0 for two empty lists. Spec 8.3 rule 3.6. Def: T5. Use: T5.
@@ -812,16 +1004,26 @@ pub fn runtime_sanity(mut plan: MoviePlan, runtime_min: Option<u32>) -> MoviePla
 /// to choose the variant of each labelled cut TheDiscDB does not list (OR5, SR3), and so do the 8.2 `groups`, since a
 /// labelled title in a main movie's group is listed (H4). The 8.2 candidates are read once from `groups` (their titles
 /// are exactly the candidates, as `plan::plan` builds the groups from them, ruling J10) and given to rules 1 and 2, which
-/// plan no labelled title outside them (G4, J3, J5); `settings` reach rule 3 only. Def: T5. Use: T7.
-pub fn movie_plan(disc: &Disc, discdb: Option<&DiscDbRecord>, matches: &BTreeMap<u32, u32>, groups: &[Group], wanted: &Wanted, settings: &Settings) -> StructureOutcome {
+/// plan no labelled title outside them (G4, J3, J5); `settings` reach rule 3 only, and `answers` every rule. Def: T5.
+/// Use: T7.
+pub fn movie_plan(
+    disc: &Disc,
+    discdb: Option<&DiscDbRecord>,
+    matches: &BTreeMap<u32, u32>,
+    groups: &[Group],
+    wanted: &Wanted,
+    settings: &Settings,
+    answers: &Answers,
+) -> StructureOutcome {
     let candidates = candidates_of(groups);
-    if let Some(plan) = discdb.and_then(|record| by_database(record, matches, disc, groups, wanted, &candidates)) {
+    let listed = discdb.and_then(|record| by_database(record, matches, disc, groups, wanted, &candidates, answers));
+    if let Some(plan) = listed {
         return StructureOutcome::Plan(plan);
     }
-    if let Some(plan) = by_labels(disc, wanted, &candidates) {
+    if let Some(plan) = by_labels(disc, wanted, &candidates, answers) {
         return StructureOutcome::Plan(plan);
     }
-    by_structure(disc, groups, settings)
+    by_structure(disc, groups, settings, answers)
 }
 
 /// The titles of the 8.2 groups: exactly the candidates, since `plan::plan` builds the groups from them (ruling J10).
@@ -892,6 +1094,13 @@ mod tests {
     use crate::plan::kind::{candidate_filter, groups};
     use crate::testsupport::{scan_text, scan_text_with_messages};
     use serde_json::json;
+
+    mod choices;
+
+    /// The rules of today, for the default settings.
+    fn today() -> Answers {
+        Answers::before_choices(&Settings::default())
+    }
 
     /// `parse_label` of a comment on title 7.
     fn label(comment: &str) -> Option<Label> {
@@ -1075,12 +1284,12 @@ mod tests {
     /// H4) and the candidates read from those groups as `movie_plan` reads them (`candidates_of`, J10).
     fn rule_1_plan(record: &DiscDbRecord, matches: &BTreeMap<u32, u32>, disc: &Disc, wanted: &Wanted) -> Option<MoviePlan> {
         let groups = groups_of(disc, &Settings::default());
-        by_database(record, matches, disc, &groups, wanted, &candidates_of(&groups))
+        by_database(record, matches, disc, &groups, wanted, &candidates_of(&groups), &today())
     }
 
     /// `by_labels` over every title the 8.2 candidate filter passes under the default settings (J5).
     fn rule_2_plan(disc: &Disc, wanted: &Wanted) -> Option<MoviePlan> {
-        by_labels(disc, wanted, &candidate_filter(disc, &Settings::default()).into_iter().collect())
+        by_labels(disc, wanted, &candidate_filter(disc, &Settings::default()).into_iter().collect(), &today())
     }
 
     #[test]
@@ -1100,6 +1309,7 @@ mod tests {
                     detail: "title 54's label FPL_MainFeature_R names a cut TheDiscDB does not list as a main movie"
                         .to_string(),
                 }],
+                left_out: vec![],
                 rivals: vec![],
                 evidence: strings(&[
                     "TheDiscDB's main movie 41 is scan title 41",
@@ -1400,7 +1610,9 @@ mod tests {
         assert_eq!((plan.confidence, plan.reviews), (LABELS_TITLE_CONFIDENCE, vec![]));
         assert_eq!(plan.evidence, strings(&["label cut FPL_MainFeature_UR: titles [1], title 1 chosen"]));
         let settings = Settings::default();
-        let StructureOutcome::Plan(planned) = movie_plan(&disc, None, &BTreeMap::new(), &groups_of(&disc, &settings), &english, &settings)
+        let groups = groups_of(&disc, &settings);
+        let StructureOutcome::Plan(planned) =
+            movie_plan(&disc, None, &BTreeMap::new(), &groups, &english, &settings, &today())
         else {
             panic!("rule 2 gives a plan")
         };
@@ -1511,10 +1723,12 @@ mod tests {
         let shared = java_mapped_disc(&[(0, "1,2", ""), (8, "1,2", "FPL_MainFeature")]);
         let groups = groups_of(&shared, &settings);
         assert_eq!(groups.iter().map(|group| group.titles.clone()).collect::<Vec<_>>(), vec![vec![0, 8]]);
-        let plan = by_database(&one, &main_is_title_0, &shared, &groups, &english, &candidates_of(&groups)).expect("rule 1 applies");
+        let plan = by_database(&one, &main_is_title_0, &shared, &groups, &english, &candidates_of(&groups), &today())
+            .expect("rule 1 applies");
         assert_eq!(plan.features, vec![feature(0, Some("Theatrical Cut"), true, &[])]);
         assert_eq!((plan.confidence, plan.reviews, plan.notes), (0.98, vec![], vec![]));
-        let StructureOutcome::Plan(planned) = movie_plan(&shared, Some(&one), &main_is_title_0, &groups, &english, &settings)
+        let StructureOutcome::Plan(planned) =
+            movie_plan(&shared, Some(&one), &main_is_title_0, &groups, &english, &settings, &today())
         else {
             panic!("rule 1 gives a plan")
         };
@@ -1527,7 +1741,8 @@ mod tests {
         let apart = java_mapped_disc(&[(0, "1,2", ""), (8, "3", "FPL_MainFeature")]);
         let groups = groups_of(&apart, &settings);
         assert_eq!(groups.iter().map(|group| group.titles.clone()).collect::<Vec<_>>(), vec![vec![0], vec![8]]);
-        let plan = by_database(&one, &main_is_title_0, &apart, &groups, &english, &candidates_of(&groups)).expect("rule 1 applies");
+        let plan = by_database(&one, &main_is_title_0, &apart, &groups, &english, &candidates_of(&groups), &today())
+            .expect("rule 1 applies");
         assert_eq!(plan.features, vec![feature(0, None, false, &[]), feature(8, None, false, &[])]);
         assert_eq!((plan.confidence, plan.reviews), (0.98, vec![ReviewReason::UnnamedCut]));
         assert_eq!(
@@ -1637,6 +1852,7 @@ mod tests {
                 confidence: 0.90,
                 reviews: vec![],
                 notes: vec![],
+                left_out: vec![],
                 rivals: vec![],
                 evidence: strings(&[
                     "label cut FPL_MainFeature_UR: titles [41], title 41 chosen",
@@ -1688,6 +1904,7 @@ mod tests {
                 confidence: 0.60,
                 reviews: vec![ReviewReason::UnnamedCut],
                 notes: vec![],
+                left_out: vec![],
                 rivals: vec![],
                 evidence: strings(&["label cut FPL_MainFeature_IMAX: titles [1], title 1 chosen"]),
             })
@@ -1776,6 +1993,7 @@ mod tests {
                 confidence: 0.60,
                 reviews: vec![ReviewReason::TitleAmbiguous],
                 notes: vec![],
+                left_out: vec![],
                 rivals: vec![],
                 evidence: strings(&[
                     "label cut FPL_MainFeature: titles [1], title 1 chosen",
@@ -1794,7 +2012,7 @@ mod tests {
     /// Rule 3's plan for a disc that has no play-all title of episode-length parts (rule 3.1, ruling OR1); a play-all
     /// of shorter extras is an ordinary group here.
     fn structure(disc: &Disc, settings: &Settings) -> MoviePlan {
-        match by_structure(disc, &groups_of(disc, settings), settings) {
+        match by_structure(disc, &groups_of(disc, settings), settings, &today()) {
             StructureOutcome::Plan(plan) => plan,
             other => panic!("expected a plan, got {other:?}"),
         }
@@ -1838,6 +2056,7 @@ mod tests {
                 confidence: 0.85,
                 reviews: vec![],
                 notes: vec![],
+                left_out: vec![],
                 rivals: strings(&["1"]),
                 evidence: strings(&[
                     "groups at least 45 minutes long: 1 of 7",
@@ -2038,7 +2257,8 @@ mod tests {
             (3, "0:23:00", "5", "3", &[ENG_AC3]),
         ]);
         let settings = Settings::default();
-        assert_eq!(by_structure(&disc, &groups_of(&disc, &settings), &settings), StructureOutcome::PlayAll { group: 0 });
+        let found = by_structure(&disc, &groups_of(&disc, &settings), &settings, &today());
+        assert_eq!(found, StructureOutcome::PlayAll { group: 0 });
     }
 
     #[test]
@@ -2047,7 +2267,8 @@ mod tests {
         for log in [CHERNOBYL_1, CHERNOBYL_2, SMILE] {
             let disc = pinned(log);
             let settings = Settings::default();
-            assert!(matches!(by_structure(&disc, &groups_of(&disc, &settings), &settings), StructureOutcome::Plan(_)), "{log}");
+            let found = by_structure(&disc, &groups_of(&disc, &settings), &settings, &today());
+            assert!(matches!(found, StructureOutcome::Plan(_)), "{log}");
         }
         let disc = structure_disc(&[
             (0, "1:40:00", "16", "1", &[ENG_AC3]),
@@ -2068,7 +2289,7 @@ mod tests {
         let disc = pinned(CHERNOBYL_2);
         let settings = Settings::default();
         let found = groups_of(&disc, &settings);
-        match movie_plan(&disc, None, &BTreeMap::new(), &found, &wanted_languages(None), &settings) {
+        match movie_plan(&disc, None, &BTreeMap::new(), &found, &wanted_languages(None), &settings, &today()) {
             StructureOutcome::Plan(plan) => {
                 assert_eq!((plan.rule, plan.confidence), (TitleRule::Structure, 0.60));
                 assert_eq!(plan.reviews, vec![ReviewReason::MultipleFeatures]);
@@ -2092,7 +2313,8 @@ mod tests {
             (3, "0:33:20", "4", "3", &[ENG_AC3]),
         ]);
         let settings = Settings::default();
-        assert_eq!(by_structure(&disc, &groups_of(&disc, &settings), &settings), StructureOutcome::PlayAll { group: 0 });
+        let found = by_structure(&disc, &groups_of(&disc, &settings), &settings, &today());
+        assert_eq!(found, StructureOutcome::PlayAll { group: 0 });
     }
 
     #[test]
@@ -2101,7 +2323,7 @@ mod tests {
         let settings = Settings::default();
         assert_eq!(groups_of(&disc, &settings), vec![]);
         assert_eq!(
-            by_structure(&disc, &[], &settings),
+            by_structure(&disc, &[], &settings, &today()),
             StructureOutcome::Plan(MoviePlan {
                 rule: TitleRule::Structure,
                 features: vec![],
@@ -2109,6 +2331,7 @@ mod tests {
                 confidence: 0.60,
                 reviews: vec![ReviewReason::TitleAmbiguous],
                 notes: vec![],
+                left_out: vec![],
                 rivals: vec![],
                 evidence: strings(&["no title passed the candidate filter"]),
             })
@@ -2124,6 +2347,7 @@ mod tests {
             confidence: STRUCTURE_TITLE_CONFIDENCE,
             reviews: vec![],
             notes: vec![],
+            left_out: vec![],
             rivals: vec![],
             evidence: vec![],
         }
@@ -2197,28 +2421,28 @@ mod tests {
         let matches = match_titles(&record, &expendables);
         let found = groups_of(&expendables, &settings);
         assert_eq!(
-            rule_of(movie_plan(&expendables, Some(&record), &matches, &found, &english, &settings)),
+            rule_of(movie_plan(&expendables, Some(&record), &matches, &found, &english, &settings, &today())),
             Some(TitleRule::Database)
         );
         // Without TheDiscDB, or when its main movie does not reconcile, the labels decide.
         assert_eq!(
-            rule_of(movie_plan(&expendables, None, &BTreeMap::new(), &found, &english, &settings)),
+            rule_of(movie_plan(&expendables, None, &BTreeMap::new(), &found, &english, &settings, &today())),
             Some(TitleRule::Labels)
         );
         assert_eq!(
-            rule_of(movie_plan(&expendables, Some(&record), &BTreeMap::new(), &found, &english, &settings)),
+            rule_of(movie_plan(&expendables, Some(&record), &BTreeMap::new(), &found, &english, &settings, &today())),
             Some(TitleRule::Labels)
         );
         let john_wick = pinned(JOHN_WICK_UHD);
         let john_wick_groups = groups_of(&john_wick, &settings);
         assert_eq!(
-            rule_of(movie_plan(&john_wick, None, &BTreeMap::new(), &john_wick_groups, &english, &settings)),
+            rule_of(movie_plan(&john_wick, None, &BTreeMap::new(), &john_wick_groups, &english, &settings, &today())),
             Some(TitleRule::Structure)
         );
         let chernobyl = pinned(CHERNOBYL_1);
         let chernobyl_groups = groups_of(&chernobyl, &settings);
         assert_eq!(
-            rule_of(movie_plan(&chernobyl, None, &BTreeMap::new(), &chernobyl_groups, &english, &settings)),
+            rule_of(movie_plan(&chernobyl, None, &BTreeMap::new(), &chernobyl_groups, &english, &settings, &today())),
             Some(TitleRule::Structure)
         );
     }

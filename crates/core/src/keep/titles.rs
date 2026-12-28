@@ -183,12 +183,16 @@ mod tests {
         candidate_filter(disc, &Settings::default()).into_iter().collect()
     }
 
+    fn today() -> Answers {
+        Answers::before_choices(&Settings::default())
+    }
+
     fn structure(disc: &Disc) -> MoviePlan {
-        by_structure_as_movie(disc, &grouped(disc), &Settings::default())
+        by_structure_as_movie(disc, &grouped(disc), &Settings::default(), &today())
     }
 
     fn labelled(disc: &Disc) -> MoviePlan {
-        by_labels(disc, &wanted_languages(None), &candidates(disc)).expect("the disc has a label")
+        by_labels(disc, &wanted_languages(None), &candidates(disc), &today()).expect("the disc has a label")
     }
 
     fn chosen(plan: &MoviePlan) -> Vec<u32> {
@@ -271,7 +275,7 @@ mod tests {
                     let (record, matches) = record(&disc, &["MainMovie", "Extra"]);
                     let wanted = wanted_languages(None);
                     let found =
-                        by_database(&record, &matches, &disc, &grouped(&disc), &wanted, &candidates(&disc));
+                        by_database(&record, &matches, &disc, &grouped(&disc), &wanted, &candidates(&disc), &today());
                     assert_eq!(chosen(&found.expect("the record names a main movie")), [1], "{row:?}");
                 }
                 TitleRow::WithoutLabel => {
