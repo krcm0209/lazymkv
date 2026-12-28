@@ -21,9 +21,13 @@
 #       each listed library's marks, texts that the program must hold, and each mark of not_inside, which it must not;
 #       what each listed recipe needs, and what build.sh says MKVToolNix needs: library_sources or not_inside names it;
 #       each "instead" of not_inside, which library_sources must list.
-#     Of a recipe's needs, cc, everything from the first $(if on and words that begin with $( are left out: they are
-#     the compiler, the shared build and the build machine's own tools. A recipe, or a line of one, that is not there
-#     is a difference too. The recipes' archive is read only when its hash is the manifest's.
+#     A recipe's needs are its $(PKG)_DEPS lines and build.sh's its MKVTOOLNIX_DEPENDENCIES lines: each line that
+#     assigns with :=, =, += or ?=, indented or not, its continued lines joined. A comment, cc (the compiler) and each
+#     $(...) group with what is glued to it (the shared build and the build machine's own tools) are left out; every
+#     other word is a need. $(PKG)_DEPS_$(BUILD), the build machine's own needs, is passed over.
+#     What check cannot read is a difference too: a recipe, or a line of one, that is not there, any other assignment
+#     to those variables, and a "$(" that is not closed. The recipes' archive is read only when its hash is the
+#     manifest's.
 #
 # MANIFEST names the manifest (default packaging/tools.json). A broken manifest, a missing file and a wrong call are
 # exit 2, with what is wrong. Every jq output goes through tr -d '\r', since jq on Windows ends its lines with CRLF.
@@ -107,7 +111,9 @@ check_manifest() {
       else
         lacks($at; "name"; word),
         lacks($at; "why"; sentence),
-        if (.marks | marks) then empty else "\($at) has no list of marks" end,
+        if (.marks | marks | not) then "\($at) has no list of marks"
+        elif .marks == [] and (has("instead") | not) then "\($at) has no marks and no instead"
+        else empty end,
         if has("instead") and (.instead | word | not) then "\($at) has an instead that is not a name" else empty end
       end;
     def problems:
@@ -127,7 +133,9 @@ check_manifest() {
           end,
           ([.library_sources[].file, (.portable.url, .source.url | split("/") | last),
             "mxe-\(.recipes.commit[0:9]).tar"]
-            | group_by(.)[] | select(length > 1) | "two files are named \(.[0])")
+            | group_by(.)[] | select(length > 1) | "two files are named \(.[0])"),
+          ([.library_sources[].name, .not_inside[].name]
+            | group_by(.)[] | select(length > 1) | "two entries are named \(.[0])")
       end;
     first(problems) // "ok"')"
   [ "$wrong" = ok ] || error "${wrong:-there is no mkvtoolnix} in $manifest"
@@ -275,44 +283,104 @@ recipes_file() {
     END { if (held != "") print held }'
 }
 
-# recipe_field <a recipe's text> <field> <operator, as a pattern>: what the lines "$(PKG)_<field> <operator> ..."
-# give, one after another; returns 1 when there is no such line.
+# recipe_field <a recipe's text> <field>: what the lines "$(PKG)_<field> := ..." give, one after another; returns 1 when
+# there is no such line.
 recipe_field() {
-  awk -v start="\$(PKG)_$2" -v operator="^[ \t]*$3" '
+  awk -v start="\$(PKG)_$2" '
     index($0, start) == 1 {
       rest = substr($0, length(start) + 1)
-      if (sub(operator, "", rest)) { value = value " " rest; found = 1 }
+      if (sub(/^[ \t]*:=/, "", rest)) { value = value " " rest; found = 1 }
     }
     END { if (!found) exit 1; print value }' <<< "$1"
 }
 
-# needs_listed <who> <words>: each need among the words must be in library_sources or in not_inside.
-needs_listed() {
-  local who="$1" words other
-  # "$(if" and "$(" are make's, taken as they are.
-  # shellcheck disable=SC2016
-  words="${2%%'$(if'*}"
-  words="$(printf '%s\n' "$words" | tr -s '[:blank:]' '\n')"
-  while IFS= read -r other; do
-    # shellcheck disable=SC2016
-    case "$other" in
-      '' | cc | '$('*) continue ;;
+# assignments <joined text> <variable> [<a variable that is passed over>]: one line for each line of the text that
+# assigns to the variable or to one whose name starts with it, comments and indentation taken off: "need <line>" when
+# it assigns to the variable itself with :=, =, += or ?=, "odd <line>" for any other but the passed-over one.
+assignments() {
+  awk -v variable="$2" -v passed="${3:-}" '
+    function assigns(name) {
+      return index($0, name) == 1 && substr($0, length(name) + 1) ~ /^[ \t]*(:=|=|\+=|\?=)/
+    }
+    {
+      # A comment runs to the end of the line, from a "#" with no backslash before it.
+      if (match($0, /[^\\]#/)) $0 = substr($0, 1, RSTART)
+      sub(/^[ \t]+/, "")
+      if (index($0, "#") == 1) next
+      if (assigns(variable)) print "need " $0
+      else if (passed != "" && assigns(passed)) next
+      else if (index($0, variable) == 1) print "odd " $0
+      else if ($0 ~ /^((override|export)[ \t]+)*define[ \t]/ && index($0, variable)) print "odd " $0
+      else {
+        # An assignment further on in the line: after override or export, in $(eval ...), for one target.
+        rest = $0
+        while (at = index(rest, variable)) {
+          rest = substr(rest, at + length(variable))
+          if (rest ~ /^([A-Za-z0-9_]|\$\([A-Za-z0-9_]*\))*[ \t]*(::?:?=|\+=|\?=|!=|=)/) { print "odd " $0; break }
+        }
+      }
+    }' <<< "$1"
+}
+
+# outside_groups <one assignment's value>: its words outside make's $(...) groups, nested ones included, one a line. A
+# word with a group glued to it is left out whole. Returns 1 when a "$(" is not closed.
+outside_groups() {
+  awk '
+    {
+      word = ""; glued = 0; depth = 0
+      for (i = 1; i <= length($0); i++) {
+        c = substr($0, i, 1)
+        if (depth > 0) { if (c == "(") depth++; else if (c == ")") depth-- }
+        else if (substr($0, i, 2) == "$(") { depth = 1; glued = 1; i++ }
+        else if (c == " " || c == "\t") {
+          if (word != "" && !glued) print word
+          word = ""; glued = 0
+        } else word = word c
+      }
+      if (word != "" && !glued) print word
+      if (depth > 0) open = 1
+    }
+    END { exit open }' <<< "$1"
+}
+
+# check_needs <who> <file of the recipes> <its joined text> <variable> [<a variable that is passed over>]: each word of
+# each assignment to the variable must be in library_sources or in not_inside, cc apart.
+check_needs() {
+  local who="$1" file="$2" variable="$4" entries entry line words other found=0
+  entries="$(assignments "$3" "$variable" "${5:-}")"
+  while IFS= read -r entry; do
+    line="${entry#* }"
+    case "$entry" in
+      "odd "*) differs "$who: $file has a line on its needs that is not read: $line" ;;
+      "need "*)
+        found=1
+        if ! words="$(outside_groups "${line#*=}")"; then
+          differs "$who: $file has a \$( that is not closed: $line"
+          continue
+        fi
+        while IFS= read -r other; do
+          case "$other" in
+            '' | cc) continue ;;
+          esac
+          grep -qxF -- "$other" <<< "$known" ||
+            differs "$who needs $other, which is neither in library_sources nor in not_inside"
+        done <<< "$words"
+        ;;
     esac
-    grep -qxF -- "$other" <<< "$known" ||
-      differs "$who needs $other, which is neither in library_sources nor in not_inside"
-  done <<< "$words"
+  done <<< "$entries"
+  [ "$found" -eq 1 ] || differs "$who: $file has no $variable line"
 }
 
 # check_recipe <name> <version> <sha256> <recipe>
 check_recipe() {
-  local name="$1" version="$2" sha="$3" recipe="$4" text their_version their_sha needed
+  local name="$1" version="$2" sha="$3" recipe="$4" text their_version their_sha
   if ! text="$(recipes_file "$recipe")"; then
     differs "$name: the recipes hold no $recipe"
     return 0
   fi
-  if ! their_version="$(recipe_field "$text" VERSION ':=')"; then
+  if ! their_version="$(recipe_field "$text" VERSION)"; then
     differs "$name: $recipe has no \$(PKG)_VERSION line"
-  elif ! their_sha="$(recipe_field "$text" CHECKSUM ':=')"; then
+  elif ! their_sha="$(recipe_field "$text" CHECKSUM)"; then
     differs "$name: $recipe has no \$(PKG)_CHECKSUM line"
   else
     read -r their_version <<< "$their_version"
@@ -320,12 +388,9 @@ check_recipe() {
     [ "$their_version" = "$version" ] && [ "$their_sha" = "$sha" ] ||
       differs "$name: the recipe says $their_version $their_sha, the manifest $version $sha"
   fi
-  # A "+=" line adds to the needs.
-  if ! needed="$(recipe_field "$text" DEPS '[:+]=')"; then
-    differs "$name: $recipe has no \$(PKG)_DEPS line"
-  else
-    needs_listed "$name" "$needed"
-  fi
+  # make's own names, taken as they are.
+  # shellcheck disable=SC2016
+  check_needs "$name" "$recipe" "$text" '$(PKG)_DEPS' '$(PKG)_DEPS_$(BUILD)'
 }
 
 # entry_marks <library_sources or not_inside> <index>: prints that entry's marks, one a line.
@@ -346,16 +411,20 @@ check_branch() {
   differs "mkvmerge.exe names the recipe folders ${found:-none}, not usr-$branch"
 }
 
+# Every entry of library_sources, and as many as the list holds: the count that check prints is the loop's own.
+looked=0
 check_libraries() {
-  local name version recipe file url sha marks mark i=0
+  local name version recipe file url sha marks mark listed
   while IFS=$'\t' read -r name version recipe file url sha; do
     check_recipe "$name" "$version" "$sha" "$recipe"
-    marks="$(entry_marks library_sources "$i")"
+    marks="$(entry_marks library_sources "$looked")"
     while IFS= read -r mark; do
       [ -z "$mark" ] || in_program "$mark" || differs "mkvmerge.exe does not hold $name's mark \"$mark\""
     done <<< "$marks"
-    i=$((i + 1))
+    looked=$((looked + 1))
   done <<< "$libraries"
+  listed="$(query '.mkvtoolnix.library_sources | length')"
+  [ "$looked" -eq "$listed" ] || error "check looked at $looked of the $listed entries of library_sources"
 }
 
 check_not_inside() {
@@ -376,18 +445,13 @@ check_not_inside() {
   done <<< "$others"
 }
 
-# The program's own needs: the words of build.sh's lines MKVTOOLNIX_DEPENDENCIES= and MKVTOOLNIX_DEPENDENCIES+=.
+# The program's own needs: build.sh's MKVTOOLNIX_DEPENDENCIES lines.
 check_program_needs() {
-  local text lines line
+  local text
   if ! text="$(recipes_file build.sh)"; then
     differs "mkvmerge: the recipes hold no build.sh"
-  elif ! lines="$(awk '/^MKVTOOLNIX_DEPENDENCIES\+?=/ { sub(/^[^=]*=/, ""); print; found = 1 }
-      END { exit !found }' <<< "$text")"; then
-    differs "mkvmerge: build.sh has no MKVTOOLNIX_DEPENDENCIES line"
   else
-    while IFS= read -r line; do
-      needs_listed mkvmerge "$line"
-    done <<< "$lines"
+    check_needs mkvmerge build.sh "$text" MKVTOOLNIX_DEPENDENCIES
   fi
 }
 
@@ -408,7 +472,7 @@ cmd_check() {
   check_program_needs
   check_not_inside
   [ "$differences" -eq 0 ] || exit 1
-  echo "mkvmerge.exe and the recipes agree with the list: $(wc -l <<< "$libraries" | tr -d ' ') libraries"
+  echo "mkvmerge.exe and the recipes agree with the list: $looked libraries"
 }
 
 case "${1:-}" in

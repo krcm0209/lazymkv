@@ -6,7 +6,8 @@
 # The cases: list, over fixtures/tools.json as committed, prints fixtures/SOURCES.txt byte for byte; fetch into an
 # empty folder leaves the five files, keeps what is right, replaces what is not and refuses an address that serves
 # other bytes or none; check agrees over the matching set and says what differs, in exact words, when the program, a
-# recipe or the manifest differs; it does not agree when it could not look (a recipe or a line of it missing); a broken
+# recipe or the manifest differs; a need counts however its line is written, and check does not agree when it could not
+# look (a recipe or a line of it missing, another assignment to the needs, a group that is not closed); a broken
 # manifest is exit 2.
 # Prints "mkvmerge self-test: <n> passed" and exits 0 when every case passes; exits 1 at the first failure, with the
 # expected and the printed output.
@@ -127,6 +128,10 @@ PKG             := made-a
 \$(PKG)_CHECKSUM := $a_sha
 \$(PKG)_DEPS     := $a_needs
 \$(PKG)_DEPS_\$(BUILD) := made-native
+\$(PKG)_OO_DEPS_\$(BUILD) := made-order
+# \$(PKG)_DEPS += made-comment
+\$(PKG)_DEPS     += made-b # not made-comment
+\$(PKG)_SAYS    := \$(\$(PKG)_DEPS)
 EOF
   cat > "$repo/src/made-b.mk" <<EOF
 PKG             := made-b
@@ -173,7 +178,7 @@ fill() {
     "$fixtures/tools.json" > "$1"
 }
 
-# changed <jq filter>: a copy of the matching manifest with one change; prints its path.
+# changed <jq filter>: a copy of the matching manifest with one change; sets made to its path.
 changes=0
 made=""
 changed() {
@@ -343,9 +348,45 @@ check "$made" "$agree" 0 check "$dl" "$exe"
 # What check cannot read is never taken for agreement.
 differs "made-b: src/made-b.mk has no \$(PKG)_DEPS line" "$a_needs" "# nothing" "$build_lines"
 differs "mkvmerge: build.sh has no MKVTOOLNIX_DEPENDENCIES line" "$a_needs" "$b_needs" "# nothing"
-# A need that is added on a second line counts too.
-differs "made-b needs made-c, $unlisted" "$a_needs" "$b_needs
+# A need counts wherever make would take it from. shared is what only a shared build needs.
+shared="\$(if \$(findstring shared,\$(MXE_TARGETS)), made-shared)"
+of_b="made-b needs made-c, $unlisted"
+# A later line, after one that ends in a group.
+differs "$of_b" "$a_needs" "\$(PKG)_DEPS     := cc $shared
 \$(PKG)_DEPS     += made-c" "$build_lines"
+# A word after a group.
+differs "$of_b" "$a_needs" "\$(PKG)_DEPS     := cc $shared made-c" "$build_lines"
+differs "mkvmerge needs made-c, $unlisted" "$a_needs" "$b_needs" "$build_lines
+MKVTOOLNIX_DEPENDENCIES+=\$(if x,y) made-c"
+# Indented lines, and every way of assigning.
+differs "$of_b" "$a_needs" "$b_needs
+ifeq (1,1)
+  \$(PKG)_DEPS += made-c
+endif" "$build_lines"
+differs "$of_b" "$a_needs" "\$(PKG)_DEPS = cc made-c" "$build_lines"
+differs "$of_b" "$a_needs" "\$(PKG)_DEPS ?= cc made-c" "$build_lines"
+differs "mkvmerge needs made-c, $unlisted" "$a_needs" "$b_needs" "$build_lines
+  MKVTOOLNIX_DEPENDENCIES+=made-c"
+differs "mkvmerge needs made-c, $unlisted" "$a_needs" "$b_needs" "$build_lines
+MKVTOOLNIX_DEPENDENCIES := made-c"
+differs "mkvmerge needs made-c, $unlisted" "$a_needs" "$b_needs" "$build_lines
+MKVTOOLNIX_DEPENDENCIES ?= made-c"
+# Any other assignment to the needs is not read, and says so.
+unread="made-b: src/made-b.mk has a line on its needs that is not read:"
+differs "$unread \$(PKG)_DEPS_\$(TARGET) := made-c" "$a_needs" "$b_needs
+\$(PKG)_DEPS_\$(TARGET) := made-c" "$build_lines"
+differs "$unread override \$(PKG)_DEPS += made-c" "$a_needs" "$b_needs
+  override \$(PKG)_DEPS += made-c" "$build_lines"
+differs "$unread define \$(PKG)_DEPS" "$a_needs" "$b_needs
+define \$(PKG)_DEPS
+made-c
+endef" "$build_lines"
+# Nor is a group that is not closed.
+differs "made-b: src/made-b.mk has a \$( that is not closed: \$(PKG)_DEPS     := cc \$(if x, made-c" \
+  "$a_needs" "\$(PKG)_DEPS     := cc \$(if x, made-c" "$build_lines"
+differs "mkvmerge: build.sh has a \$( that is not closed: MKVTOOLNIX_DEPENDENCIES+=\$(if x made-c" \
+  "$a_needs" "$b_needs" "$build_lines
+MKVTOOLNIX_DEPENDENCIES+=\$(if x made-c"
 
 make_recipes "$a_needs" "$b_needs" "$build_lines"
 fill "$manifest"
@@ -375,6 +416,12 @@ broken '.mkvtoolnix.library_sources[0].file = "a/made-a-1.0.tar.gz"' \
   "mkvtoolnix.library_sources[0] has a file that is not a plain name"
 broken 'del(.mkvtoolnix.not_inside[0].why)' "mkvtoolnix.not_inside[0] has no why"
 broken '.mkvtoolnix.library_sources[1].marks = []' "mkvtoolnix.library_sources[1] has no marks and no why"
+# Nothing says where a not_inside entry without marks was looked for, unless another library stands for it.
+broken '.mkvtoolnix.not_inside += [{ name: "made-e", why: "nobody looked", marks: [] }]' \
+  "mkvtoolnix.not_inside[1] has no marks and no instead"
+broken '.mkvtoolnix.not_inside[0].name = "made-b"' "two entries are named made-b"
+broken '.mkvtoolnix.library_sources += [.mkvtoolnix.library_sources[1] | .file = "made-z.tar.gz"]' \
+  "two entries are named made-b"
 # A file that has the name of the recipes' archive or of one of MKVToolNix's would be written over.
 broken ".mkvtoolnix.library_sources[0].file = \"$portable_file\"" "two files are named $portable_file"
 broken '.mkvtoolnix.library_sources[0].sha256 = "ab"' \
