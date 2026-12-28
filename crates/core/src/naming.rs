@@ -6,6 +6,8 @@
 //! root is the settings' text and a path takes its root's own separator, never the host's (`join`). Written from the
 //! spec (RP20). Task 13's `decision::decide` builds the final path with it; Task 16 prints it.
 
+use std::collections::BTreeSet;
+
 use unicode_normalization::UnicodeNormalization;
 
 use crate::lookup::tmdb::{TmdbKind, Work};
@@ -105,9 +107,52 @@ pub fn is_hiding_mark(c: char) -> bool {
 
 /// An episode title as spec 8.9 files it: the character rules of `sanitise` with brackets removed (a slash in
 /// `Part One/Part Two` is removed), the first EPISODE_TITLE_MAX_CHARS characters, trailing spaces and
-/// periods trimmed. `tv_path` takes its episode name through this function.
+/// periods trimmed, and a separator of `joined_names` that the cut left at the end. `tv_path` takes its episode name
+/// through this function, after `joined_names`.
 pub fn episode_title(name: &str) -> String {
-    capped_text(name, EPISODE_TITLE_MAX_CHARS)
+    let cut = capped_text(name, EPISODE_TITLE_MAX_CHARS);
+    trim_end_spaces_and_periods(cut.strip_suffix(NAME_SEPARATOR.trim_end()).unwrap_or(&cut)).to_string()
+}
+
+/// What stands between two episodes' names in a multi-episode file's name (spec 8.9).
+const NAME_SEPARATOR: &str = " & ";
+
+/// `name` with NAME_SEPARATOR in place of each slash that stands between two episodes' names (spec 8.9; phase 4's
+/// acceptance, F6): TheDiscDB names a multi-episode title `One / Two` or `One/Two`. The slashes alone are read, so a
+/// slash of one episode's own name is told apart as follows, and left for `clean` to remove: one episode has no slash
+/// between names; with a slash that has a space on both sides, only those stand between names; without one, the slashes
+/// that have none stand between names when they give one name to each episode. A slash between two digits (`4/5`) or
+/// before a lower-case letter (`and/or`) is never counted without its spaces.
+fn joined_names(name: &str, episodes: &[u32]) -> String {
+    let count = episodes.iter().collect::<BTreeSet<_>>().len();
+    let slashes = || {
+        name.match_indices('/').filter_map(|(at, _)| {
+            let (before, after) = (name[..at].chars().next_back()?, name[at + 1..].chars().next()?);
+            Some((at, before, after))
+        })
+    };
+    let spaced: Vec<usize> = slashes()
+        .filter(|(_, before, after)| before.is_whitespace() && after.is_whitespace())
+        .map(|(at, ..)| at)
+        .collect();
+    let tight: Vec<usize> = slashes()
+        .filter(|(_, before, after)| {
+            let within_a_name = before.is_numeric() && after.is_numeric() || after.is_lowercase();
+            !(before.is_whitespace() || after.is_whitespace() || within_a_name)
+        })
+        .map(|(at, ..)| at)
+        .collect();
+    let between = match count {
+        0 | 1 => Vec::new(),
+        _ if !spaced.is_empty() => spaced,
+        _ if tight.len() + 1 == count => tight,
+        _ => Vec::new(),
+    };
+    let ends = between.iter().copied().chain([name.len()]);
+    let starts = [0].into_iter().chain(between.iter().map(|at| at + 1));
+    let names: Vec<&str> =
+        starts.zip(ends).map(|(start, end)| name[start..end].trim()).filter(|one| !one.is_empty()).collect();
+    names.join(NAME_SEPARATOR)
 }
 
 /// `sanitise` with a byte cap of `max_bytes`: the file name's stem is capped at 251 bytes so ".mkv" fits in 255.
@@ -354,11 +399,12 @@ fn named(root: &str, components: Vec<String>) -> NamedPath {
 /// Title]`. One episode writes `S03E16`; two or more write the lowest and the highest (`S03E12-E13`, 8.9's
 /// multi-episode form); an empty list writes the season code alone. The compat tag (`compat_tag`) is on the show
 /// folder only, never on the season folder or the file, with the note compat_tag_omitted when compat is on and the
-/// tag cannot be built. `episode_name` goes through `episode_title`; when it is None or cleans to nothing, the title
-/// and its " - " are left out. `copy` Some(n) appends " n" after the episode code (spec 11 "Resolve collision", keep
-/// both). A year of None writes no " (Year)". The show's title is cut by `title_within` so that the show folder and the
-/// file name up to its episode code fit in 255 bytes; the file name's own cap then takes any excess from the episode
-/// title at its end. Reads settings.jellyfin10_compat.
+/// tag cannot be built. `episode_name` goes through `joined_names` (the names of a multi-episode title are joined by
+/// " & ") and `episode_title`; when it is None or cleans to nothing, the title and its " - " are left out. `copy`
+/// Some(n) appends " n" after the episode code (spec 11 "Resolve collision", keep both). A year of None writes no
+/// " (Year)". The show's title is cut by `title_within` so that the show folder and the file name up to its episode code
+/// fit in 255 bytes; the file name's own cap then takes any excess from the episode title at its end. Reads
+/// settings.jellyfin10_compat.
 pub fn tv_path(
     root: &str,
     work: &Work,
@@ -380,7 +426,8 @@ pub fn tv_path(
     let show = title_within(&work.title, folder.len().max(code.len() + EXTENSION.len()));
     let season_folder = format!("Season {season:02}");
     let mut stem = format!("{show}{code}");
-    if let Some(name) = episode_name.map(episode_title).filter(|name| !name.is_empty()) {
+    let title = episode_name.map(|name| episode_title(&joined_names(name, episodes)));
+    if let Some(name) = title.filter(|name| !name.is_empty()) {
         stem = format!("{stem} - {name}");
     }
     let components = vec![sanitise(&format!("{show}{folder}"), false), sanitise(&season_folder, false), file_name(&stem)];
@@ -1089,9 +1136,52 @@ mod tests {
             [
                 "Example Show (2005) {tmdb-4343}",
                 "Season 03",
-                "Example Show (2005) - S03E12-E13 - Part OnePart Two.mkv",
+                "Example Show (2005) - S03E12-E13 - Part One & Part Two.mkv",
             ]
         );
+    }
+
+    /// The episode title in the file name of `episodes` of the example show's season 3, named `name` by the database.
+    fn title_in_the_file(episodes: &[u32], name: &str) -> String {
+        let (path, _) = tv_path(SHOWS, &example_show(), 3, episodes, Some(name), None, &Settings::default());
+        let (_, title) = path.components[2].rsplit_once(" - ").expect("a title after the episode code");
+        title.strip_suffix(".mkv").expect("a Matroska file").to_string()
+    }
+
+    #[test]
+    fn the_names_of_a_multi_episode_title_are_joined_by_an_ampersand() {
+        assert_eq!(title_in_the_file(&[12, 13], "Part One/Part Two"), "Part One & Part Two");
+        assert_eq!(title_in_the_file(&[1, 2], "Part One / Part Two"), "Part One & Part Two");
+        assert_eq!(title_in_the_file(&[1, 2, 3, 4], "One/Two/Three/The Fourth"), "One & Two & Three & The Fourth");
+        assert_eq!(title_in_the_file(&[1, 2, 3], "One & Two / Three"), "One & Two & Three");
+    }
+
+    #[test]
+    fn a_slash_inside_one_episodes_own_name_is_still_removed() {
+        // One episode: the slash can only be its own name's.
+        assert_eq!(title_in_the_file(&[5], "Hot/Cold"), "HotCold");
+        assert_eq!(title_in_the_file(&[5], "Hot / Cold"), "Hot Cold");
+        assert_eq!(title_in_the_file(&[14, 14], "Hot/Cold"), "HotCold");
+        // Several episodes: a date or a fraction, a word pair, and a name with a slash beside another name.
+        assert_eq!(title_in_the_file(&[1, 2], "The 4/5 Rule"), "The 45 Rule");
+        assert_eq!(title_in_the_file(&[1, 2], "Now and/or Never"), "Now andor Never");
+        assert_eq!(title_in_the_file(&[1, 2], "Hot/Cold / The Thaw"), "HotCold & The Thaw");
+        assert_eq!(title_in_the_file(&[1, 2], "Hot/Cold/The Thaw"), "HotColdThe Thaw");
+        assert_eq!(title_in_the_file(&[1, 2], "The 4/5 Rule/The Thaw"), "The 45 Rule & The Thaw");
+        assert_eq!(title_in_the_file(&[1, 2], "The Thaw w/ Notes"), "The Thaw w Notes");
+        // A slash with no name on one side joins nothing.
+        assert_eq!(title_in_the_file(&[1, 2], "The Thaw/"), "The Thaw");
+        assert_eq!(title_in_the_file(&[1, 2], " / The Thaw"), "The Thaw");
+    }
+
+    /// The cut at 90 characters can fall right after the separator: the name then ends with the first name.
+    #[test]
+    fn a_multi_episode_name_cut_after_its_separator_ends_without_it() {
+        for (length, end) in [(86, " & O"), (87, ""), (88, ""), (89, ""), (90, "")] {
+            let first = "a".repeat(length);
+            assert_eq!(title_in_the_file(&[1, 2], &format!("{first} / One")), format!("{first}{end}"), "{length}");
+        }
+        assert_eq!(title_in_the_file(&[1, 2], &format!("{}. / One", "a".repeat(87))), "a".repeat(87));
     }
 
     #[test]
@@ -1145,7 +1235,7 @@ mod tests {
         assert_eq!(single.components[2], "Example Show (2005) - S03E16 2 - First Day.mkv");
         let name = Some("Part One/Part Two");
         let (double, _) = tv_path(SHOWS, &example_show(), 3, &[12, 13], name, Some(3), &settings);
-        assert_eq!(double.components[2], "Example Show (2005) - S03E12-E13 3 - Part OnePart Two.mkv");
+        assert_eq!(double.components[2], "Example Show (2005) - S03E12-E13 3 - Part One & Part Two.mkv");
     }
 
     #[test]

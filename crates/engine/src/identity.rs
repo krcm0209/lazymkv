@@ -384,7 +384,8 @@ mod tests {
         let body = format!(r#"{{"results": [{{"media_type": "movie", "id": 900012, {title}}}]}}"#);
         http.answer(&search_url("made up film"), 200, body.as_bytes());
         let title = "Made[2J Up Film".into();
-        let film = IdentityCandidate { kind: TmdbKind::Movie, id: 900012, title, year: None, last_filed: false };
+        let kind = TmdbKind::Movie;
+        let film = IdentityCandidate { kind, id: 900012, title, year: None, last_filed: false, by_label: false };
         assert_eq!(searched(http, Some("t0k")), Ok(vec![film]));
     }
 
@@ -394,7 +395,8 @@ mod tests {
         let body = br#"{"results": [{"media_type": "movie", "id": 900011, "title": "Made Up Film"}]}"#;
         http.answer(&search_url("made up film"), 200, body);
         let title = "Made Up Film".into();
-        let film = IdentityCandidate { kind: TmdbKind::Movie, id: 900011, title, year: None, last_filed: false };
+        let kind = TmdbKind::Movie;
+        let film = IdentityCandidate { kind, id: 900011, title, year: None, last_filed: false, by_label: false };
         assert_eq!(searched(http, Some("t0k")), Ok(vec![film]));
     }
 }

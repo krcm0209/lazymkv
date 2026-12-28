@@ -2191,7 +2191,7 @@ mod tests {
     }
 
     #[test]
-    fn a_multi_episode_title_is_filed_under_its_episode_range_without_the_slash_of_its_name() {
+    fn a_multi_episode_title_is_filed_under_its_episode_range_with_its_names_joined() {
         let disc = office_disc();
         let plan = plan_of(
             &disc,
@@ -2205,7 +2205,7 @@ mod tests {
         let decision = decide(&inputs(&plan, &disc, 3, Some(&record), &library, &settings)).unwrap();
         assert_eq!(
             path_of(&decision),
-            r"\\nas\media\Shows\The Office (2005) {tmdb-2316}\Season 03\The Office (2005) - S03E12-E13 - Example OneExample Two.mkv"
+            r"\\nas\media\Shows\The Office (2005) {tmdb-2316}\Season 03\The Office (2005) - S03E12-E13 - Example One & Example Two.mkv"
         );
     }
 
