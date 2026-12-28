@@ -1,13 +1,21 @@
 //! The JSON files of a job, cleaned value by value for the problem report (PU-11). `clean` is one walk for all files;
 //! the tables (`super::tables`) say which value may pass where, and in what form. What no row names stays out (PR-R1).
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Deserialize;
 use serde_json::{Map, Number, Value};
 
 use super::lines::{holds_address, holds_path, holds_path_or_mail, sentence, CUT};
 use super::Cuts;
 use crate::audio::pass::LEVEL_PREFIX;
+use crate::disc::disc;
+use crate::lang::wanted_languages;
+use crate::lookup::discdb::DiscDbRecord;
 use crate::naming::edition_label;
+use crate::plan::movie::{by_database, is_theatrical};
 use crate::plan::REFRESHED_IDENTITY;
+use crate::robot::{Attrs, Scan};
 
 pub use super::tables::TABLES;
 
@@ -34,6 +42,10 @@ pub const KNOWN_CUTS: [&str; 15] = [
 /// What stands for a typed name, before its number (PR-R10).
 const TYPED_NAME: &str = "Typed name ";
 
+/// What follows the number of a typed name that names the theatrical cut, so that lazymkv's rules still take it for one
+/// (`plan::movie::is_theatrical`).
+const THEATRICAL_END: &str = " Theatrical";
+
 /// What stands for another disc's fingerprint, before its number (PR-R11).
 const OTHER_DISC: &str = "disc-";
 
@@ -48,12 +60,15 @@ const DISC_MAX: usize = 200;
 
 /// What may stand at one place of a JSON file, and how it is written. A value of another type than its pass takes is
 /// taken out and counted. `null`, `true`, `false`, an empty text, an empty list and an empty object hold nothing, so
-/// they pass at every place that a row names or leads to, but for `Blank` and `Out`.
+/// they pass at every place that a row names or leads to, but for `Blank` and `Out`. Only a text that is no `Word`
+/// leaves its key behind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pass {
     /// A number.
     Number,
     /// A word of lazymkv or of a tool: 1 to 64 of letters, digits, space and `_.,:+()/-`, but no path and no address.
+    /// Any other text becomes an empty text, and is counted: its key stays, so that one odd name of a codec, such as
+    /// `Mpeg4 AVC High@L4.1`, does not make the whole file unreadable. A number is taken out with its key.
     Word,
     /// A segment map or a list of numbers, of any length: digits and `,.:-+()`, and `#` for a title that has no map
     /// (`plan::kind::Group::key`).
@@ -69,7 +84,8 @@ pub enum Pass {
     /// A time as whole seconds since the job began (PR-R7), or as milliseconds under a key that ends in `_ms`; never
     /// below 0.
     Time,
-    /// The name of a cut (PR-R10): one of `KNOWN_CUTS` as it is written, any other as `Typed name 1` and so on.
+    /// The name of a cut (PR-R10): one of `KNOWN_CUTS`, or one that TheDiscDB gives (`Shared::take_discdb_cuts`), as it
+    /// is written; any other as `Typed name 1` and so on, or as `Typed name 1 Theatrical` when it holds that word.
     Typed,
     /// A disc's fingerprint (PR-R11): the job's own as it is, any other as `disc-1` and so on.
     OtherDisc,
@@ -111,16 +127,82 @@ pub struct Shared {
     pub own_disc: String,
     /// The private names that `lines::sentence` looks for.
     pub private: Vec<String>,
-    /// The other discs, in the order of their numbers.
-    discs: Vec<String>,
-    /// The typed names in the order of their numbers, each as `naming::edition_label` files it, in small letters.
-    typed: Vec<String>,
+    /// The cuts' names that TheDiscDB gives, as it writes them and as `naming::edition_label` files them, in small
+    /// letters.
+    discdb_cuts: BTreeSet<String>,
+    /// The other discs.
+    discs: Numbers,
+    /// The typed names, each as `naming::edition_label` files it, in small letters.
+    typed: Numbers,
 }
 
 impl Shared {
     /// What is known before the first file: no disc and no typed name has a number yet.
     pub fn new(began_unix: u64, own_disc: &str, private: Vec<String>) -> Shared {
         Shared { began_unix, own_disc: own_disc.to_string(), private, ..Shared::default() }
+    }
+
+    /// Takes in what TheDiscDB calls the cuts of the disc, from one of its saved answers: a record
+    /// (`thediscdb-hash.json`) or a list of them (`thediscdb-discid.json`). These names are public and nobody typed
+    /// them, so they pass as they are. It has to be called before the first file is cleaned, or a name has two forms.
+    /// An answer that lazymkv cannot read gives no names.
+    pub fn take_discdb_cuts(&mut self, answer: &Value) {
+        let records = answer.as_array().map_or(std::slice::from_ref(answer), Vec::as_slice);
+        for record in records.iter().filter_map(|record| DiscDbRecord::deserialize(record).ok()) {
+            // The same limits as for a `Disc` value; what they would change is no name to pass.
+            let names = cuts_of(&record).into_iter().filter(|name| {
+                !holds_path_or_mail(name) && !name.contains(char::is_control) && name.chars().count() <= DISC_MAX
+            });
+            self.discdb_cuts.extend(names.flat_map(|name| [name.to_lowercase(), filed(&name)]));
+        }
+    }
+
+    /// `Pass::Typed`.
+    fn typed_name(&mut self, name: &str) -> String {
+        let known = KNOWN_CUTS.iter().any(|cut| cut.eq_ignore_ascii_case(name));
+        // Not `filed(name)`: it would cut a long name short, and a typed one could go on where TheDiscDB's ends.
+        if known || self.discdb_cuts.contains(&name.to_lowercase()) {
+            return name.to_string();
+        }
+        if let Some(number) = numbered(name.strip_suffix(THEATRICAL_END).unwrap_or(name), TYPED_NAME) {
+            self.typed.reserve(number);
+            return name.to_string();
+        }
+        let end = if is_theatrical(Some(name)) { THEATRICAL_END } else { "" };
+        format!("{TYPED_NAME}{}{end}", self.typed.of(filed(name)))
+    }
+
+    /// `Pass::OtherDisc`.
+    fn other_disc(&mut self, fingerprint: &str) -> String {
+        if fingerprint == self.own_disc {
+            return fingerprint.to_string();
+        }
+        if let Some(number) = numbered(fingerprint, OTHER_DISC) {
+            self.discs.reserve(number);
+            return fingerprint.to_string();
+        }
+        format!("{OTHER_DISC}{}", self.discs.of(fingerprint.to_string()))
+    }
+}
+
+/// The numbers that stand for names, from 1.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Numbers(BTreeMap<u32, Option<String>>);
+
+impl Numbers {
+    /// The number of a name; a new one takes the number after the highest.
+    fn of(&mut self, name: String) -> u32 {
+        if let Some((&number, _)) = self.0.iter().find(|(_, known)| known.as_ref() == Some(&name)) {
+            return number;
+        }
+        let number = self.0.last_key_value().map_or(1, |(&last, _)| last + 1);
+        self.0.insert(number, Some(name));
+        number
+    }
+
+    /// Keeps a number that a file already has from being given to a name that comes after it.
+    fn reserve(&mut self, number: u32) {
+        self.0.entry(number).or_default();
     }
 }
 
@@ -131,8 +213,8 @@ pub fn table(file: &str) -> Option<&'static Table> {
 
 /// A file's value with only what its table lets pass (PR-R1). A key keeps its place among the others. A value that has
 /// no row, or that does not fit its row, is taken out with its key and counted: as a path when it holds a path or an
-/// address, else as unknown. A key that no row names is data too, so it passes only when it is a `Word`. No file here
-/// has a disc's fingerprint for a key.
+/// address, else as unknown. Only a text that is no `Word` leaves its key, with an empty text. A key that no row names
+/// is data too, so it passes only when it is a `Word`. No file here has a disc's fingerprint for a key.
 pub fn clean(table: &Table, value: &Value, shared: &mut Shared, cuts: &mut Cuts) -> Value {
     Walk { shared, cuts, path: Vec::new(), missing: Vec::new() }.file(table, value).unwrap_or(Value::Null)
 }
@@ -345,7 +427,7 @@ impl Walk<'_> {
             return Some(Value::from(text));
         }
         match pass {
-            Pass::Word => self.when(is_word(text), text),
+            Pass::Word => self.when(is_word(text), text).or_else(|| Some(Value::from(""))),
             Pass::Segments => self.when(text.bytes().all(|c| c.is_ascii_digit() || b",.:-+()#".contains(&c)), text),
             Pass::Rule => {
                 let is_line = text.len() <= RULE_MAX && text.bytes().all(|c| c == b' ' || c.is_ascii_graphic());
@@ -353,11 +435,8 @@ impl Walk<'_> {
             }
             Pass::Disc => Some(Value::from(self.disc_name(text))),
             Pass::Sentence => Some(Value::from(sentence(text, &self.shared.private, self.cuts))),
-            Pass::Typed => Some(Value::from(typed_name(text, &mut self.shared.typed))),
-            Pass::OtherDisc if text == self.shared.own_disc || is_numbered(text, OTHER_DISC) => Some(Value::from(text)),
-            Pass::OtherDisc => {
-                Some(Value::from(format!("{OTHER_DISC}{}", number_of(text.to_string(), &mut self.shared.discs))))
-            }
+            Pass::Typed => Some(Value::from(self.shared.typed_name(text))),
+            Pass::OtherDisc => Some(Value::from(self.shared.other_disc(text))),
             Pass::Folder(folder) => Some(Value::from(folder)),
             Pass::LevelFolder => {
                 let name = text.rsplit(['/', '\\']).next().unwrap_or_default();
@@ -400,32 +479,31 @@ fn is_private_shape(text: &str) -> bool {
     text.contains("//") || holds_path(text, false) || holds_address(text)
 }
 
-/// `Pass::Typed`: a name as typed and the same name as filed have one number, and so do two that differ only in case,
-/// since lazymkv takes both for one cut (`plan::movie::edition_names`).
-fn typed_name(name: &str, typed: &mut Vec<String>) -> String {
-    if KNOWN_CUTS.iter().any(|cut| cut.eq_ignore_ascii_case(name)) || is_numbered(name, TYPED_NAME) {
-        return name.to_string();
-    }
-    format!("{TYPED_NAME}{}", number_of(edition_label(name).to_lowercase(), typed))
+/// A cut's name as it is compared: as typed and as filed it is one name, and so are two that differ only in case, since
+/// lazymkv takes both for one cut (`plan::movie::edition_names`).
+fn filed(name: &str) -> String {
+    edition_label(name).to_lowercase()
 }
 
-/// Whether a text is one that this module wrote in place of another: `head` and a number. It passes as it is, so that a
-/// replay can clean its own results and compare them with the report's.
-fn is_numbered(text: &str, head: &str) -> bool {
-    text.strip_prefix(head).is_some_and(|number| {
-        (1..=4).contains(&number.len()) && number.bytes().all(|c| c.is_ascii_digit()) && !number.starts_with('0')
-    })
+/// The names that TheDiscDB's record gives the cuts of a film. The plan's own rule finds them
+/// (`plan::movie::by_database`), on a scan made up of nothing but the record's main movies.
+fn cuts_of(record: &DiscDbRecord) -> Vec<String> {
+    let numbers: Vec<u32> = record.main_movies().iter().map(|title| title.index).collect();
+    let titles = numbers.iter().map(|&number| (number, Attrs::default())).collect();
+    let Ok(disc) = disc(&Scan { titles, ..Scan::default() }) else {
+        return Vec::new();
+    };
+    let matches = numbers.iter().map(|&number| (number, number)).collect();
+    let plan = by_database(record, &matches, &disc, &[], &wanted_languages(None), &BTreeSet::new());
+    plan.into_iter().flat_map(|plan| plan.features).filter_map(|feature| feature.edition).collect()
 }
 
-/// The number of `name` in `known`, from 1; a new name takes the next one.
-fn number_of(name: String, known: &mut Vec<String>) -> usize {
-    match known.iter().position(|one| *one == name) {
-        Some(at) => at + 1,
-        None => {
-            known.push(name);
-            known.len()
-        }
-    }
+/// The number in a text that this module wrote in place of another: `head` and a number. Such a text passes as it is,
+/// so that a replay can clean its own results and compare them with the report's.
+fn numbered(text: &str, head: &str) -> Option<u32> {
+    let number = text.strip_prefix(head)?;
+    let fits = (1..=4).contains(&number.len()) && number.bytes().all(|c| c.is_ascii_digit());
+    if fits && !number.starts_with('0') { number.parse().ok() } else { None }
 }
 
 #[cfg(test)]
@@ -440,13 +518,13 @@ mod tests {
     use crate::audio::report::FolderJson;
     use crate::decision::FileDecision;
     use crate::lookup::discdb::{parse_discid, parse_dischash};
-    use crate::plan::movie::{edition_of, Suffix};
+    use crate::plan::movie::{edition_of, is_theatrical, Suffix};
     use crate::plan::tv::{assign, SeasonSession};
     use crate::plan::Plan;
     use crate::reconcile;
     use crate::record::{JobRecord, Transition};
     use crate::recording::files::{FfprobeStreams, Meta, MkvmergeIdent, OcrSummary, SubsIndexEntry, Summary};
-    use crate::remembered::{Overrides, Remembered};
+    use crate::remembered::{Overrides, Remembered, TitleRole};
     use crate::settings::{is_absolute_root, Settings};
     use crate::subtitle::text::SubsJson;
     use crate::verify::VerifyReport;
@@ -501,6 +579,11 @@ mod tests {
         assert_eq!(one(pass, value.clone()), (None, Cuts { paths: 1, ..Cuts::default() }), "{pass:?} {value}");
     }
 
+    /// The text is no word: its key stays with an empty text, and `cuts` is counted.
+    fn is_no_word(text: &str, cuts: Cuts) {
+        assert_eq!(one(Pass::Word, json!(text)), (Some(json!("")), cuts), "{text}");
+    }
+
     /// A table with these rows.
     fn made(rows: &'static [(&'static str, Pass)]) -> Table {
         Table { file: "test.json", rows }
@@ -525,21 +608,42 @@ mod tests {
         }
         passes(Pass::Word, json!(OWN));
         passes(Pass::Word, json!("a".repeat(64)));
-        stays_out(Pass::Word, json!("a".repeat(65)));
+        is_no_word(&"a".repeat(65), Cuts { unknown: 1, ..Cuts::default() });
         for text in ["Zq's", "Zq\"x", "Zé", "a\nb", "a\tb", "{Zq}"] {
-            stays_out(Pass::Word, json!(text));
+            is_no_word(text, Cuts { unknown: 1, ..Cuts::default() });
         }
         stays_out(Pass::Word, json!(7));
     }
 
+    /// One odd name of a codec does not cost the whole `state.json`.
+    #[test]
+    fn a_record_with_a_text_that_is_no_word_still_reads() {
+        let mut job = state();
+        let codec = &mut job["titles"][0]["decision"]["audio"]["kept"][0]["codec"];
+        codec["display"] = json!("Mpeg4 AVC High@L4.1");
+        let (out, cuts) = cleaned("state.json", &job);
+        // It has the shape of `user@machine`, so it counts among the addresses.
+        assert_eq!(cuts.paths, cleaned("state.json", &state()).1.paths + 1);
+        let read: JobRecord = serde_json::from_value(out.clone()).unwrap();
+        let kept = &read.titles[0].decision.as_ref().unwrap().audio.kept[0];
+        assert_eq!((kept.codec.display.as_str(), kept.file_codec.display.as_str()), ("", "TrueHD"));
+        assert!(!out.to_string().contains("High@L4.1"));
+    }
+
     #[test]
     fn a_path_or_an_address_is_no_word_and_no_rule() {
-        for pass in [Pass::Word, Pass::Rule] {
-            for text in ["C:/Zq/x", "//zqnas/share", "/Users/Zqpers/x", "see /mnt/Zq", "Zq//zqnas/x", "192.168.17.4"] {
-                is_a_path(pass, json!(text));
-            }
-            is_a_path(pass, json!("C:\\Zq\\x"));
-            is_a_path(pass, json!("ask zq@example.org"));
+        for text in [
+            "C:/Zq/x",
+            "//zqnas/share",
+            "/Users/Zqpers/x",
+            "see /mnt/Zq",
+            "Zq//zqnas/x",
+            "192.168.17.4",
+            "C:\\Zq\\x",
+            "ask zq@example.org",
+        ] {
+            is_no_word(text, Cuts { paths: 1, ..Cuts::default() });
+            is_a_path(Pass::Rule, json!(text));
         }
     }
 
@@ -663,6 +767,136 @@ mod tests {
         let table = made(&[("/*", Pass::Typed)]);
         let out = clean(&table, &json!(["Zq: a [cut]", "Zq - a cut"]), &mut shared(), &mut Cuts::default());
         assert_eq!(out, json!(["Typed name 1", "Typed name 1"]));
+    }
+
+    /// `plan::assigned_feature` asks `is_theatrical` of the name, so a name that stands for another answers alike.
+    #[test]
+    fn a_typed_name_with_the_word_theatrical_keeps_the_word() {
+        let mut answers = review();
+        let names = ["Zq Theatrical Version", "Zq's own cut", "ZQ THEATRICAL VERSION", "Zq Theatrically Longer"];
+        answers["overrides"]["titles"] = names
+            .iter()
+            .enumerate()
+            .map(|(title, name)| json!({ "title": title, "role": "cut", "edition": name }))
+            .collect();
+        let theatrical = |file: &Value| {
+            let read: Overrides = serde_json::from_value(file["overrides"].clone()).unwrap();
+            let editions = read.titles.iter().map(|entry| match &entry.role {
+                TitleRole::Cut { edition } => is_theatrical(Some(edition.as_str())),
+                _ => panic!("every title is a cut"),
+            });
+            editions.collect::<Vec<bool>>()
+        };
+        let editions = |file: &Value| {
+            let titles = file["overrides"]["titles"].as_array().unwrap();
+            titles.iter().map(|title| title["edition"].clone()).collect::<Vec<Value>>()
+        };
+        let (mut shared, mut cuts) = (shared(), Cuts::default());
+        let once = clean(rows_of("review.json"), &answers, &mut shared, &mut cuts);
+        assert_eq!(
+            editions(&once),
+            ["Typed name 1 Theatrical", "Typed name 2", "Typed name 1 Theatrical", "Typed name 3"].map(Value::from)
+        );
+        assert_eq!(theatrical(&answers), [true, false, true, false]);
+        assert_eq!(theatrical(&once), theatrical(&answers));
+        let again = clean(rows_of("review.json"), &once, &mut Shared::new(0, OWN, Vec::new()), &mut cuts);
+        assert_eq!(again, once);
+        assert_eq!(cuts, Cuts::default());
+
+        let mut job = state();
+        job["titles"][0]["decision"]["edition"] = json!("Zq Theatrical Version");
+        let mut known = remembered();
+        known["titles"][0]["role"]["edition"] = json!("Zq Theatrical Version");
+        let job = clean(rows_of("state.json"), &job, &mut shared, &mut cuts);
+        let known = clean(rows_of("remembered.json"), &known, &mut shared, &mut cuts);
+        assert_eq!(job["titles"][0]["decision"]["edition"], json!("Typed name 1 Theatrical"));
+        assert_eq!(known["titles"][0]["role"]["edition"], json!("Typed name 1 Theatrical"));
+    }
+
+    /// A made-up answer of TheDiscDB for a film with these main movies.
+    fn discdb_film(items: &[&str]) -> Value {
+        let titles: Vec<Value> = items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| json!({ "index": index, "item": { "title": item, "type": "MainMovie" } }))
+            .collect();
+        json!({ "media": { "title": "Zq Film", "external_ids": {} }, "titles": titles })
+    }
+
+    /// What TheDiscDB calls a cut is public, and nobody typed it.
+    #[test]
+    fn a_cut_that_thediscdb_names_passes_as_it_is() {
+        let mut job = state();
+        job["plan"]["titles"][0]["role"]["edition"] = json!("The Final Cut");
+        job["titles"][0]["decision"]["edition"] = json!("The Final Cut");
+        let mut answers = review();
+        answers["overrides"]["titles"][0]["edition"] = json!("the final cut");
+        let editions = |shared: &mut Shared| {
+            let mut cuts = Cuts::default();
+            let job = clean(rows_of("state.json"), &job, shared, &mut cuts);
+            let answers = clean(rows_of("review.json"), &answers, shared, &mut cuts);
+            [
+                job["plan"]["titles"][0]["role"]["edition"].clone(),
+                job["titles"][0]["decision"]["edition"].clone(),
+                answers["overrides"]["titles"][0]["edition"].clone(),
+            ]
+        };
+        assert_eq!(editions(&mut shared()), [json!("Typed name 1"), json!("Typed name 1"), json!("Typed name 1")]);
+        let film = discdb_film(&["Zq Film", "Zq Film (The Final Cut)"]);
+        for answer in [film.clone(), json!([discdb_film(&["Zq Film"]), film])] {
+            let mut shared = shared();
+            shared.take_discdb_cuts(&answer);
+            assert_eq!(editions(&mut shared), [json!("The Final Cut"), json!("The Final Cut"), json!("the final cut")]);
+        }
+    }
+
+    #[test]
+    fn only_a_cuts_name_from_thediscdb_is_taken_for_one() {
+        let table = made(&[("/*", Pass::Typed)]);
+        let long = "The Longest Zq Cut That Was Ever Made For Anyone";
+        let mut film = discdb_film(&["Zq Film - The Final Cut", long, "C:\\Zq\\x", "zq@zqmail.example"]);
+        film["titles"][1]["item"]["title"] = json!(format!("Zq Film: {long}"));
+        let extra = json!({ "index": 9, "item": { "title": "Zq Extra", "type": "Extra" } });
+        film["titles"].as_array_mut().unwrap().push(extra);
+        let mut shared = shared();
+        for answer in [film, json!(null), json!([]), json!("Zq"), json!([{ "titles": "Zq" }])] {
+            shared.take_discdb_cuts(&answer);
+        }
+        let filed = edition_label(long);
+        assert!(filed.len() < long.len());
+        // The last ones start as the filed form of the long name does, or are no cut's name of TheDiscDB at all.
+        let names = json!([long, filed, format!("{filed} by Zqpers"), "Zq Film", "Zq Extra", "Final", "C:\\Zq\\x"]);
+        let want = json!([
+            long, filed, "Typed name 1", "Typed name 2", "Typed name 3", "Typed name 4", "Typed name 5",
+        ]);
+        assert_eq!(clean(&table, &names, &mut shared, &mut Cuts::default()), want);
+        let mail = clean(&table, &json!(["zq@zqmail.example"]), &mut shared, &mut Cuts::default());
+        assert_eq!(mail, json!(["Typed name 6"]));
+        for head in ["dischash-", "discid-"] {
+            for (_, text) in answers(head) {
+                shared.take_discdb_cuts(&serde_json::from_str(&text).unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn a_number_that_a_file_already_has_is_not_given_again() {
+        let typed = made(&[("/*", Pass::Typed)]);
+        let clean_once = |table: &Table, value: Value| clean(table, &value, &mut shared(), &mut Cuts::default());
+        assert_eq!(
+            clean_once(&typed, json!(["Typed name 1", "Zq other cut", "Typed name 1"])),
+            json!(["Typed name 1", "Typed name 2", "Typed name 1"])
+        );
+        assert_eq!(
+            clean_once(&typed, json!(["Typed name 3 Theatrical", "Zq other cut", "..."])),
+            json!(["Typed name 3 Theatrical", "Typed name 4", "Typed name 5"])
+        );
+        assert_eq!(
+            clean_once(&typed, json!(["Typed name 0", "Typed name 01", "Typed name 1 Zq", "Typed name  Theatrical"])),
+            json!(["Typed name 1", "Typed name 2", "Typed name 3", "Typed name 4 Theatrical"])
+        );
+        let discs = made(&[("/*", Pass::OtherDisc)]);
+        assert_eq!(clean_once(&discs, json!(["disc-1", OTHER, OWN])), json!(["disc-1", "disc-2", OWN]));
     }
 
     #[test]
