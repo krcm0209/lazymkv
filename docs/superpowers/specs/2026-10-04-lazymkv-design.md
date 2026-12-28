@@ -340,9 +340,9 @@ Duration alone never decides between rivals: decoy playlists can match the real 
 
 - *Variants of a cut.* "The most wanted languages" are the sound languages the user chose, also under rule 1. The `_Narrative` variant takes its cut's place when sound for blind viewers is kept and the variant has every track of the plain one.
 - *Shorter versions, rule 3.3.* On a Blu-ray or UHD, a kept group more than 10% shorter than the longest is another version of the film when it plays at least two different clips and at least a quarter of them are in the longest title too (KP2-R1). A single clip that the longest title plays too is a part of the film. Every other such title counts as an extra. More such versions than `direct_candidates_max` (4 where that is 0) are decoys: none is planned (KP2-R2).
-- *Which version.* "The longest" or "the cinema version" leaves the others out, but only between versions that rule 1 or 2 names, and only when TheDiscDB's main movies, if it lists several, are versions of one film: each item title holds the film's title, and what stands right behind it is nothing or names an edition (KP2-R10, KP2-E17). Otherwise lazymkv asks. This is settled after the film is identified, and the checks of the running time count the versions left out too (KP2-R7).
+- *Which version.* "The longest" or "the cinema version" leaves the others out, but only between versions that rule 1 or 2 names, and only when TheDiscDB's main movies, if it lists several, are versions of one film: each item title holds the film's title, and what stands before it and right behind it is nothing or names an edition (KP2-R10, KP2-E17). Otherwise lazymkv asks. This is settled after the film is identified, and the checks of the running time count the versions left out too (KP2-R7).
 
-What an answer leaves out gets the note `title_left_out`, which never holds a job.
+The note `title_left_out` names a version that the answer leaves out, a part of the film, a variant that has chosen sound the ripped one lacks, and, with every version wanted, a long title that does not look like one. It never holds a job. Shorter versions are looked for only where rule 3 plans the film.
 
 ### 8.4 Cuts
 

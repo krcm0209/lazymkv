@@ -135,7 +135,8 @@ What the rules can do with other answers:
   that a label or TheDiscDB names; where only the structure speaks, lazymkv asks as before. On a Blu-ray it now finds
   versions that are more than 10% shorter too, by the clips they share with the longest title.
 
-A new note, `title_left_out`, names every version, variant or long title that an answer leaves out.
+A new note, `title_left_out`, names what an answer leaves out: a version, a variant that has chosen sound the ripped one
+lacks, a part of the film, and, with every version wanted, a long title that does not look like one.
 
 Every reason for leaving out a subtitle or a title names the choice behind it (`SubtitleDrop::choice`,
 `keep::titles::TitleRow`).
@@ -161,11 +162,12 @@ owner has not ruled on them yet.
 | KP2-E14 | The only dialogue of a language stays unasked when TheDiscDB calls it dialogue and the text a commentary, with "for the deaf only" and special subtitles left out. | A commentary stays as "English". |
 | KP2-E15 | Where TheDiscDB lists only the variant for blind viewers and the disc has the plain one too, both are planned and lazymkv asks, as today. | One title too many in a question. |
 | KP2-E16 | A track that the user drops, calls a commentary or keeps in another role is no longer "the other kind", so the one left out for its kind comes back. Else a correction could cost a film its only dialogue. | One track more. |
-| KP2-E17 | An item title of TheDiscDB names a version only if the words right behind the film's title name an edition. A number or a Roman numeral among them, "Part", or words without an edition mean another film, and lazymkv asks. KP2-R10 alone would have left out "Red Door 2 (Extended Cut)" beside "Red Door". | One question more. |
+| KP2-E17 | An item title of TheDiscDB names a version only if the words right behind the film's title name an edition. A number or a Roman numeral among them, "Part", or words without an edition mean another film, and lazymkv asks. So do words before the film's title that name no edition. KP2-R10 alone would have left out "Red Door 2 (Extended Cut)" beside "Red Door". | One question more. |
 | KP2-E18 | A record of TheDiscDB that lists two films stops the settling also when the labels named the titles. | One question more. |
-| KP2-E19 | With "every version" or "the cinema version", a play-all of the film and short extras, beside the film itself, is asked about as another cut. The job is held and both are ripped either way. | A misleading word in a question. |
+| KP2-E19 | With "every version" or "the cinema version", a play-all of the film and short extras, beside the film itself, is asked about as another cut. The job is held either way. Both are ripped, but a film of one clip counts as a part of the play-all, as today. | A misleading word in a question. |
 | KP2-E20 | A main movie of TheDiscDB without a name is left out only for one that TheDiscDB's own item title names. A label alone is not enough: lazymkv asks. | One question more. |
 | KP2-E21 | A title counts as one of several in a row, and so as no version, only when the longest title itself is the play-all. A play-all of the extras says nothing about the film. | On a disc of episodes that someone calls a film, an episode is taken for a version. The job is held anyway. |
+| KP2-E22 | The only dialogue track of a language is not asked about for being ordinary or for the deaf, since it stays either way (the design's 9.3). The note stays. | A track with a wrong name, unasked. |
 
 KP2-E1 and E3 were about how the work was done and leave nothing in the code.
 
@@ -179,7 +181,8 @@ the plan. The effect of KP2-E17 on the records was not counted: it can only add 
 ### The proof
 
 Every recorded title and plan of the owner's evidence was decided twice, by a build of pull request 1's branch with
-`main` merged in (e3bd50ca) and by this branch at 1f408ce6. The 381 results are the same, byte for byte:
+`main` merged in (e3bd50ca) and by this branch at 08ab9f7d (the commit after it changes documents only). The 381 results
+are the same, byte for byte:
 
 | What was decided | How many |
 |---|---|
@@ -190,7 +193,7 @@ Every recorded title and plan of the owner's evidence was decided twice, by a bu
 | A disc's plan | 23 |
 | With a made-up word of the user on every subtitle track but the first: commentary, drop, forced, regular | 200 |
 
-Tests on the Mac: the whole of `lazymkv-core` (2678 + 1 + 6) and the `review_cmd` tests of `lazymkv-ctl` (133). No old
+Tests on the Mac: the whole of `lazymkv-core` (2679 + 1 + 6) and the `review_cmd` tests of `lazymkv-ctl` (133). No old
 expected value of today's rules changed, but for the stored word "commentary". All other tests run in CI.
 
 ### Known limits
@@ -198,6 +201,8 @@ expected value of today's rules changed, but for the stored word "commentary". A
 - In a language that is not English nothing but a mark tells a commentary from the dialogue. All its unmarked tracks are
   kept under one name. Beside a marked track for the deaf, an unmarked commentary counts as the ordinary one, so "for
   the deaf only" and "ordinary only" can choose wrongly there (KP2-R4).
+- Shorter versions are looked for only where neither TheDiscDB nor a label names the film. On a disc where one of them
+  does, a shorter version that it does not list is left out without a word, as today.
 - A shorter version that shares no clip with the longest title is taken for an extra. On a DVD no shorter version is
   found at all.
 - A real version is left out as a part of a play-all when the longest title consists wholly of other listed titles of 15
@@ -212,8 +217,8 @@ expected value of today's rules changed, but for the stored word "commentary". A
 
 ### What the next pull requests take from this one
 
-- `title_left_out` stands in `plan.json` only, as `unlisted_label_cut` does today. The design promises the user a note,
-  so pull request 3 shows both on the sheet and in the summary.
+- `title_left_out` is on no sheet and in no summary, as `unlisted_label_cut` today. The design promises the user a note,
+  so pull request 3 shows both.
 - A note "so title 1 is kept" can stand beside a plan whose titles a review or a remembered disc assigned. Pull request
   3 leaves it out there.
 - Pull request 3 writes who decided an entry of a remembered file. These cases wait for it: a `drop` that only the rules
