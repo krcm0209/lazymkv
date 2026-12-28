@@ -99,11 +99,12 @@ pub fn decide(args: &Args, token: &TokenFacts) -> Decision;
 // colors.rs
 pub struct Rgb(pub u8, pub u8, pub u8);
 pub fn contrast(a: Rgb, b: Rgb) -> f64;
-pub struct Palette { /* black, card, sign_black, text, dusk, teal, gold, pink, coral, tube_off, cream, ink, red, unlit, button, button_ink: Rgb */ }
+pub struct Palette { /* black, card, sign_black, text, dusk, teal, gold, pink, coral, tube_off, cream, ink, red, unlit, button, button_ink, button_hover, button_pressed, hover, pressed: Rgb */ }
 pub const NEON: Palette;
 pub struct Look { pub palette: Palette, pub decorated: bool }
+impl Look { pub fn on_hover(&self, usual: Rgb) -> Rgb; }       // letters and edges of a button that the mouse is on
 pub fn look(contrast_theme: Option<&SystemColors>) -> Look;   // SystemColors: Task 4; until then its own struct here
-pub fn pairs(palette: &Palette) -> Vec<Pair>;                 // Pair { name: &'static str, front: Rgb, back: Rgb, limit: f64 }
+pub fn pairs(look: &Look) -> Vec<Pair>;                       // Pair { name: &'static str, front: Rgb, back: Rgb, limit: f64 }
 // scale.rs
 pub struct Zoom(u16);                                          // 100, 110, 125, 150, 175, 200
 impl Zoom { pub fn larger(self) -> Zoom; pub fn smaller(self) -> Zoom; }
@@ -141,7 +142,7 @@ fn an_unknown_argument_is_refused() {
 
 #[test]
 fn every_pair_meets_its_limit() {
-    for pair in pairs(&NEON) {
+    for pair in pairs(&look(None)) {
         let found = contrast(pair.front, pair.back);
         assert!(found >= pair.limit, "{}: {found:.2} is below {}", pair.name, pair.limit);
     }
@@ -157,7 +158,7 @@ fn a_contrast_theme_brings_its_own_colors_and_no_decoration() {
     assert_eq!((look.palette.black, look.palette.card), (Rgb(0, 0, 0), Rgb(0, 0, 0)));
     assert_eq!((look.palette.text, look.palette.teal), (Rgb(255, 255, 255), Rgb(255, 255, 0)));
     assert_eq!(look.palette.red, look.palette.ink);
-    for pair in pairs(&look.palette) { assert!(contrast(pair.front, pair.back) >= pair.limit, "{}", pair.name); }
+    for pair in pairs(&look) { assert!(contrast(pair.front, pair.back) >= pair.limit, "{}", pair.name); }
 }
 
 /// Windows' own contrast themes, read from its folder `Resources\Ease of Access Themes`; elsewhere it prints "skipped".

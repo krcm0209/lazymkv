@@ -101,6 +101,10 @@ The colors are fixed names in one file of `app-model`. A unit test works out eve
 | Tube off | `#8A7F9C` | edges of fields and cards | 4.7 | 3 |
 | Sign cream with ink `#15101C` | `#FFF3D6` | letters on the sign | 16.9 | 4.5 |
 | Sign red on cream | `#B3122E` | the small line on the sign | 6.2 | 4.5 |
+| Button under the mouse, pressed | `#342B4F`, `#241E36` | the ground of every button but the main one, under its letters and its edge | letters 11.6, edge 3.4 | 4.5, 3 |
+| Main button under the mouse, pressed | `#FFD772`, `#E0A521` | its ground and its edge | 8.5 | 4.5 |
+
+Every control answers to the mouse: its ground changes under it and once more while it is pressed, and nothing moves, changes its size or is animated (Ruling SH-E34, from the first trial). The fields, switches, links and choices of later pages need both states as well, and in a contrast theme both are the theme's highlight with the theme's own letters for it.
 
 Fonts shipped with the app: Anton (letters on the sign), Jersey 10 (digits), Barlow (everything one reads). All are under the SIL Open Font License. Their licence texts go into `licenses\`. The fonts are three downloads that the owner is asked for by name when the first pull request starts.
 

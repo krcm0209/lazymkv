@@ -11,8 +11,11 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use gpui_kit::base::Root;
 use gpui_kit::base::test_support::{TextSnapshot, texts};
 use gpui_kit::private::serde_json::{self, Value};
-use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AppContext as _, Hsla, Role, TestAppContext, VisualTestContext, px, rgb, size};
+use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{
+    AppContext as _, Background, Bounds, ElementId, Hsla, MouseButton, Pixels, Point, Role, TestAppContext,
+    VisualTestContext, point, px, rgb, size,
+};
 use lazymkv_app_model::colors::{Look, Rgb, look};
 use lazymkv_app_model::words;
 #[cfg(feature = "demo")]
@@ -203,6 +206,115 @@ fn the_focus_ring_has_its_own_color_and_moves_nothing(cx: &mut TestAppContext) {
         assert_eq!(width, 3.0);
     }
     assert_eq!(places(&mut cx), before);
+}
+
+/// Made-up grounds of a button under the mouse and of a pressed one, which nothing else on the page has.
+const HOVER: Rgb = Rgb(1, 2, 3);
+const PRESSED: Rgb = Rgb(4, 5, 6);
+
+/// This look with the made-up grounds.
+fn with_marked_grounds(mut look: Look) -> Look {
+    (look.palette.hover, look.palette.pressed) = (HOVER, PRESSED);
+    look
+}
+
+/// Where this ground is: the edges of all that is filled with it, from the left and the top, then the right and the
+/// bottom.
+fn ground(cx: &mut VisualTestContext, Rgb(red, green, blue): Rgb) -> Vec<[f32; 4]> {
+    let ground = Background::from(rgb(u32::from_be_bytes([0, red, green, blue])));
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        let quads = window.painted_quads().into_iter().filter(|quad| quad.background == ground);
+        let edges = quads.map(|quad| {
+            let bounds = quad.bounds;
+            [bounds.left().0, bounds.top().0, bounds.right().0, bounds.bottom().0].map(|edge| edge / scale)
+        });
+        edges.collect()
+    })
+}
+
+/// Whether this ground is on the face of the button with this box, and nowhere else.
+fn is_on_face(cx: &mut VisualTestContext, color: Rgb, button: Bounds<Pixels>) -> bool {
+    // The face is inside the focus ring's box, which is 6 px on each side.
+    let face = [
+        f32::from(button.left()) + 6.0,
+        f32::from(button.top()) + 6.0,
+        f32::from(button.right()) - 6.0,
+        f32::from(button.bottom()) - 6.0,
+    ];
+    let found = ground(cx, color);
+    let same = |edges: &[f32; 4]| edges.iter().zip(face).all(|(edge, expected)| (edge - expected).abs() <= 1.0);
+    !found.is_empty() && found.iter().all(same)
+}
+
+/// Moves the mouse there, with no button down.
+fn move_mouse(cx: &mut VisualTestContext, position: Point<Pixels>) {
+    cx.update(|window, cx| window.pointer_move(position, None, cx));
+}
+
+/// The outermost corner of a button's box, where the focus ring would be: 6 px from the face in both directions.
+fn corner(button: Bounds<Pixels>) -> Point<Pixels> {
+    button.origin + point(px(1.0), px(1.0))
+}
+
+/// A press of the mouse on "Status" shows the page that is there already, so nothing but the button can change.
+#[gpui_kit::test]
+fn a_button_answers_to_the_mouse_on_all_of_its_box(cx: &mut TestAppContext) {
+    start(cx);
+    // High enough that no button is below its edge.
+    let mut cx = open(cx, 1280.0, 2000.0, 100, with_marked_grounds(look(None)));
+    let places = |cx: &mut VisualTestContext| controls(cx).iter().map(ElementSnapshot::bounds).collect::<Vec<_>>();
+    let before = places(&mut cx);
+    let (none, away) = (Vec::<[f32; 4]>::new(), point(px(1.0), px(1.0)));
+    assert_eq!((ground(&mut cx, HOVER), ground(&mut cx, PRESSED)), (none.clone(), none.clone()));
+    for &button in &before {
+        move_mouse(&mut cx, corner(button));
+        assert!(is_on_face(&mut cx, HOVER, button), "{button:?}: {:?}", ground(&mut cx, HOVER));
+        assert_eq!(ground(&mut cx, PRESSED), none);
+        assert_eq!(places(&mut cx), before);
+    }
+    let status = before[0];
+    move_mouse(&mut cx, corner(status));
+    cx.update(|window, cx| window.pointer_down(corner(status), MouseButton::Left, cx));
+    assert!(is_on_face(&mut cx, PRESSED, status), "{status:?}: {:?}", ground(&mut cx, PRESSED));
+    assert_eq!(ground(&mut cx, HOVER), none);
+    assert_eq!(places(&mut cx), before);
+    cx.update(|window, cx| window.pointer_up(corner(status), MouseButton::Left, cx));
+    assert!(is_on_face(&mut cx, HOVER, status), "{status:?}: {:?}", ground(&mut cx, HOVER));
+    assert_eq!(ground(&mut cx, PRESSED), none);
+    move_mouse(&mut cx, away);
+    assert_eq!((ground(&mut cx, HOVER), ground(&mut cx, PRESSED)), (none.clone(), none));
+    assert_eq!(places(&mut cx), before);
+}
+
+/// On the highlight of a contrast theme only the theme's letters for it can be read, and on any other ground only the
+/// usual ones. A key takes the ground away while the mouse stays where it is.
+#[gpui_kit::test]
+fn a_buttons_letters_change_with_its_ground(cx: &mut TestAppContext) {
+    start(cx);
+    let mut cx = open(cx, 1280.0, 700.0, 100, with_marked_grounds(theme::contrast_look()));
+    // How many labels are shown in the letters for the highlight.
+    let highlighted = |cx: &mut VisualTestContext| {
+        let on_hover = ElementId::from("on-hover");
+        shown(cx).iter().filter(|text| text.path().contains(&on_hover)).count()
+    };
+    let help = controls(&mut cx)[1].bounds();
+    assert_eq!((ground(&mut cx, HOVER).is_empty(), highlighted(&mut cx)), (true, 0));
+    move_mouse(&mut cx, corner(help));
+    assert!(is_on_face(&mut cx, HOVER, help));
+    assert_eq!(highlighted(&mut cx), 1);
+    press(&mut cx, "tab");
+    assert_eq!((ground(&mut cx, HOVER).is_empty(), highlighted(&mut cx)), (true, 0));
+    move_mouse(&mut cx, help.center());
+    cx.update(|window, cx| window.pointer_down(help.center(), MouseButton::Left, cx));
+    assert!(is_on_face(&mut cx, PRESSED, help));
+    assert_eq!(highlighted(&mut cx), 1);
+    // The press lasts until the mouse button is let go, wherever that is.
+    let away = point(px(1.0), px(1.0));
+    cx.update(|window, cx| window.pointer_move(away, Some(MouseButton::Left), cx));
+    assert_eq!((ground(&mut cx, PRESSED).is_empty(), highlighted(&mut cx)), (false, 1));
+    cx.update(|window, cx| window.pointer_up(away, MouseButton::Left, cx));
+    assert_eq!((ground(&mut cx, PRESSED).is_empty(), highlighted(&mut cx)), (true, 0));
 }
 
 /// The carpet gets the room that the rest of the page leaves. Where that is little it is lower, then it is gone, and

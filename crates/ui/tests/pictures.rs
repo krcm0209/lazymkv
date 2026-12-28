@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 use lazymkv_app_model::colors::{Rgb, look};
 use lazymkv_app_model::words;
-use lazymkv_ui::parts::sign;
+use lazymkv_ui::parts::{ButtonKind, button, sign};
 use lazymkv_ui::{MainPage, Skin, register};
 
 #[path = "support/bmp.rs"]
@@ -51,6 +51,8 @@ enum Shows {
     Status,
     Help,
     UnlitSign,
+    /// Two buttons of one kind, the second one under the mouse.
+    Buttons,
     /// The trial's card, which is on the status page.
     #[cfg(feature = "demo")]
     Trial,
@@ -66,6 +68,9 @@ const SHOTS: &[Shot] = &[
     Shot("page-1120x840-contrast.bmp", (1120.0, 840.0), 100, true, Shows::Status),
     Shot("help-1120x840.bmp", (1120.0, 840.0), 100, false, Shows::Help),
     Shot("unlit-sign.bmp", (1120.0, 320.0), 100, false, Shows::UnlitSign),
+    Shot("buttons.bmp", (640.0, 200.0), 100, false, Shows::Buttons),
+    // The only sight of the letters' color on a contrast theme's highlight: GPUI's test window has none.
+    Shot("buttons-contrast.bmp", (640.0, 200.0), 100, true, Shows::Buttons),
     // They show in which fonts Windows sets the letters that the app's own do not have.
     #[cfg(feature = "demo")]
     Shot("trial-1120x840.bmp", (1120.0, 840.0), 100, false, Shows::Trial),
@@ -195,17 +200,21 @@ async fn draw(shot: &Shot, file: PathBuf, cx: &mut AsyncApp) -> gpui_kit::Result
         println!("\n{OPENED}");
         cx.new(|cx| MainPage::new(window, cx))
     };
-    let window = if shows == Shows::UnlitSign {
-        cx.update(|cx| gpui_kit::open_window(options, cx, unlit_sign)).await?.0
-    } else {
-        cx.update(|cx| gpui_kit::open_window(options, cx, page)).await?.0
+    let buttons = |_: &mut Window, cx: &mut App| {
+        println!("\n{OPENED}");
+        cx.new(|_| Buttons)
+    };
+    let window = match shows {
+        Shows::UnlitSign => cx.update(|cx| gpui_kit::open_window(options, cx, unlit_sign)).await?.0,
+        Shows::Buttons => cx.update(|cx| gpui_kit::open_window(options, cx, buttons)).await?.0,
+        _ => cx.update(|cx| gpui_kit::open_window(options, cx, page)).await?.0,
     };
     // Windows tells a new window its size and scale in messages, which come in between.
     cx.background_executor().timer(Duration::from_millis(300)).await;
     window.update(cx, |_, window, cx| -> gpui_kit::Result<()> {
         // By keyboard, so that the picture has the focus ring as well.
         let keys: &[&str] = match shows {
-            Shows::Status | Shows::UnlitSign => &[],
+            Shows::Status | Shows::UnlitSign | Shows::Buttons => &[],
             Shows::Help => &["tab", "tab", "enter"],
             // To the card's first button, which brings the title above it into view too.
             #[cfg(feature = "demo")]
@@ -216,6 +225,9 @@ async fn draw(shot: &Shot, file: PathBuf, cx: &mut AsyncApp) -> gpui_kit::Result
             window.render_frame(cx);
         }
         window.render_frame(cx);
+        if shows == Shows::Buttons {
+            window.hover(UNDER_THE_MOUSE, cx);
+        }
         let image = window.render_to_image()?;
         window.remove_window();
         // Windows makes no window larger than the screen, so a picture can be smaller than was asked for.
@@ -239,5 +251,30 @@ impl Render for UnlitSign {
             .p(rems(1.5))
             .bg(rgb(u32::from_be_bytes([0, red, green, blue])))
             .child(sign(words::SIGN_SMALL, words::SIGN_TITLE, false, &skin))
+    }
+}
+
+/// The id of the button that the mouse is on.
+const UNDER_THE_MOUSE: &str = "under-the-mouse";
+
+/// Two buttons beside each other.
+struct Buttons;
+
+impl Render for Buttons {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let skin = *cx.global::<Skin>();
+        window.set_rem_size(px(16.0 * skin.factor()));
+        let Rgb(red, green, blue) = skin.look.palette.black;
+        let second = |id, label| button(id, ButtonKind::Second, label, &skin, |_, _| ());
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(rems(2.0))
+            .font_family("Barlow")
+            .bg(rgb(u32::from_be_bytes([0, red, green, blue])))
+            .child(second("at-rest", words::PAGE_STATUS))
+            .child(second(UNDER_THE_MOUSE, words::PAGE_HELP))
     }
 }

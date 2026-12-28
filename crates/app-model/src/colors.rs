@@ -62,6 +62,14 @@ pub struct Palette {
     pub button: Rgb,
     /// The letters on the main button.
     pub button_ink: Rgb,
+    /// The main button's ground and edge under the mouse.
+    pub button_hover: Rgb,
+    /// The main button's ground and edge while it is pressed.
+    pub button_pressed: Rgb,
+    /// The ground of every other button under the mouse.
+    pub hover: Rgb,
+    /// The ground of every other button while it is pressed.
+    pub pressed: Rgb,
 }
 
 /// The app's own colors.
@@ -83,6 +91,10 @@ pub const NEON: Palette = Palette {
     unlit: Rgb(0xCF, 0xC8, 0xBC),
     button: Rgb(0xFF, 0xC5, 0x3D),
     button_ink: Rgb(0x15, 0x10, 0x1C),
+    button_hover: Rgb(0xFF, 0xD7, 0x72),
+    button_pressed: Rgb(0xE0, 0xA5, 0x21),
+    hover: Rgb(0x34, 0x2B, 0x4F),
+    pressed: Rgb(0x24, 0x1E, 0x36),
 };
 
 /// How the app looks now.
@@ -92,6 +104,15 @@ pub struct Look {
     pub palette: Palette,
     /// Whether glow, carpet and colored fills are drawn.
     pub decorated: bool,
+}
+
+impl Look {
+    /// The color of a button's letters or edge while the mouse is on the button or presses it, where `usual` is the
+    /// one for the app's own colors. In a contrast theme the ground is then the theme's highlight, on which only that
+    /// theme's own letters for it can be read.
+    pub fn on_hover(&self, usual: Rgb) -> Rgb {
+        if self.decorated { usual } else { self.palette.ink }
+    }
 }
 
 /// The app's own look, or with a contrast theme that theme's colors and no decoration.
@@ -123,6 +144,10 @@ pub fn look(contrast_theme: Option<&SystemColors>) -> Look {
         unlit: highlight,
         button: rgb(theme.button_face),
         button_ink: rgb(theme.button_text),
+        button_hover: highlight,
+        button_pressed: highlight,
+        hover: highlight,
+        pressed: highlight,
     };
     Look { palette, decorated: false }
 }
@@ -140,10 +165,11 @@ pub struct Pair {
     pub limit: f64,
 }
 
-/// Every pair the app draws: text at 4.5; the frames of pink and of a tube that is off, and the focus ring, at 3.
-/// Red is not on the unlit sign, where it reaches only 4.15 in the app's own colors: the small line of an unlit sign
-/// is ink. In a contrast theme no other text stands on teal or gold.
-pub fn pairs(palette: &Palette) -> Vec<Pair> {
+/// Every pair the app draws: text at 4.5; the frames of pink and of a tube that is off, the edges of a button that the
+/// mouse is on, and the focus ring, at 3. Red is not on the unlit sign, where it reaches only 4.15 in the app's own
+/// colors: the small line of an unlit sign is ink. In a contrast theme no other text stands on teal or gold.
+pub fn pairs(look: &Look) -> Vec<Pair> {
+    let palette = &look.palette;
     macro_rules! pair {
         ($front:ident on $back:ident, $limit:expr) => {
             Pair {
@@ -163,6 +189,12 @@ pub fn pairs(palette: &Palette) -> Vec<Pair> {
             ]
         };
     }
+    macro_rules! on_button {
+        ($front:ident on $hover:ident and $pressed:ident, $limit:expr) => {
+            [pair!($front on $hover, $limit), pair!($front on $pressed, $limit)]
+                .map(|pair| Pair { front: look.on_hover(pair.front), ..pair })
+        };
+    }
     let mut pairs = [
         on_grounds!(text, 4.5),
         on_grounds!(dusk, 4.5),
@@ -180,6 +212,14 @@ pub fn pairs(palette: &Palette) -> Vec<Pair> {
         pair!(button_ink on button, 4.5),
         pair!(red on cream, 4.5),
     ]);
+    let on_buttons = [
+        on_button!(button_ink on button_hover and button_pressed, 4.5),
+        on_button!(text on hover and pressed, 4.5),
+        on_button!(teal on hover and pressed, 3.0),
+        on_button!(tube_off on hover and pressed, 3.0),
+        on_button!(pink on hover and pressed, 3.0),
+    ];
+    pairs.extend(on_buttons.into_iter().flatten());
     pairs
 }
 
@@ -190,8 +230,8 @@ mod tests {
 
     use super::*;
 
-    fn assert_readable(palette: &Palette, theme: &str) {
-        for pair in pairs(palette) {
+    fn assert_readable(look: &Look, theme: &str) {
+        for pair in pairs(look) {
             let found = contrast(pair.front, pair.back);
             assert!(found >= pair.limit, "{theme}: {}: {found:.2} is below {}", pair.name, pair.limit);
         }
@@ -199,16 +239,28 @@ mod tests {
 
     #[test]
     fn every_pair_meets_its_limit() {
-        assert_readable(&NEON, "neon");
+        assert_readable(&look(None), "neon");
         assert!((contrast(NEON.text, NEON.card) - 15.91).abs() < 0.01);
         assert!((contrast(NEON.pink, NEON.card) - 5.95).abs() < 0.01);
     }
 
     #[test]
+    fn a_button_has_another_ground_under_the_mouse_and_a_third_one_pressed() {
+        assert_eq!((NEON.hover, NEON.pressed), (Rgb(0x34, 0x2B, 0x4F), Rgb(0x24, 0x1E, 0x36)));
+        assert_eq!((NEON.button_hover, NEON.button_pressed), (Rgb(0xFF, 0xD7, 0x72), Rgb(0xE0, 0xA5, 0x21)));
+        // The two that are nearest to their limits: the edge of a quiet button, and the current page's underline.
+        assert!((contrast(NEON.tube_off, NEON.hover) - 3.49).abs() < 0.01);
+        assert!((contrast(NEON.pink, NEON.hover) - 4.35).abs() < 0.01);
+        assert_eq!(look(None).on_hover(NEON.teal), NEON.teal);
+    }
+
+    #[test]
     fn no_pair_is_lost() {
-        // Seven text and edge colors and the ring on three grounds, and four pairs on the sign and the button.
-        assert_eq!(pairs(&NEON).len(), 28);
-        let rings: Vec<_> = pairs(&NEON).into_iter().filter(|pair| pair.front == NEON.ring).collect();
+        // Seven text and edge colors and the ring on three grounds, four pairs on the sign and the button at rest, and
+        // the letters of both kinds of buttons and three edges on the two grounds of a button that the mouse is on.
+        let pairs = pairs(&look(None));
+        assert_eq!(pairs.len(), 38);
+        let rings: Vec<_> = pairs.into_iter().filter(|pair| pair.front == NEON.ring).collect();
         let ring_pairs: Vec<_> = rings.iter().filter(|pair| pair.name.starts_with("ring on ")).collect();
         assert_eq!(ring_pairs.iter().map(|pair| pair.back).collect::<Vec<_>>(), [
             NEON.black,
@@ -251,8 +303,14 @@ mod tests {
             unlit: grey(4),
             button: grey(7),
             button_ink: grey(8),
+            button_hover: grey(4),
+            button_pressed: grey(4),
+            hover: grey(4),
+            pressed: grey(4),
         };
-        assert_eq!(look(Some(&theme)), Look { palette: expected, decorated: false });
+        let look = look(Some(&theme));
+        assert_eq!(look, Look { palette: expected, decorated: false });
+        assert_eq!(look.on_hover(look.palette.teal), grey(5));
     }
 
     #[test]
@@ -278,7 +336,7 @@ mod tests {
         assert_eq!((look.palette.black, look.palette.card), (Rgb(0, 0, 0), Rgb(0, 0, 0)));
         assert_eq!((look.palette.text, look.palette.teal), (Rgb(255, 255, 255), Rgb(255, 255, 0)));
         assert_eq!(look.palette.red, look.palette.ink);
-        assert_readable(&look.palette, "dark");
+        assert_readable(&look, "dark");
     }
 
     /// The text of a `.theme` file, which is UTF-16 with a byte order mark or ANSI; the lines read here are ASCII.
@@ -362,7 +420,7 @@ mod tests {
             }
             let theme = path.file_name().unwrap().to_string_lossy().into_owned();
             let colors = theme_colors(&theme_text(&std::fs::read(&path).unwrap()), &theme);
-            assert_readable(&look(Some(&colors)).palette, &theme);
+            assert_readable(&look(Some(&colors)), &theme);
             checked += 1;
         }
         assert!(checked > 0, "no theme was checked in {}", folder.display());
