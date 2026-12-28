@@ -48,6 +48,7 @@ pub const COMMANDS: &[(&str, Command, &str)] = &[
     ("sheet", cmd::sheet::run as Command, "<job folder> [--text DIR (one title's reading: a job with one title)] [--held] [--all]"),
     ("episode-order", cmd::episode_order::run as Command, "<dir>"),
     ("guards", cmd::guards::run as Command, cmd::guards::SYNOPSIS),
+    ("play-count", cmd::play_count::run as Command, "--maps DIR [--maps DIR ...] --scans DIR [--scans DIR ...]"),
     #[cfg(feature = "ocr-trial")]
     ("ocr-trial", cmd::ocr_trial::run as Command, cmd::ocr_trial::SYNOPSIS),
 ];

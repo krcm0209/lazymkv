@@ -34,5 +34,7 @@ pub mod sheet;
 pub mod episode_order;
 /// The counts of phase 4b's guards against a wrong filing over TheDiscDB's data (design 16.1, PU-1 and PU-2).
 pub mod guards;
+/// The count of what the disc's own Play button would decide (PU-17's first step).
+pub mod play_count;
 #[cfg(feature = "ocr-trial")]
 pub mod ocr_trial;

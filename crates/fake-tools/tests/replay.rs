@@ -6,6 +6,8 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -176,6 +178,77 @@ fn the_same_arguments_get_the_next_response_by_a_counter_in_the_scenario_folder(
     assert_eq!(codes, [Some(1), Some(0), Some(0)]);
     let calls: serde_json::Value = serde_json::from_slice(&fs::read(dir.0.join("mkvmerge.calls.json")).unwrap()).unwrap();
     assert_eq!(calls, serde_json::json!({"0": 3}));
+}
+
+const IDENTIFY: &str = r#"{"responses":[{"args_contain":["-J"]}]}"#;
+
+/// A stand-in killed after it made the counter file and before it wrote it has counted no run, so the next run must
+/// count from there. It ended with exit code 2 and no output, which a job reports as a failed run of the tool.
+#[test]
+fn a_counter_left_empty_by_a_killed_run_counts_as_no_run() {
+    let dir = Scratch::new("fake-count-empty");
+    let tool = stand_in(&dir.0, "mkvmerge");
+    dir.write("mkvmerge.json", IDENTIFY);
+    dir.write("mkvmerge.calls.json", "");
+
+    let ident = run_in(&tool, None, &["-J", "title_t00.mkv"]);
+
+    assert_eq!((ident.status.code(), String::from_utf8_lossy(&ident.stderr).as_ref()), (Some(0), ""));
+    assert_eq!(fs::read_to_string(dir.0.join("mkvmerge.calls.json")).unwrap(), r#"{"0":1}"#);
+}
+
+/// A run never leaves the counter without its earlier counts, not even for a moment, so a run killed at any point
+/// leaves a counter the next run can read. The reader stands for the kill: what one read call finds, a kill can leave
+/// (`fs::read` makes two, and can join the counts of two runs).
+#[test]
+fn the_counter_is_whole_at_every_moment_of_a_later_run() {
+    let dir = Scratch::new("fake-count-whole");
+    let tool = stand_in(&dir.0, "mkvmerge");
+    dir.write("mkvmerge.json", IDENTIFY);
+    let calls = dir.0.join("mkvmerge.calls.json");
+    let identify = || assert_eq!(run_in(&tool, None, &["-J", "title_t00.mkv"]).status.code(), Some(0));
+    identify();
+    let done = AtomicBool::new(false);
+
+    let broken = thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let mut broken = Vec::new();
+            while !done.load(Ordering::SeqCst) {
+                let mut bytes = [0; 64];
+                let found = fs::File::open(&calls).unwrap().read(&mut bytes).unwrap();
+                if serde_json::from_slice::<serde_json::Value>(&bytes[..found]).is_err() {
+                    broken.push(String::from_utf8_lossy(&bytes[..found]).into_owned());
+                }
+            }
+            broken
+        });
+        (0..60).for_each(|_| identify());
+        done.store(true, Ordering::SeqCst);
+        reader.join().unwrap()
+    });
+
+    assert_eq!(broken, Vec::<String>::new());
+    assert_eq!(fs::read_to_string(&calls).unwrap(), r#"{"0":61}"#);
+}
+
+/// Two runs of one tool at the same time are both counted, so neither writes an older, shorter count over a newer one.
+#[test]
+fn runs_at_the_same_time_are_all_counted() {
+    let dir = Scratch::new("fake-count-overlap");
+    let tool = stand_in(&dir.0, "mkvmerge");
+    dir.write("mkvmerge.json", IDENTIFY);
+
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..15 {
+                    assert_eq!(run_in(&tool, None, &["-J", "title_t00.mkv"]).status.code(), Some(0));
+                }
+            });
+        }
+    });
+
+    assert_eq!(fs::read_to_string(dir.0.join("mkvmerge.calls.json")).unwrap(), r#"{"0":60}"#);
 }
 
 #[test]

@@ -12,7 +12,7 @@ use lazymkv_core::review_doc::{HeldAs, ReviewDoc};
 use lazymkv_core::testsupport::{Scratch, ScratchExt};
 use lazymkv_ctl::{run, Env};
 use lazymkv_dev::evidence::Ctx;
-use lazymkv_engine::testkit::Harness;
+use lazymkv_engine::testkit::{patient_limits, Harness};
 use lazymkv_tools::Limits;
 use serde_json::{json, Value};
 use std::fs;
@@ -546,13 +546,9 @@ fn struggling_lines(out: &str, id: &str) -> Vec<Value> {
 fn status_and_watch_show_struggling_over_the_test_pipe() {
     let harness = engine_over(&["movie-direct", "movie-direct-hang"]);
     harness.set_limits(Limits {
-        header: Duration::from_secs(10),
-        scan: Duration::from_secs(10),
         exit_wait: Duration::from_secs(600),
-        after_kill: Duration::from_millis(50),
         stall: Duration::from_millis(100),
-        no_line: Duration::from_secs(10),
-        read_error_rate: 20,
+        ..patient_limits()
     });
     harness.restart();
     let out = SharedOut::default();

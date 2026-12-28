@@ -356,8 +356,8 @@ The owner accepted T45-E1 to T45-E16 as recorded on 2026-12-25, and T45-E17 to T
 
 - **T45-E1.** The comparison of a changed mapped job sends what `lazymkvctl review` sends: every title as it stands,
   one changed. Why: the sheet is the only client. If wrong: one test's payload.
-- **T45-E2.** The fault F1 is not fixed here. Why: no path of the acceptance reaches it. If wrong: a later client
-  meets a job that ends `Failed` after an accepted answer.
+- **T45-E2.** The fault F1 is not fixed here (it is fixed since 2026-12-27). Why: no path of the acceptance reaches it.
+  If wrong: a later client meets a job that ends `Failed` after an accepted answer.
 - **T45-E3.** A title whose answered episode equals the plan's keeps the plan's episode name (F2). Why: the change of
   one episode should move one file. If wrong: one small commit to take out. Narrowed after the owner's answer to the
   same show only (T45-E19).
@@ -411,9 +411,9 @@ The owner accepted T45-E1 to T45-E16 as recorded on 2026-12-25, and T45-E17 to T
 
 ## Findings, with the owner's rulings
 
-Four of these are faults of lazymkv that are fixed in this pull request (F2, F4, F11, F12). One is a fault left open
-(F1). One was read in the code and not tested in this pull request; a test then showed it, and it is fixed (F16). The
-others are observations.
+Four of these are faults of lazymkv that are fixed in this pull request (F2, F4, F11, F12). One is a fault that this
+pull request left open (F1); it is fixed since 2026-12-27. One was read in the code and not tested in this pull request;
+a test then showed it, and it is fixed (F16). The others are observations.
 
 The owner ruled on F1 to F15 on 2026-12-25, in four answers: "Accept all four (Recommended)" for the four fixes,
 "All six (Recommended)" for six later changes (F1, F6, F8, F9, F14 and F15), and "Leave all five (Recommended)" for
@@ -427,6 +427,16 @@ on 2026-12-27. Nothing of the later work is built in this pull request.
   have the engine refuse or complete such a request before another client exists, or leave it. Recommended: fix it
   before phase 5's app sends its first answer. The owner's ruling (2026-12-25, "All six (Recommended)"): later work, to
   be done before phase 5's app sends its first answer.
+
+  Fixed on 2026-12-27, with its tests first: the engine completes such a request. The cause was one missing step. An
+  approval and a `refinalise` pass the same check, which accepts a show's answers that leave out a title whose line
+  stands (T43-R11, T43-E55), and an approval then names every such title as it stands before it saves. A `refinalise`
+  saved the answers as they were sent. It now goes through the approval's own function (`named_answers`). Why complete
+  and not refuse: the check already says that these answers are enough, a title whose numbers a database gave needs no
+  word from the owner, and one request then means the same before and after filing. What cannot be completed is refused
+  as before, and nothing is saved: a show's title whose line is a suggestion or empty (sentence 20), and a film's sheet
+  with a title left out (T34-R8, sentence 14). The requests that carry title answers are `approve` at the gate,
+  `approve` after a copy (a title left out is not wanted, T44-R19) and `refinalise`; a test pins each.
 - **F2. A change after filing renamed files the owner had not changed (T45-E3, T45-E6; fixed, `dfbc7841`).** Seen on
   stand-ins: on a mapped job, changing one episode's number made every other file lose the name TheDiscDB gave it. A
   two-episode file lost its name, and a one-episode file took TMDb's. Why it matters: a small correction renamed good
@@ -458,6 +468,20 @@ on 2026-12-27. Nothing of the later work is built in this pull request.
   as built (spec 8.9), and was seen on a real disc for the first time. Why it matters: the name is hard to read in a
   folder. The choice: leave it, or put a separator such as ` & ` in the slash's place. Recommended: a separator, as a
   small later change. The owner's ruling (2026-12-25, "All six (Recommended)"): a separator, as later work.
+
+  Built on 2026-12-27, with its tests first: ` & ` takes the slash's place, so the file ends
+  `S03E12-E13 - <first name> & <second name>.mkv` (spec 8.9). In TheDiscDB's public data (commit `b54d1922`), 192 episode titles have a range of
+  episode numbers, and 59 of them have a slash: in 58 it stands between names, with spaces around it or without, and in
+  one it is inside a word pair. The rule reads all 59 rightly. Of the other 13459 episode titles 16 have a slash, half
+  of them inside the episode's own name, so a file of one episode is named as before. The limits:
+  - The rule reads the slashes, not the names. When no slash has spaces around it and their number does not give one
+    name to each episode, the name keeps the old form (`One/Two` for three episodes), and so does a slash without spaces
+    before a lower-case letter. Two episodes that share one name with such a slash before a capital letter get ` & ` in
+    it.
+  - A file already filed keeps its name. Only a change sent to its job files it again, under the new name. A second rip
+    of that disc finds no file at the new path, so it is filed beside the old file with no question.
+  - A job decided by an older build and still held shows the old name on its sheet until its next decision, and is filed
+    under the new one. `compare-job` over an older recording with such a title reports the two paths as a difference.
 - **F7. A length that does not fit is only a mark (observation c).** The sheet marks the title of episodes 12 and 13 and
   the title of episode 18 as longer than TMDb's minutes. Both are right, and no reason was raised. Why it matters: it
   shows that the mark can be wrong about a right title, so it should not hold a job. The choice: leave it a mark, or
@@ -516,7 +540,12 @@ on 2026-12-27. Nothing of the later work is built in this pull request.
   write over the title's `rip.txt`, so of the three stopped runs of 2026-12-24 only the third's output is kept. Why it
   matters: it is evidence for a fault like F12. Here one run was enough to find the cause. The choice: leave it, or keep
   each run's output under its own name. Recommended: a small later change, not tied to a phase. The owner's ruling
-  (2026-12-25, "All six (Recommended)"): later work, not tied to a phase.
+  (2026-12-25, "All six (Recommended)"): later work, not tied to a phase. **Done 2026-12-27:** before the guard's next
+  run, the stopped run's `rip.txt` and the files beside it are renamed to `rip-stopped-1.txt`, then `rip-stopped-2.txt`,
+  and `job.log` says so. `rip.txt` is always the last run's, so everything that reads it is unchanged; after three
+  stopped runs it is the third's. The guard of an extraction from the disc's copy had the same fault with `extract.txt`,
+  and it is fixed the same way (`extract-stopped-1.txt`). An output that cannot be renamed is written over as before,
+  with a line in `job.log`; the title goes on.
 - **F15. A format phrase in the disc's name made the TMDb search find nothing (T45-E15).** The disc's own name on
   `jard-02` is the film's name followed by a hyphen and a two-word format phrase with a trademark sign. Spec 8.1's
   cleaning removes only the format tags on its list, and this phrase is not on it, so TMDb was asked for the whole and
@@ -636,19 +665,20 @@ commit"), kept two levels above any job folder. It is not pushed without the own
 
 ## What is left for later
 
-Since 2026-12-27 the main design gives these a place (its section 16): F1 (PU-9) and the real libraries (PU-7) in phase
-5a, F8 in the review screen of phase 5b, F9 and F15 in phase 6 (PU-13, PU-14). F16 has its own fix,
-[krcm0209/lazymkv#85](https://github.com/krcm0209/lazymkv/pull/85). F6 and F14 stay without a phase.
+Since 2026-12-27 the main design gives these a place (its section 16): the real libraries (PU-7) in phase 5a, F8 in the
+review screen of phase 5b, F9 and F15 in phase 6 (PU-13, PU-14). F16 has its own fix,
+[krcm0209/lazymkv#85](https://github.com/krcm0209/lazymkv/pull/85). F1 (PU-9) is fixed, and F6 and F14 are built, since
+2026-12-27.
 
 - **The real libraries** (design Y4-2), with LIB-7's question about folder names. Phase 4 files into the test library.
-- **Phase 5:** the desktop app and start at sign-in, with the app's review screen over the same document. F1 is best
-  fixed before it.
-- **Before phase 5's app sends its first answer:** the engine refuses or completes a change that names only some of
-  a job's titles (F1). **In that app:** each answer word says what it does (F8).
-- **Not tied to a phase,** each a small change with its test first: a separator in a two-episode file's name (F6); a
-  change after filing files only the titles whose result differs (F9); each stopped run of the index guard keeps its
-  output (F14). Also the design's "no phase yet" items (part 18). F15 was on this list and is done
-  (`docs/phase6/untidy-disc-names.md`). F16 was too: a test showed the fault, and it is fixed.
+- **Phase 5:** the desktop app and start at sign-in, with the app's review screen over the same document. **In that
+  app:** each answer word says what it does (F8).
+- **Not tied to a phase,** a small change with its test first: a change after filing files only the titles whose result
+  differs (F9). Also the design's "no phase yet" items (part 18).
+- **Done since,** each with its test first. F1, which was to be done before phase 5's app sends its first answer: the
+  engine completes a change that names only some of a show's titles. F6: ` & ` stands between the two names. F14: each
+  stopped run of the index guard keeps its output. F15: `docs/phase6/untidy-disc-names.md`. F16: a test showed the
+  fault, and it is fixed.
 
 ## Tests
 
