@@ -169,7 +169,17 @@ As built. None of them is the owner's beyond the seven answers above.
   they find goes to the owner, and nothing of the launcher or the runner was changed for it. Cost: one of them can leave
   a folder on the Windows machine that only an administrator can remove.
 
-## Rulings made while building (MR4-E1 to MR4-E9), not yet ruled on by the owner
+## Rulings made while building (MR4-E1 to MR4-E9), accepted by the owner
+
+The owner accepted them on 2026-12-28 ("Accept all"), after they had been listed in plain words with their costs. The
+question also named four small gaps that are left in:
+
+- `gate.sh publish` takes the three digests from the workflow's variables when they are set there, so a wrong edit of the
+  workflow could give it a wrong one. The workflow is the repository's own and sets none.
+- The menu runtime's notice does not give the address of lazymkv's repository (see "The final package").
+- An impossible day in a `verified` record's `date` is not refused.
+- `packaging/menu-launch/inputs-digest.sh` does not see a dependency swapped by a dotted key at the top of `Cargo.toml`,
+  such as `patch.crates-io.<name> = …`. It refuses the two sections (MR4-E9).
 
 - **MR4-E1 (a pinned download is tried again on any error).** Why: FreeType's address may send a request on to a mirror
   that lacks the file. The hash is still checked. Cost: a few more tries at an address that is really gone.
@@ -406,7 +416,7 @@ FFmpeg and the models only; "The release's runtime" in `step-5-engine-step.md`; 
 
 ## Open with the owner
 
-- The rulings MR4-R1 to MR4-R15, beyond the seven answers, and MR4-E1 to MR4-E9.
+- The plan's rulings MR4-R1 to MR4-R15, beyond the seven answers.
 - libdvdcss inside `mkvmerge.exe` (answer 4): whether to ask a lawyer before release 0.1.
 - Whether the launcher is changed for the first try's answer, at the price of a moved digest, or stays as it is behind
   step 3's rule. Nothing was changed for it here.
