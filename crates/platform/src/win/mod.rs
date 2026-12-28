@@ -89,7 +89,7 @@ pub fn fail_critical_errors() {
 /// program that may do so itself, such as the one that has the front or one that it started. So this is called right
 /// before another program is to show a window that the user asked for here. A refusal is no error: the other program's
 /// button in the taskbar then blinks.
-/// Def: the desktop app's shell, task 10. Use: `signal_app` and the start that hands over to the task.
+/// Def: the desktop app's shell, task 10. Use: `signal_app`, `open_link`, and the start that hands over to the task.
 pub fn pass_front_on() {
     // SAFETY: the call takes a number, here the one that stands for every process.
     unsafe { AllowSetForegroundWindow(ASFW_ANY) };
