@@ -235,6 +235,91 @@ mod windows {
     }
 
     #[test]
+    fn make_gives_its_files_a_list_the_user_can_read_under() {
+        let s = Scratch::new("make");
+        for kind in ["packages", "object", "nolist"] {
+            assert_eq!(probe(&["make", &s.text(kind), kind]), (0, "PROBE make ok 0\n".into()), "{kind}");
+            assert_eq!(std::fs::read(s.at(kind)).unwrap(), b"made-up\n", "{kind}");
+            // The file must be new: one that is there is the making's own error, never a refusal.
+            assert_eq!(probe(&["make", &s.text(kind), kind]), (4, "PROBE make error 80 q=make\n".into()), "{kind}");
+        }
+        assert_eq!(probe(&["make", &s.text(r"none\d"), "deny"]), (4, "PROBE make error 3 q=make\n".into()));
+    }
+
+    #[test]
+    fn ownimage_copies_an_image_and_loads_it() {
+        let s = Scratch::new("ownimage");
+        assert_eq!(probe(&["ownimage", PROBE, &s.text("own.dll")]), (0, "PROBE ownimage ok 0\n".into()));
+        assert_eq!(std::fs::read(s.at("own.dll")).unwrap(), std::fs::read(PROBE).unwrap());
+        let again = probe(&["ownimage", PROBE, &s.text("own.dll")]);
+        assert_eq!(again, (4, "PROBE ownimage error 80 q=make\n".into()));
+        let none = probe(&["ownimage", &s.text("none"), &s.text("x.dll")]);
+        assert_eq!(none, (4, "PROBE ownimage error 2 q=read\n".into()));
+        assert!(!s.at("x.dll").exists());
+    }
+
+    #[test]
+    fn clear_removes_an_ordinary_folder_and_says_what_it_did_with_a_made_one() {
+        let s = Scratch::new("clear");
+        std::fs::create_dir(s.at("own")).unwrap();
+        std::fs::write(s.at(r"own\f.txt"), b"x").unwrap();
+        let clear = |name: &str| probe_in(Some(&s.0), &["clear", &s.text(name)]);
+        assert_eq!(clear("own"), (0, "PROBE clear ok 0 x=plain\n".into()));
+        assert!(!s.at("own").exists());
+        // Which way removes a folder with a list of its own is the table's to show (`own.*`): here the answer only has
+        // to be true. A folder may stay behind in the temporary folder if none does.
+        for kind in ["deny", "ownerless"] {
+            assert_eq!(probe(&["make", &s.text(kind), kind]), (0, "PROBE make ok 0\n".into()), "{kind}");
+            let (rc, line) = clear(kind);
+            assert!(line.starts_with("PROBE clear ") && line.lines().count() == 1, "{kind}: {line}");
+            let way = matches!(field(&line, "x"), Some("plain" | "list" | "named" | "raised"));
+            assert_eq!((rc == 0, way), (!s.at(kind).exists(), rc == 0), "{kind}: {line}");
+        }
+    }
+
+    #[test]
+    fn clear_touches_nothing_but_a_folder_of_its_own_below_the_working_folder() {
+        let s = Scratch::new("clear-other");
+        for dir in ["work", r"work\full", r"work\target", "beside"] {
+            std::fs::create_dir(s.at(dir)).unwrap();
+        }
+        let files =
+            [r"work\full\f.txt", r"work\full\more.txt", r"work\target\f.txt", r"beside\f.txt", r"work\file"];
+        for file in files {
+            std::fs::write(s.at(file), b"x").unwrap();
+        }
+        let link = Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J", "link", "target"])
+            .current_dir(s.at("work"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(link.status.success(), "the test's junction could not be made");
+        std::fs::create_dir(s.at(r"work\target\in")).unwrap();
+        let work = s.at("work");
+        let clear = |path: &str| probe_in(Some(&work), &["clear", path]);
+        let error = |rest: &str| (4, format!("PROBE clear error {rest}\n"));
+        // beside the working folder, the folder itself, a path that climbs out, and one that is not spelled whole
+        let climbs = s.text(r"work\..\beside");
+        for path in [s.text("beside"), s.text("work"), climbs, "full".into(), s.text(r"work\full\")] {
+            assert_eq!(clear(&path), error("161 q=outside"), "{path}");
+        }
+        assert_eq!(clear(&s.text(r"work\link")), error("161 q=link"));
+        assert_eq!(clear(&s.text(r"work\link\in")), error("161 q=link"));
+        assert_eq!(clear(&s.text(r"work\file")), error("267 q=folder"));
+        assert_eq!(clear(&s.text(r"work\full")), error("145 q=other"));
+        // nothing there: every way says so, the last one only in a raised run
+        let none = clear(&s.text(r"work\none"));
+        let ways = "2 plain=2 list=2 named=2";
+        assert!(none == error(ways) || none == error(&format!("{ways} raised=2")), "{none:?}");
+        // everything is still there
+        for file in files {
+            assert!(s.at(file).is_file(), "{file}");
+        }
+        assert!(s.at(r"work\link").exists() && s.at(r"work\target\in").is_dir());
+    }
+
+    #[test]
     fn spin_waits_its_seconds() {
         assert_eq!(probe(&["spin", "0"]), (0, "PROBE spin ok 0\n".into()));
         let started = Instant::now();

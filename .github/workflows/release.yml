@@ -4,34 +4,40 @@ name: Release
 # 11.5, P24, P28; notes D1 and calls 6 to 8, 13 and 14; Rulings T6-R6 and T6-R9 to T6-R11).
 #
 # The ffmpeg job calls ffmpeg.yml for a fresh, twice-built minimal FFmpeg and its Windows smoke run; its artifact
-# ffmpeg-windows-x64 feeds the package job. The package job follows design part 11.5's steps on windows-latest:
-# step 1 builds lazymkv-engine, lazymkv-ocr, lazymkvctl and the menu tool's two programs (lazymkv-menu and
-# lazymkv-menu-run) with --locked --release, with the OCR (optical character recognition) model cache restored as in
-# ffmpeg.yml; three bash steps then run the release gate's self-test, check that the inputs' digest computed here
-# equals the artifact's inputs-sha256.txt (T6-R6), and run step 3: the
-# artifact's two programs must have the SHA-256 (Secure Hash Algorithm 256) values the manifest records, and a build
-# that is not verified on the target machine is written as a warning. packaging/release/assemble.ps1 runs steps 2 and
-# 4 to 6 and writes the zip and the assets; packaging/release/smoke.ps1 extracts the zip into a folder only SYSTEM and
-# Administrators can write, starts the engine and requires its self-test to find mkvmerge, ffprobe and ffmpeg in
-# resources (C1, call 13). The zip, the source archives, the build settings, the model files, their attribution and
-# SHA256SUMS are uploaded as the artifact lazymkv-release-dry-run, kept 14 days (call 14).
+# ffmpeg-windows-x64 feeds the package job. The menu-runtime job calls menu-runtime.yml for a twice-built menu
+# runtime; its artifact menu-runtime-windows-x64 feeds the package job too. menu-launch.yml is not called: it calls the
+# same workflow, and one run cannot upload the same artifact name twice (MR4-R6). The package job follows design part
+# 11.5's steps on windows-latest: it first builds the menu launcher, alone, with packaging/menu-launch/build.sh
+# (MR4-R4); step 1 then builds lazymkv-engine, lazymkv-ocr, lazymkvctl and the menu tool's two programs (lazymkv-menu
+# and lazymkv-menu-run) with --locked --release, with the OCR (optical character recognition) model cache restored as
+# in ffmpeg.yml; bash steps then run the release gate's self-test, check that the inputs' digest computed here equals
+# each artifact's inputs-sha256.txt (T6-R6), and run step 3: FFmpeg's two programs and the menu runtime's three files
+# must have the SHA-256 (Secure Hash Algorithm 256) values the manifest records, and each of the three parts (the
+# FFmpeg build, the menu runtime, the launcher) that is not verified on the target machine is written as a warning.
+# packaging/release/assemble.ps1 runs steps 2 and 4 to 6 and writes the zip and the assets;
+# packaging/release/smoke.ps1 extracts the zip into a folder only SYSTEM and Administrators can write, asks the shipped
+# launcher one question (MR4-R11), starts the engine and requires its self-test to find mkvmerge, ffprobe and ffmpeg in
+# resources (C1, call 13), and the menu runtime and the launcher where the release puts them (MR4-R12). The zip, the
+# source archives, the build settings, the model files, their attribution and SHA256SUMS are uploaded as the artifact
+# lazymkv-release-dry-run, kept 14 days (call 14).
 #
 # The publish job runs only for a pushed v* tag, never for a run started by hand, even on a tag ref. It alone has
 # contents: write; GH_TOKEN is set on its last step only, and its checkout keeps no credentials. It runs gate.sh
-# publish first, which refuses unless the tag is v<workspace version>, the version is not 0.0.0 and the FFmpeg build
-# is verified (T6-R11), and only then creates a draft release, which only the owner can publish (D1). The workspace
-# version stays 0.0.0 in phase 2, so the job refuses every tag until the first real version (call 7).
+# publish first, which refuses unless the tag is v<workspace version>, the version is not 0.0.0, the FFmpeg build, the
+# menu runtime and the launcher are all verified (T6-R11, MR4-R2) and the sources of the libraries inside mkvmerge.exe
+# are listed, and only then creates a draft release, which only the owner can publish (D1). The workspace version stays
+# 0.0.0 in phase 2, so the job refuses every tag until the first real version (call 7).
 #
 # It runs on a pull request that changes packaging/, the crates, the workspace manifests and lock, the toolchain pin,
-# .cargo/, the licence or either release workflow, by hand, and for a v* tag (T6-R10, widened by the review of pull
-# request #21 (X5)): assemble.ps1 and smoke.ps1 depend on what the programs print and do, so a change in the
-# crates can break the release and would otherwise first show on a tag push.
+# .cargo/, the licence, this workflow or one of the two it calls, by hand, and for a v* tag (T6-R10, widened by the
+# review of pull request #21 (X5)): assemble.ps1 and smoke.ps1 depend on what the programs print and do, so a change
+# in the crates can break the release and would otherwise first show on a tag push.
 # No step writes an event value into a script; values reach scripts through env.
 
 on:
   pull_request:
     paths: ['packaging/**', 'crates/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/**', 'LICENSE',
-            '.github/workflows/release.yml', '.github/workflows/ffmpeg.yml']
+            '.github/workflows/release.yml', '.github/workflows/ffmpeg.yml', '.github/workflows/menu-runtime.yml']
   workflow_dispatch:
   push:
     tags: ['v*']
@@ -54,10 +60,14 @@ jobs:
     name: ffmpeg
     uses: ./.github/workflows/ffmpeg.yml
 
+  menu-runtime:
+    name: menu runtime
+    uses: ./.github/workflows/menu-runtime.yml
+
   package:
     name: package (Windows, dry run)
     runs-on: windows-latest
-    needs: ffmpeg
+    needs: [ffmpeg, menu-runtime]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -67,6 +77,23 @@ jobs:
           rustup toolchain install
           rustup show active-toolchain
           cargo --version
+
+      # The launcher's linker is the one of the runner's image. No file of the repository pins it and the launcher
+      # inputs' digest does not cover it, so the log says which image built the launcher. ImageOS and ImageVersion are
+      # the hosted runner's own variables.
+      - name: The runner's image
+        shell: bash
+        run: 'echo "The runner image: ${ImageOS:-unnamed}, version ${ImageVersion:-unnamed}"'
+
+      # MR4-R4: the shipped launcher, built first and alone, by the one script that builds it. A build together with
+      # another package unifies windows-sys's features and can change its bytes, so it has its own cargo call, before
+      # any other has filled target/. The script refuses a variable that would change the build, so no step here sets
+      # one. ROOT is the script's variable for its self-test, which names another tree: set empty, the script builds
+      # this checkout, which the gate judges. The assembly takes the launcher from this folder, which holds that one
+      # file.
+      - name: Build the menu launcher
+        shell: bash
+        run: ROOT='' bash packaging/menu-launch/build.sh "$RUNNER_TEMP/menu-launch"
 
       - name: The model cache's pins are the manifest's
         shell: pwsh
@@ -106,13 +133,21 @@ jobs:
           name: ffmpeg-windows-x64
           path: ${{ runner.temp }}/ffmpeg-windows-x64
 
+      - name: Download the menu runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: menu-runtime-windows-x64
+          path: ${{ runner.temp }}/menu-runtime-windows-x64
+
       - name: The release gate's self-test
         shell: bash
         run: bash packaging/release/gate-selftest.sh
 
-      # T6-R6: the digest of the manifest's FFmpeg inputs and build.sh, computed on Windows, must equal the one the
-      # Linux build wrote, so the gate below judges this artifact against this checkout's inputs.
-      - name: The inputs' digest is the artifact's
+      # T6-R6: the digest of each artifact's inputs, computed on Windows, must equal the one its Linux build wrote, so
+      # the gate below judges the artifact against this checkout's inputs. FFmpeg's inputs are the manifest's and
+      # build.sh, the menu runtime's the manifest's and its sources. SOURCES is the menu runtime script's own variable
+      # for its self-test: empty, it takes this checkout.
+      - name: The inputs' digests are the artifacts'
         shell: bash
         run: |
           set -euo pipefail
@@ -120,14 +155,24 @@ jobs:
           artifact="$(cygpath -u "$RUNNER_TEMP")/ffmpeg-windows-x64"
           built="$(tr -d '\r\n' < "$artifact/inputs-sha256.txt")"
           here="$(bash packaging/ffmpeg/inputs-digest.sh)"
-          echo "inputs' digest: here $here, in the artifact $built"
+          echo "FFmpeg's inputs' digest: here $here, in the artifact $built"
           if [ "$here" != "$built" ]; then
-            echo "::error::the inputs' digest here, $here, is not the artifact's inputs-sha256.txt, $built"
+            echo "::error::FFmpeg's inputs' digest here, $here, is not the artifact's inputs-sha256.txt, $built"
+            exit 1
+          fi
+          artifact="$(cygpath -u "$RUNNER_TEMP")/menu-runtime-windows-x64"
+          built="$(tr -d '\r\n' < "$artifact/inputs-sha256.txt")"
+          here="$(SOURCES='' bash packaging/menu-runtime/inputs-digest.sh)"
+          echo "the menu runtime's inputs' digest: here $here, in the artifact $built"
+          if [ "$here" != "$built" ]; then
+            echo "::error::the menu runtime's digest here, $here, is not the artifact's inputs-sha256.txt, $built"
             exit 1
           fi
 
-      # Release step 3 (design part 11.5, call 4): the programs' SHA-256 values against the manifest must pass; a build
-      # not verified on the target machine is a warning here and a refusal in the publish job.
+      # Release step 3 (design part 11.5, call 4): the downloaded files' SHA-256 values against the manifest must pass.
+      # A part not verified on the target machine is a warning here and a refusal in the publish job. gate.sh status
+      # prints one line for each part, in a fixed order, and this step holds the names, the order and the count: no
+      # part may go unread. Its output is taken into a variable first, so that a failing gate.sh fails the step.
       - name: The release gate
         shell: bash
         run: |
@@ -135,16 +180,32 @@ jobs:
           artifact="$(cygpath -u "$RUNNER_TEMP")/ffmpeg-windows-x64"
           (cd "$artifact" && sha256sum --check --strict SHA256SUMS)
           bash packaging/release/gate.sh hashes "$artifact/ffmpeg.exe" "$artifact/ffprobe.exe"
+          artifact="$(cygpath -u "$RUNNER_TEMP")/menu-runtime-windows-x64"
+          (cd "$artifact" && sha256sum --check --strict SHA256SUMS)
+          bash packaging/release/gate.sh menu-runtime-hashes "$artifact"
           status="$(bash packaging/release/gate.sh status)"
-          echo "gate.sh status: $status"
-          case "$status" in
-            verified) ;;
-            "unverified: "*)
-              echo "::warning::the FFmpeg build is not verified on the target machine: ${status#unverified: }" ;;
-            *)
-              echo "::error::gate.sh status printed '$status'"
-              exit 1 ;;
-          esac
+          echo "gate.sh status:"
+          echo "$status"
+          lines=()
+          while IFS= read -r line; do lines+=("$line"); done <<< "$status"
+          if [ "${#lines[@]}" -ne 3 ]; then
+            echo "::error::gate.sh status printed ${#lines[@]} lines, not three"
+            exit 1
+          fi
+          parts=(ffmpeg menu-runtime menu-launch)
+          words=('the FFmpeg build' 'the menu runtime' 'the menu launcher')
+          for i in 0 1 2; do
+            part="${parts[$i]}"
+            line="${lines[$i]}"
+            case "$line" in
+              "$part: verified") ;;
+              "$part: unverified: "?*)
+                echo "::warning::${words[$i]} is not verified on the target machine: ${line#"$part: unverified: "}" ;;
+              *)
+                echo "::error::gate.sh status printed '$line' where the line for $part belongs"
+                exit 1 ;;
+            esac
+          done
 
       # Release steps 2 and 4 to 6, and the zip, the model files and SHA256SUMS of step 6.
       - name: Assemble the release tree and its assets
@@ -154,6 +215,8 @@ jobs:
           $script = Join-Path $env:GITHUB_WORKSPACE 'packaging\release\assemble.ps1'
           & $script -Bin (Join-Path $env:GITHUB_WORKSPACE 'target\release') `
             -Ffmpeg (Join-Path $env:RUNNER_TEMP 'ffmpeg-windows-x64') `
+            -MenuLaunch (Join-Path $env:RUNNER_TEMP 'menu-launch') `
+            -MenuRuntime (Join-Path $env:RUNNER_TEMP 'menu-runtime-windows-x64') `
             -Out (Join-Path $env:RUNNER_TEMP 'release-dry-run')
 
       # C1 and call 13: the zip's tree in a folder only SYSTEM and Administrators can write.

@@ -45,8 +45,9 @@ Read these ten points first. Each is true of the code as built.
 4. **What it needs to start.**
    - **A menu runtime**: the programs that play a disc's menu, and a runtime file that lists them (described in
      `docs/menu-agent/menu-command.md`, "The runtime file"). lazymkv looks for `menu-runtime\runtime.json` beside the
-     engine's `bin` folder. An installed tree that carries one there needs no setting. No release carries one yet, so
-     until then you name your own runtime file in `tool_paths.menu_runtime`; a file named there is always used in
+     engine's `bin` folder. An installed tree that carries one there needs no setting. The release package that CI
+     builds carries one since 2026-12-28, but no release has been published and no package has made a map yet, so until
+     then you name your own runtime file in `tool_paths.menu_runtime`; a file named there is always used in
      place of the one beside the engine. Without either no map is made.
    - **For a runtime file of the second form**, also lazymkv's launcher `lazymkv-menu-launch` beside the engine, and a
      Java 8 (point 9). When you name such a file yourself, its folder also needs one access entry, which you set by
@@ -107,7 +108,7 @@ second column.
 | `menu map: not made: no menu runtime was found` | `tool_paths.menu_runtime` is empty, and no `menu-runtime\runtime.json` stands beside the engine's `bin` folder | Name your runtime file in `tool_paths.menu_runtime`, or install a tree that carries a runtime |
 | `menu map: not made: the menu runtime beside the engine can be changed without administrator rights` | An ordinary user can write the `menu-runtime` folder beside the engine or something in it, or there is a link in it, or it cannot be read. A runtime that you name yourself is not held to this | Make the folder and all in it writable only by administrators, with no link in it |
 | `menu map: not made: the menu runtime file cannot be read: <sentence>` | The runtime file, named or beside the engine, is not there, is not of its form or holds something that is refused; the sentence says what | Mend the file; the sentences are in `docs/menu-agent/menu-command.md` ("The sentences of a file that does not read") |
-| `menu map: not made: <program> is not beside the engine`, with `lazymkv-menu-run`, `lazymkv-menu` or `lazymkv-ocr`, and with a runtime file of the second form also `lazymkv-menu-launch` | That program's file is not in the engine's folder | Put the programs of a release (or of a source build) in the engine's folder; no release holds the launcher yet, `CONTRIBUTING.md` says how to build it |
+| `menu map: not made: <program> is not beside the engine`, with `lazymkv-menu-run`, `lazymkv-menu` or `lazymkv-ocr`, and with a runtime file of the second form also `lazymkv-menu-launch` | That program's file is not in the engine's folder | Put the programs of a release (or of a source build) in the engine's folder; the release package holds all six, no release has been published yet, and `CONTRIBUTING.md` says how to build them |
 | `menu map: not made: <program> can be changed without administrator rights`, with the same names | An ordinary user can write the file or its folder, so a program started for you could be swapped | Make the engine's folder writable only by administrators (`scripts/engine-task.ps1` shows the access list) |
 | `menu map: not made: no Java 8 was found: no Java was found` | `tool_paths.java` names a file that is not there: when it is set, no other Java is looked for. Or it is not set, and neither the registry nor a `PATH` folder names a Java; one on `PATH` that an ordinary user can change is passed over | When the setting is set, correct it or empty it. Else install a 64-bit Java 8 and restart the engine, or name one in `tool_paths.java` |
 | `menu map: not made: no Java 8 was found: found Java <version>` | The Java that was looked at first is not a Java 8. When `tool_paths.java` is set, that is the Java it names, and no other is looked for | When the setting is set, name a Java 8 in it or empty it. Else install a 64-bit Java 8 and restart the engine |
