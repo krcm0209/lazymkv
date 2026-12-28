@@ -3006,6 +3006,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
             name: "English".to_string(),
             forced: false,
             hearing_impaired: false,
+            commentary: false,
             default: false,
             events: Some(900),
             closed_captions: false,

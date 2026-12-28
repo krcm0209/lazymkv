@@ -15,9 +15,10 @@ pub mod tv;
 pub use crate::lookup::Kind;
 pub use kind::{Group, KindSource};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::disc::{Disc, Title};
+use crate::keep::{own_language, Answers, Languages};
 use crate::lang::{wanted_languages, Wanted};
 use crate::lookup::discdb::{match_titles, DiscDbRecord};
 use crate::lookup::name::DiscName;
@@ -311,6 +312,17 @@ pub struct PlanInputs<'a> {
 /// episodes and a movie when they assign only features (a sentence says so when the kind changes); assigned episodes
 /// with a TMDb show identity join the season session as a mapped plan's do (8.5 "or in review"). Def: T7. Use: T15.
 pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
+    plan_with(inputs, &Answers::before_choices(inputs.settings))
+}
+
+/// `plan` with the user's answers (the what-to-keep design, parts 5.3, 9.4 and 9.6). `Answers::before_choices` gives
+/// the plan that `plan` describes. With other answers rule 2 chooses by the sound languages they name, and its second
+/// pass runs also when the film's own language, once it is known, changes those; rule 3 looks for shorter versions of
+/// the film; then, before rule 4, `movie::settle_versions` leaves only the version that the answers ask for (part 9.6),
+/// `movie::take_variants` takes the variant of each cut that they ask for, and `movie::variant_notes` names what they
+/// leave out. The checks of the running time, 8.1's and rule 4, count a version that is left out too (KP2-R7). Def:
+/// what-to-keep plan 2, T6 and T7. Use: `plan`.
+fn plan_with(inputs: &PlanInputs<'_>, answers: &Answers) -> Result<Plan, String> {
     let disc = inputs.disc;
     let settings = inputs.settings;
     if disc.titles.is_empty() {
@@ -379,7 +391,7 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
     let mut found_movie: Option<MoviePlan> = None;
     let mut label_rule_reached = false;
     if planned_kind == Kind::Movie {
-        match movie::movie_plan(disc, discdb, &matches, &groups, &english, settings) {
+        match movie::movie_plan(disc, discdb, &matches, &groups, &english, settings, answers) {
             StructureOutcome::Plan(mut found) => {
                 label_rule_reached = found.rule != TitleRule::Database;
                 hold_a_play_all_feature(&mut found, kind_source, &play_all_titles);
@@ -396,7 +408,7 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
                         "8.3 rule 3.1: group {key} is play-all shaped, but TheDiscDB states the disc is a movie (8.2), so \
                          rule 3 runs without 3.1"
                     ));
-                    found_movie = Some(movie::by_structure_as_movie(disc, &groups, settings));
+                    found_movie = Some(movie::by_structure_as_movie(disc, &groups, settings, answers));
                 } else if matches!(kind_source, KindSource::Owner | KindSource::TmdbMatch) {
                     // Z4-34: rule 3.1 applies only to a kind from structure and the name, so the owner's film, and the
                     // film of the one fitting TMDb match, stand and rule 3 runs without 3.1 as for TheDiscDB's movie.
@@ -409,7 +421,7 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
                         "8.3 rule 3.1: group {key} is play-all shaped, but {whose} is a film (phase 4 design, part \
                          10), so rule 3 runs without 3.1"
                     ));
-                    let mut found = movie::by_structure_as_movie(disc, &groups, settings);
+                    let mut found = movie::by_structure_as_movie(disc, &groups, settings, answers);
                     hold_a_play_all_feature(&mut found, kind_source, &play_all_titles);
                     found_movie = Some(found);
                     held_by_match |= kind_source == KindSource::TmdbMatch;
@@ -427,10 +439,13 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
         None
     };
 
-    // 8.1 "Runtime check": the structural pass's durations, before the TMDb match (6.1 step 5's order).
+    // 8.1 "Runtime check": the structural pass's durations, before the TMDb match (6.1 step 5's order). A shorter
+    // version that an answer leaves out counts too: TMDb's running time may be its own (KP2-R7).
     let runtime = RuntimeFacts {
         feature_seconds: found_movie.as_ref().map_or_else(Vec::new, |found| {
-            found.features.iter().filter_map(|feature| disc.titles.get(&feature.title).and_then(|title| title.seconds)).collect()
+            let planned = found.features.iter().map(|feature| feature.title);
+            let versions = planned.chain(found.left_out.iter().map(|(title, _)| *title));
+            versions.filter_map(|title| disc.titles.get(&title).and_then(|title| title.seconds)).collect()
         }),
         longest_rival_seconds: found_movie.as_ref().and_then(|found| {
             groups.iter().filter(|group| found.rivals.contains(&group.key)).map(|group| group.seconds).max()
@@ -463,15 +478,25 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
     // R4: the wanted languages, and 8.3 rule 2 again once the original language is known (Review Focus 6).
     let wanted = wanted_languages(identity.original_language.as_deref());
     if let Some(found) = found_movie.as_mut() {
-        if found.rule == TitleRule::Labels && !wanted.original_is_english {
-            if let Some(again) = movie::by_labels(disc, &wanted, &candidates.iter().copied().collect()) {
+        let candidates: BTreeSet<u32> = candidates.iter().copied().collect();
+        // Answers other than today's can name the film's own language without English, so an English film adds one too.
+        let own_adds_one = !answers.before_choices
+            && Languages::of_sound(answers, &wanted) != Languages::of_sound(answers, &english);
+        if found.rule == TitleRule::Labels && (!wanted.original_is_english || own_adds_one) {
+            if let Some(again) = movie::by_labels(disc, &wanted, &candidates, answers) {
                 sentences.push(format!(
                     "8.3 rule 2 chose each cut's variant again with the original language ({})",
-                    wanted.original.join(", ")
+                    own_language(&wanted).unwrap_or_default().join(", ")
                 ));
                 *found = again;
             }
         }
+        // The what-to-keep design, parts 9.6 and 9.4: the version of the film and the variant of each cut that the
+        // answers ask for, and what they leave out.
+        movie::settle_versions(disc, discdb, found, answers);
+        movie::take_variants(disc, found, &wanted, &candidates, answers);
+        let left_out = movie::variant_notes(disc, found, &wanted, &candidates, answers);
+        found.notes.extend(left_out);
     }
 
     // 8.3 rule 4, once TMDb's runtime is known.
@@ -1088,9 +1113,10 @@ struct Entry {
 
 /// The movie titles in feature order (database index order for rule 1, then each labelled cut it does not list (OR5); each
 /// cut's lowest title number for rule 2; group order for rule 3) with 8.4's edition names over the library facts and the
-/// planner's theatrical flag. Two or more structural rivals carry no edition name and are not theatrical: rule 3 names no
-/// cut, and such a plan is held for review, where the owner names the cuts (8.4). With `with_unpicked` (the candidate
-/// set, T34-R2) each feature is followed by its `unpicked` titles, each with the feature's role.
+/// planner's theatrical flag. Two or more structural titles, rivals or shorter versions, carry no edition name and are
+/// not theatrical: rule 3 names no cut, and such a plan is held for review, where the owner names the cuts (8.4). With
+/// `with_unpicked` (the candidate set, T34-R2) each feature is followed by its `unpicked` titles, each with the
+/// feature's role.
 fn movie_entries(found: &MoviePlan, library: &LibraryFacts, with_unpicked: bool) -> Vec<Entry> {
     let rivals = found.rule == TitleRule::Structure && found.features.len() >= 2;
     let editions =
@@ -1529,6 +1555,7 @@ mod tests {
     }
 
     use crate::fingerprint::{content_hash, hashed_files};
+    use crate::keep::{Cuts, KeepOrLeave, Language, SoundLanguages};
     use crate::lookup::name::disc_name;
     use crate::lookup::tmdb::{parse_movie, parse_search, parse_tv, TmdbSearch};
     use crate::lookup::IdentityStep;
@@ -2125,6 +2152,268 @@ mod tests {
             .evidence
             .sentences
             .contains(&"8.3 rule 2 chose each cut's variant again with the original language (spa)".to_string()));
+    }
+
+    /// Answers that are not today's: sound in these languages, and sound for blind viewers kept.
+    fn chosen(sound_languages: SoundLanguages) -> Answers {
+        Answers {
+            sound_languages,
+            sound_for_blind: KeepOrLeave::Keep,
+            before_choices: false,
+            ..Answers::before_choices(&Settings::default())
+        }
+    }
+
+    /// A TheDiscDB record that names title 1 of such a disc, and nothing else, as the film.
+    fn orphanage_database() -> DiscDbRecord {
+        serde_json::from_value(json!({
+            "media": {"title": "The Orphanage", "type": "Movie"},
+            "titles": [{"index": 0, "source_file": "00001.mpls", "segment_map": "1", "duration": "1:40:00",
+                "item": {"title": "The Orphanage", "type": "MainMovie"}}]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn under_thediscdb_the_film_s_own_language_chooses_the_variant() {
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let (search, database) = (orphanage_search(), orphanage_database());
+        let spanish = orphanage_record("es", Some(100));
+        let run_with = |disc: &Disc, answers: &Answers| {
+            let name = disc_name(None, disc.volume_label.as_deref());
+            let mut lookups = searched(name.as_ref(), &search, Some(&spanish));
+            lookups.discdb_by_fingerprint = Some(&database);
+            let plan = super::plan_with(&inputs(disc, lookups, &settings, &library), answers);
+            let plan = plan.expect("the disc has titles");
+            assert_eq!(plan.evidence.title_rule, Some(TitleRule::Database));
+            let notes = plan.notes.into_iter().filter(|noted| noted.note == Note::TitleLeftOut);
+            (plan.titles[0].title, plan.titles.len(), notes.map(|noted| noted.detail).collect::<Vec<_>>())
+        };
+        // Today's languages are English and Spanish, and title 2 has both, but today the listed title stays.
+        assert_eq!(run_with(&orphanage(), &Answers::before_choices(&settings)), (1, 1, vec![]));
+        let own = chosen(SoundLanguages::List(vec![Language::Own]));
+        assert_eq!(run_with(&orphanage(), &own), (2, 1, vec![]));
+        // One chosen language each: the listed title stays, and a note names the film's own language.
+        let tie = made_disc(
+            true,
+            "THE_ORPHANAGE",
+            &[
+                made(1, "1:40:00", "16", "00001.mpls", "1", "30000000000", "FPL_MainFeature", ENG),
+                made(2, "1:40:00", "16", "00002.mpls", "2", "31000000000", "FPL_MainFeature_SPA", &[SPA_AC3]),
+            ],
+        );
+        let two = chosen(SoundLanguages::List(vec![Language::Code("eng".to_string()), Language::Own]));
+        let lacks = "title 2, another variant of title 1, has Spanish sound that title 1 lacks";
+        assert_eq!(run_with(&tie, &two), (1, 1, vec![lacks.to_string()]));
+    }
+
+    #[test]
+    fn the_second_pass_runs_when_the_film_s_own_language_adds_one() {
+        let own = chosen(SoundLanguages::List(vec![Language::Own]));
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let search = orphanage_search();
+        let run_with = |disc: &Disc, original: &str, answers: &Answers| {
+            let name = disc_name(None, disc.volume_label.as_deref());
+            let record = orphanage_record(original, Some(100));
+            let lookups = searched(name.as_ref(), &search, Some(&record));
+            super::plan_with(&inputs(disc, lookups, &settings, &library), answers).expect("the disc has titles")
+        };
+        let titles = |plan: &Plan| plan.titles.iter().map(|title| title.title).collect::<Vec<_>>();
+        let again =
+            |code: &str| format!("8.3 rule 2 chose each cut's variant again with the original language ({code})");
+
+        let plan = run_with(&orphanage(), "es", &own);
+        assert_eq!((titles(&plan), plan.title_confidence), (vec![2], 0.90));
+        assert!(plan.evidence.sentences.contains(&again("spa")), "{:?}", plan.evidence.sentences);
+
+        // Today's answers hold English from the start, so an English film has no second pass. These learn it only with
+        // the film.
+        let disc = made_disc(
+            true,
+            "THE_ORPHANAGE",
+            &[
+                made(1, "1:40:00", "16", "00001.mpls", "1", "30000000000", "FPL_MainFeature", &[SPA_AC3]),
+                made(2, "1:40:00", "16", "00002.mpls", "2", "31000000000", "FPL_MainFeature_ENG", ENG),
+            ],
+        );
+        let plan = run_with(&disc, "en", &own);
+        assert_eq!(titles(&plan), vec![2]);
+        assert!(plan.evidence.sentences.contains(&again("eng")), "{:?}", plan.evidence.sentences);
+        let plan = run_with(&disc, "en", &Answers::before_choices(&settings));
+        assert_eq!(titles(&plan), vec![2]);
+        assert!(!plan.evidence.sentences.contains(&again("eng")), "{:?}", plan.evidence.sentences);
+    }
+
+    #[test]
+    fn the_running_time_is_checked_with_every_version() {
+        // TMDb's running time is that of the version that is left out, so the film is the right one all the same.
+        let named = made_disc(
+            true,
+            "THE_ORPHANAGE",
+            &[
+                made(1, "1:40:00", "16", "00001.mpls", "1", "30000000000", "FPL_MainFeature", ENG),
+                made(2, "2:10:00", "16", "00002.mpls", "2", "31000000000", "FPL_MainFeature_EXT", ENG),
+            ],
+        );
+        let by_clips = made_disc(
+            false,
+            "THE_ORPHANAGE",
+            &[
+                made(1, "2:10:00", "16", "00001.mpls", "1,2,3,4", "31000000000", "", ENG),
+                made(2, "1:40:00", "16", "00002.mpls", "1,2,9", "30000000000", "", ENG),
+            ],
+        );
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let search = orphanage_search();
+        let cinema = "title 2 is another version of title 1, and only the cinema version is kept";
+        let longest = "title 2 is another version of title 1, and only the longest is kept";
+        for (disc, minutes, cuts, confidence, detail) in
+            [(&named, 130, Cuts::Cinema, 0.90, cinema), (&by_clips, 100, Cuts::Longest, 0.85, longest)]
+        {
+            let name = disc_name(None, disc.volume_label.as_deref());
+            let record = orphanage_record("en", Some(minutes));
+            let run_with = |cuts: Cuts| {
+                let answers = Answers { cuts, ..chosen(SoundLanguages::Every) };
+                let lookups = searched(name.as_ref(), &search, Some(&record));
+                super::plan_with(&inputs(disc, lookups, &settings, &library), &answers).expect("the disc has titles")
+            };
+            let titles = |plan: &Plan| plan.titles.iter().map(|title| title.title).collect::<Vec<_>>();
+            let (every, one) = (run_with(Cuts::Every), run_with(cuts));
+            assert_eq!((titles(&every), titles(&one)), (vec![1, 2], vec![1]), "{cuts:?}");
+            assert_eq!((one.identity_confidence, every.identity_confidence), (0.90, 0.90), "{cuts:?}");
+            assert_eq!((one.title_confidence, one.reviews), (confidence, vec![]), "{cuts:?}");
+            let left_out = one.notes.iter().filter(|noted| noted.note == Note::TitleLeftOut);
+            let details: Vec<&str> = left_out.map(|noted| noted.detail.as_str()).collect();
+            assert_eq!(details, [detail], "{cuts:?}");
+        }
+    }
+
+    #[test]
+    fn a_version_is_settled_before_a_variant_takes_its_place() {
+        // With every version title 3 stands for the longer cut, since it has all of title 2's sound and one more track.
+        // A version that is left out is not swapped any more, so the note names title 2.
+        let described: &[&[(u32, &str)]] = &[ENG_AC3, ENG_AC3_2CH];
+        let disc = made_disc(
+            true,
+            "THE_ORPHANAGE",
+            &[
+                made(1, "1:40:00", "16", "00001.mpls", "1", "30000000000", "FPL_MainFeature", ENG),
+                made(2, "2:10:00", "16", "00002.mpls", "2", "31000000000", "FPL_MainFeature_EXT", ENG),
+                made(3, "2:10:00", "16", "00003.mpls", "2", "32000000000", "FPL_MainFeature_EXT_Narrative", described),
+            ],
+        );
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let (search, tmdb) = (orphanage_search(), orphanage_record("en", Some(100)));
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let run_with = |cuts: Cuts| {
+            let answers = Answers { cuts, ..chosen(SoundLanguages::Every) };
+            let lookups = searched(name.as_ref(), &search, Some(&tmdb));
+            let plan = super::plan_with(&inputs(&disc, lookups, &settings, &library), &answers);
+            let plan = plan.expect("the disc has titles");
+            let left_out = plan.notes.into_iter().filter(|noted| noted.note == Note::TitleLeftOut);
+            let details: Vec<String> = left_out.map(|noted| noted.detail).collect();
+            (plan.titles.iter().map(|title| title.title).collect::<Vec<_>>(), details)
+        };
+        assert_eq!(run_with(Cuts::Every), (vec![1, 3], vec![]));
+        let detail = "title 2 is another version of title 1, and only the cinema version is kept";
+        assert_eq!(run_with(Cuts::Cinema), (vec![1], vec![detail.to_string()]));
+    }
+
+    #[test]
+    fn two_main_movies_are_settled_by_what_thediscdb_calls_them() {
+        let disc = made_disc(
+            false,
+            "THE_ORPHANAGE",
+            &[
+                made(1, "1:40:00", "16", "00001.mpls", "1", "30000000000", "", ENG),
+                made(2, "1:50:00", "16", "00002.mpls", "2", "31000000000", "", ENG),
+            ],
+        );
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let (search, tmdb) = (orphanage_search(), orphanage_record("en", Some(100)));
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let answers = Answers { cuts: Cuts::Longest, ..chosen(SoundLanguages::Every) };
+        let planned = |second: &str| {
+            let database: DiscDbRecord = serde_json::from_value(json!({
+                "media": {"title": "The Orphanage", "type": "Movie"},
+                "titles": [
+                    {"index": 0, "source_file": "00001.mpls", "segment_map": "1", "duration": "1:40:00",
+                        "item": {"title": "The Orphanage", "type": "MainMovie"}},
+                    {"index": 1, "source_file": "00002.mpls", "segment_map": "2", "duration": "1:50:00",
+                        "item": {"title": second, "type": "MainMovie"}}
+                ]
+            }))
+            .unwrap();
+            let mut lookups = searched(name.as_ref(), &search, Some(&tmdb));
+            lookups.discdb_by_fingerprint = Some(&database);
+            let plan = super::plan_with(&inputs(&disc, lookups, &settings, &library), &answers);
+            let plan = plan.expect("the disc has titles");
+            assert_eq!(plan.evidence.title_rule, Some(TitleRule::Database));
+            (plan.titles.iter().map(|title| title.title).collect::<Vec<_>>(), plan.title_confidence, plan.reviews)
+        };
+        assert_eq!(planned("The Orphanage (Extended Cut)"), (vec![2], 0.98, vec![]));
+        assert_eq!(planned("Another Film"), (vec![1, 2], 0.60, vec![ReviewReason::MultipleFeatures]));
+    }
+
+    #[test]
+    fn a_plan_of_today_s_rules_has_no_new_note() {
+        // One disc for each way a variant is chosen or left out: (the segment map, the comment and the sound of each
+        // title, the film's original language, the titles of today's plan). The variants of a cut play the same clips,
+        // so that three of them are not taken for episodes.
+        type Row<'a> = (&'a str, &'a str, &'a [&'a [(u32, &'a str)]]);
+        let described: &[&[(u32, &str)]] = &[ENG_AC3, ENG_AC3_2CH];
+        let discs: [(&[Row<'_>], &str, &[u32]); 5] = [
+            (
+                &[
+                    ("1", "FPL_MainFeature", ENG),
+                    ("1", "FPL_MainFeature_JPN", &[ENG_AC3, JPN_AC3]),
+                    ("1", "FPL_MainFeature_SPA", &[ENG_AC3, SPA_AC3, FRA_AC3]),
+                ],
+                "en",
+                &[1],
+            ),
+            (&[("1", "FPL_MainFeature", ENG), ("1", "FPL_MainFeature_Narrative", described)], "en", &[1]),
+            (&[("1", "FPL_MainFeature", ENG_SPA), ("1", "FPL_MainFeature_Narrative", described)], "en", &[1]),
+            (
+                &[
+                    ("1", "FPL_MainFeature", ENG),
+                    ("2", "FPL_MainFeature_UR", ENG),
+                    ("2", "FPL_MainFeature_UR_Narrative", described),
+                ],
+                "en",
+                &[1, 2],
+            ),
+            // A tie: one wanted language each.
+            (&[("1", "FPL_MainFeature", ENG), ("1", "FPL_MainFeature_SPA", &[SPA_AC3])], "es", &[1]),
+        ];
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let search = orphanage_search();
+        let database = orphanage_database();
+        for (rows, original, expected) in discs {
+            let playlists: Vec<String> = (1..=rows.len()).map(|number| format!("{number:05}.mpls")).collect();
+            let titles: Vec<Made<'_>> = (1u32..)
+                .zip(rows.iter().zip(&playlists))
+                .map(|(number, ((segments, comment, audio), playlist))| {
+                    made(number, "1:40:00", "16", playlist, segments, "30000000000", comment, audio)
+                })
+                .collect();
+            let disc = made_disc(true, "THE_ORPHANAGE", &titles);
+            let name = disc_name(None, disc.volume_label.as_deref());
+            let record = orphanage_record(original, Some(100));
+            for listed in [None, Some(&database)] {
+                let mut lookups = searched(name.as_ref(), &search, Some(&record));
+                lookups.discdb_by_fingerprint = listed;
+                let given = inputs(&disc, lookups, &settings, &library);
+                let today = run(&given);
+                let rule = if listed.is_some() { TitleRule::Database } else { TitleRule::Labels };
+                assert_eq!(today.evidence.title_rule, Some(rule), "{rows:?}");
+                assert_eq!(today.titles.iter().map(|title| title.title).collect::<Vec<_>>(), expected, "{rows:?}");
+                assert!(today.notes.iter().all(|noted| noted.note != Note::TitleLeftOut), "{:?}", today.notes);
+                // Other answers do change each of these plans.
+                let other = super::plan_with(&given, &chosen(SoundLanguages::Every)).expect("the disc has titles");
+                assert_ne!((&other.titles, &other.notes), (&today.titles, &today.notes), "{rows:?}");
+            }
+        }
     }
 
     #[test]

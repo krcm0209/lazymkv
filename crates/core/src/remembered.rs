@@ -90,14 +90,18 @@ pub enum AudioOverride {
     Commentary,
 }
 
-/// A subtitle override (spec 11: keep with a role, or drop). Def: T6. Use: T10, T13, T14.
+/// A subtitle override (spec 11: keep with a role, drop, or mark as commentary). Def: T6. Use: T10, T13, T14.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case", tag = "action")]
 pub enum SubtitleOverride {
     /// Not kept.
     Drop,
-    /// Kept as the forced, regular or SDH (subtitles for the deaf and hard of hearing) track.
+    /// Kept in this role, whatever its language: the user's word for this disc comes before the general answers (the
+    /// what-to-keep design, part 9.1).
     Keep { role: SubtitleRole },
+    /// Marked as commentary: it says what the track is, and the general answers for languages and special subtitles
+    /// whether it is kept (the what-to-keep design, part 5.2). In the rules from before the choices it is dropped.
+    Commentary,
 }
 
 /// One remembered audio override: the stream's signature and the action, flattened into one JSON object
@@ -735,9 +739,11 @@ mod tests {
             format!(r#"{{"signature":{subtitles},"action":"keep","role":{}}}"#, json_of(&SubtitleRole::Sdh))
         );
         round_trips(&sdh);
-        let dropped = SubtitleOverrideEntry { signature: eng_pgs(0), action: SubtitleOverride::Drop };
-        assert_eq!(json_of(&dropped), format!(r#"{{"signature":{subtitles},"action":"drop"}}"#));
-        round_trips(&dropped);
+        for (action, word) in [(SubtitleOverride::Drop, "drop"), (SubtitleOverride::Commentary, "commentary")] {
+            let entry = SubtitleOverrideEntry { signature: eng_pgs(0), action };
+            assert_eq!(json_of(&entry), format!(r#"{{"signature":{subtitles},"action":"{word}"}}"#));
+            round_trips(&entry);
+        }
     }
 
     #[test]
