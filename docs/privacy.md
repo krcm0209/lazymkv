@@ -166,10 +166,10 @@ There are two forms:
   - for a TV show, which episodes of each season your other discs of that show gave, and which seasons are complete,
     without naming those discs;
   - your settings without the folders, the programs and the names in them.
-- **The small form,** `lazymkvctl report JOB --small`, does not name the disc. It holds versions, the kind of disc,
-  lazymkv's own words for what happened, rough counts, the numbers of MakeMKV's messages, the exit codes of programs
-  that failed, which settings you changed (not to what), and whether agent mode is on. The numbers of the messages
-  depend on the disc, so together they say a little about it.
+- **The small form,** `lazymkvctl report JOB --small`, does not name the disc. It holds the versions of lazymkv and
+  MakeMKV, the kind of disc, lazymkv's own words for what happened, rough counts, the numbers of MakeMKV's messages,
+  the exit codes of programs that failed, which settings you changed (not to what), and whether agent mode is on. The
+  numbers of the messages depend on the disc, so together they say a little about it.
 
 **Neither form holds** a path of your PC or your network, a key, a line of the subtitles, a date or a time of the job,
 or a title that only TMDb gave. The name of your Windows account and your PC's name are taken out as well, except in a

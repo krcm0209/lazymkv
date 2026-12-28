@@ -60,7 +60,13 @@ not ruled on them yet.
 - **Every file and field has a row.** The same tests fail when a stand-in job writes one without.
 - **Real tool output.** On the owner's Mac, two tests read the private recordings, whose files are laid out much like a
   job's. CI does not have them.
-- **Real jobs.** Not looked at yet.
+- **Real jobs, 2026-12-28.** On the mini PC the command made both forms of three jobs: a filed film, a filed TV disc and
+  a film that was held. It took 0.2 to 5.4 seconds and changed nothing in the jobs. A search of the six files found no
+  account name, PC name, folder, server, address, serial number, e-mail address or date. It says little about subtitle
+  text, since those job folders held hardly any.
+- **A replay of the three real reports.** With stand-in answers for TMDb the filed film and the TV disc replayed the
+  same. The held film differed only where the disc's menu map and the library had decided, which no report holds, and
+  the replay says so. Without a TMDb token all three differ, since TMDb's language and title are missing.
 
 ## Known limits
 
@@ -83,6 +89,8 @@ not ruled on them yet.
   another language mkvmerge's errors are not known as such and stay out.
 - What a sentence says after a path, but for its error number. A rename that failed gives only `[cut]`.
 - A disc that never got a fingerprint has no job, so it has no report.
+- The versions of mkvmerge, ffprobe and ffmpeg. The engine does not write them into a job, so the small form says
+  `null` for each. lazymkv's own version says which ones it came with.
 
 **What a replay cannot show**
 
