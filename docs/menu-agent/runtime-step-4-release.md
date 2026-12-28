@@ -23,13 +23,12 @@ Some words, as they are used here:
   while building are MR4-E1 to MR4-E9.
 - "The Windows machine" is the one the earlier proofs ran on; "the development machine" does not run Windows.
 
-**The result so far.** The package holds the launcher and the menu runtime, with their licence files and their sources.
-One package was built by CI and looked at in part: `mkvmerge.exe` and the licence notices were not checked (see "The
-first package, and the runs of its commit"). It is the package of an earlier commit: the one of this step's last commit
-is not built yet (see "The final package"). **No release can be published:** the gate refuses every tag until the
-launcher and the menu runtime were proven on the Windows machine, which is step 5's, and until the sources of the
-libraries inside `mkvmerge.exe` are listed and attached, which is a piece of work of its own. There is no tag and no
-release. Nothing of this step ran on the Windows machine.
+**The result.** The package holds the launcher and the menu runtime, with their licence files and their sources. CI
+built it from commit `04578bc3`, and it was checked file by file on the development machine: all eight checks hold (see
+"The final package"). **No release can be published:** the gate refuses every tag until the launcher and the menu
+runtime were proven on the Windows machine, which is step 5's, and until the sources of the libraries inside
+`mkvmerge.exe` are listed and attached, which is a piece of work of its own. There is no tag and no release. Nothing of
+this step ran on the Windows machine.
 
 ## What was built, and from what
 
@@ -240,8 +239,8 @@ line of the table.
 ## The first package, and the runs of its commit
 
 All of this is of commit `1cc87e40`, the first push, read on 2026-12-28. **That tree did not hold step 3 yet, and its
-smoke run did not read the self-test's rows yet.** Its launcher's inputs' digest was `2e019af1…`. The runs of the last
-commit are not made yet.
+smoke run did not read the self-test's rows yet.** Its launcher's inputs' digest was `2e019af1…`. The next section has
+the package and the runs that count.
 
 | Run | What it said |
 |---|---|
@@ -267,21 +266,64 @@ Not looked at then: `mkvmerge.exe` against its pinned archive, and the licence n
 
 ## The final package
 
-**Not built and not checked yet.** The plan's Task 11 fills this section in, from the package of this step's last
-commit, with an answer to each of these eight checks:
+All of this is of commit `04578bc3`, which holds step 3, read on 2026-12-28. Commits after it change documents only.
 
-1. `SHA256SUMS` holds for the ten files beside it, and there are eleven files in all.
-2. The zip's listing equals the 31 names, all under one folder.
-3. `runtime.json` equals the text made from the manifest's three values, and the three files have those values.
-4. The three tools in `resources\`: the two FFmpeg programs have the manifest's values, and `mkvmerge.exe` is the one
-   out of the pinned archive.
-5. The six programs: the launcher's printed line has no `left_out=`, the run's log shows that it was built alone, and
-   its inputs' digest is the one the script prints on that commit.
-6. The licence files, read: libbluray's is the LGPL 2.1; the runtime's notice names libbluray, libudfread, ASM,
-   FreeType with its sentence, zlib and the two compiler runtimes, and says where the sources are; `SOURCES.txt` equals
-   the attached archives.
-7. The notice against the table of the design's part 9, row by row.
-8. Nothing private in any text file.
+| Run | What it said |
+|---|---|
+| [CI 52336641980][r3] | Windows 6504 tests passed, Ubuntu 6363; none failed. The macOS job got no machine from GitHub and ran nothing |
+| [Release 52336642076][r4] | FFmpeg verified, the two others unverified with their two warnings; eleven files uploaded; the smoke run as below |
+| [Menu launcher 52336636038][r5] | self-test 72 passed; containment 107 passed, 0 failed, 11 reported, 14 skipped of 132; Java 17, 0, 3, 1 of 21; the same with a free and with a held window station |
+| Menu runtime | green |
+
+[r3]: https://github.com/krcm0209/lazymkv/actions/runs/52336641980
+[r4]: https://github.com/krcm0209/lazymkv/actions/runs/52336642076
+[r5]: https://github.com/krcm0209/lazymkv/actions/runs/52336636038
+
+Each row of the two tables has the verdict it had in the first package's run. The hosted Windows image was
+`win25-vs2026`, version 20261213.340.1. The smoke run found the menu runtime with its files unchanged and the launcher
+beside the engine, and ended with `SMOKE-DONE status=ok`.
+
+The artifact `lazymkv-release-dry-run` (92,987,039 bytes) was downloaded once, and its SHA-256 was the one the upload
+step printed, `89f0a369f11c069d884cb54419763fb84ea0473b5e59b797389f89859bc20877`. The eight checks:
+
+1. **The list of hashes: holds.** `SHA256SUMS` fits the ten files beside it, and there are eleven files in all.
+2. **The listing: holds.** The zip has the 31 names of `tree.ps1`, no more and no fewer, under the one folder
+   `lazymkv-0.0.0`, and no link.
+3. **The runtime file: holds.** `runtime.json` names the manifest's three values, and the three files have them.
+4. **The three tools: hold.** `ffmpeg.exe` and `ffprobe.exe` have the manifest's hashes. `mkvmerge.exe` is byte for byte
+   the one in MKVToolNix's own archive, which was fetched for this and had the manifest's hash:
+   `e95ad4c93fc8a070ba7e0f2da070c65b2dd98f9660569f3edea717416fb34c4e`.
+5. **The six programs: hold.** The launcher's line was `SBRUN rc=64 cause=refused reason=usage`, with no `left_out=`.
+   The log shows its build first and alone, with `windows-sys` and `windows-link` and nothing else, and the other
+   programs after it. Its inputs' digest is `1ed27920…`, from the script on this commit and in the Menu launcher run.
+   The file's SHA-256 is `115dd68a31e70427cfd42a547b9185496e27341037f61d7ab8094f75dc6596ad`; the Menu launcher run's is
+   another one again, as with the first package.
+6. **The licence files: hold.** The ones taken from a source archive are byte for byte the attached archive's:
+   libbluray's (the LGPL 2.1), ASM's, FreeType's two, zlib's, FFmpeg's two and MKVToolNix's. The runtime's notice names
+   libbluray, libudfread, FreeType with its sentence, its copy of zlib, ASM and the two compiler runtimes, and says
+   where the sources are. The five lines of `SOURCES.txt` are the five attached archives, each with the manifest's hash.
+7. **The notice against the design's part 9: holds,** row by row in the table below.
+8. **Nothing private: holds.** The text files name no account and no machine. Their paths are the two builds' fixed
+   folders under `/tmp` and a Linux system's own, and the only personal addresses are those in other projects' notices.
+
+| The design's row | In the package |
+|---|---|
+| libbluray, the C library | named with version and licence; `libbluray-COPYING.txt` |
+| libudfread | named, under the same licence; its own copy of the text differs from libbluray's in page breaks and in the closing advice to authors only |
+| libbluray's Java part | both archives named, with the repack; the same licence |
+| ASM 5.0.4 | named, in the larger archive only, and it is there only; `asm-LICENSE.txt` |
+| FreeType | named; the sentence on the FreeType Team; `freetype-LICENSE.TXT` and `freetype-FTL.TXT` |
+| FreeType's copy of zlib | named; its text is in `freetype-other-notices.txt` |
+| FreeType's other parts | the two font drivers, the hash table and the text-shaping tables, in the same file |
+| The Java interface headers | not named; the design asks for nothing here |
+| The cross-compiler's runtime and its thread library | named; `mingw-w64-runtime-copyright.txt` |
+| The compiler's support library | named; `gcc-runtime-copyright.txt`, which holds the GCC Runtime Library Exception. That was the design's first point "not confirmed" |
+| The driver | named, under lazymkv's MIT licence |
+| Java | not in the package |
+
+**One thing the notice does not give** is the address of lazymkv's repository, where it says that the driver's source
+is. It was left so: the notice is written by the runtime's build script, and a changed script moves the runtime's
+digest.
 
 ## What the four tries gave so far
 
