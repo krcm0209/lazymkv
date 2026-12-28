@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Status:** approved by the owner on 2026-12-28 ("Approve, subagents"), with the five recommended answers. Built by subagents, a review after each task.
+
 **Goal:** The engine tells a connected program everything the desktop app has to show, tries what a user types before it is saved, and starts the app and keeps it running. All of it can be tried without the app.
 
 **Architecture:** The messages, the words for each check's result and their sentences sit in `core`, which has no I/O. The engine's owner thread sends the new messages; whatever may wait on a share, a key or a program runs on the check thread that the self-test already uses. Three new Windows calls (drives without a disc, starting the app, looking a task up) go behind seams in `platform` with fakes, so all but them is tested on three systems.
@@ -239,7 +241,7 @@ fn a_copy_is_its_own_share_and_other_steps_have_none() {
 
 ### Task 2: `platform`, engine: the overview and the drives
 
-**Files:** Modify `crates/platform/src/{lib,fakes}.rs`, `src/win/host.rs`; `crates/engine/src/{owner,selftest,testkit}.rs`, `crates/fake-tools/tests/common/mod.rs`. Create `crates/fake-tools/tests/engine_app.rs`.
+**Files:** Modify `crates/platform/src/{lib,fakes}.rs`, `src/win/host.rs`; `crates/engine/src/{owner,arrival,selftest,testkit}.rs`, `crates/fake-tools/tests/common/mod.rs`. Create `crates/fake-tools/tests/engine_app.rs`.
 
 **Interfaces:**
 - Consumes: Task 1.
@@ -349,7 +351,7 @@ fn a_drives_name_is_shown_without_its_serial_number() {
 
 ### Task 3: engine: messages, progress, the last word before a stop
 
-**Files:** Modify `crates/core/src/settings.rs`, `crates/engine/src/{owner,notify,testkit}.rs`, `crates/ctl/src/engine_cmds.rs`, `crates/fake-tools/tests/{engine_app,common/mod}.rs`.
+**Files:** Modify `crates/core/src/settings.rs`, `crates/engine/src/{owner,notify,selftest,testkit}.rs`, `crates/ctl/src/engine_cmds.rs`, `crates/fake-tools/tests/{engine_app,common/mod}.rs`.
 
 **Interfaces:**
 - Consumes: Tasks 1 and 2.
@@ -459,7 +461,7 @@ fn a_task_can_start_again_while_the_app_its_program_started_still_runs() {
 }
 ```
 
-- [ ] **Step 2: Push, and read in CI** that they do not compile (`DesktopApp` not found). The Mac only runs `CARGO test --locked --offline -p lazymkv-platform --lib --features fakes`.
+- [ ] **Step 2: See them fail to compile** on the Mac (`DesktopApp` not found): `CARGO check --locked --offline -p lazymkv-platform --tests --features fakes --target x86_64-pc-windows-msvc`. The rest runs as `CARGO test --locked --offline -p lazymkv-platform --lib --features fakes`.
 - [ ] **Step 3: Implement.** `CreateProcess` through std's `Command` with `creation_flags(NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW)`, the three streams null, the environment cleared and set to `child_environment(vars_os(), &[])`, the current folder the program's. `refuse_changeable` runs before each start; the end of its texts ("so no task is made for it") moves to the callers that make tasks, and here it is "so the desktop app is not started". `app_runs` becomes `pub(crate)`.
 - [ ] **Step 4: Push, read CI.** If the last test fails, Task Scheduler takes the app for a part of the engine's task. Then add `CREATE_BREAKAWAY_FROM_JOB`. If Windows refuses that flag, stop and ask: the way out is to start the app through its own task `lazymkv\app`, which needs a quiet form of that task.
 - [ ] **Step 5: Commit** `feat: the engine's way to start the desktop app`.
@@ -575,7 +577,7 @@ fn a_stopping_engine_starts_nothing() { /* shutdown while a restart of the app i
 ```
 
 - [ ] **Step 2: Run and see them fail.** `CARGO test --locked --offline -p lazymkv-engine --lib app_run`, `--test engine_app`.
-- [ ] **Step 3: Implement.** The owner asks `runs()` only when a look is due. `start()` runs on a thread of its own; its error comes back as `Msg::Log`. Lines in `engine.log`: `the desktop app was started`, `the desktop app could not be started: <error>`, `the desktop app said hello (<version>)`, `the desktop app was closed by the user`, `the desktop app did not stay open after 4 starts; no more tries until the engine's next start`. A `hello` of `Other` is answered and changes nothing.
+- [ ] **Step 3: Implement.** The owner asks `runs()` only when a look is due. `start()` runs on a thread of its own; its error comes back as `Msg::Log`. Lines in `engine.log`: `the desktop app was started`, `the desktop app could not be started: <error>`, `the desktop app said hello (<version>)`, `the desktop app was closed by the user`, `the desktop app did not stay open; no more tries until the engine's next start`. A `hello` of `Other` is answered and changes nothing.
 - [ ] **Step 4: `native.rs`.** With `--no-window`, and unless a test gives its own, `DesktopApp::new(paths.app, &QUIET_APP, AppNames::release(), host)`. If the file is not there: None, and the line `the desktop app is not beside the engine`. Without `--no-window`: None (question 3). CI tests: `a_background_engine_starts_the_app_beside_it` over the native harness with a fake, `an_engine_with_a_window_starts_none`, and `binary_paths_gives_the_siblings_and_the_two_folders` with `lazymkv.exe`.
 - [ ] **Step 5: Run, push, read CI.** **Step 6: Commit** `feat: the engine starts the desktop app and keeps it running`.
 
@@ -976,7 +978,7 @@ As of 2026-12-28, main `5c1102b1`. Whoever merges second adapts.
 
 | Who | State | Where we meet, and what is agreed here |
 |---|---|---|
-| The keep choices, plan 3 (questions; pull requests #104, #108) | planned | It adds `keep_open` and `discs_waiting` to `Snapshot` and pushes a second `snapshot` when they change (KP3-R7). With 2a they go into `Overview`, and that push becomes `mark_overview`. Its test `a_client_hears_of_a_waiting_disc_without_connecting_again` then waits for `overview`. It also adds fields to `struct Drive` and changes `on_arrival` and `on_removed`, as Task 2 does. `setup_done` and `keep_tuning_evidence` off stay its work, and both plans add a key at the end of `Settings` |
+| The keep choices, plan 3 (questions; plan in #104 and #108, built in #117) | draft | It adds `keep_open` and `discs_waiting` to `Snapshot` and pushes a second `snapshot` when they change (KP3-R7). With 2a they go into `Overview`, and that push becomes `mark_overview`. Its test `a_client_hears_of_a_waiting_disc_without_connecting_again` then waits for `overview`. It also adds fields to `struct Drive` and changes `on_arrival` and `on_removed`, as Task 2 does. `setup_done` and `keep_tuning_evidence` off stay its work, and both plans add a key at the end of `Settings` |
 | The keep choices, plan 5 (times) | planned | `JobSummary` gets its three fields after `filed_unix`; `Progress` gets `part` and `limit_s` after `overall`. `overall` is left out when there is none, so its pinned line stays true |
 | The keep choices, plans 4 and 6 | planned | Plan 4 changes `selftest.rs` and `engine_ipc.rs`. Plan 6 adds `keep_news` to `Snapshot`, which then goes into `Overview`, and `NotifyEvent::NewQuestion`, which stands beside `FoldersClosed` in the same exhaustive matches |
 | Phase 4b, PU-3 (plain words, `test_message`) | planned | Task 14. It makes `ArrivalFailure` with `kind` and `sentence`; Task 2 makes it with `drive`, `number` and `sentence`, and PU-3 then adds `kind`. `deliver_each` must ask `Messages::allows`. `folders_closed` needs a row in its table |
