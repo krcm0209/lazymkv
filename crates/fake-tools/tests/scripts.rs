@@ -11,8 +11,8 @@
 //! the runtime file's text it writes, `packaging/release/fixtures/runtime.json`, is read on every system. On Windows,
 //! the text it writes for the archive of the library sources is held to `packaging/mkvmerge/fixtures/SOURCES.txt`, and
 //! `engine-task.ps1`'s list of a tree's files is held against its list.
-//! `packaging/release/assemble.ps1`, `packaging/release/smoke.ps1` and `.github/workflows/release.yml` are read as
-//! text on every system.
+//! `packaging/release/assemble.ps1`, `packaging/release/smoke.ps1`, `.github/workflows/release.yml` and
+//! `.github/workflows/mkvmerge-libraries.yml` are read as text on every system.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -1889,8 +1889,9 @@ fn the_release_workflow_attaches_the_library_sources() {
 }
 
 /// LS-R9: the workflow that builds the two files runs the script's self-test, fetches, takes `mkvmerge.exe` out of the
-/// portable archive, checks the list against it, and only then writes and uploads the files, each once. Only a run on
-/// main saves the downloads, a push starts it on main alone, and it may only read. Textual, on every system.
+/// portable archive, checks the list against it, and only then writes and uploads the files, each once. The step that
+/// fetches prints git's version first, since the recipes' hash is of git's own output. Only a run on main saves the
+/// downloads, a push starts it on main alone, and it may only read. Textual, on every system.
 #[test]
 fn the_libraries_workflow_checks_before_it_uploads() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/mkvmerge-libraries.yml");
@@ -1916,7 +1917,15 @@ fn the_libraries_workflow_checks_before_it_uploads() {
     // The commands whole, so that nothing can be written behind one that would hide its failure.
     let [selftest, fetch, _, hashed, check, bundle, _] = steps;
     assert_eq!(code[selftest], "run: bash packaging/mkvmerge/selftest.sh");
-    assert_eq!(code[fetch], r#"run: bash packaging/mkvmerge/libraries.sh fetch "$RUNNER_TEMP/mkvmerge-downloads""#);
+    assert_eq!(
+        code[fetch - 3..fetch + 1],
+        [
+            "run: |",
+            "set -euo pipefail",
+            "git --version",
+            r#"bash packaging/mkvmerge/libraries.sh fetch "$RUNNER_TEMP/mkvmerge-downloads""#,
+        ]
+    );
     assert_eq!(code[hashed], r#"sha256sum "$RUNNER_TEMP/mkvmerge/mkvmerge.exe""#);
     assert_eq!(
         code[check..check + 2],

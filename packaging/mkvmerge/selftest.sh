@@ -5,11 +5,12 @@
 # configuration of the user's or the machine's.
 # The cases: list, over fixtures/tools.json as committed, prints fixtures/SOURCES.txt byte for byte; fetch into an
 # empty folder leaves the five files, keeps what is right, replaces what is not and refuses an address that serves
-# other bytes or none; check agrees over the matching set and says what differs, in exact words, when the program, a
-# recipe or the manifest differs; a need counts however its line is written, and check does not agree when it could not
-# look (a recipe or a line of it missing, another assignment to the needs, a group that is not closed); a broken
-# manifest is exit 2; bundle leaves the archive with exactly its files and the licence texts byte for byte, and leaves
-# nothing when a download, a text or the folders under MKVToolNix's lib/ are not as the manifest says.
+# other bytes or none; git has three tries for the recipes, and every call of curl has the time-outs; check agrees over
+# the matching set and says what differs, in exact words, when the program, a recipe or the manifest differs; a need
+# counts however its line is written, and check does not agree when it could not look (a recipe or a line of it missing,
+# another assignment to the needs, a group that is not closed); a broken manifest is exit 2; bundle leaves the archive
+# with exactly its files and the licence texts byte for byte, and leaves nothing when a download, a text or the folders
+# under MKVToolNix's lib/ are not as the manifest says.
 # Prints "mkvmerge self-test: <n> passed" and exits 0 when every case passes; exits 1 at the first failure, with the
 # expected and the printed output.
 # Needs bash, git, jq, tar with xz, curl, iconv, and sha256sum or shasum.
@@ -92,6 +93,46 @@ holds() {
     fail_case "libraries.sh $* with ${manifest##*/}"
   fi
   pass
+}
+
+# Stand-ins that with_stand_ins puts first on PATH. Each writes its call into $calls. curl then runs the real one, and
+# so does git, but the first $FAILING of git's fetches fail without a word. sleep returns at once.
+stand_ins="$work/stand-ins"
+calls="$work/calls"
+mkdir "$stand_ins"
+cat > "$stand_ins/curl" <<EOF
+#!/usr/bin/env bash
+echo "curl \$*" >> "$calls"
+exec "$(command -v curl)" "\$@"
+EOF
+cat > "$stand_ins/git" <<EOF
+#!/usr/bin/env bash
+for word in "\$@"; do
+  [ "\$word" = fetch ] || continue
+  echo "git fetch" >> "$calls"
+  [ "\$(grep -cx "git fetch" "$calls")" -gt "\$FAILING" ] || exit 128
+done
+exec "$(command -v git)" "\$@"
+EOF
+cat > "$stand_ins/sleep" <<EOF
+#!/usr/bin/env bash
+echo "sleep \$*" >> "$calls"
+EOF
+chmod +x "$stand_ins/curl" "$stand_ins/git" "$stand_ins/sleep"
+
+# with_stand_ins <how many of git's fetches fail> <check or holds, with its arguments>
+with_stand_ins() {
+  local failing="$1"
+  shift
+  : > "$calls"
+  FAILING="$failing" PATH="$stand_ins:$PATH" "$@"
+}
+
+# called <expected calls>: what the last with_stand_ins called, curl's calls left out.
+called() {
+  local said
+  said="$(grep -v '^curl ' "$calls" || true)"
+  [ "$said" = "$1" ] || fail_case "the calls were: $said"
 }
 
 # --- the made-up files that are served ---
@@ -266,11 +307,32 @@ rm "$dl/$first_tar"
 check "$made" "$first_tar: what git archive makes of $first_commit has SHA-256 $first_tar_sha, the manifest $zeros" 1 \
   fetch "$dl"
 [ ! -e "$dl/$first_tar" ] && [ ! -e "$dl/$first_tar.part" ] || fail_case "recipes with a wrong hash were left"
+# git has three tries, with a pause between two, and the failure is said once, after the last.
 changed ".mkvtoolnix.recipes.url = \"file://$work/no-repository\""
-holds "$made" "$first_tar: git could not fetch $first_commit from file://$work/no-repository" 1 fetch "$dl"
+unfetched="$first_tar: git could not fetch $first_commit from file://$work/no-repository"
+with_stand_ins 0 holds "$made" "$unfetched" 1 fetch "$dl"
+called "git fetch
+sleep 5
+git fetch
+sleep 5
+git fetch"
+[ "$(grep -cxF -- "$unfetched" <<< "$out")" -eq 1 ] || fail_case "the failure is said more than once: $out"
 [ ! -e "$dl/$first_tar" ] && [ ! -e "$dl/$first_tar.part" ] || fail_case "recipes that were not fetched were left"
-check "$manifest" "" 0 fetch "$dl"
+# The first try fails and the second works.
+with_stand_ins 1 check "$manifest" "" 0 fetch "$dl"
+called "git fetch
+sleep 5
+git fetch"
 five_files
+
+# Every call of curl has the time-outs, and git's first try is enough here.
+rm -rf "${dl:?}"
+with_stand_ins 0 check "$manifest" "" 0 fetch "$dl"
+called "git fetch"
+five_files
+timeouts=" --connect-timeout 30 --speed-limit 1000 --speed-time 60 "
+[ "$(grep -c '^curl ' "$calls")" -eq 4 ] && [ "$(grep -cF -- "$timeouts" "$calls")" -eq 4 ] ||
+  fail_case "not each of four calls of curl has$timeouts: $(cat "$calls")"
 
 # --- case 4: check over the matching set ---
 

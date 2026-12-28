@@ -73,9 +73,13 @@ jobs:
           path: ${{ runner.temp }}/mkvmerge-downloads
           key: ${{ steps.key.outputs.key }}
 
-      # A file that is there with the right hash is kept; every other one is fetched.
+      # A file that is there with the right hash is kept; every other one is fetched. The manifest's hash of the recipes
+      # is of git's own output, so git's version goes into the log.
       - name: Fetch the sources and MKVToolNix
-        run: bash packaging/mkvmerge/libraries.sh fetch "$RUNNER_TEMP/mkvmerge-downloads"
+        run: |
+          set -euo pipefail
+          git --version
+          bash packaging/mkvmerge/libraries.sh fetch "$RUNNER_TEMP/mkvmerge-downloads"
 
       - name: Save the downloads
         if: steps.downloads.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'

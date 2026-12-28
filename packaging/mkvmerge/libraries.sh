@@ -11,8 +11,10 @@
 #   libraries.sh fetch <downloads>
 #     Leaves in <downloads> every file that list names, and MKVToolNix's portable archive and source under the last part
 #     of their addresses. A file whose hash is right is kept; any other is removed and fetched again, at most four at a
-#     time. The recipes' archive is git archive's own of the one commit. A file that cannot be fetched, or whose hash is
-#     not the manifest's, is named on stderr and not left in <downloads>, and the exit status is 1.
+#     time. The recipes' archive is git archive's own of the one commit. curl tries four times, git three times. A try
+#     of curl's also fails when it has no connection after 30 seconds, or when it brings less than 1000 bytes a second
+#     for a minute. A file that cannot be fetched, or whose hash is not the manifest's, is named on stderr and not left
+#     in <downloads>, and the exit status is 1.
 #   libraries.sh check <downloads> <mkvmerge.exe>
 #     Holds the list to the recipes' archive in <downloads> and to the program, prints every difference on stderr and
 #     exits 1, or prints "mkvmerge.exe and the recipes agree with the list: <n> libraries" and exits 0. It looks at:
@@ -205,7 +207,8 @@ fetch_one() {
   local url="$2" want="$3" file="$4" path="$1/$4" got
   [ ! -f "$path" ] || [ "$(file_sha256 "$path")" != "$want" ] || return 0
   rm -f "$path" "$path.part"
-  if ! curl --fail --location --silent --show-error --retry 3 --retry-all-errors --output "$path.part" -- "$url"; then
+  if ! curl --fail --location --silent --show-error --connect-timeout 30 --speed-limit 1000 --speed-time 60 \
+    --retry 3 --retry-all-errors --output "$path.part" -- "$url"; then
     rm -f "$path.part"
     echo "$file: could not be fetched from $url" >&2
     return 1
@@ -237,11 +240,23 @@ start() {
   [ $((${#pids[@]} - waited)) -lt 4 ] || wait_oldest
 }
 
+# fetch_commit <git's folder> <url>: fetches the one commit into the folder, or returns 1. git does not try again by
+# itself, so it gets three tries, five seconds apart.
+fetch_commit() {
+  local repository="$1" url="$2" try
+  for try in 1 2 3; do
+    [ "$try" -eq 1 ] || sleep 5
+    if GIT_TERMINAL_PROMPT=0 git --git-dir="$repository" fetch --quiet --depth 1 -- "$url" "$commit"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 # recipes_part <git's folder> <url> <path>: leaves <path>.part, git archive's own of the one commit, or returns 1.
 recipes_part() {
   local repository="$1" url="$2" path="$3"
-  if ! git --git-dir="$repository" init --quiet --bare ||
-    ! GIT_TERMINAL_PROMPT=0 git --git-dir="$repository" fetch --quiet --depth 1 -- "$url" "$commit"; then
+  if ! git --git-dir="$repository" init --quiet --bare || ! fetch_commit "$repository" "$url"; then
     echo "$recipes_tar: git could not fetch $commit from $url" >&2
     return 1
   fi
