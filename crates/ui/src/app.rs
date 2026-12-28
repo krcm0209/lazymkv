@@ -128,7 +128,8 @@ fn now() -> String {
 }
 
 /// What the app writes down, all of it in the folder it has of its own. It writes only while it holds the names, so
-/// that two apps never write there at once.
+/// that two apps of one sign-in never write there at once. The names are for one sign-in and the folder is for the PC:
+/// when two administrators are signed in, each has an app, and both write into the same log.
 #[derive(Clone)]
 struct Records {
     /// The folder, or None when it was refused. Then nothing at all is written (Ruling SH-R9).
@@ -141,7 +142,7 @@ struct Records {
 
 impl Records {
     /// Begins the log, once the folder is one that no ordinary program can change, and has crashes written there. Also
-    /// gives the reason when there is no such folder. Only the one running app calls this.
+    /// gives the reason when there is no such folder. Only an app that holds the names calls this.
     fn open(user_sid: &str, probe: Probe) -> (Records, Option<String>) {
         let protected = data_folder()
             .ok_or_else(|| words::NO_LOG_FOLDER.to_owned())
