@@ -1,10 +1,12 @@
 //! The app's buttons.
 
+use std::rc::Rc;
+
 use gpui_kit::base::{Button, TestTextExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, FontWeight, InteractiveElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Text, Window, div, relative, transparent_black,
+    AccessibleAction, App, FontWeight, InteractiveElement as _, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Text, Window, div, relative, transparent_black,
 };
 use lazymkv_app_model::words;
 
@@ -84,6 +86,8 @@ pub fn button(
     let ring = color(palette.ring);
     // Where a button gets less room than its label needs, the label wraps.
     let shown = div().min_w_0().text_center().child(Text::new_inaccessible(label.clone()).test_text(label.clone()));
+    let on_click = Rc::new(on_click);
+    let on_press = on_click.clone();
     let button = Button::new(id)
         .accessibility_label(label)
         .p(rem(RING / 2.0))
@@ -92,6 +96,9 @@ pub fn button(
         .rounded(rem(8.0 + RING))
         .focus_visible(move |style| style.border_color(ring))
         .on_click(move |_, window, cx| on_click(window, cx))
+        // A screen reader's press. GPUI by itself would click at the button's middle, and that goes nowhere while the
+        // button is scrolled out of view. With this listener it does not.
+        .on_a11y_action(AccessibleAction::Click, move |_, window, cx| on_press(window, cx))
         .child(face.child(shown));
     match kind {
         // Windows tells a screen reader "selected" only of tabs, lists and trees, so a button needs it in words.

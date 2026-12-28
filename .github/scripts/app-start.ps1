@@ -7,8 +7,9 @@
 # 4. Its window is closed as with the X. The program must write `window closed` within 10 s and go on running. It lets
 #    go of the graphics then.
 # 5. One more start, with code 0 within 5 s, must open the window again within 10 s. So the graphics come back.
-# 6. The button "End this app" is pressed as a screen reader does it. The program must end within 15 s with exit code 0
-#    and have written `ended`.
+# 6. The window is made so small that the button "End this app" is below its edge, and the button is pressed as a screen
+#    reader does it. The program must end within 15 s with exit code 0 and have written `ended`. This is the only test
+#    of such a press, since GPUI's test window cannot make one.
 #
 # At any time a line `window failed` is a failure, told with the reason from the app's log, and so is a crash in that
 # log. Everything else is only printed: whether the taskbar took the icon, a picture of the screen, the memory and the
@@ -85,43 +86,36 @@ function Wait-Happened([Diagnostics.Process]$Process, [string]$Line, [int]$Secon
     }
 }
 
-# Presses the button $Name in the window of $Process as a screen reader does, through UI Automation, and prints the
-# names of all buttons in their order; Windows' own in the title bar may be among them. The program gives its buttons
-# only after it was asked for them the first time, so this asks for up to $Seconds. One question to a program that hangs
-# can take longer than that, but UI Automation has limits of its own.
-function Invoke-Button([Diagnostics.Process]$Process, [string]$Name, [int]$Seconds) {
+# Makes the window of $Process as small as it can be, waits until the button $Name is out of view, and presses it as a
+# screen reader does: through UI Automation. Prints the names of all buttons in their order; Windows' own in the title
+# bar may be among them. The program tells of its buttons only a moment after the first question, and of their new
+# places a moment after the new size, so this asks for up to $Seconds. One question to a program that hangs can take
+# longer than that, but UI Automation has limits of its own.
+function Invoke-HiddenButton([Diagnostics.Process]$Process, [string]$Name, [int]$Seconds) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-    Add-Type -Namespace AppStart -Name User32 -MemberDefinition @'
-[DllImport("user32.dll")]
-public static extern bool PostMessageW(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
-'@
     $element = [Windows.Automation.AutomationElement]
     $scope = [Windows.Automation.TreeScope]
     $ofProcess = [Windows.Automation.PropertyCondition]::new($element::ProcessIdProperty, $Process.Id)
     $isButton = [Windows.Automation.PropertyCondition]::new(
         $element::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
+    $window = $element::RootElement.FindFirst($scope::Children, $ofProcess)
+    if ($null -eq $window) { throw 'UI Automation finds no window of the program' }
+    $window.GetCurrentPattern([Windows.Automation.TransformPattern]::Pattern).Resize(640, 480)
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while ($true) {
-        $names = @()
-        $window = $element::RootElement.FindFirst($scope::Children, $ofProcess)
-        if ($null -ne $window) {
-            $buttons = @($window.FindAll($scope::Descendants, $isButton))
-            $names = @($buttons | ForEach-Object { $_.Current.Name })
-            $place = [Array]::IndexOf($names, $Name)
-            if ($place -ge 0) {
-                # The toolkit turns a press into a click at the button's middle, which goes nowhere while the button is
-                # outside the window. The key End scrolls the page to its end, where the button is.
-                if ($window.Current.BoundingRectangle.Contains($buttons[$place].Current.BoundingRectangle)) {
-                    "- Buttons: $($names -join ', ')"
-                    $buttons[$place].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-                    return
-                }
-                $handle = [IntPtr]$window.Current.NativeWindowHandle
-                $null = [AppStart.User32]::PostMessageW($handle, 0x0100, [IntPtr]0x23, [IntPtr]::Zero) # WM_KEYDOWN
+        $buttons = @($window.FindAll($scope::Descendants, $isButton))
+        $names = @($buttons | ForEach-Object { $_.Current.Name })
+        $place = [Array]::IndexOf($names, $Name)
+        if ($place -ge 0) {
+            $button = $buttons[$place]
+            if (-not $window.Current.BoundingRectangle.IntersectsWith($button.Current.BoundingRectangle)) {
+                "- Buttons: $($names -join ', ')"
+                $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                return
             }
         }
         if ($clock.Elapsed.TotalSeconds -ge $Seconds) {
-            throw "no button `"$Name`" in view after $Seconds s; the buttons: $($names -join ', ')"
+            throw "no button `"$Name`" out of view after $Seconds s; the buttons: $($names -join ', ')"
         }
         Start-Sleep -Milliseconds 500
     }
@@ -187,7 +181,7 @@ try {
     Wait-Happened $app 'window open' 10 -Times 2
     "- Window again: ``window open`` after $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) s"
 
-    Invoke-Button $app 'End this app' 15
+    Invoke-HiddenButton $app 'End this app' 15
     $clock.Restart()
     if (-not $app.WaitForExit(15000)) { throw 'the program did not end within 15 s after "End this app"' }
     if ($app.ExitCode -ne 0) { throw "the program ended with code $($app.ExitCode) after `"End this app`"" }
