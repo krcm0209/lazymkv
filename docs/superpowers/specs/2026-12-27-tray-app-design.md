@@ -549,7 +549,7 @@ They change with the pull request that builds each point, not before.
 
 ## 19. What is verified, and what is not yet
 
-**Verified by the first pull request**, in CI and in the first trial on 2026-12-28:
+**Verified by the first pull request**, in CI and in the trial's two sittings on 2026-12-28:
 
 - A message from the tray icon appears when the app is elevated (13.4).
 - A program with ordinary rights may start a task with highest rights without a question (13.4).
@@ -559,7 +559,7 @@ They change with the pull request that builds each point, not before.
 
 **Not verified yet:**
 
-- That a screen reader reads the app well (13.3). CI only reads the roles and names that it gets.
+- That a screen reader reads the app well (13.3). In the second sitting Narrator read Status, Help and the window's three buttons as it should. The rest of the page has not been heard, and CI only reads the roles and names that it gets.
 - The way to MakeMKV's key ("Help", then "Register") in version 2.1.0, what each of its five messages about the key means and which one a fresh install prints, and the form and the names on TMDb's pages. All are looked up before pull request 4 writes the words.
 - That MakeMKV's window can be started from the elevated app and read its key from the same place.
 - That Windows' folder dialog shows network computers to an elevated program.
