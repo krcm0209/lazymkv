@@ -484,7 +484,8 @@ pub trait IpcConnector {
 /// The texts of its errors are technical details; the app puts its own sentence before them.
 /// Def: T8; the desktop app's shell, task 5. Use: the same, task 9.
 pub trait Autostart {
-    /// Registers the tasks, in place of those that are there, which needs raised rights.
+    /// Registers the tasks, in place of those that are there, which needs raised rights. Each one is removed first, so
+    /// after an error one may be missing until the next installation.
     fn install(&self) -> Result<(), String>;
     /// Removes the tasks, which needs raised rights. Ok also when they are not there.
     fn remove(&self) -> Result<(), String>;

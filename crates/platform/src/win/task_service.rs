@@ -1,7 +1,7 @@
-//! Task Scheduler's own interface, as far as registering a task needs it (the desktop app's design, part 7.1; Ruling
-//! SH-E18). schtasks.exe cannot give a task that is there already another owner or access list; `RegisterTask` takes
-//! both together with the content, in one call. windows-sys has no COM interfaces, so the tables of the two that are
-//! needed stand here, as in Microsoft's taskschd.h.
+//! Task Scheduler's own interface, as far as making a task needs it (the desktop app's design, part 7.1; Rulings SH-E18
+//! and SH-E23). Its `RegisterTask` can be told to refuse a name that is taken and to add nothing to the access list,
+//! and it takes the XML without a file. windows-sys has no COM interfaces, so the tables of the two that are needed
+//! stand here, as in Microsoft's taskschd.h.
 
 use std::ffi::c_void;
 use std::mem::offset_of;
@@ -20,8 +20,8 @@ use crate::tasks::step_failed;
 const TASK_SCHEDULER: GUID = GUID::from_u128(0x0f87369f_a4e5_4cfc_bd3e_73e6154572dd);
 /// The interface ITaskService.
 const TASK_SERVICE: GUID = GUID::from_u128(0x2faba4c7_4da9_4013_9697_20cc3fd40f85);
-/// `TASK_CREATION`'s TASK_CREATE_OR_UPDATE: a task of the same name is replaced.
-const CREATE_OR_UPDATE: i32 = 0x6;
+/// `TASK_CREATION`'s TASK_CREATE: a name that is taken is refused.
+const CREATE: i32 = 0x2;
 /// `TASK_CREATION`'s TASK_DONT_ADD_PRINCIPAL_ACE: Task Scheduler adds no entry of its own to the access list.
 const ADD_NO_ENTRY: i32 = 0x10;
 /// `TASK_LOGON_TYPE`'s TASK_LOGON_INTERACTIVE_TOKEN, as the task's XML has it: in the user's session, no password.
@@ -74,10 +74,11 @@ const _: () = {
     assert!(offset_of!(FolderTable, register_task) == 16 * ENTRY);
 };
 
-/// Registers the task `path`, such as `folder\name`, with the content `xml` and the security descriptor `sddl`, or
-/// gives both to the task of that name that is there, whoever made it. Needs raised rights for a task that asks for the
-/// highest. Folders of `path` that are missing are made with the same `sddl` (MS-TSCH, part 3.2.5.4.2); one that is
-/// there keeps its own.
+/// Makes the task `path`, such as `folder\name`, with the content `xml` and the security descriptor `sddl`. A name that
+/// is taken is an error, 0x800700b7, and the task that has it stays as it was. A registration over that task would
+/// replace its content, but Windows, against its own description (MS-TSCH, part 3.2.5.4.2), leaves the owner and the
+/// access list as they were, whatever `sddl` says. Needs raised rights for a task that asks for the highest. Folders of
+/// `path` that are missing are made with the same `sddl` (the same part); one that is there keeps its own.
 ///
 /// It starts COM for its thread, which may not have been set up for COM in another way, so it is called on a thread of
 /// its own; it also has no limit of its own (`tasks::answer_within` gives it both). A process with raised rights gets
@@ -116,7 +117,7 @@ pub(crate) fn register_task(path: &str, xml: &str, sddl: &str) -> Result<(), Str
                 folder.raw(),
                 path.0,
                 xml.0,
-                CREATE_OR_UPDATE | ADD_NO_ENTRY,
+                CREATE | ADD_NO_ENTRY,
                 nothing,
                 nothing,
                 INTERACTIVE_TOKEN,

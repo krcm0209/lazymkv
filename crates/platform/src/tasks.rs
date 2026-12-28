@@ -80,20 +80,31 @@ impl TaskSet {
         format!(r"{}\{}", self.folder, kind.name())
     }
 
-    /// Registers `specs`, in place of tasks of the same names, and then removes the earlier task. The engine's task
-    /// comes after the others: so a step that fails before the end leaves the task that started an engine at sign-in
-    /// before, with two exceptions. Two such tasks are left when the last removal fails, or when the engine's
-    /// registration gave no answer in time and is done later all the same. Perhaps none is left when that registration
-    /// ends with a positive code, such as SCHED_S_SOME_TRIGGERS_FAILED, which is an error here: the new task has then
-    /// replaced the one of its name and may not start at sign-in, and only the earlier task, if there is one, still
-    /// does. Err names the step that failed.
+    /// Makes the tasks of `specs`, in place of tasks of the same names, and then removes the earlier task. Windows
+    /// gives a task its owner and access list only when it makes it: a registration over a task that is there replaces
+    /// the content and leaves both, so whoever made that one could still change ours. So each task is removed first and
+    /// then made anew (Ruling SH-E23), and `register` refuses a name that is taken: a task that another program puts in
+    /// between is an error, never taken over and not tried again. Removing a task does not end the program that it
+    /// started (Microsoft's page of `schtasks /delete`), so a repair disturbs neither a working engine nor the app that
+    /// does the repair.
+    ///
+    /// The engine's task comes after the others, so nothing of it is touched when one of them cannot be made, and the
+    /// earlier task goes last. From the removal of the engine's task until it is made again only the earlier task, if
+    /// there is one, starts an engine at sign-in. That stays so until the next installation when it cannot be made, and
+    /// perhaps when making it ends with a positive code, such as SCHED_S_SOME_TRIGGERS_FAILED, which is an error here:
+    /// the new task is there then and may not start at sign-in. Two such tasks are left when only the last removal
+    /// fails, or when the engine's registration gave no answer in time and is done later all the same. Err names the
+    /// step that failed and, for a task that could not be made, what follows from it.
     pub(crate) fn register(&self, specs: &[TaskSpec], register: Register, call: Call) -> Result<(), String> {
         let (engine, others): (Vec<&TaskSpec>, Vec<&TaskSpec>) =
             specs.iter().partition(|spec| spec.kind == TaskKind::Engine);
         for spec in others.into_iter().chain(engine) {
             let task = self.task(spec.kind);
-            register(&task, &task_xml(spec), &task_sddl(spec.kind, &spec.user_sid))
-                .map_err(|error| format!("registering the task {task}: {error}"))?;
+            remove(call, &task)?;
+            register(&task, &task_xml(spec), &task_sddl(spec.kind, &spec.user_sid)).map_err(|error| {
+                let gone = "the task is now missing, or not to be relied on, and installing again repairs it";
+                format!("registering the task {task}: {error}; {gone}")
+            })?;
         }
         self.earlier.as_deref().map_or(Ok(()), |earlier| remove(call, earlier))
     }
@@ -120,8 +131,8 @@ impl TaskSet {
     }
 }
 
-/// Registers the task of this full name with this XML and this descriptor, in place of one of the same name: content,
-/// owner and list, whoever made that one (Ruling SH-E18). Err names the step that failed.
+/// Makes the task of this full name with this XML and this descriptor. Err names the step that failed; a name that is
+/// taken is an error, and leaves the task that has it as it was (Ruling SH-E23).
 type Register<'a> = &'a dyn Fn(&str, &str, &str) -> Result<(), String>;
 
 /// One run of schtasks.exe with these arguments. Err when it could not be started or did not end by itself.
@@ -169,8 +180,8 @@ pub struct TaskSpec {
 /// a battery too and without the usual end after three days. The engine's is the one `scripts/engine-task.ps1`
 /// registers: 30 seconds after sign-in, priority 7, one at a time. The app's has no trigger, priority 5, which is
 /// normal (Ruling SH-R5), and allows a second instance, which shows the window of the first (Ruling SH-R4). The
-/// descriptor is the one that the registration gets as well; for a task that is there already, Windows goes by that
-/// one. Def: the desktop app's shell, task 5. Use: `TaskSet::register`.
+/// descriptor is the one that the registration gets as well. Def: the desktop app's shell, task 5. Use:
+/// `TaskSet::register`.
 pub fn task_xml(spec: &TaskSpec) -> String {
     let program = spec.program.to_string_lossy();
     // Not Path::parent, which knows no backslash on Linux and macOS.
@@ -476,9 +487,13 @@ mod tests {
             Ok(!self.refuses.iter().any(|refused| line.starts_with(refused)))
         }
 
+        /// Refuses a name that is taken, as the real one does.
         fn register(&self, task: &str, xml: &str, sddl: &str) -> Result<(), String> {
             if !self.called(&format!("register {task}"))? {
                 return Err("RegisterTask failed with 0x80070005".into());
+            }
+            if self.tasks.borrow().contains(task) {
+                return Err("RegisterTask failed with 0x800700b7".into());
             }
             let kind = if task == BOTH[1] { TaskKind::Engine } else { TaskKind::App };
             assert_eq!(xml, task_xml(&TaskSpec { kind, ..any() }), "{task}");
@@ -509,51 +524,93 @@ mod tests {
 
     /// `TaskSet::release` registered with `scheduler`.
     fn registered(scheduler: &Scheduler) -> Result<(), String> {
+        registered_by(scheduler, &|task, xml, sddl| scheduler.register(task, xml, sddl))
+    }
+
+    /// The same with `register` for the registration.
+    fn registered_by(scheduler: &Scheduler, register: Register) -> Result<(), String> {
         let set = TaskSet::release();
         let specs: Vec<TaskSpec> = set.kinds.iter().map(|&kind| TaskSpec { kind, ..any() }).collect();
-        let register = |task: &str, xml: &str, sddl: &str| scheduler.register(task, xml, sddl);
-        set.register(&specs, &register, &|arguments| scheduler.call(arguments))
+        set.register(&specs, register, &|arguments| scheduler.call(arguments))
     }
 
     const EARLIER: &str = "lazymkv-engine";
     const BOTH: [&str; 2] = [r"lazymkv\app", r"lazymkv\engine"];
+    /// What follows the reason when a task could not be made.
+    const GONE: &str = "; the task is now missing, or not to be relied on, and installing again repairs it";
 
     #[test]
-    fn both_tasks_are_made_and_the_earlier_one_goes_last() {
-        let scheduler = Scheduler::with(&[EARLIER, "another"]);
+    fn each_task_is_removed_and_made_anew_and_the_earlier_one_goes_last() {
+        let scheduler = Scheduler::with(&[EARLIER, BOTH[0], BOTH[1], "another"]);
         assert_eq!(registered(&scheduler), Ok(()));
         assert_eq!(scheduler.tasks(), ["another", BOTH[0], BOTH[1]]);
-        let calls = [r"register lazymkv\app", r"register lazymkv\engine", "/Delete /TN lazymkv-engine /F"];
+        let calls = [
+            r"/Delete /TN lazymkv\app /F", r"register lazymkv\app", r"/Delete /TN lazymkv\engine /F",
+            r"register lazymkv\engine", "/Delete /TN lazymkv-engine /F"];
         assert_eq!(*scheduler.calls.borrow(), calls);
     }
 
-    /// Nothing is removed first: at every moment one task starts an engine.
     #[test]
-    fn registering_again_without_an_earlier_task_is_fine() {
-        let scheduler = Scheduler::with(&BOTH);
+    fn a_first_installation_finds_nothing_to_remove() {
+        let scheduler = Scheduler::default();
         assert_eq!(registered(&scheduler), Ok(()));
         assert_eq!(scheduler.tasks(), BOTH);
-        assert!(!scheduler.calls.borrow().iter().any(|call| call.contains(r"/Delete /TN lazymkv\")));
+        let calls = [
+            r"/Delete /TN lazymkv\app /F", r"/Query /TN lazymkv\app", r"register lazymkv\app",
+            r"/Delete /TN lazymkv\engine /F", r"/Query /TN lazymkv\engine", r"register lazymkv\engine",
+            "/Delete /TN lazymkv-engine /F", "/Query /TN lazymkv-engine"];
+        assert_eq!(*scheduler.calls.borrow(), calls);
     }
 
-    /// Whichever step fails, one task starts an engine at sign-in: not none, and not two.
+    /// The step that fails is the last one, so the engine's task is only touched once the app's is made, and the
+    /// earlier task only once the engine's is.
     #[test]
-    fn a_task_that_cannot_be_made_leaves_the_earlier_one_as_the_only_engine() {
-        for (refused, name, left) in [
-            (r"register lazymkv\app", BOTH[0], vec![EARLIER]),
-            (r"register lazymkv\engine", BOTH[1], vec![EARLIER, BOTH[0]]),
+    fn a_step_that_fails_is_named_and_nothing_follows_it() {
+        let removing = |task: &str| {
+            format!("the task {task} could not be removed: schtasks.exe ended with code 1: ERROR: no")
+        };
+        let making = |task: &str| format!("registering the task {task}: RegisterTask failed with 0x80070005{GONE}");
+        let all = vec![EARLIER, BOTH[0], BOTH[1]];
+        for (refused, error, left) in [
+            (r"/Delete /TN lazymkv\app", removing(BOTH[0]), all.clone()),
+            (r"register lazymkv\app", making(BOTH[0]), vec![EARLIER, BOTH[1]]),
+            (r"/Delete /TN lazymkv\engine", removing(BOTH[1]), all.clone()),
+            (r"register lazymkv\engine", making(BOTH[1]), vec![EARLIER, BOTH[0]]),
+            ("/Delete /TN lazymkv-engine", removing(EARLIER), all.clone()),
         ] {
-            let scheduler = Scheduler::with(&[EARLIER]).refusing(&[refused]);
-            let error = format!("registering the task {name}: RegisterTask failed with 0x80070005");
-            assert_eq!(registered(&scheduler), Err(error));
-            assert_eq!(scheduler.tasks(), left);
+            let scheduler = Scheduler::with(&all).refusing(&[refused]);
+            assert_eq!(registered(&scheduler), Err(error), "{refused}");
+            assert_eq!(scheduler.tasks(), left, "{refused}");
+            let calls = scheduler.calls.borrow();
+            let after = calls.iter().skip_while(|call| !call.starts_with(refused)).skip(1);
+            // Only the lookup that tells whether the task is there.
+            assert!(after.clone().count() <= 1 && after.clone().all(|call| call.starts_with("/Query")), "{calls:?}");
         }
     }
 
+    /// Without an earlier task no task starts an engine then. The next installation makes it.
     #[test]
-    fn an_earlier_task_that_stays_is_an_error() {
-        let done = registered(&Scheduler::with(&[EARLIER]).refusing(&["/Delete"]));
-        assert!(done.unwrap_err().starts_with("the task lazymkv-engine could not be removed: "));
+    fn an_engine_task_that_could_not_be_made_anew_comes_back_with_the_next_installation() {
+        let scheduler = Scheduler::with(&BOTH).refusing(&[r"register lazymkv\engine"]);
+        let error = format!(r"registering the task lazymkv\engine: RegisterTask failed with 0x80070005{GONE}");
+        assert_eq!(registered(&scheduler), Err(error));
+        assert_eq!(scheduler.tasks(), [BOTH[0]]);
+        let scheduler = scheduler.refusing(&[]);
+        assert_eq!(registered(&scheduler), Ok(()));
+        assert_eq!(scheduler.tasks(), BOTH);
+    }
+
+    /// Ruling SH-E23: it has another owner, who could change it. There is no second try.
+    #[test]
+    fn a_task_that_another_program_puts_in_between_is_not_taken_over() {
+        let scheduler = Scheduler::with(&[EARLIER, BOTH[0], BOTH[1]]);
+        let done = registered_by(&scheduler, &|task, xml, sddl| {
+            scheduler.tasks.borrow_mut().insert(task.to_string());
+            scheduler.register(task, xml, sddl)
+        });
+        let error = format!(r"registering the task lazymkv\app: RegisterTask failed with 0x800700b7{GONE}");
+        assert_eq!(done, Err(error));
+        assert_eq!(*scheduler.calls.borrow(), [r"/Delete /TN lazymkv\app /F", r"register lazymkv\app"]);
     }
 
     #[test]

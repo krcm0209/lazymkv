@@ -20,10 +20,10 @@ const LIMIT: Duration = Duration::from_secs(30);
 /// The tasks of `set` in Windows' Task Scheduler, for the user who runs this. `install` and `remove` need raised
 /// rights, and so does `run` for the engine's task, but not for the app's. `install` first checks that each program is
 /// there and that no ordinary program could change it (Ruling SH-R13), and changes nothing when one fails; then it
-/// registers the tasks, whose content, owner and access list are ours afterwards, whoever made a task of that name
-/// before (Ruling SH-E18); last it removes the earlier task. The set's folder in Task Scheduler is made with the
-/// descriptor of the task that comes first, and one that is there keeps its own. `remove` leaves it there, empty, since
-/// schtasks.exe cannot remove one. Def: the desktop app's shell, task 5. Use: the same, task 9.
+/// removes each task that is there and makes it anew, so that content, owner and access list are ours, whoever made a
+/// task of that name before (Ruling SH-E23); last it removes the earlier task. The set's folder in Task Scheduler is
+/// made with the descriptor of the task that comes first, and one that is there keeps its own. `remove` leaves it
+/// there, empty, since schtasks.exe cannot remove one. Def: the desktop app's shell, task 5. Use: the same, task 9.
 pub struct SchTasks {
     /// The names.
     pub set: TaskSet,
@@ -74,7 +74,7 @@ impl SchTasks {
     }
 }
 
-/// Registers the task `task` with `register_task`, at most for `LIMIT` and on a thread of its own, since the caller's
+/// Makes the task `task` with `register_task`, at most for `LIMIT` and on a thread of its own, since the caller's
 /// may be a window's, which has COM in another form.
 fn register(task: &str, xml: &str, sddl: &str) -> Result<(), String> {
     let (task, xml, sddl) = (task.to_string(), xml.to_string(), sddl.to_string());
@@ -331,7 +331,7 @@ mod tests {
         trial.check_descriptors();
     }
 
-    /// Rulings SH-E15 and SH-E18: who owned the tasks that were there before has no hold on the new ones.
+    /// Rulings SH-E15 and SH-E23: who owned the tasks that were there before has no hold on the new ones.
     #[test]
     fn tasks_that_the_user_owns_are_taken_over() {
         let trial = Trial::protected();
@@ -353,6 +353,19 @@ mod tests {
         }
     }
 
+    /// Ruling SH-E23: a task that is there has an owner of its own, and Windows would leave it that owner.
+    #[test]
+    fn a_name_that_is_taken_is_refused_and_its_task_stays_as_it_was() {
+        let trial = Trial::protected();
+        trial.make_theirs();
+        let kept = || (trial.descriptor("app").1, trial.content("app").1);
+        let before = kept();
+        let xml = task_xml(&trial.tasks.spec(TaskKind::App, &trial.user));
+        let done = register(&trial.name("app"), &xml, &task_sddl(TaskKind::App, &trial.user));
+        assert_eq!(done, Err("RegisterTask failed with 0x800700b7".into()));
+        assert_eq!(kept(), before);
+    }
+
     #[test]
     fn a_content_that_task_scheduler_refuses_is_an_error_with_its_step_and_code() {
         let trial = Trial::protected();
@@ -360,7 +373,8 @@ mod tests {
         let no_xml = |task: &str, _: &str, sddl: &str| register(task, "no XML", sddl);
         let error = trial.tasks.set.register(&specs, &no_xml, &schtasks).unwrap_err();
         let start = format!("registering the task {}: RegisterTask failed with 0x8", trial.name("app"));
-        assert!(error.starts_with(&start) && error.len() == start.len() + 7, "{error}");
+        let digits = error.strip_prefix(&start).and_then(|rest| rest.split(';').next()).unwrap_or_default();
+        assert!(digits.len() == 7 && digits.chars().all(|digit| digit.is_ascii_hexdigit()), "{error}");
         assert!(!there(&trial.name("app")));
     }
 
