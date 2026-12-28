@@ -192,7 +192,7 @@ mod tests {
 
     use super::super::wide;
     use super::*;
-    use crate::testutil::skip;
+    use crate::testutil::{skip, skip_outside_ci};
     use crate::top_bar::{as_message, place_in, CLOSE, MAXIMIZE, MINIMIZE, TOP, TOP_RIGHT};
 
     thread_local! {
@@ -355,7 +355,7 @@ mod tests {
     #[test]
     fn the_first_answer_is_for_the_place_where_the_mouse_is() {
         let Some((left, top)) = the_mouse() else {
-            return skip("Windows gives this session no mouse");
+            return skip_outside_ci("Windows gives this session no mouse");
         };
         let window = window(WS_POPUP);
         // Below the strip and in it.
@@ -389,7 +389,7 @@ mod tests {
     #[test]
     fn a_question_without_a_move_behind_it_tells_of_none() {
         let Some(mouse) = the_mouse() else {
-            return skip("Windows gives this session no mouse");
+            return skip_outside_ci("Windows gives this session no mouse");
         };
         let window = window(WS_POPUP);
         assert!(complete(window));
@@ -451,7 +451,7 @@ mod tests {
     #[test]
     fn windows_own_question_tells_of_the_mouse() {
         let Some(mouse) = the_mouse() else {
-            return skip("Windows gives this session no mouse");
+            return skip_outside_ci("Windows gives this session no mouse");
         };
         let window = window(WS_POPUP);
         assert!(complete(window));
@@ -474,7 +474,7 @@ mod tests {
             return skip("the mouse was moved meanwhile");
         }
         if asked == 0 {
-            return skip("Windows did not ask the window under the mouse");
+            return skip_outside_ci("Windows did not ask the window under the mouse");
         }
         assert_eq!(told, ON_CLOSE.0, "asked {asked} times");
     }

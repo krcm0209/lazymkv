@@ -1,7 +1,7 @@
 //! The test helpers of the plan's Global Constraints, compiled under `cfg(test)` only: the continuous integration (CI)
 //! factor for waits, the `skipped:` and `CUE:` lines written past the test harness's capture, the pipe tests' bounded
-//! wait (`within`) and line read (`line`), an .ico file built from its pictures (`ico`), and, on Windows, a registry
-//! value read through `reg query` (`reg_query`).
+//! wait (`within`) and line read (`line`), an .ico file built from its pictures (`ico`), and, on Windows, a skip that
+//! is a failure in CI (`skip_outside_ci`) and a registry value read through `reg query` (`reg_query`).
 //! A fresh temporary folder is core's `testsupport::Scratch` and an in-memory secret store is `fakes::MemorySecrets`.
 
 use std::io::{BufRead, Write};
@@ -27,6 +27,14 @@ fn skip_line(reason: &str) -> String {
 /// which the test harness captures), so `cargo test` shows it; the test then returns and passes.
 pub(crate) fn skip(reason: &str) {
     let _ = std::io::stderr().write_all(skip_line(reason).as_bytes());
+}
+
+/// `skip`, for what the runners of the continuous integration are known to have. With the `CI` environment variable set
+/// the test fails instead, since nobody sees a skip there.
+#[cfg(windows)]
+pub(crate) fn skip_outside_ci(reason: &str) {
+    assert!(std::env::var_os("CI").is_none(), "{reason}");
+    skip(reason);
 }
 
 /// The line `cue` writes: "CUE: <text>" and a newline.
