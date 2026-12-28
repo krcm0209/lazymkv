@@ -5,14 +5,16 @@
 //! feature length, rivals, chapters and stream supersets, segment difference: 0.85, or 0.60 with `title_ambiguous` or
 //! `multiple_features`);
 //! rule 4 lowers a structural choice that is more than 10% from TMDb's runtime. The user's answers choose among the
-//! variants of a cut (the what-to-keep design, part 9.4): rule 2 and `take_variants` read them. `edition_names` applies
-//! 8.4's three naming rules over `LibraryFacts`, the library facts phase 2 reads (RP18). Used by the planner (Task 7),
-//! naming (Task 11) and the decision (Task 13).
+//! variants of a cut (the what-to-keep design, part 9.4), which rule 2 and `take_variants` do, and among the versions
+//! of the film (part 9.6): rule 3 finds the shorter ones by the clips they share (`shorter`), and `settle_versions`
+//! picks one of those that a label or TheDiscDB names. `edition_names` applies 8.4's three naming rules over
+//! `LibraryFacts`, the library facts phase 2 reads (RP18). Used by the planner (Task 7), naming (Task 11) and the
+//! decision (Task 13).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::disc::{Disc, StreamKind, Title};
-use crate::keep::{Answers, KeepOrLeave, Languages};
+use crate::keep::{Answers, Cuts, KeepOrLeave, Languages};
 use crate::lang::{is_english, language_name, Wanted, ISO639};
 use crate::lookup::discdb::DiscDbRecord;
 use crate::lookup::within;
@@ -190,6 +192,19 @@ pub const RIVAL_BAND: f64 = 0.10;
 pub const SEGMENT_DIFFERENCE_MAX: f64 = 0.25;
 /// Spec 8.3 rule 4: a structural feature more than 10% from TMDb's runtime is in doubt.
 pub const RUNTIME_SANITY_BAND: f64 = 0.10;
+/// The what-to-keep design, part 9.6 (KP2-R1): a shorter title is another version of the film when at least this share
+/// of its different clips is in the longest title too. Measured on 2,150 public discs: no share lies between none and
+/// one third, and no extra shares a clip.
+pub const VERSION_SHARE_MIN: f64 = 0.25;
+/// Two versions whose lengths differ by no more than these seconds are equally long: "the longest" does not tell them
+/// apart. The what-to-keep design, part 9.6.
+pub const SAME_LENGTH_S: u32 = 5;
+/// How many shorter versions a disc can sensibly hold where `direct_candidates_max` is 0, which only says that an
+/// unsure disc is copied (KP2-R2).
+const VERSIONS_MAX: u32 = 4;
+/// The words that an item title of TheDiscDB has beside the film's title when it names a version of that film
+/// (KP2-R10).
+const EDITION_WORDS: [&str; 7] = ["Cut", "Version", "Edition", "Theatrical", "Extended", "Unrated", "Uncut"];
 
 /// One feature or cut to rip. Spec 8.3, 8.4. Def: T5. Use: T7, T11, T13.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -206,7 +221,8 @@ pub struct Feature {
     /// and the labels of its 8.2 group name none, J2, J2a) and whose own label suffix is Other or which carries no
     /// label, so the owner names both (ruling H2). Without such a cut, that main movie stays theatrical (the Task 5
     /// ruling). This is the one list of the unnamed cuts: `plan::PlannedRole::Feature` and `decision::job_features`
-    /// point here. Spec 8.3, 8.4; rulings G9, H2 and J11.
+    /// point here. Where an answer leaves one version alone, `settle_versions` sets it again. Spec 8.3, 8.4; rulings
+    /// G9, H2 and J11.
     pub theatrical: bool,
     /// The titles of its group (rule 3) or cut (rule 2, and a cut that TheDiscDB does not list) that were not chosen.
     /// Under rule 1 also TheDiscDB's title when another variant of its cut took its place (`take_variants`).
@@ -227,8 +243,8 @@ pub struct MoviePlan {
     pub confidence: f64,
     pub reviews: Vec<ReviewReason>,
     pub notes: Vec<Noted>,
-    /// The versions of the film that an answer leaves out, each with its duration (the what-to-keep design, part 9.6).
-    /// Empty until the versions follow the answers (what-to-keep plan 2, T7).
+    /// The versions of the film that an answer leaves out, each with its duration (the what-to-keep design, part 9.6):
+    /// those of rule 3, and those of `settle_versions`. The checks of the running time read them beside the features.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<(u32, Option<u32>)>,
     /// Rule 3's rival groups (keys), for the evidence and the runtime facts.
@@ -773,10 +789,16 @@ pub fn take_variants(
     }
 }
 
-/// The notes on the variants that `take_variants` left out (the what-to-keep design, part 9.4, KP2-R6): one for each
-/// plain variant of a planned cut whose sound has a chosen language that the planned title lacks, and, where sound for
-/// blind viewers is kept, one for each variant with audio description that lacks a track of the plain title that is
-/// planned. None with the rules from before the choices. Def: what-to-keep plan 2, T6. Use: `plan::plan_with`.
+/// The note on a version, a variant or a long title that is left out (KP2-R6).
+fn title_left_out(detail: String) -> Noted {
+    Noted { note: Note::TitleLeftOut, stream: None, detail }
+}
+
+/// The notes on what the answers left out once the film is known (the what-to-keep design, parts 9.4 and 9.6, KP2-R6):
+/// one for each plain variant of a planned cut whose sound has a chosen language that the planned title lacks; where
+/// sound for blind viewers is kept, one for each variant with audio description that lacks a track of the plain title
+/// that is planned; and one for each version of `left_out`. None with the rules from before the choices. Def:
+/// what-to-keep plan 2, T6 and T7. Use: `plan::plan_with`.
 pub fn variant_notes(
     disc: &Disc,
     found: &MoviePlan,
@@ -809,7 +831,188 @@ pub fn variant_notes(
             }
         }
     }
-    details.into_iter().map(|detail| Noted { note: Note::TitleLeftOut, stream: None, detail }).collect()
+    details.extend(version_details(disc, found, &languages, answers.cuts));
+    details.into_iter().map(title_left_out).collect()
+}
+
+/// The version that an answer about versions keeps, in the words of the notes and the evidence; None where every one is
+/// kept.
+fn kept_version(cuts: Cuts) -> Option<&'static str> {
+    match cuts {
+        Cuts::Every => None,
+        Cuts::Longest => Some("the longest"),
+        Cuts::Cinema => Some("the cinema version"),
+    }
+}
+
+/// Where the longest feature stands among the features, the first of equally long ones; None without a feature.
+fn longest_feature(found: &MoviePlan) -> Option<usize> {
+    (0..found.features.len()).max_by_key(|&at| (found.feature_seconds[at], std::cmp::Reverse(at)))
+}
+
+/// What the notes say of each version in `left_out`: which title is kept in its place, by which answer, and the chosen
+/// languages whose sound only the version has. The title that is kept is the longest feature, which is the only one
+/// after `settle_versions`.
+fn version_details(disc: &Disc, found: &MoviePlan, languages: &Languages, cuts: Cuts) -> Vec<String> {
+    let kept = longest_feature(found).and_then(|at| disc.titles.get(&found.features[at].title));
+    let (Some(only), Some(kept)) = (kept_version(cuts), kept) else { return Vec::new() };
+    let left_out = found.left_out.iter().filter_map(|(number, _)| disc.titles.get(number));
+    left_out
+        .map(|title| {
+            let sound = sound_only_in(title, kept, languages)
+                .map_or_else(String::new, |sound| format!("; its {sound} sound goes with it"));
+            let (number, kept) = (title.number, kept.number);
+            format!("title {number} is another version of title {kept}, and only {only} is kept{sound}")
+        })
+        .collect()
+}
+
+/// Leaves only the version that the answer about versions asks for, where names or lengths tell which one it is (the
+/// what-to-keep design, part 9.6). Only the versions that a label or TheDiscDB names are settled: where the structure
+/// alone speaks (rule 3) the longest title may be a decoy, so lazymkv asks as it did before. Nothing happens where
+/// every version is kept, so nothing with the rules from before the choices, and nothing for a single version. Where no
+/// version can be picked, every one stays and lazymkv asks. It runs once the film is known, since the checks of the
+/// running time need every version (KP2-R7), and before `take_variants`, which looks for variants of the planned cuts
+/// only. Def: what-to-keep plan 2, T7. Use: `plan::plan_with`.
+pub fn settle_versions(disc: &Disc, discdb: Option<&DiscDbRecord>, found: &mut MoviePlan, answers: &Answers) {
+    let Some(only) = kept_version(answers.cuts) else { return };
+    let count = found.features.len();
+    if found.rule == TitleRule::Structure || count < 2 {
+        return;
+    }
+    if let Some(at) = version_to_keep(disc, discdb, found, answers.cuts) {
+        let title = found.features[at].title;
+        found.evidence.push(format!("of {count} versions of the movie only {only} is kept, title {title}"));
+        keep_only(disc, found, at, answers.cuts);
+    } else {
+        found.evidence.push(format!(
+            "{count} titles are planned as the movie, and nothing says for certain which one is {only}, so all stay"
+        ));
+        found.reviews.push(ReviewReason::MultipleFeatures);
+        found.reviews = sorted_unique(std::mem::take(&mut found.reviews));
+        found.confidence = AMBIGUOUS_TITLE_CONFIDENCE;
+    }
+}
+
+/// Where the version that the answer asks for stands among the features. None where nothing says which one it is, and
+/// where TheDiscDB's main movies may be different films.
+fn version_to_keep(disc: &Disc, discdb: Option<&DiscDbRecord>, found: &MoviePlan, cuts: Cuts) -> Option<usize> {
+    if found.rule == TitleRule::Database && !discdb.is_some_and(lists_one_film) {
+        return None;
+    }
+    match cuts {
+        Cuts::Every => None,
+        Cuts::Longest => longest_version(&found.feature_seconds),
+        Cuts::Cinema => cinema_version(disc, &found.features),
+    }
+}
+
+/// KP2-R10: whether TheDiscDB's main movies are versions of one film. A single one is. Of several, each one's item
+/// title must hold the film's title and, beside it, nothing or one of `EDITION_WORDS`.
+fn lists_one_film(record: &DiscDbRecord) -> bool {
+    let main_movies = record.main_movies();
+    if main_movies.len() < 2 {
+        return true;
+    }
+    let film = record.media.as_ref().and_then(|media| media.title.as_deref()).map(str::trim).unwrap_or_default();
+    !film.is_empty()
+        && main_movies.iter().filter_map(|title| title.item.as_ref()).all(|item| names_a_version(&item.title, film))
+}
+
+/// Whether an item title is that of `film` or of a version of it (KP2-R10).
+fn names_a_version(item_title: &str, film: &str) -> bool {
+    let has = |text: &str, word: &str| find_word_ignoring_ascii_case(text, word).is_some();
+    has(item_title, film)
+        && item_edition(item_title, Some(film)).map_or(true, |rest| EDITION_WORDS.iter().any(|word| has(&rest, word)))
+}
+
+/// Where the longest of these lengths stands. None where another one is within `SAME_LENGTH_S` of it, or where one is
+/// not known.
+fn longest_version(seconds: &[Option<u32>]) -> Option<usize> {
+    let lengths: Vec<u32> = seconds.iter().copied().collect::<Option<_>>()?;
+    let longest = *lengths.iter().max()?;
+    only_one(lengths.iter().map(|&length| longest - length <= SAME_LENGTH_S))
+}
+
+/// Where the only true answer stands; None where there is none or more than one.
+fn only_one(answers: impl Iterator<Item = bool>) -> Option<usize> {
+    let mut places = answers.enumerate().filter(|(_, yes)| *yes).map(|(at, _)| at);
+    let first = places.next()?;
+    places.next().is_none().then_some(first)
+}
+
+/// What the name of a version says to the answer "the cinema version" (the what-to-keep design, part 9.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VersionName {
+    /// An edition with the word Theatrical, or a label of the cut without a suffix or with `_R`.
+    Cinema,
+    /// Any other edition, or a label of the unrated or the extended cut.
+    Another,
+    /// Neither an edition nor a label.
+    Nameless,
+    /// Only a label whose suffix the table does not name.
+    Unknown,
+}
+
+/// The name of a version: its edition, else the one that the label of its own title gives its cut.
+fn version_name(disc: &Disc, feature: &Feature) -> VersionName {
+    let suffix = label_of(disc, feature.title).map(|(label, _)| label.suffix);
+    let by_label = suffix.as_ref().and_then(|suffix| edition_of(&cut_of(suffix)));
+    match feature.edition.as_deref().or(by_label) {
+        Some(name) if is_theatrical(Some(name)) => VersionName::Cinema,
+        Some(_) => VersionName::Another,
+        None if suffix.is_none() => VersionName::Nameless,
+        None => VersionName::Unknown,
+    }
+}
+
+/// Where the cinema version stands among the features: the only one named as it, or, where none is, the only one
+/// without a name if every other one is named as something else. The planner's `theatrical` mark is no name.
+fn cinema_version(disc: &Disc, features: &[Feature]) -> Option<usize> {
+    let names: Vec<VersionName> = features.iter().map(|feature| version_name(disc, feature)).collect();
+    if names.contains(&VersionName::Cinema) {
+        return only_one(names.iter().map(|name| *name == VersionName::Cinema));
+    }
+    let nameless = only_one(names.iter().map(|name| *name == VersionName::Nameless))?;
+    let others_named = names.iter().filter(|name| **name == VersionName::Another).count() == names.len() - 1;
+    others_named.then_some(nameless)
+}
+
+/// Leaves feature `at` alone in the plan and moves the others to `left_out`. The cinema version is `theatrical`, and so
+/// is TheDiscDB's first main movie without an edition: ruling H2 took that from it only beside an unlisted cut. The
+/// reasons that spoke of several versions go, and so does `unnamed_cut` when the version that stays needs no name;
+/// without a reason left the confidence is the rule's own.
+fn keep_only(disc: &Disc, found: &mut MoviePlan, at: usize, cuts: Cuts) {
+    let mut kept = found.features.remove(at);
+    let seconds = found.feature_seconds.remove(at);
+    let first_listed = found.rule == TitleRule::Database && at == 0 && kept.edition.is_none();
+    kept.theatrical |= cuts == Cuts::Cinema || first_listed;
+    let needs_a_name = kept.edition.is_none() && !kept.theatrical;
+    let others = std::mem::replace(&mut found.features, vec![kept]);
+    let lengths = std::mem::replace(&mut found.feature_seconds, vec![seconds]);
+    found.left_out.extend(others.iter().map(|feature| feature.title).zip(lengths));
+
+    // The note on an unlisted cut is there so that the user names it (OR16): it stays only with a cut that is kept and
+    // still needs a name.
+    let named = found.features.iter().map(|feature| feature.title).filter(|_| !needs_a_name);
+    let settled: Vec<Noted> = named
+        .chain(others.iter().map(|feature| feature.title))
+        .filter_map(|number| unlisted_cut_note(disc.titles.get(&number)?))
+        .collect();
+    found.notes.retain(|noted| !settled.contains(noted));
+
+    found.reviews.retain(|reason| match reason {
+        ReviewReason::TitleAmbiguous => false,
+        ReviewReason::UnnamedCut => needs_a_name,
+        _ => true,
+    });
+    if found.reviews.is_empty() {
+        found.confidence = match found.rule {
+            TitleRule::Database => DATABASE_TITLE_CONFIDENCE,
+            TitleRule::Labels => LABELS_TITLE_CONFIDENCE,
+            TitleRule::Structure => STRUCTURE_TITLE_CONFIDENCE,
+        };
+    }
 }
 
 /// What rule 3 found. Def: T5. Use: T7.
@@ -823,7 +1026,7 @@ pub enum StructureOutcome {
 
 /// Rule 3 on the groups: 3.1 under OR1 (a "play all" title of episode-length parts, `kind::play_all_of_episodes`; the disc
 /// is TV); then `by_structure_as_movie`'s 3.2 to 3.7. A play-all of shorter parts, such as an extras playlist, is an
-/// ordinary group here. Reads `settings.feature_min_minutes` only. Def: T5. Use: T5, T7.
+/// ordinary group here. Reads the settings that `by_structure_as_movie` reads. Def: T5. Use: T5, T7.
 pub fn by_structure(disc: &Disc, groups: &[Group], settings: &Settings, answers: &Answers) -> StructureOutcome {
     if let Some(group) = play_all_of_episodes(groups, disc.is_dvd) {
         return StructureOutcome::PlayAll { group };
@@ -839,10 +1042,11 @@ pub fn by_structure(disc: &Disc, groups: &[Group], settings: &Settings, answers:
 /// one rival 0.85 (when TheDiscDB does not state the kind and that one feature is itself a play-all of other titles,
 /// `plan::plan` holds it at 0.60 with title_ambiguous through `MoviePlan::hold_ambiguous`, ruling G1); 3.6 every pair's
 /// segment_difference <= 0.25 gives 0.60 title_ambiguous; 3.7 else 0.60
-/// multiple_features. Reads `settings.feature_min_minutes` only. No group at all (no candidate) gives a plan with no
-/// feature, 0.60 and title_ambiguous. The answers are not read yet: T7 of what-to-keep plan 2 finds the shorter
-/// versions with them. Def: T5. Use: T5, T7.
-pub fn by_structure_as_movie(disc: &Disc, groups: &[Group], settings: &Settings, _answers: &Answers) -> MoviePlan {
+/// multiple_features. Reads `settings.feature_min_minutes`, and for `judge_shorter` `settings.direct_candidates_max`.
+/// No group at all (no candidate) gives a plan with no feature, 0.60 and title_ambiguous. With the rules from before
+/// the choices a kept group below the rival band is left out without a word; with other `answers` `judge_shorter` looks
+/// for the shorter versions among them. Def: T5. Use: T5, T7.
+pub fn by_structure_as_movie(disc: &Disc, groups: &[Group], settings: &Settings, answers: &Answers) -> MoviePlan {
     if groups.is_empty() {
         return MoviePlan {
             rule: TitleRule::Structure,
@@ -876,22 +1080,20 @@ pub fn by_structure_as_movie(disc: &Disc, groups: &[Group], settings: &Settings,
         long
     };
     let longest = kept.iter().map(|group| group.seconds).max().unwrap_or(0);
-    let rivals: Vec<&Group> = kept
+    let (rivals, below): (Vec<&Group>, Vec<&Group>) = kept
         .into_iter()
-        .filter(|group| within(f64::from(group.seconds), f64::from(longest), RIVAL_BAND))
-        .collect();
+        .partition(|group| within(f64::from(group.seconds), f64::from(longest), RIVAL_BAND));
     let mut features = Vec::new();
     let mut feature_seconds = Vec::new();
     let mut reviews = Vec::new();
     for group in &rivals {
-        let (chosen, how, unpicked) = choose_title(disc, group);
-        if !unpicked.is_empty() {
+        let (feature, seconds, how) = feature_of(disc, group);
+        if !feature.unpicked.is_empty() {
             reviews.push(ReviewReason::TitleAmbiguous);
         }
-        evidence.push(format!("rival group {}: title {chosen} ({how})", group.key));
-        let siblings = group.titles.iter().copied().filter(|&number| number != chosen).collect();
-        features.push(Feature { title: chosen, edition: None, theatrical: true, siblings, unpicked });
-        feature_seconds.push(disc.titles.get(&chosen).and_then(|title| title.seconds));
+        evidence.push(format!("rival group {}: title {} ({how})", group.key, feature.title));
+        features.push(feature);
+        feature_seconds.push(seconds);
     }
     if rivals.len() >= 2 {
         let mut largest: f64 = 0.0;
@@ -915,7 +1117,7 @@ pub fn by_structure_as_movie(disc: &Disc, groups: &[Group], settings: &Settings,
     } else {
         AMBIGUOUS_TITLE_CONFIDENCE
     };
-    MoviePlan {
+    let mut found = MoviePlan {
         rule: TitleRule::Structure,
         features,
         feature_seconds,
@@ -925,6 +1127,149 @@ pub fn by_structure_as_movie(disc: &Disc, groups: &[Group], settings: &Settings,
         left_out: Vec::new(),
         rivals: rivals.iter().map(|group| group.key.clone()).collect(),
         evidence,
+    };
+    if !answers.before_choices {
+        judge_shorter(disc, groups, &rivals, &below, settings, answers.cuts, &mut found);
+    }
+    found
+}
+
+/// The feature that a group gives (rule 3.4, `choose_title`), without a name, with its duration and how its title was
+/// chosen.
+fn feature_of(disc: &Disc, group: &Group) -> (Feature, Option<u32>, &'static str) {
+    let (title, how, unpicked) = choose_title(disc, group);
+    let siblings = group.titles.iter().copied().filter(|&number| number != title).collect();
+    let seconds = disc.titles.get(&title).and_then(|title| title.seconds);
+    (Feature { title, edition: None, theatrical: true, siblings, unpicked }, seconds, how)
+}
+
+/// What a title is that rule 3.3 finds long enough for a film but more than 10% shorter than the longest one, by the
+/// clips the two share (the what-to-keep design, part 9.6). Def: what-to-keep plan 2, T7.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shorter {
+    /// Another version of the film.
+    Version,
+    /// One clip that the longest title plays too, so a part of the film.
+    PartOfTheFilm,
+    /// It counts as an extra, though it may be a film: clips cannot tell the two apart.
+    Other,
+}
+
+/// What `group` is beside the longest group (KP2-R1), over the different clips it plays, each counted once. A single
+/// clip is a part of the film when the longest title plays it too and MakeMKV did not cut the group's map short. Two or
+/// more are a version when at least `VERSION_SHARE_MIN` of them are in the longest title. On a DVD every title counts
+/// its segments from 1, so nothing can be read from them. Def: what-to-keep plan 2, T7. Use: `by_structure_as_movie`.
+pub fn shorter(group: &Group, longest: &Group, dvd: bool) -> Shorter {
+    if dvd {
+        return Shorter::Other;
+    }
+    let clips: BTreeSet<i64> = group.segments.iter().copied().collect();
+    let shared = clips.iter().filter(|&clip| longest.segments.contains(clip)).count();
+    match clips.len() {
+        1 if shared == 1 && !group.truncated => Shorter::PartOfTheFilm,
+        0 | 1 => Shorter::Other,
+        count if shared as f64 >= VERSION_SHARE_MIN * count as f64 => Shorter::Version,
+        _ => Shorter::Other,
+    }
+}
+
+/// Whether `group` plays nothing but one stretch of `whole`, a longer title.
+fn is_a_stretch_of(group: &Group, whole: &Group) -> bool {
+    let length = group.segments.len();
+    length > 0 && length < whole.segments.len() && whole.segments.windows(length).any(|part| part == group.segments)
+}
+
+/// The kept groups `below` the rival band, each held against the longest feature (the what-to-keep design, part 9.6).
+/// The versions go to `add_versions`. A part of the film is left out with a note, and where every version is wanted so
+/// is a title that counts as an extra, but not on a DVD, where nothing can be told. Where rule 3.1 reads a title as
+/// episodes in a row and is not asked, since someone calls the disc a film, the episodes are pieces of that title and
+/// no versions, so a disc of episodes does not become a film with many versions.
+fn judge_shorter(
+    disc: &Disc,
+    groups: &[Group],
+    rivals: &[&Group],
+    below: &[&Group],
+    settings: &Settings,
+    cuts: Cuts,
+    found: &mut MoviePlan,
+) {
+    let Some(at) = longest_feature(found) else { return };
+    let (longest, film) = (rivals[at], found.features[at].title);
+    let in_a_row = play_all_of_episodes(groups, disc.is_dvd).map(|index| &groups[index]);
+    let mut versions = Vec::new();
+    for &group in below {
+        let title = choose_title(disc, group).0;
+        let played_by = in_a_row.filter(|whole| is_a_stretch_of(group, whole));
+        let detail = match (shorter(group, longest, disc.is_dvd), played_by) {
+            (Shorter::Version, None) => {
+                versions.push(group);
+                continue;
+            }
+            (Shorter::Version, Some(whole)) => format!(
+                "title {title} is played whole by title {}, as one of several in a row, so it is no version of its own",
+                choose_title(disc, whole).0
+            ),
+            (Shorter::PartOfTheFilm, _) => {
+                format!("title {title} is one clip of title {film}, so it is no version of its own")
+            }
+            (Shorter::Other, _) if cuts == Cuts::Every && !disc.is_dvd => format!(
+                "title {title} is {} minutes long but shares too few clips with title {film} to be a version, so it \
+                 counts as an extra",
+                group.seconds / 60
+            ),
+            (Shorter::Other, _) => continue,
+        };
+        found.notes.push(title_left_out(detail));
+    }
+    add_versions(disc, &versions, film, settings, cuts, found);
+}
+
+/// Adds the shorter versions that `judge_shorter` found to the plan (KP2-R2). Where only the longest is wanted they
+/// join `left_out`, and `variant_notes` names them. Else each is a further feature, asked about since it has no name
+/// (`unnamed_cut`), or since nothing says which one is the cinema version (`multiple_features`). More of them than
+/// `settings.direct_candidates_max` allows are decoys: none is planned or left out by name, one note gives their
+/// number, and lazymkv asks, unless only the longest is wanted.
+fn add_versions(
+    disc: &Disc,
+    versions: &[&Group],
+    film: u32,
+    settings: &Settings,
+    cuts: Cuts,
+    found: &mut MoviePlan,
+) {
+    let most = if settings.direct_candidates_max == 0 { VERSIONS_MAX } else { settings.direct_candidates_max };
+    let asked = match cuts {
+        Cuts::Every => Some(ReviewReason::UnnamedCut),
+        Cuts::Cinema => Some(ReviewReason::MultipleFeatures),
+        Cuts::Longest => None,
+    };
+    let mut reasons = Vec::new();
+    if versions.len() as u64 > u64::from(most) {
+        found.notes.push(title_left_out(format!(
+            "{} shorter titles share clips with title {film}, too many to be versions of the movie",
+            versions.len()
+        )));
+        reasons.extend(asked.map(|_| ReviewReason::MultipleFeatures));
+    } else {
+        for group in versions {
+            let (feature, seconds, how) = feature_of(disc, group);
+            found.evidence.push(format!("version group {}: title {} ({how})", group.key, feature.title));
+            let Some(reason) = asked else {
+                found.left_out.push((feature.title, seconds));
+                continue;
+            };
+            reasons.push(reason);
+            if !feature.unpicked.is_empty() {
+                reasons.push(ReviewReason::TitleAmbiguous);
+            }
+            found.features.push(feature);
+            found.feature_seconds.push(seconds);
+        }
+    }
+    if !reasons.is_empty() {
+        found.confidence = AMBIGUOUS_TITLE_CONFIDENCE;
+        found.reviews.append(&mut reasons);
+        found.reviews = sorted_unique(std::mem::take(&mut found.reviews));
     }
 }
 
@@ -990,7 +1335,8 @@ pub fn segment_difference(a: &[i64], b: &[i64]) -> f64 {
 /// Rule 4: a plan from rule 3 whose every feature's duration (`plan.feature_seconds`) is more than 10% from
 /// `runtime_min * 60` drops to 0.60 with title_ambiguous (Open point 35); rule 1 and 2 plans and None runtimes are
 /// returned unchanged. A runtime of 0 minutes counts as none, and a feature without a duration is never more than 10% off,
-/// so a plan with one keeps its confidence. Def: T5. Use: T7.
+/// so a plan with one keeps its confidence. A version that an answer leaves out (`plan.left_out`) counts beside the
+/// features: TMDb's runtime may be its own (KP2-R7). Def: T5. Use: T7.
 pub fn runtime_sanity(mut plan: MoviePlan, runtime_min: Option<u32>) -> MoviePlan {
     let runtime = match runtime_min {
         Some(runtime) if runtime > 0 => runtime,
@@ -1003,6 +1349,7 @@ pub fn runtime_sanity(mut plan: MoviePlan, runtime_min: Option<u32>) -> MoviePla
     let every_feature_off = plan
         .feature_seconds
         .iter()
+        .chain(plan.left_out.iter().map(|(_, seconds)| seconds))
         .all(|seconds| seconds.map_or(false, |seconds| !within(f64::from(seconds), target, RUNTIME_SANITY_BAND)));
     if !every_feature_off {
         return plan;
