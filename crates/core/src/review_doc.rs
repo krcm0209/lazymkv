@@ -566,6 +566,8 @@ const TV_UNMAPPED: &str = "this looks like a TV disc, and no database says which
 const EPISODE_UNLISTED: &str = "TheDiscDB gives an episode number that TMDb's season does not list. Filed under that \
      number, a media server that reads TMDb may not find the episode. The number can be changed on this sheet, and \
      approving files it as it stands.";
+const EPISODE_MISNUMBERED: &str = "TheDiscDB gives an episode a number that TMDb gives to another episode, while its \
+     name is that of a different one. Filed as it stands, a media server would show the wrong episode.";
 const ORIGINAL_LANGUAGE_MISSING: &str =
     "the film's original language is wanted, but no audio track on the disc is in that language.";
 const NO_WANTED_AUDIO: &str = "no audio track is in a language you want, and none is without a language.";
@@ -653,6 +655,7 @@ fn sentence(reason: ReviewReason) -> &'static str {
         ReviewReason::UnnamedCut => UNNAMED_CUT,
         ReviewReason::TvUnmapped => TV_UNMAPPED,
         ReviewReason::EpisodeUnlisted => EPISODE_UNLISTED,
+        ReviewReason::EpisodeMisnumbered => EPISODE_MISNUMBERED,
         ReviewReason::OriginalLanguageMissing => ORIGINAL_LANGUAGE_MISSING,
         ReviewReason::NoWantedAudio => NO_WANTED_AUDIO,
         ReviewReason::AudioReferenceUnclear => AUDIO_REFERENCE_UNCLEAR,
@@ -677,7 +680,8 @@ fn kind_of(reason: ReviewReason) -> PointKind {
         | ReviewReason::MultipleFeatures
         | ReviewReason::UnnamedCut
         | ReviewReason::TvUnmapped
-        | ReviewReason::EpisodeUnlisted => PointKind::Titles,
+        | ReviewReason::EpisodeUnlisted
+        | ReviewReason::EpisodeMisnumbered => PointKind::Titles,
         ReviewReason::OriginalLanguageMissing
         | ReviewReason::NoWantedAudio
         | ReviewReason::AudioReferenceUnclear
@@ -2791,6 +2795,7 @@ mod tests {
             }),
             copy: None,
             unlisted: None,
+            misnumbered: None,
             short: None,
             confidences: Confidences { identity: 0.90, title: 0.98, track: 0.60 },
             reviews: vec![ReviewReason::SubtitleAmbiguous],
@@ -4296,6 +4301,7 @@ Held since 15 Jan. A TV disc that TheDiscDB does not know. One point needs your 
             ReviewReason::TitleAmbiguous,
             ReviewReason::FilmTooShort,
             ReviewReason::UnnamedCut,
+            ReviewReason::EpisodeMisnumbered,
         ] {
             let mut held = record(&disc);
             held.plan.as_mut().unwrap().reviews = vec![reason];
