@@ -1,5 +1,5 @@
-//! What the desktop app draws, on GPUI (the desktop app's design, part 6). What it decides and says is in
-//! `lazymkv-app-model`; its Windows calls are in `lazymkv-platform`.
+//! The desktop app on GPUI (its design, part 6): what it draws, and the wiring from its start to its end. What it
+//! decides and says is in `lazymkv-app-model`; its Windows calls are in `lazymkv-platform`.
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Entity, Task, TitlebarOptions, WindowBounds, WindowOptions, px, size,
@@ -7,14 +7,28 @@ use gpui_kit::{
 use lazymkv_app_model::scale::window_size;
 use lazymkv_app_model::words;
 
+#[cfg(windows)]
+mod app;
 #[cfg(feature = "demo")]
 pub mod demo;
 mod page;
 pub mod parts;
+#[cfg(all(windows, not(feature = "demo")))]
+mod release;
 mod skin;
+#[cfg(windows)]
+mod start;
+
+// The names this build goes by, and nothing of the other's.
+#[cfg(all(windows, feature = "demo"))]
+use demo as build;
+#[cfg(all(windows, not(feature = "demo")))]
+use release as build;
 
 pub use page::MainPage;
 pub use skin::{Skin, register};
+#[cfg(windows)]
+pub use start::start;
 
 /// Opens the app's window in the middle of the screen. `gpui_kit::init` and [`register`] ran before, and the app has
 /// its graphics.
