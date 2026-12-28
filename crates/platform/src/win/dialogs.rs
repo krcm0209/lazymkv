@@ -36,13 +36,16 @@ fn message_box(title: &str, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_R
 
 #[cfg(test)]
 mod tests {
+    use std::io;
     use std::ptr::null;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
+    use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetWindowLongW, PostMessageW, SendMessageW, DC_HASDEFID, DM_GETDEFID, GWL_EXSTYLE, IDNO,
-        WM_COMMAND, WS_EX_TOPMOST,
+        CreateWindowExW, DestroyWindow, FindWindowW, GetForegroundWindow, GetWindowLongW, PostMessageW, SendMessageW,
+        SetWindowPos, DC_HASDEFID, DM_GETDEFID, GWL_EXSTYLE, HWND_TOPMOST, IDNO, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        WINDOW_EX_STYLE, WM_COMMAND, WS_EX_TOPMOST, WS_POPUP,
     };
 
     use super::*;
@@ -59,8 +62,60 @@ mod tests {
         Hidden,
     }
 
+    /// The extended style of `window`; WS_EX_TOPMOST in it says that the window stays above the others.
+    fn extended_style(window: HWND) -> WINDOW_EX_STYLE {
+        // SAFETY: the call reads one number of a window and takes no pointer; a window that is gone gives 0.
+        unsafe { GetWindowLongW(window, GWL_EXSTYLE) as WINDOW_EX_STYLE }
+    }
+
+    /// Whether Windows puts a window of this test's own above the others. It is asked as the window is made and, when
+    /// that does not do it, with SetWindowPos. The text gives the window's extended style after each way tried. The
+    /// window is never shown.
+    fn own_window_above() -> io::Result<(bool, String)> {
+        let class = wide("STATIC");
+        let (width, height) = (10, 10);
+        // SAFETY: the class is one of Windows' own, and its name is NUL-terminated and outlives the call. The nulls say
+        // that the window has no title, owner, menu, module or parameter.
+        let window = unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST,
+                class.as_ptr(),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                width,
+                height,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            )
+        };
+        if window.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let mut style = extended_style(window);
+        let mut styles = format!("{style:#x} as made");
+        if style & WS_EX_TOPMOST == 0 {
+            let only_above = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            // SAFETY: the window is this thread's own and open; the call takes numbers besides it.
+            let moved = unsafe { SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, only_above) };
+            let refusal = (moved == 0).then(io::Error::last_os_error);
+            style = extended_style(window);
+            styles += &format!(", {style:#x} after SetWindowPos");
+            if let Some(refusal) = refusal {
+                styles += &format!(" (refused: {refusal})");
+            }
+        }
+        // SAFETY: this thread made the window, and it is destroyed once.
+        unsafe { DestroyWindow(window) };
+        Ok((style & WS_EX_TOPMOST != 0, styles))
+    }
+
     /// Shows a box with `show`, checks that it stays above other windows, and presses `button` in it, or its default
-    /// button for None. When no box appears, a line says so.
+    /// button for None. When no box appears, a line says so; also when the box is not above the others, on a desktop
+    /// that does not put a window of the test's own there either.
     fn press<T: Send + 'static>(
         button: Option<MESSAGEBOX_RESULT>,
         show: impl FnOnce(&str) -> T + Send + 'static,
@@ -92,18 +147,36 @@ mod tests {
         let default = loop {
             // SAFETY: `window` is the box; the message has no parameters and carries no pointer.
             let default = unsafe { SendMessageW(window, DM_GETDEFID, 0, 0) } as u32;
-            // SAFETY: as above; the call reads one number of the window.
-            let above = unsafe { GetWindowLongW(window, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST != 0;
-            if default >> 16 == DC_HASDEFID && above {
+            if default >> 16 == DC_HASDEFID {
                 break (default & 0xFFFF) as MESSAGEBOX_RESULT;
             }
-            assert!(start.elapsed() < limit, "default button {default:#x}, above other windows: {above}");
+            assert!(start.elapsed() < limit, "the box names no default button: {default:#x}");
             std::thread::sleep(Duration::from_millis(20));
         };
-        // SAFETY: as above; the message carries the button's id and no pointer.
+        let start = Instant::now();
+        let mut style = extended_style(window);
+        while style & WS_EX_TOPMOST == 0 && start.elapsed() < Duration::from_secs(1) * ci_factor() {
+            std::thread::sleep(Duration::from_millis(20));
+            style = extended_style(window);
+        }
+        // The own window is tried while the box is still there, so that both meet the same desktop. What it says is
+        // judged once the box is closed, so that a failure leaves no thread behind.
+        let own = (style & WS_EX_TOPMOST == 0).then(|| {
+            // SAFETY: the call takes nothing and gives a window or null.
+            let in_front = unsafe { GetForegroundWindow() } == window;
+            (in_front, own_window_above())
+        });
+        // SAFETY: `window` is the box; the message carries the button's id and no pointer.
         let posted = unsafe { PostMessageW(window, WM_COMMAND, button.unwrap_or(default) as usize, 0) };
         assert_ne!(posted, 0, "the message was not posted");
-        Shown::Pressed(default, answer.recv_timeout(limit).expect("the box closes"))
+        let answer = answer.recv_timeout(limit).expect("the box closes");
+        if let Some((in_front, own)) = own {
+            let (own_above, own_styles) = own.expect("the test makes a window of its own");
+            let styles = format!("extended styles: the box {style:#x}, the test's own window {own_styles}");
+            assert!(!own_above, "only the box is not above the others; {styles}; the box is in front: {in_front}");
+            skip(&format!("this desktop puts no window above the others; {styles}"));
+        }
+        Shown::Pressed(default, answer)
     }
 
     #[test]
