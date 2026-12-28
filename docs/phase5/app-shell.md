@@ -5,7 +5,7 @@ These are the notes of the desktop app's first pull request, krcm0209/lazymkv#98
 `docs/superpowers/plans/2026-12-27-tray-app-shell.md` ("the plan"). The owner approved the plan on 2026-12-27.
 
 A "ruling" is a decision with its reason and its cost if it is wrong. The plan's own are SH-R1 to SH-R13, those made
-while it was built SH-E1 to SH-E46. Both are in tables below.
+while it was built SH-E1 to SH-E47. Both are in tables below.
 
 ## What this pull request delivers
 
@@ -161,7 +161,8 @@ What the sitting changed:
 
 With one row in the bar there was a faint line below it too, which the whole-branch review found. The page is cut off at
 the bar, and the sign stood 8 px below that, so its glow ended there in a straight line. The sign now has room for all
-of its glow. It stands 31 px lower at 100%, and the bar and the carpet are where they were.
+of its glow. It stands 31 px lower at 100%. The bar is as before, and so is the carpet of the plain page. The trial
+program's page is longer, so in a window of 1120 by 900 its carpet has less room and is less high.
 
 None of this has been looked at on a PC since. For the arrows there is a check in the start test, and for the room above
 the sign one in the tests of the page.
@@ -211,7 +212,7 @@ no cost was named.
 | SH-E4 | The ring around the control with the focus has a color of its own, held by the contrast test on every ground. In a contrast theme it is the color of the window's text, the only one that Windows pairs with the window's color. | One color. |
 | SH-E5 | The page titles are with all other sentences, so the owner can read them as one list. | Nothing. |
 | SH-E6 | A message that comes before the icon is in the taskbar is kept, the last one only. At sign-in the taskbar can come late. | One field. |
-| SH-E7 | The icon's size is asked from Windows each time it is shown, for the scale of the screen where the taskbar is. After a new scale it is shown anew, since the taskbar then asks for all icons again. That is Microsoft's description, and nobody has looked at it on a PC. | A slightly soft icon until its next change. |
+| SH-E7 | The icon's size is asked from Windows each time it is shown, for the scale of the screen where the taskbar is. After a new scale it is shown anew, since the taskbar then asks for all icons again. Microsoft says that of Windows 10. On Windows 11 nobody has looked. | A slightly soft icon until its next change. |
 | SH-E8 | The draft was opened during the review of the third task, not after it. CI answers what a reader cannot. | One CI run. |
 | SH-E9 | Which message a click means is settled in pull request 3, where a click leads to a job. Here every click opens the window. | Nothing now. |
 | SH-E10 | After Esc in the icon's menu the keyboard is back in the taskbar. | – |
@@ -251,6 +252,7 @@ no cost was named.
 | SH-E44 | The bar keeps its one row down to a width of 640 px and not 980, and no line is between the two rows below that. Half of a screen that is 1920 wide is the most common width of a snapped window, and all of the row fits there. | One number for each later page that makes the row longer. |
 | SH-E45 | When the window does not open, the log gets a fixed line and Windows' error code if there is one, and none of GPUI's own text. No path may be in the log (SH-R9), and nobody knows what GPUI puts into its text. The plan's task 9 has it otherwise. | Less to go by when a window fails on somebody's PC. |
 | SH-E46 | What SH-E40 does stays, though it may not be needed. On GitHub's runner Windows itself puts such a window in its place when it is given exactly the screen without the taskbar. That was at a scale that did not change. Which frame Windows takes at a new one is not known, and a new one was only tried by a person with SH-E40 in place. Where Windows has done it already, SH-E40 changes nothing. | About 25 lines that may never be needed. |
+| SH-E47 | The test `windows_own_question_tells_of_the_mouse` is gone. It was to show that Windows' own question ahead of a move comes on the window's own thread, which the guard of SH-E43 counts on. It needed the desktop for itself, and in CI it stands beside tests that show boxes in the middle of the screen, where the mouse is. There Windows did not ask its window, and whether that was the reason is not known. The start test shows the same with the real program and a real mouse, was red without the told move, and runs for every change of `crates/platform`. | `ci.yml` alone does not notice it, only `app.yml` does. |
 
 ## The app's lock file
 
@@ -373,19 +375,24 @@ So both files give our own crates the same version of every crate they name. The
 
 - On the Mac, `-p lazymkv-app-model`: 39 passed, and 1 for the lock files.
 - On the Mac, `-p lazymkv-platform --lib --features fakes`: 187 passed, 1 ignored.
-- In `app.yml` on `67be3053` (run 52359687513): green with the whole start test, 47 passed plain and 53 with `demo`.
+- In `app.yml` on `a9ffb789` (run 52368048838): green with the whole start test, 48 passed plain and 54 with `demo`. On
+  `67be3053` (run 52359687513) it was green too.
 - The runner has a mouse, and Windows only does not draw it: `SM_MOUSEPRESENT` is 1, and the flags of `GetCursorInfo`
   are 2, which is `CURSOR_SUPPRESSED`. So the start test goes by the picture that the window gave the mouse last.
 - Without the told move (SH-E43) the start test is red, as it should be. In run 52364785654 it was taken out, and the
-  test stopped at the first jump from Help to Close. Three tests of `platform` were red too:
-  `the_first_answer_is_for_the_place_where_the_mouse_is`, `a_question_without_a_move_behind_it_tells_of_none` and
-  `windows_own_question_tells_of_the_mouse`. The check of the mouse's picture comes later in the start test and was not
-  reached, so nobody has seen it red by itself.
+  test stopped at the first jump from Help to Close. The check of the mouse's picture comes later in the start test and
+  was not reached, so nobody has seen it red by itself.
+- In the same run three tests of `platform` were red. Two of them are still there:
+  `the_first_answer_is_for_the_place_where_the_mouse_is` and `a_question_without_a_move_behind_it_tells_of_none`. The
+  third was `windows_own_question_tells_of_the_mouse`. The tests ran one at a time there, and this one still counted the
+  questions of other threads. So it did not show that Windows itself had asked. It is gone since (SH-E47).
 - In `ci.yml` on `6a2f9f52`: green on three systems, with 6322 tests on Windows. In some runs GitHub had no machine for
   the macOS job, so it did not start.
 - In `ci.yml` on `67be3053`: one test red on Windows, the one of a window that fills the screen at a new scale. It had
   never passed. Each push ends the run before it, and so between `20e4af02` and `67be3053` no run came to its end on
   Windows. That is why it was found late (SH-E46).
+- In `ci.yml` on `a9ffb789` (run 52368048809): the test of the new scale is green on Windows, and 359 tests of
+  `platform` passed. The only red one is gone since (SH-E47).
 - The tests of the top bar that need a mouse fail in CI when there is none. Elsewhere they say "skipped" and pass.
 
 The Windows half and the app itself are compiled only in CI.
