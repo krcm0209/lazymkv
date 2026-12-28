@@ -106,7 +106,7 @@ Fonts shipped with the app: Anton (letters on the sign), Jersey 10 (digits), Bar
 
 A title may hold letters these fonts lack, such as Cyrillic or Japanese. Windows' own fonts then stand in. This is tested with made-up titles. A long title goes onto a second line, then gets smaller, down to 38 px. It is never cut off.
 
-GPUI draws the glow of a frame, but it has no glow for text. The name "lazymkv" is therefore a picture, made once from Tilt Neon, with the word as its accessible name. The carpet is a picture too, and hidden from screen readers.
+GPUI draws the glow of a frame, but it has no glow for text. The name "lazymkv" is therefore a picture, made once from Tilt Neon, with the word as its accessible name. The carpet is a picture too, and hidden from screen readers. It lies on the page's own black. The drawings here still show it on a ground of its own, which the owner did not like in the first trial.
 
 ### 5.2 Meeting WCAG 2.2, level AA
 

@@ -99,7 +99,7 @@ pub fn decide(args: &Args, token: &TokenFacts) -> Decision;
 // colors.rs
 pub struct Rgb(pub u8, pub u8, pub u8);
 pub fn contrast(a: Rgb, b: Rgb) -> f64;
-pub struct Palette { /* black, card, sign_black, carpet, text, dusk, teal, gold, pink, coral, tube_off, cream, ink, red, unlit, button, button_ink: Rgb */ }
+pub struct Palette { /* black, card, sign_black, text, dusk, teal, gold, pink, coral, tube_off, cream, ink, red, unlit, button, button_ink: Rgb */ }
 pub const NEON: Palette;
 pub struct Look { pub palette: Palette, pub decorated: bool }
 pub fn look(contrast_theme: Option<&SystemColors>) -> Look;   // SystemColors: Task 4; until then its own struct here
@@ -176,7 +176,7 @@ fn text_size_and_zoom_multiply_within_bounds() {
 ```
 
 - [ ] **Step 2: Run them to see them fail.** `cargo test --locked --offline -p lazymkv-app-model`. Expected: does not compile, `parse_args` not found. (The first run without `--locked` writes the one lock entry; `git diff --stat Cargo.lock` shows 7 or 8 added lines and none removed.)
-- [ ] **Step 3: Implement.** Colors are the design's table in 5.1, plus carpet `#150D26` and the unlit sign `#CFC8BC`. `pairs` lists each text color on black, card, sign black and carpet (4.5); pink and tube-off on the same (3); ink on cream and unlit (4.5); button ink on button (4.5); red on cream (4.5). `button` is the gold and `button_ink` the ink, named apart because a contrast theme needs them apart. Red on the unlit sign reaches only 4.15, so the small line of an unlit sign is ink; `pairs` says so by leaving red out there. `look` maps window to black, card, sign black and carpet; window text to text, dusk, coral, pink and tube-off; hot light to teal and gold; highlight to cream and unlit; highlight text to ink and red; button face and button text to the button. In a contrast theme no other text stands on teal or gold.
+- [ ] **Step 3: Implement.** Colors are the design's table in 5.1, plus the unlit sign `#CFC8BC`. `pairs` lists each text color on black, card and sign black (4.5); pink and tube-off on the same (3); ink on cream and unlit (4.5); button ink on button (4.5); red on cream (4.5). `button` is the gold and `button_ink` the ink, named apart because a contrast theme needs them apart. Red on the unlit sign reaches only 4.15, so the small line of an unlit sign is ink; `pairs` says so by leaving red out there. `look` maps window to black, card and sign black; window text to text, dusk, coral, pink and tube-off; hot light to teal and gold; highlight to cream and unlit; highlight text to ink and red; button face and button text to the button. In a contrast theme no other text stands on teal or gold.
 - [ ] **Step 4: Write `words.rs`**, constants with exactly these texts:
 
 | Name | Text |

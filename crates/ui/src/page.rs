@@ -184,7 +184,7 @@ impl Render for MainPage {
             .min_h_full()
             .child(self.header(side, &skin, cx))
             .child(self.main(side, width < NARROW, &skin))
-            .when(skin.look.decorated, |page| page.child(carpet(&self.carpet, &skin)));
+            .when(skin.look.decorated, |page| page.child(carpet(&self.carpet)));
         let page = div()
             .id("page")
             .size_full()

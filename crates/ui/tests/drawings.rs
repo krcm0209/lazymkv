@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use gpui_kit::{DevicePixels, SvgRenderer, SvgSize, size};
-use lazymkv_app_model::colors::{NEON, Rgb};
+use lazymkv_app_model::colors::{NEON, Rgb, contrast};
 
 #[path = "support/bmp.rs"]
 mod bmp;
@@ -92,13 +92,15 @@ fn the_carpet_has_its_colors_and_empty_edges() {
     // As on a screen at 100%, 200% and 225%.
     for (width, height) in [(420, 112), (840, 224), (945, 252)] {
         let carpet = draw(CARPET, (420.0, 112.0), width, height);
-        carpet.keep("carpet", NEON.carpet);
+        carpet.keep("carpet", NEON.black);
         let at = format!("{width} by {height}");
         for (x, y, color) in
             [(84.0, 82.0, purple), (232.0, 52.0, NEON.gold), (88.0, 52.0, NEON.pink), (146.0, 60.0, NEON.teal)]
         {
             let pixel = carpet.at(x, y);
             assert!(is(pixel, color), "{at}, at {x}, {y}: {pixel:?}");
+            // It lies on the page's own ground.
+            assert!(contrast(color, NEON.black) >= 3.0, "{color:?}");
         }
         assert_eq!(carpet.at(5.0, 5.0)[3], 0, "{at}: the drawing has no ground of its own");
         // So nothing is cut where one tile meets the next.

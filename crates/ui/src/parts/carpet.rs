@@ -5,13 +5,13 @@ use gpui_kit::{
 };
 
 use super::Picture;
-use crate::skin::{Skin, color, rem};
+use crate::skin::rem;
 
 /// The tile's width and height in the file; it repeats sideways.
 const TILE: (f32, f32) = (420.0, 112.0);
 
-/// The carpet, as wide as the page and after everything else on it.
-pub fn carpet(picture: &Picture, skin: &Skin) -> Div {
+/// The carpet, as wide as the page and after everything else on it. It lies on the page's own ground.
+pub fn carpet(picture: &Picture) -> Div {
     let picture = picture.clone();
     let tiles = canvas(
         |_, _, _| (),
@@ -38,6 +38,5 @@ pub fn carpet(picture: &Picture, skin: &Skin) -> Div {
         .w_full()
         .h(rem(TILE.1))
         .mt_auto()
-        .bg(color(skin.look.palette.carpet))
         .child(tiles.size_full())
 }

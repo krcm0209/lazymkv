@@ -34,8 +34,6 @@ pub struct Palette {
     pub card: Rgb,
     /// The ground around the sign.
     pub sign_black: Rgb,
-    /// The ground of the carpet at the bottom.
-    pub carpet: Rgb,
     /// Popcorn white: text.
     pub text: Rgb,
     /// Side notes.
@@ -71,7 +69,6 @@ pub const NEON: Palette = Palette {
     black: Rgb(0x0E, 0x0B, 0x12),
     card: Rgb(0x1A, 0x15, 0x22),
     sign_black: Rgb(0x08, 0x06, 0x0B),
-    carpet: Rgb(0x15, 0x0D, 0x26),
     text: Rgb(0xF7, 0xF1, 0xE6),
     dusk: Rgb(0xC9, 0xBF, 0xD6),
     teal: Rgb(0x3B, 0xE3, 0xD0),
@@ -112,7 +109,6 @@ pub fn look(contrast_theme: Option<&SystemColors>) -> Look {
         black: window,
         card: window,
         sign_black: window,
-        carpet: window,
         text: window_text,
         dusk: window_text,
         teal: hot_light,
@@ -164,7 +160,6 @@ pub fn pairs(palette: &Palette) -> Vec<Pair> {
                 pair!($front on black, $limit),
                 pair!($front on card, $limit),
                 pair!($front on sign_black, $limit),
-                pair!($front on carpet, $limit),
             ]
         };
     }
@@ -211,15 +206,14 @@ mod tests {
 
     #[test]
     fn no_pair_is_lost() {
-        // Seven text and edge colors and the ring on four grounds, and four pairs on the sign and the button.
-        assert_eq!(pairs(&NEON).len(), 36);
+        // Seven text and edge colors and the ring on three grounds, and four pairs on the sign and the button.
+        assert_eq!(pairs(&NEON).len(), 28);
         let rings: Vec<_> = pairs(&NEON).into_iter().filter(|pair| pair.front == NEON.ring).collect();
         let ring_pairs: Vec<_> = rings.iter().filter(|pair| pair.name.starts_with("ring on ")).collect();
         assert_eq!(ring_pairs.iter().map(|pair| pair.back).collect::<Vec<_>>(), [
             NEON.black,
             NEON.card,
-            NEON.sign_black,
-            NEON.carpet
+            NEON.sign_black
         ]);
         assert!(ring_pairs.iter().all(|pair| pair.limit == 3.0));
         assert_eq!(NEON.ring, Rgb(0xFF, 0xF3, 0xD6));
@@ -243,7 +237,6 @@ mod tests {
             black: grey(1),
             card: grey(1),
             sign_black: grey(1),
-            carpet: grey(1),
             text: grey(2),
             dusk: grey(2),
             teal: grey(3),

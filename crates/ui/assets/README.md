@@ -48,8 +48,7 @@ there and inside the "a" it is fainter than in the drawings. The letters keep a 
 ### `carpet.svg`
 
 The strip of carpet at the bottom. The tile is 420 by 112 units, and it repeats sideways: no shape crosses its left or
-right edge. It has no ground of its own. The app draws the ground in the palette's `carpet` color under it. The shapes
-are those of the design's drawings.
+right edge. It has no ground of its own: it lies on the page's black. The shapes are those of the design's drawings.
 
 ### `icons/`
 
