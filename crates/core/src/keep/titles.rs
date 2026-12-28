@@ -126,8 +126,9 @@ mod tests {
     use crate::lookup::discdb::{match_titles, DiscDbRecord};
     use crate::lookup::LookupInputs;
     use crate::plan::fixtures::{disc_of, ENG_AC3, SPA_AC3, VIDEO};
-    use crate::plan::kind::{candidate_filter, episode_length_groups, groups, Group};
-    use crate::plan::movie::{by_database, by_labels, by_structure_as_movie, LibraryFacts, MoviePlan};
+    use crate::plan::kind::{candidate_filter, episode_length_groups, groups, is_menu_loop, Group};
+    use crate::plan::movie::{by_database, by_labels, by_structure_as_movie, parse_label};
+    use crate::plan::movie::{LibraryFacts, MoviePlan, Suffix};
     use crate::plan::{fallen_back, plan, tv, PlanInputs};
     use crate::remembered::{Overrides, TitleOverrideEntry, TitleRole};
     use crate::settings::Settings;
@@ -142,7 +143,8 @@ mod tests {
     const ENG: &[&[(u32, &str)]] = &[ENG_AC3];
     const SPA: &[&[(u32, &str)]] = &[SPA_AC3];
 
-    /// A made-up Blu-ray whose title `n`, counted from 1, has playlist `0000n.mpls`, four chapters and `n` GB.
+    /// A made-up Blu-ray whose title `n`, counted from 1, has playlist `0000n.mpls`, four chapters and `n` GB. A title
+    /// without a length has no chapters either, since with them it would be a menu loop.
     fn made(java: bool, rows: &[Made<'_>]) -> Disc {
         let playlists: Vec<String> = (1..=rows.len()).map(|number| format!("{number:05}.mpls")).collect();
         let sizes: Vec<String> = (1..=rows.len()).map(|number| format!("{number}000000000")).collect();
@@ -150,9 +152,9 @@ mod tests {
             .iter()
             .zip(playlists.iter().zip(&sizes))
             .map(|(&(duration, segments, comment, _), (playlist, size))| {
-                let mut list = vec![(8, "4"), (11, size.as_str()), (16, playlist.as_str()), (26, segments)];
+                let mut list = vec![(11, size.as_str()), (16, playlist.as_str()), (26, segments)];
                 if !duration.is_empty() {
-                    list.push((9, duration));
+                    list.extend([(8, "4"), (9, duration)]);
                 }
                 if !comment.is_empty() {
                     list.push((49, comment));
@@ -268,6 +270,7 @@ mod tests {
                 }
                 TitleRow::NoLength => {
                     let disc = made(false, &[("", "1", "", ENG)]);
+                    assert!(!is_menu_loop(disc.title(1).expect("title 1")), "{row:?}");
                     assert_eq!(candidate_filter(&disc, &Settings::default()), Vec::<u32>::new(), "{row:?}");
                 }
                 TitleRow::NotTheMainMovie => {
@@ -285,6 +288,8 @@ mod tests {
                     assert!(found.features[0].siblings.is_empty(), "{row:?}");
                 }
                 TitleRow::NarrativeVariant => {
+                    let label = parse_label(2, "FPL_MainFeature_Narrative").expect("a label");
+                    assert_eq!(label.suffix, Suffix::Narrative, "{row:?}");
                     let disc = made(
                         true,
                         &[
@@ -299,11 +304,11 @@ mod tests {
                 TitleRow::OtherLanguageVariant => {
                     let disc = made(
                         true,
-                        &[("1:40:00", "1", "FPL_MainFeature", ENG), ("1:40:00", "2", "FPL_MainFeature_SPA", SPA)],
+                        &[("1:40:00", "1", "FPL_MainFeature_SPA", SPA), ("1:40:00", "2", "FPL_MainFeature", ENG)],
                     );
                     let found = labelled(&disc);
-                    assert_eq!(chosen(&found), [1], "{row:?}");
-                    assert_eq!(found.features[0].siblings, [2], "{row:?}");
+                    assert_eq!(chosen(&found), [2], "{row:?}");
+                    assert_eq!(found.features[0].siblings, [1], "{row:?}");
                 }
                 TitleRow::PlaysOthers => {
                     let disc = made(
@@ -316,6 +321,8 @@ mod tests {
                 TitleRow::TooShortForAFilm => {
                     let disc = made(false, &[("1:40:00", "1", "", ENG), ("0:30:00", "2", "", ENG)]);
                     assert!(second_is_left_out(&disc), "{row:?}");
+                    // Rule 3.3 would leave it out too, so the evidence shows that rule 3.2 did.
+                    assert_eq!(structure(&disc).evidence[0], "groups at least 45 minutes long: 1 of 2", "{row:?}");
                 }
                 TitleRow::ShorterVersion => {
                     let disc = made(false, &[("1:40:00", "1,2,3,4", "", ENG), ("1:20:00", "1,2,9", "", ENG)]);

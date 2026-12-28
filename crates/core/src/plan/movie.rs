@@ -208,7 +208,8 @@ pub struct Feature {
     /// ruling). This is the one list of the unnamed cuts: `plan::PlannedRole::Feature` and `decision::job_features`
     /// point here. Spec 8.3, 8.4; rulings G9, H2 and J11.
     pub theatrical: bool,
-    /// The titles of its group (rule 3) or cut (rule 2) that were not chosen.
+    /// The titles of its group (rule 3) or cut (rule 2, and a cut that TheDiscDB does not list) that were not chosen.
+    /// Under rule 1 also TheDiscDB's title when another variant of its cut took its place (`take_variants`).
     pub siblings: Vec<u32>,
     /// Rule 3.4 could not pick in its group: the group's other titles still in the running, in title order (design
     /// part 8.1, the owner's answer to question 2). Empty when the rule picked, and for every other maker of a feature.
@@ -288,7 +289,7 @@ impl MoviePlan {
 /// "Theatrical Cut" and the owner names both cuts; a main movie the label table names "Theatrical Cut" (the bare
 /// `FPL_MainFeature` and `_R` rows) stays theatrical, and without an unlisted cut the Task 5 ruling stands. `answers`
 /// reach `by_labels` only: the listed title stands here, and `take_variants` puts another variant of its cut in its
-/// place. Def: T5. Use: T5, T7.
+/// place; when it does so for an unlisted cut, the cut's note names the new title. Def: T5. Use: T5, T7.
 pub fn by_database(
     record: &DiscDbRecord,
     matches: &BTreeMap<u32, u32>,
@@ -382,19 +383,13 @@ pub fn by_database(
                 continue;
             }
             let number = cut.title;
-            let comment = disc
-                .titles
-                .get(&number)
-                .and_then(|title| title.comment.as_deref())
-                .expect("by_labels yields only titles whose comment parsed as a label");
+            let title = &disc.titles[&number];
+            let comment =
+                title.comment.as_deref().expect("by_labels yields only titles whose comment parsed as a label");
             evidence.push(format!(
                 "scan title {number} carries the label {comment}, a cut TheDiscDB does not list as a main movie"
             ));
-            notes.push(Noted {
-                note: Note::UnlistedLabelCut,
-                stream: None,
-                detail: format!("title {number}'s label {comment} names a cut TheDiscDB does not list as a main movie"),
-            });
+            notes.extend(unlisted_cut_note(title));
             features.push(Feature {
                 title: number,
                 edition: None,
@@ -437,6 +432,15 @@ pub fn by_database(
         rivals: Vec::new(),
         evidence,
     })
+}
+
+/// The one note on a cut that TheDiscDB does not list, for the title that is planned for the cut: it states only the
+/// fact, with the title and its label as the scan wrote it (rulings OR5 and H3). The plan's note on the cut is the one
+/// that equals this. None for a title without a comment.
+fn unlisted_cut_note(title: &Title) -> Option<Noted> {
+    let (number, comment) = (title.number, title.comment.as_deref()?);
+    let detail = format!("title {number}'s label {comment} names a cut TheDiscDB does not list as a main movie");
+    Some(Noted { note: Note::UnlistedLabelCut, stream: None, detail })
 }
 
 /// The 8.2 group holding scan title `number`, when its segment map is whole: its members play the same segments (ruling
@@ -693,15 +697,22 @@ fn variants<'a>(
         .collect()
 }
 
-/// Puts another variant of its cut in the place of feature `at`: the title and its duration change, the title that
-/// stood there joins the siblings, and the edition and the theatrical mark stay, since the cut is the same.
-fn put_in_place(found: &mut MoviePlan, at: usize, title: &Title) {
+/// Puts `title`, another variant of its cut, in the place of `before`, the title of feature `at`: the title and its
+/// duration change, `before` joins the siblings, and the edition and the theatrical mark stay, since the cut is the
+/// same. The note on a cut that TheDiscDB does not list then names `title`, so that the user names the one that is
+/// planned (OR16).
+fn put_in_place(found: &mut MoviePlan, at: usize, before: &Title, title: &Title) {
     let feature = &mut found.features[at];
-    let before = std::mem::replace(&mut feature.title, title.number);
+    feature.title = title.number;
     feature.siblings.retain(|&sibling| sibling != title.number);
-    feature.siblings.push(before);
+    feature.siblings.push(before.number);
     feature.siblings.sort_unstable();
     found.feature_seconds[at] = title.seconds;
+    if let (Some(old), Some(new)) = (unlisted_cut_note(before), unlisted_cut_note(title)) {
+        if let Some(noted) = found.notes.iter_mut().find(|noted| **noted == old) {
+            *noted = new;
+        }
+    }
 }
 
 /// The variant of each labelled cut that the answers ask for, once the film is known as `work` (the what-to-keep
@@ -736,7 +747,7 @@ pub fn take_variants(
                     "title {} has sound in more of the chosen languages than title {}, another variant of its cut",
                     other.number, title.number
                 ));
-                put_in_place(found, at, other);
+                put_in_place(found, at, title, other);
             }
         }
     }
@@ -757,7 +768,7 @@ pub fn take_variants(
                 "title {}, with audio description, has all tracks of title {}",
                 other.number, title.number
             ));
-            put_in_place(found, at, other);
+            put_in_place(found, at, title, other);
         }
     }
 }

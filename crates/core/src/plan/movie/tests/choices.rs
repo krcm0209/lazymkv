@@ -42,6 +42,12 @@ fn left_out(details: &[&str]) -> Vec<Noted> {
         .collect()
 }
 
+/// The note of a cut that TheDiscDB does not list, for this title and its label.
+fn unlisted(title: u32, label: &str) -> Vec<Noted> {
+    let detail = format!("title {title}'s label {label} names a cut TheDiscDB does not list as a main movie");
+    vec![Noted { note: Note::UnlistedLabelCut, stream: None, detail }]
+}
+
 /// One cut in three variants: English (title 1), English and Japanese (2), and English, Spanish and French (3).
 fn three_variants() -> Disc {
     java_disc(&[
@@ -103,15 +109,32 @@ fn a_cut_s_language_is_taken_under_thediscdb_too() {
     disc.java_in_use = false;
     let unread = found(&disc, &[1], None, &japanese);
     assert_eq!((unread.features, unread.notes), (vec![feature(1, None, true, &[])], vec![]));
-    // A cut that TheDiscDB does not list is chosen before the film's own language is known, and again after it.
-    let unlisted = java_disc(&[
+    // A cut that TheDiscDB does not list is chosen before the film's own language is known, and again after it. Its
+    // note names the title that is planned in the end, so that the user can give that one its name.
+    let second_cut = java_disc(&[
         (1, "FPL_MainFeature_UR", &[ENG_AC3]),
         (2, "FPL_MainFeature_R", &[ENG_AC3]),
         (3, "FPL_MainFeature_R_JPN", &[JPN_AC3]),
     ]);
     let own = chosen(SoundLanguages::List(vec![Language::Own]), KeepOrLeave::LeaveOut);
-    let again = found(&unlisted, &[1], Some("ja"), &own);
+    let again = found(&second_cut, &[1], Some("ja"), &own);
     assert_eq!(again.features, vec![feature(1, Some("Unrated Cut"), false, &[]), feature(3, None, false, &[2])]);
+    assert_eq!((again.reviews, again.confidence), (vec![ReviewReason::UnnamedCut], 0.98));
+    assert_eq!(again.notes, unlisted(3, "FPL_MainFeature_R_JPN"));
+}
+
+#[test]
+fn a_title_that_thediscdb_lists_takes_no_other_s_place() {
+    let disc = java_disc(&[
+        (1, "FPL_MainFeature", &[ENG_AC3, JPN_AC3]),
+        (2, "FPL_MainFeature_ENG", &[ENG_AC3]),
+        (3, "FPL_MainFeature_SPA", &[ENG_AC3, JPN_AC3, SPA_AC3]),
+    ]);
+    // Title 3 takes the place of title 1. Title 1 has more languages than title 2, but it is a main movie of its own.
+    let all_three = chosen(list(&["eng", "jpn", "spa"]), KeepOrLeave::LeaveOut);
+    let both = found(&disc, &[1, 2], None, &all_three);
+    assert_eq!(both.features.iter().map(|feature| feature.title).collect::<Vec<_>>(), [3, 2]);
+    assert_eq!((&both.features[0].siblings[..], &both.features[1].siblings[..]), (&[1][..], &[][..]));
 }
 
 #[test]
@@ -168,6 +191,17 @@ fn a_narrative_variant_that_lacks_a_track_stays_out() {
 }
 
 #[test]
+fn a_narrative_variant_that_thediscdb_lists_stays() {
+    // Title 1 has the audio description already, so title 2 neither takes its place nor gets a note.
+    let disc = java_disc(&[
+        (1, "FPL_MainFeature_Narrative", ENG_DESCRIBED),
+        (2, "FPL_MainFeature_Narrative", ENG_DESCRIBED),
+    ]);
+    let listed = found(&disc, &[1], None, &chosen(list(&["eng"]), KeepOrLeave::Keep));
+    assert_eq!((listed.features, listed.notes), (vec![feature(1, None, true, &[])], vec![]));
+}
+
+#[test]
 fn a_narrative_variant_belongs_to_its_own_cut() {
     let keep = chosen(list(&["eng"]), KeepOrLeave::Keep);
     let disc = java_disc(&[
@@ -184,4 +218,13 @@ fn a_narrative_variant_belongs_to_its_own_cut() {
         java_disc(&[(1, "FPL_MainFeature", &[ENG_AC3]), (3, "FPL_MainFeature_UR_Narrative", ENG_DESCRIBED)]);
     let alone = found(&alone, &[], None, &keep);
     assert_eq!((alone.features, alone.notes), (bare_cut(1, &[]), vec![]));
+    // In a cut that TheDiscDB does not list, the note names the narrative title that is planned.
+    let second_cut = java_disc(&[
+        (1, "FPL_MainFeature_UR", &[ENG_AC3]),
+        (2, "FPL_MainFeature_R", &[ENG_AC3]),
+        (3, "FPL_MainFeature_R_Narrative", ENG_DESCRIBED),
+    ]);
+    let second_cut = found(&second_cut, &[1], None, &keep);
+    assert_eq!(second_cut.features, vec![feature(1, Some("Unrated Cut"), false, &[]), feature(3, None, false, &[2])]);
+    assert_eq!(second_cut.notes, unlisted(3, "FPL_MainFeature_R_Narrative"));
 }

@@ -2156,6 +2156,49 @@ mod tests {
         }
     }
 
+    /// A TheDiscDB record that names title 1 of such a disc, and nothing else, as the film.
+    fn orphanage_database() -> DiscDbRecord {
+        serde_json::from_value(json!({
+            "media": {"title": "The Orphanage", "type": "Movie"},
+            "titles": [{"index": 0, "source_file": "00001.mpls", "segment_map": "1", "duration": "1:40:00",
+                "item": {"title": "The Orphanage", "type": "MainMovie"}}]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn under_thediscdb_the_film_s_own_language_chooses_the_variant() {
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let (search, database) = (orphanage_search(), orphanage_database());
+        let spanish = orphanage_record("es", Some(100));
+        let run_with = |disc: &Disc, answers: &Answers| {
+            let name = disc_name(None, disc.volume_label.as_deref());
+            let mut lookups = searched(name.as_ref(), &search, Some(&spanish));
+            lookups.discdb_by_fingerprint = Some(&database);
+            let plan = super::plan_with(&inputs(disc, lookups, &settings, &library), answers);
+            let plan = plan.expect("the disc has titles");
+            assert_eq!(plan.evidence.title_rule, Some(TitleRule::Database));
+            let notes = plan.notes.into_iter().filter(|noted| noted.note == Note::TitleLeftOut);
+            (plan.titles[0].title, plan.titles.len(), notes.map(|noted| noted.detail).collect::<Vec<_>>())
+        };
+        // Today's languages are English and Spanish, and title 2 has both, but today the listed title stays.
+        assert_eq!(run_with(&orphanage(), &Answers::before_choices(&settings)), (1, 1, vec![]));
+        let own = chosen(SoundLanguages::List(vec![Language::Own]));
+        assert_eq!(run_with(&orphanage(), &own), (2, 1, vec![]));
+        // One chosen language each: the listed title stays, and a note names the film's own language.
+        let tie = made_disc(
+            true,
+            "THE_ORPHANAGE",
+            &[
+                made(1, "1:40:00", "16", "00001.mpls", "1", "30000000000", "FPL_MainFeature", ENG),
+                made(2, "1:40:00", "16", "00002.mpls", "2", "31000000000", "FPL_MainFeature_SPA", &[SPA_AC3]),
+            ],
+        );
+        let two = chosen(SoundLanguages::List(vec![Language::Code("eng".to_string()), Language::Own]));
+        let lacks = "title 2, another variant of title 1, has Spanish sound that title 1 lacks";
+        assert_eq!(run_with(&tie, &two), (1, 1, vec![lacks.to_string()]));
+    }
+
     #[test]
     fn the_second_pass_runs_when_the_film_s_own_language_adds_one() {
         let own = chosen(SoundLanguages::List(vec![Language::Own]));
@@ -2226,13 +2269,7 @@ mod tests {
         ];
         let (settings, library) = (Settings::default(), LibraryFacts::default());
         let search = orphanage_search();
-        // TheDiscDB names title 1, and nothing else, as the film.
-        let database: DiscDbRecord = serde_json::from_value(json!({
-            "media": {"title": "The Orphanage", "type": "Movie"},
-            "titles": [{"index": 0, "source_file": "00001.mpls", "segment_map": "1", "duration": "1:40:00",
-                "item": {"title": "The Orphanage", "type": "MainMovie"}}]
-        }))
-        .unwrap();
+        let database = orphanage_database();
         for (rows, original, expected) in discs {
             let playlists: Vec<String> = (1..=rows.len()).map(|number| format!("{number:05}.mpls")).collect();
             let titles: Vec<Made<'_>> = (1u32..)
