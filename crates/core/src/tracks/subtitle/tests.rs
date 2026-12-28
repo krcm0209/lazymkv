@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::disc::{disc, Stream, StreamKind, Title};
+use crate::keep::Answers;
 use crate::lookup::DescriptionKind;
 use crate::recording::files::Packet;
 use crate::robot::parse;
@@ -19,7 +20,7 @@ use crate::settings::Settings;
 use crate::subtitle::align::events;
 use crate::subtitle::text::Rule as TextRule;
 use crate::testsupport::scan_text;
-use crate::tracks::SubtitleRole as TracksRole;
+use crate::tracks::{subtitle_name, SubtitleRole as TracksRole};
 
 // ------------------------------------------------------------------ fixtures
 
@@ -101,6 +102,11 @@ fn shifted(starts: &[f64], by: f64) -> Vec<f64> {
     starts.iter().map(|start| start + by).collect()
 }
 
+/// The rules from before the choices, with the default settings.
+fn today() -> Answers {
+    Answers::before_choices(&Settings::default())
+}
+
 /// ffprobe's packets of a subs folder (`sub-<n>.packets.json`'s list): start time and size as ffprobe writes them.
 fn packets(json: &str) -> Vec<Packet> {
     serde_json::from_str(json).unwrap()
@@ -132,6 +138,9 @@ fn every_drop_reason_is_spelled_in_snake_case_under_why() {
         (SubtitleDrop::NoEvents, "no_events"),
         (SubtitleDrop::Remembered, "remembered"),
         (SubtitleDrop::Reviewed, "reviewed"),
+        (SubtitleDrop::NotThatKind, "not_that_kind"),
+        (SubtitleDrop::PartsOnly, "parts_only"),
+        (SubtitleDrop::SaidCommentary, "said_commentary"),
     ];
     for (reason, text) in spelled {
         assert_eq!(serde_json::to_value(&reason).unwrap(), json!({ "why": text }), "{reason:?}");
@@ -181,7 +190,7 @@ fn default_facts_hold_no_evidence() {
 #[test]
 fn the_subtitle_role_is_the_tracks_role_re_exported() {
     let role: TracksRole = SubtitleRole::Sdh;
-    assert_eq!(role.name(), "English (SDH)");
+    assert_eq!(subtitle_name(Some("eng"), role, false), "English (SDH)");
     assert_eq!(SubtitleRole::ALL, TracksRole::ALL);
 }
 
@@ -895,6 +904,8 @@ mod roles {
 
     use super::{pinned_title, title_of, FIREFLY_1, KNOWING, SMILE};
     use crate::disc::Title;
+    use crate::keep::Answers;
+    use crate::lang::wanted_languages;
     use crate::lookup::discdb::DiscDbTitle;
     use crate::remembered::{signature, SubtitleOverride, SubtitleOverrideEntry};
     use crate::review::{Note, Noted, ReviewReason};
@@ -905,7 +916,13 @@ mod roles {
         SubtitleDrop, SubtitleFacts, SubtitleTrack, SUBTITLE_ALIGNMENT_CONFIDENCE, SUBTITLE_AMBIGUOUS_CONFIDENCE,
         SUBTITLE_FLAGS_CONFIDENCE, SUBTITLE_ONE_FULL_CONFIDENCE,
     };
-    use crate::tracks::SubtitleRole;
+    use crate::tracks::{subtitle_name, SubtitleRole};
+
+    /// The decision under the rules from before the choices with these settings, for a work whose original language
+    /// nobody knows.
+    fn decide(title: &Title, facts: &SubtitleFacts<'_>, settings: &Settings) -> SubtitleDecision {
+        decide_subtitles(title, &wanted_languages(None), facts, &Answers::before_choices(settings), settings)
+    }
 
     #[test]
     fn the_confidence_table_gives_each_case_its_value() {
@@ -938,9 +955,10 @@ mod roles {
         SubtitleTrack {
             stream,
             role,
-            name: role.name().to_string(),
+            name: subtitle_name(Some("eng"), role, false),
             forced: role == SubtitleRole::Forced,
             hearing_impaired: role == SubtitleRole::Sdh,
+            commentary: false,
             default: false,
             events,
             closed_captions: false,
@@ -1037,17 +1055,17 @@ mod roles {
     const ENG_CC: (&str, &str, u32) = ("cc", "eng", 0);
 
     /// Title 0 of a made-up Blu-ray scan holding `streams`, numbered from 0 (Task 9's `title_of`).
-    fn bluray(streams: &[(&str, &str, u32)]) -> Title {
+    pub(super) fn bluray(streams: &[(&str, &str, u32)]) -> Title {
         title_of(false, streams)
     }
 
     /// Title 0 of a made-up DVD scan (attribute 24 "01", no attribute 16) holding `streams`.
-    fn dvd(streams: &[(&str, &str, u32)]) -> Title {
+    pub(super) fn dvd(streams: &[(&str, &str, u32)]) -> Title {
         title_of(true, streams)
     }
 
     /// `count` start times, the first at `first` seconds, one every `step` seconds.
-    fn times(count: usize, first: f64, step: f64) -> Vec<f64> {
+    pub(super) fn times(count: usize, first: f64, step: f64) -> Vec<f64> {
         (0..count).map(|k| first + step * k as f64).collect()
     }
 
@@ -1059,13 +1077,13 @@ mod roles {
     }
 
     /// 1,000 dialogue events, one every 6 s from 10 s.
-    fn regular_events() -> Vec<f64> {
+    pub(super) fn regular_events() -> Vec<f64> {
         times(1000, 10.0, 6.0)
     }
 
     /// The dialogue's 1,000 events and 200 sound cues 3 s after the first 200 of them: 1,200 events. Against
     /// `regular_events` the larger aligned share is 1.0 (every dialogue event starts at an SDH event).
-    fn sdh_events() -> Vec<f64> {
+    pub(super) fn sdh_events() -> Vec<f64> {
         merged(regular_events(), times(200, 13.0, 6.0))
     }
 
@@ -1083,12 +1101,12 @@ mod roles {
     /// Two full tracks whose larger aligned share is exactly 0.5: the dialogue's 1,000 events, and 1,100 events whose
     /// first 500 are the dialogue's first 500 and whose other 600 start 2.5 s off it. aligned(A, B) = 500/1000 = 0.5,
     /// aligned(B, A) = 500/1100; 0.5 lies between subs_diff_max 0.30 and subs_same_min 0.70.
-    fn between_events() -> (Vec<f64>, Vec<f64>) {
+    pub(super) fn between_events() -> (Vec<f64>, Vec<f64>) {
         (regular_events(), merged(times(500, 10.0, 6.0), times(600, 3012.5, 6.0)))
     }
 
     /// Facts with these event series and nothing else.
-    fn facts<'a>(events: Vec<(u32, Vec<f64>)>) -> SubtitleFacts<'a> {
+    pub(super) fn facts<'a>(events: Vec<(u32, Vec<f64>)>) -> SubtitleFacts<'a> {
         SubtitleFacts { events: events.into_iter().collect(), ..SubtitleFacts::default() }
     }
 
@@ -1098,7 +1116,7 @@ mod roles {
     }
 
     /// (stream, role, decided_by) of every kept track, in the decision's order.
-    fn kept_roles(decision: &SubtitleDecision) -> Vec<(u32, SubtitleRole, String)> {
+    pub(super) fn kept_roles(decision: &SubtitleDecision) -> Vec<(u32, SubtitleRole, String)> {
         decision.kept.iter().map(|kept| (kept.stream, kept.role, kept.decided_by.clone())).collect()
     }
 
@@ -1114,7 +1132,7 @@ mod roles {
             removed: BTreeSet::from([14]),
             ..facts(vec![(11, regular_events()), (12, forced_events()), (13, sdh_events()), (31, commentary_events())])
         };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         let dropped: Vec<(u32, SubtitleDrop)> = (14..=46)
             .map(|stream| {
                 let why = match stream {
@@ -1151,8 +1169,7 @@ mod roles {
     #[test]
     fn two_aligned_full_tracks_name_the_one_with_more_events_sdh() {
         let title = bluray(&[VIDEO, ENG_PGS, ENG_PGS, SPA_PGS]);
-        let decision =
-            decide_subtitles(&title, &facts(vec![(1, regular_events()), (2, sdh_events())]), &Settings::default());
+        let decision = decide(&title, &facts(vec![(1, regular_events()), (2, sdh_events())]), &Settings::default());
         assert_eq!(
             decision,
             SubtitleDecision {
@@ -1200,7 +1217,7 @@ mod roles {
         }))
         .unwrap();
         let evidence = SubtitleFacts { discdb: Some(&record), ..facts(vec![(1, regular_events()), (3, sdh_events())]) };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(
             decision,
             SubtitleDecision {
@@ -1222,7 +1239,7 @@ mod roles {
             }
         );
         // Without the record the count decides: stream 3 has more events.
-        let counted = decide_subtitles(&title, &facts(vec![(1, regular_events()), (3, sdh_events())]), &Settings::default());
+        let counted = decide(&title, &facts(vec![(1, regular_events()), (3, sdh_events())]), &Settings::default());
         assert_eq!(
             kept_roles(&counted),
             vec![(1, SubtitleRole::Regular, "alignment".to_string()), (3, SubtitleRole::Sdh, "alignment".to_string())]
@@ -1251,7 +1268,7 @@ mod roles {
         }))
         .unwrap();
         let evidence = SubtitleFacts { discdb: Some(&record), ..facts(vec![(1, regular_events())]) };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(
             decision,
             SubtitleDecision {
@@ -1293,7 +1310,7 @@ mod roles {
         }))
         .unwrap();
         let evidence = SubtitleFacts { discdb: Some(&record), ..facts(vec![(1, regular_events()), (2, sdh_events())]) };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(
             kept_roles(&decision),
             vec![(1, SubtitleRole::Regular, "alignment".to_string()), (2, SubtitleRole::Sdh, "alignment".to_string())]
@@ -1305,7 +1322,7 @@ mod roles {
     #[test]
     fn exactly_one_full_track_is_the_regular_dialogue_track_at_090() {
         let title = bluray(&[VIDEO, ENG_PGS, SPA_PGS]);
-        let decision = decide_subtitles(&title, &facts(vec![(1, regular_events())]), &Settings::default());
+        let decision = decide(&title, &facts(vec![(1, regular_events())]), &Settings::default());
         assert_eq!(
             decision,
             SubtitleDecision {
@@ -1330,7 +1347,7 @@ mod roles {
         // Knowing's main title (title 0, DVD title 01) has English VobSub 4, Spanish 5, and the director's comments in
         // English (6) and Spanish (7), both flagged 1. 6.4 step 10 does not run for one English stream: no events.
         let title = pinned_title(KNOWING, 0);
-        let decision = decide_subtitles(&title, &SubtitleFacts::default(), &Settings::default());
+        let decision = decide(&title, &SubtitleFacts::default(), &Settings::default());
         assert_eq!(
             decision,
             SubtitleDecision {
@@ -1363,7 +1380,7 @@ mod roles {
         // Firefly's first DVD, title 0 (DVD title "01"): English VobSub 5, Spanish 6, French 7 and Spanish 8 (both flagged
         // 4096) and the English closed captions 9 (S_CC608/DVD). One English stream: 6.4 step 10 does not run, no events.
         let title = pinned_title(FIREFLY_1, 0);
-        let decision = decide_subtitles(&title, &SubtitleFacts::default(), &Settings::default());
+        let decision = decide(&title, &SubtitleFacts::default(), &Settings::default());
         assert_eq!(
             decision,
             SubtitleDecision {
@@ -1394,7 +1411,7 @@ mod roles {
     fn a_single_english_stream_that_makemkv_removed_as_empty_is_not_kept() {
         let title = bluray(&[VIDEO, ENG_PGS]);
         let evidence = SubtitleFacts { removed: BTreeSet::from([1]), ..SubtitleFacts::default() };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(decision.kept, vec![]);
         assert_eq!(decision.dropped, vec![(1, SubtitleDrop::NoEvents)]);
         assert_eq!(decision.reviews, vec![]);
@@ -1407,7 +1424,7 @@ mod roles {
         // English stream, so it has no events; its flag makes it a forced source (8.7 "Forced"), not the regular track
         // of row 14 (b)'s fallback (row 14 (a) counts a forced track labelled regular without review as costly).
         let title = dvd(&[VIDEO, ENG_VOBSUB_FORCED]);
-        let decision = decide_subtitles(&title, &SubtitleFacts::default(), &Settings::default());
+        let decision = decide(&title, &SubtitleFacts::default(), &Settings::default());
         assert_eq!(decision.kept, vec![track(1, SubtitleRole::Forced, None, "flag")]);
         assert_eq!(decision.dropped, vec![]);
         assert_eq!(decision.reviews, vec![]);
@@ -1420,7 +1437,7 @@ mod roles {
     fn the_closed_caption_stream_is_kept_as_sdh_when_the_dialogue_group_has_none() {
         let title = dvd(&[VIDEO, ENG_VOBSUB, SPA_VOBSUB, ENG_CC]);
         let evidence = facts(vec![(1, regular_events()), (3, times(900, 10.1, 6.0))]);
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(
             decision,
             SubtitleDecision {
@@ -1448,8 +1465,7 @@ mod roles {
     #[test]
     fn the_closed_caption_stream_is_dropped_when_the_dialogue_group_has_an_sdh_track() {
         let title = dvd(&[VIDEO, ENG_VOBSUB, ENG_VOBSUB, ENG_CC]);
-        let decision =
-            decide_subtitles(&title, &facts(vec![(1, regular_events()), (2, sdh_events())]), &Settings::default());
+        let decision = decide(&title, &facts(vec![(1, regular_events()), (2, sdh_events())]), &Settings::default());
         assert_eq!(
             kept_roles(&decision),
             vec![(1, SubtitleRole::Regular, "alignment".to_string()), (2, SubtitleRole::Sdh, "alignment".to_string())]
@@ -1461,7 +1477,7 @@ mod roles {
     #[test]
     fn a_closed_caption_stream_without_english_dialogue_tracks_is_kept_by_its_type_at_095() {
         let title = dvd(&[VIDEO, SPA_VOBSUB, ENG_CC]);
-        let decision = decide_subtitles(&title, &SubtitleFacts::default(), &Settings::default());
+        let decision = decide(&title, &SubtitleFacts::default(), &Settings::default());
         assert_eq!(
             decision.kept,
             vec![SubtitleTrack { closed_captions: true, ..track(2, SubtitleRole::Sdh, None, "closed_captions") }]
@@ -1475,7 +1491,7 @@ mod roles {
     fn a_full_track_outside_the_dialogue_group_is_dropped_as_commentary() {
         let title = bluray(&[VIDEO, ENG_PGS, ENG_PGS, ENG_PGS]);
         let evidence = facts(vec![(1, regular_events()), (2, sdh_events()), (3, commentary_events())]);
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(
             kept_roles(&decision),
             vec![(1, SubtitleRole::Regular, "alignment".to_string()), (2, SubtitleRole::Sdh, "alignment".to_string())]
@@ -1492,11 +1508,11 @@ mod roles {
 
     #[test]
     fn a_title_without_english_subtitles_is_the_no_english_case_at_095() {
-        let spanish = decide_subtitles(&bluray(&[VIDEO, SPA_PGS]), &SubtitleFacts::default(), &Settings::default());
+        let spanish = decide(&bluray(&[VIDEO, SPA_PGS]), &SubtitleFacts::default(), &Settings::default());
         assert_eq!(spanish.kept, vec![]);
         assert_eq!(spanish.dropped, vec![(1, SubtitleDrop::OtherLanguage)]);
         assert_eq!((spanish.case, spanish.confidence), (SubtitleCase::NoEnglish, 0.95));
-        let none = decide_subtitles(&bluray(&[VIDEO]), &SubtitleFacts::default(), &Settings::default());
+        let none = decide(&bluray(&[VIDEO]), &SubtitleFacts::default(), &Settings::default());
         assert_eq!((none.kept.len(), none.dropped.len()), (0, 0));
         assert_eq!((none.case, none.confidence), (SubtitleCase::NoEnglish, 0.95));
     }
@@ -1510,7 +1526,7 @@ mod roles {
             (3, sdh_events()),
             (4, times(15, 130.0, 60.0)),
         ]);
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(
             decision.kept,
             vec![
@@ -1534,7 +1550,7 @@ mod roles {
             removed: BTreeSet::from([2]),
             ..facts(vec![(1, regular_events()), (3, sdh_events()), (4, times(15, 130.0, 60.0))])
         };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(
             decision.kept,
             vec![
@@ -1552,7 +1568,7 @@ mod roles {
         let title = dvd(&[VIDEO, ENG_VOBSUB, ENG_VOBSUB_FORCED_ONLY, ENG_VOBSUB_FORCED]);
         let forty = times(40, 500.0, 30.0);
         let with_forced_only = facts(vec![(1, regular_events()), (2, forced_events()), (3, forty.clone())]);
-        let decision = decide_subtitles(&title, &with_forced_only, &Settings::default());
+        let decision = decide(&title, &with_forced_only, &Settings::default());
         assert_eq!(
             decision.kept,
             vec![
@@ -1565,7 +1581,7 @@ mod roles {
 
         let flagged_only =
             SubtitleFacts { removed: BTreeSet::from([2]), ..facts(vec![(1, regular_events()), (3, forty)]) };
-        let decision = decide_subtitles(&title, &flagged_only, &Settings::default());
+        let decision = decide(&title, &flagged_only, &Settings::default());
         assert_eq!(
             decision.kept,
             vec![track(3, SubtitleRole::Forced, Some(40), "flag"), track(1, SubtitleRole::Regular, Some(1000), "count")]
@@ -1578,7 +1594,7 @@ mod roles {
         let title = dvd(&[VIDEO, ENG_VOBSUB, ENG_VOBSUB_FORCED, ENG_VOBSUB]);
         let thirty = times(30, 600.0, 30.0);
         let flagged = facts(vec![(1, regular_events()), (2, times(40, 500.0, 30.0)), (3, thirty.clone())]);
-        let decision = decide_subtitles(&title, &flagged, &Settings::default());
+        let decision = decide(&title, &flagged, &Settings::default());
         assert_eq!(
             decision.kept,
             vec![track(2, SubtitleRole::Forced, Some(40), "flag"), track(1, SubtitleRole::Regular, Some(1000), "count")]
@@ -1587,7 +1603,7 @@ mod roles {
 
         // The flagged stream has no events: the separately authored one is forced, by its count.
         let empty_flag = facts(vec![(1, regular_events()), (2, vec![]), (3, thirty)]);
-        let decision = decide_subtitles(&title, &empty_flag, &Settings::default());
+        let decision = decide(&title, &empty_flag, &Settings::default());
         assert_eq!(
             decision.kept,
             vec![track(3, SubtitleRole::Forced, Some(30), "count"), track(1, SubtitleRole::Regular, Some(1000), "count")]
@@ -1603,7 +1619,7 @@ mod roles {
         // a full track: it neither joins the dialogue group nor turns the dialogue track into SDH.
         let title = dvd(&[VIDEO, ENG_VOBSUB, ENG_VOBSUB_FORCED]);
         let evidence = facts(vec![(1, times(300, 10.0, 6.0)), (2, times(40, 10.0, 6.0))]);
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(
             decision.kept,
             vec![track(2, SubtitleRole::Forced, Some(40), "flag"), track(1, SubtitleRole::Regular, Some(300), "count")]
@@ -1624,7 +1640,7 @@ mod roles {
             (2, times(149, 20.0, 30.0)),
             (3, times(150, 21.0, 30.0)),
         ]);
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(
             decision.kept,
             vec![track(2, SubtitleRole::Forced, Some(149), "count"), track(1, SubtitleRole::Regular, Some(2000), "count")]
@@ -1647,8 +1663,7 @@ mod roles {
     #[test]
     fn a_forced_only_stream_without_a_parent_never_becomes_the_forced_track() {
         let title = bluray(&[VIDEO, ENG_PGS_FORCED_ONLY, ENG_PGS]);
-        let decision =
-            decide_subtitles(&title, &facts(vec![(1, forced_events()), (2, regular_events())]), &Settings::default());
+        let decision = decide(&title, &facts(vec![(1, forced_events()), (2, regular_events())]), &Settings::default());
         assert_eq!(decision.kept, vec![track(2, SubtitleRole::Regular, Some(1000), "count")]);
         assert_eq!(decision.dropped, vec![(1, SubtitleDrop::DerivedForcedOnlyUnused)]);
         assert_eq!(
@@ -1667,7 +1682,7 @@ mod roles {
     fn a_pair_in_the_between_band_raises_subtitle_ambiguous() {
         let title = bluray(&[VIDEO, ENG_PGS, ENG_PGS_FORCED_ONLY, ENG_PGS]);
         let (a, b) = between_events();
-        let decision = decide_subtitles(&title, &facts(vec![(1, a), (2, forced_events()), (3, b)]), &Settings::default());
+        let decision = decide(&title, &facts(vec![(1, a), (2, forced_events()), (3, b)]), &Settings::default());
         assert_eq!(decision.pairs, vec![(1, 3, 0.5, Band::Between)]);
         assert_eq!(decision.groups, vec![vec![1], vec![3]]);
         assert_eq!(decision.dialogue_pick, Some(DialoguePick::ForcedParent));
@@ -1690,7 +1705,7 @@ mod roles {
     fn two_full_tracks_in_different_groups_with_nothing_to_pick_raise_subtitle_ambiguous() {
         let title = bluray(&[VIDEO, ENG_PGS, ENG_PGS]);
         let decision =
-            decide_subtitles(&title, &facts(vec![(1, regular_events()), (2, commentary_events())]), &Settings::default());
+            decide(&title, &facts(vec![(1, regular_events()), (2, commentary_events())]), &Settings::default());
         assert_eq!(decision.pairs, vec![(1, 2, 0.0, Band::Different)]);
         assert_eq!(decision.groups, vec![vec![1], vec![2]]);
         // No rule picks a group: the first stands in for the regular and SDH roles, under review. Nothing confirms the
@@ -1721,7 +1736,7 @@ mod roles {
             (3, commentary_events()),
             (4, merged(commentary_events(), times(100, 14.5, 6.0))),
         ]);
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(decision.groups, vec![vec![1, 2], vec![3, 4]]);
         assert_eq!(
             decision.pairs,
@@ -1758,7 +1773,7 @@ mod roles {
             (2, sdh_events()),
             (3, merged(regular_events(), times(100, 14.0, 6.0))),
         ]);
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(decision.groups, vec![vec![1, 2, 3]]);
         assert_eq!(
             decision.pairs,
@@ -1809,7 +1824,7 @@ mod roles {
                 (3, merged(regular_events(), times(100, 14.0, 6.0))),
             ])
         };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(decision.groups, vec![vec![1, 2, 3]]);
         assert_eq!(decision.dialogue_pick, Some(DialoguePick::Described));
         assert_eq!(
@@ -1854,7 +1869,7 @@ mod roles {
                 (3, merged(regular_events(), times(100, 14.0, 6.0))),
             ])
         };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(decision.groups, vec![vec![1, 2, 3]]);
         assert_eq!(
             decision.kept,
@@ -1899,7 +1914,7 @@ mod roles {
                 (3, merged(regular_events(), times(100, 14.0, 6.0))),
             ])
         };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(
             decision,
             SubtitleDecision {
@@ -1925,8 +1940,7 @@ mod roles {
     #[test]
     fn two_dialogue_tracks_with_equal_event_counts_raise_subtitle_ambiguous() {
         let title = bluray(&[VIDEO, ENG_PGS, ENG_PGS]);
-        let decision =
-            decide_subtitles(&title, &facts(vec![(1, regular_events()), (2, regular_events())]), &Settings::default());
+        let decision = decide(&title, &facts(vec![(1, regular_events()), (2, regular_events())]), &Settings::default());
         assert_eq!(
             decision.kept,
             vec![
@@ -1941,7 +1955,7 @@ mod roles {
     #[test]
     fn two_english_streams_without_events_raise_subtitle_ambiguous() {
         let title = bluray(&[VIDEO, ENG_PGS, ENG_PGS]);
-        let decision = decide_subtitles(&title, &SubtitleFacts::default(), &Settings::default());
+        let decision = decide(&title, &SubtitleFacts::default(), &Settings::default());
         assert_eq!(decision.kept, vec![]);
         assert_eq!(decision.dropped, vec![(1, SubtitleDrop::NoEvents), (2, SubtitleDrop::NoEvents)]);
         assert_eq!((decision.full.len(), decision.groups.len(), decision.dialogue_group), (0, 0, None));
@@ -1954,11 +1968,11 @@ mod roles {
         let title = bluray(&[VIDEO, ENG_PGS, ENG_PGS]);
         let evidence = facts(vec![(1, regular_events()), (2, commentary_events())]);
         // 300 ms (the default): 2.5 s apart, different groups, nothing picks one.
-        let strict = decide_subtitles(&title, &evidence, &Settings::default());
+        let strict = decide(&title, &evidence, &Settings::default());
         assert_eq!(strict.pairs, vec![(1, 2, 0.0, Band::Different)]);
         assert_eq!(strict.reviews, vec![ReviewReason::SubtitleAmbiguous]);
         // 3,000 ms: every commentary event starts within 3 s of a dialogue event, one group, the larger track SDH.
-        let loose = decide_subtitles(&title, &evidence, &Settings { subs_tolerance_ms: 3000, ..Settings::default() });
+        let loose = decide(&title, &evidence, &Settings { subs_tolerance_ms: 3000, ..Settings::default() });
         assert_eq!(loose.pairs, vec![(1, 2, 1.0, Band::Same)]);
         assert_eq!(loose.groups, vec![vec![1, 2]]);
         assert_eq!(
@@ -1975,11 +1989,11 @@ mod roles {
         let (a, b) = between_events();
         let evidence = facts(vec![(1, a), (2, forced_events()), (3, b)]);
         // 0.70 (the default): 0.5 is between.
-        let default = decide_subtitles(&title, &evidence, &Settings::default());
+        let default = decide(&title, &evidence, &Settings::default());
         assert_eq!(default.pairs, vec![(1, 3, 0.5, Band::Between)]);
         assert_eq!(default.reviews, vec![ReviewReason::SubtitleAmbiguous]);
         // 0.50: 0.5 is at least subs_same_min, so the two tracks share a group and the larger is SDH.
-        let lowered = decide_subtitles(&title, &evidence, &Settings { subs_same_min: 0.5, ..Settings::default() });
+        let lowered = decide(&title, &evidence, &Settings { subs_same_min: 0.5, ..Settings::default() });
         assert_eq!(lowered.pairs, vec![(1, 3, 0.5, Band::Same)]);
         assert_eq!(lowered.groups, vec![vec![1, 3]]);
         assert_eq!(
@@ -2000,10 +2014,10 @@ mod roles {
         let (a, b) = between_events();
         let evidence = facts(vec![(1, a), (2, forced_events()), (3, b)]);
         // 0.30 (the default): 0.5 is between.
-        let default = decide_subtitles(&title, &evidence, &Settings::default());
+        let default = decide(&title, &evidence, &Settings::default());
         assert_eq!(default.reviews, vec![ReviewReason::SubtitleAmbiguous]);
         // 0.50: 0.5 is at most subs_diff_max, so the tracks are in different groups and the forced parent picks.
-        let raised = decide_subtitles(&title, &evidence, &Settings { subs_diff_max: 0.5, ..Settings::default() });
+        let raised = decide(&title, &evidence, &Settings { subs_diff_max: 0.5, ..Settings::default() });
         assert_eq!(raised.pairs, vec![(1, 3, 0.5, Band::Different)]);
         assert_eq!(raised.groups, vec![vec![1], vec![3]]);
         assert_eq!(raised.dialogue_pick, Some(DialoguePick::ForcedParent));
@@ -2015,7 +2029,7 @@ mod roles {
     #[test]
     fn the_decision_serialises_with_the_spec_spellings_and_reads_back() {
         let title = bluray(&[VIDEO, ENG_PGS, SPA_PGS]);
-        let decision = decide_subtitles(&title, &facts(vec![(1, regular_events())]), &Settings::default());
+        let decision = decide(&title, &facts(vec![(1, regular_events())]), &Settings::default());
         let value = serde_json::to_value(&decision).unwrap();
         assert_eq!(
             value,
@@ -2046,7 +2060,7 @@ mod roles {
         // The text reads stream 2, which the counts make SDH, as a regular track; the Spanish drop is not compared.
         let text = BTreeMap::from([(1, verdict(Role::Regular)), (2, verdict(Role::Regular)), (3, verdict(Role::Drop))]);
         let evidence = SubtitleFacts { text: Some(&text), ..facts(vec![(1, regular_events()), (2, sdh_events())]) };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         // The text never changes a role, a flag or a drop.
         assert_eq!(
             decision.kept,
@@ -2073,7 +2087,7 @@ mod roles {
         let title = bluray(&[VIDEO, ENG_PGS, ENG_PGS, SPA_PGS]);
         let text = BTreeMap::from([(1, verdict(Role::Regular)), (2, verdict(Role::Sdh)), (3, verdict(Role::Drop))]);
         let evidence = SubtitleFacts { text: Some(&text), ..facts(vec![(1, regular_events()), (2, sdh_events())]) };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!((decision.notes.len(), decision.reviews.len()), (0, 0));
         assert_eq!((decision.case, decision.confidence), (SubtitleCase::Alignment, 0.85));
     }
@@ -2086,9 +2100,9 @@ mod roles {
         assert_eq!(unread_detail(3, CAP_REASON), "stream 3 was not read: time cap of 60.0 s reached after 12 of 20 events");
         let title = bluray(&[VIDEO, ENG_PGS, ENG_PGS, ENG_PGS]);
         let measured = facts(vec![(1, regular_events()), (2, sdh_events()), (3, forced_events())]);
-        let read = decide_subtitles(&title, &measured, &Settings::default());
+        let read = decide(&title, &measured, &Settings::default());
         let evidence = SubtitleFacts { unread: BTreeMap::from([(3, CAP_REASON.to_string())]), ..measured.clone() };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         let mut notes = read.notes.clone();
         notes.push(Noted {
             note: Note::SubtitleTextUnread,
@@ -2115,7 +2129,7 @@ mod roles {
             unread: BTreeMap::from([(1, "lazymkv-ocr exited with code 101".to_string())]),
             ..facts(vec![(1, regular_events()), (2, sdh_events())])
         };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(
             decision.notes,
             vec![Noted {
@@ -2141,7 +2155,7 @@ mod roles {
         let text = BTreeMap::from([(2, verdict(Role::Regular))]);
         let evidence = SubtitleFacts { text: Some(&text), ..facts(vec![(1, regular_events()), (2, sdh_events())]) };
         assert!(evidence.unread.is_empty());
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(
             decision.notes,
             vec![Noted {
@@ -2162,7 +2176,7 @@ mod roles {
             text: Some(&text),
             ..facts(vec![(1, regular_events()), (2, sdh_events()), (3, commentary_events())])
         };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(decision.dropped, vec![(3, SubtitleDrop::OutsideDialogueGroup)]);
         assert_eq!(
             decision.notes,
@@ -2197,7 +2211,7 @@ mod roles {
             text: Some(&text),
             ..facts(vec![(1, regular_events()), (2, sdh_events()), (3, commentary_events())])
         };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(decision.dropped, vec![(3, SubtitleDrop::OutsideDialogueGroup)]);
         assert_eq!(
             decision.notes,
@@ -2218,7 +2232,7 @@ mod roles {
         // One entry: the second English PGS stream (stream 2) is dropped. Stream 1 has no entry.
         let drop_second = vec![SubtitleOverrideEntry { signature: signature(&title.streams, 2), action: SubtitleOverride::Drop }];
         let evidence = SubtitleFacts { remembered: Some(drop_second.as_slice()), ..facts(events.clone()) };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(decision.kept, vec![track(1, SubtitleRole::Regular, Some(1000), "alignment")]);
         assert_eq!(decision.dropped, vec![(2, SubtitleDrop::Remembered), (3, SubtitleDrop::OtherLanguage)]);
         assert_eq!((decision.case, decision.confidence), (SubtitleCase::Alignment, 0.85));
@@ -2232,7 +2246,7 @@ mod roles {
             SubtitleOverrideEntry { signature: signature(&title.streams, 2), action: SubtitleOverride::Drop },
         ];
         let evidence = SubtitleFacts { remembered: Some(both.as_slice()), ..facts(events) };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(decision.kept, vec![track(1, SubtitleRole::Sdh, Some(1000), "remembered")]);
         assert_eq!(decision.dropped, vec![(2, SubtitleDrop::Remembered), (3, SubtitleDrop::OtherLanguage)]);
         assert_eq!((decision.case, decision.confidence), (SubtitleCase::Alignment, 1.00));
@@ -2256,7 +2270,7 @@ mod roles {
             reviewed: Some(&reviewed),
             ..facts(vec![(1, regular_events()), (3, sdh_events())])
         };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(
             decision.kept,
             vec![
@@ -2287,7 +2301,7 @@ mod roles {
             text: Some(&text),
             ..facts(vec![(1, regular_events()), (2, regular_events())])
         };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(
             decision.kept,
             vec![
@@ -2313,7 +2327,7 @@ mod roles {
             reviewed: Some(&reviewed),
             ..facts(vec![(1, regular_events()), (2, sdh_events())])
         };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(decision.reviews, vec![]);
         assert_eq!(decision.notes, vec![]);
         assert_eq!((decision.case, decision.confidence), (SubtitleCase::Alignment, 0.85));
@@ -2335,7 +2349,7 @@ mod roles {
             remembered: Some(&remembered),
             ..facts(vec![(1, regular_events()), (2, sdh_events())])
         };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(decision.reviews, vec![]);
         assert_eq!(decision.notes, vec![]);
         assert_eq!((decision.case, decision.confidence), (SubtitleCase::Alignment, 0.85));
@@ -2356,7 +2370,7 @@ mod roles {
             reviewed: Some(&reviewed),
             ..facts(vec![(1, times(2000, 10.0, 3.0)), (2, times(149, 20.0, 30.0)), (3, times(150, 21.0, 30.0))])
         };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(decision.dropped, vec![(3, SubtitleDrop::Reviewed)]);
         assert_eq!(decision.notes, vec![]);
         assert_eq!(
@@ -2382,7 +2396,7 @@ mod roles {
             reviewed: Some(&reviewed),
             ..facts(vec![(1, a), (3, b)])
         };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(
             decision.kept,
             vec![
@@ -2402,7 +2416,7 @@ mod roles {
         let title = dvd(&[VIDEO, ENG_VOBSUB, ENG_CC]);
         let reviewed = BTreeMap::from([(2, SubtitleOverride::Keep { role: SubtitleRole::Sdh })]);
         let evidence = SubtitleFacts { reviewed: Some(&reviewed), ..SubtitleFacts::default() };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(
             decision.kept,
             vec![
@@ -2442,7 +2456,7 @@ mod roles {
             text: Some(&text),
             ..facts(vec![(1, regular_events())])
         };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(decision.kept, vec![track(1, SubtitleRole::Regular, Some(1000), "count")]);
         assert_eq!(decision.dropped, vec![(2, SubtitleDrop::DerivedForcedOnlyEmpty)]);
         assert_eq!(decision.notes, vec![]);
@@ -2455,7 +2469,7 @@ mod roles {
             text: Some(&text),
             ..facts(vec![(1, regular_events())])
         };
-        let decision = decide_subtitles(&two, &evidence, &Settings::default());
+        let decision = decide(&two, &evidence, &Settings::default());
         assert_eq!(decision.kept, vec![track(1, SubtitleRole::Regular, Some(1000), "count")]);
         assert_eq!((decision.notes.len(), decision.reviews.len()), (0, 0));
         assert_eq!((decision.case, decision.confidence), (SubtitleCase::OneFull, 0.90));
@@ -2468,7 +2482,7 @@ mod roles {
         let title = bluray(&[VIDEO, ENG_PGS, ENG_PGS_FORCED_ONLY]);
         let text = BTreeMap::from([(1, verdict(Role::Sdh))]);
         let evidence = SubtitleFacts { text: Some(&text), ..facts(vec![(1, regular_events()), (2, forced_events())]) };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(
             decision.kept,
             vec![
@@ -2490,7 +2504,7 @@ mod roles {
 
     /// TheDiscDB's title 0 for a made-up Blu-ray of a video stream and two English PGS streams, stream 2 described as
     /// `description`.
-    fn described_second(description: &str) -> DiscDbTitle {
+    pub(super) fn described_second(description: &str) -> DiscDbTitle {
         serde_json::from_value(json!({
             "index": 0,
             "source_file": "00800.mpls",
@@ -2517,7 +2531,7 @@ mod roles {
         let record = described_second("Commentary Subtitles");
         let evidence =
             SubtitleFacts { discdb: Some(&record), ..facts(vec![(1, regular_events()), (2, commentary_events())]) };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(decision.dropped, vec![(2, SubtitleDrop::OutsideDialogueGroup)]);
         assert_eq!(decision.set_aside, vec![(2, "described as commentary by TheDiscDB (R6)".to_string())]);
         assert_eq!(decision.kept, vec![track(1, SubtitleRole::Regular, Some(1000), "count")]);
@@ -2553,7 +2567,7 @@ mod roles {
             discdb: Some(&record),
             ..facts(vec![(1, dialogue.clone()), (2, times(2000, 11.0, 1.4)), (3, dialogue[..160].to_vec())])
         };
-        let decision = decide_subtitles(&title, &evidence, &Settings::default());
+        let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(decision.full, vec![1, 3]);
         assert!(decision.dropped.iter().all(|(stream, _)| *stream != 3), "{:?}", decision.dropped);
         assert!(decision.notes.iter().all(|noted| noted.note != Note::PartialSubtitleDropped), "{:?}", decision.notes);
@@ -2561,3 +2575,5 @@ mod roles {
         assert_eq!(decision.dropped, vec![(2, SubtitleDrop::OutsideDialogueGroup)]);
     }
 }
+
+mod choices;

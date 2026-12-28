@@ -2,17 +2,19 @@
 //! Task 1 creates the module with `SubtitleRole`, the roles a kept English subtitle track holds, which Task 6's
 //! review overrides need before the subtitle rule exists; Tasks 8, 9 and 11 add `pub mod audio;`,
 //! `pub mod subtitle;` and `pub mod layout;`. Written from the spec (RP20); `SubtitleRole` is used by Tasks 6, 10,
-//! 11, 13 and 18. `SoundKind` says what a kept audio track is when it is not the film's own sound (the what-to-keep
-//! design, part 9.4).
+//! 11, 13 and 18. `subtitle_name` names a subtitle track by its language and its role, and `SoundKind` says what a kept
+//! audio track is when it is not the film's own sound (the what-to-keep design, parts 9.2 and 9.4).
 
 pub mod audio;
 pub mod layout;
 pub mod subtitle;
 
 use crate::keep::Key;
+use crate::lang::language_name;
 
-/// The role of a kept English subtitle track (spec 8.7 "Regular and SDH" and "Forced"). The derived order is 8.10's
-/// output order: forced, regular, then SDH (subtitles for the deaf and hard of hearing).
+/// The role of a kept subtitle track (spec 8.7 "Regular and SDH" and "Forced"; the what-to-keep design, part 9.4). The
+/// derived order is 8.10's output order: forced, regular, SDH (subtitles for the deaf and hard of hearing), then the
+/// two roles the design adds, which stand last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubtitleRole {
@@ -22,11 +24,17 @@ pub enum SubtitleRole {
     Regular,
     /// The hearing-impaired dialogue track, flagged hearing-impaired (8.7 "Regular and SDH").
     Sdh,
+    /// A track that is no dialogue, such as a written commentary (the what-to-keep design, part 9.4).
+    Special,
+    /// One more track of the same dialogue, or a short one that fits no other role (the same part).
+    Further,
 }
 
 impl SubtitleRole {
     /// Every role, in 8.10's output order.
-    pub const ALL: [SubtitleRole; 3] = [SubtitleRole::Forced, SubtitleRole::Regular, SubtitleRole::Sdh];
+    pub const ALL: [SubtitleRole; 5] = [
+        SubtitleRole::Forced, SubtitleRole::Regular, SubtitleRole::Sdh, SubtitleRole::Special, SubtitleRole::Further,
+    ];
 
     /// The snake_case spelling, the same string serde writes. Spec 8.7, 8.10.
     pub fn as_str(self) -> &'static str {
@@ -34,17 +42,29 @@ impl SubtitleRole {
             SubtitleRole::Forced => "forced",
             SubtitleRole::Regular => "regular",
             SubtitleRole::Sdh => "sdh",
+            SubtitleRole::Special => "special",
+            SubtitleRole::Further => "further",
         }
     }
+}
 
-    /// 8.7's track names: "English (Forced)", "English", "English (SDH)".
-    pub fn name(self) -> &'static str {
-        match self {
-            SubtitleRole::Forced => "English (Forced)",
-            SubtitleRole::Regular => "English",
-            SubtitleRole::Sdh => "English (SDH)",
-        }
-    }
+/// What a subtitle track is called: its language, then its kind unless it is the ordinary one, as 8.7's "English
+/// (Forced)", "English" and "English (SDH)". A special track says "Commentary" only where `commentary` says that it is
+/// one (KP2-R5); every other special track and a further one say "Other". A code that `lang::language_name` does not
+/// know stands as the disc has it. The what-to-keep design, parts 9.2 and 9.4.
+pub fn subtitle_name(language: Option<&str>, role: SubtitleRole, commentary: bool) -> String {
+    let language = match language {
+        Some(code) => language_name(code).unwrap_or(code),
+        None => "Unknown language",
+    };
+    let kind = match role {
+        SubtitleRole::Regular => return language.to_string(),
+        SubtitleRole::Forced => "Forced",
+        SubtitleRole::Sdh => "SDH",
+        SubtitleRole::Special if commentary => "Commentary",
+        SubtitleRole::Special | SubtitleRole::Further => "Other",
+    };
+    format!("{language} ({kind})")
 }
 
 /// What an audio track is when it is not the film's own sound (the what-to-keep design, parts 5.1 and 9.4). The order
@@ -114,10 +134,10 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
-    /// One role: its serde and as_str spelling, its 8.7 track name, and its place in ALL.
+    /// One role: its serde and as_str spelling, the name of an English track, and its place in ALL.
     fn role_is(role: SubtitleRole, text: &str, name: &str) {
         assert_eq!(role.as_str(), text);
-        assert_eq!(role.name(), name);
+        assert_eq!(subtitle_name(Some("eng"), role, false), name);
         assert_eq!(serde_json::to_value(role).unwrap(), Value::String(text.to_string()));
         assert_eq!(serde_json::from_value::<SubtitleRole>(Value::String(text.to_string())).unwrap(), role);
         assert!(SubtitleRole::ALL.contains(&role), "{text} is missing from ALL");
@@ -139,9 +159,37 @@ mod tests {
     }
 
     #[test]
+    fn the_special_and_the_further_role_are_spelled_so_and_named_english_other() {
+        role_is(SubtitleRole::Special, "special", "English (Other)");
+        role_is(SubtitleRole::Further, "further", "English (Other)");
+    }
+
+    #[test]
+    fn a_track_is_named_by_its_language_and_its_kind() {
+        use SubtitleRole::*;
+        for (language, role, commentary, name) in [
+            (Some("deu"), Regular, false, "German"),
+            (Some("ger"), Regular, false, "German"),
+            (Some("deu"), Sdh, false, "German (SDH)"),
+            (Some("deu"), Forced, false, "German (Forced)"),
+            (Some("deu"), Special, true, "German (Commentary)"),
+            (Some("deu"), Special, false, "German (Other)"),
+            (Some("deu"), Further, false, "German (Other)"),
+            // A code without a name stands as the disc has it.
+            (Some("Qaa"), Regular, false, "Qaa"),
+            (Some("Qaa"), Sdh, false, "Qaa (SDH)"),
+            (None, Regular, false, "Unknown language"),
+            (None, Forced, false, "Unknown language (Forced)"),
+        ] {
+            assert_eq!(subtitle_name(language, role, commentary), name, "{language:?} {role:?} {commentary}");
+        }
+    }
+
+    #[test]
     fn the_roles_sort_in_8_10s_output_order_forced_regular_sdh() {
-        assert_eq!(SubtitleRole::ALL, [SubtitleRole::Forced, SubtitleRole::Regular, SubtitleRole::Sdh]);
-        let mut roles = vec![SubtitleRole::Sdh, SubtitleRole::Forced, SubtitleRole::Regular];
+        use SubtitleRole::*;
+        assert_eq!(SubtitleRole::ALL, [Forced, Regular, Sdh, Special, Further]);
+        let mut roles = vec![Further, Sdh, Special, Forced, Regular];
         roles.sort();
         assert_eq!(roles, SubtitleRole::ALL);
         assert!(serde_json::from_value::<SubtitleRole>(Value::String("SDH".to_string())).is_err());

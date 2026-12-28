@@ -866,6 +866,9 @@ fn subtitle_drop(why: &SubtitleDrop) -> Option<&'static str> {
         SubtitleDrop::ClosedCaptionsUnused => "dropped: these are the disc's closed captions, and an SDH track is kept",
         SubtitleDrop::Remembered => "dropped: an earlier answer for this disc said so",
         SubtitleDrop::Reviewed => "dropped: an earlier answer to this review said so",
+        SubtitleDrop::NotThatKind => "dropped: you keep one kind of subtitles for each language, and this is the other",
+        SubtitleDrop::PartsOnly => "dropped: it covers only the parts in another language, and you leave those out",
+        SubtitleDrop::SaidCommentary => "dropped: you said it is a commentary, and special subtitles are left out",
     };
     Some(text)
 }
@@ -876,6 +879,8 @@ fn subtitle_kept(track: &SubtitleTrack) -> String {
         SubtitleRole::Forced => "forced English",
         SubtitleRole::Regular => "regular English",
         SubtitleRole::Sdh => "English SDH (for the deaf and hard of hearing)",
+        SubtitleRole::Special if track.commentary => "English commentary",
+        SubtitleRole::Special | SubtitleRole::Further => "further English subtitles",
     };
     let how = match track.decided_by.as_str() {
         "flag" => ", from the disc's own marking",
@@ -2638,6 +2643,7 @@ mod tests {
             name: "English".to_string(),
             forced: false,
             hearing_impaired: false,
+            commentary: false,
             default: false,
             events: Some(events),
             closed_captions: false,
@@ -2679,7 +2685,9 @@ mod tests {
             notes: vec![],
             reviews: vec![ReviewReason::SubtitleAmbiguous],
         };
-        let layout = layout(disc.title(SCAN_TITLE).unwrap(), &audio, &subtitles);
+        let answers = crate::keep::Answers::before_choices(&Settings::default());
+        let scanned = disc.title(SCAN_TITLE).unwrap();
+        let layout = layout(scanned, &wanted_languages(Some("en")), &audio, &subtitles, &answers);
         FileDecision {
             title_key: KEY.to_string(),
             audio,
@@ -3245,6 +3253,20 @@ mod tests {
             words(AudioDrop::SaidCommentary),
             "dropped: you said it is a commentary, and commentaries are left out"
         );
+    }
+
+    #[test]
+    fn a_subtitle_track_left_out_for_its_kind_or_as_a_commentary_says_so() {
+        for (why, text) in [
+            (
+                SubtitleDrop::NotThatKind,
+                "dropped: you keep one kind of subtitles for each language, and this is the other",
+            ),
+            (SubtitleDrop::PartsOnly, "dropped: it covers only the parts in another language, and you leave those out"),
+            (SubtitleDrop::SaidCommentary, "dropped: you said it is a commentary, and special subtitles are left out"),
+        ] {
+            assert_eq!(subtitle_drop(&why), Some(text));
+        }
     }
 
     #[test]

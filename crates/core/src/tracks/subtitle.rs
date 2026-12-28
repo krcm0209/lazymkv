@@ -4,13 +4,15 @@
 //! they make) and "Dialogue group" (its picks, in the spec's order). Task 10 adds "Regular and SDH", "Commentary or
 //! trivia", "Forced", "Other tracks", the confidence table and "Text" to this file. The event start times arrive in
 //! `SubtitleFacts`: Task 12's `verify::subtitle_events` counts them from a recording with `subtitle::align::events`,
-//! phase 2 from the file being decided; nothing here reads a file (spec 4.2, RP19). Written from the spec (RP20); used
-//! by Tasks 10, 13, 16 and 18.
+//! phase 2 from the file being decided; nothing here reads a file (spec 4.2, RP19). `SubtitleDrop::choice` names the
+//! user's choice behind each reason (the what-to-keep design, part 5.2). Written from the spec (RP20); used by Tasks
+//! 10, 13, 16 and 18.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::codec::Family;
 use crate::disc::{Flags, Stream, StreamKind, Title};
+use crate::keep::{Governs, Key};
 use crate::lang::{is_english, is_no_language, norm_lang};
 use crate::lookup::discdb::DiscDbTitle;
 use crate::lookup::DescriptionKind;
@@ -19,7 +21,7 @@ use crate::settings::Settings;
 use crate::subtitle::align::aligned;
 use crate::subtitle::text::Decision;
 
-/// The roles of a kept English subtitle track (spec 8.7 "Regular and SDH" and "Forced", 8.10's order), defined in
+/// The roles of a kept subtitle track (spec 8.7 "Regular and SDH" and "Forced", 8.10's order), defined in
 /// `tracks` by Task 1 for the review overrides and re-exported here beside the rule that assigns them.
 pub use crate::tracks::SubtitleRole;
 
@@ -53,8 +55,9 @@ pub struct SubtitleFacts<'a> {
     pub unread: BTreeMap<u32, String>,
 }
 
-/// Why a subtitle stream was dropped (spec 8.7, and the overrides of spec 5 and 11). Serialised as `{"why": "<snake
-/// case>"}`. Spec 8.7.
+/// Why a subtitle stream was dropped (spec 8.7, and the overrides of spec 5 and 11), then the three reasons of the
+/// what-to-keep design (part 5.2). Serialised as `{"why": "<snake case>"}`. `choice` names the choice behind it. Spec
+/// 8.7.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case", tag = "why")]
 pub enum SubtitleDrop {
@@ -85,6 +88,36 @@ pub enum SubtitleDrop {
     Remembered,
     /// The owner's review dropped it (spec 11 "Override tracks").
     Reviewed,
+    /// An ordinary track or one for the deaf, where the language has both and one kind is kept (`subtitles_for_deaf`).
+    NotThatKind,
+    /// A track for the parts in another language, while those are left out (`foreign_parts`).
+    PartsOnly,
+    /// The user said that it is a commentary, and special subtitles are left out.
+    SaidCommentary,
+}
+
+impl SubtitleDrop {
+    /// The user's choices behind this reason, or why it is no matter of taste. The what-to-keep design, part 5.2.
+    pub fn choice(&self) -> Governs {
+        match self {
+            SubtitleDrop::OtherLanguage => Governs::Choice(&[Key::SubtitleLanguages]),
+            SubtitleDrop::DirectorsComments | SubtitleDrop::OutsideDialogueGroup | SubtitleDrop::SaidCommentary => {
+                Governs::Choice(&[Key::SpecialSubtitles])
+            }
+            SubtitleDrop::DerivedForcedOnlyUnused
+            | SubtitleDrop::Partial
+            | SubtitleDrop::ExtraDialogueTrack
+            | SubtitleDrop::ExtraForced
+            | SubtitleDrop::ClosedCaptionsUnused => Governs::Choice(&[Key::FurtherSubtitles]),
+            SubtitleDrop::DerivedForcedOnlyEmpty | SubtitleDrop::NoEvents => {
+                Governs::Fact("no subtitles were found in the track")
+            }
+            SubtitleDrop::Remembered => Governs::Fact("the user's word for this very disc, from an earlier rip of it"),
+            SubtitleDrop::Reviewed => Governs::Fact("the user's word for this very disc, from its review"),
+            SubtitleDrop::NotThatKind => Governs::Choice(&[Key::SubtitlesForDeaf]),
+            SubtitleDrop::PartsOnly => Governs::Choice(&[Key::ForeignParts]),
+        }
+    }
 }
 
 /// Spec 8.7's three alignment bands: Same when the larger aligned share is at least `subs_same_min`, Different when it is
@@ -387,13 +420,15 @@ mod roles {
     use std::collections::{BTreeMap, BTreeSet};
 
     use crate::disc::{Flags, StreamKind, Title};
+    use crate::keep::Answers;
+    use crate::lang::Wanted;
     use crate::lookup::{DescriptionKind, REMEMBERED_CONFIDENCE};
     use crate::remembered::{apply_subtitles, SubtitleOverride};
     use crate::review::{sorted_unique, Note, Noted, ReviewReason};
     use crate::settings::Settings;
     use crate::subtitle::text::{Decision, Role};
     use crate::tracks::audio::descriptions;
-    use crate::tracks::SubtitleRole;
+    use crate::tracks::{subtitle_name, SubtitleRole};
 
     use super::{
         alignment_groups, band, dialogue_group, english_or_none, is_full, set_aside, step10_runs, Band, DialoguePick,
@@ -484,14 +519,18 @@ mod roles {
     pub struct SubtitleTrack {
         /// The scan's stream number.
         pub stream: u32,
-        /// Forced, regular or SDH (8.10's order).
+        /// What the track is (8.10's order).
         pub role: SubtitleRole,
-        /// `role.name()`: "English (Forced)", "English" or "English (SDH)" (8.7).
+        /// `tracks::subtitle_name`: "English (Forced)", "English" or "English (SDH)" (8.7).
         pub name: String,
         /// True for the forced role (8.7 "Flag it forced").
         pub forced: bool,
         /// True for the SDH role (8.7 "hearing-impaired flag"; the closed-caption stream is SDH by type).
         pub hearing_impaired: bool,
+        /// Whether a special track is known to be a commentary, which its name then says (KP2-R5). Written only when
+        /// true, so that a decision without it stays as it was.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub commentary: bool,
         /// Always false in the SubtitleDecision; the file's default subtitle is the Layout's OutputTrack.default (8.10,
         /// `tracks::layout::default_subtitle`).
         pub default: bool,
@@ -651,7 +690,8 @@ mod roles {
             .unwrap_or_default()
     }
 
-    /// A kept track with the name and flags of its role (8.7, 8.10).
+    /// A kept track with the name and flags of its role (8.7, 8.10). Every track 8.7 keeps is an English one or counts
+    /// as one, and none is known to be a commentary.
     fn track(
         facts: &SubtitleFacts<'_>,
         stream: u32,
@@ -663,9 +703,10 @@ mod roles {
         SubtitleTrack {
             stream,
             role,
-            name: role.name().to_string(),
+            name: subtitle_name(Some("eng"), role, false),
             forced: role == SubtitleRole::Forced,
             hearing_impaired: role == SubtitleRole::Sdh,
+            commentary: false,
             default: false,
             events: facts.events.get(&stream).map(Vec::len),
             closed_captions,
@@ -710,7 +751,16 @@ mod roles {
     /// one event but the one English stream in the file flagged forced; a not-full track that is not the forced track
     /// is dropped as NoEvents with no events and as ExtraForced with fewer than FORCED_MAX_EVENTS. Spec 8.7, D15, D20,
     /// R5, R6. Def: T10, T5-2. Use: T13, T16, T18, T5-15.
-    pub fn decide_subtitles(title: &Title, facts: &SubtitleFacts<'_>, settings: &Settings) -> SubtitleDecision {
+    ///
+    /// The work and the user's answers are taken and not read yet: every set of answers gives the rules from before the
+    /// choices (`Answers::before_choices`). The settings hold the limits of the timing.
+    pub fn decide_subtitles(
+        title: &Title,
+        _work: &Wanted,
+        facts: &SubtitleFacts<'_>,
+        _answers: &Answers,
+        settings: &Settings,
+    ) -> SubtitleDecision {
         let aside = set_aside(title);
         // The English and no-language subtitle streams (Task 9's `english_or_none`, the one copy): the streams 8.7 judges.
         let english: BTreeSet<u32> = title

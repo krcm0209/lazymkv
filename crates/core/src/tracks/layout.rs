@@ -7,7 +7,8 @@
 //! Task 13 puts it in the `FileDecision`, Task 16 prints it.
 
 use crate::disc::{StreamKind, Title};
-use crate::lang::is_english;
+use crate::keep::Answers;
+use crate::lang::{is_english, Wanted};
 use crate::tracks::audio::AudioDecision;
 use crate::tracks::subtitle::SubtitleDecision;
 use crate::tracks::{SoundKind, SubtitleRole};
@@ -22,7 +23,7 @@ pub struct OutputTrack {
     /// The language tag (8.10): attribute 3 of the scan stream (for audio, the decision's copy of it); no tag for a stream
     /// with no code, an empty code or "und" (8.6 "Languages"; "-" counts as no code). "zxx", "mul" and "mis" keep their tag.
     pub language: Option<String>,
-    /// The track name: None for video, the audio decision's name ("TrueHD Atmos 7.1"), the subtitle role's name
+    /// The track name: None for video, the audio decision's name ("TrueHD Atmos 7.1"), the subtitle decision's name
     /// ("English (Forced)", "English", "English (SDH)").
     pub name: Option<String>,
     /// The default flag, always written: the first video track, the audio decision's default track, and
@@ -62,8 +63,15 @@ pub struct Layout {
 /// names, forced and hearing-impaired flags, and the default flag on `default_subtitle`'s track. The default audio is the kept track flagged default, else the
 /// first kept track; it is English when `lang::is_english` holds for its code, and a title without audio, or whose
 /// default audio has no language, counts as not English. Every flag is explicit (8.10: MakeMKV sets its own);
-/// chapters are kept.
-pub fn layout(title: &Title, audio: &AudioDecision, subtitles: &SubtitleDecision) -> Layout {
+/// chapters are kept. The work and the user's answers are taken and not read yet: every set of answers gives the order
+/// and the default subtitle from before the choices.
+pub fn layout(
+    title: &Title,
+    _work: &Wanted,
+    audio: &AudioDecision,
+    subtitles: &SubtitleDecision,
+    _answers: &Answers,
+) -> Layout {
     let mut tracks = Vec::new();
     let video = title.streams_of(StreamKind::Video).into_iter().filter(|stream| !stream.codec_short.contains("MVC"));
     for (position, stream) in video.enumerate() {
@@ -156,9 +164,11 @@ mod tests {
     use super::*;
     use crate::codec::codec;
     use crate::disc::{Flags, Stream};
+    use crate::lang::wanted_languages;
+    use crate::settings::Settings;
     use crate::tracks::audio::{AudioTrack, LangGroup};
     use crate::tracks::subtitle::{SubtitleCase, SubtitleTrack};
-    use crate::tracks::SoundKind;
+    use crate::tracks::{subtitle_name, SoundKind};
     use serde_json::Value;
 
     /// MakeMKV's attributes 5, 6 and 7 for the fixtures' codecs.
@@ -274,9 +284,10 @@ mod tests {
         SubtitleTrack {
             stream,
             role,
-            name: role.name().to_string(),
+            name: subtitle_name(Some("eng"), role, false),
             forced: role == SubtitleRole::Forced,
             hearing_impaired: role == SubtitleRole::Sdh,
+            commentary: false,
             default: false,
             events: Some(if role == SubtitleRole::Forced { 40 } else { 1200 }),
             closed_captions: false,
@@ -341,6 +352,11 @@ mod tests {
     /// One English audio track at `stream`, default and original (an English work).
     fn english_audio(stream: u32) -> AudioDecision {
         audio(vec![audio_track(stream, Some("eng"), LangGroup::English, DTS_HD_MA, 6, "DTS-HD MA 5.1", true, true)])
+    }
+
+    /// The layout under the rules from before the choices, for a work whose original language nobody knows.
+    fn laid_out(title: &Title, audio: &AudioDecision, subtitles: &SubtitleDecision) -> Layout {
+        layout(title, &wanted_languages(None), audio, subtitles, &Answers::before_choices(&Settings::default()))
     }
 
     /// (stream, default) of a layout's subtitle tracks, in file order.
@@ -479,7 +495,7 @@ mod tests {
             ],
             chapters_kept: true,
         };
-        assert_eq!(layout(&film_title(), &film_audio(), &film_subtitles()), expected);
+        assert_eq!(laid_out(&film_title(), &film_audio(), &film_subtitles()), expected);
     }
 
     #[test]
@@ -492,7 +508,7 @@ mod tests {
                 stream(2, StreamKind::Audio, Some("eng"), DTS_HD_MA),
             ],
         );
-        let got = layout(&two_layers, &english_audio(2), &subtitles(Vec::new()));
+        let got = laid_out(&two_layers, &english_audio(2), &subtitles(Vec::new()));
         let video: Vec<(u32, bool, Option<String>, Option<String>)> = got
             .tracks
             .iter()
@@ -515,7 +531,7 @@ mod tests {
         let kept = audio(vec![
             audio_track(2, Some("eng"), LangGroup::English, AC3, 6, "Dolby Digital 5.1", true, true),
         ]);
-        let got = layout(&three_d, &kept, &subtitles(Vec::new()));
+        let got = laid_out(&three_d, &kept, &subtitles(Vec::new()));
         let streams: Vec<(u32, StreamKind)> = got.tracks.iter().map(|track| (track.stream, track.kind)).collect();
         assert_eq!(streams, vec![(0, StreamKind::Video), (2, StreamKind::Audio)]);
     }
@@ -527,7 +543,7 @@ mod tests {
             audio_track(3, Some("eng"), LangGroup::English, AC3, 2, "Dolby Digital 2.0", false, true),
             audio_track(1, Some("und"), LangGroup::NoLanguage, AC3, 2, "Dolby Digital 2.0", false, false),
         ]);
-        let got = layout(&film_title(), &kept, &subtitles(Vec::new()));
+        let got = laid_out(&film_title(), &kept, &subtitles(Vec::new()));
         let flags: Vec<(u32, bool, bool, bool, bool)> = got
             .tracks
             .iter()
@@ -550,7 +566,7 @@ mod tests {
                 })
                 .collect(),
         );
-        let got = layout(&film_title(), &kept, &film_subtitles());
+        let got = laid_out(&film_title(), &kept, &film_subtitles());
         let flagged = |want: fn(&OutputTrack) -> bool| -> Vec<(StreamKind, u32)> {
             got.tracks.iter().filter(|track| want(track)).map(|track| (track.kind, track.stream)).collect()
         };
@@ -580,7 +596,7 @@ mod tests {
             audio_track(2, Some("eng"), LangGroup::English, DTS_HD_MA, 6, "Custom Name 2.0", false, false),
             audio_track(3, Some("eng"), LangGroup::English, AC3, 2, "TrueHD Atmos 7.1", false, false),
         ]);
-        let names: Vec<(u32, Option<String>)> = layout(&film_title(), &kept, &subtitles(Vec::new()))
+        let names: Vec<(u32, Option<String>)> = laid_out(&film_title(), &kept, &subtitles(Vec::new()))
             .tracks
             .into_iter()
             .filter(|track| track.kind == StreamKind::Audio)
@@ -612,7 +628,7 @@ mod tests {
             audio_track(10, Some("mis"), LangGroup::NoLanguage, AC3, 2, "Dolby Digital 2.0", false, false),
             audio_track(11, Some("ZXX"), LangGroup::NoLanguage, AC3, 2, "Dolby Digital 2.0", false, false),
         ]);
-        let languages: Vec<Option<String>> = layout(&film_title(), &kept, &subtitles(Vec::new()))
+        let languages: Vec<Option<String>> = laid_out(&film_title(), &kept, &subtitles(Vec::new()))
             .tracks
             .into_iter()
             .filter(|track| track.kind == StreamKind::Audio)
@@ -645,7 +661,7 @@ mod tests {
             subtitle(4, SubtitleRole::Regular),
             subtitle(5, SubtitleRole::Forced),
         ]);
-        let got = layout(&undetermined, &english_audio(2), &shuffled);
+        let got = laid_out(&undetermined, &english_audio(2), &shuffled);
         let eng = Some("eng".to_string());
         let subs: Vec<(u32, Option<String>, Option<String>, bool, bool)> = got
             .tracks
@@ -666,13 +682,13 @@ mod tests {
 
     #[test]
     fn with_english_default_audio_the_forced_subtitle_is_flagged_default() {
-        let got = layout(&film_title(), &english_audio(2), &film_subtitles());
+        let got = laid_out(&film_title(), &english_audio(2), &film_subtitles());
         assert_eq!(subtitle_defaults(&got), vec![(5, true), (4, false), (6, false)]);
     }
 
     #[test]
     fn with_non_english_default_audio_the_regular_subtitle_is_flagged_default_and_the_forced_is_not() {
-        let got = layout(&film_title(), &film_audio(), &film_subtitles());
+        let got = laid_out(&film_title(), &film_audio(), &film_subtitles());
         assert_eq!(subtitle_defaults(&got), vec![(5, false), (4, true), (6, false)]);
     }
 
@@ -680,7 +696,7 @@ mod tests {
     fn with_non_english_default_audio_and_no_regular_track_the_sdh_subtitle_is_flagged_default() {
         // OR3: the SDH track is default when it is the only English dialogue track kept.
         let kept = subtitles(vec![subtitle(5, SubtitleRole::Forced), subtitle(6, SubtitleRole::Sdh)]);
-        let got = layout(&film_title(), &film_audio(), &kept);
+        let got = laid_out(&film_title(), &film_audio(), &kept);
         assert_eq!(subtitle_defaults(&got), vec![(5, false), (6, true)]);
     }
 
@@ -690,14 +706,14 @@ mod tests {
             let kept = audio(vec![
                 audio_track(2, language, LangGroup::NoLanguage, AC3, 2, "Dolby Digital 2.0", true, false),
             ]);
-            let got = layout(&film_title(), &kept, &film_subtitles());
+            let got = laid_out(&film_title(), &kept, &film_subtitles());
             assert_eq!(subtitle_defaults(&got), vec![(5, false), (4, true), (6, false)], "{language:?}");
         }
     }
 
     #[test]
     fn without_audio_the_regular_subtitle_is_flagged_default() {
-        let got = layout(&film_title(), &audio(Vec::new()), &film_subtitles());
+        let got = laid_out(&film_title(), &audio(Vec::new()), &film_subtitles());
         assert_eq!(subtitle_defaults(&got), vec![(5, false), (4, true), (6, false)]);
     }
 
@@ -707,13 +723,13 @@ mod tests {
             audio_track(2, Some("eng"), LangGroup::English, DTS_HD_MA, 6, "DTS-HD MA 5.1", false, true),
             audio_track(1, Some("spa"), LangGroup::Original, TRUEHD_ATMOS, 8, "TrueHD Atmos 7.1", false, false),
         ]);
-        let got = layout(&film_title(), &english_first, &film_subtitles());
+        let got = laid_out(&film_title(), &english_first, &film_subtitles());
         assert_eq!(subtitle_defaults(&got), vec![(5, true), (4, false), (6, false)]);
         let spanish_first = audio(vec![
             audio_track(1, Some("spa"), LangGroup::Original, TRUEHD_ATMOS, 8, "TrueHD Atmos 7.1", false, true),
             audio_track(2, Some("eng"), LangGroup::English, DTS_HD_MA, 6, "DTS-HD MA 5.1", false, false),
         ]);
-        let got = layout(&film_title(), &spanish_first, &film_subtitles());
+        let got = laid_out(&film_title(), &spanish_first, &film_subtitles());
         assert_eq!(subtitle_defaults(&got), vec![(5, false), (4, true), (6, false)]);
     }
 
@@ -723,19 +739,19 @@ mod tests {
             audio_track(1, Some("spa"), LangGroup::Original, TRUEHD_ATMOS, 8, "TrueHD Atmos 7.1", false, true),
             audio_track(2, Some("eng"), LangGroup::English, DTS_HD_MA, 6, "DTS-HD MA 5.1", true, false),
         ]);
-        let got = layout(&film_title(), &english_flagged, &film_subtitles());
+        let got = laid_out(&film_title(), &english_flagged, &film_subtitles());
         assert_eq!(subtitle_defaults(&got), vec![(5, true), (4, false), (6, false)]);
         let spanish_flagged = audio(vec![
             audio_track(2, Some("eng"), LangGroup::English, DTS_HD_MA, 6, "DTS-HD MA 5.1", false, false),
             audio_track(1, Some("spa"), LangGroup::Original, TRUEHD_ATMOS, 8, "TrueHD Atmos 7.1", true, true),
         ]);
-        let got = layout(&film_title(), &spanish_flagged, &film_subtitles());
+        let got = laid_out(&film_title(), &spanish_flagged, &film_subtitles());
         assert_eq!(subtitle_defaults(&got), vec![(5, false), (4, true), (6, false)]);
     }
 
     #[test]
     fn every_track_carries_an_explicit_default_flag() {
-        let value = serde_json::to_value(layout(&film_title(), &film_audio(), &film_subtitles())).unwrap();
+        let value = serde_json::to_value(laid_out(&film_title(), &film_audio(), &film_subtitles())).unwrap();
         let tracks = value["tracks"].as_array().unwrap();
         assert_eq!(tracks.len(), 7);
         for track in tracks {
@@ -747,9 +763,9 @@ mod tests {
 
     #[test]
     fn chapters_are_kept() {
-        assert!(layout(&film_title(), &film_audio(), &film_subtitles()).chapters_kept);
+        assert!(laid_out(&film_title(), &film_audio(), &film_subtitles()).chapters_kept);
         let unchaptered = title(0, vec![stream(0, StreamKind::Video, None, HEVC)]);
-        assert!(layout(&unchaptered, &audio(Vec::new()), &subtitles(Vec::new())).chapters_kept);
+        assert!(laid_out(&unchaptered, &audio(Vec::new()), &subtitles(Vec::new())).chapters_kept);
     }
 
     #[test]

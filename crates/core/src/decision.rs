@@ -204,9 +204,9 @@ pub const COPY_LABEL_MAX: u32 = 99;
 /// 6.4 step 11 and 8.8: decide_audio (with the wanted languages of the identity the job is filed under: whenever that
 /// identity's TMDb record is given, `wanted_languages` of the record's original language, so a record fetched after
 /// planning (a lookup that was pending, or the owner's Set identity) gives its original language; the plan's without a
-/// record; R4, 8.6 "Languages"; its answers are `Answers::before_choices` of the settings, today's rules) and
-/// decide_subtitles (facts with `reviewed` set from
-/// `overrides.audio_of(title.number)` and `overrides.subtitles_of(title.number)`), layout, the path (movie_path for a
+/// record; R4, 8.6 "Languages") and decide_subtitles (facts with `reviewed` set from
+/// `overrides.audio_of(title.number)` and `overrides.subtitles_of(title.number)`), layout (all three with the same
+/// languages and answers: `Answers::before_choices` of the settings, today's rules), the path (movie_path for a
 /// feature, tv_path for an episode, by the filed role: the owner's Assign titles when it names any title, which then wins
 /// whole as in a re-plan (Err for a planned title it ignores or does not name), else the planned role; no path when the
 /// record's kind does not match the role (a movie record for a feature, a show record for an episode); resolution from
@@ -285,9 +285,10 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
         Some(record) => wanted_languages(record.original_language.as_deref()),
         None => plan.wanted.clone(),
     };
-    let audio = decide_audio(title, &wanted, &audio_facts, &Answers::before_choices(settings));
-    let subtitles = decide_subtitles(title, &subtitle_facts, settings);
-    let track_layout = layout(title, &audio, &subtitles);
+    let answers = Answers::before_choices(settings);
+    let audio = decide_audio(title, &wanted, &audio_facts, &answers);
+    let subtitles = decide_subtitles(title, &wanted, &subtitle_facts, &answers, settings);
+    let track_layout = layout(title, &wanted, &audio, &subtitles, &answers);
 
     // 8.9: the resolution label, the edition (8.4), the final path; spec 11's keep both adds the next free copy label
     // while the collision exists (phase 3 design, part 6.7; with the colliding file gone, the plain path is free).
