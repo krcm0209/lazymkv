@@ -17,6 +17,7 @@ use lazymkv_core::fingerprint::aacs_disc_id;
 use lazymkv_core::ipc::Reply;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::reconcile;
+use lazymkv_core::report::lines::makemkv;
 use lazymkv_core::report::values::{clean, table, without_ruling, Pass, Shared, Table, TABLES};
 use lazymkv_core::report::{
     full_report, look, private_values, read, ruling, small_report, write, Cleaner, Cuts, JobFiles, Made, Private,
@@ -74,6 +75,10 @@ impl Job {
         file.and_then(|(_, bytes)| serde_json::from_slice(bytes).ok()).unwrap_or_default()
     }
 }
+
+/// The made-up user of one job alone, `filed`, which has the most files: two letters, in a script without spaces
+/// between words. A search for one more name in every job would only take longer.
+const SHORT_USER: &str = "张三";
 
 /// lazymkv's own version, as the reports give it.
 const VERSION: &str = "0.1.0";
@@ -141,8 +146,10 @@ impl Folders {
             files.push((file, bytes));
         }
         let text = |path: &Path| path.display().to_string();
+        let mut user_names = vec!["Zqperson".to_string(), "Zqjosé Zqmarsh".to_string()];
+        user_names.extend((name == "filed").then(|| SHORT_USER.to_string()));
         let pc = ThisPc {
-            user_names: vec!["Zqperson".to_string(), "Zqjosé Zqmarsh".to_string()],
+            user_names,
             computer_names: vec!["ZQPC-7Q".to_string()],
             folders: vec![text(&self.home), text(h.data()), text(h.tools())],
         };
@@ -521,14 +528,50 @@ fn every_value_of_every_stand_in_job_has_a_ruling() {
     assert!(without.is_empty(), "{without:#?}");
 }
 
+/// The attributes of MakeMKV in an output whose values a report would cut as unknown, each as the kind of its line and
+/// its number, and how many lines about the disc there are. A failing test may print them: they hold no value.
+fn cut_attributes(text: &str) -> (usize, BTreeSet<String>) {
+    let (mut lines, mut cut) = (0, BTreeSet::new());
+    // A rip writes the lines of its scan again.
+    let distinct: BTreeSet<&str> = text.lines().collect();
+    for line in distinct {
+        let fields: Vec<&str> = line.split([':', ',']).collect();
+        let Some(place) = ["CINFO", "TINFO", "SINFO"].iter().position(|kind| *kind == fields[0]) else { continue };
+        lines += 1;
+        let mut cuts = Cuts::default();
+        makemkv(line, &mut cuts);
+        if cuts.unknown > 0 {
+            let number = fields.get(place + 1).filter(|number| number.bytes().all(|c| c.is_ascii_digit()));
+            cut.insert(format!("{} {}", fields[0], number.unwrap_or(&"without a number")));
+        }
+    }
+    (lines, cut)
+}
+
+/// PR-R1: MakeMKV's attributes pass by a list, and it names each one that these jobs have.
+#[test]
+fn every_attribute_of_every_stand_in_job_passes() {
+    let (mut lines, mut cut) = (0, BTreeSet::new());
+    for (name, bytes) in JOBS.iter().flat_map(|job| &job.files.files) {
+        if ruling(name) == Some(&Ruling::In(Cleaner::MakeMkv)) {
+            let (more, attributes) = cut_attributes(&String::from_utf8_lossy(bytes));
+            lines += more;
+            cut.extend(attributes);
+        }
+    }
+    assert!(lines > 100, "{lines}");
+    assert!(cut.is_empty(), "nobody decided about {cut:?}");
+}
+
 // ---------------------------------------------------------------------- the plants
 
-/// Something that must not come through. Every part of its text starts with `Zq`, so a part of it is found too.
+/// Something that must not come through. Every part of its text starts with `Zq`, so a part of it is found too; of the
+/// one with `SHORT_USER` in it only that name is private.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Plant {
     /// A path, a key, a token or an e-mail address: its shape alone gives it away. `<n>` stands for its number.
     Shape(&'static str),
-    /// A sentence with a name of this PC or of its users.
+    /// A sentence with a name of this PC or of its users. `<n>` is as in a shape.
     Name(&'static str),
     /// A title that TMDb gave the job.
     Title(&'static str),
@@ -537,7 +580,7 @@ enum Plant {
 }
 
 /// The paths in every spelling, a key, a token, an address, the names, and texts without a shape.
-const PLANTS: [Plant; 22] = [
+const PLANTS: [Plant; 23] = [
     Plant::Shape(r"\\zqnas\zqshare\Zqfilms\Zq a<n>.mkv"),
     Plant::Shape("//zqnas/zqshare/Zqfilms/Zqa<n>.mkv"),
     Plant::Shape(r"C:\Users\Zqperson\Zqa<n>.mkv"),
@@ -558,6 +601,7 @@ const PLANTS: [Plant; 22] = [
     Plant::Name("written by Zqjosé Zqmarsh"),
     Plant::Name("written on ZQPC-7Q"),
     Plant::Name("Zqperson"),
+    Plant::Name("用户张三的文件<n>"),
     Plant::Title(FILM_TITLE),
     Plant::Title(SHOW_NAME),
     Plant::Line("Zqline I never said that"),
@@ -565,16 +609,16 @@ const PLANTS: [Plant; 22] = [
 ];
 
 impl Plant {
-    /// Its text. One that is no name and no title of the job gets a number of its own each time: planted in the
+    /// Its text. One that can have a number gets a number of its own each time: planted in the
     /// settings, in a file of TMDb's or as the name of a cut it becomes a known private value, and the same text would
     /// then be found as that in every other file, and not by its shape.
     fn text(self) -> String {
         static NEXT: AtomicUsize = AtomicUsize::new(100);
         let number = || NEXT.fetch_add(1, Ordering::Relaxed).to_string();
         match self {
-            Plant::Shape(text) => text.replace("<n>", &number()),
+            Plant::Shape(text) | Plant::Name(text) => text.replace("<n>", &number()),
             Plant::Line(text) => format!("{text} {}", number()),
-            Plant::Name(text) | Plant::Title(text) => text.to_string(),
+            Plant::Title(text) => text.to_string(),
         }
     }
 
@@ -587,7 +631,7 @@ impl Plant {
 
 /// Whether a text holds a part of a plant.
 fn holds_zq(text: &str) -> bool {
-    text.to_lowercase().contains("zq")
+    text.to_lowercase().contains("zq") || text.contains(SHORT_USER)
 }
 
 /// The lines of a text that hold a part of a plant, for a failing test.
@@ -780,12 +824,18 @@ fn planted(name: &str, bytes: &[u8], plant: Plant, place: Place) -> Vec<u8> {
     }
 }
 
-/// The plants that count in a job: a title that TMDb never gave it is a text without a shape there. The job's own files
-/// say which titles it has, and not `private_values`: a title that this forgets would be tried nowhere.
+/// The plants that count in a job: a title that TMDb never gave it is a text without a shape there, and so is the name
+/// of a user that its PC does not have. The job's own files say which titles it has, and not `private_values`: a title
+/// that this forgets would be tried nowhere.
 fn plants_of(job: &Job) -> impl Iterator<Item = Plant> {
     let answer = job.json("tmdb.json");
     let has = move |title: &str| ["title", "name"].iter().any(|key| answer[*key] == title);
-    PLANTS.into_iter().filter(move |plant| !matches!(plant, Plant::Title(title) if !has(title)))
+    let has_short_user = job.pc.user_names.iter().any(|name| name == SHORT_USER);
+    PLANTS.into_iter().filter(move |plant| match plant {
+        Plant::Title(title) => has(title),
+        Plant::Name(text) => has_short_user || !text.contains(SHORT_USER),
+        _ => true,
+    })
 }
 
 /// PU-11, the whole of it: whatever stands in a job's files, no path, key, address, name of this PC, line of a subtitle
@@ -980,7 +1030,7 @@ fn the_last_look_alone_finds_a_path_that_the_tables_let_through() {
     let wrong = all_of(&TRIED, |tried| {
         let clean: Value = serde_json::from_str(&tried.cleaned(tried.table, &tried.value)).unwrap();
         let places = tried.places.iter().filter(|at| clean.pointer(at).is_some());
-        let plants = PLANTS.into_iter().filter(|plant| matches!(plant, Plant::Shape(_) | Plant::Name(_)));
+        let plants = plants_of(tried.job).filter(|plant| matches!(plant, Plant::Shape(_) | Plant::Name(_)));
         let plants: Vec<String> = plants.map(Plant::text).collect();
         let mut wrong = Vec::new();
         for (at, plant) in places.flat_map(|at| plants.iter().map(move |plant| (at, plant))) {
@@ -1411,10 +1461,31 @@ fn no_recorded_job_has_a_value_without_a_ruling() {
     assert!(new.is_empty(), "the tools write these, and nobody decided about them: {new:#?}");
 }
 
-/// The fields of mkvmerge and ffprobe that lazymkv does not read, written out by hand. The row `/**` keeps them out of
-/// every report, and with it any other field; so one that is not here fails a test, and somebody decides whether
-/// lazymkv reads it. What it reads needs a row of its own, or a replay goes by another file than the engine did. Each
-/// line is a file, a place in it, and the fields there.
+/// The same for MakeMKV's attributes, in every text of the recordings and not only in those of whole jobs. It says the
+/// kind of a line and the number of the attribute, and never a value.
+#[test]
+fn no_recorded_job_has_an_attribute_that_no_list_names() {
+    let Some(evidence) = recordings() else { return skip("the private recordings are not here") };
+    let names: Vec<String> = common::files_under(&evidence).into_iter().filter(|name| name.ends_with(".txt")).collect();
+    let lines = AtomicUsize::new(0);
+    let cut = all_of(&names, |name| {
+        let bytes = fs::read(evidence.join(name)).unwrap_or_default();
+        let (more, attributes) = cut_attributes(&String::from_utf8_lossy(&bytes));
+        lines.fetch_add(more, Ordering::Relaxed);
+        attributes.into_iter().collect()
+    });
+    let lines = lines.into_inner();
+    eprintln!("private recordings: {lines} lines about a disc");
+    assert!(lines > 1000, "{lines} lines about a disc");
+    let cut: BTreeSet<String> = cut.into_iter().collect();
+    assert!(cut.is_empty(), "nobody decided about {cut:?}");
+}
+
+/// The fields of mkvmerge and ffprobe that no plan, decision or check of the finished file reads, written out by hand.
+/// The engine reads some of them for its tuning evidence, which no report and no replay has. The row `/**` keeps them
+/// out of every report, and with it any other field; so one that is not here fails a test, and somebody decides whether
+/// a plan, a decision or a check reads it. Then it needs a row of its own, or a replay goes by another file than the
+/// engine did. Each line is a file, a place in it, and the fields there.
 const UNREAD: &[(&str, &str, &str)] = &[
     (
         "mkvmerge.json", "/",

@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -129,6 +129,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
 fn print(to: &mut dyn Write, line: &str) {
     let turns = |c: char| {
         matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}')
     };
     let mut shown = String::with_capacity(line.len());
     for c in line.chars() {
@@ -159,6 +160,21 @@ fn parse(args: &[String]) -> Result<(String, Option<String>, bool), String> {
 
 // ---------------------------------------------------------------------- the report as files
 
+/// How large the file of a report may be. The parts of a whole job come to a few megabytes.
+const REPORT_MAX: u64 = 64 * 1024 * 1024;
+
+/// The bytes of the report in `file`, or None when it is too large. The file's length can be wrong, as that of a pipe
+/// is, so what is read of it has the same limit.
+fn bytes_of(file: &Path) -> io::Result<Option<Vec<u8>>> {
+    let file = fs::File::open(file)?;
+    if file.metadata()?.len() > REPORT_MAX {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    let read = file.take(REPORT_MAX + 1).read_to_end(&mut bytes)?;
+    Ok((read as u64 <= REPORT_MAX).then_some(bytes))
+}
+
 /// A job as its report gives it: the ID, and each file with its text. The names are safe to write on every system.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Job {
@@ -169,7 +185,9 @@ struct Job {
 impl Job {
     /// The job of the report in `file`. A small report has no files to give.
     fn read(ctx: &Ctx, file: &str) -> Result<Job, String> {
-        let bytes = fs::read(ctx.abs(file)).map_err(|error| os_error_text(&error, file))?;
+        let bytes = bytes_of(&ctx.abs(file)).map_err(|error| os_error_text(&error, file))?;
+        let too_large = || format!("{file}: it is larger than 64 MB, so lazymkv does not read it.");
+        let bytes = bytes.ok_or_else(too_large)?;
         let text = String::from_utf8(bytes).map_err(|_| format!("{file}: it is not UTF-8 text."))?;
         let report = read(&text).map_err(|fault| format!("{file}: {fault}"))?;
         if report.form == Form::Small {
@@ -699,8 +717,8 @@ impl Compared {
         (self.no_ruling > 0).then(|| format!("{fields} of the replay's own results {what}"))
     }
 
-    /// The exit code and the last line. The line says that all is the same only when all was compared: a title that
-    /// today's code cannot decide any more is no success.
+    /// The exit code and the last line. The line says that all is the same only when all was compared. A title that
+    /// today's code cannot decide any more is no success; a field without a ruling is no failure.
     fn verdict(&self) -> (i32, String) {
         let mut rest: Vec<String> = Vec::new();
         if self.identity_only {
@@ -714,6 +732,10 @@ impl Compared {
         }
         if self.undecided > 0 {
             rest.push(format!("{} could not be decided again.", counted(self.undecided, "title")));
+        }
+        if self.no_ruling > 0 {
+            let were = if self.no_ruling == 1 { "was" } else { "were" };
+            rest.push(format!("{} without a ruling {were} not compared.", counted(self.no_ruling, "field")));
         }
         let first = match (self.differences, self.decisions) {
             (0, _) if rest.is_empty() => SAME.to_string(),
@@ -997,7 +1019,16 @@ mod tests {
         let none = Compared::default();
         for (compared, code, line) in [
             (all, 0, SAME),
-            (Compared { no_ruling: 3, ..all }, 0, SAME),
+            (
+                Compared { no_ruling: 3, ..all },
+                0,
+                "The plan and 2 decisions are the same as in the report. 3 fields without a ruling were not compared.",
+            ),
+            (
+                Compared { differences: 1, no_ruling: 1, ..all },
+                1,
+                "The replay differs from the report in 1 place. 1 field without a ruling was not compared.",
+            ),
             (
                 Compared { without_decision: 1, ..all },
                 0,
@@ -1057,9 +1088,21 @@ mod tests {
     #[test]
     fn a_line_holds_no_order_for_the_terminal() {
         let mut out = Vec::new();
-        print(&mut out, "a\u{1b}[2J\u{7f}\u{9b}\r\nb\u{202e}\u{200b}\u{feff} é 映\t.");
-        let line = "a\\u{1b}[2J\\u{7f}\\u{9b}\\u{d}\\u{a}b\\u{202e}\\u{200b}\\u{feff} é 映\\u{9}.\n";
+        print(&mut out, "a\u{1b}[2J\u{7f}\u{9b}\r\nb\u{202e}\u{200b}\u{feff}\u{61c}\u{ad}\u{180e} é 映\t.");
+        let line = "a\\u{1b}[2J\\u{7f}\\u{9b}\\u{d}\\u{a}\
+                    b\\u{202e}\\u{200b}\\u{feff}\\u{61c}\\u{ad}\\u{180e} é 映\\u{9}.\n";
         assert_eq!(String::from_utf8(out).unwrap(), line);
+    }
+
+    /// Its length says so, and nothing of it is read.
+    #[test]
+    fn a_file_that_is_too_large_for_a_report_is_refused() {
+        let tmp = Scratch::new("report-large");
+        let ctx = Ctx::for_test(&tmp.0);
+        let file = fs::File::create(tmp.0.join("large.txt")).unwrap();
+        file.set_len(64 * 1024 * 1024 + 1).unwrap();
+        let fault = Job::read(&ctx, "large.txt").unwrap_err();
+        assert_eq!(fault, "large.txt: it is larger than 64 MB, so lazymkv does not read it.");
     }
 
     #[test]

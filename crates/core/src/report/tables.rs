@@ -325,7 +325,7 @@ const JOB: &[Row] = &[
     ("/id", Word),
     ("/fingerprint", Word),
     ("/disc_id", Word),
-    // The drive's name and serial.
+    // The drive's letter, such as `D:`.
     ("/drive", Blank),
     ("/created_unix", Time),
     ("/updated_unix", Time),

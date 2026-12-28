@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 use serde_json::{json, Map, Value};
+use unicode_normalization::char::canonical_combining_class;
 use unicode_normalization::UnicodeNormalization;
 
 use super::Cuts;
@@ -24,6 +25,9 @@ pub const CUT: &str = "[cut]";
 /// character: Unicode leaves it to private use.
 const HELD: &str = "\u{E000}";
 
+/// The start of the engine's message about a step that panicked; the panic's own text follows it.
+const PANICKED: &str = "the step panicked: ";
+
 /// How many lines `last_lines` keeps.
 const LAST_LINES: usize = 20;
 
@@ -34,11 +38,31 @@ const LOST: char = char::REPLACEMENT_CHARACTER;
 const SLASHES: [char; 2] = ['/', '\\'];
 
 /// The quotes that open a piece, each with the one that closes it.
-const QUOTES: [(char, char); 8] =
-    [('"', '"'), ('\'', '\''), ('`', '`'), ('“', '”'), ('‘', '’'), ('„', '“'), ('‚', '‘'), ('«', '»')];
+const QUOTES: [(char, char); 11] = [
+    ('"', '"'),
+    ('\'', '\''),
+    ('`', '`'),
+    ('“', '”'),
+    ('‘', '’'),
+    ('„', '“'),
+    ('‚', '‘'),
+    ('«', '»'),
+    ('»', '«'),
+    ('”', '”'),
+    ('「', '」'),
+];
 
 /// The brackets that open, each with the one that closes it.
 const BRACKETS: [(char, char); 4] = [('(', ')'), ('[', ']'), ('{', '}'), ('<', '>')];
+
+/// The attributes of the disc, of a title and of a stream whose values may pass, by MakeMKV's numbers for them (PR-R1):
+/// those that the recorded scans have. All that lazymkv reads (`disc::disc`, `robot::scan_json`) are among them. 23, a
+/// date and a time, is not.
+const DISC_CODES: &[u32] = &[1, 2, 28, 29, 30, 31, 32, 33, 49];
+const TITLE_CODES: &[u32] = &[2, 8, 9, 10, 11, 16, 24, 25, 26, 27, 28, 29, 30, 31, 33, 49];
+const STREAM_CODES: &[u32] = &[
+    1, 2, 3, 4, 5, 6, 7, 13, 14, 17, 18, 19, 20, 21, 22, 28, 29, 30, 31, 33, 34, 38, 39, 40, 41, 42,
+];
 
 /// A pattern of this module.
 fn pattern(text: &str) -> Regex {
@@ -59,6 +83,31 @@ static TITLE: LazyLock<Regex> = LazyLock::new(|| {
         r"(?x)^(?: [0-9]+(?:,[0-9]+)* | [0-9]+:[0-9]{2}:[0-9]{2} | [0-9]+\.(?i:mpls|m2ts|ssif|clpi)(?:\([0-9]+\))?
         | (?:VIDEO_TS|VTS_[0-9]{2}_[0-9])\.(?:IFO|BUP|VOB) )$",
     )
+});
+/// The numbers of a title's segments (attribute 26), such as `1-3,(10,11)`; MakeMKV ends a long list with `...`.
+static SEGMENTS: LazyLock<Regex> = LazyLock::new(|| {
+    let part = r"\(?[0-9]+(?:-[0-9]+)?\)?";
+    pattern(&format!(r"^{part}(?:,{part})*,?(?:\.\.\.)?$"))
+});
+/// A size, a rate or a shape of a picture: `25.9 GB`, `1.5 Mb/s`, `1920x1080`, `16:9`, `23.976 (24000/1001)`.
+static MEASURE: LazyLock<Regex> = LazyLock::new(|| {
+    let number = r"[0-9]+(?:\.[0-9]+)?";
+    pattern(&format!(r"^{number}(?:[x:]{number}| [KMGT]?B| [KMG]?b/s| \([0-9]+/[0-9]+\))?$"))
+});
+/// The code of a language.
+static LANGUAGE: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[A-Za-z]{3}$"));
+/// A letter of a script that is written without spaces between words, or of Korean, which joins its particles to a
+/// name. `ー` belongs to two such scripts, and Unicode gives it to neither; the last two are accents of Japanese.
+static NO_SPACES: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"(?x)^[\p{Han}\p{Hiragana}\p{Katakana}\p{Bopomofo}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}\p{Tibetan}
+        \p{Hangul}ー\x{3099}\x{309A}]",
+    )
+});
+/// Two letters of one Korean syllable that stands in its parts: a vowel after a first consonant, or a last consonant
+/// after a vowel.
+static ONE_SYLLABLE: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r"^(?:[\x{1100}-\x{115F}][\x{1160}-\x{11A7}]|[\x{1160}-\x{11A7}][\x{11A8}-\x{11FF}])$")
 });
 /// What MakeMKV says of a track it changed: `H:MM:SS`, or a phrase (PR-R5).
 static TRACK: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:[0-9]+:[0-9]{2}:[0-9]{2}|[A-Za-z0-9 #,().+/-]+)$"));
@@ -132,9 +181,9 @@ static STATUS: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// MakeMKV's robot-mode output, line by line (PR-R5). The disc's own lines (`CINFO`, `TINFO`, `SINFO`, `TCOUNT`) pass
-/// in the shape that `robot::parse` reads; a value that holds a path is cut. A message is written anew from its fixed
-/// text. A drive keeps its numbers and no text. Progress lines are dropped, and so is every other line, which counts
-/// as unknown.
+/// in the shape that `robot::parse` reads; a value that holds a path, that belongs to no attribute of the lists, or
+/// that has not the shape of its attribute is cut. A message is written anew from its fixed text. A drive keeps its
+/// numbers and no text. Progress lines are dropped, and so is every other line, which counts as unknown.
 pub fn makemkv(text: &str, cuts: &mut Cuts) -> String {
     let mut out = String::with_capacity(text.len());
     for line in universal_lines(text) {
@@ -145,9 +194,7 @@ pub fn makemkv(text: &str, cuts: &mut Cuts) -> String {
         let (kind, rest) = line.split_once(':').unwrap_or((line, ""));
         let clean = match kind {
             "PRGV" | "PRGC" | "PRGT" => continue,
-            "CINFO" => disc_value(rest, 2, cuts),
-            "TINFO" => disc_value(rest, 3, cuts),
-            "SINFO" => disc_value(rest, 4, cuts),
+            "CINFO" | "TINFO" | "SINFO" => disc_value(kind, rest, cuts),
             "TCOUNT" => NUMBER.is_match(rest).then(|| rest.to_string()),
             "MSG" => message(rest, cuts),
             "DRV" => drive(rest),
@@ -176,14 +223,21 @@ fn hides_path(raw: &str, written: &str, relative: bool) -> bool {
     raw != written && holds_path(&raw.replace("\\\"", "\""), relative)
 }
 
-/// The rest of a line about the disc: `numbers` numbers and one quoted value, else None. A value that holds a path or
-/// an e-mail address is cut, but not for slashes inside a name, such as `V/H/S`.
-fn disc_value(rest: &str, numbers: usize, cuts: &mut Cuts) -> Option<String> {
+/// The rest of a line about the disc: the numbers that `kind` has, the last but one of them the attribute's, and one
+/// quoted value, else None. A value that holds a path or an e-mail address is cut, but not for slashes inside a name,
+/// such as `V/H/S`. So is one of an attribute that no list has, and one that has not the shape of its attribute.
+fn disc_value(kind: &str, rest: &str, cuts: &mut Cuts) -> Option<String> {
+    let (numbers, codes) = match kind {
+        "CINFO" => (2, DISC_CODES),
+        "TINFO" => (3, TITLE_CODES),
+        _ => (4, STREAM_CODES),
+    };
     let fields = split_fields(rest);
     let (value, before) = fields.split_last()?;
     if before.len() != numbers || !before.iter().all(|field| NUMBER.is_match(field)) {
         return None;
     }
+    let code = before[numbers - 2].parse().ok().filter(|code| codes.contains(code));
     let head = before.join(",");
     let raw = rest.strip_prefix(&head)?.strip_prefix(',')?;
     if raw.len() < 2 || !raw.starts_with('"') || !raw.ends_with('"') {
@@ -193,8 +247,25 @@ fn disc_value(rest: &str, numbers: usize, cuts: &mut Cuts) -> Option<String> {
     if holds_path_or_mail(value) || hides_path(raw, &written, false) {
         cuts.paths += 1;
         written = quoted(CUT);
+    } else if !code.is_some_and(|code| has_its_shape(kind, code, value)) {
+        cuts.unknown += 1;
+        written = quoted(CUT);
     }
     Some(format!("{head},{written}"))
+}
+
+/// Whether the value of a known attribute has the shape that the attribute asks for. An empty one has: MakeMKV writes
+/// one where it has nothing to say. An attribute with a text, such as a name, asks for none.
+fn has_its_shape(kind: &str, code: u32, value: &str) -> bool {
+    let shape = match (kind, code) {
+        ("CINFO", 33) | ("TINFO", 8 | 11 | 24 | 25 | 33) | ("SINFO", 14 | 17 | 18 | 22 | 33) => &NUMBER,
+        ("TINFO", 9 | 16) => &TITLE,
+        ("TINFO", 26) => &SEGMENTS,
+        ("TINFO", 10) | ("SINFO", 13 | 19 | 20 | 21) => &MEASURE,
+        ("CINFO" | "TINFO", 28) | ("SINFO", 3 | 28) => &LANGUAGE,
+        _ => return true,
+    };
+    value.is_empty() || shape.is_match(value)
 }
 
 /// The rest of a drive's line: its four numbers and three empty texts, else None.
@@ -325,12 +396,27 @@ fn is_makemkvs(address: &str) -> bool {
 /// a part of it. A folder is not: cut first, it would take the start from the path that goes on after it, and the rest
 /// of the path would stay. A name without a letter or a digit is not looked for. A name is cut also where one or more
 /// U+FFFD stand for a letter of it outside ASCII, as in a text that was not UTF-8.
+///
+/// A panic's text goes from its first quote to the end of the whole message: Rust quotes the text that it could not
+/// cut, such as a line of a subtitle (PR-R8), and does not mark the quotes inside it.
 pub fn sentence(text: &str, private: &[String], cuts: &mut Cuts) -> String {
     let (first, last): (Vec<&String>, Vec<&String>) = private.iter().partition(|name| {
         !is_folder(name.trim())
             && (name.contains(|c| SLASHES.contains(&c) || is_quote(c)) || holds_address(name) || DATE.is_match(name))
     });
     let text = without_names(text, &first, HELD).0;
+    // A name that was cut already can have held the first quote.
+    let quoted = text.find(PANICKED).and_then(|at| {
+        let from = at + PANICKED.len();
+        text[from..].find(|c| is_quote(c) || HELD.contains(c)).map(|quote| from + quote)
+    });
+    let text = match quoted {
+        Some(quote) => {
+            cuts.unknown += 1;
+            format!("{}{CUT}", &text[..quote])
+        }
+        None => text,
+    };
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive(['\n', '\r']) {
         let body = line.trim_end_matches(['\n', '\r']);
@@ -369,10 +455,11 @@ pub(super) fn holds_path(text: &str, relative: bool) -> bool {
     text.contains("://") || text.split(['\n', '\r']).any(|line| next_path(line, 0, relative).is_some())
 }
 
-/// Where the next path of a line starts, from `from` on. A path is a drive letter with `:\` or `:/`, two slashes in a
-/// row, a word that starts with `/` or `~`, or anything with a `\`; it starts where its word does. With `relative`, as
-/// a sentence needs it, `/` with a first part and another slash is one too (`films/Zq/x`); a name of the disc can hold
-/// that (`V/H/S`). A path on the disc, a codec's name and a web address are none.
+/// Where the next path of a line starts, from `from` on. A path is a drive letter with `:\` or `:/`, a word that starts
+/// with `/`, or with `~` and has a `/`, a `/` right after a `:`, or anything with a `\`; it starts where its word does.
+/// With `relative`, as a sentence needs it, a `/` with another one after it is a path too, wherever the two stand
+/// (`films/Zq/x`, `Zqnas//x`); a name of the disc can hold that (`V/H/S`, `.hack//SIGN`). A path on the disc, a codec's
+/// name and a web address are none.
 fn next_path(line: &str, from: usize, relative: bool) -> Option<usize> {
     let (mut from, mut at) = (from, from);
     while let Some(found) = line[at..].find(SLASHES) {
@@ -483,8 +570,7 @@ fn without_paths(line: &str, cuts: &mut Cuts) -> String {
 fn without_pieces(text: &str, cuts: &mut Cuts) -> String {
     let mut out = String::with_capacity(text.len());
     let (mut from, mut at) = (0, 0);
-    let opening = |c: char| QUOTES.iter().any(|&(open, _)| c == open);
-    while let Some((found, open)) = text[at..].char_indices().find(|&(_, c)| opening(c)) {
+    while let Some((found, open)) = text[at..].char_indices().find(|&(_, c)| is_opening(c)) {
         let start = at + found;
         let inside = start + open.len_utf8();
         at = inside;
@@ -518,9 +604,15 @@ fn without_pieces(text: &str, cuts: &mut Cuts) -> String {
     out
 }
 
+/// Whether `c` is a quote that opens a piece. Some of them close a piece of another kind.
+fn is_opening(c: char) -> bool {
+    QUOTES.iter().any(|&(open, _)| c == open)
+}
+
 /// The quote that closes the piece opened at `start`: the last one on the line before another piece opens, so a piece
 /// that holds a quote or an apostrophe goes whole. When the line has none, the first one on a later line, if no other
-/// piece opens before it.
+/// piece opens before it. A quote of the closing kind that starts a word opens a piece too, when it is one that can:
+/// the `»` of `»b«` does not close a `«`.
 fn closing_quote(text: &str, start: usize, open: char) -> Option<(usize, char)> {
     let close = QUOTES.iter().find(|quotes| quotes.0 == open)?.1;
     let mut found = None;
@@ -534,7 +626,7 @@ fn closing_quote(text: &str, start: usize, open: char) -> Option<(usize, char)> 
             same_line = false;
         } else if (c != open && c != close) || is_apostrophe(text, at) {
             continue;
-        } else if c == open && opens(text, at, open) {
+        } else if (c == open && opens(text, at, open)) || (c != open && is_opening(c) && starts_a_piece(text, at)) {
             if found.is_some() || !same_line {
                 break;
             }
@@ -548,11 +640,13 @@ fn closing_quote(text: &str, start: usize, open: char) -> Option<(usize, char)> 
     found
 }
 
-/// Whether the quote at `at` looks like one that opens a piece: something follows it, and it does not end a word.
+/// Whether the quote at `at` looks like one that opens a piece. `”`, `»` and the plain ones close pieces too.
 fn opens(text: &str, at: usize, quote: char) -> bool {
-    if matches!(quote, '“' | '‘' | '„' | '‚' | '«') {
-        return true;
-    }
+    matches!(quote, '“' | '‘' | '„' | '‚' | '«' | '「') || starts_a_piece(text, at)
+}
+
+/// Whether something follows the quote at `at`, and the quote does not end a word.
+fn starts_a_piece(text: &str, at: usize) -> bool {
     let Some(after) = text[at..].chars().nth(1).filter(|c| !c.is_whitespace()) else {
         return false;
     };
@@ -608,33 +702,72 @@ fn without_names(text: &str, names: &[&String], mark: &str) -> (String, u32) {
 }
 
 /// A text for comparing names: each character with the byte where it stands. Small letters, an accent apart from its
-/// letter, one kind of apostrophe, one space for any white space, one U+FFFD for any number of them, and no invisible
-/// marks.
+/// letter and the accents of a letter in one order, `ss` for `ß`, one small sigma, one kind of apostrophe, one space
+/// for any white space, one U+FFFD for any number of them, and nothing invisible. A test holds it equal to the last
+/// look's own way (PR-R2): a name that only that one knows costs a whole part of the report.
 fn folded(text: &str) -> Vec<(usize, char)> {
-    let mut out: Vec<(usize, char)> = Vec::with_capacity(text.len());
-    for (at, c) in text.char_indices().filter(|(_, c)| !is_hiding_mark(*c)) {
-        for c in std::iter::once(c).nfkd().flat_map(char::to_lowercase) {
-            let c = match c {
-                '‘' | '’' | 'ʼ' => '\'',
-                _ if c.is_whitespace() => ' ',
-                _ => c,
-            };
-            if !matches!(c, ' ' | LOST) || out.last().is_none_or(|(_, last)| *last != c) {
-                out.push((at, c));
+    let mut apart: Vec<(usize, char)> = Vec::with_capacity(text.len());
+    for (at, c) in text.char_indices() {
+        apart.extend(std::iter::once(c).nfkd().map(|c| (at, c)));
+    }
+    // Only the accents change places, and the bytes stay in order.
+    for accents in apart.chunk_by_mut(|(_, a), (_, b)| is_accent(*a) && is_accent(*b)) {
+        let mut order: Vec<char> = accents.iter().map(|&(_, c)| c).collect();
+        order.sort_by_key(|&c| canonical_combining_class(c));
+        accents.iter_mut().zip(order).for_each(|(accent, c)| accent.1 = c);
+    }
+    let mut out: Vec<(usize, char)> = Vec::with_capacity(apart.len());
+    for (at, c) in apart {
+        if c.is_whitespace() || c == LOST {
+            let one = if c == LOST { LOST } else { ' ' };
+            if out.last().is_none_or(|(_, last)| *last != one) {
+                out.push((at, one));
+            }
+        } else if !is_unseen(c) {
+            for c in c.to_lowercase() {
+                match c {
+                    '‘' | '’' | 'ʼ' => out.push((at, '\'')),
+                    'ß' => out.extend([(at, 's'), (at, 's')]),
+                    'ς' => out.push((at, 'σ')),
+                    _ => out.push((at, c)),
+                }
             }
         }
     }
     out
 }
 
-/// Whether `name` stands at `at` of a folded text as a whole phrase: no word of the text goes on over its ends.
+/// Whether `c` is an accent that Unicode gives a place among those of one letter.
+fn is_accent(c: char) -> bool {
+    canonical_combining_class(c) != 0
+}
+
+/// Whether `c` shows nothing and could part a name: a control character, or a mark that only changes how its
+/// neighbours look.
+fn is_unseen(c: char) -> bool {
+    c.is_control()
+        || is_hiding_mark(c)
+        || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}')
+        || matches!(c, '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}')
+}
+
+/// Whether `c` belongs to a script that is written without spaces between words, or to Korean.
+fn has_no_spaces(c: char) -> bool {
+    !c.is_ascii() && NO_SPACES.is_match(c.encode_utf8(&mut [0; 4]))
+}
+
+/// Whether `name` stands at `at` of a folded text as a whole phrase: no word of the text goes on over its ends. Next to
+/// a letter of a script without spaces nothing says where a word ends, so there none goes on; but a syllable of Korean
+/// does.
 fn stands_at(read: &[(usize, char)], at: usize, name: &[char]) -> bool {
     let end = at + name.len();
     let goes_on_over = |i: usize| {
         let (Some(before), Some(after)) = (i.checked_sub(1).and_then(|i| read.get(i)), read.get(i)) else {
             return false;
         };
-        before.0 == after.0 || (before.1.is_alphanumeric() && after.1.is_alphanumeric())
+        let in_a_word = |c: char| c.is_alphanumeric() && !has_no_spaces(c);
+        let in_a_syllable = || ONE_SYLLABLE.is_match(&String::from_iter([before.1, after.1]));
+        before.0 == after.0 || (in_a_word(before.1) && in_a_word(after.1)) || in_a_syllable()
     };
     read.get(at..end).is_some_and(|found| found.iter().map(|(_, c)| c).eq(name))
         && !goes_on_over(at)
@@ -788,6 +921,11 @@ mod tests {
         texts
     }
 
+    /// Every text of MakeMKV's output that the public repository has. `corpus/owner` is the clone of a private one.
+    fn public_texts() -> Vec<(PathBuf, String)> {
+        ["scenarios", "thediscdb"].iter().flat_map(|folder| makemkv_texts(&corpus().join(folder))).collect()
+    }
+
     /// What `LineReader` says of a text: its events but the progress, and its summary but the drives.
     fn heard(call: &Call, text: &str) -> (Vec<LineEvent>, RunSummary) {
         let mut reader = LineReader::new(call.clone());
@@ -819,7 +957,7 @@ mod tests {
             assert!(!before.titles.is_empty(), "{name}");
             assert_eq!(disc(&parse(&robot(&text).0)).unwrap(), before, "{name}");
         }
-        let texts = makemkv_texts(&corpus());
+        let texts = public_texts();
         assert!(texts.len() > 60, "{}", texts.len());
         for (path, text) in texts {
             assert_eq!(disc(&parse(&robot(&text).0)), disc(&parse(&text)), "{}", path.display());
@@ -1051,6 +1189,77 @@ mod tests {
         assert_eq!(cuts, Cuts { unknown: 6, ..Cuts::default() });
     }
 
+    /// PR-R1: MakeMKV's numbers for its attributes are a list too, one for each kind of line. 23 is a date and a time.
+    #[test]
+    fn an_attribute_that_no_list_names_keeps_its_line_and_loses_its_value() {
+        for (head, value) in [
+            ("TINFO:0,23,0", "2026-07-04 12:33:00"),
+            ("TINFO:0,99,0", "Zqnew attribute, Zqmia"),
+            ("CINFO:23,0", "2026-07-04 12:33:00"),
+            ("SINFO:0,1,23,0", "2026-07-04 12:33:00"),
+            ("SINFO:0,1,32,0", "ZQLABEL"),
+            ("CINFO:3,0", "Zqlanguage"),
+            ("CINFO:99999999999,0", "Zq"),
+        ] {
+            let (clean, cuts) = robot(&format!("{head},\"{value}\"\n"));
+            assert_eq!(clean, format!("{head},\"[cut]\"\n"));
+            assert_eq!(cuts, Cuts { unknown: 1, ..Cuts::default() }, "{head}");
+        }
+    }
+
+    #[test]
+    fn a_number_a_size_a_length_and_a_language_of_the_disc_pass_only_as_such() {
+        for (head, good, bad) in [
+            ("CINFO:28,0", "eng", "Zqmia"),
+            ("CINFO:33,0", "0", "Zqmia"),
+            ("TINFO:0,8,0", "10", "2026-07-04"),
+            ("TINFO:0,9,0", "1:59:10", "2026-07-04 12:33:00"),
+            ("TINFO:0,10,0", "25.9 GB", "2026-07-04 12:33:00"),
+            ("TINFO:0,11,0", "27875315712", "27 Zq"),
+            ("TINFO:0,16,0", "01193.mpls(1)", "Zqmia.mpls"),
+            ("TINFO:0,24,0", "01", "Zq"),
+            ("TINFO:0,25,0", "3", "Zq"),
+            ("TINFO:0,26,0", "1-3,10,12...", "2026-07-04"),
+            ("TINFO:0,26,0", "1,(2,3-4),5", "1,(Zq)"),
+            ("TINFO:0,28,0", "eng", "Zqmia"),
+            ("SINFO:0,1,3,0", "eng", "Zqmia"),
+            ("SINFO:0,1,13,0", "1.5 Mb/s", "1.5 Zq"),
+            ("SINFO:0,1,14,0", "6", "Zq"),
+            ("SINFO:0,1,17,0", "48000", "2026-07-04"),
+            ("SINFO:0,1,18,0", "24", "Zq"),
+            ("SINFO:0,0,19,0", "1920x1080", "1920x1080 Zq"),
+            ("SINFO:0,0,20,0", "16:9", "Zq"),
+            ("SINFO:0,0,21,0", "23.976 (24000/1001)", "23.976 (Zq)"),
+            ("SINFO:0,1,22,0", "2048", "Zq"),
+        ] {
+            for passes in [good, ""] {
+                let line = format!("{head},\"{passes}\"\n");
+                assert_eq!(robot(&line), (line.clone(), Cuts::default()));
+            }
+            let (clean, cuts) = robot(&format!("{head},\"{bad}\"\n"));
+            assert_eq!(clean, format!("{head},\"[cut]\"\n"), "{bad}");
+            assert_eq!(cuts, Cuts { unknown: 1, ..Cuts::default() }, "{head} {bad}");
+        }
+    }
+
+    #[test]
+    fn every_attribute_of_the_public_scans_passes() {
+        let (mut lines, mut lost) = (0, std::collections::BTreeSet::new());
+        let kinds = ["CINFO", "TINFO", "SINFO"];
+        for (_, text) in public_texts() {
+            for line in universal_lines(&text) {
+                let head: Vec<&str> = line.split([':', ',']).collect();
+                let Some(place) = kinds.iter().position(|kind| *kind == head[0]) else { continue };
+                lines += 1;
+                if robot(line).1 != Cuts::default() {
+                    lost.insert(format!("{} {}", head[0], head[place + 1]));
+                }
+            }
+        }
+        assert!(lines > 10_000, "{lines}");
+        assert!(lost.is_empty(), "{lost:?}");
+    }
+
     /// One such name would make the last look leave the whole scan out.
     #[test]
     fn a_name_of_the_disc_with_an_e_mail_address_is_cut_and_a_codecs_name_is_not() {
@@ -1277,6 +1486,15 @@ mod tests {
             ("It said \"Zq first\nZq second\" today", "It said [cut] today"),
             ("It said \"Zq first\nThe next line", "It said [cut]\nThe next line"),
             ("The name is \"\" now", "The name is \"\" now"),
+            ("It said 「Zq a」 and ”Zq b” and »Zq c« today", "It said [cut] and [cut] and [cut] today"),
+            ("字幕「Zq「a」b」と「Zq」", "字幕[cut]と[cut]"),
+            ("It said «Zq a» and »Zq b« today", "It said [cut] and [cut] today"),
+            ("It said “Zq a” and ”Zq b” today", "It said [cut] and [cut] today"),
+            ("It said „Zq a“ and “Zq b” today", "It said [cut] and [cut] today"),
+            ("It said «Zq »a« Zq» today", "It said [cut] today"),
+            ("It said »Zq a\nZq b« today", "It said [cut] today"),
+            ("It said 「Zq a and then no more", "It said [cut]"),
+            ("Setup » Sound", "Setup » Sound"),
             ("{\"Zqkey\":\"Zq, x\",\"n\":1}", "{[cut]:[cut],[cut]:1}"),
         ] {
             assert_eq!(cleaned(text, &[]).0, clean, "{text}");
@@ -1369,6 +1587,84 @@ mod tests {
         }
         assert_eq!(cleaned("Zq Film Two and Zq Film", &["Zq Film", "Zq Film Two"]).0, "[cut] and [cut]");
         assert_eq!(cleaned("C:\\Zqup\\x and 'Zqup'", &["Zqup"]).1, Cuts { paths: 1, ..Cuts::default() });
+    }
+
+    /// Chinese, Japanese, Thai and the like have no spaces between words, and Korean joins its particles to a name.
+    #[test]
+    fn a_private_name_in_a_script_without_spaces_is_cut_inside_a_longer_run() {
+        for (text, private, clean) in [
+            ("用户李雷的文件", "李雷", "用户[cut]的文件"),
+            ("用户Zqmia的文件", "Zqmia", "用户[cut]的文件"),
+            ("やまだはなこさん", "はなこ", "やまだ[cut]さん"),
+            ("ヤマダハナコサン", "ハナコ", "ヤマダ[cut]サン"),
+            ("ไฟล์ของสมชายอยู่", "สมชาย", "ไฟล์ของ[cut]อยู่"),
+            ("max李雷 and Zqmax", "max", "[cut]李雷 and Zqmax"),
+            ("はなご", "はなこ", "はなご"),
+            ("철수가", "철수", "[cut]가"),
+            ("철수가", "\u{110e}\u{1165}\u{11af}\u{1109}\u{116e}", "[cut]가"),
+            ("\u{110e}\u{1165}\u{11af}\u{1109}\u{116e}\u{1100}\u{1161}", "철수", "[cut]\u{1100}\u{1161}"),
+            // Another syllable that starts as the name's last one.
+            ("철순", "철수", "철순"),
+            (
+                "\u{110e}\u{1165}\u{11af}\u{1109}\u{116e}\u{11ab}",
+                "철수",
+                "\u{110e}\u{1165}\u{11af}\u{1109}\u{116e}\u{11ab}",
+            ),
+        ] {
+            assert_eq!(cleaned(text, &[private]).0, clean, "{text}");
+        }
+    }
+
+    /// PR-R2: the two nets share no code, but a name that only one of them knows costs a whole part.
+    #[test]
+    fn a_text_reads_for_its_names_as_in_the_last_look() {
+        let same = |text: &str| {
+            let read: String = folded(text).into_iter().map(|(_, c)| c).collect();
+            read == super::super::look::folded(text)
+        };
+        for text in [
+            "Zqstraße", "ZQSTRASSE", "ZQSTRAẞE", "Zqİstan", "Zqıstan", "Zqjosé", "Zqjose\u{301}", "ＺＱｐｅｒｓｏｎ",
+            "Σοφός ΣΟΦΌΣ", "Zqa\u{301}\u{323}", "Zqa\u{323}\u{301}", "Zqa\u{34f}\u{301}\u{323}", "Zq\u{ad}up",
+            "Zq\u{61c}\u{180e}up", "Zq\u{7}up \u{85}\u{a0}\t x", "Zq\u{fe0f}\u{206a}up", "O’Zq O‘Zq OʼZq", "ﬁlm",
+            "が カ\u{3099}", "한글", "\u{fffd}\u{fffd}a\u{fffd}", "Zq´s", "",
+        ] {
+            assert!(same(text), "{text:?}");
+        }
+        let all: Vec<char> = ('\0'..='\u{ffff}').collect();
+        for some in all.chunks(64) {
+            assert!(same(&some.iter().collect::<String>()), "from {:?}", some[0]);
+        }
+    }
+
+    #[test]
+    fn a_name_with_a_sharp_s_is_cut_in_each_of_its_spellings() {
+        for (text, private) in
+            [("by Zqstrasse now", "Zqstraße"), ("by ZQSTRAẞE now", "Zqstrasse"), ("by Zqσ now", "Zqς")]
+        {
+            assert_eq!(cleaned(text, &[private]).0, "by [cut] now", "{text}");
+        }
+    }
+
+    /// PR-R8: Rust quotes the text that it could not cut, so a line of a subtitle can stand there, with any quote in it
+    /// and on more than one line.
+    #[test]
+    fn a_panics_text_ends_at_its_first_quote() {
+        let boundary = "byte index 5 is not a char boundary; it is inside 'é' (bytes 4..6) of";
+        for (text, clean) in [
+            (format!("the step panicked: {boundary} `Zqa `b` Zqline`"), "the step panicked: byte index 5 is not a char \
+              boundary; it is inside [cut]"),
+            ("the step panicked: no `Zq` one\nZqline two\r\nZqline".to_string(), "the step panicked: no [cut]"),
+            ("the step panicked: 「Zq」 Zqline (os error 5)".to_string(), "the step panicked: [cut]"),
+            ("the step panicked: “Zq a” Zqline ”b”".to_string(), "the step panicked: [cut]"),
+            ("t00: the step panicked: Zqmia's \"x\" Zqline `a`".to_string(), "t00: the step panicked: [cut]"),
+            ("the step panicked: at C:\\Zq\\x `a` Zqline".to_string(), "the step panicked: at [cut]"),
+            ("the step panicked: it is empty".to_string(), "the step panicked: it is empty"),
+        ] {
+            let (got, cuts) = cleaned(&text, &["Zqmia's \"x\""]);
+            assert_eq!(got, clean, "{text}");
+            assert_eq!(cuts == Cuts::default(), got == text, "{text}");
+        }
+        assert_eq!(cleaned("It is `Zq` or not", &[]).0, "It is [cut] or not");
     }
 
     /// The events of one VobSub track whose packets file holds `json`.
@@ -1549,23 +1845,25 @@ mod tests {
         assert_eq!(makemkv(line, &mut Cuts::default()), "MSG:4007,0,1,\"[cut]\",\"[cut]\",\"[cut]\"\n");
     }
 
-    /// Every message in the corpus is in the form that its fields give back, so none loses its format for its form. The
-    /// other lines are as MakeMKV writes a quote and a backslash inside a text.
+    /// Every message in the public corpus is in the form that its fields give back, so none loses its format for its
+    /// form. The other lines are as MakeMKV writes a quote and a backslash inside a text.
     #[test]
     fn a_message_as_makemkv_writes_it_keeps_its_format() {
         let mut messages = 0;
-        for (path, text) in makemkv_texts(&corpus()) {
-            let formats = |text: &str| -> Vec<String> {
-                let lines = universal_lines(text).into_iter().filter(|line| line.starts_with("MSG:"));
-                lines.map(|line| split_fields(line).swap_remove(4)).collect()
-            };
-            let (before, after) = (formats(&text), formats(&robot(&text).0));
-            assert_eq!(after.len(), before.len(), "{}", path.display());
-            for (before, after) in before.iter().zip(&after) {
-                assert!(after == before || !is_fixed_text(before), "{}: {before}", path.display());
+        // How many formats of each message are lost, by its number.
+        let mut lost: BTreeMap<String, usize> = BTreeMap::new();
+        for (_, text) in public_texts() {
+            for line in universal_lines(&text).into_iter().filter(|line| line.starts_with("MSG:")) {
+                let format = |line: &str| split_fields(line).get(4).cloned();
+                let (before, after) = (format(line), format(robot(line).0.trim_end()));
+                if after != before && before.is_none_or(|before| is_fixed_text(&before)) {
+                    let number = line["MSG:".len()..].split(',').next().unwrap_or_default();
+                    *lost.entry(number.to_string()).or_default() += 1;
+                }
+                messages += 1;
             }
-            messages += before.len();
         }
+        assert!(lost.is_empty(), "{lost:?}");
         assert!(messages > 1000, "{messages}");
         for line in [
             r#"MSG:5011,0,0,"The \"main\" title is done","The \"main\" title is done""#,

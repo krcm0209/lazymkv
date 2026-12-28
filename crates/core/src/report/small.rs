@@ -51,7 +51,9 @@ pub fn small_report(files: &JobFiles, pc: &ThisPc, version: &str) -> Result<Made
     let report = Report { form: Form::Small, intro, sections: vec![section] };
     match look_plain(&report.intro, &private).or_else(|| look(&write(&report), &private)) {
         Some(found) => Err(no_report(found)),
-        None => Ok(Made { report, disc_names: Vec::new(), cuts: Cuts::default(), left_out }),
+        None => {
+            Ok(Made { report, disc_names: Vec::new(), names_this_pc: false, cuts: Cuts::default(), left_out })
+        }
     }
 }
 

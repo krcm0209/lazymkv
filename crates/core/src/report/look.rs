@@ -339,32 +339,43 @@ fn found_in(text: &str, private: &Private) -> Option<Found> {
     found.into_iter().min()
 }
 
+/// Whether one of the disc's own names holds the name of a user or of this PC, which `look` excuses in it (PR-R4). A
+/// disc's label has `_` for a space. A name that `look` searches only in a path is an ordinary word, and does not
+/// count.
+pub(super) fn names_this_pc(name: &str, private: &Private) -> bool {
+    let mut found = false;
+    for text in [folded(name), folded(&name.replace('_', " "))] {
+        each_phrase(&text, private, |phrase, _, _| {
+            found |= !phrase.only_in_path && matches!(phrase.kind, Found::UserName | Found::ComputerName);
+        });
+    }
+    found
+}
+
 /// Calls `visit` for each of the phrases that stands in a folded text as whole words, with the place where it starts
 /// and the place where its run of characters without a space, a quote or a bracket starts.
 fn each_phrase<'a>(text: &str, private: &'a Private, mut visit: impl FnMut(&'a Phrase, usize, usize)) {
     if private.phrases.is_empty() {
         return;
     }
-    let (mut word, mut token) = (None, 0);
+    let (mut word, mut last, mut token) = (None, ' ', 0);
     for (at, c) in text.char_indices().chain([(text.len(), ' ')]) {
-        if is_word(c) {
-            word.get_or_insert(at);
-            continue;
-        }
-        if let Some(start) = word.take() {
+        if let Some(start) = word.take_if(|_| !goes_on(last, c)) {
             for &number in private.by_word.get(&text[start..at]).into_iter().flatten() {
                 let phrase = &private.phrases[number];
                 let lead = phrase.text.find(is_word).unwrap_or_default();
                 let Some(from) = start.checked_sub(lead) else { continue };
                 let after = text.get(from..).and_then(|text| text.strip_prefix(phrase.text.as_str()));
-                // A phrase that ends with U+FFFD ends there: no word goes on over it.
-                let ends = |after: &str| !phrase.text.ends_with(is_word) || !after.starts_with(is_word);
-                if after.is_some_and(ends) {
+                let end = phrase.text.chars().next_back().unwrap_or(' ');
+                if after.is_some_and(|after| !after.chars().next().is_some_and(|next| goes_on(end, next))) {
                     visit(phrase, from, token);
                 }
             }
         }
-        if c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}') {
+        last = c;
+        if is_word(c) {
+            word.get_or_insert(at);
+        } else if c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}') {
             token = at + c.len_utf8();
         } else if matches!(c, '=' | ',' | ';' | '|') {
             token = at + 1;
@@ -459,6 +470,34 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || is_combining_mark(c)
 }
 
+/// Whether the word that `c` belongs to goes on with the character after it. In a script without spaces between words
+/// nothing says where one ends, so each letter of it counts as a word, and each syllable of Korean, which a folded text
+/// has in its parts. After U+FFFD no word goes on.
+fn goes_on(c: char, next: char) -> bool {
+    let parts = is_unspaced(c) || is_unspaced(next);
+    let is_vowel = |c| matches!(c, '\u{1160}'..='\u{11a7}');
+    let in_a_syllable = (matches!(c, '\u{1100}'..='\u{115f}') && is_vowel(next))
+        || (is_vowel(c) && matches!(next, '\u{11a8}'..='\u{11ff}'));
+    is_word(c) && is_word(next) && (!parts || is_combining_mark(next) || in_a_syllable)
+}
+
+/// Whether `c` is of a script that is written without spaces between words: Thai, Lao, Tibetan and Burmese; Khmer; the
+/// scripts of Japanese and Chinese. Or of Korean, which joins its particles to a name: its parts and its syllables.
+fn is_unspaced(c: char) -> bool {
+    matches!(c, '\u{e00}'..='\u{109f}' | '\u{1780}'..='\u{17ff}' | '\u{3005}'..='\u{312f}' | '\u{31a0}'..='\u{31ff}')
+        || matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}')
+        || matches!(c, '\u{1100}'..='\u{11ff}' | '\u{3131}'..='\u{318e}' | '\u{a960}'..='\u{a97c}')
+        || matches!(c, '\u{ac00}'..='\u{d7fb}' | '\u{ffa0}'..='\u{ffdc}')
+}
+
+/// The first word of a folded text.
+fn first_word(text: &str) -> &str {
+    let text = text.trim_start_matches(|c| !is_word(c));
+    let mut pairs = text.chars().zip(text.char_indices().skip(1));
+    let end = pairs.find(|&(c, (_, next))| !goes_on(c, next));
+    &text[..end.map_or(text.len(), |(_, (at, _))| at)]
+}
+
 /// Whether `c` stands after a `\` for a control character or for a number, in JSON.
 fn is_escape(c: char) -> bool {
     matches!(c, 'n' | 'r' | 't' | 'b' | 'f' | 'u')
@@ -475,7 +514,7 @@ fn is_invisible(c: char) -> bool {
 /// A text for the search: small letters, an accent apart from its letter, one kind of apostrophe, one space for any
 /// white space, one U+FFFD for any number of them, and nothing invisible. So a name is found in every spelling of its
 /// letters.
-fn folded(text: &str) -> String {
+pub(super) fn folded(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while !rest.is_empty() {
@@ -728,8 +767,7 @@ fn prepared(gathered: Gathered) -> Private {
         ..Private::default()
     };
     for (number, phrase) in private.phrases.iter().enumerate() {
-        let word = phrase.text.split(|c| !is_word(c)).find(|word| !word.is_empty()).unwrap_or_default();
-        private.by_word.entry(word.to_string()).or_default().push(number);
+        private.by_word.entry(first_word(&phrase.text).to_string()).or_default().push(number);
     }
     if !gathered.folders.is_empty() {
         let any: Vec<String> = gathered.folders.into_iter().collect();
@@ -755,9 +793,11 @@ fn prepared(gathered: Gathered) -> Private {
 }
 
 /// Whether a folded name is searched only in a path (PR-R4): it has one or two characters or no letter, or it is a
-/// word that lazymkv or MakeMKV writes.
+/// word that lazymkv or MakeMKV writes. A short name counts so only when what is left of it is ASCII, as in
+/// `is_ordinary`: `李雷` is a whole name, and no fixed text has it.
 fn is_plain(name: &str) -> bool {
-    length(name) <= 2 || !name.contains(char::is_alphabetic) || OWN_WORDS.binary_search(&name).is_ok()
+    let is_short = length(name) <= 2 && name.chars().all(|c| c.is_ascii() || c == LOST);
+    is_short || !name.contains(char::is_alphabetic) || OWN_WORDS.binary_search(&name).is_ok()
 }
 
 /// Whether every word of a program's name, folded, is one that lazymkv or MakeMKV writes, such as `mkvmerge.exe`.
@@ -1239,6 +1279,44 @@ mod tests {
                 assert_eq!(found_by(name, &[], &text), None, "{text}");
             }
         }
+    }
+
+    /// No fixed text has a word in another script, so two letters of one are a whole name.
+    #[test]
+    fn a_short_name_that_is_not_ascii_is_found_outside_of_a_path() {
+        for (name, text) in [("李雷", "by 李雷 now"), ("Øl", "by Øl now"), ("Jö", "by jo\u{308} now")] {
+            assert_eq!(found_by(name, &[], text), Some(Found::UserName), "{name}");
+        }
+        assert_eq!(found_by("Al", &[], "by Al now"), None);
+    }
+
+    /// Chinese, Japanese, Thai and the like have no spaces between words, and Korean joins its particles to a name.
+    #[test]
+    fn a_name_in_a_script_without_spaces_is_found_inside_a_longer_run() {
+        for (name, text) in [
+            ("李雷", "用户李雷的文件"),
+            ("Zqmia", "用户Zqmia的文件"),
+            ("Zq李雷", "用户Zq李雷的文件"),
+            ("はなこ", "やまだはなこさん"),
+            ("ハナコ", "ヤマダハナコサン"),
+            ("สมชาย", "ไฟล์ของสมชายอยู่"),
+            ("철수", "철수가"),
+            ("\u{110e}\u{1165}\u{11af}\u{1109}\u{116e}", "철수가"),
+            ("철수", "\u{110e}\u{1165}\u{11af}\u{1109}\u{116e}\u{1100}\u{1161}"),
+        ] {
+            assert_eq!(found_by(name, &[], text), Some(Found::UserName), "{name}");
+        }
+        // `철순` has another syllable that starts as the name's last one.
+        for (name, text) in [("はなこ", "はなご"), ("Zqmia", "Zqmiam"), ("李雷", "李 雷"), ("철수", "철순")] {
+            assert_eq!(found_by(name, &[], text), None, "{name}");
+        }
+        // The disc's own name excuses it, as any other.
+        let scan = "CINFO:2,0,\"李雷的电影\"\n";
+        assert_eq!(found_by("李雷", &[("scan.txt", scan)], scan), None);
+        assert_eq!(found_by("李雷", &[("scan.txt", scan)], "by 李雷"), Some(Found::UserName));
+        let tmdb = r#"{ "title": "映画の題名はとても長い" }"#;
+        let private = private_values(&job(&[("tmdb.json", tmdb)]), &ThisPc::default());
+        assert_eq!(look("これは映画の題名はとても長いです", &private), Some(Found::TmdbText));
     }
 
     #[test]
