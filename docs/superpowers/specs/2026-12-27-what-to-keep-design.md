@@ -214,7 +214,7 @@ A detail line says what each costs: "Everything makes larger files and takes lon
 
 | Question | Answers |
 |---|---|
-| `sound_languages`: In which languages do you want the sound? | **The movie's own language**, the one it was made in. / **(any language of the list).** / **Every language on the disc.** Detail: You get the tracks in the languages you pick. Tracks in other languages are left out. A movie that has none of your languages waits and asks you. |
+| `sound_languages`: In which languages do you want the sound? | **The movie's own language.** The one it was made in. / **(any language of the list).** / **Every language on the disc.** Detail: You get the tracks in the languages you pick. Tracks in other languages are left out. A movie that has none of your languages waits and asks you. |
 | `sound_tracks`: A disc often has several sound tracks in one language, such as one for many speakers and one for two. Which do you want? | **Every one of them.** You get them all and can switch between them in your player. / **One for each language.** You get the one that would play first. The others are left out. |
 | `commentaries`: Some discs have a track on which the makers talk over the movie. What should happen to it? | **Keep it.** You get it as a further sound track, if it is in one of your languages. / **Leave it out.** The file is without it. Where lazymkv is not sure what a track is, the track stays in or lazymkv asks you. |
 | `sound_for_blind`: Some discs have a track on which a voice describes the picture for blind viewers. What should happen to it? | **Keep it.** You get it as a further sound track, if it is in one of your languages. / **Leave it out.** The file is without it. Where lazymkv is not sure what a track is, the track stays in. |
@@ -224,7 +224,7 @@ A detail line says what each costs: "Everything makes larger files and takes lon
 | Question | Answers |
 |---|---|
 | `music_only`: A few discs have a track with only the music, or only the music and the effects. What should happen to it? | the same two answers as for `sound_for_blind` |
-| `picture_in_picture`: Some discs can show a small second picture over the movie, with its own sound. What should happen to that sound? | **Keep it.** You get the sound as a further track, without its small picture. / **Leave it out.** The file is without it. |
+| `picture_in_picture`: Some discs can show a small second picture over the movie, with its own sound. What should happen to that sound? | **Keep it.** You get the sound as a further track, without its small picture, if it is in one of your languages. / **Leave it out.** The file is without it. |
 | `simpler_copy`: Some tracks carry a simpler copy of themselves for older equipment. What should happen to the copy? | **Keep it.** You get it as a further sound track, which older equipment can play. / **Leave it out.** You get only the full track. On older equipment the player has to convert it. |
 | `same_track_twice`: Now and then a disc holds exactly the same track twice. What should happen to the second one? | **Keep it.** You get both. / **Leave it out.** You get one of them. |
 
@@ -238,13 +238,13 @@ A detail line says what each costs: "Everything makes larger files and takes lon
 | `special_subtitles`: Some subtitles are no dialogue: a written commentary, facts about the movie, or song texts to sing along. What should happen to them? | **Keep them.** You get them as further subtitles. / **Leave them out.** The file is without them. Where lazymkv is not sure what a track is, the track stays in or lazymkv asks you. |
 | `further_subtitles`: Some discs have the same subtitles more than once, or short ones that fit no kind above. What should happen to them? | **Keep them.** You get them as further subtitles. / **Leave them out.** The file is without them. |
 
-**What plays first.** These come last of the track questions, because they offer the languages chosen before.
+**What plays first.** These come last of the track questions, because they offer the languages chosen before. The movie's own language is offered only where it can be kept, like every other (KP3-E3).
 
 | Question | Answers |
 |---|---|
 | `first_language`: When a movie has more than one of your languages, which one should play first? | **The movie's own language.** / **(each language that can be kept).** Detail: It plays when you start the movie. The others are in the file too, and you can switch to them in your player. |
 | `first_track`: Sometimes one track is for more speakers, and another is stored more exactly. Which one should play first? | **The one for more speakers.** / **The one stored more exactly.** Detail: It plays when you start the movie. The other one is in the file too, or left out if you chose one track for each language. |
-| `first_subtitles`: When a movie plays in another language, which subtitles should show by themselves? | **The movie's own language**, if it is kept. / **(each language that can be kept).** / **None.** Detail: You can switch subtitles on and off in your player. |
+| `first_subtitles`: When a movie plays in another language, which subtitles should show by themselves? | **The movie's own language.** / **(each language that can be kept).** / **None.** Detail: This also goes for subtitles for the parts in another language, if you keep them. You can switch subtitles on and off in your player. |
 
 **The rest of the disc.**
 
@@ -275,9 +275,9 @@ A list that lacks the film's own language is accepted: a German film collection 
 **Saying it back.** `core::keep::say_back(&Answers, retention_days)` builds a few sentences from the answers, one each for sound, subtitles, versions and extras, then one for everything left out. It is shown before the answers are saved, and any time later. An example:
 
 > You get the sound in the movie's own language and in German, every track of them. German plays first. Of two tracks in one language, the one for more speakers plays first. Tracks on which the makers talk over the movie are kept.
-> You get subtitles in German. They show by themselves when a movie plays in another language. If a movie has ordinary ones and ones for the deaf and hard of hearing, you get both. Subtitles for the parts in another language are kept.
+> You get subtitles in German. They show by themselves when a movie plays in another language. If a language has ordinary ones and ones for the deaf and hard of hearing, you get both. Subtitles for the parts in another language are kept.
 > You get every version of a movie that lazymkv finds.
-> Left out of the file: sound in other languages, the voice that describes the picture for blind viewers, tracks with only music, the sound of a small second picture, simpler copies, second copies of a track, subtitles in other languages, subtitles that are no dialogue, and further subtitles. They can be had again only from the disc, or from lazymkv's own copy, which is deleted 7 days after the movie is filed, or earlier when room is needed.
+> Left out of the file: sound in other languages, the voice that describes the picture for blind viewers, tracks with only music or only music and effects, the sound of a small second picture, simpler copies, second copies of a track, subtitles in other languages, subtitles that are no dialogue, and further subtitles. They can be had again only from the disc, or from lazymkv's own copy, which is deleted 7 days after the movie is filed, or earlier when room is needed. Where lazymkv is not sure what a track is, the track stays in or lazymkv asks you.
 > Not copied at all: extras and the 3D picture. They can be had again only from the disc.
 
 ## 8. Before the answers are there
