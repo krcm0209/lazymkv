@@ -347,6 +347,35 @@ mod tests {
         }
     }
 
+    /// The width in the own header of a picture of an .ico file, a PNG or a bitmap. None when it is neither, or a
+    /// bitmap that is not of 32 bits, twice as high as wide for its mask, and whole.
+    fn own_width(picture: &[u8]) -> Option<u32> {
+        let four = |at: usize| picture.get(at..at + 4).and_then(|four| <[u8; 4]>::try_from(four).ok());
+        if picture.starts_with(b"\x89PNG\r\n\x1a\n") {
+            let width = u32::from_be_bytes(four(16)?);
+            return (u32::from_be_bytes(four(20)?) == width).then_some(width);
+        }
+        let number = |at: usize| four(at).map(u32::from_le_bytes);
+        let (header, width, height) = (number(0)?, number(4)?, number(8)?);
+        // The header, four bytes for each point, and one bit for each in rows of whole four bytes.
+        let length = 40 + 4 * width * width + width.div_ceil(32) * 4 * width;
+        let bits = picture.get(14..16)? == [32, 0];
+        (header == 40 && height == 2 * width && bits && picture.len() == length as usize).then_some(width)
+    }
+
+    /// The desktop app's own pictures: each file holds every size Windows asks for, and `pick_icon` finds it.
+    #[test]
+    fn every_icon_of_the_desktop_app_has_each_size() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/assets/icons");
+        for name in ["ready", "working", "needs-you", "cannot-work", "app"] {
+            let file = std::fs::read(folder.join(format!("{name}.ico"))).unwrap_or_else(|e| panic!("{name}.ico: {e}"));
+            for size in [16, 20, 24, 32, 48, 256] {
+                let picture = pick_icon(&file, size).unwrap_or_else(|| panic!("{name}.ico: nothing for {size}"));
+                assert_eq!(own_width(picture), Some(size), "{name}.ico at {size}");
+            }
+        }
+    }
+
     #[test]
     fn a_file_that_is_no_ico_has_no_picture() {
         let mut cursor = ico(&[(16, b"a")]);

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 112" width="420" height="112">
+<path d="M10 40c9-24 22-24 30 0s21 24 30 0" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#3BE3D0"/>
+<path d="M104 18l28 8-21 20Z" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FFC53D"/>
+<path d="M160 44l13-15 13 15 13-15 13 15" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FF5A78"/>
+<path d="M250 14c24-8 36 10 20 21s-6 27 17 22" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#9A7BFF"/>
+<circle cx="326" cy="28" r="12" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#3BE3D0"/>
+<path d="M372 16l17 17M389 16l-17 17" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FF5A78"/>
+<path d="M22 88l32-11" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FFC53D"/>
+<circle cx="84" cy="82" r="9" fill="#9A7BFF"/>
+<path d="M116 86c9-20 21-20 29 0s20 20 29 0" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#3BE3D0"/>
+<path d="M206 72l26 12-24 14Z" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FF5A78"/>
+<path d="M262 96l12-15 12 15 12-15 12 15" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FFC53D"/>
+<circle cx="342" cy="82" r="11" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#9A7BFF"/>
+<path d="M378 74l24 20" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#3BE3D0"/>
+<circle cx="88" cy="52" r="5" fill="#FF5A78"/>
+<circle cx="146" cy="60" r="4" fill="#3BE3D0"/>
+<circle cx="190" cy="14" r="4" fill="#FFC53D"/>
+<circle cx="232" cy="52" r="6" fill="#FFC53D"/>
+<circle cx="302" cy="62" r="4" fill="#3BE3D0"/>
+<circle cx="356" cy="50" r="5" fill="#FFC53D"/>
+<circle cx="404" cy="54" r="5" fill="#9A7BFF"/>
+</svg>
