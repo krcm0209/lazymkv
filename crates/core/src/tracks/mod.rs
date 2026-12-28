@@ -51,7 +51,8 @@ impl SubtitleRole {
 /// What a subtitle track is called: its language, then its kind unless it is the ordinary one, as 8.7's "English
 /// (Forced)", "English" and "English (SDH)". A special track says "Commentary" only where `commentary` says that it is
 /// one (KP2-R5); every other special track and a further one say "Other". A code that `lang::language_name` does not
-/// know stands as the disc has it. The what-to-keep design, parts 9.2 and 9.4.
+/// know stands as the disc has it. The what-to-keep design, parts 9.2 and 9.4. The review sheet reads from the name
+/// that a track counts as English (`review_doc::subtitle_language`), so a change of the names is made there too.
 pub fn subtitle_name(language: Option<&str>, role: SubtitleRole, commentary: bool) -> String {
     let language = match language {
         Some(code) => language_name(code).unwrap_or(code),

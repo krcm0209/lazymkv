@@ -116,9 +116,23 @@ fn answered(
     stream: u32,
     action: SubtitleOverride,
 ) -> [SubtitleDecision; 2] {
-    let signature = signature(&title.streams, stream as usize);
-    let earlier = [SubtitleOverrideEntry { signature, action: action.clone() }];
-    let review = BTreeMap::from([(stream, action)]);
+    all_answered(title, evidence, answers, &[stream], action)
+}
+
+/// The same with this answer for each of these streams.
+fn all_answered(
+    title: &Title,
+    evidence: &SubtitleFacts<'_>,
+    answers: &Answers,
+    streams: &[u32],
+    action: SubtitleOverride,
+) -> [SubtitleDecision; 2] {
+    let entry = |&stream: &u32| {
+        let signature = signature(&title.streams, stream as usize);
+        SubtitleOverrideEntry { signature, action: action.clone() }
+    };
+    let earlier: Vec<SubtitleOverrideEntry> = streams.iter().map(entry).collect();
+    let review = streams.iter().map(|&stream| (stream, action.clone())).collect();
     let reviewed = SubtitleFacts { reviewed: Some(&review), ..evidence.clone() };
     let remembered = SubtitleFacts { remembered: Some(&earlier), ..evidence.clone() };
     [decide(title, &reviewed, answers), decide(title, &remembered, answers)]
@@ -690,6 +704,13 @@ fn the_rules_from_before_the_choices_drop_a_track_called_a_commentary() {
         for action in [SubtitleOverride::Drop, SubtitleOverride::Commentary] {
             assert_eq!(answered(&title, &evidence, &today(), 3, action), [without.clone(), without.clone()]);
         }
+        // With an answer for each track that counts nothing is left to ask.
+        let every = |action| all_answered(&title, &evidence, &today(), &[1, 2], action);
+        let dropped = every(SubtitleOverride::Drop);
+        assert_eq!(every(SubtitleOverride::Commentary), dropped);
+        for decision in &dropped {
+            assert_eq!((decision.confidence, decision.reviews.as_slice()), (1.0, &[][..]));
+        }
     }
 }
 
@@ -719,5 +740,74 @@ fn an_answer_counts_in_every_language() {
     for (decision, why) in answered(&title, &nothing, &french, 3, SubtitleOverride::Drop).iter().zip(whys) {
         assert_eq!(names(decision), [(1, "Unknown language")]);
         assert_eq!(decision.dropped, [(2, SubtitleDrop::OtherLanguage), (3, why)]);
+    }
+}
+
+/// The three words that take a track out of the dialogue, each with why the track is dropped, if it is: by this job's
+/// review, then by an earlier rip.
+fn words_that_take_away() -> [(SubtitleOverride, [Option<SubtitleDrop>; 2]); 3] {
+    [
+        (SubtitleOverride::Drop, [Some(SubtitleDrop::Reviewed), Some(SubtitleDrop::Remembered)]),
+        (SubtitleOverride::Commentary, [None, None]),
+        (SubtitleOverride::Keep { role: SubtitleRole::Forced }, [None, None]),
+    ]
+}
+
+#[test]
+fn the_other_kind_comes_back_when_the_user_takes_the_dialogue_away() {
+    use SubtitleRole::{Regular, Sdh};
+    let title = bluray(&[VIDEO, ENGLISH, ENGLISH]);
+    let evidence = facts(vec![(1, regular_events()), (2, sdh_events())]);
+    for (kind, taken, other, role) in [(DeafSubtitles::Ordinary, 1, 2, Sdh), (DeafSubtitles::ForDeaf, 2, 1, Regular)] {
+        let answers = chosen(|answers| answers.subtitles_for_deaf = kind);
+        for (word, whys) in words_that_take_away() {
+            for (decision, why) in answered(&title, &evidence, &answers, taken, word.clone()).iter().zip(whys) {
+                let back = decision.kept.iter().find(|track| track.stream == other);
+                assert_eq!(back.map(|track| track.role), Some(role), "{word:?} for {taken}");
+                assert_eq!(decision.dropped, why.map(|why| (taken, why)).into_iter().collect::<Vec<_>>());
+            }
+        }
+    }
+}
+
+#[test]
+fn the_other_kind_comes_back_in_a_language_that_goes_by_marks() {
+    let title = bluray(&[VIDEO, GERMAN, GERMAN]);
+    let record = record_of(&title, &[(2, "German SDH")]);
+    let evidence = SubtitleFacts { discdb: Some(&record), ..SubtitleFacts::default() };
+    let ordinary = chosen(|answers| answers.subtitles_for_deaf = DeafSubtitles::Ordinary);
+    assert_eq!(decide(&title, &evidence, &ordinary).dropped, [(2, SubtitleDrop::NotThatKind)]);
+    for (word, _) in words_that_take_away() {
+        for decision in answered(&title, &evidence, &ordinary, 1, word.clone()) {
+            assert!(names(&decision).contains(&(2, "German (SDH)")), "{word:?}: {:?}", decision.dropped);
+        }
+    }
+}
+
+#[test]
+fn a_track_that_the_user_keeps_in_its_own_role_still_takes_the_other_kind_s_place() {
+    use SubtitleRole::{Regular, Sdh};
+    let title = bluray(&[VIDEO, ENGLISH, ENGLISH]);
+    let evidence = facts(vec![(1, regular_events()), (2, sdh_events())]);
+    for (kind, stays, goes, role) in [(DeafSubtitles::Ordinary, 1, 2, Regular), (DeafSubtitles::ForDeaf, 2, 1, Sdh)] {
+        let answers = chosen(|answers| answers.subtitles_for_deaf = kind);
+        for decision in answered(&title, &evidence, &answers, stays, SubtitleOverride::Keep { role }) {
+            assert_eq!(streams(&decision), [stays]);
+            assert_eq!(decision.dropped, [(goes, SubtitleDrop::NotThatKind)]);
+        }
+    }
+}
+
+#[test]
+fn a_track_that_comes_back_is_asked_about_when_the_text_calls_it_not_english() {
+    let title = bluray(&[VIDEO, ENGLISH, NAMELESS]);
+    let foreign = BTreeMap::from([(2, dropped_as(NOT_ENGLISH))]);
+    let evidence = SubtitleFacts { text: Some(&foreign), ..facts(vec![(1, regular_events()), (2, sdh_events())]) };
+    let ordinary = chosen(|answers| answers.subtitles_for_deaf = DeafSubtitles::Ordinary);
+    // It goes, whatever it is.
+    assert_eq!(decide(&title, &evidence, &ordinary).reviews, []);
+    for decision in answered(&title, &evidence, &ordinary, 1, SubtitleOverride::Drop) {
+        assert_eq!(decision.reviews, [ReviewReason::SubtitleAmbiguous]);
+        assert_eq!(names(&decision), [(2, "English (SDH)")]);
     }
 }

@@ -1059,11 +1059,17 @@ mod roles {
 
     /// The tracks of the dialogue in `kept` that stay with every answer about its two kinds: an ordinary one and one
     /// for the deaf without a track of the other kind in their language, and an ordinary one that nothing confirms as
-    /// the dialogue (`unconfirmed`). A track known to be empty does not count as one of the other kind (KP2-E10).
+    /// the dialogue (`unconfirmed`). A track known to be empty does not count as one of the other kind (KP2-E10), and
+    /// neither does one that the user drops, calls a commentary or keeps in another role (KP2-E16).
     fn stay_either_way(tracks: &Tracks<'_>, kept: &[SubtitleTrack], unconfirmed: &[u32]) -> BTreeSet<u32> {
+        let left_in_its_role = |track: &SubtitleTrack| match tracks.overrides.get(&track.stream) {
+            Some((SubtitleOverride::Keep { role }, _)) => *role == track.role,
+            Some(_) => false,
+            None => true,
+        };
         let languages_with = |role: SubtitleRole| -> BTreeSet<usize> {
             kept.iter()
-                .filter(|track| track.role == role && !tracks.known_empty(track.stream))
+                .filter(|track| track.role == role && !tracks.known_empty(track.stream) && left_in_its_role(track))
                 .map(|track| tracks.place(track.stream))
                 .collect()
         };
