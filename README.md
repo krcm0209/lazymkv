@@ -34,7 +34,8 @@ through, and the disc comes out by itself when it is done.
 - **It looks after itself.** If the network share drops or the disk fills up, the job waits and carries on by itself.
   Old rips are cleaned up after a few days.
 - **Nothing to hunt down.** mkvmerge, FFmpeg and the OCR engine ship inside lazymkv, and nothing is downloaded while it
-  runs. MakeMKV is the one program you install yourself.
+  runs. MakeMKV is the one program you must install yourself. Java 8 is optional: MakeMKV uses it on some discs to tell
+  the real movie from decoys, and agent mode will need it.
 
 ## What ends up in the file
 
