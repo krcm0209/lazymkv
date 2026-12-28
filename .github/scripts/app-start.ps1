@@ -62,6 +62,7 @@ $probe = Join-Path $data 'probe.txt'
 $log = Join-Path $data 'app.log'
 $started = New-Object 'System.Collections.Generic.List[System.Diagnostics.Process]'
 $pressed = @{ LetGo = 0 } # by what the mouse's button that is down is let go, or 0 while none is
+$codes = @{ Help = 1; Minimize = 8; Close = 20 } # what the window says of them: HTCLIENT, HTMINBUTTON and HTCLOSE
 
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
 Add-Type -Namespace AppStart -Name User32 -MemberDefinition @'
@@ -366,29 +367,53 @@ function Get-EmptyPlace($Bar) {
     return @($x, $y)
 }
 
+# Moves the mouse to exactly this place in one move, and makes sure that the window seen there is the app's and says
+# $Code of it. This is one try, with no second one.
+function Set-Mouse([IntPtr]$Handle, [int]$X, [int]$Y, [int]$Code) {
+    if ([AppStart.User32]::WindowAt($X, $Y) -ne $Handle) { throw "another window is at $X, $Y" }
+    if (-not [AppStart.User32]::SetCursorPos($X, $Y)) { throw 'the mouse cannot be moved' }
+    Start-Sleep -Milliseconds 100
+    $says = [AppStart.User32]::PartAt($Handle, $X, $Y)
+    if ($says -ne $Code) { throw "it says $says at $X, $Y" }
+}
+
 # Moves the mouse to $Place, which is on $Part of the app's window, and waits until the window says $Code of it. The
-# window goes by the last move of the mouse that it heard of, so there is always one more, by a pixel. It goes to the
-# left, since the screen can end to the right.
+# window goes by the last move of the mouse that it heard of, so each further try is one more move, by a pixel. It goes
+# to the left, since the screen can end to the right. So the mouse ends at $Place or one pixel to the left of it.
 function Move-Mouse([IntPtr]$Handle, [string]$Part, [int[]]$Place, [int]$Code) {
     $last = @{ Beside = 1 }
     Wait-Until "$Code from the window for the mouse on $Part" {
         $last.Beside = 1 - $last.Beside
-        $x, $y = ($Place[0] - $last.Beside), $Place[1]
-        if ([AppStart.User32]::WindowAt($x, $y) -ne $Handle) { throw "another window is at $x, $y" }
-        if (-not [AppStart.User32]::SetCursorPos($x, $y)) { throw 'the mouse cannot be moved' }
-        Start-Sleep -Milliseconds 100
-        $says = [AppStart.User32]::PartAt($Handle, $x, $y)
-        if ($says -ne $Code) { throw "it says $says at $x, $y" }
+        Set-Mouse $Handle ($Place[0] - $last.Beside) $Place[1] $Code
         $true
     }
 }
 
-# Moves the mouse to the middle of $Name in one jump and then by two pixels, and lets it rest. The window tells Windows
-# what is under the mouse by the move before, so only the second move is a step from the page to the bar for Windows, or
-# back. It is the last one, so nothing after it can light what it put out.
-function Move-MouseToRest([IntPtr]$Handle, $Bar, [string]$Name, [int]$Code) {
+# Moves the mouse in one jump from $From, where it rests, to the middle of $Name, and waits until the window says that
+# it is there. A second move on $Name would light what the jump put out. So before each further try the mouse goes back
+# to $From and rests there, and the last thing it does is one single jump, however many tries it takes.
+function Move-MouseByJump([IntPtr]$Handle, $Bar, [string]$From, [string]$Name) {
     $x, $y = Get-Middle $Bar[$Name]
-    Move-Mouse $Handle $Name @($x, $y) $Code
+    $last = @{ Tried = $false }
+    Wait-Until "$($codes[$Name]) from the window after one jump of the mouse from $From to $Name" {
+        if ($last.Tried) { Move-MouseToRest $Handle $Bar $From }
+        $last.Tried = $true
+        Set-Mouse $Handle $x $y $codes[$Name]
+        $true
+    }
+}
+
+# Moves the mouse to the middle of $Name, with $From in one jump from there, then by two pixels more, and lets it rest.
+# The window tells Windows what is under the mouse by the move before. So for Windows the jump itself is still a move on
+# the kind of ground where the mouse was, and only the two pixels are the step from the page to the bar, or back. They
+# are the last move, so nothing after them can light what they put out.
+function Move-MouseToRest([IntPtr]$Handle, $Bar, [string]$Name, [string]$From = '') {
+    $x, $y = Get-Middle $Bar[$Name]
+    if ($From -ne '') {
+        Move-MouseByJump $Handle $Bar $From $Name
+    } else {
+        Move-Mouse $Handle $Name @($x, $y) $codes[$Name]
+    }
     if (-not [AppStart.User32]::SetCursorPos($x + 2, $y)) { throw 'the mouse cannot be moved' }
     Start-Sleep -Milliseconds 500 # until the window has drawn what comes of it
 }
@@ -494,17 +519,17 @@ function Test-Looks([IntPtr]$Handle, $Bar) {
     $box = $Bar['Help'].Current.BoundingRectangle
     $onHelp = @([int]($box.Left + 14), [int](($box.Top + $box.Bottom) / 2)) # in its face, beside the letters
 
-    Move-MouseToRest $Handle $Bar 'Help' 1
-    Move-MouseToRest $Handle $Bar 'Close' 20
+    Move-MouseToRest $Handle $Bar 'Help'
+    Move-MouseToRest $Handle $Bar 'Close' -From 'Help'
     Save-Screen 'screen-mouse-on-close.png'
     Wait-Color 'Close, where the mouse is' $onClose '#B3122E'
-    Move-MouseToRest $Handle $Bar 'Help' 1
+    Move-MouseToRest $Handle $Bar 'Help' -From 'Close'
     Wait-Color 'Help, where the mouse is' $onHelp '#342B4F'
     Wait-Color 'Close without the mouse' $onClose '#0E0B12'
     '- The look: Close and Help are lit after one jump of the mouse, and only while it is there'
 
     # One jump from Help and no move after it, so that the press is the first that Windows says of the bar.
-    Move-Mouse $Handle 'Minimize' (Get-Middle $Bar['Minimize']) 8
+    Move-MouseByJump $Handle $Bar 'Help' 'Minimize'
     Push-MouseButton
     Wait-Color 'Minimize, which is pressed' $onMinimize '#241E36'
     Move-Mouse $Handle 'the empty part' (Get-EmptyPlace $Bar) 2
@@ -536,7 +561,9 @@ function Test-RightEdge([IntPtr]$Handle, $Bar, [string]$When) {
         if ([Math]::Abs($right - $end) -ge 1) { throw "Close ends at $right, and the screen at $end" }
         $true
     }
-    Move-Mouse $Handle "the last pixel of Close $When" @(($end - 1), (Get-Middle $Bar['Close'])[1]) 20
+    $y = (Get-Middle $Bar['Close'])[1]
+    Move-Mouse $Handle "the last pixel of Close $When" @(($end - 1), $y) 20
+    Set-Mouse $Handle ($end - 1) $y 20 # Move-Mouse can have found Close one pixel to the left of the last one
 }
 
 # Does all of 6 up to the click on Close, for which it leaves the mouse there.
