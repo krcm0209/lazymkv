@@ -1,5 +1,5 @@
 use lazymkv_core::lookup::tmdb::TmdbIdentity;
-use lazymkv_core::review_doc::{self, Answers, IdentityCandidate, Item, ItemKind, IDENTITY_ID, SEASON_ID};
+use lazymkv_core::review_doc::{self, identity_row, Answers, IdentityCandidate, Item, ItemKind, IDENTITY_ID, SEASON_ID};
 use lazymkv_core::review_tv;
 use serde_json::{json, Value};
 
@@ -14,7 +14,7 @@ impl Session<'_> {
     /// (design part 8.2). Without `--yes` the answers are then shown, with the one line that sends them, and nothing is
     /// sent.
     pub(super) fn on_the_command_line(mut self, options: &Options) -> i32 {
-        let (identity, season) = match self.sheet_given(&options.answers) {
+        let (identity, season) = match self.sheet_given(&options.answers, options.yes) {
             Ok(given) => given,
             Err(message) => return argument_error(self.err, "review", &message),
         };
@@ -67,15 +67,40 @@ impl Session<'_> {
     }
 
     /// The identity and the season `given` names, each read as `answers_of` reads it; None for one not given. Err is
-    /// the refusal of a word that is neither.
-    fn sheet_given(&self, given: &[(String, String)]) -> Result<(Option<TmdbIdentity>, Option<u32>), String> {
+    /// the refusal of a word that is neither, and with `yes` that of the number of a label's row (`label_row_refused`).
+    fn sheet_given(
+        &self,
+        given: &[(String, String)],
+        yes: bool,
+    ) -> Result<(Option<TmdbIdentity>, Option<u32>), String> {
         let word = |wanted: &str| given.iter().rev().find(|(id, _)| id == wanted).map(|(_, word)| word.clone());
         let identity = match word(IDENTITY_ID) {
-            Some(word) => review_doc::answers_of(&self.doc, &[(IDENTITY_ID.to_string(), word)])?.overrides.identity,
+            Some(word) => {
+                let answers = review_doc::answers_of(&self.doc, &[(IDENTITY_ID.to_string(), word.clone())])?;
+                if let Some(refusal) = self.label_row_refused(&word).filter(|_| yes) {
+                    return Err(refusal);
+                }
+                answers.overrides.identity
+            }
             None => None,
         };
         let season = word(SEASON_ID).map(|word| review_tv::season_answer(&word)).transpose()?;
         Ok((identity, season))
+    }
+
+    /// Why `word` is not sent unseen when it is the number of a row the search for the disc's label found (PU14-S6).
+    /// The engine makes that search again for each sheet, so the owner may have read the number on a sheet where it
+    /// meant another film. None for any other word.
+    fn label_row_refused(&self, word: &str) -> Option<String> {
+        let number: usize = word.trim().parse().ok()?;
+        let row = self.doc.identity.candidates.get(number.checked_sub(1)?).filter(|row| row.by_label)?;
+        Some(format!(
+            "{number} is a row found by the disc's label, and that search is made again for each sheet, so its number \
+             can mean another film. It is now: {}. To take that one, give --answer \"identity={} {}\"",
+            identity_row(number, row),
+            kind_word(row.kind),
+            row.id
+        ))
     }
 
     /// The `--answer` words refused before anything is sent: a second answer for one item (its full and its short id
