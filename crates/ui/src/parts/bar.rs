@@ -81,7 +81,10 @@ fn window_button(button: WindowButton, skin: &Skin, window: &Window) -> impl Int
     // When the mouse leaves the window while its button is held, GPUI does not hear that it is let go, and the element
     // stays pressed. So the ground of a pressed button is inside one that only the mouse on the button makes visible.
     let pressed = div().id("pressed").size_full().bg(color(colors.pressed)).opacity(0.0);
-    let pressed = pressed.active(|style| style.opacity(1.0));
+    // The `hover` changes nothing and must stay. GPUI tells an element of a press only when the element has a place of
+    // its own under the mouse, and `active` alone does not give it one. This place does not hide the button's, so
+    // Windows still finds the button there.
+    let pressed = pressed.hover(|style| style).active(|style| style.opacity(1.0));
     let under_the_mouse = div().absolute().inset_0().opacity(0.0).group_hover(id, |style| style.opacity(1.0));
     div()
         .id(id)

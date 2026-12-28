@@ -539,6 +539,8 @@ fn the_windows_buttons_answer_to_the_mouse(cx: &mut TestAppContext) {
         let mut cx = open_as(cx, 1120.0, 900.0, skin, |page, _| page.into());
         let buttons = window_buttons(&mut cx);
         let away = point(px(300.0), px(1.0));
+        // In a contrast theme the big sign on the page has a line in this color too.
+        let on_the_page = ground(&mut cx, ON_HIGHLIGHT);
         let nothing = |cx: &mut VisualTestContext| {
             [HOVER, PRESSED, CLOSE_HOVER, CLOSE_PRESSED].iter().all(|&color| ground(cx, color).is_empty())
         };
@@ -562,7 +564,8 @@ fn the_windows_buttons_answer_to_the_mouse(cx: &mut TestAppContext) {
             assert!(ground(&mut cx, pressed).is_empty(), "{button:?}");
             // The signs of the first two are made of rectangles. On a contrast theme's highlight they have its color.
             if !look.decorated && button.label() != Some(words::CLOSE) {
-                let sign = ground(&mut cx, ON_HIGHLIGHT);
+                let mut sign = ground(&mut cx, ON_HIGHLIGHT);
+                sign.retain(|line| !on_the_page.contains(line));
                 let [left, top, right, bottom] =
                     [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()].map(f32::from);
                 let inside = |&[from_left, from_top, to_right, to_bottom]: &[f32; 4]| {
