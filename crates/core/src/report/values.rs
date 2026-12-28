@@ -507,7 +507,7 @@ fn numbered(text: &str, head: &str) -> Option<u32> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::Path;
 
     use serde::de::DeserializeOwned;
@@ -1449,8 +1449,9 @@ mod tests {
         ] })
     }
 
-    /// Every file of a job as this module makes it up, by the name of its table. Transitions are one line each.
-    fn files() -> Vec<(&'static str, Value)> {
+    /// Every file of a job as this module makes it up, by the name of its table. Transitions are one line each. The
+    /// tests of the full form make a whole job of them.
+    pub(in crate::report) fn files() -> Vec<(&'static str, Value)> {
         let mut files = vec![
             ("state.json", state()),
             ("review.json", review()),

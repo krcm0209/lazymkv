@@ -1,11 +1,15 @@
 //! The problem report: one job's files as one readable text file that a person can read and attach to a bug report
 //! (PU-11). Pure: no I/O (input and output).
 
+mod full;
 pub mod lines;
+mod look;
 mod tables;
 mod text;
 pub mod values;
 
+pub use full::{full_report, ruling, Cleaner, JobFiles, Made, Ruling, ThisPc, RULINGS};
+pub use look::{look, private_values, Found, Private};
 pub use text::{read, write};
 
 /// Which of the two forms of the report a file holds (PU-11); the first line of the file names it.

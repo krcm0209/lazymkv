@@ -27,6 +27,9 @@ const HELD: &str = "\u{E000}";
 /// How many lines `last_lines` keeps.
 const LAST_LINES: usize = 20;
 
+/// What stands for bytes that were not UTF-8, in the place of a letter.
+const LOST: char = char::REPLACEMENT_CHARACTER;
+
 /// The two characters that part a path.
 const SLASHES: [char; 2] = ['/', '\\'];
 
@@ -310,7 +313,8 @@ fn is_makemkvs(address: &str) -> bool {
 ///
 /// A name that itself holds a quote, a slash, an address or a date is cut first, since the other rules would take only
 /// a part of it. A folder is not: cut first, it would take the start from the path that goes on after it, and the rest
-/// of the path would stay. A name without a letter or a digit is not looked for.
+/// of the path would stay. A name without a letter or a digit is not looked for. A name is cut also where one or more
+/// U+FFFD stand for a letter of it outside ASCII, as in a text that was not UTF-8.
 pub fn sentence(text: &str, private: &[String], cuts: &mut Cuts) -> String {
     let (first, last): (Vec<&String>, Vec<&String>) = private.iter().partition(|name| {
         !is_folder(name.trim())
@@ -562,8 +566,12 @@ fn without_matches(shape: &Regex, text: &str, count: &mut u32) -> String {
 /// A text with `mark` for each of `names` that stands there as a whole phrase, and how many there were. Of two that
 /// start at one place the longer one is taken.
 fn without_names(text: &str, names: &[&String], mark: &str) -> (String, u32) {
-    let phrase = |name: &&String| folded(name.trim()).into_iter().map(|(_, c)| c).collect::<Vec<char>>();
-    let mut names: Vec<Vec<char>> = names.iter().map(phrase).collect();
+    let phrase = |name: String| folded(name.trim()).into_iter().map(|(_, c)| c).collect::<Vec<char>>();
+    let lost = |c: char| if c.is_ascii() { c } else { LOST };
+    let spellings = |name: &&String| [name.to_string(), name.nfc().map(lost).collect(), name.nfd().map(lost).collect()];
+    let mut names: Vec<Vec<char>> = names.iter().flat_map(spellings).map(phrase).collect();
+    names.sort();
+    names.dedup();
     names.retain(|name| name.iter().any(|c| c.is_alphanumeric()));
     if names.is_empty() {
         return (text.to_string(), 0);
@@ -590,7 +598,8 @@ fn without_names(text: &str, names: &[&String], mark: &str) -> (String, u32) {
 }
 
 /// A text for comparing names: each character with the byte where it stands. Small letters, an accent apart from its
-/// letter, one kind of apostrophe, one space for any white space, and no invisible marks.
+/// letter, one kind of apostrophe, one space for any white space, one U+FFFD for any number of them, and no invisible
+/// marks.
 fn folded(text: &str) -> Vec<(usize, char)> {
     let mut out: Vec<(usize, char)> = Vec::with_capacity(text.len());
     for (at, c) in text.char_indices().filter(|(_, c)| !is_hiding_mark(*c)) {
@@ -600,7 +609,7 @@ fn folded(text: &str) -> Vec<(usize, char)> {
                 _ if c.is_whitespace() => ' ',
                 _ => c,
             };
-            if c != ' ' || out.last().is_none_or(|(_, last)| *last != ' ') {
+            if !matches!(c, ' ' | LOST) || out.last().is_none_or(|(_, last)| *last != c) {
                 out.push((at, c));
             }
         }
@@ -1144,6 +1153,28 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// A text that was not UTF-8 has one or more U+FFFD in the place of each letter outside ASCII.
+    #[test]
+    fn a_private_name_is_cut_also_with_its_letters_replaced() {
+        for (text, private, clean) in [
+            ("by Zqjos\u{fffd}.", "Zqjosé", "by [cut]."),
+            ("by Zqjos\u{fffd}\u{fffd}.", "Zqjosé", "by [cut]."),
+            ("by ZQJOSE\u{fffd}\u{fffd}, now", "Zqjosé", "by [cut], now"),
+            ("by \u{fffd}zqnal", "Önzqal", "by \u{fffd}zqnal"),
+            ("by \u{fffd}nzqal", "Önzqal", "by [cut]"),
+            ("by Zqgro\u{fffd}", "Zqgroß", "by [cut]"),
+            ("by O\u{fffd}Zqbrien now", "O’Zqbrien", "by [cut] now"),
+            ("by \u{fffd}Zqpers\u{fffd}", "Zqpers", "by \u{fffd}[cut]\u{fffd}"),
+            ("by Zqjos\u{fffd}\u{fffd}", "Zqjos\u{fffd}", "by [cut]"),
+            ("a \u{fffd} and \u{fffd}\u{fffd}", "éè", "a \u{fffd} and \u{fffd}\u{fffd}"),
+            ("by Zqjos", "Zqjosé", "by Zqjos"),
+        ] {
+            let (got, cuts) = cleaned(text, &[private]);
+            assert_eq!(got, clean, "{text}, private {private}");
+            assert_eq!(cuts.names, u32::from(got != text), "{text}, private {private}");
         }
     }
 
