@@ -195,8 +195,8 @@ pub struct DecideDoc {
     pub decision: DecisionEntry,
     /// The menu map of `--menu` for the label's title, or why it was skipped (menu maps design 5.4, 5.4a): the last key
     /// and absent without a map (RP14's append-only precedent). Its confirmed roles change the `decision` key only;
-    /// every other key is the same with a map or without one. The engine never sets it, so in decide.json it would sit
-    /// before `EngineDecideDoc`'s two keys.
+    /// every other key is the same with a map or without one. The engine sets it when the job's folder has a map
+    /// (`file_phase::job_menu`), so in decide.json it sits before `EngineDecideDoc`'s two keys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub menu: Option<MenuEntry>,
 }
@@ -497,6 +497,29 @@ pub fn read_decide_inputs(
         overrides,
         menu: None,
     })
+}
+
+/// decide's inputs for the replay of a problem report (PU-11, PR-R9): `read_decide_inputs` over the opened report, with
+/// `Selection::All` as the engine decides, and with the `audio` and `subtitles` parts of `recorded`, the title's own
+/// decide.json, in the place of those read: a report has neither the sound's levels nor the subtitles' text. So
+/// `decide_doc` over them proves the rules and not the measuring. A part that does not read is
+/// Refused { code: 2, line: "<label>/decide.json: /<part>: <error>" }.
+pub fn recorded_decide_inputs(
+    ctx: &Ctx,
+    rec: &Recording,
+    label: &str,
+    recorded: &serde_json::Value,
+    options: &PlanOptions,
+) -> Result<DecideInputs, Refused> {
+    let refused = |name: &str, error: serde_json::Error| Refused {
+        code: 2,
+        line: format!("{label}/decide.json: /{name}: {error}"),
+    };
+    let part = |name: &str| recorded[name].clone();
+    let audio = serde_json::from_value(part("audio")).map_err(|error| refused("audio", error))?;
+    let subtitles = serde_json::from_value(part("subtitles")).map_err(|error| refused("subtitles", error))?;
+    let inputs = read_decide_inputs(ctx, rec, label, None, Some(Selection::All), options)?;
+    Ok(DecideInputs { audio, subtitles, ..inputs })
 }
 
 /// The answers decide's decision reads (S49): `recorded_answers(rec)`, its Refused.line held back as the Err, with
