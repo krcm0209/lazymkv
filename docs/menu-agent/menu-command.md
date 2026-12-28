@@ -28,10 +28,11 @@ MR3-n, are `docs/menu-agent/runtime-step-3-engine.md`. Every example below is ma
 - A **role** is `explorer` (writes scripts and plays them) or `checker` (runs a map's stored scripts by id and gets
   one picture of each back).
 
-Nothing in this part, up to the verb `run`, starts an agent program. A session needs a launcher. The source of
-lazymkv's own is in `crates/menu-launch`; no release holds it yet, nor a runtime (that is step 4 of the menu runtime). A
-runtime file of the first form names the launcher that its owner put beside the driver. What an agent program is
-started with, and what its set-up must hold, is `docs/menu-agent/agent-harness.md`.
+Nothing in this part, up to the verb `run`, starts an agent program. A session needs a launcher. The source of lazymkv's
+own is in `crates/menu-launch`; the release package holds it and a runtime since step 4 of the menu runtime
+(2026-12-28), and no release has been published yet. A runtime file of the first form names the launcher that its owner
+put beside the driver. What an agent program is started with, and what its set-up must hold, is
+`docs/menu-agent/agent-harness.md`.
 
 ## The runtime file
 

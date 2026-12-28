@@ -6,8 +6,8 @@
 #
 #   Get-Sha256 <file>                         the file's SHA-256, lower-case hex.
 #   Get-UrlLeaf <url>                         the URL's last segment.
-#   Get-Pinned <url> <sha256> <file>          downloads the URL to the file with curl.exe; fails unless the file's
-#                                             SHA-256 is the pinned one.
+#   Get-Pinned <url> <sha256> <file>          downloads the URL to the file with curl.exe, trying again after
+#                                             any error; fails unless the file's SHA-256 is the pinned one.
 #   Get-ArchiveEntries <archive> <name>       the archive's file entries named exactly <name>, from 7-Zip's listing.
 #   Select-TopEntry <archive> <name>          the one entry <top folder>\<name>; fails unless there is exactly one.
 #   Get-Mkvmerge <manifest> <downloads> <out> fetches the manifest's portable archive into <downloads>, extracts
@@ -32,7 +32,9 @@ function Get-UrlLeaf([string]$Url) {
 # fetch: downloads $Url to $File with curl.exe and fails unless its SHA-256 is $Sha256.
 function Get-Pinned([string]$Url, [string]$Sha256, [string]$File) {
     Write-Host "fetching $Url"
-    & curl.exe --fail --location --silent --show-error --retry 3 --output $File $Url
+    # Tried again after any error, a missing file too: an address may send each request on to another mirror, and one
+    # mirror may lack the file (FreeType's does).
+    & curl.exe --fail --location --silent --show-error --retry 3 --retry-all-errors --output $File $Url
     if ($LASTEXITCODE -ne 0) { throw "curl.exe could not download $Url (exit $LASTEXITCODE)" }
     $got = Get-Sha256 $File
     if ($got -ne $Sha256) { throw "$Url has SHA-256 $got, not the pinned $Sha256" }

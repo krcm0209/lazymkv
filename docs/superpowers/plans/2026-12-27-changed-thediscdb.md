@@ -192,10 +192,10 @@ job was given up in this round. `on_round_done` and `job.rs` do not change.
 ### Task 5: The self-test asks for one known disc
 
 **Files:** Modify `crates/engine/src/selftest.rs` (`first_selftest`, `selftest`, one new function); the tests that count
-twelve checks, there and in `crates/fake-tools/tests/engine_ipc.rs`.
+sixteen checks, there and in `crates/fake-tools/tests/engine_ipc.rs`.
 
 **Interfaces:** Produces `pub(crate) fn discdb_check(http: &dyn HttpTransport) -> SelfTestCheck`, named `thediscdb`, the
-thirteenth check, after `tmdb_token`.
+eleventh of seventeen checks, after `tmdb_token`.
 
 It asks once for the fingerprint `76E63EBB5B66F73B0C37BFAB59B8ABA5`, the John Wick 4K disc of the public corpus. It is
 good only when the record names TMDb's film 245891 and its main film is `00001.mpls`. So it also catches a site that
@@ -204,7 +204,7 @@ TheDiscDB's users ever change that entry, the row is wrong until lazymkv names a
 
 - [ ] **Step 1: Failing test** `the_thediscdb_check_reads_one_known_disc`: the corpus answer gives sentence 4; `{}` and
   a 301 give sentence 5; a 404 and another film's record give sentence 6; a time-out gives sentence 7. The start lists
-  thirteen checks.
+  seventeen checks.
 - [ ] **Step 2: Run; it fails. Step 3: Implement. Step 4: Run; all pass. Step 5: Commit.**
 
 ### Task 6: Notes, the design's text, one review

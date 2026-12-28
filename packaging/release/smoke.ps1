@@ -2,13 +2,22 @@
 # extracts the zip into -Root, makes Administrators (S-1-5-32-544) the owner of the whole tree, gives -Root the
 # protected access list D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA), which lets only SYSTEM and Administrators write,
 # with every file and folder below inheriting it (an owner other than those two would count as able to write, W17),
-# runs bin\lazymkvctl.exe status once and goes on only when it answers that no engine is running (exit 4 with that
-# message), since an engine already running would answer this script's status and selftest and be stopped by its
-# stop, then starts bin\lazymkv-engine.exe --data <Data> hidden with its standard error to a file, waits up to 60 s for
-# bin\lazymkvctl.exe status to answer, runs bin\lazymkvctl.exe selftest and reads its JSON (JavaScript Object
-# Notation). mkvmerge, ffprobe and ffmpeg must each be ok, found in resources, at the expected version; MakeMKV is not
-# required, so the self-test as a whole need not pass. The expected versions are -Mkvmerge and -Ffmpeg when given; when
-# one is not, the script reads it from the manifest one folder up, mkvtoolnix.version or ffmpeg.version of
+# then runs bin\lazymkv-menu-launch.exe once with no argument and waits up to 30 s: the shipped launcher makes nothing
+# then, exits 64 and prints one line that starts "SBRUN rc=64 cause=refused reason=usage" on standard output and
+# nothing on standard error. A line that holds left_out= is a test build's, which leaves one protection out, and fails
+# the run; the line is printed (MR4-R11). The script then runs bin\lazymkvctl.exe status once and goes on only when it
+# answers that no engine is running (exit 4 with that message), since an engine already running would answer this
+# script's status and selftest and be stopped by its stop, then starts bin\lazymkv-engine.exe --data <Data> hidden
+# with its standard error to a file, waits up to 60 s for bin\lazymkvctl.exe status to answer, runs bin\lazymkvctl.exe
+# selftest and reads its JSON (JavaScript Object Notation). mkvmerge, ffprobe and ffmpeg must each be ok, found in
+# resources, at the expected version; MakeMKV is not required, so the self-test as a whole need not pass. Four rows are
+# about agent mode's menu runtime, each of which must be there once. -Data is fresh, so agent mode is off and these rows
+# pass either way; what they found is read (MR4-R12): menu_runtime must have found resources, have the tree's own
+# menu-runtime\runtime.json as its path (compared as full paths, ignoring case) and the detail "agent mode is off;
+# found, files unchanged", and menu_launcher the detail "agent mode is off; beside the engine". menu_access and
+# menu_java are printed and not judged. When a row misses, the access lists of the tree's tools, of bin\ and the menu
+# launcher and of menu-runtime\ are printed. The expected versions are -Mkvmerge and -Ffmpeg when given; when one is
+# not, the script reads it from the manifest one folder up, mkvtoolnix.version or ffmpeg.version of
 # packaging\tools.json, before it extracts the zip, and fails like any other failure if the manifest is missing, cannot
 # be read or has no such version (the review of pull request #21 (X7)). It prints each expected version and where it
 # came from. Then bin\lazymkvctl.exe stop, a wait of up to 30 s for the engine to exit, and a kill if it has not.
@@ -100,10 +109,17 @@ function Get-Sddl([string]$Path) {
     return Hide-Names (Get-Acl -LiteralPath $Path).GetSecurityDescriptorSddlForm($sections)
 }
 
-# Prints the tree's owner and access list: -Root, the tree, resources\ and each tool's file in it.
+# Prints the tree's owner and access list: -Root, the tree, resources\ and each tool's file in it, bin\ and the menu
+# launcher in it, and menu-runtime\ and everything below it.
 function Write-Acls([string]$Tree) {
     $paths = @($Root, $Tree, (Join-Path $Tree 'resources'))
     foreach ($tool in @('mkvmerge.exe', 'ffprobe.exe', 'ffmpeg.exe')) { $paths += Join-Path $Tree "resources\$tool" }
+    $paths += @((Join-Path $Tree 'bin'), (Join-Path $Tree 'bin\lazymkv-menu-launch.exe'))
+    $runtime = Join-Path $Tree 'menu-runtime'
+    $paths += $runtime
+    if (Test-Path -LiteralPath $runtime) {
+        $paths += @(Get-ChildItem -LiteralPath $runtime -Recurse -Force | ForEach-Object { $_.FullName })
+    }
     foreach ($path in $paths) {
         if (Test-Path -LiteralPath $path) {
             Write-Line "  $path : $(Get-Sddl $path)"
@@ -183,7 +199,8 @@ try {
     Write-Line "extracted $Zip into $Root ($($entries[0].Name))"
     $engineExe = Join-Path $tree 'bin\lazymkv-engine.exe'
     $ctl = Join-Path $tree 'bin\lazymkvctl.exe'
-    foreach ($program in @($engineExe, $ctl)) {
+    $launcher = Join-Path $tree 'bin\lazymkv-menu-launch.exe'
+    foreach ($program in @($engineExe, $ctl, $launcher)) {
         if (-not (Test-Path -LiteralPath $program -PathType Leaf)) { throw "the tree has no $program" }
     }
 
@@ -215,6 +232,25 @@ try {
         if ($owner -ne 'O:BA') { throw "$($item.FullName) has the owner $(Hide-Names $owner), not O:BA" }
     }
     Write-Line "owner O:BA on $($items.Count) items; -Root's access list: $(Hide-Names $dacl)"
+
+    # MR4-R11: with no argument the launcher refuses its command line and makes nothing. A test build, which leaves a
+    # protection out, says so in its line, and is looked for first: under the shipped name it does not exit 64. One
+    # line end at the end of the output is not part of the line.
+    $asked = Invoke-Program $launcher '' 30
+    $said = [regex]::Replace($asked.Out, '\r?\n\z', '')
+    Write-Line "the launcher with no argument: exit $($asked.Code), $said"
+    if ($said.Contains('left_out=')) {
+        throw "the launcher printed '$said', not a line without left_out=: it is a test build, not the shipped one"
+    }
+    if ($asked.Code -ne 64) { throw "the launcher with no argument exited $($asked.Code), not 64" }
+    if ($asked.Err -ne '') {
+        throw "the launcher with no argument wrote '$($asked.Err.Trim())' to standard error, where nothing was expected"
+    }
+    if ($said -match '[\r\n]') { throw "the launcher with no argument printed '$said', not one line" }
+    $start = 'SBRUN rc=64 cause=refused reason=usage'
+    if ($said -cnotmatch '^SBRUN rc=64 cause=refused reason=usage( |\z)') {
+        throw "the launcher with no argument printed '$said', not a line that starts '$start'"
+    }
 
     # No engine may be running before this script starts its own: only exit 4 with the no-engine message lets it go
     # on. Exit 0 is another engine answering; any other exit, or exit 4 for another reason (an engine that refused the
@@ -273,10 +309,42 @@ try {
             $missed = $true
         }
     }
+    # MR4-R12: what the menu rows found. A row without a wanted detail is printed and not judged.
+    $menu = @(
+        [pscustomobject]@{ Name = 'menu_runtime'; Detail = 'agent mode is off; found, files unchanged' },
+        [pscustomobject]@{ Name = 'menu_launcher'; Detail = 'agent mode is off; beside the engine' },
+        [pscustomobject]@{ Name = 'menu_access'; Detail = $null },
+        [pscustomobject]@{ Name = 'menu_java'; Detail = $null }
+    )
+    $runtimeFile = [IO.Path]::GetFullPath((Join-Path $tree 'menu-runtime\runtime.json'))
+    foreach ($want in $menu) {
+        $found = @($checks | Where-Object { $_.name -eq $want.Name })
+        if ($found.Count -ne 1) {
+            Write-Line "$($want.Name): the self-test has $($found.Count) checks of this name, not one"
+            $missed = $true
+            continue
+        }
+        $check = $found[0]
+        $line = "$($want.Name): ok=$($check.ok) found=$($check.found) version=$($check.version) detail=$($check.detail)"
+        Write-Line $line
+        if ($null -ne $want.Detail -and $check.detail -cne $want.Detail) {
+            Write-Line "  a miss: wanted detail=$($want.Detail)"
+            $missed = $true
+        }
+        if ($want.Name -eq 'menu_runtime') {
+            # The engine spells the path through bin\..; both are compared as full paths, and -ne ignores case.
+            $path = ''
+            if ($check.path) { $path = [IO.Path]::GetFullPath($check.path) }
+            if ($check.found -cne 'resources' -or $path -ne $runtimeFile) {
+                Write-Line "  a miss: wanted found=resources path=$runtimeFile, had path=$($check.path)"
+                $missed = $true
+            }
+        }
+    }
     if ($missed) {
         Write-Line "the tree's owner and access lists:"
         Write-Acls $tree
-        throw 'a tool was not found in resources at its expected version'
+        throw 'the self-test did not find what the release ships: see the lines marked above'
     }
 
     $stop = Invoke-Program $ctl 'stop' 60
