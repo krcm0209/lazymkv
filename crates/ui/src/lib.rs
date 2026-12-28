@@ -61,7 +61,7 @@ mod tests {
         let mut cx = VisualTestContext::from_window(window, cx);
         cx.simulate_accessibility_activation();
         // GPUI's test screen has 1920 by 1080 points.
-        assert_eq!(cx.update(|window, _| window.viewport_size()), size(px(1120.0), px(760.0)));
+        assert_eq!(cx.update(|window, _| window.viewport_size()), size(px(1120.0), px(840.0)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let tree = cx.update(|window, _| window.debug_a11y_tree_json()).expect("the tree a screen reader is given");
         assert_eq!(tree.matches(&format!("\"label\": \"{}\"", words::NAME)).count(), 2, "{tree}");

@@ -40,7 +40,7 @@ pub fn factor(text_percent: u32, zoom: Zoom) -> f32 {
 }
 
 /// The window's usual size, in pixels at a scale of 100%, without its frame: its width and height.
-const WINDOW: (f32, f32) = (1120.0, 760.0);
+const WINDOW: (f32, f32) = (1120.0, 840.0);
 
 /// The smallest size the user can give it.
 const LEAST: (f32, f32) = (640.0, 480.0);
@@ -83,7 +83,7 @@ mod tests {
 
     #[test]
     fn the_window_is_never_larger_than_the_screen() {
-        let usual = WindowSize { size: (1120.0, 760.0), least: (640.0, 480.0) };
+        let usual = WindowSize { size: (1120.0, 840.0), least: (640.0, 480.0) };
         assert_eq!(window_size(None), usual);
         assert_eq!(window_size(Some((1920.0, 1040.0))), usual);
         // A PC with 1366 by 768 points, less the taskbar: the frame needs room as well.

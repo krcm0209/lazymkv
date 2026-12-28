@@ -61,14 +61,14 @@ enum Shows {
 struct Shot(&'static str, (f32, f32), u32, bool, Shows);
 
 const SHOTS: &[Shot] = &[
-    Shot("page-1120x760.bmp", (1120.0, 760.0), 100, false, Shows::Status),
+    Shot("page-1120x840.bmp", (1120.0, 840.0), 100, false, Shows::Status),
     Shot("page-640x700-text-200.bmp", (640.0, 700.0), 200, false, Shows::Status),
-    Shot("page-1120x760-contrast.bmp", (1120.0, 760.0), 100, true, Shows::Status),
-    Shot("help-1120x760.bmp", (1120.0, 760.0), 100, false, Shows::Help),
+    Shot("page-1120x840-contrast.bmp", (1120.0, 840.0), 100, true, Shows::Status),
+    Shot("help-1120x840.bmp", (1120.0, 840.0), 100, false, Shows::Help),
     Shot("unlit-sign.bmp", (1120.0, 320.0), 100, false, Shows::UnlitSign),
     // They show in which fonts Windows sets the letters that the app's own do not have.
     #[cfg(feature = "demo")]
-    Shot("trial-1120x760.bmp", (1120.0, 760.0), 100, false, Shows::Trial),
+    Shot("trial-1120x840.bmp", (1120.0, 840.0), 100, false, Shows::Trial),
     #[cfg(feature = "demo")]
     Shot("trial-640x700-text-200.bmp", (640.0, 700.0), 200, false, Shows::Trial),
 ];
