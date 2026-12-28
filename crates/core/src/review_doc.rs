@@ -10,7 +10,7 @@ use crate::decision::{FileDecision, UnlistedEpisode};
 use crate::disc::{Disc, Stream, Title};
 use crate::ipc::job_summary;
 use crate::job::{Held, State};
-use crate::lang::is_english;
+use crate::lang::{is_english, is_no_language, language_name};
 use crate::lookup::name::{evenly_equal, DiscName};
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord, TmdbSearch, TmdbSearchResult};
 use crate::lookup::{DescriptionKind, Kind};
@@ -31,7 +31,7 @@ use crate::review_tv;
 use crate::settings::{same_path, Settings};
 use crate::tracks::audio::AudioDrop;
 use crate::tracks::subtitle::{SubtitleDrop, SubtitleTrack};
-use crate::tracks::SubtitleRole;
+use crate::tracks::{subtitle_name, SubtitleRole};
 
 /// The review document's format (phase 3 design, part 6.2): v2 adds the title items and the identity's list (T34-R16);
 /// v3 a show, its season and one episode line per title (phase 4 design, part 8.1). Def: P3-T4. Use: P3-T5, P3-T8,
@@ -873,14 +873,27 @@ fn subtitle_drop(why: &SubtitleDrop) -> Option<&'static str> {
     Some(text)
 }
 
-/// What the decision did with a kept subtitle track and how it decided, in words.
-fn subtitle_kept(track: &SubtitleTrack) -> String {
-    let role = match track.role {
-        SubtitleRole::Forced => "forced English",
-        SubtitleRole::Regular => "regular English",
-        SubtitleRole::Sdh => "English SDH (for the deaf and hard of hearing)",
-        SubtitleRole::Special if track.commentary => "English commentary",
-        SubtitleRole::Special | SubtitleRole::Further => "further English subtitles",
+/// The language of a kept subtitle track in words. A track that 8.7 judges counts as English, also one without a
+/// language, which its name says; any other is called by its own language, or by the disc's code for it when that has
+/// no name.
+fn subtitle_language<'a>(track: &SubtitleTrack, scan: &'a Stream) -> &'a str {
+    if track.name == subtitle_name(Some("eng"), track.role, track.commentary) {
+        return "English";
+    }
+    match scan.language.as_deref().filter(|code| !is_no_language(Some(code))) {
+        Some(code) => language_name(code).unwrap_or(code),
+        None => "unknown-language",
+    }
+}
+
+/// What the decision did with a kept subtitle track in `language` and how it decided, in words.
+fn subtitle_kept(track: &SubtitleTrack, language: &str) -> String {
+    let what = match track.role {
+        SubtitleRole::Forced => format!("forced {language}"),
+        SubtitleRole::Regular => format!("regular {language}"),
+        SubtitleRole::Sdh => format!("{language} SDH (for the deaf and hard of hearing)"),
+        SubtitleRole::Special if track.commentary => format!("{language} commentary"),
+        SubtitleRole::Special | SubtitleRole::Further => format!("further {language} subtitles"),
     };
     let how = match track.decided_by.as_str() {
         "flag" => ", from the disc's own marking",
@@ -889,11 +902,12 @@ fn subtitle_kept(track: &SubtitleTrack) -> String {
         "alignment" => ", from the timing of its lines",
         "closed_captions" => ", as the disc's closed captions",
         "single" => ", as the only full English track",
+        "no_mark" => ", since nothing on the disc says what it is",
         "remembered" => ", from an earlier answer for this disc",
         "reviewed" => ", from an earlier answer to this review",
         _ => "",
     };
-    format!("kept as {role}{how}")
+    format!("kept as {what}{how}")
 }
 
 /// The scan stream `number` of `title`.
@@ -969,7 +983,8 @@ fn audio_items(key: &str, scanned: &Title, decision: &FileDecision) -> Result<Ve
 }
 
 /// The subtitle items of a decided title, by stream: every kept track and every dropped one the owner can overrule,
-/// each with its lines, or why it has none.
+/// each with its lines, or why it has none. A kept commentary stands as that word, so that giving it again is no
+/// answer. A track that stands as special or further offers its own word too, which no other track does.
 fn subtitle_items(inputs: &DocInputs<'_>, key: &str, scanned: &Title, decision: &FileDecision) -> Result<Vec<Item>, String> {
     let mut items = Vec::new();
     let tracks = decision.subtitles.kept.iter().map(|track| (track.stream, Some(track), None));
@@ -981,8 +996,12 @@ fn subtitle_items(inputs: &DocInputs<'_>, key: &str, scanned: &Title, decision: 
         item.describe = describe(scan.language.as_deref(), events.map(|count| format!("{} lines", thousands(count))));
         match kept {
             Some(track) => {
-                item.stands = track.role.as_str().to_string();
-                item.evidence.push(evidence("verdict", subtitle_kept(track)));
+                let word = if track.commentary { "commentary" } else { track.role.as_str() };
+                item.stands = word.to_string();
+                if !item.answers.iter().any(|answer| answer == word) {
+                    item.answers.push(word.to_string());
+                }
+                item.evidence.push(evidence("verdict", subtitle_kept(track, subtitle_language(track, scan))));
             }
             None => {
                 item.stands = "drop".to_string();
@@ -1731,12 +1750,12 @@ fn standing_role(item: &Item) -> Result<TitleRole, String> {
 
 /// The answers that `words` give: one (item id, answer word) pair per item changed (phase 3 design, part 6.4; ruling
 /// T32-R3). `default` and `keep` keep an audio track at its `order_if_kept`, `commentary` marks it as commentary with a
-/// label; a subtitle role keeps the track in that role with a label, a subtitle `commentary` drops it with a label,
-/// `drop` drops it with none; `keep_both` and `replace` answer the collision of the item's path. A title item takes
-/// `feature`, `not_wanted` (the role `ignored`) or `cut <name>` (the name sanitised by `naming::cut_name`; a name that
-/// has none is refused with `title <n>'s cut needs a name of 1 to 32 characters`); once one title is given a word that
-/// differs from its role, every other title of the sheet is added with its role as it stands (T34-R8), but not at a
-/// hold after the copy, where nothing stands (`naming_every_title` names them there). The ID
+/// label; a subtitle role keeps the track in that role with a label, a subtitle `commentary` marks it as commentary
+/// with a label, `drop` drops it with none; `keep_both` and `replace` answer the collision of the item's path. A title
+/// item takes `feature`, `not_wanted` (the role `ignored`) or `cut <name>` (the name sanitised by `naming::cut_name`; a
+/// name that has none is refused with `title <n>'s cut needs a name of 1 to 32 characters`); once one title is given a
+/// word that differs from its role, every other title of the sheet is added with its role as it stands (T34-R8), but
+/// not at a hold after the copy, where nothing stands (`naming_every_title` names them there). The ID
 /// `IDENTITY_ID` takes `movie <id>`, `tv <id>` or a number of `DocIdentity.candidates` counted from 1 (T34-R11,
 /// T43-R7). On a show's sheet `SEASON_ID` takes `review_tv::season_answer`'s season into `Overrides.season`, and a
 /// title's episode item `review_tv::episode_answer`'s role, read with the answered season, else the sheet's; the
@@ -1803,7 +1822,7 @@ pub fn answers_of(doc: &ReviewDoc, words: &[(String, String)]) -> Result<Answers
                     }
                     None if word == "commentary" => {
                         labels.push(label(LabelKind::Subtitle));
-                        SubtitleOverride::Drop
+                        SubtitleOverride::Commentary
                     }
                     None => SubtitleOverride::Drop,
                 };
@@ -1963,7 +1982,7 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
 
 /// Ok when every entry of `overrides` names an item of `doc` and an answer that item offers (phase 3 design, part 6.4):
 /// each audio and subtitle entry a track item and its word (`keep` or `default` for a kept audio action, `commentary`
-/// for an audio commentary, a role's word for a subtitle keep, `drop` for a drop), each collision a collision item whose
+/// for a commentary, a role's word for a subtitle keep, `drop` for a drop), each collision a collision item whose
 /// path is the entry's (`settings::same_path`) and `keep_both` or `replace`. An identity whose kind is not the
 /// sheet's is refused with phase 4's sentence 23 (a show on a film's sheet, a film on a show's), and a season on a
 /// sheet that is not a show's with `no item "season" on this sheet`; the title answers are refused as
@@ -2029,6 +2048,7 @@ pub fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
     for entry in &overrides.subtitles {
         let word = match entry.action {
             SubtitleOverride::Keep { role } => role.as_str(),
+            SubtitleOverride::Commentary => "commentary",
             SubtitleOverride::Drop => "drop",
         };
         let id = track_id(doc, entry.title, "sub", entry.stream);
@@ -2140,12 +2160,15 @@ type Choice = (&'static str, &'static str, &'static str);
 
 const AUDIO_CHOICES: [Choice; 4] =
     [("k", "keep", "keep"), ("p", "default", "keep, play by default"), ("c", "commentary", "commentary (dropped)"), ("d", "drop", "drop")];
-const SUBTITLE_CHOICES: [Choice; 5] = [
+/// `o` is the letter of the one word that a special or a further track stands as; no item offers both.
+const SUBTITLE_CHOICES: [Choice; 7] = [
     ("r", "regular", "regular"),
     ("s", "sdh", "SDH"),
     ("f", "forced", "forced"),
     ("c", "commentary", "commentary (dropped)"),
     ("d", "drop", "drop"),
+    ("o", "special", "other"),
+    ("o", "further", "further"),
 ];
 const COLLISION_CHOICES: [Choice; 2] = [("k", "keep_both", "keep both"), ("r", "replace", "replace the existing file")];
 /// A title's choices (sentence 5). `c` has no word of its own: the name of the cut follows it, and the answer is `cut
@@ -2581,7 +2604,7 @@ mod tests {
     use crate::tracks::audio::{AudioDecision, AudioTrack, LangGroup};
     use crate::tracks::layout::layout;
     use crate::tracks::subtitle::{SubtitleCase, SubtitleDecision, SubtitleDrop, SubtitleTrack};
-    use crate::tracks::SubtitleRole;
+    use crate::tracks::{subtitle_name, SubtitleRole};
 
     const KEY: &str = "t00-00801";
     /// The scan title the fixture's planned title is (not 0, so a test cannot mistake the plan position for it).
@@ -3547,7 +3570,7 @@ mod tests {
             answers.overrides.subtitles,
             vec![
                 SubtitleTrackOverride { title: SCAN_TITLE, stream: 9, action: SubtitleOverride::Keep { role: SubtitleRole::Sdh } },
-                SubtitleTrackOverride { title: SCAN_TITLE, stream: 33, action: SubtitleOverride::Drop },
+                SubtitleTrackOverride { title: SCAN_TITLE, stream: 33, action: SubtitleOverride::Commentary },
             ]
         );
         assert_eq!(
@@ -3586,6 +3609,119 @@ mod tests {
         assert_eq!(check(&collided, &both.overrides), Ok(()));
         assert_eq!(check(&doc, &answers.overrides), Ok(()));
         assert_eq!(check(&all, &audio.overrides), Ok(()));
+    }
+
+    const ELEVEN: &str = "t00-00801 sub 11";
+
+    /// The sheet of a job like the fixture's whose subtitle stream 11 is in the language `code` and kept in `role`, by
+    /// the disc's own marking. `counts_as` is the language the decision names it by: English for a track that 8.7
+    /// judges.
+    fn with_eleven(code: Option<&str>, counts_as: Option<&str>, role: SubtitleRole, commentary: bool) -> ReviewDoc {
+        let mut disc = film_disc();
+        let streams = &mut disc.titles.get_mut(&SCAN_TITLE).unwrap().streams;
+        streams.iter_mut().find(|stream| stream.number == 11).unwrap().language = code.map(str::to_string);
+        let mut held = record(&disc);
+        let subtitles = &mut decided(&mut held).subtitles;
+        subtitles.dropped.retain(|(stream, _)| *stream != 11);
+        subtitles.kept.push(SubtitleTrack {
+            role,
+            name: subtitle_name(counts_as, role, commentary),
+            commentary,
+            decided_by: if role == SubtitleRole::Regular { "no_mark" } else { "flag" }.to_string(),
+            ..kept_subtitle(11, 900)
+        });
+        sheet(&held, &disc, false)
+    }
+
+    #[test]
+    fn a_german_track_can_be_dropped_in_review() {
+        let doc = with_eleven(Some("deu"), Some("deu"), SubtitleRole::Regular, false);
+        let eleven = item(&doc, ELEVEN);
+        assert_eq!((eleven.describe.as_str(), eleven.stands.as_str()), ("deu  900 lines", "regular"));
+        assert_eq!(eleven.evidence[0].text, "kept as regular German, since nothing on the disc says what it is");
+        assert!(doc.points[0].items.contains(&ELEVEN.to_string()), "{:?}", doc.points[0].items);
+        let dropped = answers_of(&doc, &words(&[(ELEVEN, "drop")])).unwrap();
+        assert_eq!(
+            dropped.overrides.subtitles,
+            vec![SubtitleTrackOverride { title: SCAN_TITLE, stream: 11, action: SubtitleOverride::Drop }]
+        );
+        assert_eq!(check(&doc, &dropped.overrides), Ok(()));
+    }
+
+    #[test]
+    fn a_kept_subtitle_track_is_called_by_its_language_and_its_role() {
+        use SubtitleRole::*;
+        let (eng, deu) = (Some("eng"), Some("deu"));
+        for (code, counts_as, role, commentary, called) in [
+            (eng, eng, Forced, false, "forced English"),
+            (eng, eng, Sdh, false, "English SDH (for the deaf and hard of hearing)"),
+            (eng, eng, Special, true, "English commentary"),
+            (eng, eng, Special, false, "further English subtitles"),
+            (eng, eng, Further, false, "further English subtitles"),
+            (deu, deu, Forced, false, "forced German"),
+            (deu, deu, Sdh, false, "German SDH (for the deaf and hard of hearing)"),
+            (deu, deu, Special, true, "German commentary"),
+            (deu, deu, Special, false, "further German subtitles"),
+            (deu, deu, Further, false, "further German subtitles"),
+            // A track without a language is an English one where 8.7 judges it.
+            (None, eng, Forced, false, "forced English"),
+            (None, eng, Special, true, "English commentary"),
+            (None, None, Forced, false, "forced unknown-language"),
+            (None, None, Further, false, "further unknown-language subtitles"),
+            (Some("und"), None, Special, true, "unknown-language commentary"),
+            // A code without a name stands as the disc has it.
+            (Some("qaa"), Some("qaa"), Forced, false, "forced qaa"),
+        ] {
+            let doc = with_eleven(code, counts_as, role, commentary);
+            let expected = format!("kept as {called}, from the disc's own marking");
+            assert_eq!(item(&doc, ELEVEN).evidence[0].text, expected, "{code:?} {role:?}");
+        }
+    }
+
+    #[test]
+    fn the_word_commentary_is_an_answer_for_a_special_track_not_called_so() {
+        const LETTERS: &str = "track 11 is:  r regular   s SDH   f forced   c commentary (dropped)   d drop";
+        let eng = Some("eng");
+        let none = Answers { overrides: Overrides::default(), labels: vec![] };
+        for (role, commentary, stands, own_letter) in [
+            (SubtitleRole::Special, true, "commentary", None),
+            (SubtitleRole::Special, false, "special", Some("o other")),
+            (SubtitleRole::Further, false, "further", Some("o further")),
+        ] {
+            let doc = with_eleven(eng, eng, role, commentary);
+            let eleven = item(&doc, ELEVEN);
+            assert_eq!(eleven.stands, stands);
+            let own_word = own_letter.map(|_| stands);
+            assert_eq!(eleven.answers, SUBTITLE_ANSWERS.into_iter().chain(own_word).collect::<Vec<&str>>());
+            assert_eq!(letter_word(eleven, "o"), own_word);
+            let asked = match own_letter {
+                Some(letter) => format!("{LETTERS}   {letter}     [Enter = o]"),
+                None => format!("{LETTERS}     [Enter = c]"),
+            };
+            assert_eq!(question(eleven), asked);
+            // The word that stands is no answer.
+            assert_eq!(answers_of(&doc, &words(&[(ELEVEN, stands)])).unwrap(), none);
+            let said = answers_of(&doc, &words(&[(ELEVEN, "commentary")])).unwrap();
+            if commentary {
+                assert_eq!(said, none);
+                continue;
+            }
+            assert_eq!(
+                said.overrides.subtitles,
+                vec![SubtitleTrackOverride { title: SCAN_TITLE, stream: 11, action: SubtitleOverride::Commentary }]
+            );
+            assert_eq!(said.labels.iter().map(|label| label.label.as_str()).collect::<Vec<_>>(), ["commentary"]);
+            assert_eq!(check(&doc, &said.overrides), Ok(()));
+        }
+        // No other track offers the two words.
+        let doc = with_eleven(eng, eng, SubtitleRole::Regular, false);
+        assert_eq!(letter_word(item(&doc, ELEVEN), "o"), None);
+        for word in ["special", "further"] {
+            assert_eq!(
+                answers_of(&doc, &words(&[(ELEVEN, word)])),
+                Err(format!("\"{word}\" is not an answer for {ELEVEN} (regular, sdh, forced, commentary, drop)"))
+            );
+        }
     }
 
     fn doc_of_all(disc: &Disc) -> ReviewDoc {

@@ -6,6 +6,7 @@ use super::roles::{
 use super::*;
 use crate::keep::{DeafSubtitles, FirstSubtitles, KeepOrLeave, Language, SubtitleLanguages};
 use crate::lang::{language_name, wanted_languages};
+use crate::remembered::{signature, SubtitleOverride, SubtitleOverrideEntry};
 use crate::review::{Note, ReviewReason};
 use crate::subtitle::text::{Decision, Role, COMMENTARY_NOTE};
 use crate::tracks::audio::{decide_audio, AudioFacts};
@@ -106,6 +107,25 @@ fn record_of(title: &Title, described: &[(u32, &str)]) -> DiscDbTitle {
         .collect();
     serde_json::from_value(json!({"index": 0, "tracks": tracks})).unwrap()
 }
+
+/// The decisions when the user gave this answer for one stream: in this job's review, then for an earlier rip.
+fn answered(
+    title: &Title,
+    evidence: &SubtitleFacts<'_>,
+    answers: &Answers,
+    stream: u32,
+    action: SubtitleOverride,
+) -> [SubtitleDecision; 2] {
+    let signature = signature(&title.streams, stream as usize);
+    let earlier = [SubtitleOverrideEntry { signature, action: action.clone() }];
+    let review = BTreeMap::from([(stream, action)]);
+    let reviewed = SubtitleFacts { reviewed: Some(&review), ..evidence.clone() };
+    let remembered = SubtitleFacts { remembered: Some(&earlier), ..evidence.clone() };
+    [decide(title, &reviewed, answers), decide(title, &remembered, answers)]
+}
+
+/// `decided_by` of a track that `answered`'s decisions keep on the user's word.
+const BY_THE_USER: [&str; 2] = ["reviewed", "remembered"];
 
 #[test]
 fn every_subtitle_reason_names_its_choice_or_says_why_not() {
@@ -607,4 +627,97 @@ fn a_doubt_that_changes_nothing_does_not_lower_the_confidence() {
     assert_eq!(names(&decision), [(1, "English"), (2, "English")]);
     assert_eq!(decision.reviews, []);
     assert_eq!((decision.case, decision.confidence), (SubtitleCase::Alignment, 0.85));
+}
+
+#[test]
+fn the_user_s_word_commentary_is_kept_as_a_word() {
+    let title = bluray(&[VIDEO, ENGLISH, ENGLISH, GERMAN]);
+    let evidence = facts(vec![(1, regular_events()), (2, sdh_events())]);
+    let said = |answers: &Answers, stream| answered(&title, &evidence, answers, stream, SubtitleOverride::Commentary);
+    // Every kind and language kept: a commentary, in English as in German.
+    for (decision, by) in said(&everything(), 2).iter().zip(BY_THE_USER) {
+        assert_eq!(names(decision), [(1, "English"), (3, "German"), (2, "English (Commentary)")]);
+        let track = &decision.kept[2];
+        assert_eq!((track.role, track.commentary, track.decided_by.as_str()), (SubtitleRole::Special, true, by));
+    }
+    for (decision, by) in said(&everything(), 3).iter().zip(BY_THE_USER) {
+        assert_eq!(names(decision), [(1, "English"), (2, "English (SDH)"), (3, "German (Commentary)")]);
+        assert_eq!(decision.kept[2].decided_by, by);
+    }
+    // Special subtitles left out.
+    let no_special = chosen(|answers| answers.special_subtitles = KeepOrLeave::LeaveOut);
+    for stream in [2, 3] {
+        for decision in said(&no_special, stream) {
+            assert_eq!(decision.dropped, [(stream, SubtitleDrop::SaidCommentary)]);
+            assert_eq!(decision.kept.len(), 2);
+        }
+    }
+    // The word says only what the track is, so its language still counts.
+    let english = chosen(|answers| answers.subtitle_languages = list(&["eng"]));
+    let none = chosen(|answers| answers.subtitle_languages = SubtitleLanguages::None);
+    for answers in [&english, &none] {
+        for decision in said(answers, 3) {
+            assert_eq!(decision.dropped.last(), Some(&(3, SubtitleDrop::OtherLanguage)));
+        }
+    }
+    let nameless = bluray(&[VIDEO, GERMAN, NAMELESS]);
+    let said_nameless =
+        |answers: &Answers| answered(&nameless, &SubtitleFacts::default(), answers, 2, SubtitleOverride::Commentary);
+    for decision in said_nameless(&chosen(|answers| answers.subtitle_languages = list(&["deu"]))) {
+        assert_eq!(names(&decision), [(1, "German"), (2, "Unknown language (Commentary)")]);
+    }
+    for decision in said_nameless(&none) {
+        assert_eq!(decision.dropped, [(1, SubtitleDrop::OtherLanguage), (2, SubtitleDrop::OtherLanguage)]);
+    }
+}
+
+#[test]
+fn the_rules_from_before_the_choices_drop_a_track_called_a_commentary() {
+    let title = bluray(&[VIDEO, ENGLISH, ENGLISH, GERMAN]);
+    // Two tracks in doubt; and a partial track, whose note goes with the answer.
+    let (a, b) = between_events();
+    let doubtful = facts(vec![(1, a), (2, b)]);
+    let partial = facts(vec![(1, times(2000, 10.0, 3.0)), (2, times(160, 11.5, 30.0))]);
+    for evidence in [doubtful, partial] {
+        let said = |action| answered(&title, &evidence, &today(), 2, action);
+        let dropped = said(SubtitleOverride::Drop);
+        assert_eq!(said(SubtitleOverride::Commentary), dropped);
+        for (decision, why) in dropped.iter().zip([SubtitleDrop::Reviewed, SubtitleDrop::Remembered]) {
+            assert_eq!(decision.dropped, [(2, why), (3, SubtitleDrop::OtherLanguage)]);
+        }
+        // In another language the word is ignored, as every answer is.
+        let without = decide(&title, &evidence, &today());
+        for action in [SubtitleOverride::Drop, SubtitleOverride::Commentary] {
+            assert_eq!(answered(&title, &evidence, &today(), 3, action), [without.clone(), without.clone()]);
+        }
+    }
+}
+
+#[test]
+fn an_answer_counts_in_every_language() {
+    let keep = SubtitleOverride::Keep { role: SubtitleRole::Regular };
+    let nothing = SubtitleFacts::default();
+    let title = bluray(&[VIDEO, ENGLISH, GERMAN]);
+    let english = chosen(|answers| answers.subtitle_languages = list(&["eng"]));
+    for (decision, by) in answered(&title, &nothing, &english, 2, keep.clone()).iter().zip(BY_THE_USER) {
+        assert_eq!(names(decision), [(1, "English"), (2, "German")]);
+        assert_eq!(decision.kept[1].decided_by, by);
+        assert_eq!(decision.dropped, []);
+    }
+    for decision in answered(&title, &nothing, &today(), 2, keep.clone()) {
+        assert_eq!(names(&decision), [(1, "English")]);
+        assert_eq!(decision.dropped, [(2, SubtitleDrop::OtherLanguage)]);
+    }
+    // A language that is not chosen stands behind the chosen ones, and a track without a language last.
+    let title = bluray(&[VIDEO, NAMELESS, GERMAN, ("pgs", "fra", 0)]);
+    let french = chosen(|answers| answers.subtitle_languages = list(&["fra"]));
+    for decision in answered(&title, &nothing, &french, 2, keep.clone()) {
+        assert_eq!(names(&decision), [(3, "French"), (2, "German"), (1, "Unknown language")]);
+    }
+    // "Drop" acts on every track too.
+    let whys = [SubtitleDrop::Reviewed, SubtitleDrop::Remembered];
+    for (decision, why) in answered(&title, &nothing, &french, 3, SubtitleOverride::Drop).iter().zip(whys) {
+        assert_eq!(names(decision), [(1, "Unknown language")]);
+        assert_eq!(decision.dropped, [(2, SubtitleDrop::OtherLanguage), (3, why)]);
+    }
 }

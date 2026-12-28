@@ -2262,7 +2262,8 @@ mod roles {
             (0, SubtitleOverride::Drop),
             (1, SubtitleOverride::Keep { role: SubtitleRole::Regular }),
             (2, SubtitleOverride::Keep { role: SubtitleRole::Forced }),
-            // Stream 4 is Spanish: 8.7's first sentence drops it and `SubtitleRole` names only English roles: ignored.
+            // Stream 4 is Spanish: 8.7's first sentence drops it, and the rules from before the choices ignore an
+            // answer for it.
             (4, SubtitleOverride::Keep { role: SubtitleRole::Regular }),
         ]);
         let evidence = SubtitleFacts {
