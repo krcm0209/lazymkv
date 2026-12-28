@@ -56,8 +56,8 @@ pub mod links;
 
 /// The app's two tasks in Task Scheduler (its design, part 7.1; Ruling SH-R13): what is written into them, the order of
 /// the steps that make, remove and start them, and the check of the programs they start, compiled and tested on every
-/// system. `win::SchTasks` does it with Windows' schtasks.exe. Def: the desktop app's shell, task 5. Use: the same,
-/// task 9.
+/// system. `win::SchTasks` does it with Task Scheduler's own interface and Windows' schtasks.exe. Def: the desktop
+/// app's shell, task 5. Use: the same, task 9.
 pub mod tasks;
 pub use tasks::{RunError, TaskKind, TaskSet, TaskSpec};
 

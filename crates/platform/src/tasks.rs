@@ -1,7 +1,7 @@
 //! The desktop app's two tasks in Task Scheduler (its design, part 7.1; Ruling SH-R13): `engine`, which starts the
 //! engine at sign-in, and `app`, which starts the app with raised rights when it is asked to. Here is what needs no
 //! Windows call, compiled and tested on every system: the XML of a task, the check of the program it starts, the order
-//! of the steps, and the run of schtasks.exe to its end. `win::SchTasks` puts them together.
+//! of the steps, and the bounds on a registration and on a run of schtasks.exe. `win::SchTasks` puts them together.
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::security::task_sddl;
 use crate::tray::fit_units;
-use crate::{did_not_answer, within, write_atomic, Host, ProcessGuard, Spawn};
+use crate::{did_not_answer, within, Host, ProcessGuard, Spawn};
 
 /// One of the two tasks. Def: the desktop app's shell, task 5. Use: the same, task 9.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,7 +72,7 @@ impl TaskSet {
     }
 }
 
-/// The steps with schtasks.exe. `call` runs it with the arguments it is given.
+/// The steps. `register` registers one task, and `call` runs schtasks.exe with the arguments it is given.
 #[cfg_attr(not(windows), allow(dead_code))]
 impl TaskSet {
     /// The full name of the task `kind`.
@@ -82,22 +82,15 @@ impl TaskSet {
 
     /// Registers `specs`, in place of tasks of the same names, and then removes the earlier task. The engine's task
     /// comes after the others: so a step that fails before the end leaves one task that starts an engine at sign-in,
-    /// never none and, unless only the last removal fails, never two. The XML files are in `data` while they are read.
-    /// Err names the step that failed.
-    pub(crate) fn register(&self, specs: &[TaskSpec], data: &Path, call: Call) -> Result<(), String> {
+    /// never none. Two are left only when the last removal fails, or when the engine's registration gave no answer in
+    /// time and is done later all the same. Err names the step that failed.
+    pub(crate) fn register(&self, specs: &[TaskSpec], register: Register, call: Call) -> Result<(), String> {
         let (engine, others): (Vec<&TaskSpec>, Vec<&TaskSpec>) =
             specs.iter().partition(|spec| spec.kind == TaskKind::Engine);
         for spec in others.into_iter().chain(engine) {
-            let file = data.join(format!("task-{}.xml", spec.kind.name()));
-            let path = file.to_str().ok_or_else(|| format!("the path {} is not Unicode", file.display()))?;
-            write_atomic(&file, &utf16_file(&task_xml(spec)))
-                .map_err(|error| format!("{} could not be written: {error}", file.display()))?;
             let task = self.task(spec.kind);
-            let what = format!("the task {task} could not be registered");
-            let made = step(call, &what, &["/Create", "/TN", &task, "/XML", path, "/F"]);
-            // One that stays does no harm: it holds no secret, and the next run writes over it.
-            let _ = std::fs::remove_file(&file);
-            made?;
+            register(&task, &task_xml(spec), &task_sddl(spec.kind, &spec.user_sid))
+                .map_err(|error| format!("registering the task {task}: {error}"))?;
         }
         self.earlier.as_deref().map_or(Ok(()), |earlier| remove(call, earlier))
     }
@@ -123,6 +116,10 @@ impl TaskSet {
         step(call, &format!("the task {task} could not be started"), &["/Run", "/TN", &task]).map_err(RunError::Failed)
     }
 }
+
+/// Registers the task of this full name with this XML and this descriptor, in place of one of the same name: content,
+/// owner and list, whoever made that one (Ruling SH-E18). Err names the step that failed.
+type Register<'a> = &'a dyn Fn(&str, &str, &str) -> Result<(), String>;
 
 /// One run of schtasks.exe with these arguments. Err when it could not be started or did not end by itself.
 type Call<'a> = &'a dyn Fn(&[&str]) -> Result<Ended, String>;
@@ -164,11 +161,13 @@ pub struct TaskSpec {
 }
 
 /// The task `spec` in the XML of Task Scheduler (Microsoft's MS-TSCH, part 2.5, version 1.2, which Windows knows since
-/// Vista). The order of the elements matters inside a trigger only, where the schema has a sequence. Both tasks run in
-/// the user's own session with the highest rights, on a battery too and without the usual end after three days. The
-/// engine's is the one `scripts/engine-task.ps1` registers: 30 seconds after sign-in, priority 7, one at a time. The
-/// app's has no trigger, priority 5, which is normal (Ruling SH-R5), and allows a second instance, which shows the
-/// window of the first (Ruling SH-R4). Def: the desktop app's shell, task 5. Use: `TaskSet::register`.
+/// Vista). It names UTF-16, since it is handed over as a text of Windows. The order of the elements matters inside a
+/// trigger only, where the schema has a sequence. Both tasks run in the user's own session with the highest rights, on
+/// a battery too and without the usual end after three days. The engine's is the one `scripts/engine-task.ps1`
+/// registers: 30 seconds after sign-in, priority 7, one at a time. The app's has no trigger, priority 5, which is
+/// normal (Ruling SH-R5), and allows a second instance, which shows the window of the first (Ruling SH-R4). The
+/// descriptor is the one that the registration gets as well; for a task that is there already, Windows goes by that
+/// one. Def: the desktop app's shell, task 5. Use: `TaskSet::register`.
 pub fn task_xml(spec: &TaskSpec) -> String {
     let program = spec.program.to_string_lossy();
     // Not Path::parent, which knows no backslash on Linux and macOS.
@@ -205,12 +204,6 @@ fn xml_text(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// `text` as a file in UTF-16, little-endian, that begins with the byte order mark, as schtasks.exe reads it.
-/// Def: the desktop app's shell, task 5. Use: `TaskSet::register`.
-pub fn utf16_file(text: &str) -> Vec<u8> {
-    std::iter::once(0xFEFF).chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect()
-}
-
 /// Refuses `program` when a program without raised rights could change it, or a folder above it up to, not including,
 /// the drive's root (Ruling SH-R13): it could then put its own in place and start that with the highest rights, without
 /// a question. Err names the file or folder.
@@ -241,12 +234,22 @@ pub(crate) fn refuse_changeable(program: &Path, host: &dyn Host) -> Result<(), S
     }
 }
 
-/// What `work` gives, or, when it fails, what it gives at a second try after `wait`.
+/// What a step of Windows that gave the result code `code` (an HRESULT) reports, with the code as Windows writes it.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn second_try<T, E>(wait: Duration, work: impl Fn() -> Result<T, E>) -> Result<T, E> {
-    work().or_else(|_| {
-        std::thread::sleep(wait);
-        work()
+pub(crate) fn step_failed(step: &str, code: i32) -> String {
+    format!("{step} failed with {code:#010x}")
+}
+
+/// What `register` gives, run on a thread of its own. After `limit` it is an error that leaves open what happened,
+/// since a call to Task Scheduler cannot be taken back and may still end later.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn answer_within(
+    limit: Duration,
+    register: impl FnOnce() -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
+    within(limit, register).unwrap_or_else(|| {
+        let silent = did_not_answer("Task Scheduler", limit);
+        Err(format!("{silent}, so it is not known whether the task is registered"))
     })
 }
 
@@ -302,16 +305,13 @@ fn one_line(errors: &[u8], output: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
     use std::collections::BTreeSet;
-    use std::fs;
     use std::io::{self, Read};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
-
-    use lazymkv_core::testsupport::Scratch;
 
     use super::*;
     use crate::fakes::{kill_handle, FakeHost};
@@ -363,7 +363,6 @@ mod tests {
     fn a_folder_with_special_letters_is_written_safely() {
         let xml = task_xml(&spec(TaskKind::App, r"C:\Zoé & <Söhne>\lazymkv.exe", "--elevated"));
         assert!(xml.contains(r"<Command>C:\Zoé &amp; &lt;Söhne&gt;\lazymkv.exe</Command>"));
-        assert_eq!(utf16_file("é")[..], [0xFF, 0xFE, 0xE9, 0x00]);
     }
 
     /// Without these the app would end after three days, or when a laptop is unplugged.
@@ -444,12 +443,13 @@ mod tests {
         }
     }
 
-    /// Stands in for schtasks.exe: the tasks that are there, every call so far, and the calls that fail.
+    /// Stands in for Task Scheduler: the tasks that are there, every call so far, of its interface as of schtasks.exe,
+    /// and the calls that fail.
     #[derive(Default)]
     struct Scheduler {
         tasks: RefCell<BTreeSet<String>>,
         calls: RefCell<Vec<String>>,
-        /// A call that starts with one of these ends with code 1 and changes nothing.
+        /// A call that starts with one of these fails and changes nothing.
         refuses: Vec<&'static str>,
         /// No call gets an answer.
         silent: bool,
@@ -464,20 +464,33 @@ mod tests {
             Scheduler { refuses: refuses.to_vec(), ..self }
         }
 
-        fn call(&self, arguments: &[&str]) -> Result<Ended, String> {
-            let line = arguments.join(" ");
-            self.calls.borrow_mut().push(line.clone());
+        /// Records the call `line`. Ok says whether it is one that works.
+        fn called(&self, line: &str) -> Result<bool, String> {
+            self.calls.borrow_mut().push(line.to_string());
             if self.silent {
                 return Err("no answer".into());
             }
+            Ok(!self.refuses.iter().any(|refused| line.starts_with(refused)))
+        }
+
+        fn register(&self, task: &str, xml: &str, sddl: &str) -> Result<(), String> {
+            if !self.called(&format!("register {task}"))? {
+                return Err("RegisterTask failed with 0x80070005".into());
+            }
+            let kind = if task == BOTH[1] { TaskKind::Engine } else { TaskKind::App };
+            assert_eq!(xml, task_xml(&TaskSpec { kind, ..any() }), "{task}");
+            assert_eq!(sddl, task_sddl(kind, "S-1-5-21-1"), "{task}");
+            assert!(xml.contains(&format!("<SecurityDescriptor>{sddl}</SecurityDescriptor>")), "it has another: {xml}");
+            self.tasks.borrow_mut().insert(task.to_string());
+            Ok(())
+        }
+
+        fn call(&self, arguments: &[&str]) -> Result<Ended, String> {
+            let line = arguments.join(" ");
+            let works = self.called(&line)?;
             let mut tasks = self.tasks.borrow_mut();
-            let done = !self.refuses.iter().any(|refused| line.starts_with(refused))
+            let done = works
                 && match *arguments {
-                    ["/Create", "/TN", name, "/XML", file, "/F"] => {
-                        assert!(fs::read(file).unwrap().starts_with(&[0xFF, 0xFE, b'<', 0]), "{file}");
-                        tasks.insert(name.to_string());
-                        true
-                    }
                     ["/Query" | "/Run", "/TN", name] => tasks.contains(name),
                     ["/Delete", "/TN", name, "/F"] => tasks.remove(name),
                     _ => panic!("schtasks.exe does not know {line}"),
@@ -491,13 +504,12 @@ mod tests {
         }
     }
 
-    /// `TaskSet::release` registered with `scheduler`, and what is left in the folder for the XML files.
-    fn registered(scheduler: &Scheduler) -> (Result<(), String>, usize) {
-        let data = Scratch::new("tasks-xml");
+    /// `TaskSet::release` registered with `scheduler`.
+    fn registered(scheduler: &Scheduler) -> Result<(), String> {
         let set = TaskSet::release();
         let specs: Vec<TaskSpec> = set.kinds.iter().map(|&kind| TaskSpec { kind, ..any() }).collect();
-        let done = set.register(&specs, &data.0, &|arguments| scheduler.call(arguments));
-        (done, fs::read_dir(&data.0).unwrap().count())
+        let register = |task: &str, xml: &str, sddl: &str| scheduler.register(task, xml, sddl);
+        set.register(&specs, &register, &|arguments| scheduler.call(arguments))
     }
 
     const EARLIER: &str = "lazymkv-engine";
@@ -506,50 +518,39 @@ mod tests {
     #[test]
     fn both_tasks_are_made_and_the_earlier_one_goes_last() {
         let scheduler = Scheduler::with(&[EARLIER, "another"]);
-        assert_eq!(registered(&scheduler), (Ok(()), 0));
+        assert_eq!(registered(&scheduler), Ok(()));
         assert_eq!(scheduler.tasks(), ["another", BOTH[0], BOTH[1]]);
-        let calls = scheduler.calls.borrow();
-        assert_eq!(calls.last().unwrap(), "/Delete /TN lazymkv-engine /F");
-        assert_eq!(calls.iter().filter(|call| call.starts_with("/Delete")).count(), 1);
+        let calls = [r"register lazymkv\app", r"register lazymkv\engine", "/Delete /TN lazymkv-engine /F"];
+        assert_eq!(*scheduler.calls.borrow(), calls);
     }
 
+    /// Nothing is removed first: at every moment one task starts an engine.
     #[test]
     fn registering_again_without_an_earlier_task_is_fine() {
         let scheduler = Scheduler::with(&BOTH);
-        assert_eq!(registered(&scheduler), (Ok(()), 0));
+        assert_eq!(registered(&scheduler), Ok(()));
         assert_eq!(scheduler.tasks(), BOTH);
+        assert!(!scheduler.calls.borrow().iter().any(|call| call.contains(r"/Delete /TN lazymkv\")));
     }
 
     /// Whichever step fails, one task starts an engine at sign-in: not none, and not two.
     #[test]
     fn a_task_that_cannot_be_made_leaves_the_earlier_one_as_the_only_engine() {
         for (refused, name, left) in [
-            (r"/Create /TN lazymkv\app", BOTH[0], vec![EARLIER]),
-            (r"/Create /TN lazymkv\engine", BOTH[1], vec![EARLIER, BOTH[0]]),
+            (r"register lazymkv\app", BOTH[0], vec![EARLIER]),
+            (r"register lazymkv\engine", BOTH[1], vec![EARLIER, BOTH[0]]),
         ] {
             let scheduler = Scheduler::with(&[EARLIER]).refusing(&[refused]);
-            let (done, files) = registered(&scheduler);
-            let error = format!("the task {name} could not be registered: schtasks.exe ended with code 1: ERROR: no");
-            assert_eq!(done, Err(error));
-            assert_eq!((scheduler.tasks(), files), (left.iter().map(|task| task.to_string()).collect(), 0));
+            let error = format!("registering the task {name}: RegisterTask failed with 0x80070005");
+            assert_eq!(registered(&scheduler), Err(error));
+            assert_eq!(scheduler.tasks(), left);
         }
     }
 
     #[test]
     fn an_earlier_task_that_stays_is_an_error() {
-        let (done, _) = registered(&Scheduler::with(&[EARLIER]).refusing(&["/Delete"]));
+        let done = registered(&Scheduler::with(&[EARLIER]).refusing(&["/Delete"]));
         assert!(done.unwrap_err().starts_with("the task lazymkv-engine could not be removed: "));
-    }
-
-    #[test]
-    fn an_xml_file_that_cannot_be_written_registers_nothing() {
-        let data = Scratch::new("tasks-no-folder");
-        let scheduler = Scheduler::default();
-        let missing = data.0.join("absent");
-        let done = TaskSet::release().register(&[any()], &missing, &|arguments| scheduler.call(arguments));
-        let file = missing.join("task-app.xml");
-        assert!(done.unwrap_err().starts_with(&format!("{} could not be written: ", file.display())));
-        assert!(scheduler.calls.borrow().is_empty());
     }
 
     #[test]
@@ -567,7 +568,7 @@ mod tests {
         let scheduler = Scheduler::with(&[EARLIER, BOTH[0], BOTH[1]]).refusing(&["/Query"]);
         assert_eq!(TaskSet::release().unregister(&|arguments| scheduler.call(arguments)), Ok(()));
         assert_eq!(scheduler.tasks(), [EARLIER]);
-        assert_eq!(registered(&scheduler).0, Ok(()));
+        assert_eq!(registered(&scheduler), Ok(()));
         assert_eq!(scheduler.tasks(), BOTH);
     }
 
@@ -596,19 +597,24 @@ mod tests {
         let set = TaskSet::release();
         assert!(matches!(set.start(TaskKind::App, &|arguments| silent.call(arguments)), Err(RunError::Failed(_))));
         assert!(set.unregister(&|arguments| silent.call(arguments)).is_err());
-        assert!(registered(&silent).0.is_err());
+        assert!(registered(&silent).is_err());
     }
 
     #[test]
-    fn a_failure_gets_one_second_try() {
-        for (failures, tries, last) in [(0, 1, Ok(1)), (1, 2, Ok(2)), (2, 2, Err(2)), (3, 2, Err(2))] {
-            let tried = Cell::new(0);
-            let done = second_try(Duration::ZERO, || {
-                tried.set(tried.get() + 1);
-                if tried.get() > failures { Ok(tried.get()) } else { Err(tried.get()) }
-            });
-            assert_eq!((done, tried.get()), (last, tries), "{failures} failures");
-        }
+    fn a_failed_step_has_its_name_and_the_code_as_windows_writes_it() {
+        assert_eq!(step_failed("RegisterTask", 0x8004_131A_u32 as i32), "RegisterTask failed with 0x8004131a");
+        assert_eq!(step_failed("RegisterTask", 0x0004_131B), "RegisterTask failed with 0x0004131b");
+    }
+
+    /// The call may still end later, so the task may be there or not.
+    #[test]
+    fn a_registration_without_an_answer_is_neither_done_nor_failed() {
+        assert_eq!(answer_within(limit(), || Ok(())), Ok(()));
+        assert_eq!(answer_within(limit(), || Err("refused".into())), Err("refused".to_string()));
+        let (_held, never) = std::sync::mpsc::channel::<()>();
+        let error = answer_within(Duration::from_millis(100), move || never.recv().map_err(|error| error.to_string()));
+        let expected = "Task Scheduler did not answer within 0.1 s, so it is not known whether the task is registered";
+        assert_eq!(error, Err(expected.to_string()));
     }
 
     /// The longest wait for something that must happen.

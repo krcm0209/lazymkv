@@ -36,6 +36,7 @@ mod look;
 mod mutex;
 mod pipe;
 mod shares;
+mod task_service;
 mod tasks;
 mod token;
 mod tray;
