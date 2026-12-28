@@ -118,6 +118,14 @@ const EVERYONES: [&str; 5] = ["public", "default", "all users", "default user", 
 /// The folders at the top of a disc, folded. A path that starts with one is a path on the disc.
 const DISC_ROOTS: [&str; 4] = ["bdmv", "video_ts", "certificate", "aacs"];
 
+/// The attributes of the disc, of a title and of a stream that MakeMKV's line can carry into a report, by MakeMKV's
+/// numbers. They are the first net's three lists, written here again, since the look shares none with it (PR-R2).
+const OWN_DISC_CODES: &[u32] = &[1, 2, 28, 29, 30, 31, 32, 33, 49];
+const OWN_TITLE_CODES: &[u32] = &[2, 8, 9, 10, 11, 16, 24, 25, 26, 27, 28, 29, 30, 31, 33, 49];
+const OWN_STREAM_CODES: &[u32] = &[
+    1, 2, 3, 4, 5, 6, 7, 13, 14, 17, 18, 19, 20, 21, 22, 28, 29, 30, 31, 33, 34, 38, 39, 40, 41, 42,
+];
+
 /// The words that lazymkv and MakeMKV write themselves, folded and in order.
 pub(super) const OWN_WORDS: &[&str] = &[
     "aac", "about", "above", "absent", "ac3", "access", "action", "actions", "activated", "activation", "added",
@@ -339,17 +347,44 @@ fn found_in(text: &str, private: &Private) -> Option<Found> {
     found.into_iter().min()
 }
 
-/// Whether one of the disc's own names holds the name of a user or of this PC, which `look` excuses in it (PR-R4). A
-/// disc's label has `_` for a space. A name that `look` searches only in a path is an ordinary word, and does not
-/// count.
+/// Whether one of the disc's own names holds the name of a user or of this PC, which `look` excuses in it (PR-R4). It
+/// decides only whether the command advises the small form, so it reads more widely than `look`: it finds a whole name
+/// as `look` does, with `_` for a space as a disc's label has it, and also a `hint` of one with accents and word
+/// borders left out. A wrong yes costs a sentence. A name that `look` searches only in a path is an ordinary word, and
+/// does not count.
 pub(super) fn names_this_pc(name: &str, private: &Private) -> bool {
+    let is_of_this_pc = |phrase: &Phrase| {
+        !phrase.only_in_path && matches!(phrase.kind, Found::UserName | Found::ComputerName)
+    };
+    let text = folded(name);
     let mut found = false;
-    for text in [folded(name), folded(&name.replace('_', " "))] {
-        each_phrase(&text, private, |phrase, _, _| {
-            found |= !phrase.only_in_path && matches!(phrase.kind, Found::UserName | Found::ComputerName);
-        });
+    for text in [&text, &folded(&name.replace('_', " "))] {
+        each_phrase(text, private, |phrase, _, _| found |= is_of_this_pc(phrase));
     }
-    found
+    let run_together = run_together(&text);
+    // A short name of Windows, with its `~`, is six letters of a name and not a word of it.
+    let names = private.phrases.iter().filter(|phrase| is_of_this_pc(phrase) && !phrase.text.contains('~'));
+    found || names.flat_map(|phrase| hints(&phrase.text)).any(|hint| run_together.contains(&hint))
+}
+
+/// A folded text without its accents and without all that parts its words.
+fn run_together(text: &str) -> String {
+    text.chars().filter(|&c| c == LOST || (c.is_alphanumeric() && !is_combining_mark(c))).collect()
+}
+
+/// What of a user's or a PC's name, folded, already points to it: the whole name run together, and each of its words,
+/// all without accents. Each needs three letters or digits, or two in a script without spaces between words. A word
+/// that lazymkv or MakeMKV writes points to nothing.
+fn hints(name: &str) -> Vec<String> {
+    let plain: String = name.chars().filter(|&c| !is_combining_mark(c)).collect();
+    let words = plain.split(|c: char| !c.is_alphabetic() && c != LOST).map(str::to_string);
+    let is_enough = |hint: &String| {
+        // Composed, so that a syllable of Korean counts as one letter and not as its parts.
+        let letters: Vec<char> = hint.nfc().filter(|c| c.is_alphanumeric()).collect();
+        let least = if letters.iter().any(|&c| is_unspaced(c)) { 2 } else { 3 };
+        letters.len() >= least && OWN_WORDS.binary_search(&hint.as_str()).is_err()
+    };
+    words.chain([run_together(&plain)]).filter(is_enough).collect()
 }
 
 /// Calls `visit` for each of the phrases that stands in a folded text as whole words, with the place where it starts
@@ -956,15 +991,27 @@ fn own_names(files: &JobFiles) -> BTreeSet<String> {
     own
 }
 
-/// The values that MakeMKV's output gives of the disc, its titles and its tracks. A drive and a message are not of the
-/// disc alone, so their texts are not among them.
+/// The values that MakeMKV's output gives of the disc, its titles and its tracks, those of the attributes whose values
+/// can pass into a report. A drive and a message are not of the disc alone, so their texts are not among them.
 fn makemkv_names(text: &str) -> Vec<String> {
-    let lines = text.split(['\n', '\r']);
-    let lines = lines.filter(|line| ["CINFO:", "TINFO:", "SINFO:"].iter().any(|kind| line.starts_with(kind)));
-    let values: BTreeSet<&str> = lines
-        .filter_map(|line| line.split_once('"').and_then(|(_, value)| value.trim_end().strip_suffix('"')))
-        .collect();
+    let values: BTreeSet<&str> = text.split(['\n', '\r']).filter_map(disc_value_of).collect();
     values.into_iter().map(|value| value.replace("\\\"", "\"").replace(r"\\", r"\")).collect()
+}
+
+/// The raw value of a line about the disc, a title or a stream, when its attribute is one of those whose values pass.
+fn disc_value_of(line: &str) -> Option<&str> {
+    let (kind, rest) = line.split_once(':')?;
+    // The attribute's number follows the title's and the stream's.
+    let (before, codes) = match kind {
+        "CINFO" => (0, OWN_DISC_CODES),
+        "TINFO" => (1, OWN_TITLE_CODES),
+        "SINFO" => (2, OWN_STREAM_CODES),
+        _ => return None,
+    };
+    let (numbers, value) = rest.split_once('"')?;
+    let code = numbers.split(',').nth(before)?.parse().ok()?;
+    codes.contains(&code).then_some(())?;
+    value.trim_end().strip_suffix('"')
 }
 
 /// A text of XML with its entities read.
@@ -1049,6 +1096,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::report::lines;
 
     fn texts(of: &[&str]) -> Vec<String> {
         of.iter().map(|text| text.to_string()).collect()
@@ -1611,6 +1659,56 @@ mod tests {
             assert!(!sentences.contains(&text.to_string()), "{text}");
         }
         assert_eq!(look("Zqtyped Cut", &private), None, "a typed name is the first net's alone");
+    }
+
+    // ------------------------------------------------------------------ what is told of the disc's names
+
+    /// The advice to use the small form reads more widely than the last look, which stays as it is: a wrong yes costs a
+    /// sentence, and a name that it misses can cost the person more.
+    #[test]
+    fn a_hint_of_a_user_or_of_the_pc_in_a_name_is_told_without_accents_and_word_borders() {
+        for (user, name, told) in [
+            ("Zqjosé", "ZQJOSE_PARTY", true),
+            ("Zqjose", "Zqjosé's party", true),
+            ("Zqperson", "Zqperson2019 birthday", true),
+            ("Zqperson", "ZQPERSONBIRTHDAY", true),
+            ("Zqperson2019", "ZQPERSON_WEDDING", true),
+            ("Zqanna Zqberg", "Zqanna party", true),
+            ("Zqanna Zqberg", "The ZQBERGS", true),
+            ("Zqanna Zqberg", "ZQANNAZQBERG", true),
+            ("Zqanna Zqberg", "Zqmia party", false),
+            // A word of two letters says too little, but two letters of a script without spaces are a name.
+            ("Al Zqberg", "Alpine", false),
+            ("张伟 Zqberg", "张伟的婚礼", true),
+            ("张 Zqberg", "张力", false),
+            // A word that lazymkv writes itself does not count, whether it is the whole name or one word of it.
+            ("Video", "Home video", false),
+            ("Zqanna Video", "Home video", false),
+            ("Vidéo", "VIDEOTHEQUE", false),
+        ] {
+            let private = private_values(&job(&[]), &ThisPc { user_names: texts(&[user]), ..ThisPc::default() });
+            assert_eq!(names_this_pc(name, &private), told, "{user}, {name}");
+        }
+        let pc = ThisPc { computer_names: texts(&["ZQPC-7"]), ..ThisPc::default() };
+        assert!(names_this_pc("Backup of ZQPC 7", &private_values(&job(&[]), &pc)));
+        assert!(names_this_pc("ZQPCBACKUP", &private_values(&job(&[]), &pc)));
+    }
+
+    /// PR-R4: a value of the disc's own names is excused only where MakeMKV's line can carry it into the report. A
+    /// value of an attribute that the first net cuts must not let a private name through in another place. PR-R2 keeps
+    /// the two lists apart, so this holds them equal.
+    #[test]
+    fn a_name_of_the_disc_is_one_that_the_first_net_lets_pass() {
+        assert_eq!(OWN_DISC_CODES, lines::DISC_CODES);
+        assert_eq!(OWN_TITLE_CODES, lines::TITLE_CODES);
+        assert_eq!(OWN_STREAM_CODES, lines::STREAM_CODES);
+        let scan = "CINFO:2,0,\"Zq disc\"\nCINFO:23,0,\"Zq date\"\nTINFO:0,2,0,\"Zq title\"\n\
+                    TINFO:0,23,0,\"Zq when\"\nSINFO:0,1,2,0,\"Zq track\"\nSINFO:0,1,23,0,\"Zq then\"\n\
+                    CINFO:x,0,\"Zq odd\"\nTCOUNT:\"Zq count\"\n";
+        assert_eq!(makemkv_names(scan), ["Zq disc", "Zq title", "Zq track"]);
+        let pc = ThisPc { user_names: texts(&["Zqperson"]), ..ThisPc::default() };
+        let cut = "TINFO:0,23,0,\"Zqperson\"\n";
+        assert_eq!(look("\"Zqperson\"", &private_values(&job(&[("scan.txt", cut)]), &pc)), Some(Found::UserName));
     }
 
     // ------------------------------------------------------------------ the words

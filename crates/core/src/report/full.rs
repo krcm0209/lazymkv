@@ -235,8 +235,10 @@ pub struct Made {
     /// Each name of the disc that stands in the report (PR-R3), once and as the report has it, so a tab can stand in
     /// one. The disc's own names come first: its label, MakeMKV's names for it, its public name, what lazymkv made of
     /// these, and TheDiscDB's names for it. Then come the names of its titles and tracks, and every other text that
-    /// passes as a name. One that has only numbers and words of lazymkv or MakeMKV, such as `Surround 5.1`, names
-    /// nothing and is not here. The list can be long: the command shows as much of it as a person can read.
+    /// passes as a name. A label, a name of the disc or of TheDiscDB, and a title's name or comment are here when they
+    /// hold a letter. Another text, such as a track's `Surround 5.1`, names nothing when it has only numbers and words
+    /// of lazymkv or MakeMKV, and is not here. The list can be long: the command shows as much of it as a person can
+    /// read.
     pub disc_names: Vec<String>,
     /// Whether one of `disc_names` holds the name of a user or of this PC. It stays in the report, since it is the
     /// disc's own (PR-R4), and the command advises the small form.
@@ -467,6 +469,10 @@ fn json(bytes: &[u8]) -> Option<Value> {
 /// `Zq_t00.mkv` and `Zq - 3 chapter(s) , 1.2 GB`.
 const BESIDE_NAMES: [&str; 6] = ["chapter", "s", "kb", "mb", "gb", "mkv"];
 
+/// The ends of the paths of the other rows that give a name: TheDiscDB's name of the release, its titles' names and
+/// comments, and the disc's name as it was searched at TMDb.
+const ALSO_NAMES: [&str; 4] = ["/release/title", "/titles/*/comment", "/titles/*/item/title", "/queries/*"];
+
 /// The names of the disc that the parts of a report show as its own (PR-R3), in the order of `Made::disc_names`, each
 /// once. What cleaning cut is no name.
 fn disc_names(sections: &[Section]) -> Vec<String> {
@@ -483,22 +489,22 @@ fn disc_names(sections: &[Section]) -> Vec<String> {
     };
 
     let mut names = Names::default();
-    names.add(passed("meta.json", "/volume_label"));
+    names.add_named(passed("meta.json", "/volume_label"));
     // The disc's label (32), its name (2), its line in the tree of titles (30) and its comment (49).
-    [32, 2, 30, 49].into_iter().for_each(|code| names.add(texts("CINFO", code)));
+    [32, 2, 30, 49].into_iter().for_each(|code| names.add_named(texts("CINFO", code)));
     let nav = sections.iter().filter(|section| section.name.starts_with("nav/"));
-    names.add(nav.filter_map(|section| crate::disc::bdmt_name(&section.text)).collect());
+    names.add_named(nav.filter_map(|section| crate::disc::bdmt_name(&section.text)).collect());
     for path in ["raw", "cleaned", "tagged"] {
-        names.add(passed("state.json", &format!("/plan/evidence/name/{path}")));
+        names.add_named(passed("state.json", &format!("/plan/evidence/name/{path}")));
     }
     for (file, record) in [("thediscdb-hash.json", ""), ("thediscdb-discid.json", "/*")] {
         for path in ["/media/title", "/media/full_title", "/disc/name"] {
-            names.add(passed(file, &format!("{record}{path}")));
+            names.add_named(passed(file, &format!("{record}{path}")));
         }
     }
     // The names of the titles (2) and their comments (49).
-    [2, 49].into_iter().for_each(|code| names.add(texts("TINFO", code)));
-    names.add(passed("state.json", "/plan/evidence/labels/*/1"));
+    [2, 49].into_iter().for_each(|code| names.add_named(texts("TINFO", code)));
+    names.add_named(passed("state.json", "/plan/evidence/labels/*/1"));
 
     // From here on what MakeMKV calls a language (4), a codec (6 and 7) and a conversion (42) names nothing.
     let own = [4, 6, 7, 42].into_iter().flat_map(|code| texts("SINFO", code));
@@ -511,7 +517,8 @@ fn disc_names(sections: &[Section]) -> Vec<String> {
     for (file, value) in &values {
         let rows = table(file).map_or(&[][..], |table| table.rows);
         for (path, _) in rows.iter().filter(|(_, pass)| *pass == Pass::Disc) {
-            names.add(texts_at(value, path));
+            let found = texts_at(value, path);
+            if ALSO_NAMES.iter().any(|end| path.ends_with(end)) { names.add_named(found) } else { names.add(found) }
         }
     }
     names.list
@@ -531,15 +538,27 @@ struct Names {
 }
 
 impl Names {
-    /// Adds each text that names something and is not here yet.
+    /// Adds each text that names something and is not here yet: it has a word that is not a number or one of lazymkv's
+    /// or MakeMKV's.
     fn add(&mut self, texts: Vec<String>) {
         for text in texts {
-            let words = words(&text);
-            let names_something = words.iter().any(|word| !self.is_own(word));
-            if names_something && !text.contains(lines::CUT) && self.seen.insert(text.clone()) {
-                self.words.extend(words);
-                self.list.push(text);
+            if words(&text).iter().any(|word| !self.is_own(word)) {
+                self.list(text);
             }
+        }
+    }
+
+    /// `add` for a text that is a name by where it stands, such as a label or a title: any one that holds a letter. A
+    /// disc can be called `Will and May`.
+    fn add_named(&mut self, texts: Vec<String>) {
+        texts.into_iter().filter(|text| text.chars().any(char::is_alphabetic)).for_each(|text| self.list(text));
+    }
+
+    /// Adds a text that is not here yet and is not the mark of a cut.
+    fn list(&mut self, text: String) {
+        if text != lines::CUT && self.seen.insert(text.clone()) {
+            self.words.extend(words(&text));
+            self.list.push(text);
         }
     }
 
@@ -1421,6 +1440,7 @@ mod tests {
             "Zq\tDisc",
             "Zq comment",
             "Zqperson and Zqmia, birthday",
+            "A1",
             "Zq menu",
             "Zq talks",
             "Zqperson and Zqmia, birthday - 3 chapter(s) , 1.2 GB (Zqpart)",
@@ -1444,7 +1464,8 @@ mod tests {
             ("Zqperson and Zqmia, birthday", true),
             ("ZQPERSON_BIRTHDAY", true),
             ("On zqpc-7", true),
-            ("Zqpersonal birthday", false),
+            // The name is read without word borders, so this is a yes too.
+            ("Zqpersonal birthday", true),
             ("Zqmia, birthday", false),
         ] {
             let pc = ThisPc { computer_names: vec!["ZQPC-7".to_string()], ..pc("Zqperson") };
@@ -1454,7 +1475,41 @@ mod tests {
             assert_eq!(made.names_this_pc, told, "{name}");
         }
         let plain = made(&job(&[("scan.txt", &title("The Main Movie"))]), &pc("Movie"));
-        assert_eq!((plain.disc_names, plain.names_this_pc), (vec!["BDROM".to_string()], false));
+        let names = ["BDROM", "The Main Movie"].map(str::to_string).to_vec();
+        assert_eq!((plain.disc_names, plain.names_this_pc), (names, false));
+    }
+
+    /// A person chooses the form by these names, so a label or a title made of lazymkv's own words is one of them too.
+    #[test]
+    fn a_label_or_a_title_of_lazymkv_s_own_words_is_a_name_of_the_disc() {
+        let scan = "CINFO:2,0,\"Will and May\"\nCINFO:32,0,\"WILL_AND_MAY\"\nCINFO:49,0,\"The disc\"\n\
+                    TINFO:0,2,0,\"Main movie\"\nTINFO:0,49,0,\"Part two\"\nTINFO:1,2,0,\"2019\"\n\
+                    SINFO:0,1,2,0,\"Surround 5.1\"\n";
+        let meta = r#"{ "volume_label": "MAY" }"#;
+        let record = r#"[{ "release": { "title": "The Edition" }, "disc": { "name": "Disc 1" },
+            "titles": [{ "comment": "All episodes", "item": { "title": "Home" },
+                "chapters": [{ "title": "Chapter 1" }], "tracks": [{ "name": "Video" }] }] }]"#;
+        let search = r#"{ "queries": ["WILL AND"] }"#;
+        let files = job(&[
+            ("meta.json", meta),
+            ("scan.txt", scan),
+            ("thediscdb-discid.json", record),
+            ("tmdb-search.json", search),
+        ]);
+        let made = made(&files, &pc("Zqperson"));
+        assert_eq!(made.left_out, Vec::<String>::new());
+        let names = [
+            "MAY", "WILL_AND_MAY", "Will and May", "The disc", "Disc 1", "Main movie", "Part two", "The Edition",
+            "All episodes", "Chapter 1", "Home", "WILL AND",
+        ];
+        assert_eq!(made.disc_names, names);
+    }
+
+    /// `[cut]` alone is no name; a name that holds it beside other words is one.
+    #[test]
+    fn a_name_with_the_mark_of_a_cut_inside_it_is_a_name_of_the_disc() {
+        let scan = "CINFO:2,0,\"Zq [cut] Film\"\nCINFO:32,0,\"[cut]\"\nTINFO:0,2,0,\"Zq [cut]\"\n";
+        assert_eq!(made(&job(&[("scan.txt", scan)]), &pc("Zqperson")).disc_names, ["Zq [cut] Film", "Zq [cut]"]);
     }
 
     #[test]

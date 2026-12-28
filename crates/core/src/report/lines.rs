@@ -58,9 +58,9 @@ const BRACKETS: [(char, char); 4] = [('(', ')'), ('[', ']'), ('{', '}'), ('<', '
 /// The attributes of the disc, of a title and of a stream whose values may pass, by MakeMKV's numbers for them (PR-R1):
 /// those that the recorded scans have. All that lazymkv reads (`disc::disc`, `robot::scan_json`) are among them. 23, a
 /// date and a time, is not.
-const DISC_CODES: &[u32] = &[1, 2, 28, 29, 30, 31, 32, 33, 49];
-const TITLE_CODES: &[u32] = &[2, 8, 9, 10, 11, 16, 24, 25, 26, 27, 28, 29, 30, 31, 33, 49];
-const STREAM_CODES: &[u32] = &[
+pub(super) const DISC_CODES: &[u32] = &[1, 2, 28, 29, 30, 31, 32, 33, 49];
+pub(super) const TITLE_CODES: &[u32] = &[2, 8, 9, 10, 11, 16, 24, 25, 26, 27, 28, 29, 30, 31, 33, 49];
+pub(super) const STREAM_CODES: &[u32] = &[
     1, 2, 3, 4, 5, 6, 7, 13, 14, 17, 18, 19, 20, 21, 22, 28, 29, 30, 31, 33, 34, 38, 39, 40, 41, 42,
 ];
 
