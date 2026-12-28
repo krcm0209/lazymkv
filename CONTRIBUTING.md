@@ -101,20 +101,22 @@ command. The launcher works on Windows only; on other systems only the tests' st
 
 The **Release** workflow (`.github/workflows/release.yml`) builds the zip a user installs: the six programs, a minimal
 FFmpeg built from source, mkvmerge, agent mode's menu runtime, and the licences. It runs on pull requests that touch the
-code or the packaging and can be started by hand, and uploads the artifact `lazymkv-release-dry-run`. The files of the
-zip are listed in `packaging/release/tree.ps1`, and a file more or less fails the build, so add a new one there. Two
-other scripts have lists of their own. A new program, tool or file of the menu runtime also goes into the lists of
-`scripts/engine-task.ps1` (`$required` for a program, `$treeFiles` for each). A new licence file also goes into the
-list in `packaging/release/assemble.ps1` that the package's `licenses` folder is compared with.
+code or the packaging and can be started by hand, and uploads two artifacts: `lazymkv-release-dry-run`, and
+`lazymkv-release-library-sources`, the sources of the libraries inside `mkvmerge.exe`, a few hundred megabytes. The
+files of the zip are listed in `packaging/release/tree.ps1`, and a file more or less fails the build, so add a new one
+there. Two other scripts have lists of their own. A new program, tool or file of the menu runtime also goes into the
+lists of `scripts/engine-task.ps1` (`$required` for a program, `$treeFiles` for each). A new licence file also goes into
+the list in `packaging/release/assemble.ps1` that the package's `licenses` folder is compared with.
 
 It creates a draft release only for a pushed `v<version>` tag. `packaging/release/gate.sh publish` refuses
 
 - while the workspace version is `0.0.0`;
 - while one of the three parts below was not checked on a real Windows machine;
 - while the sources of the libraries inside `mkvmerge.exe` are not listed (`library_sources` in `packaging/tools.json`).
-  A list alone is not enough: `assemble.ps1` fails on one until it attaches what is listed.
+  They are listed, and `packaging/release/assemble.ps1` attaches what is listed
+  ([notes](docs/phase2/mkvmerge-library-sources.md)).
 
-Today all three hold, so no release can be published yet.
+Today the first two hold, so no release can be published yet.
 
 ### Scripts you can ignore
 
@@ -162,8 +164,9 @@ Every pull request runs `.github/workflows/ci.yml`:
 | `models` | Fetches the two OCR model files once and caches them for the other jobs. |
 
 A pull request that touches `crates/`, `packaging/`, the manifests or the toolchain pin also runs the Release dry run,
-which builds FFmpeg and the menu runtime twice each and requires the two builds to be identical, assembles the zip, and
-starts the launcher and the engine from it on a Windows runner.
+which builds FFmpeg and the menu runtime twice each and requires the two builds to be identical, fetches the sources of
+the libraries inside `mkvmerge.exe` and holds their list to the program, assembles the zip, and starts the launcher and
+the engine from it on a Windows runner.
 
 Three things that catch people out:
 
@@ -201,8 +204,8 @@ Elsewhere in the tree:
 
 - `corpus/` holds recorded test inputs ([below](#test-data-and-what-never-goes-in-this-repository)).
 - `packaging/` holds the release build: `tools.json` (the pins), `ffmpeg/` (the FFmpeg build), `menu-runtime/` (the menu
-  driver's source and build), `menu-launch/` (the launcher's build) and `release/` (the zip's assembly, its gate and its
-  smoke test).
+  driver's source and build), `menu-launch/` (the launcher's build), `mkvmerge/` (the sources and licence texts of the
+  libraries inside `mkvmerge.exe`) and `release/` (the zip's assembly, its gate and its smoke test).
 - `docs/` holds the design, the plans and the notes of each pull request, and `docs/images/` the README's
   illustrations. Those are hand-written SVG files with light and dark colours in one file; edit them as text and look
   at them in a browser.
@@ -235,9 +238,10 @@ to work on a rule, keep those recordings out of the repository too.
 
 `packaging/tools.json` has four kinds of pin:
 
-1. **What comes from others,** by URL and SHA-256: the MKVToolNix release, the sources of FFmpeg, zlib, libbluray and
-   FreeType, each with its version too, and the two OCR models, which have none. The build machine's packages are pinned
-   by version.
+1. **What comes from others,** by URL and SHA-256: the MKVToolNix release and its source, the source of each library
+   inside `mkvmerge.exe`, the sources of FFmpeg, zlib, libbluray and FreeType, each with its version too, and the two
+   OCR models, which have none. The build recipes of `mkvmerge.exe`'s author are pinned by commit and by the SHA-256 of
+   git's archive of it. The build machine's packages are pinned by version.
 2. **The built FFmpeg,** by the SHA-256 of its two programs. `packaging/ffmpeg/build.sh` builds it from source in
    `.github/workflows/ffmpeg.yml`, twice, and the two results must be byte-identical and match the manifest.
 3. **The built menu runtime,** in the same way: the driver and its two Java archives, built by
@@ -256,6 +260,12 @@ programs.
 So a change to the launcher's code, or to anything the menu driver is built from, asks for that check again, on a
 Windows machine with a disc's menu files. The two `inputs-digest.sh` scripts in `packaging/menu-launch/` and
 `packaging/menu-runtime/` say exactly which files those are. Say so in the pull request.
+
+**A new MKVToolNix version** changes more than its pins in `packaging/tools.json`: `ci.yml` names the version too, and
+the list of the libraries inside `mkvmerge.exe`, with its recipes, marks, licences and texts, must follow the new
+program. The job of `.github/workflows/mkvmerge-libraries.yml` fails and says what differs;
+[The next change of the MKVToolNix pin](docs/phase2/mkvmerge-library-sources.md#the-next-change-of-the-mkvtoolnix-pin)
+has the steps.
 
 lazymkv never downloads a tool, a model or any other program while it runs. Keep it that way.
 

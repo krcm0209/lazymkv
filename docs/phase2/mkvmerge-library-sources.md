@@ -1,0 +1,325 @@
+# The sources of the libraries inside `mkvmerge.exe`
+
+These are the notes of the work that attaches the sources and the licence texts of the libraries inside `mkvmerge.exe`
+to every lazymkv release. The plan is
+[`2026-12-28-mkvmerge-library-sources.md`](../superpowers/plans/2026-12-28-mkvmerge-library-sources.md) ("the plan").
+The owner decided on 2026-12-27 that the sources are attached
+([step 4's plan](../superpowers/plans/2026-12-27-menu-runtime-step-4.md), "The two licence questions"). The notes are
+written for the owner, for whoever reads the first run in CI and for whoever changes the MKVToolNix pin next.
+
+**This is a reading of licences and programs by a program. It is not legal advice.**
+
+Some words, as they are used here:
+
+- **`mkvmerge.exe`**: the program of MKVToolNix that lazymkv ships unchanged, out of the official 64-bit Windows
+  archive of MKVToolNix 104.0. Its author built it with the libraries inside it ("statically linked").
+- **The recipes**: the author's copy of the MXE build recipes. A recipe names a library's version, the SHA-256 of its
+  archive and what else it needs.
+- **The manifest**: the block `mkvtoolnix` of [`packaging/tools.json`](../../packaging/tools.json).
+- **A mark**: a text that `mkvmerge.exe` must hold when a library is in it.
+- **The libraries' archive**: `mkvmerge-104.0-library-sources.tar`, their sources.
+- **The texts' file**: `mkvmerge-libraries.txt`, their licence texts. A **block** is its part for one library.
+- **A ruling**: a decision with its reason and its cost if it is wrong. The plan's are LS-R1 to LS-R9; those made while
+  building are LS-E1 to LS-E7.
+
+**The result.** The list is filled, a script checks it and writes the two files, the release workflow calls it, and the
+assembly attaches them. **Nothing of it has run in CI.** No package with the two files exists yet, and there is no tag
+and no release. See "What was not proven" and "The first run in CI".
+
+## What was built
+
+| Part | Where | What it is |
+|---|---|---|
+| The list | `packaging/tools.json` | `recipes`, 15 entries of `library_sources`, 11 of `not_inside`, 11 of `own_libraries` (8 with a `folder`) |
+| The script | `packaging/mkvmerge/libraries.sh` | `list`, `fetch`, `check` and `bundle` |
+| Its self-test | `packaging/mkvmerge/selftest.sh`, `fixtures/` | 164 cases over made-up files, without a network |
+| Its workflow | `.github/workflows/mkvmerge-libraries.yml` | Self-test, fetch, check, write the two files, upload them |
+| The release workflow | `.github/workflows/release.yml` | Calls it, uploads two artifacts; the publish job checks the draft |
+| The assembly | `packaging/release/assemble.ps1` | A parameter `-MkvmergeLibraries`; attaches the two files |
+| The tree's list | `packaging/release/tree.ps1` | 32 files, and `Get-LibrarySourcesText` |
+| The gate | `packaging/release/gate.sh` | A comment only |
+| The tests | `crates/fake-tools/tests/scripts.rs` | The list, the assembly, the tree and both workflows |
+
+No Rust program changed and no crate was added. The three inputs' digests (FFmpeg, the menu runtime, the launcher) are
+the ones in [step 4's notes](../menu-agent/runtime-step-4-release.md), so this work asks for no proof on the Windows
+machine.
+
+**What a release gets now.** Twelve files: the zip, six source archives (MKVToolNix, FFmpeg, zlib, libbluray, FreeType
+and the libraries' archive), FFmpeg's build settings, the two ocrs models with their credit, and `SHA256SUMS` over the
+other eleven. The zip has 32 files, 19 of them in `licenses\`; the new one is `mkvmerge-libraries.txt`. The list in
+`licenses\SOURCES.txt` has six lines.
+
+- **The libraries' archive** holds one folder, `mkvmerge-104.0-library-sources`: the 15 archives as their publishers
+  made them, the recipes as `mxe-122c9fd6c.tar`, `SOURCES.txt` and `README.txt`. It is not compressed again. By the
+  files' sizes it is about 360 MB.
+- **The texts' file** holds a first paragraph and 26 blocks: the 15 libraries of `library_sources` and the 11 of
+  `own_libraries`, which are inside MKVToolNix's own source. A block gives the library's name, its licence, where its
+  source is and its texts, byte for byte.
+
+The first paragraph of the texts' file says:
+
+```text
+These are the licence texts of the libraries inside mkvmerge.exe 104.0, the official 64-bit Windows program of
+MKVToolNix, which lazymkv ships unchanged. The sources of those libraries are in
+mkvmerge-104.0-library-sources.tar, a file of the same release; those of the libraries in MKVToolNix's own source are
+in mkvtoolnix-104.0.tar.xz, another file of it. The program also holds parts of GCC's runtime libraries, whose notice
+is gcc-runtime-copyright.txt. The holders of the copyright in the libraries under the GPL and the LGPL are named in
+their sources.
+```
+
+`README.txt` in the libraries' archive says:
+
+```text
+These are the sources of the libraries inside mkvmerge.exe 104.0, the official 64-bit Windows program of MKVToolNix,
+which lazymkv ships unchanged. Each archive is the one that the author's build recipes name, unchanged. SOURCES.txt
+lists them with their SHA-256 values.
+The recipes and their patches are in mxe-122c9fd6c.tar: https://codeberg.org/mbunkus/mxe, branch master-20261101-a6738d9d9-qt-12-0, commit 122c9fd6c09ed837d9b307d74ca9ed4e0d8ca490.
+MKVToolNix's own source is a file of its own in the same release: mkvtoolnix-104.0.tar.xz.
+```
+
+## What was found (2026-12-28)
+
+The plan's "What was found" has the table of the 15 libraries with their versions, sizes and marks. The program looked
+at is the `mkvmerge.exe` of an earlier dry-run package, SHA-256
+`e95ad4c93fc8a070ba7e0f2da070c65b2dd98f9660569f3edea717416fb34c4e`.
+
+- **The program names its recipes.** It holds the folder `/opt/mxe/usr-master-20261101-a6738d9d9-qt-12-0/` 64 times,
+  and no other folder of that kind. The recipes' `build.sh` names that folder after the branch.
+- **Which commit built it is an inference.** The pinned commit, `122c9fd6c`, is the last one of that branch, from
+  2026-11-07; the program is from 2026-11-22. The branch's name is what the program holds, not the commit.
+- **libdvdcss is in the program**, the library that undoes the copy protection of DVDs. Step 4's plan had read this in
+  the recipe only; now texts of libdvdcss's own were found in the program.
+- **OpenSSL 4.1.0 is in the program.** The recipe for Qt's core asks for it. Step 4's plan missed it.
+- **zstd is in the program and cmark is not.**
+- **Every version the program tells is the recipes' version.** Six libraries tell none (Boost, Ogg, GMP, gettext,
+  libiconv and libdvdcss); for them the branch's name counts.
+
+## The owner's answers (2026-12-28)
+
+The owner answered the plan's five questions with "Approve as recommended". The plan writes each out. In short:
+
+1. **libdvdcss.** The official program stays, this work is built, and a lawyer answers before the tag of release 0.1.
+2. **OpenSSL beside the GPL 2.** The owner sends the note at the end of the plan to MKVToolNix's author. Release 0.1
+   does not wait for the answer.
+3. **When to build.** After pull request krcm0209/lazymkv#100 was merged.
+4. **Downloads on the development machine.** Yes.
+5. **How to build.** Task by task, each with a review of its own.
+
+## The plan's rulings (LS-R1 to LS-R9), as built
+
+None of them is the owner's beyond the five answers above. The plan gives each with its cost.
+
+- **LS-R1 (the list).** As planned. `library_sources` stays a list with more in each entry; `recipes`, `not_inside` and
+  `own_libraries` stand beside it. The gate judges it as before.
+- **LS-R2 (three checks).** The list must agree with the recipes, with the program and with itself. As planned, but how
+  the recipes are read changed: LS-E1. `ogg` has no mark; its entry says why.
+- **LS-R3 (one file).** As planned.
+- **LS-R4 (all recipes).** As planned: the whole tree of the commit, 1,329 files, 13,834,240 bytes, pinned by the
+  SHA-256 of what `git archive` makes of it.
+- **LS-R5 (the compiler's parts).** As planned: mingw-w64's source is attached; for GCC's runtime libraries there is the
+  notice and no source.
+- **LS-R6 (one file of texts).** As planned, with one library more and other texts: LS-E2 and LS-E3.
+- **LS-R7 (the assembly's half of the lock).** As planned, and stricter: LS-E7.
+- **LS-R8 (two artifacts).** As planned: `lazymkv-release-dry-run` holds eleven files and
+  `lazymkv-release-library-sources` the libraries' archive alone, both for 14 days. The publish job does more than
+  planned: LS-E6.
+- **LS-R9 (the cache).** As planned, except the key: LS-E5.
+
+## Rulings made while building (LS-E1 to LS-E7)
+
+- **LS-E1 (how a recipe's needs are read).** Every line that assigns to `$(PKG)_DEPS`, or in `build.sh` to
+  `MKVTOOLNIX_DEPENDENCIES`, is read by itself, indented or not. Only make's balanced `$(...)` groups are taken out,
+  with what is glued to them; `cc`, the compiler, and `$(PKG)_DEPS_$(BUILD)`, the build machine's own needs, are passed
+  over as planned. A form the script does not know, or a `$(` that is not closed, is a difference. Why: the plan left
+  out everything after the first `$(if` and read only lines that begin with the variable, and both rules could hide a
+  library that nobody listed. Cost: a harmless new form in a recipe stops a release once, until somebody looks.
+
+  **What is still not read, without a word:** `${PKG}_DEPS` written with braces; a literal `<name>_DEPS`; assignments in
+  other files of the recipes; whatever stands inside a `$(...)` group; and a line that begins with `override` or
+  `export` whose name goes on with a `-` or a `.`. None of the fifteen recipes uses the first two, as read on
+  2026-12-28.
+- **LS-E2 (26 blocks, not 25).** `own_libraries` has eleven entries. The eleventh, `wavpack`, is a block for
+  `src/common/wavpack.cpp` with the GPL 2. Why: the file says that it is based on a software from David Bryant, and the
+  block names him (see "Open with the owner"). Cost: none known.
+- **LS-E3 (texts added after the archives were read).** Why: each names a holder or carries a notice that the licence
+  file does not. Cost: a longer texts' file.
+
+  | Block | Added | What it says that was missing |
+  |---|---|---|
+  | `vorbis` | `lib/lpc.c` | A second notice, of Degener and Bormann, which is to be kept |
+  | `mingw-w64` | `mingw-w64-libraries/winpthreads/src/spinlock.c` | Intel's copyright and notice |
+  | `nlohmann-json` | the headers `to_chars.hpp` and `serializer.hpp` | Florian Loitsch and Björn Hoehrmann; the MIT text names Niels Lohmann only |
+  | `avilib` | `README.avilib` | Its holder |
+  | `librmff` | `lib/librmff/README` | Its author |
+  | `base64` | `COPYING` | The licence line was corrected from MIT to `MIT AND GPL-2.0-or-later`: the decoding half is under the GPL |
+
+  zstd's `lib/common/threading.c`, with a copyright line of Tino Reichardt, was left out. It belongs to the part that
+  compresses, of which a review found no trace in the program, and it is under the licence in zstd's `LICENSE`.
+- **LS-E4 (holders under the GPL and the LGPL).** They are named in the attached sources, and the texts' file says so.
+  No holder lines are gathered by hand. Cost if a licence asks for them beside the program: a list to be written.
+- **LS-E5 (the cache key).** It takes the list and also the SHA-256 of MKVToolNix's portable archive and of its source,
+  which are cached too. Why: a change of those two alone would have left the key as it was. Cost: none.
+- **LS-E6 (the publish job and the draft).** It makes no draft when a release or a draft of the tag is there already,
+  and after `gh release create` it compares the draft's file names with the folder's. It deletes nothing: an incomplete
+  draft is deleted by hand. Why: an upload that breaks off can leave a draft that lacks files, and with two drafts of a
+  tag the wrong one could be read. Cost: after a broken upload the owner deletes the draft before the job runs again.
+- **LS-E7 (the assembly looks first).** The libraries' folder is refused, and the archive is unpacked and held to the
+  manifest, before anything is downloaded. `README.txt` must be in the archive, and an empty texts' file is refused.
+  Why: a wrong archive then fails in seconds. Cost: none.
+
+## MKVToolNix's own source: files that name others
+
+The first comments of the files under `src/common`, `src/input`, `src/output`, `src/merge` and `src/mpegparser` were
+read, and those folders were searched for other names. These are what was found and what was done with it.
+
+| File | What it says | Block |
+|---|---|---|
+| `common/base64.cpp` | MIT (Bob Trower) and, for the decoder, the GPL 2 or later | `base64` |
+| `mpegparser/*`, six files | John Cannon, GPL 2 or later | `mpegparser` |
+| `common/wavpack.h`, `common/wavpack.cpp` | "Based on a software from David Bryant" | `wavpack` |
+| `common/bswap.h`, `common/checksums/crc.cpp`, `common/ac3.cpp`, `common/truehd.cpp` | Taken from FFmpeg; under MKVToolNix's GPL 2 | none |
+| `input/r_dv.cpp` | "Probe code from ffmpeg's libavformat" | none, like the other parts from FFmpeg |
+| `input/r_qtmp4.cpp`, `input/r_vobsub.cpp` | Parts from MPlayer, GPL | none |
+| `common/checksums/md5.cpp` | A public-domain source | none |
+| `input/teletext_to_srt_packet_converter.cpp` | Colour handling from CCExtractor's `telxcc.c` | none |
+| `common/bit_reader.h`, `common/ogmstreams.h`, `common/ape.*`, `common/kate.*`, `common/math.h` | A contributor, a format's description, adapted code of MKVToolNix, a Stack Overflow link | none |
+
+Other files name their writers under MKVToolNix's usual header; they are contributors to MKVToolNix.
+
+## Every fixed sentence, and where it is written
+
+The sentences of `libraries.sh check` are in the next section, with what to do about each.
+
+| Program | It prints | When |
+|---|---|---|
+| `libraries.sh` | `usage: bash packaging/mkvmerge/libraries.sh list \| fetch <downloads> \| check <downloads> <mkvmerge.exe> \| bundle <downloads> <out>` | a wrong call; exit 2 |
+| | `libraries: <what is wrong> in <manifest>`, such as `libraries: two entries are named <name> in <manifest>` | a broken manifest; exit 2 |
+| | `libraries: <file> is not a file`, `libraries: <tool> is not on PATH` and other `libraries: ...` sentences | a missing file or tool, or a tool that failed; exit 2 |
+| | `<file>: could not be fetched from <url>` | `fetch`; exit 1 |
+| | `<file>: what <url> serves has SHA-256 <got>, the manifest <want>` | `fetch`; exit 1 |
+| | `<tar>: git could not fetch <commit> from <url>`, `<tar>: git could not make the archive of <commit>` | `fetch`, the recipes; exit 1 |
+| | `<tar>: what git archive makes of <commit> has SHA-256 <got>, the manifest <want>` | `fetch`, the recipes; exit 1 |
+| | `<file>: has SHA-256 <got>, the manifest <want>` | `check` and `bundle`, before a download is used; exit 1 |
+| | `<name>: <file> holds no text <path>` | `bundle`: a text is not there or is empty; exit 1 |
+| | `<name>: <path> is not UTF-8` | `bundle`; exit 1 |
+| | `mkvtoolnix-<version> holds lib/<folder>, which own_libraries does not name` | `bundle`; exit 1 |
+| | `own_libraries names lib/<folder>, which mkvtoolnix-<version> does not hold` | `bundle`; exit 1 |
+| | `libraries: <out> is not an empty folder` | `bundle`; exit 2 |
+| `gate.sh publish` | `refused: the sources of the libraries inside mkvmerge.exe are not listed` | unchanged: the list is null or empty |
+| `assemble.ps1` | `mkvtoolnix.library_sources lists nothing, and a release attaches the sources of the libraries inside mkvmerge.exe` | first of all, dry runs too |
+| | `<folder> holds no <file>` | one of the two files is missing |
+| | `<folder> holds '<names>', not the two files mkvmerge-<version>-library-sources.tar and mkvmerge-libraries.txt alone, neither of them a link` | a file more, or a link |
+| | `<file> is empty` | the texts' file |
+| | `7z could not unpack <archive> (exit <n>)` | |
+| | `the archive of the library sources lacks <name>` | its folder, `SOURCES.txt`, `README.txt` or a listed file |
+| | `the archive of the library sources holds <name>, which the list does not name` | |
+| | `the archive of the library sources holds another list than packaging/tools.json` | its `SOURCES.txt` differs |
+| | `<file> in it has SHA-256 <got>, not the manifest's <want>` | |
+| | `the libraries' archive: SOURCES.txt as the manifest lists, <n> files as it pins them` | all of the above holds |
+| `release.yml`, publish | `a release or a draft of <tag> is there already. An incomplete draft must be deleted by hand first; this job deletes nothing.` | before the draft is made |
+| | `the draft's files could not be read; gh release create ended with status <n>. A draft, if there is one, must be deleted by hand; this job deletes nothing.` | |
+| | `the draft's files are not the folder's. Not in the draft: <names>. Only in the draft: <names>. Delete the draft by hand; this job deletes nothing.` | |
+| | `gh release create ended with status <n>. If it left a draft, delete the draft by hand; this job deletes nothing.` | |
+
+The four of the publish job begin with `::error::`, which makes them annotations on GitHub. The assembly's two older
+sentences now count one file more: `not the nineteen files` and `not the eleven assets`.
+
+## The next change of the MKVToolNix pin
+
+For 104.0 the list and the program agree. At the next version they will not, the job fails and no package is made.
+
+**The steps.**
+
+1. In `packaging/tools.json`, change `mkvtoolnix.version`, `portable` and `source`. In `.github/workflows/ci.yml`,
+   change `MKVTOOLNIX_VERSION` (macOS), `MKVTOOLNIX_URL` and `MKVTOOLNIX_SHA256` (Windows).
+2. Find the recipes' branch: the new `mkvmerge.exe` names it, as `usr-master-...`. Pin `mkvtoolnix.recipes`: the branch,
+   the commit (the branch's last one, unless the author says otherwise) and the SHA-256. When that hash is wrong,
+   `fetch` prints the one that `git archive` makes.
+3. Run the two commands until the second one agrees, and change the list by the table below. It fetches about 400 MB.
+
+   ```bash
+   bash packaging/mkvmerge/libraries.sh fetch <downloads>
+   bash packaging/mkvmerge/libraries.sh check <downloads> <mkvmerge.exe>
+   ```
+
+4. A new mark must not stand in MKVToolNix's own `src/` or `lib/`, or in another library, or it proves nothing.
+5. Write the two files with `bash packaging/mkvmerge/libraries.sh bundle <downloads> <out>`. The script sees a text that
+   is gone and a new folder under `lib/`. It does not see the rest: read each block whose library changed, confirm its
+   `Licence:` line, look for new notices in the library's sources, and read the first comments of MKVToolNix's `src/`
+   for new names. `avilib`'s folder has the version in its name.
+6. When the number of libraries changes, change `the_manifest_lists_each_library_once` in `scripts.rs`, which holds 15.
+   The same test holds the `zlib` entry equal to the zlib that FFmpeg is built from. If the recipes move to another
+   zlib, one of the two must change.
+7. Change the version in parts 11.1 and 11.4 of the phase 2 design, and in the notes that name the new files.
+
+**What differs, and what to do.**
+
+| What the job says | What to do |
+|---|---|
+| `mkvmerge.exe names the recipe folders <found>, not usr-<branch>` | pin that branch and its commit |
+| `<name>: the recipe says <version> <sha256>, the manifest <version> <sha256>` | take the recipe's |
+| `mkvmerge.exe does not hold <name>'s mark "<mark>"` | look in the program: another version, or not in it any more |
+| `<name> needs <other>, which is neither in library_sources nor in not_inside` (`<name>` is `mkvmerge` for `build.sh`) | look in the program, then list it on one side |
+| `mkvmerge.exe holds "<mark>", and <name> is in not_inside` | it is in the program now: list it in `library_sources` |
+| `<name> stands for <other>, which library_sources does not list` | list it, or change `instead` |
+| `<name>: the recipes hold no <recipe>` | find the recipe's new place |
+| `<name>: <recipe> has no $(PKG)_VERSION line` (or `CHECKSUM`, or `DEPS`) | read the recipe; the script may need the new form |
+| `<name>: <recipe> has a line on its needs that is not read: <line>` | read the line, then teach the script or list what it names |
+| `<name>: <recipe> has a $( that is not closed: <line>` | the same |
+| `mkvmerge: the recipes hold no build.sh`, `mkvmerge: build.sh has no MKVTOOLNIX_DEPENDENCIES line` | find where the author names the program's needs now |
+| `mkvtoolnix-<version> holds lib/<folder>, which own_libraries does not name` | list it, with its texts |
+| The program names no branch, or `git` cannot fetch the commit | ask MKVToolNix's author; the owner sends it. No release with the new version until then |
+
+`check` also ends with `mkvmerge.exe and the recipes agree with the list: <n> libraries` when nothing differs.
+
+## What was not proven
+
+- **Nothing has run in CI.** No PowerShell, no Rust test, no GNU tar and no Ubuntu awk or bash has run any of it. So the
+  new tests, the assembly's checks, `7z` on the libraries' archive, `lazymkvctl licenses` with the large texts' file,
+  the cache and the two artifacts are untried.
+- **What did run,** on the development machine on 2026-12-28, with macOS's bash 3.2 and BSD tools: the self-test (164
+  passed); `check` over the real program and the whole list (15 libraries agree); and `bundle` without Boost, Qt and
+  OpenSSL (23 blocks).
+- **The texts and licences of Boost, OpenSSL and Qt are not held to their archives,** which were not downloaded: one
+  path of Boost, one of OpenSSL and 23 of Qt. The names of Qt's files come from a listing of its repository. A wrong
+  path fails `bundle`; a wrong licence line does not.
+- **A mark proves that some code of a library is there,** not which parts. `ogg` has none.
+- **Not every file of every library was read** for notices. One in a file that nobody opened would be missing.
+- **Two licence lines are simpler than the sources.** Two files of libdvdread allow the GPL "version 2 or version 3"
+  and no later one, and its block says `GPL-2.0-or-later`. vorbis's block says `BSD-3-Clause` and holds the other notice
+  of `lib/lpc.c` too.
+- **GCC's notice is the menu driver's.** `gcc-runtime-copyright.txt` is taken from the compiler that built
+  `menu-drive.exe`, not from the one that built `mkvmerge.exe`.
+- **No test runs the assembly's refusals** of a wrong libraries' archive; the tests hold them as text.
+- **The publish job has never run,** since no tag exists. Its second download, its look for an earlier draft and its
+  comparison of the names first run at the first tag. It looks at the 100 newest releases.
+- **The libraries' archive is not the same from run to run.** The files in it are pinned; the archive holds their times
+  and the name of the account that made it, which is the runner's in CI.
+
+## The first run in CI: not run yet
+
+**Nothing here has been measured.** Whoever reads the first run fills it in. The plan's "Size and time" has the
+estimates.
+
+| What | Measured |
+|---|---|
+| Commit, and the links of the CI and Release runs | to be filled in |
+| The check's line in the job `mkvmerge libraries` (expected: 15 libraries) | to be filled in |
+| Time of that job; of the package job; of the whole Release run | to be filled in |
+| Size of `mkvmerge-104.0-library-sources.tar`; of `mkvmerge-libraries.txt` | to be filled in |
+| Size of each of the two artifacts | to be filled in |
+| Tests passed on Windows, Ubuntu and macOS | to be filled in |
+| The smoke run's last line | to be filled in |
+| The package looked at file by file (the plan's Task 6, Step 3) | to be filled in |
+
+## Open with the owner
+
+- **libdvdcss** (answer 1): a lawyer's answer before the tag of release 0.1. Some countries have laws on passing on
+  tools that undo copy protection (general knowledge, not read for this work).
+- **OpenSSL beside the GPL 2** (answer 2): the two licences may not go together in one program. The note to
+  MKVToolNix's author is the owner's to send, and the question goes to the lawyer too.
+- **WavPack.** `src/common/wavpack.h` and `wavpack.cpp` say that they are "based on a software from David Bryant".
+  Whether code of WavPack's, which is under a BSD licence, was copied is not known. No BSD text of WavPack is in any
+  file. This is a question for MKVToolNix's author. The draft of the note in the plan does not ask it.
+- **The commit of the recipes** is an inference, and the draft note asks about it.
+- The rulings LS-R1 to LS-R9 and LS-E1 to LS-E7, beyond the five answers.

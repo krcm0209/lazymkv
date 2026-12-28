@@ -199,7 +199,10 @@ The next four came from the last review of the whole step.
 - **MR4-E6 (a list of the libraries' sources alone opens no release).** While `mkvtoolnix.library_sources` lists
   anything, `assemble.ps1` fails, before it makes or fetches anything. Why: the gate reads the list and nothing attached
   what it names, so a list would have opened a release without the sources. An empty list passes the assembly, since the
-  gate refuses it as it refuses null. Cost: the later work has one check to replace by the attaching.
+  gate refuses it as it refuses null. Cost: the later work has one check to replace by the attaching. That work replaced
+  it on 2026-12-28: the assembly now attaches what is listed, and a list that is missing or empty fails it, so this
+  ruling and its sentence in the table below no longer hold
+  ([the notes of the libraries' sources](../phase2/mkvmerge-library-sources.md), LS-R7).
 - **MR4-E7 (a folder row whose list did not bite counts for nothing without raised rights).** `own.deny_folder` and
   `own.ownerless_folder` say `NOCONTROL` when the folder could be removed but the row's line has no `revoke=failed`, and
   that fails the table. Only a table that is known to run raised keeps its pass, as on the hosted runner. So the table's
@@ -412,12 +415,15 @@ FFmpeg and the models only; "The release's runtime" in `step-5-engine-step.md`; 
 "Menu runtime" of the lazymkv design (`docs/superpowers/specs/2026-10-04-lazymkv-design.md`).
 
 **Not step 5's, but before the tag of release 0.1:** the sources and the licence texts of the libraries inside
-`mkvmerge.exe`, with a plan of its own. And the workspace version, `0.0.0` today: changing it voids no proof.
+`mkvmerge.exe`, with a plan of its own. And the workspace version, `0.0.0` today: changing it voids no proof. The first
+of the two was built on 2026-12-28, and replaced the refusal of MR4-E6
+([the notes of the libraries' sources](../phase2/mkvmerge-library-sources.md), which say what has not run yet).
 
 ## Open with the owner
 
 - The plan's rulings MR4-R1 to MR4-R15, beyond the seven answers.
-- libdvdcss inside `mkvmerge.exe` (answer 4): whether to ask a lawyer before release 0.1.
+- libdvdcss inside `mkvmerge.exe` (answer 4): whether to ask a lawyer before release 0.1. Answered on 2026-12-28: yes,
+  before the tag (the notes of the libraries' sources).
 - Whether the launcher is changed for the first try's answer, at the price of a moved digest, or stays as it is behind
   step 3's rule. Nothing was changed for it here.
 - Whether lazymkv's runner should learn the other ways of deleting a session's folder, when the Windows machine's answer
