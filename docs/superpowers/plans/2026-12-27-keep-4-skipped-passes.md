@@ -63,7 +63,11 @@ A pass is skipped only when it is certain that nothing it finds changes what is 
   (KP1-R5), and a track the user answered for are never measured. While nobody knows the film's own language, every
   language counts as chosen, and the first open track stands in for a missing `reference()`. If the list then names
   neither the own language nor every one, the second row counts as due, against the disc's first open track in a
-  language not named. A list with the own language can never need that row.
+  language not named. A list with the own language can never need that row. Found in the final review of plan 1:
+  `decide_audio` counts verdicts only when they were measured against `reference()`, so it must take that stand-in as
+  the reference too. Else every such job is held, or a lone commentary is filed unasked. `core/src/tracks/audio.rs`
+  joins the files of the task that builds this row, with a test: `List([deu])`, own language unknown, English (1),
+  German (2).
 - **KP4-R3. Events from the file's counts:** half the frames, rounded up, for a Blu-ray's subtitles (PGS), the frames
   for every other kind. The rules get them unless the answers are `before_choices`.
 - **KP4-R4. Full English tracks without measured times,** as when every kind is kept, form one dialogue group: the

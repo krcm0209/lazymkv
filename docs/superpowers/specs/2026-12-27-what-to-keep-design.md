@@ -79,7 +79,7 @@ These words are used throughout:
 | `Flagged`, bits 1 and 2 | the DVD marks it as director's comments | `commentaries` |
 | `Flagged`, bit 4 | the DVD marks it as made for the visually impaired | `sound_for_blind` |
 | `Secondary` | sound of the picture-in-picture window | `picture_in_picture` |
-| `Duplicate` | the same packets as an earlier track that is kept, in any language | `same_track_twice` |
+| `Duplicate` | the same packets as an earlier track that is kept, in any language; the film's own sound only beside a track that is the film's own sound too (KP1-E10), and never the track that others are measured against (KP1-E22) | `same_track_twice` |
 | `Described`, `commentary` | TheDiscDB says so | `commentaries` |
 | `Described`, `audio_description` | TheDiscDB says so | `sound_for_blind` |
 | `Described`, `isolated_score` and `music_and_effects` | TheDiscDB says so | `music_only` |
@@ -92,7 +92,7 @@ These words are used throughout:
 
 A track with no language code passes the language choice whatever it says. That is doubt, not taste: lazymkv cannot tell what it is.
 
-**`sound_tracks: "first"` in full.** It picks one track among the programme tracks of each chosen language, the first in the order of 8.6. Outside it, and so not touched by it: marked tracks that their own answer keeps, and tracks without a language code. A suspected or noted track is never the one picked while another programme track of its language is there. It is then kept beside that one when its kind's answer is `keep`, and left out when it is not.
+**`sound_tracks: "first"` in full.** It picks one track among the programme tracks of each chosen language, the first in the order of 8.6. Outside it, and so not touched by it: marked tracks that their own answer keeps, and tracks without a language code. A suspected or noted track is never the one picked while another programme track of its language is there. It is then kept beside that one when its kind's answer is `keep`, and left out when it is not. A track that is programme sound only because the user said "keep" to it is added and takes no other one's place: it is never the one picked (KP1-E14). The track that would be picked also stands first in its language when all tracks are kept (KP1-E11). A suspected track, or one the user only added, does not play first in the file while another one is there (KP1-E20).
 
 ### 5.2 Subtitles (`SubtitleDrop`)
 
@@ -331,8 +331,8 @@ While these are still the user's general answers, the file applies whole, as tod
 
 ### 9.2 Other languages
 
-- `Wanted` becomes an ordered list of languages, with the film's own language marked. The language groups of 8.6 become one for each wanted language, in this order: `first_language`, then the list's order, or the disc's order where every language is kept, then no language. In existing documents `original`, `english` and `no_language` keep their spelling.
-- The track that others are measured against is chosen before anything is measured, among the tracks that the disc's flags, TheDiscDB and the user do not mark: the first in the film's own language, whether that language is kept or not; else the first in a chosen language, in the order above. A track without a language is never it. The menu's word and the measures do not move it, and the menu maps design's rules on a disputed reference (EO-3, EO-5, EO-11, MR-4) stay. For the owner's answers this is today's rule.
+- `keep::Languages`, made from the answers and `Wanted`, is the ordered list of languages. `Wanted` itself stays as it is written, since it stands in every plan document (KP1-R1). The language groups of 8.6 become one for each wanted language, in this order: `first_language`, then the list's order, or, where every language is kept, the film's own language and then the disc's order (KP1-E21), then no language. In existing documents `original`, `english` and `no_language` keep their spelling.
+- The track that others are measured against is chosen before anything is measured, among the tracks that the disc's flags, TheDiscDB and the user do not mark: the first in the film's own language, whether that language is kept or not; else the first in a chosen language, in the order above. A track without a language is never it. A marked track the user said "keep" to is it only when its language has no other (KP1-E13). The menu's word and the measures do not move it, and the menu maps design's rules on a disputed reference (EO-3, EO-5, EO-11, MR-4) stay. For the owner's answers this is today's rule.
 - The content rule compares sound levels and reads no words. It runs for any chosen language. It was measured mostly on English and original-language tracks, and it only ever asks.
 - Subtitles in English keep all of 8.7. In every other language a track is left out only when it is empty, or on a mark of the disc or a description in TheDiscDB. Counts and timing drop nothing there, because they were measured on English tracks alone (KO-2). So all tracks of such a language that no mark explains are kept.
 - What a track is called follows its language: "German", "German (SDH)", "German (Forced)". For a language that is not English those last two come from marks and from the counts of part 10.2, which only name and flag.
@@ -347,7 +347,7 @@ A point holds a job only if some answer to it could change what is kept.
 | Reason | Raised when |
 |---|---|
 | `commentary_detected` | `commentaries` is `leave_out`; with `sound_tracks: "first"` only when the suspected track would otherwise be the one picked |
-| `audio_reference_unclear` | `commentaries` is `leave_out`, or `sound_tracks` is `first`, or the levels ran because of the second row of 10.1 |
+| `audio_reference_unclear` | `commentaries` is `leave_out`, or `sound_tracks` is `first`, or the levels ran because of the second row of 10.1 (the track to measure against is in a language left out: KP1-R10). The menu's doubt about that track also when a kind the menu names is left out (KP1-E17) |
 | `subtitle_ambiguous` | the kinds in doubt are treated differently by the answers |
 | `no_wanted_audio` | always, and now when no *programme* sound is kept: marked and suspected tracks do not count. A track without a language does not count either when programme sound was left out for its language |
 | `original_language_missing` | the film's own language is among the chosen and no programme sound in it is kept. For an English film a track without a language is enough, as today. It stays a hold: it often means the wrong film or a wrong edition (KC-13) |
@@ -359,7 +359,7 @@ Where a reason is not raised, its note is kept, so the sheet of a job held for s
 
 ### 9.4 Kept tracks that are not the film's own sound or dialogue
 
-**Sound.** They get a name that says what they are, where lazymkv knows: "Commentary", "Audio description", "Music only", "Music and effects", "Picture in picture", each followed by the format as today. `mkvmerge`'s flags for commentary and for the visually impaired are set. They stand after all programme tracks and are never the default. A track lazymkv only suspects is named as today. A simpler copy stands right after its track.
+**Sound.** They get a name that says what they are, where lazymkv knows: "Commentary", "Audio description", "Music only", "Music and effects", "Picture in picture", each followed by the format as today. `mkvmerge`'s flags for commentary and for the visually impaired are set. They stand after all programme tracks and are never the default. A track lazymkv only suspects is named as today. A simpler copy stands right after its track, and one of a commentary is called and flagged as a commentary too (KP1-E23).
 
 **Subtitles.** Two roles are added after forced, regular and SDH: `special` and `further`. They are named "English (Commentary)" where a mark or the reading says so, else "English (Other)", stand last, and are never the default.
 

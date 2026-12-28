@@ -186,8 +186,9 @@ impl AudioDrop {
 pub enum MenuOutcome {
     /// The stream is dropped as `AudioDrop::Menu`.
     Dropped,
-    /// The stream is kept and has the kind the menu names, since the answer keeps that kind (the what-to-keep design,
-    /// part 5.1); never in the rules from before the choices, which leave out both kinds.
+    /// The stream is kept as the kind the menu names, since the answer keeps that kind (the what-to-keep design, part
+    /// 5.1); one that is something else as well is called by the first of its kinds (KP1-R7). Never in the rules from
+    /// before the choices, which leave out both kinds.
     Marked,
     /// The stream is not among the kept tracks: step 1 dropped it, by the user's word too, the title has no such audio
     /// stream, or it is a simpler copy whose track did not stay.
@@ -1375,9 +1376,9 @@ fn menu_outcome(
 }
 
 /// Step 1's reason to drop `stream`, or None: the bullets in the spec's order, the first that holds naming the reason,
-/// each only while its answer leaves such a track out (the what-to-keep design, part 5.1). `twin` is the first earlier
-/// stream with the same MD5 that was kept, a simpler copy aside. The user's word "commentary" outranks the marks of the
-/// disc and of TheDiscDB (KP1-R4), but not in the rules from before the choices (KP1-R3).
+/// each only while its answer leaves such a track out (the what-to-keep design, part 5.1). `twin` is the earlier kept
+/// stream with the same MD5, a simpler copy aside, as `step_one` finds it. The user's word "commentary" outranks the
+/// marks of the disc and of TheDiscDB (KP1-R4), but not in the rules from before the choices (KP1-R3).
 fn rule_drop(
     title: &Title,
     stream: &Stream,
