@@ -23,9 +23,9 @@ use lazymkv_clients::{
 };
 use lazymkv_core::disc::disc;
 use lazymkv_core::ipc::{
-    is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, JobSummary, JobUpdate,
-    Notification, OutputStream, Progress, Push, Request, SelfTest, Snapshot, CANCELLED, SECRET_NAMES,
-    WEBHOOK_SECRETS,
+    is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, EngineInfo, JobSummary,
+    JobUpdate, Notification, OutputStream, Overview, Progress, Push, Request, SelfTest, Snapshot, StopReason,
+    CANCELLED, SECRET_NAMES, WEBHOOK_SECRETS,
 };
 use lazymkv_core::job::{
     job_id, job_lookup, new_job, reduce, Action, Event, FailureClass, Held, JobLookup, NotifyEvent, State, Tool,
@@ -64,7 +64,7 @@ use crate::ipc_server::{
     reviews_busy, rip_deleted, rip_deleted_early, rip_missing, rip_unchecked, secret_states, session_action_unknown,
     session_rows, settings_refused, snapshot_jobs, spawn_reader, spawn_serve, staging_unset, steps_running, Clients,
     ProgressGate, CLIENT_DRAIN,
-    NO_CLIENT, SEARCH_NEEDS_A_NAME, STOPPING, UI_QUIT_REFUSED,
+    HELLO_NOT_ANSWERED, NO_CLIENT, SEARCH_NEEDS_A_NAME, STOPPING, UI_QUIT_REFUSED,
 };
 use crate::menu_map::{set_access_at_start, AgentSeam};
 use crate::notify::{self, spawn_notifier, NotifySink, NOTIFY_DRAIN_S};
@@ -402,7 +402,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
     let refresh_done = hooks.refresh_done;
     let (file_rename, file_replace) = (hooks.file_rename, hooks.file_replace);
     let round_wait = hooks.round_wait;
-    store.log(&format!("engine started (lazymkv {})", env!("CARGO_PKG_VERSION")));
+    store.log(&format!("engine started (lazymkv {})", lazymkv_core::VERSION));
     remove_work_folder(&store, &config.data);
     let outbox = Outbox::default();
     let promises = Arc::new(Mutex::new(Promises::default()));
@@ -749,8 +749,8 @@ impl EngineHandle {
 
 /// Asks the owner for a shutdown as a `shutdown` request with no client does (design part 3.8: Ctrl+C in a console
 /// run is a forced shutdown). It sends `Msg::Request` with `client: NO_CLIENT`, `id: None` and
-/// `request: Request::Shutdown { force }`, so the reply goes nowhere; a send to an owner that has stopped does nothing.
-/// Def: T3-10. Use: T3-10, T3-23.
+/// `request: Request::Shutdown { force, .. }` with the reason `stop`, so the reply goes nowhere; a send to an owner
+/// that has stopped does nothing. Def: T3-10. Use: T3-10, T3-23.
 #[derive(Clone)]
 pub struct ShutdownHandle {
     /// The owner thread's channel.
@@ -760,7 +760,8 @@ pub struct ShutdownHandle {
 impl ShutdownHandle {
     /// See the struct. Def: T3-10. Use: T3-10, T3-23.
     pub fn shutdown(&self, force: bool) {
-        let _ = self.sender.send(Msg::Request { client: NO_CLIENT, id: None, request: Request::Shutdown { force } });
+        let request = Request::Shutdown { force, reason: StopReason::Stop };
+        let _ = self.sender.send(Msg::Request { client: NO_CLIENT, id: None, request });
     }
 }
 
@@ -4218,7 +4219,7 @@ impl Owner {
         if !fraction.is_finite() || self.parts.clients.count() == 0 || !self.gate.admit(&job, Instant::now()) {
             return;
         }
-        let progress = Progress { job, step, title, fraction: fraction.clamp(0.0, 1.0) };
+        let progress = Progress { job, step, title, fraction: fraction.clamp(0.0, 1.0), overall: None };
         self.parts.clients.broadcast(&push_line(&Push::Progress(progress), None));
     }
 
@@ -4246,7 +4247,9 @@ impl Owner {
         }
         let secrets = secret_states(self.parts.secrets.as_ref(), &self.share_secrets);
         let jobs = snapshot_jobs(&self.records(), self.struggling.jobs());
-        Snapshot { jobs, settings, problems, secrets, selftest: self.selftest.clone() }
+        let selftest = self.selftest.clone();
+        let (engine, drives) = (EngineInfo::default(), Vec::new());
+        Snapshot { jobs, overview: Overview { settings, problems, secrets, selftest, engine, drives } }
     }
 
     /// Sends `client` the `ok` of `answer`'s result, or its `error` with no problems.
@@ -4272,7 +4275,7 @@ impl Owner {
             Request::RunSelftest => return self.queue_check(client, id, CheckWork::Selftest),
             Request::History { before } => history_page(&self.records(), self.struggling.jobs(), before.as_deref())
                 .map(|page| serde_json::to_value(page).unwrap_or(Value::Null)),
-            Request::Shutdown { force } => return self.shutdown(client, id, force),
+            Request::Shutdown { force, reason: _ } => return self.shutdown(client, id, force),
             Request::Command { words } => return self.command(client, id, words),
             // T36-R16: an approval that waits for the token with its place in the slot is being answered too.
             Request::ReviewAction { job, .. } if self.answering.contains_key(&job) || self.placed.contains(&job) => {
@@ -4291,6 +4294,7 @@ impl Owner {
             Request::Score => return self.score(client, id),
             Request::SessionAction { id: session, action } => self.session_action(&session, &action),
             Request::UiQuit => Err(UI_QUIT_REFUSED.to_string()),
+            Request::Hello { .. } => Err(HELLO_NOT_ANSWERED.to_string()),
         };
         self.reply(client, id, answer);
     }

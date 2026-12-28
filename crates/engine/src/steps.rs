@@ -3170,7 +3170,7 @@ impl Step<'_> {
     /// keys, through `dumps` with `INDENT1_ASCII` and a newline, written with write_atomic.
     fn write_decide_json(&self, doc: DecideDoc) -> Result<(), String> {
         let path = self.job.job_dir.join(&doc.label).join("decide.json");
-        let version = env!("CARGO_PKG_VERSION").to_string();
+        let version = lazymkv_core::VERSION.to_string();
         let engine = EngineDecideDoc { doc, audio_rule_version: RULE_VERSION, lazymkv_version: version };
         let value = serde_json::to_value(&engine).map_err(|error| shown(&path, error))?;
         let text = format!("{}\n", dumps(&value, Style::INDENT1_ASCII));

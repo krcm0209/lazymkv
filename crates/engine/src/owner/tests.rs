@@ -478,7 +478,7 @@ fn restart_keeps_the_data_folder_and_the_drive_script() {
 #[test]
 fn the_engine_logs_its_start_and_stop() {
     let h = Harness::new_scripted(vec![], json!({}));
-    let started = format!("engine started (lazymkv {})", env!("CARGO_PKG_VERSION"));
+    let started = format!("engine started (lazymkv {})", lazymkv_core::VERSION);
     h.wait("started", |h| h.engine_log().contains(&started));
     h.restart();
     h.wait("started again", |h| h.engine_log().matches(&started).count() == 2);
