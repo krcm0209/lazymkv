@@ -122,9 +122,10 @@ without a question to you. Everything else in the map is kept with the job as ev
 > On the one real disc it has been through from start to finish, it mapped **Play** and every audio and subtitle
 > choice correctly, and settled a commentary that lazymkv would otherwise have asked about.
 
-Once that part ships, you will need Java 8 (64-bit), an agent program that runs from the command line and can look at
-pictures, and one setting that names it. The agent runs with your own rights on your PC, and what it sees of a menu goes
-to its maker's service; the details are in
+Once that part ships, you will need Java 8 (64-bit;
+[Eclipse Temurin 8](https://adoptium.net/temurin/releases/?version=8) is free), an agent program that runs from the
+command line and can look at pictures, and one setting that names it. The agent runs with your own rights on your PC,
+and what it sees of a menu goes to its maker's service; the details are in
 [Before you turn it on](docs/menu-agent/agent-harness.md#before-you-turn-it-on).
 
 It starts with Blu-ray and 4K discs whose menus are built with Java, which most are. Discs with simpler menus, and DVDs,

@@ -25,10 +25,11 @@ Some words, as they are used here:
 
 **The result so far.** With the mode on and nothing set but the agent command, a job finds the runtime beside the
 engine, finds the user's Java 8, has the container set up and plays its sessions through lazymkv's own launcher. This is
-shown with stand-ins, by tests. On the Windows machine **both proofs with the stand-in agent have passed,** each on one
-disc's real menu: first the runner alone, then the installed engine with a job from the disc to its map. The launcher
-and the runtime were put in place by hand. **The proof with Temurin 8 has not been run** (see "The proofs"). Nothing of
-this step reaches a release: no release holds the launcher or a runtime until step 4.
+shown with stand-ins, by tests. On the Windows machine **all three proofs have passed,** each on one disc's real menu:
+first the runner alone, then the installed engine with a job from the disc to its map, both with the stand-in agent, and
+then a replay of that disc's scripted entries with Eclipse Temurin 8 in place of Oracle's Java 8. The launcher and the
+runtime were put in place by hand. Nothing of this step reaches a release: no release holds the launcher or a runtime
+until step 4.
 
 How the pieces work now is told in two other documents, which this step brought up to date:
 `docs/menu-agent/agent-harness.md` for a user who turns the mode on, and `docs/menu-agent/menu-command.md` for the files
@@ -195,13 +196,14 @@ text the owner approved was another one: see "What changed in the plan after it 
 - **MR3-R25 (the launcher is unchanged), changed.** Its inputs' digest is `main`'s, before and after this step:
   `ce18a56e8381a299b4abbf16cf4d63b1fd8bc37bd89603ad74d164b157ec9123`. It is another value than step 2's proof has,
   because pull request 84 moved the crate `windows-sys` on `main`. A launcher with this digest has run on the Windows
-  machine in both proofs there (one disc), after the launcher's notes were written. Names that the launcher owns are
-  repeated here and held equal by tests. Cost: two names written twice.
+  machine in all three proofs there (one disc), after the launcher's notes were written. Names that the launcher owns
+  are repeated here and held equal by tests. Cost: two names written twice.
 - **MR3-R26 (the documents).** They say what is true after this step: no release carries a runtime yet. Cost: two of the
   design's changes to other documents are made in step 5.
 - **MR3-R27 (no drawing).** None was added. Cost: none.
 - **MR3-R28 (Temurin 8).** Until the first disc has been replayed with it on the Windows machine, the documents say
-  "Java 8, 64-bit" and name no build. Cost: one more sitting there.
+  "Java 8, 64-bit" and name no build. Cost: one more sitting there. That replay passed on 2026-12-28 (see "The
+  proofs"), and the documents now name Temurin 8 as the recommended one.
 
 ## What changed in the plan after it was approved
 
@@ -412,7 +414,7 @@ workflow's dry run:
 **What must not have moved.** The launcher's inputs' digest is the one in MR3-R25, and nothing differs from `main` under
 `crates/menu-launch`, `packaging` and `.github`, nor in the root `Cargo.toml` and `Cargo.lock`.
 
-**The Windows machine.** Two of three have been run.
+**The Windows machine.** All three have been run.
 
 - **The runner alone, with a staged tree: passed (2026-12-28 UTC), 13 of 13 checks,** on d08 with the stand-in agent.
   The programs were the packages that CI built on `e8659c5d`, with the launcher and the runtime from a `menu-launch` run
@@ -463,8 +465,26 @@ workflow's dry run:
     0 and said its two lines, and the profile, the menu work folder and the lock file were read back as gone. It left
     the runs' folder and the access entry, as it says. The launcher's own removal had done the same for the profile and
     its lock file after the runner's proof, also not raised.
-- **Temurin 8: not run yet.** It is to show that the lookup finds an installation of it, and that every scripted entry
-  of the first disc gives its stored effect with it.
+- **Temurin 8 in place of Oracle's Java 8: passed (2026-12-28 UTC), 8 of 8 checks,** on d08. `lazymkv-dev menu replay`
+  played all 7 scripted entries of the disc's map, once each, with the first proof's runtime of the second form and its
+  launcher, the user's own menu work folder and Temurin's home, in the signed-in session and not raised.
+  - `REPLAY ok entries=7 equal=7`. Each line says `cause=exit` and `rc=0`, and all 7 logs name Temurin's home and no
+    other Java.
+  - The Java was Temurin 8u514-b01, the JDK's `.msi`, installed for the machine by hand. Oracle's 1.8.0_471 stayed
+    installed.
+  - The installer put Temurin's `bin` at the first place of the machine's `PATH`, so the plain word `java` and `.jar`
+    files went to Temurin. The registry's `JavaSoft` key stayed Oracle's. The machine's `JAVA_HOME` named Temurin
+    afterwards, though Adoptium's page does not list that as a default. Whether it was chosen in the installer is not
+    known; the lookup does not read `JAVA_HOME`.
+  - The lookup took Oracle's Java before the installation and Temurin's after it, by the rule that the highest update
+    wins. The registry's key named Oracle's, so Temurin was found on `PATH`.
+  - A restart of the engine's task (4.3 seconds away) was enough for the engine to see the new `PATH`, without a new
+    sign-in. The self-test then passed all 16 rows, and both `menu_java` and the older row `java` name Temurin.
+  - The 7 sessions took 261.7 seconds, against 254.4 with Oracle's Java in step 2. `peak_mb` was 334 to 342, and
+    `station` was `joined` in all 7 (recorded, not judged).
+  - 38 files were fetched and were equal on both ends.
+  - It does not show other discs, a whole agent run with Temurin (only stored scripts were replayed), or a removal of
+    Temurin.
 
 ## What was not proven
 
@@ -472,8 +492,11 @@ workflow's dry run:
   the registry, the access entry and the start of the runner, and no test goes through the wiring that the shipped
   engine uses. The proof with one disc went through it once, where everything was in order. These were not run there:
   a refusal of the gate, a Java named in `tool_paths.java`, and a job that finds the access entry missing and sets it
-  itself (the engine's start had set it). The proof also does not show whether the lookup came to Java through the
-  registry or through `PATH`; it shows that the Java taken is the one the registry names.
+  itself (the engine's start had set it). Oracle's folder on that machine's `PATH` is not named `bin`, so that job's
+  Java can only have come from the registry. A Java found on `PATH` was seen there through the self-test alone, with
+  Temurin; no job has run through the engine with one.
+- **Temurin on one disc, by replay only.** No other disc and no whole agent run has played with it, and it was not
+  removed again.
 - **One disc, a stand-in agent and a tree put together by hand.** No agent program of a user, no second disc and no
   release's own tree has run through this step's wiring there.
 - **How long the set-up's own launcher takes** was not seen. The 180 seconds of MR3-R17 were measured against the
@@ -499,7 +522,7 @@ workflow's dry run:
 - **A Java 8 on `PATH` in a folder that the user can write is passed over** (MR3-R7). It can be named in
   `tool_paths.java`.
 - **After Java is installed the engine must be restarted** when that Java is found on `PATH`, since the engine keeps the
-  `PATH` it was started with.
+  `PATH` it was started with. With Temurin on the Windows machine a restart of its task was enough.
 - **Uninstalling Temurin can leave lazymkv without a Java 8.** Temurin's installer has an optional feature, off by
   default, that writes the registry keys of Oracle's Java (`JavaSoft`). Adoptium's installation page says that after
   Temurin is uninstalled, Oracle's Java has to be reinstalled to get its keys back. In that state the lookup may find no
@@ -532,8 +555,8 @@ workflow's dry run:
 - **The smoke run.** With the mode off the self-test's four rows pass whatever they find. So it must read the path and
   the detail of `menu_runtime` and `menu_launcher`, not whether they pass.
 - **From step 2, unchanged:** the launcher's digest in the manifest, the gate's check of it, `verified`, and the
-  launcher built in a cargo call of its own. Of the launcher's build of today's digest, only this step's two proofs, on
-  one disc, have run on the Windows machine (MR3-R25); step 2's tables have not been run with it.
+  launcher built in a cargo call of its own. Of the launcher's build of today's digest, only this step's three proofs,
+  on one disc, have run on the Windows machine (MR3-R25); step 2's tables have not been run with it.
 - **The four tries on a Windows machine before a release.** The rebuild answers two of them from the caller's side: what
   a program leaves, and a folder that cannot be deleted. Still to be tried is whether a folder that takes its owner's
   rights away can be deleted after its access list has been taken back. With it goes one more try: whether the command

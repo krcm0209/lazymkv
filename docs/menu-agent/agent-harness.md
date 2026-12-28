@@ -77,13 +77,18 @@ Read these ten points first. Each is true of the code as built.
    runtime since, that job's disc tree and sessions stay under `disc` and `run` in the folder that the old runtime file
    names as `root`. Delete them yourself.
 9. **Java 8, 64-bit, for a runtime file of the second form.** lazymkv ships no Java. Install a 64-bit Java 8 with its
-   own installer and leave its folder as the installer proposes. When `tool_paths.java` names a Java, that one is taken,
-   and no other is looked for. Otherwise lazymkv looks at the Java 8 that the machine's registry names, and then at the
+   own installer and leave its folder as the installer proposes. The recommended one is Eclipse Temurin 8 (64-bit),
+   free from [adoptium.net](https://adoptium.net/temurin/releases/?version=8), with the installer's own choices;
+   Oracle's Java 8 works too. On a machine that has another Java, installing Temurin this way makes the plain word
+   `java` and `.jar` files go to Temurin. Leave the installer's feature "JavaSoft (Oracle) registry keys" off: with it
+   on, removing Temurin later can leave lazymkv without a Java 8 until Oracle's is reinstalled or `tool_paths.java`
+   names the Java program in a Java 8's own `bin` folder. When `tool_paths.java` names a Java, that one is taken, and
+   no other is looked for. Otherwise lazymkv looks at the Java 8 that the machine's registry names, and then at the
    folders of `PATH`; the highest update wins, and of two equal ones the one found first. A Java on `PATH` counts only
-   when an ordinary user can change nothing that decides which Java runs: the Java program, Java's home folder with its
-   `bin`, `bin\server` and `jvm.dll`, and the file `release` with the folder it is in. **Restart the engine after you
-   install Java**: its `PATH` is the one it was started with. lazymkv reads only Java's files and does not start it to
-   ask its version. A Java that the ripping program uses need not be the one the menus use.
+   when an ordinary user can change nothing that decides which Java runs: the Java program, Java's home folder with
+   its `bin`, `bin\server` and `jvm.dll`, and the file `release` with the folder it is in. **Restart the engine after
+   you install Java**: its `PATH` is the one it was started with. lazymkv reads only Java's files and does not start
+   it to ask its version. A Java that the ripping program uses need not be the one the menus use.
 10. **A disc's program can fill the drive for a short time.** The contained program may write files, and nothing stops a
     single large write. The launcher starts no session with less than 4 GiB free on that drive, looks again while the
     program runs, and ends it when less is left. The space comes back when the session's folder is deleted, right after
