@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::disc::{Disc, Title, TitleSource};
+use crate::keep::{Governs, Key};
 use crate::lookup::discdb::{DiscDbItem, DiscDbRecord, ItemType};
 use crate::lookup::tmdb::{TmdbEpisode, TmdbSeason};
 use crate::lookup::{within, TV_RUNTIME_TOLERANCE};
@@ -503,6 +504,15 @@ pub enum LeftOut {
     Picture,
     Rate,
     Lengths,
+}
+
+impl LeftOut {
+    /// The user's choices behind this reason. The what-to-keep design, part 5.3.
+    pub fn choice(&self) -> Governs {
+        match self {
+            LeftOut::Picture | LeftOut::Rate | LeftOut::Lengths => Governs::Choice(&[Key::Extras]),
+        }
+    }
 }
 
 /// The data rate of a group in bytes per second: its first title's scan size over the group's seconds (PF-3); None
@@ -2273,6 +2283,13 @@ mod tests {
         assert_eq!(plan.evidence[2], "title 0 suggested as not wanted: smaller picture than the other titles");
         let text = serde_json::to_string(&plan).unwrap();
         assert_eq!(serde_json::from_str::<TvPlan>(&text).unwrap(), plan);
+    }
+
+    #[test]
+    fn a_title_suggested_as_not_wanted_is_an_extra() {
+        for why in [LeftOut::Picture, LeftOut::Rate, LeftOut::Lengths] {
+            assert_eq!(why.choice(), Governs::Choice(&[Key::Extras]), "{why:?}");
+        }
     }
 
     #[test]

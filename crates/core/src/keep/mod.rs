@@ -2,8 +2,10 @@
 //! answers, and the languages of one work in their order (part 9.2). Pure: nothing here reads a file or a clock.
 
 mod languages;
+mod titles;
 
 pub use languages::{own_language, Languages};
+pub use titles::TitleRow;
 
 use crate::settings::Settings;
 
