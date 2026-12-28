@@ -312,6 +312,20 @@ mod tests {
     }
 
     #[test]
+    fn a_first_subtitle_language_that_is_not_kept_shifts_no_place() {
+        let list = SubtitleLanguages::List(vec![code("eng"), code("fra")]);
+        let kept = subtitles(list, FirstSubtitles::Language(code("deu")), Some("es"));
+        assert_eq!(["deu", "eng", "fra"].map(|three| kept.place(three, &[])), [None, Some(0), Some(1)]);
+    }
+
+    #[test]
+    fn the_film_s_own_language_can_be_that_of_the_first_subtitles() {
+        let list = SubtitleLanguages::List(vec![code("eng"), Language::Own]);
+        let kept = subtitles(list, FirstSubtitles::Language(Language::Own), Some("es"));
+        assert_eq!(["spa", "eng"].map(|three| kept.place(three, &[])), [Some(0), Some(1)]);
+    }
+
+    #[test]
     fn today_s_subtitles_are_english() {
         let today = Answers::before_choices(&Settings::default());
         let kept = Languages::of_subtitles(&today, &wanted_languages(Some("es")));

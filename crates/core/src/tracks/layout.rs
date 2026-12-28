@@ -1,16 +1,16 @@
 //! Track metadata in the final file (design spec 8.10): the file's tracks in order (video as the scan lists it,
-//! audio in 8.6's order, subtitles forced, regular, SDH), each with its language tag and name and the flags
-//! `mkvmerge` sets (default, forced, hearing-impaired, original, and on a sound track commentary and
-//! visual-impaired: the what-to-keep design, part 9.4), every default flag explicit, the default-subtitle
-//! rule, and chapters kept. Pure (RP19): it reads the scan's title and the decisions of Tasks 8 (audio) and 10
-//! (subtitles). Written from the spec (RP20). Task 12's `verify_final` checks a partial file against the layout,
-//! Task 13 puts it in the `FileDecision`, Task 16 prints it.
+//! audio in 8.6's order, subtitles by language and each language's forced, regular, SDH: the what-to-keep design, part
+//! 9.2), each with its language tag and name and the flags `mkvmerge` sets (default, forced, hearing-impaired,
+//! original, and on a sound track commentary and visual-impaired: the same design, part 9.4), every default flag
+//! explicit, the default-subtitle rule, and chapters kept. Pure (RP19): it reads the scan's title and the decisions of
+//! Tasks 8 (audio) and 10 (subtitles). Written from the spec (RP20). Task 12's `verify_final` checks a partial file
+//! against the layout, Task 13 puts it in the `FileDecision`, Task 16 prints it.
 
 use crate::disc::{StreamKind, Title};
-use crate::keep::Answers;
-use crate::lang::{is_english, Wanted};
+use crate::keep::{Answers, FirstSubtitles, Languages};
+use crate::lang::Wanted;
 use crate::tracks::audio::AudioDecision;
-use crate::tracks::subtitle::SubtitleDecision;
+use crate::tracks::subtitle::{language_of, place_of, SubtitleDecision};
 use crate::tracks::{SoundKind, SubtitleRole};
 
 /// One track of the final file (spec 8.10), with the values `mkvmerge` writes for it.
@@ -58,19 +58,18 @@ pub struct Layout {
 /// 3D video, attribute 6 containing "MVC", left out as the job profile leaves it out), the first with the default
 /// flag; the audio tracks in the decision's order with its names, its default and original flags and, from its kind,
 /// the commentary and visual-impaired flags (the what-to-keep design, part 9.4); the subtitle
-/// tracks forced, regular, SDH (a stable sort by role), each tagged with attribute 3 of its scan stream (no tag for a
-/// stream with no language, though 8.7 counted it as English: 8.10 "except streams with no language"), with their
-/// names, forced and hearing-impaired flags, and the default flag on `default_subtitle`'s track. The default audio is the kept track flagged default, else the
-/// first kept track; it is English when `lang::is_english` holds for its code, and a title without audio, or whose
-/// default audio has no language, counts as not English. Every flag is explicit (8.10: MakeMKV sets its own);
-/// chapters are kept. The work and the user's answers are taken and not read yet: every set of answers gives the order
-/// and the default subtitle from before the choices.
+/// tracks in the order of the user's languages, each language's forced, regular, SDH, the special and the further ones
+/// last (a stable sort by `tracks::subtitle::place_of`; the what-to-keep design, parts 9.2 and 9.4), each tagged with
+/// attribute 3 of its scan stream (no tag for a stream with no language, though 8.7 counted it as English: 8.10 "except
+/// streams with no language"), with their names, forced and hearing-impaired flags, and the default flag on
+/// `default_subtitle`'s track. The default audio is the kept track flagged default, else the first kept track. Every
+/// flag is explicit (8.10: MakeMKV sets its own); chapters are kept.
 pub fn layout(
     title: &Title,
-    _work: &Wanted,
+    work: &Wanted,
     audio: &AudioDecision,
     subtitles: &SubtitleDecision,
-    _answers: &Answers,
+    answers: &Answers,
 ) -> Layout {
     let mut tracks = Vec::new();
     let video = title.streams_of(StreamKind::Video).into_iter().filter(|stream| !stream.codec_short.contains("MVC"));
@@ -102,9 +101,10 @@ pub fn layout(
             visual_impaired: track.kind == Some(SoundKind::AudioDescription),
         });
     }
-    let default = default_subtitle(default_audio_is_english(audio), subtitles);
+    let default = default_subtitle(title, work, default_sound(audio), subtitles, answers);
     let mut kept: Vec<_> = subtitles.kept.iter().collect();
-    kept.sort_by_key(|track| track.role);
+    let languages = Languages::of_subtitles(answers, work);
+    kept.sort_by_key(|track| place_of(title, &languages, track));
     for track in kept {
         tracks.push(OutputTrack {
             stream: track.stream,
@@ -124,16 +124,35 @@ pub fn layout(
     Layout { tracks, chapters_kept: true }
 }
 
-/// Spec 8.10's default subtitle: the forced track when the default audio is English; when it is not, the regular
-/// English track, or the SDH track when no regular track is kept (the forced track is then not default). 8.10 names the
-/// SDH fallback since ruling OR3 (2026-10-17); it serves the title whose only English dialogue track is SDH. None when
-/// the track the rule names does not exist.
-pub fn default_subtitle(default_audio_is_english: bool, subtitles: &SubtitleDecision) -> Option<u32> {
-    let kept = |role: SubtitleRole| subtitles.kept.iter().find(|track| track.role == role).map(|track| track.stream);
-    if default_audio_is_english {
-        kept(SubtitleRole::Forced)
+/// Spec 8.10's default subtitle for the language of `Answers.first_subtitles` (the what-to-keep design, part 9.2):
+/// the forced track of that language when the default audio, whose language is `default_sound`, is in it; when it is
+/// not, its regular track, or the SDH track when no regular track is kept (the forced track is then not default). 8.10
+/// names the SDH fallback since ruling OR3 (2026-10-17); it serves the title whose only dialogue track is SDH. A track
+/// without a language counts as English where 8.7 judges it so. A title without audio, or whose default audio has no
+/// language, has its sound in no language. None when the track the rule names does not exist, when no subtitles are to
+/// show by themselves, and for the film's own language while nobody knows it.
+pub fn default_subtitle(
+    title: &Title,
+    work: &Wanted,
+    default_sound: Option<&str>,
+    subtitles: &SubtitleDecision,
+    answers: &Answers,
+) -> Option<u32> {
+    let FirstSubtitles::Language(language) = &answers.first_subtitles else {
+        return None;
+    };
+    let judged = Languages::of_subtitles(answers, work).contains("eng");
+    let first = |role: SubtitleRole| {
+        let shows = |stream: u32| match language_of(title, stream) {
+            Some(code) => language.covers(code, work),
+            None => judged && language.covers("eng", work),
+        };
+        subtitles.kept.iter().find(|track| track.role == role && shows(track.stream)).map(|track| track.stream)
+    };
+    if default_sound.is_some_and(|code| language.covers(code, work)) {
+        first(SubtitleRole::Forced)
     } else {
-        kept(SubtitleRole::Regular).or_else(|| kept(SubtitleRole::Sdh))
+        first(SubtitleRole::Regular).or_else(|| first(SubtitleRole::Sdh))
     }
 }
 
@@ -148,15 +167,10 @@ fn language_tag(code: Option<&str>) -> Option<String> {
     }
 }
 
-/// Whether the file's default audio track is English: the kept track flagged default, else the first kept track.
-fn default_audio_is_english(audio: &AudioDecision) -> bool {
-    audio
-        .kept
-        .iter()
-        .find(|track| track.default)
-        .or_else(|| audio.kept.first())
-        .and_then(|track| track.language.as_deref())
-        .is_some_and(is_english)
+/// The language of the file's default audio track: the kept track flagged default, else the first kept track.
+fn default_sound(audio: &AudioDecision) -> Option<&str> {
+    let default = audio.kept.iter().find(|track| track.default).or_else(|| audio.kept.first());
+    default.and_then(|track| track.language.as_deref())
 }
 
 #[cfg(test)]
@@ -164,6 +178,7 @@ mod tests {
     use super::*;
     use crate::codec::codec;
     use crate::disc::{Flags, Stream};
+    use crate::keep::{FirstSubtitles, Language, SubtitleLanguages};
     use crate::lang::wanted_languages;
     use crate::settings::Settings;
     use crate::tracks::audio::{AudioTrack, LangGroup};
@@ -359,6 +374,14 @@ mod tests {
         layout(title, &wanted_languages(None), audio, subtitles, &Answers::before_choices(&Settings::default()))
     }
 
+    /// The default subtitle of `film_title` under the rules from before the choices, for English or Spanish default
+    /// sound.
+    fn default_of(english_sound: bool, subtitles: &SubtitleDecision) -> Option<u32> {
+        let sound = if english_sound { "eng" } else { "spa" };
+        let answers = Answers::before_choices(&Settings::default());
+        default_subtitle(&film_title(), &wanted_languages(None), Some(sound), subtitles, &answers)
+    }
+
     /// (stream, default) of a layout's subtitle tracks, in file order.
     fn subtitle_defaults(layout: &Layout) -> Vec<(u32, bool)> {
         layout
@@ -371,36 +394,90 @@ mod tests {
 
     #[test]
     fn with_english_default_audio_the_forced_track_is_the_default_subtitle() {
-        assert_eq!(default_subtitle(true, &film_subtitles()), Some(5));
+        assert_eq!(default_of(true, &film_subtitles()), Some(5));
     }
 
     #[test]
     fn with_other_default_audio_the_regular_track_is_the_default_subtitle() {
-        assert_eq!(default_subtitle(false, &film_subtitles()), Some(4));
+        assert_eq!(default_of(false, &film_subtitles()), Some(4));
     }
 
     #[test]
     fn with_english_audio_and_no_forced_track_no_subtitle_is_default() {
         let kept = subtitles(vec![subtitle(4, SubtitleRole::Regular), subtitle(6, SubtitleRole::Sdh)]);
-        assert_eq!(default_subtitle(true, &kept), None);
+        assert_eq!(default_of(true, &kept), None);
     }
 
     #[test]
     fn with_other_audio_and_no_regular_track_the_sdh_track_is_the_default_subtitle() {
         let kept = subtitles(vec![subtitle(5, SubtitleRole::Forced), subtitle(6, SubtitleRole::Sdh)]);
-        assert_eq!(default_subtitle(false, &kept), Some(6));
+        assert_eq!(default_of(false, &kept), Some(6));
     }
 
     #[test]
     fn with_other_audio_and_only_a_forced_track_no_subtitle_is_default() {
         let kept = subtitles(vec![subtitle(5, SubtitleRole::Forced)]);
-        assert_eq!(default_subtitle(false, &kept), None);
+        assert_eq!(default_of(false, &kept), None);
     }
 
     #[test]
     fn without_a_kept_subtitle_track_there_is_no_default_subtitle() {
-        assert_eq!(default_subtitle(true, &subtitles(Vec::new())), None);
-        assert_eq!(default_subtitle(false, &subtitles(Vec::new())), None);
+        assert_eq!(default_of(true, &subtitles(Vec::new())), None);
+        assert_eq!(default_of(false, &subtitles(Vec::new())), None);
+    }
+
+    #[test]
+    fn the_default_subtitle_follows_the_language_of_the_sound() {
+        // English streams 1 to 3, German 4 to 7 and a track without a language, 8.
+        let codes = ["eng", "eng", "eng", "deu", "deu", "deu", "deu", "und"];
+        let streams = codes.iter().zip(1..).map(|(code, number)| {
+            stream(number, StreamKind::Subtitles, Some(code), PGS)
+        });
+        let film = title(16, streams.collect());
+        let kept = |tracks: &[(u32, SubtitleRole)]| {
+            subtitles(tracks.iter().map(|(number, role)| subtitle(*number, *role)).collect())
+        };
+        use SubtitleRole::*;
+        let english = [(1, Forced), (2, Regular), (3, Sdh)];
+        let all = kept(&[&english[..], &[(4, Forced), (5, Regular), (6, Sdh)]].concat());
+        let no_regular = kept(&[&english[..], &[(4, Forced), (6, Sdh)]].concat());
+        let code = |code: &&str| Language::Code(code.to_string());
+        let answers = |languages: &[&str], first| Answers {
+            subtitle_languages: SubtitleLanguages::List(languages.iter().map(code).collect()),
+            first_subtitles: first,
+            before_choices: false,
+            ..Answers::before_choices(&Settings::default())
+        };
+        let shown = |language: &str| FirstSubtitles::Language(code(&language));
+        let german = answers(&["eng", "deu"], shown("deu"));
+        let default = |sound, kept: &SubtitleDecision, answers: &Answers| {
+            default_subtitle(&film, &wanted_languages(None), sound, kept, answers)
+        };
+        for sound in ["deu", "ger"] {
+            assert_eq!(default(Some(sound), &all, &german), Some(4), "{sound}");
+        }
+        for sound in [Some("eng"), Some("und"), None] {
+            assert_eq!(default(sound, &all, &german), Some(5), "{sound:?}");
+            assert_eq!(default(sound, &no_regular, &german), Some(6), "{sound:?}");
+        }
+        // The film's own language stands for its codes; nobody knows it here but in the last case.
+        let own = answers(&["eng", "deu"], FirstSubtitles::Language(Language::Own));
+        for none in [&own, &answers(&["eng", "deu"], FirstSubtitles::None)] {
+            assert_eq!(default(Some("eng"), &all, none), None);
+            assert_eq!(default(Some("deu"), &all, none), None);
+        }
+        assert_eq!(default_subtitle(&film, &wanted_languages(Some("de")), Some("eng"), &all, &own), Some(5));
+        // A special or a further track never shows by itself.
+        for role in [Special, Further] {
+            for sound in ["eng", "deu"] {
+                assert_eq!(default(Some(sound), &kept(&[(2, Regular), (7, role)]), &german), None, "{role:?} {sound}");
+            }
+        }
+        // A track without a language counts as English where it is judged with the English ones, and there alone.
+        let nameless = kept(&[(8, Regular)]);
+        assert_eq!(default(Some("deu"), &nameless, &answers(&["eng", "deu"], shown("eng"))), Some(8));
+        assert_eq!(default(Some("eng"), &nameless, &german), None);
+        assert_eq!(default(Some("deu"), &nameless, &answers(&["deu"], shown("eng"))), None);
     }
 
     #[test]
