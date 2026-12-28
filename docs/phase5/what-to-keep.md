@@ -181,7 +181,7 @@ the plan. The effect of KP2-E17 on the records was not counted: it can only add 
 ### The proof
 
 Every recorded title and plan of the owner's evidence was decided twice, by a build of pull request 1's branch with
-`main` merged in (e3bd50ca) and by this branch at 08ab9f7d (the commit after it changes documents only). The 381 results
+`main` merged in (e3bd50ca) and by this branch at 08ab9f7d (the commits after it change documents only). The 381 results
 are the same, byte for byte:
 
 | What was decided | How many |
