@@ -284,6 +284,10 @@ them yet.
 | KP3-E28 | When the save after `keep ask` fails, the answers are printed as one `keep set` line. | One line too many. |
 | KP3-E29 | `keep set` and `keep ask` say back what is saved also while other questions are open. | Some lines too many. |
 | KP3-E30 | Three texts were untrue or unclear: how many questions follow, that no new disc starts before, and "every ordinary track of them". | Words. |
+| KP3-E31 | Two orders of the chosen languages that decide the same for every movie count as the same answers when a remembered file is read. Else "English, own" in place of "own, English" would throw the user's earlier words away. | Nothing: the decision is the same. |
+| KP3-E32 | Three texts say what the rules do: a very rough track does not play first for its speakers alone, "or lazymkv asks you" at two more kinds, and a player may show the subtitles for the parts in another language. | Words. |
+| KP3-E33 | `lazymkvctl keep`, `keep ask` and `keep set` say that no disc starts while `setup_done` is not on, and how to set it. | One line too many. |
+| KP3-E34 | A second approval of a job that waits for its turn is judged together with the first one. Two approvals could else file a movie without sound. | An approval is refused that would have been taken. |
 
 KP3-E1, E2, E7 and E26 were about how the work was done (a function built one task earlier, the test harness, one task
 checked by a script in place of a reviewer, one test value) and leave nothing to rule on. KP3-E20 was replaced by E24.
@@ -325,6 +329,12 @@ tracks, the tracks in doubt for the held jobs, the note `no_english_audio` on on
   build reads a new remembered file without the marks, refuses one with a subtitle "commentary", and refuses the new
   `settings.json`.
 - A job whose `settings.json` is damaged fails again on `retry` until the engine is started again.
+- A remembered file from before does not say whether `prefer_most_channels` or `original_language_first` was off then.
+  It is compared with the rules as they were by default.
+- A job from before that is filed again after the same disc was ripped anew replaces the newer remembered file, and the
+  marks go with it. The last one won before too.
+- Some sentences are simpler than the rules, always towards keeping or asking: a track without a language stays, a
+  description alone names a picture in picture, the main sound is never left out as a second copy.
 - While the installation's `settings.json` does not read, `keep_open` names every question. A client shows `problems`
   first.
 - The word "default" of a remembered file wins over the review's for jobs from before the questions, an older fault.
@@ -332,6 +342,8 @@ tracks, the tracks in doubt for the held jobs, the note `no_english_audio` on on
 ### What the next pull requests take from this one
 
 - Pull request 4: `Answers` say which passes are needed. Until then every pass runs, whatever the answers.
+  It also gives the menu player the user's languages for sound and subtitles (the design, 9.2); today it is English.
 - Pull request 6: the questions on extras and the first question with `since`. `keep ask` counts what is shown, and one
-  test counts how many questions follow the first one.
+  test counts how many questions follow the first one. The README's picture still says "coming soon" and promises
+  extras; both words go with that pull request.
 - The desktop app reads `keep_open`, `discs_waiting` and `problems`, and sends `settings_set` with the changed keys.

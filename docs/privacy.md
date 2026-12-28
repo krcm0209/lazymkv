@@ -108,9 +108,8 @@ What goes there:
 - **`movies_root` and `tv_root`:** the finished films and episodes.
 - **`tuning_root`,** with `keep_tuning_evidence` on: small copies of each audio track, the subtitle tracks, pictures of
   the subtitles, the text read from them, and a copy of nearly all that lazymkv keeps about the job, such as its logs,
-  MakeMKV's logs, the disc's file list, the websites' answers and your review answers. The setting is on unless you turn
-  it off; the [README's settings](../README.md#getting-started) turn it off. That folder is for you alone, and lazymkv
-  sends it nowhere else.
+  MakeMKV's logs, the disc's file list, the websites' answers and your review answers. The setting is off unless you
+  turn it on. That folder is for you alone, and lazymkv sends it nowhere else.
 
 The self-test also writes a small file in each of these folders and deletes it again. Apart from the tuning copy, the
 settings, logs and job records of lazymkv stay on this PC, in `C:\ProgramData\lazymkv`.
