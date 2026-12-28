@@ -2,20 +2,26 @@
 //! message of the window comes here first. GPUI still gets it, and its answer holds, but for the few cases below.
 //! What is decided in them is in `crate::top_bar`, which every system tests.
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use std::ptr::null_mut;
+
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
-use windows_sys::Win32::UI::WindowsAndMessaging::{SM_CXPADDEDBORDER, SM_CXSIZEFRAME, WM_NCDESTROY, WM_NCHITTEST};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    IsZoomed, SetWindowPos, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
+    WM_DPICHANGED, WM_NCDESTROY, WM_NCHITTEST,
+};
 
 use super::window::shown_window;
-use crate::top_bar::{moved_down, part_at};
+use crate::top_bar::{filling, moved_down, part_at};
 
 /// Tells `procedure` on a window from any other that a program could put there with the same function. There is none.
 const NUMBER: usize = 1;
 
-/// Completes this thread's window until it is destroyed: its three buttons get all of their box. It is for the thread
-/// that has the window, once for each window, when it has opened. False when there is no window or Windows refuses:
-/// then all goes on as GPUI has it.
+/// Completes this thread's window until it is destroyed: its three buttons get all of their box, and a new scale of
+/// the screen does not push them off it. It is for the thread that has the window, once for each window, when it has
+/// opened. False when there is no window or Windows refuses: then all goes on as GPUI has it.
 /// Def: the desktop app's shell, task 10b. Use: the same.
 pub fn complete_top_bar() -> bool {
     shown_window().is_some_and(complete)
@@ -46,6 +52,14 @@ unsafe extern "system" fn procedure(
             let strip = frame(unsafe { GetDpiForWindow(window) }) + 1;
             pass_on(moved_down(lparam, strip))
         }),
+        WM_DPICHANGED => {
+            let answer = pass_on(lparam);
+            // SAFETY: the call reads a window of this thread.
+            if unsafe { IsZoomed(window) } != 0 {
+                fill_the_screen(window, wparam as u32 & 0xFFFF);
+            }
+            answer
+        }
         WM_NCDESTROY => {
             // SAFETY: as in `complete`, with the same function and number. Windows allows it from inside `procedure`,
             // and wants it before the window is gone; the message still goes on to GPUI.
@@ -54,6 +68,24 @@ unsafe extern "system" fn procedure(
         }
         _ => pass_on(lparam),
     }
+}
+
+/// Puts a window that fills the screen where Windows itself would put it on a screen with this scale. At a new scale
+/// GPUI gives such a window the screen without the taskbar and nothing more, but still takes the window's frame off
+/// what it draws in. So Close would be cut off by the screen's edge, and the other edges would show what is behind.
+fn fill_the_screen(window: HWND, dpi: u32) {
+    let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: `screen` outlives the call and says how large it is. The other call reads the window and gives the screen
+    // that is nearest, so there is always one.
+    if unsafe { GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut screen) } == 0 {
+        return;
+    }
+    let RECT { left, top, right, bottom } = screen.rcWork;
+    let [left, top, width, height] = filling([left, top, right, bottom], frame(dpi));
+    let how = SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE;
+    // SAFETY: the window is this thread's, and with SWP_NOZORDER no other one is named. Before the call returns GPUI is
+    // told of the new size, which it can be here: it is done with the message of the new scale.
+    unsafe { SetWindowPos(window, null_mut(), left, top, width, height, how) };
 }
 
 /// How wide the edge is by which the mouse changes a window's size, in pixels of a screen with this scale. GPUI
@@ -65,20 +97,22 @@ fn frame(dpi: u32) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use std::ptr::{null, null_mut};
+    use std::ptr::null;
     use std::sync::Once;
 
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SendMessageW, HTCAPTION, HTCLOSE, HTMAXBUTTON,
-        HTMINBUTTON, HTTOP, HTTOPRIGHT, WINDOW_STYLE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowRect, RegisterClassW, SendMessageW, HTCAPTION,
+        HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPRIGHT, WINDOW_STYLE, WNDCLASSW, WS_MAXIMIZE,
+        WS_OVERLAPPEDWINDOW,
     };
 
     use super::super::wide;
     use super::*;
     use crate::top_bar::{CLOSE, MAXIMIZE, MINIMIZE, TOP, TOP_RIGHT};
 
-    /// Answers as GPUI does for a window at the screen's corner that is 400 pixels wide, with Close in its last 48.
+    /// Answers as GPUI does for a window at the screen's corner that is 400 pixels wide, with Close in its last 48, and
+    /// puts itself where GPUI puts a window that fills the screen when the scale changes.
     unsafe extern "system" fn like_gpui(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match message {
             WM_NCHITTEST => {
@@ -92,9 +126,29 @@ mod tests {
                     (false, _) => HTCAPTION as isize,
                 }
             }
+            WM_DPICHANGED => {
+                let [left, top, right, bottom] = work_area(window);
+                let how = SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE;
+                // SAFETY: the window is this thread's, and with SWP_NOZORDER no other one is named.
+                unsafe { SetWindowPos(window, null_mut(), left, top, right - left, bottom - top, how) };
+                0
+            }
             // SAFETY: Windows called this function with exactly these values.
             _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
         }
+    }
+
+    /// The edges of the window's screen without the taskbar: left, top, right and bottom.
+    fn work_area(window: HWND) -> [i32; 4] {
+        let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        // SAFETY: as in `fill_the_screen`.
+        let known = unsafe { GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut screen) };
+        assert_ne!(known, 0, "{}", std::io::Error::last_os_error());
+        edges(screen.rcWork)
+    }
+
+    fn edges(RECT { left, top, right, bottom }: RECT) -> [i32; 4] {
+        [left, top, right, bottom]
     }
 
     /// A window of this thread that answers as `like_gpui` does, not shown.
@@ -151,6 +205,32 @@ mod tests {
         assert_eq!(parts(places), [TOP, TOP, TOP_RIGHT, CLOSE, bar]);
         assert!(complete(window));
         assert_eq!(parts(places), [TOP, CLOSE, CLOSE, CLOSE, bar]);
+        destroy(window);
+    }
+
+    #[test]
+    fn a_new_scale_leaves_a_window_that_fills_the_screen_where_windows_put_it() {
+        let window = window(WS_OVERLAPPEDWINDOW | WS_MAXIMIZE);
+        let place = || {
+            let mut place = RECT::default();
+            // SAFETY: `place` outlives the call, which writes one RECT.
+            assert_ne!(unsafe { GetWindowRect(window, &mut place) }, 0, "{}", std::io::Error::last_os_error());
+            edges(place)
+        };
+        let new_scale = || {
+            // SAFETY: both calls are for a window of this thread. With the message goes the address of a RECT, but
+            // neither `like_gpui` nor `procedure` reads it.
+            unsafe {
+                let dpi = GetDpiForWindow(window) as usize;
+                SendMessageW(window, WM_DPICHANGED, dpi << 16 | dpi, 0);
+            }
+        };
+        let by_windows = place();
+        new_scale();
+        assert_eq!(place(), work_area(window));
+        assert!(complete(window));
+        new_scale();
+        assert_eq!(place(), by_windows);
         destroy(window);
     }
 }

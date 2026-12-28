@@ -31,6 +31,13 @@ pub(crate) fn moved_down(place: isize, pixels: i32) -> isize {
     (u32::from(top) << 16 | bits & 0xFFFF) as isize
 }
 
+/// Where Windows puts a window that fills the screen, as its left and top edge, its width and its height. `area` is the
+/// screen without the taskbar: its left, top, right and bottom edge. The window's `frame` is outside of it on each
+/// side, so that all of what the window draws in is on the screen.
+pub(crate) fn filling([left, top, right, bottom]: [i32; 4], frame: i32) -> [i32; 4] {
+    [left - frame, top - frame, right - left + 2 * frame, bottom - top + 2 * frame]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,5 +75,12 @@ mod tests {
         }
         // Not to the other end of the numbers.
         assert_eq!(moved_down(place(3, i16::MAX - 2), 9), place(3, i16::MAX));
+    }
+
+    #[test]
+    fn a_window_that_fills_the_screen_has_its_frame_outside() {
+        // A screen of 1920 by 1080 with a taskbar of 48 at 100%, and one to the left of it at 150%.
+        assert_eq!(filling([0, 0, 1920, 1032], 8), [-8, -8, 1936, 1048]);
+        assert_eq!(filling([-2560, -200, 0, 1168], 11), [-2571, -211, 2582, 1390]);
     }
 }
