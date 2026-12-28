@@ -78,6 +78,13 @@ jobs:
           rustup show active-toolchain
           cargo --version
 
+      # The launcher's linker is the one of the runner's image. No file of the repository pins it and the launcher
+      # inputs' digest does not cover it, so the log says which image built the launcher. ImageOS and ImageVersion are
+      # the hosted runner's own variables.
+      - name: The runner's image
+        shell: bash
+        run: 'echo "The runner image: ${ImageOS:-unnamed}, version ${ImageVersion:-unnamed}"'
+
       # MR4-R4: the shipped launcher, built first and alone, by the one script that builds it. A build together with
       # another package unifies windows-sys's features and can change its bytes, so it has its own cargo call, before
       # any other has filled target/. The script refuses a variable that would change the build, so no step here sets

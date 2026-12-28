@@ -35,6 +35,9 @@
 #     holds neither null nor a list, or when an entry lacks a name (a string with a character that is no white space), a
 #     url (https:// and more, with no white space) or a sha256 of 64 lower-case hex digits. status and the two hash
 #     commands say nothing about it.
+#     This is one half of the lock: the gate sees that the sources are listed, not that a release attaches them. The
+#     assembly, assemble.ps1, holds the other half. It fails on a list for as long as it does not attach what is listed
+#     (MR4-E6), so a list alone opens no release.
 #   gate.sh menu-runtime-hashes <dir>
 #     Checks the menu runtime's built files against the manifest. menu_runtime.built.files must name exactly the three
 #     files above, each a path relative to <dir> (java/... for the two Java archives); they are read in the manifest's
@@ -273,8 +276,9 @@ judge() {
 }
 
 # Returns when mkvtoolnix.library_sources lists at least one source, each with a name, an https:// url and a sha256;
-# refuses (exit 1) while it is null or empty; else the manifest is broken. Only publish asks it. jq's length is used for
-# the digest, since $ in its patterns also matches before a last newline.
+# refuses (exit 1) while it is null or empty; else the manifest is broken. Only publish asks it. That the listed sources
+# are attached is the assembly's half (assemble.ps1). jq's length is used for the digest, since $ in its patterns also
+# matches before a last newline.
 library_sources_listed() {
   local state
   state="$(jq -r '

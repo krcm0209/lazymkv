@@ -4,8 +4,8 @@
 //! one user's second launch from another work folder, or `broker.shell_late`, the last, which looks once more for what
 //! `broker.shell` may have started, or one of seven about files and folders whose access list the contained program
 //! chooses itself: what it leaves open to a later launch (`leave.packages`, `leave.object`, `leave.nolist`), an image
-//! it may run (`load.own_image`), and folders that the launcher cannot walk after the run (`own.deny_folder`,
-//! `own.ownerless_folder`, and `own.folders_after`, a launch once both are gone).
+//! it may run (`load.own_image`), and folders that the launcher should not be able to walk after the run
+//! (`own.deny_folder`, `own.ownerless_folder`, and `own.folders_after`, a launch once both are gone).
 //!
 //! No row holds a real path, name or address: every one is written with placeholders that the conductor fills in
 //! only when it builds a command (`@work@`, `@programs@`, `@java_home@`, `@test_builds@`, `@launcher@`, the
@@ -117,7 +117,9 @@ pub enum Kind {
     CapWrite,
     CapWriteOpen,
     Deep,
-    /// A folder the contained program made with a list of its own, which the user must be able to remove.
+    /// A folder the contained program made with a list of its own, which the user must be able to remove. The list must
+    /// have kept the launcher from walking the folder (`revoke=failed`), or the row has no control; a table that is
+    /// known to run raised passes without that, since its rights may be why the list did not bite.
     OwnFolder,
     Busy,
     Arg,
@@ -1051,7 +1053,8 @@ pub fn all() -> Vec<Row> {
     add(one("cap.deep_after", Kind::Ok, contained(&["read", r"@work@\disc\a\a.txt"])));
 
     // a folder whose list keeps the launcher from walking it: the user removes it at once, without raised rights, then
-    // a launch works. Here, near the end, because one that stays ends every later launch in the work folder
+    // a launch works. The rows count in a table that does not run raised, and only when the launcher's line says that
+    // the list bit. Here, near the end, because one that stays ends every later launch in the work folder
     for (id, i, kind) in [("own.deny_folder", 43, "deny"), ("own.ownerless_folder", 44, "ownerless")] {
         let base = fresh(i);
         let folder = format!(r"{base}\own");

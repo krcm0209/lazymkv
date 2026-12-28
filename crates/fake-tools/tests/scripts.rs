@@ -1599,6 +1599,39 @@ fn the_assembly_takes_the_launcher_from_its_own_build_alone() {
     assert!(checked < zipped, "the zip is made before the tree is checked");
 }
 
+/// MR4-E6: the gate opens its lock on the sources of the libraries inside `mkvmerge.exe` for a list alone, and the
+/// assembly does not attach these sources yet. So the assembly refuses a list right after it has read the manifest,
+/// before the first folder of the tree is made and before the first download. An empty list passes, since the gate
+/// takes it for none. Textual, on every system.
+#[test]
+fn the_assembly_refuses_listed_library_sources() {
+    let path = release_file("assemble.ps1");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let code = code_lines(&text);
+    // The place of the first code line that `matches`.
+    let first = |what: &str, matches: &dyn Fn(&str) -> bool| -> usize {
+        code.iter().position(|line| matches(line)).unwrap_or_else(|| panic!("no code line is {what}"))
+    };
+    let read = first("the manifest's reading", &|line| line.starts_with("$manifest = "));
+    assert_eq!(
+        code[read + 1..read + 3],
+        [
+            "$librarySources = $manifest.mkvtoolnix.library_sources",
+            "if ($null -ne $librarySources -and @($librarySources).Count -ne 0) {",
+        ],
+        "the check stands right after the manifest's reading"
+    );
+    assert!(code[read + 3].starts_with("throw "), "{}", code[read + 3]);
+    let sentence = code[read + 3..].iter().take_while(|line| **line != "}").copied().collect::<Vec<_>>().join(" ");
+    for part in ["mkvtoolnix.library_sources", "mkvmerge.exe", "does not attach them yet"] {
+        assert!(sentence.contains(part), "the sentence lacks {part}: {sentence}");
+    }
+    let made = first("the first folder", &|line| line.starts_with("New-Folder "));
+    let fetched = first("the first download", &|line| line.contains("Get-Mkvmerge ") || line.contains("Get-Pinned "));
+    assert!(read + 3 < made, "a folder is made before the check: {}", code[made]);
+    assert!(read + 3 < fetched, "something is fetched before the check: {}", code[fetched]);
+}
+
 /// MR4-R4 and MR4-R6: the release workflow builds the launcher by its own script before the five programs, so no
 /// other package's build can change its bytes; it calls the menu runtime's workflow once and never the launcher's,
 /// which calls the same one; the package job waits for both calls; a change to the runtime's workflow runs it; and the

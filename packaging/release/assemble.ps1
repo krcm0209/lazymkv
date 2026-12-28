@@ -3,6 +3,8 @@
 # release itself: release.yml's package job runs it after step 1's build and after its own shell steps have run the
 # release gate (step 3), and only the publish job of a v<version> tag ever makes a draft release of what it writes.
 # It calls no bash, since from PowerShell on a Windows runner that name can resolve to the Windows Subsystem for Linux.
+# Before all of the steps below it refuses a manifest that lists sources in mkvtoolnix.library_sources, since it does
+# not attach them yet (MR4-E6).
 #
 #   1. Fetches the MKVToolNix portable archive and the five source archives (MKVToolNix, FFmpeg, zlib, libbluray,
 #      FreeType) named in packaging/tools.json with curl.exe, and fails unless each SHA-256 (Secure Hash Algorithm 256)
@@ -129,6 +131,16 @@ $MenuRuntime = Get-FullPath $MenuRuntime
 $Out = Get-FullPath $Out
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $manifest = [IO.File]::ReadAllText((Join-Path $repo 'packaging\tools.json')) | ConvertFrom-Json
+
+# MR4-E6: the other half of gate.sh's lock on the sources of the libraries inside mkvmerge.exe. The gate reads the list
+# mkvtoolnix.library_sources alone, and this script does not attach what it names, so a list would open a release that
+# lacks the sources. The later piece of work that attaches them puts the attaching in this check's place. An empty list
+# is not null, but it passes as null does: for the gate both mean that the sources are not listed, and it refuses both.
+$librarySources = $manifest.mkvtoolnix.library_sources
+if ($null -ne $librarySources -and @($librarySources).Count -ne 0) {
+    throw ('mkvtoolnix.library_sources lists sources of the libraries inside mkvmerge.exe, and assemble.ps1 ' +
+        'does not attach them yet: a list alone opens no release')
+}
 
 # The workspace version (call 7): lazymkv-engine's version.workspace, read with cargo metadata.
 $cargoToml = Join-Path $repo 'Cargo.toml'

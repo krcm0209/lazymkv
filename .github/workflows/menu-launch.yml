@@ -86,9 +86,16 @@ jobs:
           fi
           echo "The launcher inputs' digest: $(cat "$out/launcher-inputs-sha256.txt")"
 
+      # The launcher's linker is the one of the runner's image. No file of the repository pins it and the digest does
+      # not cover it, so the log says which image built the launcher. ImageOS and ImageVersion are the hosted runner's
+      # own variables.
+      - name: The runner's image
+        run: 'echo "The runner image: ${ImageOS:-unnamed}, version ${ImageVersion:-unnamed}"'
+
       # The shipped launcher's bytes depend on the toolchain and the flags as well as on the digest's inputs, and the
-      # digest cannot see the environment: build.sh refuses a variable that adds flags or changes the release profile,
-      # prints the toolchain and copies the launcher out at once, before any other build shares the target folder.
+      # digest cannot see the environment: build.sh refuses a variable that adds flags, changes the release profile, or
+      # replaces the toolchain, the compiler or the linker, prints the toolchain and copies the launcher out at once,
+      # before any other build shares the target folder.
       - name: Build the shipped launcher, alone
         id: launcher
         run: ROOT='' bash packaging/menu-launch/build.sh "$RUNNER_TEMP/menu-launch-windows-x64"

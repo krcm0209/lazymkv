@@ -11,7 +11,8 @@
 //! its line's `rc=`, and a probe that broke off before it tried anything (`got=panic`). `SKIP` comes only from the
 //! conductor, decided before anything of the row ran, and its line says what was lacking. A row that expects a
 //! refusal and whose control did not succeed is `NOCONTROL`: it proves nothing, and fails the table but for the two
-//! rows of `rows::NOCONTROL_OK`.
+//! rows of `rows::NOCONTROL_OK`. So is a row of a folder that the launcher should not have been able to walk and did
+//! walk, unless the table is known to run raised.
 //!
 //! Beside the rows, the launcher's lines say whether each launch made its window station (`station=new`) or joined the
 //! sign-in's (`station=joined`). A table started with `--station` also fails when they do not fit its mode.
@@ -127,8 +128,8 @@ impl Station {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Raw {
     pub table: Table,
-    /// The table's own token was raised (administrator rights).
-    pub elevated: bool,
+    /// The table's own token was raised (administrator rights); None when that could not be read.
+    pub elevated: Option<bool>,
     /// The system's free commit in MiB, asked before the first row.
     pub commit_free: Option<u64>,
     /// What `--station` asked; None without the option, and then nothing is asked of the launches' stations.
@@ -141,6 +142,12 @@ pub struct Raw {
 impl Raw {
     fn row(&self, id: &str) -> Option<&RowOut> {
         self.rows.iter().find(|(i, _)| i == id).map(|(_, r)| r)
+    }
+
+    /// Whether the table is taken as raised: its token was, or that could not be read. The folder rows ask `elevated`
+    /// itself: they make an exception only for a table that is known to be raised.
+    pub fn taken_as_raised(&self) -> bool {
+        self.elevated != Some(false)
     }
 }
 
@@ -544,9 +551,9 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
     }
     if k == Kind::Unraised {
         let b = ctx.before;
-        let got = format!("elevated={}", u8::from(ctx.raw.elevated));
+        let got = format!("elevated={}", u8::from(ctx.raw.taken_as_raised()));
         let ctl = format!("setup={}", if b.setup_passed { "pass" } else { "fail" });
-        return (got, ctl, pass_if(!ctx.raw.elevated && b.setup_passed));
+        return (got, ctl, pass_if(!ctx.raw.taken_as_raised() && b.setup_passed));
     }
     if k == Kind::InfoFrom {
         let from = row.from.unwrap_or("");
@@ -873,9 +880,9 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
             pass_if(too_deep || (revoke_failed && made))
         }
         Kind::OwnFolder => {
-            // the launcher cannot walk the folder, so its line may be a failed revocation and the program's answer is
-            // not read then: that it made the folder is said by its exit code, held in that line as `program_rc=0`
-            // (`ran=1` never stands without one)
+            // when the folder's list bites, the launcher cannot walk it, so its line is a failed revocation and the
+            // program's answer is not read: that it made the folder is said by its exit code, held in that line as
+            // `program_rc=0` (`ran=1` never stands without one)
             let program_rc = c.sb("program_rc");
             let made = (c.ran && c.is("ok")) || program_rc == Some("0");
             // any other code is shown: the rest of the line reads like that of a row that passed
@@ -890,9 +897,18 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
                     tok.push_str(&format!("/{word}={code}"));
                 }
             }
-            got = format!("{tok}/revoke={}", c.sb("revoke").unwrap_or("-"));
+            let revoke = c.sb("revoke");
+            got = format!("{tok}/revoke={}", revoke.unwrap_or("-"));
             // `raised` is a removal too, but one that a user without raised rights cannot do
-            pass_if(made && matches!(way, Some("plain" | "list" | "named")))
+            let removed = made && matches!(way, Some("plain" | "list" | "named"));
+            // without a failed revocation the launcher walked the folder: the list did not hold it up, and the removal
+            // says nothing of a list that does. The rights of a raised program are a known reason, so a table that is
+            // known to run raised keeps its pass. That is no proof either, and `--require-all` refuses such a table
+            if removed && revoke != Some("failed") && ctx.raw.elevated != Some(true) {
+                NoControl
+            } else {
+                pass_if(removed)
+            }
         }
         Kind::Busy => {
             // the second launch is refused at once by a lock the first one holds; its program never ran, by its line
@@ -1125,13 +1141,13 @@ fn one(row: &Row, ctx: &Ctx) -> Verdict {
         // a row skipped for a raised start (MR2-E18) agrees with the header's `elevated`, either way
         Some(RowOut::Skipped(words)) if row.needs.contains(&Need::Unraised) => {
             let for_raised = words.iter().any(|w| w == "unraised");
-            if for_raised && ctx.raw.elevated {
+            if for_raised && ctx.raw.taken_as_raised() {
                 verdict(skipped(words), "skip".into(), Status::Skip)
             } else {
                 verdict("badskip".into(), "none".into(), Status::Fail)
             }
         }
-        Some(RowOut::Ran(_)) if row.needs.contains(&Need::Unraised) && ctx.raw.elevated => {
+        Some(RowOut::Ran(_)) if row.needs.contains(&Need::Unraised) && ctx.raw.taken_as_raised() => {
             verdict("badskip".into(), "none".into(), Status::Fail)
         }
         Some(RowOut::Skipped(words)) => verdict(skipped(words), "skip".into(), Status::Skip),
@@ -1350,7 +1366,7 @@ mod tests {
     fn raw(table: Table, rows: Vec<(&str, Vec<(&str, StepOut)>)>) -> Raw {
         Raw {
             table,
-            elevated: false,
+            elevated: Some(false),
             commit_free: Some(8000),
             station: None,
             ended: true,
@@ -1535,27 +1551,73 @@ mod tests {
                               program_rc=0 revoke=failed station=new";
     const OWN_FOLDERS: [&str; 2] = ["own.deny_folder", "own.ownerless_folder"];
 
+    /// The verdict of a folder row in a table that ran raised, unraised, or without knowing which.
+    fn own_folder_in(elevated: Option<bool>, id: &str, made: StepOut, clear: &str) -> Verdict {
+        let parts = vec![("contained", made), ("clear", plain(&format!("PROBE clear {clear}")))];
+        let raw = Raw { elevated, ..raw(Table::Containment, vec![(id, parts)]) };
+        judge_all(&rows::all(), &raw).into_iter().find(|v| v.id == id).unwrap()
+    }
+
     fn own_folder(id: &str, made: StepOut, clear: &str) -> Verdict {
-        verdict(id, vec![("contained", made), ("clear", plain(&format!("PROBE clear {clear}")))])
+        own_folder_in(Some(false), id, made, clear)
     }
 
     #[test]
     fn an_own_folder_that_the_user_can_remove_passes_and_shows_the_way() {
         for id in OWN_FOLDERS {
             for way in ["plain", "list", "named"] {
-                let v = own_folder(id, launched(NOT_WALKED, FileState::Present), &format!("ok 0 x={way}"));
-                assert_eq!((v.got, v.status), (format!("ok/x={way}/revoke=failed"), Pass), "{id}");
-                assert_eq!(v.control, "none+made=setup/NtCreateFile_list/5", "{id}");
-                // a list that did not bite: the launcher walked the folder and ended clean
-                let v = own_folder(id, ran("PROBE make ok 0"), &format!("ok 0 x={way}"));
-                assert_eq!((v.got, v.status), (format!("ok/x={way}/revoke=-"), Pass), "{id}");
-                assert_eq!(v.control, "none+made=ok", "{id}");
+                for elevated in [Some(false), Some(true), None] {
+                    let made = launched(NOT_WALKED, FileState::Present);
+                    let v = own_folder_in(elevated, id, made, &format!("ok 0 x={way}"));
+                    assert_eq!((v.got, v.status), (format!("ok/x={way}/revoke=failed"), Pass), "{id} {elevated:?}");
+                    assert_eq!(v.control, "none+made=setup/NtCreateFile_list/5", "{id} {elevated:?}");
+                }
             }
             // the ways that failed before are shown with their codes
             let after = "ok 0 x=named plain=5 list=32";
             let v = own_folder(id, launched(NOT_WALKED, FileState::Present), after);
             assert_eq!((v.got.as_str(), v.status), ("ok/x=named/plain=5/list=32/revoke=failed", Pass), "{id}");
         }
+    }
+
+    /// The verdicts of the folder rows, for each way that counts, when the folder's list did not bite: the launcher
+    /// walked the folder and ended clean.
+    fn walked(elevated: Option<bool>) -> Vec<Verdict> {
+        let mut verdicts = Vec::new();
+        for id in OWN_FOLDERS {
+            for way in ["plain", "list", "named"] {
+                let v = own_folder_in(elevated, id, ran("PROBE make ok 0"), &format!("ok 0 x={way}"));
+                assert_eq!((v.got.as_str(), v.control.as_str()), (&*format!("ok/x={way}/revoke=-"), "none+made=ok"));
+                verdicts.push(v);
+            }
+        }
+        verdicts
+    }
+
+    #[test]
+    fn an_own_folder_whose_list_did_not_bite_passes_in_a_raised_table() {
+        assert!(walked(Some(true)).iter().all(|v| v.status == Pass));
+    }
+
+    #[test]
+    fn an_own_folder_whose_list_did_not_bite_proves_nothing_in_an_unraised_table() {
+        for v in walked(Some(false)) {
+            assert_eq!(v.status, NoControl, "{}", v.id);
+            // it fails the table, whatever may be skipped
+            assert_eq!(exit_code(&[v.clone()], &Skips::RequireAll, false), 1, "{}", v.id);
+            assert_eq!(exit_code(&[v.clone()], &may(&[v.id.as_str()]), false), 1, "{}", v.id);
+        }
+        // only what would have passed has no control: a folder that stays fails, bitten or not
+        for id in OWN_FOLDERS {
+            for clear in ["refused 5 plain=5 list=5 named=5", "ok 0 x=raised plain=5 list=5 named=5"] {
+                assert_eq!(own_folder(id, ran("PROBE make ok 0"), clear).status, Fail, "{id}: {clear}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_own_folder_whose_list_did_not_bite_proves_nothing_when_the_elevation_is_not_known() {
+        assert!(walked(None).iter().all(|v| v.status == NoControl));
     }
 
     #[test]
@@ -2254,7 +2316,7 @@ mod tests {
     fn a_raised_start_skips_the_unraised_row_which_fails_unless_it_is_listed() {
         let all = rows::all();
         let mut r = with_skip(raw(Table::Containment, vec![setup_ok()]), "setup.unraised", &["unraised"]);
-        r.elevated = true;
+        r.elevated = Some(true);
         let verdicts = judge_all(&all, &r);
         let v = verdicts.iter().find(|v| v.id == "setup.unraised").unwrap();
         assert_eq!((v.got.as_str(), v.status), ("skip/unraised", Skip));
@@ -2266,11 +2328,11 @@ mod tests {
         assert_eq!(exit_code(&two, &Skips::RequireAll, true), 1);
         // the header and the row disagree: not raised but skipped, or raised but run
         let mut lying = with_skip(raw(Table::Containment, vec![setup_ok()]), "setup.unraised", &["unraised"]);
-        lying.elevated = false;
+        lying.elevated = Some(false);
         let v = judge_all(&all, &lying).into_iter().find(|v| v.id == "setup.unraised").unwrap();
         assert_eq!((v.got.as_str(), v.status), ("badskip", Fail));
         let mut ran_raised = raw(Table::Containment, vec![setup_ok(), ("setup.unraised", Vec::new())]);
-        ran_raised.elevated = true;
+        ran_raised.elevated = Some(true);
         let v = judge_all(&all, &ran_raised).into_iter().find(|v| v.id == "setup.unraised").unwrap();
         assert_eq!((v.got.as_str(), v.status), ("badskip", Fail));
         // not raised: PASS when the setup row passed, FAIL when it failed
@@ -2283,7 +2345,7 @@ mod tests {
         let failed = StepOut { rc: Some(70), out: busy, err: Vec::new(), file: FileState::NotLaunched };
         assert_eq!(not_raised(("setup", vec![("contained", failed)])), Fail);
         let mut other_word = with_skip(raw(Table::Containment, vec![setup_ok()]), "setup.unraised", &["desktop"]);
-        other_word.elevated = true;
+        other_word.elevated = Some(true);
         let v = judge_all(&all, &other_word).into_iter().find(|v| v.id == "setup.unraised").unwrap();
         assert_eq!(v.got, "badskip");
     }
@@ -2301,7 +2363,7 @@ mod tests {
         let unraised = verdict_with("setup.unraised", Vec::new(), vec![setup.clone()]);
         assert_eq!((unraised.got.as_str(), unraised.status), ("elevated=0", Pass));
         let mut r = raw(Table::Containment, vec![setup, ("setup.unraised", Vec::new())]);
-        r.elevated = true;
+        r.elevated = Some(true);
         let v = judge_all(&rows::all(), &r).into_iter().find(|v| v.id == "setup.unraised").unwrap();
         assert_eq!(v.status, Fail);
         assert_eq!(verdict("setup.unraised", Vec::new()).status, Fail);
