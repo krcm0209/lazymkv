@@ -895,20 +895,26 @@ pub fn settle_versions(disc: &Disc, discdb: Option<&DiscDbRecord>, found: &mut M
 }
 
 /// Where the version that the answer asks for stands among the features. None where nothing says which one it is, and
-/// where TheDiscDB's main movies may be different films.
+/// where TheDiscDB's main movies may be different films. What its record lists counts under rule 2 too, where the
+/// record's titles do not match the scan (KP2-E18).
 fn version_to_keep(disc: &Disc, discdb: Option<&DiscDbRecord>, found: &MoviePlan, cuts: Cuts) -> Option<usize> {
-    if found.rule == TitleRule::Database && !discdb.is_some_and(lists_one_film) {
+    if discdb.is_some_and(|record| !lists_one_film(record)) {
         return None;
     }
+    // `by_database` plans the main movies first and the cuts that TheDiscDB does not list after them.
+    let main_movies = match found.rule {
+        TitleRule::Database => discdb.map_or(0, |record| record.main_movies().len()),
+        TitleRule::Labels | TitleRule::Structure => 0,
+    };
     match cuts {
         Cuts::Every => None,
         Cuts::Longest => longest_version(&found.feature_seconds),
-        Cuts::Cinema => cinema_version(disc, &found.features),
+        Cuts::Cinema => cinema_version(disc, &found.features, main_movies),
     }
 }
 
 /// KP2-R10: whether TheDiscDB's main movies are versions of one film. A single one is. Of several, each one's item
-/// title must hold the film's title and, beside it, nothing or one of `EDITION_WORDS`.
+/// title must be that of a version (`names_a_version`), and without the film's title nobody can tell.
 fn lists_one_film(record: &DiscDbRecord) -> bool {
     let main_movies = record.main_movies();
     if main_movies.len() < 2 {
@@ -919,11 +925,65 @@ fn lists_one_film(record: &DiscDbRecord) -> bool {
         && main_movies.iter().filter_map(|title| title.item.as_ref()).all(|item| names_a_version(&item.title, film))
 }
 
-/// Whether an item title is that of `film` or of a version of it (KP2-R10).
+/// Whether an item title is that of `film` or of a version of it: it holds the film's title and, beside it, nothing or
+/// one of `EDITION_WORDS` (KP2-R10). A second film can have an edition too, so what stands behind the film's title must
+/// not name another film (KP2-E17). A wrong yes would lose a film, a wrong no only asks.
 fn names_a_version(item_title: &str, film: &str) -> bool {
-    let has = |text: &str, word: &str| find_word_ignoring_ascii_case(text, word).is_some();
-    has(item_title, film)
-        && item_edition(item_title, Some(film)).map_or(true, |rest| EDITION_WORDS.iter().any(|word| has(&rest, word)))
+    let Some(at) = find_word_ignoring_ascii_case(item_title, film) else { return false };
+    item_edition(item_title, Some(film)).map_or(true, |rest| has_edition_word(&rest))
+        && !names_another_film(&item_title[at + film.len()..])
+}
+
+/// Whether a text has one of `EDITION_WORDS` as a whole word.
+fn has_edition_word(text: &str) -> bool {
+    EDITION_WORDS.iter().any(|word| find_word_ignoring_ascii_case(text, word).is_some())
+}
+
+/// KP2-E17: whether the text behind a film's title makes it the title of another film. It does with a film's number
+/// right behind the title, with the word Part, or where its first piece names no edition.
+fn names_another_film(behind: &str) -> bool {
+    starts_with_a_film_number(behind)
+        || find_word_ignoring_ascii_case(behind, "Part").is_some()
+        || first_piece(behind).is_some_and(|piece| !has_edition_word(piece))
+}
+
+/// Whether a text begins, after blanks only, with a whole word of one or two digits, or of the letters I, V and X only.
+fn starts_with_a_film_number(text: &str) -> bool {
+    let word = text.trim_start().split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default();
+    let digits = word.len() <= 2 && word.chars().all(|c| c.is_ascii_digit());
+    let roman = word.chars().all(|c| matches!(c.to_ascii_uppercase(), 'I' | 'V' | 'X'));
+    !word.is_empty() && (digits || roman)
+}
+
+/// The first piece of a text. Pieces end at a bracket, a colon, a comma or a dash between blanks. An empty piece does
+/// not count, and neither does a year in brackets, four digits and nothing else.
+fn first_piece(text: &str) -> Option<&str> {
+    let mut rest = text;
+    let mut bracket_before = false;
+    loop {
+        let end = rest.char_indices().find(|&(at, c)| ends_a_piece(rest, at, c));
+        let piece = rest[..end.map_or(rest.len(), |(at, _)| at)].trim();
+        let year = piece.len() == 4 && piece.chars().all(|c| c.is_ascii_digit());
+        let in_brackets = bracket_before && end.is_some_and(|(_, c)| matches!(c, ')' | ']'));
+        if !piece.is_empty() && !(year && in_brackets) {
+            return Some(piece);
+        }
+        let (at, c) = end?;
+        bracket_before = matches!(c, '(' | '[');
+        rest = &rest[at + c.len_utf8()..];
+    }
+}
+
+/// Whether the character `c` at `at` ends a piece of `text` (`first_piece`).
+fn ends_a_piece(text: &str, at: usize, c: char) -> bool {
+    let blank = |beside: Option<char>| beside.is_some_and(char::is_whitespace);
+    match c {
+        '(' | ')' | '[' | ']' | ':' | ',' => true,
+        '-' | '\u{2013}' | '\u{2014}' => {
+            blank(text[..at].chars().next_back()) && blank(text[at + c.len_utf8()..].chars().next())
+        }
+        _ => false,
+    }
 }
 
 /// Where the longest of these lengths stands. None where another one is within `SAME_LENGTH_S` of it, or where one is
@@ -967,11 +1027,16 @@ fn version_name(disc: &Disc, feature: &Feature) -> VersionName {
 }
 
 /// Where the cinema version stands among the features: the only one named as it, or, where none is, the only one
-/// without a name if every other one is named as something else. The planner's `theatrical` mark is no name.
-fn cinema_version(disc: &Disc, features: &[Feature]) -> Option<usize> {
+/// without a name if every other one is named as something else. The planner's `theatrical` mark is no name. The first
+/// `main_movies` features are TheDiscDB's main movies. Beside one of them without a name a label alone is not enough:
+/// TheDiscDB calls that one the film and the label another, so lazymkv asks (KP2-E20).
+fn cinema_version(disc: &Disc, features: &[Feature], main_movies: usize) -> Option<usize> {
     let names: Vec<VersionName> = features.iter().map(|feature| version_name(disc, feature)).collect();
     if names.contains(&VersionName::Cinema) {
-        return only_one(names.iter().map(|name| *name == VersionName::Cinema));
+        let at = only_one(names.iter().map(|name| *name == VersionName::Cinema))?;
+        let mut listed = names.iter().take(main_movies);
+        let disputed = listed.any(|name| matches!(name, VersionName::Nameless | VersionName::Unknown));
+        return (features[at].edition.is_some() || !disputed).then_some(at);
     }
     let nameless = only_one(names.iter().map(|name| *name == VersionName::Nameless))?;
     let others_named = names.iter().filter(|name| **name == VersionName::Another).count() == names.len() - 1;
@@ -991,16 +1056,9 @@ fn keep_only(disc: &Disc, found: &mut MoviePlan, at: usize, cuts: Cuts) {
     let others = std::mem::replace(&mut found.features, vec![kept]);
     let lengths = std::mem::replace(&mut found.feature_seconds, vec![seconds]);
     found.left_out.extend(others.iter().map(|feature| feature.title).zip(lengths));
-
-    // The note on an unlisted cut is there so that the user names it (OR16): it stays only with a cut that is kept and
-    // still needs a name.
-    let named = found.features.iter().map(|feature| feature.title).filter(|_| !needs_a_name);
-    let settled: Vec<Noted> = named
-        .chain(others.iter().map(|feature| feature.title))
-        .filter_map(|number| unlisted_cut_note(disc.titles.get(&number)?))
-        .collect();
-    found.notes.retain(|noted| !settled.contains(noted));
-
+    let named = found.features.iter().filter(|_| !needs_a_name);
+    let settled: Vec<u32> = named.chain(&others).map(|feature| feature.title).collect();
+    drop_unlisted_cut_notes(disc, &mut found.notes, &settled);
     found.reviews.retain(|reason| match reason {
         ReviewReason::TitleAmbiguous => false,
         ReviewReason::UnnamedCut => needs_a_name,
@@ -1013,6 +1071,14 @@ fn keep_only(disc: &Disc, found: &mut MoviePlan, at: usize, cuts: Cuts) {
             TitleRule::Structure => STRUCTURE_TITLE_CONFIDENCE,
         };
     }
+}
+
+/// Takes the notes on unlisted cuts away for the titles in `settled`. Such a note is there so that the user names the
+/// cut (OR16), so it stays only with a cut that is kept and still needs a name.
+fn drop_unlisted_cut_notes(disc: &Disc, notes: &mut Vec<Noted>, settled: &[u32]) {
+    let of_settled: Vec<Noted> =
+        settled.iter().filter_map(|number| unlisted_cut_note(disc.titles.get(number)?)).collect();
+    notes.retain(|noted| !of_settled.contains(noted));
 }
 
 /// What rule 3 found. Def: T5. Use: T7.
@@ -1182,8 +1248,8 @@ fn is_a_stretch_of(group: &Group, whole: &Group) -> bool {
 /// The kept groups `below` the rival band, each held against the longest feature (the what-to-keep design, part 9.6).
 /// The versions go to `add_versions`. A part of the film is left out with a note, and where every version is wanted so
 /// is a title that counts as an extra, but not on a DVD, where nothing can be told. Where rule 3.1 reads a title as
-/// episodes in a row and is not asked, since someone calls the disc a film, the episodes are pieces of that title and
-/// no versions, so a disc of episodes does not become a film with many versions.
+/// episodes in a row and is not asked, since someone calls the disc a film, a title that plays one stretch of the
+/// longest one is a piece of it and no version, so a disc of episodes does not become a film with many versions.
 fn judge_shorter(
     disc: &Disc,
     groups: &[Group],
@@ -1195,29 +1261,28 @@ fn judge_shorter(
 ) {
     let Some(at) = longest_feature(found) else { return };
     let (longest, film) = (rivals[at], found.features[at].title);
-    let in_a_row = play_all_of_episodes(groups, disc.is_dvd).map(|index| &groups[index]);
+    let in_a_row = play_all_of_episodes(groups, disc.is_dvd).is_some();
     let mut versions = Vec::new();
     for &group in below {
         let title = choose_title(disc, group).0;
-        let played_by = in_a_row.filter(|whole| is_a_stretch_of(group, whole));
-        let detail = match (shorter(group, longest, disc.is_dvd), played_by) {
-            (Shorter::Version, None) => {
+        let detail = match shorter(group, longest, disc.is_dvd) {
+            Shorter::Version if in_a_row && is_a_stretch_of(group, longest) => format!(
+                "title {title} is played whole by title {film}, as one of several in a row, so it is no version of its \
+                 own"
+            ),
+            Shorter::Version => {
                 versions.push(group);
                 continue;
             }
-            (Shorter::Version, Some(whole)) => format!(
-                "title {title} is played whole by title {}, as one of several in a row, so it is no version of its own",
-                choose_title(disc, whole).0
-            ),
-            (Shorter::PartOfTheFilm, _) => {
+            Shorter::PartOfTheFilm => {
                 format!("title {title} is one clip of title {film}, so it is no version of its own")
             }
-            (Shorter::Other, _) if cuts == Cuts::Every && !disc.is_dvd => format!(
+            Shorter::Other if cuts == Cuts::Every && !disc.is_dvd => format!(
                 "title {title} is {} minutes long but shares too few clips with title {film} to be a version, so it \
                  counts as an extra",
                 group.seconds / 60
             ),
-            (Shorter::Other, _) => continue,
+            Shorter::Other => continue,
         };
         found.notes.push(title_left_out(detail));
     }

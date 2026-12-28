@@ -30,10 +30,10 @@ fn found(disc: &Disc, listed: &[u32], original: Option<&str>, answers: &Answers)
 
 /// The film rules in the planner's order: the title rule before the film is known, then with its original language the
 /// versions, each cut's variant and the notes. TheDiscDB calls the film `film`, and its main movies are `listed`: each
-/// one's scan title and item title.
-fn found_as(
+/// one's scan title and item title. Where the disc has no such title, the record does not match the scan.
+fn found_as<'a>(
     disc: &Disc,
-    film: &str,
+    film: impl Into<Option<&'a str>>,
     listed: &[(u32, &str)],
     original: Option<&str>,
     answers: &Answers,
@@ -41,7 +41,7 @@ fn found_as(
     let settings = Settings::default();
     let groups = groups_of(disc, &settings);
     let items: Vec<&str> = listed.iter().map(|(_, item)| *item).collect();
-    let database = record(Some(film), &items);
+    let database = record(film.into(), &items);
     let matches: BTreeMap<u32, u32> = (0..).zip(listed.iter().map(|(title, _)| *title)).collect();
     let outcome =
         movie_plan(disc, Some(&database), &matches, &groups, &wanted_languages(None), &settings, answers);
@@ -386,6 +386,19 @@ fn cinema_goes_by_names() {
         assert_eq!(settled.notes, left_out(&[only]), "{label}");
     }
 
+    // Beside a main movie without a name the two sources disagree: TheDiscDB calls that one the film, and the label the
+    // other. So the label alone settles nothing (KP2-E20). An edition with the word does.
+    for main in ["", "FPL_MainFeature_XYZ"] {
+        for label in ["FPL_MainFeature", "FPL_MainFeature_R", "FPL_MainFeature_JPN"] {
+            let disc = lasting(&[(1, 6600, main), (2, 6000, label)]);
+            let disagreed = found(&disc, &[1], None, &cinema);
+            assert_eq!(asked(&disagreed), (vec![1, 2], 0.60, unclear.clone()), "{main:?} {label}");
+            assert_eq!((disagreed.left_out, disagreed.notes), (vec![], unlisted(2, label)), "{main:?} {label}");
+        }
+    }
+    let worded = found_as(&two, "Film", &[(1, "Film"), (2, "Film (Theatrical Version)")], None, &cinema);
+    assert_eq!(asked(&worded), (vec![2], 0.98, vec![]));
+
     // Nobody knows what `_XYZ` is, so the main movie beside it need not be the cinema version.
     let disc = lasting(&[(1, 6000, ""), (2, 6600, "FPL_MainFeature_XYZ")]);
     let unknown = found(&disc, &[1], None, &cinema);
@@ -407,19 +420,112 @@ fn cinema_goes_by_names() {
 #[test]
 fn two_movies_on_one_disc_are_asked_about() {
     let disc = lasting(&[(1, 6000, ""), (2, 6600, "")]);
+    // A second film can have an edition too, so a word such as Cut is not enough (KP2-E17).
+    let another_film = [
+        "Blue Door",
+        "Red Door 2",
+        "Red Door 2 (Extended Cut)",
+        "Red Door II: Extended Cut",
+        "Red Door 2 Extended Cut",
+        "Red Door: Part Two (Unrated)",
+        "The Red Door 2 (Extended Cut)",
+        "Red Door: Revenge (Extended Cut)",
+        "Red Door 2049 (Extended Cut)",
+        "Red Door 4K (Extended Cut)",
+        "Red Doors (Extended Cut)",
+        // Each of the three signs of another film where the other two are missing.
+        "Red Door ii extended cut",
+        "Red Door Part Two Extended Cut",
+        "Red Door [1982] - Revenge, Extended Cut",
+    ];
     for cuts in [Cuts::Longest, Cuts::Cinema] {
-        for second in ["Blue Door", "Red Door 2"] {
+        for second in another_film {
             let asked = found_as(&disc, "Red Door", &[(1, "Red Door"), (2, second)], None, &versions(cuts));
             assert_eq!((titles(&asked), asked.confidence), (vec![1, 2], 0.60), "{cuts:?} {second}");
             assert_eq!(asked.reviews, vec![ReviewReason::MultipleFeatures], "{cuts:?} {second}");
             assert_eq!((asked.left_out, asked.notes), (vec![], vec![]), "{cuts:?} {second}");
         }
     }
-    for second in ["Red Door (Extended Cut)", "red door - UNCUT", "Red Door: The Director's Cut"] {
+    for second in [
+        "Red Door 1982 Theatrical Cut",
+        "Red Door (1982) Theatrical Cut",
+        "Red Door 20th Anniversary Edition",
+        "Red Door (2-Disc Edition)",
+        "Red Door - Extended Cut",
+        "Red Door: The Director's Cut",
+        "Red Door (Extended Cut)",
+        "red door - UNCUT",
+        "Extended Red Door",
+    ] {
         let listed = [(1, "Red Door"), (2, second)];
         let settled = found_as(&disc, "Red Door", &listed, None, &versions(Cuts::Longest));
         assert_eq!((titles(&settled), settled.confidence, settled.reviews), (vec![2], 0.98, vec![]), "{second}");
     }
+}
+
+#[test]
+fn a_record_that_lists_two_movies_counts_under_the_labels_too() {
+    // The record's titles do not match the scan, so the labels plan the disc. That it has two films is still known
+    // (KP2-E18).
+    let disc = lasting(&[(1, 6000, "FPL_MainFeature"), (2, 6600, "FPL_MainFeature_EXT")]);
+    for cuts in [Cuts::Longest, Cuts::Cinema] {
+        let two = [(98, "Red Door"), (99, "Blue Door")];
+        let asked = found_as(&disc, "Red Door", &two, None, &versions(cuts));
+        assert_eq!((asked.rule, titles(&asked)), (TitleRule::Labels, vec![1, 2]), "{cuts:?}");
+        assert_eq!((asked.confidence, asked.reviews), (0.60, vec![ReviewReason::MultipleFeatures]), "{cuts:?}");
+        let one = [(98, "Red Door"), (99, "Red Door (Extended Cut)")];
+        let settled = found_as(&disc, "Red Door", &one, None, &versions(cuts));
+        assert_eq!((settled.rule, settled.features.len()), (TitleRule::Labels, 1), "{cuts:?}");
+        assert_eq!((settled.confidence, settled.reviews), (0.90, vec![]), "{cuts:?}");
+    }
+}
+
+#[test]
+fn a_record_without_the_movie_s_title_asks() {
+    // Without it nobody can tell a version's item title from that of a second film.
+    let disc = lasting(&[(1, 6000, ""), (2, 6600, "")]);
+    let listed = [(1, "Red Door"), (2, "Red Door (Extended Cut)")];
+    let asked = found_as(&disc, None::<&str>, &listed, None, &versions(Cuts::Longest));
+    assert_eq!((titles(&asked), asked.confidence), (vec![1, 2], 0.60));
+    assert_eq!(asked.reviews, vec![ReviewReason::MultipleFeatures, ReviewReason::UnnamedCut]);
+}
+
+#[test]
+fn an_unlisted_cut_beside_two_main_movies_is_one_more_version() {
+    let disc = lasting(&[(1, 6000, ""), (2, 6600, ""), (3, 6300, "FPL_MainFeature_UR")]);
+    let listed = [(1, "Film"), (2, "Film (Extended Cut)")];
+    let longest = found_as(&disc, "Film", &listed, None, &versions(Cuts::Longest));
+    assert_eq!(longest.features, vec![feature(2, Some("Extended Cut"), false, &[])]);
+    assert_eq!((longest.confidence, longest.reviews), (0.98, vec![]));
+    let others = left_out(&[
+        "title 1 is another version of title 2, and only the longest is kept",
+        "title 3 is another version of title 2, and only the longest is kept",
+    ]);
+    assert_eq!(longest.notes, others);
+    let cinema = found_as(&disc, "Film", &listed, None, &versions(Cuts::Cinema));
+    assert_eq!((cinema.features, cinema.left_out.len()), (vec![feature(1, None, true, &[])], 2));
+    assert_eq!((cinema.confidence, cinema.reviews), (0.98, vec![]));
+    // Beside two films all three stay, and the unlisted cut still needs its name.
+    let two = found_as(&disc, "Film", &[(1, "Film"), (2, "Other")], None, &versions(Cuts::Longest));
+    assert_eq!((titles(&two), two.notes), (vec![1, 2, 3], unlisted(3, "FPL_MainFeature_UR")));
+    assert_eq!(two.reviews, vec![ReviewReason::MultipleFeatures, ReviewReason::UnnamedCut]);
+}
+
+#[test]
+fn the_version_that_stays_can_still_be_swapped_for_its_variant() {
+    let mut disc = java_disc(&[
+        (1, "FPL_MainFeature", &[ENG_AC3]),
+        (2, "FPL_MainFeature_EXT", &[ENG_AC3]),
+        (3, "FPL_MainFeature_EXT_Narrative", ENG_DESCRIBED),
+    ]);
+    for extended in [2, 3] {
+        disc.titles.get_mut(&extended).expect("the title").seconds = Some(6600);
+    }
+    let answers = Answers { sound_for_blind: KeepOrLeave::Keep, ..versions(Cuts::Longest) };
+    let swapped = found(&disc, &[], None, &answers);
+    assert_eq!(swapped.features, vec![feature(3, Some("Extended Cut"), false, &[2])]);
+    assert_eq!(swapped.left_out, vec![(1, Some(6000))]);
+    assert_eq!(swapped.notes, left_out(&["title 1 is another version of title 3, and only the longest is kept"]));
 }
 
 #[test]
@@ -492,6 +598,46 @@ fn a_shorter_version_is_found_by_its_clips() {
     let longest = found(&rivals, &[], None, &versions(Cuts::Longest));
     assert_eq!((titles(&longest), longest.reviews), (vec![2, 3], vec![ReviewReason::MultipleFeatures]));
     assert_eq!(longest.notes, left_out(&["title 1 is another version of title 3, and only the longest is kept"]));
+}
+
+#[test]
+fn a_version_stands_after_the_rivals_and_adds_its_reason() {
+    let disc = structure_disc(&[
+        (1, "1:20:00", "16", "1,2,9", &[ENG_AC3]),
+        (2, "1:35:00", "16", "5,6", &[ENG_AC3]),
+        (3, "1:40:00", "16", "1,2,3,4", &[ENG_AC3]),
+    ]);
+    let every = found(&disc, &[], None, &versions(Cuts::Every));
+    let both = vec![ReviewReason::MultipleFeatures, ReviewReason::UnnamedCut];
+    assert_eq!((titles(&every), every.confidence, every.reviews), (vec![2, 3, 1], 0.60, both));
+    assert_eq!(every.rivals, strings(&["5,6", "1,2,3,4"]));
+    let cinema = found(&disc, &[], None, &versions(Cuts::Cinema));
+    let one = vec![ReviewReason::MultipleFeatures];
+    assert_eq!((titles(&cinema), cinema.confidence, cinema.reviews), (vec![2, 3, 1], 0.60, one));
+}
+
+/// 100 minutes (title 1), and a version of 80 minutes in two titles (2 and 3) of which neither has the other's sound.
+fn unclear_version() -> Disc {
+    structure_disc(&[
+        (1, "1:40:00", "16", "1,2,3,4", &[ENG_AC3]),
+        (2, "1:20:00", "16", "1,2,9", &[ENG_AC3]),
+        (3, "1:20:00", "16", "1,2,9", &[SPA_AC3]),
+    ])
+}
+
+#[test]
+fn a_planned_version_with_two_titles_is_ambiguous_as_a_rival_is() {
+    let planned = found(&unclear_version(), &[], None, &versions(Cuts::Every));
+    let unclear = Feature { unpicked: vec![3], ..feature(2, None, true, &[3]) };
+    assert_eq!((planned.candidates(), planned.features), (3, vec![feature(1, None, true, &[]), unclear]));
+    assert_eq!(planned.reviews, vec![ReviewReason::TitleAmbiguous, ReviewReason::UnnamedCut]);
+}
+
+#[test]
+fn a_version_with_two_titles_that_is_left_out_asks_nothing() {
+    let longest = found(&unclear_version(), &[], None, &versions(Cuts::Longest));
+    assert_eq!((longest.confidence, longest.reviews), (0.85, vec![]));
+    assert_eq!((longest.features, longest.left_out), (vec![feature(1, None, true, &[])], vec![(2, Some(4800))]));
 }
 
 #[test]
@@ -643,4 +789,25 @@ fn episodes_played_in_a_row_are_no_versions() {
     let movie = by_structure_as_movie(&disc, episodes, &settings, &every);
     let before = by_structure_as_movie(&disc, episodes, &settings, &today());
     assert_eq!(MoviePlan { notes: vec![], ..movie }, before);
+}
+
+#[test]
+fn two_titles_that_play_episodes_in_a_row_make_no_versions() {
+    // Title 1 plays the first two episodes and title 2 all four, so every other title is a piece of title 2.
+    let disc = structure_disc(&[
+        (1, "1:50:00", "16", "1,2,3,4", &[ENG_AC3]),
+        (2, "3:40:00", "32", "1,2,3,4,5,6,7,8", &[ENG_AC3]),
+        (3, "0:55:00", "8", "1,2", &[ENG_AC3]),
+        (4, "0:55:00", "8", "3,4", &[ENG_AC3]),
+        (5, "0:55:00", "8", "5,6", &[ENG_AC3]),
+        (6, "0:55:00", "8", "7,8", &[ENG_AC3]),
+    ]);
+    let (settings, every) = (Settings::default(), versions(Cuts::Every));
+    let movie = by_structure_as_movie(&disc, &groups_of(&disc, &settings), &settings, &every);
+    assert_eq!((titles(&movie), movie.confidence, movie.reviews), (vec![2], 0.85, vec![]));
+    let played = |title: u32| {
+        format!("title {title} is played whole by title 2, as one of several in a row, so it is no version of its own")
+    };
+    let details: Vec<String> = movie.notes.into_iter().map(|noted| noted.detail).collect();
+    assert_eq!(details, [1, 3, 4, 5, 6].map(played));
 }

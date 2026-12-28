@@ -2265,8 +2265,10 @@ mod tests {
         );
         let (settings, library) = (Settings::default(), LibraryFacts::default());
         let search = orphanage_search();
-        for (disc, minutes, cuts, confidence) in
-            [(&named, 130, Cuts::Cinema, 0.90), (&by_clips, 100, Cuts::Longest, 0.85)]
+        let cinema = "title 2 is another version of title 1, and only the cinema version is kept";
+        let longest = "title 2 is another version of title 1, and only the longest is kept";
+        for (disc, minutes, cuts, confidence, detail) in
+            [(&named, 130, Cuts::Cinema, 0.90, cinema), (&by_clips, 100, Cuts::Longest, 0.85, longest)]
         {
             let name = disc_name(None, disc.volume_label.as_deref());
             let record = orphanage_record("en", Some(minutes));
@@ -2280,7 +2282,77 @@ mod tests {
             assert_eq!((titles(&every), titles(&one)), (vec![1, 2], vec![1]), "{cuts:?}");
             assert_eq!((one.identity_confidence, every.identity_confidence), (0.90, 0.90), "{cuts:?}");
             assert_eq!((one.title_confidence, one.reviews), (confidence, vec![]), "{cuts:?}");
+            let left_out = one.notes.iter().filter(|noted| noted.note == Note::TitleLeftOut);
+            let details: Vec<&str> = left_out.map(|noted| noted.detail.as_str()).collect();
+            assert_eq!(details, [detail], "{cuts:?}");
         }
+    }
+
+    #[test]
+    fn a_version_is_settled_before_a_variant_takes_its_place() {
+        // With every version title 3 stands for the longer cut, since it has all of title 2's sound and one more track.
+        // A version that is left out is not swapped any more, so the note names title 2.
+        let described: &[&[(u32, &str)]] = &[ENG_AC3, ENG_AC3_2CH];
+        let disc = made_disc(
+            true,
+            "THE_ORPHANAGE",
+            &[
+                made(1, "1:40:00", "16", "00001.mpls", "1", "30000000000", "FPL_MainFeature", ENG),
+                made(2, "2:10:00", "16", "00002.mpls", "2", "31000000000", "FPL_MainFeature_EXT", ENG),
+                made(3, "2:10:00", "16", "00003.mpls", "2", "32000000000", "FPL_MainFeature_EXT_Narrative", described),
+            ],
+        );
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let (search, tmdb) = (orphanage_search(), orphanage_record("en", Some(100)));
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let run_with = |cuts: Cuts| {
+            let answers = Answers { cuts, ..chosen(SoundLanguages::Every) };
+            let lookups = searched(name.as_ref(), &search, Some(&tmdb));
+            let plan = super::plan_with(&inputs(&disc, lookups, &settings, &library), &answers);
+            let plan = plan.expect("the disc has titles");
+            let left_out = plan.notes.into_iter().filter(|noted| noted.note == Note::TitleLeftOut);
+            let details: Vec<String> = left_out.map(|noted| noted.detail).collect();
+            (plan.titles.iter().map(|title| title.title).collect::<Vec<_>>(), details)
+        };
+        assert_eq!(run_with(Cuts::Every), (vec![1, 3], vec![]));
+        let detail = "title 2 is another version of title 1, and only the cinema version is kept";
+        assert_eq!(run_with(Cuts::Cinema), (vec![1], vec![detail.to_string()]));
+    }
+
+    #[test]
+    fn two_main_movies_are_settled_by_what_thediscdb_calls_them() {
+        let disc = made_disc(
+            false,
+            "THE_ORPHANAGE",
+            &[
+                made(1, "1:40:00", "16", "00001.mpls", "1", "30000000000", "", ENG),
+                made(2, "1:50:00", "16", "00002.mpls", "2", "31000000000", "", ENG),
+            ],
+        );
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let (search, tmdb) = (orphanage_search(), orphanage_record("en", Some(100)));
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let answers = Answers { cuts: Cuts::Longest, ..chosen(SoundLanguages::Every) };
+        let planned = |second: &str| {
+            let database: DiscDbRecord = serde_json::from_value(json!({
+                "media": {"title": "The Orphanage", "type": "Movie"},
+                "titles": [
+                    {"index": 0, "source_file": "00001.mpls", "segment_map": "1", "duration": "1:40:00",
+                        "item": {"title": "The Orphanage", "type": "MainMovie"}},
+                    {"index": 1, "source_file": "00002.mpls", "segment_map": "2", "duration": "1:50:00",
+                        "item": {"title": second, "type": "MainMovie"}}
+                ]
+            }))
+            .unwrap();
+            let mut lookups = searched(name.as_ref(), &search, Some(&tmdb));
+            lookups.discdb_by_fingerprint = Some(&database);
+            let plan = super::plan_with(&inputs(&disc, lookups, &settings, &library), &answers);
+            let plan = plan.expect("the disc has titles");
+            assert_eq!(plan.evidence.title_rule, Some(TitleRule::Database));
+            (plan.titles.iter().map(|title| title.title).collect::<Vec<_>>(), plan.title_confidence, plan.reviews)
+        };
+        assert_eq!(planned("The Orphanage (Extended Cut)"), (vec![2], 0.98, vec![]));
+        assert_eq!(planned("Another Film"), (vec![1, 2], 0.60, vec![ReviewReason::MultipleFeatures]));
     }
 
     #[test]
