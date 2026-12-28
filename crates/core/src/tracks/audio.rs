@@ -1904,14 +1904,15 @@ fn settle(
 }
 
 /// Spec 11's Keep orders (0 first): the overridden tracks in (order, rule position) order each take the first free
-/// position at or after their order; the other tracks fill the remaining positions in the rule's order.
+/// position at or after their order; the other tracks, and a Keep without an order (`Remembered::under`), fill the
+/// remaining positions in the rule's order.
 fn keep_orders(ordered: Vec<AudioTrack>, overrides: &BTreeMap<u32, (AudioOverride, Source)>) -> Vec<AudioTrack> {
     let total = ordered.len();
     let mut pinned: Vec<(u32, usize, AudioTrack)> = Vec::new();
     let mut free: Vec<AudioTrack> = Vec::new();
     for (index, track) in ordered.into_iter().enumerate() {
         match overrides.get(&track.stream) {
-            Some((AudioOverride::Keep { order, .. }, _)) => pinned.push((*order, index, track)),
+            Some((AudioOverride::Keep { order: Some(order), .. }, _)) => pinned.push((*order, index, track)),
             _ => free.push(track),
         }
     }

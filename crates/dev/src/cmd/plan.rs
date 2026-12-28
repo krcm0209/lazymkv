@@ -1931,6 +1931,8 @@ mod tests {
                 audio: Vec::new(),
                 subtitles: Vec::new(),
             }],
+            by: None,
+            keep: None,
         }
     }
 

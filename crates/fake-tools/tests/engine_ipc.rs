@@ -1933,14 +1933,22 @@ fn reviews_of(h: &Harness, id: &str) -> Vec<String> {
     review["reviews"].as_array().unwrap().iter().map(action).collect()
 }
 
-/// Asserts that a refused `refinalise` left the filed job as it was: still Filed, no new transition, no review beside
-/// its approval, no labels file, and its library file with the bytes it had.
-fn assert_still_filed(h: &Harness, id: &str, transitions: usize, target: &Path, bytes: &[u8]) {
+/// What a refused `refinalise` leaves as it is: the number of the job's transitions, and the bytes of its review.json
+/// and of its library file.
+fn as_filed(h: &Harness, id: &str, target: &Path) -> (usize, Vec<u8>, Vec<u8>) {
+    let review = fs::read(h.job_dir(id).join("review.json")).unwrap();
+    (h.transitions(id).len(), review, fs::read(target).unwrap())
+}
+
+/// Asserts that a refused `refinalise` left the filed job as it was: still Filed, no new transition, its review.json
+/// and its library file with the bytes they had (`before`, which `as_filed` read), and no labels file.
+fn assert_still_filed(h: &Harness, id: &str, target: &Path, before: &(usize, Vec<u8>, Vec<u8>)) {
     assert_eq!(h.record(id).state, State::Filed);
-    assert_eq!(h.transitions(id).len(), transitions);
-    assert_eq!(reviews_of(h, id), ["approve"], "no review was recorded");
+    let (transitions, review, library) = as_filed(h, id, target);
+    assert_eq!(transitions, before.0);
+    assert!(review == before.1, "review.json was written: {}", String::from_utf8_lossy(&review));
     assert!(!h.job_dir(id).join("review-labels.json").exists(), "no review-labels.json was written");
-    assert_eq!(fs::read(target).unwrap(), bytes, "the library file is untouched");
+    assert!(library == before.2, "the library file is untouched");
 }
 
 /// The staging folder of the job's first title, which holds its ripped file.
@@ -1996,18 +2004,22 @@ fn refinalise_of_a_job_that_is_not_filed_is_refused_naming_its_state() {
 #[test]
 fn refinalise_without_an_answer_is_refused() {
     let (h, mut c, id, target) = filed_two_subs();
-    let (before, bytes) = (h.transitions(&id).len(), fs::read(&target).unwrap());
+    let before = as_filed(&h, &id, &target);
     let refused = format!("job {id}: no answer was given, so there is nothing to file again");
     assert_eq!(c.err("review_action", json!({"job": id, "action": "refinalise"})), refused);
     let empty = json!({"job": id, "action": "refinalise", "overrides": {}, "labels": []});
     assert_eq!(c.err("review_action", empty), refused);
-    assert_still_filed(&h, &id, before, &target, &bytes);
+    // Naming a track with the word it stands as asks for nothing either.
+    let (key, _, stream, stands) = kept_subtitle(&h, &id);
+    let named = json!({"job": id, "action": "refinalise", "named": {format!("{key} sub {stream}"): stands}});
+    assert_eq!(c.err("review_action", named), refused);
+    assert_still_filed(&h, &id, &target, &before);
 }
 
 #[test]
 fn refinalise_after_the_retention_ended_is_refused_naming_the_day() {
     let (h, mut c, id, target) = filed_two_subs();
-    let (before, bytes) = (h.transitions(&id).len(), fs::read(&target).unwrap());
+    let before = as_filed(&h, &id, &target);
     let filed = h.record(&id).filed_unix.unwrap();
     // The fixture's retention_days is the default, 7: eight days on, the retention has ended, and no pass has run.
     h.host().set_now_ms((filed + 8 * DAY) * 1000);
@@ -2016,13 +2028,13 @@ fn refinalise_after_the_retention_ended_is_refused_naming_the_day() {
     assert_eq!(c.err("review_action", refinalise_dropping(&h, &id)), format!(
         "job {id}'s rip was kept until {year:04}-{month:02}-{day:02} and is deleted: to change the job, rip the disc \
          again (rip-again)"));
-    assert_still_filed(&h, &id, before, &target, &bytes);
+    assert_still_filed(&h, &id, &target, &before);
 }
 
 #[test]
 fn refinalise_of_a_job_whose_rip_is_missing_is_refused_naming_rip_again() {
     let (h, mut c, id, target) = filed_two_subs();
-    let (before, bytes) = (h.transitions(&id).len(), fs::read(&target).unwrap());
+    let before = as_filed(&h, &id, &target);
     let folder = rip_folder(&h, &id);
     for entry in fs::read_dir(&folder).unwrap() {
         fs::remove_file(entry.unwrap().path()).unwrap();
@@ -2030,19 +2042,19 @@ fn refinalise_of_a_job_whose_rip_is_missing_is_refused_naming_rip_again() {
     assert_eq!(c.err("review_action", refinalise_dropping(&h, &id)), format!(
         "job {id}'s rip is not on the staging share ({} holds no ripped file): to change the job, rip the disc again \
          (rip-again)", folder.display()));
-    assert_still_filed(&h, &id, before, &target, &bytes);
+    assert_still_filed(&h, &id, &target, &before);
 }
 
 #[test]
 fn refinalise_while_the_staging_share_is_down_is_refused_and_nothing_is_saved() {
     let (h, mut c, id, target) = filed_two_subs();
-    let (before, bytes) = (h.transitions(&id).len(), fs::read(&target).unwrap());
+    let before = as_filed(&h, &id, &target);
     let staging = h.staging().to_str().unwrap().to_string();
     h.shares().set_reach(&staging, Reach::Unreachable("cable out".to_string()));
     assert_eq!(c.err("review_action", refinalise_dropping(&h, &id)), format!(
         "the staging share did not answer (cable out), so the rip of job {id} could not be checked; nothing was \
          changed"));
-    assert_still_filed(&h, &id, before, &target, &bytes);
+    assert_still_filed(&h, &id, &target, &before);
 }
 
 #[test]
@@ -2070,7 +2082,7 @@ fn a_second_refinalise_while_the_first_is_checked_is_refused() {
 #[test]
 fn on_a_filed_job_a_season_answer_is_refused_and_titles_answers_are_checked() {
     let (h, mut c, id, target) = filed_two_subs();
-    let (before, bytes) = (h.transitions(&id).len(), fs::read(&target).unwrap());
+    let before = as_filed(&h, &id, &target);
     let season = json!({"job": id, "action": "refinalise", "overrides": {"season": 2}});
     assert_eq!(c.err("review_action", season), "no item \"season\" on this sheet");
     let title = h.record(&id).titles[0].scan_title;
@@ -2078,7 +2090,7 @@ fn on_a_filed_job_a_season_answer_is_refused_and_titles_answers_are_checked() {
     let titles = json!({"job": id, "action": "refinalise", "overrides": ignored});
     assert_eq!(c.err("review_action", titles),
                "the answers leave no title to file: at least one title must be the film or a named cut");
-    assert_still_filed(&h, &id, before, &target, &bytes);
+    assert_still_filed(&h, &id, &target, &before);
 }
 
 #[test]

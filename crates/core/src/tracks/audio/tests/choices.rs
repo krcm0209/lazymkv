@@ -81,7 +81,7 @@ fn measured(verdicts: &[(u32, Verdict)], reference: u32) -> AudioFacts<'static> 
 
 /// The user's "keep" on one stream, at this place among the kept tracks.
 fn keep(stream: u32, order: u32) -> BTreeMap<u32, AudioOverride> {
-    BTreeMap::from([(stream, AudioOverride::Keep { order, default: false })])
+    BTreeMap::from([(stream, AudioOverride::Keep { order: Some(order), default: false })])
 }
 
 /// The answers `everything()` but commentaries, which are left out, with an edit.
@@ -382,7 +382,7 @@ fn the_same_track_twice_is_kept_only_when_asked() {
 fn the_user_s_word_commentary_follows_the_general_answer() {
     let title = verdict_title();
     let second = signature(&title.streams, 2);
-    let entries = vec![AudioOverrideEntry { signature: second, action: AudioOverride::Commentary }];
+    let entries = vec![AudioOverrideEntry { signature: second, action: AudioOverride::Commentary, by: None }];
     let word = BTreeMap::from([(2, AudioOverride::Commentary)]);
     let no_commentaries = chosen(|answers| answers.commentaries = KeepOrLeave::LeaveOut);
     let in_review = AudioFacts { reviewed: Some(&word), ..AudioFacts::default() };
@@ -436,7 +436,7 @@ fn today_the_marks_speak_before_the_user_s_word() {
 #[test]
 fn a_marked_track_the_user_kept_is_the_film_s_own_sound() {
     let title = title_of(&[video(), truehd("eng", "8"), flagged("1")]);
-    let reviewed = BTreeMap::from([(2, AudioOverride::Keep { order: 1, default: false })]);
+    let reviewed = BTreeMap::from([(2, AudioOverride::Keep { order: Some(1), default: false })]);
     let facts = AudioFacts { reviewed: Some(&reviewed), ..AudioFacts::default() };
     let no_commentaries = chosen(|answers| answers.commentaries = KeepOrLeave::LeaveOut);
     for answers in [everything(), no_commentaries, today()] {
@@ -450,7 +450,7 @@ fn a_marked_track_the_user_kept_is_the_film_s_own_sound() {
 #[test]
 fn a_track_the_user_adds_stands_before_a_kept_commentary() {
     let title = title_of(&[video(), dd("spa", "6", "640 Kb/s"), flagged("1")]);
-    let reviewed = BTreeMap::from([(1, AudioOverride::Keep { order: 1, default: false })]);
+    let reviewed = BTreeMap::from([(1, AudioOverride::Keep { order: Some(1), default: false })]);
     let facts = AudioFacts { reviewed: Some(&reviewed), ..AudioFacts::default() };
     let answers = chosen(|answers| answers.sound_languages = list(&["eng"]));
     let decision = decide_chosen(&title, Some("es"), &facts, &answers);
@@ -493,8 +493,8 @@ fn today_kept_tracks_in_unwanted_languages_are_one_group_with_those_without_one(
         dd("eng", "6", "448 Kb/s"),
     ]);
     let reviewed = BTreeMap::from([
-        (2, AudioOverride::Keep { order: 2, default: false }),
-        (3, AudioOverride::Keep { order: 1, default: false }),
+        (2, AudioOverride::Keep { order: Some(2), default: false }),
+        (3, AudioOverride::Keep { order: Some(1), default: false }),
     ]);
     let decision = with_overrides(&title, None, Some(&reviewed));
     assert_eq!(order_of(&decision), vec![4, 3, 2, 1]);
@@ -729,7 +729,7 @@ fn the_track_that_first_would_pick_plays_first() {
         assert_eq!(decision.reviews, Vec::new());
         // The user's own place and the user's own default win.
         for (order, default, expected) in [(0, false, (vec![2, 3, 1], 0)), (1, true, (vec![3, 2, 1], 1))] {
-            let reviewed = BTreeMap::from([(2, AudioOverride::Keep { order, default })]);
+            let reviewed = BTreeMap::from([(2, AudioOverride::Keep { order: Some(order), default })]);
             let facts = AudioFacts { reviewed: Some(&reviewed), ..facts.clone() };
             let decision = decide_chosen(&title, Some("es"), &facts, &english(tracks));
             assert_eq!((order_of(&decision), defaults(&decision).iter().position(|flag| *flag).unwrap()), expected);
@@ -780,7 +780,7 @@ fn a_suspected_track_does_not_play_first_in_the_file() {
             (1, true, (vec![1, 2], Some(2))),
             (1, false, (vec![1, 2], Some(1))),
         ] {
-            let reviewed = BTreeMap::from([(2, AudioOverride::Keep { order, default })]);
+            let reviewed = BTreeMap::from([(2, AudioOverride::Keep { order: Some(order), default })]);
             let facts = AudioFacts { reviewed: Some(&reviewed), ..suspected.clone() };
             assert_eq!(played(&title, &facts, &answers), expected, "{order} {default}");
         }
@@ -1089,8 +1089,8 @@ fn a_track_the_user_kept_stays_beside_the_first_one() {
 #[test]
 fn a_track_the_user_kept_is_not_asked_about_again() {
     let title = verdict_title();
-    let action = AudioOverride::Keep { order: 2, default: false };
-    let entries = vec![AudioOverrideEntry { signature: signature(&title.streams, 3), action }];
+    let action = AudioOverride::Keep { order: Some(2), default: false };
+    let entries = vec![AudioOverrideEntry { signature: signature(&title.streams, 3), action, by: None }];
     let facts = measured(&[(2, Verdict::Keep), (3, Verdict::Commentary)], 1);
     let answers = no_commentaries(|_| {});
     let asked = decide_chosen(&title, Some("en"), &facts, &answers);
@@ -1295,7 +1295,7 @@ fn any_word_of_the_user_settles_what_the_menu_says_of_the_reference_s_twin() {
     let left_out = no_commentaries(|_| {});
     let asked = decide_chosen(&title, Some("en"), &says(&twin), &left_out);
     assert_eq!(asked.reviews, vec![ReviewReason::AudioReferenceUnclear]);
-    let kept = AudioOverride::Keep { order: 1, default: false };
+    let kept = AudioOverride::Keep { order: Some(1), default: false };
     for (word, answers, outcome, order) in [
         (kept.clone(), &left_out, MenuOutcome::Overridden, vec![2, 1, 3]),
         (kept, &everything(), MenuOutcome::Overridden, vec![2, 1, 3]),
@@ -1305,7 +1305,7 @@ fn any_word_of_the_user_settles_what_the_menu_says_of_the_reference_s_twin() {
         (AudioOverride::Drop, &left_out, MenuOutcome::NotKept, vec![2, 3]),
     ] {
         let reviewed = BTreeMap::from([(1, word.clone())]);
-        let entries = vec![AudioOverrideEntry { signature: signature(&title.streams, 1), action: word }];
+        let entries = vec![AudioOverrideEntry { signature: signature(&title.streams, 1), action: word, by: None }];
         for facts in [
             AudioFacts { reviewed: Some(&reviewed), ..says(&twin) },
             AudioFacts { remembered: Some(entries.as_slice()), ..says(&twin) },

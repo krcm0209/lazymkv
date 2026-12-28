@@ -946,6 +946,20 @@ fn held_for_a_commentary(id: &str, settings: &Settings) -> (lazymkv_core::record
     (record, scan)
 }
 
+/// Writes the folder of `held_for_a_commentary`'s job, whose own settings.json is `own`: a job of the next restart.
+fn write_held_for_a_commentary(h: &Harness, id: &str, own: &serde_json::Value) {
+    let (settings, _) = Settings::from_json(&own.to_string()).unwrap();
+    let (record, scan) = held_for_a_commentary(id, &settings);
+    fs::create_dir_all(h.job_dir(id)).unwrap();
+    for (name, text) in [
+        ("settings.json", own.to_string()),
+        ("scan.txt", scan),
+        ("state.json", serde_json::to_string(&record).unwrap()),
+    ] {
+        fs::write(h.job_dir(id).join(name), text).unwrap();
+    }
+}
+
 /// KP3-R9 and KP3-R13: an approval without an answer of a job that a question holds is recorded, with the track that
 /// was asked about, before the job goes on. A job from before the questions on what to keep, whose own settings.json
 /// has no answers to them, records nothing.
@@ -959,16 +973,7 @@ fn a_question_approved_as_it_stands_is_recorded() {
     before.as_object_mut().unwrap().remove("keep");
     let jobs = [("a-1", &of_the_group), ("b-1", &before)];
     for (id, own) in jobs {
-        let (settings, _) = Settings::from_json(&own.to_string()).unwrap();
-        let (record, scan) = held_for_a_commentary(id, &settings);
-        fs::create_dir_all(h.job_dir(id)).unwrap();
-        for (name, text) in [
-            ("settings.json", own.to_string()),
-            ("scan.txt", scan),
-            ("state.json", serde_json::to_string(&record).unwrap()),
-        ] {
-            fs::write(h.job_dir(id).join(name), text).unwrap();
-        }
+        write_held_for_a_commentary(&h, id, own);
     }
     h.restart();
     for (id, _) in jobs {
@@ -990,6 +995,26 @@ fn a_question_approved_as_it_stands_is_recorded() {
     assert_eq!(reviews[0]["asked"], json!(["t00-00801 audio 2"]), "{written}");
     assert_eq!(reviews[0].get("named"), None, "{written}");
     assert!(!h.job_dir("b-1").join("review.json").exists());
+}
+
+/// An approval without an answer that is to be recorded is refused, as one with an answer is, while the job's
+/// review-labels.json does not read: nothing is written and the job stays held.
+#[test]
+fn a_question_is_not_approved_as_it_stands_beside_a_labels_file_that_does_not_read() {
+    let h = Harness::new_scripted(vec![], json!({}));
+    let own: serde_json::Value = serde_json::from_slice(&fs::read(h.data().join("settings.json")).unwrap()).unwrap();
+    write_held_for_a_commentary(&h, "a-1", &own);
+    h.restart();
+    let labels = h.job_dir("a-1").join("review-labels.json");
+    fs::write(&labels, b"{").unwrap();
+    let before = h.transitions("a-1").len();
+    let answer = request(&h, "review_action", json!({"job": "a-1", "action": "approve"}));
+    let refused = format!("{}: EOF while parsing an object at line 1 column 1", labels.display());
+    assert_eq!((&answer["type"], &answer["payload"]["message"]), (&json!("error"), &json!(refused)), "{answer}");
+    assert_eq!(h.record("a-1").state, State::NeedsReview { held: Held::DispositionGate });
+    assert_eq!(h.transitions("a-1").len(), before);
+    assert!(!h.job_dir("a-1").join("review.json").exists());
+    assert_eq!(fs::read(&labels).unwrap(), b"{", "the file is left as it was");
 }
 
 /// T35-E9: a mark is taken only from the job's running step; a late mark of an ended or cancelled step, whose

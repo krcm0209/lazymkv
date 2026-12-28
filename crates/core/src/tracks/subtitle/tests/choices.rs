@@ -129,7 +129,7 @@ fn all_answered(
 ) -> [SubtitleDecision; 2] {
     let entry = |&stream: &u32| {
         let signature = signature(&title.streams, stream as usize);
-        SubtitleOverrideEntry { signature, action: action.clone() }
+        SubtitleOverrideEntry { signature, action: action.clone(), by: None }
     };
     let earlier: Vec<SubtitleOverrideEntry> = streams.iter().map(entry).collect();
     let review = streams.iter().map(|&stream| (stream, action.clone())).collect();

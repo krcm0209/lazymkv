@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::{first_kept_subtitle, hold_two_subs, remux_subtitle_tracks, subtitle_item_id, Client, WAIT};
+use lazymkv_core::decision::FileDecision;
 use lazymkv_core::ipc::Reply;
 use lazymkv_core::job::{Action, Event, Held, NotifyEvent, State};
 use lazymkv_core::remembered::{
@@ -247,6 +248,38 @@ fn an_approval_that_only_confirms_writes_both_files() {
         let named = json!({tracks[0].id.clone(): tracks[0].stands});
         assert_eq!(reviews[0].get("named"), confirms.then_some(&named), "{written}");
     }
+}
+
+/// KP3-R9: the two subtitle tracks that the user was asked about and approved with nothing are the user's in the
+/// disc's remembered file, so the next rip of the disc, under the same answers, is not held for them. It is held for
+/// the first job's file at its path.
+#[test]
+fn a_question_approved_as_it_stands_is_not_asked_at_the_next_rip() {
+    let h = harness();
+    let first = common::filed_with_both_subtitles(&h);
+    let decided = |id: &str| h.record(id).titles[0].decision.clone().unwrap();
+    assert!(decided(&first).reviews.contains(&ReviewReason::SubtitleAmbiguous));
+    let remembered = h.data().join("remembered").join(format!("{}.json", h.fingerprint("movie-direct")));
+    let remembered: Value = serde_json::from_str(&fs::read_to_string(remembered).unwrap()).unwrap();
+    let title = &remembered["titles"][0];
+    assert_eq!(title["subtitles"].as_array().unwrap().len(), 2, "{remembered}");
+    assert!(title["subtitles"].as_array().unwrap().iter().all(|entry| entry["by"] == "user"), "{remembered}");
+    assert!(title["audio"].as_array().unwrap().iter().all(|entry| entry["by"] == "rules"), "{remembered}");
+    assert!(remembered["by"] == "rules" && remembered["keep"].is_object(), "{remembered}");
+
+    let mut c = client(&h);
+    c.ok("rip_again", json!({"job": first}));
+    h.remove("tok0");
+    h.insert("tok0", "movie-direct");
+    let second = format!("{}-2", h.fingerprint("movie-direct").to_ascii_lowercase());
+    h.wait("the second job is held", |h| h.job_ids().contains(&second) && h.state_of(&second) == "NeedsReview");
+    let (before, after) = (decided(&first), decided(&second));
+    assert_eq!(after.reviews, [ReviewReason::PathCollision]);
+    let kept = |decision: &FileDecision| -> Vec<_> {
+        decision.subtitles.kept.iter().map(|track| (track.stream, track.role)).collect()
+    };
+    assert_eq!(kept(&after), kept(&before));
+    assert!(after.subtitles.kept.iter().all(|track| track.decided_by == "remembered"), "{:?}", after.subtitles);
 }
 
 /// T35-R28: at most 8 review workers run at a time. With the staging share stalled, eight `review` requests for a filed

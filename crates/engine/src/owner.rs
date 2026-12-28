@@ -1068,16 +1068,24 @@ fn review_answers(
     Ok((doc, entries))
 }
 
+/// Whether a job's own settings have the answers on what to keep. Only such a job's reviews record what was asked and
+/// what the user named (the what-to-keep design, plan 3, KP3-R1 and KP3-R9).
+fn has_answers_on_what_to_keep(settings: &Settings) -> bool {
+    settings.keep.is_some()
+}
+
 /// What a review of `doc` records beside its answers (the what-to-keep design, plan 3, KP3-R9): the IDs that the sheet
 /// asked about (`review_doc::asked_items`), and `named` as the request gave it. `answers_of` reads `named` against the
 /// sheet and its refusal is the Err; the overrides it gives are not used, since a group's answer is repeated there also
-/// for a title that Enter answered. Both are empty for a job whose own settings have no answers on what to keep.
+/// for a title that Enter answered. `named` says who decided, not what (KP3-E12): a word in it that contradicts the
+/// request's answers changes nothing, and of the words only "default" is read later (`decision::Made`). Both are empty
+/// for a job whose own settings have no answers on what to keep.
 fn asked_and_named(
     doc: &ReviewDoc,
     settings: &Settings,
     named: BTreeMap<String, String>,
 ) -> Result<(Vec<String>, BTreeMap<String, String>), String> {
-    if settings.keep.is_none() {
+    if !has_answers_on_what_to_keep(settings) {
         return Ok(Default::default());
     }
     let words: Vec<(String, String)> = named.clone().into_iter().collect();
@@ -4805,7 +4813,7 @@ impl Owner {
             if fingerprint.is_empty() {
                 return Err(no_identity_to_remember(job_id));
             }
-            let remembered = Remembered { fingerprint, tmdb, titles: Vec::new() };
+            let remembered = Remembered { fingerprint, tmdb, titles: Vec::new(), by: None, keep: None };
             self.store.write_remembered(&remembered).map_err(|error| error.to_string())?;
         }
         match self.feed(job_id, Event::ReviewDiscarded, None) {
@@ -5082,12 +5090,13 @@ impl Owner {
             let entries = Vec::new();
             return Ok(Some(PendingApproval { answers, entries, asked, named, reasons, time_unix, after_copy }));
         }
-        let named_nothing = given.named.is_empty() || facts.settings.keep.is_none();
+        let recorded = has_answers_on_what_to_keep(&facts.settings);
+        let named_nothing = given.named.is_empty() || !recorded;
         let time_unix = self.parts.host.now_unix();
         let (doc, entries) = if answers.is_empty() && labels.is_empty() && named_nothing {
             // `check`'s refusal of no answer: sentence 24 while an episode waits for a number.
             let doc = left_as_it_stands(&self.store, &record, &job_dir, &facts)?;
-            let asked = |doc: &ReviewDoc| facts.settings.keep.is_some() && !review_doc::asked_items(doc).is_empty();
+            let asked = |doc: &ReviewDoc| recorded && !review_doc::asked_items(doc).is_empty();
             let Some(doc) = doc.filter(asked) else {
                 let approved = Event::ReviewApproved { overrides: Overrides::default(), approved_reasons: reasons };
                 self.wait_for_slot(job_id, approved);

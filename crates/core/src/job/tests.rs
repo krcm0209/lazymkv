@@ -106,7 +106,7 @@ fn full_overrides() -> Overrides {
             TitleOverrideEntry { title: 5, role: TitleRole::Ignored },
         ],
         audio: vec![
-            AudioTrackOverride { title: 3, stream: 1, action: AudioOverride::Keep { order: 0, default: true } },
+            AudioTrackOverride { title: 3, stream: 1, action: AudioOverride::Keep { order: Some(0), default: true } },
             AudioTrackOverride { title: 3, stream: 3, action: AudioOverride::Commentary },
         ],
         subtitles: vec![
@@ -494,7 +494,11 @@ fn an_event_is_written_with_its_name_under_event_and_its_fields_beside_it() {
             identity: Some(TmdbIdentity { kind: TmdbKind::Tv, id: 2316 }),
             season: Some(3),
             titles: vec![TitleOverrideEntry { title: 3, role: TitleRole::Episodes { season: 3, episodes: vec![12, 13] } }],
-            audio: vec![AudioTrackOverride { title: 3, stream: 1, action: AudioOverride::Keep { order: 0, default: true } }],
+            audio: vec![AudioTrackOverride {
+                title: 3,
+                stream: 1,
+                action: AudioOverride::Keep { order: Some(0), default: true },
+            }],
             subtitles: vec![SubtitleTrackOverride {
                 title: 3,
                 stream: 5,

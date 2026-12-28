@@ -636,6 +636,17 @@ pub enum ChangeRefused {
     Problems(Vec<SettingsProblem>),
 }
 
+/// The answers of a group. Err, with an open question, is a sentence that names each of them.
+pub(crate) fn answers_of(keep: &Keep) -> Result<Answers, String> {
+    keep.answers().map_err(|open| {
+        let open: Vec<&str> = open.into_iter().map(|key| key.as_str()).collect();
+        format!(
+            "not every question on what to keep is answered: {}. Answer them with lazymkvctl keep ask",
+            open.join(", ")
+        )
+    })
+}
+
 impl Settings {
     /// The answers that `plan` and `decide` follow (the what-to-keep design, part 6): those of the group, or
     /// `Answers::before_choices` for settings without one (KP3-R1). Err, for a group with an open question, is a
@@ -644,13 +655,7 @@ impl Settings {
         let Some(keep) = &self.keep else {
             return Ok(Answers::before_choices(self));
         };
-        keep.answers().map_err(|open| {
-            let open: Vec<&str> = open.into_iter().map(|key| key.as_str()).collect();
-            format!(
-                "not every question on what to keep is answered: {}. Answer them with lazymkvctl keep ask",
-                open.join(", ")
-            )
-        })
+        answers_of(keep)
     }
 
     /// These settings as an installation's: a group and `setup_done` in every case, and no old key. A missing group has

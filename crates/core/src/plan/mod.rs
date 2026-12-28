@@ -307,11 +307,12 @@ pub struct PlanInputs<'a> {
 /// (T36-R7). With `inputs.earlier` the plan is made again after the rip from this work and the earlier plan
 /// (`made_again`, T34-R6). Err when the disc has no title at all, for settings with an open question on what to keep
 /// (`Settings::answers`), and for a plan made again whose title roles leave a ripped title out. Assigned titles replace
-/// the planned ones whole (the owner's Assign titles when it names any title, else the remembered titles when the scan
-/// matches every one of them that is not Ignored): their review reasons go with them, a title they name that the scan
-/// lacks is left out, and they make the disc TV when they assign only episodes and a movie when they assign only
-/// features (a sentence says so when the kind changes); assigned episodes with a TMDb show identity join the season
-/// session as a mapped plan's do (8.5 "or in review"). Def: T7. Use: T15.
+/// the planned ones whole (the owner's Assign titles when it names any title, else the remembered titles when they
+/// apply under the answers, `Remembered::titles_apply`, and the scan matches every one of them that is not Ignored):
+/// their review reasons go with them, a title they name that the scan lacks is left out, and they make the disc TV when
+/// they assign only episodes and a movie when they assign only features (a sentence says so when the kind changes);
+/// assigned episodes with a TMDb show identity join the season session as a mapped plan's do (8.5 "or in review").
+/// Def: T7. Use: T15.
 pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
     plan_with(inputs, &inputs.settings.answers()?)
 }
@@ -582,7 +583,7 @@ fn plan_with(inputs: &PlanInputs<'_>, answers: &Answers) -> Result<Plan, String>
     }
 
     // The titles in plan order (which fixes the keys): assigned titles (spec 5, 11) replace the planned ones at 1.00.
-    let assigned = assigned_roles(inputs, &mut sentences);
+    let assigned = assigned_roles(inputs, answers, &mut sentences);
     let (entries, mut title_confidence, mut title_reviews) = match &assigned {
         Some(roles) => {
             let (assigned_kind, entries) = assigned_entries(roles, disc, inputs.library, planned_kind, &mut sentences);
@@ -975,11 +976,21 @@ pub fn refresh_identity(plan: &Plan, lookups: &LookupInputs<'_>, settings: &Sett
 /// request 3.
 pub const REMEMBERED_IDENTITY_ONLY: &str = "the remembered decision names the show only: the titles are planned";
 
+/// The evidence sentence of a remembered decision whose list of titles only the rules chose, under answers that have
+/// changed since (`Remembered::titles_apply`): it gives the identity and the kind, and the titles are planned. Def: the
+/// what-to-keep design, plan 3.
+const REMEMBERED_TITLES_OUTDATED: &str =
+    "the titles of the earlier rip followed answers that have changed: the titles are planned";
+
 /// The roles that replace the planned titles: the owner's Assign titles when it names any title, else the remembered
 /// decision's titles the scan matches (`remembered::apply_titles`) when it matches every one of them that is not
-/// Ignored; None when neither applies, and None with `REMEMBERED_IDENTITY_ONLY` for a remembered decision that names
-/// no title. Spec 5, 11.
-fn assigned_roles(inputs: &PlanInputs<'_>, sentences: &mut Vec<String>) -> Option<BTreeMap<u32, TitleRole>> {
+/// Ignored; None when neither applies, None with `REMEMBERED_IDENTITY_ONLY` for a remembered decision that names no
+/// title, and None with `REMEMBERED_TITLES_OUTDATED` for one whose list does not apply under `answers`. Spec 5, 11.
+fn assigned_roles(
+    inputs: &PlanInputs<'_>,
+    answers: &Answers,
+    sentences: &mut Vec<String>,
+) -> Option<BTreeMap<u32, TitleRole>> {
     if let Some(overrides) = inputs.overrides.filter(|overrides| !overrides.titles.is_empty()) {
         sentences.push("the titles are the owner's Assign titles (spec 11): title confidence 1.00".to_string());
         return Some(overrides.titles.iter().map(|entry| (entry.title, entry.role.clone())).collect());
@@ -988,6 +999,10 @@ fn assigned_roles(inputs: &PlanInputs<'_>, sentences: &mut Vec<String>) -> Optio
     // Phase 4 design part 8.4: a remembered decision with no title gives the identity and the kind only.
     if remembered.titles.is_empty() {
         sentences.push(REMEMBERED_IDENTITY_ONLY.to_string());
+        return None;
+    }
+    if !remembered.titles_apply(answers) {
+        sentences.push(REMEMBERED_TITLES_OUTDATED.to_string());
         return None;
     }
     let roles = crate::remembered::apply_titles(remembered, inputs.disc);
@@ -3339,8 +3354,9 @@ mod tests {
         .unwrap();
         assert_eq!(decision.edition, None);
         let overrides = Overrides { identity: Some(movie_id(77)), ..Overrides::default() };
+        let made = crate::decision::Made::default();
         assert_eq!(
-            crate::decision::remember("0123456789abcdef0123456789abcdef", &disc, &plan, &[decision], &overrides, None),
+            crate::decision::remember("0123456789abcdef0123456789abcdef", &disc, &plan, &[decision], &overrides, &made),
             Err("planned title 1 (t00-00001) is a cut without an edition name to remember: name it first (spec 8.4)"
                 .to_string())
         );
@@ -3662,7 +3678,7 @@ mod tests {
 
     /// A remembered decision for the film TMDb 6537 with these titles and no track overrides.
     fn remembered_film(titles: Vec<RememberedTitle>) -> Remembered {
-        Remembered { fingerprint: "FP".to_string(), tmdb: movie_id(6537), titles }
+        Remembered { fingerprint: "FP".to_string(), tmdb: movie_id(6537), titles, by: None, keep: None }
     }
 
     /// One feature without Java: 100 minutes, playlist 00001.mpls, segment map 1, this size ("" leaves it out).
@@ -3699,6 +3715,81 @@ mod tests {
         assert_eq!(plan.titles.len(), 2);
         assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
         assert_eq!(plan.reviews, vec![ReviewReason::MultipleFeatures]);
+    }
+
+    /// The plan of `disc` with this remembered file, under today's rules with this answer about the versions.
+    fn plan_after(disc: &Disc, file: &Remembered, cuts: Cuts) -> Plan {
+        let keep = Keep { cuts: Some(cuts), ..todays_answers() };
+        let (settings, library) = (Settings { keep: Some(keep), ..Settings::default() }, LibraryFacts::default());
+        let mut planned_inputs = inputs(disc, LookupInputs::default(), &settings, &library);
+        planned_inputs.remembered = Some(file);
+        run(&planned_inputs)
+    }
+
+    /// KP3-R11: a list that only the rules chose does not outlive the answers it was made under, and one without a mark
+    /// only as long as it cannot be several versions that `cuts` now leaves out. The identity stays.
+    #[test]
+    fn titles_only_the_rules_chose_are_planned_again() {
+        use crate::remembered::By;
+        const PLANNED: &str =
+            "the titles of the earlier rip followed answers that have changed: the titles are planned";
+        let disc = two_rivals();
+        let one = || vec![remembered_title("00002.mpls", "2", 2820, TitleRole::Feature)];
+        let director_s = TitleRole::Cut { edition: "Director's Cut".to_string() };
+        let two = || [one(), vec![remembered_title("00001.mpls", "1", 3000, director_s.clone())]].concat();
+        // Whether the plan takes the file's titles.
+        let taken = |file: &Remembered, cuts: Cuts| {
+            let plan = plan_after(&disc, file, cuts);
+            assert_eq!((plan.identity.step, plan.identity.tmdb), (IdentityStep::Remembered, Some(movie_id(6537))));
+            let planned = plan.evidence.sentences.iter().any(|sentence| sentence == PLANNED);
+            let remembered = plan.titles.iter().all(|title| title.remembered);
+            assert_eq!(planned, !remembered, "{:?}", plan.evidence.sentences);
+            remembered
+        };
+        let made_under = |cuts: Cuts, by: By| Remembered {
+            by: Some(by),
+            keep: Some(Keep { cuts: Some(cuts), ..todays_answers() }),
+            ..remembered_film(one())
+        };
+        assert!(taken(&made_under(Cuts::Longest, By::Rules), Cuts::Longest));
+        assert!(!taken(&made_under(Cuts::Longest, By::Rules), Cuts::Every));
+        assert!(taken(&made_under(Cuts::Longest, By::User), Cuts::Every));
+        // Without a mark.
+        assert!(!taken(&remembered_film(two()), Cuts::Longest));
+        assert!(taken(&remembered_film(two()), Cuts::Every));
+        assert!(taken(&remembered_film(one()), Cuts::Longest));
+    }
+
+    /// KP3-E13: a list without a mark that the plan took stays without one in the next file, which has a group, since
+    /// nobody knows who chose it. So a later answer about the versions still counts. Once the user was asked about a
+    /// title, the list is the user's.
+    #[test]
+    fn a_list_without_a_mark_stays_without_one_in_the_next_file() {
+        use crate::decision::{remember, Made};
+        use crate::remembered::By;
+        let disc = two_rivals();
+        let director_s = TitleRole::Cut { edition: "Director's Cut".to_string() };
+        let old = remembered_film(vec![
+            remembered_title("00002.mpls", "2", 2820, TitleRole::Feature),
+            remembered_title("00001.mpls", "1", 3000, director_s),
+        ]);
+        let plan = plan_after(&disc, &old, Cuts::Every);
+        assert_eq!(plan.titles.iter().filter(|title| title.remembered).count(), 2);
+        let every = Keep { cuts: Some(Cuts::Every), ..todays_answers() };
+        let next = |asked: &[&str]| {
+            let asked = asked.iter().map(|id| id.to_string()).collect();
+            let made = Made { earlier: Some(&old), keep: Some(&every), asked, ..Made::default() };
+            remember("FP", &disc, &plan, &[], &Overrides::default(), &made).unwrap()
+        };
+        // A track that was asked about says nothing of the titles.
+        let unmarked = next(&["t00-00001 audio 1"]);
+        assert_eq!((unmarked.by, &unmarked.keep, unmarked.titles.len()), (None, &Some(every.clone()), 2));
+        let taken = |file: &Remembered, cuts| plan_after(&disc, file, cuts).titles.iter().all(|title| title.remembered);
+        assert!(taken(&unmarked, Cuts::Every));
+        assert!(!taken(&unmarked, Cuts::Longest));
+        let users = next(&["t00-00001 title"]);
+        assert_eq!(users.by, Some(By::User));
+        assert!(taken(&users, Cuts::Longest));
     }
 
     #[test]
@@ -4483,7 +4574,7 @@ mod tests {
     /// The plan of `disc` with a remembered decision for `tmdb` that names no title.
     fn with_identity_only(disc: &Disc, tmdb: TmdbIdentity) -> Plan {
         let (settings, library) = (Settings::default(), LibraryFacts::default());
-        let remembered = Remembered { fingerprint: "FP".to_string(), tmdb, titles: Vec::new() };
+        let remembered = Remembered { fingerprint: "FP".to_string(), tmdb, titles: Vec::new(), by: None, keep: None };
         let mut planned_inputs = inputs(disc, LookupInputs::default(), &settings, &library);
         planned_inputs.remembered = Some(&remembered);
         run(&planned_inputs)
@@ -4747,7 +4838,13 @@ mod tests {
     fn mapped_with_identity_only(tmdb: TmdbIdentity) -> Plan {
         let log = pinned_log(CHERNOBYL_1, CHERNOBYL_1_API);
         let (settings, library) = (Settings::default(), LibraryFacts::default());
-        let remembered = Remembered { fingerprint: log.fingerprint.clone(), tmdb, titles: Vec::new() };
+        let remembered = Remembered {
+            fingerprint: log.fingerprint.clone(),
+            tmdb,
+            titles: Vec::new(),
+            by: None,
+            keep: None,
+        };
         let mut planned_inputs = inputs(&log.disc, log.lookups(), &settings, &library);
         planned_inputs.fingerprint = Some(log.fingerprint.as_str());
         planned_inputs.remembered = Some(&remembered);
@@ -4796,7 +4893,13 @@ mod tests {
                 ..log.name_only()
             };
             let remembered =
-                Remembered { fingerprint: log.fingerprint.clone(), tmdb: show_id(given), titles: Vec::new() };
+                Remembered {
+                    fingerprint: log.fingerprint.clone(),
+                    tmdb: show_id(given),
+                    titles: Vec::new(),
+                    by: None,
+                    keep: None,
+                };
             let answers = Overrides { identity: Some(show_id(given)), ..Overrides::default() };
             let mut planned_inputs = inputs(&log.disc, lookups, &settings, &library);
             match reviewed {

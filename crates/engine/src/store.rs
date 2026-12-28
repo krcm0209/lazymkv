@@ -1166,6 +1166,8 @@ mod tests {
             fingerprint: "ABC".to_string(),
             tmdb: TmdbIdentity { kind: TmdbKind::Movie, id: 900001 },
             titles: Vec::new(),
+            by: None,
+            keep: None,
         };
         store.write_remembered(&remembered).unwrap();
         let path = tmp.0.join("remembered/ABC.json");
@@ -1190,7 +1192,13 @@ mod tests {
         let tmp = Temp::new("remembered-no-title");
         let store = store_in(&tmp.0);
         let identity = TmdbIdentity { kind: TmdbKind::Tv, id: 900401 };
-        let remembered = Remembered { fingerprint: "ABC".to_string(), tmdb: identity, titles: Vec::new() };
+        let remembered = Remembered {
+            fingerprint: "ABC".to_string(),
+            tmdb: identity,
+            titles: Vec::new(),
+            by: None,
+            keep: None,
+        };
         store.write_remembered(&remembered).unwrap();
         let text = fs::read_to_string(tmp.0.join("remembered/ABC.json")).unwrap();
         assert!(text.contains("\"titles\": []"), "{text}");
@@ -1210,6 +1218,8 @@ mod tests {
             fingerprint: "ABC".to_string(),
             tmdb: TmdbIdentity { kind: TmdbKind::Movie, id: 900001 },
             titles: Vec::new(),
+            by: None,
+            keep: None,
         };
         let with_format = |format: &str| {
             let mut value = serde_json::to_value(&remembered).unwrap();
@@ -1236,6 +1246,8 @@ mod tests {
             fingerprint: "ABC".to_string(),
             tmdb: TmdbIdentity { kind: TmdbKind::Movie, id: 900001 },
             titles: Vec::new(),
+            by: None,
+            keep: None,
         };
         let with_format = |format: &str| {
             let mut value = serde_json::to_value(&remembered).unwrap();

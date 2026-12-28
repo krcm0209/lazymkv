@@ -1356,8 +1356,8 @@ fn with_overrides(
 fn a_remembered_drop_or_commentary_drops_the_stream_it_names() {
     let title = verdict_title();
     let entries = vec![
-        AudioOverrideEntry { signature: signature(&title.streams, 2), action: AudioOverride::Drop },
-        AudioOverrideEntry { signature: signature(&title.streams, 3), action: AudioOverride::Commentary },
+        AudioOverrideEntry { signature: signature(&title.streams, 2), action: AudioOverride::Drop, by: None },
+        AudioOverrideEntry { signature: signature(&title.streams, 3), action: AudioOverride::Commentary, by: None },
     ];
     let decision = with_overrides(&title, Some(entries.as_slice()), None);
     assert_eq!(decision.dropped, vec![(2, AudioDrop::Remembered), (3, AudioDrop::Remembered)]);
@@ -1367,7 +1367,11 @@ fn a_remembered_drop_or_commentary_drops_the_stream_it_names() {
     assert_eq!(decision.confidence, AUDIO_CONFIDENCE);
     // A remembered drop of the first of The Office's twins keeps the second: a dropped stream is no copy to keep (D13).
     let office = office_title_1();
-    let office_entries = vec![AudioOverrideEntry { signature: signature(&office.streams, 1), action: AudioOverride::Drop }];
+    let office_entries = vec![AudioOverrideEntry {
+        signature: signature(&office.streams, 1),
+        action: AudioOverride::Drop,
+        by: None,
+    }];
     let facts = AudioFacts { md5: twin_md5(), remembered: Some(office_entries.as_slice()), ..AudioFacts::default() };
     let twins = decide_audio(&office, &wanted_languages(Some("en")), &facts, &today());
     assert_eq!(twins.dropped, vec![(1, AudioDrop::Remembered), (2, AudioDrop::Derived), (4, AudioDrop::Derived)]);
@@ -1377,15 +1381,20 @@ fn a_remembered_drop_or_commentary_drops_the_stream_it_names() {
 #[test]
 fn a_review_override_wins_over_a_remembered_one() {
     let title = verdict_title();
-    let remembered_drop = vec![AudioOverrideEntry { signature: signature(&title.streams, 3), action: AudioOverride::Drop }];
-    let reviewed_keep = BTreeMap::from([(3, AudioOverride::Keep { order: 2, default: false })]);
+    let remembered_drop = vec![AudioOverrideEntry {
+        signature: signature(&title.streams, 3),
+        action: AudioOverride::Drop,
+        by: None,
+    }];
+    let reviewed_keep = BTreeMap::from([(3, AudioOverride::Keep { order: Some(2), default: false })]);
     let kept = with_overrides(&title, Some(remembered_drop.as_slice()), Some(&reviewed_keep));
     assert_eq!(order_of(&kept), vec![1, 2, 3]);
     assert_eq!(kept.dropped, Vec::new());
     assert_eq!(defaults(&kept), vec![true, false, false]);
     let remembered_keep = vec![AudioOverrideEntry {
         signature: signature(&title.streams, 3),
-        action: AudioOverride::Keep { order: 2, default: false },
+        action: AudioOverride::Keep { order: Some(2), default: false },
+        by: None,
     }];
     let reviewed_drop = BTreeMap::from([(3, AudioOverride::Drop)]);
     let dropped = with_overrides(&title, Some(remembered_keep.as_slice()), Some(&reviewed_drop));
@@ -1396,7 +1405,7 @@ fn a_review_override_wins_over_a_remembered_one() {
 #[test]
 fn a_keep_override_keeps_a_stream_the_rule_would_drop() {
     let title = knowing_feature(&corpus(&format!("{KNOWING}.txt")));
-    let reviewed = BTreeMap::from([(3, AudioOverride::Keep { order: 1, default: false })]);
+    let reviewed = BTreeMap::from([(3, AudioOverride::Keep { order: Some(1), default: false })]);
     let decision = with_overrides(&title, None, Some(&reviewed));
     assert_eq!(order_of(&decision), vec![1, 3]);
     assert_eq!(decision.dropped, vec![(2, AudioDrop::UnwantedLanguage)]);
@@ -1409,8 +1418,8 @@ fn a_keep_override_keeps_a_stream_the_rule_would_drop() {
 fn keep_orders_and_defaults_fix_the_order_and_the_default_track() {
     let title = verdict_title();
     let reviewed = BTreeMap::from([
-        (3, AudioOverride::Keep { order: 0, default: true }),
-        (1, AudioOverride::Keep { order: 1, default: false }),
+        (3, AudioOverride::Keep { order: Some(0), default: true }),
+        (1, AudioOverride::Keep { order: Some(1), default: false }),
     ]);
     let decision = with_overrides(&title, None, Some(&reviewed));
     assert_eq!(order_of(&decision), vec![3, 1, 2]);
@@ -1425,18 +1434,22 @@ fn keep_orders_and_defaults_fix_the_order_and_the_default_track() {
 fn when_every_audio_stream_has_an_override_the_confidence_is_1_00() {
     let title = verdict_title();
     let reviewed = BTreeMap::from([
-        (1, AudioOverride::Keep { order: 0, default: true }),
-        (2, AudioOverride::Keep { order: 1, default: false }),
+        (1, AudioOverride::Keep { order: Some(0), default: true }),
+        (2, AudioOverride::Keep { order: Some(1), default: false }),
         (3, AudioOverride::Drop),
     ]);
     let decision = with_overrides(&title, None, Some(&reviewed));
     assert_eq!(decision.confidence, 1.0);
     assert_eq!(order_of(&decision), vec![1, 2]);
     assert_eq!(decision.dropped, vec![(3, AudioDrop::Reviewed)]);
-    let remembered = vec![AudioOverrideEntry { signature: signature(&title.streams, 3), action: AudioOverride::Commentary }];
+    let remembered = vec![AudioOverrideEntry {
+        signature: signature(&title.streams, 3),
+        action: AudioOverride::Commentary,
+        by: None,
+    }];
     let partly = BTreeMap::from([
-        (1, AudioOverride::Keep { order: 0, default: true }),
-        (2, AudioOverride::Keep { order: 1, default: false }),
+        (1, AudioOverride::Keep { order: Some(0), default: true }),
+        (2, AudioOverride::Keep { order: Some(1), default: false }),
     ]);
     let decision = with_overrides(&title, Some(remembered.as_slice()), Some(&partly));
     assert_eq!(decision.confidence, 1.0);
@@ -1449,13 +1462,13 @@ fn when_every_audio_stream_has_an_override_the_confidence_is_1_00() {
 #[test]
 fn an_order_out_of_range_or_taken_goes_to_the_next_free_position() {
     let title = verdict_title();
-    let far = BTreeMap::from([(2, AudioOverride::Keep { order: 7, default: false })]);
+    let far = BTreeMap::from([(2, AudioOverride::Keep { order: Some(7), default: false })]);
     let decision = with_overrides(&title, None, Some(&far));
     assert_eq!(order_of(&decision), vec![1, 3, 2]);
     assert_eq!(defaults(&decision), vec![true, false, false]);
     let shared = BTreeMap::from([
-        (3, AudioOverride::Keep { order: 0, default: false }),
-        (2, AudioOverride::Keep { order: 0, default: false }),
+        (3, AudioOverride::Keep { order: Some(0), default: false }),
+        (2, AudioOverride::Keep { order: Some(0), default: false }),
     ]);
     let decision = with_overrides(&title, None, Some(&shared));
     assert_eq!(order_of(&decision), vec![2, 3, 1]);
@@ -1467,7 +1480,11 @@ fn an_order_out_of_range_or_taken_goes_to_the_next_free_position() {
 fn an_override_of_a_stream_that_is_not_audio_is_ignored() {
     let title = verdict_title();
     let reviewed = BTreeMap::from([(0, AudioOverride::Drop)]);
-    let remembered = vec![AudioOverrideEntry { signature: signature(&title.streams, 0), action: AudioOverride::Drop }];
+    let remembered = vec![AudioOverrideEntry {
+        signature: signature(&title.streams, 0),
+        action: AudioOverride::Drop,
+        by: None,
+    }];
     let decision = with_overrides(&title, Some(remembered.as_slice()), Some(&reviewed));
     assert_eq!(order_of(&decision), vec![1, 2, 3]);
     assert_eq!(decision.dropped, Vec::new());
@@ -1776,9 +1793,10 @@ fn a_keep_override_wins_over_the_menu() {
     let title = menu_title();
     let remembered = vec![AudioOverrideEntry {
         signature: signature(&title.streams, 2),
-        action: AudioOverride::Keep { order: 1, default: false },
+        action: AudioOverride::Keep { order: Some(1), default: false },
+        by: None,
     }];
-    let reviewed = BTreeMap::from([(3, AudioOverride::Keep { order: 2, default: false })]);
+    let reviewed = BTreeMap::from([(3, AudioOverride::Keep { order: Some(2), default: false })]);
     let facts = AudioFacts { remembered: Some(remembered.as_slice()), reviewed: Some(&reviewed), ..menu_facts() };
     let decision = decide_with(&title, &facts);
     assert_eq!(order_of(&decision), vec![1, 2, 3]);
@@ -2069,7 +2087,8 @@ fn a_keep_override_on_the_reference_disputes_nothing() {
     let title = menu_title();
     let remembered = vec![AudioOverrideEntry {
         signature: signature(&title.streams, 1),
-        action: AudioOverride::Keep { order: 0, default: true },
+        action: AudioOverride::Keep { order: Some(0), default: true },
+        by: None,
     }];
     let mut facts = AudioFacts { remembered: Some(remembered.as_slice()), ..menu_facts() };
     facts.menu.insert(1, confirmed(AudioRole::Commentary, &["c001"], &["AUDIO: Commentary by Person B"]));

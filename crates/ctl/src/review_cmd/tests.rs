@@ -323,7 +323,7 @@ fn an_audio_point_takes_keep_default_commentary_and_drop() {
     assert_eq!((code, err.as_str()), (0, ""));
     let overrides = Overrides {
         audio: vec![
-            AudioTrackOverride { title: 2, stream: 1, action: AudioOverride::Keep { order: 0, default: true } },
+            AudioTrackOverride { title: 2, stream: 1, action: AudioOverride::Keep { order: Some(0), default: true } },
             AudioTrackOverride { title: 2, stream: 8, action: AudioOverride::Commentary },
         ],
         ..Overrides::default()

@@ -264,7 +264,7 @@ fn same_language(a: Option<&str>, b: Option<&str>) -> bool {
 
 /// Flags 1 or 2: director's comments or alternate director's comments (spec 9.5; 8.7 "DVD streams flagged director's
 /// comments").
-fn directors_comments(flags: Flags) -> bool {
+pub(crate) fn directors_comments(flags: Flags) -> bool {
     flags.has(Flags::DIRECTORS_COMMENTS) || flags.has(Flags::ALT_DIRECTORS_COMMENTS)
 }
 

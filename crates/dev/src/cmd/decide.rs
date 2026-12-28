@@ -958,7 +958,8 @@ struct ContentVerdicts {
 /// attempt there will be, so a rip that fails verification raises verify_failed, as 6.2 step 7's second failure does).
 /// The settings are the plan's, and the library facts and overrides the inputs' (the readers give `LibraryFacts`'
 /// defaults and none: phase 2 reads the library, RP18). The remembered decision of the inputs (`inputs.remembered`,
-/// `--remembered`'s or the job's remembered.json) gives the audio and subtitle facts the track overrides of the
+/// `--remembered`'s or the job's remembered.json), as the plan's answers read it (`Remembered::under`: under other
+/// answers than the file's the user's own entries alone), gives the audio and subtitle facts the track overrides of the
 /// remembered title matched to the label's title, re-keyed to the narrowed title (`remembered_overrides`; spec 5, F10,
 /// the PR #6 review's V14); without one, or with no matched title, the facts carry none, as before; a matched title
 /// remembered for another list of streams gives none either and sets `DecisionInputs.remembered_differs`, which holds
@@ -977,9 +978,11 @@ fn decision_section(inputs: &DecideInputs, plan: &PlanDoc, doc: &DecideDoc) -> R
     let rip_text = inputs.rip_log.as_ref().map(|log| log.text.as_str());
     let report = verify_rip(scanned, &inputs.ident, &selection, rip_text, typed.is_dvd);
     let title = rip_title(scanned, &selection);
-    let (remembered_audio, remembered_subtitles, remembered_differs) =
-        remembered_overrides(inputs.remembered.as_ref(), &typed, scanned, &title);
     let settings = &plan.settings;
+    let now = settings.answers()?;
+    let remembered = inputs.remembered.as_ref().map(|found| found.under(&now, &typed, &plan.plan.wanted));
+    let (remembered_audio, remembered_subtitles, remembered_differs) =
+        remembered_overrides(remembered.as_deref(), &typed, scanned, &title);
     // MSG:4047's removals as decide's own reconcile section counted them (6.2 step 7): not computed a second time.
     let removed: BTreeSet<u32> = doc.reconcile.dropped.iter().map(|row| row.stream).collect();
     let md5 = md5_by_stream(inputs.file.level_md5.as_ref().map_err(Clone::clone)?, &report);
@@ -1115,11 +1118,11 @@ fn remembered_overrides(
     for (at, stream) in title.streams.iter().enumerate() {
         if let Some(action) = audio.get(&stream.number) {
             let signature = remembered::signature(&title.streams, at);
-            audio_entries.push(remembered::AudioOverrideEntry { signature, action: (*action).clone() });
+            audio_entries.push(remembered::AudioOverrideEntry { signature, action: (*action).clone(), by: None });
         }
         if let Some(action) = subtitles.get(&stream.number) {
             let signature = remembered::signature(&title.streams, at);
-            subtitle_entries.push(remembered::SubtitleOverrideEntry { signature, action: (*action).clone() });
+            subtitle_entries.push(remembered::SubtitleOverrideEntry { signature, action: (*action).clone(), by: None });
         }
     }
     (Some(audio_entries), Some(subtitle_entries), false)
@@ -1414,8 +1417,9 @@ mod tests {
 
     use lazymkv_core::audio::report::CandidateJson;
     use lazymkv_core::audio::rule::{Dialogue, Veto, RULE_VERSION};
-    use lazymkv_core::decision::{Confidences, Disposition};
+    use lazymkv_core::decision::{remember, Confidences, Disposition, Made};
     use lazymkv_core::disc::Stream;
+    use lazymkv_core::keep::{todays_answers, Key};
     use lazymkv_core::lookup::tmdb::{parse_recorded, TmdbIdentity, TmdbKind};
     use lazymkv_core::lookup::{DescriptionKind, IdentityStep, Kind};
     use lazymkv_core::menu;
@@ -3179,6 +3183,8 @@ SINFO:0,4,6,0,"PGS"
                 audio: Vec::new(),
                 subtitles: Vec::new(),
             }],
+            by: None,
+            keep: None,
         };
         write(&root.join("remembered.json"), serde_json::to_string(&remembered).unwrap());
         let args = [
@@ -3247,6 +3253,7 @@ SINFO:0,4,6,0,"PGS"
                     .map(|(number, action)| AudioOverrideEntry {
                         signature: remembered::signature(streams, at(*number)),
                         action: action.clone(),
+                        by: None,
                     })
                     .collect(),
                 subtitles: subtitles
@@ -3254,9 +3261,12 @@ SINFO:0,4,6,0,"PGS"
                     .map(|(number, action)| SubtitleOverrideEntry {
                         signature: remembered::signature(streams, at(*number)),
                         action: action.clone(),
+                        by: None,
                     })
                     .collect(),
             }],
+            by: None,
+            keep: None,
         }
     }
 
@@ -3278,7 +3288,7 @@ SINFO:0,4,6,0,"PGS"
         let audio = [
             (1, AudioOverride::Drop),
             (2, AudioOverride::Drop),
-            (3, AudioOverride::Keep { order: 0, default: true }),
+            (3, AudioOverride::Keep { order: Some(0), default: true }),
             (4, AudioOverride::Drop),
         ];
         let subtitles = [(5, SubtitleOverride::Keep { role: SubtitleRole::Sdh })];
@@ -3452,7 +3462,7 @@ SINFO:0,4,6,0,"PGS"
         let root = tmp.0.clone();
         disc_c(&root);
         let title = scan_title(&disc_c_scan(), 0);
-        let audio = [(1, AudioOverride::Drop), (2, AudioOverride::Keep { order: 0, default: true })];
+        let audio = [(1, AudioOverride::Drop), (2, AudioOverride::Keep { order: Some(0), default: true })];
         let remembered = remembered_for(&title.streams, &audio, &[]);
         write(&root.join("remembered.json"), serde_json::to_string(&remembered).unwrap());
         let ctx = Ctx::for_test(&root);
@@ -3482,7 +3492,7 @@ SINFO:0,4,6,0,"PGS"
         let audio = [
             (1, AudioOverride::Drop),
             (2, AudioOverride::Drop),
-            (3, AudioOverride::Keep { order: 0, default: true }),
+            (3, AudioOverride::Keep { order: Some(0), default: true }),
             (4, AudioOverride::Drop),
         ];
         let subtitles = [(5, SubtitleOverride::Keep { role: SubtitleRole::Sdh })];
@@ -3497,6 +3507,77 @@ SINFO:0,4,6,0,"PGS"
         let options = PlanOptions { remembered: Some("remembered.json".into()), ..PlanOptions::default() };
         let doc = decide_doc(&read_decide_inputs(&ctx, &rec, label, None, None, &options).unwrap());
         results_of(&doc.decision).decision.clone()
+    }
+
+    /// recs/german under `root`: the feature of recs/disc-b with English and German sound and subtitles, and a rip of
+    /// every stream of it.
+    fn disc_german(root: &Path) {
+        const SOUND: [(u32, &str); 5] = [(1, "Audio"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (14, "6")];
+        const PGS: [(u32, &str); 4] = [(1, "Subtitles"), (5, "S_HDMV/PGS"), (6, "PGS"), (7, "HDMV PGS Subtitles")];
+        let of = |stream: &[(u32, &'static str)], language: &'static str| [stream, &[(3, language)]].concat();
+        let (eng, deu) = (of(&SOUND, "eng"), of(&SOUND, "deu"));
+        let (eng_pgs, deu_pgs) = (of(&PGS, "eng"), of(&PGS, "deu"));
+        let streams = [(0, B_VIDEO), (1, &eng[..]), (2, &deu[..]), (3, &eng_pgs[..]), (4, &deu_pgs[..])];
+        let rec = root.join("recs/german");
+        write(&rec.join("scan.txt"), scan_text(&[(1, "Blu-ray disc")], &[(0, B_TITLE_0, &streams)]));
+        write(&rec.join("tmdb.json"), tmdb_answer(4242));
+        let all = rec.join("all-tracks");
+        let summary = json!({"ok": true, "title": 0, "profile": "C:\\made-up\\all-tracks.mmcp.xml"});
+        write(&all.join("rip-summary.json"), summary.to_string());
+        let (sound, pgs) = (("audio", "AC-3", Some(6)), ("subtitles", "HDMV PGS", None));
+        let tracks = [("video", "AVC/H.264/MPEG-4p10", None), sound, sound, pgs, pgs];
+        let mut ident: Value = serde_json::from_str(&ident_b(&tracks, 5, 3_000_500_000_000)).unwrap();
+        for german in [2, 4] {
+            ident["tracks"][german]["properties"]["language"] = json!("ger");
+        }
+        write(&all.join("mkvmerge.json"), ident.to_string());
+        write(&all.join("rip.txt"), RIP);
+    }
+
+    /// Part 9.1 of the what-to-keep design (plan 3, Review Focus 3): the "drop" that the rules from before the choices
+    /// wrote for every German track does not keep out a language chosen since.
+    #[test]
+    fn an_old_file_keeps_no_new_language_out() {
+        let tmp = Scratch::new("remembered-new-language");
+        let root = tmp.0.clone();
+        disc_german(&root);
+        let ctx = Ctx::for_test(&root);
+        let rec = resolve_recording(&ctx, None, "recs/german").unwrap();
+        let decided = |options: &PlanOptions| {
+            let inputs = read_decide_inputs(&ctx, &rec, "all-tracks", None, None, options).unwrap();
+            let doc = decide_doc(&inputs);
+            let PlanEntry::Results(plan) = &doc.plan else {
+                panic!("the plan was skipped: {:?}", doc.plan);
+            };
+            (plan.plan.clone(), results_of(&doc.decision).decision.clone())
+        };
+        let streams = |decision: &FileDecision| {
+            let sound: Vec<u32> = decision.audio.kept.iter().map(|track| track.stream).collect();
+            (sound, decision.subtitles.kept.iter().map(|track| track.stream).collect::<Vec<u32>>())
+        };
+        // The file of a job from before the choices, as it was written then.
+        let (plan, before) = decided(&PlanOptions::default());
+        assert_eq!(streams(&before), (vec![1], vec![3]));
+        let answers = remembered::Overrides {
+            identity: Some(TmdbIdentity { kind: TmdbKind::Movie, id: 4242 }),
+            ..remembered::Overrides::default()
+        };
+        let typed = disc::disc(&parse(&fs::read_to_string(root.join("recs/german/scan.txt")).unwrap())).unwrap();
+        let fingerprint = "0123456789ABCDEF0123456789ABCDEF";
+        let file = remember(fingerprint, &typed, &plan, &[before], &answers, &Made::default()).unwrap();
+        let text = serde_json::to_string(&file).unwrap();
+        assert!(!text.contains(r#""by""#) && !text.contains(r#""keep":"#), "{text}");
+        assert_eq!(text.matches(r#""action":"drop""#).count(), 2, "{text}");
+        write(&root.join("remembered.json"), text);
+
+        let old = PlanOptions { remembered: Some("remembered.json".into()), ..PlanOptions::default() };
+        assert_eq!(streams(&decided(&old).1), (vec![1], vec![3]));
+        let mut keep = todays_answers();
+        keep.set(Key::SoundLanguages, Some("own,deu")).unwrap();
+        keep.set(Key::SubtitleLanguages, Some("deu")).unwrap();
+        write(&root.join("settings.json"), json!({"keep": keep}).to_string());
+        let changed = PlanOptions { settings: Some("settings.json".into()), ..old };
+        assert_eq!(streams(&decided(&changed).1), (vec![1, 2], vec![4]));
     }
 
     /// Whether any track of `decision` was decided by a remembered answer.

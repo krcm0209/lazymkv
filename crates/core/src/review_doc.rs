@@ -1876,8 +1876,8 @@ pub fn answers_given(
             ItemKind::Audio => {
                 let order = item.order_if_kept.ok_or_else(|| format!("item {} has no place among the kept tracks", item.id))?;
                 let action = match word {
-                    "default" => AudioOverride::Keep { order, default: true },
-                    "keep" => AudioOverride::Keep { order, default: false },
+                    "default" => AudioOverride::Keep { order: Some(order), default: true },
+                    "keep" => AudioOverride::Keep { order: Some(order), default: false },
                     "commentary" => {
                         labels.push(label(LabelKind::Audio));
                         AudioOverride::Commentary
@@ -3670,12 +3670,16 @@ mod tests {
             audio.overrides.audio,
             vec![
                 AudioTrackOverride { title: SCAN_TITLE, stream: 1, action: AudioOverride::Commentary },
-                AudioTrackOverride { title: SCAN_TITLE, stream: 8, action: AudioOverride::Keep { order: 1, default: true } },
+                AudioTrackOverride {
+                    title: SCAN_TITLE,
+                    stream: 8,
+                    action: AudioOverride::Keep { order: Some(1), default: true },
+                },
             ]
         );
         assert_eq!(audio.labels, vec![ReviewLabel { title: SCAN_TITLE, stream: 1, kind: LabelKind::Audio, label: "commentary".to_string() }]);
         let keep = answers_of(&all, &words(&[("t00-00801 audio 1", "keep")])).unwrap();
-        assert_eq!(keep.overrides.audio[0].action, AudioOverride::Keep { order: 0, default: false });
+        assert_eq!(keep.overrides.audio[0].action, AudioOverride::Keep { order: Some(0), default: false });
         assert!(keep.labels.is_empty());
         // A collision answer names the path the sheet showed.
         let mut colliding = record(&disc);
@@ -4116,7 +4120,11 @@ mod tests {
     fn two_default_answers_for_one_title_are_refused() {
         let disc = film_disc();
         let doc = sheet(&record(&disc), &disc, true);
-        let default = |stream, order| AudioTrackOverride { title: SCAN_TITLE, stream, action: AudioOverride::Keep { order, default: true } };
+        let default = |stream, order| AudioTrackOverride {
+            title: SCAN_TITLE,
+            stream,
+            action: AudioOverride::Keep { order: Some(order), default: true },
+        };
         let two = Overrides { audio: vec![default(1, 0), default(8, 1)], ..Overrides::default() };
         assert_eq!(
             check(&doc, &two),

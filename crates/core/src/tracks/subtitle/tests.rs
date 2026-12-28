@@ -2240,7 +2240,11 @@ mod roles {
         let title = bluray(&[VIDEO, ENG_PGS, ENG_PGS, SPA_PGS]);
         let events = vec![(1, regular_events()), (2, sdh_events())];
         // One entry: the second English PGS stream (stream 2) is dropped. Stream 1 has no entry.
-        let drop_second = vec![SubtitleOverrideEntry { signature: signature(&title.streams, 2), action: SubtitleOverride::Drop }];
+        let drop_second = vec![SubtitleOverrideEntry {
+            signature: signature(&title.streams, 2),
+            action: SubtitleOverride::Drop,
+            by: None,
+        }];
         let evidence = SubtitleFacts { remembered: Some(drop_second.as_slice()), ..facts(events.clone()) };
         let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(decision.kept, vec![track(1, SubtitleRole::Regular, Some(1000), "alignment")]);
@@ -2252,8 +2256,9 @@ mod roles {
             SubtitleOverrideEntry {
                 signature: signature(&title.streams, 1),
                 action: SubtitleOverride::Keep { role: SubtitleRole::Sdh },
+                by: None,
             },
-            SubtitleOverrideEntry { signature: signature(&title.streams, 2), action: SubtitleOverride::Drop },
+            SubtitleOverrideEntry { signature: signature(&title.streams, 2), action: SubtitleOverride::Drop, by: None },
         ];
         let evidence = SubtitleFacts { remembered: Some(both.as_slice()), ..facts(events) };
         let decision = decide(&title, &evidence, &Settings::default());
@@ -2266,7 +2271,11 @@ mod roles {
     fn review_overrides_win_over_remembered_ones_and_ignore_other_streams() {
         let title = bluray(&[VIDEO, ENG_PGS, ENG_PGS_FORCED_ONLY, ENG_PGS, SPA_PGS]);
         let remembered =
-            vec![SubtitleOverrideEntry { signature: signature(&title.streams, 1), action: SubtitleOverride::Drop }];
+            vec![SubtitleOverrideEntry {
+                signature: signature(&title.streams, 1),
+                action: SubtitleOverride::Drop,
+                by: None,
+            }];
         let reviewed = BTreeMap::from([
             // Stream 0 is the video stream: not a subtitle stream, so ignored.
             (0, SubtitleOverride::Drop),
@@ -2354,6 +2363,7 @@ mod roles {
         let remembered = [SubtitleOverrideEntry {
             signature: signature(&title.streams, 1),
             action: SubtitleOverride::Keep { role: SubtitleRole::Regular },
+            by: None,
         }];
         let evidence = SubtitleFacts {
             text: Some(&text),
