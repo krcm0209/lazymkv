@@ -141,13 +141,16 @@ every name is the listed episode's own; these are the "right discs" below.
 | Rule | Held, of those filed today | Right discs among them | Share of all right discs | Not right, and missed by the name rule |
 |---|---|---|---|---|
 | **Name of another episode** | **96** | **0** | **0.0%** | |
-| Length off by more than 15% | 229 | 85 | 4.3% | 117 |
+| Length off by more than 15% | 227 | 85 | 4.3% | 115 |
 | Length off by more than 25% | 114 | 20 | 1.0% | 68 |
 | Length off by more than 33% | 92 | 12 | 0.6% | 60 |
 | **Length off by more than 50%** | **63** | **6** | **0.3%** | **47** |
 | Length off by more than 75% | 44 | 3 | 0.2% | 36 |
 | Length off by more than 100% | 21 | 0 | 0.0% | 19 |
 | Length of exactly one other episode | 33 | 14 | 0.7% | 13 |
+
+The 15% row first read 229 and 117: since the rule moved to whole numbers (Task 8b), four titles exactly on the band
+count as within it.
 
 Measured beside the disc's other titles, a length rule finds less for the same needless holds (at 50%: 36 in place of 47,
 6 right discs both times).
@@ -488,8 +491,10 @@ pub struct MisnumberedEpisode {
   empty `reviews`.
 - [ ] **Step 3: Implement** `fn episode_misnumbered(planned, role, record, titles_reviewed) -> Option<MisnumberedEpisode>`
   with the same exemptions as `episode_unlisted`; the shared conditions go into one helper that gives the mapped season
-  and its answer. The static sentence is: `"TheDiscDB gives an episode a number that TMDb gives to another episode, while
-  its name is that of a different one. Filed as it stands, a media server would show the wrong episode."`
+  and its answer. The static sentence (`EPISODE_MISNUMBERED` in `crates/core/src/review_doc.rs`) is: `"TheDiscDB's
+  number for an episode does not fit its name: TMDb gives that name to another episode of the season. Filed as it
+  stands, a media server would show the wrong episode."` It replaces a first wording that was not true for a number
+  TMDb does not list.
 - [ ] **Step 4: Run** the crate's tests. Expected: PASS. **Commit** `feat: an episode with another episode's name is held`
 
 ---

@@ -487,6 +487,12 @@ on 2026-12-27. Nothing of the later work is built in this pull request.
   shows that the mark can be wrong about a right title, so it should not hold a job. The choice: leave it a mark, or
   give it a reason of its own. Recommended: leave it, as design call Z4-5 says. The owner's ruling (2026-12-25, "Leave
   all five (Recommended)"): left a mark.
+
+  Changed on 2026-12-27, when the owner approved the phase 4b plan (PU-2): on a disc TheDiscDB maps, a title more
+  than 50% longer or shorter than TMDb's minutes holds the job (`episode_length_off`), and under that it stays a
+  mark. The count behind it, over TheDiscDB's public data (`lazymkv-dev guards episodes`): of 2,523 discs that would
+  be filed without a question, 63 have such a title. 6 of them are among the 1,977 whose every name is the listed
+  episode's own, and 47 are not among those and are missed by the check of the names.
 - **F8. The word `commentary` drops a track, and not every sheet says so (T45-E9).** The controller told the owner that
   the answer keeps and labels the track. It drops it. The guided question says `commentary (dropped)`, but the sheet
   printed without a terminal names the answer words and not what each does. No answer keeps a track and labels it a
