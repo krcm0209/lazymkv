@@ -1686,6 +1686,8 @@ fn the_smoke_run_reads_what_the_menu_rows_found() {
         "'menu-runtime\\runtime.json'",
         "'agent mode is off; found, files unchanged'",
         "'agent mode is off; beside the engine'",
+        "$check.detail -cne $want.Detail",
+        "$check.found -cne 'resources' -or $path -ne $runtimeFile",
     ] {
         assert!(code.contains(part), "smoke.ps1 lacks {part}");
     }

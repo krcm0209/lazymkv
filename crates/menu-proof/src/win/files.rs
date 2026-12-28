@@ -882,7 +882,8 @@ mod tests {
         let path: Vec<u16> = folder.as_os_str().encode_wide().collect();
         assert_eq!(make(&path, Made::Ownerless), Report::ok(None));
         assert_eq!(remove_raised(&path), Ok(()));
-        // Only an empty folder is removed, so the made one is gone.
-        std::fs::remove_dir(&base).unwrap();
+        assert!(!folder.exists());
+        // Tidying only: a scanner may still hold the emptied folder, which says nothing about the way.
+        let _ = std::fs::remove_dir(&base);
     }
 }

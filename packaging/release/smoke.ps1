@@ -15,12 +15,12 @@
 # pass either way; what they found is read (MR4-R12): menu_runtime must have found resources, have the tree's own
 # menu-runtime\runtime.json as its path (compared as full paths, ignoring case) and the detail "agent mode is off;
 # found, files unchanged", and menu_launcher the detail "agent mode is off; beside the engine". menu_access and
-# menu_java are printed and not judged. When a row misses, the access lists of the tree's tools and of menu-runtime\ are
-# printed. The expected versions are -Mkvmerge and -Ffmpeg when given; when one is not, the script reads it from the
-# manifest one folder up, mkvtoolnix.version or ffmpeg.version of packaging\tools.json, before it extracts the zip, and
-# fails like any other failure if the manifest is missing, cannot be read or has no such version (the review of pull
-# request #21 (X7)). It prints each expected version and where it came from. Then bin\lazymkvctl.exe stop, a wait of up
-# to 30 s for the engine to exit, and a kill if it has not.
+# menu_java are printed and not judged. When a row misses, the access lists of the tree's tools, of bin\ and the menu
+# launcher and of menu-runtime\ are printed. The expected versions are -Mkvmerge and -Ffmpeg when given; when one is
+# not, the script reads it from the manifest one folder up, mkvtoolnix.version or ffmpeg.version of
+# packaging\tools.json, before it extracts the zip, and fails like any other failure if the manifest is missing, cannot
+# be read or has no such version (the review of pull request #21 (X7)). It prints each expected version and where it
+# came from. Then bin\lazymkvctl.exe stop, a wait of up to 30 s for the engine to exit, and a kill if it has not.
 #
 # The owner and the list are set with icacls.exe, which ships with every Windows and behaves the same under Windows
 # PowerShell 5.1 and PowerShell 7, on a hosted runner (the job runs elevated) and in an administrator's SSH (Secure
@@ -109,11 +109,12 @@ function Get-Sddl([string]$Path) {
     return Hide-Names (Get-Acl -LiteralPath $Path).GetSecurityDescriptorSddlForm($sections)
 }
 
-# Prints the tree's owner and access list: -Root, the tree, resources\ and each tool's file in it, and menu-runtime\
-# and everything below it.
+# Prints the tree's owner and access list: -Root, the tree, resources\ and each tool's file in it, bin\ and the menu
+# launcher in it, and menu-runtime\ and everything below it.
 function Write-Acls([string]$Tree) {
     $paths = @($Root, $Tree, (Join-Path $Tree 'resources'))
     foreach ($tool in @('mkvmerge.exe', 'ffprobe.exe', 'ffmpeg.exe')) { $paths += Join-Path $Tree "resources\$tool" }
+    $paths += @((Join-Path $Tree 'bin'), (Join-Path $Tree 'bin\lazymkv-menu-launch.exe'))
     $runtime = Join-Path $Tree 'menu-runtime'
     $paths += $runtime
     if (Test-Path -LiteralPath $runtime) {
