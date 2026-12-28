@@ -6,7 +6,8 @@
 //! entries below: each entry keeps its owner, its explicit entries and any protected list as they were, which is why
 //! every entry is checked before any change. Its default place comes from the registry, not the environment (Ruling
 //! W1, amended after the whole-branch review (F2)), as does an account's profile folder, where MakeMKV writes its debug
-//! log (review round 1 of pull request 3 (V14)).
+//! log (review round 1 of pull request 3 (V14)). It also sets the process's own variables for the Windows folder from
+//! Windows itself (design part 3.5).
 
 use std::ffi::OsString;
 use std::fs::{self, Metadata};
@@ -36,6 +37,8 @@ const PROFILE_LIST_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Pr
 /// The variable a registry folder value may start with; it is replaced by the Windows folder's drive, never read from
 /// the environment.
 const SYSTEM_DRIVE: &str = "%SystemDrive%";
+/// The two variables that name the Windows folder.
+pub(super) const WINDOWS_FOLDER: [&str; 2] = ["SystemRoot", "windir"];
 
 /// Makes `path` the engine's data folder (design part 3.5, MISS-ARCH-18; Rulings W6, T3-3-a to T3-3-c). An absent
 /// folder is created owned by Administrators. A link, a junction, a file, or a folder owned by any account but
@@ -179,8 +182,26 @@ fn system_drive() -> Option<Vec<u16>> {
     }
 }
 
+/// Sets `SystemRoot` and `windir` of this process to the folder that Windows itself names (design part 3.5). Windows
+/// builds a raised program's environment over HKCU's Environment, which a program without raised rights can write, and
+/// Windows, COM and other programs look for parts of Windows below the folder these two name. Should Windows name
+/// none, both are removed, since a foreign folder is worse than none. What this process starts afterwards inherits the
+/// two (`security::child_environment`). A program with raised rights should call it first, before another thread or a
+/// Windows call can read a foreign value. Use: `native::run_with`; the desktop app's shell,
+/// task 4.
+pub fn set_windows_folder_variables() {
+    let folder = windows_folder().map(|folder| OsString::from_wide(&folder));
+    for name in WINDOWS_FOLDER {
+        match &folder {
+            Some(folder) => std::env::set_var(name, folder),
+            None => std::env::remove_var(name),
+        }
+    }
+}
+
 /// The Windows folder, such as `C:\Windows`, as UTF-16 units, from Windows itself and not from the environment; None
-/// when it cannot be read. Def: T3-3. Use: T3-3; the desktop app's shell, tasks 4 and 5.
+/// when it cannot be read. Def: T3-3. Use: T3-3, `set_windows_folder_variables`; the desktop app's shell, tasks 4 and
+/// 5.
 pub(super) fn windows_folder() -> Option<Vec<u16>> {
     // SAFETY: with no buffer and a size of 0, the call writes nothing and returns the size it needs, NUL included.
     let needed = unsafe { GetSystemWindowsDirectoryW(null_mut(), 0) };

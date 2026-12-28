@@ -130,6 +130,15 @@ pub(crate) mod tests {
         out.flush().unwrap();
     }
 
+    /// Writes `<who> <name> <value>` on a line of its own for each of the two variables that name the Windows folder;
+    /// the value of an absent one is empty.
+    #[cfg(windows)]
+    pub(crate) fn say_windows_folder(who: &str) {
+        for name in ["SystemRoot", "windir"] {
+            say(&format!("{who} {name} {}", std::env::var(name).unwrap_or_default()));
+        }
+    }
+
     /// The child the runner tests start: this test binary running only this test, in the mode LAZYMKV_TEST_HELPER
     /// names. `sleep` sleeps until killed; `echo` prints one line to each stream; `spawn-grandchild` starts this test
     /// binary again as `print-pid-sleep`, with this child's standard output and error, then writes `child <pid>` and
@@ -137,9 +146,10 @@ pub(crate) mod tests {
     /// exception `RAISED`, which nothing handles; `print-env` writes `env <NAME>` on a line of its own for each
     /// variable of its environment, the names only, never the values, which hold the account name; `print-cwd` writes
     /// `cwd <its working folder>` on a line of its own; `flood` writes 300,000 bytes to standard error and then as many
-    /// to standard output, each more than a pipe holds; `allocate` takes as many mebibytes (MiB) as
-    /// LAZYMKV_TEST_ALLOCATE_MIB names in one block, writes one byte of each 4096, then writes `allocated <MiB>` on a
-    /// line of its own (T6-R1). Any other mode returns at once.
+    /// to standard output, each more than a pipe holds; `print-windows-folder`, on Windows only, is
+    /// `say_windows_folder("guarded")`; `allocate` takes as many mebibytes (MiB) as LAZYMKV_TEST_ALLOCATE_MIB names in
+    /// one block, writes one byte of each 4096, then writes `allocated <MiB>` on a line of its own (T6-R1). Any other
+    /// mode returns at once.
     #[test]
     #[ignore]
     fn helper_child() {
@@ -176,6 +186,8 @@ pub(crate) mod tests {
                 std::io::stderr().write_all(&[b'e'; 300_000]).unwrap();
                 std::io::stdout().write_all(&[b'o'; 300_000]).unwrap();
             }
+            #[cfg(windows)]
+            Ok("print-windows-folder") => say_windows_folder("guarded"),
             Ok("allocate") => {
                 let mib: usize = std::env::var("LAZYMKV_TEST_ALLOCATE_MIB").unwrap().parse().unwrap();
                 let mut block = vec![0u8; mib * 1024 * 1024];

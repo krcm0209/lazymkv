@@ -5,9 +5,7 @@
 //! owned by Administrators, which such a program can neither forge nor change, and a start that finds something else
 //! under one of the names does not use it.
 
-use std::ffi::OsString;
 use std::io;
-use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::null;
 use std::time::{Duration, Instant};
@@ -22,13 +20,12 @@ use windows_sys::Win32::System::Threading::{CreateEventW, OpenEventW, OpenMutexW
 use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY, SW_SHOWNORMAL};
 
-use super::folder::windows_folder;
 use super::mutex::administrators_own;
-use super::{came, fail_critical_errors, last_error, own_token, wide, Descriptor, EngineMutex, Listener, MutexRefusal};
+use super::{
+    came, fail_critical_errors, last_error, own_token, set_windows_folder_variables, wide, Descriptor, EngineMutex,
+    Listener, MutexRefusal,
+};
 use crate::security::{names_to_drop, show_event_sddl, AppNames, SHOW_EVENT_RIGHTS};
-
-/// The two variables that hold the Windows folder.
-const WINDOWS_FOLDER: [&str; 2] = ["SystemRoot", "windir"];
 
 /// How long `signal_app` waits before it looks for the app again.
 const LOOK_AGAIN: Duration = Duration::from_millis(50);
@@ -39,21 +36,14 @@ const LOOK_AGAIN: Duration = Duration::from_millis(50);
 /// set them. From then on libraries are loaded only from the system folder and the program's own, never by way of PATH
 /// or the current folder. Windows' critical-error box is off, as in the engine (`fail_critical_errors`).
 ///
-/// The user's environment can also hold another `SystemRoot` and `windir`, and Windows, COM and what this process
-/// starts look for parts of Windows below the folder they name. So both are set to the folder that Windows itself
-/// names; should it name none, they are removed, since a foreign folder is worse than none (Ruling SH-E20).
+/// The user's environment can also hold another `SystemRoot` and `windir`, so both are taken from Windows, as in the
+/// engine (`set_windows_folder_variables`; Ruling SH-E20).
 /// Def: the desktop app's shell, task 4. Use: the same, task 9.
 pub fn prepare_process() {
     for name in names_to_drop(std::env::vars_os().map(|(name, _)| name)) {
         std::env::remove_var(name);
     }
-    let folder = windows_folder().map(|folder| OsString::from_wide(&folder));
-    for name in WINDOWS_FOLDER {
-        match &folder {
-            Some(folder) => std::env::set_var(name, folder),
-            None => std::env::remove_var(name),
-        }
-    }
+    set_windows_folder_variables();
     // SAFETY: the call takes flags only. It fails only for flags that Windows does not know, and it knows both since
     // Windows 8.
     unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR) };
@@ -247,6 +237,8 @@ fn refused(error: io::Error) -> Raise {
 /// list here, and `raise_self`, which would start this test program again, is left to the trial by hand.
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
     use std::process::Command;
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 
@@ -259,6 +251,7 @@ mod tests {
     use super::*;
     use crate::security::{test_name, ADMINISTRATORS_SID, SYSTEM_SID};
     use crate::testutil::{ci_factor, within};
+    use crate::win::folder::{windows_folder, WINDOWS_FOLDER};
     use crate::win::read_handle;
 
     /// The longest wait for something that must happen.
