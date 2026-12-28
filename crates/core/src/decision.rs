@@ -359,7 +359,7 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
     if unlisted.is_some() {
         reasons.push(ReviewReason::EpisodeUnlisted);
     }
-    let short = film_short(plan, planned, record, overrides);
+    let short = film_short(plan, planned, &role, record, overrides);
     if short.is_some() {
         reasons.push(ReviewReason::FilmTooShort);
     }
@@ -477,16 +477,21 @@ fn episode_unlisted(
 
 /// PU-1: what holds the film for `film_too_short`, or None: `short_film` over the lengths of the plan's wanted titles
 /// that are filed as the film (`filed_role`, so a title the owner ignored or did not name does not count), against the
-/// running time of the movie record; a show's record raises nothing. A title of a remembered decision is not checked
-/// while the job's answers name neither a film nor titles: earlier answers that are simply applied are not checked
-/// again. What the owner names in review is checked, and so are their titles although the plan made again with them
-/// marks those remembered too (T34-R6).
+/// running time of the movie record; a show's record raises nothing, nor does a title whose own `role` is not the
+/// film's. A title of a remembered decision is not checked while the job's answers name neither a film nor titles:
+/// earlier answers that are simply applied are not checked again. A film or titles the owner names in review are
+/// checked. The plan made again with title answers marks its titles remembered (T34-R6), so the flag alone does not
+/// exempt them.
 fn film_short(
     plan: &Plan,
     planned: &PlannedTitle,
+    role: &PlannedRole,
     record: Option<&TmdbRecord>,
     overrides: Option<&Overrides>,
 ) -> Option<ShortFilm> {
+    if !matches!(role, PlannedRole::Feature { .. }) {
+        return None;
+    }
     let named = overrides.is_some_and(|given| given.identity.is_some() || !given.titles.is_empty());
     if planned.remembered && !named {
         return None;
@@ -2705,11 +2710,18 @@ mod tests {
 
     #[test]
     fn an_episode_is_never_a_short_film() {
+        // Under a show's record: its running time is no film's.
         let record = TmdbRecord { runtime: Some(179), ..office_record() };
         let decision = decided_episode(episode_role(Some(3), &[15], None), &record, None);
         assert!(decision.reviews.is_empty(), "{:?}", decision.reviews);
         assert_eq!(decision.short, None);
         assert_eq!(decision.disposition, Disposition::AutoFile);
+        // Under a film's record, beside a title filed as the film, which is short.
+        let beside = decided_film(&[(0, 6360), (1, 6360)], Some(179), None, |titles| {
+            titles[0].role = episode_role(Some(3), &[15], None)
+        });
+        assert!(beside.reviews.is_empty(), "{:?}", beside.reviews);
+        assert_eq!(beside.short, None);
     }
 
     #[test]

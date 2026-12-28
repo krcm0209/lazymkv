@@ -45,18 +45,6 @@ pub struct FilmDisc {
     content_hash: Option<String>,
 }
 
-impl FilmDisc {
-    /// The longest planned title; None when one has no running time, or when there is none.
-    fn longest(&self) -> Option<u32> {
-        self.planned_seconds.iter().copied().collect::<Option<Vec<u32>>>()?.into_iter().max()
-    }
-}
-
-/// `seconds` is under `percent` of `minutes`; what is exactly at it is not under.
-fn under(seconds: u32, minutes: u32, percent: u32) -> bool {
-    u64::from(seconds) * 100 < u64::from(minutes) * 60 * u64::from(percent)
-}
-
 /// PU-1's rule (`short_film`) at any floor: every planned title runs under `floor` percent of the film. False without
 /// TMDb's running time and when a title has none.
 pub fn too_short(film: &FilmDisc, floor: u32) -> bool {
@@ -73,10 +61,13 @@ pub fn halves(release: &[&FilmDisc]) -> Vec<bool> {
             let parts: BTreeMap<_, u32> = release
                 .iter()
                 .filter(|other| part(other) && other.format == film.format)
-                .filter_map(|other| Some((other.content_hash.as_deref(), other.longest()?)))
+                .filter_map(|other| {
+                    let short = short_film(&other.planned_seconds, other.runtime_min, WHOLE)?;
+                    Some((other.content_hash.as_deref(), short.seconds))
+                })
                 .collect();
             let together: u32 = parts.values().sum();
-            part(film) && parts.len() >= 2 && film.runtime_min.is_some_and(|minutes| !under(together, minutes, WHOLE))
+            part(film) && parts.len() >= 2 && short_film(&[Some(together)], film.runtime_min, WHOLE).is_none()
         })
         .collect()
 }
@@ -186,13 +177,15 @@ pub(super) fn report(dir: &Path, list: bool, out: &mut dyn Write) -> std::io::Re
     if list {
         let _ = writeln!(out);
         let _ = writeln!(out, "held at {PROPOSED_FLOOR}%:");
-        for (at, (entry, film)) in discs.iter().enumerate().filter(|(_, (_, film))| too_short(film, PROPOSED_FLOOR)) {
+        for (at, (entry, film)) in discs.iter().enumerate() {
+            let short = short_film(&film.planned_seconds, film.runtime_min, PROPOSED_FLOOR);
+            let Some(short) = short else { continue };
             let _ = writeln!(
                 out,
                 "  {}: {} of {} min, {}, {}",
                 entry.shown(dir),
-                film.longest().unwrap_or(0) / 60,
-                film.runtime_min.unwrap_or(0),
+                short.seconds / 60,
+                short.runtime_min,
                 if half[at] { "a known half" } else { "no known half" },
                 if film.files_today { "filed today" } else { "held today" }
             );
