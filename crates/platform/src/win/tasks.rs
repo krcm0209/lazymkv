@@ -109,13 +109,13 @@ mod tests {
     use std::process::Command;
 
     use lazymkv_core::testsupport::Scratch;
-    use windows_sys::Win32::Foundation::{GENERIC_EXECUTE, GENERIC_READ};
+    use windows_sys::Win32::Foundation::{GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ};
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_EXECUTE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, WRITE_DAC,
+        FILE_ALL_ACCESS, FILE_EXECUTE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, WRITE_DAC,
     };
 
     use super::*;
-    use crate::security::{owner_allowed, task_sddl, test_name};
+    use crate::security::{owner_allowed, task_sddl, test_name, ADMINISTRATORS_SID, SYSTEM_SID};
     use crate::tasks::task_xml;
     use crate::win::{protect_data_folder, read_descriptor, Descriptor, ReadBack, WinHost};
 
@@ -227,13 +227,20 @@ mod tests {
         }
 
         /// Checks that an ordinary program can change neither task, and can start, and so end, only the app's: whoever
-        /// can change a task has the highest rights, and its owner can change its list.
+        /// can change a task has the highest rights, and its owner can change its list. SYSTEM, as which Task Scheduler
+        /// runs, and Administrators can do everything with both. An entry of kind 0 allows.
         fn check_descriptors(&self) {
             const READ: u32 = FILE_GENERIC_READ | GENERIC_READ;
             for (kind, name) in TASKS {
                 let (kept, shown) = self.descriptor(name);
                 assert!(owner_allowed(&kept.owner), "{name} is owned by neither Administrators nor SYSTEM: {shown}");
                 assert_eq!(kept.entries.len(), 3, "{name} has not the three entries it was given: {shown}");
+                for sid in [SYSTEM_SID, ADMINISTRATORS_SID] {
+                    let full = |mask| mask == FILE_ALL_ACCESS || mask == GENERIC_ALL;
+                    let mut entries = kept.entries.iter();
+                    let allowed = entries.any(|entry| entry.kind == 0 && entry.sid == sid && full(entry.mask));
+                    assert!(allowed, "{name} gives {sid} no full access: {shown}");
+                }
                 let mut granted = 0;
                 for entry in kept.entries.iter().filter(|entry| !owner_allowed(&entry.sid)) {
                     assert!(entry.kind == 0 && entry.sid == self.user, "{name} is open to another account: {shown}");

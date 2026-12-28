@@ -81,9 +81,12 @@ impl TaskSet {
     }
 
     /// Registers `specs`, in place of tasks of the same names, and then removes the earlier task. The engine's task
-    /// comes after the others: so a step that fails before the end leaves one task that starts an engine at sign-in,
-    /// never none. Two are left only when the last removal fails, or when the engine's registration gave no answer in
-    /// time and is done later all the same. Err names the step that failed.
+    /// comes after the others: so a step that fails before the end leaves the task that started an engine at sign-in
+    /// before, with two exceptions. Two such tasks are left when the last removal fails, or when the engine's
+    /// registration gave no answer in time and is done later all the same. Perhaps none is left when that registration
+    /// ends with a positive code, such as SCHED_S_SOME_TRIGGERS_FAILED, which is an error here: the new task has then
+    /// replaced the one of its name and may not start at sign-in, and only the earlier task, if there is one, still
+    /// does. Err names the step that failed.
     pub(crate) fn register(&self, specs: &[TaskSpec], register: Register, call: Call) -> Result<(), String> {
         let (engine, others): (Vec<&TaskSpec>, Vec<&TaskSpec>) =
             specs.iter().partition(|spec| spec.kind == TaskKind::Engine);

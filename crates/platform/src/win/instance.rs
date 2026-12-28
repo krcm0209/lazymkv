@@ -5,7 +5,9 @@
 //! owned by Administrators, which such a program can neither forge nor change, and a start that finds something else
 //! under one of the names does not use it.
 
+use std::ffi::OsString;
 use std::io;
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::null;
 use std::time::{Duration, Instant};
@@ -20,9 +22,13 @@ use windows_sys::Win32::System::Threading::{CreateEventW, OpenEventW, OpenMutexW
 use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY, SW_SHOWNORMAL};
 
+use super::folder::windows_folder;
 use super::mutex::administrators_own;
 use super::{came, fail_critical_errors, last_error, own_token, wide, Descriptor, EngineMutex, Listener, MutexRefusal};
 use crate::security::{names_to_drop, show_event_sddl, AppNames, SHOW_EVENT_RIGHTS};
+
+/// The two variables that hold the Windows folder.
+const WINDOWS_FOLDER: [&str; 2] = ["SystemRoot", "windir"];
 
 /// How long `signal_app` waits before it looks for the app again.
 const LOOK_AGAIN: Duration = Duration::from_millis(50);
@@ -32,10 +38,21 @@ const LOOK_AGAIN: Duration = Duration::from_millis(50);
 /// what runs before it still sees them. The variables that `names_to_drop` names go, since any program of the user can
 /// set them. From then on libraries are loaded only from the system folder and the program's own, never by way of PATH
 /// or the current folder. Windows' critical-error box is off, as in the engine (`fail_critical_errors`).
+///
+/// The user's environment can also hold another `SystemRoot` and `windir`, and Windows, COM and what this process
+/// starts look for parts of Windows below the folder they name. So both are set to the folder that Windows itself
+/// names; should it name none, they are removed, since a foreign folder is worse than none (Ruling SH-E20).
 /// Def: the desktop app's shell, task 4. Use: the same, task 9.
 pub fn prepare_process() {
     for name in names_to_drop(std::env::vars_os().map(|(name, _)| name)) {
         std::env::remove_var(name);
+    }
+    let folder = windows_folder().map(|folder| OsString::from_wide(&folder));
+    for name in WINDOWS_FOLDER {
+        match &folder {
+            Some(folder) => std::env::set_var(name, folder),
+            None => std::env::remove_var(name),
+        }
     }
     // SAFETY: the call takes flags only. It fails only for flags that Windows does not know, and it knows both since
     // Windows 8.
@@ -230,7 +247,6 @@ fn refused(error: io::Error) -> Raise {
 /// list here, and `raise_self`, which would start this test program again, is left to the trial by hand.
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
     use std::process::Command;
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 
@@ -243,7 +259,6 @@ mod tests {
     use super::*;
     use crate::security::{test_name, ADMINISTRATORS_SID, SYSTEM_SID};
     use crate::testutil::{ci_factor, within};
-    use crate::win::folder::windows_folder;
     use crate::win::read_handle;
 
     /// The longest wait for something that must happen.
@@ -456,18 +471,23 @@ mod tests {
         let drive_entry = || std::env::vars_os().any(|(name, _)| name == "=Z:");
         assert!(drive_entry(), "the entry of a drive did not reach this process");
         assert!(loads_planted(), "the library is not found even before");
+        let windows = Some(OsString::from_wide(&windows_folder().unwrap()));
+        let named = || WINDOWS_FOLDER.map(|name| std::env::var_os(name));
+        let wrong = named().iter().all(|folder| folder.is_some() && *folder != windows);
+        assert!(wrong, "no wrong Windows folder reached this process: {:?}", named());
         prepare_process();
+        assert_eq!(named(), [windows.clone(), windows]);
         assert!(drive_entry(), "the entry of a drive was removed");
         let left = names_to_drop(std::env::vars_os().map(|(name, _)| name));
         assert_eq!(left, Vec::<OsString>::new());
-        assert!(std::env::var_os("SystemRoot").is_some() && std::env::var_os("PATH").is_some());
+        assert!(std::env::var_os("PATH").is_some());
         assert!(!loads_planted(), "a library was loaded from a folder of PATH");
         println!("{CHILD_DONE}");
     }
 
     /// In a process of its own, since the variables of this one belong to every test.
     #[test]
-    fn prepare_process_drops_foreign_variables_and_ignores_libraries_on_path() {
+    fn prepare_process_takes_neither_variables_nor_libraries_nor_the_windows_folder_from_the_user() {
         let scratch = Scratch::new("prepare");
         let system = std::path::PathBuf::from(String::from_utf16(&windows_folder().unwrap()).unwrap()).join("System32");
         std::fs::copy(system.join("version.dll"), scratch.0.join(PLANTED)).unwrap();
@@ -481,9 +501,10 @@ mod tests {
             // Windows' own entry for the current folder of a drive.
             .env("=Z:", r"Z:\")
             .env("PATH", path)
+            .envs(WINDOWS_FOLDER.map(|name| (name, scratch.0.join("not-there"))))
             .output()
             .unwrap();
         let (out, err) = (String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
-        assert!(child.status.success() && out.contains(CHILD_DONE), "{out}\n{err}");
+        assert!(child.status.success() && out.contains(CHILD_DONE), "{}\n{out}\n{err}", child.status);
     }
 }

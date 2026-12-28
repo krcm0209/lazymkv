@@ -180,7 +180,7 @@ fn system_drive() -> Option<Vec<u16>> {
 }
 
 /// The Windows folder, such as `C:\Windows`, as UTF-16 units, from Windows itself and not from the environment; None
-/// when it cannot be read. Def: T3-3. Use: T3-3; the desktop app's shell, task 4 (`open_link`).
+/// when it cannot be read. Def: T3-3. Use: T3-3; the desktop app's shell, tasks 4 and 5.
 pub(super) fn windows_folder() -> Option<Vec<u16>> {
     // SAFETY: with no buffer and a size of 0, the call writes nothing and returns the size it needs, NUL included.
     let needed = unsafe { GetSystemWindowsDirectoryW(null_mut(), 0) };
