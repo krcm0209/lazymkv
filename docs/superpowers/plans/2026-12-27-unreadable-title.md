@@ -31,8 +31,8 @@ main `4b199eef` and move with that merge; names do not.
   CARGO_PROFILE_DEV_DEBUG=0 PATH="$HOME/.cargo/bin:$PATH" LAZYMKV_OCRS_MODELS="$HOME/.cargo/lazymkv-ocrs-models"
   cargo`. Every run adds `--locked --offline`. Never shorten it.
 - Few local builds (the owner, 2026-12-27): a task builds only the crates it changes, with a test filter, never
-  `--workspace`. The whole suite, clippy and rustfmt are CI's, on the draft pull request. One `target` folder for this
-  worktree, never shared with another worktree, deleted when the work waits for the owner.
+  `--workspace`. The whole suite is CI's, on the draft pull request (CI runs neither clippy nor rustfmt). One
+  `target` folder for this worktree, never shared with another worktree, deleted when the work waits for the owner.
 - No new crate: `Cargo.lock` does not change. The protocol stays at `v` 1.
 - Commits are signed through the global git config as it stands, with no attribution line of any kind, never with
   `--no-gpg-sign` or `--no-verify`. The controller commits, one commit per task; an implementer never does. After
