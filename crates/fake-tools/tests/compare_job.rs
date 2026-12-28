@@ -963,3 +963,27 @@ fn a_film_of_three_alike_titles_planned_by_its_tmdb_match_compares_with_no_diffe
     let kind = (saved.pointer("/plan/kind"), saved.pointer("/plan/kind_source"));
     assert_eq!(kind, (Some(&json!("movie")), Some(&json!("owner"))));
 }
+
+/// Ruling R29.c2c: a scan of the harness starts only once the job's first lookup round has ended, also when the round
+/// is slow. On Ubuntu CI on 2026-12-28 the round was slower than the guard's 5 s, so the two tests above planned their
+/// discs as ones no lookup knows. Here TheDiscDB's answer is held back: until it comes no drive listing and no scan of
+/// the job is asked for, and then the disc is planned with every answer.
+#[test]
+fn a_scan_waits_for_the_end_of_a_slow_lookup_round() {
+    let h = harness(&[]);
+    let fingerprint = h.fingerprint("movie-direct");
+    let url = lazymkv_clients::dischash_url(&fingerprint);
+    let gate = h.http().gate(&url);
+    // The MakeMKV check at the engine's start lists the drives too.
+    let at_start = h.spawns().len();
+    h.insert("tok0", "movie-direct");
+    h.wait("TheDiscDB asked", |h| h.http().requests().iter().any(|(asked, _)| *asked == url));
+    h.settle();
+    let early: Vec<Vec<String>> = h.spawns().split_off(at_start).into_iter().map(|spawn| spawn.args).collect();
+    gate.open();
+    assert!(early.iter().all(|args| !args.iter().any(|arg| arg == "info")), "{early:?}");
+    let id = format!("{}-1", fingerprint.to_ascii_lowercase());
+    h.wait("the job stops", |h| ["Filed", "NeedsReview", "Failed"].contains(&h.state_of(&id).as_str()));
+    let plan = h.record(&id).plan.expect("a plan");
+    assert_eq!((plan.kind_source, plan.identity.lookup_pending), (KindSource::TmdbMatch, false));
+}

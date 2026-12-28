@@ -7,8 +7,9 @@
 //! Ruling W19; review round 1 of pull request 3 (V9)). A child inherits only the variables `security::CHILD_ENV_NAMES`
 //! names, then gets `Spawn::env`, so a variable of another name a non-elevated process set reaches no tool (review
 //! round 1 of pull request 3 (V1)). The kept names' values are the engine's own, which `HKCU\Environment` and
-//! `Volatile Environment` shape, so a non-elevated process of the owner can still set those; building them from HKLM
-//! and the token is deferred (the round's final review (W1)).
+//! `Volatile Environment` shape, so a non-elevated process of the owner can still set those, all but `SystemRoot` and
+//! `windir`, which the engine takes from Windows as it starts (`set_windows_folder_variables`); building the others
+//! from HKLM and the token is deferred (the round's final review (W1)).
 
 use std::io::{self, Read};
 use std::mem::size_of;
@@ -274,9 +275,10 @@ mod tests {
     use super::JobProcessGuard;
     use crate::process::tests::{
         check_kills_its_child, check_pipes_both_streams_and_adds_env, check_runs_in_its_cwd, check_runs_where_it_did, helper, say,
-        RAISED,
+        say_windows_folder, RAISED,
     };
     use crate::testutil::ci_factor;
+    use crate::win::set_windows_folder_variables;
     use crate::{GuardedChild, ProcessGuard, Spawn};
 
     /// How long a killed tree may take to end. A hang is the failure it catches, so it does not scale (Global
@@ -452,11 +454,25 @@ mod tests {
     }
 
     /// The `env-probe` mode (review round 1 of pull request 3 (V1)). It writes `planted <bool>`, whether its own
-    /// environment has JAVA_TOOL_OPTIONS, then starts `print-env` under the job runner and copies the child's standard
-    /// output to its own. A call that fails writes `probe-error <os error>`.
+    /// environment has JAVA_TOOL_OPTIONS, then runs `print-env` with `relay`.
     fn env_probe() {
         say(&format!("planted {}", std::env::var_os("JAVA_TOOL_OPTIONS").is_some()));
-        let mut child = match JobProcessGuard.spawn(&helper("print-env")) {
+        relay("print-env");
+    }
+
+    /// The `windows-folder-probe` mode: the two variables of the Windows folder as this process inherited them, as
+    /// `set_windows_folder_variables` leaves them, and as `print-windows-folder` gets them, run with `relay`.
+    fn windows_folder_probe() {
+        say_windows_folder("inherited");
+        set_windows_folder_variables();
+        say_windows_folder("set");
+        relay("print-windows-folder");
+    }
+
+    /// Runs the helper `mode` under the job runner and copies its standard output to this process's own. A call that
+    /// fails writes `probe-error <os error>`.
+    fn relay(mode: &str) {
+        let mut child = match JobProcessGuard.spawn(&helper(mode)) {
             Ok(child) => child,
             Err(error) => return say(&format!("probe-error {error}")),
         };
@@ -706,14 +722,35 @@ mod tests {
         }
     }
 
+    /// Design part 3.5: a program without raised rights can set `SystemRoot` and `windir` for the engine through HKCU's
+    /// Environment. The probe stands for the engine and starts with a folder that is not Windows' in both; this process
+    /// has the right ones, which nothing here sets.
+    #[test]
+    fn a_foreign_windows_folder_reaches_neither_the_engine_nor_a_guarded_child() {
+        const FOREIGN: &str = r"C:\lazymkv-not-windows";
+        let windows = std::env::var("SystemRoot").expect("Windows sets SystemRoot");
+        let output = probe("windows-folder-probe", &[("SystemRoot", FOREIGN), ("windir", FOREIGN)]);
+        let errors: Vec<&str> = output.lines().filter(|line| line.starts_with("probe-error")).collect();
+        assert!(errors.is_empty(), "{errors:?}");
+        for (who, folder) in [("inherited", FOREIGN), ("set", windows.as_str()), ("guarded", windows.as_str())] {
+            for name in ["SystemRoot", "windir"] {
+                let start = format!("{who} {name} ");
+                let value = output.lines().find_map(|line| line.strip_prefix(&start));
+                assert!(value.is_some_and(|value| value.eq_ignore_ascii_case(folder)), "{who} {name}: {value:?}");
+            }
+        }
+    }
+
     /// The child `probe` starts: this test binary running only this test, in the mode LAZYMKV_TEST_HELPER names.
-    /// `console-probe` runs `console_probe`, `env-probe` runs `env_probe`. Any other mode returns at once.
+    /// `console-probe` runs `console_probe`, `env-probe` runs `env_probe`, `windows-folder-probe` runs
+    /// `windows_folder_probe`. Any other mode returns at once.
     #[test]
     #[ignore]
     fn probe_child() {
         match std::env::var("LAZYMKV_TEST_HELPER").as_deref() {
             Ok("console-probe") => console_probe(),
             Ok("env-probe") => env_probe(),
+            Ok("windows-folder-probe") => windows_folder_probe(),
             _ => {}
         }
     }

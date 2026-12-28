@@ -136,9 +136,10 @@ are known by a fingerprint only.
 - Three scan folders do not say which disc they are of and are not counted. Two are captures without a disc ID; each
   plans as a settled film. The third is a second scan kept beside a recorded one.
 
-## Recommendation
+## Recommendation, and the owner's ruling
 
-**Wait for more maps.** Do not build PU-17 in phase 6 on this count, and do not drop it. The owner decides.
+**Wait for more maps.** Do not build PU-17 in phase 6 on this count, and do not drop it. The owner ruled so on
+2026-12-27: "Wait for more maps".
 
 PU-17 says that with a low count it is not built, and no number for "low" was set before the count. 3 of 18 is read as
 low here because each of the three is a choice between two titles, only one of them is known to have needed the owner,

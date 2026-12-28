@@ -2279,8 +2279,8 @@ pub fn identity_question(default: Option<usize>) -> String {
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/// `23 Nov`, in UTC.
-fn day_month(unix_secs: u64) -> String {
+/// `23 Nov`, in UTC. Use: the review sheet, `lazymkvctl score`.
+pub fn day_month(unix_secs: u64) -> String {
     let (_, month, day) = crate::lookup::stale::civil_date(unix_secs);
     format!("{day} {}", MONTHS[(month.clamp(1, 12) - 1) as usize])
 }

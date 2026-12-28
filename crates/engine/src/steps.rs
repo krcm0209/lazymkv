@@ -13,6 +13,7 @@ use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
@@ -1030,6 +1031,9 @@ pub(crate) struct RealSteps {
     /// The replacing rename File makes over the job's own file at a title's final path, for tests only
     /// (`TestHooks::file_replace`); None renames with `rename_replacing` (ruling T33-R5). Def: T33-10.
     file_replace: Option<RenameFn>,
+    /// Called with the end of the lookup round RunScan started, for tests only (`TestHooks::round_wait`); None waits
+    /// for nothing. Def: R29.c2c.
+    round_wait: Option<RoundWait>,
     /// Tells the owner thread that the drive of a job's step is struggling, with the job's ID and the step's
     /// generation (`Msg::Struggling`; T35-R12, T35-E9); None tells nobody. Def: T35-9. Use: T35-9.
     struggling: Option<StruggleFn>,
@@ -1041,6 +1045,11 @@ pub(crate) struct RealSteps {
 /// What `RealSteps` tells of a struggling drive: the job's ID and the generation its step was handed at. Def: T35-9.
 /// Use: T35-9.
 pub(crate) type StruggleFn = Arc<dyn Fn(&str, u64) + Send + Sync>;
+
+/// What RunScan calls, for tests only, once it has started a job's first lookup round: the receiver gets one `()` when
+/// the round has ended, whether its lookups were answered or not, and RunScan goes on when the call returns. Def:
+/// R29.c2c. Use: testkit.
+pub(crate) type RoundWait = Arc<dyn Fn(&Receiver<()>) + Send + Sync>;
 
 impl RealSteps {
     /// The runner over the engine's configuration and platform parts (design part 5.2). `java_in_use` holds the last
@@ -1085,6 +1094,7 @@ impl RealSteps {
             ocr_cap_override: config.ocr_cap_override,
             file_rename: None,
             file_replace: None,
+            round_wait: None,
             struggling: None,
             agent: AgentSeam::native(&config.data, config.menu_run.clone(), config.menu.clone(), config.ocr.clone()),
         }
@@ -1123,6 +1133,13 @@ impl RealSteps {
     /// for tests only (`TestHooks::file_replace`). Def: T33-10.
     pub(crate) fn with_file_replace(mut self, replace: Option<RenameFn>) -> RealSteps {
         self.file_replace = replace;
+        self
+    }
+
+    /// The runner whose RunScan calls `wait` with the end of the lookup round it started, for tests only
+    /// (`TestHooks::round_wait`). Def: R29.c2c.
+    pub(crate) fn with_round_wait(mut self, wait: Option<RoundWait>) -> RealSteps {
+        self.round_wait = wait;
         self
     }
 
@@ -1472,7 +1489,8 @@ impl Step<'_> {
     }
 
     /// When the job's book has no lookup yet, the first round starts beside the scan (design parts 5.4 step 3, 8.2);
-    /// a book a running round holds already has its round.
+    /// a book a running round holds already has its round. Under the testkit's `round_wait` the scan waits for that
+    /// round's end here, before any tool's limit starts to count (Ruling R29.c2c); the engine itself never waits.
     fn start_lookups(&self) {
         let empty = match self.job.lookups.try_lock() {
             Ok(book) => book.states.is_empty(),
@@ -1481,6 +1499,7 @@ impl Step<'_> {
         };
         if empty {
             let steps = self.steps;
+            let (ended, end) = channel();
             spawn_round(
                 self.job.job_dir.clone(),
                 Arc::clone(&self.job.lookups),
@@ -1488,8 +1507,13 @@ impl Step<'_> {
                 steps.secrets.get("tmdb_token"),
                 steps.host.local_date(),
                 Arc::clone(&steps.store),
-                Box::new(|_| {}),
+                Box::new(move |_| {
+                    let _ = ended.send(());
+                }),
             );
+            if let Some(wait) = &steps.round_wait {
+                wait(&end);
+            }
         }
     }
 

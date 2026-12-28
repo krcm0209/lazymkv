@@ -663,12 +663,12 @@ fn no_audio(variants: &[&str], settings: Value) -> Harness {
     h
 }
 
-/// Inserts movie-direct in tok0 and waits until the job is in `state` or Failed; a failed job fails the test with its
-/// message.
+/// Inserts movie-direct in tok0 and waits until the job is in `state` or Failed and that transition's line is in
+/// transitions.jsonl (`common::logged_state`); a failed job fails the test with its message.
 fn run_to_or_failed(h: &Harness, state: &str) -> String {
     h.insert("tok0", "movie-direct");
     let id = job_id(h);
-    h.wait(state, |h| [state, "Failed"].contains(&h.state_of(&id).as_str()));
+    h.wait(state, |h| [state, "Failed"].contains(&common::logged_state(h, &id).as_str()));
     assert_eq!(h.state_of(&id), state, "{:?}", h.record(&id).message);
     id
 }

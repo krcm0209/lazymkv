@@ -21,6 +21,7 @@ pub mod review;
 pub mod review_cuts;
 pub mod review_doc;
 pub mod review_tv;
+pub mod score;
 pub mod settings;
 pub mod snapshot;
 pub mod subtitle;
