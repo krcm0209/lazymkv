@@ -153,9 +153,19 @@ fn height(cx: &mut VisualTestContext) -> f32 {
 fn nothing_is_cut_off_at_any_width(cx: &mut TestAppContext) {
     start(cx);
     // 640 px at 200% have the room of 320.
-    for (width, text_percent) in
-        [(1280.0, 100), (1120.0, 100), (980.0, 100), (979.0, 100), (640.0, 100), (640.0, 200), (640.0, 225)]
-    {
+    for (width, text_percent) in [
+        (1280.0, 100),
+        (1120.0, 100),
+        (980.0, 100),
+        (979.0, 100),
+        (960.0, 100),
+        (640.0, 100),
+        (639.0, 100),
+        (800.0, 125),
+        (799.0, 125),
+        (640.0, 200),
+        (640.0, 225),
+    ] {
         let mut cx = open(cx, width, 700.0, text_percent, look(None));
         let at = format!("{width} px, text at {text_percent}%");
         let texts = shown(&mut cx);
@@ -190,11 +200,41 @@ fn nothing_is_cut_off_at_any_width(cx: &mut TestAppContext) {
     }
 }
 
+/// Down to 640 px at 100% Status and Help stand in the bar between the name and the window's buttons, and leave ground
+/// to move the window by.
+#[gpui_kit::test]
+fn the_bars_one_row_has_room_for_all_of_it(cx: &mut TestAppContext) {
+    start(cx);
+    // One half of a screen of 1920, then the room of 640 px four times. The window's buttons grow up to 150%.
+    for (width, text_percent) in [(960.0, 100), (640.0, 100), (800.0, 125), (960.0, 150), (1280.0, 200)] {
+        for look in [look(None), theme::contrast_look()] {
+            let mut cx = open(cx, width, 700.0, text_percent, look);
+            let at = format!("{width} px, text at {text_percent}%, decorated: {}", look.decorated);
+            assert!(cx.debug_bounds("second-row").is_none(), "{at}");
+            let bar = part(&mut cx, "bar");
+            let name = part(&mut cx, "name");
+            let [status, help] = [0, 1].map(|place| controls(&mut cx)[place].bounds());
+            let buttons = window_buttons(&mut cx)[0].bounds();
+            for part in [name, status, help] {
+                assert!(part.top() >= bar.top() && part.bottom() <= bar.bottom(), "{at}: {part:?} in {bar:?}");
+            }
+            // From one part to the next, in pixels at 100%. The focus ring's box is 6 px wider than the button's face.
+            let between = |left: Bounds<Pixels>, right: Bounds<Pixels>| {
+                f32::from(right.left() - left.right()) * 100.0 / text_percent as f32
+            };
+            let rooms = [between(name, status), between(status, help), between(help, buttons)];
+            assert!((rooms[0] - 22.0).abs() <= 1.0, "{at}: {rooms:?}");
+            assert!(rooms[1] >= 60.0, "{at}: {rooms:?}");
+            assert!((rooms[2] - 12.0).abs() <= 1.0, "{at}: {rooms:?}");
+        }
+    }
+}
+
 /// In a contrast theme the name is letters, which in the test's font are wider than the picture.
 #[gpui_kit::test]
 fn the_letters_of_the_name_end_before_the_windows_buttons(cx: &mut TestAppContext) {
     start(cx);
-    for (width, text_percent) in [(640.0, 100), (640.0, 225), (980.0, 100)] {
+    for (width, text_percent) in [(639.0, 100), (640.0, 100), (640.0, 225), (980.0, 100)] {
         let mut cx = open(cx, width, 700.0, text_percent, theme::contrast_look());
         let texts = shown(&mut cx);
         let name = texts.iter().find(|text| text.text() == words::NAME).expect("the name").bounds();
@@ -250,17 +290,19 @@ fn a_screen_reader_can_press_the_windows_buttons(cx: &mut TestAppContext) {
     }
 }
 
-/// The bar stays where it is. In a narrow window it is the name and the window's buttons, and the row with Status and
-/// Help below it scrolls with the page.
+/// The bar stays where it is. With less room than 640 px at 100% it is the name and the window's buttons, and the row
+/// with Status and Help below it scrolls with the page.
 #[gpui_kit::test]
 fn only_what_is_below_the_bar_scrolls(cx: &mut TestAppContext) {
     start(cx);
     // The window's width, the text size, the bar's height, and whether there is a second row.
     for (width, text_percent, high, second) in [
         (1120.0, 100, 72.0, false),
-        (980.0, 100, 72.0, false),
-        (979.0, 100, 56.0, true),
-        (640.0, 100, 56.0, true),
+        (960.0, 100, 72.0, false),
+        (640.0, 100, 72.0, false),
+        (639.0, 100, 56.0, true),
+        (800.0, 125, 90.0, false),
+        (799.0, 125, 70.0, true),
         (1120.0, 200, 112.0, true),
     ] {
         // Low enough that the page scrolls.
@@ -294,7 +336,7 @@ fn only_what_is_below_the_bar_scrolls(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_mouse_wheel_scrolls_the_page_on_a_button_of_the_second_row(cx: &mut TestAppContext) {
     start(cx);
-    let mut cx = open(cx, 640.0, 300.0, 100, look(None));
+    let mut cx = open(cx, 639.0, 300.0, 100, look(None));
     let before = part(&mut cx, "main").top();
     cx.update(|window, cx| window.scroll("help", ScrollDelta::Pixels(point(px(0.0), px(-30.0))), cx));
     draw(&mut cx);
@@ -327,19 +369,19 @@ fn the_keyboard_reaches_everything_in_reading_order(cx: &mut TestAppContext) {
     assert!(shown(&mut cx).iter().any(|text| text.text() == words::CARD_TEXT));
 }
 
-/// A wide window has Status and Help in the bar, a narrow one in the row below it. The focus goes with its button, or
-/// the keyboard would have to begin again at each step over the border.
+/// Status and Help are in the bar or in the row below it. The focus goes with its button, or the keyboard would have
+/// to begin again at each step over the border.
 #[gpui_kit::test]
 fn the_focus_stays_on_help_when_the_text_size_moves_it(cx: &mut TestAppContext) {
     start(cx);
-    // At 110% this width has the room of 964 px, which is a narrow window.
-    let mut cx = open(cx, 1060.0, 700.0, 100, look(None));
+    // At 110% this width has the room of 636 px, which is too little for one row.
+    let mut cx = open(cx, 700.0, 700.0, 100, look(None));
     assert!(cx.debug_bounds("second-row").is_none());
     press(&mut cx, "tab");
     press(&mut cx, "tab");
-    for (key, narrow) in [("ctrl-+", true), ("ctrl--", false), ("ctrl-+", true)] {
+    for (key, two_rows) in [("ctrl-+", true), ("ctrl--", false), ("ctrl-+", true)] {
         press(&mut cx, key);
-        assert_eq!(cx.debug_bounds("second-row").is_some(), narrow, "{key}");
+        assert_eq!(cx.debug_bounds("second-row").is_some(), two_rows, "{key}");
         assert_eq!(focused(&mut cx).label(), Some(words::PAGE_HELP), "{key}");
         press(&mut cx, "enter");
         assert!(sees(&mut cx, words::HELP_TEXT), "{key}");
@@ -351,13 +393,14 @@ fn the_focus_stays_on_help_when_the_text_size_moves_it(cx: &mut TestAppContext) 
     }
 }
 
-/// The same at a new size of the window, as when it is dragged smaller or put on one half of the screen.
+/// The same at a new size of the window, as when it is dragged smaller. With large text the smallest window has too
+/// little room for one row.
 #[gpui_kit::test]
 fn the_focus_stays_on_status_when_the_windows_size_moves_it(cx: &mut TestAppContext) {
     start(cx);
-    let mut cx = open(cx, 1120.0, 700.0, 100, look(None));
+    let mut cx = open(cx, 1120.0, 700.0, 125, look(None));
     press(&mut cx, "tab");
-    for (width, narrow) in [(960.0, true), (1120.0, false)] {
+    for (width, two_rows) in [(640.0, true), (1120.0, false)] {
         // From Status to the page of Help, and only with the focus back to Status.
         for key in ["tab", "enter", "shift-tab"] {
             press(&mut cx, key);
@@ -365,7 +408,7 @@ fn the_focus_stays_on_status_when_the_windows_size_moves_it(cx: &mut TestAppCont
         assert!(sees(&mut cx, words::HELP_TEXT));
         cx.simulate_resize(size(px(width), px(700.0)));
         draw(&mut cx);
-        assert_eq!(cx.debug_bounds("second-row").is_some(), narrow, "{width} px");
+        assert_eq!(cx.debug_bounds("second-row").is_some(), two_rows, "{width} px");
         assert_eq!(focused(&mut cx).label(), Some(words::PAGE_STATUS), "{width} px");
         press(&mut cx, "enter");
         assert!(!sees(&mut cx, words::HELP_TEXT), "{width} px");
@@ -768,8 +811,8 @@ fn a_screen_reader_gets_names_and_no_decoration(cx: &mut TestAppContext) {
         press(&mut cx, "enter");
         assert_eq!(read(&mut cx), help);
     }
-    // In a narrow window the row with Status and Help comes after the bar.
-    let mut cx = open(cx, 640.0, 700.0, 100, look(None));
+    // Where Status and Help have a row of their own, it comes after the bar.
+    let mut cx = open(cx, 640.0, 700.0, 125, look(None));
     let (pages, of_window) = (&status[2..4], &status[4..7]);
     let expected = [&status[..2], of_window, pages, &status[7..]].concat();
     assert_eq!(read(&mut cx), expected);

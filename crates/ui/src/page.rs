@@ -17,14 +17,19 @@ use crate::demo::Trial;
 use crate::parts::{ButtonKind, Picture, RING, bar, button, card, carpet, sign};
 use crate::skin::{Skin, TEXT_FONT, color, rem};
 
-/// Below this width, in pixels at 100%, the cards stand in one column and the top of the window has two rows.
-const NARROW: f32 = 980.0;
+/// Below this width, in pixels at 100%, the cards stand in one column.
+const ONE_COLUMN: f32 = 980.0;
+
+/// Below this width, in pixels at 100%, Status and Help are no longer in the bar but in a row of their own below it.
+/// When later pages make the bar's row longer, this may grow, but not above 960: a window on one half of a screen that
+/// is 1920 wide keeps all of it in the bar (Ruling SH-E44).
+const TWO_ROWS: f32 = 640.0;
 
 /// The greatest width of all but the carpet, in pixels at 100%. In a wider window it stands in the middle, since the
 /// sign and the cards would otherwise stretch across a large screen (Ruling SH-E36).
 const WIDEST: f32 = 1280.0;
 
-/// How high the bar is where it holds everything, and each of the two rows in a narrow window, in pixels at 100%.
+/// How high the bar is where it holds everything, and each of the two rows where there are two, in pixels at 100%.
 const BAR: f32 = 72.0;
 const ROW: f32 = 56.0;
 
@@ -101,8 +106,8 @@ impl MainPage {
     }
 
     /// The bar at the top of the window, which stays where it is while the page scrolls: the name and the window's
-    /// buttons, and in a wide window Status and Help between them. The eye, the keyboard and a screen reader meet them
-    /// in this order, but the keyboard leaves the window's buttons out.
+    /// buttons, and where there is room Status and Help between them. The eye, the keyboard and a screen reader meet
+    /// them in this order, but the keyboard leaves the window's buttons out.
     fn bar(&self, width: f32, side: f32, skin: &Skin, window: &Window, cx: &Context<Self>) -> Div {
         let row = in_the_middle()
             .debug_selector(|| "header".into())
@@ -112,7 +117,7 @@ impl MainPage {
             .h_full()
             .pl(rem(side))
             .child(self.name(skin));
-        if width < NARROW {
+        if width < TWO_ROWS {
             return bar(ROW, row, skin, window).debug_selector(|| "bar".into());
         }
         // The buttons keep the mouse from the bar behind them, or Windows would move the window by them.
@@ -121,8 +126,8 @@ impl MainPage {
         bar(BAR, row, skin, window).debug_selector(|| "bar".into())
     }
 
-    /// The second row of a narrow window's top, which scrolls with the page: Status and Help. Here they do not keep the
-    /// mouse from what is behind them, since that would keep the mouse wheel from the page.
+    /// The row below the bar where that has no room for Status and Help. It scrolls with the page. Here the two do not
+    /// keep the mouse from what is behind them, since that would keep the mouse wheel from the page.
     fn second_row(&self, side: f32, skin: &Skin, cx: &Context<Self>) -> Div {
         let [status, help] = self.ways(skin, cx);
         div()
@@ -179,7 +184,8 @@ impl MainPage {
         )
     }
 
-    fn main(&self, side: f32, narrow: bool, skin: &Skin) -> Div {
+    fn main(&self, width: f32, side: f32, skin: &Skin) -> Div {
+        let one_column = width < ONE_COLUMN;
         let main = in_the_middle()
             .debug_selector(|| "main".into())
             .flex()
@@ -196,10 +202,10 @@ impl MainPage {
                 let shown = [today];
                 #[cfg(feature = "demo")]
                 let shown = [today, self.trial.card(skin)];
-                main.child(sign(words::SIGN_SMALL, words::SIGN_TITLE, true, skin)).child(cards(narrow, shown))
+                main.child(sign(words::SIGN_SMALL, words::SIGN_TITLE, true, skin)).child(cards(one_column, shown))
             }
             Page::Help => {
-                main.child(cards(narrow, [card("help-text", 1, words::PAGE_HELP, words::HELP_TEXT, skin)]))
+                main.child(cards(one_column, [card("help-text", 1, words::PAGE_HELP, words::HELP_TEXT, skin)]))
             }
         }
     }
@@ -212,15 +218,14 @@ impl Render for MainPage {
         window.set_rem_size(px(16.0 * skin.factor()));
         let width = f32::from(window.viewport_size().width) / skin.factor();
         let side = (width * 0.025).clamp(14.0, 32.0);
-        let narrow = width < NARROW;
         let palette = &skin.look.palette;
         let content = div()
             .flex()
             .flex_col()
             .w_full()
             .min_h_full()
-            .children(narrow.then(|| self.second_row(side, &skin, cx)))
-            .child(self.main(side, narrow, &skin))
+            .children((width < TWO_ROWS).then(|| self.second_row(side, &skin, cx)))
+            .child(self.main(width, side, &skin))
             .when(skin.look.decorated, |page| page.child(carpet(&self.carpet)));
         let page = div().id("page").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(content);
         // The kit's element around it scrolls to the control that gets the focus. It also takes the mouse wheel and
@@ -267,10 +272,10 @@ fn in_the_middle() -> Div {
     div().w_full().max_w(rem(WIDEST)).mx_auto()
 }
 
-/// The cards beside each other, or one below the other in a narrow window.
-fn cards<const COUNT: usize>(narrow: bool, cards: [Stateful<Div>; COUNT]) -> Div {
+/// The cards beside each other, or one below the other.
+fn cards<const COUNT: usize>(one_column: bool, cards: [Stateful<Div>; COUNT]) -> Div {
     let row = div().flex().gap(rem(22.0));
-    if narrow { row.flex_col().children(cards) } else { row.children(cards.map(|card| card.flex_1().min_w_0())) }
+    if one_column { row.flex_col().children(cards) } else { row.children(cards.map(|card| card.flex_1().min_w_0())) }
 }
 
 #[cfg(test)]

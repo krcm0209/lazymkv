@@ -66,6 +66,8 @@ struct Shot(&'static str, (f32, f32), u32, bool, Shows);
 
 const SHOTS: &[Shot] = &[
     Shot("page-1120x900.bmp", (1120.0, 900.0), 100, false, Shows::Status),
+    // One half of a screen that is 1920 by 1080.
+    Shot("page-960x1040.bmp", (960.0, 1040.0), 100, false, Shows::Status),
     Shot("page-640x700-text-200.bmp", (640.0, 700.0), 200, false, Shows::Status),
     Shot("page-1120x900-contrast.bmp", (1120.0, 900.0), 100, true, Shows::Status),
     Shot("help-1120x900.bmp", (1120.0, 900.0), 100, false, Shows::Help),
