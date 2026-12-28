@@ -126,11 +126,12 @@ pub(super) const OWN_WORDS: &[&str] = &[
     "application", "apply", "approve", "approved", "are", "areas", "armripagain", "aside", "asking", "aspectratio",
     "assigned", "assuming", "atmos", "attempt", "attempting", "attempts", "audio", "audiotype", "automatic",
     "available", "avc", "awaitinglookup", "awaitingmakemkv", "awaitingnetwork", "awaitingshare", "awaitingspace",
-    "awaitingtool", "away", "backing", "backup", "based", "bdmt", "bdmv", "because", "been", "before", "began",
+    "awaitingtool", "away", "backing", "backup", "based", "bda", "bdmt", "bdmv", "because", "been", "before", "began",
     "beginning", "beside", "blocks", "bluray", "bug", "bup", "bus", "but", "bytes", "calculated", "called", "calls",
     "can", "candidate", "candidates", "cannot", "caption", "captions", "case", "cell", "cells", "centre", "change",
     "changed", "channel", "channels", "chapters", "characters", "check", "checked", "checking", "checkspace",
-    "checksum", "chev", "choice", "choices", "cinema", "class", "clean", "cleaned", "cleaning", "clip", "clips",
+    "checksum", "chev", "choice", "choices", "cinema", "cinfo", "class", "clean", "cleaned", "cleaning", "clip",
+    "clips",
     "closed", "code", "codec", "collision", "collisions", "colour", "combined", "comes", "command", "commands",
     "comment", "commentary", "comments", "compare", "complete", "completed", "complex", "computer", "concealed",
     "confidence", "confidences", "confirmed", "confirms", "connection", "container", "contains", "content",
@@ -139,9 +140,11 @@ pub(super) const OWN_WORDS: &[&str] = &[
     "count", "counts", "cross", "cue", "cues", "currently", "cut", "data", "database", "dataset", "date", "day", "days",
     "debug", "decide", "decided", "decision", "decisiondone", "decisionfailed", "declared", "decrypt", "decrypted",
     "decryption", "default", "delete", "deletedscene", "deletejobdata", "deletepartialfile", "derived", "described",
-    "describes", "description", "dest", "detail", "detected", "device", "devices", "dialogue", "did", "different",
+    "describes", "description", "dest", "detail", "detected", "device", "devices", "dialogue", "did", "diff",
+    "different",
     "digital", "digitally", "direct", "director", "directory", "disabled", "disc", "discard", "discarded", "discdb",
-    "discid", "discs", "display", "displaysize", "disposition", "does", "dolby", "done", "down", "download",
+    "dischash", "discid", "discinfo", "disclib", "discs", "display", "displaysize", "disposition", "does", "dolby",
+    "done", "down", "download",
     "downloading", "downmix", "drive", "driveincapable", "drives", "drop", "dropped", "dropping", "drv", "dts", "dubs",
     "dump", "duplicate", "duration", "dvd", "eac3", "earlier", "edition", "effects", "eject", "ejected", "ejectfailed",
     "empty", "emptycopydirectory", "emptytitledirectory", "enabled", "encountered", "encrypted", "encryption", "end",
@@ -151,7 +154,8 @@ pub(super) const OWN_WORDS: &[&str] = &[
     "extractsubtitleevidence", "extracttitle", "facts", "fail", "failed", "failure", "fake", "fallback", "false",
     "family", "far", "fault", "feature", "features", "featurette", "fewer", "ffmpeg", "ffprobe", "file", "filecollided",
     "filed", "filedone", "filefailed", "filename", "filephaseslot", "files", "fileverified", "fileverifyfailed", "film",
-    "fingerprint", "fingerprintdone", "fingerprinted", "fingerprintfailed", "firmware", "first", "flac", "flag",
+    "fingerprint", "fingerprintdone", "fingerprinted", "fingerprintfailed", "finished", "firmware", "first", "flac",
+    "flag",
     "flagged", "flags", "folder", "folders", "for", "forced", "form", "format", "found", "frame", "frames", "free",
     "from", "full", "functionality", "future", "gap", "gaps", "generated", "generic", "get", "github", "give", "gives",
     "globaldiscid", "got", "group", "groups", "h264", "h265", "half", "harddrive", "has", "hash", "hashed", "have",
@@ -194,7 +198,8 @@ pub(super) const OWN_WORDS: &[&str] = &[
     "search", "season", "second", "secondary", "seconds", "section", "sector", "sectors", "seek", "segment",
     "segmentmap", "segments", "selection", "send", "sent", "sentences", "serial", "series", "server", "session",
     "sessions", "set", "setting", "settings", "share", "shareback", "sharelost", "shares", "shareware", "short",
-    "should", "shows", "side", "signature", "silent", "simple", "since", "single", "size", "skew", "skip", "skipped",
+    "should", "shows", "side", "signature", "silent", "simple", "since", "sinfo", "single", "size", "skew", "skip",
+    "skipped",
     "slow", "slug", "small", "smi", "software", "some", "something", "sorry", "sound", "source", "sourcefile", "space",
     "spacefreed", "spaceok", "spaceshort", "speech", "speed", "spoken", "staging", "stalled", "stands", "start",
     "started", "starttimer", "state", "status", "stay", "stderr", "stdout", "step", "stereo", "still", "stop",
@@ -202,18 +207,19 @@ pub(super) const OWN_WORDS: &[&str] = &[
     "subtitled", "subtitles", "successful", "successfully", "such", "suggested", "summary", "support", "supported",
     "surround", "swapped", "sync", "system", "table", "tag", "tagged", "tags", "take", "taken", "tcount", "tenths",
     "terminate", "text", "than", "that", "the", "theatrical", "thediscdb", "their", "them", "then", "there",
-    "therefore", "these", "they", "this", "tier", "time", "timed", "times", "timestamp", "timing", "title",
+    "therefore", "these", "they", "this", "tier", "time", "timed", "times", "timestamp", "timing", "tinfo", "title",
     "titleextracted", "titleripfailed", "titleripped", "titles", "titleverified", "titleverifyfailed", "tmdb", "tmp",
     "too", "took", "tool", "toolfound", "toolmissing", "tools", "track", "tracks", "trailer", "transcript", "transfer",
     "transitions", "transport", "tray", "treated", "trial", "true", "truehd", "truncated", "trying", "tsv", "tuning",
     "turned", "twice", "two", "txt", "type", "typed", "uhd", "unable", "unavailable", "unchecked", "unclear",
-    "uncorrectable", "und", "unit", "unknown", "unlisted", "unlock", "unmatched", "unsupported", "until", "untitled",
-    "upc", "update", "updated", "upgrade", "useful", "user", "users", "using", "utf", "valid", "value", "values",
+    "uncorrectable", "und", "unit", "unknown", "unlisted", "unlock", "unmatched", "unreadable", "unsupported", "until",
+    "untitled",
+    "upc", "update", "updated", "upgrade", "urn", "useful", "user", "users", "using", "utf", "valid", "value", "values",
     "verdict", "verdicts", "verified", "verify", "verifyfile", "version", "versionmessage", "very", "veto", "video",
     "vob", "vobsub", "vobus", "volume", "vts", "wait", "waitfordisc", "waiting", "want", "wanted", "warning", "was",
     "watched", "were", "what", "when", "where", "which", "while", "whole", "why", "will", "win", "window", "windows",
     "with", "word", "wordlike", "words", "work", "working", "would", "write", "writes", "writing", "written", "wrong",
-    "wrote", "x64", "x86", "xml", "year", "yes", "you", "zero",
+    "wrote", "x64", "x86", "xml", "xmlns", "year", "yes", "you", "zero",
 ];
 
 /// A pattern of this module.
@@ -862,8 +868,7 @@ fn own_names(files: &JobFiles) -> BTreeSet<String> {
     for (name, bytes) in &files.files {
         let file = name.rsplit('/').next().unwrap_or(name);
         let is_scan = matches!(file, "scan.txt" | "copy-scan.txt" | "rip.txt" | "extract.txt" | "backup.txt")
-            || file.starts_with("rescan-")
-            || file.starts_with("copy-rescan-");
+            || ["rescan-", "copy-rescan-", "rip-stopped-", "extract-stopped-"].iter().any(|run| file.starts_with(run));
         let part = |at: &str| parsed(bytes).and_then(|file| file.pointer(at).cloned()).unwrap_or_default();
         let mut take = |values: &mut dyn Iterator<Item = &Value>| {
             names.extend(values.filter_map(Value::as_str).map(str::to_string));
@@ -1353,6 +1358,18 @@ mod tests {
         for (name, text) in [("Ron", r#""lang": "ron""#), ("Dan", r#""lang": "dan""#)] {
             assert_eq!(found_by(name, &[("scan.txt", scan)], text), None, "{name}");
             assert_eq!(found_by(name, &[], text), Some(Found::UserName), "{name}");
+        }
+    }
+
+    /// Also in the output of a run that the engine stopped, which goes into a report like any other.
+    #[test]
+    fn a_name_in_any_output_of_makemkv_that_goes_in_is_the_discs() {
+        let scan = "CINFO:2,0,\"Zqperson\"\n";
+        for name in ["scan.txt", "copy-rescan-2.txt", "t00-00800/rip.txt", "t00-00800/rip-stopped-1.txt"] {
+            assert_eq!(found_by("Zqperson", &[(name, scan)], scan), None, "{name}");
+        }
+        for name in ["job.log", "drive-list.txt", "scan.txt.stderr"] {
+            assert_eq!(found_by("Zqperson", &[(name, scan)], scan), Some(Found::UserName), "{name}");
         }
     }
 

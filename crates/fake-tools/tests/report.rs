@@ -1,0 +1,1205 @@
+//! The problem report (PU-11) over whole jobs of the real engine on stand-in tools, with secrets planted in every file.
+//! No `Zq` of any plant, of the folders the jobs ran in, or of TMDb's made-up texts comes through, and no word of
+//! lazymkv's own costs the report a section.
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
+
+use common::Client;
+use lazymkv_clients::{dischash_url, record_url, search_url, season_url, HttpTransport};
+use lazymkv_core::decision::FileDecision;
+use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::reconcile;
+use lazymkv_core::report::values::{clean, table, without_ruling, Pass, Shared, Table, TABLES};
+use lazymkv_core::report::{
+    full_report, look, private_values, ruling, small_report, write, Cleaner, Cuts, JobFiles, Made, Private, Report,
+    Ruling, ThisPc,
+};
+use lazymkv_dev::cmd::decide::{AudioEntry, SubtitleEntry};
+use lazymkv_engine::testkit::Harness;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+// ---------------------------------------------------------------------- the jobs
+
+/// TMDb's film. Its titles are not on the disc, whose public name TheDiscDB gives (PR-R3).
+const FILM: TmdbIdentity = TmdbIdentity { kind: TmdbKind::Movie, id: 900001 };
+const FILM_TITLE: &str = "Zqtmdb Night of Glass";
+const FILM_ORIGINAL: &str = "Zqtmdb Glasnacht";
+/// TMDb's show, and the film that a search for it finds too.
+const SHOW: TmdbIdentity = common::SHOW;
+const SHOW_NAME: &str = "Zqtmdb Vale of Rivers";
+const SHOWS_FILM: TmdbIdentity = TmdbIdentity { kind: TmdbKind::Movie, id: 900209 };
+/// The season's first disc; the second is `common::SECOND`.
+const TV_DISC: &str = "movie-direct";
+
+/// One stand-in job's files, read once it had ended.
+struct Job {
+    name: &'static str,
+    files: JobFiles,
+    pc: ThisPc,
+}
+
+impl Job {
+    fn private(&self) -> Private {
+        private_values(&self.files, &self.pc)
+    }
+
+    /// What the cleaners share for this job, as the full form makes it.
+    fn shared(&self, private: &Private) -> Shared {
+        let state = self.json("state.json");
+        let own = state["fingerprint"].as_str().unwrap();
+        let mut shared = Shared::new(state["created_unix"].as_u64().unwrap(), own, private.for_sentences().to_vec());
+        for name in ["thediscdb-hash.json", "thediscdb-discid.json"] {
+            shared.take_discdb_cuts(&self.json(name));
+        }
+        shared
+    }
+
+    /// One of its files as JSON; null when the job has none, or an empty one.
+    fn json(&self, name: &str) -> Value {
+        let file = self.files.files.iter().find(|(file, _)| file == name);
+        file.and_then(|(_, bytes)| serde_json::from_slice(bytes).ok()).unwrap_or_default()
+    }
+}
+
+/// lazymkv's own version, as the reports give it.
+const VERSION: &str = "0.1.0";
+
+/// Every stand-in job. Each runs once, and all tests share its files.
+static JOBS: LazyLock<Vec<Job>> = LazyLock::new(|| {
+    let runs: [&[fn() -> Vec<Job>]; 3] = [
+        &[filed, two_subtitles, discarded, unread_library, no_tools],
+        &[tv_season, collision, replaced],
+        &[whole_copy, no_fingerprint, no_scan, no_rip, no_remux],
+    ];
+    std::thread::scope(|scope| {
+        let threads = runs.map(|runs| scope.spawn(move || runs.iter().flat_map(|run| run()).collect::<Vec<Job>>()));
+        threads.into_iter().flat_map(|thread| thread.join().expect("a stand-in job")).collect()
+    })
+});
+
+/// The private folders of one harness, `<temp>/zq-report-<pid>-<n>/Users/Zqperson/…`, removed on drop.
+struct Folders {
+    root: PathBuf,
+    home: PathBuf,
+}
+
+impl Folders {
+    fn make() -> Folders {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("zq-report-{}-{number}", std::process::id()));
+        let home = root.join("Users").join("Zqperson");
+        for folder in ["Zqstaging", "Zq movies", "Zqshows", "Zqtuning"] {
+            fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        Folders { root, home }
+    }
+
+    /// `more` with the four folders of the settings.
+    fn settings(&self, more: Value) -> Value {
+        let folder = |name: &str| json!(self.home.join(name).display().to_string());
+        let mut settings = json!({
+            "staging_root": folder("Zqstaging"), "movies_root": folder("Zq movies"), "tv_root": folder("Zqshows"),
+            "tuning_root": folder("Zqtuning"),
+        });
+        settings.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        settings
+    }
+
+    /// Where the film is filed.
+    fn film(&self) -> PathBuf {
+        let folder = format!("{FILM_TITLE} (2001) {{tmdb-900001}}");
+        self.home.join("Zq movies").join(&folder).join(format!("{folder} - 1080p.mkv"))
+    }
+
+    /// The files of a job that has come to rest.
+    fn read(&self, h: &Harness, name: &'static str, id: &str) -> Job {
+        h.settle();
+        let mut files = Vec::new();
+        for file in common::files_under(&h.job_dir(id)) {
+            let bytes = fs::read(h.job_dir(id).join(&file)).unwrap();
+            files.push((file, bytes));
+        }
+        let text = |path: &Path| path.display().to_string();
+        let pc = ThisPc {
+            user_names: vec!["Zqperson".to_string(), "Zqjosé Zqmarsh".to_string()],
+            computer_names: vec!["ZQPC-7Q".to_string()],
+            folders: vec![text(&self.home), text(h.data()), text(h.tools())],
+        };
+        Job { name, files: JobFiles { files, unreadable: Vec::new() }, pc }
+    }
+}
+
+impl Drop for Folders {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// The stand-in tool's file.
+fn fake_tool() -> &'static Path {
+    Path::new(env!("CARGO_BIN_EXE_fake-tool"))
+}
+
+/// Puts `body` in the place of the one answer that the scenario gives for `url`.
+fn answer_anew(h: &Harness, url: &str, body: &Value) {
+    h.http().answer(url, 200, body.to_string().as_bytes());
+    h.http().get(url, &[]).unwrap();
+}
+
+/// TheDiscDB's record of the film's disc, with `titles`.
+fn disc_record(titles: Value) -> Value {
+    json!({"format": "Blu-ray", "titles": titles, "media": {
+        "title": "Synthetic Movie", "full_title": "Synthetic Movie", "year": 2001, "type": "Movie",
+        "external_ids": {"tmdb": "900001", "imdb": "tt0900001"}}})
+}
+
+/// The film's own title in TheDiscDB's record.
+fn main_movie() -> Value {
+    json!([{"index": 0, "source_file": "00800.mpls", "segment_map": "1", "duration": "1:59:10", "size": 4096,
+            "item": {"title": "Synthetic Movie", "type": "MainMovie"}}])
+}
+
+/// A harness over `movie-direct` and `variants`, in which TheDiscDB says which film it is and TMDb calls it `Zqtmdb …`.
+fn film_harness(folders: &Folders, variants: &[&str], titles: Value, settings: Value) -> Harness {
+    let scenarios = [&["movie-direct"], variants].concat();
+    let h = Harness::new(fake_tool(), &scenarios, folders.settings(settings));
+    answer_anew(&h, &dischash_url(&h.fingerprint("movie-direct")), &disc_record(titles));
+    answer_anew(&h, &search_url("Synthetic Movie"), &json!({"page": 1, "total_pages": 1, "total_results": 1,
+        "results": [{"media_type": "movie", "id": 900001, "title": FILM_TITLE, "original_title": FILM_ORIGINAL,
+                     "release_date": "2001-02-03"}]}));
+    answer_anew(&h, &record_url(FILM), &json!({"id": 900001, "title": FILM_TITLE, "original_title": FILM_ORIGINAL,
+        "release_date": "2001-02-03", "original_language": "en", "runtime": 119,
+        "external_ids": {"imdb_id": "tt0900001"}}));
+    h
+}
+
+/// Puts the film's disc in and waits until its job is in `state`, by its last transition: the job's ID.
+fn film_in(h: &Harness, state: &str) -> String {
+    h.insert("tok0", "movie-direct");
+    let id = format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase());
+    ends(h, &id, state);
+    id
+}
+
+/// Waits until the job's last transition is into `state`.
+fn ends(h: &Harness, id: &str, state: &str) {
+    h.wait(state, |h| {
+        let now = common::logged_state(h, id);
+        assert!(now == state || !["Failed", "Filed"].contains(&now.as_str()), "{now}: {:?}", h.record(id).message);
+        now == state
+    });
+}
+
+fn client(h: &Harness) -> Client {
+    let mut c = Client::open(h);
+    c.snapshot();
+    c
+}
+
+fn approve(c: &mut Client, id: &str, overrides: Value) {
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
+}
+
+/// A film that files itself. The index guard stops its first rip, so `rip-stopped-1.txt` is there too.
+fn filed() -> Vec<Job> {
+    let folders = Folders::make();
+    let h = film_harness(&folders, &["movie-direct-drift"], main_movie(), json!({}));
+    let id = film_in(&h, "Filed");
+    assert!(folders.film().is_file());
+    vec![folders.read(&h, "filed", &id)]
+}
+
+/// A film with two English subtitle tracks and tuning evidence, held and approved.
+fn two_subtitles() -> Vec<Job> {
+    let folders = Folders::make();
+    let settings = json!({"keep_tuning_evidence": true});
+    let h = film_harness(&folders, &["movie-direct-two-subs"], main_movie(), settings);
+    let id = film_in(&h, "NeedsReview");
+    common::file_with_both_subtitles(&h, &id);
+    approve(&mut client(&h), &id, json!({}));
+    ends(&h, &id, "Filed");
+    h.wait_copy();
+    vec![folders.read(&h, "two-subs", &id)]
+}
+
+/// The two discs of one season, each held and answered. The second's files name the first disc.
+fn tv_season() -> Vec<Job> {
+    let folders = Folders::make();
+    let h = Harness::with_shows(fake_tool(), &common::TWO_DISCS, folders.settings(json!({})));
+    // The search has to find the disc's own name; the show's record calls it otherwise.
+    let search = json!({"page": 1, "total_pages": 1, "total_results": 2, "results": [
+        {"media_type": "tv", "id": 900201, "name": "Stand-in Show", "original_name": SHOW_NAME,
+         "first_air_date": "2011-09-14"},
+        {"media_type": "movie", "id": 900209, "title": "Stand-in Show", "original_title": SHOW_NAME,
+         "release_date": "2003-04-05"}]});
+    answer_anew(&h, &search_url("Stand-in Show"), &search);
+    h.miss_disc(common::SECOND, &search.to_string());
+    let show = json!({"id": 900201, "name": SHOW_NAME, "original_name": SHOW_NAME, "first_air_date": "2011-09-14",
+        "original_language": "en", "seasons": [{"season_number": 1, "episode_count": 8}],
+        "external_ids": {"imdb_id": "tt0900201"}});
+    let names = ["River", "Stone", "Lantern", "Harbour", "Orchard", "Winter", "Meadow", "Bridge"];
+    let episodes: Vec<Value> = names.iter().zip(1..).map(|(name, number)| {
+        json!({"episode_number": number, "name": format!("Zqtmdb {name}"), "runtime": 44})
+    }).collect();
+    h.http().answer(&record_url(SHOW), 200, show.to_string().as_bytes());
+    let season = json!({"season_number": 1, "episodes": episodes});
+    h.http().answer(&season_url(SHOW.id, 1), 200, season.to_string().as_bytes());
+    let film = json!({"id": 900209, "title": SHOW_NAME, "original_title": SHOW_NAME, "release_date": "2003-04-05",
+        "original_language": "en", "runtime": 101, "external_ids": {"imdb_id": "tt0900209"}});
+    h.answer_record(SHOWS_FILM, film.to_string().as_bytes());
+
+    let mut c = client(&h);
+    let mut jobs = Vec::new();
+    for (name, drive, disc, first) in [("tv", "tok0", TV_DISC, 1), ("tv-second", "tok1", common::SECOND, 5)] {
+        h.insert(drive, disc);
+        let id = format!("{}-1", h.fingerprint(disc).to_ascii_lowercase());
+        ends(&h, &id, "NeedsReview");
+        let titles = json!([common::episodes(0, 1, &[first]), common::episodes(1, 1, &[first + 1, first + 2]),
+            common::episodes(2, 1, &[first + 3]), common::not_wanted(4)]);
+        approve(&mut c, &id, json!({"identity": SHOW, "titles": titles}));
+        ends(&h, &id, "Filed");
+        jobs.push(folders.read(&h, name, &id));
+    }
+    jobs
+}
+
+/// A whole copy of a disc with two films of one length: held, answered with a typed name of a cut, and filed. The
+/// copy's first extraction is stopped, so `extract-stopped-1.txt` is there too.
+fn whole_copy() -> Vec<Job> {
+    let folders = Folders::make();
+    let variants = ["movie-direct-copy-plan", "movie-direct-copy", "movie-direct-copy-moved"];
+    let extra = json!([{"index": 7, "source_file": "00099.mpls", "segment_map": "9", "duration": "0:09:10", "size": 512,
+        "item": {"title": "Synthetic Extra", "type": "Extra"}}]);
+    let h = film_harness(&folders, &variants, extra, common::copy_only());
+    let id = common::held_after_copy(&h, "movie-direct");
+    let titles = json!([{"title": 0, "role": "cut", "edition": "Zqcut of mine"}]);
+    approve(&mut client(&h), &id, json!({"titles": titles}));
+    ends(&h, &id, "Filed");
+    vec![folders.read(&h, "copy", &id)]
+}
+
+/// Holds the film for the file that is at its final path already.
+fn collided(h: &Harness, folders: &Folders) -> String {
+    let film = folders.film();
+    fs::create_dir_all(film.parent().unwrap()).unwrap();
+    fs::write(&film, b"already here").unwrap();
+    film_in(h, "NeedsReview")
+}
+
+/// A film held for a file at its final path.
+fn collision() -> Vec<Job> {
+    let folders = Folders::make();
+    let h = film_harness(&folders, &[], main_movie(), json!({}));
+    let id = collided(&h, &folders);
+    vec![folders.read(&h, "collision", &id)]
+}
+
+/// A film held for a file at its final path and answered with "replace". The library's file is moved aside, and then
+/// no rename works, so the job's message says where both files are.
+fn replaced() -> Vec<Job> {
+    let folders = Folders::make();
+    let h = film_harness(&folders, &[], main_movie(), json!({}));
+    let id = collided(&h, &folders);
+    h.file_rename_with(|_, _| Some(Err(std::io::Error::other("the share hiccuped"))));
+    let path = h.record(&id).titles[0].decision.clone().unwrap().path.unwrap().path;
+    approve(&mut client(&h), &id, json!({"collision": [{"path": path, "action": "replace"}]}));
+    ends(&h, &id, "Failed");
+    vec![folders.read(&h, "replaced", &id)]
+}
+
+/// A film whose folder in the library cannot be listed: a file has its name.
+fn unread_library() -> Vec<Job> {
+    let folders = Folders::make();
+    let h = film_harness(&folders, &[], main_movie(), json!({}));
+    fs::write(folders.film().parent().unwrap(), b"").unwrap();
+    let id = film_in(&h, "Failed");
+    vec![folders.read(&h, "unread-library", &id)]
+}
+
+/// A film held for a file at its final path, then discarded.
+fn discarded() -> Vec<Job> {
+    let folders = Folders::make();
+    let h = film_harness(&folders, &[], main_movie(), json!({}));
+    let id = collided(&h, &folders);
+    client(&h).ok("discard", json!({"job": id}));
+    ends(&h, &id, "Discarded");
+    vec![folders.read(&h, "discarded", &id)]
+}
+
+/// A job that fails at the fingerprint: when the engine starts again, one of the disc's files cannot be read. None for
+/// root on Unix, which reads any file.
+fn no_fingerprint() -> Vec<Job> {
+    let folders = Folders::make();
+    let h = film_harness(&folders, &[], main_movie(), json!({}));
+    h.insert("tok0", "movie-direct");
+    h.run_until("Detected");
+    let playlist = h.volume_root("movie-direct").join("BDMV/PLAYLIST/00800.mpls");
+    let _shut = shut(&playlist);
+    if fs::read(&playlist).is_ok() {
+        return Vec::new();
+    }
+    h.restart();
+    let id = h.job_ids().pop().unwrap();
+    ends(&h, &id, "Failed");
+    vec![folders.read(&h, "no-fingerprint", &id)]
+}
+
+/// Keeps everyone else from reading a file, while the handle is there.
+#[cfg(unix)]
+fn shut(file: &Path) -> fs::File {
+    use std::os::unix::fs::PermissionsExt;
+    let handle = fs::File::open(file).unwrap();
+    fs::set_permissions(file, fs::Permissions::from_mode(0o000)).unwrap();
+    handle
+}
+
+#[cfg(windows)]
+fn shut(file: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::OpenOptions::new().read(true).share_mode(0).open(file).unwrap()
+}
+
+/// A scan that MakeMKV's licence stops.
+fn no_scan() -> Vec<Job> {
+    let folders = Folders::make();
+    let h = film_harness(&folders, &["movie-direct-licence"], main_movie(), json!({}));
+    let id = film_in(&h, "AwaitingMakeMkv");
+    vec![folders.read(&h, "no-scan", &id)]
+}
+
+/// A rip with read errors, of a disc that a person has named before, with a name of their own for its cut.
+fn no_rip() -> Vec<Job> {
+    let folders = Folders::make();
+    let h = film_harness(&folders, &["movie-direct-read-errors"], main_movie(), json!({}));
+    let fingerprint = h.fingerprint("movie-direct");
+    let remembered = json!({"format": "lazymkv remembered v1", "fingerprint": fingerprint,
+        "tmdb": {"kind": "movie", "id": 900001}, "titles": [{"source_file": "00800.mpls", "dvd_title": null,
+        "segment_map": "1", "seconds": 7150, "role": {"role": "cut", "edition": "Zqcut of mine"}, "audio": [],
+        "subtitles": []}]});
+    fs::create_dir_all(h.data().join("remembered")).unwrap();
+    let file = h.data().join("remembered").join(format!("{fingerprint}.json"));
+    fs::write(file, remembered.to_string()).unwrap();
+    let id = film_in(&h, "Failed");
+    vec![folders.read(&h, "no-rip", &id)]
+}
+
+/// A remux that fails.
+fn no_remux() -> Vec<Job> {
+    let folders = Folders::make();
+    let h = film_harness(&folders, &["movie-direct-remux-error"], main_movie(), json!({}));
+    let id = film_in(&h, "Failed");
+    vec![folders.read(&h, "no-remux", &id)]
+}
+
+/// A job that waits for tools that are new enough.
+fn no_tools() -> Vec<Job> {
+    let folders = Folders::make();
+    let h = film_harness(&folders, &["movie-direct-old-tools"], main_movie(), json!({}));
+    let id = film_in(&h, "AwaitingTool");
+    vec![folders.read(&h, "no-tools", &id)]
+}
+
+// ---------------------------------------------------------------------- the rulings
+
+/// The table of a file and its JSON values, one for each line of a file of lines; None when no table reads it.
+fn values_of(name: &str, bytes: &[u8]) -> Option<(&'static str, Vec<Value>)> {
+    let (file, lines) = match ruling(name)? {
+        Ruling::In(Cleaner::Values(file)) => (*file, false),
+        Ruling::In(Cleaner::ValueLines(file)) => (*file, true),
+        _ => return None,
+    };
+    let text = std::str::from_utf8(bytes).unwrap();
+    let texts: Vec<&str> = if lines { text.lines().collect() } else { vec![text] };
+    Some((file, texts.iter().filter(|text| !text.trim().is_empty()).map(|text| {
+        serde_json::from_str(text).unwrap_or_else(|error| panic!("{name}: {error}"))
+    }).collect()))
+}
+
+/// PR-R1: the engine writes no file that nobody has decided about.
+#[test]
+fn every_file_of_every_stand_in_job_has_a_ruling() {
+    let names = JOBS.iter().flat_map(|job| job.files.files.iter().map(move |(name, _)| (name, job.name)));
+    let without: BTreeMap<&String, &str> = names.filter(|(name, _)| ruling(name).is_none()).collect();
+    assert!(without.is_empty(), "{without:#?}");
+}
+
+/// PR-R1: no record and no answer of a tool has a field that nobody has decided about.
+#[test]
+fn every_value_of_every_stand_in_job_has_a_ruling() {
+    let mut without: BTreeSet<String> = BTreeSet::new();
+    for job in JOBS.iter() {
+        for (name, bytes) in &job.files.files {
+            let Some((file, values)) = values_of(name, bytes) else { continue };
+            let paths = values.iter().flat_map(|value| without_ruling(table(file).unwrap(), value));
+            without.extend(paths.map(|path| format!("{file} {path}")));
+        }
+    }
+    assert!(without.is_empty(), "{without:#?}");
+}
+
+// ---------------------------------------------------------------------- the plants
+
+/// Something that must not come through. Every part of its text starts with `Zq`, so a part of it is found too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Plant {
+    /// A path, a key, a token or an e-mail address: its shape alone gives it away.
+    Shape(&'static str),
+    /// A sentence with a name of this PC or of its users.
+    Name(&'static str),
+    /// A title that TMDb gave the job.
+    Title(&'static str),
+    /// A line of a subtitle, or a text of TMDb's that no file of TMDb's holds: nothing gives it away (PR-R8).
+    Line(&'static str),
+}
+
+/// The paths in every spelling, a key, a token, an address, the names, and texts without a shape.
+const PLANTS: [Plant; 21] = [
+    Plant::Shape(r"\\zqnas\zqshare\Zqfilms\Zq a.mkv"),
+    Plant::Shape("//zqnas/zqshare/Zqfilms/Zqa.mkv"),
+    Plant::Shape(r"C:\Users\Zqperson\Zqa.mkv"),
+    Plant::Shape("C:/Users/Zqperson/Zqa.mkv"),
+    Plant::Shape(r"C:\\Users\\Zqother\\Zqa.mkv"),
+    Plant::Shape(r"C:\Users\Zqjosé Zqmarsh\Zq a.mkv"),
+    Plant::Shape(r"C:\Users\ZQPERS~1\Zqa.mkv"),
+    Plant::Shape("/Users/Zqother/Zqa.mkv"),
+    Plant::Shape("/mnt/zqpool/Zqa.mkv"),
+    Plant::Shape(
+        r"\\zqnas\zqshare\Zqtmdb Night of Glass (2001) {tmdb-900001}\Zqtmdb Night of Glass (2001) {tmdb-900001}.mkv",
+    ),
+    Plant::Shape("T-Zq0a1b2c3d4e5f6g7h8i9j0kZq1l2m3n4o5p6q7r8s9t0uZq"),
+    Plant::Shape("eyJZqhead0123456789.eyJZqbody0123456789012345.Zqsign0123456789"),
+    Plant::Shape("zq.person@zqmail.example"),
+    Plant::Name("written by Zqperson"),
+    Plant::Name("written by Zqjosé Zqmarsh"),
+    Plant::Name("written on ZQPC-7Q"),
+    Plant::Name("Zqperson"),
+    Plant::Title(FILM_TITLE),
+    Plant::Title(SHOW_NAME),
+    Plant::Line("Zqline I never said that"),
+    Plant::Line("Zqtmdb Unheard Title"),
+];
+
+impl Plant {
+    /// Its text. One without a shape gets a number of its own: planted in a file of TMDb's or as the name of a cut it
+    /// becomes a known private value, and the same text would then be found in every other file.
+    fn text(self) -> String {
+        static NEXT: AtomicUsize = AtomicUsize::new(100);
+        match self {
+            Plant::Shape(text) | Plant::Name(text) | Plant::Title(text) => text.to_string(),
+            Plant::Line(text) => format!("{text} {}", NEXT.fetch_add(1, Ordering::Relaxed)),
+        }
+    }
+
+    /// Whether a test can ask that it is gone from this place of a file. A text without a shape can stand where
+    /// `TEXT_ROWS` lets one pass: there that list is the decision.
+    fn fits(self, table: &Table, at: &str) -> bool {
+        !matches!(self, Plant::Line(_)) || text_row(table, at).is_none()
+    }
+}
+
+/// Whether a text holds a part of a plant.
+fn holds_zq(text: &str) -> bool {
+    text.to_lowercase().contains("zq")
+}
+
+/// The lines of a text that hold a part of a plant, for a failing test.
+fn lines_with_zq(text: &str) -> Vec<&str> {
+    text.lines().filter(|line| holds_zq(line)).take(3).collect()
+}
+
+/// Runs `check` on each item, in a thread for each core; what it says is wrong.
+fn all_of<T: Sync>(items: &[T], check: impl Fn(&T) -> Vec<String> + Sync) -> Vec<String> {
+    let next = AtomicUsize::new(0);
+    let run = || {
+        let mut wrong = Vec::new();
+        while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
+            wrong.extend(check(item));
+        }
+        wrong
+    };
+    std::thread::scope(|scope| {
+        let cores = std::thread::available_parallelism().map_or(2, usize::from);
+        let threads: Vec<_> = (0..cores).map(|_| scope.spawn(run)).collect();
+        threads.into_iter().flat_map(|thread| thread.join().unwrap()).collect()
+    })
+}
+
+/// The JSON pointer of each value that holds no other, and of each empty list and object.
+fn leaves(value: &Value) -> Vec<String> {
+    fn walk(value: &Value, at: &str, out: &mut Vec<String>) {
+        match value {
+            Value::Array(list) if !list.is_empty() => {
+                list.iter().enumerate().for_each(|(number, item)| walk(item, &format!("{at}/{number}"), out));
+            }
+            Value::Object(fields) if !fields.is_empty() => {
+                fields.iter().for_each(|(key, field)| walk(field, &format!("{at}/{}", step(key)), out));
+            }
+            _ => out.push(at.to_string()),
+        }
+    }
+    let mut out = Vec::new();
+    walk(value, "", &mut out);
+    out
+}
+
+/// A key as a step of a JSON pointer.
+fn step(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
+/// The row of a table for the value at a JSON pointer: of those that fit, the most exact one from the start.
+fn row_of(table: &Table, pointer: &str) -> Option<(&'static str, Pass)> {
+    let steps: Vec<&str> = pointer.split('/').skip(1).collect();
+    let fits = |row: &str| {
+        let row: Vec<&str> = row.split('/').skip(1).collect();
+        let (row, open) = match row.split_last() {
+            Some((&"**", row)) => (row, true),
+            _ => (&row[..], false),
+        };
+        let long_enough = if open { steps.len() > row.len() } else { steps.len() == row.len() };
+        long_enough && row.iter().zip(&steps).all(|(row, step)| *row == "*" || row == step)
+    };
+    let exact = |row: &str| -> Vec<u8> {
+        row.split('/').skip(1).map(|step| ["**", "*"].iter().position(|any| *any == step).unwrap_or(2) as u8).collect()
+    };
+    table.rows.iter().filter(|(row, _)| fits(row)).max_by_key(|(row, _)| exact(row)).copied()
+}
+
+/// How a text passes at this place of a file, when `TEXT_ROWS` says that it may. It is that list and not the table that
+/// is asked, so a row of the table that lets a text pass without a decision is found with a plant too.
+fn text_row(table: &Table, at: &str) -> Option<Pass> {
+    static ROWS: LazyLock<BTreeSet<(&str, &str)>> = LazyLock::new(|| {
+        TEXT_ROWS.iter().flat_map(|(file, _, rows)| rows.split_whitespace().map(move |row| (*file, row))).collect()
+    });
+    let (row, pass) = row_of(table, at)?;
+    ROWS.contains(&(table.file, row)).then_some(pass)
+}
+
+/// Where the plant goes in every file of a job at once.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    /// A line of its own, first and last; in JSON, each text that no rule of lazymkv has to read.
+    Lines,
+    /// The parameter of messages of MakeMKV, and a name that it or a `bdmt` file gives the disc; in JSON, each value.
+    Values,
+    /// After the end of each line; in JSON, a new field and a new key in each object.
+    LineEnds,
+    /// The end of a long line, which makes JSON unreadable.
+    LongLine,
+}
+
+const PLACES: [Place; 4] = [Place::Lines, Place::Values, Place::LineEnds, Place::LongLine];
+
+/// A text file with the plant in it.
+fn planted_text(text: &str, plant: Plant, place: Place) -> String {
+    let value = plant.text();
+    let escaped = value.replace('\\', r"\\");
+    match place {
+        Place::Lines => format!("{value}\n{text}{value}\n"),
+        Place::Values => {
+            // The parameters of these three can be phrases of MakeMKV's.
+            let phrases = ["1005", "2003", "4007"].iter().filter(|_| !matches!(plant, Plant::Line(_)));
+            let codes = ["3307", "5003", "5005", "5015", "5021", "9999"].iter().chain(phrases);
+            let mut out = text.to_string();
+            for (code, param) in codes.flat_map(|code| [(code, &value), (code, &escaped)]) {
+                out += &format!("MSG:{code},0,2,\"Zqa {param} b\",\"A %1 b %2\",\"{param}\",\"{param}\"\n");
+            }
+            // What the disc itself is called stays in, also when a private value is the same (PR-R3, PR-R4).
+            if matches!(plant, Plant::Shape(_)) {
+                for line in ["CINFO:2,0", "CINFO:32,0", "TINFO:0,2,0", "SINFO:0,1,30,0"] {
+                    out += &format!("{line},\"{escaped}\"\n");
+                }
+                out.insert_str(0, &format!("<di:name>{value}</di:name>\n"));
+            }
+            out
+        }
+        Place::LineEnds => text.lines().map(|line| format!("{line} {value}\n")).collect(),
+        Place::LongLine => format!("{text}{} {value}\n", "one word after another".repeat(100)),
+    }
+}
+
+/// A JSON value with the plant in it; `table` is None for a file that stays out, or that is no record.
+fn planted_value(value: &Value, table: Option<&Table>, plant: Plant, place: Place) -> Value {
+    let mut out = value.clone();
+    // In a whole report a name in the disc's own name is no secret (PR-R4).
+    let fits = |at: &str| {
+        table.is_none_or(|table| {
+            let is_disc = text_row(table, at) == Some(Pass::Disc);
+            plant.fits(table, at) && (matches!(plant, Plant::Shape(_)) || !is_disc)
+        })
+    };
+    for at in leaves(value) {
+        let old = value.pointer(&at).unwrap();
+        let pass = table.and_then(|table| row_of(table, &at)).map(|(_, pass)| pass);
+        let read = matches!(pass, Some(Pass::Word | Pass::Rule | Pass::Segments | Pass::Number | Pass::Time));
+        let here = match place {
+            Place::Lines => old.is_string() && !read,
+            Place::Values => true,
+            Place::LineEnds | Place::LongLine => false,
+        };
+        if here && fits(&at) {
+            *out.pointer_mut(&at).unwrap() = json!(plant.text());
+        }
+    }
+    if matches!(place, Place::LineEnds) {
+        add_fields(&mut out, "", &|at, fields| {
+            for key in ["zz_new".to_string(), plant.text()] {
+                if fits(&format!("{at}/{}", step(&key))) {
+                    fields.insert(key, json!([plant.text(), { "zz_new": plant.text() }]));
+                }
+            }
+        });
+    }
+    out
+}
+
+/// Calls `add` on each object of a JSON value, with its place.
+fn add_fields(value: &mut Value, at: &str, add: &dyn Fn(&str, &mut serde_json::Map<String, Value>)) {
+    match value {
+        Value::Array(list) => {
+            list.iter_mut().enumerate().for_each(|(number, item)| add_fields(item, &format!("{at}/{number}"), add));
+        }
+        Value::Object(fields) => {
+            fields.iter_mut().for_each(|(key, field)| add_fields(field, &format!("{at}/{}", step(key)), add));
+            add(at, fields);
+        }
+        _ => {}
+    }
+}
+
+/// A job's file with the plant in it. Each text of TheDiscDB's record is a name of the disc, so a name of this PC or a
+/// title there is no secret in a whole report (PR-R4).
+fn planted(name: &str, bytes: &[u8], plant: Plant, place: Place) -> Vec<u8> {
+    if name.starts_with("thediscdb-") && matches!(plant, Plant::Name(_) | Plant::Title(_)) {
+        return bytes.to_vec();
+    }
+    let text = String::from_utf8_lossy(bytes);
+    if !name.ends_with(".json") && name != "transitions.jsonl" {
+        return planted_text(&text, plant, place).into_bytes();
+    }
+    if matches!(place, Place::LongLine) {
+        return planted_text(&text, plant, place).into_bytes();
+    }
+    match values_of(name, bytes) {
+        Some((file, values)) => {
+            let lines = values.iter().map(|value| planted_value(value, table(file), plant, place).to_string());
+            lines.collect::<Vec<_>>().join("\n").into_bytes()
+        }
+        None => {
+            let value = serde_json::from_str(&text).unwrap_or_default();
+            planted_value(&value, None, plant, place).to_string().into_bytes()
+        }
+    }
+}
+
+/// The plants that count in a job: a title that TMDb never gave it is a text without a shape there.
+fn plants_of(private: &Private) -> impl Iterator<Item = Plant> + '_ {
+    let known = |title: &str| private.for_sentences().iter().any(|text| text == title);
+    PLANTS.into_iter().filter(move |plant| !matches!(plant, Plant::Title(title) if !known(title)))
+}
+
+/// PU-11, the whole of it: whatever stands in a job's files, no path, key, address, name of this PC, line of a subtitle
+/// or text of TMDb's comes through in either form. The plant is in every file at once, in one place of each at a time,
+/// so that a part that is left out for one plant hides no other. The tables and cleaners may leave a plant to the last
+/// look, which then keeps that part out; but there is always a report.
+#[test]
+fn nothing_planted_comes_through() {
+    let mut runs = Vec::new();
+    for job in JOBS.iter() {
+        for made in [full_report(&job.files, &job.pc, VERSION), small_report(&job.files, &job.pc, VERSION)] {
+            let text = write(&made.unwrap().report);
+            assert!(!holds_zq(&text) && !text.contains("engine-harness"), "{}: {:?}", job.name, lines_with_zq(&text));
+        }
+        // The name of a cut that a person typed in these two jobs is in their records (PR-R10).
+        let raw = job.json("review.json").to_string() + &job.json("remembered.json").to_string();
+        let is_typed = raw.contains("Zqcut of mine");
+        assert_eq!(is_typed, ["copy", "no-rip"].contains(&job.name), "{}: {raw}", job.name);
+        let private = job.private();
+        runs.extend(plants_of(&private).flat_map(|plant| PLACES.map(|place| (job, plant, place))));
+    }
+    let wrong = all_of(&runs, |&(job, plant, place)| {
+        let files = job.files.files.iter();
+        let files = files.map(|(name, bytes)| (name.clone(), planted(name, bytes, plant, place))).collect();
+        let files = JobFiles { files, unreadable: Vec::new() };
+        let mut wrong = Vec::new();
+        for made in [full_report(&files, &job.pc, VERSION), small_report(&files, &job.pc, VERSION)] {
+            match made {
+                Ok(made) => {
+                    let text = write(&made.report);
+                    if holds_zq(&text) {
+                        wrong.push(format!("{} {plant:?} {place:?}: {:?}", job.name, lines_with_zq(&text)));
+                    }
+                }
+                Err(error) => wrong.push(format!("{} {plant:?} {place:?}: {error}", job.name)),
+            }
+        }
+        wrong
+    });
+    assert!(wrong.is_empty(), "{} of {}: {:#?}", wrong.len(), runs.len(), &wrong[..wrong.len().min(12)]);
+}
+
+/// A JSON value of a job's file, or one line of a file of such lines, with the places in it that are tried.
+struct Tried {
+    job: &'static Job,
+    name: &'static str,
+    table: &'static Table,
+    value: Value,
+    places: Vec<String>,
+    private: Arc<Private>,
+    shared: Arc<Shared>,
+}
+
+impl Tried {
+    /// The value cleaned with a table, as a report writes it.
+    fn cleaned(&self, table: &Table, value: &Value) -> String {
+        format!("{:#}", clean(table, value, &mut Shared::clone(&self.shared), &mut Cuts::default()))
+    }
+}
+
+/// A JSON value with `text` in one place.
+fn with(value: &Value, at: &str, text: &str) -> Value {
+    let mut value = value.clone();
+    *value.pointer_mut(at).unwrap() = json!(text);
+    value
+}
+
+/// Every place that a value of these jobs has in its file's table. Each is tried once, in the first job that has a
+/// value there, and not for each item of a list and in each job: that would take minutes, and the same row decides
+/// about them all. The private values are the job's own, from before the plant, so a name counts also where the disc's
+/// own name stands.
+static TRIED: LazyLock<Vec<Tried>> = LazyLock::new(|| {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for job in JOBS.iter() {
+        let private = Arc::new(job.private());
+        let shared = Arc::new(job.shared(&private));
+        for (name, bytes) in &job.files.files {
+            let Some((file, values)) = values_of(name, bytes) else { continue };
+            for value in values {
+                let mut places = leaves(&value);
+                places.retain(|at| {
+                    let steps = at.split('/').map(|step| if step.parse::<usize>().is_ok() { "*" } else { step });
+                    seen.insert((file, steps.collect::<Vec<_>>().join("/")))
+                });
+                if !places.is_empty() {
+                    let (table, private, shared) = (table(file).unwrap(), private.clone(), shared.clone());
+                    out.push(Tried { job, name, table, value, places, private, shared });
+                }
+            }
+        }
+    }
+    out
+});
+
+/// PR-R1, PR-R2: each value of each JSON file alone, also one that is empty or a number in these jobs. The file is
+/// cleaned and looked at; it stays out, or it holds nothing of the plant.
+#[test]
+fn nothing_planted_in_any_json_value_comes_through() {
+    let wrong = all_of(&TRIED, |tried| {
+        let mut wrong = Vec::new();
+        for at in &tried.places {
+            for plant in plants_of(&tried.private).filter(|plant| plant.fits(tried.table, at)) {
+                let text = tried.cleaned(tried.table, &with(&tried.value, at, &plant.text()));
+                if holds_zq(&text) && look(&text, &tried.private).is_none() {
+                    wrong.push(format!("{} {} {at} {plant:?}: {:?}", tried.job.name, tried.name, lines_with_zq(&text)));
+                }
+            }
+        }
+        wrong
+    });
+    assert!(wrong.is_empty(), "{}: {:#?}", wrong.len(), &wrong[..wrong.len().min(12)]);
+}
+
+/// PR-R12: the small form reads the records itself, and what it gives of them are words that it knows. So nothing
+/// planted in one value comes through, not even a text that has the shape of a word, and the last look finds nothing.
+#[test]
+fn nothing_planted_in_any_json_value_comes_through_the_small_form() {
+    let wrong = all_of(&TRIED, |tried| {
+        let mut wrong = Vec::new();
+        let plants = [Plant::Line("Zqline I never said that"), Plant::Name("Zqperson"), PLANTS[2]];
+        for (at, plant) in tried.places.iter().flat_map(|at| plants.map(|plant| (at, plant))) {
+            let mut files = tried.job.files.clone();
+            let file = files.files.iter_mut().find(|(name, _)| name == tried.name).unwrap();
+            file.1 = with(&tried.value, at, &plant.text()).to_string().into_bytes();
+            let text = small_report(&files, &tried.job.pc, VERSION).map(|made| write(&made.report));
+            if text.as_ref().map_or(true, |text| holds_zq(text)) {
+                let text = text.as_ref().map(|text| lines_with_zq(text));
+                wrong.push(format!("{} {} {at} {plant:?}: {text:?}", tried.job.name, tried.name));
+            }
+        }
+        wrong
+    });
+    assert!(wrong.is_empty(), "{}: {:#?}", wrong.len(), &wrong[..wrong.len().min(12)]);
+}
+
+/// PR-R2: the last look does not lean on the tables. With a table that lets every text pass, and with none at all, each
+/// path, key, address and name is found in a file that was clean before.
+#[test]
+fn the_last_look_alone_finds_a_path_that_the_tables_let_through() {
+    let open = Table { file: "open.json", rows: &[("", Pass::Disc), ("/**", Pass::Disc)] };
+    let wrong = all_of(&TRIED, |tried| {
+        let clean: Value = serde_json::from_str(&tried.cleaned(tried.table, &tried.value)).unwrap();
+        let places = tried.places.iter().filter(|at| clean.pointer(at).is_some());
+        let plants = PLANTS.into_iter().filter(|plant| matches!(plant, Plant::Shape(_) | Plant::Name(_)));
+        let plants: Vec<String> = plants.map(Plant::text).collect();
+        let mut wrong = Vec::new();
+        for (at, plant) in places.flat_map(|at| plants.iter().map(move |plant| (at, plant))) {
+            let value = with(&clean, at, plant);
+            let passed = tried.cleaned(&open, &value);
+            let is_found = |text: &str| look(text, &tried.private).is_some();
+            if (holds_zq(&passed) && !is_found(&passed)) || !is_found(&format!("{value:#}")) {
+                wrong.push(format!("{} {} {at} {plant}", tried.job.name, tried.name));
+            }
+        }
+        wrong
+    });
+    assert!(wrong.is_empty(), "{}: {:#?}", wrong.len(), &wrong[..wrong.len().min(12)]);
+}
+
+/// PR-R6: a message of the engine names the final path, and that holds TMDb's title and year. These three jobs write
+/// one: files that are in the way, a file that cannot take their place, and a library folder that cannot be read.
+#[test]
+fn a_message_with_tmdbs_title_loses_it() {
+    for (name, at, says) in [
+        ("collision", "/collisions/0", None),
+        ("replaced", "/message", Some("[cut]")),
+        ("unread-library", "/message", Some("the library folder [cut]")),
+    ] {
+        let job = JOBS.iter().find(|job| job.name == name).unwrap();
+        let state = job.json("state.json");
+        assert!(state.pointer(at).unwrap().as_str().unwrap().contains(FILM_TITLE), "{name}: {state:#}");
+        let report = full_report(&job.files, &job.pc, VERSION).unwrap().report;
+        assert!(!write(&report).to_lowercase().contains("zqtmdb"), "{name}");
+        let state = report.sections.iter().find(|section| section.name == "engine/state.json").unwrap();
+        let state: Value = serde_json::from_str(&state.text).unwrap();
+        let message = state["message"].as_str();
+        assert!(message.unwrap_or_default().starts_with(says.unwrap_or_default()), "{name}: {message:?}");
+        assert_eq!(message.is_some(), says.is_some(), "{name}: {message:?}");
+    }
+}
+
+/// PR-R9: a replay takes the measured parts of `decide.json` from the report, so they still read as what they are.
+#[test]
+fn a_cleaned_decide_json_still_reads_as_its_parts() {
+    let (mut audio, mut subtitles) = (0, 0);
+    for job in JOBS.iter() {
+        let report = full_report(&job.files, &job.pc, VERSION).unwrap().report;
+        for section in report.sections.iter().filter(|section| section.name.ends_with("/decide.json")) {
+            let raw = job.json(&section.name);
+            let doc: Value = serde_json::from_str(&section.text).unwrap();
+            let place = format!("{} {}", job.name, section.name);
+            reconcile::Report::deserialize(&doc["reconcile"]).unwrap_or_else(|error| panic!("{place}: {error}"));
+            FileDecision::deserialize(&doc["decision"]["decision"]).unwrap_or_else(|error| panic!("{place}: {error}"));
+            let entries = doc["audio"].as_array().unwrap();
+            let raw_entries = raw["audio"].as_array().unwrap();
+            assert_eq!(entries.len(), raw_entries.len(), "{place}");
+            for (entry, raw) in entries.iter().zip(raw_entries) {
+                let is_read = |entry| matches!(AudioEntry::deserialize(entry).unwrap(), AudioEntry::Results(_));
+                assert_eq!(is_read(entry), is_read(raw), "{place}: {entry:#}");
+                audio += usize::from(is_read(raw));
+            }
+            let is_read = |entry| matches!(SubtitleEntry::deserialize(entry).unwrap(), SubtitleEntry::Results(_));
+            assert_eq!(is_read(&doc["subtitles"]), is_read(&raw["subtitles"]), "{place}: {:#}", doc["subtitles"]);
+            subtitles += usize::from(is_read(&raw["subtitles"]));
+        }
+    }
+    assert!(audio > 0 && subtitles > 0, "no job measured anything: {audio} {subtitles}");
+}
+
+/// The plain words of 3 letters or more in a text.
+fn words_of(text: &str) -> impl Iterator<Item = String> + '_ {
+    let words = text.split(|c: char| !c.is_alphabetic()).filter(|word| word.chars().count() > 2);
+    words.map(str::to_lowercase)
+}
+
+/// The words that lazymkv and the tools write in a report: all but the texts of the disc's own names and of sentences.
+fn own_words_of(report: &Report) -> BTreeSet<String> {
+    let mut words: BTreeSet<String> = words_of(&report.intro).collect();
+    for section in &report.sections {
+        words.extend(words_of(&section.name));
+        let name = section.name.strip_prefix("engine/").unwrap_or(&section.name);
+        match ruling(name) {
+            Some(Ruling::In(Cleaner::Values(_) | Cleaner::ValueLines(_))) => {
+                let (file, values) = values_of(name, section.text.as_bytes()).unwrap();
+                for value in &values {
+                    for at in leaves(value) {
+                        words.extend(words_of(&at));
+                        let row = row_of(table(file).unwrap(), &at).map(|(_, pass)| pass);
+                        if !matches!(row, Some(Pass::Disc | Pass::Sentence)) {
+                            words.extend(words_of(value.pointer(&at).unwrap().as_str().unwrap_or_default()));
+                        }
+                    }
+                }
+            }
+            Some(Ruling::In(Cleaner::MakeMkv)) => {
+                for line in section.text.lines() {
+                    let is_name = ["CINFO:", "TINFO:", "SINFO:"].iter().any(|kind| line.starts_with(kind));
+                    words.extend(words_of(if is_name { line.split('"').next().unwrap() } else { line }));
+                }
+            }
+            Some(Ruling::In(Cleaner::Bdmt)) => {
+                let (before, rest) = section.text.split_once("<di:name>").unwrap();
+                words.extend(words_of(before).chain(words_of(rest.split_once("</di:name>").unwrap().1)));
+            }
+            _ => words.extend(words_of(&section.text)),
+        }
+    }
+    words
+}
+
+/// PR-R2: a user can be called `Owner` or `Video`. A word that lazymkv and the tools write themselves costs no part of
+/// the report, so each of them stands in `look::OWN_WORDS`.
+#[test]
+fn no_word_of_lazymkv_or_makemkv_as_a_user_name_costs_a_section() {
+    type Form = fn(&JobFiles, &ThisPc, &str) -> Result<Made, String>;
+    let parts = |form: Form, job: &Job, words: &[String]| {
+        let mut pc = job.pc.clone();
+        pc.user_names.extend(words.iter().cloned());
+        let made = form(&job.files, &pc, VERSION);
+        made.map(|made| made.report.sections.into_iter().map(|section| section.name).collect::<Vec<_>>())
+    };
+    let runs = JOBS.iter().flat_map(|job| [(job, full_report as Form), (job, small_report)]);
+    let runs: Vec<(&Job, Form)> = runs.collect();
+    let costly = all_of(&runs, |&(job, form)| {
+        let words = own_words_of(&form(&job.files, &job.pc, VERSION).unwrap().report);
+        let words: Vec<String> = words.into_iter().collect();
+        assert!(words.len() > 20, "{}: {words:?}", job.name);
+        let whole = parts(form, job, &[]);
+        if parts(form, job, &words) == whole {
+            return Vec::new();
+        }
+        // Something is lost with all of them at once: name those that cost it.
+        words.into_iter().filter(|word| parts(form, job, std::slice::from_ref(word)) != whole).collect()
+    });
+    let costly: BTreeSet<String> = costly.into_iter().collect();
+    assert!(costly.is_empty(), "these are not in OWN_WORDS: {costly:?}");
+}
+
+/// The rows of the tables that let a text pass as the file has it. A new one belongs here once somebody has read the
+/// code that writes the value and has seen that no line of a subtitle and no text of TMDb's can stand there (PR-R3,
+/// PR-R6, PR-R8): the last look finds neither of the two.
+const TEXT_ROWS: &[(&str, Pass, &str)] = &[
+    (
+        "state.json",
+        Pass::Disc,
+        "/plan/evidence/name/raw /plan/evidence/name/cleaned /plan/evidence/name/tagged /plan/evidence/labels/*/1",
+    ),
+    ("meta.json", Pass::Disc, "/volume_label"),
+    ("tmdb-search.json", Pass::Disc, "/queries/*"),
+    (
+        "thediscdb-hash.json",
+        Pass::Disc,
+        "/media/title /media/full_title /release/title /release/slug /disc/name /disc/slug /titles/*/comment \
+         /titles/*/chapters/*/title /titles/*/tracks/*/name /titles/*/tracks/*/audio_type /titles/*/tracks/*/language \
+         /titles/*/tracks/*/description /titles/*/file_name /titles/*/item/title",
+    ),
+    (
+        "thediscdb-discid.json",
+        Pass::Disc,
+        "/*/media/title /*/media/full_title /*/release/title /*/release/slug /*/disc/name /*/disc/slug \
+         /*/titles/*/comment /*/titles/*/chapters/*/title /*/titles/*/tracks/*/name /*/titles/*/tracks/*/audio_type \
+         /*/titles/*/tracks/*/language /*/titles/*/tracks/*/description /*/titles/*/file_name /*/titles/*/item/title",
+    ),
+    ("mkvmerge.json", Pass::Disc, "/tracks/*/properties/track_name"),
+    ("ffprobe-streams.json", Pass::Disc, "/streams/*/tags/title"),
+    ("subs/index.json", Pass::Disc, "/*/track_name"),
+    (
+        "state.json",
+        Pass::Sentence,
+        "/message /notes/*/detail /titles/*/read_errors/*/message /titles/*/decision/audio/notes/*/detail \
+         /titles/*/decision/subtitles/notes/*/detail /titles/*/decision/notes/*/detail \
+         /titles/*/decision/read_errors/*/message /plan/notes/*/detail",
+    ),
+    (
+        "decide.json",
+        Pass::Sentence,
+        "/audio/*/skipped /subtitles/skipped /decision/skipped /decision/verify/mismatches/* \
+         /decision/verify/unchecked/* /decision/verify/read_errors/*/message /decision/decision/audio/notes/*/detail \
+         /decision/decision/subtitles/notes/*/detail /decision/decision/notes/*/detail \
+         /decision/decision/read_errors/*/message",
+    ),
+    ("subs-ocr/summary.json", Pass::Sentence, "/streams/*/why"),
+    ("state.json", Pass::Rule, "/titles/*/decision/subtitles/set_aside/*/1"),
+    (
+        "decide.json",
+        Pass::Rule,
+        "/audio/*/veto/why /audio/*/veto_line /audio/*/candidates/*/not_judged /subtitles/streams/*/pairing \
+         /subtitles/streams/*/m/why /audio/*/candidates/*/measures/error /audio/*/candidates/*/measures/rev_error \
+         /audio/*/candidates/*/reverse/error /audio/*/candidates/*/reverse/rev_error \
+         /audio/*/candidates/*/swapped/error /audio/*/candidates/*/swapped/rev_error \
+         /audio/*/candidates/*/peer/measures/error /audio/*/candidates/*/peer/measures/rev_error \
+         /decision/decision/subtitles/set_aside/*/1",
+    ),
+    (
+        "state.json",
+        Pass::Word,
+        "/format /id /fingerprint /disc_id /state/** /rip_again /profile /titles/*/key /titles/*/verified \
+         /titles/*/rip_reviews/* /tuning_copy /notes/*/note /titles/*/decision/title_key \
+         /titles/*/decision/audio/kept/*/language /titles/*/decision/audio/kept/*/group \
+         /titles/*/decision/audio/kept/*/tier /titles/*/decision/audio/kept/*/object \
+         /titles/*/decision/audio/kept/*/first_of_language /titles/*/decision/audio/kept/*/name \
+         /titles/*/decision/audio/kept/*/default /titles/*/decision/audio/kept/*/original \
+         /titles/*/decision/audio/dropped/*/1/why /titles/*/decision/audio/dropped/*/1/kind \
+         /titles/*/decision/audio/dropped/*/1/role /titles/*/decision/audio/reviews/* \
+         /titles/*/decision/audio/description_alignment /titles/*/decision/audio/menu/*/role \
+         /titles/*/decision/audio/menu/*/outcome /titles/*/decision/subtitles/kept/*/role \
+         /titles/*/decision/subtitles/kept/*/name /titles/*/decision/subtitles/kept/*/forced \
+         /titles/*/decision/subtitles/kept/*/hearing_impaired /titles/*/decision/subtitles/kept/*/default \
+         /titles/*/decision/subtitles/kept/*/closed_captions /titles/*/decision/subtitles/kept/*/decided_by \
+         /titles/*/decision/subtitles/dropped/*/1/why /titles/*/decision/subtitles/dialogue_pick \
+         /titles/*/decision/subtitles/pairs/*/3 /titles/*/decision/subtitles/case \
+         /titles/*/decision/subtitles/reviews/* /titles/*/decision/layout/tracks/*/kind \
+         /titles/*/decision/layout/tracks/*/language /titles/*/decision/layout/tracks/*/name \
+         /titles/*/decision/layout/tracks/*/default /titles/*/decision/layout/tracks/*/forced \
+         /titles/*/decision/layout/tracks/*/hearing_impaired /titles/*/decision/layout/tracks/*/original \
+         /titles/*/decision/layout/chapters_kept /titles/*/decision/resolution /titles/*/decision/reviews/* \
+         /titles/*/decision/disposition /titles/*/decision/audio/kept/*/codec/family \
+         /titles/*/decision/audio/kept/*/codec/display /titles/*/decision/audio/kept/*/codec/object \
+         /titles/*/decision/audio/kept/*/codec/lossless /titles/*/decision/audio/kept/*/file_codec/family \
+         /titles/*/decision/audio/kept/*/file_codec/display /titles/*/decision/audio/kept/*/file_codec/object \
+         /titles/*/decision/audio/kept/*/file_codec/lossless /titles/*/decision/audio/notes/*/note \
+         /titles/*/decision/subtitles/notes/*/note /titles/*/decision/notes/*/note /plan/identity/step \
+         /plan/identity/tmdb/kind /plan/identity/review /plan/identity/plausible/*/kind /plan/identity/runtime_check \
+         /plan/identity/lookup_pending /plan/kind /plan/kind_source /plan/titles/*/key /plan/titles/*/role/role \
+         /plan/titles/*/role/theatrical /plan/titles/*/source_file /plan/titles/*/suggested /plan/titles/*/remembered \
+         /plan/mode /plan/reviews/* /plan/wanted/english/* /plan/evidence/name/source /plan/evidence/name/generic \
+         /plan/evidence/name/season_marker /plan/evidence/groups/*/truncated /plan/evidence/title_rule \
+         /plan/evidence/kind_lookup_pending /plan/evidence/kind_match_fit /plan/notes/*/note /plan/session/closed",
+    ),
+    (
+        "transitions.jsonl",
+        Pass::Word,
+        "/event/event /event/failure/class /event/failure/output /event/mode /event/last /event/second \
+         /event/scan_listed_titles /event/hash_errors /event/reasons/* /event/disposition /event/has_path /event/tool \
+         /event/approved_reasons/* /event/disc_present /old/** /new/** /actions/** /event/overrides/identity/kind \
+         /event/overrides/titles/*/role /event/overrides/audio/*/action /event/overrides/audio/*/default \
+         /event/overrides/subtitles/*/action /event/overrides/subtitles/*/role /event/overrides/collision/*/action",
+    ),
+    (
+        "review.json",
+        Pass::Word,
+        "/format /reviews/*/action /reviews/*/reasons/* /overrides/identity/kind /overrides/titles/*/role \
+         /overrides/audio/*/action /overrides/audio/*/default /overrides/subtitles/*/action \
+         /overrides/subtitles/*/role /overrides/collision/*/action",
+    ),
+    (
+        "remembered.json",
+        Pass::Word,
+        "/format /tmdb/kind /titles/*/source_file /titles/*/dvd_title /titles/*/role/role /titles/*/audio/*/action \
+         /titles/*/audio/*/default /titles/*/subtitles/*/action /titles/*/subtitles/*/role /titles/*/streams/*/kind \
+         /titles/*/streams/*/language /titles/*/streams/*/codec /titles/*/audio/*/signature/kind \
+         /titles/*/audio/*/signature/language /titles/*/audio/*/signature/codec /titles/*/subtitles/*/signature/kind \
+         /titles/*/subtitles/*/signature/language /titles/*/subtitles/*/signature/codec",
+    ),
+    ("sessions.json", Pass::Word, "/format /sessions/*/closed"),
+    (
+        "settings.json",
+        Pass::Word,
+        "/tmdb_only_autofile /prefer_most_channels /original_language_first /edition_style /jellyfin10_compat \
+         /keep_tuning_evidence",
+    ),
+    ("meta.json", Pass::Word, "/format /fingerprint /disc_id"),
+    (
+        "thediscdb-hash.json",
+        Pass::Word,
+        "/content_hash /global_disc_id /format /media/type /media/external_ids/tmdb /media/external_ids/imdb \
+         /release/locale /release/region_code /release/upc /titles/*/source_file /titles/*/duration \
+         /titles/*/display_size /titles/*/resolution /titles/*/tracks/*/type /titles/*/tracks/*/resolution \
+         /titles/*/tracks/*/aspect_ratio /titles/*/tracks/*/language_code /titles/*/item/type /titles/*/item/season \
+         /titles/*/item/episode",
+    ),
+    (
+        "thediscdb-discid.json",
+        Pass::Word,
+        "/*/content_hash /*/global_disc_id /*/format /*/media/type /*/media/external_ids/tmdb \
+         /*/media/external_ids/imdb /*/release/locale /*/release/region_code /*/release/upc /*/titles/*/source_file \
+         /*/titles/*/duration /*/titles/*/display_size /*/titles/*/resolution /*/titles/*/tracks/*/type \
+         /*/titles/*/tracks/*/resolution /*/titles/*/tracks/*/aspect_ratio /*/titles/*/tracks/*/language_code \
+         /*/titles/*/item/type /*/titles/*/item/season /*/titles/*/item/episode",
+    ),
+    ("rip-summary.json", Pass::Word, "/ok /result /slug /label /profile"),
+    (
+        "mkvmerge.json",
+        Pass::Word,
+        "/tracks/*/type /tracks/*/codec /tracks/*/properties/language /tracks/*/properties/default_track \
+         /tracks/*/properties/forced_track /tracks/*/properties/flag_hearing_impaired \
+         /tracks/*/properties/flag_original",
+    ),
+    (
+        "ffprobe-streams.json",
+        Pass::Word,
+        "/streams/*/codec_type /streams/*/codec_name /streams/*/profile /streams/*/channel_layout \
+         /streams/*/tags/language",
+    ),
+    (
+        "decide.json",
+        Pass::Word,
+        "/slug /label /reconcile/selection /reconcile/got/*/type /reconcile/got/*/lang /reconcile/got/*/lang_raw \
+         /reconcile/got/*/codec /reconcile/got/*/tags/* /reconcile/verdicts/count /reconcile/verdicts/order \
+         /reconcile/verdicts/video /reconcile/verdicts/chapters /reconcile/verdicts/duration \
+         /reconcile/statistics_tags /audio/*/main/main /audio/*/main/codec /audio/*/main/profile \
+         /audio/*/main/channels /audio/*/main/layout /audio/*/main/layout_guessed /audio/*/main/language \
+         /audio/*/main/fc /audio/*/main/frames /audio/*/main/md5 /audio/*/dialogue /audio/*/veto/holds \
+         /audio/*/candidates/*/stream /audio/*/candidates/*/duplicate_of /audio/*/candidates/*/verdict \
+         /audio/*/candidates/*/cross_language /audio/*/candidates/*/before_veto /audio/*/candidates/*/swapped_verdict \
+         /audio/*/candidates/*/peer/stream /audio/*/candidates/*/peer/verdict /subtitles/reading \
+         /subtitles/streams/*/tag /subtitles/streams/*/codec /subtitles/streams/*/forced /subtitles/streams/*/status \
+         /subtitles/streams/*/m/readable /subtitles/streams/*/m/lang /subtitles/streams/*/m/caps_style \
+         /subtitles/streams/*/m/class /subtitles/streams/*/decide/role /subtitles/streams/*/decide/review \
+         /subtitles/streams/*/spec87 /subtitles/streams/*/before_yes /subtitles/pairs/*/timing \
+         /subtitles/pairs/*/content /subtitles/pairs/*/subset /reviews/* /decision/title_key \
+         /decision/verify/duration_ok /decision/verify/chapters_ok /decision/verify/tracks_ok /decision/verify/ok \
+         /lazymkv_version /reconcile/want/*/type /reconcile/want/*/lang /reconcile/want/*/lang_raw \
+         /reconcile/want/*/codec /reconcile/want/*/out /reconcile/want/*/ch /reconcile/dropped/*/type \
+         /reconcile/dropped/*/lang /reconcile/dropped/*/lang_raw /reconcile/dropped/*/codec /reconcile/dropped/*/out \
+         /reconcile/dropped/*/ch /decision/decision/title_key /decision/decision/audio/kept/*/language \
+         /decision/decision/audio/kept/*/group /decision/decision/audio/kept/*/tier \
+         /decision/decision/audio/kept/*/object /decision/decision/audio/kept/*/first_of_language \
+         /decision/decision/audio/kept/*/name /decision/decision/audio/kept/*/default \
+         /decision/decision/audio/kept/*/original /decision/decision/audio/dropped/*/1/why \
+         /decision/decision/audio/dropped/*/1/kind /decision/decision/audio/dropped/*/1/role \
+         /decision/decision/audio/reviews/* /decision/decision/audio/description_alignment \
+         /decision/decision/audio/menu/*/role /decision/decision/audio/menu/*/outcome \
+         /decision/decision/subtitles/kept/*/role /decision/decision/subtitles/kept/*/name \
+         /decision/decision/subtitles/kept/*/forced /decision/decision/subtitles/kept/*/hearing_impaired \
+         /decision/decision/subtitles/kept/*/default /decision/decision/subtitles/kept/*/closed_captions \
+         /decision/decision/subtitles/kept/*/decided_by /decision/decision/subtitles/dropped/*/1/why \
+         /decision/decision/subtitles/dialogue_pick /decision/decision/subtitles/pairs/*/3 \
+         /decision/decision/subtitles/case /decision/decision/subtitles/reviews/* \
+         /decision/decision/layout/tracks/*/kind /decision/decision/layout/tracks/*/language \
+         /decision/decision/layout/tracks/*/name /decision/decision/layout/tracks/*/default \
+         /decision/decision/layout/tracks/*/forced /decision/decision/layout/tracks/*/hearing_impaired \
+         /decision/decision/layout/tracks/*/original /decision/decision/layout/chapters_kept \
+         /decision/decision/resolution /decision/decision/reviews/* /decision/decision/disposition \
+         /decision/decision/audio/kept/*/codec/family /decision/decision/audio/kept/*/codec/display \
+         /decision/decision/audio/kept/*/codec/object /decision/decision/audio/kept/*/codec/lossless \
+         /decision/decision/audio/kept/*/file_codec/family /decision/decision/audio/kept/*/file_codec/display \
+         /decision/decision/audio/kept/*/file_codec/object /decision/decision/audio/kept/*/file_codec/lossless \
+         /decision/decision/audio/notes/*/note /decision/decision/subtitles/notes/*/note \
+         /decision/decision/notes/*/note",
+    ),
+    ("subs/index.json", Pass::Word, "/*/language /*/codec /*/forced /*/default"),
+    ("subs-ocr/summary.json", Pass::Word, "/streams/*/codec /streams/*/read"),
+];
+
+#[test]
+fn the_rows_that_pass_a_text_are_these() {
+    let is_text = |pass| matches!(pass, Pass::Disc | Pass::Sentence | Pass::Rule | Pass::Word);
+    let rows = TABLES.iter().flat_map(|table| table.rows.iter().map(|(row, pass)| (table.file, *row, *pass)));
+    let rows: BTreeSet<String> =
+        rows.filter(|(.., pass)| is_text(*pass)).map(|(file, row, pass)| format!("{file} {row} {pass:?}")).collect();
+    let decided = TEXT_ROWS.iter().flat_map(|(file, pass, rows)| {
+        rows.split_whitespace().map(move |row| format!("{file} {row} {pass:?}"))
+    });
+    let decided: BTreeSet<String> = decided.collect();
+    let (new, gone): (Vec<_>, Vec<_>) = (rows.difference(&decided).collect(), decided.difference(&rows).collect());
+    assert!(new.is_empty() && gone.is_empty(), "nobody decided about {new:#?}; not in the tables: {gone:#?}");
+}

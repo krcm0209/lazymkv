@@ -79,7 +79,7 @@ pub enum Pass {
     /// A name from the disc or from TheDiscDB (PR-R3): its control characters are taken out, one that holds a path or
     /// an e-mail address is cut, and only its first 200 characters stay.
     Disc,
-    /// Free text of lazymkv, through `lines::sentence` (PR-R6).
+    /// Free text of lazymkv, through `lines::sentence` (PR-R6), and another disc's fingerprint in it as `OtherDisc`.
     Sentence,
     /// A time as whole seconds since the job began (PR-R7), or as milliseconds under a key that ends in `_ms`; never
     /// below 0.
@@ -434,7 +434,7 @@ impl Walk<'_> {
                 self.when(is_line && !is_private_shape(text), text)
             }
             Pass::Disc => Some(Value::from(self.disc_name(text))),
-            Pass::Sentence => Some(Value::from(sentence(text, &self.shared.private, self.cuts))),
+            Pass::Sentence => Some(Value::from(self.sentence(text))),
             Pass::Typed => Some(Value::from(self.shared.typed_name(text))),
             Pass::OtherDisc => Some(Value::from(self.shared.other_disc(text))),
             Pass::Folder(folder) => Some(Value::from(folder)),
@@ -447,6 +447,24 @@ impl Walk<'_> {
             Pass::MadeAgain => text.starts_with(REFRESHED_IDENTITY).then(|| Value::from(REFRESHED_IDENTITY)),
             Pass::Number | Pass::Time | Pass::Blank | Pass::Out | Pass::Unread => self.taken_out(text),
         }
+    }
+
+    /// `Pass::Sentence`. When another disc lies in the drive, the engine's message holds its fingerprint
+    /// (`steps::snapshot_aside`), so each one is written as `Pass::OtherDisc` writes it (PR-R11). A fingerprint has 32
+    /// digits and capitals; the sum of an audio track has small letters.
+    fn sentence(&mut self, text: &str) -> String {
+        let is_end = |c: char| !c.is_ascii_alphanumeric();
+        let mut out = String::with_capacity(text.len());
+        for piece in sentence(text, &self.shared.private, self.cuts).split_inclusive(is_end) {
+            let word = piece.trim_end_matches(is_end);
+            if word.len() == 32 && word.bytes().all(|c| matches!(c, b'0'..=b'9' | b'A'..=b'F')) {
+                out.push_str(&self.shared.other_disc(word));
+                out.push_str(&piece[word.len()..]);
+            } else {
+                out.push_str(piece);
+            }
+        }
+        out
     }
 
     /// `Pass::Disc`. The path and the e-mail address are looked for in what would be written, since a control character
@@ -897,6 +915,15 @@ pub(super) mod tests {
         );
         let discs = made(&[("/*", Pass::OtherDisc)]);
         assert_eq!(clean_once(&discs, json!(["disc-1", OTHER, OWN])), json!(["disc-1", "disc-2", OWN]));
+    }
+
+    #[test]
+    fn another_disc_in_a_sentence_is_a_number_too() {
+        let table = made(&[("/*", Pass::Sentence)]);
+        let sum = "0f343b0931126a20f133d67c2b018a3b";
+        let texts = json!([format!("the disc's fingerprint {OTHER} differs from the job's {OWN}"), OTHER, sum]);
+        let want = json!([format!("the disc's fingerprint disc-1 differs from the job's {OWN}"), "disc-1", sum]);
+        assert_eq!(clean(&table, &texts, &mut shared(), &mut Cuts::default()), want);
     }
 
     #[test]

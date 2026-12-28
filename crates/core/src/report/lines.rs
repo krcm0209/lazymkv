@@ -116,6 +116,11 @@ static DATE: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
+/// A line of mkvmerge's that says how a run went, in both of the ways it writes one (`--gui-mode` or not).
+static MKVMERGE: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r"(?x)^(?: (?:\#GUI\#(?:error|warning)|Error:|Warning:)\ .* | (?:\#GUI\#progress|Progress:)\ [0-9]+% )$")
+});
+
 /// A number of a packet, as ffprobe writes it.
 static PACKET_NUMBER: LazyLock<Regex> = LazyLock::new(|| pattern(r"^-?[0-9]{1,15}(?:\.[0-9]{1,15})?$"));
 /// One line of `lookup-status.txt`: the lookup and how it ended, an HTTP status or `unparsed`.
@@ -200,21 +205,24 @@ fn drive(rest: &str) -> Option<String> {
 }
 
 /// The rest of a message's line, written anew from its fixed text (PR-R5), or None when its first three fields are not
-/// numbers. A format that holds a path or an address is cut whole.
+/// numbers. A format that holds a path or an address is cut whole. When `split_fields` took the backslashes out of a
+/// path, the parameters are cut too: `C:\Users` reads as `C:Users` there, which looks like a phrase. None also when
+/// no quote ends the line: MakeMKV writes nothing after the last text.
 fn message(rest: &str, cuts: &mut Cuts) -> Option<String> {
     let fields = split_fields(rest);
     let [code, flags, count, _, after @ ..] = fields.as_slice() else {
         return None;
     };
-    if ![code, flags, count].iter().all(|field| NUMBER.is_match(field)) {
+    if ![code, flags, count].iter().all(|field| NUMBER.is_match(field)) || !rest.ends_with('"') {
         return None;
     }
     let number: u32 = code.parse().ok()?;
     let head = format!("{code},{flags},{count}");
+    let raw = fields[3..].iter().fold(head.clone(), |line, field| line + "," + &quoted(field));
+    let hides_path = hides_path(rest, &raw, true);
     let (format, params) = match after.split_first() {
         Some((format, params)) => {
-            let raw = fields[3..].iter().fold(head.clone(), |line, field| line + "," + &quoted(field));
-            if is_fixed_text(format) && !hides_path(rest, &raw, true) {
+            if is_fixed_text(format) && !hides_path {
                 (format.as_str(), params)
             } else {
                 cuts.paths += 1;
@@ -228,7 +236,7 @@ fn message(rest: &str, cuts: &mut Cuts) -> Option<String> {
     };
     let mut kept = Vec::with_capacity(params.len());
     for (i, param) in params.iter().enumerate() {
-        if passes(number, i + 1, param) {
+        if !hides_path && passes(number, i + 1, param) {
             kept.push(param.as_str());
         } else {
             cuts.unknown += 1;
@@ -677,11 +685,14 @@ pub fn bdmt(text: &str) -> Option<String> {
     Some(format!("<disclib xmlns:di=\"urn:BDA:bdmv;discinfo\"><di:name>{escaped}</di:name></disclib>\n"))
 }
 
-/// The last 20 lines of a tool's output, through `sentence` (PR-R6).
+/// Of the last 20 lines of mkvmerge's output its errors, warnings and progress, through `sentence` (PR-R6). mkvmerge
+/// works on the subtitles too, so a line of any other shape could hold one of theirs (PR-R8): it counts as unknown.
 pub fn last_lines(text: &str, private: &[String], cuts: &mut Cuts) -> String {
     let lines = universal_lines(text);
-    let last: String = lines[lines.len().saturating_sub(LAST_LINES)..].iter().flat_map(|line| [*line, "\n"]).collect();
-    sentence(&last, private, cuts)
+    let last = &lines[lines.len().saturating_sub(LAST_LINES)..];
+    let (known, other): (Vec<&str>, Vec<&str>) = last.iter().partition(|line| MKVMERGE.is_match(line));
+    cuts.unknown += other.iter().filter(|line| !line.is_empty()).count() as u32;
+    sentence(&known.into_iter().flat_map(|line| [line, "\n"]).collect::<String>(), private, cuts)
 }
 
 /// The packets of `sub-<n>.packets.json` as numbers, one packet a line: its time, its length and its size, with one
@@ -1482,12 +1493,48 @@ mod tests {
 
     #[test]
     fn the_last_lines_are_at_most_twenty() {
-        let text: String = (1..=30).map(|n| format!("line {n} of C:\\Zq\\x\r\n")).collect();
+        let text: String = (1..=30).map(|n| format!("Error: line {n} of C:\\Zq\\x\r\n")).collect();
         let mut cuts = Cuts::default();
         let clean = last_lines(&text, &[], &mut cuts);
-        assert_eq!(clean, (11..=30).map(|n| format!("line {n} of [cut]\n")).collect::<String>());
+        assert_eq!(clean, (11..=30).map(|n| format!("Error: line {n} of [cut]\n")).collect::<String>());
         assert_eq!(cuts.paths, 20);
-        assert_eq!(last_lines("Zqup failed", &["Zqup".to_string()], &mut cuts), "[cut] failed\n");
+        assert_eq!(last_lines("Error: Zqup failed", &["Zqup".to_string()], &mut cuts), "Error: [cut] failed\n");
         assert_eq!(last_lines("", &[], &mut cuts), "");
+    }
+
+    /// PR-R8: mkvmerge works on the subtitles too, and nothing gives a line of theirs away but that it has no shape of
+    /// mkvmerge's own.
+    #[test]
+    fn a_line_that_is_no_message_of_mkvmerge_stays_out() {
+        let text = "#GUI#progress 45%\nZqline I never said that\n#GUI#progress 46% Zqline\n\n#GUI#error It failed.\n\
+                    #GUI#warning One track is empty.\nError: It failed.\nWarning: Late.\nProgress: 7%\nProgress: Zq\n";
+        let mut cuts = Cuts::default();
+        let clean = last_lines(text, &[], &mut cuts);
+        let kept = "#GUI#progress 45%\n#GUI#error It failed.\n#GUI#warning One track is empty.\nError: It failed.\n\
+                    Warning: Late.\nProgress: 7%\n";
+        assert_eq!((clean.as_str(), cuts.unknown), (kept, 3));
+    }
+
+    /// MakeMKV ends each message with a quote. What stands after it is none of its text.
+    #[test]
+    fn a_message_with_more_text_after_its_end_stays_out() {
+        let mut cuts = Cuts::default();
+        for line in [
+            r#"MSG:1005,0,1,"MakeMKV v2.0.0 started","%1 started","MakeMKV v2.0.0" Zqline I never said that"#,
+            r#"MSG:5011,0,0,"Operation successfully completed","Operation successfully completed" Zqline"#,
+        ] {
+            assert_eq!(makemkv(line, &mut cuts), "", "{line}");
+        }
+        assert_eq!(cuts, Cuts { unknown: 2, ..Cuts::default() });
+    }
+
+    /// A path whose backslashes are not doubled loses them when the line is read. It must not come through as a phrase.
+    #[test]
+    fn a_path_that_lost_its_backslashes_is_no_phrase() {
+        for code in [2003, 4007] {
+            let line = format!(r#"MSG:{code},0,1,"Error 'C:\Zq\x'","Error '%1'","C:\Zq\x""#);
+            let clean = makemkv(&line, &mut Cuts::default());
+            assert_eq!(clean, format!("MSG:{code},0,1,\"[cut]\",\"[cut]\",\"[cut]\"\n"), "{line}");
+        }
     }
 }
