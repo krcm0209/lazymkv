@@ -10,24 +10,40 @@ use crate::settings::Settings;
 /// Every key of the `keep` group, in the order of the design's part 6.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
+    /// Everything on the disc, or what the other keys choose.
     Scope,
     SoundLanguages,
+    /// Every track of a language, or one.
     SoundTracks,
     Commentaries,
+    /// Sound with a voice that describes the picture.
     SoundForBlind,
+    /// Sound with only the music, or only the music and the effects.
     MusicOnly,
+    /// The sound of the small second picture.
     PictureInPicture,
+    /// The copy MakeMKV takes out of a better sound track.
     SimplerCopy,
+    /// The second of two sound tracks with the same packets.
     SameTrackTwice,
+    /// The language whose sound plays first.
     FirstLanguage,
+    /// Which track of a language plays first.
     FirstTrack,
+    /// The subtitles that show by themselves when the film plays in another language.
     FirstSubtitles,
     SubtitleLanguages,
+    /// Subtitles for the deaf, ordinary ones, or both.
     SubtitlesForDeaf,
+    /// Subtitles for the parts in another language.
     ForeignParts,
+    /// Subtitles that are no dialogue, such as a written commentary.
     SpecialSubtitles,
+    /// More subtitles of the same dialogue, and short ones that fit no other kind.
     FurtherSubtitles,
+    /// The versions of a film.
     Cuts,
+    /// The titles of a disc that are not the film.
     Extras,
     Picture3d,
 }
@@ -111,14 +127,18 @@ pub enum KeepOrLeave {
 /// `sound_tracks`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SoundTracks {
+    /// Every track of a language.
     Every,
+    /// One track for each language, the one that would play first.
     First,
 }
 
 /// `first_track`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FirstTrack {
+    /// The one with more channels.
     Speakers,
+    /// The one stored more exactly, a lossless one before a lossy one.
     Quality,
 }
 
@@ -132,16 +152,22 @@ pub enum FirstSubtitles {
 /// `subtitles_for_deaf`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeafSubtitles {
+    /// The ordinary ones and the ones for the deaf.
     Both,
+    /// Only the ordinary ones, where a language has both.
     Ordinary,
+    /// Only the ones for the deaf, where a language has both.
     ForDeaf,
 }
 
 /// `cuts`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cuts {
+    /// Every version of the film, each as a file of its own.
     Every,
+    /// Only the longest version.
     Longest,
+    /// Only the version shown in cinemas.
     Cinema,
 }
 
@@ -149,25 +175,40 @@ pub enum Cuts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Answers {
     pub sound_languages: SoundLanguages,
+    /// Every track of a kept language, or one for each.
     pub sound_tracks: SoundTracks,
     pub commentaries: KeepOrLeave,
+    /// Sound with a voice that describes the picture.
     pub sound_for_blind: KeepOrLeave,
+    /// Sound with only the music, or only the music and the effects.
     pub music_only: KeepOrLeave,
+    /// The sound of the small second picture.
     pub picture_in_picture: KeepOrLeave,
+    /// The copy MakeMKV takes out of a better sound track.
     pub simpler_copy: KeepOrLeave,
+    /// The second of two sound tracks with the same packets.
     pub same_track_twice: KeepOrLeave,
+    /// The language whose sound plays first, if it is kept.
     pub first_language: Language,
+    /// Which track of a language plays first.
     pub first_track: FirstTrack,
+    /// The subtitles that show by themselves when the film plays in another language.
     pub first_subtitles: FirstSubtitles,
     pub subtitle_languages: SubtitleLanguages,
+    /// Which ones stay where a language has ordinary subtitles and ones for the deaf.
     pub subtitles_for_deaf: DeafSubtitles,
+    /// Subtitles for the parts in another language.
     pub foreign_parts: KeepOrLeave,
+    /// Subtitles that are no dialogue, such as a written commentary.
     pub special_subtitles: KeepOrLeave,
+    /// More subtitles of the same dialogue, and short ones that fit no other kind.
     pub further_subtitles: KeepOrLeave,
+    /// The versions of a film.
     pub cuts: Cuts,
+    /// The titles of a disc that are not the film.
     pub extras: KeepOrLeave,
     pub picture_3d: KeepOrLeave,
-    /// Only `before_choices` sets it (KP1-R3).
+    /// Whether these are the fixed rules from before the choices. Only `before_choices` sets it (KP1-R3).
     pub before_choices: bool,
 }
 

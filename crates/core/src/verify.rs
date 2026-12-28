@@ -1786,6 +1786,9 @@ mod tests {
         let mut tracks = spanish_tracks();
         tracks[1]["properties"]["default_track"] = json!(false);
         tracks[1]["properties"]["flag_original"] = json!(false);
+        // Two flags of MakeMKV's own that the remux should have taken away.
+        tracks[1]["properties"]["flag_commentary"] = json!(true);
+        tracks[1]["properties"]["flag_visual_impaired"] = json!(true);
         tracks[3]["properties"]["forced_track"] = json!(true);
         tracks[4]["properties"]["flag_hearing_impaired"] = json!(false);
         let mut layout = spanish_layout();
@@ -1800,6 +1803,8 @@ mod tests {
             [
                 "track 1: default expected true, file false",
                 "track 1: original expected true, file false",
+                "track 1: commentary expected false, file true",
+                "track 1: visual_impaired expected false, file true",
                 "track 2: commentary expected true, file false",
                 "track 2: visual_impaired expected true, file false",
                 "track 3: forced expected false, file true",

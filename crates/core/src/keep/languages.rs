@@ -18,17 +18,23 @@ pub struct Languages {
 enum Kept {
     /// The languages of a list, the first one first.
     Listed(Vec<Group>),
-    /// Every language. `first` is None while the first language is the film's own and nobody knows it.
-    Every { first: Option<Group>, own: Option<Group> },
+    /// Every language. `leading` are the first language and then the film's own, one entry when they are the same,
+    /// without one that nobody knows.
+    Every { leading: Vec<Group> },
 }
 
 impl Languages {
-    /// The sound languages of one work. A first language that a list does not hold changes nothing.
+    /// The sound languages of one work. A first language that a list does not hold changes nothing. With every
+    /// language kept the film's own comes second, so that no dub plays before the film's own sound only because of its
+    /// place on the disc (KP1-E21).
     pub fn of_sound(answers: &Answers, work: &Wanted) -> Languages {
         let own: Option<Group> = own_language(work).map(|codes| codes.iter().map(|code| canonical(code)).collect());
         let first = group_of_language(&answers.first_language, own.as_ref());
         let kept = match &answers.sound_languages {
-            SoundLanguages::Every => Kept::Every { first, own },
+            SoundLanguages::Every => {
+                let own = own.filter(|own| Some(own) != first.as_ref());
+                Kept::Every { leading: first.into_iter().chain(own).collect() }
+            }
             SoundLanguages::List(list) => {
                 let mut groups: Vec<Group> = Vec::new();
                 for group in list.iter().filter_map(|language| group_of_language(language, own.as_ref())) {
@@ -55,9 +61,10 @@ impl Languages {
         }
     }
 
-    /// `code`'s place among the languages, 0 for the first; `disc` lists the codes of the disc's tracks in disc
-    /// order, which orders the languages when every one is kept. None for a language that is not kept. When every
-    /// language is kept, one that `disc` does not list stands after those it does.
+    /// `code`'s place among the languages, 0 for the first; None for a language that is not kept. A list orders its
+    /// languages itself. When every language is kept, the first language and the film's own have the first places, also
+    /// where the disc has neither; the others follow in the order of `disc`, the codes of the disc's tracks in disc
+    /// order, and one that `disc` does not list stands after those it does.
     pub fn place(&self, code: &str, disc: &[&str]) -> Option<usize> {
         if !self.contains(code) {
             return None;
@@ -65,26 +72,28 @@ impl Languages {
         let wanted = canonical(code);
         match &self.kept {
             Kept::Listed(groups) => groups.iter().position(|group| group.contains(&wanted)),
-            Kept::Every { first, own } => {
-                let is_first = |code: &String| first.as_ref().is_some_and(|group| group.contains(code));
-                if is_first(&wanted) {
-                    return Some(0);
+            Kept::Every { leading } => {
+                let led = |code: &String| leading.iter().position(|group| group.contains(code));
+                if let Some(place) = led(&wanted) {
+                    return Some(place);
                 }
-                let mut others: Vec<Group> = Vec::new();
+                // The film's own language, the only one of several codes, leads whenever it is known.
+                let mut others: Vec<String> = Vec::new();
                 for listed in disc.iter().filter(|code| !is_no_language(Some(code))) {
                     let listed = canonical(listed);
-                    if !is_first(&listed) && !others.iter().any(|group| group.contains(&listed)) {
-                        others.push(group_of(listed, own.as_ref()));
+                    if led(&listed).is_none() && !others.contains(&listed) {
+                        others.push(listed);
                     }
                 }
-                let among = others.iter().position(|group| group.contains(&wanted)).unwrap_or(others.len());
-                Some(usize::from(first.is_some()) + among)
+                let among = others.iter().position(|other| *other == wanted).unwrap_or(others.len());
+                Some(leading.len() + among)
             }
         }
     }
 }
 
-/// The codes of the film's own language: `Wanted.original`; `["eng"]` for an English work; None while unknown.
+/// The codes of the film's own language, spelled as `Wanted.original` has them and not as `canonical` gives them;
+/// `["eng"]` for an English work; None while unknown.
 pub fn own_language(work: &Wanted) -> Option<Vec<String>> {
     if !work.original.is_empty() {
         return Some(work.original.clone());
@@ -229,7 +238,29 @@ mod tests {
         let every = sound(SoundLanguages::Every, code("deu"), Some("es"));
         let disc = ["eng", "spa"];
         let places = ["deu", "eng", "spa", "fra"].map(|three| every.place(three, &disc));
-        assert_eq!(places, [Some(0), Some(1), Some(2), Some(3)]);
+        assert_eq!(places, [Some(0), Some(2), Some(1), Some(3)]);
+    }
+
+    #[test]
+    fn the_film_s_own_language_comes_before_the_disc_s_order() {
+        let codes = ["deu", "eng", "jpn", "fra"];
+        let disc = ["eng", "jpn", "fra"];
+        let places = |kept: Languages| codes.map(|three| kept.place(three, &disc).unwrap());
+        let every = |first, film| places(sound(SoundLanguages::Every, first, film));
+        assert_eq!(every(code("deu"), Some("ja")), [0, 2, 1, 3]);
+        assert_eq!(every(code("eng"), Some("ja")), [3, 0, 1, 2]);
+        // As the disc lists them where the first language is the film's own, or nobody knows the film's own.
+        for first in [Language::Own, code("jpn")] {
+            assert_eq!(every(first, Some("ja")), [3, 1, 0, 2]);
+        }
+        assert_eq!(every(code("deu"), None), [0, 1, 2, 3]);
+        // A list keeps its own order.
+        let listed = SoundLanguages::List(vec![code("eng"), code("deu"), code("fra"), Language::Own]);
+        assert_eq!(places(sound(listed, code("deu"), Some("ja"))), [0, 1, 3, 2]);
+        // Every code of the film's own language is that language.
+        let chinese = sound(SoundLanguages::Every, code("eng"), Some("cn"));
+        let disc = ["fra", "eng", "yue", "chi"];
+        assert_eq!(["eng", "yue", "chi", "fra"].map(|three| chinese.place(three, &disc)), [0, 1, 1, 2].map(Some));
     }
 
     #[test]

@@ -172,7 +172,8 @@ impl AudioDrop {
 /// What became of a menu confirmation in `decide_audio` (menu maps design 5.4a, MR-1, MR-3, MR-4, MR-11; MA-1 to MA-3
 /// of the menu-alone plan; engine menu maps design part 13, EO-3, EO-5, EO-11). `Reference`, `NotKept` and `Overridden`
 /// are checked in this order (`menu_outcome`), the first that holds being the outcome, but a reference the user said
-/// "keep" to is `Overridden`; a confirmation none of them holds for is a candidate, whatever the content rule's verdict
+/// "keep" to is `Overridden`, and a track that only has the reference's packets is `Reference` only when the user gave
+/// it no word (KP1-E18); a confirmation none of them holds for is a candidate, whatever the content rule's verdict
 /// (MA-1). The candidates of a title are refused together, the first that holds: every one is `ReferenceDisputed` when
 /// a confirmation of the title is `Reference` (EO-11); `NoReference` when the title has no programme reference and
 /// Play's stream is not known, not kept or itself a candidate (EO-3, Ruling FR-1); `WouldLeaveNone` when dropping one
@@ -188,16 +189,17 @@ pub enum MenuOutcome {
     /// The stream is kept and has the kind the menu names, since the answer keeps that kind (the what-to-keep design,
     /// part 5.1); never in the rules from before the choices, which leave out both kinds.
     Marked,
-    /// The stream is not among the kept tracks: step 1 dropped it, the title has no such audio stream, or it is a
-    /// simpler copy whose track did not stay.
+    /// The stream is not among the kept tracks: step 1 dropped it, by the user's word too, the title has no such audio
+    /// stream, or it is a simpler copy whose track did not stay.
     NotKept,
     /// A remembered or owner's Keep override wins over the menu (MR-3), and so does the word "commentary" on a track
     /// that is kept as one (KP1-R4).
     Overridden,
     /// The stream is the decision's programme reference, which the menu never drops or marks, also where it is left out
-    /// for its language; or, for chosen answers, it has the same packets as the reference (KP1-E16). The note
-    /// `menu_reference_conflict` says so, and the job is held with audio_reference_unclear (EO-5) where the reference
-    /// can change what is kept (KP1-R10) or a kind the menu names is left out (KP1-E17).
+    /// for its language; or, for chosen answers, it has the same packets as the reference (KP1-E16) and the user gave
+    /// it no word (KP1-E18). The note `menu_reference_conflict` says so, and the job is held with
+    /// audio_reference_unclear (EO-5) where the reference can change what is kept (KP1-R10) or a kind the menu names is
+    /// left out (KP1-E17).
     Reference,
     /// The menu also confirms the title's programme reference as a commentary or an audio description, so no
     /// candidate of the title is dropped or marked (EO-11).
@@ -619,13 +621,15 @@ fn menu_kind(role: AudioRole) -> Option<SoundKind> {
 
 /// Spec 8.6 steps 1 to 6 and "Content" (RP7), in order: drop, each while its answer says so (derived 2048; flags 1, 2,
 /// 4; secondary 512; duplicates by equal MD5, one copy kept: `Duplicate { of }` names the first earlier stream with
-/// that MD5 that was kept, for the film's own sound only one that is the film's own sound too (KP1-E10); described
-/// Commentary, AudioDescription, IsolatedScore or MusicAndEffects through `descriptions` when the alignment is unique;
+/// that MD5 that was kept, for the film's own sound only one that is the film's own sound too (KP1-E10), and for chosen
+/// answers the `reference` is never one and is the one named before others (KP1-E22); described Commentary,
+/// AudioDescription, IsolatedScore or MusicAndEffects through `descriptions` when the alignment is unique;
 /// a language `keep::Languages` does not hold; a remembered or review Drop; the word Commentary, `settle`); keep the
 /// rest and any no-language stream. What is kept although it is marked (`kinds_of`) waits for the end (`add_special`);
 /// steps 2 to 6 and "Content" see the film's own sound alone: rank with `rank_key`; guards G1 and G2; order by language
-/// (`Languages::place`: the answer `first_language`, then the order of the answer `sound_languages`; no language last),
-/// default on the very first track, original flag on the original-language tracks (the English ones for an English
+/// (`Languages::place`: the answer `first_language`, then the order of the answer `sound_languages`, or the film's own
+/// language and then the disc's order where every language is kept (KP1-E21); no language last), default on the very
+/// first track, original flag on the original-language tracks (the English ones for an English
 /// work); notes possible_commentary, lossless_original_available, no_english_audio, lossy_before_lossless (D9); reviews
 /// original_language_missing, no_wanted_audio; verdicts apply only when `facts.verdict_reference` and the decision's
 /// `reference` are both Some (a title without a kept track in the film's own or a chosen language has nothing to judge,
@@ -663,11 +667,11 @@ fn menu_kind(role: AudioRole) -> Option<SoundKind> {
 /// without the menu, `menu` empty.
 ///
 /// For chosen answers three things differ from the rules from before the choices (KP1-R3). The reference comes from the
-/// title (`reference`), not from the arrangement. After the menu, one track of each language is picked
-/// (`first_tracks`): `sound_tracks: first` leaves out the others (`not_first`), and the tracks that stay are arranged
-/// once more with the picked ones in front of their languages (KP1-E11). What is noted and asked follows the answers
-/// (the what-to-keep design, part 9.3): `reference_in_doubt` before the menu, `noted_and_asked` on the last
-/// arrangement.
+/// title (`reference`), not from the arrangement, and step 1 knows it already (KP1-E22). After the menu, one track of
+/// each language is picked (`first_tracks`): `sound_tracks: first` leaves out the others (`not_first`), and the tracks
+/// that stay are arranged once more with the picked ones in front of their languages (KP1-E11) and no suspected or only
+/// added one in front of the file while there is another (KP1-E20). What is noted and asked follows the answers (the
+/// what-to-keep design, part 9.3): `reference_in_doubt` before the menu, `noted_and_asked` on the last arrangement.
 ///
 /// Last come the kept tracks that are not the film's own sound (the what-to-keep design, part 9.4): `add_special`
 /// names them and places them after the others, and a simpler copy whose track did not stay is `Derived` (KP1-R5).
@@ -677,10 +681,12 @@ pub fn decide_audio(title: &Title, work: &Wanted, facts: &AudioFacts<'_>, answer
     let languages = TitleLanguages::of(&audio, work, answers);
     let (description_alignment, described) = descriptions(title, facts.discdb);
     let overrides = overrides_of(title, facts);
-    let mut sound = step_one(title, facts, answers, &languages, &described, &overrides);
+    // For chosen answers the track that others are measured against is known before step 1 (KP1-E22).
+    let main = if answers.before_choices { None } else { reference(title, work, facts, answers) };
+    let mut sound = step_one(title, facts, answers, &languages, &described, &overrides, main);
     // One arrangement with its reference: for chosen answers the title's, `without` the streams the menu names.
     let arranged_without = |streams: &[&Stream], without: &[u32]| {
-        let mut arranged = arrange(streams, work, facts, answers, &languages, &overrides, &BTreeSet::new());
+        let mut arranged = arrange(streams, work, facts, answers, &languages, &overrides, None);
         if !answers.before_choices {
             arranged.reference = reference_without(title, work, facts, answers, without);
         }
@@ -702,7 +708,8 @@ pub fn decide_audio(title: &Title, work: &Wanted, facts: &AudioFacts<'_>, answer
     let (mut notes, mut reviews) = if answers.before_choices {
         noted_before_choices(&arranged, work, facts, &languages)
     } else {
-        // One track in front of each language, picked among what the menu left (KP1-E11), or that one alone.
+        // One track in front of each language, picked among what the menu left (KP1-E11), or that one alone; and a
+        // clear one in front of them all (KP1-E20).
         let against = Against { verdicts: counted_verdicts(facts, &arranged), added };
         let picked = first_tracks(&arranged, &against, &languages);
         if answers.sound_tracks == SoundTracks::First {
@@ -710,7 +717,8 @@ pub fn decide_audio(title: &Title, work: &Wanted, facts: &AudioFacts<'_>, answer
             kept_streams.retain(|stream| !others.contains(&stream.number));
             dropped.extend(others.into_iter().map(|stream| (stream, AudioDrop::NotFirst)));
         }
-        arranged.kept = arrange(&kept_streams, work, facts, answers, &languages, &overrides, &picked).kept;
+        let front = Some((&picked, &against));
+        arranged.kept = arrange(&kept_streams, work, facts, answers, &languages, &overrides, front).kept;
         noted_and_asked(&arranged.kept, &against, work, answers, &languages, &overrides, foreign)
     };
     if doubted {
@@ -756,7 +764,9 @@ struct StepOne<'a> {
 }
 
 /// Spec 8.6 step 1 over the title's audio streams, with the user's words (`rule_drop`, `settle`) and what each kept
-/// stream is (`kinds_of`).
+/// stream is (`kinds_of`). `main` is the track that others are measured against (`reference`), None in the rules from
+/// before the choices: it is never left out as the second copy of an earlier track, so that `sound_tracks: first`
+/// cannot take both of them, and a later track with its packets is a copy of it (KP1-E22).
 fn step_one<'a>(
     title: &'a Title,
     facts: &AudioFacts<'_>,
@@ -764,6 +774,7 @@ fn step_one<'a>(
     languages: &TitleLanguages<'_>,
     described: &BTreeMap<u32, Vec<DescriptionKind>>,
     overrides: &BTreeMap<u32, (AudioOverride, Source)>,
+    main: Option<u32>,
 ) -> StepOne<'a> {
     let mut dropped = Vec::new();
     let mut kept_streams: Vec<&Stream> = Vec::new();
@@ -777,10 +788,12 @@ fn step_one<'a>(
         let action = overrides.get(&stream.number);
         let kinds = kinds_of(stream, described, action);
         let md5 = facts.md5.get(&stream.number);
-        // The film's own sound is no second copy of a kept commentary or the like (KP1-E10).
-        let twin = md5
-            .and_then(|md5| packets.iter().find(|(_, seen, own)| seen == md5 && (*own || !kinds.is_empty())))
-            .map(|(of, ..)| *of);
+        // The film's own sound is no second copy of a kept commentary or the like (KP1-E10). Of the earlier streams
+        // the first one counts, but `main` before the others.
+        let twin = md5.filter(|_| main != Some(stream.number)).and_then(|md5| {
+            let same = packets.iter().filter(|(_, seen, own)| seen == md5 && (*own || !kinds.is_empty()));
+            same.map(|(of, ..)| *of).min_by_key(|of| Some(*of) != main)
+        });
         let rule = rule_drop(title, stream, twin, action, languages, described, answers);
         if user_kept(overrides, stream.number) && (rule.is_some() || is_marked(stream, described)) {
             added.insert(stream.number);
@@ -803,8 +816,9 @@ fn step_one<'a>(
     StepOne { dropped, kept_streams, special, added, foreign }
 }
 
-/// The sound languages kept for one title, with the language codes of all its audio streams in scan order: that order
-/// is the languages' own when every language is kept, and a stream that is dropped does not change it.
+/// The sound languages kept for one title, with the language codes of all its audio streams in scan order, which
+/// orders the languages behind the leading ones when every language is kept (`Languages::place`); a stream that is
+/// dropped does not change it.
 struct TitleLanguages<'a> {
     kept: Languages,
     disc: Vec<&'a str>,
@@ -824,6 +838,13 @@ impl<'a> TitleLanguages<'a> {
     fn place(&self, track: &AudioTrack) -> Option<usize> {
         self.kept.place(track.language.as_deref()?, &self.disc)
     }
+
+    /// The sort key that orders tracks by their languages, those without a kept one last: the flag stands before the
+    /// place, since None would sort before every place.
+    fn order(&self, track: &AudioTrack) -> (bool, Option<usize>) {
+        let place = self.place(track);
+        (place.is_none(), place)
+    }
 }
 
 /// One arrangement of the film's own sound among the streams step 1 kept: the kept tracks in final order with their
@@ -839,11 +860,13 @@ struct Arrangement {
     reference: Option<u32>,
 }
 
-/// Steps 2 to 5 over `streams`: rank, guards, order, reference, flags, the overrides' order and default. The `picked`
-/// ones (`first_tracks`) stand in front of their languages, before the user's own places are given; the others keep the
-/// rule's order (KP1-E11). `decide_audio` calls it for step 1's kept streams that are the film's own sound, again
-/// without the menu's candidates (design 5.4a) and, for chosen answers, a last time with the picked tracks over the
-/// ones that stay, so all of them come from the same steps.
+/// Steps 2 to 5 over `streams`: rank, guards, order, reference, flags, the overrides' order and default. `front` moves
+/// tracks forward before the user's own places are given, and the others keep the rule's order: the picked ones
+/// (`first_tracks`) stand in front of their languages (KP1-E11); then, when the very first track is held back
+/// (`Against::holds_back`), the first one that is not goes before them all (KP1-E20), and without such a track nothing
+/// moves. `decide_audio` calls it for step 1's kept streams that are the film's own sound, again without the menu's
+/// candidates (design 5.4a) and, for chosen answers, a last time with `front` over the ones that stay, so all of them
+/// come from the same steps.
 fn arrange(
     streams: &[&Stream],
     work: &Wanted,
@@ -851,17 +874,19 @@ fn arrange(
     answers: &Answers,
     languages: &TitleLanguages<'_>,
     overrides: &BTreeMap<u32, (AudioOverride, Source)>,
-    picked: &BTreeSet<u32>,
+    front: Option<(&BTreeSet<u32>, &Against)>,
 ) -> Arrangement {
     let tracks: Vec<AudioTrack> = streams.iter().map(|stream| track_of(stream, work, facts, languages)).collect();
     let mut ordered = rank_and_order(tracks, languages, answers.first_track);
     let ranked = ordered.iter().map(|track| track.stream).collect();
     let reference = reference_of(&ordered, work, languages);
-    // A stable sort by the order of the languages, which the tracks stand in already, moves the picked ones alone.
-    ordered.sort_by_key(|track| {
-        let place = languages.place(track);
-        (place.is_none(), place, !picked.contains(&track.stream))
-    });
+    if let Some((picked, against)) = front {
+        // A stable sort by the order of the languages, which the tracks stand in already, moves the picked ones alone.
+        ordered.sort_by_key(|track| (languages.order(track), !picked.contains(&track.stream)));
+        if let Some(clear) = ordered.iter().position(|track| !against.holds_back(track.stream)) {
+            ordered[..=clear].rotate_right(1);
+        }
+    }
     let mut kept = finish(keep_orders(ordered, overrides), work);
     override_defaults(&mut kept, overrides);
     Arrangement { kept, ranked, reference }
@@ -912,7 +937,7 @@ fn counted_verdicts(facts: &AudioFacts<'_>, arranged: &Arrangement) -> BTreeMap<
     judged.filter_map(|track| Some((track.stream, *facts.verdicts.get(&track.stream)?))).collect()
 }
 
-/// What speaks against tracks as the ones to stand first, for chosen answers (KP1-E11).
+/// What speaks against tracks as the ones to stand first, for chosen answers (KP1-E11, KP1-E20).
 struct Against {
     /// The verdicts that count (`counted_verdicts`), on a track the user kept too.
     verdicts: BTreeMap<u32, Verdict>,
@@ -929,6 +954,13 @@ impl Against {
     /// Whether the stream is an added one or a verdict casts a doubt on it.
     fn any(&self, stream: u32) -> bool {
         self.added.contains(&stream) || self.doubt(stream).is_some()
+    }
+
+    /// Whether the stream does not play first in the file while another can (KP1-E20): it is an added one, or a verdict
+    /// suspects it. One that is only noted may, since a note is no reason to go against the first language the user
+    /// chose.
+    fn holds_back(&self, stream: u32) -> bool {
+        self.added.contains(&stream) || matches!(self.doubt(stream), Some((Doubt::Suspected, _)))
     }
 }
 
@@ -1193,8 +1225,9 @@ fn drop_or_mark(sound: &mut StepOne<'_>, menu: &[MenuApplied]) {
 /// a candidate, which `apply_menu` keeps or turns into `ReferenceDisputed` (EO-11), `NoReference` (EO-3),
 /// `WouldLeaveNone` (MA-2, which only chosen answers can reach) or `ReferenceWouldChange` (MR-4). For chosen answers a
 /// stream with the reference's packets (equal `facts.md5`) counts as the reference, whatever became of either: what the
-/// menu says of the one it says of the other (KP1-E16). A reference without a checksum has no such stream. A programme
-/// confirmation is not listed.
+/// menu says of the one it says of the other (KP1-E16). But not a stream that the user gave a word: that settles what
+/// the menu says of it (KP1-E18). A reference without a checksum has no such stream. A programme confirmation is not
+/// listed.
 fn menu_outcomes(
     facts: &AudioFacts<'_>,
     first: &Arrangement,
@@ -1210,8 +1243,9 @@ fn menu_outcomes(
         };
         let kept = first.kept.iter().any(|track| track.stream == stream)
             || special.iter().any(|(other, _)| other.number == stream);
-        let is_reference =
-            first.reference == Some(stream) || packets.is_some_and(|packets| facts.md5.get(&stream) == Some(packets));
+        let is_twin = !overrides.contains_key(&stream)
+            && packets.is_some_and(|packets| facts.md5.get(&stream) == Some(packets));
+        let is_reference = first.reference == Some(stream) || is_twin;
         menu.push(MenuApplied {
             stream,
             role: confirmation.role,
@@ -1313,7 +1347,9 @@ fn labels_text(labels: &[String]) -> String {
 /// The outcome of one confirmation that `stream` is of this `kind`: the first of `Reference`, `NotKept` and
 /// `Overridden` that holds, else a candidate's, `Marked` when the answer keeps the kind and `Dropped` when it does not.
 /// The reference comes first because for chosen answers it can be a track that is left out; one the user said "keep" to
-/// is `Overridden`. The content rule's verdicts are not read (MA-1).
+/// is `Overridden`. `is_reference` holds for a track with the reference's packets only without any word of the user
+/// (KP1-E18), so such a word ends in `Overridden` on a kept track and in `NotKept` on one that is left out. The content
+/// rule's verdicts are not read (MA-1).
 fn menu_outcome(
     stream: u32,
     kind: SoundKind,
@@ -1433,7 +1469,9 @@ fn copied_from(title: &Title, stream: &Stream) -> Option<u32> {
 
 /// The kept tracks that are not the film's own sound, `special` with what each is in scan order, added to `kept`: after
 /// all others, in the order of the languages and then of the disc, and each simpler copy right after its track (the
-/// what-to-keep design, part 9.4). They get no default and no original flag (KP1-R6). Gives the copies whose track is
+/// what-to-keep design, part 9.4). A copy says what its track is, whoever named that one: it has the first of its own
+/// kinds and its track's in the order of `SoundKind::ALL` (KP1-E23, KP1-R7), so only an unmarked copy of the film's own
+/// sound has the kind `SimplerCopy`. They get no default and no original flag (KP1-R6). Gives the copies whose track is
 /// not kept, which are left out (KP1-R5).
 fn add_special(
     title: &Title,
@@ -1443,10 +1481,10 @@ fn add_special(
     languages: &TitleLanguages<'_>,
     kept: &mut Vec<AudioTrack>,
 ) -> Vec<u32> {
-    let special_track = |stream: &Stream, kinds: &[SoundKind]| {
+    let special_track = |stream: &Stream, kind: Option<SoundKind>| {
         let mut track = track_of(stream, work, facts, languages);
         name_track(&mut track);
-        track.kind = kinds.first().copied();
+        track.kind = kind;
         // A simpler copy is called by its format alone, as before the choices.
         if let Some(kind) = track.kind.filter(|kind| *kind != SoundKind::SimplerCopy) {
             track.name = format!("{} ({})", kind.name(), track.name);
@@ -1455,19 +1493,21 @@ fn add_special(
     };
     let (copies, others): (Vec<_>, Vec<_>) =
         special.iter().partition(|(_, kinds)| kinds.contains(&SoundKind::SimplerCopy));
-    let mut others: Vec<AudioTrack> = others.into_iter().map(|(stream, kinds)| special_track(stream, kinds)).collect();
-    // A stable sort keeps the disc's order in each language. The flag stands before the place, as in `rank_and_order`.
-    others.sort_by_key(|track| {
-        let place = languages.place(track);
-        (place.is_none(), place)
-    });
+    let mut others: Vec<AudioTrack> =
+        others.into_iter().map(|(stream, kinds)| special_track(stream, kinds.first().copied())).collect();
+    // A stable sort keeps the disc's order in each language.
+    others.sort_by_key(|track| languages.order(track));
     kept.extend(others);
     let mut left_behind = Vec::new();
     // From the last copy to the first, so that two copies of one track stand behind it in the disc's order.
     for (stream, kinds) in copies.into_iter().rev() {
         let from = copied_from(title, stream);
         match kept.iter().position(|track| Some(track.stream) == from) {
-            Some(position) => kept.insert(position + 1, special_track(stream, kinds)),
+            Some(position) => {
+                let of_track = kept[position].kind;
+                let kind = SoundKind::ALL.into_iter().find(|kind| kinds.contains(kind) || of_track == Some(*kind));
+                kept.insert(position + 1, special_track(stream, kind));
+            }
             None => left_behind.push(stream.number),
         }
     }
@@ -1514,11 +1554,9 @@ fn track_of(stream: &Stream, work: &Wanted, facts: &AudioFacts<'_>, languages: &
 /// in each, "first of its language" set (8.6 "Position"), ranked with `rank_key`, then guarded.
 fn rank_and_order(tracks: Vec<AudioTrack>, languages: &TitleLanguages<'_>, first: FirstTrack) -> Vec<AudioTrack> {
     let mut ordered = Vec::with_capacity(tracks.len());
-    // The flag before the place: None would sort before every place.
     let mut groups: BTreeMap<(bool, Option<usize>), Vec<AudioTrack>> = BTreeMap::new();
     for track in tracks {
-        let place = languages.place(&track);
-        groups.entry((place.is_none(), place)).or_default().push(track);
+        groups.entry(languages.order(&track)).or_default().push(track);
     }
     for mut members in groups.into_values() {
         let earliest = members.iter().map(|track| track.stream).min();

@@ -397,8 +397,12 @@ fn real_mkvmerge_identifies_and_remuxes_a_lavfi_file() {
     let layout = Layout {
         tracks: vec![
             track(0, StreamKind::Video, None, None, true, false),
-            track(2, StreamKind::Audio, Some("eng"), Some("Stereo"), true, false),
-            // Flagged a commentary, so that the real program proves both of the sound flags' options.
+            // Each sound track has one of the two sound flags, so that the real program proves both options, and that
+            // the names of the two properties are right: `verify` reads an absent one as no.
+            OutputTrack {
+                visual_impaired: true,
+                ..track(2, StreamKind::Audio, Some("eng"), Some("Stereo"), true, false)
+            },
             OutputTrack {
                 commentary: true,
                 ..track(1, StreamKind::Audio, Some("spa"), Some("Surround 5.1"), false, true)
@@ -433,7 +437,7 @@ fn real_mkvmerge_identifies_and_remuxes_a_lavfi_file() {
             "hearing_impaired": false, "original": false, "commentary": false, "visual_impaired": false,
             "channels": null}),
         json!({"id": 1, "type": "audio", "language": "eng", "name": "Stereo", "default": true, "forced": false,
-            "hearing_impaired": false, "original": false, "commentary": false, "visual_impaired": false,
+            "hearing_impaired": false, "original": false, "commentary": false, "visual_impaired": true,
             "channels": 2}),
         json!({"id": 2, "type": "audio", "language": "spa", "name": "Surround 5.1", "default": false, "forced": false,
             "hearing_impaired": false, "original": true, "commentary": true, "visual_impaired": false,
