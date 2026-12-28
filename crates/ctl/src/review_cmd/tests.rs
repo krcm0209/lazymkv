@@ -260,7 +260,7 @@ fn sdh_and_commentary() -> (Overrides, Vec<ReviewLabel>) {
     let overrides = Overrides {
         subtitles: vec![
             SubtitleTrackOverride { title: 2, stream: 9, action: SubtitleOverride::Keep { role: SubtitleRole::Sdh } },
-            SubtitleTrackOverride { title: 2, stream: 10, action: SubtitleOverride::Drop },
+            SubtitleTrackOverride { title: 2, stream: 10, action: SubtitleOverride::Commentary },
         ],
         ..Overrides::default()
     };

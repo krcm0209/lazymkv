@@ -80,7 +80,7 @@ fn protect_folder(path: &Path, reader_sid: &str, whose: &str) -> Result<(), Stri
     };
     // Ruling T3-3-b: SetNamedSecurityInfoW follows a link, so a link, a junction or a file is refused before any
     // change.
-    if is_link(&metadata) || !metadata.is_dir() {
+    if !is_real_folder(&metadata) {
         return Err(format!(
             "{} is a link, a junction or a file, not a folder; {whose} will not use it (design part 3.5)",
             path.display()
@@ -104,6 +104,12 @@ fn protect_folder(path: &Path, reader_sid: &str, whose: &str) -> Result<(), Stri
 /// Whether `metadata`, read without following a link, is a reparse point: a symbolic link, a junction or any other.
 fn is_link(metadata: &Metadata) -> bool {
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+/// Whether `metadata`, read without following a link, is that of a real folder: not a link, a junction or a file
+/// (Ruling T3-3-b). Use: T3-3, `win::container`.
+pub(super) fn is_real_folder(metadata: &Metadata) -> bool {
+    !is_link(metadata) && metadata.is_dir()
 }
 
 /// Refuses the data folder `folder` when any entry below it, at any depth, is a link or a junction, or is owned by any

@@ -3,7 +3,8 @@
 //! `TREE ok` (exit 0), or `TREE failed: REASON` (exit 1); an argument fault is a usage error (exit 2). The reason is
 //! one fixed sentence; nothing from the job's files is printed.
 //!
-//! `lazymkv-dev menu replay MAP --runtime FILE --disc NAME --job NAME [--runs N] [--only ID]... [--apply]` (Task 6)
+//! `lazymkv-dev menu replay MAP --runtime FILE --disc NAME --job NAME [--runs N] [--only ID]... [--apply]
+//! [--launcher FILE --menu-work DIR --java-home DIR]` (Task 6)
 //! plays a map's scripted entries again, `--runs` times each (1 to 9, 3 when not given), as the sessions
 //! `JOB/replay-N/ID-K` of the runtime (N is the folder's number, the first free one, and K the run), and prints one
 //! line for each entry, `ID VERDICT runs=N seconds=S`, then `REPLAY ok|failed entries=N equal=K`. Without `--apply`
@@ -15,8 +16,15 @@
 //! apply print one last line `REPLAY failed: REASON` and exit 1; the first four print no entry line before it. An
 //! argument fault is a usage error (exit 2). No line holds a path, a label or a log line.
 //!
+//! The three options `--launcher`, `--menu-work` and `--java-home` of `replay`, `bind` and `run` give the places a
+//! runtime file of the second form needs (MR3-R23): all three or none, the two folders and the runtime file's path made
+//! real (MR3-R8), and refused with a file of the first form, which names its own launcher. With such a file of the
+//! second form each entry's line of `replay` ends with the words of its last run's launcher line, `cause=W rc=N
+//! peak_mb=M station=S`.
+//!
 //! `lazymkv-dev menu bind explorer|checker DIR --runtime FILE --disc NAME --job NAME --work DIR [--program FILE]
-//! [--folder NAME] [--cap N] [--maxsec N] [--map DIR --ids ID,ID,...]` (Task 8, T8-1) binds a role of the agent's
+//! [--folder NAME] [--cap N] [--maxsec N] [--map DIR --ids ID,ID,...]
+//! [--launcher FILE --menu-work DIR --java-home DIR]` (Task 8, T8-1) binds a role of the agent's
 //! command: it refuses first, before anything is made or written, every bad argument (a usage error, exit 2) and
 //! every refusal it can know in advance (`BIND failed: REASON`, a fixed sentence without a path, exit 1): the program
 //! (one inside the work folder too, FW-8), the map, the places of T8-3 and FW-4, a role's folder that exists already
@@ -43,13 +51,65 @@ use lazymkv_tools::menu_run::command::{Binding, Role, CHECK_RUNS_DEFAULT, COMMAN
 use lazymkv_tools::menu_run::bind::{failure, remove_made, Made};
 #[cfg(test)]
 use lazymkv_tools::menu_run::command::LEFTOVER;
+use lazymkv_tools::menu_run::launch::LastLine;
+use lazymkv_tools::menu_run::places::real_path;
 use lazymkv_tools::menu_run::replay::{replay_map, replay_runs, verdict, ReplayPlan, Verdict};
-use lazymkv_tools::menu_run::runtime::read_runtime;
+use lazymkv_tools::menu_run::runtime::{read_runtime, read_runtime_file, Layout, Places};
 use lazymkv_tools::menu_run::tree::make_tree;
 use lazymkv_tools::menu_run::{plain_name, Profile, SESSIONS_DIR, SESSION_SECONDS};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+
+/// The options that give a runtime file of the second form its places (MR3-R23), in the order `PlaceOptions` holds
+/// their values.
+pub(super) const PLACE_FLAGS: [&str; 3] = ["--launcher", "--menu-work", "--java-home"];
+
+/// The values of `PLACE_FLAGS`, as given.
+pub(super) type PlaceOptions = [String; 3];
+
+/// The three options of `parsed`, which declares `PLACE_FLAGS`: all of them, or `None` when none is given. Err is the
+/// message of the argument fault.
+pub(super) fn place_options(parsed: &mut Args) -> Result<Option<PlaceOptions>, String> {
+    let [launcher, work, java_home] = PLACE_FLAGS.map(|name| parsed.flag(name));
+    match [launcher?, work?, java_home?] {
+        [Some(launcher), Some(work), Some(java_home)] => Ok(Some([launcher, work, java_home])),
+        [None, None, None] => Ok(None),
+        _ => Err("--launcher, --menu-work and --java-home go together".to_string()),
+    }
+}
+
+/// The runtime file's path to use and the places the options give for it. Without the options, `runtime` as it is and
+/// no places; a file of the second form is then refused where it is read, in its own words. With them the launcher is
+/// made absolute, and the work folder, Java's home and the path of a file of the second form, whose folder goes to the
+/// launcher as the programs' folder, are made real (MR3-R8). Err is a fixed sentence: the file is of the first form, or
+/// one of the three cannot be made real. A file that does not read (a link as the last part of its path among them) is
+/// left as it is, for the verb to refuse. The paths' bounds are not checked here: the launcher refuses such a path
+/// itself.
+pub(super) fn runtime_places(
+    ctx: &Ctx,
+    runtime: PathBuf,
+    options: Option<&PlaceOptions>,
+) -> Result<(PathBuf, Option<Places>), String> {
+    let Some([launcher, work, java_home]) = options else {
+        return Ok((runtime, None));
+    };
+    let real = |path: &Path, what: &str| {
+        real_path(path).map_err(|problem| format!("{what} cannot be used: {}", problem.sentence()))
+    };
+    let runtime = match read_runtime_file(&runtime).map(|file| file.layout) {
+        Ok(Layout::V1) => return Err("a runtime file of the first form names its own launcher".to_string()),
+        // The file's own path is made real; it is no link, so its folder is the real folder.
+        Ok(Layout::V2) => real(&runtime, "the menu runtime's folder")?,
+        Err(_) => runtime,
+    };
+    let places = Places {
+        launcher: ctx.abs(launcher),
+        work: real(&ctx.abs(work), "the menu work folder")?,
+        java_home: real(&ctx.abs(java_home), "Java's folder")?,
+    };
+    Ok((runtime, Some(places)))
+}
 
 /// argparse's usage line of the verb, under the command's name.
 pub(super) const TREE_USAGE: &str = "menu tree [-h] JOB --out DIR";
@@ -113,20 +173,22 @@ pub(super) fn run_tree(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mu
 }
 
 /// argparse's usage line of the verb `replay`, under the command's name.
-pub(super) const REPLAY_USAGE: &str =
-    "menu replay [-h] MAP --runtime FILE --disc NAME --job NAME [--runs N] [--only ID] [--apply]";
+pub(super) const REPLAY_USAGE: &str = "menu replay [-h] MAP --runtime FILE --disc NAME --job NAME [--runs N] \
+     [--only ID] [--apply] [--launcher FILE --menu-work DIR --java-home DIR]";
 
 /// What `replay -h` prints after the usage line.
 pub(super) const REPLAY_HELP: &str = "
 Plays every scripted entry of the menu map MAP again, K times each, as the sessions JOB/replay-N/ID-K of the runtime
 in FILE on the disc tree NAME, and prints `ID VERDICT runs=N seconds=S` for each entry: VERDICT is `equal` (every run
 gives the map's effect), `differs`, `no-effect`, `not-run` or `no-stored-effect`. The last line is `REPLAY ok entries=N
-equal=K` or `REPLAY failed entries=N equal=K`. With or without --apply, the one line `REPLAY failed: REASON`, with no
-entry line before it, ends the replay at once when it cannot start, when a session is refused before it starts
-(REASON is the refusal's own fixed words, such as `the disc is not a folder of the runtime`), when a session folder is
-replaced, and when a session leaves a process running (`REPLAY failed: a session left a process running`). A session
-that started and did not run is a `not-run` entry. No path, label or log line is printed. The map is only written
-with --apply.
+equal=K` or `REPLAY failed entries=N equal=K`. With a runtime file of the second form each entry's line ends with the
+words of its last run's launcher line, ` cause=W rc=N peak_mb=M station=new|joined` (a word the line did not hold is
+left out). With or without --apply, the one line `REPLAY failed: REASON`, with no entry line before it, ends the
+replay at once when it cannot start, when a session is refused before it starts
+(REASON is the refusal's own fixed words, such as `the disc is not a folder of the runtime`), when a session folder
+is replaced, and when a session leaves a process running (`REPLAY failed: a session left a process running`). A
+session that started and did not run is a `not-run` entry. No path, label or log line is printed. The map is only
+written with --apply.
 
 positional arguments:
   MAP         the map folder (its menu-map.json is read)
@@ -140,6 +202,9 @@ optional arguments:
   --only ID       replay this entry only; may be given more than once
   --apply         give the runs to the map builder, which promotes the entries whose runs all agree with the map
                   (refused when a session did not run); prints `replay replayed=N failed=N`
+  --launcher FILE, --menu-work DIR, --java-home DIR
+                  the launcher, the folder that stands for ROOT and Java's home, which a runtime file of the second
+                  form needs; all three or none, and none with a file of the first form
 
 exit status: without --apply 0 when every entry is equal, else 1; with --apply 0 when the runs were applied (last line REPLAY ok), else 1;
 2 for an argument error.
@@ -162,10 +227,19 @@ fn verdict_word(verdict: Verdict) -> &'static str {
     }
 }
 
+/// What `replay` adds to an entry's line for the launcher's line of its last run; a word the line does not hold is left
+/// out.
+fn launcher_words(line: &LastLine) -> String {
+    let peak = line.peak_mb.map(|peak| format!(" peak_mb={peak}")).unwrap_or_default();
+    let station = line.station.map(|station| format!(" station={}", station.word())).unwrap_or_default();
+    format!(" cause={} rc={}{peak}{station}", line.cause.word(), line.rc)
+}
+
 /// `menu replay MAP ...`: see the module's comment. `rest` is what follows the word `replay`.
 pub(super) fn run_replay(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     const VERB: &str = "menu replay";
-    let mut parsed = Args::new(rest, &["--runtime", "--disc", "--job", "--runs", "--only", "--apply"]);
+    const FLAGS: [&str; 6] = ["--runtime", "--disc", "--job", "--runs", "--only", "--apply"];
+    let mut parsed = Args::new(rest, &[FLAGS.as_slice(), &PLACE_FLAGS].concat());
     let mut flags = Vec::new();
     for name in ["--runtime", "--disc", "--job", "--runs"] {
         match parsed.flag(name) {
@@ -178,6 +252,10 @@ pub(super) fn run_replay(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &
         Err(message) => return usage_error(err, VERB, REPLAY_USAGE, &message),
     };
     let apply = parsed.switch("--apply");
+    let options = match place_options(&mut parsed) {
+        Ok(options) => options,
+        Err(message) => return usage_error(err, VERB, REPLAY_USAGE, &message),
+    };
     let words = match parsed.positionals() {
         Ok(words) => words,
         Err(message) => return usage_error(err, NAME, USAGE, &message),
@@ -208,12 +286,16 @@ pub(super) fn run_replay(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &
         let _ = writeln!(out, "REPLAY failed: {reason}");
         1
     };
-    let rt = match read_runtime(&ctx.abs(&runtime)) {
+    let (runtime, places) = match runtime_places(ctx, ctx.abs(&runtime), options.as_ref()) {
+        Ok(found) => found,
+        Err(reason) => return failed(out, &reason),
+    };
+    let rt = match read_runtime(&runtime, places.as_ref()) {
         Ok(rt) => rt,
         Err(reason) => return failed(out, &reason),
     };
     let map_dir = ctx.abs(&words[0]);
-    let sessions = rt.root.join(SESSIONS_DIR).join(&job);
+    let sessions = rt.work.join(SESSIONS_DIR).join(&job);
     // A job that is not a plain name is refused by `replay_map`; no folder outside the runtime is looked at for it.
     let folder = if plain_name(&job) { free_replay_folder(&sessions) } else { "replay-1".to_string() };
     let plan = ReplayPlan {
@@ -238,7 +320,11 @@ pub(super) fn run_replay(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &
         let judged = verdict(&map, entry);
         equal += usize::from(judged == Verdict::Equal);
         let seconds: f64 = entry.runs.iter().map(|run| run.seconds).sum();
-        let _ = writeln!(out, "{} {} runs={} seconds={seconds:.1}", entry.id, verdict_word(judged), entry.runs.len());
+        // A file of the first form keeps its lines as they were, though its launcher may print a last line too.
+        let last = entry.runs.last().and_then(|run| run.line.as_ref()).filter(|_| rt.layout == Layout::V2);
+        let words = last.map(launcher_words).unwrap_or_default();
+        let (id, verdict, runs) = (&entry.id, verdict_word(judged), entry.runs.len());
+        let _ = writeln!(out, "{id} {verdict} runs={runs} seconds={seconds:.1}{words}");
     }
     let mut code = i32::from(equal != entries.len());
     if apply {
@@ -263,7 +349,8 @@ pub(super) fn run_replay(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &
 
 /// argparse's usage line of the verb `bind`, under the command's name.
 pub(super) const BIND_USAGE: &str = "menu bind [-h] {explorer,checker} DIR --runtime FILE --disc NAME --job NAME \
-     --work DIR [--program FILE] [--folder NAME] [--cap N] [--maxsec N] [--map DIR] [--ids ID,ID,...]";
+     --work DIR [--program FILE] [--folder NAME] [--cap N] [--maxsec N] [--map DIR] [--ids ID,ID,...] \
+     [--launcher FILE --menu-work DIR --java-home DIR]";
 
 /// What `bind -h` prints after the usage line.
 pub(super) const BIND_HELP: &str = "
@@ -293,6 +380,9 @@ optional arguments:
   --maxsec N       the driver's seconds of each session, 1 to 3600 (default 300)
   --map DIR        the checker's map folder (required for the checker; its scripts are the ids' scripts)
   --ids ID,ID,...  the checker's ids (required for the checker); ids the map has no script for are left out
+  --launcher FILE, --menu-work DIR, --java-home DIR
+                   the launcher, the folder that stands for ROOT and Java's home, which a runtime file of the second
+                   form needs; all three or none, and none with a file of the first form
 
 exit status: 0 when the role is bound; 1 when it is refused (`BIND failed: REASON`); 2 for an argument error.
 ";
@@ -336,7 +426,7 @@ pub(super) fn run_bind(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mu
     const FLAGS: [&str; 10] = [
         "--runtime", "--disc", "--job", "--work", "--program", "--folder", "--cap", "--maxsec", "--map", "--ids",
     ];
-    let mut parsed = Args::new(rest, &FLAGS);
+    let mut parsed = Args::new(rest, &[FLAGS.as_slice(), &PLACE_FLAGS].concat());
     let mut flags = Vec::new();
     for name in FLAGS {
         match parsed.flag(name) {
@@ -344,6 +434,10 @@ pub(super) fn run_bind(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mu
             Err(message) => return usage_error(err, VERB, BIND_USAGE, &message),
         }
     }
+    let options = match place_options(&mut parsed) {
+        Ok(options) => options,
+        Err(message) => return usage_error(err, VERB, BIND_USAGE, &message),
+    };
     let words = match parsed.positionals() {
         Ok(words) => words,
         Err(message) => return usage_error(err, NAME, USAGE, &message),
@@ -414,14 +508,19 @@ pub(super) fn run_bind(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mu
         let word = if role == Role::Explorer { "explorer" } else { "checker" };
         format!("{word}-1")
     });
+    let (runtime, places) = match runtime_places(ctx, ctx.abs(&text("--runtime")), options.as_ref()) {
+        Ok(found) => found,
+        Err(reason) => return failed(out, &reason),
+    };
     let binding = Binding {
-        runtime: ctx.abs(&text("--runtime")),
+        runtime,
         disc: text("--disc"),
         job: text("--job"),
         folder,
         work: ctx.abs(&text("--work")),
         profile: bind_profile(),
         maxsec,
+        places,
     };
     let dir = ctx.abs(&words[1]);
     // Everything that can be refused before anything is made or written is refused here (T8-2, T8-3).
@@ -461,6 +560,7 @@ pub(super) fn run_bind(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mu
 mod tests {
     use super::*;
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
+    use lazymkv_tools::menu_run::launch::last_line;
 
     #[test]
     fn remove_made_removes_last_made_first_only_what_is_listed_and_a_folder_only_when_empty() {
@@ -484,6 +584,14 @@ mod tests {
         tmp.write("work/BRIEF.md", "b");
         assert!(!remove_made(&made[..2]));
         assert!(tmp.0.join("cmd/other.txt").exists() && !tmp.0.join("work/BRIEF.md").exists());
+    }
+
+    #[test]
+    fn a_word_the_launchers_line_does_not_hold_is_left_out() {
+        let words = |text: &str| launcher_words(&last_line(text.as_bytes()).unwrap());
+        let whole = "SBRUN rc=71 cause=time seconds=360.1 peak_mb=300 left=0 station=joined";
+        assert_eq!(words(whole), " cause=time rc=71 peak_mb=300 station=joined");
+        assert_eq!(words("SBRUN rc=64 cause=refused reason=args seconds=0.0 left=0"), " cause=refused rc=64");
     }
 
     #[test]

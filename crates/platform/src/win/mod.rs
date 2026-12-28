@@ -14,7 +14,9 @@ use std::thread::JoinHandle;
 
 use windows_sys::Win32::Foundation::{GetLastError, LocalFree, ERROR_SUCCESS, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Diagnostics::Debug::{GetErrorMode, SetErrorMode, SEM_FAILCRITICALERRORS};
-use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY, REG_ROUTINE_FLAGS};
+use windows_sys::Win32::System::Registry::{
+    RegGetValueW, HKEY, HKEY_LOCAL_MACHINE, REG_ROUTINE_FLAGS, RRF_NOEXPAND, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY,
+};
 use windows_sys::Win32::System::Threading::SetEvent;
 use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
 
@@ -23,6 +25,7 @@ use pipe::{manual_event, wait_any};
 mod awake;
 mod client;
 mod console;
+mod container;
 mod creds;
 mod dialogs;
 mod drives;
@@ -46,6 +49,7 @@ mod user_start;
 pub use awake::WinKeepAwake;
 pub use client::PipeConnector;
 pub use console::{hide_console_window, on_console_stop, set_input_echo};
+pub(crate) use container::{add_folder_entry, container_sid, folder_entry_present};
 pub use creds::CredentialStore;
 pub use dialogs::{ask, tell};
 pub use drives::WinDrives;
@@ -197,6 +201,12 @@ pub(crate) fn registry_text(root: HKEY, key: &str, value: &str, flags: REG_ROUTI
     Some(until_nul(&data[..units.min(data.len())]).to_vec())
 }
 
+/// `crate::machine_registry_text`: the `REG_SZ` value in the 64-bit view, never expanded from the environment.
+pub(crate) fn machine_registry_text(key: &str, value: &str) -> Option<String> {
+    let flags = RRF_RT_REG_SZ | RRF_NOEXPAND | RRF_SUBKEY_WOW6464KEY;
+    String::from_utf16(&registry_text(HKEY_LOCAL_MACHINE, key, value, flags)?).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,5 +230,15 @@ mod tests {
         fail_critical_errors();
         // SAFETY: as above.
         assert_eq!(unsafe { GetErrorMode() }, after, "a second call changed the mode");
+    }
+
+    #[test]
+    fn a_text_value_of_the_machine_is_read() {
+        let key = r"SOFTWARE\Microsoft\Windows\CurrentVersion";
+        let folder = machine_registry_text(key, "ProgramFilesDir").expect("every Windows names it");
+        assert!(std::path::Path::new(&folder).is_absolute(), "{folder}");
+        assert_eq!(machine_registry_text(key, "lazymkv-no-such-value"), None);
+        // `DevicePath` is a `REG_EXPAND_SZ` value: not text of the machine as it stands.
+        assert_eq!(machine_registry_text(key, "DevicePath"), None);
     }
 }

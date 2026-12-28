@@ -66,7 +66,7 @@ use crate::ipc_server::{
     ProgressGate, CLIENT_DRAIN,
     NO_CLIENT, SEARCH_NEEDS_A_NAME, STOPPING, UI_QUIT_REFUSED,
 };
-use crate::menu_map::AgentSeam;
+use crate::menu_map::{set_access_at_start, AgentSeam};
 use crate::notify::{self, spawn_notifier, NotifySink, NOTIFY_DRAIN_S};
 use crate::relay::{
     child_words, command_answer, command_job, not_started, spawn_command_refetch, spawn_relay, spawn_retune_refetch,
@@ -129,6 +129,9 @@ pub(crate) const KILLED_HOLDER: &str = "the killed MakeMKV step";
 /// The start of the message of a step, recording or eject that panicked (R22.11): the owner writes an engine.log line
 /// naming the job for every result whose message holds it. Def: T22. Use: T22.
 pub(crate) const PANICKED: &str = "the step panicked: ";
+
+/// Before the text of a panic in the thread that opens the menu runtime's folder to the container (MR3-R10).
+const ENTRY_PANICKED: &str = "agent mode: opening the menu runtime's folder to the container panicked: ";
 
 /// The text a caught panic carries: its `&str` or `String` payload, else a fixed sentence (R22.11). Def: T22. Use: T22.
 pub(crate) fn panic_text(payload: &(dyn Any + Send)) -> String {
@@ -232,8 +235,7 @@ pub(crate) struct TestHooks {
     /// Sent the job's id once at the end of each refresh of its tuning recordings, whatever its end (design part 7.5).
     /// Def: T5-20. Use: T5-20.
     pub(crate) refresh_done: Option<Sender<String>>,
-    /// The seam MakeMenuMap uses in place of the native one (`RealSteps::with_agent_seam`). Def: the engine step's
-    /// task 7.
+    /// The seam MakeMenuMap and the start use in place of `AgentSeam::native`. Def: the engine step's task 7.
     pub(crate) agent_seam: Option<AgentSeam>,
 }
 
@@ -371,9 +373,10 @@ pub fn start(config: EngineConfig, services: Services) -> io::Result<EngineHandl
 /// line `engine started (lazymkv <version>)` and deletes `<data>\work\`, runs the MakeMKV check to its end (design
 /// part 3.7, S79, PF-28) and then the restart sequence (design part 5.10, Ruling S70; `Owner::load`) before it
 /// returns, so a restart's EngineRestart lines are persisted by then (design part 3.5); the IPC server's serve thread
-/// starts last (Task 26). With
-/// `services.steps` None it runs the real runner, `RealSteps` (Task 23), over the owner's Outbox, the space promises,
-/// the last scan's Java use and the MakeMKV state, which the owner keeps for the self-test. Def: T22. Use: T22.
+/// starts last (Task 26). With agent mode on, a thread of its own opens the release's menu runtime to the container
+/// (MR3-R10). With `services.steps` None it runs the real runner, `RealSteps` (Task 23), over the owner's Outbox, the
+/// space promises, the last scan's Java use and the MakeMKV state, which the owner keeps for the self-test. Def: T22.
+/// Use: T22.
 pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: TestHooks) -> io::Result<EngineHandle> {
     let Services { platform, http, notify, timers, steps } = services;
     let clock = Arc::clone(&platform.host);
@@ -399,7 +402,6 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
     let refresh_done = hooks.refresh_done;
     let (file_rename, file_replace) = (hooks.file_rename, hooks.file_replace);
     let round_wait = hooks.round_wait;
-    let agent_seam = hooks.agent_seam;
     store.log(&format!("engine started (lazymkv {})", env!("CARGO_PKG_VERSION")));
     remove_work_folder(&store, &config.data);
     let outbox = Outbox::default();
@@ -417,6 +419,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         Some(id) => room_store.job_log(id, &line),
         None => room_store.log(&line),
     });
+    let agent = hooks.agent_seam.unwrap_or_else(|| AgentSeam::native(&config));
     let env = CheckEnv {
         data: config.data.clone(),
         resources: config.resources.clone(),
@@ -433,24 +436,42 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         judged: Arc::clone(&judged),
         room: Arc::clone(&room),
         room_log,
+        agent: agent.clone(),
     };
+    let settings = store.settings().0;
+    // MR3-R10: on a thread of its own, so the start neither waits for the access entry nor fails with it. A panic is
+    // caught and logged, as an eject's is.
+    let (seam, host, own, log) = (agent.clone(), Arc::clone(&platform.host), settings.clone(), Arc::clone(&store));
+    let access_entry = thread::spawn(move || {
+        let set = || set_access_at_start(&seam, &*host, &own, &mut |line| log.log(line));
+        if let Err(payload) = panic::catch_unwind(AssertUnwindSafe(set)) {
+            log.log(&format!("{ENTRY_PANICKED}{}", panic_text(&*payload)));
+        }
+    });
     // PF-28: the MakeMKV check at start runs to its end before any step runs or any client is accepted (S79).
-    let selftest = first_selftest(env.makemkv_check(&store.settings().0, false));
+    let selftest = first_selftest(env.makemkv_check(&settings, false));
     let steps = steps.unwrap_or_else(|| {
         let (store, outbox, promises) = (Arc::clone(&store), outbox.clone(), Arc::clone(&promises));
         let (http, java_in_use, makemkv) = (Arc::clone(&http), Arc::clone(&java_in_use), Arc::clone(&makemkv));
-        let real =
-            RealSteps::new(&config, &platform, http, store, outbox, promises, java_in_use, makemkv, judged, room);
+        let real = RealSteps::new(
+            &config,
+            &platform,
+            http,
+            store,
+            outbox,
+            promises,
+            java_in_use,
+            makemkv,
+            judged,
+            room,
+            agent,
+        );
         // T35-R12: a rip's struggling drive reaches the owner thread as `Msg::Struggling`.
         let marks = sender.clone();
         let struggling = move |job: &str, generation: u64| {
             let _ = marks.send(Msg::Struggling { job: job.to_string(), generation });
         };
         let real = real.with_file_rename(file_rename).with_file_replace(file_replace).with_round_wait(round_wait);
-        let real = match agent_seam {
-            Some(seam) => real.with_agent_seam(seam),
-            None => real,
-        };
         Arc::new(real.with_struggling(Arc::new(struggling)))
     });
     let Platform { drives, ejector, awake, host, secrets, shares, ipc, .. } = platform;
@@ -520,6 +541,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         drive_stop,
         cleanup_stop,
         cleanup_schedule,
+        access_entry,
         notifier_done,
         notify_stop,
         #[cfg(any(test, feature = "testkit"))]
@@ -550,6 +572,8 @@ pub struct EngineHandle {
     cleanup_stop: Option<Sender<()>>,
     /// The cleanup's schedule thread (design part 5.9); None when `EngineConfig.cleanup_minutes` is None.
     cleanup_schedule: Option<JoinHandle<()>>,
+    /// The thread that opens the release's menu runtime to the container (MR3-R10), which ends by itself.
+    access_entry: JoinHandle<()>,
     /// Closes when the notifier thread has delivered its last notification and ended.
     notifier_done: Receiver<()>,
     /// The sink's stop flag, raised first by `stop` so the sink skips its waits (design part 8.6; Ruling T4-R13);
@@ -666,14 +690,16 @@ impl EngineHandle {
     /// for every step, recording, eject, check and cleanup pass it started, closes every client, and the notifier
     /// delivers what was raised, waited for at most `NOTIFY_DRAIN_S` (spec 12: a restart loses a notification still
     /// being retried). Last, `stop` waits at most `CLIENT_DRAIN` for the closed clients' writers to write what was
-    /// queued, such as `shutdown`'s `ok` (design parts 3.8, 9.4), writes `engine stopped`, then waits at most
+    /// queued, such as `shutdown`'s `ok` (design parts 3.8, 9.4), and without a bound for the thread that opens the
+    /// menu runtime's folder to the container (MR3-R10), since a process that ends while Windows hands the entry on
+    /// would leave files without it that no later look finds; it writes `engine stopped`, then waits at most
     /// CONSOLE_DRAIN for the console mirror (review round 1 of pull request 3, V5). An arrival still waiting for its
-    /// volume is not waited for: it only reads, and its late result goes nowhere. The relay's refetch thread
-    /// is not waited for either (PR #15 review round 1, R1), nor a `review` worker, which only reads (phase 3 design,
-    /// part 6.2). A step, recording or eject that
-    /// panics still reports (R22.11), so stop never waits on one. A notifier still retrying when the drain bound passes
-    /// may append its `was not delivered` lines after `engine stopped`. Err when the serve, drive or owner thread
-    /// panicked.
+    /// volume is not waited for: it only reads, and its late result goes nowhere. The relay's refetch thread is not
+    /// waited for either (PR #15 review round 1, R1), nor a `review` worker, which only reads (phase 3 design, part
+    /// 6.2). A step, recording or eject that panics still reports (R22.11), so stop never waits on one. A panic at that
+    /// access entry is a line of the engine's log, as an eject's is, and no `Err` here. A notifier still retrying when
+    /// the drain bound passes may append its `was not delivered` lines after `engine stopped`. Err when the serve,
+    /// drive or owner thread panicked.
     /// Def: T22, T3-10, PR #14 review round 1 (V5), T4-11, T4-12, P3-T9. Use: T22 to T29, T3-23, T4-11, T4-12.
     pub fn stop(self) -> io::Result<()> {
         let EngineHandle {
@@ -683,6 +709,7 @@ impl EngineHandle {
             drive_stop,
             cleanup_stop,
             cleanup_schedule,
+            access_entry,
             notifier_done,
             notify_stop,
             store,
@@ -708,6 +735,7 @@ impl EngineHandle {
         let owner = owner.join();
         let _ = notifier_done.recv_timeout(Duration::from_secs(NOTIFY_DRAIN_S));
         clients.drain(CLIENT_DRAIN);
+        let _ = access_entry.join();
         store.log("engine stopped");
         if let Some(mirror) = &mirror {
             let _ = mirror.drain(CONSOLE_DRAIN);

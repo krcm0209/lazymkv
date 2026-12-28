@@ -5,20 +5,23 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::menu::{profile, runtime, runtime_with, MenuRoot, MENU_SCRIPT};
+use common::menu::{profile, runtime, runtime_v2, runtime_with, MenuRoot, DRIVER_NAME_V2, MENU_SCRIPT};
 use lazymkv_core::menu::log::{effect_of, parse};
-use lazymkv_platform::native_guard;
+use lazymkv_platform::{native_guard, GuardedChild, KillHandle, ProcessGuard, Spawn};
 use lazymkv_tools::menu_build::SCRIPT_MAX_BYTES;
 use lazymkv_tools::menu_run::launch::Cause;
 use lazymkv_tools::menu_run::runtime::sha256_hex;
 use lazymkv_tools::menu_run::session::{
-    run_session, run_session_with_grace, Pictures, SessionEnd, SessionRefused, SessionRequest, FOLDER_REPLACED,
+    run_session, run_session_with, run_session_with_grace, Pictures, SessionEnd, SessionRefused, SessionRequest, Waits,
+    FOLDER_REPLACED,
 };
-use lazymkv_tools::menu_run::{Profile, OUTPUT_MAX};
+use lazymkv_tools::menu_run::{Profile, BUSY_TRIES, OUTPUT_MAX};
 
 const FORMS: [&str; 2] = ["last-line", "exit-code"];
 const SESSION: &str = "job/explorer-1/e001";
@@ -535,4 +538,412 @@ fn a_session_folder_that_cannot_be_listed_is_not_said_to_be_replaced() {
     assert!(!end.replaced, "{:?}", end.skipped);
     assert!(end.log.is_empty() && end.pictures.is_empty());
     assert!(!end.skipped.is_empty() && end.skipped.iter().all(|(_, reason)| *reason != FOLDER_REPLACED));
+}
+
+/// The tests' waits of a v2 session: no pause between two tries of a busy launcher, and a limit on them that no slow
+/// machine reaches.
+const V2_WAITS: Waits = Waits {
+    grace: Duration::from_secs(60),
+    outside: Duration::from_secs(180),
+    busy_pause: Duration::ZERO,
+    busy_limit: Duration::from_secs(600),
+    held_limit: Duration::from_secs(5),
+};
+
+/// One session of `MENU_SCRIPT` on `d01` of a v2 runtime, as `SESSION`, with `V2_WAITS`.
+fn play_v2(m: &MenuRoot) -> Result<SessionEnd, SessionRefused> {
+    let profile = profile();
+    let req = request("d01", SESSION, MENU_SCRIPT, &profile);
+    run_session_with(&m.rt, &*native_guard(), &|| false, &req, &V2_WAITS)
+}
+
+/// A v2 runtime whose disc `d01` has `fault`.
+fn v2_with(tag: &str, fault: &str) -> MenuRoot {
+    let m = runtime_v2(tag);
+    m.add_disc("d01", Some(fault));
+    m
+}
+
+/// How many launches the stand-in was asked for.
+fn launches(m: &MenuRoot) -> usize {
+    let calls = fs::read_to_string(m.root().join("fake-launch-calls.txt")).unwrap_or_default();
+    calls.lines().filter(|line| *line == "launch").count()
+}
+
+/// The system's process guard, with the working folder and the arguments of every start written down.
+struct Watching(Arc<dyn ProcessGuard>, Mutex<Vec<(Option<PathBuf>, Vec<String>)>>);
+
+impl ProcessGuard for Watching {
+    fn spawn(&self, spawn: &Spawn) -> io::Result<Box<dyn GuardedChild>> {
+        self.1.lock().unwrap().push((spawn.cwd.clone(), spawn.args.clone()));
+        self.0.spawn(spawn)
+    }
+}
+
+#[test]
+fn the_launcher_gets_the_v2_command_line() {
+    let m = runtime_v2("session-v2-args");
+    let profile = profile();
+    let req = SessionRequest { maxsec: 300, ..request("d01", SESSION, MENU_SCRIPT, &profile) };
+    let guard = Watching(native_guard(), Mutex::new(Vec::new()));
+    let end = run_session(&m.rt, &guard, &|| false, &req).unwrap();
+    assert!(end.ran && !end.uncleaned);
+    assert_eq!(effect_of(&parse(&end.log)).unwrap().playlist, "00800");
+    assert_eq!(end.line.as_ref().unwrap().text, "SBRUN rc=0 cause=exit seconds=1.0 peak_mb=1 left=0 station=new");
+    let text = |path: &Path| path.to_str().unwrap().to_string();
+    let work = text(m.root());
+    let programs = text(&m.rt.programs);
+    let java = text(m.rt.java_home.as_ref().unwrap());
+    let disc = text(&m.root().join("disc").join("d01"));
+    let folder = m.root().join("run").join("job").join("explorer-1").join("e001");
+    let session = text(&folder);
+    let driver = text(&m.rt.programs.join(DRIVER_NAME_V2));
+    let (script, state) = (text(&folder.join("script.txt")), text(&folder.join("state")));
+    let mut want: Vec<&str> = vec!["--time-cap", "360", "--programs", &programs, "--work", &work, "--java-home", &java];
+    want.extend([&disc, &session, &driver, &disc, &session, &script].map(String::as_str));
+    want.extend(["-maxsec", "300", "-persist", &state]);
+    want.extend("-region A -country us -menulang eng -audiolang fra -pglang deu".split(' '));
+    let want: Vec<String> = want.into_iter().map(String::from).collect();
+    assert_eq!(*guard.1.lock().unwrap(), [(Some(m.root().to_path_buf()), want)], "one start, in the work folder");
+}
+
+#[test]
+fn a_busy_answer_is_tried_again_and_counts_nothing() {
+    let m = runtime_v2("session-v2-busy");
+    fs::write(m.root().join("fake-launch.json"), br#"{"busy_first": 2}"#).unwrap();
+    let end = play_v2(&m).unwrap();
+    assert!(end.ran);
+    assert_eq!((end.exit, end.cause, end.left), (0, Cause::Exit, 0));
+    assert_eq!(effect_of(&parse(&end.log)).unwrap().playlist, "00800");
+    assert_eq!(launches(&m), 3);
+    assert_eq!(files_in(&m.session_dir("job/explorer-1")), ["e001"]);
+}
+
+#[test]
+fn thirty_busy_answers_end_the_session_as_not_run() {
+    let m = runtime_v2("session-v2-busy-30");
+    fs::write(m.root().join("fake-launch.json"), br#"{"busy_first": 99}"#).unwrap();
+    let end = play_v2(&m).unwrap();
+    assert!(!end.ran);
+    assert!(end.line.unwrap().busy());
+    assert_eq!((end.exit, end.cause), (70, Cause::Setup));
+    assert_eq!((launches(&m), BUSY_TRIES), (30, 30));
+}
+
+/// The system's process guard, counting what has ended of the processes it started: each one's wait, and each of its
+/// two streams once its reader has let go of it.
+struct Counting(Arc<dyn ProcessGuard>, Arc<AtomicUsize>);
+
+/// A child of `Counting`.
+struct CountedChild(Box<dyn GuardedChild>, Arc<AtomicUsize>);
+
+impl ProcessGuard for Counting {
+    fn spawn(&self, spawn: &Spawn) -> io::Result<Box<dyn GuardedChild>> {
+        Ok(Box::new(CountedChild(self.0.spawn(spawn)?, Arc::clone(&self.1))))
+    }
+}
+
+impl GuardedChild for CountedChild {
+    fn take_stdout(&mut self) -> Box<dyn Read + Send> {
+        Box::new(CountedStream(self.0.take_stdout(), Arc::clone(&self.1)))
+    }
+
+    fn take_stderr(&mut self) -> Box<dyn Read + Send> {
+        Box::new(CountedStream(self.0.take_stderr(), Arc::clone(&self.1)))
+    }
+
+    fn killer(&self) -> KillHandle {
+        self.0.killer()
+    }
+
+    fn wait(&mut self) -> io::Result<Option<i32>> {
+        let waited = self.0.wait();
+        self.1.fetch_add(1, Ordering::SeqCst);
+        waited
+    }
+}
+
+/// One stream of a child of `Counting`; it is counted when it is dropped, after its reader kept all of it.
+struct CountedStream(Box<dyn Read + Send>, Arc<AtomicUsize>);
+
+impl Read for CountedStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Drop for CountedStream {
+    fn drop(&mut self) {
+        self.1.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn a_cancel_ends_the_pause_of_a_busy_launcher() {
+    let m = runtime_v2("session-v2-busy-cancel");
+    fs::write(m.root().join("fake-launch.json"), br#"{"busy_first": 99}"#).unwrap();
+    let profile = profile();
+    let req = request("d01", SESSION, MENU_SCRIPT, &profile);
+    // The cancel comes only once the first launcher has ended by itself and its whole answer was read, so it cannot end
+    // that launcher; without it the pause would be a minute.
+    let ended = Arc::new(AtomicUsize::new(0));
+    let guard = Counting(native_guard(), Arc::clone(&ended));
+    let waits = Waits { busy_pause: Duration::from_secs(60), ..V2_WAITS };
+    let started = Instant::now();
+    let end = run_session_with(&m.rt, &guard, &|| ended.load(Ordering::SeqCst) >= 3, &req, &waits).unwrap();
+    assert!(started.elapsed() < Duration::from_secs(30), "{:?}", started.elapsed());
+    assert!(!end.ran);
+    assert!(end.line.as_ref().is_some_and(|line| line.busy()), "{end:?}");
+    assert_eq!(launches(&m), 1, "no second try");
+}
+
+#[test]
+fn the_busy_tries_end_at_their_time_limit() {
+    let m = runtime_v2("session-v2-busy-limit");
+    fs::write(m.root().join("fake-launch.json"), br#"{"busy_first": 99}"#).unwrap();
+    let profile = profile();
+    let req = request("d01", SESSION, MENU_SCRIPT, &profile);
+    let waits = Waits { busy_limit: Duration::ZERO, ..V2_WAITS };
+    let end = run_session_with(&m.rt, &*native_guard(), &|| false, &req, &waits).unwrap();
+    assert!(!end.ran);
+    assert!(end.line.unwrap().busy());
+    assert_eq!(launches(&m), 1);
+}
+
+#[test]
+fn a_test_builds_line_is_refused() {
+    let m = v2_with("session-v2-test-build", "test-build");
+    assert_eq!(play_v2(&m), Err(SessionRefused::TestBuild));
+    assert_eq!(launches(&m), 1);
+    assert!(!m.session_dir(SESSION).exists(), "the session folder is removed again");
+}
+
+#[test]
+fn a_late_failure_did_not_run_and_keeps_its_call() {
+    let m = v2_with("session-v2-late", "late-setup");
+    let end = play_v2(&m).unwrap();
+    assert!(!end.ran);
+    assert_eq!((end.exit, end.cause), (70, Cause::Setup));
+    assert_eq!(end.line.unwrap().call.as_deref(), Some("CreateProcessAsUserW"));
+}
+
+#[test]
+fn a_v2_session_that_left_a_process_ran() {
+    let m = v2_with("session-v2-left", "left");
+    let end = play_v2(&m).unwrap();
+    assert!(end.ran, "ran=1 stands above cause=setup");
+    assert_eq!((end.exit, end.cause, end.left), (70, Cause::Setup, 1));
+    assert_eq!(effect_of(&parse(&end.log)).unwrap().playlist, "00800");
+}
+
+#[test]
+fn a_session_path_past_200_is_refused_before_the_launch() {
+    let m = runtime_v2(&format!("session-v2-long-{}", "x".repeat(50)));
+    let profile = profile();
+    let session = format!("{}/{}", "j".repeat(64), "e".repeat(64));
+    let refused = play(&m, &request("d01", &session, MENU_SCRIPT, &profile));
+    assert_eq!(refused, Err(SessionRefused::Name("the session's path is too long")));
+    assert_eq!(launches(&m), 0);
+    assert!(!m.root().join("run").exists(), "nothing was made");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_v2_path_that_is_not_text_is_refused_before_the_launch() {
+    use std::os::unix::ffi::OsStringExt;
+    let mut m = runtime_v2("session-v2-not-text");
+    let home = std::ffi::OsString::from_vec(b"/made-up/\xff/java".to_vec());
+    m.rt.java_home = Some(PathBuf::from(home));
+    assert_eq!(play_v2(&m), Err(SessionRefused::Name("a path of the runtime is not plain text")));
+    assert_eq!(launches(&m), 0);
+    assert!(!m.root().join("run").exists(), "nothing was made");
+}
+
+#[test]
+fn the_launcher_is_ended_after_its_time_and_the_outside_time() {
+    let m = v2_with("session-v2-hang", "hang");
+    let profile = profile();
+    let req = SessionRequest { maxsec: 1, ..request("d01", SESSION, MENU_SCRIPT, &profile) };
+    let waits = Waits { grace: Duration::from_millis(100), outside: Duration::from_millis(200), ..V2_WAITS };
+    let started = Instant::now();
+    let end = run_session_with(&m.rt, &*native_guard(), &|| false, &req, &waits).unwrap();
+    let took = started.elapsed();
+    assert!(took >= Duration::from_millis(1300) && took < Duration::from_secs(30), "{took:?}");
+    assert_eq!(end.cause, Cause::Killed);
+    assert!(end.line.is_none());
+}
+
+/// Another session of `MENU_SCRIPT` on `disc`, with `V2_WAITS`.
+fn play_v2_as(m: &MenuRoot, disc: &str, session: &str) -> Result<SessionEnd, SessionRefused> {
+    let profile = profile();
+    let req = request(disc, session, MENU_SCRIPT, &profile);
+    run_session_with(&m.rt, &*native_guard(), &|| false, &req, &V2_WAITS)
+}
+
+/// The next session, of a disc without a fault, runs, and nothing is noted after it.
+fn the_next_runs(m: &MenuRoot) {
+    m.add_disc("d02", None);
+    let next = play_v2_as(m, "d02", "job/explorer-1/e009").unwrap();
+    assert!(next.ran && !next.uncleaned);
+    assert!(!m.root().join("uncleaned.txt").exists());
+}
+
+/// The files of a rebuilt session of `MENU_SCRIPT`.
+const REBUILT: [&str; 6] = ["a1.png", "a1_half.png", "launch.txt", "log.txt", "script.txt", "stdout.txt"];
+
+#[test]
+fn what_a_program_left_is_gone_after_the_session() {
+    let m = v2_with("session-v2-leave", "leave-files");
+    let end = play_v2(&m).unwrap();
+    assert!(end.ran && !end.uncleaned);
+    assert_eq!(end.folder, m.session_dir(SESSION));
+    assert_eq!(files_in(&end.folder), REBUILT);
+    assert_eq!(effect_of(&parse(&end.log)).unwrap().playlist, "00800");
+    assert_eq!(fs::read(end.folder.join("log.txt")).unwrap(), end.log);
+    assert_eq!(fs::read(end.folder.join("script.txt")).unwrap(), MENU_SCRIPT);
+    assert_eq!(end.pictures, ["a1"]);
+    assert!(end.skipped.is_empty(), "{:?}", end.skipped);
+    let line = fs::read_to_string(end.folder.join("launch.txt")).unwrap();
+    assert_eq!(line, end.line.unwrap().text);
+    assert!(!m.root().join("uncleaned.txt").exists() && !m.root().join("kept").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unremovable_session_stops_the_next_launch() {
+    use std::os::unix::fs::PermissionsExt;
+    let m = v2_with("session-v2-keep-out", "keep-out");
+    let first = play_v2(&m).unwrap();
+    let noted = fs::read_to_string(m.root().join("uncleaned.txt"));
+    let next = play_v2_as(&m, "d01", "job/explorer-1/e002");
+    let state = m.session_dir(SESSION).join("state");
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(first.ran && first.uncleaned);
+    assert_eq!(noted.unwrap(), format!("{SESSION}\n"));
+    // The end names the runner's own copy, not the folder that is half deleted.
+    assert!(first.folder.starts_with(m.root().join("kept")), "{:?}", first.folder);
+    assert_eq!(files_in(&first.folder), REBUILT);
+    assert_eq!(first.pictures, ["a1"]);
+    assert_eq!(next, Err(SessionRefused::Unclean));
+    assert_eq!(launches(&m), 1);
+    assert!(!m.session_dir("job/explorer-1/e002").exists());
+    the_next_runs(&m);
+    assert!(!m.session_dir(SESSION).exists());
+}
+
+#[test]
+fn a_session_that_left_a_process_is_noted_and_not_rebuilt() {
+    let m = v2_with("session-v2-left-noted", "left");
+    let end = play_v2(&m).unwrap();
+    assert!(end.ran && end.uncleaned);
+    assert_eq!(end.folder, m.session_dir(SESSION));
+    assert!(end.folder.join("fake-args.txt").is_file(), "the folder is as the session left it");
+    assert!(!end.folder.join("launch.txt").exists());
+    assert_eq!(fs::read_to_string(m.root().join("uncleaned.txt")).unwrap(), format!("{SESSION}\n"));
+    the_next_runs(&m);
+    assert!(!m.session_dir(SESSION).exists());
+}
+
+#[test]
+fn a_failed_revoke_ran_and_its_folder_is_rebuilt() {
+    let m = v2_with("session-v2-revoke", "revoke");
+    let end = play_v2(&m).unwrap();
+    assert!(end.ran && !end.uncleaned);
+    assert!(end.line.as_ref().unwrap().revoke_failed);
+    assert_eq!(files_in(&end.folder), REBUILT);
+    assert!(fs::read_to_string(end.folder.join("launch.txt")).unwrap().contains(" revoke=failed"));
+    the_next_runs(&m);
+}
+
+#[test]
+fn a_session_ended_before_its_rebuild_is_deleted_by_the_next() {
+    let m = runtime_v2("session-v2-cut-short");
+    let folder = m.session_dir("j1/a/s1");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("left"), b"left").unwrap();
+    fs::write(m.root().join("uncleaned.txt"), "j1/a/s1\n").unwrap();
+    the_next_runs(&m);
+    assert!(!folder.exists());
+}
+
+#[test]
+fn a_session_is_noted_while_its_launcher_runs() {
+    let m = v2_with("session-v2-noted", "hang");
+    let (log, list) = (m.session_dir(SESSION).join("log.txt"), m.root().join("uncleaned.txt"));
+    let noted = Mutex::new(String::new());
+    // The cancel ends the hanging launcher once its log is there.
+    let cancel = || {
+        let started = fs::read(&log).is_ok_and(|text| text.ends_with(b"\n"));
+        if started {
+            *noted.lock().unwrap() = fs::read_to_string(&list).unwrap_or_default();
+        }
+        started
+    };
+    let profile = profile();
+    let req = request("d01", SESSION, MENU_SCRIPT, &profile);
+    let end = run_session_with(&m.rt, &*native_guard(), &cancel, &req, &V2_WAITS).unwrap();
+    assert_eq!(end.cause, Cause::Killed);
+    assert_eq!(*noted.lock().unwrap(), format!("{SESSION}\n"));
+    assert_eq!(list.exists(), end.uncleaned);
+}
+
+#[test]
+fn a_session_that_cannot_be_noted_is_refused() {
+    let m = runtime_v2("session-v2-no-note");
+    // A folder with a file in it stands where the list's temporary file is written.
+    fs::create_dir_all(m.root().join("uncleaned.txt.lazymkv-tmp").join("x")).unwrap();
+    assert_eq!(play_v2(&m), Err(SessionRefused::Name("the work folder could not be written")));
+    assert_eq!(launches(&m), 0);
+    assert!(!m.root().join("run").join("job").exists(), "nothing was made");
+}
+
+#[test]
+fn a_test_builds_session_is_not_left_noted() {
+    let m = v2_with("session-v2-test-build-note", "test-build");
+    assert_eq!(play_v2(&m), Err(SessionRefused::TestBuild));
+    assert!(!m.root().join("uncleaned.txt").exists());
+}
+
+#[test]
+fn a_v2_session_folder_replaced_by_a_link_is_made_anew() {
+    let m = v2_with("session-v2-link-folder", "link-folder");
+    let end = play_v2(&m).unwrap();
+    if end.exit == 77 {
+        eprintln!("skipped: this system cannot make a link here");
+        return;
+    }
+    assert!(end.replaced && !end.uncleaned);
+    assert!(end.log.is_empty() && end.pictures.is_empty());
+    assert!(fs::symlink_metadata(&end.folder).unwrap().is_dir());
+    assert_eq!(files_in(&end.folder), ["launch.txt", "left-out.txt"]);
+    assert!(m.session_dir(&format!("{SESSION}-moved")).join("a1.ppm").is_file(), "nothing went through the link");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_first_session_of_two_names_is_noted_and_cleared() {
+    use std::os::unix::fs::PermissionsExt;
+    let m = v2_with("session-v2-two-names", "keep-out");
+    let first = play_v2_as(&m, "d01", "job.first/s1").unwrap();
+    let noted = fs::read_to_string(m.root().join("uncleaned.txt"));
+    let state = m.session_dir("job.first/s1").join("state");
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(first.uncleaned);
+    assert_eq!(noted.unwrap(), "job.first/s1\n");
+    the_next_runs(&m);
+    assert!(!m.session_dir("job.first/s1").exists());
+}
+
+#[test]
+fn a_v1_session_folder_is_left_as_today() {
+    for form in FORMS {
+        let m = runtime("session-v1-left", form);
+        // A v1 runtime does not read the list.
+        fs::write(m.root().join("uncleaned.txt"), "job/other/e001\n").unwrap();
+        let end = play_one(&m);
+        assert!(end.ran && !end.uncleaned);
+        assert!(end.folder.join("fake-args.txt").is_file(), "{form}");
+        assert!(!end.folder.join("launch.txt").exists() && !m.root().join("kept").exists(), "{form}");
+        assert_eq!(fs::read_to_string(m.root().join("uncleaned.txt")).unwrap(), "job/other/e001\n");
+    }
 }

@@ -1,7 +1,8 @@
 //! lazymkvctl's binary (design parts 4.1, 9.5, 9.6). It hands its arguments, context and streams to `lazymkv_ctl::run`.
 //! On Windows the engine commands reach the engine through the named pipe's client (design part 3.3); on Linux and
 //! macOS there is no transport, and they exit 4 with NO_TRANSPORT (S38). `share-login` stores a share's login in
-//! Credential Manager on Windows (OR-3) and exits 4 with NO_VAULT elsewhere.
+//! Credential Manager on Windows (OR-3) and exits 4 with NO_VAULT elsewhere. `menu-remove` takes agent mode's set-up
+//! away on Windows (MR3-R22) and exits 4 elsewhere.
 fn main() {
     // As lazymkv-dev's main reads them, so a non-Unicode argument cannot panic and the exit codes stay identical (P23).
     let argv: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
@@ -27,7 +28,29 @@ fn main() {
     let vault = Some(lazymkv_ctl::Vault { secrets: &secrets, echo: &echo });
     #[cfg(not(windows))]
     let vault = None;
-    let code = lazymkv_ctl::run_with_vault(&argv, lazymkv_ctl::Env { ctx: &ctx, connector, stdin: &mut stdin.lock(),
-        out: &mut stdout.lock(), err: &mut stderr.lock(), interactive }, vault);
+    // `menu-remove` asks the machine whether the launcher beside this program can be changed, and starts it with no
+    // input, its standard error passed on (MR3-R22).
+    #[cfg(windows)]
+    let host = lazymkv_platform::win::WinHost::new();
+    #[cfg(windows)]
+    let writable = |path: &std::path::Path| lazymkv_platform::Host::user_writable(&host, path);
+    #[cfg(windows)]
+    let start = |program: &std::path::Path, args: &[std::ffi::OsString]| -> std::io::Result<(i32, Vec<u8>)> {
+        use std::process::{Command, Stdio};
+        let ran = Command::new(program).args(args).stdin(Stdio::null()).stderr(Stdio::inherit()).output()?;
+        Ok((ran.status.code().unwrap_or(-1), ran.stdout))
+    };
+    #[cfg(windows)]
+    let removal = Some(lazymkv_ctl::menu_remove::Removal {
+        raised: lazymkv_platform::process_is_raised(),
+        exe_dir: std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf)),
+        local: std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from),
+        writable: &writable,
+        run: &start,
+    });
+    #[cfg(not(windows))]
+    let removal = None;
+    let code = lazymkv_ctl::run_with(&argv, lazymkv_ctl::Env { ctx: &ctx, connector, stdin: &mut stdin.lock(),
+        out: &mut stdout.lock(), err: &mut stderr.lock(), interactive }, vault, removal);
     std::process::exit(code);
 }

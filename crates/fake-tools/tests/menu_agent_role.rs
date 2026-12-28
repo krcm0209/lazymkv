@@ -56,6 +56,7 @@ impl Setup {
             work: self.dir.join("work"),
             profile: profile(),
             maxsec: 60,
+            places: None,
         }
     }
 

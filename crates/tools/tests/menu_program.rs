@@ -45,6 +45,7 @@ fn bound_copy(scratch: &Scratch) -> (PathBuf, PathBuf) {
             pg_lang: "eng".to_string(),
         },
         maxsec: 300,
+        places: None,
     };
     let state = cmd.join(STATE_FILE);
     bind_explorer(&state, &binding, 150).unwrap();
@@ -225,6 +226,7 @@ fn a_copy_bound_the_way_the_verb_binds_it_answers() {
             pg_lang: "eng".to_string(),
         },
         maxsec: 300,
+        places: None,
     };
     check_bind(&cmd, &binding, EXPLORER_CAP_DEFAULT, None).unwrap();
     prepare_work(Role::Explorer, &work, &[]).unwrap();

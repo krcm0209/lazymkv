@@ -9,6 +9,8 @@ use regex::Regex;
 use crate::audio::labels::is_slug;
 use crate::codec::Family;
 use crate::disc::{disc, Disc, StreamKind, Title};
+use crate::keep::Answers;
+use crate::lang::wanted_languages;
 use crate::lookup::discdb::{parse_dischash, parse_discid, DiscDbRecord};
 use crate::lookup::name::disc_name;
 use crate::lookup::Kind;
@@ -553,7 +555,9 @@ fn read_rip(
             reviewed: None,
             unread: BTreeMap::new(),
         };
-        decide_subtitles(&rip_title(&title, &selection), &facts, settings)
+        // The rules row 14 is measured on: those from before the choices. No film is at hand here.
+        let answers = Answers::before_choices(settings);
+        decide_subtitles(&rip_title(&title, &selection), &wanted_languages(None), &facts, &answers, settings)
     };
     Ok(Rip { title, report, events, decision, text })
 }

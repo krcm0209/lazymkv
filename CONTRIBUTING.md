@@ -78,6 +78,22 @@ engine looks for mkvmerge, ffprobe and ffmpeg in this order:
 A `resources` or `PATH` folder counts only when a process that is not elevated cannot write to it. From there, follow
 the README's [Getting started](README.md#getting-started) from step 3.
 
+**Agent mode from a source build.** Agent mode is off by default, and none of this is needed without it. A source build
+has no menu runtime, so name a runtime file in `tool_paths.menu_runtime`
+([its two forms](docs/menu-agent/menu-command.md#the-runtime-file)). A file of the second form needs a sixth program
+beside the engine, lazymkv's launcher, which is built in a call of its own, as CI builds it:
+
+```powershell
+cargo build --locked --release -p lazymkv-menu-launch
+```
+
+That gives `lazymkv-menu-launch.exe` in `target\release`. The driver and the Java archives that such a file lists are
+the artifact of the **Menu runtime** workflow (`.github/workflows/menu-runtime.yml`). Agent mode refuses programs that a
+process that is not elevated can write to, so copy the six programs into a folder that only administrators can write.
+You also set the access entry on your runtime's folder yourself:
+[What the mode leaves on your machine](docs/menu-agent/agent-harness.md#what-the-mode-leaves-on-your-machine) has the
+command. The launcher works on Windows only; on other systems only the tests' stand-in is played.
+
 `lazymkv-engine.exe --data DIR` keeps the engine's data in `DIR`; the default is `%ProgramData%\lazymkv`. Jobs,
 `settings.json` and the logs live there.
 

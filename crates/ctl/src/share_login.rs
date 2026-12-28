@@ -127,7 +127,7 @@ mod tests {
     use lazymkv_platform::fakes::MemorySecrets;
     use lazymkv_platform::SecretStore;
 
-    use crate::{run, run_with_vault, Env, Vault, NO_VAULT};
+    use crate::{run, run_with, Env, Vault, NO_VAULT};
 
     const STORED: &str =
         r"stored lazymkv's login for \\server\share; the engine uses it when the share refuses the engine's own access";
@@ -150,7 +150,7 @@ mod tests {
         let mut input = stdin;
         let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
         let env = Env { ctx: &ctx, connector: None, stdin: &mut input, out: &mut out, err: &mut err, interactive: true };
-        let code = run_with_vault(&argv, env, Some(Vault { secrets, echo: &echo }));
+        let code = run_with(&argv, env, Some(Vault { secrets, echo: &echo }), None);
         Ran { code, out: String::from_utf8(out).unwrap(), err: String::from_utf8(err).unwrap(), echo: calls.into_inner() }
     }
 

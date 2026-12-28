@@ -21,9 +21,9 @@ use crate::plan::movie::{edition_names, Feature, LibraryFacts};
 use crate::plan::tv::Episode;
 use crate::plan::{assigned_feature, kept_episode, Plan, PlannedRole, PlannedTitle};
 use crate::remembered::{
-    apply_audio, match_title, signature, stream_list, track_answers, AudioOverride, AudioOverrideEntry, Collision,
-    Overrides, Remembered, RememberedTitle, StreamSignature, SubtitleOverride, SubtitleOverrideEntry, TitleRole,
-    TrackAnswers,
+    apply_audio, apply_subtitles, match_title, signature, stream_list, track_answers, AudioOverride, AudioOverrideEntry,
+    Collision, Overrides, Remembered, RememberedTitle, StreamSignature, SubtitleOverride, SubtitleOverrideEntry,
+    TitleRole, TrackAnswers,
 };
 use crate::review::{sorted_unique, Noted, ReviewReason};
 use crate::settings::{configured_root, same_path, Settings};
@@ -204,9 +204,9 @@ pub const COPY_LABEL_MAX: u32 = 99;
 /// 6.4 step 11 and 8.8: decide_audio (with the wanted languages of the identity the job is filed under: whenever that
 /// identity's TMDb record is given, `wanted_languages` of the record's original language, so a record fetched after
 /// planning (a lookup that was pending, or the owner's Set identity) gives its original language; the plan's without a
-/// record; R4, 8.6 "Languages"; its answers are `Answers::before_choices` of the settings, today's rules) and
-/// decide_subtitles (facts with `reviewed` set from
-/// `overrides.audio_of(title.number)` and `overrides.subtitles_of(title.number)`), layout, the path (movie_path for a
+/// record; R4, 8.6 "Languages") and decide_subtitles (facts with `reviewed` set from
+/// `overrides.audio_of(title.number)` and `overrides.subtitles_of(title.number)`), layout (all three with the same
+/// languages and answers: `Answers::before_choices` of the settings, today's rules), the path (movie_path for a
 /// feature, tv_path for an episode, by the filed role: the owner's Assign titles when it names any title, which then wins
 /// whole as in a re-plan (Err for a planned title it ignores or does not name), else the planned role; no path when the
 /// record's kind does not match the role (a movie record for a feature, a show record for an episode); resolution from
@@ -285,9 +285,10 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
         Some(record) => wanted_languages(record.original_language.as_deref()),
         None => plan.wanted.clone(),
     };
-    let audio = decide_audio(title, &wanted, &audio_facts, &Answers::before_choices(settings));
-    let subtitles = decide_subtitles(title, &subtitle_facts, settings);
-    let track_layout = layout(title, &audio, &subtitles);
+    let answers = Answers::before_choices(settings);
+    let audio = decide_audio(title, &wanted, &audio_facts, &answers);
+    let subtitles = decide_subtitles(title, &wanted, &subtitle_facts, &answers, settings);
+    let track_layout = layout(title, &wanted, &audio, &subtitles, &answers);
 
     // 8.9: the resolution label, the edition (8.4), the final path; spec 11's keep both adds the next free copy label
     // while the collision exists (phase 3 design, part 6.7; with the colliding file gone, the plain path is free).
@@ -656,14 +657,15 @@ fn episode_name(episode: &Episode, season: u32, record: &TmdbRecord) -> Option<S
 /// `remembered::signature` within that title, so two titles that decide streams of one signature differently each keep
 /// their own decision (spec 5: "for each title ... its audio and subtitle overrides"): a kept audio track is `Keep` with
 /// its 0-based final position and its default flag, a dropped one `Drop` (or `Commentary` when the owner marked it so);
-/// a kept subtitle track is `Keep` with its role, a dropped one `Drop`; kept tracks first in final order, then the
-/// dropped ones. A remembered title without a decision (Ignored) has no override. Err for a job without an identity, a
-/// planned episode without a season or episode numbers, an unnamed planned cut, a title without a duration, a decision
-/// whose key is not in the plan or whose title the remembered titles do not hold, or a stream its scan title lacks.
-/// `earlier` is the remembered decision the job's plan applied, if any (T33-R12). A dropped audio stream the owner's
-/// answers do not name is stored as `Commentary` when `earlier` marked it so and its track answers applied to the
-/// title (`track_answers` gives `Given`). When the owner's answers name no title, each title of `earlier` that was
-/// `Ignored` and that matches no scan title this file already holds is kept as it was, after the planned titles.
+/// a kept subtitle track is `Keep` with its role, or `Commentary` when it is known to be one, a dropped one `Drop` (or
+/// `Commentary` when the owner marked it so); kept tracks first in final order, then the dropped ones. A remembered
+/// title without a decision (Ignored) has no override. Err for a job without an identity, a planned episode without a
+/// season or episode numbers, an unnamed planned cut, a title without a duration, a decision whose key is not in the
+/// plan or whose title the remembered titles do not hold, or a stream its scan title lacks.
+/// `earlier` is the remembered decision the job's plan applied, if any (T33-R12). A dropped audio or subtitle stream
+/// the owner's answers do not name is stored as `Commentary` when `earlier` marked it so and its track answers applied
+/// to the title (`track_answers` gives `Given`). When the owner's answers name no title, each title of `earlier` that
+/// was `Ignored` and that matches no scan title this file already holds is kept as it was, after the planned titles.
 /// Spec 5, 11. Def: T13. Use: phase 2.
 pub fn remember(
     fingerprint: &str,
@@ -722,11 +724,15 @@ pub fn remember(
                 )
             })?;
         let reviewed_audio = overrides.audio_of(planned.title).unwrap_or_default();
+        let reviewed_subtitles = overrides.subtitles_of(planned.title).unwrap_or_default();
         // The earlier file's answers for this scan title, only where they applied (the second-rip rule: `Given`).
-        let earlier_audio = match earlier.map(|earlier| track_answers(earlier, disc, planned.title)) {
-            Some(TrackAnswers::Given(found)) => apply_audio(&found.audio, &title.streams),
-            _ => BTreeMap::new(),
-        };
+        let (earlier_audio, earlier_subtitles) =
+            match earlier.map(|earlier| track_answers(earlier, disc, planned.title)) {
+                Some(TrackAnswers::Given(found)) => {
+                    (apply_audio(&found.audio, &title.streams), apply_subtitles(&found.subtitles, &title.streams))
+                }
+                _ => (BTreeMap::new(), BTreeMap::new()),
+            };
         for (order, track) in decision.audio.kept.iter().enumerate() {
             let action = AudioOverride::Keep { order: order as u32, default: track.default };
             stored.audio.push(AudioOverrideEntry { signature: stream_signature(title, track.stream)?, action });
@@ -743,12 +749,24 @@ pub fn remember(
             stored.audio.push(AudioOverrideEntry { signature: stream_signature(title, *stream)?, action });
         }
         for track in &decision.subtitles.kept {
-            let action = SubtitleOverride::Keep { role: track.role };
+            // The word, not the role, so that the general answer for special subtitles still counts for a later rip
+            // (the what-to-keep design, part 9.1).
+            let action = if track.commentary {
+                SubtitleOverride::Commentary
+            } else {
+                SubtitleOverride::Keep { role: track.role }
+            };
             stored.subtitles.push(SubtitleOverrideEntry { signature: stream_signature(title, track.stream)?, action });
         }
         for (stream, _) in &decision.subtitles.dropped {
-            let signature = stream_signature(title, *stream)?;
-            stored.subtitles.push(SubtitleOverrideEntry { signature, action: SubtitleOverride::Drop });
+            // As for sound: this job's answer first, then the earlier file's word.
+            let action = match (reviewed_subtitles.get(stream), earlier_subtitles.get(stream)) {
+                (Some(SubtitleOverride::Commentary), _) | (None, Some(SubtitleOverride::Commentary)) => {
+                    SubtitleOverride::Commentary
+                }
+                _ => SubtitleOverride::Drop,
+            };
+            stored.subtitles.push(SubtitleOverrideEntry { signature: stream_signature(title, *stream)?, action });
         }
     }
     // The titles the earlier file ignored stay ignored, unless this file already holds that title (T33-R12). With the
@@ -3186,6 +3204,60 @@ mod tests {
             "{:?}",
             remembered.titles[0].audio
         );
+    }
+
+    #[test]
+    fn a_subtitle_called_a_commentary_is_remembered_as_one() {
+        let disc = film_disc();
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(2, feature_role(None))]);
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let nothing = Overrides::default();
+        let said = |action| Overrides {
+            subtitles: vec![SubtitleTrackOverride { title: 2, stream: 3, action }],
+            ..Overrides::default()
+        };
+        let stored = |decision: &FileDecision, overrides: &Overrides, earlier: Option<&Remembered>| {
+            remember(FINGERPRINT, &disc, &plan, &[decision.clone()], overrides, earlier).unwrap()
+        };
+        // What is stored for title 2's English and Spanish PGS streams (3 and 4), the kept ones first.
+        let actions = |remembered: &Remembered| -> Vec<(String, SubtitleOverride)> {
+            let entries = remembered.titles[0].subtitles.iter();
+            entries.map(|entry| (entry.signature.language.clone().unwrap(), entry.action.clone())).collect()
+        };
+        let both = |english| vec![("eng".to_string(), english), ("spa".to_string(), SubtitleOverride::Drop)];
+        // This review calls the English one so.
+        let commentary = said(SubtitleOverride::Commentary);
+        let decision = decided(&plan, &disc, 2, &record, Some(&commentary));
+        assert!(decision.subtitles.dropped.contains(&(3, SubtitleDrop::Reviewed)), "{:?}", decision.subtitles.dropped);
+        let first = stored(&decision, &commentary, None);
+        assert_eq!(actions(&first), both(SubtitleOverride::Commentary));
+        // The next rip has only the earlier file, which goes on saying so.
+        let library = LibraryFacts::default();
+        let settings = settings();
+        let matched = matched_titles(&first, &disc);
+        let mut next = inputs(&plan, &disc, 2, Some(&record), &library, &settings);
+        next.subtitles.remembered = Some(matched[&2].subtitles.as_slice());
+        let again = decide(&next).unwrap();
+        assert!(again.subtitles.dropped.contains(&(3, SubtitleDrop::Remembered)), "{:?}", again.subtitles.dropped);
+        assert_eq!(actions(&stored(&again, &nothing, Some(&first))), both(SubtitleOverride::Commentary));
+        assert_eq!(actions(&stored(&again, &nothing, None)), both(SubtitleOverride::Drop));
+        // This review's "drop" comes before the earlier file's word.
+        let drop = said(SubtitleOverride::Drop);
+        let decision = decided(&plan, &disc, 2, &record, Some(&drop));
+        assert_eq!(actions(&stored(&decision, &drop, Some(&first))), both(SubtitleOverride::Drop));
+        // A kept one, however it is known to be a commentary. Any other is kept in its role.
+        let mut kept = decided(&plan, &disc, 2, &record, None);
+        let keep = |role| SubtitleOverride::Keep { role };
+        for (role, commentary, action) in [
+            (SubtitleRole::Special, true, SubtitleOverride::Commentary),
+            (SubtitleRole::Special, false, keep(SubtitleRole::Special)),
+            (SubtitleRole::Further, false, keep(SubtitleRole::Further)),
+            (SubtitleRole::Regular, false, keep(SubtitleRole::Regular)),
+        ] {
+            let track = &mut kept.subtitles.kept[0];
+            (track.role, track.commentary) = (role, commentary);
+            assert_eq!(actions(&stored(&kept, &nothing, None)), both(action));
+        }
     }
 
     /// `film_disc`'s title 2 (English and Spanish Dolby Digital) planned as the feature, decided with `overrides`: the
