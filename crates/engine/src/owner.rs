@@ -43,6 +43,7 @@ use lazymkv_core::robot::parse;
 use lazymkv_core::settings::{configured_root, Settings, SettingsProblem};
 use lazymkv_core::snapshot::DiscMeta;
 use lazymkv_core::subtitle::text::READING;
+use lazymkv_core::unread::start_count_again;
 use lazymkv_dev::cmd::sheet::{job_record, job_search};
 use lazymkv_platform::{
     DriveEvent, DriveWatcher, Ejector, Host, IpcStream, IpcTransport, KeepAwake, Platform, Reach, SecretStore,
@@ -1363,7 +1364,9 @@ struct Job {
     lookups: Arc<Mutex<LookupBook>>,
     /// The record edits the job's last step posted, held for the write of the transition they came with: the next
     /// `persist_transition` takes them, a successful persist installs them and a failed one drops them, and
-    /// `step_done` drops what no transition took (R22.3; the final review of review round 1, S1, RR1-16).
+    /// `step_done` drops what no transition took (R22.3; the final review of review round 1, S1, RR1-16). A waiting
+    /// job, which has no step, holds here what `route` adds when its disc arrives, the count of tries started again,
+    /// until the job's next transition, its return, takes it (PU5-R5).
     edits: Vec<RecordEdit>,
 }
 
@@ -2768,7 +2771,8 @@ impl Owner {
 
     /// Design part 5.4 step 3: the settings gate, then `job_lookup` over the jobs of the fingerprint. A settings.json
     /// that cannot be read is named before the unset `staging_root` of its stand-in defaults, as the snapshot names it
-    /// (review round 1, V13).
+    /// (review round 1, V13). A job that waits gets no event for its disc, but its count of tries starts again with its
+    /// return (PU5-R5).
     fn route(&mut self, arrival: Arrival) {
         let drive = arrival.drive.clone();
         let (settings, problems) = match self.store.settings_file() {
@@ -2792,10 +2796,13 @@ impl Owner {
         match job_lookup(&earlier) {
             JobLookup::AlreadyRipped(id) => self.already_ripped(&id, &drive, fingerprint),
             JobLookup::Resume(id) if self.jobs.get(&id).is_some_and(|job| job.record.state.is_waiting()) => {
-                // A waiting job only has its disc noted: the reducer takes MediaArrived in no waiting state. The drive
-                // becomes its record's drive, which its return lists, rips and ejects (review round 1, V2).
+                // A waiting job is fed nothing: the reducer takes MediaArrived in no waiting state. Its disc is noted,
+                // and the drive becomes its record's drive, which its return lists, rips and ejects (review round 1,
+                // V2). The count of tries starts again in the write of its return (PU5-R5). `job_lookup` resumes only a
+                // wait that returns to the disc phase, so no job waiting in its file phase comes here.
                 if let Some(job) = self.jobs.get_mut(&id) {
                     job.note_disc(&drive);
+                    job.edits.push(Box::new(start_count_again));
                 }
                 self.record_drive(&drive, Some(fingerprint), true);
             }
@@ -2999,20 +3006,22 @@ impl Owner {
         self.feed(id, Event::HoldForReview { reasons }, None);
     }
 
-    /// A transition persisted before any of its actions runs (design part 7.3, R22.3, R24.2): the edits the job's
-    /// step posted with it applied in order (`Job::edits`), then the record actions (RefreshIdentity's refreshed plan
-    /// among them, and DeleteJobData's pending dataset copy made `TuningCopy::Dropped`, phase 3 design, part 6.8), for
-    /// ReFinalise each title's `in_library` taken from its `filed` when it has none (ruling T33-R4), `filed_unix` on
-    /// entering Filed, `updated_unix`, the message, then `Store::persist`; then a gate's sessions written (T42-R8), the
-    /// promises released or rebuilt and the stop hook. None when it could not be persisted, or when the stop hook
-    /// stopped the engine. All of it is applied to a copy of the record, which becomes the job's record only once
-    /// persisted, so a transition that could not be persisted takes its posted edits with it (RR1-16). A transition
-    /// whose state.json was replaced but whose transitions line was lost counts as persisted, with the engine.log line
-    /// `<id>: the transitions line of <event> into <state> was lost: <error>` (review round 1, V1, RR1-3). One that
-    /// could not be persisted writes its engine.log line and gives the token back; a new job is then removed (S29), and
-    /// an existing one goes to `unpersisted`. A persisted transition takes the job's kept event out of `refeed`, unless
-    /// it leaves the state as it was and runs only ArmRipAgain or a RecordNote (review round 1 of pull request 3, V7):
-    /// a `rip_again` on an Ejected job whose FilePhaseSlot or LookupPending is kept leaves that event to its timer.
+    /// A transition persisted before any of its actions runs (design part 7.3, R22.3, R24.2): the edits the job's step
+    /// posted with it applied in order (`Job::edits`), then, for MediaArrived and for a Retry of a job that failed on a
+    /// read error, the count of tries started again while the record still holds its old state (`start_count_again`,
+    /// PU5-R5), then the record actions (RefreshIdentity's refreshed plan among them, and DeleteJobData's pending
+    /// dataset copy made `TuningCopy::Dropped`, phase 3 design, part 6.8), for ReFinalise each title's `in_library`
+    /// taken from its `filed` when it has none (ruling T33-R4), `filed_unix` on entering Filed, `updated_unix`, the
+    /// message, then `Store::persist`; then a gate's sessions written (T42-R8), the promises released or rebuilt and
+    /// the stop hook. None when it could not be persisted, or when the stop hook stopped the engine. All of it is
+    /// applied to a copy of the record, which becomes the job's record only once persisted, so a transition that could
+    /// not be persisted takes its posted edits with it (RR1-16). A transition whose state.json was replaced but whose
+    /// transitions line was lost counts as persisted, with the engine.log line `<id>: the transitions line of <event>
+    /// into <state> was lost: <error>` (review round 1, V1, RR1-3). One that could not be persisted writes its
+    /// engine.log line and gives the token back; a new job is then removed (S29), and an existing one goes to
+    /// `unpersisted`. A persisted transition takes the job's kept event out of `refeed`, unless it leaves the state as
+    /// it was and runs only ArmRipAgain or a RecordNote (review round 1 of pull request 3, V7): a `rip_again` on an
+    /// Ejected job whose FilePhaseSlot or LookupPending is kept leaves that event to its timer.
     fn persist_transition(
         &mut self,
         id: &str,
@@ -3029,6 +3038,15 @@ impl Owner {
         let old = event.as_ref().map(|_| record.state.clone());
         for edit in edits {
             edit(&mut record);
+        }
+        // PU5-R5: read before the new state is set, since the mark `unread` can come from the old one.
+        let disc_tried_again = match event {
+            Some(Event::MediaArrived) => true,
+            Some(Event::Retry) => matches!(record.state, State::Failed { class: FailureClass::MediaReadError, .. }),
+            _ => false,
+        };
+        if disc_tried_again {
+            start_count_again(&mut record);
         }
         for action in &actions {
             match action {
@@ -3862,11 +3880,12 @@ impl Owner {
     /// its copy of the record, so they reach the job's record only with a persisted transition, and a transition that
     /// could not be persisted drops them before `unpersisted` feeds the failure row (R22.3; the final review of review
     /// round 1, S1, RR1-16). Edits no transition took, because every event was rejected or the step reported none, are
-    /// dropped, so a panic's failure carries none. A result with no event, from an action other than those that report
-    /// none, writes `<tag> returned no event` to job.log, followed by `: <message>` when it has one; then, unless
-    /// another step of the job's current generation runs (one a posted event handed out; a stale step does not count),
-    /// a step that panicked fails its job (`panic_failure`, design part 5.2) and any other gives the token back, since
-    /// no step of the job runs any more (L2).
+    /// dropped, so a panic's failure carries none; an edit found after an event that was not rejected is not the
+    /// step's, but `route`'s for a job that now waits (PU5-R5), and stays. A result with no event, from an action other
+    /// than those that report none, writes `<tag> returned no event` to job.log, followed by `: <message>` when it has
+    /// one; then, unless another step of the job's current generation runs (one a posted event handed out; a stale step
+    /// does not count), a step that panicked fails its job (`panic_failure`, design part 5.2) and any other gives the
+    /// token back, since no step of the job runs any more (L2).
     fn step_done(&mut self, id: &str, generation: u64, result: StepResult) {
         self.log_panic(id, &result);
         let mut worker = self.finish_worker(id, generation);
@@ -3904,8 +3923,11 @@ impl Owner {
         }
         match result.event {
             Some(event) => {
-                self.feed(id, event, result.message);
-                self.drop_edits(id);
+                // Any answer but Rejected took the step's edits. What is there now came from `route`: the transition
+                // freed the token, and the disc of this job, which now waits, was next in its queue (PU5-R5).
+                if self.feed(id, event, result.message) == Fed::Rejected {
+                    self.drop_edits(id);
+                }
             }
             None => {
                 self.drop_edits(id);
@@ -3936,8 +3958,9 @@ impl Owner {
         }
     }
 
-    /// Drops the posted edits of `id` that no transition took (RR1-16): an edit lands only in the write of the
-    /// transition it came with, never in a later one.
+    /// Drops the posted edits of `id` that no transition took (RR1-16): a step's edit lands only in the write of the
+    /// transition it came with, never in a later one. Not called once a transition took them, when an edit `route` left
+    /// for a waiting job may be there (PU5-R5).
     fn drop_edits(&mut self, id: &str) {
         if let Some(job) = self.jobs.get_mut(id) {
             job.edits.clear();

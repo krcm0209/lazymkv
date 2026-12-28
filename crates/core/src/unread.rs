@@ -301,6 +301,17 @@ mod tests {
         assert_eq!(next_title(&record), None);
     }
 
+    /// The title VerifyFile checks is the one RipTitle ripped: a second try whose rip succeeded and whose check then
+    /// failed is still the next title, since a failed check changes neither its read failures nor `titles_read`.
+    #[test]
+    fn a_failed_check_of_a_second_try_keeps_the_title_next() {
+        let mut record = with(three(), &[1, 1, 0], &[2]);
+        record.titles_read = 1;
+        assert_eq!(next_title(&record), Some(0));
+        record.titles[0].verify_failures = 1;
+        assert_eq!(next_title(&record), Some(0));
+    }
+
     #[test]
     fn two_unread_titles_are_tried_again_in_plan_order() {
         let mut record = with(three(), &[1, 0, 1], &[1]);

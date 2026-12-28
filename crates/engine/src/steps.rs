@@ -48,7 +48,7 @@ use lazymkv_core::settings::{configured_root, path_inside, same_path, version_tr
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_core::toolver;
 use lazymkv_core::tracks::subtitle::step10_runs;
-use lazymkv_core::unread::is_done;
+use lazymkv_core::unread::{is_done, next_title, unfinished_text, unread_text};
 use lazymkv_core::ustar::{ustar_entry, DEFAULT_PROFILE_NAME};
 use lazymkv_core::verify::{
     failure_reviews, removed_scan_streams, rip_title, selected_streams, verify_final, verify_rip, VerifyReport,
@@ -521,9 +521,26 @@ fn scan_falls_back(failure: Failure) -> bool {
     matches!(failure.class, FailureClass::Unknown | FailureClass::MediaReadError)
 }
 
-/// The position in `record.titles` of the first title not done, the one RipTitle and VerifyFile work on.
-fn current_title(record: &JobRecord) -> Option<usize> {
-    record.titles.iter().position(|title| !is_done(title))
+/// `result` of RipTitle, or of VerifyFile in Ripping, for a job with the mark `unread` (PU5-R10): while a title is not
+/// done, TitleRipFailed of class Unknown (a silent drive listing, the drive missing from it, the index guard) is given
+/// as MediaReadError, so the disc put in again goes on with the job and starts no new one, and `; <sentence 1>`
+/// follows its message while a title is unread. Any other result is unchanged: a cancelled step's, another event or
+/// class, and any result in another state or without the mark. Def: PU5-T5. Use: `RealSteps::run`.
+fn kept_resumable(record: &JobRecord, result: StepResult) -> StepResult {
+    let failed_unknown = matches!(
+        &result.event,
+        Some(Event::TitleRipFailed { failure }) if failure.class == FailureClass::Unknown
+    );
+    let marked = record.state == State::Ripping && record.unread && !record.titles.iter().all(is_done);
+    if !failed_unknown || !marked || result.message.as_deref() == Some(CANCELLED) {
+        return result;
+    }
+    let message = match (result.message, unread_text(record)) {
+        (Some(message), Some(unread)) => Some(format!("{message}; {unread}")),
+        (message, unread) => message.or(unread),
+    };
+    let failure = Failure { class: FailureClass::MediaReadError, output: None };
+    StepResult { event: Some(Event::TitleRipFailed { failure }), message }
 }
 
 /// `<stem>-<n>.txt`'s highest n in `dir`, 0 when there is none.
@@ -1153,6 +1170,8 @@ impl StepRunner for RealSteps {
     ) -> StepResult {
         let limits = self.limits_override.unwrap_or_else(|| Limits::from_settings(&job.settings));
         let step = Step { steps: self, job, id: &job.record.id, cancel, limits, progress };
+        // PU5-R10: the one place where both steps are called, so no way out of them is missed.
+        let resumable = |outcome: Outcome| Ok(kept_resumable(&job.record, outcome.unwrap_or_else(|early| early)));
         let outcome = match (action, &job.record.state) {
             (Action::Fingerprint, _) => step.fingerprint(),
             (Action::RunScan, _) => step.run_scan(),
@@ -1162,9 +1181,9 @@ impl StepRunner for RealSteps {
             (Action::EmptyCopyDirectory, _) => step.empty_copy_directory(),
             (Action::CheckSpace, State::Decided { .. }) => step.remux_space(),
             (Action::CheckSpace, State::Extracting) => step.extract_space(),
-            (Action::RipTitle, _) => step.rip_title(),
+            (Action::RipTitle, _) => resumable(step.rip_title()),
             (Action::ExtractTitle, _) => step.extract_title(),
-            (Action::VerifyFile, State::Ripping) => step.verify_rip(),
+            (Action::VerifyFile, State::Ripping) => resumable(step.verify_rip()),
             (Action::VerifyFile, State::Extracting) => step.verify_extraction(),
             (Action::VerifyFile, State::Remuxing) => step.verify_partial(),
             (Action::Eject, _) => step.eject(),
@@ -1365,6 +1384,23 @@ impl Step<'_> {
         self.post_edit(move |record| {
             if let Some(title) = record.titles.iter_mut().find(|title| title.key == key) {
                 edit(title);
+            }
+        })
+    }
+
+    /// Posts the edit that makes the title `key` done (`is_done`), unless the step was cancelled (R22.11). In Ripping
+    /// the same edit counts the title in `titles_read` (PU5-R4): were it counted before the title is done, VerifyFile
+    /// would not find the title just ripped (`next_title`). In Extracting the title was read from the copy, so it is
+    /// not counted. False when cancelled. Def: PU5-T5. Use: `verify_staged`, `verify_failed`.
+    fn post_done(&self, key: &str, edit: impl FnOnce(&mut TitleRecord) + Send + 'static) -> bool {
+        let key = key.to_string();
+        let counted = self.job.record.state == State::Ripping;
+        self.post_edit(move |record| {
+            if let Some(title) = record.titles.iter_mut().find(|title| title.key == key) {
+                edit(title);
+                if counted {
+                    record.titles_read = record.titles_read.saturating_add(1);
+                }
             }
         })
     }
@@ -1884,19 +1920,23 @@ impl Step<'_> {
         unit_result(error, || self.staging_health(), || self.lost_root(&[staging]))
     }
 
-    /// RipTitle (design part 5.6 step 6): the first title not done, its earlier attempt moved aside, its staging folder
-    /// emptied, then the listing and the rip, with the index guard's rescan and remap up to the third mismatch; each
-    /// stopped run but the last keeps its output under its own name (`keep_stopped`). No makemkvcon, then no mkvmerge,
-    /// gives ToolMissing for that tool before any file is touched, so no title is ripped that VerifyFile could not
-    /// check (spec 10.2; review round 1, V8). A staging folder that cannot be emptied or made gives TitleRipFailed
-    /// classed by the share check, `staging_write_failure` (review round 1, V5 and RR1-8), with `<folder>: <error>`. A
-    /// drive the rip marks as struggling writes sentence 20 or 21 to job.log and is told to the owner thread, once per
-    /// kind and run (T35-R12).
+    /// RipTitle (design part 5.6 step 6): the title `next_title` gives (PU5-R3), its earlier attempt moved aside, its
+    /// staging folder emptied, then the listing and the rip, with the index guard's rescan and remap up to the third
+    /// mismatch; each stopped run but the last keeps its output under its own name (`keep_stopped`). With no title left
+    /// to try, before any tool is looked for: DiscUnfinished while a title is not done (PU5-R1), else no event. No
+    /// makemkvcon, then no mkvmerge, gives ToolMissing for that tool before any file is touched, so no title is ripped
+    /// that VerifyFile could not check (spec 10.2; review round 1, V8). A staging folder that cannot be emptied or made
+    /// gives TitleRipFailed classed by the share check, `staging_write_failure` (review round 1, V5 and RR1-8), with
+    /// `<folder>: <error>`. A rip that ended on read errors is `title_unread`'s, so the job goes on; a rip that failed
+    /// with another class, and any failure of the rescan (PU5-R14), gives TitleRipFailed with its class. A drive the
+    /// rip marks as struggling writes sentence 20 or 21 to job.log and is told to the owner thread, once per kind and
+    /// run (T35-R12).
     fn rip_title(&self) -> Outcome {
         let failed = |failure| Event::TitleRipFailed { failure };
         let record = &self.job.record;
-        let Some(at) = current_title(record) else {
-            return Ok(none("every planned title is ripped"));
+        let Some(at) = next_title(record) else {
+            let ripped = record.titles.iter().all(is_done);
+            return Ok(if ripped { none("every planned title is ripped") } else { event(Event::DiscUnfinished) });
         };
         let title = &record.titles[at];
         let key = title.key.as_str();
@@ -1978,6 +2018,9 @@ impl Step<'_> {
                     return Ok(event(Event::TitleRipped));
                 }
                 RipOutcome::Licence { message } => return Ok(with(Event::LicenceMessage, message)),
+                RipOutcome::Failed { failure, message } if failure.class == FailureClass::MediaReadError => {
+                    return self.title_unread(title, &rip_dir, &message);
+                }
                 RipOutcome::Failed { failure, message } => return Ok(with(failed(failure), message)),
                 RipOutcome::IndexMismatch => {
                     moved += 1;
@@ -1988,6 +2031,29 @@ impl Step<'_> {
                 }
             }
         }
+    }
+
+    /// A rip of `title` that ended on read errors with `reason` (PU5-R1): the job.log line `<key>: the title could not
+    /// be read (try <n>): <reason>`, n counted since the disc last went in, then the title's staging folder `rip_dir`
+    /// emptied, since the job may wait for weeks (PU5-R8), with an error of that in job.log; then one posted edit that
+    /// adds one to the title's `read_failures` and sets the job's mark `unread` (PU5-R10). Gives TitleUnreadable, whose
+    /// RipTitle takes the next title. A refused post is the cancelled result. Def: PU5-T5.
+    fn title_unread(&self, title: &TitleRecord, rip_dir: &Path, reason: &str) -> Outcome {
+        let key = title.key.clone();
+        let n = title.read_failures.saturating_add(1);
+        self.log(&format!("{key}: the title could not be read (try {n}): {reason}"));
+        if let Err(error) = empty_dir(rip_dir) {
+            self.log(&shown(rip_dir, error));
+        }
+        if !self.post_edit(move |record| {
+            record.unread = true;
+            if let Some(title) = record.titles.iter_mut().find(|title| title.key == key) {
+                title.read_failures = title.read_failures.saturating_add(1);
+            }
+        }) {
+            return Err(cancelled());
+        }
+        Ok(event(Event::TitleUnreadable))
     }
 
     /// After an index mismatch (design part 5.6 step 6): the listing, a rescan saved as `rescan-<n>.txt` (n from 2),
@@ -2100,8 +2166,10 @@ impl Step<'_> {
         }
     }
 
-    /// VerifyFile in Ripping (design part 5.6 step 7, spec 6.2 step 7): the title folder listed once, rip-summary.json
-    /// written from it, `mkvmerge -J` of the title's one file, then `verify_rip` with `Selection::All`.
+    /// VerifyFile in Ripping (design part 5.6 step 7, spec 6.2 step 7), of the title RipTitle just ripped, which is
+    /// still the one `next_title` gives: the title folder listed once, rip-summary.json written from it, `mkvmerge -J`
+    /// of the title's one file, then `verify_rip` with `Selection::All`. `last` is true when every other title is done,
+    /// whatever its place, since an unread title before this one may still be missing (PU5-R3).
     /// - A pass gives TitleVerified { last }.
     /// - A mismatch, or a folder without exactly one `.mkv`, gives TitleVerifyFailed { second, last }, counted in the
     ///   title's `verify_failures`; the title's earlier count makes it the second (review round 1, V12 and RR1-13). The
@@ -2118,10 +2186,10 @@ impl Step<'_> {
     ///   once, with sentence 17 and no `reach` asked (T35-E28).
     fn verify_rip(&self) -> Outcome {
         let record = &self.job.record;
-        let Some(at) = current_title(record) else {
+        let Some(at) = next_title(record) else {
             return Ok(none("every planned title is verified"));
         };
-        let last = record.titles[at + 1..].iter().all(is_done);
+        let last = record.titles.iter().enumerate().all(|(other, title)| other == at || is_done(title));
         self.verify_staged(&record.titles[at], last)
     }
 
@@ -2139,8 +2207,9 @@ impl Step<'_> {
     }
 
     /// The verification of `title`'s staged file, VerifyFile's work in Ripping and in Extracting, `last` saying whether
-    /// it is the last title to verify. A title that had `copy_hash_errors` keeps it among its reasons (T36-R13). Its
-    /// failures are `unverified_event` of the job's state. Def: `verify_rip`'s body, made its own in T36-10.
+    /// it is the last title to verify. A title that had `copy_hash_errors` keeps it among its reasons (T36-R13). A pass
+    /// makes the title done (`post_done`). Its failures are `unverified_event` of the job's state. Def: `verify_rip`'s
+    /// body, made its own in T36-10. Changed: PU5-T5.
     fn verify_staged(&self, title: &TitleRecord, last: bool) -> Outcome {
         let failed = unverified_event(&self.job.record.state);
         let key = title.key.as_str();
@@ -2204,7 +2273,7 @@ impl Step<'_> {
         }
         let reviews = with_hash_errors(failure_reviews(&report, false), hash_errors);
         let read_errors = report.read_errors;
-        if !self.post_title(key, move |title| {
+        if !self.post_done(key, move |title| {
             title.verified = true;
             title.read_errors = read_errors;
             title.rip_reviews = reviews;
@@ -2225,8 +2294,8 @@ impl Step<'_> {
     /// A failed verification of the title `key` (design part 5.6 step 7, spec 6.2 step 7): the job.log line `<key>: the
     /// rip's verification failed: <message>`, and one posted edit of the title that counts it in `verify_failures`
     /// (review round 1, V12 and RR1-13) and, on the second failure, sets the reasons of `failure_reviews(report, true)`
-    /// (verify_failed alone when no report was made) and the report's read errors. A refused post is the cancelled
-    /// result.
+    /// (verify_failed alone when no report was made) and the report's read errors, which makes the title done
+    /// (`post_done`). A refused post is the cancelled result. Changed: PU5-T5.
     fn verify_failed(
         &self,
         key: &str,
@@ -2247,32 +2316,42 @@ impl Step<'_> {
             let reviews = with_hash_errors(reviews, hash_errors);
             (reviews, report.map(|report| report.read_errors).unwrap_or_default())
         });
-        if !self.post_title(key, move |title| {
+        let edit = move |title: &mut TitleRecord| {
             title.verify_failures = title.verify_failures.saturating_add(1);
             if let Some((reviews, read_errors)) = kept {
                 title.read_errors = read_errors;
                 title.rip_reviews = reviews;
             }
-        }) {
+        };
+        if !(if second { self.post_done(key, edit) } else { self.post_title(key, edit) }) {
             return Err(cancelled());
         }
         Ok(with(Event::TitleVerifyFailed { second, last }, message))
     }
 
-    /// Eject (design part 5.6 step 8): Ok gives Ejected; Err gives EjectFailed with its message, also in job.log.
+    /// Eject (design part 5.6 step 8): Ok gives Ejected; Err gives EjectFailed with the ejector's message, also in
+    /// job.log. In Ripping the disc has an unread title and none left to try (PU5-R11): either event then carries
+    /// `unfinished_text`, the message of the job that fails with it and waits for its disc, and the ejector's own
+    /// message is in job.log alone. Changed: PU5-T5.
     fn eject(&self) -> Outcome {
-        match self.steps.ejector.eject(&self.job.record.drive) {
-            Ok(()) => Ok(event(Event::Ejected)),
+        let record = &self.job.record;
+        let unfinished = |ejected| match record.state {
+            State::Ripping => unfinished_text(record, ejected),
+            _ => None,
+        };
+        match self.steps.ejector.eject(&record.drive) {
+            Ok(()) => Ok(StepResult { event: Some(Event::Ejected), message: unfinished(true) }),
             Err(message) => {
                 self.log(&format!("the eject failed: {message}"));
-                Ok(with(Event::EjectFailed, message))
+                Ok(with(Event::EjectFailed, unfinished(false).unwrap_or(message)))
             }
         }
     }
 
-    /// EmptyTitleDirectory (design part 5.2): the staging folder of the first title not done, emptied; no event. In
-    /// Extracting it is the extraction folder of the title ExtractTitle takes next (`extraction_target` of the plan
-    /// made again, which this step does not post), and nothing else on staging is touched. Changed: T36-10.
+    /// EmptyTitleDirectory (design part 5.2): the staging folder of the title RipTitle takes next (`next_title`),
+    /// emptied, or nothing when no title is left to try; no event. In Extracting it is the extraction folder of the
+    /// title ExtractTitle takes next (`extraction_target` of the plan made again, which this step does not post), and
+    /// nothing else on staging is touched. Changed: T36-10, PU5-T5.
     fn empty_title_directory(&self) -> Outcome {
         let record = &self.job.record;
         let key = if record.state == State::Extracting {
@@ -2280,7 +2359,7 @@ impl Step<'_> {
             let at = plan.ok().and_then(|plan| extraction_target(&plan, &record.titles)).map(|(at, _)| at);
             at.map(|at| record.titles[at].key.clone())
         } else {
-            current_title(record).map(|at| record.titles[at].key.clone())
+            next_title(record).map(|at| record.titles[at].key.clone())
         };
         if let Some(dir) = key.and_then(|key| self.rip_dir(&key)) {
             if let Err(error) = empty_dir(&dir) {
@@ -4563,6 +4642,48 @@ mod tests {
         assert_eq!(rip_started_text(&title, &host).as_deref(), Some("2023-11-14 22:13:20.123"));
         title.rip_started_ms = None;
         assert_eq!(rip_started_text(&title, &host), None);
+    }
+
+    /// PU5-R10: which results of RipTitle and VerifyFile `kept_resumable` changes, and which it leaves alone.
+    #[test]
+    fn only_an_unknown_failure_of_a_job_with_unread_titles_is_made_a_read_error() {
+        let title = |scan_title: u32, read_failures: u32, verified: bool| TitleRecord {
+            key: format!("t{scan_title:02}-00800"), scan_title, rip_index: None, attempts: 1, verified,
+            verify_failures: 0, read_errors: Vec::new(), rip_reviews: Vec::new(), decision: None, filed: None,
+            in_library: None, rip_started_ms: None, copy_index: None, read_failures,
+        };
+        let unread = JobRecord {
+            format: "x".to_string(), id: "abc-1".to_string(), fingerprint: "AAA".to_string(), disc_id: None,
+            drive: "tok0".to_string(), created_unix: 1, updated_unix: 1, state: State::Ripping, message: None,
+            rip_again: false, profile: "job.mmcp.xml".to_string(), plan: None,
+            titles: vec![title(0, 1, false), title(1, 0, true)], filed_unix: None, collisions: Vec::new(),
+            notes: Vec::new(), tuning_copy: None, rip_deleted_unix: None, copy_read_failures: 0, titles_read: 1,
+            unread: true,
+        };
+        let failed = |class| Event::TitleRipFailed { failure: Failure { class, output: None } };
+        let read_error = failed(FailureClass::MediaReadError);
+        let unknown = || with(failed(FailureClass::Unknown), "no drive".to_string());
+        let changed = kept_resumable(&unread, unknown());
+        assert_eq!(changed.event, Some(read_error.clone()));
+        assert_eq!(changed.message.as_deref(), Some("no drive; title 0 could not be read"));
+        // The count was started again: the mark still says it, and no title is unread now.
+        let again = JobRecord { titles: vec![title(0, 0, false), title(1, 0, true)], ..unread.clone() };
+        let changed = kept_resumable(&again, unknown());
+        assert_eq!((changed.event, changed.message.as_deref()), (Some(read_error), Some("no drive")));
+
+        let same = |record: &JobRecord, result: fn() -> StepResult| {
+            let (before, after) = (result(), kept_resumable(record, result()));
+            assert_eq!((after.event, after.message), (before.event, before.message));
+        };
+        let no_drive = || with(Event::TitleRipFailed { failure: UNKNOWN }, "no drive".to_string());
+        same(&JobRecord { unread: false, ..unread.clone() }, no_drive);
+        same(&JobRecord { titles: vec![title(0, 1, true), title(1, 0, true)], ..unread.clone() }, no_drive);
+        same(&JobRecord { state: State::Extracting, ..unread.clone() }, no_drive);
+        same(&unread, || with(Event::TitleRipFailed { failure: UNKNOWN }, CANCELLED.to_string()));
+        same(&unread, || with(Event::TitleRipFailed { failure: SHARE_LOST }, "S does not answer".to_string()));
+        same(&unread, cancelled);
+        same(&unread, || event(Event::DiscUnfinished));
+        same(&unread, || with(Event::TitleVerifyFailed { second: false, last: false }, "short".to_string()));
     }
 
     /// T36-R11: whether the copy is complete is read from the job folder's `backup.txt` with the line reader: a copy

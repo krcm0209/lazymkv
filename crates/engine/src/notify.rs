@@ -551,6 +551,31 @@ mod tests {
         );
     }
 
+    /// PU5-R11: the message of a job whose disc came out with a title unread is the record's own, with spec 12's advice
+    /// after it, and `eject_failed` has its own sentence whatever the record says.
+    #[test]
+    fn an_unread_titles_failure_carries_the_records_message_and_the_advice() {
+        use lazymkv_core::job::State;
+        use lazymkv_core::unread::unfinished_text;
+        let mut job = tv_job(&[&[1], &[2, 3], &[4]], &["", "", ""]);
+        job.titles[0].verified = false;
+        job.titles[0].read_failures = 2;
+        job.state = State::Failed { class: FailureClass::MediaReadError, from: Box::new(State::Ripping) };
+        let failed = NotifyEvent::Failed { class: FailureClass::MediaReadError };
+        for (ejected, disc) in [
+            (true, "the disc was ejected; clean it and put it in again"),
+            (false, "the disc could not be ejected; take it out by hand, clean it and put it in again"),
+        ] {
+            job.message = unfinished_text(&job, ejected);
+            let text = super::message(&failed, Some(&job));
+            assert!(text.starts_with("title 0 (season 1 episode 1, "), "{text}");
+            let end = format!(" could not be read; 2 of 3 titles are kept; {disc}; try the other drive");
+            assert!(text.ends_with(&end), "{text}");
+        }
+        let eject_failed = super::message(&NotifyEvent::EjectFailed, Some(&job));
+        assert_eq!(eject_failed, "the eject failed; remove the disc by hand");
+    }
+
     /// A film's `filed` message is `filed at <path>`, or `filed` with no filed title, as it was; so is a TV job that
     /// has no filed title.
     #[test]

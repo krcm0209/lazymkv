@@ -11,15 +11,15 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use common::{
-    dropping_the_first_kept, file_with_both_subtitles, filed_with_both_subtitles, held_point, lose_at_spawn, Client,
-    WAIT,
+    dropping_the_first_kept, file_with_both_subtitles, filed_with_both_subtitles, floor, held_point, limits,
+    lose_at_spawn, Client, WAIT,
 };
 use lazymkv_core::ipc::Reply;
 use lazymkv_core::job::{Event, Failure, FailureClass, Held, NotifyEvent, OutputCause, State, WaitReason};
 use lazymkv_core::plan::{staging_bytes_needed, Mode};
 use lazymkv_core::record::{JobRecord, TuningCopy};
 use lazymkv_core::review_doc::ReviewDoc;
-use lazymkv_engine::testkit::{ci_factor, patient_limits, Harness, StepScript};
+use lazymkv_engine::testkit::{ci_factor, Harness, StepScript};
 use lazymkv_engine::StepResult;
 use lazymkv_engine::{SHARE_CHECK_MINUTES, SPACE_CHECK_MINUTES, TOOL_CHECK_MINUTES};
 use lazymkv_platform::fakes::StallGate;
@@ -98,18 +98,6 @@ const SCAN_SILENT: &str = "the scan printed no line for stall_timeout_s and was 
 /// Sentence 20 of the base scenario's title.
 fn no_progress_line() -> String {
     format!("{KEY}: the drive is struggling: no progress for stall_timeout_s")
-}
-
-/// The floor of a limit a healthy run must stay under in a whole-job test (T35-E5).
-fn floor() -> Duration {
-    Duration::from_secs(2) * ci_factor()
-}
-
-/// The harness's own limits with `change` made.
-fn limits(change: impl FnOnce(&mut Limits)) -> Limits {
-    let mut limits = patient_limits();
-    change(&mut limits);
-    limits
 }
 
 /// A harness over the base scenario and `variant`, started again with `limits`, and a client that has read its
@@ -214,8 +202,9 @@ fn a_stalled_rip_with_the_share_lost_waits_in_awaiting_share() {
     assert!(!job_log(&h, &id).contains("the drive is struggling"), "{}", job_log(&h, &id));
 }
 
-/// T35-R8, spec 10.4: more read errors in a minute than `read_error_rate` mark the drive, and the failed title fails
-/// the job as MediaReadError from Ripping with sentence 21 in job.log and the `failed` notification's advice.
+/// T35-R8, spec 10.4: more read errors in a minute than `read_error_rate` mark the drive, with sentence 21 in job.log.
+/// The disc's one title is tried once (PU5-R4), so the disc is ejected and the job fails as MediaReadError from Ripping
+/// with the `failed` notification's advice.
 #[test]
 fn read_errors_with_a_failed_title_fail_the_job_as_media_read_error() {
     let (h, mut c) = watched("movie-direct-read-errors", limits(|_| {}));
@@ -230,12 +219,14 @@ fn read_errors_with_a_failed_title_fail_the_job_as_media_read_error() {
     let failed = h.notifications().pop().unwrap();
     assert_eq!(failed.event, NotifyEvent::Failed { class: FailureClass::MediaReadError });
     assert!(failed.message.ends_with("; try the other drive"), "{}", failed.message);
+    assert_eq!(h.ejector().calls(), ["tok0"]);
 }
 
 /// T35-R7: a rip that prints no line for `exit_wait_min` before its final message is killed and, with the staging
-/// share healthy, fails the job as MediaReadError with sentence 6; the disc is not ejected.
+/// share healthy, is a read failure with sentence 6 in job.log. The disc's one title is tried once (PU5-R4), so the
+/// disc is ejected and the job fails as MediaReadError with the message that names the title (PU5-R11).
 #[test]
-fn a_silent_rip_is_killed_and_fails_as_media_read_error_with_no_eject() {
+fn a_silent_rip_is_killed_and_fails_as_media_read_error_and_the_disc_is_ejected() {
     let (h, mut c) = watched("movie-direct-hang", limits(|limits| limits.exit_wait = floor()));
     insert(&h);
     let updates = updates_until(&mut c, "Failed");
@@ -243,8 +234,11 @@ fn a_silent_rip_is_killed_and_fails_as_media_read_error_with_no_eject() {
     h.settle();
     let record = h.record(&id);
     assert_eq!(record.state, State::Failed { class: FailureClass::MediaReadError, from: Box::new(State::Ripping) });
-    assert_eq!(record.message.as_deref(), Some(RIP_SILENT));
-    assert!(h.ejector().calls().is_empty(), "{:?}", h.ejector().calls());
+    let message = "title 0 (119 min) could not be read; the disc was ejected; clean it and put it in again";
+    assert_eq!(record.message.as_deref(), Some(message));
+    let line = format!("{KEY}: the title could not be read (try 1): {RIP_SILENT}");
+    assert_eq!(job_log(&h, &id).matches(&line).count(), 1, "{}", job_log(&h, &id));
+    assert_eq!(h.ejector().calls(), ["tok0"]);
 }
 
 /// Spec 10.2: a rip that reports a write error fails as Output with WriteError, and the job waits in AwaitingShare.
@@ -1828,9 +1822,9 @@ fn a_stalled_remux_files_once_the_library_share_is_back_with_no_command() {
     assert_eq!(events_of(&h, &id), expected);
 }
 
-/// Spec 10.2 and 10.4, design part 9.2 (T35-R8): a disc whose title fails with read errors marks the drive, fails the
-/// job as MediaReadError from Ripping, and the `failed` notification tells the owner to try the other drive. No timer
-/// is left to bring the job back.
+/// Spec 10.2 and 10.4, design part 9.2 (T35-R8): a disc whose one title fails with read errors marks the drive, is
+/// ejected (PU5-R1) and fails the job as MediaReadError from Ripping, and the `failed` notification tells the owner to
+/// try the other drive. No timer is left to bring the job back.
 #[test]
 fn a_disc_with_read_errors_ends_failed_and_says_to_try_the_other_drive() {
     let (h, mut c) = watched("movie-direct-read-errors", limits(|_| {}));
@@ -1846,6 +1840,7 @@ fn a_disc_with_read_errors_ends_failed_and_says_to_try_the_other_drive() {
     let last = sent.last().expect("a notification");
     assert_eq!(last.event, NotifyEvent::Failed { class: FailureClass::MediaReadError });
     assert!(last.message.ends_with("; try the other drive"), "{}", last.message);
+    assert_eq!(h.ejector().calls(), ["tok0"]);
     assert!(h.timers().pending().is_empty(), "{:?}", h.timers().pending());
 }
 

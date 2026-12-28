@@ -10,9 +10,14 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use common::WAIT;
-use lazymkv_core::job::{FailureClass, State};
-use lazymkv_engine::testkit::{ci_factor, patient_limits, retry_busy, Harness};
+use common::{floor, limits, lose_at_spawn, title, Client, ProbeHold, WAIT};
+use lazymkv_core::ipc::Notification;
+use lazymkv_core::job::{Event, FailureClass, NotifyEvent, State};
+use lazymkv_core::review::ReviewReason;
+use lazymkv_engine::testkit::{ci_factor, retry_busy, Harness};
+use lazymkv_engine::SHARE_CHECK_MINUTES;
+use lazymkv_platform::Reach;
+use lazymkv_tools::makemkv::{READ_ERRORS_PAST_LIMIT, RIP_SILENT};
 use lazymkv_tools::Limits;
 use serde_json::{json, Value};
 
@@ -23,12 +28,10 @@ const SECOND: &str = "standin-second";
 /// The titles both discs' plans want, in plan order: episode 1, episodes 2 and 3, and episode 4 of the first disc.
 const KEYS: [&str; 3] = ["t00-00801", "t01-00802", "t02-00803"];
 
-/// The harness's own limits with `change` made.
-fn limits(change: impl FnOnce(&mut Limits)) -> Limits {
-    let mut limits = patient_limits();
-    change(&mut limits);
-    limits
-}
+/// Sentence 1 for the first disc's first title.
+const T00_UNREAD: &str = "title 0 (season 1 episode 1, 44 min) could not be read";
+/// The end of sentence 2.
+const EJECTED: &str = "the disc was ejected; clean it and put it in again";
 
 /// A harness with a Shows folder over the mapped season, its second disc and drive, and `tv-unreadable`, started again
 /// with the harness's limits after `change`. No disc is in yet. `DISC` is the season's first disc and `SECOND` the
@@ -129,16 +132,332 @@ fn run_job(h: &Harness, drive: &str, disc: &str) -> String {
     id
 }
 
-/// The engine takes the shape of the recorded failure (spec 10.2) for a failed read. Until one unreadable title stops
-/// nothing but itself (PU5-R1), it fails the job at once and no other title is ripped.
+fn job_log(h: &Harness, id: &str) -> String {
+    fs::read_to_string(h.job_dir(id).join("job.log")).unwrap()
+}
+
+/// The job.log lines of sentence 7 for the title `key`, in order, each from the title's key on.
+fn unread_lines(h: &Harness, id: &str, key: &str) -> Vec<String> {
+    let head = format!("{key}: the title could not be read (try ");
+    let log = job_log(h, id);
+    log.lines().filter_map(|line| line.find(&head).map(|at| line[at..].to_string())).collect()
+}
+
+/// The notifications of the job `id`, in order.
+fn sent(h: &Harness, id: &str) -> Vec<Notification> {
+    h.notifications().into_iter().filter(|n| n.job_id.as_deref() == Some(id)).collect()
+}
+
+fn events(h: &Harness, id: &str) -> Vec<NotifyEvent> {
+    sent(h, id).into_iter().map(|n| n.event).collect()
+}
+
+/// The state of a job whose disc has a title that cannot be read, once it has stopped (PU5-R1).
+fn unread() -> State {
+    State::Failed { class: FailureClass::MediaReadError, from: Box::new(State::Ripping) }
+}
+
+/// Checks that the job `id` ended with its disc ejected once from `tok0` and `message` in its record, and that
+/// `failed` was sent alone, with the message and the advice (PU5-R11).
+fn ended_unread(h: &Harness, id: &str, message: &str) {
+    let record = h.record(id);
+    assert_eq!(record.state, unread(), "{:?}", record.message);
+    assert_eq!(record.message.as_deref(), Some(message));
+    assert_eq!(h.ejector().calls(), ["tok0"]);
+    let sent = sent(h, id);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].event, NotifyEvent::Failed { class: FailureClass::MediaReadError });
+    assert_eq!(sent[0].message, format!("{message}; try the other drive"));
+}
+
+/// The names in the title `key`'s rip folder on staging.
+fn staged(h: &Harness, id: &str, key: &str) -> Vec<String> {
+    let folder = h.staging().join(id).join("rip").join(key);
+    let entries = fs::read_dir(folder).unwrap();
+    entries.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect()
+}
+
+/// Takes the disc out of `tok0` and puts `DISC` in it, for a job of that disc that has ended before: waits until the
+/// job `id` is Failed or Filed once more, and settles.
+fn disc_again(h: &Harness, id: &str) {
+    let ends = |h: &Harness| {
+        h.transitions(id).iter().filter(|line| ["Filed", "Failed"].contains(&line.new.as_str())).count()
+    };
+    let before = ends(h);
+    h.remove("tok0");
+    h.insert("tok0", DISC);
+    h.wait("the job ends again", |h| ends(h) > before);
+    h.settle();
+}
+
+/// PU5-R1, PU5-R3, PU5-R4 and PU5-R11: the first title cannot be read. The others are ripped, it is tried once more,
+/// and the disc comes out with a message that names it. Only `failed` is sent.
 #[test]
-fn the_stand_ins_fail_as_the_recorded_disc_did() {
+fn one_unreadable_title_is_tried_twice_and_the_disc_is_ejected() {
     let h = tv(|_| {});
     spoil(h.tools(), &[(KEYS[0], Bad::Fails)]);
     let id = run_job(&h, "tok0", DISC);
-    let failed = State::Failed { class: FailureClass::MediaReadError, from: Box::new(State::Ripping) };
-    assert_eq!(h.record(&id).state, failed);
+    assert_eq!(rips(&h), [KEYS[0], KEYS[1], KEYS[2], KEYS[0]]);
+    ended_unread(&h, &id, &format!("{T00_UNREAD}; 2 of 3 titles are kept; {EJECTED}"));
+    let record = h.record(&id);
+    assert_eq!(record.titles.iter().map(|title| title.verified).collect::<Vec<_>>(), [false, true, true]);
+    assert_eq!((record.titles[0].read_failures, record.titles_read, record.unread), (2, 2, true));
+    let lines = unread_lines(&h, &id, KEYS[0]);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for (line, n) in lines.iter().zip(1..) {
+        let head = format!("{}: the title could not be read (try {n}): ", KEYS[0]);
+        assert!(line.strip_prefix(&head).is_some_and(|reason| !reason.is_empty()), "{line}");
+    }
+    // The failed rips marked the drive (T35-R12); the mark is gone at the end.
+    assert!(job_log(&h, &id).contains("the drive is struggling"), "{}", job_log(&h, &id));
+    let snapshot = Client::open(&h).snapshot();
+    assert_eq!(snapshot["jobs"][0]["id"], json!(id), "{snapshot}");
+    assert_eq!(snapshot["jobs"][0]["struggling"], json!(false), "{snapshot}");
+}
+
+/// PU5-R3: a title that reads on its second try is as good as any other: the job is filed with no command and no
+/// message about it. The answers are restored as the last title's rip starts.
+#[test]
+fn a_title_that_reads_on_its_second_try_files_the_job() {
+    let h = tv(|_| {});
+    spoil(h.tools(), &[(KEYS[0], Bad::Fails)]);
+    let tools = h.tools().to_path_buf();
+    h.on_spawn(&["mkv", "disc:0", KEYS[2]], move || spoil(&tools, &[]));
+    let id = run_job(&h, "tok0", DISC);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(rips(&h), [KEYS[0], KEYS[1], KEYS[2], KEYS[0]]);
+    assert_eq!(events(&h, &id), [NotifyEvent::DiscDone, NotifyEvent::Filed]);
+    assert_eq!(h.ejector().calls(), ["tok0"]);
+}
+
+#[test]
+fn an_unreadable_last_title_is_tried_again_at_once() {
+    let h = tv(|_| {});
+    spoil(h.tools(), &[(KEYS[2], Bad::Fails)]);
+    let id = run_job(&h, "tok0", DISC);
+    assert_eq!(rips(&h), [KEYS[0], KEYS[1], KEYS[2], KEYS[2]]);
+    let unread = "title 2 (season 1 episode 4, 44 min) could not be read";
+    ended_unread(&h, &id, &format!("{unread}; 2 of 3 titles are kept; {EJECTED}"));
+}
+
+#[test]
+fn two_unreadable_titles_are_both_named() {
+    let h = tv(|_| {});
+    spoil(h.tools(), &[(KEYS[0], Bad::Fails), (KEYS[2], Bad::Fails)]);
+    let id = run_job(&h, "tok0", DISC);
+    assert_eq!(rips(&h), [KEYS[0], KEYS[1], KEYS[2], KEYS[0], KEYS[2]]);
+    let unread = "titles 0 (season 1 episode 1, 44 min) and 2 (season 1 episode 4, 44 min) could not be read";
+    ended_unread(&h, &id, &format!("{unread}; 1 of 3 titles is kept; {EJECTED}"));
+}
+
+/// PU5-R4: with no title read, nothing is tried twice.
+#[test]
+fn a_disc_of_which_nothing_can_be_read_gets_one_pass() {
+    let h = tv(|_| {});
+    spoil(h.tools(), &KEYS.map(|key| (key, Bad::Fails)));
+    let id = run_job(&h, "tok0", DISC);
+    assert_eq!(rips(&h), KEYS);
+    let unread = "titles 0 (season 1 episode 1, 44 min), 1 (season 1 episodes 2 to 3, 88 min) and \
+                  2 (season 1 episode 4, 44 min) could not be read";
+    ended_unread(&h, &id, &format!("{unread}; no title is kept; {EJECTED}"));
+}
+
+/// PU5-R4: a film's one title gets one try.
+#[test]
+fn a_film_that_cannot_be_read_is_tried_once_and_ejected() {
+    let fake_tool = Path::new(env!("CARGO_BIN_EXE_fake-tool"));
+    let h = Harness::new(fake_tool, &["movie-direct", "movie-direct-read-errors"], json!({}));
+    let id = run_job(&h, "tok0", DISC);
+    assert_eq!(rips(&h), ["t00-00800"]);
+    ended_unread(&h, &id, &format!("title 0 (119 min) could not be read; {EJECTED}"));
+}
+
+/// PU5-R4: a title kept after its second failed check (design part 5.6 step 7) was read, so it gives the unread titles
+/// their second try, as a verified one does. The second title's header reads as half its length at both checks.
+#[test]
+fn a_title_kept_after_two_failed_checks_gives_the_others_their_second_try() {
+    let h = tv(|_| {});
+    spoil(h.tools(), &[(KEYS[0], Bad::Fails), (KEYS[2], Bad::Fails)]);
+    let path = h.tools().join("mkvmerge.json");
+    let mut scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut idents = scenario["responses"].as_array_mut().unwrap().iter_mut();
+    let ident = idents.find(|response| response["args_contain"] == json!(["-J", "title_t01.mkv"])).unwrap();
+    ident["stdout"] = json!("ident-44.json");
+    put(&path, &serde_json::to_vec(&scenario).unwrap());
+    let id = run_job(&h, "tok0", DISC);
+    assert_eq!(rips(&h), [KEYS[0], KEYS[1], KEYS[1], KEYS[2], KEYS[0], KEYS[2]]);
+    let record = h.record(&id);
+    let kept = title(&record, KEYS[1]);
+    assert_eq!((kept.verified, kept.verify_failures), (false, 2));
+    assert_eq!(kept.rip_reviews, [ReviewReason::VerifyFailed]);
+    assert_eq!(record.titles_read, 1);
+    let unread = "titles 0 (season 1 episode 1, 44 min) and 2 (season 1 episode 4, 44 min) could not be read";
+    ended_unread(&h, &id, &format!("{unread}; 1 of 3 titles is kept; {EJECTED}"));
+}
+
+/// PU5-R13: a rip that only prints read errors is ended by `read_errors`, 1 s here against the stand-in's 20 s, and is
+/// put off like one MakeMKV gave up itself.
+#[test]
+fn a_title_that_never_stops_failing_is_ended_and_the_others_are_ripped() {
+    let h = tv(|limits| limits.read_errors = Duration::from_secs(1));
+    spoil(h.tools(), &[(KEYS[0], Bad::Never)]);
+    let id = run_job(&h, "tok0", DISC);
+    let lines = unread_lines(&h, &id, KEYS[0]);
+    assert!(lines[0].contains(&format!("(try 1): {READ_ERRORS_PAST_LIMIT}")), "{lines:?}");
+    let record = h.record(&id);
+    assert!(title(&record, KEYS[1]).verified && title(&record, KEYS[2]).verified, "{:?}", record.titles);
+    assert_eq!(rips(&h), [KEYS[0], KEYS[1], KEYS[2], KEYS[0]]);
+    ended_unread(&h, &id, &format!("{T00_UNREAD}; 2 of 3 titles are kept; {EJECTED}"));
+}
+
+/// PU5-R9: a rip killed for silence is put off like any other.
+#[test]
+fn a_silent_title_is_killed_and_the_next_one_is_ripped() {
+    let h = tv(|limits| limits.exit_wait = floor());
+    spoil(h.tools(), &[(KEYS[0], Bad::Silent)]);
+    let id = run_job(&h, "tok0", DISC);
+    let lines = unread_lines(&h, &id, KEYS[0]);
+    assert!(lines[0].contains(&format!("(try 1): {RIP_SILENT}")), "{lines:?}");
+    assert_eq!(rips(&h), [KEYS[0], KEYS[1], KEYS[2], KEYS[0]]);
+    ended_unread(&h, &id, &format!("{T00_UNREAD}; 2 of 3 titles are kept; {EJECTED}"));
+}
+
+/// PU5-R8 (Review Focus 2): the job may wait for weeks, so nothing of a title that could not be read stays on staging.
+/// Every failed rip of the stand-in leaves a partial file.
+#[test]
+fn nothing_of_an_unread_title_is_left_on_staging() {
+    let h = tv(|_| {});
+    spoil(h.tools(), &[(KEYS[0], Bad::Fails)]);
+    let id = run_job(&h, "tok0", DISC);
+    assert_eq!(h.record(&id).state, unread());
+    assert_eq!(staged(&h, &id, KEYS[0]), Vec::<String>::new());
+    assert_eq!(staged(&h, &id, KEYS[1]), ["title_t01.mkv"]);
+    assert_eq!(staged(&h, &id, KEYS[2]), ["title_t02.mkv"]);
+}
+
+/// PU5-R10 (Review Focus 3): the drive answers no listing after the first title's failure, which alone would fail the
+/// job as Unknown, whose disc starts a new job. The job keeps the class its disc resumes, also when the count was
+/// started again by the disc put in while the drive is still not there, and is filed once the drive answers.
+#[test]
+fn a_drive_that_answers_nothing_after_an_unreadable_title_leaves_the_job_resumable() {
+    const NO_DRIVE: &str = "MakeMKV's drive listing has no drive tok0";
+    let h = tv(|_| {});
+    spoil(h.tools(), &[(KEYS[0], Bad::Fails)]);
+    let list = h.tools().join("drive-list.txt");
+    let whole = fs::read(&list).unwrap();
+    let text = String::from_utf8(whole.clone()).unwrap();
+    let without: String =
+        text.lines().filter(|line| !line.ends_with(r#","tok0""#)).map(|line| format!("{line}\n")).collect();
+    assert_ne!(without, text);
+    let broken = list.clone();
+    h.on_spawn(&["mkv", "disc:0", KEYS[0]], move || put(&broken, without.as_bytes()));
+    let id = run_job(&h, "tok0", DISC);
+    let record = h.record(&id);
+    assert_eq!(record.state, unread(), "{:?}", record.message);
+    assert_eq!(record.message, Some(format!("{NO_DRIVE}; {T00_UNREAD}")));
+    assert_eq!(h.ejector().calls(), Vec::<String>::new());
+
+    disc_again(&h, &id);
+    let record = h.record(&id);
+    assert_eq!(record.state, unread(), "{:?}", record.message);
+    assert_eq!(record.message.as_deref(), Some(NO_DRIVE));
+    assert_eq!((record.titles[0].read_failures, record.unread), (0, true));
+    assert_eq!(h.job_ids(), [id.as_str()]);
     assert_eq!(rips(&h), [KEYS[0]]);
+
+    put(&list, &whole);
+    spoil(h.tools(), &[]);
+    disc_again(&h, &id);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(h.job_ids(), [id.as_str()]);
+    assert_eq!(rips(&h), [KEYS[0], KEYS[0], KEYS[1], KEYS[2]]);
+}
+
+/// PU5-R11: the drive does not open. `failed` says to take the disc out by hand, `eject_failed` is sent as well, and
+/// the drive's own reason stays in job.log.
+#[test]
+fn a_failed_eject_says_both_things() {
+    let h = tv(|_| {});
+    spoil(h.tools(), &[(KEYS[0], Bad::Fails)]);
+    h.ejector().fail_next("stuck");
+    let id = run_job(&h, "tok0", DISC);
+    let message = format!(
+        "{T00_UNREAD}; 2 of 3 titles are kept; the disc could not be ejected; take it out by hand, clean it and put \
+         it in again"
+    );
+    let record = h.record(&id);
+    assert_eq!(record.state, unread());
+    assert_eq!(record.message.as_deref(), Some(message.as_str()));
+    let failed = NotifyEvent::Failed { class: FailureClass::MediaReadError };
+    assert_eq!(events(&h, &id), [failed, NotifyEvent::EjectFailed]);
+    assert_eq!(sent(&h, &id)[0].message, format!("{message}; try the other drive"));
+    assert!(job_log(&h, &id).contains("the eject failed: stuck"), "{}", job_log(&h, &id));
+    assert_eq!(h.ejector().calls(), ["tok0"]);
+}
+
+/// PU5-R5: a `retry` starts the count again as the disc put in again does. The disc is still in the drive, which could
+/// not eject it, and its first title still cannot be read: that title is tried once, since no other title is left to
+/// read (PU5-R4), and the disc is ejected.
+#[test]
+fn a_retry_after_a_failed_eject_tries_the_unread_title_again() {
+    let h = tv(|_| {});
+    spoil(h.tools(), &[(KEYS[0], Bad::Fails)]);
+    h.ejector().fail_next("stuck");
+    let id = run_job(&h, "tok0", DISC);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("retry", json!({"job": id}));
+    c.until_state(Some(&id), "Failed");
+    h.settle();
+    assert_eq!(rips(&h), [KEYS[0], KEYS[1], KEYS[2], KEYS[0], KEYS[0]]);
+    let lines = unread_lines(&h, &id, KEYS[0]);
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    for (line, n) in lines.iter().zip([1, 2, 1]) {
+        assert!(line.contains(&format!("(try {n}): ")), "{lines:?}");
+    }
+    let record = h.record(&id);
+    assert_eq!(record.message, Some(format!("{T00_UNREAD}; 2 of 3 titles are kept; {EJECTED}")));
+    assert_eq!((record.titles[0].read_failures, record.titles_read, record.unread), (1, 0, true));
+    assert_eq!(h.ejector().calls(), ["tok0", "tok0"]);
+}
+
+/// PU5-R5: a disc that arrives while its job waits starts the count again with the job's return. Here the arrival is
+/// a second copy of the disc that waited for the token, so it is routed inside the write of the very step result that
+/// makes the job wait for the share, and must not be dropped with what that step posted.
+#[test]
+fn a_disc_routed_as_its_job_starts_to_wait_starts_the_count_again() {
+    let h = tv(|_| {});
+    spoil(h.tools(), &[(KEYS[0], Bad::Fails), (KEYS[1], Bad::Fails)]);
+    // The second disc's job holds the token while both copies of the first disc arrive.
+    let first = ProbeHold::on(&h, &["mkv", "disc:1", KEYS[0]]);
+    h.insert("tok1", SECOND);
+    h.deliver();
+    assert!(first.wait_reached(), "the second disc's rip never started");
+    let fingerprint = json!(h.fingerprint(DISC));
+    for drive in ["tok0", "tok2"] {
+        h.insert(drive, DISC);
+        h.wait("the disc is noted", |h| h.drives_json()["drives"][drive]["fingerprint"] == fingerprint);
+    }
+    let loss = lose_at_spawn(&h, &["mkv", "disc:0", KEYS[1]]);
+    first.release();
+    // The share is lost only once the second disc's job needs it no more.
+    let second = job_of(&h, SECOND);
+    h.wait("the second disc is filed", |h| h.state_of(&second) == "Filed");
+    let staging = h.staging().to_str().unwrap().to_string();
+    loss.lose(&h, &staging);
+    let id = job_of(&h, DISC);
+    h.wait("the job waits for the share", |h| common::logged_state(h, &id) == "AwaitingShare");
+    h.settle();
+    assert_eq!(h.record(&id).titles[0].read_failures, 1);
+    // The second copy goes out again, so the job's return rips nothing and waits for a disc.
+    h.remove("tok2");
+    h.shares().set_reach(&staging, Reach::Reachable);
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    h.wait("the share is back", |h| h.transitions(&id).iter().any(|line| line.event == Some(Event::ShareBack)));
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::Ripping);
+    assert_eq!((record.titles[0].read_failures, record.unread), (0, true));
 }
 
 // The stand-ins run by hand, as later tests rely on them, and without the engine, whose rules for such a title change.
