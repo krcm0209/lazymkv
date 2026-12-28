@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+<title>Cannot work</title>
+<rect width="16" height="16" rx="3" fill="#0E0B12"/>
+<circle cx="6" cy="6" r="6" fill="#F85149"/>
+<circle cx="6" cy="6" r="2" fill="#0E0B12"/>
+<circle cx="11" cy="11" r="5.75" fill="#0E0B12"/>
+<circle cx="11" cy="11" r="5" fill="#F85149"/>
+<path d="M8 8h1v1h-1zM13 8h1v1h-1zM9 9h1v1h-1zM12 9h1v1h-1zM10 10h1v1h-1zM11 10h1v1h-1zM10 11h1v1h-1zM11 11h1v1h-1zM9
+12h1v1h-1zM12 12h1v1h-1zM8 13h1v1h-1zM13 13h1v1h-1z" fill="#0E0B12"/>
+</svg>

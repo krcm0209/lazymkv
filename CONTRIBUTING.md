@@ -158,19 +158,32 @@ Every pull request runs `.github/workflows/ci.yml`:
 |---|---|
 | `test` | Builds and tests the workspace on Linux, macOS and Windows with `--locked`, with real mkvmerge and FFmpeg installed for the second layer. Linux also builds the OCR worker, runs the `ocr-trial` tests and checks that the OCR engine is linked into `lazymkv-ocr` only. |
 | `guard` | Fails if anything under `corpus/owner/` is tracked or if any file holds something shaped like a TMDb token. |
-| `notices` | Regenerates the third-party licence notices with `cargo about` and fails if they differ from `crates/ctl/crate-notices.txt`. |
+| `notices` | Regenerates the third-party licence notices with `cargo about` and fails if they differ from `crates/ctl/crate-notices.txt`, or for the desktop app's crates from `crates/ui/crate-notices.txt`. |
 | `models` | Fetches the two OCR model files once and caches them for the other jobs. |
+
+A pull request that changes something the desktop app is built from also runs `.github/workflows/app.yml`. Those are
+`crates/ui`, `crates/app-model`, `crates/core`, `crates/platform`, the root `Cargo.toml`, the toolchain pin and
+`.cargo`. So does a change of the workflow itself or of `.github/scripts/app-start.ps1`, which starts the app there:
+
+| Job | What it does |
+|---|---|
+| `app` | On Windows only: tests the app, builds it and the trial program, keeps both and pictures of the pages as artifacts, and really starts the trial program. |
 
 A pull request that touches `crates/`, `packaging/`, the manifests or the toolchain pin also runs the Release dry run,
 which builds FFmpeg and the menu runtime twice each and requires the two builds to be identical, assembles the zip, and
-starts the launcher and the engine from it on a Windows runner.
+starts the launcher and the engine from it on a Windows runner. `crates/ui` and `crates/app-model` do not count here:
+the release holds nothing of the desktop app yet.
 
-Three things that catch people out:
+Four things that catch people out:
 
 - **You added or removed a layer-2 test.** `.github/workflows/ffmpeg.yml` requires an exact count
   (`test result: ok. 6 passed; 0 failed`). Change the number there and in the comment above it.
 - **You changed a dependency.** The `notices` job fails until `crates/ctl/crate-notices.txt` matches. Download the
-  job's `crate-notices` artifact and commit it as that file.
+  job's `crate-notices` artifact and commit it as that file. For the desktop app it is `crates/ui/crate-notices.txt`,
+  from the artifact `app-crate-notices`.
+- **You moved a crate that our own crates name directly.** The desktop app has a lock file of its own,
+  `crates/ui/Cargo.lock`, and the test `our_crates_use_the_same_versions_in_both_locks` fails until both have the same
+  version. It prints the command to run.
 - **You changed an OCR model pin.** The two SHA-256 values are repeated in `crates/ocr-models/src/pins.rs`,
   `packaging/tools.json` and the `env` block of all three workflows.
 
@@ -187,6 +200,8 @@ scans every pull request.
 | `crates/clients` | library | TheDiscDB and TMDb over HTTPS, and a transport that replays recorded answers in tests. |
 | `crates/engine` | `lazymkv-engine` | The job owner: the pipeline's steps, persistence, restart, cleanup, notifications and the IPC server. Windows only. |
 | `crates/ctl` | `lazymkvctl` | The command line. The engine commands go over the named pipe; `plan`, `decide`, `retune`, `licenses` and `export-models` run locally. |
+| `crates/app-model` | library | What the desktop app decides and says, without a window: how it starts, what follows from each event, colors, sizes, and every sentence of the app. |
+| `crates/ui` | `lazymkv` | The desktop app's window and icon, on GPUI Kit. A workspace of its own with its own `Cargo.lock`, so no command for the whole workspace builds it. Only `app.yml` does. Windows only. |
 | `crates/ocr` | `lazymkv-ocr` | The OCR worker process, and the only crate that links the OCR engine (ocrs and rten). |
 | `crates/ocr-models` | library | The two ocrs model files, fetched and checked by its build script and embedded. |
 | `crates/dev` | `lazymkv-dev` | Developer commands over recordings: `plan`, `decide`, `retune`, `compare-job`, menu maps and the phase 0 analysers. The engine and `lazymkvctl` call its library. |

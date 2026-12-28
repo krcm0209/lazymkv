@@ -1,0 +1,6 @@
+accepted = ["MIT", "Apache-2.0", "ISC", "BSD-3-Clause", "Zlib", "Unicode-3.0", "CDLA-Permissive-2.0", "BSD-2-Clause"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+private = { ignore = true }
+workarounds = ["ring"]
+targets = ["x86_64-pc-windows-msvc"]
