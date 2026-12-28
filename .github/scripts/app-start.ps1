@@ -15,8 +15,10 @@
 #    - What the mouse rests on is lit after one jump from Help to Close, and after one back. A press on Minimize shows,
 #      and does nothing when the mouse is moved off the button and let go there. This goes by the colors on the screen.
 #    - A click on Maximize makes the window fill the screen, and a double-click on the empty part puts it back.
+#    - After one jump from Help to the empty part a press there moves the window with the mouse.
 #    - The three buttons answer 2 pixels below the window's edge too, where the mouse changes the window's size beside
-#      them, and a click on Maximize works there.
+#      them, and a click on Maximize works there. After one jump from the edge to Maximize the mouse has the arrow
+#      again, and not the two arrows for the size, without another move. This goes by the mouse's picture.
 #    - Close is in the corner of the window, whether it fills the screen or not, and is not cut off. When the window
 #      fills the screen Close goes to the screen's last pixel, also after the window was told of a new scale. The scale
 #      that it is told is the one it has.
@@ -62,7 +64,6 @@ $probe = Join-Path $data 'probe.txt'
 $log = Join-Path $data 'app.log'
 $started = New-Object 'System.Collections.Generic.List[System.Diagnostics.Process]'
 $pressed = @{ LetGo = 0 } # by what the mouse's button that is down is let go, or 0 while none is
-$codes = @{ Help = 1; Minimize = 8; Close = 20 } # what the window says of them: HTCLIENT, HTMINBUTTON and HTCLOSE
 
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
 Add-Type -Namespace AppStart -Name User32 -MemberDefinition @'
@@ -84,6 +85,9 @@ public struct ThreadState {
     public IntPtr Caret;
     public Box CaretBox;
 }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct MouseState { public int Size; public uint Flags; public IntPtr Picture; public Place Where; }
 
 [DllImport("user32.dll")]
 public static extern IntPtr GetForegroundWindow();
@@ -107,6 +111,10 @@ public static extern void mouse_event(uint what, uint x, uint y, uint data, UInt
 public static extern void keybd_event(byte key, byte scan, uint what, UIntPtr extra);
 [DllImport("user32.dll")]
 public static extern bool GetCursorPos(out Place place);
+[DllImport("user32.dll")]
+public static extern bool GetCursorInfo(ref MouseState state);
+[DllImport("user32.dll")]
+public static extern IntPtr LoadCursorW(IntPtr module, IntPtr name);
 [DllImport("user32.dll")]
 public static extern IntPtr WindowFromPoint(Place place);
 [DllImport("user32.dll")]
@@ -143,7 +151,14 @@ public static int PartAt(IntPtr window, int x, int y) {
     return done == IntPtr.Zero ? -1 : (int)answer;
 }
 
-// The edges of what the window draws in, on the screen: left, top, right and bottom.
+// The edges of a window on the screen: left, top, right and bottom.
+public static int[] EdgesOf(IntPtr window) {
+    Box box;
+    if (!GetWindowRect(window, out box)) { return new int[4]; }
+    return new int[] { box.Left, box.Top, box.Right, box.Bottom };
+}
+
+// The edges of what the window draws in, in the same way.
 public static int[] InsideOf(IntPtr window) {
     Box box;
     Place corner = new Place();
@@ -170,6 +185,13 @@ public static int[] MousePlace() {
     return new int[] { place.X, place.Y };
 }
 
+// The picture that the mouse has now, or zero while Windows shows no mouse.
+public static IntPtr MousePicture() {
+    MouseState state = new MouseState();
+    state.Size = Marshal.SizeOf(typeof(MouseState));
+    return GetCursorInfo(ref state) && state.Flags == 1 ? state.Picture : IntPtr.Zero; // CURSOR_SHOWING
+}
+
 // The menu of this process that is on the screen, or zero. Its windows have a kind of their own.
 public static IntPtr MenuOf(int process) {
     IntPtr menu = IntPtr.Zero;
@@ -183,13 +205,6 @@ public static IntPtr MenuOf(int process) {
 
 public static bool HasMenu(int process) {
     return MenuOf(process) != IntPtr.Zero;
-}
-
-// The edges of that menu: left, top, right and bottom.
-public static int[] MenuEdges(int process) {
-    Box box;
-    if (!GetWindowRect(MenuOf(process), out box)) { return new int[4]; }
-    return new int[] { box.Left, box.Top, box.Right, box.Bottom };
 }
 
 // Whether the keys go to a menu of this window, also while none is on the screen.
@@ -367,55 +382,40 @@ function Get-EmptyPlace($Bar) {
     return @($x, $y)
 }
 
-# Moves the mouse to exactly this place in one move, and makes sure that the window seen there is the app's and says
-# $Code of it. This is one try, with no second one.
-function Set-Mouse([IntPtr]$Handle, [int]$X, [int]$Y, [int]$Code) {
-    if ([AppStart.User32]::WindowAt($X, $Y) -ne $Handle) { throw "another window is at $X, $Y" }
-    if (-not [AppStart.User32]::SetCursorPos($X, $Y)) { throw 'the mouse cannot be moved' }
-    Start-Sleep -Milliseconds 100
-    $says = [AppStart.User32]::PartAt($Handle, $X, $Y)
-    if ($says -ne $Code) { throw "it says $says at $X, $Y" }
-}
-
-# Moves the mouse to $Place, which is on $Part of the app's window, and waits until the window says $Code of it. The
-# window goes by the last move of the mouse that it heard of, so each further try is one more move, by a pixel. It goes
-# to the left, since the screen can end to the right. So the mouse ends at $Place or one pixel to the left of it.
-function Move-Mouse([IntPtr]$Handle, [string]$Part, [int[]]$Place, [int]$Code) {
-    $last = @{ Beside = 1 }
+# Moves the mouse to $Place, which is on $Part of the app's window, in one move, and waits until the window says $Code
+# of it. The mouse is not moved a second time for that. With -Rest it then stays there until the window has drawn what
+# comes of it.
+#
+# The window goes by the last place of the mouse that it was told of, for whatever place it is asked. Asked for the
+# mouse's own place it takes that as a move of the mouse. This asks for the place one pixel beside it, so that the
+# window says what it was told by Windows, and the question lights nothing.
+function Move-Mouse([IntPtr]$Handle, [string]$Part, [int[]]$Place, [int]$Code, [switch]$Rest) {
+    $x, $y = $Place
+    $done = @{ Moved = $false }
     Wait-Until "$Code from the window for the mouse on $Part" {
-        $last.Beside = 1 - $last.Beside
-        Set-Mouse $Handle ($Place[0] - $last.Beside) $Place[1] $Code
+        if (-not $done.Moved) {
+            if ([AppStart.User32]::WindowAt($x, $y) -ne $Handle) { throw "another window is at $x, $y" }
+            if (-not [AppStart.User32]::SetCursorPos($x, $y)) { throw 'the mouse cannot be moved' }
+            $done.Moved = $true
+        }
+        $says = [AppStart.User32]::PartAt($Handle, $x - 1, $y)
+        if ($says -ne $Code) { throw "it says $says at $x, $y" }
         $true
     }
+    if ($Rest) { Start-Sleep -Milliseconds 500 }
 }
 
-# Moves the mouse in one jump from $From, where it rests, to the middle of $Name, and waits until the window says that
-# it is there. A second move on $Name would light what the jump put out. So before each further try the mouse goes back
-# to $From and rests there, and the last thing it does is one single jump, however many tries it takes.
-function Move-MouseByJump([IntPtr]$Handle, $Bar, [string]$From, [string]$Name) {
-    $x, $y = Get-Middle $Bar[$Name]
-    $last = @{ Tried = $false }
-    Wait-Until "$($codes[$Name]) from the window after one jump of the mouse from $From to $Name" {
-        if ($last.Tried) { Move-MouseToRest $Handle $Bar $From }
-        $last.Tried = $true
-        Set-Mouse $Handle $x $y $codes[$Name]
+# Waits until the mouse has the picture $Number of Windows' own. By it Windows shows what it takes the place under the
+# mouse for. The mouse is not moved meanwhile.
+function Wait-Picture([string]$What, [int]$Number) {
+    $wanted = [AppStart.User32]::LoadCursorW([IntPtr]::Zero, [IntPtr]$Number)
+    if ($wanted -eq [IntPtr]::Zero) { throw "Windows has no picture $Number for the mouse" }
+    Wait-Until $What {
+        $picture = [AppStart.User32]::MousePicture()
+        if ($picture -eq [IntPtr]::Zero) { throw 'Windows shows no mouse' }
+        if ($picture -ne $wanted) { throw "the mouse has the picture $picture and not $wanted" }
         $true
     }
-}
-
-# Moves the mouse to the middle of $Name, with $From in one jump from there, then by two pixels more, and lets it rest.
-# The window tells Windows what is under the mouse by the move before. So for Windows the jump itself is still a move on
-# the kind of ground where the mouse was, and only the two pixels are the step from the page to the bar, or back. They
-# are the last move, so nothing after them can light what they put out.
-function Move-MouseToRest([IntPtr]$Handle, $Bar, [string]$Name, [string]$From = '') {
-    $x, $y = Get-Middle $Bar[$Name]
-    if ($From -ne '') {
-        Move-MouseByJump $Handle $Bar $From $Name
-    } else {
-        Move-Mouse $Handle $Name @($x, $y) $codes[$Name]
-    }
-    if (-not [AppStart.User32]::SetCursorPos($x + 2, $y)) { throw 'the mouse cannot be moved' }
-    Start-Sleep -Milliseconds 500 # until the window has drawn what comes of it
 }
 
 # Presses a button of the mouse where it is.
@@ -489,7 +489,7 @@ function Close-Menu([Diagnostics.Process]$Process, [IntPtr]$Handle, [string]$Aft
     Wait-Until "the window's menu after $After" { [AppStart.User32]::HasMenu($Process.Id) }
     if ($AtMouse) {
         Wait-Until 'a corner of the menu at the mouse' {
-            $left, $top, $right, $bottom = [AppStart.User32]::MenuEdges($Process.Id)
+            $left, $top, $right, $bottom = [AppStart.User32]::EdgesOf([AppStart.User32]::MenuOf($Process.Id))
             $x, $y = [AppStart.User32]::MousePlace()
             $screen = [Windows.Forms.Screen]::FromHandle($Handle).Bounds
             $across = (Test-Near $left $x) -or (Test-Near $right $x) -or (Test-Near $right $screen.Right)
@@ -519,17 +519,16 @@ function Test-Looks([IntPtr]$Handle, $Bar) {
     $box = $Bar['Help'].Current.BoundingRectangle
     $onHelp = @([int]($box.Left + 14), [int](($box.Top + $box.Bottom) / 2)) # in its face, beside the letters
 
-    Move-MouseToRest $Handle $Bar 'Help'
-    Move-MouseToRest $Handle $Bar 'Close' -From 'Help'
+    Move-Mouse $Handle 'Help' (Get-Middle $Bar['Help']) 1 -Rest
+    Move-Mouse $Handle 'Close' (Get-Middle $Bar['Close']) 20 -Rest
     Save-Screen 'screen-mouse-on-close.png'
     Wait-Color 'Close, where the mouse is' $onClose '#B3122E'
-    Move-MouseToRest $Handle $Bar 'Help' -From 'Close'
+    Move-Mouse $Handle 'Help' (Get-Middle $Bar['Help']) 1 -Rest
     Wait-Color 'Help, where the mouse is' $onHelp '#342B4F'
     Wait-Color 'Close without the mouse' $onClose '#0E0B12'
     '- The look: Close and Help are lit after one jump of the mouse, and only while it is there'
 
-    # One jump from Help and no move after it, so that the press is the first that Windows says of the bar.
-    Move-MouseByJump $Handle $Bar 'Help' 'Minimize'
+    Move-Mouse $Handle 'Minimize' (Get-Middle $Bar['Minimize']) 8
     Push-MouseButton
     Wait-Color 'Minimize, which is pressed' $onMinimize '#241E36'
     Move-Mouse $Handle 'the empty part' (Get-EmptyPlace $Bar) 2
@@ -540,17 +539,49 @@ function Test-Looks([IntPtr]$Handle, $Bar) {
     '- A press on Minimize: it shows, and does nothing when it is let go beside the button'
 }
 
+# Moves the window by the empty part of the bar, where the mouse comes in one jump from Help, and puts it back.
+function Test-Drag([IntPtr]$Handle, $Bar) {
+    $before = [AppStart.User32]::EdgesOf($Handle)
+    Move-Mouse $Handle 'Help' (Get-Middle $Bar['Help']) 1
+    $x, $y = Get-EmptyPlace $Bar
+    Move-Mouse $Handle 'the empty part' @($x, $y) 2
+    Push-MouseButton
+    # In steps, as a hand does it, and down, where the window is under the mouse even if it does not come along.
+    foreach ($lower in 10, 20, 30, 40) {
+        if (-not [AppStart.User32]::SetCursorPos($x, $y + $lower)) { throw 'the mouse cannot be moved' }
+        Start-Sleep -Milliseconds 50
+    }
+    Undo-MouseButton
+    Wait-Until 'the window 40 pixels lower, where the mouse took it,' {
+        $now = [AppStart.User32]::EdgesOf($Handle)
+        if ([Math]::Abs($now[0] - $before[0]) -gt 2 -or [Math]::Abs($now[1] - $before[1] - 40) -gt 2) {
+            throw "it is at $($now[0]), $($now[1]), and was at $($before[0]), $($before[1])"
+        }
+        $true
+    }
+    # SWP_NOSIZE, SWP_NOZORDER, SWP_NOACTIVATE and SWP_ASYNCWINDOWPOS.
+    $null = [AppStart.User32]::SetWindowPos($Handle, [IntPtr]::Zero, $before[0], $before[1], 0, 0, 0x4015)
+    Wait-Until 'the window back in its place' { [AppStart.User32]::EdgesOf($Handle)[1] -eq $before[1] }
+    '- A press on the empty part: it moves the window, after one jump of the mouse from Help'
+}
+
 # Tries the bar 2 pixels below the window's edge, and leaves the window filling the screen by a click on Maximize there.
 function Test-TopEdge([IntPtr]$Handle, $Bar) {
     $top = [AppStart.User32]::InsideOf($Handle)[1] + 2
-    # HTMINBUTTON, HTCLOSE, HTTOP and HTMAXBUTTON.
+    # HTMINBUTTON, HTCLOSE, HTCAPTION, HTTOP and HTMAXBUTTON.
     Move-Mouse $Handle 'the top of Minimize' @((Get-Middle $Bar['Minimize'])[0], $top) 8
     Move-Mouse $Handle 'the top of Close' @((Get-Middle $Bar['Close'])[0], $top) 20
+    # The empty part first, and only then its top, so that no button is what the window was told of last.
+    Move-Mouse $Handle 'the empty part' (Get-EmptyPlace $Bar) 2
     Move-Mouse $Handle 'the top of the empty part' @((Get-EmptyPlace $Bar)[0], $top) 12
+    Wait-Picture 'the arrows for the size, with the mouse on the top of the empty part,' 32645 # IDC_SIZENS
+    # What the window says after this one jump is right in any case, since it was told of the place by then. The
+    # picture shows what it said when Windows asked.
     Move-Mouse $Handle 'the top of Maximize' @((Get-Middle $Bar['Maximize'])[0], $top) 9
+    Wait-Picture "the arrow, with the mouse on the top of Maximize after one jump from the edge," 32512 # IDC_ARROW
     Invoke-Click
     Wait-Until 'the whole screen after a click on the top of Maximize' { [AppStart.User32]::IsZoomed($Handle) }
-    "- The window's top edge: it is the buttons' where they are, and changes the size beside them"
+    "- The window's top edge: it is the buttons' where they are, at once, and changes the size beside them"
 }
 
 # Makes sure that Close ends where the screen ends, while the window fills it, and that the last pixel there is Close.
@@ -561,9 +592,9 @@ function Test-RightEdge([IntPtr]$Handle, $Bar, [string]$When) {
         if ([Math]::Abs($right - $end) -ge 1) { throw "Close ends at $right, and the screen at $end" }
         $true
     }
-    $y = (Get-Middle $Bar['Close'])[1]
-    Move-Mouse $Handle "the last pixel of Close $When" @(($end - 1), $y) 20
-    Set-Mouse $Handle ($end - 1) $y 20 # Move-Mouse can have found Close one pixel to the left of the last one
+    # From another part, so that it is this move by which the window says Close.
+    Move-Mouse $Handle "the empty part $When" (Get-EmptyPlace $Bar) 2
+    Move-Mouse $Handle "the last pixel of Close $When" @(($end - 1), (Get-Middle $Bar['Close'])[1]) 20
 }
 
 # Does all of 6 up to the click on Close, for which it leaves the mouse there.
@@ -611,6 +642,8 @@ function Test-Bar([Diagnostics.Process]$Process) {
     Wait-Until 'the old size after a double-click' { -not [AppStart.User32]::IsZoomed($handle) }
     $bar = Wait-Bar $window $handle 'Maximize'
     '- The mouse: a click on Maximize and a double-click on the empty part work'
+    Test-Drag $handle $bar
+    $bar = Wait-Bar $window $handle 'Maximize'
 
     Test-TopEdge $handle $bar
     $bar = Wait-Bar $window $handle 'Restore'

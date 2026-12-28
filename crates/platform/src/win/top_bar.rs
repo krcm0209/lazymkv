@@ -5,18 +5,20 @@
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows_sys::Win32::Graphics::Gdi::{
+    ClientToScreen, GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, IsZoomed, SetWindowPos, WindowFromPoint, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOZORDER, WM_DPICHANGED, WM_NCDESTROY, WM_NCHITTEST, WM_NCMOUSELEAVE,
+    SWP_NOACTIVATE, SWP_NOZORDER, WM_DPICHANGED, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCHITTEST, WM_NCMOUSELEAVE,
 };
 
 use super::window::shown_window;
-use crate::top_bar::{area_of, filling, moved_down, part_at, Area, Mouse};
+use crate::top_bar::{area_of, filling, move_before, moved_down, part_at, Area, Mouse};
 
 /// Tells `procedure` on a window from any other that a program could put there with the same function. There is none.
 const NUMBER: usize = 1;
@@ -26,10 +28,10 @@ thread_local! {
     static MOUSE: Mouse = Mouse::default();
 }
 
-/// Completes this thread's window until it is destroyed: its three buttons get all of their box, what the mouse rests
-/// on stays lit, and a new scale of the screen does not push the buttons off it. It is for the thread that has the
-/// window, once for each window, when it has opened. False when there is no window or Windows refuses: then all goes on
-/// as GPUI has it.
+/// Completes this thread's window until it is destroyed: Windows hears at once what is under the mouse, the window's
+/// three buttons get all of their box, what the mouse rests on stays lit, and a new scale of the screen does not push
+/// the buttons off it. It is for the thread that has the window, once for each window, when it has opened. False when
+/// there is no window or Windows refuses: then all goes on as GPUI has it.
 /// Def: the desktop app's shell, task 10b. Use: the same.
 pub fn complete_top_bar() -> bool {
     shown_window().is_some_and(complete)
@@ -58,11 +60,19 @@ unsafe extern "system" fn procedure(
         MOUSE.with(|mouse| mouse.is_in(area));
     }
     match message {
-        WM_NCHITTEST => part_at(pass_on(lparam), || {
-            // SAFETY: the call reads a number of this window.
-            let strip = frame(unsafe { GetDpiForWindow(window) }) + 1;
-            pass_on(moved_down(lparam, strip))
-        }),
+        WM_NCHITTEST => {
+            if let Some(place) = move_to_tell(window, lparam) {
+                // SAFETY: as for `pass_on`, with a message that carries a place in the window and no address. The 0
+                // says that no button of the mouse is down. While one is that went down in the page, GPUI has all of
+                // the mouse for itself, and Windows does not ask.
+                unsafe { DefSubclassProc(window, WM_MOUSEMOVE, 0, place) };
+            }
+            part_at(pass_on(lparam), || {
+                // SAFETY: the call reads a number of this window.
+                let strip = frame(unsafe { GetDpiForWindow(window) }) + 1;
+                pass_on(moved_down(lparam, strip))
+            })
+        }
         WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
             let still_here = is_under_the_mouse(window);
             match MOUSE.with(|mouse| mouse.left(still_here)) {
@@ -86,6 +96,14 @@ unsafe extern "system" fn procedure(
         }
         _ => pass_on(lparam),
     }
+}
+
+/// The move of the mouse that GPUI is told of before it is asked for the part of the window at `asked`.
+fn move_to_tell(window: HWND, asked: LPARAM) -> Option<LPARAM> {
+    let (mut mouse, mut corner) = (POINT::default(), POINT::default());
+    // SAFETY: both places outlive the calls, which write one POINT each. The window's is the corner of its inside.
+    let known = unsafe { GetCursorPos(&mut mouse) != 0 && ClientToScreen(window, &mut corner) != 0 };
+    known.then(|| move_before(asked, (mouse.x, mouse.y), (corner.x, corner.y))).flatten()
 }
 
 /// Whether the mouse is over this window now, and nothing lies between them, such as a menu or the places that Windows
@@ -142,39 +160,52 @@ mod tests {
     use std::ptr::null;
     use std::sync::Once;
 
+    use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowRect, RegisterClassW, SendMessageW, HTCAPTION,
-        HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPRIGHT, WINDOW_STYLE, WM_LBUTTONDOWN, WM_MOUSEHWHEEL,
-        WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_NCMOUSEMOVE, WM_NCRBUTTONUP, WM_NCXBUTTONDBLCLK, WM_RBUTTONUP,
-        WM_XBUTTONDBLCLK, WNDCLASSW, WS_MAXIMIZE, WS_OVERLAPPEDWINDOW,
+        HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPRIGHT, SWP_NOSIZE, WINDOW_STYLE, WM_LBUTTONDOWN, WM_MOUSEHWHEEL,
+        WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_NCMOUSEMOVE, WM_NCRBUTTONUP, WM_NCXBUTTONDBLCLK, WM_RBUTTONUP,
+        WM_XBUTTONDBLCLK, WNDCLASSW, WS_MAXIMIZE, WS_OVERLAPPEDWINDOW, WS_POPUP,
     };
 
     use super::super::wide;
     use super::*;
-    use crate::top_bar::{CLOSE, MAXIMIZE, MINIMIZE, TOP, TOP_RIGHT};
+    use crate::testutil::skip;
+    use crate::top_bar::{as_message, place_in, CLOSE, MAXIMIZE, MINIMIZE, TOP, TOP_RIGHT};
 
     thread_local! {
         /// How often `like_gpui` was told that the mouse has left.
         static LEFT: Cell<u32> = const { Cell::new(0) };
+        /// How far from the left of the window the mouse is by the last move that `like_gpui` was told of.
+        static TOLD: Cell<i32> = const { Cell::new(0) };
     }
 
-    /// Answers as GPUI does for a window at the screen's corner that is 400 pixels wide, with Close in its last 48, and
-    /// puts itself where GPUI puts a window that fills the screen when the scale changes.
+    /// Answers as GPUI does for a window that is 400 pixels wide, with Close in its last 48: for the strip at the top
+    /// by the place it is asked for, and below by the last move it was told of. It puts itself where GPUI puts a window
+    /// that fills the screen when the scale changes.
     unsafe extern "system" fn like_gpui(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match message {
             WM_NCHITTEST => {
-                let (left, top) = (lparam & 0xFFFF, lparam >> 16);
-                // SAFETY: the call reads a number of this window.
-                let strip = 0..=frame(unsafe { GetDpiForWindow(window) }) as isize;
-                match (strip.contains(&top), left) {
+                let (x, y) = place_in(lparam);
+                let mut asked = POINT { x, y };
+                // SAFETY: `asked` outlives the call, which reads and writes one POINT. The other calls read a number.
+                let strip = unsafe {
+                    ScreenToClient(window, &mut asked);
+                    0..=frame(GetDpiForWindow(window))
+                };
+                match (strip.contains(&asked.y), asked.x) {
                     (true, 384..) => TOP_RIGHT,
                     (true, _) => TOP,
-                    (false, 352..) => CLOSE,
-                    (false, _) => HTCAPTION as isize,
+                    _ if TOLD.get() >= 352 => CLOSE,
+                    _ => HTCAPTION as isize,
                 }
             }
-            WM_MOUSEMOVE | WM_NCMOUSEMOVE => 0,
+            WM_MOUSEMOVE => {
+                TOLD.set(place_in(lparam).0);
+                0
+            }
+            WM_NCMOUSEMOVE => 0,
             WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
                 LEFT.set(LEFT.get() + 1);
                 0
@@ -262,16 +293,61 @@ mod tests {
 
     #[test]
     fn close_has_the_strip_above_it_too() {
-        let window = window(WS_OVERLAPPEDWINDOW);
-        // SAFETY: the window is this thread's, and the message carries a place and no address.
-        let part = |left: isize, top: isize| unsafe { SendMessageW(window, WM_NCHITTEST, 0, top << 16 | left) };
+        // It is at the screen's corner and has no frame, so a place of the screen is the same place in the window.
+        let window = window(WS_POPUP);
         let places = [(100, 2), (360, 2), (390, 2), (360, 30), (100, 30)];
-        let parts = |places: [(isize, isize); 5]| places.map(|(left, top)| part(left, top));
+        let parts = |places: [(i32, i32); 5]| places.map(|place| part_after_move(window, place, place));
         let bar = HTCAPTION as isize;
         assert_eq!(parts(places), [TOP, TOP, TOP_RIGHT, CLOSE, bar]);
         assert!(complete(window));
         assert_eq!(parts(places), [TOP, CLOSE, CLOSE, CLOSE, bar]);
         destroy(window);
+    }
+
+    /// What the window says of `asked`, a place of the screen, after it was told of the mouse at `told`, a place in it.
+    fn part_after_move(window: HWND, told: (i32, i32), asked: (i32, i32)) -> isize {
+        // SAFETY: the window is this thread's, and both messages carry a place and no address.
+        unsafe {
+            SendMessageW(window, WM_MOUSEMOVE, 0, as_message(told.0, told.1));
+            SendMessageW(window, WM_NCHITTEST, 0, as_message(asked.0, asked.1))
+        }
+    }
+
+    fn the_mouse() -> Option<(i32, i32)> {
+        let mut place = POINT::default();
+        // SAFETY: `place` outlives the call, which writes one POINT.
+        (unsafe { GetCursorPos(&mut place) } != 0).then_some((place.x, place.y))
+    }
+
+    /// As when the mouse jumps to Close from the bar's ground. The test does not move the mouse but the window.
+    #[test]
+    fn the_first_answer_is_for_the_place_where_the_mouse_is() {
+        let Some((left, top)) = the_mouse() else {
+            return skip("Windows gives this session no mouse");
+        };
+        let window = window(WS_POPUP);
+        let ground = (100, 30);
+        // Below the strip and in it.
+        let on_close = || {
+            [30, 2].map(|below| {
+                let how = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+                // SAFETY: the window is this thread's, and with SWP_NOZORDER no other one is named.
+                unsafe { SetWindowPos(window, null_mut(), left - 376, top - below, 0, 0, how) };
+                part_after_move(window, ground, (left, top))
+            })
+        };
+        let by_gpui = on_close();
+        assert!(complete(window));
+        let completed = on_close();
+        // The window is 2 pixels above the mouse now. The mouse is not at the place that is asked for.
+        let beside = part_after_move(window, ground, (left - 10, top + 28));
+        destroy(window);
+        if the_mouse() != Some((left, top)) {
+            return skip("the mouse was moved meanwhile");
+        }
+        assert_eq!(by_gpui, [HTCAPTION as isize, TOP]);
+        assert_eq!(completed, [CLOSE, CLOSE]);
+        assert_eq!(beside, HTCAPTION as isize);
     }
 
     /// The mouse is never over a window that is not shown. That GPUI does not hear of it while the mouse is still there

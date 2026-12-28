@@ -11,6 +11,31 @@ pub(crate) const MINIMIZE: isize = 8;
 pub(crate) const MAXIMIZE: isize = 9;
 pub(crate) const CLOSE: isize = 20;
 
+/// What GPUI is told before it is asked for the part of the window at `asked`: that the mouse moved there. It is the
+/// place as `WM_MOUSEMOVE` holds it, which counts from `corner`, the corner of what the window draws in. None when the
+/// mouse is not at the place that is asked for.
+///
+/// GPUI does not go by the place it is asked for but by the last move of the mouse that it was told of, and Windows
+/// asks first and tells after. So the answer would be for the place before. When the mouse rests after one move from
+/// the window's top edge to Maximize, Windows would go on taking its place for the edge: the arrows stay, and the
+/// places to snap the window to do not come.
+pub(crate) fn move_before(asked: isize, mouse: (i32, i32), corner: (i32, i32)) -> Option<isize> {
+    (place_in(asked) == mouse).then(|| as_message(mouse.0 - corner.0, mouse.1 - corner.1))
+}
+
+/// The place that a message holds in one number: 16 bits from the left and above them 16 bits from the top, each of
+/// them signed, since a screen can be to the left of the main one or above it.
+pub(crate) fn place_in(message: isize) -> (i32, i32) {
+    let bits = message as u32;
+    (i32::from(bits as i16), i32::from((bits >> 16) as i16))
+}
+
+/// The number for a place that a message holds. What is too far for it becomes the farthest place.
+pub(crate) fn as_message(left: i32, top: i32) -> isize {
+    let bits = |length: i32| u32::from(length.clamp(i16::MIN.into(), i16::MAX.into()) as u16);
+    (bits(top) << 16 | bits(left)) as isize
+}
+
 /// The part of the window at a place for which GPUI says `first`. Where the window does not fill the screen, GPUI
 /// calls a strip along the top the edge, over the window's buttons too. Windows' own bar gives the buttons all of
 /// their box, and so does this. `below` asks GPUI for the same place moved below the strip.
@@ -24,13 +49,10 @@ pub(crate) fn part_at(first: isize, below: impl FnOnce() -> isize) -> isize {
     }
 }
 
-/// `place` moved down by `pixels`. A message holds a place of the screen in one number: 16 bits from the left and
-/// above them 16 bits from the top, each of them signed, since a screen can be to the left of the main one or above it.
+/// `place`, as a message holds it, moved down by `pixels`.
 pub(crate) fn moved_down(place: isize, pixels: i32) -> isize {
-    let bits = place as u32;
-    let top = i32::from((bits >> 16) as i16).saturating_add(pixels);
-    let top = top.clamp(i16::MIN.into(), i16::MAX.into()) as u16;
-    (u32::from(top) << 16 | bits & 0xFFFF) as isize
+    let (left, top) = place_in(place);
+    as_message(left, top.saturating_add(pixels))
 }
 
 /// Where Windows puts a window that fills the screen, as its left and top edge, its width and its height. `area` is the
@@ -73,7 +95,7 @@ pub(crate) struct Mouse {
 
 impl Mouse {
     /// The window is told of the mouse there: of a move, or of a button that is pressed or let go. A press can be the
-    /// first message from an area, since after one quick move Windows still goes by the place where the mouse was.
+    /// first message from an area, when what is under the resting mouse has changed, or the answer before was late.
     pub(crate) fn is_in(&self, area: Area) {
         self.last.set(Some(area));
     }
@@ -130,6 +152,61 @@ mod tests {
     }
 
     #[test]
+    fn gpui_is_told_of_the_mouse_before_it_is_asked_for_its_place() {
+        // The screen's place of the mouse, the window's corner, and the mouse's place in the window.
+        for (mouse, corner, inside) in [
+            ((900, 42), (100, 40), (800, 2)),
+            ((-1500, -300), (-1920, -340), (420, 40)),
+            // On the frame to the left of what the window draws in.
+            ((97, 300), (100, 40), (-3, 260)),
+        ] {
+            let asked = as_message(mouse.0, mouse.1);
+            assert_eq!(move_before(asked, mouse, corner), Some(as_message(inside.0, inside.1)), "{mouse:?}");
+            // Another program asks for a place, or the mouse has moved on, of which Windows tells next.
+            for beside in [(mouse.0 + 1, mouse.1), (mouse.0, mouse.1 - 1)] {
+                assert_eq!(move_before(asked, beside, corner), None, "{beside:?}");
+            }
+        }
+    }
+
+    /// A window as GPUI answers for it: its strip by the place that is asked for, and all below by the last place that
+    /// it was told of. Its corner is at 100, 40, Help is from 200, the bar's ground from 400 and Maximize from 1000.
+    struct Told(Cell<(i32, i32)>);
+
+    impl Told {
+        fn answers(&self, asked: isize) -> isize {
+            let (_, top) = place_in(asked);
+            match self.0.get().0 {
+                _ if (0..=8).contains(&(top - 40)) => TOP,
+                200..400 => 1,
+                1000.. => MAXIMIZE,
+                _ => 2,
+            }
+        }
+
+        /// One move of the mouse, from Windows' question to its message. Gives the answer, by which Windows goes until
+        /// the next move.
+        fn jumps(&self, inside: (i32, i32)) -> isize {
+            let mouse = (100 + inside.0, 40 + inside.1);
+            let asked = as_message(mouse.0, mouse.1);
+            if let Some(place) = move_before(asked, mouse, (100, 40)) {
+                self.0.set(place_in(place));
+            }
+            let part = part_at(self.answers(asked), || self.answers(moved_down(asked, 9)));
+            self.0.set(inside);
+            part
+        }
+    }
+
+    #[test]
+    fn one_jump_is_enough_for_the_right_answer() {
+        let window = Told(Cell::new((500, 2)));
+        // From the top edge of the bar's ground to the top of Maximize, to Help, to the ground, and to the edge again.
+        let jumps = [(1020, 2), (300, 20), (500, 20), (1020, 20), (500, 2)];
+        assert_eq!(jumps.map(|place| window.jumps(place)), [MAXIMIZE, 1, 2, MAXIMIZE, TOP]);
+    }
+
+    #[test]
     fn a_window_that_fills_the_screen_has_its_frame_outside() {
         // A screen of 1920 by 1080 with a taskbar of 48 at 100%, and one to the left of it at 150%.
         assert_eq!(filling([0, 0, 1920, 1032], 8), [-8, -8, 1936, 1048]);
@@ -148,19 +225,29 @@ mod tests {
         waiting: usize,
         /// Whether the mouse is in the window for GPUI. Only then a button is lit.
         lit: bool,
+        /// Whether GPUI was not told of a move before Windows went by the answer (`move_before`), since the mouse had
+        /// moved on already.
+        late: bool,
     }
 
     impl Window {
         /// The mouse moves, and the window takes the message of that, which can come before those that wait.
         fn moves(&mut self, to: Option<Area>) {
+            if to.is_some() && !self.late {
+                self.gpui_hears_of_a_move(Area::Inside);
+            }
             self.is_seen(to);
             if let Some(area) = to {
                 self.mouse.is_in(area);
-                // As GPUI's `start_tracking_mouse`.
-                if !self.lit {
-                    self.lit = true;
-                    self.watch(area);
-                }
+                self.gpui_hears_of_a_move(area);
+            }
+        }
+
+        /// As GPUI's `start_tracking_mouse`.
+        fn gpui_hears_of_a_move(&mut self, area: Area) {
+            if !self.lit {
+                self.lit = true;
+                self.watch(area);
             }
         }
 
@@ -217,10 +304,10 @@ mod tests {
         }
     }
 
-    /// After one quick move from Help to Close Windows still says that the mouse is on the page. The press is the first
-    /// message that says where it is.
+    /// The bar can come to lie under a mouse that rests on the page, or the other way round. Windows hears of it with
+    /// the press.
     #[test]
-    fn a_button_is_lit_when_it_is_pressed_right_after_a_quick_move() {
+    fn a_button_is_lit_when_its_press_is_the_first_message_from_there() {
         for (from, press) in [(Area::Inside, 0x00A1), (Area::Frame, 0x0201)] {
             let mut window = Window::default();
             window.moves(Some(from));
@@ -246,18 +333,22 @@ mod tests {
         }
     }
 
-    /// Up to five moves in a row, and after each one the window takes what waits or does not come to it.
+    /// Up to five moves in a row. After each one the window takes what waits or does not come to it, and GPUI hears of
+    /// each one early or late.
     #[test]
     fn after_any_moves_the_mouse_is_where_it_is() {
-        let steps = [None, Some(Area::Inside), Some(Area::Frame)].map(|to| [(to, true), (to, false)]).concat();
+        let areas = [None, Some(Area::Inside), Some(Area::Frame)];
+        let steps = areas.map(|to| [(true, true), (true, false), (false, true), (false, false)].map(|how| (to, how)));
+        let steps = steps.concat();
         for moves in 1..=5 {
             for mut number in 0..steps.len().pow(moves) {
                 let mut window = Window::default();
                 let mut done = Vec::new();
                 for _ in 0..moves {
-                    let (to, takes) = steps[number % steps.len()];
+                    let (to, (takes, late)) = steps[number % steps.len()];
                     number /= steps.len();
-                    done.push((to, takes));
+                    done.push((to, takes, late));
+                    window.late = late;
                     window.moves(to);
                     if takes {
                         window.takes_all(to.is_some());
