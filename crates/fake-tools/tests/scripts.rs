@@ -1746,8 +1746,8 @@ fn the_library_sources_text_is_the_scripts() {
 
 /// MR4-R4 and MR4-R6: the release workflow builds the launcher by its own script before the five programs, so no
 /// other package's build can change its bytes; it calls the menu runtime's workflow once and never the launcher's,
-/// which calls the same one; the package job waits for both calls; a change to the runtime's workflow runs it; and the
-/// runtime's three files are held to the manifest before the assembly. Textual, on every system.
+/// which calls the same one; the package job waits for the workflows it calls; a change to the runtime's workflow runs
+/// it; and the runtime's three files are held to the manifest before the assembly. Textual, on every system.
 #[test]
 fn the_release_workflow_builds_the_launcher_first_and_alone() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/release.yml");
@@ -1769,7 +1769,7 @@ fn the_release_workflow_builds_the_launcher_first_and_alone() {
     assert_eq!(code.iter().filter(|line| **line == called).count(), 1, "{called}");
     assert!(!code.iter().any(|line| line.starts_with("uses:") && line.contains("menu-launch.yml")));
     assert_eq!(code[at(called) - 2], "menu-runtime:", "the job that calls the runtime's workflow");
-    at("needs: [ffmpeg, menu-runtime]");
+    at("needs: [ffmpeg, menu-runtime, mkvmerge-libraries]");
 
     let paths = &code[at("paths:")..at("workflow_dispatch:")];
     assert!(paths.iter().any(|line| line.contains("'.github/workflows/menu-runtime.yml'")), "{paths:?}");
@@ -1782,6 +1782,102 @@ fn the_release_workflow_builds_the_launcher_first_and_alone() {
     at("here=\"$(SOURCES='' bash packaging/menu-runtime/inputs-digest.sh)\"");
     at("if [ \"${#lines[@]}\" -ne 3 ]; then");
     at("parts=(ffmpeg menu-runtime menu-launch)");
+}
+
+/// LS-R8: the release workflow calls the workflow that builds the sources of the libraries inside `mkvmerge.exe`, runs
+/// on a change to it, and gives what it built to the assembly. The assembly's files are uploaded as two artifacts, the
+/// archive of those sources alone in the second. The publish job downloads both into one folder before it checks
+/// `SHA256SUMS`, which names that archive, and checks them before the gate. After the draft is made, the names of its
+/// files are held to the folder's. Textual, on every system.
+#[test]
+fn the_release_workflow_attaches_the_library_sources() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/release.yml");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let code = code_lines(&text);
+    // The place of the first code line that holds `part`.
+    let at = |part: &str| -> usize {
+        code.iter().position(|line| line.contains(part)).unwrap_or_else(|| panic!("no code line holds {part}"))
+    };
+
+    let called = "uses: ./.github/workflows/mkvmerge-libraries.yml";
+    assert_eq!(code.iter().filter(|line| **line == called).count(), 1, "{called}");
+    assert_eq!(code[at(called) - 2], "mkvmerge-libraries:", "the job that calls the libraries' workflow");
+    let paths = &code[at("paths:")..at("workflow_dispatch:")];
+    assert!(paths.iter().any(|line| line.contains("'.github/workflows/mkvmerge-libraries.yml'")), "{paths:?}");
+
+    // The assembly gets the folder that the two files were downloaded into.
+    let fetched = at("name: mkvmerge-libraries");
+    assert_eq!(code[fetched + 1], "path: ${{ runner.temp }}/mkvmerge-libraries");
+    let assembled = at("-MkvmergeLibraries (Join-Path $env:RUNNER_TEMP 'mkvmerge-libraries')");
+    assert!(fetched < assembled, "the assembly runs before the download");
+
+    let uploads: Vec<usize> = (0..code.len()).filter(|&i| code[i] == "uses: actions/upload-artifact@v4").collect();
+    assert_eq!(uploads.len(), 2, "{uploads:?}");
+    // Each upload step whole, and the line that follows it.
+    assert_eq!(
+        code[uploads[0] + 1..uploads[0] + 9],
+        [
+            "with:",
+            "name: lazymkv-release-dry-run",
+            "path: |",
+            "${{ runner.temp }}/release-dry-run",
+            "!${{ runner.temp }}/release-dry-run/mkvmerge-*-library-sources.tar",
+            "if-no-files-found: error",
+            "retention-days: 14",
+            "- name: Upload the library sources",
+        ]
+    );
+    assert_eq!(
+        code[uploads[1] + 1..uploads[1] + 8],
+        [
+            "with:",
+            "name: lazymkv-release-library-sources",
+            "path: ${{ runner.temp }}/release-dry-run/mkvmerge-*-library-sources.tar",
+            "if-no-files-found: error",
+            "compression-level: 0",
+            "retention-days: 14",
+            "publish:",
+        ]
+    );
+
+    let publish = &code[at("publish:")..];
+    // The place of the publish job's first code line that is `whole`.
+    let place = |whole: &str| -> usize {
+        publish.iter().position(|line| *line == whole).unwrap_or_else(|| panic!("publish has no line {whole}"))
+    };
+    let summed = place(r#"(cd "$RUNNER_TEMP/release" && sha256sum --check --strict SHA256SUMS)"#);
+    for name in ["name: lazymkv-release-dry-run", "name: lazymkv-release-library-sources"] {
+        let download = place(name);
+        assert_eq!(
+            publish[download - 2..download + 2],
+            ["uses: actions/download-artifact@v4", "with:", name, "path: ${{ runner.temp }}/release"]
+        );
+        assert!(download < summed, "{name} is downloaded after SHA256SUMS is checked");
+    }
+    let gate = place(r#"bash packaging/release/gate.sh publish "$GITHUB_REF" "$versions""#);
+    assert!(summed < gate, "the gate publishes before SHA256SUMS is checked");
+
+    // The draft's names against the folder's, in the order of the step.
+    let steps = [
+        place(r#"gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "lazymkv $VERSION" \"#),
+        place(r#"--notes "This release is unsigned (P15)." "$RUNNER_TEMP"/release/* || created=$?"#),
+        place(r#"names="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')""#),
+        place(r#"folder="$RUNNER_TEMP/folder-names.txt""#),
+        place(r#"draft="$RUNNER_TEMP/draft-names.txt""#),
+        place(r#"printf '%s\n' "$names" | LC_ALL=C sort > "$draft""#),
+        place(r#"(cd "$RUNNER_TEMP/release" && printf '%s\n' * | LC_ALL=C sort) > "$folder""#),
+        place(r#"lacking="$(LC_ALL=C comm -23 "$folder" "$draft" | paste -sd ' ' -)""#),
+        place(r#"extra="$(LC_ALL=C comm -13 "$folder" "$draft" | paste -sd ' ' -)""#),
+        place(r#"if [ -n "$lacking$extra" ]; then"#),
+        place(r#"if [ "$created" -ne 0 ]; then"#),
+    ];
+    assert!(steps.windows(2).all(|pair| pair[0] < pair[1]), "the steps' order: {steps:?}");
+    let differ = steps[steps.len() - 2];
+    assert!(publish[differ + 1].starts_with("echo \"::error::"), "{}", publish[differ + 1]);
+    assert!(publish[differ + 2].contains("Delete the draft by hand"), "{}", publish[differ + 2]);
+    assert_eq!(publish[differ + 3], "exit 1");
+    assert_eq!(publish[steps[steps.len() - 1] + 3], "exit 1");
+    assert!(!code.iter().any(|line| line.contains("gh release delete")), "the workflow deletes a release");
 }
 
 /// MR4-R11: the smoke run asks the shipped launcher one question, before it starts the engine: with no argument the

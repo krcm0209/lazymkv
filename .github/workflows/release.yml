@@ -6,30 +6,36 @@ name: Release
 # The ffmpeg job calls ffmpeg.yml for a fresh, twice-built minimal FFmpeg and its Windows smoke run; its artifact
 # ffmpeg-windows-x64 feeds the package job. The menu-runtime job calls menu-runtime.yml for a twice-built menu
 # runtime; its artifact menu-runtime-windows-x64 feeds the package job too. menu-launch.yml is not called: it calls the
-# same workflow, and one run cannot upload the same artifact name twice (MR4-R6). The package job follows design part
-# 11.5's steps on windows-latest: it first builds the menu launcher, alone, with packaging/menu-launch/build.sh
-# (MR4-R4); step 1 then builds lazymkv-engine, lazymkv-ocr, lazymkvctl and the menu tool's two programs (lazymkv-menu
-# and lazymkv-menu-run) with --locked --release, with the OCR (optical character recognition) model cache restored as
-# in ffmpeg.yml; bash steps then run the release gate's self-test, check that the inputs' digest computed here equals
-# each artifact's inputs-sha256.txt (T6-R6), and run step 3: FFmpeg's two programs and the menu runtime's three files
-# must have the SHA-256 (Secure Hash Algorithm 256) values the manifest records, and each of the three parts (the
-# FFmpeg build, the menu runtime, the launcher) that is not verified on the target machine is written as a warning.
-# packaging/release/assemble.ps1 runs steps 2 and 4 to 6 and writes the zip and the assets;
+# same workflow, and one run cannot upload the same artifact name twice (MR4-R6). The mkvmerge-libraries job calls
+# mkvmerge-libraries.yml, which fetches and checks the sources of the libraries inside mkvmerge.exe; its artifact
+# mkvmerge-libraries, those sources and their licence texts, feeds the package job too (LS-R7). The package job follows
+# design part 11.5's steps on windows-latest: it first builds the menu launcher, alone, with
+# packaging/menu-launch/build.sh (MR4-R4); step 1 then builds lazymkv-engine, lazymkv-ocr, lazymkvctl and the menu
+# tool's two programs (lazymkv-menu and lazymkv-menu-run) with --locked --release, with the OCR (optical character
+# recognition) model cache restored as in ffmpeg.yml; bash steps then run the release gate's self-test, check that the
+# inputs' digest computed here equals each artifact's inputs-sha256.txt (T6-R6), and run step 3: FFmpeg's two programs
+# and the menu runtime's three files must have the SHA-256 (Secure Hash Algorithm 256) values the manifest records, and
+# each of the three parts (the FFmpeg build, the menu runtime, the launcher) that is not verified on the target machine
+# is written as a warning. packaging/release/assemble.ps1 runs steps 2 and 4 to 6 and writes the zip and the assets;
 # packaging/release/smoke.ps1 extracts the zip into a folder only SYSTEM and Administrators can write, asks the shipped
 # launcher one question (MR4-R11), starts the engine and requires its self-test to find mkvmerge, ffprobe and ffmpeg in
 # resources (C1, call 13), and the menu runtime and the launcher where the release puts them (MR4-R12). The zip, the
-# source archives, the build settings, the model files, their attribution and SHA256SUMS are uploaded as the artifact
-# lazymkv-release-dry-run, kept 14 days (call 14).
+# source archives, the build settings, the model files, their attribution and SHA256SUMS are uploaded as two artifacts,
+# both kept 14 days (call 14, LS-R8): the archive of the libraries' sources, a few hundred megabytes, alone as
+# lazymkv-release-library-sources, and everything else as lazymkv-release-dry-run.
 #
 # The publish job runs only for a pushed v* tag, never for a run started by hand, even on a tag ref. It alone has
-# contents: write; GH_TOKEN is set on its last step only, and its checkout keeps no credentials. It runs gate.sh
-# publish first, which refuses unless the tag is v<workspace version>, the version is not 0.0.0, the FFmpeg build, the
-# menu runtime and the launcher are all verified (T6-R11, MR4-R2) and the sources of the libraries inside mkvmerge.exe
-# are listed, and only then creates a draft release, which only the owner can publish (D1). The workspace version stays
-# 0.0.0 in phase 2, so the job refuses every tag until the first real version (call 7).
+# contents: write; GH_TOKEN is set on its last step only, and its checkout keeps no credentials. It downloads both
+# artifacts into one folder and checks SHA256SUMS there, which names the libraries' archive too, so a run that lacks
+# that file stops here. It then runs gate.sh publish, which refuses unless the tag is v<workspace version>, the version
+# is not 0.0.0, the FFmpeg build, the menu runtime and the launcher are all verified (T6-R11, MR4-R2) and the sources
+# of the libraries inside mkvmerge.exe are listed, and only then creates a draft release, which only the owner can
+# publish (D1). Last, it holds the names of the draft's files to the folder's: an upload that breaks off can leave a
+# draft that lacks files, which must then be deleted by hand. The workspace version stays 0.0.0 in phase 2, so the job
+# refuses every tag until the first real version (call 7).
 #
 # It runs on a pull request that changes packaging/, the crates, the workspace manifests and lock, the toolchain pin,
-# .cargo/, the licence, this workflow or one of the two it calls, by hand, and for a v* tag (T6-R10, widened by the
+# .cargo/, the licence, this workflow or one of the three it calls, by hand, and for a v* tag (T6-R10, widened by the
 # review of pull request #21 (X5)): assemble.ps1 and smoke.ps1 depend on what the programs print and do, so a change
 # in the crates can break the release and would otherwise first show on a tag push.
 # No step writes an event value into a script; values reach scripts through env.
@@ -37,7 +43,8 @@ name: Release
 on:
   pull_request:
     paths: ['packaging/**', 'crates/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/**', 'LICENSE',
-            '.github/workflows/release.yml', '.github/workflows/ffmpeg.yml', '.github/workflows/menu-runtime.yml']
+            '.github/workflows/release.yml', '.github/workflows/ffmpeg.yml', '.github/workflows/menu-runtime.yml',
+            '.github/workflows/mkvmerge-libraries.yml']
   workflow_dispatch:
   push:
     tags: ['v*']
@@ -64,10 +71,14 @@ jobs:
     name: menu runtime
     uses: ./.github/workflows/menu-runtime.yml
 
+  mkvmerge-libraries:
+    name: mkvmerge libraries
+    uses: ./.github/workflows/mkvmerge-libraries.yml
+
   package:
     name: package (Windows, dry run)
     runs-on: windows-latest
-    needs: [ffmpeg, menu-runtime]
+    needs: [ffmpeg, menu-runtime, mkvmerge-libraries]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -138,6 +149,12 @@ jobs:
         with:
           name: menu-runtime-windows-x64
           path: ${{ runner.temp }}/menu-runtime-windows-x64
+
+      - name: Download the sources of mkvmerge's libraries
+        uses: actions/download-artifact@v4
+        with:
+          name: mkvmerge-libraries
+          path: ${{ runner.temp }}/mkvmerge-libraries
 
       - name: The release gate's self-test
         shell: bash
@@ -217,6 +234,7 @@ jobs:
             -Ffmpeg (Join-Path $env:RUNNER_TEMP 'ffmpeg-windows-x64') `
             -MenuLaunch (Join-Path $env:RUNNER_TEMP 'menu-launch') `
             -MenuRuntime (Join-Path $env:RUNNER_TEMP 'menu-runtime-windows-x64') `
+            -MkvmergeLibraries (Join-Path $env:RUNNER_TEMP 'mkvmerge-libraries') `
             -Out (Join-Path $env:RUNNER_TEMP 'release-dry-run')
 
       # C1 and call 13: the zip's tree in a folder only SYSTEM and Administrators can write.
@@ -232,12 +250,27 @@ jobs:
             -Data (Join-Path $env:RUNNER_TEMP 'smoke-data')
           if ($LASTEXITCODE -ne 0) { throw "smoke.ps1 exited $LASTEXITCODE" }
 
+      # Two artifacts (LS-R8): the archive of the libraries' sources is large, so it goes alone, and the package that
+      # is copied to a test machine stays small. Both search from release-dry-run, so each holds its files at its top,
+      # and the publish job gets all of them in one folder.
       - name: Upload the release dry run
         uses: actions/upload-artifact@v4
         with:
           name: lazymkv-release-dry-run
-          path: ${{ runner.temp }}/release-dry-run
+          path: |
+            ${{ runner.temp }}/release-dry-run
+            !${{ runner.temp }}/release-dry-run/mkvmerge-*-library-sources.tar
           if-no-files-found: error
+          retention-days: 14
+
+      # The archive holds compressed archives, so it is not compressed again.
+      - name: Upload the library sources
+        uses: actions/upload-artifact@v4
+        with:
+          name: lazymkv-release-library-sources
+          path: ${{ runner.temp }}/release-dry-run/mkvmerge-*-library-sources.tar
+          if-no-files-found: error
+          compression-level: 0
           retention-days: 14
 
   publish:
@@ -250,7 +283,7 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -260,6 +293,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: lazymkv-release-dry-run
+          path: ${{ runner.temp }}/release
+
+      - name: Download the release's library sources
+        uses: actions/download-artifact@v4
+        with:
+          name: lazymkv-release-library-sources
           path: ${{ runner.temp }}/release
 
       # The workspace version from Cargo.toml's [workspace.package], read as text: this job installs no Rust.
@@ -277,6 +316,8 @@ jobs:
           bash packaging/release/gate.sh publish "$GITHUB_REF" "$versions"
           echo "version=$versions" >> "$GITHUB_OUTPUT"
 
+      # The draft's files are then held to the folder's, by name. gh's own status is kept until the names are read, so
+      # that a draft whose upload broke off is named too. This step deletes nothing.
       - name: Create the draft release
         shell: bash
         env:
@@ -285,5 +326,23 @@ jobs:
           VERSION: ${{ steps.gate.outputs.version }}
         run: |
           set -euo pipefail
+          created=0
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "lazymkv $VERSION" \
-            --notes "This release is unsigned (P15)." "$RUNNER_TEMP"/release/*
+            --notes "This release is unsigned (P15)." "$RUNNER_TEMP"/release/* || created=$?
+          names="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')"
+          folder="$RUNNER_TEMP/folder-names.txt"
+          draft="$RUNNER_TEMP/draft-names.txt"
+          printf '%s\n' "$names" | LC_ALL=C sort > "$draft"
+          (cd "$RUNNER_TEMP/release" && printf '%s\n' * | LC_ALL=C sort) > "$folder"
+          lacking="$(LC_ALL=C comm -23 "$folder" "$draft" | paste -sd ' ' -)"
+          extra="$(LC_ALL=C comm -13 "$folder" "$draft" | paste -sd ' ' -)"
+          if [ -n "$lacking$extra" ]; then
+            echo "::error::the draft's files are not the folder's. Not in the draft: ${lacking:-none}." \
+              "Only in the draft: ${extra:-none}. Delete the draft by hand; this job deletes nothing."
+            exit 1
+          fi
+          if [ "$created" -ne 0 ]; then
+            echo "::error::gh release create ended with status $created." \
+              "If it left a draft, delete the draft by hand; this job deletes nothing."
+            exit 1
+          fi

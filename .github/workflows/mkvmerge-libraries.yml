@@ -1,0 +1,110 @@
+name: mkvmerge libraries
+
+# Makes the two files a release needs for the libraries inside mkvmerge.exe, the MKVToolNix program that lazymkv ships
+# unchanged: mkvmerge-<version>-library-sources.tar, their sources, and mkvmerge-libraries.txt, their licence texts
+# (design part 11.4; rulings LS-R7 to LS-R9). packaging/mkvmerge/libraries.sh is the authority for what is fetched,
+# checked and written, and reads every pin from the mkvtoolnix block of packaging/tools.json: each library's archive by
+# URL and SHA-256 (Secure Hash Algorithm 256), the author's build recipes by commit, and MKVToolNix's own portable
+# archive and source.
+#
+# The job runs the script's self-test, fetches the files, checks the list of libraries against the recipes and against
+# the mkvmerge.exe of the portable archive, and only then writes the two files and uploads them as the artifact
+# mkvmerge-libraries. A difference fails the job, so nothing is uploaded and no package is made. The artifact is kept
+# one day: it only passes the two files to the job that called this workflow. When that job is run again later, this
+# one must run again too.
+#
+# The downloads are cached under a key made of the list itself. Only a run on main saves them, so a pull request or a
+# tag writes nothing to the cache. A restored file is hashed like a fetched one, and fetched again when its hash is
+# wrong.
+#
+# It runs when release.yml calls it (workflow_call), which is how a pull request runs it; by hand; and on a push to
+# main that changes the manifest, packaging/mkvmerge or this file, which fills the cache that later runs restore.
+
+on:
+  push:
+    branches: [main]
+    paths: ['packaging/tools.json', 'packaging/mkvmerge/**', '.github/workflows/mkvmerge-libraries.yml']
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (sources of mkvmerge's libraries)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # GNU tar needs lzip for gettext's .tar.lz. 7z takes mkvmerge.exe out of the portable archive, and the runner's
+      # image is not certain to hold it.
+      - name: Install lzip and 7z
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y lzip p7zip-full
+
+      - name: The libraries script's self-test
+        run: bash packaging/mkvmerge/selftest.sh
+
+      # The key is the SHA-256 of what libraries.sh list prints: every library's archive and the recipes' archive, each
+      # with its hash. pipefail fails the step when the list cannot be made.
+      - name: The downloads' cache key
+        id: key
+        run: |
+          set -euo pipefail
+          key="$(bash packaging/mkvmerge/libraries.sh list | sha256sum)"
+          echo "key=mkvmerge-libraries-${key%% *}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the downloads
+        id: downloads
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/mkvmerge-downloads
+          key: ${{ steps.key.outputs.key }}
+
+      # A file that is there with the right hash is kept; every other one is fetched.
+      - name: Fetch the sources and MKVToolNix
+        run: bash packaging/mkvmerge/libraries.sh fetch "$RUNNER_TEMP/mkvmerge-downloads"
+
+      - name: Save the downloads
+        if: steps.downloads.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/mkvmerge-downloads
+          key: ${{ steps.key.outputs.key }}
+
+      # The program a release ships, out of the archive whose hash fetch has checked. When 7z finds no file of that name
+      # it still ends with status 0; the check then fails, since the program is not there.
+      - name: Take mkvmerge.exe out of the portable archive
+        run: |
+          set -euo pipefail
+          url="$(jq -r '.mkvtoolnix.portable.url' packaging/tools.json | tr -d '\r')"
+          7z e "$RUNNER_TEMP/mkvmerge-downloads/${url##*/}" -o"$RUNNER_TEMP/mkvmerge" mkvtoolnix/mkvmerge.exe
+
+      - name: The list against the recipes and the program
+        run: |
+          bash packaging/mkvmerge/libraries.sh check "$RUNNER_TEMP/mkvmerge-downloads" \
+            "$RUNNER_TEMP/mkvmerge/mkvmerge.exe"
+
+      - name: Write the two files
+        run: |
+          bash packaging/mkvmerge/libraries.sh bundle "$RUNNER_TEMP/mkvmerge-downloads" \
+            "$RUNNER_TEMP/mkvmerge-libraries"
+
+      # The archive holds compressed archives, so it is not compressed again.
+      - name: Upload the two files
+        uses: actions/upload-artifact@v4
+        with:
+          name: mkvmerge-libraries
+          path: ${{ runner.temp }}/mkvmerge-libraries
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
