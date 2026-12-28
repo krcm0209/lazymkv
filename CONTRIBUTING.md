@@ -102,14 +102,17 @@ command. The launcher works on Windows only; on other systems only the tests' st
 The **Release** workflow (`.github/workflows/release.yml`) builds the zip a user installs: the six programs, a minimal
 FFmpeg built from source, mkvmerge, agent mode's menu runtime, and the licences. It runs on pull requests that touch the
 code or the packaging and can be started by hand, and uploads the artifact `lazymkv-release-dry-run`. The files of the
-zip are listed in one place, `packaging/release/tree.ps1`, and a file more or less fails the build, so add a new one
-there.
+zip are listed in `packaging/release/tree.ps1`, and a file more or less fails the build, so add a new one there. Two
+other scripts have lists of their own. A new program, tool or file of the menu runtime also goes into the lists of
+`scripts/engine-task.ps1` (`$required` for a program, `$treeFiles` for each). A new licence file also goes into the
+list in `packaging/release/assemble.ps1` that the package's `licenses` folder is compared with.
 
 It creates a draft release only for a pushed `v<version>` tag. `packaging/release/gate.sh publish` refuses
 
 - while the workspace version is `0.0.0`;
 - while one of the three parts below was not checked on a real Windows machine;
 - while the sources of the libraries inside `mkvmerge.exe` are not listed (`library_sources` in `packaging/tools.json`).
+  A list alone is not enough: `assemble.ps1` fails on one until it attaches what is listed.
 
 Today all three hold, so no release can be published yet.
 

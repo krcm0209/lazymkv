@@ -131,7 +131,10 @@ flags or changes the release profile is set, and it prints the toolchain's versi
 *Note of 2026-12-28 (step 4):* the launcher's digest covers one thing more and one less.
 `packaging/menu-launch/build.sh`, the one script that builds the launcher now, is an input. lazymkv's version is not:
 the version line of `[workspace.package]` and the one of the launcher's lock entry are left out, and the script refuses
-a source file that holds `CARGO_PKG_VERSION`.
+a source file that holds `CARGO_PKG_VERSION`. It also refuses what it does not follow: another dependency of the
+launcher, of `windows-sys` or of `windows-link` than the ones above, and a `[patch]` or `[replace]` section in the root
+`Cargo.toml` (MR4-E9). What the workflow refused is refused by `build.sh` now, with more variables: those that replace
+the toolchain, the compiler or the linker, or add to the linker's command line (MR4-E8).
 
 ## The owner's answers to the seven questions
 
@@ -1348,9 +1351,10 @@ published on 2026-11-30, neither yanked, both MIT OR Apache-2.0 as before. The o
   `ce18a56e8381a299b4abbf16cf4d63b1fd8bc37bd89603ad74d164b157ec9123`. A build with this digest has not been run on the
   Windows machine. CI builds it and runs both tables on a hosted runner. **Before a release ships the launcher, the
   tables are to be run on the Windows machine again**, as for any change of the digest.
-- *Note of 2026-12-28 (step 4):* the digest is now `2e019af1b2c1a299e9ebc9765b59d5aa898806a50ae8ea5e699c45cbcc757ae4`.
-  No line of the launcher's code changed; the list of the digest's inputs did ("The two digests", above). A build with
-  this digest has not run on the Windows machine either. That proof is the start of step 5.
+- *Note of 2026-12-28 (step 4):* the digest is now `1ed27920dcd7efb88c706d10d50a6ded85a1957a24c36cb7a82e03edf8bb337d`.
+  No line of the launcher's code changed; the list of the digest's inputs did ("The two digests", above), and then the
+  build script, which is one of them. A build with this digest has not run on the Windows machine either. That proof is
+  the start of step 5.
 
 ## The teardown (S9)
 

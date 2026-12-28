@@ -20,7 +20,7 @@ Some words, as they are used here:
 - **The containment table** and **the Java table**: the launcher's two lists of tries, each a row with a verdict. The
   probe is the program that makes one try.
 - **A ruling**: a decision with its reason and its cost if it is wrong. The plan's are MR4-R1 to MR4-R15; those made
-  while building are MR4-E1 to MR4-E5.
+  while building are MR4-E1 to MR4-E9.
 - "The Windows machine" is the one the earlier proofs ran on; "the development machine" does not run Windows.
 
 **The result so far.** The package holds the launcher and the menu runtime, with their licence files and their sources.
@@ -28,8 +28,8 @@ One package was built by CI and looked at in part: `mkvmerge.exe` and the licenc
 first package, and the runs of its commit"). It is the package of an earlier commit: the one of this step's last commit
 is not built yet (see "The final package"). **No release can be published:** the gate refuses every tag until the
 launcher and the menu runtime were proven on the Windows machine, which is step 5's, and until the sources of the
-libraries inside `mkvmerge.exe` are listed, which is a piece of work of its own. There is no tag and no release. Nothing
-of this step ran on the Windows machine.
+libraries inside `mkvmerge.exe` are listed and attached, which is a piece of work of its own. There is no tag and no
+release. Nothing of this step ran on the Windows machine.
 
 ## What was built, and from what
 
@@ -37,14 +37,15 @@ of this step ran on the Windows machine.
 |---|---|---|
 | The launcher's build | `packaging/menu-launch/build.sh` | One script for both workflows, an input of the digest |
 | The launcher's digest | `packaging/menu-launch/inputs-digest.sh` | Without lazymkv's version, with the build script |
+| The self-test of both | `packaging/menu-launch/selftest.sh` | 72 cases |
 | The gate | `packaging/release/gate.sh`, `gate-selftest.sh`, `fixtures/` | Three parts in place of one, and the lock on the library sources; 104 cases |
 | The manifest | `packaging/tools.json` | `menu_launch.verified` and `mkvtoolnix.library_sources`, both null |
 | The tree's list | `packaging/release/tree.ps1` | The 31 files of a release, and the text of `runtime.json` |
-| The assembly | `packaging/release/assemble.ps1` | Two inputs, two source archives and eight licence files more |
+| The assembly | `packaging/release/assemble.ps1` | Two inputs, two source archives and eight licence files more; refuses a list of library sources |
 | The pinned downloads | `packaging/release/archive.ps1` | Tried again on any error |
 | The smoke run | `packaging/release/smoke.ps1` | Asks the launcher, and reads two of the self-test's rows |
-| The release workflow | `.github/workflows/release.yml` | Builds the launcher alone and first, calls `menu-runtime.yml`, judges three parts |
-| The launcher's workflow | `.github/workflows/menu-launch.yml` | Builds the shipped launcher with the same script |
+| The release workflow | `.github/workflows/release.yml` | Prints the runner's image, builds the launcher alone and first, calls `menu-runtime.yml`, judges three parts |
+| The launcher's workflow | `.github/workflows/menu-launch.yml` | Prints the runner's image, builds the shipped launcher with the same script |
 | The maintainer's script | `scripts/engine-task.ps1` | Knows six programs, and the thirteen files of a tree that the engine uses |
 | The models' credit | `crates/ocr-models/src/lib.rs` | The ocrs project's own line |
 | The seven rows | `crates/menu-proof/src/` | Three new words of the probe and seven rows of the containment table |
@@ -71,11 +72,15 @@ ten.
 |---|---|---|
 | FFmpeg | `9304a35ef1b122ee23d6edbc17de72706467b005c4588d87f861966372d22aab` | verified |
 | The menu runtime | `62f2a6b80b28c53a09771c8c18b501bf6b1f2f00ebbcbfba6f082f5057676131` | unverified |
-| The launcher | `2e019af1b2c1a299e9ebc9765b59d5aa898806a50ae8ea5e699c45cbcc757ae4` | unverified |
+| The launcher | `1ed27920dcd7efb88c706d10d50a6ded85a1957a24c36cb7a82e03edf8bb337d` | unverified |
 
 The menu runtime's is the one its programs were proven under in step 2; what is missing is the record in the manifest,
-which is made with step 5's proof. The launcher's was `ce18a56e…` on `main`. It moved because the list of its inputs
-changed (MR4-R4 and MR4-R5). No line of the launcher's code did.
+which is made with step 5's proof.
+
+The launcher's moved twice in this step, and no line of the launcher's code changed. It was `ce18a56e…` on `main`. It
+was `2e019af1…` in the first package, since the list of its inputs had changed (MR4-R4 and MR4-R5). The last review
+changed the build script, which is one of these inputs, so it is `1ed27920…` now (MR4-E8). The two tables were not run
+on the Windows machine under any of the three.
 
 ## The owner's answers to the seven questions
 
@@ -87,10 +92,11 @@ The owner approved the plan on 2026-12-27 with all seven recommended answers.
    package, so that what is proven is what the package holds. This step leaves both `verified` records empty.
 3. **How are the four owed tries made?** As seven rows of the containment table, so that every later proof repeats them.
 4. **The sources of the libraries inside `mkvmerge.exe`.** They are attached before release 0.1, as a piece of work that
-   gets a plan of its own. This step adds only a lock: no release is published until they are listed. The libraries'
-   licence texts are owed in `licenses\` too, and are not there yet. One finding for the owner's eye: by its author's
-   build recipes, `mkvmerge.exe` holds libdvdcss, the library that undoes the copy protection of DVDs. That was read in
-   the recipe and not in the program. It is the one point where a lawyer's answer would be worth more than a program's.
+   gets a plan of its own. This step adds only a lock: no release is published until they are listed, and the assembly
+   refuses the list until it attaches them (MR4-E6). The libraries' licence texts are owed in `licenses\` too, and are
+   not there yet. One finding for the owner's eye: by its author's build recipes, `mkvmerge.exe` holds libdvdcss, the
+   library that undoes the copy protection of DVDs. That was read in the recipe and not in the program. It is the one
+   point where a lawyer's answer would be worth more than a program's.
 5. **The ocrs models under CC-BY-SA-4.0.** The reading is confirmed: they may ship unmodified with credit, and
    lazymkv's code stays MIT. The credit lazymkv prints is now the ocrs project's own line.
 6. **When does building start?** Before step 3 was merged, for all that did not need it.
@@ -164,7 +170,7 @@ As built. None of them is the owner's beyond the seven answers above.
   they find goes to the owner, and nothing of the launcher or the runner was changed for it. Cost: one of them can leave
   a folder on the Windows machine that only an administrator can remove.
 
-## Rulings made while building (MR4-E1 to MR4-E5), not yet ruled on by the owner
+## Rulings made while building (MR4-E1 to MR4-E9), not yet ruled on by the owner
 
 - **MR4-E1 (a pinned download is tried again on any error).** Why: FreeType's address may send a request on to a mirror
   that lacks the file. The hash is still checked. Cost: a few more tries at an address that is really gone.
@@ -179,10 +185,38 @@ As built. None of them is the owner's beyond the seven answers above.
   It goes to step 5's sitting, by hand. Why: on the Windows machine the table is meant to run without raised rights, so
   it cannot try an administrator's command, and it clears its own folders. Cost: one more try by hand.
 
+The next four came from the last review of the whole step.
+
+- **MR4-E6 (a list of the libraries' sources alone opens no release).** While `mkvtoolnix.library_sources` lists
+  anything, `assemble.ps1` fails, before it makes or fetches anything. Why: the gate reads the list and nothing attached
+  what it names, so a list would have opened a release without the sources. An empty list passes the assembly, since the
+  gate refuses it as it refuses null. Cost: the later work has one check to replace by the attaching.
+- **MR4-E7 (a folder row whose list did not bite counts for nothing without raised rights).** `own.deny_folder` and
+  `own.ownerless_folder` say `NOCONTROL` when the folder could be removed but the row's line has no `revoke=failed`, and
+  that fails the table. Only a table that is known to run raised keeps its pass, as on the hosted runner. So the table's
+  `raw.txt` says `ELEVATED none` when the rights could not be read. Why: such a pass would have been counted on the
+  Windows machine and proves nothing. Cost: the table ends with 1 on a machine where such lists do not bite, and that is
+  then looked at.
+- **MR4-E8 (the launcher's build refuses five more variables).** They are `RUSTUP_TOOLCHAIN`, `RUSTC_BOOTSTRAP`,
+  `CARGO_TARGET_..._LINKER`, `LINK` and `_LINK_`, and the names are compared without regard to case. On GitHub the
+  script's refusals are annotations too. Why: each of the five can change the shipped program while the digest stays the
+  same. Cost: who has such a variable set must clear it first. The digest moved, which cost nothing before the first
+  proof and would void one after it.
+- **MR4-E9 (the digest refuses what it does not follow).** Its script fails when the launcher depends on another package
+  than `windows-sys`, `windows-sys` on another than `windows-link`, or `windows-link` on any, and when the root
+  `Cargo.toml` has a `[patch]` or `[replace]` section. Why: such code would come into the launcher and leave the digest
+  as it was. Cost: a new dependency asks for an edit of the script.
+
 ## Every fixed sentence, and where it is written
 
 | Program | It prints | When |
 |---|---|---|
+| `packaging/menu-launch/build.sh` | `menu-launch build: these variables would change the shipped launcher's build: <names>` | one of the refused variables is set; exit 1, before cargo is started |
+| | `menu-launch build: <file> is there already` | the folder to write to holds a launcher; exit 1 |
+| | `::error::` and the same sentence, on a line of its own | the two above on GitHub, beside the line itself |
+| `packaging/menu-launch/inputs-digest.sh` | `inputs-digest: the launcher's lock entry depends on <package>, which the digest does not follow`, or the same of `the lock entry of windows-sys` or `the lock entry of windows-link` | MR4-E9; exit 1 |
+| | `inputs-digest: Cargo.toml has <section>: cargo would take a dependency from elsewhere, and the digest has no place for it` | a `[patch]` or `[replace]` section; exit 1 |
+| `release.yml` and `menu-launch.yml` | `The runner image: <name>, version <version>` | always, before the launcher's build |
 | `gate.sh status` | `ffmpeg: verified`, `menu-runtime: verified`, `menu-launch: verified`, or in place of `verified` one of the four below | always three lines, in this order, exit 0 |
 | | `unverified: no build is recorded` | the manifest holds no hash of the programs; never for the launcher, which has none recorded |
 | | `unverified: the build was never verified on the target machine` | `verified` is null |
@@ -192,6 +226,7 @@ As built. None of them is the owner's beyond the seven answers above.
 | | `refused: the tag is not v<version>` | |
 | | `refused: <part>: unverified: <reason>`, such as `refused: menu-runtime: unverified: the build was never verified on the target machine` | at the first part that is not verified |
 | | `refused: the sources of the libraries inside mkvmerge.exe are not listed` | `mkvtoolnix.library_sources` is null or empty |
+| `assemble.ps1` | `mkvtoolnix.library_sources lists sources of the libraries inside mkvmerge.exe, and assemble.ps1 does not attach them yet: a list alone opens no release` | the list holds an entry (MR4-E6) |
 | the launcher | `SBRUN rc=64 cause=refused reason=usage`, then the seconds and the rest | started with no argument; exit 64 |
 | | a word `left_out=` in that line | a test build only |
 | `tree.ps1` | `the release tree lacks <file>` | one of the 31 is missing |
@@ -205,7 +240,8 @@ line of the table.
 ## The first package, and the runs of its commit
 
 All of this is of commit `1cc87e40`, the first push, read on 2026-12-28. **That tree did not hold step 3 yet, and its
-smoke run did not read the self-test's rows yet.** The runs of the last commit are not made yet.
+smoke run did not read the self-test's rows yet.** Its launcher's inputs' digest was `2e019af1…`. The runs of the last
+commit are not made yet.
 
 | Run | What it said |
 |---|---|
@@ -268,7 +304,14 @@ raised rights.
   lazymkv's safety on this point rests on that rule and not on the launcher.
 - **The two folder rows say nothing yet.** With raised rights the lists did not hold the launcher up at all: the line
   shows `revoke=-`, no failed removal. They count only on the Windows machine, without raised rights (`elevated=0`) and
-  with `revoke=failed` in the row's line.
+  with `revoke=failed` in the row's line. Without raised rights a row with `revoke=-` says `NOCONTROL` since the last
+  review, and the table ends with 1 (MR4-E7). The hosted runner's table is raised, so its two rows still say `PASS`.
+- **A folder row that passes can still mean work for a person.** The word `x=` in its line says how the folder was
+  removed: `plain` is an ordinary removal, `list` one after the folder's list was set back, and `named` one of the file
+  by its name. lazymkv's runner knows the plain way only (`crates/tools/src/menu_run/rebuild.rs`). So with any other
+  word than `x=plain` lazymkv cannot delete such a folder by itself. It then plays no session for that user, for any
+  disc, until the folder is removed by hand, as "Taking the mode's set-up away" of `agent-harness.md` says. That fails
+  closed: jobs go on without a menu map.
 
 ## What was not proven
 
@@ -279,6 +322,10 @@ raised rights.
   the gate's self-test alone.
 - **`engine-task.ps1` has not deployed a package of this step.** Its checks ran as tests in CI.
 - **What is inside `mkvmerge.exe`** was read in recipes and not in the program.
+- **The launcher's linker is not part of its digest.** It comes with the hosted runner's image, which GitHub changes
+  from time to time, and no file of the repository pins it. So the digest can stay the same while the linker changes.
+  Both workflows print the image's name and version before the build since the last review. The first package's run did
+  not.
 
 ## What step 5 takes from this one
 
@@ -293,6 +340,11 @@ builds are not in a package: they are the artifact `menu-launch-windows-x64` of 
 - The table's work folder must give the user the right to delete what is in a folder (Full, not Modify), or a folder row
   fails for the wrong reason.
 - A table started over a raised connection may show what the hosted runner showed and not what that machine does.
+- What the two folder rows must say: `elevated=0` at the table's end, and `revoke=failed` in both lines. `NOCONTROL`
+  there means that the list did not hold the launcher up, and the table ends with 1: look at the machine's rights before
+  anything else (MR4-E7).
+- Then the word `x=` of both lines. Anything but `x=plain` means that lazymkv cannot delete such a folder by itself (see
+  "What the four tries gave so far"). It goes to the owner with the last question below.
 - A folder that a row leaves behind needs raised rights to be removed by hand.
 - The try of MR4-E5. Its result goes into "Taking the mode's set-up away" of `agent-harness.md`.
 - Then both `verified` records, in the forms of MR4-R1, by a commit of their own. That commit moves neither digest.
@@ -312,7 +364,9 @@ FFmpeg and the models only; "The release's runtime" in `step-5-engine-step.md`; 
 
 ## Open with the owner
 
-- The rulings MR4-R1 to MR4-R15, beyond the seven answers, and MR4-E1 to MR4-E5.
+- The rulings MR4-R1 to MR4-R15, beyond the seven answers, and MR4-E1 to MR4-E9.
 - libdvdcss inside `mkvmerge.exe` (answer 4): whether to ask a lawyer before release 0.1.
 - Whether the launcher is changed for the first try's answer, at the price of a moved digest, or stays as it is behind
   step 3's rule. Nothing was changed for it here.
+- Whether lazymkv's runner should learn the other ways of deleting a session's folder, when the Windows machine's answer
+  is not `x=plain`. Until then such a folder waits for a person, and no menu map is made for that user.

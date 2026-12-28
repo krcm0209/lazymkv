@@ -198,7 +198,8 @@ Amended 2026-12-28 by step 4 (`docs/menu-agent/runtime-step-4-release.md`), two 
   and from the root `Cargo.toml` the section `[workspace.package]`, the `windows-sys` line and every section of the
   release profile. **lazymkv's version is not in it** (the owner's answer of 2026-12-27): its two lines, in the root
   `Cargo.toml` and in the lock's entry of the launcher, are left out, or every release would void the proof. The
-  digest's script refuses a launcher whose source reads the version.
+  digest's script refuses a launcher whose source reads the version. It also refuses a dependency that it does not
+  follow, and a `[patch]` or `[replace]` section in the root `Cargo.toml`.
 
 **The driver and the two Java archives** are built from pinned sources in a build job of their own, as FFmpeg is
 (RD-3, RD-4):
