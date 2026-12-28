@@ -18,9 +18,19 @@ only the engine itself needs Windows, a drive and MakeMKV.
 
 ## Ways to help
 
-- **Tell us about a disc lazymkv got wrong.** Open an issue with the output of `lazymkvctl review JOB --json` or
-  `lazymkvctl plan --job JOB`, and say what you expected. These hold your disc's title, track list and paths, so read
-  them before you post. Never attach anything ripped from a disc, a MakeMKV key or a TMDb token.
+- **Tell us about a disc lazymkv got wrong.** Find the job with `lazymkvctl status`, or an older one with `lazymkvctl
+  history`, and run `lazymkvctl report JOB`. It writes one text file into the current folder, or to the place you give
+  with `--to FILE`, and sends nothing. Read the file, open an issue, and say what you expected. Attach the file, and do
+  not paste what the command printed, since that shows your folder.
+  - **An issue is public.** The name of your Windows account, your folders, your keys and the text of the subtitles are
+    taken out of the file. It does show which disc it is, with every name that is on the disc, also a person's.
+    `lazymkvctl report JOB --small` does not name the disc, and we can do less with it.
+    [What each form holds](docs/privacy.md#a-problem-report).
+  - **Do not post the output of `review --json` or `plan`.** Both hold your folders, and `review --json` also holds
+    lines of the subtitles.
+  - **No job?** lazymkv makes none for a disc that it could not read at all. Then tell us what the message said, without
+    the names of your folders.
+  - Never attach anything ripped from a disc, a MakeMKV key or a TMDb token.
 - **Fix a bug or build something.** For anything that changes what lazymkv decides (which title, which tracks, what
   name), open an issue first. Those rules were settled one by one with their reasons written down, and a change needs
   to be weighed against them. See [Where the design is written down](#where-the-design-is-written-down).
