@@ -30,8 +30,8 @@ sheets, scripts, filters or files outside themselves.
 ### `name.svg`
 
 The word "lazymkv" in pink, with a glow. The viewBox is 444 by 177 units; 100 units are the font's size. The file's
-width and height are 0.38 of that, which is the name at 38 px. The letters begin 42 units from the left edge; the
-space around them holds the glow.
+width and height are 0.38 of that, which is the name at 38 px. The first letter's ink begins 49 units from the left
+edge: 42 units of room for the glow, which is around the whole word, and the 7 that the font leaves beside an "l".
 
 The outlines are those of Tilt Neon's default instance, from `ofl/tiltneon/TiltNeon[XROT,YROT].ttf` at the commit
 above (blob `2cbff4386f663efd9caaa20dfd4fde9f333b6e89`). A short script read the font's `cmap`, `loca`, `glyf` and
