@@ -480,10 +480,11 @@ fn episode_unlisted(
 /// PU-1: what holds the film for `film_too_short`, or None: `short_film` over the lengths of the plan's wanted titles
 /// that are filed as the film (`filed_role`, so a title the owner ignored or did not name does not count), against the
 /// running time of the movie record; a show's record raises nothing, nor does a title whose own `role` is not the
-/// film's. A title of a remembered decision is not checked while the job's answers name neither a film nor titles:
-/// earlier answers that are simply applied are not checked again. A film or titles the owner names in review are
-/// checked. The plan made again with title answers marks its titles remembered (T34-R6), so the flag alone does not
-/// exempt them.
+/// film's. A version of the film that an answer on what to keep leaves out (`Plan.versions_left_out`) counts beside
+/// them, since TMDb's running time may be its own (KP2-R7, KP3-E35), but not where the owner's answers name the titles.
+/// A title of a remembered decision is not checked while the job's answers name neither a film nor titles: earlier
+/// answers that are simply applied are not checked again. A film or titles the owner names in review are checked. The
+/// plan made again with title answers marks its titles remembered (T34-R6), so the flag alone does not exempt them.
 fn film_short(
     plan: &Plan,
     planned: &PlannedTitle,
@@ -499,11 +500,14 @@ fn film_short(
         return None;
     }
     let record = record.filter(|record| record.identity.kind == TmdbKind::Movie)?;
-    let lengths: Vec<Option<u32>> = plan
+    let mut lengths: Vec<Option<u32>> = plan
         .wanted_titles()
         .filter(|title| matches!(filed_role(title, overrides), Ok(PlannedRole::Feature { .. })))
         .map(|title| title.seconds)
         .collect();
+    if overrides.map_or(true, |given| given.titles.is_empty()) {
+        lengths.extend(plan.versions_left_out.iter().map(|(_, seconds)| *seconds));
+    }
     short_film(&lengths, record.runtime, FILM_SHARE_FLOOR_PERCENT)
 }
 
@@ -1338,6 +1342,7 @@ mod tests {
             title_confidence: 0.98,
             reviews: Vec::new(),
             notes: Vec::new(),
+            versions_left_out: Vec::new(),
             wanted: wanted_languages(Some("en")),
             session: None,
             evidence: PlanEvidence {

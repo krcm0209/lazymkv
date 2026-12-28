@@ -1427,6 +1427,7 @@ mod tests {
             title_confidence: 0.60,
             reviews: vec![],
             notes: vec![],
+            versions_left_out: vec![],
             wanted: wanted_languages(Some("en")),
             session: None,
             evidence: PlanEvidence {

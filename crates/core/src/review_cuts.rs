@@ -8,7 +8,7 @@ use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
 use crate::lookup::{within, MOVIE_RUNTIME_TOLERANCE};
 use crate::plan::guards::{short_film, ShortFilm, FILM_SHARE_FLOOR_PERCENT};
 use crate::plan::kind::candidate_filter;
-use crate::plan::Plan;
+use crate::plan::{Plan, PlannedRole};
 use crate::review_doc::{DocTitle, Item, ItemKind};
 use crate::review_tv::NOT_WANTED;
 use crate::settings::Settings;
@@ -126,6 +126,7 @@ pub fn short_film_line(short: &ShortFilm) -> String {
 
 /// What the sheet says in place of `short_film_line` when the scan has a title long enough to be the film
 /// (`long_enough`) that is not filed as it, so that the disc may hold the whole film; the length is rounded the same.
+/// `short` has the length of the title that is filed (`as_filed`).
 pub(crate) fn longer_title_line(short: &ShortFilm) -> String {
     let filed = hours_and_minutes(short.seconds.saturating_add(30) / 60);
     let whole = hours_and_minutes(short.runtime_min);
@@ -133,6 +134,17 @@ pub(crate) fn longer_title_line(short: &ShortFilm) -> String {
         "The title filed as the film runs {filed}, and the film runs {whole}. Another title on this disc is long \
          enough to be the film."
     )
+}
+
+/// `short` with the length of the longest title that `plan` files as the film. A decision's `short` can hold that of a
+/// version that an answer leaves out (`Plan.versions_left_out`), which is not filed (KP3-E35); without one it is the
+/// filed length already.
+pub(crate) fn as_filed(plan: &Plan, short: ShortFilm) -> ShortFilm {
+    if plan.versions_left_out.is_empty() {
+        return short;
+    }
+    let filed = plan.wanted_titles().filter(|title| matches!(title.role, PlannedRole::Feature { .. }));
+    ShortFilm { seconds: filed.filter_map(|title| title.seconds).max().unwrap_or(short.seconds), ..short }
 }
 
 /// Whether a title of `seconds` is long enough to be a film that runs `runtime_min`: alone it is no `short_film`.
@@ -151,18 +163,28 @@ pub(crate) fn long_enough(disc: &Disc, settings: &Settings, runtime_min: u32) ->
 /// Whether remembering the film gets at one of `long`, the scan's titles `long_enough` for a film that runs
 /// `runtime_min`: none of them was ripped, and the film rules, which plan the disc again under the film's identity,
 /// choose a title of such a length (`RuntimeFacts::feature_seconds`). So it does on a disc that was planned as TV and
-/// answered as a film; a film plan that left every such title out leaves them out again.
+/// answered as a film; a film plan that left every such title out leaves them out again. A version that an answer
+/// leaves out is among those lengths (KP2-R7), and the same answer leaves it out again.
 pub(crate) fn remembering_helps(plan: &Plan, titles: &[DocTitle], long: &[u32], runtime_min: u32) -> bool {
     let ripped = titles.iter().any(|title| !title.not_extracted && long.contains(&title.scan_title));
-    let chosen = &plan.evidence.runtime.feature_seconds;
-    !ripped && !long.is_empty() && chosen.iter().any(|seconds| reaches(*seconds, runtime_min))
+    let left_out = |seconds: u32| plan.versions_left_out.iter().any(|(_, length)| *length == Some(seconds));
+    let mut chosen = plan.evidence.runtime.feature_seconds.iter().filter(|seconds| !left_out(**seconds));
+    !ripped && !long.is_empty() && chosen.any(|seconds| reaches(*seconds, runtime_min))
 }
 
 /// PU-1 for a film the owner names in review, before it is planned: `short_film` over the lengths of the ripped titles
-/// that are wanted, whatever they stand as, against that film's running time (`film_runtime`'s).
-pub(crate) fn short_for_film(titles: &[DocTitle], runtime_min: Option<u32>) -> Option<ShortFilm> {
+/// that are wanted, whatever they stand as, against that film's running time (`film_runtime`'s). Beside such a title
+/// the versions `left_out` by an answer (`Plan.versions_left_out`) count too, as they will in the job's next decision.
+pub(crate) fn short_for_film(
+    titles: &[DocTitle],
+    left_out: &[(u32, Option<u32>)],
+    runtime_min: Option<u32>,
+) -> Option<ShortFilm> {
     let ripped = titles.iter().filter(|title| !title.not_extracted && title.role != NOT_WANTED);
-    let lengths: Vec<Option<u32>> = ripped.map(|title| title.seconds).collect();
+    let mut lengths: Vec<Option<u32>> = ripped.map(|title| title.seconds).collect();
+    if !lengths.is_empty() {
+        lengths.extend(left_out.iter().map(|(_, seconds)| *seconds));
+    }
     short_film(&lengths, runtime_min, FILM_SHARE_FLOOR_PERCENT)
 }
 
@@ -349,14 +371,14 @@ mod tests {
     fn the_ripped_wanted_titles_are_measured_against_a_named_film() {
         let half = Some(ShortFilm { seconds: 6360, runtime_min: 179 });
         let mut titles = vec![title("t00-00801", Some(6360), "feature"), title("t01-00805", Some(1500), "episode")];
-        assert_eq!(short_for_film(&titles, Some(179)), half);
-        assert_eq!(short_for_film(&titles, Some(119)), None);
-        assert_eq!(short_for_film(&titles, None), None);
+        assert_eq!(short_for_film(&titles, &[], Some(179)), half);
+        assert_eq!(short_for_film(&titles, &[], Some(119)), None);
+        assert_eq!(short_for_film(&titles, &[], None), None);
         let mut never = title("t03-00809", Some(10_700), "feature");
         never.not_extracted = true;
         titles.extend([title("t02-00807", Some(10_700), "not_wanted"), never]);
-        assert_eq!(short_for_film(&titles, Some(179)), half);
+        assert_eq!(short_for_film(&titles, &[], Some(179)), half);
         titles.push(title("t04-00811", Some(10_700), "cut Extended"));
-        assert_eq!(short_for_film(&titles, Some(179)), None);
+        assert_eq!(short_for_film(&titles, &[], Some(179)), None);
     }
 }

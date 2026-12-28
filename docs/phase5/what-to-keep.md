@@ -288,6 +288,7 @@ them yet.
 | KP3-E32 | Three texts say what the rules do: a very rough track does not play first for its speakers alone, "or lazymkv asks you" at two more kinds, and a player may show the subtitles for the parts in another language. | Words. |
 | KP3-E33 | `lazymkvctl keep`, `keep ask` and `keep set` say that no disc starts while `setup_done` is not on, and how to set it. | One line too many. |
 | KP3-E34 | A second approval of a job that waits for its turn is judged together with the first one. Two approvals could else file a movie without sound. | An approval is refused that would have been taken. |
+| KP3-E35 | A version of the movie that the user's answer leaves out counts when lazymkv checks whether a movie is far too short (`film_too_short`, phase 4b). Else someone who wants the cinema version is asked about the longer one they left out. | A movie that is too short is filed where a longer version was left out on purpose. |
 
 KP3-E1, E2, E7 and E26 were about how the work was done (a function built one task earlier, the test harness, one task
 checked by a script in place of a reviewer, one test value) and leave nothing to rule on. KP3-E20 was replaced by E24.

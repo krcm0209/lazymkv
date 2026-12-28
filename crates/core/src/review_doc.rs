@@ -1740,7 +1740,7 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
     let measured = other.filter(|_| !filed && not_ripped == 0);
     let runtime = review_cuts::film_runtime(inputs.tmdb, measured)
         .filter(|minutes| review_cuts::long_enough(inputs.disc, inputs.settings, *minutes).is_empty());
-    identity_shown.short = review_cuts::short_for_film(&titles, runtime);
+    identity_shown.short = review_cuts::short_for_film(&titles, &plan.versions_left_out, runtime);
     if other.is_some() {
         job_reasons.retain(|reason| *reason != ReviewReason::FilmTooShort);
     }
@@ -1831,7 +1831,7 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
                     let long = review_cuts::long_enough(inputs.disc, inputs.settings, short.runtime_min);
                     let mut line = match long.is_empty() {
                         true => review_cuts::short_film_line(&short),
-                        false => review_cuts::longer_title_line(&short),
+                        false => review_cuts::longer_title_line(&review_cuts::as_filed(plan, short)),
                     };
                     let mut decisions = record.titles.iter().filter_map(|title| title.decision.as_ref());
                     let every_path = decisions.all(|decision| decision.path.is_some());
@@ -3336,6 +3336,7 @@ mod tests {
             title_confidence: 0.98,
             reviews: vec![],
             notes: vec![],
+            versions_left_out: vec![],
             wanted: wanted_languages(Some("en")),
             session: None,
             evidence: PlanEvidence {

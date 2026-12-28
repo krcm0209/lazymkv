@@ -5193,7 +5193,8 @@ impl Owner {
     /// what was asked, to be taken and recorded (the what-to-keep design, plan 3, KP3-R9); otherwise it waits for the
     /// slot with `ReviewApproved`, default overrides and the job's summary's review reasons, without `film_too_short`
     /// when the saved answers name another film than the plan's (`approved_with`, PU-1; a `review.json` that does not
-    /// read is refused), no file is written, as in phase 2, and the answer is None. Any other approval is checked against the job's review document built for the answers' identity and season with the record in hand
+    /// read is refused), no file is written, as in phase 2, and the answer is None. Any other approval is checked
+    /// against the job's review document built for the answers' identity and season with the record in hand
     /// (`review_answers`, `doc_facts`; design part 8.6), and a labels file that does not read is refused; then the
     /// approval is Some, to be taken. A job held after its copy is held too (T36-R10): right after the hold, a label is
     /// refused with sentence 15; then the answers are read as above and checked by `review_doc::check` against the
@@ -5331,12 +5332,13 @@ impl Owner {
     /// the user named, also when there is no answer beside them (`review_store::record`), the labels appended to
     /// `review-labels.json`, and the job waits for the slot with `ReviewApproved`, the merged answers and the approved
     /// reasons: those the sheet showed, without `film_too_short` when the merged answers name another film
-    /// (`approved_with`, PU-1), while `review.json` keeps all of them. A write that fails refuses the request. One window stays (the notes' known limits): when `review.json`
-    /// cannot be written after the record's files were, those files name an identity the plan does not until an
-    /// identity is answered again. An approval after the copy needs the job still held after its copy, reads no labels
-    /// file, appends no label, and its ReviewApproved carries no approved reason (T36-R10), so a decision that still
-    /// has a reason is held at the gate. Def: phase 3 pull request 4, Task 11 (from `review_action`, T26, P3-T8).
-    /// Changed: phase 3 pull request 6, Task 9; phase 4 pull request 3, Task 7; phase 4b, Task 5.
+    /// (`approved_with`, PU-1), while `review.json` keeps all of them. A write that fails refuses the request. One
+    /// window stays (the notes' known limits): when `review.json` cannot be written after the record's files were,
+    /// those files name an identity the plan does not until an identity is answered again. An approval after the copy
+    /// needs the job still held after its copy, reads no labels file, appends no label, and its ReviewApproved carries
+    /// no approved reason (T36-R10), so a decision that still has a reason is held at the gate. Def: phase 3 pull
+    /// request 4, Task 11 (from `review_action`, T26, P3-T8). Changed: phase 3 pull request 6, Task 9; phase 4 pull
+    /// request 3, Task 7; phase 4b, Task 5.
     fn take_approval(
         &mut self,
         job_id: &str,

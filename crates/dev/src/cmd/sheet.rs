@@ -566,6 +566,7 @@ SINFO:0,3,6,0,"PGS"
             title_confidence: 0.98,
             reviews: vec![],
             notes: vec![],
+            versions_left_out: vec![],
             wanted: wanted_languages(Some("en")),
             session: None,
             evidence: PlanEvidence {

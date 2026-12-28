@@ -2311,6 +2311,41 @@ fn a_filed_half_film_given_another_film_that_is_too_long_is_held() {
     assert!(h.library().join(ANOTHER_FINAL).is_file() && !h.library().join(FINAL).exists());
 }
 
+/// PU-1 with the questions on what to keep (KP3-R9): a half film approved as it stands is remembered as the user's
+/// answer, so the next rip of the disc files without the question. The approval counts for that one film: another film
+/// for which the disc is too short as well is held.
+#[test]
+fn a_half_film_approved_once_is_filed_without_a_question_at_the_next_rip() {
+    let (h, mut c, id) = held_half_film();
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    assert_eq!(common::stopped_after(&h, &id, 2), "Filed", "{:?}", h.record(&id).message);
+    let read = |path: &Path| -> Value { serde_json::from_slice(&fs::read(path).unwrap()).unwrap() };
+    let review = read(&h.job_dir(&id).join("review.json"));
+    let asked = json!([format!("{} title", h.record(&id).titles[0].key)]);
+    assert_eq!(review["reviews"][0]["asked"], asked, "{review}");
+    let remembered = read(&h.data().join("remembered").join(format!("{}.json", h.fingerprint(DISC_A))));
+    assert_eq!(remembered["by"], json!("user"), "{remembered}");
+
+    // The first job's file at its path would hold the second one.
+    fs::remove_file(h.library().join(FINAL)).unwrap();
+    c.ok("rip_again", json!({"job": id}));
+    h.remove("tok0");
+    h.insert("tok0", DISC_A);
+    let second = id.replace("-1", "-2");
+    h.wait("the second job", |h| h.job_ids().contains(&second));
+    assert_eq!(common::stopped_after(&h, &second, 1), "Filed", "{:?}", h.record(&second).message);
+    assert_eq!(common::decided_reasons(&h, &second), [[]]);
+    assert!(h.library().join(FINAL).is_file());
+
+    with_another_film(&h);
+    c.ok("review_action", naming_a_film(&second, "refinalise", ANOTHER));
+    assert_eq!(common::stopped_after(&h, &second, 2), "NeedsReview", "{:?}", h.record(&second).message);
+    assert_eq!(common::decided_reasons(&h, &second)[1], [ReviewReason::FilmTooShort]);
+    c.ok("review_action", json!({"job": second, "action": "approve"}));
+    assert_eq!(common::stopped_after(&h, &second, 3), "Filed", "{:?}", h.record(&second).message);
+    assert!(h.library().join(ANOTHER_FINAL).is_file());
+}
+
 /// PU-1, Review Focus 1: a half film filed before the check existed, so its record says nothing of its length. A track
 /// answer decides it again: it is held once, for its length, and an approval files it.
 #[test]
@@ -2387,6 +2422,27 @@ fn a_track_answer_over_a_waiting_approval_does_not_approve_the_other_films_lengt
     assert_eq!(common::decided_reasons(&h, &id).len(), 1, "both approvals came before the slot was free");
     hold.release();
     held_for_the_other_film_then_filed(&h, &mut c, &id, 2);
+}
+
+/// PU-1 with two approvals of the job's own film (KP3-E34): the one that waits for the slot has a track answer, and the
+/// one that takes its place has none. The sheet of both showed the film's length, so the job files at once, with the
+/// answer of the first.
+#[test]
+fn a_plain_approval_over_a_waiting_one_approves_the_films_own_length() {
+    let (h, mut c, id) = held_half_film();
+    let (hold, _) = common::second_rip_holds_the_slot(&h, &id);
+    let keep = keeping_the_sound(&h, &id);
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": keep}));
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    assert_eq!(common::decided_reasons(&h, &id).len(), 1, "both approvals came before the slot was free");
+    hold.release();
+    assert_eq!(common::stopped_after(&h, &id, 2), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(last_approved(&h, &id), [ReviewReason::FilmTooShort]);
+    let review: Value = serde_json::from_slice(&fs::read(h.job_dir(&id).join("review.json")).unwrap()).unwrap();
+    assert_eq!(review["overrides"]["audio"], keep["audio"], "{review}");
+    let asked: Vec<&Value> = review["reviews"].as_array().unwrap().iter().map(|given| &given["asked"]).collect();
+    let film = json!([format!("{} title", h.record(&id).titles[0].key)]);
+    assert_eq!(asked, [&film, &film], "{review}");
 }
 
 /// PU-1: a plain approval whose saved answers cannot be read is refused, since they may name another film.

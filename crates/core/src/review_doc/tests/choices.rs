@@ -5,10 +5,12 @@ use super::*;
 use crate::audio::rule::Verdict;
 use crate::decision::{decide, remember, DecisionInputs, Made};
 use crate::job::{decision_done, reduce, Event};
-use crate::keep::{todays_answers, Keep, Key};
-use crate::lookup::discdb::DiscDbTitle;
+use crate::keep::{todays_answers, Cuts, Keep, Key};
+use crate::lookup::discdb::{DiscDbRecord, DiscDbTitle};
+use crate::lookup::LookupInputs;
 use crate::menu::AudioRole;
 use crate::plan::movie::LibraryFacts;
+use crate::plan::PlanInputs;
 use crate::remembered::{matched_titles, signature, By, Remembered};
 use crate::subtitle::text::{Decision, Role, COMMENTARY_NOTE};
 use crate::tracks::audio::{AudioDrop, AudioFacts, MenuConfirmation, MenuOutcome};
@@ -1110,4 +1112,180 @@ fn titles_whose_sound_differs_in_kind_are_no_group() {
     assert_eq!(groups(&show).len(), 1);
     show.titles[1].decision.as_mut().unwrap().audio.remembered_by = vec![(8, By::User)];
     assert_eq!(groups(&show).iter().map(|(titles, _)| *titles).collect::<Vec<_>>(), [0, 0]);
+}
+
+/// A Blu-ray that TheDiscDB knows, with the cinema version of film 1 (title 0, 2 h 24 min) and the extended one (title
+/// 1, 3 h 14 min), and the settings of a job whose answer keeps the cinema version only.
+struct TwoVersions {
+    disc: Disc,
+    database: DiscDbRecord,
+    settings: Settings,
+}
+
+impl TwoVersions {
+    /// The disc, with a title 2 of the length `other` that TheDiscDB does not name.
+    fn beside(other: Option<&str>) -> TwoVersions {
+        let streams: &[(u32, &[(u32, &str)])] = &[(0, UHD_VIDEO), (1, ENG_TRUEHD_ATMOS)];
+        let title = |length, playlist, clip| [(8, "24"), (9, length), (11, "40000000000"), (16, playlist), (26, clip)];
+        let cinema = title("2:24:00", "00800.mpls", "1");
+        let extended = title("3:14:00", "00801.mpls", "2");
+        let unnamed = title(other.unwrap_or_default(), "00802.mpls", "3");
+        let mut titles: Vec<(u32, &[(u32, &str)], &[(u32, &[(u32, &str)])])> =
+            vec![(0, &cinema, streams), (1, &extended, streams)];
+        titles.extend(other.map(|_| (2, &unnamed[..], streams)));
+        let database = serde_json::json!({
+            "media": {"title": "F", "type": "Movie", "external_ids": {"tmdb": "1"}},
+            "titles": [
+                {"index": 0, "source_file": "00800.mpls", "segment_map": "1", "duration": "2:24:00",
+                    "item": {"title": "F", "type": "MainMovie"}},
+                {"index": 1, "source_file": "00801.mpls", "segment_map": "2", "duration": "3:14:00",
+                    "item": {"title": "F (Extended Edition)", "type": "MainMovie"}}
+            ]
+        });
+        let mut keep = todays_answers();
+        keep.cuts = Some(Cuts::Cinema);
+        TwoVersions {
+            disc: disc(&parse(&scan_text(&[(1, "Blu-ray disc")], &titles))).unwrap(),
+            database: serde_json::from_value(database).unwrap(),
+            settings: Settings { movies_root: Some("M:/Movies".to_string()), ..settings_of(Some(&keep)) },
+        }
+    }
+
+    /// The job's plan and decision with the TMDb record `film` in hand, after its review gave `answers`, if any; the
+    /// plan is then made again from the first one.
+    fn job(&self, film: &TmdbRecord, answers: Option<&Overrides>) -> JobRecord {
+        let library = LibraryFacts::default();
+        let planned = |earlier: Option<&Plan>| {
+            let discdb_by_fingerprint = Some(&self.database);
+            crate::plan::plan(&PlanInputs {
+                disc: &self.disc,
+                fingerprint: None,
+                disc_id: None,
+                lookups: LookupInputs { discdb_by_fingerprint, record: Some(film), ..LookupInputs::default() },
+                remembered: None,
+                overrides: earlier.and(answers),
+                earlier,
+                sessions: &[],
+                library: &library,
+                settings: &self.settings,
+            })
+            .unwrap()
+        };
+        let first = planned(None);
+        assert_eq!(first.titles.iter().map(|title| title.title).collect::<Vec<_>>(), [0]);
+        let plan = if answers.is_some() { planned(Some(&first)) } else { first };
+        assert_eq!(plan.identity.tmdb, Some(film.identity));
+        let decision = decide(&DecisionInputs {
+            plan: &plan,
+            disc: &self.disc,
+            planned: &plan.titles[0],
+            title: self.disc.title(0).unwrap(),
+            audio: AudioFacts::default(),
+            subtitles: SubtitleFacts::default(),
+            record: Some(film),
+            library: &library,
+            rip_reviews: Vec::new(),
+            read_errors: Vec::new(),
+            overrides: answers,
+            remembered_differs: false,
+            settings: &self.settings,
+        })
+        .unwrap();
+        let mut held = record(&film_disc());
+        held.titles[0].key = plan.titles[0].key.clone();
+        held.titles[0].scan_title = 0;
+        held.titles[0].decision = Some(decision);
+        held.plan = Some(plan);
+        held
+    }
+
+    /// The sheet of `job` built for `with`, with the TMDb record `film` in hand.
+    fn sheet(&self, job: &JobRecord, film: &TmdbRecord, with: ReviewWith) -> ReviewDoc {
+        let none = BTreeMap::new();
+        build(&DocInputs {
+            record: job,
+            disc: &self.disc,
+            staged: &none,
+            lines: &BTreeMap::new(),
+            unread: &BTreeMap::new(),
+            collisions: &none,
+            nothing_at: &BTreeSet::new(),
+            all: false,
+            rip: RipCheck::Kept,
+            search: None,
+            with,
+            tmdb: Some(film),
+            tmdb_missing: None,
+            sessions: &[],
+            session_order: &[],
+            settings: &self.settings,
+        })
+        .unwrap()
+    }
+}
+
+/// What the check of the film's length found in `job` (PU-1).
+fn short_of(job: &JobRecord) -> Option<ShortFilm> {
+    job.titles[0].decision.as_ref().unwrap().short
+}
+
+/// KP3-E35: the check counts the version that the answer leaves out, so the disc holds as much of the film as that one
+/// runs. The title that is filed is named with its own length.
+#[test]
+fn the_sheet_of_a_short_film_counts_a_version_left_out() {
+    let film = film_of(300);
+    for (other, line) in [
+        (None, "this disc holds 3 h 14 min of a film that runs 5 h. It may be one of two discs."),
+        (
+            Some("4:00:00"),
+            "the title filed as the film runs 2 h 24 min, and the film runs 5 h. Another title on this disc is long \
+             enough to be the film.",
+        ),
+    ] {
+        let two = TwoVersions::beside(other);
+        let job = two.job(&film, None);
+        assert_eq!(short_of(&job), Some(ShortFilm { seconds: 11_640, runtime_min: 300 }), "{other:?}");
+        let doc = two.sheet(&job, &film, ReviewWith::default());
+        assert_eq!(titles_point(&doc).sentence, format!("Titles: {line} Approving files it as it stands."));
+        assert_eq!(doc.not_ripped, 0);
+    }
+}
+
+/// KP3-E35: what the sheet says of a film that the user names is what the job's next decision finds.
+#[test]
+fn the_sheet_and_the_check_measure_a_named_film_alike() {
+    let two = TwoVersions::beside(None);
+    let own = film_of(194);
+    let job = two.job(&own, None);
+    assert_eq!(short_of(&job), None);
+    let answers = Overrides { identity: named(2).identity, ..Overrides::default() };
+    for (minutes, short) in [(240, None), (300, Some(ShortFilm { seconds: 11_640, runtime_min: 300 }))] {
+        let film = tmdb_of(TmdbKind::Movie, 2, Some(minutes));
+        assert_eq!(two.sheet(&job, &film, named(2)).identity.short, short, "{minutes}");
+        assert_eq!(short_of(&two.job(&film, Some(&answers))), short, "{minutes}");
+    }
+    // With no title ripped there is nothing to measure, as on every other sheet.
+    let mut copied = job;
+    copied.plan.as_mut().unwrap().mode = Mode::Copy;
+    copied.titles[0].rip_index = None;
+    let film = tmdb_of(TmdbKind::Movie, 2, Some(300));
+    assert_eq!(two.sheet(&copied, &film, named(2)).identity.short, None);
+}
+
+/// KP3-E35: the user names the title, so it is measured alone. The longer version was left out by their answer, and
+/// remembering the film would leave it out again, so the sheet does not advise that.
+#[test]
+fn a_version_left_out_is_not_got_at_by_remembering_the_film() {
+    let two = TwoVersions::beside(None);
+    let film = film_of(194);
+    let titles = vec![TitleOverrideEntry { title: 0, role: TitleRole::Feature }];
+    let job = two.job(&film, Some(&Overrides { titles, ..Overrides::default() }));
+    assert_eq!(short_of(&job), Some(ShortFilm { seconds: 8640, runtime_min: 194 }));
+    let doc = two.sheet(&job, &film, ReviewWith::default());
+    assert_eq!(
+        titles_point(&doc).sentence,
+        "Titles: the title filed as the film runs 2 h 24 min, and the film runs 3 h 14 min. Another title on this disc \
+         is long enough to be the film. Approving files it as it stands."
+    );
+    assert_eq!(doc.not_ripped, 0);
 }
