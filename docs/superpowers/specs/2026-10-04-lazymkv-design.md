@@ -99,7 +99,8 @@ When the owner chooses Quit in the tray menu, the UI tells the engine and exits;
 | `engine` | Job orchestration, persistence, IPC server; the engine executable | all of the above, and `dev`'s library for the decision document (R-B1) |
 | `ctl` | `lazymkvctl` | `core` types, `platform`'s IPC client, `dev`'s library for a recording folder it is given (P23), `ocr`'s embedded models (ARCH-17) |
 | `dev` | `lazymkv-dev`: the developer and tuning commands over recordings, decision D16's first form (`retune`, `decide`, `labels`, the readers ported from phase 0's Python, `golden`). It owns the I/O `core` leaves out: reading recordings and the evidence clone, running `ffprobe` and `ffmpeg`, writing files. Phase 2 folds `plan`, `decide` and `retune` into `lazymkvctl`, which calls this crate's library; `lazymkv-dev` keeps the same commands | `core`, `ocr` (for `ocr-trial`) |
-| `ui` | GPUI Kit application | `core` types, IPC client |
+| `app-model` | What the desktop app decides and says, without a window: what a start does, what follows from each event, colors and their contrast, sizes, every sentence of the app, its log. No GPUI and no Windows call, so it is tested on every OS | `core`, `platform` |
+| `ui` | `lazymkv.exe`, the GPUI Kit application: it draws, and carries out what `app-model` decides. It is a workspace of its own with its own `Cargo.lock`, so the root's holds no GPUI crate and no `--workspace` command builds it; CI builds it in a job of its own, `app.yml` (the desktop app's design, part 4; `docs/phase5/app-shell.md`) | `app-model`, `platform`, GPUI Kit |
 
 `core` has no I/O. Everything in it is tested against recorded inputs and runs on any OS.
 
@@ -113,7 +114,8 @@ Each has a Windows implementation in the first version:
 - `KeepAwake`: prevent system sleep while any job is active.
 - `ShareConnector`: reach a network path with the engine's own session access first and, only when that access is denied, connect deviceless with lazymkv's stored credential (P7); never map a drive letter; report reachability and free space.
 - `SecretStore`: Windows Credential Manager.
-- `Autostart`: create and remove the Task Scheduler task.
+- `Tray`: the icon beside the clock with its tooltip and its menu, and Windows messages without buttons. Windows: `Shell_NotifyIconW`, with a hidden window on a thread of its own; the icon comes back when Explorer restarts.
+- `Autostart`: make, remove and start the two tasks in Task Scheduler, `lazymkv\engine` (30 seconds after sign-in) and `lazymkv\app` (only when asked), and only for programs that no ordinary program can change. Windows: they are made through Task Scheduler's own programming interface, and looked up, started and removed with `schtasks.exe` (SH-E18, SH-E23, `docs/phase5/app-shell.md`). The installer will be the first to use them; until then the development script of 4.1 stays.
 - `IpcTransport`: the named pipe `\\.\pipe\lazymkv`, open only to elevated processes of the owner's account on the same machine (P6, ARCH-16).
 
 ### 4.4 External programs
@@ -145,7 +147,7 @@ Newline-delimited JSON over the pipe. Every message is `{ "v": 1, "type": ..., "
 
 ### 4.6 Version pins
 
-`gpui-kit =0.7.0`, `gpui-pre =0.3.7`, `gpui-tray =0.1.4`, with `Cargo.lock` committed. GPUI Kit pins weekly snapshots of Zed's GPUI and ships breaking releases often, so upgrades are deliberate and never automatic. Beyond these, `ocrs =0.14.0`, `rten =0.28.0` and `windows-sys` are pinned exactly; every other crate takes a caret requirement, and CI builds and tests with `--locked` (ARCH-13). Bundled tools, their sources and the ocrs models are pinned by URL and SHA-256 in a manifest in the repository; the shipped `ffmpeg.exe` and `ffprobe.exe` are pinned by SHA-256 after the reference run on the target machine.
+`gpui-kit =1.1.0` without its styled layer, and through its own exact pin `gpui =0.3.0`. The app also pins `async-channel =2.5.0` and `embed-resource =3.0.11`. Both lock files are committed: the root's `Cargo.lock` and the app's `crates/ui/Cargo.lock`. A test holds our own crates to the same versions in both. GPUI Kit ships breaking releases often, so upgrades are deliberate and never automatic. Beyond these, `ocrs =0.14.0`, `rten =0.28.0` and `windows-sys` are pinned exactly; every other crate takes a caret requirement, and CI builds and tests with `--locked` (ARCH-13). Bundled tools, their sources and the ocrs models are pinned by URL and SHA-256 in a manifest in the repository; the shipped `ffmpeg.exe` and `ffprobe.exe` are pinned by SHA-256 after the reference run on the target machine.
 
 ## 5. Identifiers and paths
 
@@ -962,7 +964,7 @@ PU-14, PU-15 and PU-16 touch only `core` and the measuring commands. They may be
 - MakeMKV attribute and flag definitions (`apdefs.h`, public domain), as mirrored in makemkv-oss source trees.
 - TheDiscDB: https://thediscdb.com and its open data and tooling.
 - TMDb API: https://developer.themoviedb.org
-- GPUI Kit: https://gpui-kit.com ; tray: https://github.com/domenkozar/gpui-tray
+- GPUI Kit: https://gpui-kit.com ; a tray add-on that was looked at and is not used: https://github.com/domenkozar/gpui-tray
 - MKVToolNix: https://mkvtoolnix.download ; FFmpeg: https://ffmpeg.org
 - Jellyfin and Plex naming documentation.
 - Automatic Ripping Machine (https://github.com/automatic-ripping-machine/automatic-ripping-machine) and sibling projects (Engram, riplex, BluForge, mkvbot, auto-dvd-rippr, medialibrarian), studied for failure modes and operating lessons. No code is taken from Engram (AGPL) or BluForge (non-commercial licence). Engram was compared with lazymkv on 2026-12-27, at its commit `1c0639d`; section 16.1 is the result, and takes none of its code, data or thresholds (D25).
