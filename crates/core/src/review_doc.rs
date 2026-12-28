@@ -177,8 +177,9 @@ pub struct DocIdentity {
     /// Why TMDb did not answer the search for the disc's volume label, when it was asked and did not (PU14-S5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label_unanswered: Option<String>,
-    /// How little the disc holds of the film the sheet is built for, when that film is not the job's own and is far
-    /// too long for the disc (PU-1). The identity point's sentence then ends with `review_cuts::short_film_line`.
+    /// How little the disc holds of the film a held job's sheet is built for, when that film is not the job's own and
+    /// is far too long for the disc (PU-1). The identity point's sentence then ends with
+    /// `review_cuts::short_film_line`. None too when a film-length title was not ripped (`ReviewDoc::not_ripped`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub short: Option<ShortFilm>,
 }
@@ -547,9 +548,10 @@ const IDENTITY_AMBIGUOUS: &str = "lazymkv is not sure which film this disc holds
      or the one it found was matched by its name alone.";
 const TITLE_AMBIGUOUS: &str = "lazymkv cannot tell which title on the disc is the film. Several titles look alike, or \
      the likeliest one runs far from the film's length.";
-/// For a decision without the lengths; with them the titles point says `short_film_line` and `FILES_AS_IT_STANDS`.
+/// For a decision without the lengths; with them the titles point says `short_film_line`.
 const FILM_TOO_SHORT: &str = "this disc holds far less than the whole film. It may be one of two discs.";
-/// After a held film's `short_film_line` on its titles point.
+/// After a held film's `short_film_line` on its titles point, but not when the job holds path_collision or a decision
+/// of it has no final path: approving such a job as it stands holds it again (`job::blocks_filing`).
 const FILES_AS_IT_STANDS: &str = "Approving files it as it stands.";
 const MULTIPLE_FEATURES: &str =
     "the disc holds more than one title that looks like the film, and their contents differ. They may be different cuts.";
@@ -1228,11 +1230,12 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// `after_copy`'s document. The identity's list on a filed job's sheet has no session default (Z4-7). On a held film's
 /// sheet whose titles point takes answers, `inputs.tmdb`'s running time, when it is the sheet's film's, gives each
 /// unsettled title its difference and maybe a proposal, and the point its sentence (`review_cuts::propose`; phase 4
-/// design, part 9). The titles point of a film held for film_too_short says how short it is (PU-1). A sheet built for
-/// another film or show than the job's own leaves that reason out; when the ripped titles are too short for the film
-/// it is built for, `DocIdentity.short` is set and the identity point, then always shown, says so. Def: P3-T4. Use:
-/// P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7 and 11; pull request 4, Task 1; phase 4b,
-/// PU-1.
+/// design, part 9). The titles point of a film held for film_too_short says how short it is (PU-1) and, unless the job
+/// holds path_collision or a decision of it has no final path, that approving files it. A sheet built for another film
+/// or show than the job's own leaves that reason out. When that sheet's film is too long for the ripped titles of a
+/// held job, and no film-length title was left unripped, `DocIdentity.short` is set and the identity point, then always
+/// shown, says so. Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7 and 11;
+/// pull request 4, Task 1; phase 4b, PU-1.
 pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     let record = inputs.record;
     if let Some(refusal) = nothing_to_review(record) {
@@ -1361,10 +1364,12 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     // Z4-7: the show of the last disc filed is a default on a held sheet only; a filed job's own identity stands.
     let session_order = if filed { &[][..] } else { inputs.session_order };
     let mut identity_shown = doc_identity(plan, inputs.search, session_order);
-    // PU-1: a sheet built for another film or show than the job's own measures the disc against that one. The job's
-    // film_too_short is about its own film, so it raises nothing there.
+    // PU-1: a sheet built for another film or show than the job's own measures the disc against that one, but not on a
+    // filed job, which has no open point, nor when a film-length title was not ripped, since that title may be the
+    // whole film. The job's film_too_short is about its own film, so it raises nothing there.
     let other = inputs.with.identity.filter(|named| Some(*named) != plan.identity.tmdb);
-    identity_shown.short = review_cuts::short_for_film(&titles, review_cuts::film_runtime(inputs.tmdb, other));
+    let measured = other.filter(|_| !filed && not_ripped == 0);
+    identity_shown.short = review_cuts::short_for_film(&titles, review_cuts::film_runtime(inputs.tmdb, measured));
     if other.is_some() {
         job_reasons.retain(|reason| *reason != ReviewReason::FilmTooShort);
     }
@@ -1450,7 +1455,13 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
                 let short = record.titles.iter().find_map(|title| title.decision.as_ref()?.short);
                 if let Some(short) = short.filter(|_| said.contains(&ReviewReason::FilmTooShort)) {
                     said.retain(|reason| *reason != ReviewReason::FilmTooShort);
-                    more.insert(0, format!("{} {FILES_AS_IT_STANDS}", review_cuts::short_film_line(&short)));
+                    let mut line = review_cuts::short_film_line(&short);
+                    let mut decisions = record.titles.iter().filter_map(|title| title.decision.as_ref());
+                    let every_path = decisions.all(|decision| decision.path.is_some());
+                    if every_path && !job_reasons.contains(&ReviewReason::PathCollision) {
+                        line = format!("{line} {FILES_AS_IT_STANDS}");
+                    }
+                    more.insert(0, line);
                 }
                 point_sentence(PointKind::Titles, &said, &more)
             }
@@ -2432,8 +2443,9 @@ pub fn render(doc: &ReviewDoc) -> String {
     let open = |later: bool| {
         let waits = |point: &Point| matches!(point.kind, PointKind::Titles | PointKind::Identity) && !point.answerable;
         // A hold after the copy's titles point is open whatever its reasons: nothing is extracted until it is answered.
-        // So is a held titles point with a title that waits for an answer nothing stands for, and a held show's
-        // episodes point when nothing can be filed for want of a Shows folder (design part 8.6).
+        // So is a held titles point with a title that waits for an answer nothing stands for, a held show's episodes
+        // point when nothing can be filed for want of a Shows folder (design part 8.6), and the identity point of a
+        // sheet whose film is too long for the disc (PU-1).
         let is_open = |point: &Point| {
             let waits_for =
                 |id: &String| items_of(doc).any(|item| &item.id == id && review_tv::waits_for_an_answer(item));
@@ -2442,6 +2454,7 @@ pub fn render(doc: &ReviewDoc) -> String {
             !point.reasons.is_empty()
                 || (doc.held == HeldAs::AfterCopy && point.kind == PointKind::Titles)
                 || (point.kind == PointKind::Titles && (waiting() || no_folder()))
+                || (point.kind == PointKind::Identity && doc.identity.short.is_some())
         };
         doc.points.iter().filter(|point| is_open(point) && waits(point) == later).count()
     };
@@ -5776,8 +5789,45 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         let sentence = &titles_point(&doc).sentence;
         assert_eq!(sentence.matches(HALF_LINE).count(), 1, "{sentence}");
         assert!(sentence.starts_with("Titles: lazymkv cannot tell which title on the disc is the film."), "{sentence}");
-        assert!(sentence.contains(&format!(" {HALF_LINE} Approving files it as it stands. Titles t00-")), "{sentence}");
+        // The two titles share one path, so approving them as they stand holds the job again (`job::blocks_filing`).
+        assert!(sentence.contains(&format!(" {HALF_LINE} Titles t00-")), "{sentence}");
         assert!(!sentence.contains("far less than the whole film"), "{sentence}");
+    }
+
+    /// The second disc of a split film finds the first one's file in the library: approving it as it stands holds the
+    /// job again for path_collision (`job::blocks_filing`), so the titles point does not say that it files it.
+    #[test]
+    fn a_short_film_whose_file_is_in_the_library_is_not_said_to_be_filed_by_approving() {
+        let disc = film_disc();
+        let mut held = only_short(&disc);
+        decided(&mut held).reviews.push(ReviewReason::PathCollision);
+        let there = BTreeMap::from([(FINAL.to_string(), "1 bytes, 2026-11-01".to_string())]);
+        let doc = built(&held, &disc, false, &there, None);
+        let kinds: Vec<PointKind> = doc.points.iter().map(|point| point.kind).collect();
+        assert_eq!(kinds, vec![PointKind::Titles, PointKind::Collision]);
+        assert_eq!(titles_point(&doc).sentence, format!("Titles: {}", lower_first(HALF_LINE)));
+    }
+
+    /// A decision with no final path, as with no Movies folder set, holds the job again too (`job::blocks_filing`): the
+    /// film's own, or that of any other title of the job.
+    #[test]
+    fn a_short_film_in_a_job_with_no_final_path_is_not_said_to_be_filed_by_approving() {
+        let disc = film_disc();
+        let mut alone = only_short(&disc);
+        decided(&mut alone).path = None;
+        let two_disc = rival_disc();
+        let mut two = held_as_short(rivals(&two_disc));
+        two.plan.as_mut().unwrap().reviews = vec![];
+        for decision in two.titles.iter_mut().filter_map(|title| title.decision.as_mut()) {
+            decision.reviews = vec![ReviewReason::FilmTooShort];
+        }
+        two.titles[1].decision.as_mut().unwrap().path = None;
+        let said = [
+            titles_point(&sheet(&alone, &disc, false)).sentence.clone(),
+            titles_point(&built_for(&two, &two_disc, ReviewWith::default(), None)).sentence.clone(),
+        ];
+        let line = format!("Titles: {}", lower_first(HALF_LINE));
+        assert_eq!(said, [line.clone(), line]);
     }
 
     #[test]
@@ -5818,6 +5868,10 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         let doc = built_for(&held, &disc, named(2), Some(&tmdb_of(TmdbKind::Movie, 2, Some(179))));
         assert_eq!(doc.points.len(), 1, "{:?}", doc.points);
         assert_eq!(identity_point(&doc).sentence, format!("Which film: {}", lower_first(DISC_LINE)));
+        // The head line counts that point as open, though it has no reason.
+        assert!(identity_point(&doc).reasons.is_empty());
+        let text = render(&doc);
+        assert!(text.lines().next().unwrap().ends_with(" One point needs your answer."), "{text}");
         // The job's own film named again is no other film.
         let own = built_for(&held, &disc, named(1), Some(&film_of(179)));
         assert_eq!(own, built_for(&held, &disc, ReviewWith::default(), Some(&film_of(179))));
@@ -5837,6 +5891,10 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         let mut filed = only_short(&disc);
         (filed.state, filed.filed_unix) = (State::Filed, Some(1_800_001_000));
         let doc = sheet(&filed, &disc, false);
+        assert!(doc.points.iter().all(|point| !point.sentence.contains("one of two discs")), "{:?}", doc.points);
+        // Nor for another film: a filed job has no open point.
+        let doc = built_for(&filed, &disc, named(2), Some(&tmdb_of(TmdbKind::Movie, 2, Some(179))));
+        assert_eq!(doc.identity.short, None);
         assert!(doc.points.iter().all(|point| !point.sentence.contains("one of two discs")), "{:?}", doc.points);
     }
 

@@ -1290,6 +1290,7 @@ mod tests {
         TmdbEpisode, TmdbIdentity, TmdbKind, TmdbRecord, TmdbSearch, TmdbSearchResult, TmdbSeason,
     };
     use crate::lookup::{Identity, IdentityStep, Kind, RuntimeFacts};
+    use crate::plan::guards::ShortFilm;
     use crate::plan::tv::{AssignedEpisode, Episode, LeftOut, SeasonSession};
     use crate::plan::{KindSource, Mode, Plan, PlanEvidence, PlannedRole, PlannedTitle};
     use crate::record::{JobRecord, TitleRecord, JOB_FORMAT};
@@ -2140,14 +2141,41 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         assert_eq!(doc.identity.default, None);
     }
 
+    /// A held TV job of `disc`, whose titles 0, 1 and 2 were ripped as suggested episodes.
+    fn three_ripped_as_episodes(disc: &Disc) -> JobRecord {
+        let ripped: Vec<(u32, PlannedRole, bool)> =
+            (0..3).map(|number| (number, suggestion(Some(3), vec![number + 1]), true)).collect();
+        let mut planned = plan(disc, Kind::Tv, &ripped, None);
+        planned.reviews = vec![ReviewReason::TvUnmapped];
+        held(disc, planned)
+    }
+
+    /// PU-1: the ripped episodes are all the disc holds of a named film only when no film-length title was left
+    /// unripped. With one, that title may be the whole film, so nothing is said of its length.
+    #[test]
+    fn a_film_named_on_a_tv_plan_is_measured_only_when_no_film_length_title_was_left_unripped() {
+        let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900403 };
+        let tmdb = TmdbRecord { identity: film, runtime: Some(130), seasons: vec![], ..show_record(3) };
+        let given = || Given {
+            with: ReviewWith { identity: Some(film), season: None },
+            tmdb: Some(tmdb.clone()),
+            ..Given::default()
+        };
+        let disc = bluray(&[(0, "0:22:00", 1), (1, "0:22:00", 2), (2, "0:22:00", 3), (3, "2:10:00", 4)]);
+        let doc = sheet(&three_ripped_as_episodes(&disc), &disc, &given());
+        assert_eq!((doc.not_ripped, doc.identity.short), (1, None));
+        assert!(!render(&doc).contains("of a film that runs"), "{}", render(&doc));
+        let disc = bluray(&[(0, "0:22:00", 1), (1, "0:22:00", 2), (2, "0:22:00", 3)]);
+        let doc = sheet(&three_ripped_as_episodes(&disc), &disc, &given());
+        assert_eq!(doc.not_ripped, 0);
+        assert_eq!(doc.identity.short, Some(ShortFilm { seconds: 1320, runtime_min: 130 }));
+        assert!(render(&doc).contains("this disc holds 22 min of a film that runs 2 h 10 min."), "{}", render(&doc));
+    }
+
     #[test]
     fn a_sheet_built_for_a_film_on_a_tv_plan_offers_film_roles() {
         let disc = bluray(&[(0, "0:22:00", 1), (1, "0:22:00", 2), (2, "0:22:00", 3), (3, "2:10:00", 4)]);
-        let ripped: Vec<(u32, PlannedRole, bool)> =
-            (0..3).map(|number| (number, suggestion(Some(3), vec![number + 1]), true)).collect();
-        let mut planned = plan(&disc, Kind::Tv, &ripped, None);
-        planned.reviews = vec![ReviewReason::TvUnmapped];
-        let record = held(&disc, planned);
+        let record = three_ripped_as_episodes(&disc);
         let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900403 };
         let given = Given { with: ReviewWith { identity: Some(film), season: None }, tmdb: None, ..Given::default() };
         let doc = sheet(&record, &disc, &given);

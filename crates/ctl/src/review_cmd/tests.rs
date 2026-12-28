@@ -1977,6 +1977,38 @@ fn a_picked_film_that_is_too_long_for_the_disc_is_said_before_the_next_question(
     assert!(out.starts_with(&asked), "{out}");
 }
 
+/// The quiet request refused: as for a sheet that is printed again, the refusal is printed, it exits 1, no question
+/// follows and nothing is sent.
+#[test]
+fn a_refused_quiet_request_for_another_film_exits_1_and_sends_nothing() {
+    let mut doc = the_identity_doc_with_tracks();
+    doc.identity.candidates = three_listed();
+    let then = vec![Say::Error("job made-up-1 is not held")];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "3\ns\nc\ny\n", true);
+    assert_eq!((code, err), (1, "lazymkvctl: job made-up-1 is not held\n".to_string()), "{out}");
+    assert_eq!(kinds(&requests), ["review", "review"]);
+    assert_eq!(out, format!("{}\n{QUESTION_4_AS_IT_IS}\n", review_doc::render(&doc)));
+}
+
+/// A sheet asked again that holds no length, as when TMDb does not answer for the film, prints nothing, whatever its
+/// identity point says, and the questions go on.
+#[test]
+fn a_sheet_asked_again_without_the_length_says_nothing_and_goes_on() {
+    let mut doc = the_identity_doc_with_tracks();
+    doc.identity.candidates = three_listed();
+    let (mut again, said) = too_long_for(&doc);
+    again.identity.short = None;
+    let next = review_doc::question(&doc.titles[0].items[0]);
+    let then = vec![Say::Ok(value_of(&again)), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "3\ns\nc\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(kinds(&requests), ["review", "review", "review_action"]);
+    assert!(!out.contains(&said), "{out}");
+    let asked = format!("{}\n{QUESTION_4_AS_IT_IS}\n{next}\n", review_doc::render(&doc));
+    assert!(out.starts_with(&asked), "{out}");
+    assert_eq!(identity_in(&requests[2]), the_film(33));
+}
+
 /// A sheet that asks its titles is printed again whole (T44-E7), so its identity sentence is not said a second time.
 #[test]
 fn a_sheet_printed_again_whole_says_the_picked_film_is_too_long_once() {
