@@ -24,7 +24,8 @@ use crate::review_doc::{
 use crate::settings::{configured_root, Settings};
 
 /// Sentence 16 (Z4-35, T43-R23): on a film's sheet of a TV plan whose scan lists a title of film length that was
-/// not ripped.
+/// not ripped, and on that of a film held for its length where it gets at such a title
+/// (`review_cuts::remembering_helps`).
 pub(crate) const REMEMBER_THE_FILM: &str = "If the film is a title that was not ripped, discard the job and remember \
      the film: the disc is then planned as a film when you put it in again.";
 
@@ -1289,16 +1290,19 @@ mod tests {
     use crate::tracks::subtitle::{SubtitleCase, SubtitleDecision, SubtitleDrop, SubtitleTrack};
     use crate::tracks::SubtitleRole;
     use crate::lang::wanted_languages;
+    use crate::lookup::discdb::DiscDbRecord;
     use crate::lookup::name::disc_name;
     use crate::lookup::tmdb::{
         TmdbEpisode, TmdbIdentity, TmdbKind, TmdbRecord, TmdbSearch, TmdbSearchResult, TmdbSeason,
     };
-    use crate::lookup::{Identity, IdentityStep, Kind, RuntimeFacts};
+    use crate::lookup::{Identity, IdentityStep, Kind, LookupInputs, RuntimeFacts};
+    use crate::plan::guards::ShortFilm;
+    use crate::plan::movie::LibraryFacts;
     use crate::plan::tv::{AssignedEpisode, Episode, LeftOut, SeasonSession};
-    use crate::plan::{KindSource, Mode, Plan, PlanEvidence, PlannedRole, PlannedTitle};
+    use crate::plan::{KindSource, Mode, Plan, PlanEvidence, PlanInputs, PlannedRole, PlannedTitle};
     use crate::record::{JobRecord, TitleRecord, JOB_FORMAT};
     use crate::review::ReviewReason;
-    use crate::remembered::{Overrides, TitleOverrideEntry, TitleRole};
+    use crate::remembered::{Overrides, Remembered, TitleOverrideEntry, TitleRole};
     use crate::review_doc::{
         answers_given, answers_of, build, check, group_question, letter_word, naming_every_title, question, render,
         DocInputs, ItemKind, PointKind, ReviewDoc, ReviewWith, RipCheck, SeasonFrom, IDENTITY_ID, SEASON_ID,
@@ -2144,14 +2148,178 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         assert_eq!(doc.identity.default, None);
     }
 
+    /// A held TV job of `disc`, whose titles 0, 1 and 2 were ripped as suggested episodes.
+    fn three_ripped_as_episodes(disc: &Disc) -> JobRecord {
+        let ripped: Vec<(u32, PlannedRole, bool)> =
+            (0..3).map(|number| (number, suggestion(Some(3), vec![number + 1]), true)).collect();
+        let mut planned = plan(disc, Kind::Tv, &ripped, None);
+        planned.reviews = vec![ReviewReason::TvUnmapped];
+        held(disc, planned)
+    }
+
+    /// PU-1: the ripped episodes are all the disc holds of a named film only when no film-length title was left
+    /// unripped. With one, that title may be the whole film, so nothing is said of its length.
+    #[test]
+    fn a_film_named_on_a_tv_plan_is_measured_only_when_no_film_length_title_was_left_unripped() {
+        let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900403 };
+        let tmdb = TmdbRecord { identity: film, runtime: Some(130), seasons: vec![], ..show_record(3) };
+        let given = || Given {
+            with: ReviewWith { identity: Some(film), season: None },
+            tmdb: Some(tmdb.clone()),
+            ..Given::default()
+        };
+        let disc = bluray(&[(0, "0:22:00", 1), (1, "0:22:00", 2), (2, "0:22:00", 3), (3, "2:10:00", 4)]);
+        let doc = sheet(&three_ripped_as_episodes(&disc), &disc, &given());
+        assert_eq!((doc.not_ripped, doc.identity.short), (1, None));
+        assert!(!render(&doc).contains("of a film that runs"), "{}", render(&doc));
+        let disc = bluray(&[(0, "0:22:00", 1), (1, "0:22:00", 2), (2, "0:22:00", 3)]);
+        let doc = sheet(&three_ripped_as_episodes(&disc), &disc, &given());
+        assert_eq!(doc.not_ripped, 0);
+        assert_eq!(doc.identity.short, Some(ShortFilm { seconds: 1320, runtime_min: 130 }));
+        assert!(render(&doc).contains("this disc holds 22 min of a film that runs 2 h 10 min."), "{}", render(&doc));
+    }
+
+    /// The lookups of a disc whose film's `record` is in hand.
+    fn recorded(record: &TmdbRecord) -> LookupInputs<'_> {
+        LookupInputs { record: Some(record), ..LookupInputs::default() }
+    }
+
+    /// A real plan of `disc` after its `lookups`, under the owner's `answers`, the disc's `remembered` decision and the
+    /// `earlier` plan its titles were ripped by.
+    fn real_plan(
+        disc: &Disc,
+        lookups: LookupInputs<'_>,
+        answers: Option<&Overrides>,
+        remembered: Option<&Remembered>,
+        earlier: Option<&Plan>,
+    ) -> Plan {
+        crate::plan::plan(&PlanInputs {
+            disc,
+            fingerprint: Some(FINGERPRINT),
+            disc_id: None,
+            lookups,
+            remembered,
+            overrides: answers,
+            earlier,
+            sessions: &[],
+            library: &LibraryFacts::default(),
+            settings: &Settings::default(),
+        })
+        .unwrap()
+    }
+
+    /// A job of `disc` held for `short` alone, whose `plan` files its first title as the film.
+    fn held_for_its_length(disc: &Disc, plan: Plan, short: ShortFilm) -> JobRecord {
+        let film = plan.titles[0].title;
+        let mut record = held(disc, plan);
+        let mut decision = decided(disc, film, r"M:\Movies\Made Up (2005)\Made Up (2005).mkv");
+        (decision.reviews, decision.short) = (vec![ReviewReason::FilmTooShort], Some(short));
+        record.titles[0].decision = Some(decision);
+        record
+    }
+
+    /// PU-1 over real plans: a disc planned as TV leaves a title of film length unripped, and the owner answers it as a
+    /// film all the same. The approval makes a film plan; the next sheet says that another title is long enough to be
+    /// the film, and how to get at it, and counts that title as not ripped, so that the guided review offers `r`. The
+    /// advice is true: with the film remembered, as a discard leaves it, the disc is planned as that title.
+    #[test]
+    fn a_tv_plan_answered_as_a_film_says_that_a_longer_title_was_not_ripped() {
+        let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900403 };
+        let tmdb = TmdbRecord { identity: film, runtime: Some(130), seasons: vec![], ..show_record(3) };
+        let disc = bluray(&[(0, "0:22:00", 1), (1, "0:22:00", 2), (2, "0:22:00", 3), (3, "2:10:00", 4)]);
+        let first = real_plan(&disc, LookupInputs::default(), None, None, None);
+        let ripped = |plan: &Plan| plan.titles.iter().map(|title| title.title).collect::<Vec<u32>>();
+        assert_eq!((first.kind, ripped(&first)), (Kind::Tv, vec![0, 1, 2]));
+
+        let role = |title, role| TitleOverrideEntry { title, role };
+        let titles = vec![role(0, TitleRole::Feature), role(1, TitleRole::Ignored), role(2, TitleRole::Ignored)];
+        let answers = Overrides { identity: Some(film), titles, ..Overrides::default() };
+        let again = real_plan(&disc, recorded(&tmdb), Some(&answers), None, Some(&first));
+        assert_eq!((again.kind, ripped(&again)), (Kind::Movie, vec![0, 1, 2]));
+        let record = held_for_its_length(&disc, again, ShortFilm { seconds: 1320, runtime_min: 130 });
+        let doc = sheet(&record, &disc, &Given { tmdb: Some(tmdb.clone()), ..Given::default() });
+        assert_eq!((doc.tv, doc.not_ripped, doc.identity.tmdb), (false, 1, Some(film)));
+        let titles = doc.points.iter().find(|point| point.kind == PointKind::Titles).unwrap();
+        assert_eq!(
+            titles.sentence,
+            format!(
+                "Titles: the title filed as the film runs 22 min, and the film runs 2 h 10 min. Another title on this \
+                 disc is long enough to be the film. Approving files it as it stands. {REMEMBER_THE_FILM}"
+            )
+        );
+
+        let fingerprint = FINGERPRINT.to_string();
+        let remembered = Remembered { fingerprint, tmdb: film, titles: vec![], by: None, keep: None };
+        let next = real_plan(&disc, recorded(&tmdb), None, Some(&remembered), None);
+        assert_eq!((next.kind, ripped(&next)), (Kind::Movie, vec![3]));
+    }
+
+    /// The other half: a film plan that left the long title out, here because TheDiscDB names the short one as the
+    /// film, leaves it out again with the film remembered. So the sheet says that the title is long enough, does not
+    /// give the advice, and counts nothing as not ripped.
+    #[test]
+    fn a_film_plan_that_left_the_longer_title_out_does_not_advise_remembering_the_film() {
+        let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900403 };
+        let tmdb = TmdbRecord { identity: film, runtime: Some(130), seasons: vec![], ..show_record(3) };
+        let disc = bluray(&[(0, "1:05:00", 1), (1, "2:10:00", 2)]);
+        let database: DiscDbRecord = serde_json::from_value(serde_json::json!({
+            "media": {"title": "Made Up", "type": "Movie", "external_ids": {"tmdb": "900403"}},
+            "titles": [{"index": 0, "source_file": "00001.mpls", "segment_map": "1", "duration": "1:05:00",
+                "item": {"title": "Made Up", "type": "MainMovie"}}]
+        }))
+        .unwrap();
+        let lookups = || LookupInputs { discdb_by_fingerprint: Some(&database), ..recorded(&tmdb) };
+        let ripped = |plan: &Plan| plan.titles.iter().map(|title| title.title).collect::<Vec<u32>>();
+        let first = real_plan(&disc, lookups(), None, None, None);
+        assert_eq!((first.kind, first.identity.tmdb, ripped(&first)), (Kind::Movie, Some(film), vec![0]));
+        let record = held_for_its_length(&disc, first, ShortFilm { seconds: 3900, runtime_min: 130 });
+        let doc = sheet(&record, &disc, &Given { tmdb: Some(tmdb.clone()), ..Given::default() });
+        let titles = doc.points.iter().find(|point| point.kind == PointKind::Titles).unwrap();
+        assert_eq!(
+            titles.sentence,
+            "Titles: the title filed as the film runs 1 h 5 min, and the film runs 2 h 10 min. Another title on this \
+             disc is long enough to be the film. Approving files it as it stands."
+        );
+        assert_eq!(doc.not_ripped, 0);
+
+        let fingerprint = FINGERPRINT.to_string();
+        let remembered = Remembered { fingerprint, tmdb: film, titles: vec![], by: None, keep: None };
+        let next = real_plan(&disc, lookups(), None, Some(&remembered), None);
+        assert_eq!((next.kind, ripped(&next)), (Kind::Movie, vec![0]));
+    }
+
+    /// 8.2's candidate filter: a menu loop as long as the film is no title that could be it. The sheet of half a film
+    /// keeps its words beside one, and so does the sheet built for another film of that length.
+    #[test]
+    fn a_menu_loop_as_long_as_the_film_is_not_long_enough_to_be_it() {
+        let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900403 };
+        let tmdb = TmdbRecord { identity: film, runtime: Some(130), seasons: vec![], ..show_record(3) };
+        let mut disc = bluray(&[(0, "1:05:00", 1), (1, "2:10:00", 2)]);
+        disc.titles.get_mut(&1).unwrap().chapters = 99;
+        let first = real_plan(&disc, LookupInputs::default(), None, None, None);
+        let answers = Overrides { identity: Some(film), ..Overrides::default() };
+        let again = real_plan(&disc, recorded(&tmdb), Some(&answers), None, Some(&first));
+        let short = ShortFilm { seconds: 3900, runtime_min: 130 };
+        let record = held_for_its_length(&disc, again, short);
+        let doc = sheet(&record, &disc, &Given { tmdb: Some(tmdb.clone()), ..Given::default() });
+        let titles = doc.points.iter().find(|point| point.kind == PointKind::Titles).unwrap();
+        assert_eq!(
+            titles.sentence,
+            "Titles: this disc holds 1 h 5 min of a film that runs 2 h 10 min. It may be one of two discs. Approving \
+             files it as it stands."
+        );
+        assert_eq!(doc.not_ripped, 0);
+
+        let other = TmdbIdentity { kind: TmdbKind::Movie, id: 900404 };
+        let with = ReviewWith { identity: Some(other), season: None };
+        let given = Given { with, tmdb: Some(TmdbRecord { identity: other, ..tmdb }), ..Given::default() };
+        assert_eq!(sheet(&record, &disc, &given).identity.short, Some(short));
+    }
+
     #[test]
     fn a_sheet_built_for_a_film_on_a_tv_plan_offers_film_roles() {
         let disc = bluray(&[(0, "0:22:00", 1), (1, "0:22:00", 2), (2, "0:22:00", 3), (3, "2:10:00", 4)]);
-        let ripped: Vec<(u32, PlannedRole, bool)> =
-            (0..3).map(|number| (number, suggestion(Some(3), vec![number + 1]), true)).collect();
-        let mut planned = plan(&disc, Kind::Tv, &ripped, None);
-        planned.reviews = vec![ReviewReason::TvUnmapped];
-        let record = held(&disc, planned);
+        let record = three_ripped_as_episodes(&disc);
         let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900403 };
         let given = Given { with: ReviewWith { identity: Some(film), season: None }, tmdb: None, ..Given::default() };
         let doc = sheet(&record, &disc, &given);
@@ -2324,6 +2492,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
             path: Some(NamedPath { root: "X:/decided".to_string(), components: vec![], path: path.to_string() }),
             copy: None,
             unlisted: None,
+            short: None,
             confidences: Confidences { identity: 1.0, title: 1.0, track: 1.0 },
             reviews: vec![],
             notes: vec![],

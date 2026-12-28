@@ -928,8 +928,9 @@ fn a_disc_planned_as_tv_and_answered_as_a_film_compares_with_no_difference() {
     let id = unknown_tv_held(&h);
     let first = h.record(&id).plan.expect("a plan");
     assert_eq!((first.kind, first.kind_source), (Kind::Tv, KindSource::PlayAll));
-    answer_film(&h, 900001);
-    let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900001 };
+    // Title 0 runs 44 min, and so does the film: one of 119 min would be held (phase 4b, PU-1).
+    let film = common::FILM;
+    h.http().answer(&lazymkv_clients::record_url(film), 200, &common::film_of(&h, 44));
     let titles = json!([{"title": 0, "role": "feature"}, common::not_wanted(1), common::not_wanted(2),
                         common::not_wanted(EXTRA)]);
     let overrides = json!({"identity": film, "titles": titles});

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+<title>Needs you</title>
+<rect width="256" height="256" rx="52" fill="#0E0B12"/>
+<circle cx="108" cy="116" r="88" fill="#D29922"/>
+<circle cx="108" cy="116" r="29" fill="#0E0B12"/>
+<circle cx="186" cy="178" r="66" fill="#0E0B12"/>
+<circle cx="186" cy="178" r="56" fill="#D29922"/>
+<path d="M186 144v38M186 210v.1" fill="none" stroke="#0E0B12" stroke-width="17" stroke-linecap="round"/>
+</svg>

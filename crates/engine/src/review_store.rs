@@ -73,6 +73,12 @@ pub(crate) fn read(job_dir: &Path) -> Result<Option<ReviewFile>, String> {
     Ok(Some(ReviewFile { format: REVIEW_FORMAT.to_string(), overrides, reviews }))
 }
 
+/// The merged answers `<job_dir>/review.json` holds, none when there is no file: what `record` merges the next answers
+/// onto (`Overrides::merged`). Err is `read`'s. Def: phase 4b, Task 5.
+pub(crate) fn saved(job_dir: &Path) -> Result<Overrides, String> {
+    Ok(read(job_dir)?.map(|file| file.overrides).unwrap_or_default())
+}
+
 /// One more review recorded (phase 3 design, part 6.4, Z5): the file as `read` gives it (none yet is an empty one; a
 /// file `read` refuses is refused and left as it is), its answers merged with `answers` (`Overrides::merged`: a later
 /// answer for the same title, stream or path replaces the earlier one, the rest stay), `review` appended, and the whole

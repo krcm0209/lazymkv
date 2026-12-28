@@ -1100,7 +1100,7 @@ fn answers_before(record: &JobRecord, job_dir: &Path, settings: &Settings) -> Re
     if !held || !has_answers_on_what_to_keep(settings) {
         return Ok(Overrides::default());
     }
-    Ok(review_store::read(job_dir)?.map(|file| file.overrides).unwrap_or_default())
+    review_store::saved(job_dir)
 }
 
 /// Whether a job's own settings have the answers on what to keep. Only such a job's reviews record what was asked and
@@ -1208,6 +1208,23 @@ fn local_doc(record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<Rev
 /// answers' own, each None standing as the job has it. Def: phase 4 pull request 3, Task 7.
 fn answered_with(answers: &Overrides) -> ReviewWith {
     ReviewWith { identity: answers.identity, season: answers.season }
+}
+
+/// The reasons an approval or a re-filing approves (PU-1): `shown`, the reasons of the sheet it answers, without
+/// `film_too_short` when `answers` name another film than `planned`, the plan's, since that reason was given for the
+/// length of the plan's film. The plan's own film named again keeps it. `answers` are the job's merged ones, as
+/// `review.json` holds or will hold them, not the request's alone: Decide plans from those, and an earlier approval may
+/// have saved another film and still wait for the slot, or be lost. No job is held for ever by it: Decide posts the
+/// plan it makes from those answers, so after its hold the plan's film is the saved one and the next approval keeps
+/// the reason. Def: phase 4b, Task 5.
+fn approved_with(planned: Option<TmdbIdentity>, answers: &Overrides, shown: &[ReviewReason]) -> Vec<ReviewReason> {
+    let another = answers.identity.is_some() && answers.identity != planned;
+    shown.iter().copied().filter(|reason| !another || *reason != ReviewReason::FilmTooShort).collect()
+}
+
+/// The film or show the job's plan names, as `approved_with` takes it. Def: phase 4b, Task 5.
+fn planned_film(record: &JobRecord) -> Option<TmdbIdentity> {
+    record.plan.as_ref().and_then(|plan| plan.identity.tmdb)
 }
 
 /// The show or film an approval's answers need the record of, with the seasons they name (T43-R13): the answered
@@ -1803,7 +1820,7 @@ enum RecordSource {
 }
 
 /// An approval with an identity answer that waits while TMDb is asked for the film's record (ruling T34-R11): its
-/// answers and label entries, checked against the held job's document, the reasons the approval approves and the
+/// answers and label entries, checked against the held job's document, the reasons the sheet showed and the
 /// request's time. Nothing of it is written before the record is in hand (`identity_fetched`). `after_copy`: the job
 /// is held after its copy, so the answers name every title and the approval approves no reason (T36-R9, T36-R10).
 /// `asked` and `named`: what the job's document asked and what the user named (`asked_and_named`).
@@ -5173,10 +5190,10 @@ impl Owner {
     /// absent, null or empty) and nothing named, `check`'s refusal of no answer is given (`left_as_it_stands`: on a
     /// show's sheet with an episode still waiting for a number, sentence 24, T43-R12). Then, when such a job's document
     /// asked about an item, or a reason is about tracks (`review_store::ask_about_tracks`), the approval is Some with
-    /// what was asked, to be taken and recorded (the what-to-keep
-    /// design, plan 3, KP3-R9); otherwise it waits for the slot with `ReviewApproved`, default overrides and the job's
-    /// summary's review reasons, no file is written, as in phase 2, and the answer is None. Any other approval is
-    /// checked against the job's review document built for the answers' identity and season with the record in hand
+    /// what was asked, to be taken and recorded (the what-to-keep design, plan 3, KP3-R9); otherwise it waits for the
+    /// slot with `ReviewApproved`, default overrides and the job's summary's review reasons, without `film_too_short`
+    /// when the saved answers name another film than the plan's (`approved_with`, PU-1; a `review.json` that does not
+    /// read is refused), no file is written, as in phase 2, and the answer is None. Any other approval is checked against the job's review document built for the answers' identity and season with the record in hand
     /// (`review_answers`, `doc_facts`; design part 8.6), and a labels file that does not read is refused; then the
     /// approval is Some, to be taken. A job held after its copy is held too (T36-R10): right after the hold, a label is
     /// refused with sentence 15; then the answers are read as above and checked by `review_doc::check` against the
@@ -5188,7 +5205,7 @@ impl Owner {
     /// identity is fetched each time, a show's when its record is not in hand. The answers kept are named for every
     /// title by `take_approval` (`named_answers`): every title they do not name is not wanted (T44-R19). Def: phase 3
     /// pull request 4, Task 11 (from `review_action`, T26, P3-T8). Changed: phase 3 pull request 6, Task 9; phase 4
-    /// pull request 3, Task 7; phase 4 pull request 4, Task 8.
+    /// pull request 3, Task 7; phase 4 pull request 4, Task 8; phase 4b, Task 5.
     fn approval(
         &mut self,
         job_id: &str,
@@ -5231,8 +5248,8 @@ impl Owner {
             let about_tracks = review_store::ask_about_tracks(&reasons);
             let asked = |doc: &ReviewDoc| recorded && (about_tracks || !review_doc::asked_items(doc).is_empty());
             let Some(doc) = doc.filter(asked) else {
-                let approved = Event::ReviewApproved { overrides: Overrides::default(), approved_reasons: reasons };
-                self.wait_for_slot(job_id, approved);
+                let approved_reasons = approved_with(planned_film(&record), &review_store::saved(&job_dir)?, &reasons);
+                self.wait_for_slot(job_id, Event::ReviewApproved { overrides: Overrides::default(), approved_reasons });
                 return Ok(None);
             };
             (doc, Vec::new())
@@ -5313,12 +5330,13 @@ impl Owner {
     /// and the job's sheet record is dropped; then the review is recorded in `review.json` with what was asked and what
     /// the user named, also when there is no answer beside them (`review_store::record`), the labels appended to
     /// `review-labels.json`, and the job waits for the slot with `ReviewApproved`, the merged answers and the approved
-    /// reasons. A write that fails refuses the request. One window stays (the notes' known limits): when `review.json`
+    /// reasons: those the sheet showed, without `film_too_short` when the merged answers name another film
+    /// (`approved_with`, PU-1), while `review.json` keeps all of them. A write that fails refuses the request. One window stays (the notes' known limits): when `review.json`
     /// cannot be written after the record's files were, those files name an identity the plan does not until an
     /// identity is answered again. An approval after the copy needs the job still held after its copy, reads no labels
     /// file, appends no label, and its ReviewApproved carries no approved reason (T36-R10), so a decision that still
     /// has a reason is held at the gate. Def: phase 3 pull request 4, Task 11 (from `review_action`, T26, P3-T8).
-    /// Changed: phase 3 pull request 6, Task 9; phase 4 pull request 3, Task 7.
+    /// Changed: phase 3 pull request 6, Task 9; phase 4 pull request 3, Task 7; phase 4b, Task 5.
     fn take_approval(
         &mut self,
         job_id: &str,
@@ -5331,6 +5349,7 @@ impl Owner {
             return Err(not_held(job_id, &job.record.state));
         }
         let lookups = Arc::clone(&job.lookups);
+        let planned = planned_film(&job.record);
         let job_dir = self.store.job_dir(job_id);
         if !pending.after_copy {
             review_store::read_labels(&job_dir)?;
@@ -5347,7 +5366,8 @@ impl Owner {
             review_store::append_labels(&job_dir, &entries)?;
         }
         // T36-R10: an approval after the copy approves no reason, so a decision that still has one is held at the gate.
-        let approved_reasons = if after_copy { Vec::new() } else { reasons };
+        let approved_reasons =
+            if after_copy { Vec::new() } else { approved_with(planned, &file.overrides, &reasons) };
         self.wait_for_slot(job_id, Event::ReviewApproved { overrides: file.overrides, approved_reasons });
         Ok(Value::Null)
     }
@@ -5368,7 +5388,8 @@ impl Owner {
     /// (`checked_rip`) only when the fetch succeeded (ruling T34-R11). The request is answered when the worker ends
     /// (`refile_checked`). Nothing is written before the file-phase slot is granted to the job (`save_refile`, ruling
     /// T33-E19): the fetched record waits in the pending re-filing. The reasons are the filed job's summary's, which
-    /// its filed decision approved. Def: T33-12. Changed: phase 3 pull request 4, Task 11.
+    /// its filed decision approved; `refile_kept` takes `film_too_short` out of what is approved when another film is
+    /// named (PU-1). Def: T33-12. Changed: phase 3 pull request 4, Task 11.
     fn refinalise(
         &mut self,
         client: u64,
@@ -5462,9 +5483,12 @@ impl Owner {
     /// answers are checked again and named for every title with the record they need (`named_answers`, as an approval's
     /// are: finding F1 of phase 4's acceptance), whose refusal refuses the request; then they, the labels, the
     /// reasons, the time and the fetched record are kept in `refile_saves`, the job waits for the file-phase
-    /// slot with ReFinalise (`wait_for_slot`) and the answer is `ok`. Nothing is written yet: the grant saves them
-    /// (`save_refile`, ruling T33-E19), in the same code path whether the slot is free at once or granted later.
-    /// Def: T33-12. Changed: phase 3 pull request 4, Task 11; T35-4; F1.
+    /// slot with ReFinalise (`wait_for_slot`) and the answer is `ok`. ReFinalise approves the reasons without
+    /// `film_too_short` when the answers, merged with the saved ones as the grant will merge them, name another film
+    /// (`approved_with`); a `review.json` that does not read refuses the request. Nothing is written yet: the grant
+    /// saves them (`save_refile`, ruling T33-E19), in the same code path whether the slot is free at once or granted
+    /// later.
+    /// Def: T33-12. Changed: phase 3 pull request 4, Task 11; T35-4; F1; phase 4b, Task 5.
     fn refile_checked(
         &mut self,
         client: u64,
@@ -5501,7 +5525,8 @@ impl Owner {
         // plan is made again from review.json, which must then name every title.
         pending.answers = self.named_answers(job_id, pending.answers, fetched.as_ref().map(|held| held.record.clone()))?;
         pending.fetched = fetched;
-        let approved_reasons = pending.reasons.clone();
+        let merged = review_store::saved(&self.store.job_dir(job_id))?.merged(&pending.answers);
+        let approved_reasons = approved_with(planned_film(&job.record), &merged, &pending.reasons);
         self.refile_saves.insert(job_id.to_string(), pending);
         self.wait_for_slot(job_id, Event::ReFinalise { approved_reasons });
         Ok(Value::Null)

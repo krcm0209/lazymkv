@@ -9,12 +9,13 @@ use lazymkv_core::disc::disc;
 use lazymkv_core::lookup::discdb::{match_titles, parse_dischash, DiscDbMedia};
 use lazymkv_core::lookup::tmdb::parse_movie;
 use lazymkv_core::lookup::LookupInputs;
+use lazymkv_core::plan::guards::{letters_and_digits, short_film};
 use lazymkv_core::plan::movie::TitleRule;
 use lazymkv_core::plan::PlannedRole;
 use lazymkv_core::recording::text_mode;
 use lazymkv_core::robot::parse;
 
-use super::{asks_nothing, letters, plan_today, read_all};
+use super::{asks_nothing, plan_today, read_all};
 use crate::cmd::episode_order::Skipped;
 
 /// The floors counted, in percent of TMDb's running time.
@@ -34,7 +35,7 @@ pub struct FilmDisc {
     pub planned_seconds: Vec<Option<u32>>,
     /// TMDb's running time in minutes; None when it is not known.
     pub runtime_min: Option<u32>,
-    /// The plan asks nothing, so the disc is filed by itself today.
+    /// The plan asks nothing, so without PU-1, which the decision applies after it, the disc is filed by itself.
     pub files_today: bool,
     /// Main movies TheDiscDB names whose name lazymkv takes for a cut's.
     pub named_cuts: usize,
@@ -44,22 +45,10 @@ pub struct FilmDisc {
     content_hash: Option<String>,
 }
 
-impl FilmDisc {
-    /// The longest planned title; None when one has no running time, or when there is none.
-    fn longest(&self) -> Option<u32> {
-        self.planned_seconds.iter().copied().collect::<Option<Vec<u32>>>()?.into_iter().max()
-    }
-}
-
-/// `seconds` is under `percent` of `minutes`; what is exactly at it is not under.
-fn under(seconds: u32, minutes: u32, percent: u32) -> bool {
-    u64::from(seconds) * 100 < u64::from(minutes) * 60 * u64::from(percent)
-}
-
-/// PU-1's candidate: every planned title runs under `floor` percent of the film. False without TMDb's running time and
-/// when a title has none.
+/// PU-1's rule (`short_film`) at any floor: every planned title runs under `floor` percent of the film. False without
+/// TMDb's running time and when a title has none.
 pub fn too_short(film: &FilmDisc, floor: u32) -> bool {
-    film.longest().zip(film.runtime_min).is_some_and(|(longest, minutes)| under(longest, minutes, floor))
+    short_film(&film.planned_seconds, film.runtime_min, floor).is_some()
 }
 
 /// Which discs of one release are halves of the film: the different discs of one format whose main movie TheDiscDB
@@ -72,10 +61,13 @@ pub fn halves(release: &[&FilmDisc]) -> Vec<bool> {
             let parts: BTreeMap<_, u32> = release
                 .iter()
                 .filter(|other| part(other) && other.format == film.format)
-                .filter_map(|other| Some((other.content_hash.as_deref(), other.longest()?)))
+                .filter_map(|other| {
+                    let short = short_film(&other.planned_seconds, other.runtime_min, WHOLE)?;
+                    Some((other.content_hash.as_deref(), short.seconds))
+                })
                 .collect();
             let together: u32 = parts.values().sum();
-            part(film) && parts.len() >= 2 && film.runtime_min.is_some_and(|minutes| !under(together, minutes, WHOLE))
+            part(film) && parts.len() >= 2 && short_film(&[Some(together)], film.runtime_min, WHOLE).is_none()
         })
         .collect()
 }
@@ -105,7 +97,8 @@ pub fn film_disc(
     };
     let plan = plan_today(&scanned, lookups).ok_or(Skipped::Unreadable)?;
     let rule = plan.evidence.title_rule;
-    let own = [media.title.as_deref(), media.full_title.as_deref()].map(|title| letters(title.unwrap_or("")));
+    let titles = [media.title.as_deref(), media.full_title.as_deref()];
+    let own = titles.map(|title| letters_and_digits(title.unwrap_or("")));
     // The names TheDiscDB gives its main movies, as far as the plan took them for cuts' names.
     let items: BTreeSet<&str> =
         record.main_movies().iter().filter_map(|title| title.item.as_ref()).map(|item| item.title.trim()).collect();
@@ -113,7 +106,7 @@ pub fn film_disc(
     for title in plan.wanted_titles() {
         if let PlannedRole::Feature { edition: Some(edition), .. } = &title.role {
             if rule == Some(TitleRule::Database) && items.iter().any(|item| item.contains(edition.as_str())) {
-                named.push(letters(edition));
+                named.push(letters_and_digits(edition));
             }
         }
     }
@@ -184,13 +177,15 @@ pub(super) fn report(dir: &Path, list: bool, out: &mut dyn Write) -> std::io::Re
     if list {
         let _ = writeln!(out);
         let _ = writeln!(out, "held at {PROPOSED_FLOOR}%:");
-        for (at, (entry, film)) in discs.iter().enumerate().filter(|(_, (_, film))| too_short(film, PROPOSED_FLOOR)) {
+        for (at, (entry, film)) in discs.iter().enumerate() {
+            let short = short_film(&film.planned_seconds, film.runtime_min, PROPOSED_FLOOR);
+            let Some(short) = short else { continue };
             let _ = writeln!(
                 out,
                 "  {}: {} of {} min, {}, {}",
                 entry.shown(dir),
-                film.longest().unwrap_or(0) / 60,
-                film.runtime_min.unwrap_or(0),
+                short.seconds / 60,
+                short.runtime_min,
                 if half[at] { "a known half" } else { "no known half" },
                 if film.files_today { "filed today" } else { "held today" }
             );

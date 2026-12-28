@@ -42,11 +42,12 @@ impl Session<'_> {
     /// Design part 8.2's two steps, after the identity question (`picked` is its answer, None for Enter): when the
     /// sheet is, or with `picked` becomes, a show's whose episodes point is open, the season is asked; then, when the
     /// show or the season differs from what the document was built for, `review` is asked again with them and the new
-    /// sheet is printed. A film picked on a film's sheet asks nothing more, as in phase 3. A job held after its copy is
-    /// asked the same way: a show on its sheet, or picked, asks the season and the sheet again (T44-R16, T44-R21), and
-    /// a film picked on a show's copy sheet asks the sheet again for the film, whose copy questions follow. A film
-    /// picked on a held film's sheet that asks its titles is asked the sheet again when it is another film
-    /// (`another_film`, T44-E7). Ok(true) when the sheet was asked for again.
+    /// sheet is printed. A film picked on a film's sheet is asked no season. A job held after its copy is asked the
+    /// same way: a show on its sheet, or picked, asks the season and the sheet again (T44-R16, T44-R21), and a film
+    /// picked on a show's copy sheet asks the sheet again for the film, whose copy questions follow. Another film
+    /// picked on a held film's sheet asks the sheet again too (`another_film`): one that asks its titles is printed
+    /// again whole (T44-E7), and of any other only how short the disc is for that film is said (`say_how_short`,
+    /// PU-1). Ok(true) when the sheet was asked for again.
     pub(super) fn settle_the_sheet(&mut self, picked: Option<TmdbIdentity>) -> Result<bool, Stop> {
         self.picked = picked;
         let identity = picked.or(self.built.identity);
@@ -55,12 +56,18 @@ impl Session<'_> {
             season = Some(self.ask_season().ok_or(Stop::Ended)?);
         }
         self.season_given = season;
-        if !self.needs_sheet_again(identity, season) && !self.another_film(identity) {
+        let another_film = self.another_film(identity);
+        if !self.needs_sheet_again(identity, season) && !another_film {
             return Ok(false);
         }
+        let quiet = another_film && !self.questions().iter().any(|(_, item)| item.kind == ItemKind::Title);
         self.sheet_again(identity, season).map_err(Stop::Failed)?;
-        let _ = writeln!(self.out);
-        self.print_sheet();
+        if quiet {
+            self.say_how_short();
+        } else {
+            let _ = writeln!(self.out);
+            self.print_sheet();
+        }
         Ok(true)
     }
 
@@ -105,7 +112,7 @@ impl Session<'_> {
 
     /// Whether the sheet must be asked for again for `identity` and `season` (None: not answered): a show is involved
     /// (the sheet is a show's, or `identity` is a show) and the identity or the answered season differs from what the
-    /// document was built for. A film for a film's sheet is sent with the approval, as in phase 3.
+    /// document was built for. A film for a film's sheet is `another_film`'s.
     pub(super) fn needs_sheet_again(&self, identity: Option<TmdbIdentity>, season: Option<u32>) -> bool {
         let shows = self.doc.tv || identity.is_some_and(|identity| identity.kind == TmdbKind::Tv);
         let other_identity = identity != self.built.identity;
@@ -113,15 +120,14 @@ impl Session<'_> {
         shows && (other_identity || other_season)
     }
 
-    /// Whether `identity` is a film other than the one a film's sheet held at the gate was built for, on a sheet that
-    /// asks its titles (T44-E7): the titles' differences from TMDb's running time and their proposals are the sheet's
-    /// film's, so Enter down the titles would file them by another film's length. Only the guided questions ask this;
-    /// the one-line form sends only what was typed.
+    /// Whether `identity` is a film other than the one a film's sheet held at the gate was built for: whether the disc
+    /// is too short is said for that film (PU-1), and so are the titles' differences from TMDb's running time and
+    /// their proposals, or Enter down the titles would file them by another film's length (T44-E7). Only the guided
+    /// questions ask this; the one-line form sends only what was typed.
     fn another_film(&self, identity: Option<TmdbIdentity>) -> bool {
         let film = identity.is_some_and(|identity| identity.kind == TmdbKind::Movie);
-        let asks_titles = self.questions().iter().any(|(_, item)| item.kind == ItemKind::Title);
         let at_the_gate = self.doc.held == HeldAs::Gate && !self.doc.tv;
-        at_the_gate && film && identity != self.built.identity && asks_titles
+        at_the_gate && film && identity != self.built.identity
     }
 
     /// Asks `review` again with `identity` and `season` (each only when given) and `--all` as given, and takes its

@@ -1,0 +1,2 @@
+// The program's icon. It has the number 1, since GPUI takes its windows' icon from there.
+1 ICON "app.ico"
