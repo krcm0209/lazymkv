@@ -1106,7 +1106,7 @@ pub(super) mod tests {
                     "stream": 1, "language": "eng", "group": "english", "codec": codec(), "file_codec": codec(),
                     "channels": 8, "tier": "lossless", "object": "Atmos", "sample_size": 24, "sample_rate": 48000,
                     "bitrate_kbps": 4000, "first_of_language": true, "name": "TrueHD Atmos 7.1", "default": true,
-                    "original": true,
+                    "original": true, "kind": "commentary",
                 }],
                 "dropped": [
                     [2, { "why": "derived" }], [3, { "why": "flagged", "flags": 256 }],
@@ -1134,7 +1134,8 @@ pub(super) mod tests {
                     "hearing_impaired": false, "original": false,
                 }, {
                     "stream": 1, "kind": "audio", "language": "eng", "name": "TrueHD Atmos 7.1", "default": true,
-                    "forced": false, "hearing_impaired": false, "original": true,
+                    "forced": false, "hearing_impaired": false, "original": true, "commentary": true,
+                    "visual_impaired": true,
                 }],
                 "chapters_kept": true,
             },
@@ -1572,7 +1573,9 @@ pub(super) mod tests {
         let (out, _) = cleaned("decide.json", &doc);
         let skipped = "01234567-1/t00/audio-levels-20ms-3: [cut]";
         assert!(out["audio"][1]["skipped"].as_str().unwrap().ends_with(CUT), "{skipped} {}", out["audio"][1]);
-        assert_eq!((out.get("plan"), out.get("menu"), &out["reconcile"]["rip_log"]), (None, None, &json!("")));
+        assert_eq!((out.get("plan"), &out["reconcile"]["rip_log"]), (None, &json!("")));
+        // The mark of a menu map, without what the map says.
+        assert_eq!(out.get("menu"), Some(&json!({})));
     }
 
     #[test]
@@ -1981,7 +1984,8 @@ pub(super) mod tests {
     fn a_tools_tags_other_than_title_and_language_stay_out() {
         let (out, cuts) = cleaned("ffprobe-streams.json", &ffprobe());
         assert_eq!(out["streams"][0]["tags"], json!({ "language": "eng", "title": "Zq's Surround 7.1" }));
-        assert_eq!((out.get("format"), cuts.unknown), (None, 2));
+        // Nothing is counted: a row says that these stay out.
+        assert_eq!((out.get("format"), cuts.unknown), (None, 0));
         let (out, cuts) = cleaned("mkvmerge.json", &mkvmerge());
         let video = json!({
             "language": "und", "default_track": true, "forced_track": false, "tag_bps": "",
@@ -1989,6 +1993,6 @@ pub(super) mod tests {
         });
         assert_eq!(out["tracks"][0]["properties"], video);
         assert_eq!(out["tracks"][1]["properties"], mkvmerge()["tracks"][1]["properties"]);
-        assert_eq!((out.get("file_name"), cuts.unknown), (None, 2));
+        assert_eq!((out.get("file_name"), cuts.unknown), (None, 0));
     }
 }

@@ -170,6 +170,8 @@ macro_rules! decision {
             "/audio/kept/*/name" => Word,
             "/audio/kept/*/default" => Word,
             "/audio/kept/*/original" => Word,
+            // `tracks::SoundKind`, one of lazymkv's own words.
+            "/audio/kept/*/kind" => Word,
             "/audio/dropped/*/0" => Number,
             "/audio/dropped/*/1/why" => Word,
             "/audio/dropped/*/1/flags" => Number,
@@ -223,6 +225,8 @@ macro_rules! decision {
             "/layout/tracks/*/forced" => Word,
             "/layout/tracks/*/hearing_impaired" => Word,
             "/layout/tracks/*/original" => Word,
+            "/layout/tracks/*/commentary" => Word,
+            "/layout/tracks/*/visual_impaired" => Word,
             "/layout/chapters_kept" => Word,
             "/resolution" => Word,
             "/edition" => Typed,
@@ -655,9 +659,10 @@ const DECIDE: &[Row] = &[
     // The sums of the subtitles' text.
     ("/subtitles/text_sha1", Blank),
     ("/reviews/*", Word),
-    // Copies of the settings and the plan, and of the menu map.
+    // Copies of the settings and of the plan.
     ("/plan", Out),
-    ("/menu", Out),
+    // What the disc's menu map says. An empty one stays, so that a replay can say that the engine had a map.
+    ("/menu", Blank),
     ("/decision/skipped", Sentence),
     ("/decision/title_key", Word),
     // `verify::VerifyReport`.
@@ -690,7 +695,8 @@ const DECIDE: &[Row] = &[
 /// `recording::files::MkvmergeIdent`: only what lazymkv reads. Of a tag it reads the name alone, so MakeMKV's
 /// statistics tags keep their names, without the values: one of them is the date of the rip.
 const MKVMERGE: &[Row] = &[
-    ("/file_name", Out),
+    // All else that mkvmerge says. The file's name and title are among it, and the date on which it was made.
+    ("/**", Out),
     ("/tracks/*/id", Number),
     ("/tracks/*/type", Word),
     ("/tracks/*/codec", Word),
@@ -798,7 +804,8 @@ pub const TABLES: &[Table] = &[
             ("/streams/*/channel_layout", Word),
             ("/streams/*/tags/title", Disc),
             ("/streams/*/tags/language", Word),
-            ("/format", Out),
+            // All else that ffprobe says. The file's name is among it, and tags with the date of the rip.
+            ("/**", Out),
         ],
     },
     Table {
