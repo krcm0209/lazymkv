@@ -255,7 +255,10 @@ fn java_number(version: &str) -> Option<&str> {
 fn folder_text(check: &SelfTestCheck) -> Option<String> {
     let host = named(&check.host);
     match check.code {
-        CheckCode::Ok => said("lazymkv can open this folder and save in it."),
+        CheckCode::Ok => Some(match check.free_bytes {
+            Some(free) => format!("lazymkv can save here. {} free.", room(free)),
+            None => "lazymkv can save here.".to_string(),
+        }),
         CheckCode::NotSet => match check.name.as_str() {
             "tv_root" => said("No folder for TV shows yet. A disc with episodes waits until there is one."),
             // It passes while no tuning evidence is kept (EP-R27).
@@ -264,10 +267,11 @@ fn folder_text(check: &SelfTestCheck) -> Option<String> {
         },
         CheckCode::Missing => said("This folder does not exist. Choose another one, or make it first."),
         CheckCode::NotAPath => {
-            said("This is not a full name of a folder. It starts with a drive letter or with two backslashes.")
+            said("This is not a full name of a folder. A full name starts with a drive letter or with two backslashes.")
         }
         CheckCode::NoAnswer => match host {
             Some(host) => Some(format!("The computer {host} does not answer. Is it switched on?")),
+            None if named(&check.path).is_some_and(|path| path.starts_with(r"\\") || path.starts_with("//")) => None,
             None => said("This drive is not there. Is it plugged in?"),
         },
         CheckCode::AsksLogin => said("This folder asks for a name and a password."),
@@ -292,16 +296,29 @@ fn folder_text(check: &SelfTestCheck) -> Option<String> {
              account change files there. Then check again.",
         ),
         CheckCode::LittleRoom => {
-            let whole = check.free_bytes? / 1_000_000_000;
-            Some(format!("Only {whole} GB are free. A 4K disc can need about 100 GB."))
+            let free = check.free_bytes?;
+            let left = if free < 2 * GB { "Less than 2 GB".to_string() } else { format!("Only {}", room(free)) };
+            Some(format!("{left} are free. A 4K disc can need about 100 GB."))
         }
         CheckCode::InsideLazymkv => said("Please choose a folder outside lazymkv's own folder."),
         CheckCode::Overlaps => said(
-            "One of lazymkv's folders is inside another. The work in progress needs a folder of its own, beside the \
-             movies and not in them.",
+            "One of lazymkv's folders is inside another. The work in progress needs a folder of its own, outside the \
+             movies and the TV shows.",
         ),
         _ => None,
     }
+}
+
+/// One GB as `ROOM_FOR_A_DISC` counts it.
+const GB: u64 = 1_000_000_000;
+
+/// Free room in words, rounded down: whole GB, and from 1 TB on TB with one decimal.
+fn room(free: u64) -> String {
+    if free < 1_000 * GB {
+        return format!("{} GB", free / GB);
+    }
+    let tenths = free / (100 * GB);
+    format!("{}.{} TB", tenths / 10, tenths % 10)
 }
 
 /// A share's name and password that were tried. The sentence of a drive that is not there would be wrong here, so a
@@ -310,7 +327,11 @@ fn login_text(check: &SelfTestCheck) -> Option<String> {
     let host = named(&check.host)?;
     match check.code {
         CheckCode::Ok => Some(format!("{host} accepts this name and password.")),
-        CheckCode::LoginRefused | CheckCode::OtherLogin | CheckCode::NoAnswer => folder_text(check),
+        CheckCode::LoginRefused
+        | CheckCode::OtherLogin
+        | CheckCode::NoAnswer
+        | CheckCode::Missing
+        | CheckCode::NoAccess => folder_text(check),
         _ => None,
     }
 }
@@ -325,6 +346,8 @@ fn key_text(code: CheckCode) -> Option<String> {
         ),
         CheckCode::KeyRefused => said("TMDb does not accept this key. Copy it again, the whole text."),
         CheckCode::NoAnswer => said("TMDb does not answer. Is this PC online?"),
+        // It answered, but with neither a yes nor a no to the key.
+        CheckCode::Failed => said("TMDb has a problem right now. Try again later."),
         _ => None,
     }
 }
@@ -332,7 +355,7 @@ fn key_text(code: CheckCode) -> Option<String> {
 /// The two addresses messages go to.
 fn address_text(check: &SelfTestCheck) -> Option<String> {
     match check.code {
-        CheckCode::Ok => Some(format!("{} answers.", named(&check.host)?)),
+        CheckCode::Ok => Some(format!("{} answers at this address.", named(&check.host)?)),
         CheckCode::NotSet => said("It sends nothing: no address yet."),
         CheckCode::SwitchedOff => said("Switched off."),
         CheckCode::NotAnAddress => said("This is not a web address. It starts with http:// or https://."),
@@ -352,7 +375,7 @@ fn agent_text(code: CheckCode) -> Option<String> {
 
 fn start_text(code: CheckCode) -> Option<String> {
     match code {
-        CheckCode::Ok => said("lazymkv starts when you sign in."),
+        CheckCode::Ok => said("lazymkv starts by itself when you sign in to Windows."),
         CheckCode::NoTask => {
             said("Windows does not start lazymkv by itself. Install lazymkv again. Your settings stay.")
         }
@@ -374,6 +397,7 @@ mod tests {
     const PARTS: &[&str] = &["mkvmerge", "ffprobe", "ffmpeg"];
     const JAVA: &[&str] = &["java"];
     const ROOTS: &[&str] = &["staging_root", "tuning_root", "movies_root", "tv_root"];
+    const ROOTS_AND_LOGIN: &[&str] = &["staging_root", "tuning_root", "movies_root", "tv_root", SHARE];
     /// The four folders of the settings and the one that is made: most sentences are the same for all five.
     const FOLDERS: &[&str] = &["staging_root", "tuning_root", "movies_root", "tv_root", "folder"];
     /// The folders and a share's login.
@@ -412,13 +436,13 @@ mod tests {
         (JAVA, CheckCode::Ok, "Java 17 is installed."),
         (JAVA, CheckCode::NotFound,
             "Not installed. On some discs MakeMKV uses it to tell the real movie from copies made to mislead."),
-        (ROOTS, CheckCode::Ok, "lazymkv can open this folder and save in it."),
+        (ROOTS, CheckCode::Ok, "lazymkv can save here. 40 GB free."),
         (&["staging_root", "tuning_root", "movies_root", "folder"], CheckCode::NotSet, "Choose a folder first."),
         (&["tv_root"], CheckCode::NotSet,
             "No folder for TV shows yet. A disc with episodes waits until there is one."),
-        (ROOTS, CheckCode::Missing, "This folder does not exist. Choose another one, or make it first."),
+        (ROOTS_AND_LOGIN, CheckCode::Missing, "This folder does not exist. Choose another one, or make it first."),
         (FOLDERS, CheckCode::NotAPath,
-            "This is not a full name of a folder. It starts with a drive letter or with two backslashes."),
+            "This is not a full name of a folder. A full name starts with a drive letter or with two backslashes."),
         (REACHED, CheckCode::NoAnswer, "The computer homeserver does not answer. Is it switched on?"),
         (FOLDERS, CheckCode::AsksLogin, "This folder asks for a name and a password."),
         (REACHED, CheckCode::LoginRefused, "homeserver did not accept this name and password."),
@@ -428,7 +452,7 @@ mod tests {
         (FOLDERS, CheckCode::SessionLogin,
             "lazymkv gets in now. To make sure it still does after a restart, enter the name and password you use \
              for homeserver."),
-        (FOLDERS, CheckCode::NoAccess,
+        (REACHED, CheckCode::NoAccess,
             "homeserver knows this name, but does not let it open this folder. On that computer, let your account \
              in. Then check again."),
         (FOLDERS, CheckCode::NoWrite,
@@ -437,8 +461,8 @@ mod tests {
         (FOLDERS, CheckCode::LittleRoom, "Only 40 GB are free. A 4K disc can need about 100 GB."),
         (FOLDERS, CheckCode::InsideLazymkv, "Please choose a folder outside lazymkv's own folder."),
         (FOLDERS, CheckCode::Overlaps,
-            "One of lazymkv's folders is inside another. The work in progress needs a folder of its own, beside the \
-             movies and not in them."),
+            "One of lazymkv's folders is inside another. The work in progress needs a folder of its own, outside the \
+             movies and the TV shows."),
         (KEY, CheckCode::Ok, "TMDb accepts this key."),
         (KEY, CheckCode::NotSet, "Paste your key here first."),
         (KEY, CheckCode::ShortKey,
@@ -446,7 +470,8 @@ mod tests {
              page."),
         (KEY, CheckCode::KeyRefused, "TMDb does not accept this key. Copy it again, the whole text."),
         (KEY, CheckCode::NoAnswer, "TMDb does not answer. Is this PC online?"),
-        (ADDRESSES, CheckCode::Ok, "homeserver answers."),
+        (KEY, CheckCode::Failed, "TMDb has a problem right now. Try again later."),
+        (ADDRESSES, CheckCode::Ok, "homeserver answers at this address."),
         (ADDRESSES, CheckCode::NotSet, "It sends nothing: no address yet."),
         (ADDRESSES, CheckCode::SwitchedOff, "Switched off."),
         (ADDRESSES, CheckCode::NotAnAddress, "This is not a web address. It starts with http:// or https://."),
@@ -456,7 +481,7 @@ mod tests {
         (&["folder"], CheckCode::Missing, "The folder above it does not exist either. Choose another one."),
         (AGENT, CheckCode::Ok, "Ready."),
         (AGENT, CheckCode::ModeOff, "Agent mode is off."),
-        (START, CheckCode::Ok, "lazymkv starts when you sign in."),
+        (START, CheckCode::Ok, "lazymkv starts by itself when you sign in to Windows."),
         (START, CheckCode::NoTask,
             "Windows does not start lazymkv by itself. Install lazymkv again. Your settings stay."),
         (START, CheckCode::TaskOff,
@@ -494,8 +519,49 @@ mod tests {
         }
     }
 
+    /// The place of a word in `CheckCode::ALL`. No arm for all the others: a new word does not compile until it has a
+    /// line here, and then it belongs in `ALL` too.
+    fn place(code: CheckCode) -> usize {
+        match code {
+            CheckCode::Ok => 0,
+            CheckCode::NotChecked => 1,
+            CheckCode::Cancelled => 2,
+            CheckCode::NotFound => 3,
+            CheckCode::NotRun => 4,
+            CheckCode::BelowMinimum => 5,
+            CheckCode::MakemkvOpen => 6,
+            CheckCode::MakemkvBusy => 7,
+            CheckCode::LicenceRefused => 8,
+            CheckCode::NotSet => 9,
+            CheckCode::SwitchedOff => 10,
+            CheckCode::ModeOff => 11,
+            CheckCode::Missing => 12,
+            CheckCode::NotAPath => 13,
+            CheckCode::NoAnswer => 14,
+            CheckCode::AsksLogin => 15,
+            CheckCode::LoginRefused => 16,
+            CheckCode::OtherLogin => 17,
+            CheckCode::SessionLogin => 18,
+            CheckCode::NoAccess => 19,
+            CheckCode::NoWrite => 20,
+            CheckCode::LittleRoom => 21,
+            CheckCode::InsideLazymkv => 22,
+            CheckCode::Overlaps => 23,
+            CheckCode::KeyRefused => 24,
+            CheckCode::ShortKey => 25,
+            CheckCode::NotAnAddress => 26,
+            CheckCode::NoDrive => 27,
+            CheckCode::DriveUnseen => 28,
+            CheckCode::NoTask => 29,
+            CheckCode::TaskOff => 30,
+            CheckCode::Failed => 31,
+            CheckCode::Other => 32,
+        }
+    }
+
     #[test]
     fn every_word_has_a_sentence_in_every_row() {
+        assert_eq!(CheckCode::ALL.map(place), std::array::from_fn(|at| at));
         for row in rows() {
             for code in CheckCode::ALL {
                 let text = check_text(&full(row, code));
@@ -528,8 +594,9 @@ mod tests {
         }
     }
 
-    /// A sentence that lacks its host, version or number is not said: the engine's own text stands there. Only a folder
-    /// that does not answer has a sentence of its own without a host, for a drive that is not there.
+    /// A sentence that lacks its host, version or number is not said: the engine's own text stands there. Two have
+    /// another sentence instead: a folder without a host that does not answer is on a drive that is not there, and a
+    /// folder that is fine can leave its room out.
     #[test]
     fn a_sentence_never_has_a_hole() {
         let unplugged = "This drive is not there. Is it plugged in?";
@@ -541,6 +608,8 @@ mod tests {
                     let text = check_text(&bare);
                     if FOLDERS.contains(&row) && code == CheckCode::NoAnswer {
                         assert_eq!(text, unplugged, "{row}");
+                    } else if ROOTS.contains(&row) && code == CheckCode::Ok {
+                        assert_eq!(text, "lazymkv can save here.", "{row}");
                     } else {
                         let whole = check_text(&full(row, code));
                         assert!(text == "engine text" || text == whole, "{row} {code:?}: {text}");
@@ -553,6 +622,20 @@ mod tests {
         // One of two is not enough.
         let no_minimum = SelfTestCheck { minimum: None, ..full("makemkvcon", CheckCode::BelowMinimum) };
         assert_eq!(check_text(&no_minimum), "engine text");
+    }
+
+    /// Without the computer's name, only a folder on a drive is said to be on a drive that is not there.
+    #[test]
+    fn a_folder_on_a_share_is_never_called_a_drive() {
+        let unplugged = "This drive is not there. Is it plugged in?";
+        for (path, sentence) in [(r"\\homeserver\media", "engine text"), ("//homeserver/media", "engine text"),
+            (r"D:\movies", unplugged)] {
+            for row in FOLDERS {
+                let silent = SelfTestCheck { path: Some(path.to_string()), host: None,
+                    ..full(row, CheckCode::NoAnswer) };
+                assert_eq!(check_text(&silent), sentence, "{row} {path}");
+            }
+        }
     }
 
     #[test]
@@ -589,9 +672,16 @@ mod tests {
     fn the_free_room_is_not_rounded_up() {
         for (free, sentence) in [(ROOM_FOR_A_DISC - 1, "Only 99 GB are free. A 4K disc can need about 100 GB."),
             (40_900_000_000, "Only 40 GB are free. A 4K disc can need about 100 GB."),
-            (999_999_999, "Only 0 GB are free. A 4K disc can need about 100 GB.")] {
+            (2_000_000_000, "Only 2 GB are free. A 4K disc can need about 100 GB."),
+            (1_999_999_999, "Less than 2 GB are free. A 4K disc can need about 100 GB."),
+            (0, "Less than 2 GB are free. A 4K disc can need about 100 GB.")] {
             let room = SelfTestCheck { free_bytes: Some(free), ..full("staging_root", CheckCode::LittleRoom) };
             assert_eq!(check_text(&room), sentence, "{free}");
+        }
+        for (free, room) in [(3_190_000_000_000, "3.1 TB"), (1_000_000_000_000, "1.0 TB"), (999_999_999_999, "999 GB"),
+            (40_900_000_000, "40 GB")] {
+            let folder = SelfTestCheck { free_bytes: Some(free), ..full("movies_root", CheckCode::Ok) };
+            assert_eq!(check_text(&folder), format!("lazymkv can save here. {room} free."), "{free}");
         }
     }
 
