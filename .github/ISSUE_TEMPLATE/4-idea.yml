@@ -1,0 +1,25 @@
+name: An idea
+description: Something lazymkv should do, or do in another way.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One person works on lazymkv in their free time, so many good ideas have to wait, and some do not fit. An idea that changes which titles or tracks are kept, or what a file is called, is weighed against [the reasons that are written down](https://github.com/krcm0209/lazymkv/blob/main/CONTRIBUTING.md#where-the-design-is-written-down).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is in your way today?
+      description: The situation helps more than the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What should lazymkv do?
+  - type: checkboxes
+    id: build
+    attributes:
+      label: Would you like to build it?
+      options:
+        - label: Yes, and I wait for an answer here before I start

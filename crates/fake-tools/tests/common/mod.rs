@@ -24,8 +24,11 @@ use lazymkv_core::plan::{Kind, KindSource, Mode, PlannedRole};
 use lazymkv_core::record::{JobRecord, TitleRecord};
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{answers_of, Item, ItemKind, ReviewDoc};
+use lazymkv_core::testsupport::Scratch;
 use lazymkv_core::tracks::subtitle::SubtitleTrack;
 use lazymkv_core::tracks::SubtitleRole;
+use lazymkv_ctl::{run, Env};
+use lazymkv_dev::evidence::Ctx;
 use lazymkv_engine::testkit::{ci_factor, patient_limits, retry_busy, Harness};
 use lazymkv_platform::{IpcConnector, Reach, Spawn};
 use lazymkv_tools::Limits;
@@ -1079,4 +1082,19 @@ pub fn run_job(h: &Harness, drive: &str, disc: &str) -> String {
 /// The text of the job's job.log.
 pub fn job_log(h: &Harness, id: &str) -> String {
     fs::read_to_string(h.job_dir(id).join("job.log")).unwrap()
+}
+
+/// `lazymkvctl` over the harness's test pipe with `stdin` as its input: the exit code, standard output and standard
+/// error. At a terminal when `interactive`, so `review` asks its questions and reads the answers from `stdin`.
+pub fn ctl_as(harness: &Harness, argv: &[&str], stdin: &[u8], interactive: bool) -> (i32, String, String) {
+    let scratch = Scratch::new("ctl-engine");
+    let ctx = Ctx::for_test(&scratch.0);
+    let connector = harness.client();
+    let mut input = stdin;
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
+    let (stdin, out_to, err_to) = (&mut input, &mut out, &mut err);
+    let env = Env { ctx: &ctx, connector: Some(&connector), stdin, out: out_to, err: err_to, interactive };
+    let code = run(&argv, env);
+    (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
 }

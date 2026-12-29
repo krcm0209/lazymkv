@@ -13,7 +13,7 @@ use crate::keep::{Governs, Key};
 use crate::lookup::discdb::{DiscDbItem, DiscDbRecord, ItemType};
 use crate::lookup::tmdb::{TmdbEpisode, TmdbSeason};
 use crate::lookup::{within, TV_RUNTIME_TOLERANCE};
-use crate::plan::kind::{episode_length_groups, play_all, Group};
+use crate::plan::kind::{episode_length_groups, play_all, play_all_by_length, Group};
 use crate::review::{sorted_unique, ReviewReason};
 
 /// An episode assignment: season and one or more episode numbers (multi-episode titles, 8.5). `season` None means not
@@ -308,6 +308,7 @@ pub struct Suggested {
 /// The words of a reason a title is suggested as not wanted, for the plan's evidence and the sheet's row (PF-2).
 pub fn left_out_words(why: LeftOut) -> &'static str {
     match why {
+        LeftOut::PlayAll => "a play-all: as long as other titles in a row",
         LeftOut::Picture => "smaller picture than the other titles",
         LeftOut::Rate => "far less data per minute than the other titles",
         LeftOut::Lengths => "the other titles fit TMDb's running times without it",
@@ -315,27 +316,38 @@ pub fn left_out_words(why: LeftOut) -> &'static str {
 }
 
 /// The episode suggestions of a TV disc no database maps (plan rulings LO-R4 to LO-R6), one per group with a title,
-/// in the order given: the picture rule `rule` (`left_out_by_picture`) leaves its titles out first; then, when TMDb
-/// lists the season's episodes, the running-time rule picks over the titles that remain which to keep. A kept title
-/// takes its episodes as `suggest_by_runtime` gives them. Of every choice of titles to leave out, the one taken has
-/// the least cost (one per title left out, one per kept title whose length does not fit, `fits`; an unknown running
-/// time costs nothing), then the fewest titles left out, then the earlier titles kept. So a title is left out only when
-/// that removes more misfits than it leaves titles out, and the rule never leaves every title out. With no `start` the
-/// first episode is not known (`first_unknown`, PU-15): the picture rule still acts, the running-time rule does not,
-/// and every kept title has no episodes.
+/// in the order given. First a DVD's play-alls by length are left out (PU-16), but for a title that one free episode
+/// fits by itself (`one_episode_fits`). `play_alls` holds their first titles, as `kind::play_all_by_length` finds them
+/// among all candidates of the scan, so that a part that was not ripped, or whose number stands, still counts; only
+/// those among `ordered` are looked at. Then the picture rule `rule` (`left_out_by_picture`) leaves its titles out of
+/// the rest; then, when TMDb lists the season's episodes, the running-time rule picks over the titles that remain which
+/// to keep. A kept title takes its episodes as `suggest_by_runtime` gives them. Of every choice of titles to leave out,
+/// the one taken has the least cost (one per title left out, one per kept title whose length does not fit, `fits`; an
+/// unknown running time costs nothing), then the fewest titles left out, then the earlier titles kept. So a title is
+/// left out only when that removes more misfits than it leaves titles out, and the rule never leaves every title out.
+/// With no `start` the first episode is not known (`first_unknown`, PU-15): the play-all and picture rules still act,
+/// the running-time rule does not, and every kept title has no episodes.
 pub fn suggest_titles(
     ordered: &[&Group],
     disc: &Disc,
     rule: LeaveOut,
+    play_alls: &[u32],
     episodes: &[TmdbEpisode],
     start: Option<u32>,
     session: Option<&SeasonSession>,
 ) -> Vec<Suggested> {
     let groups: Vec<&Group> = ordered.iter().copied().filter(|group| !group.titles.is_empty()).collect();
-    let by_picture = left_out_by_picture(&groups, disc, rule);
-    let picture_of =
-        |group: &Group| by_picture.iter().find(|(title, _)| *title == group.titles[0]).map(|(_, why)| *why);
-    let rest: Vec<&Group> = groups.iter().copied().filter(|group| picture_of(group).is_none()).collect();
+    let mut marked: Vec<(u32, LeftOut)> = groups
+        .iter()
+        .filter(|group| play_alls.contains(&group.titles[0]))
+        .filter(|group| !one_episode_fits(group.seconds, episodes, session))
+        .map(|group| (group.titles[0], LeftOut::PlayAll))
+        .collect();
+    let others: Vec<&Group> =
+        groups.iter().copied().filter(|group| marked.iter().all(|(title, _)| *title != group.titles[0])).collect();
+    marked.extend(left_out_by_picture(&others, disc, rule));
+    let marked_as = |group: &Group| marked.iter().find(|(title, _)| *title == group.titles[0]).map(|(_, why)| *why);
+    let rest: Vec<&Group> = groups.iter().copied().filter(|group| marked_as(group).is_none()).collect();
     let keep = match start {
         Some(start) if !episodes.is_empty() => kept_by_lengths(&rest, episodes, start, session),
         _ => vec![true; rest.len()],
@@ -350,13 +362,22 @@ pub fn suggest_titles(
         .map(|group| {
             let title = group.titles[0];
             let numbers = pairs.iter().find(|(number, _)| *number == title).map(|(_, numbers)| numbers.clone());
-            match (picture_of(group), numbers) {
+            match (marked_as(group), numbers) {
                 (Some(why), _) => Suggested { title, episodes: Vec::new(), left_out: Some(why) },
                 (None, Some(episodes)) => Suggested { title, episodes, left_out: None },
                 (None, None) => Suggested { title, episodes: Vec::new(), left_out: Some(LeftOut::Lengths) },
             }
         })
         .collect()
+}
+
+/// Whether one episode of `episodes` that `session` does not hold fits a title of `seconds` by itself (`fits`): such a
+/// title is not suggested as a play-all (PU-16). An episode without a running time fits nothing.
+fn one_episode_fits(seconds: u32, episodes: &[TmdbEpisode], session: Option<&SeasonSession>) -> bool {
+    episodes.iter().any(|episode| {
+        let held = session.is_some_and(|session| session.get(episode.episode_number).is_some());
+        !held && fits(seconds, &[episode.runtime]) == Some(true)
+    })
 }
 
 /// The running-time rule's choice (LO-R5): for each of `groups`, whether it is kept. A search over (title, next free
@@ -504,12 +525,13 @@ pub enum LeaveOut {
     HeightOrRate,
 }
 
-/// Why a title is suggested as not wanted (plan ruling LO-R7): its picture is smaller than the other titles' (also
-/// when its data rate is far lower too), its data rate alone is far lower, or the other titles fit TMDb's running
-/// times without it.
+/// Why a title is suggested as not wanted (plan ruling LO-R7): it is a DVD's play-all by length (PU-16), its picture
+/// is smaller than the other titles' (also when its data rate is far lower too), its data rate alone is far lower, or
+/// the other titles fit TMDb's running times without it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LeftOut {
+    PlayAll,
     Picture,
     Rate,
     Lengths,
@@ -519,6 +541,7 @@ impl LeftOut {
     /// The user's choices behind this reason. The what-to-keep design, part 5.3.
     pub fn choice(&self) -> Governs {
         match self {
+            LeftOut::PlayAll => Governs::Fact("it repeats them"),
             LeftOut::Picture | LeftOut::Rate | LeftOut::Lengths => Governs::Choice(&[Key::Extras]),
         }
     }
@@ -604,19 +627,21 @@ pub fn first_unknown(disc_number: Option<u32>, session: Option<&SeasonSession>) 
 
 /// 8.5 second bullet: 0.60 with tv_unmapped; the episode-length groups' representatives, taken in `order` over `disc`
 /// (`in_order`, T43-R3), are suggested from `start` (the session's next unassigned episode, or 1), through
-/// `suggest_titles` with the picture rule of the disc's format (`leave_out`, LO-R6), by TMDb's running times when
-/// `episodes` (the season's TMDb episodes) are given, else one episode each. A title left out is an episode with no
-/// numbers and the sentence `title <n> suggested as not wanted: <reason>` (LO-R7); `suggested:
-/// true`; in `season` (None when no season was parsed and no session was found). Episode numbers run on from `start`,
-/// skipping the episodes `session` (the season session found for the disc, or None) already assigned, as `suggest`
-/// does (8.5 "Suggestions start at the session's next unassigned episode"), so a suggestion never names an episode
-/// another disc holds; review confirms every suggestion (0.60, tv_unmapped). A suggestion's name is TMDb's episode
-/// name, a two-episode suggestion's names joined with " / ". With no `start` (`first_unknown`, PU-15) every title is
-/// an episode with no numbers, and the caller says why. With `extras` (the user keeps them) a title left out that is no
-/// repeat of the others (`extras::suggested`) is `suggested as an extra` in its sentence, and nothing else changes: the
-/// review asks for it as before (KP6-R12).
+/// `suggest_titles` with a DVD's play-alls by length among all of `groups` (PU-16), the picture rule of the disc's
+/// format (`leave_out`, LO-R6), by TMDb's running times when `episodes` (the season's TMDb episodes) are given, else
+/// one episode each. A title left out is an episode with no numbers and the sentence `title <n> suggested as not
+/// wanted: <reason>` (LO-R7); `suggested: true`; in `season` (None when no season was parsed and no session was found).
+/// Episode numbers run on from `start`, skipping the episodes `session` (the season session found for the disc, or
+/// None) already assigned, as `suggest` does (8.5 "Suggestions start at the session's next unassigned episode"), so a
+/// suggestion never names an episode another disc holds; review confirms every suggestion (0.60, tv_unmapped). A
+/// suggestion's name is TMDb's episode name, a two-episode suggestion's names joined with " / ". With no `start`
+/// (`first_unknown`, PU-15) every title is an episode with no numbers, and the caller says why. With `extras` (the user
+/// keeps them) a title left out that is no repeat of the others (`extras::suggested`) is `suggested as an extra` in its
+/// sentence, and nothing else changes: the review asks for it as before (KP6-R12).
 /// The caller passes the groups to suggest: a play-all group (8.5, OR15: `kind::play_all`, parts of any length) is left
-/// out by plan::plan (`without_play_all`) before this is called. Def: T6. Use: T7.
+/// out by plan::plan (`without_play_all`) before this is called; a DVD's play-all by length is passed in, and one of
+/// episode length is suggested as not wanted unless one free episode fits it by itself (PU-16; a longer one is no
+/// candidate, whatever the rule says). Def: T6. Use: T7.
 #[allow(clippy::too_many_arguments)]
 pub fn unmapped(
     groups: &[Group],
@@ -633,7 +658,9 @@ pub fn unmapped(
         None => &[],
     };
     let ordered = in_order(&episode_length_groups(groups), disc, order);
-    let suggestions = suggest_titles(&ordered, disc, leave_out(disc_format(disc)), tmdb, start, session);
+    let play_alls = play_all_by_length(groups, disc.is_dvd);
+    let rule = leave_out(disc_format(disc));
+    let suggestions = suggest_titles(&ordered, disc, rule, &play_alls, tmdb, start, session);
     let how = if tmdb.is_empty() {
         "one episode each (no TMDb episodes for the season)"
     } else {
@@ -2150,7 +2177,8 @@ mod tests {
         let flat = vec![1080; lengths.len()];
         let (scanned, groups) = lengthed(lengths, heights.unwrap_or(&flat));
         let refs: Vec<&Group> = groups.iter().collect();
-        suggest_titles(&refs, &scanned, rule, tmdb, Some(start), session)
+        let play_alls = play_all_by_length(&groups, scanned.is_dvd);
+        suggest_titles(&refs, &scanned, rule, &play_alls, tmdb, Some(start), session)
             .into_iter()
             .map(|suggested| (suggested.title, suggested.episodes, suggested.left_out))
             .collect()
@@ -2255,6 +2283,109 @@ mod tests {
         assert_eq!(one, vec![(0, vec![1], None)]);
     }
 
+    /// A made-up DVD whose title `n` lasts `minutes[n]`, with one group per title.
+    fn dvd_of(minutes: &[u32]) -> (Disc, Vec<Group>) {
+        let (scanned, mut groups) = shaped(&heights(&vec![480; minutes.len()]));
+        assert!(scanned.is_dvd);
+        for (group, minutes) in groups.iter_mut().zip(minutes) {
+            group.seconds = minutes * 60;
+        }
+        (scanned, groups)
+    }
+
+    /// `suggest_titles` over `dvd_of`'s disc, as (episodes, why left out) in title order.
+    fn on_a_dvd(
+        minutes: &[u32],
+        tmdb: &[TmdbEpisode],
+        start: Option<u32>,
+        session: Option<&SeasonSession>,
+    ) -> Vec<(Vec<u32>, Option<LeftOut>)> {
+        let (scanned, groups) = dvd_of(minutes);
+        let refs: Vec<&Group> = groups.iter().collect();
+        let play_alls = play_all_by_length(&groups, scanned.is_dvd);
+        suggest_titles(&refs, &scanned, leave_out(DiscFormat::Dvd), &play_alls, tmdb, start, session)
+            .into_iter()
+            .map(|suggested| (suggested.episodes, suggested.left_out))
+            .collect()
+    }
+
+    /// A title suggested as these episodes.
+    fn takes(episodes: &[u32]) -> (Vec<u32>, Option<LeftOut>) {
+        (episodes.to_vec(), None)
+    }
+
+    /// A title suggested as not wanted because it is a play-all.
+    fn a_play_all() -> (Vec<u32>, Option<LeftOut>) {
+        (Vec::new(), Some(LeftOut::PlayAll))
+    }
+
+    #[test]
+    fn a_dvds_play_all_is_suggested_as_not_wanted_and_the_numbers_go_on() {
+        let expected = [a_play_all(), takes(&[1]), takes(&[2]), takes(&[3]), takes(&[4])];
+        assert_eq!(on_a_dvd(&[88, 22, 22, 22, 22], &running(&[22; 8]), Some(1), None), expected);
+        assert_eq!(on_a_dvd(&[88, 22, 22, 22, 22], &[], Some(1), None), expected);
+        // The plan's sentence, the word in JSON and the choice behind it (none: it repeats other titles).
+        let (scanned, groups) = dvd_of(&[44, 22, 22]);
+        let plan = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), Some(1), None, None, false);
+        let sentence = "title 0 suggested as not wanted: a play-all: as long as other titles in a row";
+        assert!(plan.evidence.iter().any(|line| line == sentence), "{:?}", plan.evidence);
+        assert_eq!(serde_json::to_value(LeftOut::PlayAll).unwrap(), json!("play_all"));
+        assert_eq!(LeftOut::PlayAll.choice(), Governs::Fact("it repeats them"));
+    }
+
+    #[test]
+    fn the_play_alls_given_are_left_out_though_their_parts_are_not_among_the_titles() {
+        let (scanned, groups) = dvd_of(&[88, 22, 22, 22, 22]);
+        let alone = [&groups[0]];
+        let rule = leave_out(DiscFormat::Dvd);
+        let suggested = suggest_titles(&alone, &scanned, rule, &[0], &running(&[22; 8]), Some(1), None);
+        assert_eq!(suggested, [Suggested { title: 0, episodes: vec![], left_out: Some(LeftOut::PlayAll) }]);
+    }
+
+    #[test]
+    fn a_blu_rays_titles_are_no_play_all_by_length() {
+        let suggested = suggest_titles_of(&[2640, 1320, 1320], None, LeaveOut::None, &[], 1, None);
+        assert_eq!(suggested, vec![(0, vec![1], None), (1, vec![2], None), (2, vec![3], None)]);
+    }
+
+    #[test]
+    fn a_title_one_episode_fits_is_no_play_all() {
+        let kept = on_a_dvd(&[22, 22, 44], &running(&[22, 22, 44]), Some(1), None);
+        assert_eq!(kept, [takes(&[1]), takes(&[2]), takes(&[3])]);
+        let found = on_a_dvd(&[22, 22, 44], &running(&[22, 22, 22, 22]), Some(1), None);
+        assert_eq!(found, [takes(&[1]), takes(&[2]), a_play_all()]);
+        // A title kept so still counts as a part of a longer play-all.
+        let longer = on_a_dvd(&[22, 22, 44, 44, 88], &running(&[22, 22, 44, 44]), Some(1), None);
+        assert_eq!(longer, [takes(&[1]), takes(&[2]), takes(&[3]), takes(&[4]), a_play_all()]);
+    }
+
+    #[test]
+    fn only_a_free_episode_with_a_running_time_keeps_a_play_all() {
+        // Episode 3, the only one of 44 minutes, is another disc's.
+        let mut session = SeasonSession::new(900201, 1, Some(5));
+        assign(&mut session, FIREFLY_1_API, &[(3, 0)]);
+        let taken = on_a_dvd(&[22, 22, 44], &running(&[22, 22, 44, 22, 22]), Some(1), Some(&session));
+        assert_eq!(taken, [takes(&[1]), takes(&[2]), a_play_all()]);
+        let unknown = vec![tmdb_episode(1, Some(22)), tmdb_episode(2, Some(22)), tmdb_episode(3, None)];
+        assert_eq!(on_a_dvd(&[22, 22, 44], &unknown, Some(1), None), [takes(&[1]), takes(&[2]), a_play_all()]);
+    }
+
+    #[test]
+    fn a_play_all_is_found_and_kept_alike_when_the_first_episode_is_not_known() {
+        let found = on_a_dvd(&[22, 22, 44], &running(&[22, 22, 22, 22]), None, None);
+        assert_eq!(found, [takes(&[]), takes(&[]), a_play_all()]);
+        // Episode 9 fits the long title, wherever the disc starts.
+        let tmdb = running(&[22, 22, 22, 22, 22, 22, 22, 22, 44]);
+        assert_eq!(on_a_dvd(&[22, 22, 44], &tmdb, None, None), [takes(&[]), takes(&[]), takes(&[])]);
+    }
+
+    #[test]
+    fn a_play_all_is_found_before_running_times_are_compared() {
+        // Without the rule the long title fits the season's next two episodes and takes them.
+        let found = on_a_dvd(&[22, 22, 44], &running(&[22; 12]), Some(1), None);
+        assert_eq!(found, [takes(&[1]), takes(&[2]), a_play_all()]);
+    }
+
     #[test]
     fn suggest_titles_with_nothing_left_out_equal_suggest_by_runtime() {
         let mut session = SeasonSession::new(900201, 1, Some(14));
@@ -2282,7 +2413,7 @@ mod tests {
             let flat = vec![1080; lengths.len()];
             let (scanned, groups) = lengthed(lengths, &flat);
             let refs: Vec<&Group> = groups.iter().collect();
-            let suggested = suggest_titles(&refs, &scanned, LeaveOut::HeightOrRate, tmdb, Some(*start), *session);
+            let suggested = suggest_titles(&refs, &scanned, LeaveOut::HeightOrRate, &[], tmdb, Some(*start), *session);
             assert!(suggested.iter().all(|one| one.left_out.is_none()), "{suggested:?}");
             let pairs: Vec<(u32, Vec<u32>)> = suggested.into_iter().map(|one| (one.title, one.episodes)).collect();
             assert_eq!(pairs, suggest_by_runtime(&refs, tmdb, *start, *session), "{lengths:?}");
@@ -2351,12 +2482,12 @@ mod tests {
         let wanted = |title: u32| Suggested { title, episodes: vec![], left_out: None };
         let feature = Suggested { title: 0, episodes: vec![], left_out: Some(LeftOut::Picture) };
         assert_eq!(
-            suggest_titles(&refs, &scanned, LeaveOut::Height, &tmdb, None, None),
+            suggest_titles(&refs, &scanned, LeaveOut::Height, &[], &tmdb, None, None),
             vec![feature, wanted(1), wanted(2), wanted(3)]
         );
         // With no picture rule nothing is left out: the running-time rule needs an episode number.
         assert_eq!(
-            suggest_titles(&refs, &scanned, LeaveOut::None, &tmdb, None, None),
+            suggest_titles(&refs, &scanned, LeaveOut::None, &[], &tmdb, None, None),
             vec![wanted(0), wanted(1), wanted(2), wanted(3)]
         );
         // The plan says no start and no suggested number.

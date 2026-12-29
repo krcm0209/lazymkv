@@ -1,0 +1,42 @@
+name: Something else is broken
+description: The set-up, a command, a message, the app or the documents do not work as they should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public.** Please leave out TMDb tokens, MakeMKV keys, webhook addresses, passwords, and the names of your servers, folders and accounts, also in pictures of your screen. Do not paste whole logs.
+
+        Is it about one disc? Then "A disc went wrong" is the better form. Could somebody misuse it? Then please [report it in private](https://github.com/krcm0209/lazymkv/security/advisories/new).
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What did you do before it happened?
+      description: The commands you typed or the buttons you pressed, in their order.
+      placeholder: |
+        1. I ran lazymkvctl selftest --plain
+        2. It said ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Which lazymkv is it?
+      placeholder: The name of the zip, or the commit you built
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Which Windows, and which MakeMKV?
+      placeholder: Windows 11, MakeMKV 2.1.0
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else?
