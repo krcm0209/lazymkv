@@ -17,12 +17,13 @@ use lazymkv_clients::{
 use lazymkv_core::decision::wanted_of;
 use lazymkv_core::disc::{disc, Disc};
 use lazymkv_core::job::State;
-use lazymkv_core::keep::PassesFile;
+use lazymkv_core::keep::{PassesFile, PASSES_FILE};
 use lazymkv_core::lang::Wanted;
 use lazymkv_core::lookup::{search_queries, LookupInputs};
 use lazymkv_core::lookup::tmdb::TmdbRecord;
 use lazymkv_core::menu::FILE_NAME as MENU_MAP_FILE;
 use lazymkv_core::naming::{edition_label, NamedPath};
+use lazymkv_core::pace::Places;
 use lazymkv_core::plan::movie::{LibraryFacts, THEATRICAL_CUT};
 use lazymkv_core::plan::season::plan_seasons;
 use lazymkv_core::plan::{refresh_identity, Plan, PlannedRole};
@@ -39,7 +40,7 @@ use lazymkv_dev::cmd::decide::{
     rec_folder, record_for_naming, replay_answers, replay_remembered, DecideInputs, FileFacts, MenuInput, PlanEntry,
     RipLogText,
 };
-use lazymkv_dev::cmd::passes::{read_passes, read_sections};
+use lazymkv_dev::cmd::passes::{passes_of, read_passes, read_sections};
 use lazymkv_dev::cmd::plan::{plan_doc, read_sessions, replay_overrides, PlanOptions, PlanSource};
 use lazymkv_dev::evidence::{resolve_recording, Ctx};
 use lazymkv_platform::{write_atomic, ShareConnector};
@@ -90,6 +91,11 @@ impl SlotQueue {
         for queued in queue {
             self.join(queued);
         }
+    }
+
+    /// The places as the estimate of the expected times takes them.
+    pub(crate) fn places(&self) -> Places {
+        Places { count: self.capacity, holders: self.holders.clone(), queue: self.queue.iter().cloned().collect() }
     }
 
     /// Sets the number of places to `capacity`, after a `settings_set` of `file_phase_concurrency` (design part 9.4);
@@ -467,10 +473,10 @@ pub(crate) fn read_back_inputs(
     Ok(inputs)
 }
 
-/// The passes.json of the title `key` in a job folder (`read_passes`): None where there is none.
-pub(crate) fn job_passes(ctx: &Ctx, job_dir: &Path, key: &str) -> Result<Option<PassesFile>, String> {
-    let (rec, label) = rec_folder(ctx, &job_dir.join(key).display().to_string()).map_err(|refused| refused.line)?;
-    read_passes(&rec.tree, &rec.dir.join(&label))
+/// The passes.json of the title `key` in a job folder, read by its own path: None where there is none, and where it
+/// does not read (`passes_of`).
+pub(crate) fn job_passes(job_dir: &Path, key: &str) -> Option<PassesFile> {
+    passes_of(&fs::read(job_dir.join(key).join(PASSES_FILE)).ok()?).ok()
 }
 
 /// The languages of the work that the title `key` of `plan` is filed under, as `decide_doc` reads them (`wanted_of`):
@@ -1407,6 +1413,15 @@ mod tests {
         assert!(!slots.after("b-1", &State::Remuxing));
         assert!(slots.after("b-1", &State::Filed));
         assert_eq!(slots.next(), Some("a-1".to_string()));
+    }
+
+    #[test]
+    fn places_shows_the_holders_and_the_line_in_order() {
+        let mut slots = SlotQueue::new(2);
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<String>>();
+        slots.seed(&ids(&["b-1", "a-1"]), &ids(&["d-1", "c-1"]));
+        let places = Places { count: 2, holders: ids(&["b-1", "a-1"]), queue: ids(&["d-1", "c-1"]) };
+        assert_eq!(slots.places(), places);
     }
 
     #[test]

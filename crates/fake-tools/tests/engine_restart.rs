@@ -212,14 +212,6 @@ fn a_restart_after_a_late_answer_decides_with_the_refreshed_identity() {
     assert_eq!(Path::new(&record.titles[0].filed.as_ref().unwrap().path), final_path(&h).as_path());
 }
 
-/// The harness's limits with a `no_line` of 600 s, set and then started by a restart before any disc goes in, so a
-/// remux stand-in that hangs without a progress line on purpose is never ended by T35-R10's rule while a test holds a
-/// job in Remuxing. The limits are the harness's own and hold across every later restart.
-fn hang_without_the_stall_rule(h: &Harness) {
-    h.set_limits(Limits { no_line: Duration::from_secs(600), ..patient_limits() });
-    h.restart();
-}
-
 #[test]
 fn a_rebuilt_remux_promise_counts_against_another_jobs_rip_check() {
     // One volume for staging and the library. A's rip check needs 4301 + 4301 (S54) and passes; A's Remux step,
@@ -229,7 +221,7 @@ fn a_rebuilt_remux_promise_counts_against_another_jobs_rip_check() {
     // and pass.
     let h = harness(&["movie-direct", "movie-direct-remux-hang"], settings());
     // A's remux hangs without a progress line and must outlast the restart and B's check.
-    hang_without_the_stall_rule(&h);
+    common::hold_without_watchdogs(&h);
     let (staging, movies) = (h.staging().to_str().unwrap().to_string(), h.library().to_str().unwrap().to_string());
     h.shares().same_volume(&staging, &movies);
     h.shares().set_free(&staging, 8618);
@@ -252,7 +244,7 @@ fn a_rebuilt_remux_promise_counts_against_another_jobs_rip_check() {
 fn a_resumed_remux_step_refines_the_rebuilt_promise_before_another_jobs_rip_check() {
     let h = harness(&["movie-direct", "movie-direct-remux-hang"], settings());
     // A's remux hangs without a progress line and must outlast the restart and B's check.
-    hang_without_the_stall_rule(&h);
+    common::hold_without_watchdogs(&h);
     let (staging, movies) = (root(h.staging()), root(h.library()));
     h.shares().same_volume(&staging, &movies);
     h.shares().set_free(&staging, 8619);
@@ -1119,6 +1111,20 @@ fn a_restart_with_a_complete_staged_folder_skips_steps_10_and_10a() {
         let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
         assert!(log.contains("t00-00800: steps 10 and 10a skipped: the staged tuning folder is complete"), "{log}");
         assert_eq!(got, expected, "{scenarios:?}");
+        // A reading that lost a stream says nothing of how long one takes. The second engine runs none of it again.
+        let reading = if scenarios.len() == 2 { "reading t00-00800 4: measured" } else { "reading t00-00800 4: done" };
+        let first = [
+            "rip t00-00800 4096: t00-00800/rip.txt",
+            "rip t00-00800 4096: measured",
+            "subtitles t00-00800 4096: t00-00800/evidence-mkvmerge.txt",
+            "subtitles t00-00800 4096: measured",
+            "reading t00-00800 4: lazymkv-ocr s0",
+            reading,
+            "levels t00-00800 4096: t00-00800/pass.txt",
+            "levels t00-00800 4096: measured",
+        ];
+        let ends = &common::TITLE_MEASURED;
+        assert_eq!(common::news_of(&h, &id), [&first[..], ends, ends].concat(), "{scenarios:?}");
     }
 }
 
@@ -1508,7 +1514,7 @@ fn a_restart_while_tmdb_is_asked_loses_the_request_and_the_job_stays_held() {
 fn a_restart_in_the_second_titles_remux_files_both_editions() {
     let h = harness(&["movie-direct", "movie-direct-rivals"], settings());
     // The second remux hangs without a progress line and must last until the restart.
-    hang_without_the_stall_rule(&h);
+    common::hold_without_watchdogs(&h);
     let id = common::held(&h, DISC);
     common::rivals_mkvmerge(&h, Some("t01-00801"));
     let mut c = Client::open(&h);

@@ -263,7 +263,7 @@ Then:
 
 | Command | What it does |
 |---|---|
-| `lazymkvctl status` | Every job, the settings and the self-test, at this moment |
+| `lazymkvctl status` | Every job with its expected times, the settings and the self-test, at this moment |
 | `lazymkvctl watch` | The same, live |
 | `lazymkvctl review JOB` | Show a held or filed job's sheet and answer its questions, a TV job's show, season and episodes included |
 | `lazymkvctl approve JOB` | Accept a held job as it stands |

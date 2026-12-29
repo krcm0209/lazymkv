@@ -1863,3 +1863,111 @@ fn a_film_found_without_the_marks_does_not_give_the_discs_kind() {
     assert_eq!(kind_by("Example Film"), KindMatch::Fits(TmdbKind::Movie));
     assert_eq!(kind_by("Example Film (Remastered)"), KindMatch::No);
 }
+
+// ---- a film on disc 2 or higher (the owner, 2026-12-29) ----
+
+/// The identity of a disc named `raw` whose search answer is `results` and whose one feature runs as long as the film
+/// `FILM_A`.
+fn fitting_film(raw: &str, results: &[(&str, i64, &str, &str, &str)], settings: &Settings) -> Identity {
+    let name = disc_name(Some(raw), None).expect("a name");
+    let results = search(results);
+    let record = movie_record(1001, "Example Film", "1986-05-09", Some(100));
+    let inputs = LookupInputs { name: Some(&name), search: Some(&results), record: Some(&record), ..LookupInputs::default() };
+    identify(&inputs, Kind::Movie, &features(&[6000]), settings)
+}
+
+#[test]
+fn a_film_found_by_its_name_on_disc_2_or_higher_is_held_though_its_length_fits() {
+    // A bonus disc can hold an extra as long as the film.
+    for raw in ["Example Film (Disc 2)", "EXAMPLE FILM - DISC TWO", "Example Film Disc III", "EXAMPLE_FILM_D2"] {
+        let identity = fitting_film(raw, &[FILM_A], &Settings::default());
+        assert_eq!(
+            (identity.step, identity.confidence, identity.review),
+            (IdentityStep::TmdbSeveral, 0.50, Some(ReviewReason::IdentityAmbiguous)),
+            "{raw}"
+        );
+        // The sheet still names the film, and the running time was compared.
+        assert_eq!((identity.tmdb, identity.runtime_check), (Some(movie(1001)), Some(true)), "{raw}");
+        assert_eq!(identity.plausible, [movie(1001)], "{raw}");
+    }
+    let identity = fitting_film("EXAMPLE_FILM_D2", &[FILM_A], &Settings::default());
+    assert_eq!(
+        identity.evidence.last().map(String::as_str),
+        Some("a film on disc 2 found only by its name: step 5, so the owner confirms it (8.1)")
+    );
+}
+
+#[test]
+fn a_film_on_disc_1_or_with_no_disc_number_still_files_by_itself() {
+    for raw in ["Example Film (Disc 1)", "EXAMPLE FILM - DISC ONE", "Example Film Disc I", "EXAMPLE_FILM_D1", "Example Film"] {
+        let identity = fitting_film(raw, &[FILM_A], &Settings::default());
+        assert_eq!((identity.step, identity.confidence, identity.review), (IdentityStep::TmdbOne, 0.90, None), "{raw}");
+    }
+}
+
+#[test]
+fn a_title_that_itself_reads_as_a_disc_number_is_not_held_for_it() {
+    // Cleaning leaves `D2:` in the name, so it is the title's and says nothing about the disc.
+    let film = ("movie", 1001, "D2: Example Film", "D2: Example Film", "1986-05-09");
+    let step = |raw: &str| fitting_film(raw, &[film], &Settings::default()).step;
+    for raw in ["D2: Example Film", "D2: Example Film (Disc 1)"] {
+        assert_eq!(step(raw), IdentityStep::TmdbOne, "{raw}");
+    }
+    for raw in ["D2: Example Film (Disc 2)", "D2: Example Film - Disc Two"] {
+        assert_eq!(step(raw), IdentityStep::TmdbSeveral, "{raw}");
+    }
+}
+
+#[test]
+fn a_film_on_disc_2_beside_a_show_of_its_name_is_held_too() {
+    // Ruling A2 gives step 4 to the one film among shows; the disc number holds that film as well.
+    let step = |raw: &str| fitting_film(raw, &[FILM_A, SHOW_A], &Settings::default()).step;
+    assert_eq!(step("Example Film Disc 1"), IdentityStep::TmdbOne);
+    assert_eq!(step("Example Film Disc 2"), IdentityStep::TmdbSeveral);
+}
+
+#[test]
+fn a_film_on_disc_2_that_thediscdb_or_the_owner_names_is_not_held() {
+    let name = disc_name(Some("John Wick (Disc 2)"), None).expect("a name");
+    let john_wick = by_fingerprint(JOHN_WICK_UHD_BY_FINGERPRINT);
+    let known = LookupInputs { name: Some(&name), discdb_by_fingerprint: Some(&john_wick), ..LookupInputs::default() };
+    let reviewed = LookupInputs { name: Some(&name), reviewed: Some(movie(245891)), ..LookupInputs::default() };
+    for (inputs, step) in [(&known, IdentityStep::DiscdbOne), (&reviewed, IdentityStep::Reviewed)] {
+        let identity = identify(inputs, Kind::Movie, &features(&[JOHN_WICK_MAIN_S]), &Settings::default());
+        assert_eq!((identity.step, identity.review), (step, None));
+    }
+}
+
+#[test]
+fn a_show_on_disc_2_keeps_its_step() {
+    // A show found by its name is never filed without the owner's episode numbers (8.5), so nothing more holds it.
+    let name = disc_name(Some("Example Film Season 1 (Disc 2)"), None).expect("a name");
+    let results = search(&[SHOW_A]);
+    let record = tv_record(1003, "Example Film", &[(1, &[(1, "One", Some(50)), (2, "Two", Some(50))])]);
+    let inputs = LookupInputs { name: Some(&name), search: Some(&results), record: Some(&record), ..LookupInputs::default() };
+    let identity = identify(&inputs, Kind::Tv, &episode_groups(&[3000, 3000]), &Settings::default());
+    assert_eq!((identity.step, identity.tmdb), (IdentityStep::TmdbOne, Some(tv(1003))));
+}
+
+#[test]
+fn a_film_on_disc_2_still_gives_the_discs_kind() {
+    let name = disc_name(Some("Example Film (Disc 2)"), None).expect("a name");
+    let results = search(&[FILM_A]);
+    let record = movie_record(1001, "Example Film", "1986-05-09", Some(100));
+    let inputs = LookupInputs { name: Some(&name), search: Some(&results), record: Some(&record), ..LookupInputs::default() };
+    assert_eq!(kind_match(&inputs, &[6000], &[], &mut Vec::new()), KindMatch::Fits(TmdbKind::Movie));
+}
+
+#[test]
+fn a_film_with_an_edition_mark_and_a_disc_number_in_brackets_is_found_and_held() {
+    // Found without its marks (finding H1), so it is held on disc 1 as well.
+    for raw in ["Example Film (Extended) (Disc 1)", "Example Film (Extended) (Disc 2)", "Example Film (Extended) - Disc One"] {
+        let identity = fitting_film(raw, &[FILM_A], &Settings::default());
+        assert_eq!((identity.step, identity.tmdb), (IdentityStep::TmdbSeveral, Some(movie(1001))), "{raw}");
+        assert_eq!(
+            identity.evidence.last().map(String::as_str),
+            Some("found only without those marks: step 5, so the owner confirms it (8.1)"),
+            "{raw}"
+        );
+    }
+}

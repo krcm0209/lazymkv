@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use common::{
     answer_number, change_answer, floor, hold_without_watchdogs, job_log, job_of, limits, lose_at_spawn, put, rips,
-    run_job, title, wait_taken, Client, ProbeHold, WAIT,
+    run_job, seen, times, title, wait_taken, with_pace, Client, ProbeHold, WAIT,
 };
 use lazymkv_core::ipc::Notification;
 use lazymkv_core::job::{Event, FailureClass, NotifyEvent, State, WaitReason};
@@ -235,6 +235,30 @@ fn two_unreadable_titles_are_both_named() {
     assert_eq!(rips(&h), [KEYS[0], KEYS[1], KEYS[2], KEYS[0], KEYS[2]]);
     let unread = "titles 0 (season 1 episode 1, 44 min) and 2 (season 1 episode 4, 44 min) could not be read";
     ended_unread(&h, &id, &format!("{unread}; 1 of 3 titles is kept; {EJECTED}"));
+}
+
+/// The expected times count the second try of a title that failed once, but not a title that was given up. Such a job
+/// is not filed, so nothing is known of the library then. The titles have 5632, 11264 and 5632 bytes, and for 4096 a
+/// rip takes 3600 s and a remux 1800.
+#[test]
+fn a_title_that_was_given_up_is_not_in_the_expected_times() {
+    let h = tv(|_| {});
+    with_pace(&h);
+    spoil(h.tools(), &[(KEYS[0], Bad::Fails), (KEYS[2], Bad::Fails)]);
+    let last_rip = || ProbeHold::on(&h, &["mkv", "disc:0", KEYS[2]]);
+    let first_try = last_rip();
+    h.insert("tok0", DISC);
+    h.deliver();
+    assert!(first_try.wait_reached(), "the last title was never ripped");
+    let id = job_of(&h, DISC);
+    let words = "Disc out at about 02:45. In the library at about 05:30, if nothing has to be asked.";
+    assert_eq!(times(&seen(&h, &id)), (Some(9900), Some(19_800), words));
+    let second_try = last_rip();
+    first_try.release();
+    assert!(second_try.wait_reached(), "the last title was never tried again");
+    assert_eq!(rips(&h), [KEYS[0], KEYS[1], KEYS[2], KEYS[0], KEYS[2]]);
+    let words = "Disc out at about 01:25. No estimate yet for the library.";
+    assert_eq!(times(&seen(&h, &id)), (Some(4950), None, words));
 }
 
 /// PU5-R4: with no title read, nothing is tried twice.

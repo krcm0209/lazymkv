@@ -18,7 +18,8 @@ use windows_sys::Win32::Security::{
     AccessCheck, CreateRestrictedToken, DuplicateTokenEx, SecurityIdentification, SetTokenInformation,
     TokenImpersonation, TokenIntegrityLevel, DACL_SECURITY_INFORMATION, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION,
     LABEL_SECURITY_INFORMATION, LUA_TOKEN, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET, PSECURITY_DESCRIPTOR, PSID,
-    SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT, TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    SECURITY_IMPERSONATION_LEVEL, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT, TOKEN_DUPLICATE, TOKEN_IMPERSONATE,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     GetVolumeInformationW, DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS, FILE_APPEND_DATA,
@@ -290,24 +291,29 @@ fn descriptor_of(path: &Path) -> io::Result<LocalMemory> {
 /// identification-level impersonation token at medium integrity: the linked token when this process's token is the
 /// elevated half of a split token, else a limited copy of this process's token.
 fn filtered_token() -> io::Result<OwnedHandle> {
+    let own = process_token()?;
+    if elevation_type(own.as_raw_handle())? == ElevationType::Full {
+        linked_token(own.as_raw_handle())
+    } else {
+        limited_token(&own, SecurityIdentification)
+    }
+}
+
+/// This process's token, open with `TOKEN_QUERY` and `TOKEN_DUPLICATE`.
+pub(super) fn process_token() -> io::Result<OwnedHandle> {
     let mut raw: HANDLE = null_mut();
     // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing; the call writes the token's handle to
     // `raw`.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut raw) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    let own = owned(raw)?;
-    if elevation_type(own.as_raw_handle())? == ElevationType::Full {
-        linked_token(own.as_raw_handle())
-    } else {
-        limited_token(&own)
-    }
+    owned(raw)
 }
 
 /// A limited copy of `token`, open with `TOKEN_DUPLICATE`: `CreateRestrictedToken(LUA_TOKEN)` (LUA: limited user
-/// account) makes the Administrators group deny-only, `DuplicateTokenEx` makes it an identification-level impersonation
-/// token, which `AccessCheck` takes, and its integrity level is set to medium.
-fn limited_token(token: &OwnedHandle) -> io::Result<OwnedHandle> {
+/// account) makes the Administrators group deny-only, `DuplicateTokenEx` makes it an impersonation token of the level
+/// `level` (identification is enough for `AccessCheck`), and its integrity level is set to medium.
+pub(super) fn limited_token(token: &OwnedHandle, level: SECURITY_IMPERSONATION_LEVEL) -> io::Result<OwnedHandle> {
     let mut raw: HANDLE = null_mut();
     // SAFETY: the token is open with TOKEN_DUPLICATE; no SID or privilege list is passed, so each count is 0 and each
     // pointer null; the call writes the new token's handle to `raw`.
@@ -328,7 +334,7 @@ fn limited_token(token: &OwnedHandle) -> io::Result<OwnedHandle> {
             restricted.as_raw_handle(),
             access,
             null(),
-            SecurityIdentification,
+            level,
             TokenImpersonation,
             &mut raw,
         )

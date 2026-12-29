@@ -47,6 +47,15 @@ pub fn next_title(record: &JobRecord) -> Option<usize> {
     left.min_by_key(|(at, title)| (title.read_failures, *at)).map(|(at, _)| at)
 }
 
+/// Whether `title` is given up for as long as the disc is in: it is not done, and no try of it can come any more. While
+/// `next_title` still has a title, that one can be read and so bring the others a second try. After a copy that failed
+/// on a read error nothing brings one. Use: the engine's expected times.
+pub fn is_given_up(record: &JobRecord, title: &TitleRecord) -> bool {
+    let another_can_come = record.copy_read_failures == 0 && next_title(record).is_some();
+    let tries = if another_can_come { 2 } else { tries(record) };
+    !is_done(title) && title.read_failures >= tries
+}
+
 /// The positions in `record.titles` of the unread titles, in the plan's order: those not done whose rip ended on read
 /// errors since the disc last went in (PU5-R7). An extra is none: it is left out (the what-to-keep design, part 9.5).
 /// Def: PU5-T2. Use: `unread_text`, PU5-T5.
@@ -332,6 +341,33 @@ mod tests {
         assert_eq!(next_title(&record), Some(0));
         record.titles[0].read_failures = 2;
         assert_eq!(next_title(&record), Some(2));
+    }
+
+    /// A title is given up only once no try of it can come any more. While another title can still be read, that would
+    /// bring a second try.
+    #[test]
+    fn a_title_is_given_up_when_no_try_can_come() {
+        let given_up = |record: &JobRecord| -> Vec<bool> {
+            record.titles.iter().map(|title| is_given_up(record, title)).collect()
+        };
+        for (failures, verified, titles_read, copy_read_failures, expected) in [
+            ([0, 0, 0], &[][..], 0, 0, [false, false, false]),
+            // The third title is still to be read.
+            ([1, 1, 0], &[], 0, 0, [false, false, false]),
+            ([1, 1, 1], &[], 0, 0, [true, true, true]),
+            ([1, 0, 1], &[1], 1, 0, [false, false, false]),
+            ([2, 0, 1], &[1], 1, 0, [true, false, false]),
+            ([2, 0, 0], &[1, 2], 2, 0, [true, false, false]),
+            // After a copy that failed on a read error there is one try, whatever else is read.
+            ([1, 0, 0], &[], 0, 1, [true, false, false]),
+        ] {
+            let record = JobRecord { titles_read, copy_read_failures, ..with(three(), &failures, verified) };
+            assert_eq!(given_up(&record), expected, "{failures:?} {verified:?}");
+        }
+        // One that was kept after its second failed check is done.
+        let mut kept = with(three(), &[1, 1, 1], &[]);
+        kept.titles[0].rip_reviews = vec![ReviewReason::VerifyFailed];
+        assert_eq!(given_up(&kept), [false, true, true]);
     }
 
     /// PU5-R4: with no other title read, nothing is tried twice.

@@ -381,6 +381,11 @@ its arrival was `handled` (L1a, S3), and `drive_incapable`, the DriveIncapable f
 has sent, left out until then. The same change adds two files to a job folder: `filing.json`, what a filing has put into
 the library by title key, and `<title key>/found-mkvmerge.json`, `mkvmerge -J` of a file that was in the library.
 
+`core::pace` (`crates/core/src/pace.rs`, since 2026-12-29) holds `pace.json` in the data folder, format `lazymkv pace
+v1`: `samples`, the times of the newest ten pieces of each kind of work, from which the expected times are made. A file
+that does not read is dropped and replaced, unlike the records above, since it is only a help. What it holds, the
+sentences and the rulings are in `docs/phase5/what-to-keep.md`, "Pull request 5".
+
 `core::ipc` (`crates/core/src/ipc.rs`) holds the IPC messages of design parts 9.1 and 9.3. Every line of the pipe is
 an envelope with the keys `v` (the protocol version, 1), `type`, `id` (`Option<u64>`, S10) and `payload`, at most
 4 MiB long. The twelve request `type` strings are `settings_set`, `secret_set`, `retry`, `cancel`, `discard`,
@@ -393,6 +398,11 @@ the events are `disc_done`, `already_ripped`, `filed`, `needs_review`, `waiting`
 after a start of the engine; its field `folders` holds their settings, such as `["movies_root", "tv_root"]`, and
 `job_id`, `fingerprint`, `title` and `drive` are null (S80, 2026-12-29). Since the same day `new_question` is an event
 too: the news on a question of a newer lazymkv, sent once, with the same four fields null.
+
+Since 2026-12-29 a job summary of `snapshot` and `job_update` can end with `expected_disc_out_unix`,
+`expected_in_library_unix` and `expected`. Each is left out when it is not known, and `history` never has them. A
+`progress` can have `part`, the kind of piece in ExtractSubtitleEvidence, and `limit_s`, the time limit of MakeMenuMap
+in seconds; both are left out elsewhere. The progress of a step that was cancelled no longer goes out.
 
 `core::robot::lines` (`crates/core/src/robot/lines.rs`) is the per-line reader of `makemkvcon` output (`LineReader`),
 which tells a driver at once what a line means (progress, the index guard's verdict, a licence message, a rejected

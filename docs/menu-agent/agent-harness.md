@@ -483,8 +483,8 @@ A refusal is one line on standard error, after `lazymkvctl: `:
 An argument after `menu-remove` is an error of the command line, exit 2.
 
 **When every job says `(a session's folder could not be removed)`.** A disc's program made something in its session's
-folder that cannot be deleted, or the list `uncleaned.txt` is damaged. lazymkv then plays no session for that user, so
-that no later disc meets what was left; every job goes on without a map. Run `lazymkvctl menu-remove`.
+folder that lazymkv cannot delete, or the list `uncleaned.txt` is damaged. lazymkv then plays no session for that user,
+so that no later disc meets what was left; every job goes on without a map. Run `lazymkvctl menu-remove`.
 
 **When `menu-remove` says that a folder must be deleted as an administrator:**
 
@@ -500,9 +500,12 @@ that no later disc meets what was left; every job goes on without a map. Run `la
   It must be a Command Prompt. In PowerShell `rmdir` is another command, with other arguments.
 - **Links.** A disc's program may have left links in the folder. This command was tried on a folder that holds
   junctions to a folder outside it: it removed the links and left every file outside as it was.
-- **A folder that resists deletion.** A disc's program can set a folder's access list so that lazymkv cannot delete the
-  folder. Two such folders were tried on 2026-12-28, one that denies you access and one that takes the owner's rights
-  away too: this command took each of them away at the first try.
+- **A folder that resists deletion.** A disc's program can give a folder an access list that keeps you out. lazymkv
+  deletes such a folder by itself before the next session, since the folder is yours and an owner may change its list.
+  One kind is left over: a folder that takes the owner's rights away too and holds anything. lazymkv cannot see what is
+  in it, so it plays no session until the folder is gone. `menu-remove` does not open folders up, so it can stop at
+  either kind. Both kinds were tried on 2026-12-28, and the `rmdir` command above took each of them away at the first
+  try.
 - **When it is refused** all the same, leave the folder where it is, turn the mode off (point 5) and open an issue on
   the project's page. lazymkv uses the folder for agent mode only.
 - **Once the folder is gone**, run `lazymkvctl menu-remove` again, in an ordinary prompt. It takes away what is left.
