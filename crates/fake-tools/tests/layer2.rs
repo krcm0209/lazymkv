@@ -30,6 +30,7 @@ use lazymkv_core::testsupport::{Scratch, ScratchExt};
 use lazymkv_core::toolver::{standing, Standing, FFMPEG_MIN};
 use lazymkv_core::tracks::layout::{Layout, OutputTrack};
 use lazymkv_core::verify::VerifyReport;
+use lazymkv_dev::cmd::copy_proof::NULL_DEVICE;
 use lazymkv_platform::fakes::FakeHost;
 use lazymkv_platform::StdProcessGuard;
 use lazymkv_tools::{
@@ -638,16 +639,20 @@ impl Copying {
         self.env.run(|ctx| header(ctx, &self.ffprobe, file, &self.path("header.json"))).unwrap().unwrap()
     }
 
-    /// The arguments that the engine will copy `raw` with, into `film.mkv.partial`. Every track of the rip matched the
-    /// scan.
+    /// The arguments that the engine will copy `raw` with, into `film.mkv.partial`.
     fn args(&self, raw: &Path, layout: &Layout) -> Vec<String> {
+        self.args_into(&self.path("film.mkv.partial"), raw, layout)
+    }
+
+    /// The same into another file. Every track of the rip matched the scan.
+    fn args_into(&self, to: &Path, raw: &Path, layout: &Layout) -> Vec<String> {
         let header = self.header(raw);
         let pairs = header.tracks.iter().map(|track| (u32::try_from(track.id).unwrap(), Some(track.id))).collect();
         let staged = VerifyReport { duration_ok: true, expected_seconds: 0.0, file_seconds: 0.0, chapters_ok: true,
             scan_chapters: 0, file_chapters: 0, tracks_ok: true, pairs, extra_tracks: Vec::new(),
             unknown_removed: Vec::new(), mismatches: Vec::new(), unchecked: Vec::new(), read_errors: Vec::new(),
             ok: true };
-        final_args(&self.path("film.mkv.partial"), layout, &staged, &header, raw).unwrap()
+        final_args(to, layout, &staged, &header, raw).unwrap()
     }
 
     /// The copy of `raw` with `args`, and what it told of its progress.
@@ -798,6 +803,38 @@ fn real_ffmpeg_replaces_a_half_written_file() {
     let bytes = std::fs::metadata(&partial).unwrap().len();
     assert!(bytes < half.len() as u64, "nothing of the old file is left behind the new one: {bytes} bytes");
     assert!(told.last().is_some_and(|last| (0.5..=1.0).contains(last)), "{told:?}");
+}
+
+/// `lazymkv-dev copy-proof --reads`: the copy into the null device reads, counts and refuses what the copy into a file
+/// does. A run that looked at less would call a rip good that cannot be filed.
+#[test]
+fn real_ffmpeg_copies_into_the_null_device_as_into_a_file() {
+    let Some(copying) = Copying::new("layer2-null") else { return };
+    let layout = swapped();
+    let raw = copying.rip(&[]);
+    let mut counts = Vec::new();
+    for to in [&copying.path("film.mkv.partial"), Path::new(NULL_DEVICE)] {
+        let (copied, told) = copying.copy(&raw, &copying.args_into(to, &raw, &layout));
+        assert_eq!(copied, Ok(()), "{}", to.display());
+        assert_eq!(copying.counted(&raw, &pairs(&layout)), NONE, "{}", to.display());
+        // Without the size, which tells that the copy moves on, a long one would be killed.
+        assert!(told.last().is_some_and(|last| (0.5..=1.0).contains(last)), "{}: {told:?}", to.display());
+        counts.push(copy_counts(&read(&copying.path("copy.txt.stderr"))));
+    }
+    assert_eq!(counts[0], counts[1]);
+    // The 41st packet of the first sound track gets a time 1 ms before that of the 40th. FFmpeg's writer would not
+    // take a decoding time that steps back, so all of these lie earlier.
+    let back = ["-bsf:a:0", r"setts=pts=if(eq(N\,40)\,PREV_OUTPTS-0.001/TB\,PTS):dts=PTS-0.5/TB",
+        "-avoid_negative_ts", "disabled"];
+    let raw = copying.film(3, 25, &back.map(String::from));
+    let packets = copying.listed(&raw, Piece::Whole, 3);
+    let times: Vec<i64> = packets.iter().filter(|p| p.track == 1).map(|p| p.time.unwrap()).collect();
+    let steps: Vec<i64> = times.windows(2).map(|two| two[1] - two[0]).filter(|step| *step <= 0).collect();
+    assert_eq!(steps, [-1], "one packet steps back");
+    for to in [&copying.path("film.mkv.partial"), Path::new(NULL_DEVICE)] {
+        let (copied, _) = copying.copy(&raw, &copying.args_into(to, &raw, &layout));
+        assert!(copied.as_ref().is_err_and(|why| says_a_time_changed(why)), "{}: {copied:?}", to.display());
+    }
 }
 
 /// Step 10's file: a packed PGS track as in a rip, and one with each picture spread over several blocks, which
