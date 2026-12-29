@@ -554,6 +554,8 @@ pub struct Harness {
     share_limit: Mutex<Option<Duration>>,
     /// The `EngineConfig.cleanup_minutes` the next `start` passes; None until `schedule_cleanup` (design part 5.9).
     cleanup_minutes: Mutex<Option<u32>>,
+    /// The `EngineConfig.folders_at_start` the next `start` passes; false until `check_folders_at_start`.
+    folders_at_start: AtomicBool,
     /// The `TestHooks::cleanup_period` the next `start` passes (design part 5.9).
     cleanup_period: Mutex<Option<Duration>>,
     /// The running engine's cleanup ends, one `()` per pass (`TestHooks::cleanup_done`).
@@ -777,6 +779,7 @@ impl Harness {
             menu: None,
             menu_launch: None,
             menu_runtime: None,
+            folders_at_start: self.folders_at_start.load(Ordering::SeqCst),
         };
         let hook = Arc::clone(&self.hook);
         let stop_after: StopAfter = Arc::new(move |transition: &Transition| {
@@ -1556,6 +1559,12 @@ impl Harness {
         *lock(&self.cleanup_period) = Some(period);
     }
 
+    /// From the next `start`, `folders_at_start: true` (EP-R24): each engine looks at its folders after its start, as a
+    /// native one does. Def: the desktop app's engine part, task 13. Use: the same.
+    pub fn check_folders_at_start(&self) {
+        self.folders_at_start.store(true, Ordering::SeqCst);
+    }
+
     /// The running engine's busy flag (Ruling R24.c1; a running cleanup pass, dataset copy or recordings refresh
     /// counts, design parts 5.9 and 7.5); false when no engine runs. Def: T4-11. Use: T4-11.
     pub fn busy(&self) -> bool {
@@ -1691,13 +1700,14 @@ impl Harness {
     /// \\.\pipe\>, pipe, drives: the harness's SharedDrives, ejector: its RecordingEjector with removals, processes:
     /// its TestGuard, secrets: its MemorySecrets, http: its recorded transport, console: its console buffer,
     /// console_stop: a closure that keeps the handler, token: None, program_data_var: None, .. }`; `notify`: a
-    /// `MemorySink` over the harness's list, so `notifications()` reads it; `cleanup_minutes`: None. The real WinHost,
-    /// WinKeepAwake and share connector run, and Windows' Task Scheduler is asked, so `host()`, `awake()`, `shares()`
-    /// and `autostart()` are not this engine's. It returns once a client through `pipe_client()` has read its snapshot
-    /// line (60 s cap, 240 s under continuous integration, CI), and panics with `run_with`'s standard error when
-    /// `run_with` returned first. `restart`, `run_until` and `run_until_event` are not for it. Native harnesses of one
-    /// test process run one at a time (`NativeSlot`): the real WinHost shows S55 every running `makemkvcon64`, another
-    /// native harness's stand-in included, so it first waits until no other is alive.
+    /// `MemorySink` over the harness's list, so `notifications()` reads it; `cleanup_minutes`: None. It looks at its
+    /// folders after the start, as the binary does. The real WinHost, WinKeepAwake and share connector run, and
+    /// Windows' Task Scheduler is asked, so `host()`, `awake()`, `shares()` and `autostart()` are not this engine's. It
+    /// returns once a client through `pipe_client()` has read its snapshot line (60 s cap, 240 s under continuous
+    /// integration, CI), and panics with `run_with`'s standard error when `run_with` returned first. `restart`,
+    /// `run_until` and `run_until_event` are not for it. Native harnesses of one test process run one at a time
+    /// (`NativeSlot`): the real WinHost shows S55 every running `makemkvcon64`, another native harness's stand-in
+    /// included, so it first waits until no other is alive.
     /// Def: T3-23; T4-17. Use: T3-23, T4-17.
     pub fn new_native(fake_tool: &Path, scenarios: &[&str], settings: Value, pipe: &str) -> Harness {
         Harness::native_with(fake_tool, scenarios, settings, pipe, |_, _| {})
@@ -2075,6 +2085,7 @@ impl Folders {
             limits: Mutex::new(patient_limits()),
             share_limit: Mutex::default(),
             cleanup_minutes: Mutex::default(),
+            folders_at_start: AtomicBool::new(false),
             cleanup_period: Mutex::default(),
             cleanup_done: Mutex::default(),
             copy_done: Mutex::default(),

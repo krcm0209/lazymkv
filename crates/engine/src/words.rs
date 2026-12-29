@@ -3,7 +3,8 @@
 use std::path::Path;
 
 use lazymkv_clients::{reason_text, PendingReason};
-use lazymkv_core::ipc::CANCELLED;
+use lazymkv_core::check_text::check_text;
+use lazymkv_core::ipc::{SelfTestCheck, CANCELLED};
 use lazymkv_core::job::{waiting_return, FailureClass, NotifyEvent, State, WaitReason};
 use lazymkv_core::lookup::name::disc_name;
 use lazymkv_core::plan::season::episodes_text;
@@ -30,6 +31,9 @@ pub(crate) struct About<'a> {
     pub disc_out: bool,
     /// The job's kind, when no library folder for that kind is set in the job's settings; else None.
     pub no_folder: Option<Kind>,
+    /// For `folders_closed`: the self-test's rows of the folders that did not open, in the order of the message. Def:
+    /// the desktop app's engine part, task 13. Use: the same.
+    pub folders: &'a [SelfTestCheck],
 }
 
 /// The title of the plan's identity; None with no plan, with no title, and while the identity is in doubt
@@ -46,7 +50,8 @@ pub(crate) fn sure_title(record: &JobRecord) -> Option<&str> {
 pub(crate) const TEST: &str = "This is a test message from lazymkv. If you can read it, messages reach you here.";
 
 /// The message of `event` (spec 12's `message`): the first words, a colon, then what happened and what to do. The
-/// record's message, the technical sentence, follows `Details:` where it helps. A test message is `TEST` alone.
+/// record's message, the technical sentence, follows `Details:` where it helps. A test message is `TEST` alone, and one
+/// about closed folders is `closed_text` alone, since neither is about a disc.
 pub(crate) fn message(event: &NotifyEvent, about: &About<'_>) -> String {
     let record = about.record;
     // Every event that names the job's number has a job.
@@ -73,9 +78,41 @@ pub(crate) fn message(event: &NotifyEvent, about: &About<'_>) -> String {
         NotifyEvent::EjectFailed => {
             "I am done with the disc, but the drive did not let it go. Take it out by hand.".to_string()
         }
+        NotifyEvent::FoldersClosed { .. } => return closed_text(about.folders),
         NotifyEvent::Test => return TEST.to_string(),
     };
     format!("{}: {said}", first_words(Some(event), about))
+}
+
+/// The message of `folders_closed`: which of the three folders lazymkv can't open, then what the self-test says of each
+/// of `rows`, the same text only once. Def: the desktop app's engine part, task 13. Use: the same.
+fn closed_text(rows: &[SelfTestCheck]) -> String {
+    let names: Vec<&str> = rows.iter().map(|row| folder_name(&row.name)).collect();
+    let mut text = match names.split_last() {
+        Some((last, first)) if !first.is_empty() => {
+            format!("lazymkv can't open the folders for {} and {last}.", first.join(", "))
+        }
+        _ => format!("lazymkv can't open the folder for {}.", names.concat()),
+    };
+    let mut said: Vec<String> = Vec::new();
+    for reason in rows.iter().map(check_text) {
+        if !said.contains(&reason) {
+            text.push(' ');
+            text.push_str(&reason);
+            said.push(reason);
+        }
+    }
+    text
+}
+
+/// What a message calls the folder of the setting `row`.
+fn folder_name(row: &str) -> &str {
+    match row {
+        "movies_root" => "movies",
+        "tv_root" => "TV shows",
+        "staging_root" => "work in progress",
+        other => other,
+    }
 }
 
 /// The message of the `waiting` notification with the reason `answers`, for the new disc in `drive`, which has no job
@@ -321,8 +358,9 @@ mod tests {
     use std::path::Path;
 
     use lazymkv_clients::{reason_text, PendingReason};
+    use lazymkv_core::check_text::CheckCode;
     use lazymkv_core::disc::disc;
-    use lazymkv_core::ipc::CANCELLED;
+    use lazymkv_core::ipc::{SelfTestCheck, CANCELLED};
     use lazymkv_core::job::{FailureClass, Held, NotifyEvent, State, WaitReason};
     use lazymkv_core::lookup::LookupInputs;
     use lazymkv_core::plan::movie::LibraryFacts;
@@ -337,6 +375,7 @@ mod tests {
 
     use super::{answers_wait, arrival_message, message, About};
     use crate::arrival::{ArrivalFailure, ArrivalFailureKind};
+    use crate::selftest::check;
 
     /// A job `abc-1` of the film "Casablanca", surely identified, made from movie-direct's plan, with no message.
     fn film_job() -> JobRecord {
@@ -982,6 +1021,51 @@ mod tests {
         assert_eq!(
             message(&NotifyEvent::Test, &About::default()),
             "This is a test message from lazymkv. If you can read it, messages reach you here."
+        );
+    }
+
+    /// The message about the folders of `rows`, which has no first words.
+    fn closed(rows: &[SelfTestCheck]) -> String {
+        let folders = rows.iter().map(|row| row.name.clone()).collect();
+        message(&NotifyEvent::FoldersClosed { folders }, &About { folders: rows, ..About::default() })
+    }
+
+    const FOLDERS: [&str; 3] = ["movies_root", "tv_root", "staging_root"];
+
+    #[test]
+    fn a_message_about_closed_folders_names_each_folder() {
+        let asks = "This folder asks for a name and a password.";
+        for (rows, said) in [
+            (&[0][..], "lazymkv can't open the folder for movies."),
+            (&[1], "lazymkv can't open the folder for TV shows."),
+            (&[2], "lazymkv can't open the folder for work in progress."),
+            (&[0, 1], "lazymkv can't open the folders for movies and TV shows."),
+            (&[0, 2], "lazymkv can't open the folders for movies and work in progress."),
+            (&[1, 2], "lazymkv can't open the folders for TV shows and work in progress."),
+            (&[0, 1, 2], "lazymkv can't open the folders for movies, TV shows and work in progress."),
+        ] {
+            let row = |at: &usize| check(FOLDERS[*at], CheckCode::AsksLogin, "the engine's own text".to_string());
+            let rows: Vec<SelfTestCheck> = rows.iter().map(row).collect();
+            assert_eq!(closed(&rows), format!("{said} {asks}"));
+        }
+    }
+
+    /// Each reason comes once, in the order of the folders, also when two folders with one reason stand apart.
+    #[test]
+    fn a_message_about_folders_on_two_computers_names_both() {
+        let row = |at: usize, host: &str| SelfTestCheck {
+            host: Some(host.to_string()),
+            ..check(FOLDERS[at], CheckCode::NoAnswer, "the engine's own text".to_string())
+        };
+        let computers = "The computer homeserver does not answer. Is it switched on? \
+                         The computer attic does not answer. Is it switched on?";
+        assert_eq!(
+            closed(&[row(0, "homeserver"), row(1, "attic")]),
+            format!("lazymkv can't open the folders for movies and TV shows. {computers}")
+        );
+        assert_eq!(
+            closed(&[row(0, "homeserver"), row(1, "attic"), row(2, "homeserver")]),
+            format!("lazymkv can't open the folders for movies, TV shows and work in progress. {computers}")
         );
     }
 

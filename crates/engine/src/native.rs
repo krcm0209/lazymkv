@@ -283,6 +283,7 @@ fn start_engine(data: PathBuf, no_window: bool, options: NativeOptions) -> Resul
         menu: beside(|paths| &paths.menu),
         menu_launch: beside(|paths| &paths.menu_launch),
         menu_runtime: beside(|paths| &paths.menu_runtime),
+        folders_at_start: true,
     };
     let engine = start(config, services).map_err(|error| could_not_start(&error))?;
     if let Some(line) = no_app {

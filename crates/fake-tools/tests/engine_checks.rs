@@ -11,10 +11,10 @@ use std::time::Duration;
 use common::{Client, WAIT};
 use lazymkv_clients::authentication_url;
 use lazymkv_core::check_text::CHECK_ROWS;
-use lazymkv_core::ipc::Reply;
+use lazymkv_core::ipc::{Notification, Reply};
 use lazymkv_core::job::Tool;
 use lazymkv_engine::testkit::{ci_factor, Harness};
-use lazymkv_platform::{NoReach, SecretStore};
+use lazymkv_platform::{NoReach, Reach, SecretStore};
 use lazymkv_tools::exe_name;
 use serde_json::{json, Value};
 
@@ -567,4 +567,190 @@ fn a_secret_that_the_helper_stored_is_listed() {
     assert_eq!(refused, "webhook_url is stored, but the value must be an http or https URL with a host");
     h.secrets().set("webhook_url", "http://homeserver:8123/x").unwrap();
     assert_eq!(c.ok("secret_stored", json!({"name": "webhook_url"})), Value::Null);
+}
+
+// ---- The three folders after each start (EP-R24; the desktop app's engine part, task 13) ----
+
+/// The rows of the three folders, in the order in which a message names them.
+const FOLDERS: [&str; 3] = ["movies_root", "tv_root", "staging_root"];
+
+/// A harness with the three folders set. `arrange` makes them what they are, then the engine starts again and looks at
+/// them.
+fn looked_at(arrange: impl FnOnce(&Harness)) -> Harness {
+    let h = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &[DISC], settings());
+    arrange(&h);
+    h.check_folders_at_start();
+    h.restart();
+    h
+}
+
+/// Movies and TV shows, as the settings name them.
+fn libraries(h: &Harness) -> [String; 2] {
+    [h.library().display().to_string(), h.shows().display().to_string()]
+}
+
+/// The self-test once every look that was due has ended: checks run one at a time, so this one, which is of no folder,
+/// comes after them.
+fn after_the_look(c: &mut Client) -> Value {
+    checked(c, &["start_at_sign_in"])
+}
+
+/// The words of the three folders' rows.
+fn folder_words(selftest: &Value) -> [&str; 3] {
+    FOLDERS.map(|name| word(selftest, name))
+}
+
+/// How often the engine asked for each of the three folders.
+fn asked(h: &Harness) -> [usize; 3] {
+    let [movies, shows] = libraries(h);
+    [movies, shows, h.staging().display().to_string()].map(|root| h.shares().reaches(&root))
+}
+
+/// Every message the harness's engines sent. The engine is stopped for it, since a stop waits for the notifier.
+fn all_sent(h: &Harness, c: &mut Client) -> Vec<Notification> {
+    c.ok("shutdown", json!({"force": false}));
+    assert!(h.wait_for_exit(WAIT * ci_factor()), "the engine did not stop");
+    h.notifications()
+}
+
+#[test]
+fn folders_that_open_say_nothing() {
+    let h = looked_at(|_| ());
+    let (mut c, _) = opened(&h);
+    after_the_look(&mut c);
+    let (_, selftest) = opened(&h);
+    assert_eq!(folder_words(&selftest), ["ok"; 3], "nobody asked for a self-test");
+    for name in ["tuning_root", "tmdb_token", "ffmpeg"] {
+        assert_eq!(word(&selftest, name), "not_checked", "{name}");
+    }
+    assert_eq!(selftest["finished_unix"], Value::Null, "it is no whole self-test");
+    assert_eq!(h.timers().pending(), [0; 0]);
+    assert_eq!(all_sent(&h, &mut c), []);
+}
+
+#[test]
+fn a_folder_that_stays_closed_gives_one_message() {
+    let h = looked_at(|h| libraries(h).iter().for_each(|root| h.shares().refuse(root, NoReach::AsksLogin)));
+    set_clock(&h, 1_792_900_000);
+    let (mut c, _) = opened(&h);
+    assert_eq!(folder_words(&after_the_look(&mut c)), ["asks_login", "asks_login", "ok"]);
+    assert_eq!(h.timers().pending(), [2]);
+    // A client that comes only now hears nothing of a message sent before.
+    let (mut late, _) = opened(&h);
+    h.fire_timers();
+    assert_eq!(late.next_notice(), json!({
+        "event": "folders_closed", "folders": ["movies_root", "tv_root"],
+        "job_id": null, "fingerprint": null, "title": null, "drive": null,
+        "message": "lazymkv can't open the folders for movies and TV shows. \
+                    This folder asks for a name and a password.",
+        "time": 1_792_900_000,
+    }));
+    after_the_look(&mut c);
+    assert_eq!(h.timers().pending(), [0; 0], "a third look is due");
+    assert_eq!(all_sent(&h, &mut c).len(), 1);
+}
+
+#[test]
+fn a_network_that_comes_late_gives_no_message() {
+    let h = looked_at(|h| libraries(h).iter().for_each(|root| h.shares().refuse(root, NoReach::NoAnswer)));
+    let (mut c, _) = opened(&h);
+    assert_eq!(folder_words(&after_the_look(&mut c)), ["no_answer", "no_answer", "ok"]);
+    libraries(&h).iter().for_each(|root| h.shares().set_reach(root, Reach::Reachable));
+    h.fire_timers();
+    let selftest = after_the_look(&mut c);
+    assert_eq!((folder_words(&selftest), &selftest["finished_unix"]), (["ok"; 3], &Value::Null));
+    assert_eq!(h.timers().pending(), [0; 0]);
+    assert_eq!(all_sent(&h, &mut c), []);
+}
+
+/// The look takes no disc-phase token.
+#[test]
+fn a_disc_put_in_right_after_the_start_does_not_wait() {
+    let mut gate = None;
+    let h = looked_at(|h| gate = Some(h.shares().stall(&h.library().display().to_string())));
+    let gate = gate.unwrap();
+    assert!(gate.wait_for_caller(WAIT * ci_factor()), "the engine did not look at the folder");
+    let (mut c, _) = opened(&h);
+    h.insert("tok0", DISC);
+    h.deliver();
+    c.until_state(None, "Scanned");
+    assert_eq!(folder_words(&opened(&h).1), ["not_checked"; 3], "the look had ended before the scan");
+    gate.release();
+    assert_eq!(folder_words(&after_the_look(&mut c)), ["ok"; 3]);
+}
+
+#[test]
+fn an_engine_that_was_never_set_up_checks_nothing() {
+    let unset = json!({"staging_root": null, "movies_root": null, "tv_root": null});
+    let h = Harness::new_scripted(vec![], unset);
+    h.check_folders_at_start();
+    h.restart();
+    let (mut c, _) = opened(&h);
+    let selftest = after_the_look(&mut c);
+    for name in FOLDERS.into_iter().chain(["tuning_root", "tmdb_token"]) {
+        assert_eq!(word(&selftest, name), "not_checked", "{name}");
+    }
+    assert_eq!(h.timers().pending(), [0; 0]);
+    assert_eq!(all_sent(&h, &mut c), []);
+}
+
+/// The second look asks only for the folders that were closed at the first, and the message names only those that are
+/// closed still.
+#[test]
+fn the_second_look_asks_only_for_the_closed_folders() {
+    let h = looked_at(|h| libraries(h).iter().for_each(|root| h.shares().refuse(root, NoReach::NoAnswer)));
+    let (mut c, _) = opened(&h);
+    after_the_look(&mut c);
+    let first = asked(&h);
+    h.shares().set_reach(&libraries(&h)[1], Reach::Reachable);
+    // The work folder closes only now, after the look at it.
+    h.shares().refuse(&h.staging().display().to_string(), NoReach::NoAnswer);
+    h.fire_timers();
+    let notice = c.next_notice();
+    assert_eq!(notice["folders"], json!(["movies_root"]));
+    let text = "lazymkv can't open the folder for movies. This drive is not there. Is it plugged in?";
+    assert_eq!(notice["message"], json!(text));
+    assert_eq!(folder_words(&after_the_look(&mut c)), ["no_answer", "ok", "ok"]);
+    let second = asked(&h);
+    assert!(second[0] > first[0] && second[1] > first[1], "{first:?} {second:?}");
+    assert_eq!(second[2], first[2], "the work folder was open at the first look");
+}
+
+/// The second look goes by the settings of its own time.
+#[test]
+fn a_folder_that_was_changed_between_the_looks_is_judged_anew() {
+    for (movies, words) in [
+        (Some("other movies"), ["ok", "asks_login", "ok"]),
+        // Without a folder left to look at, nothing is looked at, not everything.
+        (None, ["asks_login", "asks_login", "ok"]),
+    ] {
+        let h = looked_at(|h| libraries(h).iter().for_each(|root| h.shares().refuse(root, NoReach::AsksLogin)));
+        let (mut c, _) = opened(&h);
+        after_the_look(&mut c);
+        let movies = movies.map(|name| {
+            let folder = beside(&h, name);
+            fs::create_dir(&folder).unwrap();
+            folder.display().to_string()
+        });
+        c.ok("settings_set", json!({"movies_root": movies, "tv_root": null}));
+        h.fire_timers();
+        let selftest = after_the_look(&mut c);
+        assert_eq!((folder_words(&selftest), word(&selftest, "tmdb_token")), (words, "not_checked"), "{movies:?}");
+        assert_eq!(h.timers().pending(), [0; 0]);
+        assert_eq!(all_sent(&h, &mut c), [], "{movies:?}");
+    }
+}
+
+#[test]
+fn a_client_that_connects_during_the_look_sees_the_rows_come() {
+    let mut gate = None;
+    let h = looked_at(|h| gate = Some(h.shares().stall(&h.library().display().to_string())));
+    let gate = gate.unwrap();
+    assert!(gate.wait_for_caller(WAIT * ci_factor()), "the engine did not look at the folder");
+    let (mut c, first) = opened(&h);
+    assert_eq!(folder_words(&first), ["not_checked"; 3]);
+    gate.release();
+    let push = c.push();
+    assert_eq!((push.kind.as_str(), folder_words(&push.payload)), ("selftest_result", ["ok"; 3]));
+    c.until_overview(|overview| overview["selftest"] == push.payload);
 }

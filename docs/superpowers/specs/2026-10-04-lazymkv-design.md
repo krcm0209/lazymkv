@@ -695,7 +695,7 @@ Actions, reached through `lazymkvctl review`, which prints a job's review docume
 
 ## 12. Notifications
 
-Home Assistant (webhook) and the generic webhook receive the same JSON. Fields: `event`, `job_id`, `fingerprint`, `title` (when known), `drive`, `reason` (for `waiting`), `reasons` (for `needs_review`) or `class` (for `failed`), `message`, `time`. `job_id` is null for a disc that never became a job.
+Home Assistant (webhook) and the generic webhook receive the same JSON. Fields: `event`, `job_id`, `fingerprint`, `title` (when known), `drive`, `reason` (for `waiting`), `reasons` (for `needs_review`), `class` (for `failed`) or `folders` (for `folders_closed`), `message`, `time`. `job_id` is null for a disc that never became a job, and for an event of no disc.
 
 | Event | When |
 |---|---|
@@ -707,6 +707,7 @@ Home Assistant (webhook) and the generic webhook receive the same JSON. Fields: 
 | `resumed` | a waiting job continued |
 | `failed` | a job failed, with its class, or a disc could not become a job; a `MediaReadError`'s message says to try the other drive. When titles could not be read it comes after the eject, in place of `disc_done`, and names them and what is kept (6.2 step 8) |
 | `eject_failed` | the disc should be removed by hand |
+| `folders_closed` | after a start of the engine, folders for movies, TV shows or work in progress did not open or could not be written to, and still did not two minutes later: one message for all of them, whose settings are in the field `folders`; `job_id`, `fingerprint`, `title` and `drive` are null |
 | `test` | `lazymkvctl test-message` asked for a test message; no job sends it, and `job_id`, `fingerprint`, `title` and `drive` are null |
 
 Windows messages are the third channel. The engine shows none: it sends each notification to every connected client as `notice`, and the desktop app is to show it. Each channel has a switch in the setting `messages`; a webhook that is off is not called and keeps its address.
@@ -715,7 +716,7 @@ Delivery: a 10-second timeout, three attempts with backoff. The attempts are kep
 
 `lazymkvctl test-message` sends `test_message`, which has no payload. The engine delivers one `test` message as it delivers every other, on a thread of its own, and answers `{"channels": [..]}`: each channel's `name` (`ha_webhook_url`, `webhook_url`) and `result` (`delivered`, `not_set`, `off` for one that `messages` has switched off, or `failed` with a `reason` that holds no URL). The command exits 0 when the message arrived at one channel at least and at every one that is set and on, else 1. It goes to the webhooks only: the desktop app gets no `notice` of it.
 
-Every `message` is in plain words (PU-3, phase 4b). The texts are in `crates/engine/src/words.rs` and are not copied here. A message begins with its first words and a colon: the title; while the title is in doubt, or with no plan yet, the disc's own name; when that name is generic or missing, the drive (`The disc in drive D`, or `The disc that was in drive D` once the job is past the disc phase: in the file phase, held or filed, or waiting or failed in the file phase; `eject_failed` and `already_ripped` are about a disc that is in the drive, so they always say `The disc in drive D`). A filed job is named by its plan's title, also while the plan holds a doubt the owner approved. Then it says what happened and what to do. Where it helps, `Details:` and the technical sentence follow. The test message has no first words.
+Every `message` is in plain words (PU-3, phase 4b). The texts are in `crates/engine/src/words.rs` and are not copied here. A message begins with its first words and a colon: the title; while the title is in doubt, or with no plan yet, the disc's own name; when that name is generic or missing, the drive (`The disc in drive D`, or `The disc that was in drive D` once the job is past the disc phase: in the file phase, held or filed, or waiting or failed in the file phase; `eject_failed` and `already_ripped` are about a disc that is in the drive, so they always say `The disc in drive D`). A filed job is named by its plan's title, also while the plan holds a doubt the owner approved. Then it says what happened and what to do. Where it helps, `Details:` and the technical sentence follow. The test message and `folders_closed` have no first words.
 
 - A hold says its first two review reasons, how many more there are, and `lazymkvctl review JOB`. For `film_too_short` it gives the sheet's own line on the film's length (11). A hold with no review reason because no library folder was set for the job's kind says so, and says to set one, run `lazymkvctl rip-again JOB` and put the disc in again: a job keeps the settings it began with, so no answer in its review files it.
 - The wait for the share says that the share cannot be reached or written to. The wait with the reason `answers` says to run `lazymkvctl keep ask`, and has no details. A wait for a lookup with no working TMDb token says how to set one. A job that may go on while its disc is out says to put the disc in again.

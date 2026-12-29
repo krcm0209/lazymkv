@@ -93,8 +93,8 @@ use crate::review_store::{self, label_entries, LabelEntry, Reviewed};
 use crate::room::{deleted_early, Ask, EngineDesk, RoomDesk, RoomEnd, RoomGrant};
 use crate::score::{spawn_score, HeldJob};
 use crate::selftest::{
-    first_selftest, has_row, not_checked, rows_list_drives, CheckEnv, JudgedTools, MakeMkv, MakeMkvState, RecheckJob,
-    RoomLog,
+    first_selftest, folder_closed, has_row, not_checked, rows_list_drives, set_folders, CheckEnv, JudgedTools, MakeMkv,
+    MakeMkvState, RecheckJob, RoomLog,
 };
 use crate::space::{rebuild_promises, released_steps, volume_of, Promises, PromisedStep};
 use crate::staged;
@@ -108,7 +108,8 @@ use crate::tuning::{
 };
 use crate::words;
 use crate::{
-    EngineConfig, SHARE_CHECK_MINUTES, SPACE_CHECK_MINUTES, TOOL_CHECK_MINUTES, WAIT_CHECK_MOST_MINUTES,
+    EngineConfig, SECOND_LOOK_MINUTES, SHARE_CHECK_MINUTES, SPACE_CHECK_MINUTES, TOOL_CHECK_MINUTES,
+    WAIT_CHECK_MOST_MINUTES,
 };
 
 /// How long the drive thread waits for each drive event before it looks at its stop flag again.
@@ -419,9 +420,13 @@ pub(crate) enum Msg {
     /// A `test_message` worker ended (PU-3): the answer to the request `id` of `client`, what each channel did with the
     /// message, or why it could not be sent.
     TestMessageSent { client: u64, id: Option<u64>, answer: Result<Value, String> },
+    /// The second look at the folders that were closed at the first one after the start is due (EP-R24). Def: the
+    /// desktop app's engine part, task 13. Use: the same.
+    FoldersAgain,
 }
 
-/// How a self-test, a retry's re-check or the check of a value ended (design part 9.4, S81). Def: T26. Use: T26.
+/// How a self-test, a re-check, a look at the folders or the check of a value ended (design part 9.4, S81). Def: T26.
+/// Use: T26.
 pub(crate) enum CheckOutcome {
     /// The self-test's results, and the rows it was asked for (`CheckWork::Selftest`).
     Selftest { names: Vec<String>, selftest: SelfTest },
@@ -430,6 +435,9 @@ pub(crate) enum CheckOutcome {
     /// A waiting job's timed check, which answers no client (T35-R18), with the event its cleared condition gives, or
     /// the text of the panic that ended it. Def: T35-11. Use: T35-11.
     Timed { job: String, event: Result<Option<Event>, String> },
+    /// A look at the folders `names` after the start, which answers no client (`CheckWork::Folders`). Def: the desktop
+    /// app's engine part, task 13. Use: the same.
+    Folders { second: bool, names: Vec<String>, selftest: SelfTest },
     /// The row of a value that was tried or of a folder that was made, or the fixed text of a check that panicked. Def:
     /// the desktop app's engine part, task 12. Use: the same.
     Tried(Result<SelfTestCheck, String>),
@@ -574,6 +582,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         env,
         clients: Arc::clone(&clients),
         ctl: config.ctl.clone(),
+        folders_at_start: config.folders_at_start,
         app,
         started_unix,
     };
@@ -1581,6 +1590,9 @@ struct Parts {
     ctl: Option<PathBuf>,
     /// The desktop app and its times (`Services.app`); None starts none. Def: the desktop app's engine part, task 5.
     app: Option<(Arc<dyn AppProgram>, AppTimes)>,
+    /// Whether the engine looks at its folders after the start (`EngineConfig.folders_at_start`). Def: the desktop
+    /// app's engine part, task 13. Use: the same.
+    folders_at_start: bool,
     /// When the engine started, by the host's clock, which the overview shows (the desktop app's engine part, task 2).
     started_unix: u64,
 }
@@ -1918,6 +1930,10 @@ enum CheckWork {
     Value { name: String, value: Tried },
     /// `make_folder`: the folder of this name. Def and use: as `Value`.
     Folder(String),
+    /// A look at the three folders after the start (EP-R24), answering no client: the first at all that are set, the
+    /// `second` at those of `Owner::closed_folders` that are set still. Def: the desktop app's engine part, task 13.
+    /// Use: the same.
+    Folders { second: bool },
 }
 
 /// A forced shutdown waiting for its steps to end (design part 3.8, S83): the `shutdown` request to answer, why, and
@@ -2137,6 +2153,9 @@ struct Owner {
     keeper: AppKeeper,
     /// The thread of the last start of the desktop app. Def: the desktop app's engine part, task 5.
     app_start: Option<JoinHandle<()>>,
+    /// The rows of the folders that were closed at the first look after the start, until the second begins. Kept in
+    /// memory only: a stop between the two ends it. Def: the desktop app's engine part, task 13.
+    closed_folders: Vec<String>,
 }
 
 impl Owner {
@@ -2279,6 +2298,7 @@ impl Owner {
             overview_line: None,
             keeper: AppKeeper::new(times, Instant::now()),
             app_start: None,
+            closed_folders: Vec::new(),
         };
         owner.restart(present);
         owner
@@ -2471,9 +2491,13 @@ impl Owner {
     /// changed MakeMKV version or key state is delivered (design part 3.7). While a forced shutdown waits for its
     /// steps, only `quiet_message` runs, and the shutdown ends once no step runs (design part 3.8). What is due at a
     /// time (`next_due`) runs when that time comes with no message, and after the first message that ends past it, so a
-    /// stream of messages never holds it up (EP-R3).
+    /// stream of messages never holds it up (EP-R3). Where the configuration says so, the first look at the folders
+    /// begins before the first message (EP-R24).
     fn run(mut self, inbox: Receiver<Msg>) {
         self.makemkv_changed();
+        if self.parts.folders_at_start && !self.stopping {
+            self.queue_check(NO_CLIENT, None, CheckWork::Folders { second: false });
+        }
         self.after_message();
         while !self.stopping {
             let received = match self.next_due() {
@@ -2648,6 +2672,7 @@ impl Owner {
             Msg::RipsGone { jobs } => self.rips_gone(&jobs),
             Msg::DiscardCleaned { job } => self.cleaned.note(job),
             Msg::TestMessageSent { client, id, answer } => self.reply(client, id, answer),
+            Msg::FoldersAgain => self.queue_check(NO_CLIENT, None, CheckWork::Folders { second: true }),
         }
     }
 
@@ -2672,8 +2697,8 @@ impl Owner {
                 self.checking = false;
                 self.check_cancel = None;
                 self.release_check_token();
-                // T35-R18: a timed check answers no client.
-                if !matches!(outcome, CheckOutcome::Timed { .. }) {
+                // T35-R18, EP-R24: a timed check and a look at the folders answer no client.
+                if !matches!(outcome, CheckOutcome::Timed { .. } | CheckOutcome::Folders { .. }) {
                     self.parts.clients.send(client, reply_error(id, STOPPING, &[]));
                 }
             }
@@ -2729,6 +2754,7 @@ impl Owner {
             | Msg::Cleanup
             | Msg::TuningCopy
             | Msg::Refresh { .. }
+            | Msg::FoldersAgain
             | Msg::Stop => {}
         }
     }
@@ -4053,6 +4079,7 @@ impl Owner {
             short_film: short_film.as_deref(),
             disc_out: job.disc.is_none(),
             no_folder,
+            folders: &[],
         };
         words::message(event, &about)
     }
@@ -6204,7 +6231,7 @@ impl Owner {
     fn lists_drives(&self, work: &CheckWork) -> bool {
         let job = match work {
             CheckWork::Selftest { names } => return rows_list_drives(names),
-            CheckWork::Value { .. } | CheckWork::Folder(_) => return false,
+            CheckWork::Value { .. } | CheckWork::Folder(_) | CheckWork::Folders { .. } => return false,
             CheckWork::Recheck(job) | CheckWork::Timed(job) => job,
         };
         match self.jobs.get(job).map(|job| &job.record.state) {
@@ -6282,6 +6309,22 @@ impl Owner {
                 let own = self.own_folders();
                 Box::new(move || CheckOutcome::Tried(caught(MADE_FOLDER, || env.make_folder(&own, &path))))
             }
+            CheckWork::Folders { second } => {
+                let (settings, last) = (self.store.settings().0, self.selftest.clone());
+                let mut names = set_folders(&settings);
+                if second {
+                    let closed = std::mem::take(&mut self.closed_folders);
+                    names.retain(|name| closed.contains(name));
+                }
+                // A self-test of no named row would be one of all.
+                if names.is_empty() {
+                    return self.start_check();
+                }
+                Box::new(move || {
+                    let selftest = env.selftest(&settings, busy, &|| (), &names, &last);
+                    CheckOutcome::Folders { second, names, selftest }
+                })
+            }
         };
         self.checking = true;
         self.check_cancel = Some(cancel);
@@ -6316,18 +6359,17 @@ impl Owner {
     /// becomes the last one, is pushed to every client as `selftest_result`, then answers its request with itself, and
     /// after one with the row `makemkvcon` every AwaitingTool job whose re-check passes gets ToolFound. A re-check's
     /// event is delivered, then its `retry` gets `ok`. A timed check answers no client (`timed_checked`). A value that
-    /// was tried and a folder that was made answer their request with their row, and nobody else hears of them. The
-    /// next check starts.
+    /// was tried and a folder that was made answer their request with their row, and nobody else hears of them. A look
+    /// at the folders after the start becomes the last self-test as one that a client asked for does, and answers no
+    /// client (`folders_looked_at`). The next check starts.
     fn on_checked(&mut self, client: u64, id: Option<u64>, outcome: CheckOutcome) {
         self.checking = false;
         self.check_cancel = None;
         self.release_check_token();
         match outcome {
             CheckOutcome::Selftest { names, selftest } => {
-                self.selftest = selftest.clone();
-                self.parts.clients.broadcast(&push_line(&Push::SelftestResult(selftest.clone()), None));
+                self.keep_selftest(&selftest);
                 self.reply(client, id, Ok(serde_json::to_value(&selftest).unwrap_or(Value::Null)));
-                self.mark_overview();
                 if has_row(&names, Tool::Makemkvcon.as_str()) {
                     self.deliver_tool_found(&selftest);
                 }
@@ -6346,6 +6388,10 @@ impl Owner {
                 let answer = answer.map(|row| serde_json::to_value(row).unwrap_or(Value::Null));
                 self.reply(client, id, answer);
             }
+            CheckOutcome::Folders { second, names, selftest } => {
+                self.keep_selftest(&selftest);
+                self.folders_looked_at(second, &names);
+            }
             CheckOutcome::Panicked(text) => {
                 self.store.log(&format!("a check panicked: {text}"));
                 self.reply(client, id, Err(format!("the check panicked: {text}")));
@@ -6354,6 +6400,41 @@ impl Owner {
         if !self.stopping {
             self.start_check();
         }
+    }
+
+    /// Makes `selftest` the last one and tells every client, as `selftest_result` and in the next overview.
+    fn keep_selftest(&mut self, selftest: &SelfTest) {
+        self.selftest = selftest.clone();
+        self.parts.clients.broadcast(&push_line(&Push::SelftestResult(selftest.clone()), None));
+        self.mark_overview();
+    }
+
+    /// A look at the folders `names` after the start ended, and its rows are in the last self-test (EP-R24). When one
+    /// of them is closed, the first look has a second one follow after `SECOND_LOOK_MINUTES`, and the second sends the
+    /// one message about all that are closed still. There is no third. Def: the desktop app's engine part, task 13.
+    /// Use: the same.
+    fn folders_looked_at(&mut self, second: bool, names: &[String]) {
+        let row = |name: &String| self.selftest.checks.iter().find(|row| row.name == *name);
+        let rows: Vec<SelfTestCheck> = names.iter().filter_map(row).filter(|row| folder_closed(row)).cloned().collect();
+        if rows.is_empty() {
+            return;
+        }
+        let folders: Vec<String> = rows.iter().map(|row| row.name.clone()).collect();
+        if !second {
+            self.closed_folders = folders;
+            let sender = self.sender.clone();
+            self.parts.timers.start(
+                SECOND_LOOK_MINUTES,
+                Box::new(move || {
+                    let _ = sender.send(Msg::FoldersAgain);
+                }),
+            );
+            return;
+        }
+        let event = NotifyEvent::FoldersClosed { folders };
+        let message = words::message(&event, &words::About { folders: &rows, ..words::About::default() });
+        let time = self.parts.host.now_unix();
+        self.send(Notification { event, job_id: None, fingerprint: None, title: None, drive: None, message, time });
     }
 
     /// A timed check of `id` ended (T35-R18, T35-R19). A check that panicked writes the engine.log line `a check

@@ -68,8 +68,8 @@ held for you, and is not filed until you set a token again.
 ## Your webhook
 
 If you give lazymkv a webhook address, such as Home Assistant's, it sends a short message there when something happens
-to a disc: ripped, already ripped, filed, held for you, waiting, going on again, failed, or not ejected. This is a
-complete example (the film is made up):
+to a disc: ripped, already ripped, filed, held for you, waiting, going on again, failed, or not ejected. It also sends
+one when it cannot open your folders after a start. This is a complete example (the film is made up):
 
 ```json
 {
@@ -86,9 +86,10 @@ complete example (the film is made up):
 As the example shows, **the message can hold a full path,** with the name of your server and your folders. For a show
 it names the show, the season, the episodes and the show's folder. When the title is not sure, a message begins with
 the disc's own name where it has one. A message about a problem can hold a path too, or a line that a tool printed, or
-the web address of a search with the disc's name in it. Some messages have one more field, with the reason.
+the web address of a search with the disc's name in it. A message about folders that do not open can name the computer
+that holds them. Some messages have one more field, with the reason or with the settings of those folders.
 
-**Why:** so that you hear about a disc without looking at the PC.
+**Why:** so that you hear about a disc, or a folder that does not open, without looking at the PC.
 
 **When:** at each such event, and when you run `lazymkvctl test-message`, whose message names no disc. A message that
 does not arrive is tried three times. The self-test and `lazymkvctl check-value` only check that the address accepts
@@ -116,8 +117,9 @@ What goes there:
   MakeMKV's logs, the disc's file list, the websites' answers and your review answers. The setting is off unless you
   turn it on. That folder is for you alone, and lazymkv sends it nowhere else.
 
-The self-test also writes a small file in each of these folders and deletes it again. `lazymkvctl check-value` does the
-same in a folder that you type, before it is one of your settings. If you try a share's user name and password with it,
+The self-test also writes a small file in each of these folders and deletes it again. After each start lazymkv does the
+same by itself in the folders for work in progress, movies and TV shows. `lazymkvctl check-value` does it in a folder
+that you type, before it is one of your settings. If you try a share's user name and password with it,
 they go to the computer with that share before they are saved. `lazymkvctl make-folder` makes one empty folder where you
 say.
 

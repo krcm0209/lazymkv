@@ -26,7 +26,7 @@ use lazymkv_core::ipc::{share_credential, OutputStream, SelfTest, SelfTestCheck,
 use lazymkv_core::job::{Event, State, Tool};
 use lazymkv_core::plan::{Kind, Mode};
 use lazymkv_core::record::JobRecord;
-use lazymkv_core::settings::{same_path, version_triple, Settings};
+use lazymkv_core::settings::{configured_root, same_path, version_triple, Settings};
 use lazymkv_core::toolver::{self, Standing};
 use lazymkv_platform::shares::{host_of, share_of, share_secret_name, SESSION_ACCESS};
 use lazymkv_platform::{
@@ -297,6 +297,57 @@ pub(crate) fn has_row(names: &[String], row: &str) -> bool {
 /// app's engine part, task 11. Use: the same.
 pub(crate) fn rows_list_drives(names: &[String]) -> bool {
     [Tool::Makemkvcon.as_str(), DRIVE_ROW].into_iter().any(|row| has_row(names, row))
+}
+
+/// The rows of the three folders the engine looks at after a start (EP-R24), those that are set, in the order in which
+/// a message names them. Def: the desktop app's engine part, task 13. Use: the same.
+pub(crate) fn set_folders(settings: &Settings) -> Vec<String> {
+    let folders =
+        [("movies_root", &settings.movies_root), ("tv_root", &settings.tv_root), (WORK_FOLDER, &settings.staging_root)];
+    let set = folders.into_iter().filter(|(_, root)| configured_root(root.as_deref()).is_some());
+    set.map(|(name, _)| name.to_string()).collect()
+}
+
+/// Whether the row of a folder says that the folder does not open or that nothing can be saved in it. A check that did
+/// not run says neither. Every word is named, so that a new one asks for its answer. Def: the desktop app's engine
+/// part, task 13. Use: the same.
+pub(crate) fn folder_closed(row: &SelfTestCheck) -> bool {
+    let closed = match row.code {
+        CheckCode::Ok
+        | CheckCode::LittleRoom
+        | CheckCode::SessionLogin
+        | CheckCode::Cancelled
+        | CheckCode::NotChecked => false,
+        CheckCode::NotFound
+        | CheckCode::NotRun
+        | CheckCode::BelowMinimum
+        | CheckCode::MakemkvOpen
+        | CheckCode::MakemkvBusy
+        | CheckCode::LicenceRefused
+        | CheckCode::NotSet
+        | CheckCode::SwitchedOff
+        | CheckCode::ModeOff
+        | CheckCode::Missing
+        | CheckCode::NotAPath
+        | CheckCode::NoAnswer
+        | CheckCode::AsksLogin
+        | CheckCode::LoginRefused
+        | CheckCode::OtherLogin
+        | CheckCode::NoAccess
+        | CheckCode::NoWrite
+        | CheckCode::InsideLazymkv
+        | CheckCode::Overlaps
+        | CheckCode::KeyRefused
+        | CheckCode::ShortKey
+        | CheckCode::NotAnAddress
+        | CheckCode::NoDrive
+        | CheckCode::DriveUnseen
+        | CheckCode::NoTask
+        | CheckCode::TaskOff
+        | CheckCode::Failed
+        | CheckCode::Other => true,
+    };
+    closed && !row.ok
 }
 
 /// The self-test's `drive` row (EP-R18): `windows` holds the letters of the optical drives as Windows lists them, and
@@ -2245,6 +2296,34 @@ pub(crate) mod tests {
             assert_eq!((row.ok, row.code), (passing.contains(&code), code), "{code:?}");
             assert_eq!(check_passing("movies_root", code, "said".to_string()), SelfTestCheck { ok: true, ..row });
         }
+    }
+
+    /// A folder that opened and can be written to is not closed, whatever else there is to say of it, and a check that
+    /// did not run says nothing of the folder.
+    #[test]
+    fn a_folder_is_closed_unless_it_opened_or_was_not_looked_at() {
+        let not_closed = [CheckCode::Ok, CheckCode::LittleRoom, CheckCode::SessionLogin, CheckCode::Cancelled,
+            CheckCode::NotChecked, CheckCode::SwitchedOff, CheckCode::ModeOff];
+        for code in CheckCode::ALL {
+            let row = check("movies_root", code, "said".to_string());
+            assert_eq!(folder_closed(&row), !not_closed.contains(&code), "{code:?}");
+        }
+        assert!(!folder_closed(&check_passing("tv_root", CheckCode::NotSet, "said".to_string())));
+    }
+
+    #[test]
+    fn the_folders_that_are_set_come_in_the_order_of_the_message() {
+        let settings = |movies: &str, tv: Option<&str>, staging: &str| Settings {
+            staging_root: Some(staging.to_string()),
+            movies_root: Some(movies.to_string()),
+            tv_root: tv.map(str::to_string),
+            tuning_root: Some("/tuning".to_string()),
+            ..Settings::default()
+        };
+        let all = set_folders(&settings("/movies", Some("/shows"), "/work"));
+        assert_eq!(all, ["movies_root", "tv_root", "staging_root"]);
+        assert_eq!(set_folders(&settings("  ", None, "/work")), ["staging_root"]);
+        assert_eq!(set_folders(&Settings::default()), [""; 0]);
     }
 
     #[test]
