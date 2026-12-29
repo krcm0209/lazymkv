@@ -306,8 +306,11 @@ So both files give our own crates the same version of every crate they name. The
 
 ## What the next pull requests take
 
-- **Pull request 2:** the engine starts the app with `--quiet`; `hello` and `ui_quit`; one version constant in `core`;
-  the engine's reason for not starting.
+- **Pull request 2:** done, see [its notes](app-engine.md):
+  - the engine starts the app with `--quiet` (`win::DesktopApp`, `engine::app_run`);
+  - `hello` and `ui_quit` are answered by the engine;
+  - one version constant is in `core` (`lazymkv_core::VERSION`);
+  - the engine's reason for not starting is in `start-refused.json`.
 - **Pull request 3:** the pipe, the status page, the bulbs, titles that get smaller, the real text of the icon's
   tooltip, the page for "not running"; a click on a message that leads to its job (SH-E9); the release zip with the app,
   the fonts' licences and the app's notices. Also:

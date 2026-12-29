@@ -407,7 +407,7 @@ fn a_stop_says_why() {
 ```
 
 - [ ] **Step 2: Run and see them fail**, `-p lazymkv-core settings::`, `-p lazymkv-engine --lib notify::`, `--test engine_app`, `-p lazymkv-ctl --lib`.
-- [ ] **Step 3: Implement.** The pinned text of the default settings gets the new object at its end. `Owner::send` pushes `notice` first, then hands the notification on. `spawn_notifier` reads `store.settings().0.messages` for each notification. The webhook rows of the self-test pass while their channel is off, with the detail `switched off; it sends nothing`, and ask nobody. `on_progress` calls `core::progress::overall` with the job's record. `say_stopping(reason)` sends once, from `close_and_stop` and `shut_down`, before the clients are closed; `Quiet` carries the reason of a forced stop.
+- [ ] **Step 3: Implement.** The pinned text of the default settings gets the new object at its end. `Owner::send` pushes `notice` first, then hands the notification on. `spawn_notifier` reads `store.settings().0.messages` for each notification. The webhook rows of the self-test pass while their channel is off, with the detail `switched off; it sends nothing`, and ask nobody. `on_progress` calls `core::progress::overall` with the job's record. `say_stopping_and_close(reason)` sends once, from `close_and_stop` and `shut_down`, before the clients are closed; `Quiet` carries the reason of a forced stop.
 - [ ] **Step 4: Run, all pass.** **Step 5: Commit** `feat: notices, a switch for each message channel, whole-disc progress and a reason for a stop`.
 
 ### Task 4: `platform`: starting the app
@@ -462,7 +462,7 @@ fn a_task_can_start_again_while_the_app_its_program_started_still_runs() {
 ```
 
 - [ ] **Step 2: See them fail to compile** on the Mac (`DesktopApp` not found): `CARGO check --locked --offline -p lazymkv-platform --tests --features fakes --target x86_64-pc-windows-msvc`. The rest runs as `CARGO test --locked --offline -p lazymkv-platform --lib --features fakes`.
-- [ ] **Step 3: Implement.** `CreateProcess` through std's `Command` with `creation_flags(NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW)`, the three streams null, the environment cleared and set to `child_environment(vars_os(), &[])`, the current folder the program's. `refuse_changeable` runs before each start; the end of its texts ("so no task is made for it") moves to the callers that make tasks, and here it is "so the desktop app is not started". `app_runs` becomes `pub(crate)`.
+- [ ] **Step 3: Implement.** `CreateProcessW` with `NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW` and no inherited handles (std's `Command` always hands them on), so the app gets no streams; the environment is `child_environment(vars_os(), &[])`, the current folder the program's. `refuse_changeable` runs before each start; the end of its texts ("so no task is made for it") moves to the callers that make tasks, and here it is "so the desktop app is not started". `app_runs` becomes `pub(crate)`.
 - [ ] **Step 4: Push, read CI.** If the last test fails, Task Scheduler takes the app for a part of the engine's task. Then add `CREATE_BREAKAWAY_FROM_JOB`. If Windows refuses that flag, stop and ask: the way out is to start the app through its own task `lazymkv\app`, which needs a quiet form of that task.
 - [ ] **Step 5: Commit** `feat: the engine's way to start the desktop app`.
 
@@ -577,7 +577,7 @@ fn a_stopping_engine_starts_nothing() { /* shutdown while a restart of the app i
 ```
 
 - [ ] **Step 2: Run and see them fail.** `CARGO test --locked --offline -p lazymkv-engine --lib app_run`, `--test engine_app`.
-- [ ] **Step 3: Implement.** The owner asks `runs()` only when a look is due. `start()` runs on a thread of its own; its error comes back as `Msg::Log`. Lines in `engine.log`: `the desktop app was started`, `the desktop app could not be started: <error>`, `the desktop app said hello (<version>)`, `the desktop app was closed by the user`, `the desktop app did not stay open; no more tries until the engine's next start`. A `hello` of `Other` is answered and changes nothing.
+- [ ] **Step 3: Implement.** The owner asks `runs()` only when a look is due. `start()` runs on a thread of its own, which writes the result to `engine.log` itself. Lines in `engine.log`: `the desktop app was started`, `the desktop app could not be started: <error>`, `the desktop app said hello (<version>)`, `the desktop app was closed by the user`, `the desktop app did not stay open; no more tries until the engine's next start`. A `hello` of `Other` is answered and changes nothing.
 - [ ] **Step 4: `native.rs`.** With `--no-window`, and unless a test gives its own, `DesktopApp::new(paths.app, &QUIET_APP, AppNames::release(), host)`. If the file is not there: None, and the line `the desktop app is not beside the engine`. Without `--no-window`: None (question 3). CI tests: `a_background_engine_starts_the_app_beside_it` over the native harness with a fake, `an_engine_with_a_window_starts_none`, and `binary_paths_gives_the_siblings_and_the_two_folders` with `lazymkv.exe`.
 - [ ] **Step 5: Run, push, read CI.** **Step 6: Commit** `feat: the engine starts the desktop app and keeps it running`.
 

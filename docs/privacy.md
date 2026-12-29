@@ -9,7 +9,7 @@ code as it is today.
 |---|---|---|---|
 | [TheDiscDB](#thediscdb) | Two codes worked out from the disc | A new job for a disc | There is no switch today |
 | [TMDb](#tmdb) | Your TMDb token, the disc's name, what you type in a review | A new job, a review, a self-test | Remove the token; new discs are then ripped but not filed |
-| [Your webhook](#your-webhook) | A short message about each job, with the film's title, and at times a file's full path | Only if you set one | Remove the webhook |
+| [Your webhook](#your-webhook) | A short message about each job, with the film's title, and at times a file's full path | Only if you set one | Switch it off or remove the webhook |
 | [Your network share](#your-own-storage) | The films, the rips and what was read from their subtitles; more with tuning evidence on | Only if you choose a share | Choose a local folder |
 | [MakeMKV's own servers](#makemkv) | What MakeMKV sends is not known to us | When MakeMKV runs | In MakeMKV's preferences |
 | [Your AI agent's service](#agent-mode) | Pictures and text from the disc's menu | Only in agent mode, which is off | Leave it off |
@@ -92,8 +92,10 @@ the reason.
 address accepts a connection; it sends no message.
 
 **Turning it off:** set no webhook, or remove it with `lazymkvctl secret unset ha_webhook_url` and
-`lazymkvctl secret unset webhook_url`. If you use one, prefer an address on your own network or one that starts with
-`https://`. What the other side does next, such as passing the message on to your phone, is up to that service.
+`lazymkvctl secret unset webhook_url`. You can also switch one off and keep its address: set `messages.home_assistant`
+(Home Assistant) or `messages.webhook` (the other webhook) to `false` in the settings. If you use one, prefer an address
+on your own network or one that starts with `https://`. What the other side does next, such as passing the message on to
+your phone, is up to that service.
 
 ## Your own storage
 
@@ -113,7 +115,9 @@ What goes there:
   sends it nowhere else.
 
 The self-test also writes a small file in each of these folders and deletes it again. Apart from the tuning copy, the
-settings, logs and job records of lazymkv stay on this PC, in `C:\ProgramData\lazymkv`.
+settings, logs and job records of lazymkv stay on this PC, in `C:\ProgramData\lazymkv`. If the engine cannot start, it
+may leave `start-refused.json` there too: the time, lazymkv's version and the reason, which can name a folder. The
+next start that works removes it.
 
 ## MakeMKV
 
