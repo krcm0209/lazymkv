@@ -13,6 +13,9 @@ mod cleanup;
 mod discard;
 mod extras;
 mod file_phase;
+/// The look at the library for a folder that the job's film or show already has (the library folders plan, LF-R1 to
+/// LF-R4). Def: LF-T3.
+mod folders;
 /// The `identity_search` request's worker, which asks TMDb for a name off the owner thread (ruling T34-R13). Def: phase
 /// 3 pull request 4, Task 10.
 mod identity;

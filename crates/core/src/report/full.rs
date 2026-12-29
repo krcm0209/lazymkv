@@ -83,6 +83,7 @@ const BESIDE: &str = "what the tools printed beside their output";
 const SUBTITLES: &str = "the subtitles, and what was read from them";
 const MEASURED: &str = "measurements of the sound, and earlier attempts";
 const MENU: &str = "the map of the disc's menu, and what an agent program wrote";
+const FOLDERS: &str = "the names of folders in the library";
 const HALF_WRITTEN: &str = "half-written files";
 const GOOD_REMUX: &str = "the output of a remux that did not fail";
 
@@ -169,6 +170,7 @@ pub const RULINGS: &[(&str, Ruling)] = &[
     ("menu-agent.stop", Out(MENU)),
     ("menu-map.json", Out(MENU)),
     ("menu-off.tsv", Out(MENU)),
+    ("folder.json", Out(FOLDERS)),
     ("*.lazymkv-tmp", Out(HALF_WRITTEN)),
     ("*.partial", Out(HALF_WRITTEN)),
     ("copy-scan.txt.new", Out(HALF_WRITTEN)),
@@ -1005,6 +1007,7 @@ mod tests {
             "menu-agent.stop",
             "menu-map.json",
             "menu-off.tsv",
+            "folder.json",
             "state.json.lazymkv-tmp",
             "t00-00800/title.mkv.partial",
             "copy-scan.txt.new",

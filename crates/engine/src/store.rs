@@ -10,16 +10,19 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
+use lazymkv_core::folders::FolderHow;
 use lazymkv_core::job::State;
+use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::plan::tv::SeasonSession;
 use lazymkv_core::record::{
-    check_format, DrivesFile, JobRecord, Transition, DRIVES_FORMAT, JOB_FORMAT, REMEMBERED_FORMAT, SESSION_FORMAT,
+    check_format, DrivesFile, JobRecord, Transition, DRIVES_FORMAT, FOLDERS_FORMAT, JOB_FORMAT, REMEMBERED_FORMAT,
+    SESSION_FORMAT,
 };
 use lazymkv_core::remembered::Remembered;
-use lazymkv_core::settings::{Settings, SettingsProblem};
+use lazymkv_core::settings::{configured_root, same_path, Settings, SettingsProblem};
 use lazymkv_platform::write_atomic;
 use serde::de::DeserializeOwned;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// The jobs folder under the data folder.
 const JOBS_DIR: &str = "jobs";
@@ -29,6 +32,8 @@ pub(crate) const STATE_FILE: &str = "state.json";
 const TRANSITIONS_FILE: &str = "transitions.jsonl";
 /// The drives' records (design part 7.4).
 const DRIVES_FILE: &str = "drives.json";
+/// The library folder of each film and show that has been filed (LF-R12).
+const FOLDERS_FILE: &str = "folders.json";
 /// The engine's settings (design parts 3.5, 7.4).
 const SETTINGS_FILE: &str = "settings.json";
 /// The remembered decisions, one file per fingerprint (design part 7.4).
@@ -87,6 +92,53 @@ pub(crate) struct RefusedJob {
     pub reason: String,
 }
 
+/// `<data>/folders.json`: at most one entry for each kind and TMDb ID (LF-R12). Def: LF-T3.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct FoldersFile {
+    /// `FOLDERS_FORMAT`.
+    pub(crate) format: String,
+    pub(crate) folders: Vec<StoredFolder>,
+}
+
+/// The library folder that a film or show was filed in, which its next disc goes into as well (LF-R12). Def: LF-T3.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StoredFolder {
+    pub(crate) kind: TmdbKind,
+    pub(crate) tmdb_id: i64,
+    /// TMDb's title of the work, for the list of the entries and for `FoundFolder::used_for`.
+    pub(crate) title: String,
+    /// The library root that the folder is in. Under any other root the entry says nothing.
+    pub(crate) root: String,
+    /// None is the namer's own folder, by the answer `new`.
+    pub(crate) folder: Option<String>,
+    /// `Id` or `Answer`.
+    pub(crate) how: FolderHow,
+    /// The ID of the job that wrote the entry.
+    pub(crate) job: String,
+    pub(crate) time_unix: u64,
+}
+
+impl StoredFolder {
+    /// The film or show it is for.
+    pub(crate) fn work(&self) -> TmdbIdentity {
+        TmdbIdentity { kind: self.kind, id: self.tmdb_id }
+    }
+
+    /// Its ID for the user, `movie-<TMDb ID>` or `tv-<TMDb ID>` (LF-R14).
+    pub(crate) fn id(&self) -> String {
+        format!("{}-{}", self.kind.as_str(), self.tmdb_id)
+    }
+
+    /// Whether it is for the library root that `settings` give its kind. An entry for another says nothing (LF-R12).
+    pub(crate) fn counts(&self, settings: &Settings) -> bool {
+        let root = match self.kind {
+            TmdbKind::Movie => &settings.movies_root,
+            TmdbKind::Tv => &settings.tv_root,
+        };
+        configured_root(root.as_deref()).is_some_and(|root| same_path(root, &self.root))
+    }
+}
+
 /// What `Store::sessions` read (phase 4 design, part 7.3; T42-R11). Def: phase 4 pull request 2, Task 7.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct StoredSessions {
@@ -97,10 +149,10 @@ pub(crate) struct StoredSessions {
 }
 
 /// The data folder's persisted files (design parts 3.5, 7.3, 7.4): `<data>/jobs/<id>/state.json` and
-/// `transitions.jsonl`, `<data>/drives.json`, `<data>/remembered/<fingerprint>.json`, `<data>/settings.json`,
-/// `<data>/sessions/<show>-s<NN>.json` (phase 4) and `<data>/engine.log`. It is the one writer of each path, as
-/// `write_atomic` assumes: its writes take one lock, so two threads never write one file at once. It holds no record
-/// in memory. Def: T21. Use: T22 to T26.
+/// `transitions.jsonl`, `<data>/drives.json`, `<data>/folders.json`, `<data>/remembered/<fingerprint>.json`,
+/// `<data>/settings.json`, `<data>/sessions/<show>-s<NN>.json` (phase 4) and `<data>/engine.log`. It is the one writer
+/// of each path, as `write_atomic` assumes: its writes take one lock, so two threads never write one file at once. It
+/// holds no record in memory. Def: T21. Use: T22 to T26.
 pub(crate) struct Store {
     /// The data folder.
     data: PathBuf,
@@ -292,6 +344,30 @@ impl Store {
         refuse_foreign(&path, DRIVES_FORMAT)?;
         fs::create_dir_all(&self.data)?;
         write_atomic(&path, &pretty(drives)?)
+    }
+
+    /// `<data>/folders.json` through `check_format(FOLDERS_FORMAT)` (LF-R12). An Err is "<path>: <reason>". An absent
+    /// file has no entry. Def: LF-T3.
+    pub(crate) fn folders(&self) -> Result<FoldersFile, String> {
+        let read = read_checked(&self.data.join(FOLDERS_FILE), FOLDERS_FORMAT)?;
+        let absent = || FoldersFile { format: FOLDERS_FORMAT.to_string(), folders: Vec::new() };
+        Ok(read.map_or_else(absent, |(folders, _)| folders))
+    }
+
+    /// Replaces `<data>/folders.json` with its entries after `change`, read and written under one lock, so that no
+    /// other job's entry is lost. A change that leaves every entry as it was writes nothing. A file that `folders` does
+    /// not read is `ErrorKind::InvalidData` and stays as it is. Each error names the file. Def: LF-T3.
+    pub(crate) fn update_folders(&self, change: impl FnOnce(&mut Vec<StoredFolder>)) -> io::Result<()> {
+        let _writing = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut file = self.folders().map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let before = file.folders.clone();
+        change(&mut file.folders);
+        if file.folders == before {
+            return Ok(());
+        }
+        let path = self.data.join(FOLDERS_FILE);
+        let written = fs::create_dir_all(&self.data).and_then(|()| write_atomic(&path, &pretty(&file)?));
+        written.map_err(|error| located(&path, error))
     }
 
     /// `<data>/remembered/<fingerprint>.json` through `remembered_file` (design part 7.4), with the file's bytes for
@@ -1165,6 +1241,67 @@ mod tests {
         assert!(error.contains("lazymkv drives v2"), "{error}");
         assert_eq!(store.write_drives(&empty_drives()).unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert_eq!(fs::read_to_string(tmp.0.join("drives.json")).unwrap(), text);
+    }
+
+    fn stored_folder(tmdb_id: i64, folder: Option<&str>) -> StoredFolder {
+        StoredFolder {
+            kind: TmdbKind::Movie,
+            tmdb_id,
+            title: "Synthetic Movie".to_string(),
+            root: "/srv/media/Movies".to_string(),
+            folder: folder.map(str::to_string),
+            how: FolderHow::Answer,
+            job: "abc-1".to_string(),
+            time_unix: 7,
+        }
+    }
+
+    #[test]
+    fn folders_json_keeps_the_entries_it_has() {
+        let tmp = Temp::new("folders");
+        let store = store_in(&tmp.0);
+        assert_eq!(store.folders().unwrap().folders, [], "an absent file has no entry");
+        assert!(!tmp.0.join("folders.json").exists());
+        let (first, second) = (stored_folder(900001, Some("Synthetic Movie (2001)")), stored_folder(900002, None));
+        store.update_folders(|folders| folders.push(first.clone())).unwrap();
+        store.update_folders(|folders| folders.push(second.clone())).unwrap();
+        assert_eq!(store_in(&tmp.0).folders().unwrap().folders, [first, second]);
+        let value: Value = serde_json::from_slice(&fs::read(tmp.0.join("folders.json")).unwrap()).unwrap();
+        assert_eq!(value["format"], "lazymkv folders v1");
+        assert_eq!(
+            value["folders"][0],
+            json!({"kind": "movie", "tmdb_id": 900001, "title": "Synthetic Movie", "root": "/srv/media/Movies",
+                   "folder": "Synthetic Movie (2001)", "how": "answer", "job": "abc-1", "time_unix": 7})
+        );
+    }
+
+    #[test]
+    fn a_change_that_changes_no_entry_writes_nothing() {
+        let tmp = Temp::new("folders-same");
+        let (store, path) = (store_in(&tmp.0), tmp.0.join("folders.json"));
+        store.update_folders(|_| {}).unwrap();
+        assert!(!path.exists());
+        let entry = serde_json::to_value(stored_folder(900001, None)).unwrap();
+        let by_hand = json!({"format": "lazymkv folders v1", "folders": [entry]}).to_string();
+        fs::write(&path, &by_hand).unwrap();
+        store.update_folders(|folders| folders.retain(|entry| entry.tmdb_id == 900001)).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), by_hand);
+        store.update_folders(Vec::clear).unwrap();
+        assert_eq!(store.folders().unwrap().folders, []);
+    }
+
+    #[test]
+    fn a_foreign_folders_json_is_reported_and_never_overwritten() {
+        let tmp = Temp::new("folders-foreign");
+        let (store, path) = (store_in(&tmp.0), tmp.0.join("folders.json"));
+        for text in [r#"{"format":"lazymkv folders v2","folders":[]}"#, "{", r#"{"format":"lazymkv folders v1"}"#] {
+            fs::write(&path, text).unwrap();
+            let error = store.folders().unwrap_err();
+            assert!(error.starts_with(&format!("{}: ", path.display())), "{error}");
+            let refused = store.update_folders(|folders| folders.push(stored_folder(900001, None))).unwrap_err();
+            assert_eq!((refused.kind(), refused.to_string()), (io::ErrorKind::InvalidData, error));
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
     }
 
     #[test]

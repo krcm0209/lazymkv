@@ -13,6 +13,7 @@ use std::thread::{self, JoinHandle};
 use std::time::UNIX_EPOCH;
 
 use lazymkv_core::disc::Disc;
+use lazymkv_core::folders::WorkFolder;
 use lazymkv_core::job::{Held, State};
 use lazymkv_clients::{reason_text, tmdb_search, HttpTransport, Lookup, LookupState, Outcome, Seasons};
 use lazymkv_core::lookup::name::label_to_search;
@@ -23,17 +24,19 @@ use lazymkv_core::plan::tv::SeasonSession;
 use lazymkv_core::record::{JobRecord, TuningCopy};
 use lazymkv_core::recording::files::FilesEntry;
 use lazymkv_core::review_doc::{self, DocInputs, PointKind, ReviewDoc, ReviewWith, RipCheck};
-use lazymkv_core::settings::configured_root;
+use lazymkv_core::settings::{configured_root, Settings};
 use lazymkv_core::subtitle::text::READING;
-use lazymkv_dev::cmd::sheet::{job_record, job_scan, job_search, title_reading};
+use lazymkv_dev::cmd::sheet::{job_record, job_scan, job_search, job_work_folder, title_reading};
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_platform::{Reach, ShareConnector};
 
 use crate::file_phase::staged_text;
+use crate::folders::{look, Ask};
 use crate::identity::{fetch_or_missed, Fetched};
 use crate::owner::{panic_text, JobContext};
 use crate::refile::{retention_ended, rip_state, RipState};
 use crate::steps::{copy_dir, has_staged_file, mkv_files, staged_dir_of};
+use crate::store::StoredFolder;
 use crate::tuning::DATASET;
 
 /// The start of the answer of a review whose worker panicked (phase 3 design, part 6.2). Def: P3-T9. Use: P3-T13,
@@ -42,15 +45,18 @@ pub(crate) const REVIEW_PANICKED: &str = "the review could not be built: ";
 
 /// A `review` request's work, handed to `spawn_review` by the owner thread (phase 3 design, part 6.2; phase 4 design,
 /// part 8.2): the job, the identity and season the sheet is built for (`with`, Z4-31), whether every item is listed,
-/// the stored season sessions and the show order read from the engine's own data folder, the record the owner holds
-/// for the job from an earlier sheet (`held`, T43-R14), and what a fetch of TMDb needs. Def: phase 4 pull request 3,
-/// Task 7.
+/// the stored season sessions, the show order and the remembered folders (`folders`, whose marks a look for another
+/// film or show needs, LF-R4) read from the engine's own data folder, the record the owner holds for the job from an
+/// earlier sheet (`held`, T43-R14), and what a fetch of TMDb needs. Def: phase 4 pull request 3, Task 7.
 pub(crate) struct ReviewJob {
     pub context: JobContext,
     pub with: ReviewWith,
     pub all: bool,
     pub sessions: Vec<SeasonSession>,
     pub session_order: Vec<i64>,
+    pub folders: Vec<StoredFolder>,
+    /// The engine's settings of the moment, for the look at the library (`folders::Ask`).
+    pub now: Settings,
     pub held: Option<Fetched>,
     pub http: Arc<dyn HttpTransport>,
     pub token: Option<String>,
@@ -72,7 +78,8 @@ pub(crate) struct Built {
 /// reading's lines from the staging share (else the reading of `<tuning_root>\dataset\`), and the colliding library
 /// files, asking each share with `shares.reach` first: a share that does not answer gives `unread` evidence or no
 /// entry, never an error. A filed job's rip is checked at `now_unix` (`refile::rip_state`). With an identity or a
-/// season in `with`, the record the sheet needs is found or fetched first (`sheet_record`). A panic is answered as
+/// season in `with`, the record the sheet needs is found or fetched first (`sheet_record`), and for another film or
+/// show than the job's own its folder is looked for in the library (`library_folder`). A panic is answered as
 /// `REVIEW_PANICKED` and its text, with nothing fetched. Def: P3-T9, `now_unix` T33-12. Use: P3-T13, P3-T14, P3-T16.
 /// Changed: phase 4 pull request 3, Task 7.
 pub(crate) fn spawn_review(
@@ -82,7 +89,7 @@ pub(crate) fn spawn_review(
     reply: impl FnOnce(Built) + Send + 'static,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
-        let built = panic::catch_unwind(AssertUnwindSafe(|| build_review(&job, shares.as_ref(), now_unix)));
+        let built = panic::catch_unwind(AssertUnwindSafe(|| build_review(&job, &shares, now_unix)));
         reply(built.unwrap_or_else(|payload| Built {
             doc: Err(format!("{REVIEW_PANICKED}{}", panic_text(&*payload))),
             fetched: None,
@@ -121,17 +128,20 @@ struct SheetRecord {
 /// found and the record `sheet_record` gives. A job folder whose `scan.txt` cannot be read gives
 /// `review_doc::nothing_to_review`'s refusal first (such a job may have no scan), else the read error naming the file
 /// (`job_scan`). A sheet that nothing names a film or show for also asks TMDb for the disc's label
-/// (`suggest_by_label`), which can take up to the request's 10 s. Changed: phase 4 pull request 3, Task 7; PU-14.
-fn build_review(job: &ReviewJob, shares: &dyn ShareConnector, now_unix: u64) -> Built {
+/// (`suggest_by_label`), which can take up to the request's 10 s. Changed: phase 4 pull request 3, Task 7; PU-14; the
+/// library folders plan, Task 4.
+fn build_review(job: &ReviewJob, shares: &Arc<dyn ShareConnector>, now_unix: u64) -> Built {
     let scanned = match job_scan(&job.context.job_dir, &job.context.record) {
         Ok(scanned) => scanned,
         Err(refusal) => return Built { doc: Err(refusal), fetched: None },
     };
-    let read = read_evidence(&job.context, &scanned, shares, now_unix);
+    let read = read_evidence(&job.context, &scanned, shares.as_ref(), now_unix);
     let sheet = sheet_record(job, &scanned, &read);
+    let folder = library_folder(job, shares, rip_check(&read), sheet.tmdb.as_ref());
     let inputs = DocInputs {
         tmdb: sheet.tmdb.as_ref(),
         tmdb_missing: sheet.missing.as_deref(),
+        folder: folder.as_ref(),
         ..inputs(job, &scanned, &read)
     };
     let mut doc = review_doc::build(&inputs);
@@ -139,6 +149,44 @@ fn build_review(job: &ReviewJob, shares: &dyn ShareConnector, now_unix: u64) -> 
         suggest_by_label(job, &scanned, doc);
     }
     Built { doc, fetched: sheet.fetched }
+}
+
+/// The folder of the library for the film or show the sheet is built for (LF-R8). For the job's own it is what the last
+/// Decide found, the job's folder.json, and the library is not read. Another one of a job held at the gate or filed is
+/// looked for now, with its TMDb record `sheet`, so that it and its folder can be answered in one go: once its library
+/// root answers (`shares.reach`), with `folders::look`, which waits no longer than the limit of one listing. A share
+/// that does not answer, or any other error, gives None: the sheet then has no folder question and Decide asks it.
+/// Nor is another one looked for when `rip`, what was found of the job's rip, is not `Kept`: the job cannot be filed
+/// again, and its sheet says so (`ReviewDoc.cannot_refile`). Nothing is written.
+fn library_folder(
+    job: &ReviewJob,
+    shares: &Arc<dyn ShareConnector>,
+    rip: RipCheck<'_>,
+    sheet: Option<&TmdbRecord>,
+) -> Option<WorkFolder> {
+    let JobContext { record, job_dir, settings, .. } = &job.context;
+    let own = record.plan.as_ref().and_then(|plan| plan.identity.tmdb);
+    let Some(another) = job.with.identity.filter(|named| Some(*named) != own) else {
+        return job_work_folder(&Ctx::from_process(), job_dir);
+    };
+    let can_move = rip == RipCheck::Kept
+        && matches!(record.state, State::NeedsReview { held: Held::DispositionGate } | State::Filed);
+    let record = sheet.filter(|record| can_move && record.identity == another)?;
+    let root = match another.kind {
+        TmdbKind::Movie => &settings.movies_root,
+        TmdbKind::Tv => &settings.tv_root,
+    };
+    let root = configured_root(root.as_deref()).filter(|root| shares.reach(root) == Reach::Reachable)?;
+    let ask = Ask {
+        root: root.to_string(),
+        settings: settings.clone(),
+        now: job.now.clone(),
+        record: record.clone(),
+        answer: None,
+        earlier: None,
+        remembered: job.folders.clone(),
+    };
+    look(shares, &ask).ok()?.folder
 }
 
 /// Lists on the sheet what TMDb finds for the disc's volume label (PU-14, ruling B1 of 2026-12-27; PU14-S1, S2), when
@@ -221,7 +269,7 @@ fn tmdb_record(job: &JobContext) -> Option<TmdbRecord> {
 }
 
 /// The document's inputs: `read`, the request's identity and season, the stored sessions and the job's settings, with
-/// the job's own record (`build_review` gives the sheet's).
+/// the job's own record and no folder (`build_review` gives the sheet's).
 fn inputs<'a>(job: &'a ReviewJob, scanned: &'a Disc, read: &'a Read) -> DocInputs<'a> {
     let record: &JobRecord = &job.context.record;
     DocInputs {
@@ -233,17 +281,23 @@ fn inputs<'a>(job: &'a ReviewJob, scanned: &'a Disc, read: &'a Read) -> DocInput
         collisions: &read.collisions,
         nothing_at: &read.nothing_at,
         all: job.all,
-        rip: match read.retention_ended {
-            Some(until) => RipCheck::Gone { kept_until_unix: Some(until) },
-            None => read.rip.as_ref().map_or(RipCheck::Kept, RipState::check),
-        },
+        rip: rip_check(read),
         search: read.search.as_ref(),
         with: job.with.clone(),
         tmdb: read.tmdb.as_ref(),
         tmdb_missing: None,
+        folder: None,
         sessions: &job.sessions,
         session_order: &job.session_order,
         settings: &job.context.settings,
+    }
+}
+
+/// What `read` found of the job's rip; `Kept` for a held job.
+fn rip_check(read: &Read) -> RipCheck<'_> {
+    match read.retention_ended {
+        Some(until) => RipCheck::Gone { kept_until_unix: Some(until) },
+        None => read.rip.as_ref().map_or(RipCheck::Kept, RipState::check),
     }
 }
 
@@ -457,7 +511,8 @@ fn collision_files(job: &JobContext, shares: &dyn ShareConnector) -> (BTreeMap<S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lazymkv_clients::{record_url, LookupBook, RecordedTransport};
+    use lazymkv_clients::{record_url, LookupBook, OfflineTransport, RecordedTransport};
+    use lazymkv_core::folders::{FolderHow, FoundFolder, WORK_FOLDER_FORMAT};
     use lazymkv_core::lookup::tmdb::TmdbIdentity;
     use lazymkv_core::lookup::Kind;
     use lazymkv_core::plan::{plan, PlanInputs};
@@ -556,8 +611,8 @@ mod tests {
         context.record.plan = Some(planned);
         let http = Arc::new(RecordedTransport::new());
         let mut job = ReviewJob {
-            context, with: ReviewWith::default(), all: false, sessions: vec![], session_order: vec![], held: None,
-            http: Arc::clone(&http) as Arc<dyn HttpTransport>, token: Some("t0k".to_string()),
+            context, with: ReviewWith::default(), all: false, sessions: vec![], session_order: vec![], folders: vec![],
+            now: Settings::default(), held: None, http: Arc::clone(&http) as Arc<dyn HttpTransport>, token: Some("t0k".to_string()),
             today: "2026-12-28".to_string(),
         };
         for first in [None, Some(9)] {
@@ -569,5 +624,106 @@ mod tests {
         job.with.season = Some(1);
         assert!(sheet_record(&job, &disc, &Read::default()).missing.is_some());
         assert_eq!(http.requests()[0].0, record_url(show));
+    }
+
+    /// TMDb's record of "Synthetic Movie" (2001) with the ID 900001, as a film or a show.
+    fn synthetic(kind: TmdbKind) -> TmdbRecord {
+        TmdbRecord {
+            identity: TmdbIdentity { kind, id: 900001 },
+            title: "Synthetic Movie".to_string(),
+            original_title: "Synthetic Movie".to_string(),
+            year: Some(2001),
+            original_language: None,
+            runtime: None,
+            imdb_id: None,
+            tvdb_id: None,
+            seasons: vec![],
+        }
+    }
+
+    /// LF-R8: another film or show than the job's own is looked for under the root of its own kind, with the marks of
+    /// what is remembered, and only for a job whose answers can move it. The job's own is what its folder.json says.
+    #[test]
+    fn the_folder_of_another_film_or_show_is_looked_for() {
+        let s = Scratch::new("review-library-folder");
+        let root = |name: &str| s.0.join(name).to_str().unwrap().to_string();
+        let (films, shows) = (root("films"), root("shows"));
+        fs::create_dir_all(Path::new(&films).join("Synthetic Movie (2001)")).unwrap();
+        fs::create_dir_all(Path::new(&shows).join("Synthetic Movie")).unwrap();
+        let mut context = context(&s.0);
+        context.settings.movies_root = Some(films.clone());
+        context.settings.tv_root = Some(shows.clone());
+        context.record.state = State::NeedsReview { held: Held::DispositionGate };
+        let mut job = ReviewJob {
+            context,
+            with: ReviewWith::default(),
+            all: false,
+            sessions: vec![],
+            session_order: vec![],
+            folders: vec![StoredFolder {
+                kind: TmdbKind::Movie,
+                tmdb_id: 900002,
+                title: "Another Synthetic Movie".to_string(),
+                root: films.clone(),
+                folder: Some("Synthetic Movie (2001)".to_string()),
+                how: FolderHow::Answer,
+                job: "abc-1".to_string(),
+                time_unix: 7,
+            }],
+            now: Settings::default(),
+            held: None,
+            http: Arc::new(OfflineTransport),
+            token: None,
+            today: "2026-12-27".to_string(),
+        };
+        let fake = Arc::new(FakeShares::new());
+        let shares: Arc<dyn ShareConnector> = Arc::clone(&fake) as _;
+        let own = WorkFolder {
+            format: WORK_FOLDER_FORMAT.to_string(),
+            identity: TmdbIdentity { kind: TmdbKind::Movie, id: 900003 },
+            using: None,
+            how: None,
+            found: vec![],
+            gone: None,
+            open: false,
+            seasons: BTreeMap::new(),
+        };
+        s.write("folder.json", &serde_json::to_string(&own).unwrap());
+        let kept = RipCheck::Kept;
+        assert_eq!(library_folder(&job, &shares, kept, Some(&synthetic(TmdbKind::Movie))), Some(own));
+        assert_eq!((fake.reaches(&films), fake.listings(&films)), (0, 0), "its own needs no share");
+
+        let found = |job: &ReviewJob, kind| {
+            library_folder(job, &shares, kept, Some(&synthetic(kind))).map(|look| look.found)
+        };
+        let named = |name: &str, used_for: Option<&str>| {
+            Some(vec![FoundFolder { name: name.to_string(), used_for: used_for.map(str::to_string) }])
+        };
+        job.with.identity = Some(synthetic(TmdbKind::Movie).identity);
+        let marked = named("Synthetic Movie (2001)", Some("Another Synthetic Movie"));
+        assert_eq!(found(&job, TmdbKind::Movie), marked);
+        assert_eq!(found(&job, TmdbKind::Tv), None, "the record in hand is another one's");
+        job.with.identity = Some(synthetic(TmdbKind::Tv).identity);
+        assert_eq!(found(&job, TmdbKind::Tv), named("Synthetic Movie", None));
+        assert_eq!((fake.listings(&films), fake.listings(&shows)), (1, 1));
+
+        fake.set_reach(&shows, Reach::Unreachable("made-up cable out".to_string()));
+        assert_eq!(found(&job, TmdbKind::Tv), None);
+        fake.set_reach(&shows, Reach::Reachable);
+        // A filed job whose rip is gone, or cannot be asked about, cannot be filed again, and its sheet says so.
+        job.context.record.state = State::Filed;
+        let cannot = [
+            RipCheck::Gone { kept_until_unix: Some(7) },
+            RipCheck::DeletedEarly { on_unix: 7 },
+            RipCheck::Unanswered("made-up cable out"),
+        ];
+        for rip in cannot {
+            assert_eq!(library_folder(&job, &shares, rip, Some(&synthetic(TmdbKind::Tv))), None, "{rip:?}");
+        }
+        assert_eq!(fake.listings(&shows), 1);
+        assert_eq!(found(&job, TmdbKind::Tv), named("Synthetic Movie", None));
+        job.context.record.state = State::NeedsReview { held: Held::AfterCopy };
+        assert_eq!(found(&job, TmdbKind::Tv), None);
+        assert_eq!(fake.listings(&shows), 2, "nothing more was listed");
     }
 }

@@ -17,6 +17,7 @@ use std::str::FromStr;
 
 use crate::codec::Family;
 use crate::disc::{same_source, segment_maps_agree, title_source, Disc, Stream, StreamKind, Title, DURATION_MATCH_S};
+use crate::folders::{usable, FolderAnswer};
 use crate::keep::{Answers, Cuts, Keep};
 use crate::lang::Wanted;
 use crate::lookup::tmdb::TmdbIdentity;
@@ -575,21 +576,30 @@ pub struct Overrides {
     /// Resolve collision: one answer per colliding final path the owner was shown, sorted by path (a list of entries,
     /// as the other keyed collections here).
     pub collision: Vec<CollisionAnswer>,
+    /// Which folder of the library the film or show goes in (LF-R1). None, and not written, until the user says so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<FolderAnswer>,
 }
 
 /// The keys of an answers object, in the order the refusal names them (phase 3 design, part 6.4). Def: P3-T2. Use: P3-T7,
 /// P3-T8.
-pub const OVERRIDE_KEYS: [&str; 6] = ["identity", "season", "titles", "audio", "subtitles", "collision"];
+pub const OVERRIDE_KEYS: [&str; 7] = ["identity", "season", "titles", "audio", "subtitles", "collision", "folder"];
 
 /// Reads an answers object arriving as JSON over a pipe: strictly, so a misspelt key is refused naming it rather than
-/// ignored (a key left out is the empty answer), and any other defect is refused with serde's text. Every refusal starts
-/// "overrides: ". Phase 3 design, part 6.4. Def: P3-T2. Use: P3-T7, P3-T8.
+/// ignored (a key left out is the empty answer), and any other defect is refused with serde's text. Each of these
+/// refusals starts "overrides: ". A folder that is never filed into has `usable`'s refusal (LF-R2). Phase 3 design,
+/// part 6.4. Def: P3-T2. Use: P3-T7, P3-T8.
 pub fn overrides_from_value(value: &serde_json::Value) -> Result<Overrides, String> {
     let object = value.as_object().ok_or_else(|| "overrides: not an object".to_string())?;
     if let Some(key) = object.keys().find(|key| !OVERRIDE_KEYS.contains(&key.as_str())) {
         return Err(format!("overrides: unknown key {key:?} ({})", OVERRIDE_KEYS.join(", ")));
     }
-    serde_json::from_value(value.clone()).map_err(|error| format!("overrides: {error}"))
+    let overrides: Overrides =
+        serde_json::from_value(value.clone()).map_err(|error| format!("overrides: {error}"))?;
+    if let Some(FolderAnswer::Use(name)) = &overrides.folder {
+        usable(name)?;
+    }
+    Ok(overrides)
 }
 
 /// The entries of `earlier` and `later` with one entry per key: a `later` entry replaces the `earlier` one with the same
@@ -636,8 +646,9 @@ impl Overrides {
     /// earlier entry for the same thing (titles by title, audio and subtitles by title and stream, collision by
     /// `settings::same_path`), the rest kept, every list sorted by its key. A title whose later audio answers hold a
     /// `Keep { default: true }` has one default: each earlier audio entry of that title with `default: true` becomes
-    /// `default: false`, kept at its order (final review, K-I1). Phase 3 design, part 6.4. Def: P3-T2. Use: P3-T7,
-    /// P3-T8.
+    /// `default: false`, kept at its order (final review, K-I1). A later identity drops an earlier folder, which was
+    /// picked for another film or show, unless the earlier answers name the same identity (LF-R8): without one they
+    /// cannot tell which film or show it was picked for. Phase 3 design, part 6.4. Def: P3-T2. Use: P3-T7, P3-T8.
     pub fn merged(&self, later: &Overrides) -> Overrides {
         let new_default: BTreeSet<u32> = later
             .audio
@@ -651,6 +662,8 @@ impl Overrides {
                 *default = false;
             }
         }
+        let same_work = later.identity.is_none() || later.identity == self.identity;
+        let earlier_folder = self.folder.as_ref().filter(|_| same_work);
         Overrides {
             identity: later.identity.clone().or_else(|| self.identity.clone()),
             season: later.season.or(self.season),
@@ -668,7 +681,14 @@ impl Overrides {
                 |a, b| (a.title, a.stream) == (b.title, b.stream),
             ),
             collision: merge_entries(&self.collision, &later.collision, |e| e.path.clone(), |a, b| same_path(&a.path, &b.path)),
+            folder: later.folder.as_ref().or(earlier_folder).cloned(),
         }
+    }
+
+    /// The answers without the folder, which says where the film or show goes and nothing about the disc: a `folder`
+    /// answer alone is no decision to remember for the disc (LF-R12).
+    pub fn about_the_disc(&self) -> Overrides {
+        Overrides { folder: None, ..self.clone() }
     }
 
     /// Whether the answers change the plan (T34-R6, T43-R16): they hold an identity, a season or at least one title
@@ -709,7 +729,8 @@ mod tests {
     #[test]
     fn an_unknown_key_in_the_answers_is_refused_naming_it() {
         let refused = overrides_from_value(&serde_json::json!({"subtitle": []})).unwrap_err();
-        assert_eq!(refused, "overrides: unknown key \"subtitle\" (identity, season, titles, audio, subtitles, collision)");
+        let keys = "identity, season, titles, audio, subtitles, collision, folder";
+        assert_eq!(refused, format!("overrides: unknown key \"subtitle\" ({keys})"));
         assert_eq!(overrides_from_value(&serde_json::json!([1])).unwrap_err(), "overrides: not an object");
         assert_eq!(overrides_from_value(&serde_json::json!({})).unwrap(), Overrides::default());
         assert!(overrides_from_value(&serde_json::json!({"audio": [{"title": 0, "stream": 1, "action": "louder"}]}))
@@ -749,6 +770,99 @@ mod tests {
     #[test]
     fn a_season_answer_changes_the_plan() {
         assert!(Overrides { season: Some(3), ..Overrides::default() }.change_the_plan());
+    }
+
+    /// The answer that names the folder `name`.
+    fn use_folder(name: &str) -> Overrides {
+        Overrides { folder: Some(FolderAnswer::Use(name.to_string())), ..Overrides::default() }
+    }
+
+    #[test]
+    fn a_folder_answer_reads_and_writes_both_forms() {
+        let chosen = use_folder("Synthetic Movie (2001)");
+        let new = Overrides { folder: Some(FolderAnswer::New), ..Overrides::default() };
+        for (overrides, word) in
+            [(&chosen, serde_json::json!({"use": "Synthetic Movie (2001)"})), (&new, serde_json::json!("new"))]
+        {
+            assert_eq!(&overrides_from_value(&serde_json::json!({"folder": word})).unwrap(), overrides);
+            let written = serde_json::to_value(overrides).unwrap();
+            assert_eq!(written["folder"], word);
+            assert_eq!(&overrides_from_value(&written).unwrap(), overrides);
+            // The answers stand in an event too, which is read by its tag.
+            let event = crate::job::Event::ReviewApproved {
+                overrides: overrides.clone(),
+                approved_reasons: vec![crate::review::ReviewReason::FolderFound],
+            };
+            assert_eq!(serde_json::from_str::<crate::job::Event>(&json_of(&event)).unwrap(), event);
+        }
+        assert_eq!(overrides_from_value(&serde_json::json!({"folder": null})).unwrap(), Overrides::default());
+        for word in [serde_json::json!("old"), serde_json::json!(2), serde_json::json!({"use": 2})] {
+            let refused = overrides_from_value(&serde_json::json!({"folder": word})).unwrap_err();
+            assert!(refused.starts_with("overrides: "), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_folder_answer_that_is_no_folders_name_is_refused() {
+        let long = "F".repeat(crate::folders::FOLDER_MAX_BYTES + 1);
+        for name in [
+            "", ".", "..", ".lazymkv-partial", "a/b", "a\\b", "C:", "Synthetic Movie ", "Synthetic Movie.",
+            long.as_str(),
+        ] {
+            let refused = overrides_from_value(&serde_json::json!({"folder": {"use": name}})).unwrap_err();
+            assert_eq!(refused, format!("folder: \"{name}\" is not the name of a folder"));
+        }
+        let refused = overrides_from_value(&serde_json::json!({"folder": {"use": "Synthetic\tMovie"}})).unwrap_err();
+        assert_eq!(refused, "folder: \"SyntheticMovie\" is not the name of a folder");
+    }
+
+    /// LF-R8 (Review Focus 4): a folder was picked for one film, so it goes when the film is corrected.
+    #[test]
+    fn a_new_identity_drops_the_earlier_folder_answer() {
+        let film = |id| Some(TmdbIdentity { kind: TmdbKind::Movie, id });
+        let earlier = |identity| Overrides { identity, ..use_folder("Synthetic Movie (2001)") };
+        let later = |identity| Overrides { identity, ..Overrides::default() };
+        let kept = earlier(None).folder;
+        for (before, after, folder) in [
+            (film(900001), film(900002), None),
+            // Answers without an identity cannot tell which film the folder was picked for.
+            (None, film(900002), None),
+            (film(900001), Some(TmdbIdentity { kind: TmdbKind::Tv, id: 900001 }), None),
+            (film(900001), film(900001), kept.clone()),
+            (film(900001), None, kept.clone()),
+            (None, None, kept.clone()),
+        ] {
+            assert_eq!(earlier(before).merged(&later(after)).folder, folder, "{before:?}, then {after:?}");
+        }
+        for brought in [FolderAnswer::New, FolderAnswer::Use("Another Synthetic Movie".to_string())] {
+            for after in [film(900002), film(900001), None] {
+                let given = Overrides { folder: Some(brought.clone()), ..later(after) };
+                assert_eq!(earlier(film(900001)).merged(&given).folder, Some(brought.clone()));
+            }
+        }
+        assert_eq!(later(film(900001)).merged(&Overrides::default()).folder, None);
+    }
+
+    /// The folder says where a film goes, nothing about the disc (LF-R12): it changes no plan and is no answer to
+    /// remember for the disc.
+    #[test]
+    fn a_folder_alone_is_no_answer_about_the_disc() {
+        for folder in [FolderAnswer::New, FolderAnswer::Use("Synthetic Movie (2001)".to_string())] {
+            let alone = Overrides { folder: Some(folder), ..Overrides::default() };
+            assert!(!alone.is_empty() && !alone.change_the_plan());
+            assert!(alone.about_the_disc().is_empty());
+            let season = Overrides { season: Some(3), ..Overrides::default() };
+            assert_eq!(Overrides { season: Some(3), ..alone }.about_the_disc(), season);
+        }
+    }
+
+    /// A `review.json` from before the folder answer has no such key, and one without a folder is written as before.
+    #[test]
+    fn answers_from_before_the_folder_still_load() {
+        let old = r#"{"identity":null,"season":3,"titles":[],"audio":[],"subtitles":[],"collision":[]}"#;
+        let read: Overrides = serde_json::from_str(old).unwrap();
+        assert_eq!(read, Overrides { season: Some(3), ..Overrides::default() });
+        assert_eq!(json_of(&read), old);
     }
 
     /// Ledger line 86: `merged` takes the later identity and season when it has them and keeps the earlier ones when it
@@ -1242,6 +1356,7 @@ mod tests {
                 SubtitleTrackOverride { title: 0, stream: 6, action: SubtitleOverride::Drop },
             ],
             collision: vec![CollisionAnswer { path: r"\\nas\media\Movies\Film\Film.mkv".to_string(), action: Collision::KeepBoth }],
+            folder: None,
         };
         let text = json_of(&overrides);
         assert_eq!(

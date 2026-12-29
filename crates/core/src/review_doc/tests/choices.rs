@@ -192,6 +192,7 @@ impl Movie {
             overrides: Some(answers),
             remembered_differs: false,
             missing: self.missing.clone(),
+            folder: None,
             settings: &settings,
         })
         .unwrap();
@@ -264,6 +265,7 @@ fn made(
         with: ReviewWith::default(),
         tmdb: None,
         tmdb_missing: None,
+        folder: None,
         sessions: &[],
         session_order: &[],
         settings: &settings_of(keep),
@@ -1424,6 +1426,7 @@ impl TwoVersions {
             overrides: answers,
             remembered_differs: false,
             missing: Vec::new(),
+            folder: None,
             settings: &self.settings,
         })
         .unwrap();
@@ -1452,6 +1455,7 @@ impl TwoVersions {
             with,
             tmdb: Some(film),
             tmdb_missing: None,
+            folder: None,
             sessions: &[],
             session_order: &[],
             settings: &self.settings,
