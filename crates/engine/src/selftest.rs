@@ -2043,20 +2043,27 @@ pub(crate) mod tests {
     fn a_folder_has_one_line_however_it_is_spelled() {
         let (folders, wait) = (Arc::new(Folders::default()), Duration::from_secs(20) * crate::testkit::ci_factor());
         let first = folders.turn(r"\\homeserver\media\New");
-        let (line, ended) = (Arc::clone(&folders), Arc::new(AtomicBool::new(false)));
-        let first_ended = Arc::clone(&ended);
-        let next = thread::spawn(move || {
-            let _turn = line.turn("//HOMESERVER/media/new/");
-            first_ended.load(Ordering::SeqCst)
-        });
+        let ended = Arc::new(AtomicBool::new(false));
+        // Whether the first turn had ended when this one came. A turn that never comes fails the test at its limit.
+        let turn = |name: &'static str| {
+            let (line, first_ended, (sent, came)) = (Arc::clone(&folders), Arc::clone(&ended), channel());
+            thread::spawn(move || {
+                let turn = line.turn(name);
+                let after = first_ended.load(Ordering::SeqCst);
+                drop(turn);
+                sent.send(after)
+            });
+            came
+        };
+        let next = turn("//HOMESERVER/media/new/");
         let deadline = std::time::Instant::now() + wait;
-        while folders.len() < 2 && !next.is_finished() && std::time::Instant::now() < deadline {
+        while folders.len() < 2 && std::time::Instant::now() < deadline {
             thread::sleep(Duration::from_millis(1));
         }
-        drop(folders.turn(r"\\homeserver\media"));
+        assert_eq!(turn(r"\\homeserver\media").recv_timeout(wait), Ok(false), "the folder above waited");
         ended.store(true, Ordering::SeqCst);
         drop(first);
-        assert!(next.join().unwrap(), "it did not wait");
+        assert_eq!(next.recv_timeout(wait), Ok(true), "it did not wait, or its turn never came");
         assert_eq!(folders.len(), 0);
     }
 

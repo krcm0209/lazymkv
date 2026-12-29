@@ -65,7 +65,7 @@ use crate::arrival::{
     chain_inputs, read_arrival, spawn_arrival, spawn_recording, Arrival, FailedArrival, MenuKeeping,
 };
 use crate::check_value::{caught, MADE_FOLDER};
-use crate::cleanup::{run_pass, without_roots, CleanupJob};
+use crate::cleanup::{run_pass, without_roots, CleanupJob, PassDone};
 use crate::discard::spawn_preview;
 use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PARTIAL_FOLDER};
 use crate::identity::{spawn_fetch, spawn_search, take_record, Fetched};
@@ -2749,7 +2749,9 @@ impl Owner {
     /// earlier pass of this engine run found cleaned (`cleaned`) is handed `without_roots`, so no share is asked for it
     /// and no root's line counts it as skipped; its TMDb copies still go (T35-R29). The pass sends `Msg::Refresh` for
     /// each job whose TMDb copy it deleted, `Msg::DiscardCleaned` for each discarded job it found cleaned and one
-    /// `Msg::RipsGone` for the marked jobs whose rip it found gone (T35-E32), all before `Msg::CleanupDone`.
+    /// `Msg::RipsGone` for the marked jobs whose rip it found gone (T35-E32), all before `Msg::CleanupDone`. A pass
+    /// that panics, as a call of a share can, writes the engine.log line `cleanup: the pass panicked: <text>` and ends
+    /// as one that found nothing (the desktop app's engine part, task 12).
     fn start_cleanup(&mut self) {
         self.start_copies();
         for id in std::mem::take(&mut self.refresh_failed) {
@@ -2794,7 +2796,11 @@ impl Owner {
         let sender = self.sender.clone();
         let stop = Arc::clone(&self.drive_stop);
         self.threads.push(thread::spawn(move || {
-            let done = run_pass(jobs, &data, shares.as_ref(), &today, now, &stop, &|line| store.log(&line));
+            let pass = || run_pass(jobs, &data, shares.as_ref(), &today, now, &stop, &|line| store.log(&line));
+            let done = panic::catch_unwind(AssertUnwindSafe(pass)).unwrap_or_else(|payload| {
+                store.log(&format!("cleanup: the pass panicked: {}", panic_text(&*payload)));
+                PassDone::default()
+            });
             // Design part 7.5: the owner reads every Refresh before the pass's end.
             for job in done.refreshed {
                 let _ = sender.send(Msg::Refresh { job });
@@ -2856,11 +2862,12 @@ impl Owner {
     /// Starts a refresh of `id`'s recordings on a thread of its own (design part 7.5), or marks one to run again when
     /// one runs. Nothing starts while the engine stops or a forced shutdown waits, for an unknown job, or for a job
     /// whose own settings do not keep tuning evidence or name no `tuning_root`. The thread, which `shut_down` joins,
-    /// asks the share of `tuning_root` and runs `refresh_recordings` into `<tuning_root>\recordings\<id>\`: a root
-    /// not reached or a failed refresh writes its job.log line, each deleted copy its engine.log line, and whatever
-    /// the end it sends `Msg::Refreshed`, saying whether it failed; a failed refresh is retried at the next cleanup
-    /// pass (`refresh_failed`). `refreshing` keeps one owner refresh per job; `refresh_recordings`' claim on its target
-    /// also orders it after a relayed retune's refresh of the same folder (T5-R67). Def: T5-20. Use: T5-20, T5-22.
+    /// asks the share of `tuning_root` and runs `refresh_recordings` into `<tuning_root>\recordings\<id>\`: a root not
+    /// reached or a failed refresh writes its job.log line, each deleted copy its engine.log line, and whatever the
+    /// end, a panic included, it sends `Msg::Refreshed`, saying whether it failed; a failed refresh is retried at the
+    /// next cleanup pass (`refresh_failed`). `refreshing` keeps one owner refresh per job; `refresh_recordings`' claim
+    /// on its target also orders it after a relayed retune's refresh of the same folder (T5-R67). Def: T5-20.
+    /// Use: T5-20, T5-22.
     fn request_refresh(&mut self, id: &str) {
         if self.stopping || self.quiet.is_some() {
             return;
@@ -2886,7 +2893,7 @@ impl Owner {
         let target = Path::new(&root).join(RECORDINGS).join(id);
         let job = id.to_string();
         self.threads.push(thread::spawn(move || {
-            let failed = match shares.reach(&root) {
+            let refresh = || match shares.reach(&root) {
                 Reach::Unreachable(why) => {
                     let line = format!("tuning recordings refresh failed: tuning_root was not reached: {why}");
                     store.job_log(&job, &line);
@@ -2907,6 +2914,11 @@ impl Owner {
                     }
                 },
             };
+            let failed = panic::catch_unwind(AssertUnwindSafe(refresh)).unwrap_or_else(|payload| {
+                let text = panic_text(&*payload);
+                store.job_log(&job, &format!("tuning recordings refresh failed: it panicked: {text}"));
+                true
+            });
             let _ = sender.send(Msg::Refreshed { job, failed });
         }));
     }
@@ -2934,9 +2946,10 @@ impl Owner {
     /// own settings name no `staging_root` or `tuning_root`, or a blank one (`configured_root`, as `Settings::validate`
     /// reads it), gets the job.log line `pending_line(retry, "<name> is unset")` and no thread. The thread, which
     /// `shut_down` joins, runs `copy_dataset` with the engine's stop flag and the testkit's `copy_with`, and sends
-    /// `Msg::TuningCopied`; it asks the shares, so the owner thread does not. The copy takes only the titles whose
-    /// record has a staged file (`staged_keys`, by `has_staged_file`, T36-E21), so a copy-mode title that is not wanted
-    /// and was never extracted keeps no copy pending (phase 3 pull request 7, Task 1b).
+    /// `Msg::TuningCopied`, for a copy that panicked too, which failed with the panic's text; it asks the shares, so
+    /// the owner thread does not. The copy takes only the titles whose record has a staged file (`staged_keys`, by
+    /// `has_staged_file`, T36-E21), so a copy-mode title that is not wanted and was never extracted keeps no copy
+    /// pending (phase 3 pull request 7, Task 1b).
     fn start_copy(&mut self, id: &str, retry: bool) {
         if self.stopping || self.quiet.is_some() || self.copies.contains(id) {
             return;
@@ -2961,7 +2974,8 @@ impl Owner {
         let sender = self.sender.clone();
         self.threads.push(thread::spawn(move || {
             let step = copy.as_ref().map(|copy| copy.as_ref() as &dyn Fn(&Path, &Path) -> io::Result<u64>);
-            let end = copy_dataset(&copy_job, shares.as_ref(), &stop, step);
+            let end = panic::catch_unwind(AssertUnwindSafe(|| copy_dataset(&copy_job, shares.as_ref(), &stop, step)))
+                .unwrap_or_else(|payload| CopyEnd::Failed(panic_text(&*payload)));
             let _ = sender.send(Msg::TuningCopied { job: copy_job.id, retry, end });
         }));
     }

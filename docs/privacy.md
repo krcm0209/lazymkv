@@ -8,7 +8,7 @@ code as it is today.
 | To whom | What | When | How to turn it off |
 |---|---|---|---|
 | [TheDiscDB](#thediscdb) | Two codes worked out from the disc | A new job for a disc | There is no switch today |
-| [TMDb](#tmdb) | Your TMDb token, the disc's name, what you type in a review | A new job, a review, an answer that is missing or out of date, a self-test, a token that you try | Remove the token; new discs are then ripped but not filed |
+| [TMDb](#tmdb) | Your TMDb token, the disc's name, what you type in a review | A new job, a review, a job that you file again, an answer that is missing or out of date, a self-test, a token that you try | Remove the token; new discs are then ripped but not filed |
 | [Your webhook](#your-webhook) | A short message about each job, with the film's title or the disc's name, and at times a file's full path | Only if you set one; trying one makes a connection and sends no message | Switch it off or remove the webhook |
 | [Your network share](#your-own-storage) | The films, the rips and what was read from their subtitles; more with tuning evidence on | Only if you choose a share; trying one sends a small file or your login | Choose a local folder |
 | [MakeMKV's own servers](#makemkv) | What MakeMKV sends is not known to us | When MakeMKV runs | In MakeMKV's preferences |
