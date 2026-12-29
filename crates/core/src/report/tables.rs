@@ -7,8 +7,8 @@
 //! must stay out.
 
 use super::values::Pass::{
-    Blank, Disc, Folder, LevelFolder, MadeAgain, Number, OtherDisc, Out, Rule, Segments, Sentence, Time, Typed, Unread,
-    Word,
+    Answer, Blank, Disc, Folder, LevelFolder, MadeAgain, Number, OtherDisc, Out, Rule, Segments, Sentence, Time, Typed,
+    Unread, Word,
 };
 use super::values::{Pass, Table};
 
@@ -126,6 +126,38 @@ macro_rules! overrides {
     };
 }
 
+/// `keep::Keep`, the answers on what to keep. Each is one of lazymkv's words, but a language is `own` or a code, which
+/// is read as it was typed: no job starts with one that lazymkv does not know (`Keep::problems`).
+macro_rules! keep {
+    ($at:expr) => {
+        under!($at;
+            "/scope" => Word,
+            "/sound_languages" => Word,
+            "/sound_languages/*" => Word,
+            "/sound_tracks" => Word,
+            "/commentaries" => Word,
+            "/sound_for_blind" => Word,
+            "/music_only" => Word,
+            "/picture_in_picture" => Word,
+            "/simpler_copy" => Word,
+            "/same_track_twice" => Word,
+            "/first_language" => Word,
+            "/first_track" => Word,
+            "/first_subtitles" => Word,
+            "/subtitle_languages" => Word,
+            "/subtitle_languages/*" => Word,
+            "/subtitles_for_deaf" => Word,
+            "/foreign_parts" => Word,
+            "/special_subtitles" => Word,
+            "/further_subtitles" => Word,
+            "/cuts" => Word,
+            "/extras" => Word,
+            "/picture_3d" => Word,
+            "/asked" => Number,
+        )
+    };
+}
+
 /// The fields of `job::State`: names of lazymkv's own lists, and one yes or no.
 macro_rules! state_fields {
     ($at:expr) => {
@@ -188,6 +220,10 @@ macro_rules! decision {
             // Names from a menu map, which an agent program can have written.
             "/audio/menu/*/choices" => Blank,
             "/audio/menu/*/outcome" => Word,
+            "/audio/in_doubt/*" => Number,
+            "/audio/remembered_by/*/0" => Number,
+            // `remembered::By`: `user` or `rules`.
+            "/audio/remembered_by/*/1" => Word,
             "/subtitles/kept/*/stream" => Number,
             "/subtitles/kept/*/role" => Word,
             // `tracks::subtitle_name`: a language and a kind of track.
@@ -217,6 +253,10 @@ macro_rules! decision {
             "/subtitles/case" => Word,
             "/subtitles/confidence" => Number,
             "/subtitles/reviews/*" => Word,
+            "/subtitles/in_doubt/*" => Number,
+            "/subtitles/remembered_by/*/0" => Number,
+            "/subtitles/remembered_by/*/1" => Word,
+            "/subtitles/called_commentary/*" => Number,
             "/layout/tracks/*/stream" => Number,
             "/layout/tracks/*/kind" => Word,
             "/layout/tracks/*/language" => Word,
@@ -399,6 +439,9 @@ const PLAN: &[Row] = &[
     ("/plan/identity_confidence", Number),
     ("/plan/title_confidence", Number),
     ("/plan/reviews/*", Word),
+    // A title's number and its seconds.
+    ("/plan/versions_left_out/*/0", Number),
+    ("/plan/versions_left_out/*/1", Number),
     // TMDb's original language. The reader needs the last two, so the second is empty and the last always `false`.
     ("/plan/wanted/original_two_letter", Out),
     ("/plan/wanted/original", Blank),
@@ -469,12 +512,18 @@ const REVIEW: &[Row] = &[
     ("/reviews/*/time_unix", Time),
     ("/reviews/*/action", Word),
     ("/reviews/*/reasons/*", Word),
+    // The IDs of the document's items, such as `t00-00800 audio 1`, and the user's word for an item: one that lazymkv
+    // offers for it, or `cut` with a name that the user typed (`engine::owner::asked_and_named` checks both).
+    ("/reviews/*/asked/*", Word),
+    ("/reviews/*/named/*", Answer),
 ];
 
 /// `remembered::Remembered` but for its streams.
 const REMEMBERED: &[Row] = &[
     ("/format", Word),
     ("/fingerprint", OtherDisc),
+    // `remembered::By`, here and at the tracks: `user` or `rules`.
+    ("/by", Word),
     ("/tmdb/kind", Word),
     ("/tmdb/id", Number),
     ("/titles/*/source_file", Word),
@@ -488,11 +537,13 @@ const REMEMBERED: &[Row] = &[
     ("/titles/*/audio/*/action", Word),
     ("/titles/*/audio/*/order", Number),
     ("/titles/*/audio/*/default", Word),
+    ("/titles/*/audio/*/by", Word),
     ("/titles/*/subtitles/*/action", Word),
     ("/titles/*/subtitles/*/role", Word),
+    ("/titles/*/subtitles/*/by", Word),
 ];
 
-/// `settings::Settings`.
+/// `settings::Settings` but for the answers on what to keep.
 const SETTINGS: &[Row] = &[
     ("/staging_root", Folder("/report/staging")),
     ("/movies_root", Folder("/report/movies")),
@@ -506,6 +557,7 @@ const SETTINGS: &[Row] = &[
     ("/tmdb_only_autofile", Word),
     ("/prefer_most_channels", Word),
     ("/original_language_first", Word),
+    ("/setup_done", Word),
     // A length, no time of day.
     ("/subs_tolerance_ms", Number),
     ("/subs_same_min", Number),
@@ -754,13 +806,14 @@ pub const TABLES: &[Table] = &[
         file: "remembered.json",
         rows: rows!(
             REMEMBERED,
+            keep!("/keep"),
             signature!("/titles/*/streams/*"),
             signature!("/titles/*/audio/*/signature"),
             signature!("/titles/*/subtitles/*/signature"),
         ),
     },
     Table { file: "sessions.json", rows: rows!(&[("/format", Word)], session!("/sessions/*")) },
-    Table { file: "settings.json", rows: SETTINGS },
+    Table { file: "settings.json", rows: rows!(SETTINGS, keep!("/keep")) },
     // `recording::files::Meta`.
     Table {
         file: "meta.json",

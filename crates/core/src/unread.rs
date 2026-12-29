@@ -180,6 +180,7 @@ mod tests {
             title_confidence: 0.98,
             reviews: Vec::new(),
             notes: Vec::new(),
+            versions_left_out: Vec::new(),
             wanted: wanted_languages(None),
             session: None,
             evidence: PlanEvidence {

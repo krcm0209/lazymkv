@@ -137,100 +137,102 @@ pub(super) const OWN_WORDS: &[&str] = &[
     "aac", "about", "above", "absent", "ac3", "access", "action", "actions", "activated", "activation", "added",
     "addendum", "address", "addresses", "adl", "after", "again", "against", "agent", "aligned", "alignment", "all",
     "alone", "ambiguous", "among", "analysis", "and", "another", "answered", "answers", "anyone", "appears",
-    "application", "apply", "approve", "approved", "are", "areas", "armripagain", "aside", "asking", "aspectratio",
-    "assigned", "assuming", "atmos", "attempt", "attempting", "attempts", "audio", "audiotype", "automatic",
-    "available", "avc", "awaitinglookup", "awaitingmakemkv", "awaitingnetwork", "awaitingshare", "awaitingspace",
-    "awaitingtool", "away", "backing", "backup", "based", "bda", "bdmt", "bdmv", "because", "been", "before", "began",
-    "beginning", "beside", "blocks", "bluray", "bug", "bup", "bus", "but", "bytes", "calculated", "called", "calls",
-    "can", "candidate", "candidates", "cannot", "caption", "captions", "case", "cell", "cells", "centre", "change",
-    "changed", "channel", "channels", "chapters", "characters", "check", "checked", "checking", "checkspace",
-    "checksum", "chev", "choice", "choices", "cinema", "cinfo", "class", "clean", "cleaned", "cleaning", "clip",
-    "clips", "closed", "code", "codec", "collision", "collisions", "colour", "combined", "comes", "command", "commands",
-    "comment", "commentary", "comments", "compare", "complete", "completed", "complex", "computer", "concealed",
-    "confidence", "confidences", "confirmed", "confirms", "connection", "container", "contains", "content",
-    "contenthash", "continue", "continuous", "control", "converted", "copied", "copy", "copydisc", "copydone",
-    "copyfailed", "copying", "copyright", "core", "corrections", "correlation", "corrupt", "corrupted", "could",
-    "count", "counts", "cross", "cue", "cues", "currently", "cut", "data", "database", "dataset", "date", "day", "days",
-    "debug", "decide", "decided", "decision", "decisiondone", "decisionfailed", "declared", "decrypt", "decrypted",
-    "decryption", "default", "delete", "deletedscene", "deletejobdata", "deletepartialfile", "derived", "described",
-    "describes", "description", "dest", "detail", "detected", "device", "devices", "dialogue", "did", "diff",
-    "different", "digital", "digitally", "direct", "director", "directory", "disabled", "disc", "discard", "discarded",
-    "discdb", "dischash", "discid", "discinfo", "disclib", "discs", "discunfinished", "display", "displaysize",
-    "disposition", "does",
-    "dolby", "done", "down", "download", "downloading", "downmix", "drive", "driveincapable", "drives", "drop",
-    "dropped", "dropping", "drv", "dts", "dubs", "dump", "duplicate", "duration", "dvd", "eac3", "earlier", "edition",
-    "effects", "eject", "ejected", "ejectfailed", "empty", "emptycopydirectory", "emptytitledirectory", "enabled",
-    "encountered", "encrypted", "encryption", "end", "eng", "engine", "enginerestart", "english", "enough", "enter",
-    "envelope", "episode", "episodes", "equal", "error", "errors", "evaluate", "evaluation", "event", "events", "every",
-    "evidence", "exact", "exe", "existing", "exists", "exit", "expected", "experiment", "expired", "express", "extra",
-    "extract", "extractfailed", "extracting", "extractsubtitleevidence", "extracttitle", "facts", "fail", "failed",
-    "failure", "fake", "fallback", "false", "family", "far", "fault", "feature", "features", "featurette", "fewer",
-    "ffmpeg", "ffprobe", "file", "filecollided", "filed", "filedone", "filefailed", "filename", "filephaseslot",
-    "files", "fileverified", "fileverifyfailed", "film", "fingerprint", "fingerprintdone", "fingerprinted",
-    "fingerprintfailed", "finished", "firmware", "first", "flac", "flag", "flagged", "flags", "folder", "folders",
-    "for", "forced", "form", "format", "found", "frame", "frames", "free", "from", "full", "functionality", "future",
-    "gap", "gaps", "generated", "generic", "get", "github", "give", "gives", "globaldiscid", "got", "group", "groups",
-    "h264", "h265", "half", "harddrive", "has", "hash", "hashed", "have", "hdmv", "header", "hearing", "held", "here",
-    "hevc", "high", "hold", "holdforreview", "holds", "host", "hosts", "how", "html", "identical", "identify",
-    "identity", "ifo", "ignored", "illegal", "imdb", "impaired", "incomplete", "incorrect", "index", "initial", "input",
-    "inserted", "inspecting", "installation", "installed", "instead", "insufficient", "integrity", "interface",
-    "interrupted", "into", "invalid", "inverted", "issue", "issues", "item", "its", "jar", "java", "jellyfin", "job",
-    "json", "jsonl", "judge", "judged", "karaoke", "keep", "kept", "key", "keys", "kind", "know", "label", "labels",
-    "lag", "lang", "language", "languagecode", "large", "largest", "last", "latest", "layout", "lazymkv", "left",
+    "application", "apply", "approve", "approved", "are", "areas", "armripagain", "aside", "asked", "asking",
+    "aspectratio", "assigned", "assuming", "atmos", "attempt", "attempting", "attempts", "audio", "audiotype",
+    "automatic", "available", "avc", "awaitinglookup", "awaitingmakemkv", "awaitingnetwork", "awaitingshare",
+    "awaitingspace", "awaitingtool", "away", "backing", "backup", "based", "bda", "bdmt", "bdmv", "because", "been",
+    "before", "began", "beginning", "beside", "blocks", "bluray", "both", "bug", "bup", "bus", "but", "bytes",
+    "calculated", "called", "calls", "can", "candidate", "candidates", "cannot", "caption", "captions", "case", "cell",
+    "cells", "centre", "change", "changed", "channel", "channels", "chapters", "characters", "check", "checked",
+    "checking", "checkspace", "checksum", "chev", "choice", "choices", "choose", "cinema", "cinfo", "class", "clean",
+    "cleaned", "cleaning", "clip", "clips", "closed", "code", "codec", "collision", "collisions", "colour", "combined",
+    "comes", "command", "commands", "comment", "commentaries", "commentary", "comments", "compare", "complete",
+    "completed", "complex", "computer", "concealed", "confidence", "confidences", "confirmed", "confirms", "connection",
+    "container", "contains", "content", "contenthash", "continue", "continuous", "control", "converted", "copied",
+    "copy", "copydisc", "copydone", "copyfailed", "copying", "copyright", "core", "corrections", "correlation",
+    "corrupt", "corrupted", "could", "count", "counts", "cross", "cue", "cues", "currently", "cut", "cuts", "data",
+    "database", "dataset", "date", "day", "days", "deaf", "debug", "decide", "decided", "decision", "decisiondone",
+    "decisionfailed", "declared", "decrypt", "decrypted", "decryption", "default", "delete", "deletedscene",
+    "deletejobdata", "deletepartialfile", "derived", "described", "describes", "description", "dest", "detail",
+    "detected", "device", "devices", "dialogue", "did", "diff", "different", "digital", "digitally", "direct",
+    "director", "directory", "disabled", "disc", "discard", "discarded", "discdb", "dischash", "discid", "discinfo",
+    "disclib", "discs", "discunfinished", "display", "displaysize", "disposition", "does", "dolby", "done", "down",
+    "download",
+    "downloading", "downmix", "drive", "driveincapable", "drives", "drop", "dropped", "dropping", "drv", "dts", "dubs",
+    "dump", "duplicate", "duration", "dvd", "eac3", "earlier", "edition", "effects", "eject", "ejected", "ejectfailed",
+    "empty", "emptycopydirectory", "emptytitledirectory", "enabled", "encountered", "encrypted", "encryption", "end",
+    "eng", "engine", "enginerestart", "english", "enough", "enter", "envelope", "episode", "episodes", "equal", "error",
+    "errors", "evaluate", "evaluation", "event", "events", "every", "everything", "evidence", "exact", "exe",
+    "existing", "exists", "exit", "expected", "experiment", "expired", "express", "extra", "extract", "extractfailed",
+    "extracting", "extractsubtitleevidence", "extracttitle", "extras", "facts", "fail", "failed", "failure", "fake",
+    "fallback", "false", "family", "far", "fault", "feature", "features", "featurette", "fewer", "ffmpeg", "ffprobe",
+    "file", "filecollided", "filed", "filedone", "filefailed", "filename", "filephaseslot", "files", "fileverified",
+    "fileverifyfailed", "film", "fingerprint", "fingerprintdone", "fingerprinted", "fingerprintfailed", "finished",
+    "firmware", "first", "flac", "flag", "flagged", "flags", "folder", "folders", "for", "forced", "foreign", "form",
+    "format", "found", "frame", "frames", "free", "from", "full", "functionality", "further", "future", "gap", "gaps",
+    "generated", "generic", "get", "github", "give", "gives", "globaldiscid", "got", "group", "groups", "h264", "h265",
+    "half", "harddrive", "has", "hash", "hashed", "have", "hdmv", "header", "hearing", "held", "here", "hevc", "high",
+    "hold", "holdforreview", "holds", "host", "hosts", "how", "html", "identical", "identify", "identity", "ifo",
+    "ignored", "illegal", "imdb", "impaired", "incomplete", "incorrect", "index", "initial", "input", "inserted",
+    "inspecting", "installation", "installed", "instead", "insufficient", "integrity", "interface", "interrupted",
+    "into", "invalid", "inverted", "issue", "issues", "item", "its", "jar", "java", "jellyfin", "job", "json", "jsonl",
+    "judge", "judged", "karaoke", "keep", "kept", "key", "keys", "kind", "know", "label", "labels", "lag", "lang",
+    "language", "languagecode", "languages", "large", "largest", "last", "latest", "layout", "lazymkv", "leave", "left",
     "length", "less", "letters", "level", "levels", "library", "libredrive", "licence", "licencemessage", "license",
     "like", "limited", "line", "lines", "list", "listed", "lists", "loaded", "loading", "locale", "locate", "located",
-    "location", "log", "logging", "long", "look", "looks", "lookup", "lookupanswered", "lookuppending", "lookups",
-    "lookupunavailable", "lossless", "lossy", "lost", "low", "lpcm", "m2ts", "machine", "made", "main", "mainmovie",
-    "makemenumap", "makemkv", "makemkvchanged", "makemkvcon", "malformed", "many", "map", "markers", "master", "match",
-    "matching", "matroska", "maximum", "may", "md5", "measured", "measurements", "measures", "mechanism", "media",
-    "mediaarrived", "median", "mediareaderror", "mediaremoved", "medium", "menu", "message", "messages", "meta",
-    "minimum", "minutes", "mismatches", "missing", "mix", "mixdown", "mkvmerge", "mlp", "mmcp", "mode", "mono", "more",
-    "moved", "movie", "movies", "mpeg", "mpegh", "mpls", "msg", "multiple", "multiplex", "must", "name", "names",
-    "naming", "nav", "need", "needed", "needs", "needsmakemkvupdate", "needsnetwork", "needsreview", "neither",
-    "network", "networkneeded", "networkretry", "never", "new", "newer", "next", "nobody", "none", "not", "note",
-    "notes", "nothing", "notify", "null", "number", "numbers", "object", "occupy", "occurred", "ocr", "odd", "off",
-    "offset", "old", "one", "only", "open", "opened", "opening", "operation", "optical", "option", "order", "original",
-    "other", "out", "outcome", "output", "over", "overlap", "overlapping", "overridden", "overrides", "overwrite",
-    "own", "owner", "pack", "packet", "packets", "padding", "pairing", "pairs", "parent", "parse", "parsing", "part",
-    "partial", "parts", "patch", "path", "paths", "patient", "pattern", "pcm", "peer", "pending", "period", "pgs",
-    "phrase", "place", "placed", "plain", "plan", "plandone", "planfailed", "planned", "plausible", "playlist",
-    "playlists", "please", "plex", "plus", "point", "position", "posix", "possible", "preceding", "present", "previous",
-    "printed", "private", "probe", "probedone", "probefailed", "problem", "process", "processed", "processing",
-    "profile", "profiles", "program", "programme", "programs", "progress", "progressive", "properties", "protected",
-    "protection", "pts", "public", "purchase", "queries", "question", "rank", "ranked", "rate", "raw", "reached",
-    "read", "readable", "reading", "reads", "real", "reason", "reasons", "recommended", "reconcile", "record",
-    "recordnote", "recovered", "reference", "refinalise", "refreshidentity", "region", "registration", "regular",
-    "related", "release", "remaining", "remembered", "removed", "remux", "remuxdone", "remuxfailed", "remuxing",
-    "replace", "replaced", "replay", "report", "reports", "request", "required", "rescan", "resolution", "restart",
-    "restrictions", "result", "results", "resumed", "retail", "retry", "reverse", "review", "reviewapproved",
-    "reviewdiscarded", "reviewed", "reviews", "revoked", "right", "rip", "ripagain", "ripping", "riptitle",
-    "ripverified", "rivals", "role", "row", "rows", "rule", "run", "runscan", "runtime", "same", "save", "saved",
-    "saving", "says", "scan", "scandone", "scanfailed", "scanned", "scanning", "scrambled", "scsi", "sdh", "search",
-    "season", "second", "secondary", "seconds", "section", "sector", "sectors", "seek", "segment", "segmentmap",
-    "segments", "selection", "send", "sent", "sentences", "serial", "series", "server", "session", "sessions", "set",
-    "setting", "settings", "share", "shareback", "sharelost", "shares", "shareware", "short", "should", "shows", "side",
-    "signature", "silent", "simple", "since", "sinfo", "single", "size", "skew", "skip", "skipped", "slow", "slug",
-    "small", "smi", "software", "some", "something", "sorry", "sound", "source", "sourcefile", "space", "spacefreed",
-    "spaceok", "spaceshort", "speech", "speed", "spoken", "staging", "stalled", "stands", "start", "started",
-    "starttimer", "state", "status", "stay", "stderr", "stdout", "step", "stereo", "still", "stop", "stopped", "stream",
-    "streamhash", "streams", "structure", "sub", "subrip", "subs", "subset", "subtitle", "subtitled", "subtitles",
-    "successful", "successfully", "such", "suggested", "summary", "support", "supported", "surround", "swapped", "sync",
-    "system", "table", "tag", "tagged", "tags", "take", "taken", "tcount", "tenths", "terminate", "text", "than",
-    "that", "the", "theatrical", "thediscdb", "their", "them", "then", "there", "therefore", "these", "they", "this",
-    "tier", "time", "timed", "times", "timestamp", "timing", "tinfo", "title", "titleextracted", "titleripfailed",
-    "titleripped", "titles", "titleunreadable", "titleverified", "titleverifyfailed", "tmdb", "tmp", "too", "took",
-    "tool", "toolfound",
-    "toolmissing", "tools", "track", "tracks", "trailer", "transcript", "transfer", "transitions", "transport", "tray",
-    "treated", "trial", "true", "truehd", "truncated", "trying", "tsv", "tuning", "turned", "twice", "two", "txt",
-    "type", "typed", "uhd", "unable", "unavailable", "unchecked", "unclear", "uncorrectable", "und", "unit", "unknown",
-    "unlisted", "unlock", "unmatched", "unread", "unreadable", "unsupported", "until", "untitled", "upc", "update",
-    "updated",
-    "upgrade", "urn", "useful", "user", "users", "using", "utf", "valid", "value", "values", "verdict", "verdicts",
-    "verified", "verify", "verifyfile", "version", "versionmessage", "very", "veto", "video", "vob", "vobsub", "vobus",
-    "volume", "vts", "wait", "waitfordisc", "waiting", "want", "wanted", "warning", "was", "watched", "were", "what",
-    "when", "where", "which", "while", "whole", "why", "will", "win", "window", "windows", "with", "word", "wordlike",
-    "words", "work", "working", "would", "write", "writes", "writing", "written", "wrong", "wrote", "x64", "x86", "xml",
-    "xmlns", "year", "yes", "you", "zero",
+    "location", "log", "logging", "long", "longest", "look", "looks", "lookup", "lookupanswered", "lookuppending",
+    "lookups", "lookupunavailable", "lossless", "lossy", "lost", "low", "lpcm", "m2ts", "machine", "made", "main",
+    "mainmovie", "makemenumap", "makemkv", "makemkvchanged", "makemkvcon", "malformed", "many", "map", "markers",
+    "master", "match", "matching", "matroska", "maximum", "may", "md5", "measured", "measurements", "measures",
+    "mechanism", "media", "mediaarrived", "median", "mediareaderror", "mediaremoved", "medium", "menu", "message",
+    "messages", "meta", "minimum", "minutes", "mismatches", "missing", "mix", "mixdown", "mkvmerge", "mlp", "mmcp",
+    "mode", "mono", "more", "moved", "movie", "movies", "mpeg", "mpegh", "mpls", "msg", "multiple", "multiplex",
+    "music", "must", "name", "named", "names", "naming", "nav", "need", "needed", "needs", "needsmakemkvupdate",
+    "needsnetwork", "needsreview", "neither", "network", "networkneeded", "networkretry", "never", "new", "newer",
+    "next", "nobody", "none", "not", "note", "notes", "nothing", "notify", "null", "number", "numbers", "object",
+    "occupy", "occurred", "ocr", "odd", "off", "offset", "old", "one", "only", "open", "opened", "opening", "operation",
+    "optical", "option", "order", "ordinary", "original", "other", "out", "outcome", "output", "over", "overlap",
+    "overlapping", "overridden", "overrides", "overwrite", "own", "owner", "pack", "packet", "packets", "padding",
+    "pairing", "pairs", "parent", "parse", "parsing", "part", "partial", "parts", "patch", "path", "paths", "patient",
+    "pattern", "pcm", "peer", "pending", "period", "pgs", "phrase", "picture", "place", "placed", "plain", "plan",
+    "plandone", "planfailed", "planned", "plausible", "playlist", "playlists", "please", "plex", "plus", "point",
+    "position", "posix", "possible", "preceding", "present", "previous", "printed", "private", "probe", "probedone",
+    "probefailed", "problem", "process", "processed", "processing", "profile", "profiles", "program", "programme",
+    "programs", "progress", "progressive", "properties", "protected", "protection", "pts", "public", "purchase",
+    "quality", "queries", "question", "rank", "ranked", "rate", "raw", "reached", "read", "readable", "reading",
+    "reads", "real", "reason", "reasons", "recommended", "reconcile", "record", "recordnote", "recovered", "reference",
+    "refinalise", "refreshidentity", "region", "registration", "regular", "related", "release", "remaining",
+    "remembered", "removed", "remux", "remuxdone", "remuxfailed", "remuxing", "replace", "replaced", "replay", "report",
+    "reports", "request", "required", "rescan", "resolution", "restart", "restrictions", "result", "results", "resumed",
+    "retail", "retry", "reverse", "review", "reviewapproved", "reviewdiscarded", "reviewed", "reviews", "revoked",
+    "right", "rip", "ripagain", "ripping", "riptitle", "ripverified", "rivals", "role", "row", "rows", "rule", "rules",
+    "run", "runscan", "runtime", "same", "save", "saved", "saving", "says", "scan", "scandone", "scanfailed", "scanned",
+    "scanning", "scope", "scrambled", "scsi", "sdh", "search", "season", "second", "secondary", "seconds", "section",
+    "sector", "sectors", "seek", "segment", "segmentmap", "segments", "selection", "send", "sent", "sentences",
+    "serial", "series", "server", "session", "sessions", "set", "setting", "settings", "setup", "share", "shareback",
+    "sharelost", "shares", "shareware", "short", "should", "shows", "side", "signature", "silent", "simple", "simpler",
+    "since", "sinfo", "single", "size", "skew", "skip", "skipped", "slow", "slug", "small", "smi", "software", "some",
+    "something", "sorry", "sound", "source", "sourcefile", "space", "spacefreed", "spaceok", "spaceshort", "speakers",
+    "special", "speech", "speed", "spoken", "staging", "stalled", "stands", "start", "started", "starttimer", "state",
+    "status", "stay", "stderr", "stdout", "step", "stereo", "still", "stop", "stopped", "stream", "streamhash",
+    "streams", "structure", "sub", "subrip", "subs", "subset", "subtitle", "subtitled", "subtitles", "successful",
+    "successfully", "such", "suggested", "summary", "support", "supported", "surround", "swapped", "sync", "system",
+    "table", "tag", "tagged", "tags", "take", "taken", "tcount", "tenths", "terminate", "text", "than", "that", "the",
+    "theatrical", "thediscdb", "their", "them", "then", "there", "therefore", "these", "they", "this", "tier", "time",
+    "timed", "times", "timestamp", "timing", "tinfo", "title", "titleextracted", "titleripfailed", "titleripped",
+    "titles", "titleunreadable", "titleverified", "titleverifyfailed", "tmdb", "tmp", "too", "took", "tool",
+    "toolfound", "toolmissing",
+    "tools", "track", "tracks", "trailer", "transcript", "transfer", "transitions", "transport", "tray", "treated",
+    "trial", "true", "truehd", "truncated", "trying", "tsv", "tuning", "turned", "twice", "two", "txt", "type", "typed",
+    "uhd", "unable", "unavailable", "unchecked", "unclear", "uncorrectable", "und", "unit", "unknown", "unlisted",
+    "unlock", "unmatched", "unread", "unreadable", "unsupported", "until", "untitled", "upc", "update", "updated",
+    "upgrade",
+    "urn", "useful", "user", "users", "using", "utf", "valid", "value", "values", "verdict", "verdicts", "verified",
+    "verify", "verifyfile", "version", "versionmessage", "very", "veto", "video", "vob", "vobsub", "vobus", "volume",
+    "vts", "wait", "waitfordisc", "waiting", "want", "wanted", "warning", "was", "watched", "were", "what", "when",
+    "where", "which", "while", "whole", "why", "will", "win", "window", "windows", "with", "word", "wordlike", "words",
+    "work", "working", "would", "write", "writes", "writing", "written", "wrong", "wrote", "x64", "x86", "xml", "xmlns",
+    "year", "yes", "you", "zero",
 ];
 
 /// A pattern of this module.
@@ -820,6 +822,10 @@ impl Gathered {
             for value in values.into_iter().filter_map(|text| parsed(text.as_bytes())) {
                 let mut typed = Vec::new();
                 strings_under(&value, "edition", &mut typed);
+                // A review also holds the word that the user gave: `cut <name>`.
+                let reviews = value["reviews"].as_array().into_iter().flatten();
+                let words = reviews.filter_map(|review| review["named"].as_object()).flat_map(|named| named.values());
+                typed.extend(words.filter_map(|word| word.as_str()?.strip_prefix("cut ")).map(str::trim));
                 for name in typed {
                     let is_known = KNOWN_CUTS.iter().any(|cut| cut.eq_ignore_ascii_case(name));
                     if !is_known && !self.own.contains(folded(name).trim()) {
@@ -979,7 +985,8 @@ fn plan_texts(plan: &Value, out: &mut Vec<String>) {
 }
 
 /// The disc's own names, folded (PR-R3): the label, the name in the `bdmt` files, every text that MakeMKV gives of the
-/// disc and its titles, the names of the tracks, the names that lazymkv read from the label, and TheDiscDB's record.
+/// disc and its titles, the names of the tracks, the names that lazymkv read from the label, and TheDiscDB's record;
+/// and with them the codes of the languages that the user chose to keep.
 /// Each stands as the report can write it: also with the escapes of JSON and of XML, and cut to its length.
 fn own_names(files: &JobFiles) -> BTreeSet<String> {
     let mut names: Vec<String> = Vec::new();
@@ -1001,6 +1008,10 @@ fn own_names(files: &JobFiles) -> BTreeSet<String> {
             take(&mut [part("/volume_label")].iter());
         } else if name == "tmdb-search.json" {
             take(&mut part("/queries").as_array().into_iter().flatten());
+        } else if matches!(name.as_str(), "settings.json" | "remembered.json") {
+            // The languages that the user chose are codes like the disc's own: `dan` there is no user called Dan.
+            let is_code = |text: &&str| text.len() == 3 && text.bytes().all(|c| c.is_ascii_lowercase());
+            names.extend(strings(&part("/keep")).into_iter().filter(is_code).map(str::to_string));
         } else if name == "state.json" {
             let evidence = part("/plan/evidence");
             take(&mut ["raw", "cleaned", "tagged"].iter().map(|key| &evidence["name"][*key]));
@@ -1525,6 +1536,11 @@ mod tests {
         for (name, text) in [("Ron", r#""lang": "ron""#), ("Dan", r#""lang": "dan""#)] {
             assert_eq!(found_by(name, &[("scan.txt", scan)], text), None, "{name}");
             assert_eq!(found_by(name, &[], text), Some(Found::UserName), "{name}");
+            for file in ["settings.json", "remembered.json"] {
+                let chosen = r#"{ "keep": { "sound_languages": ["own", "dan"], "first_language": "ron" } }"#;
+                assert_eq!(found_by(name, &[(file, chosen)], text), None, "{name} {file}");
+                assert_eq!(found_by(name, &[(file, chosen)], &format!("by {name}")), Some(Found::UserName), "{name}");
+            }
         }
     }
 
@@ -1679,7 +1695,7 @@ mod tests {
     fn a_sentence_gets_the_names_the_whole_folders_and_what_was_typed() {
         let review = json!({ "overrides": { "titles": [
             { "role": "cut", "edition": "Zqtyped Cut" }, { "edition": "Extended" }, { "edition": "Zqpublic Cut" },
-        ] } })
+        ] }, "reviews": [{ "named": { "t00 title": "cut Zqearlier Cut", "t01 title": "feature" } }] })
         .to_string();
         let discdb = json!({ "Titles": [{ "Item": { "Title": "Zqpublic Cut" } }] }).to_string();
         let files = [
@@ -1694,7 +1710,7 @@ mod tests {
         for text in [
             "Zqperson", "Zqpérs Önal", "ZQDESKTOP-7", "D:\\Zq data\\lazymkv", "D:\\Zqstage", "\\\\zqnas\\video\\films",
             "/zqshows", "C:\\Zqtools\\ffmpeg.exe", "C:\\Zqagent\\zq.exe", "Zqtmdb: The Title", "Zqoriginal Title",
-            "Zqlong Episode", "Zqshort", "Zqtyped Cut",
+            "Zqlong Episode", "Zqshort", "Zqtyped Cut", "Zqearlier Cut",
         ] {
             assert!(sentences.contains(&text.to_string()), "{text} is not in {sentences:?}");
         }

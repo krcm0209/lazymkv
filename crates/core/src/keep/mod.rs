@@ -1,16 +1,24 @@
-//! What is kept of a disc: the user's answers (the what-to-keep design, part 6), today's rules as one set of those
-//! answers, and the languages of one work in their order (part 9.2). Pure: nothing here reads a file or a clock.
+//! What is kept of a disc: the user's answers (the what-to-keep design, part 6) as the settings store them and as the
+//! rules read them, today's rules as one set of those answers, and the languages of one work in their order (part 9.2).
+//! Pure: nothing here reads a file or a clock.
 
 mod languages;
+mod questions;
+mod say_back;
+mod stored;
 mod titles;
 
 pub use languages::{own_language, Languages};
+pub use questions::{questions, Offer, Page, Question, INTRO, NOT_YET, SET};
+pub use say_back::say_back;
+pub use stored::{Keep, Scope};
 pub use titles::TitleRow;
 
 use crate::settings::Settings;
 
-/// Every key of the `keep` group, in the order of the design's part 6.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Every key of the `keep` group, in the order of the design's part 6. Its JSON is `as_str`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Key {
     /// Everything on the disc, or what the other keys choose.
     Scope,
@@ -47,6 +55,7 @@ pub enum Key {
     Cuts,
     /// The titles of a disc that are not the film.
     Extras,
+    #[serde(rename = "picture_3d")]
     Picture3d,
 }
 
@@ -120,14 +129,16 @@ pub enum SubtitleLanguages {
 }
 
 /// The answer to a question of "keep it" or "leave it out".
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum KeepOrLeave {
     Keep,
     LeaveOut,
 }
 
 /// `sound_tracks`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SoundTracks {
     /// Every track of a language.
     Every,
@@ -136,7 +147,8 @@ pub enum SoundTracks {
 }
 
 /// `first_track`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FirstTrack {
     /// The one with more channels.
     Speakers,
@@ -152,7 +164,8 @@ pub enum FirstSubtitles {
 }
 
 /// `subtitles_for_deaf`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DeafSubtitles {
     /// The ordinary ones and the ones for the deaf.
     Both,
@@ -163,7 +176,8 @@ pub enum DeafSubtitles {
 }
 
 /// `cuts`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Cuts {
     /// Every version of the film, each as a file of its own.
     Every,
@@ -215,8 +229,9 @@ pub struct Answers {
 }
 
 impl Answers {
-    /// The fixed rules from before the choices, with the two old settings (the what-to-keep design, part 6). For job
-    /// folders written before the change, replays and golden files; never for a new job.
+    /// The fixed rules from before the choices, with the two old settings, each on where it is missing (the
+    /// what-to-keep design, part 6). For job folders written before the change, replays and golden files; never for a
+    /// new job.
     pub fn before_choices(settings: &Settings) -> Answers {
         let english = || Language::Code("eng".to_string());
         Answers {
@@ -228,8 +243,14 @@ impl Answers {
             picture_in_picture: KeepOrLeave::LeaveOut,
             simpler_copy: KeepOrLeave::LeaveOut,
             same_track_twice: KeepOrLeave::LeaveOut,
-            first_language: if settings.original_language_first { Language::Own } else { english() },
-            first_track: if settings.prefer_most_channels { FirstTrack::Speakers } else { FirstTrack::Quality },
+            first_language: match settings.original_language_first {
+                Some(false) => english(),
+                Some(true) | None => Language::Own,
+            },
+            first_track: match settings.prefer_most_channels {
+                Some(false) => FirstTrack::Quality,
+                Some(true) | None => FirstTrack::Speakers,
+            },
             first_subtitles: FirstSubtitles::Language(english()),
             subtitle_languages: SubtitleLanguages::List(vec![english()]),
             subtitles_for_deaf: DeafSubtitles::Both,
@@ -271,6 +292,36 @@ impl Answers {
     }
 }
 
+/// The owner's rules from before the choices, given as answers: what `Answers::before_choices` holds by default, but as
+/// a group whose every shown question is answered. For tests.
+#[cfg(any(test, feature = "testsupport"))]
+pub fn todays_answers() -> Keep {
+    let english = || Language::Code("eng".to_string());
+    Keep {
+        scope: Some(Scope::Choose),
+        sound_languages: Some(SoundLanguages::List(vec![Language::Own, english()])),
+        sound_tracks: Some(SoundTracks::Every),
+        commentaries: Some(KeepOrLeave::LeaveOut),
+        sound_for_blind: Some(KeepOrLeave::LeaveOut),
+        music_only: Some(KeepOrLeave::LeaveOut),
+        picture_in_picture: Some(KeepOrLeave::LeaveOut),
+        simpler_copy: Some(KeepOrLeave::LeaveOut),
+        same_track_twice: Some(KeepOrLeave::LeaveOut),
+        first_language: Some(Language::Own),
+        first_track: Some(FirstTrack::Speakers),
+        first_subtitles: Some(FirstSubtitles::Language(english())),
+        subtitle_languages: Some(SubtitleLanguages::List(vec![english()])),
+        subtitles_for_deaf: Some(DeafSubtitles::Both),
+        foreign_parts: Some(KeepOrLeave::Keep),
+        special_subtitles: Some(KeepOrLeave::LeaveOut),
+        further_subtitles: Some(KeepOrLeave::LeaveOut),
+        cuts: Some(Cuts::Every),
+        extras: None,
+        picture_3d: None,
+        asked: Some(1),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,7 +357,8 @@ mod tests {
         assert_eq!(today.subtitle_languages, SubtitleLanguages::List(vec![Language::Code("eng".into())]));
         assert_eq!((today.subtitles_for_deaf, today.cuts), (DeafSubtitles::Both, Cuts::Every));
         assert!(today.before_choices);
-        let other = Settings { prefer_most_channels: false, original_language_first: false, ..Settings::default() };
+        let off = Some(false);
+        let other = Settings { prefer_most_channels: off, original_language_first: off, ..Settings::default() };
         let other = Answers::before_choices(&other);
         assert_eq!((other.first_language, other.first_track), (Language::Code("eng".into()), FirstTrack::Quality));
     }

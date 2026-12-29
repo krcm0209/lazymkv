@@ -129,7 +129,7 @@ fn all_answered(
 ) -> [SubtitleDecision; 2] {
     let entry = |&stream: &u32| {
         let signature = signature(&title.streams, stream as usize);
-        SubtitleOverrideEntry { signature, action: action.clone() }
+        SubtitleOverrideEntry { signature, action: action.clone(), by: None }
     };
     let earlier: Vec<SubtitleOverrideEntry> = streams.iter().map(entry).collect();
     let review = streams.iter().map(|&stream| (stream, action.clone())).collect();
@@ -562,6 +562,110 @@ fn a_doubt_is_asked_only_when_the_kinds_are_treated_differently() {
     );
     let no_parts = chosen(|answers| answers.foreign_parts = KeepOrLeave::LeaveOut);
     assert_eq!(decide(&two, &evidence, &no_parts).reviews, [ReviewReason::SubtitleAmbiguous]);
+}
+
+/// KP3-R13: the kept tracks that subtitle_ambiguous is about, for the review sheet. One title for each row of the table
+/// of doubts, and the pair in between a second time without the missing pick.
+#[test]
+fn the_tracks_in_doubt_are_the_kept_ones() {
+    let two = bluray(&[VIDEO, ENGLISH, ENGLISH]);
+    let three = bluray(&[VIDEO, ENGLISH, ENGLISH, ENGLISH]);
+    let flagged = bluray(&[VIDEO, ("pgs", "eng", 4096), ENGLISH]);
+    let (a, b) = between_events();
+    let both = || facts(vec![(1, regular_events()), (2, sdh_events())]);
+    let drops = BTreeMap::from([(1, read_as(Role::Drop)), (2, read_as(Role::Sdh))]);
+    let no_special = || chosen(|answers| answers.special_subtitles = KeepOrLeave::LeaveOut);
+    let no_further = || chosen(|answers| answers.further_subtitles = KeepOrLeave::LeaveOut);
+    let ordinary = || chosen(|answers| answers.subtitles_for_deaf = DeafSubtitles::Ordinary);
+    let in_doubt = |title: &Title, evidence: &SubtitleFacts<'_>, answers: &Answers| -> Vec<u32> {
+        let decision = decide(title, evidence, answers);
+        assert_eq!(decision.reviews, [ReviewReason::SubtitleAmbiguous]);
+        assert!(decision.in_doubt.iter().all(|stream| streams(&decision).contains(stream)), "{decision:?}");
+        decision.in_doubt
+    };
+    // The pair, without a pick and with one: the dialogue of the third title is not in doubt with its own kind, but
+    // each of its tracks is with the one between.
+    let pair = facts(vec![(1, a), (2, b.clone())]);
+    assert_eq!(in_doubt(&two, &pair, &no_special()), [1, 2]);
+    let between = facts(vec![(1, regular_events()), (2, sdh_events()), (3, b)]);
+    assert_eq!(in_doubt(&three, &between, &no_special()), [1, 2, 3]);
+    // The group of three: the third track is left out, or the one for the deaf is.
+    let group = facts(vec![(1, regular_events()), (2, sdh_events()), (3, third_events())]);
+    assert_eq!(in_doubt(&three, &group, &no_further()), [1, 2]);
+    assert_eq!(in_doubt(&three, &group, &ordinary()), [1, 3]);
+    // Two with equally many lines, one of which is left out.
+    let equal = facts(vec![(1, regular_events()), (2, regular_events())]);
+    assert_eq!(in_doubt(&two, &equal, &ordinary()), [1]);
+    // No full track: of those left to judge the one with lines stays, or none does.
+    let short = facts(vec![(1, times(20, 100.0, 60.0)), (2, vec![])]);
+    assert_eq!(in_doubt(&flagged, &short, &no_special()), [1]);
+    assert_eq!(in_doubt(&two, &facts(vec![(1, vec![]), (2, vec![])]), &no_special()), [0; 0]);
+    // Only the track whose text disagrees, not the one beside it.
+    let read = SubtitleFacts { text: Some(&drops), ..both() };
+    assert_eq!(in_doubt(&two, &read, &no_special()), [1]);
+
+    // Nothing asked: no track and no key. The rules from before the choices ask of no track.
+    for (evidence, answers) in [(&pair, everything()), (&both(), no_special()), (&pair, today()), (&read, today())] {
+        let decision = decide(&two, evidence, &answers);
+        assert_eq!(decision.reviews.is_empty(), !answers.before_choices);
+        assert_eq!(decision.in_doubt, [0; 0]);
+        assert_eq!(serde_json::to_value(&decision).unwrap().get("in_doubt"), None);
+    }
+    let saved = serde_json::to_value(decide(&two, &pair, &no_special())).unwrap();
+    assert_eq!(saved["in_doubt"], json!([1, 2]));
+}
+
+/// A track with a word of the user is not asked about, and neither is any track once each has one.
+#[test]
+fn a_track_that_the_user_settled_is_not_in_doubt() {
+    let two = bluray(&[VIDEO, ENGLISH, ENGLISH]);
+    let (a, b) = between_events();
+    let pair = facts(vec![(1, a), (2, b)]);
+    let no_special = chosen(|answers| answers.special_subtitles = KeepOrLeave::LeaveOut);
+    let keep = SubtitleOverride::Keep { role: SubtitleRole::Regular };
+    for decision in answered(&two, &pair, &no_special, 1, keep.clone()) {
+        assert_eq!((streams(&decision), &decision.in_doubt), (vec![1, 2], &vec![2]));
+        assert_eq!(decision.reviews, [ReviewReason::SubtitleAmbiguous]);
+    }
+    for decision in all_answered(&two, &pair, &no_special, &[1, 2], keep) {
+        assert_eq!((streams(&decision), decision.in_doubt), (vec![1, 2], vec![]));
+        assert_eq!(decision.reviews, []);
+    }
+}
+
+/// The user decided on both tracks of a pair in between. The third track of their group is in no doubt.
+#[test]
+fn a_settled_pair_is_not_asked_about_for_the_rest_of_its_group() {
+    let three = bluray(&[VIDEO, ENGLISH, ENGLISH, ENGLISH]);
+    let whole = times(1000, 10.0, 6.0);
+    let pair = facts(vec![(1, whole[..650].to_vec()), (2, whole[350..].to_vec()), (3, whole)]);
+    let no_special = chosen(|answers| answers.special_subtitles = KeepOrLeave::LeaveOut);
+    let open = decide(&three, &pair, &no_special);
+    assert_eq!((open.groups, open.in_doubt), (vec![vec![1, 2, 3]], vec![1, 2]));
+    assert_eq!(open.reviews, [ReviewReason::SubtitleAmbiguous]);
+    for decision in all_answered(&three, &pair, &no_special, &[1, 2], SubtitleOverride::Drop) {
+        assert_eq!((streams(&decision), decision.reviews), (vec![3], vec![]));
+    }
+}
+
+/// A track that nobody measured looks empty, and English subtitles could be lost with it. Only a word on that track
+/// settles the doubt.
+#[test]
+fn an_unmeasured_track_is_settled_by_its_own_word_alone() {
+    let two = bluray(&[VIDEO, ENGLISH, ENGLISH]);
+    let keep = SubtitleOverride::Keep { role: SubtitleRole::Regular };
+    let no_special = chosen(|answers| answers.special_subtitles = KeepOrLeave::LeaveOut);
+    let unmeasured = facts(vec![(1, vec![])]);
+    for decision in answered(&two, &unmeasured, &no_special, 1, keep.clone()) {
+        assert_eq!((streams(&decision), decision.reviews), (vec![1], vec![ReviewReason::SubtitleAmbiguous]));
+    }
+    for decision in answered(&two, &unmeasured, &no_special, 2, keep.clone()) {
+        assert_eq!((streams(&decision), decision.reviews), (vec![2], vec![]));
+    }
+    // One that was measured and is empty needs no word.
+    for decision in answered(&two, &facts(vec![(1, vec![]), (2, vec![])]), &no_special, 1, keep) {
+        assert_eq!((streams(&decision), decision.reviews), (vec![1], vec![]));
+    }
 }
 
 /// The answers that leave out one thing, each with a word for it, after the ones that keep everything.

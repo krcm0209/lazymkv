@@ -130,6 +130,16 @@ pub fn language_name(code: &str) -> Option<&'static str> {
     LANGUAGE_NAMES.iter().find(|(listed, _)| *listed == code).map(|(_, name)| *name)
 }
 
+/// The code of a language of `LANGUAGE_NAMES` as `norm_lang` gives it, from its two-letter code, either of its
+/// three-letter codes or its name there, in any case; None for any other text. A two-letter code with several languages
+/// is the first one of `ISO639`.
+pub fn find(text: &str) -> Option<String> {
+    let text = text.to_lowercase();
+    let code = norm_lang(iso639(&text).and_then(|three| three.first().copied()).or(Some(&text)));
+    let known = LANGUAGE_NAMES.iter().find(|(listed, name)| *listed == code || name.to_lowercase() == text);
+    known.map(|(listed, _)| listed.to_string())
+}
+
 /// The wanted languages of one work (R4, spec 8.6 "Languages"): English always, plus the original language when TMDb
 /// gives one that is not English. Built by `wanted_languages`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -236,6 +246,23 @@ mod tests {
         }
         for code in ["und", "mul", "", "qqq"] {
             assert_eq!(language_name(code), None, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn a_language_is_found_by_its_codes_and_its_name() {
+        for (text, code) in [
+            ("de", "deu"), ("DEU", "deu"), ("ger", "deu"), ("german", "deu"), ("German", "deu"), ("en", "eng"),
+            ("cn", "zho"), ("yue", "yue"), ("NORWEGIAN BOKMÅL", "nob"), ("mo", "ron"), ("mol", "mol"),
+        ] {
+            assert_eq!(find(text).as_deref(), Some(code), "{text}");
+        }
+        for (code, name) in LANGUAGE_NAMES {
+            assert_eq!((find(code).as_deref(), find(name).as_deref()), (Some(*code), Some(*code)));
+        }
+        assert!(ISO639.iter().all(|(two, _)| find(two).is_some()));
+        for text in ["xx", "qqq", "", "own", "und", "zxx", "Klingonese"] {
+            assert_eq!(find(text), None, "{text:?}");
         }
     }
 

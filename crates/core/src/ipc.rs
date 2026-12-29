@@ -9,11 +9,12 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 
 use crate::job::{FailureClass, NotifyEvent, State};
+use crate::keep::Key;
 use crate::lookup::tmdb::TmdbIdentity;
 use crate::plan::season::episodes_sentence;
 use crate::plan::Plan;
 use crate::record::JobRecord;
-use crate::review::{sorted_unique, Noted, ReviewReason};
+use crate::review::{sorted_unique, Note, Noted, ReviewReason};
 use crate::review_doc::ReviewWith;
 use crate::settings::{Settings, SettingsProblem};
 
@@ -158,6 +159,9 @@ pub enum Request {
         overrides: Option<Value>,
         /// The owner's answers to the review sheet's labels (phase 3 design, part 11), or None.
         labels: Option<Value>,
+        /// Every ID of the review sheet that the user gave a word for, with the word, also when it changes nothing
+        /// (the what-to-keep design, plan 3, KP3-R9). Empty without the key, as in an older `lazymkvctl`'s request.
+        named: BTreeMap<String, String>,
     },
     /// `review`: asks for a job's review document (phase 3 design, part 11). Def: P3-T6. Use: P3-T8, P3-T9, P3-T10,
     /// P3-T14.
@@ -254,7 +258,7 @@ struct CommandPayload {
     words: Vec<String>,
 }
 
-/// The payload of `review_action`.
+/// The payload of `review_action`: `overrides`, `labels` and `named` are optional.
 #[derive(serde::Deserialize)]
 struct ReviewPayload {
     job: String,
@@ -263,6 +267,8 @@ struct ReviewPayload {
     overrides: Option<Value>,
     #[serde(default)]
     labels: Option<Value>,
+    #[serde(default)]
+    named: Option<BTreeMap<String, String>>,
 }
 
 /// The payload of `review`: `all` is optional and reads as false (phase 3 design, part 11); `identity` and `season`
@@ -360,8 +366,8 @@ fn decode_request(kind: &str, payload: Value) -> Result<Request, String> {
         "shutdown" => Request::Shutdown { force: decode::<ShutdownPayload>(kind, payload)?.force },
         "command" => Request::Command { words: decode::<CommandPayload>(kind, payload)?.words },
         "review_action" => {
-            let ReviewPayload { job, action, overrides, labels } = decode(kind, payload)?;
-            Request::ReviewAction { job, action, overrides, labels }
+            let ReviewPayload { job, action, overrides, labels, named } = decode(kind, payload)?;
+            Request::ReviewAction { job, action, overrides, labels, named: named.unwrap_or_default() }
         }
         "review" => {
             let ReviewDocPayload { job, all, with } = decode(kind, payload)?;
@@ -412,7 +418,7 @@ pub enum OutputStream {
 #[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)] // built, written and dropped at once; the sheet fixes the unboxed variants
 pub enum Push {
-    /// `snapshot`: everything a client shows, sent when it connects.
+    /// `snapshot`: everything a client shows, sent when it connects and when what waits for the user changes.
     Snapshot(Snapshot),
     /// `job_update`: a job changed.
     JobUpdate(JobUpdate),
@@ -525,7 +531,7 @@ pub struct JobSummary {
     pub updated_unix: u64,
     /// The review reasons of the plan and the titles, sorted and unique (Ruling T7-c).
     pub review_reasons: Vec<ReviewReason>,
-    /// The record's notes.
+    /// The record's notes, then the plan's on its titles (`notes_on_titles`).
     pub notes: Vec<Noted>,
     /// The failure class, Some only for a `Failed` job (Ruling T7-c).
     pub class: Option<FailureClass>,
@@ -536,10 +542,24 @@ pub struct JobSummary {
     pub struggling: bool,
 }
 
+/// What the plan's notes say of titles: each title it left out (`title_left_out`), and each label that names a cut
+/// TheDiscDB does not list (`unlisted_label_cut`; the what-to-keep design, plan 3, Task 7). Where a review or a
+/// remembered file assigned the titles, the plan's own choice is not said. Use: `job_summary`, `review_doc::build`.
+pub(crate) fn notes_on_titles(plan: &Plan) -> Vec<Noted> {
+    let assigned = plan.titles.iter().any(|title| title.remembered);
+    let said = |noted: &&Noted| match noted.note {
+        Note::TitleLeftOut => !assigned,
+        Note::UnlistedLabelCut => true,
+        _ => false,
+    };
+    plan.notes.iter().filter(said).cloned().collect()
+}
+
 /// The summary of `record` (design part 9.3). `review_reasons` is `sorted_unique` over the plan's `reviews`, each
 /// title's `rip_reviews` and each title's `decision.reviews`; `class` and `message` are Some only when the state is
 /// `Failed` (Ruling T7-c); `title` is the plan's identity title (Ruling T7-d). `struggling` is false: the record
-/// does not hold the mark (T35-R12). Def: T7. Use: T26. Changed: T35-4.
+/// does not hold the mark (T35-R12). `notes` are the record's, then `notes_on_titles`. Def: T7. Use: T26. Changed:
+/// T35-4; the what-to-keep design's plan 3, Task 7.
 pub fn job_summary(record: &JobRecord) -> JobSummary {
     let mut reasons: Vec<ReviewReason> = record.plan.iter().flat_map(|plan| plan.reviews.iter().copied()).collect();
     for title in &record.titles {
@@ -560,7 +580,7 @@ pub fn job_summary(record: &JobRecord) -> JobSummary {
         created_unix: record.created_unix,
         updated_unix: record.updated_unix,
         review_reasons: sorted_unique(reasons),
-        notes: record.notes.clone(),
+        notes: record.notes.iter().cloned().chain(record.plan.iter().flat_map(notes_on_titles)).collect(),
         class,
         message,
         struggling: false,
@@ -580,7 +600,8 @@ pub struct JobUpdate {
     pub collisions: Option<Vec<String>>,
 }
 
-/// The `snapshot` push (design part 9.3): everything a client shows when it connects. Def: T7. Use: T26, T28.
+/// The `snapshot` push (design part 9.3): everything a client shows when it connects. It is sent again to every client
+/// when `keep_open` or `discs_waiting` changes. Def: T7. Use: T26, T28.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
     /// The jobs, as summaries.
@@ -594,6 +615,23 @@ pub struct Snapshot {
     pub secrets: BTreeMap<String, SecretState>,
     /// The last self-test.
     pub selftest: SelfTest,
+    /// The questions on what to keep that are open (`Keep::open`; the what-to-keep design, part 8).
+    #[serde(default)]
+    pub keep_open: Vec<Key>,
+    /// The discs that wait in a drive without a job, by drive (the what-to-keep design, part 8).
+    #[serde(default)]
+    pub discs_waiting: Vec<DiscWaiting>,
+}
+
+/// A disc that is in a drive and starts no job (the what-to-keep design, part 8).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DiscWaiting {
+    /// The drive the disc is in.
+    pub drive: String,
+    /// The disc's volume label, None when it has none.
+    pub label: Option<String>,
+    /// Why it waits, a sentence for the user.
+    pub reason: String,
 }
 
 /// Whether a secret is set, and for a webhook URL its host, never the secret itself (design parts 9.3, 9.4).
@@ -818,6 +856,13 @@ mod tests {
     #[test]
     fn every_request_type_of_design_part_9_3_parses() {
         let job = || "a-1".to_string();
+        let approve = |overrides, labels, named: &[(&str, &str)]| Request::ReviewAction {
+            job: job(),
+            action: "approve".to_string(),
+            overrides,
+            labels,
+            named: named.iter().map(|(id, word)| (id.to_string(), word.to_string())).collect(),
+        };
         let cases: Vec<(&str, Request)> = vec![
             (r#"{"v":1,"type":"secret_set","id":2,"payload":{"name":"tmdb_token","value":"t0k"}}"#,
                 Request::SecretSet { name: "tmdb_token".to_string(), value: "t0k".to_string() }),
@@ -835,16 +880,20 @@ mod tests {
             (r#"{"v":1,"type":"command","id":2,"payload":{"words":["plan","--job","a-1"]}}"#,
                 Request::Command { words: vec!["plan".to_string(), "--job".to_string(), job()] }),
             (r#"{"v":1,"type":"review_action","id":2,"payload":{"job":"a-1","action":"approve"}}"#,
-                Request::ReviewAction { job: job(), action: "approve".to_string(), overrides: None, labels: None }),
+                approve(None, None, &[])),
             (r#"{"v":1,"type":"review_action","id":2,"payload":{"job":"a-1","action":"approve","overrides":{}}}"#,
-                Request::ReviewAction { job: job(), action: "approve".to_string(), overrides: Some(json!({})), labels: None }),
+                approve(Some(json!({})), None, &[])),
             (r#"{"v":1,"type":"review","id":2,"payload":{"job":"a-1"}}"#,
                 Request::Review { job: job(), all: false, with: ReviewWith::default() }),
             (r#"{"v":1,"type":"review","id":2,"payload":{"job":"a-1","all":true}}"#,
                 Request::Review { job: job(), all: true, with: ReviewWith::default() }),
             (r#"{"v":1,"type":"discard_preview","id":2,"payload":{"job":"a-1"}}"#, Request::DiscardPreview { job: job() }),
             (r#"{"v":1,"type":"review_action","id":2,"payload":{"job":"a-1","action":"approve","labels":[]}}"#,
-                Request::ReviewAction { job: job(), action: "approve".to_string(), overrides: None, labels: Some(json!([])) }),
+                approve(None, Some(json!([])), &[])),
+            (r#"{"v":1,"type":"review_action","id":2,"payload":{"job":"a-1","action":"approve","named":{"a":"keep"}}}"#,
+                approve(None, None, &[("a", "keep")])),
+            (r#"{"v":1,"type":"review_action","id":2,"payload":{"job":"a-1","action":"approve","named":null}}"#,
+                approve(None, None, &[])),
             (r#"{"v":1,"type":"sessions","id":2,"payload":null}"#, Request::Sessions),
             (r#"{"v":1,"type":"score","id":2,"payload":null}"#, Request::Score),
             (r#"{"v":1,"type":"session_action","id":2,"payload":{"id":"900201-s01","action":"close"}}"#,
@@ -1008,18 +1057,37 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_push_has_its_five_keys_in_order() {
+    fn a_snapshot_push_has_its_seven_keys_in_order() {
         let snapshot = Snapshot { jobs: vec![job_summary(&record(State::Filed, None))], settings: Settings::default(),
             problems: Settings::default().validate(),
             secrets: BTreeMap::from([("tmdb_token".to_string(), SecretState { set: false, host: None })]),
-            selftest: SelfTest::default() };
+            selftest: SelfTest::default(), keep_open: vec![Key::Cuts],
+            discs_waiting: vec![DiscWaiting { drive: "tok0".to_string(), label: None, reason: "why".to_string() }] };
         let Ok(Reply::Push(envelope)) = read_reply(&push_line(&Push::Snapshot(snapshot.clone()), Some(1))) else {
             panic!("not a push")
         };
         assert_eq!((envelope.kind.as_str(), envelope.id), ("snapshot", None));
         let keys: Vec<&str> = envelope.payload.as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(keys, ["jobs", "settings", "problems", "secrets", "selftest"]);
+        assert_eq!(keys, ["jobs", "settings", "problems", "secrets", "selftest", "keep_open", "discs_waiting"]);
         assert_eq!(serde_json::from_value::<Snapshot>(envelope.payload).unwrap(), snapshot);
+    }
+
+    /// The what-to-keep design, part 8. An engine from before it sends neither key.
+    #[test]
+    fn a_snapshot_names_the_open_questions_and_the_discs_that_wait() {
+        let mut value = json!({"jobs": [], "settings": Settings::default(), "problems": [], "secrets": {},
+            "selftest": {"checks": []}});
+        let older: Snapshot = serde_json::from_value(value.clone()).unwrap();
+        value["keep_open"] = json!([]);
+        value["discs_waiting"] = json!([]);
+        assert_eq!(serde_json::to_value(&older).unwrap(), value);
+        value["keep_open"] = json!(Key::ALL.map(Key::as_str));
+        value["discs_waiting"] = json!([
+            {"drive": "tok0", "label": "A_DISC", "reason": "lazymkv has to know first what to keep."},
+            {"drive": "tok1", "label": null, "reason": "staging_root is not set."}
+        ]);
+        let read: Snapshot = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), value);
     }
 
     #[test]

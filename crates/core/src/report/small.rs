@@ -189,7 +189,7 @@ fn record(text: &str) -> Result<JobRecord, &'static str> {
 /// `settings.json`. A key that `Settings` does not have is passed over, so that it says nothing and costs nothing.
 fn settings(text: &str) -> Result<Settings, &'static str> {
     let mut value: Map<String, Value> = typed(text)?;
-    let known = object(&Settings::default());
+    let known = defaults();
     value.retain(|key, _| known.contains_key(key));
     serde_json::from_value(Value::Object(value)).map_err(|_| ODD)
 }
@@ -410,13 +410,29 @@ fn object(value: &impl Serialize) -> Map<String, Value> {
     }
 }
 
+/// Every key that `Settings` has, with its default. Four stand in a file only once they are set: the answers on what to
+/// keep and whether the set-up is finished, which nobody has at first, and the two old settings whose place those
+/// answers took, which are on without a value.
+fn defaults() -> Map<String, Value> {
+    let mut defaults = object(&Settings::default());
+    for (key, default) in [
+        ("prefer_most_channels", Value::Bool(true)),
+        ("original_language_first", Value::Bool(true)),
+        ("keep", Value::Null),
+        ("setup_done", Value::Null),
+    ] {
+        defaults.insert(key.to_string(), default);
+    }
+    defaults
+}
+
 /// The names of the settings that are not at their default, without their values: `a`, or `a.b` for one inside another.
 /// Every name is a key that `Settings` has.
 fn changed(settings: &Settings) -> Vec<String> {
     let set = object(settings);
     let mut changed = Vec::new();
-    for (key, default) in object(&Settings::default()) {
-        let value = &set[&key];
+    for (key, default) in defaults() {
+        let value = set.get(&key).unwrap_or(&default);
         match (default.as_object(), value.as_object()) {
             (Some(default), Some(value)) => {
                 let inner = default.iter().filter(|(inner, default)| value.get(*inner) != Some(*default));
@@ -696,6 +712,24 @@ mod tests {
         assert!(early.report.intro.contains("scan.txt is not here"), "{}", early.report.intro);
     }
 
+    /// The two old settings are on when they are not there, so a file from before the answers that has them on says
+    /// nothing by them.
+    #[test]
+    fn the_answers_on_what_to_keep_are_named_without_what_they_say() {
+        let refusal = serde_json::from_value::<Settings>(json!({ "Zq": 1 })).err().unwrap().to_string();
+        let (_, keys) = refusal.split_once("expected one of ").unwrap();
+        let keys: BTreeSet<String> = keys.split('`').skip(1).step_by(2).map(str::to_string).collect();
+        assert_eq!(defaults().keys().cloned().collect::<BTreeSet<String>>(), keys);
+
+        let named = |settings: Value| changed(&super::settings(&settings.to_string()).unwrap());
+        assert_eq!(named(json!({})), Vec::<String>::new());
+        let answered = json!({ "keep": { "commentaries": "leave_out" }, "setup_done": true });
+        assert_eq!(named(answered), ["keep", "setup_done"]);
+        let old = |on: bool| json!({ "prefer_most_channels": on, "original_language_first": on });
+        assert_eq!(named(old(true)), Vec::<String>::new());
+        assert_eq!(named(old(false)), ["prefer_most_channels", "original_language_first"]);
+    }
+
     #[test]
     fn a_job_without_a_state_says_so() {
         let mut job = early_job();
@@ -862,8 +896,7 @@ mod tests {
         fixed.insert(plan.identity.step.as_str().to_string());
         fixed.insert(plan.mode.as_str().to_string());
         fixed.insert(word(serde_json::to_value(plan.kind_source).unwrap()));
-        let settings = serde_json::to_value(Settings::default()).unwrap();
-        for (key, value) in settings.as_object().unwrap() {
+        for (key, value) in &defaults() {
             fixed.insert(key.clone());
             let inner = value.as_object().into_iter().flatten();
             fixed.extend(inner.map(|(inner, _)| format!("{key}.{inner}")));

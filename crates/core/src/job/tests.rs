@@ -106,7 +106,7 @@ fn full_overrides() -> Overrides {
             TitleOverrideEntry { title: 5, role: TitleRole::Ignored },
         ],
         audio: vec![
-            AudioTrackOverride { title: 3, stream: 1, action: AudioOverride::Keep { order: 0, default: true } },
+            AudioTrackOverride { title: 3, stream: 1, action: AudioOverride::Keep { order: Some(0), default: true } },
             AudioTrackOverride { title: 3, stream: 3, action: AudioOverride::Commentary },
         ],
         subtitles: vec![
@@ -305,9 +305,9 @@ fn the_two_holds_are_after_copy_and_disposition_gate() {
 }
 
 #[test]
-fn the_waiting_reasons_are_spec_12s_six_in_its_order() {
+fn the_waiting_reasons_are_spec_12s_six_in_its_order_and_the_open_answers() {
     let spelt: Vec<&str> = WaitReason::ALL.into_iter().map(WaitReason::as_str).collect();
-    assert_eq!(spelt, ["share", "space", "makemkv", "network", "lookup", "tool"]);
+    assert_eq!(spelt, ["share", "space", "makemkv", "network", "lookup", "tool", "answers"]);
     for reason in WaitReason::ALL {
         assert_eq!(json(&reason), format!("\"{}\"", reason.as_str()));
         assert_eq!(reason.as_str().parse::<WaitReason>(), Ok(reason));
@@ -496,7 +496,11 @@ fn an_event_is_written_with_its_name_under_event_and_its_fields_beside_it() {
             identity: Some(TmdbIdentity { kind: TmdbKind::Tv, id: 2316 }),
             season: Some(3),
             titles: vec![TitleOverrideEntry { title: 3, role: TitleRole::Episodes { season: 3, episodes: vec![12, 13] } }],
-            audio: vec![AudioTrackOverride { title: 3, stream: 1, action: AudioOverride::Keep { order: 0, default: true } }],
+            audio: vec![AudioTrackOverride {
+                title: 3,
+                stream: 1,
+                action: AudioOverride::Keep { order: Some(0), default: true },
+            }],
             subtitles: vec![SubtitleTrackOverride {
                 title: 3,
                 stream: 5,
@@ -1044,6 +1048,8 @@ fn title_decision(disposition: Disposition, reviews: Vec<ReviewReason>, path: bo
             confidence: 0.95,
             description_alignment: None,
             menu: Vec::new(),
+            in_doubt: Vec::new(),
+            remembered_by: Vec::new(),
         },
         subtitles: SubtitleDecision {
             kept: Vec::new(),
@@ -1058,6 +1064,9 @@ fn title_decision(disposition: Disposition, reviews: Vec<ReviewReason>, path: bo
             confidence: 0.95,
             notes: Vec::new(),
             reviews: Vec::new(),
+            in_doubt: Vec::new(),
+            remembered_by: Vec::new(),
+            called_commentary: Vec::new(),
         },
         layout: Layout { tracks: Vec::new(), chapters_kept: true },
         resolution: Some("1080p".to_string()),

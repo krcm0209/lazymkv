@@ -299,20 +299,22 @@ pub(crate) fn put_back_with(
 /// `settings.json`, `tmdb-search.json`, `tmdb-record.json`, `remembered.json`, the owner's answers `review.json`
 /// (`REVIEW_FILE`, as `--overrides`; phase 3 design, part 6.4), the job's record `state.json` (as `--again`, whose
 /// plan is the earlier plan when the answers change the plan; T34-R6) and `sessions.json` (as `--sessions`; T42-R20),
-/// each its absolute path in the job folder, given only when the file exists. A `sessions.json` that does not read
-/// (`read_sessions`) is left out, as a session is advice only (Z4-2): no job fails for it. The same `state.json` is
-/// also `planned` (as `--planned`; T44-R15 as amended by T44-E2) when it holds a plan, so a replay, with or without
-/// answers, follows that plan's record of the kind's TMDb match: planned with a lookup pending, no match is read and
-/// the plan says so; planned with a match that fit, the match is read whatever is pending now; neither, no match is
-/// read (phase 4 design, part 10). The `command` relay gives the child the same files (design part 9.5),
-/// `state.json` only once phase 3 pull request 4's Task 14 hands it on.
+/// each its absolute path in the job folder. `settings.json` is always given (KP3-E8): when it is not there its reader
+/// refuses it by name, so that Decide fails and never follows the default settings, whose rules are those from before
+/// the questions on what to keep. Each of the others is given only when the file exists. A `sessions.json` that does
+/// not read (`read_sessions`) is left out, as a session is advice only (Z4-2): no job fails for it. The same
+/// `state.json` is also `planned` (as `--planned`; T44-R15 as amended by T44-E2) when it holds a plan, so a replay,
+/// with or without answers, follows that plan's record of the kind's TMDb match: planned with a lookup pending, no
+/// match is read and the plan says so; planned with a match that fit, the match is read whatever is pending now;
+/// neither, no match is read (phase 4 design, part 10). The `command` relay gives the child the same files (design part
+/// 9.5), `state.json` only once phase 3 pull request 4's Task 14 hands it on.
 /// Def: T24, P3-T7. Use: T24, T3-22, P3-T8, P3-T12, P3-T16.
 /// Changed: phase 3 pull request 4, Task 7 (`again`); phase 4 pull request 2 (`sessions`); phase 4 pull request 4
 /// (`planned`).
 pub(crate) fn replay_options(job_dir: &Path) -> PlanOptions {
     let given = |name: &str| Some(job_dir.join(name)).filter(|path| path.is_file());
     PlanOptions {
-        settings: given("settings.json"),
+        settings: Some(job_dir.join("settings.json")),
         tmdb_search: given("tmdb-search.json"),
         tmdb_record: given("tmdb-record.json"),
         remembered: given("remembered.json"),
@@ -1311,6 +1313,23 @@ mod tests {
             assert_eq!((options.planned, options.again), (None, Some(state(name))), "{name}");
         }
         assert_eq!(replay_options(&s.0.join("absent")).planned, None);
+    }
+
+    /// KP3-E8: settings.json is named also when it is not there, so that its reader refuses it by name. Every other
+    /// file is given only when it is there.
+    #[test]
+    fn a_missing_job_settings_file_is_still_named_in_the_replay() {
+        let s = Scratch::new("replay-settings");
+        s.write("given/settings.json", "{}");
+        for name in ["given", "absent"] {
+            let found = replay_options(&s.0.join(name));
+            assert_eq!(found.settings, Some(s.0.join(name).join("settings.json")), "{name}");
+            let others = [
+                found.tmdb_search, found.tmdb_record, found.remembered, found.overrides, found.again, found.sessions,
+                found.planned,
+            ];
+            assert!(others.iter().all(Option::is_none), "{name}: {others:?}");
+        }
     }
 
     /// Z4-2, T42-R20: a job folder's sessions.json that does not read is left out of the replay, so no job fails.

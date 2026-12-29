@@ -288,7 +288,12 @@ fn client(h: &Harness) -> Client {
 }
 
 fn approve(c: &mut Client, id: &str, overrides: Value) {
-    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
+    approve_naming(c, id, overrides, json!({}));
+}
+
+/// With the words that the user gave, by the ID of the item.
+fn approve_naming(c: &mut Client, id: &str, overrides: Value, named: Value) {
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": overrides, "named": named}));
 }
 
 /// A film that files itself. The index guard stops its first rip, so `rip-stopped-1.txt` is there too. TheDiscDB knows
@@ -351,9 +356,12 @@ fn whole_copy() -> Vec<Job> {
     let h = film_harness(&folders, &variants, extra, common::copy_only());
     let id = common::held_after_copy(&h, "movie-direct");
     let titles = json!([{"title": 0, "role": "cut", "edition": "Zqcut of mine"}]);
-    approve(&mut client(&h), &id, json!({"titles": titles}));
+    let named = json!({"t00-00800 title": "cut Zqcut of mine"});
+    approve_naming(&mut client(&h), &id, json!({"titles": titles}), named);
     ends(&h, &id, "Filed");
-    vec![folders.read(&h, "copy", &id)]
+    let job = folders.read(&h, "copy", &id);
+    assert!(job.json("review.json")["reviews"][0]["named"]["t00-00800 title"] == "cut Zqcut of mine");
+    vec![job]
 }
 
 /// Holds the film for the file that is at its final path already.
@@ -1236,7 +1244,8 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /titles/*/decision/audio/dropped/*/1/why /titles/*/decision/audio/dropped/*/1/kind \
          /titles/*/decision/audio/dropped/*/1/role /titles/*/decision/audio/reviews/* \
          /titles/*/decision/audio/description_alignment /titles/*/decision/audio/menu/*/role \
-         /titles/*/decision/audio/menu/*/outcome /titles/*/decision/subtitles/kept/*/role \
+         /titles/*/decision/audio/menu/*/outcome /titles/*/decision/audio/remembered_by/*/1 \
+         /titles/*/decision/subtitles/remembered_by/*/1 /titles/*/decision/subtitles/kept/*/role \
          /titles/*/decision/subtitles/kept/*/name /titles/*/decision/subtitles/kept/*/forced \
          /titles/*/decision/subtitles/kept/*/hearing_impaired /titles/*/decision/subtitles/kept/*/default \
          /titles/*/decision/subtitles/kept/*/closed_captions /titles/*/decision/subtitles/kept/*/decided_by \
@@ -1284,14 +1293,21 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
     (
         "review.json",
         Pass::Word,
-        "/format /reviews/*/action /reviews/*/reasons/* /overrides/identity/kind /overrides/titles/*/role \
-         /overrides/audio/*/action /overrides/audio/*/default /overrides/subtitles/*/action \
+        "/format /reviews/*/action /reviews/*/reasons/* /reviews/*/asked/* /overrides/identity/kind \
+         /overrides/titles/*/role /overrides/audio/*/action /overrides/audio/*/default /overrides/subtitles/*/action \
          /overrides/subtitles/*/role /overrides/collision/*/action",
     ),
+    ("review.json", Pass::Answer, "/reviews/*/named/*"),
     (
         "remembered.json",
         Pass::Word,
-        "/format /tmdb/kind /titles/*/source_file /titles/*/dvd_title /titles/*/role/role /titles/*/audio/*/action \
+        "/format /by /titles/*/audio/*/by /titles/*/subtitles/*/by \
+         /keep/scope /keep/sound_languages /keep/sound_languages/* /keep/sound_tracks /keep/commentaries \
+         /keep/sound_for_blind /keep/music_only /keep/picture_in_picture /keep/simpler_copy /keep/same_track_twice \
+         /keep/first_language /keep/first_track /keep/first_subtitles /keep/subtitle_languages \
+         /keep/subtitle_languages/* /keep/subtitles_for_deaf /keep/foreign_parts /keep/special_subtitles \
+         /keep/further_subtitles /keep/cuts /keep/extras /keep/picture_3d \
+         /tmdb/kind /titles/*/source_file /titles/*/dvd_title /titles/*/role/role /titles/*/audio/*/action \
          /titles/*/audio/*/default /titles/*/subtitles/*/action /titles/*/subtitles/*/role /titles/*/streams/*/kind \
          /titles/*/streams/*/language /titles/*/streams/*/codec /titles/*/audio/*/signature/kind \
          /titles/*/audio/*/signature/language /titles/*/audio/*/signature/codec /titles/*/subtitles/*/signature/kind \
@@ -1302,7 +1318,12 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
         "settings.json",
         Pass::Word,
         "/tmdb_only_autofile /prefer_most_channels /original_language_first /edition_style /jellyfin10_compat \
-         /keep_tuning_evidence",
+         /keep_tuning_evidence /setup_done \
+         /keep/scope /keep/sound_languages /keep/sound_languages/* /keep/sound_tracks /keep/commentaries \
+         /keep/sound_for_blind /keep/music_only /keep/picture_in_picture /keep/simpler_copy /keep/same_track_twice \
+         /keep/first_language /keep/first_track /keep/first_subtitles /keep/subtitle_languages \
+         /keep/subtitle_languages/* /keep/subtitles_for_deaf /keep/foreign_parts /keep/special_subtitles \
+         /keep/further_subtitles /keep/cuts /keep/extras /keep/picture_3d",
     ),
     ("meta.json", Pass::Word, "/format /fingerprint /disc_id"),
     (
@@ -1367,6 +1388,7 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /decision/decision/audio/dropped/*/1/kind /decision/decision/audio/dropped/*/1/role \
          /decision/decision/audio/reviews/* /decision/decision/audio/description_alignment \
          /decision/decision/audio/menu/*/role /decision/decision/audio/menu/*/outcome \
+         /decision/decision/audio/remembered_by/*/1 /decision/decision/subtitles/remembered_by/*/1 \
          /decision/decision/subtitles/kept/*/role /decision/decision/subtitles/kept/*/name \
          /decision/decision/subtitles/kept/*/forced /decision/decision/subtitles/kept/*/hearing_impaired \
          /decision/decision/subtitles/kept/*/default /decision/decision/subtitles/kept/*/closed_captions \
@@ -1394,7 +1416,7 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
 
 #[test]
 fn the_rows_that_pass_a_text_are_these() {
-    let is_text = |pass| matches!(pass, Pass::Disc | Pass::Sentence | Pass::Rule | Pass::Word);
+    let is_text = |pass| matches!(pass, Pass::Disc | Pass::Sentence | Pass::Rule | Pass::Word | Pass::Answer);
     let rows = TABLES.iter().flat_map(|table| table.rows.iter().map(|(row, pass)| (table.file, *row, *pass)));
     let rows: BTreeSet<String> =
         rows.filter(|(.., pass)| is_text(*pass)).map(|(file, row, pass)| format!("{file} {row} {pass:?}")).collect();
@@ -2135,7 +2157,10 @@ fn a_report_with_a_section_deleted_says_what_it_lacks() {
     says("scan.txt", 2, "This report has no scan: it was left out or deleted.");
     says("engine/state.json", 2, "This report has no engine/state.json, so there is no plan to compare with.");
     // Without these the rules have less to go by.
-    says("engine/settings.json", 0, "engine/settings.json is not here: the replay takes lazymkv's defaults.");
+    // The job's settings answer the questions on what to keep, and only a decision by those names the tracks in doubt.
+    let defaults = "engine/settings.json is not here: the replay takes lazymkv's defaults, in which no question on what \
+                    to keep is answered.";
+    says("engine/settings.json", 1, defaults);
     let line = "engine/review.json is not here: the answers of the review are missing.";
     says_of(&answered, "engine/review.json", 1, line);
     says("lookup-status.txt", 1, "lookup-status.txt is not here: nothing says which lookups were made.");

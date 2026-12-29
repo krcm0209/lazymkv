@@ -1,7 +1,7 @@
 # What to keep: the user's choices, and the passes they make needless
 
 Date: 2026-12-27.
-Status: the owner accepted all eight recommendations of part 15 on 2026-12-27. The rules of pull requests 1 and 2 are built, each on its branch (`docs/phase5/what-to-keep.md`); nothing of the others is. A fresh reviewer has checked it against the code in two rounds; the findings are worked in, and no reason for leaving something out is missing from part 5. The answered points are in part 15 (KO-1 to KO-8), the designer's own calls in part 16 (KC-1 to KC-28), not ruled on one by one. The six plans were written the same day (`docs/superpowers/plans/2026-12-27-keep-1-..` to `-6-..`); where they found this document wrong or unclear, the text here is corrected.
+Status: the owner accepted all eight recommendations of part 15 on 2026-12-27. Pull requests 1 and 2 are merged and pull request 3 is built (`docs/phase5/what-to-keep.md`); nothing of the others is. A fresh reviewer has checked it against the code in two rounds; the findings are worked in, and no reason for leaving something out is missing from part 5. The answered points are in part 15 (KO-1 to KO-8), the designer's own calls in part 16 (KC-1 to KC-28), not ruled on one by one. The six plans were written the same day (`docs/superpowers/plans/2026-12-27-keep-1-..` to `-6-..`); where they found this document wrong or unclear, the text here is corrected.
 
 "The spec" is `docs/superpowers/specs/2026-10-04-lazymkv-design.md`. This document works out its D24 and section 13.1 (the choices) and PU-8 of its section 16.1 (skipped passes, expected times). "The agent mode design" is `docs/superpowers/specs/2026-12-04-menu-agent-mode-design.md`.
 
@@ -200,7 +200,7 @@ One new key, `keep`, an object. Every value is `null` until the user answers. `n
 
 They live in `core::keep::questions`: for each its key, its page, its text, a detail line, whether one answer or several can be given, its answers with what each gives and leaves out, and when it is shown. No other place holds a question's text. The app links `core`, so nothing goes over IPC but the answers.
 
-The wording is the owner's to read before it is merged (KO-8). Every text says "movie", not "film", as the owner decided for the app (its design, TO-4). Two lines stand above the first question: "lazymkv copies a movie from the disc into your library. These questions are about what goes into the file." The pages on sound and subtitles each show this line once, with the value of `retention_days`: "What is left out can be had again only from the disc, or from lazymkv's own copy, which is deleted 7 days after the movie is filed, or earlier when room is needed." The page on the rest of the disc shows: "What is left out here is not copied at all. It can be had again only from the disc."
+The owner read the wording on 2026-12-28, on the stand-in run of `lazymkvctl keep ask`, and left it as it is (KO-8). Every text says "movie", not "film", as the owner decided for the app (its design, TO-4). Three lines stand above the first question: "lazymkv copies a movie from the disc into your library. These questions are about what goes into the file. lazymkv starts no new disc until every question is answered." (the third: KP3-E30) The pages on sound and subtitles each show this line once, with the value of `retention_days`: "What is left out can be had again only from the disc, or from lazymkv's own copy, which is deleted 7 days after the movie is filed, or earlier when room is needed." The page on the rest of the disc shows: "What is left out here is not copied at all. It can be had again only from the disc."
 
 **First.**
 
@@ -208,23 +208,23 @@ The wording is the owner's to read before it is merged (KO-8). Every text says "
 |---|---|
 | `scope`: Should lazymkv keep everything that is on a disc, or do you want to choose? | **Everything.** You get every version of the movie that lazymkv finds, every sound track, all subtitles and all extras. Only clips under two minutes are left out. / **I choose.** You get what you pick in the next questions, and the rest is left out. |
 
-A detail line says what each costs: "Everything makes larger files and takes longer. Choosing takes up to 16 more questions, a few at a time." The three questions on what plays first come with either answer.
+A detail line says what each costs: "Everything makes larger files and takes longer. With Everything up to 3 more questions follow, with I choose up to 17, a few at a time." (the numbers are those of today's questions, and a test counts them: KP3-E30) The three questions on what plays first come with either answer.
 
 **Sound.** Several answers can be given to the first question.
 
 | Question | Answers |
 |---|---|
-| `sound_languages`: In which languages do you want the sound? | **The movie's own language**, the one it was made in. / **(any language of the list).** / **Every language on the disc.** Detail: You get the tracks in the languages you pick. Tracks in other languages are left out. A movie that has none of your languages waits and asks you. |
+| `sound_languages`: In which languages do you want the sound? | **The movie's own language.** The one it was made in. / **(any language of the list).** / **Every language on the disc.** Detail: You get the tracks in the languages you pick. Tracks in other languages are left out. A movie that has none of your languages waits and asks you. |
 | `sound_tracks`: A disc often has several sound tracks in one language, such as one for many speakers and one for two. Which do you want? | **Every one of them.** You get them all and can switch between them in your player. / **One for each language.** You get the one that would play first. The others are left out. |
 | `commentaries`: Some discs have a track on which the makers talk over the movie. What should happen to it? | **Keep it.** You get it as a further sound track, if it is in one of your languages. / **Leave it out.** The file is without it. Where lazymkv is not sure what a track is, the track stays in or lazymkv asks you. |
-| `sound_for_blind`: Some discs have a track on which a voice describes the picture for blind viewers. What should happen to it? | **Keep it.** You get it as a further sound track, if it is in one of your languages. / **Leave it out.** The file is without it. Where lazymkv is not sure what a track is, the track stays in. |
+| `sound_for_blind`: Some discs have a track on which a voice describes the picture for blind viewers. What should happen to it? | **Keep it.** You get it as a further sound track, if it is in one of your languages. / **Leave it out.** The file is without it. Where lazymkv is not sure what a track is, the track stays in or lazymkv asks you. |
 
 **Rarer sound tracks.**
 
 | Question | Answers |
 |---|---|
 | `music_only`: A few discs have a track with only the music, or only the music and the effects. What should happen to it? | the same two answers as for `sound_for_blind` |
-| `picture_in_picture`: Some discs can show a small second picture over the movie, with its own sound. What should happen to that sound? | **Keep it.** You get the sound as a further track, without its small picture. / **Leave it out.** The file is without it. |
+| `picture_in_picture`: Some discs can show a small second picture over the movie, with its own sound. What should happen to that sound? | **Keep it.** You get the sound as a further track, without its small picture, if it is in one of your languages. / **Leave it out.** The file is without it. |
 | `simpler_copy`: Some tracks carry a simpler copy of themselves for older equipment. What should happen to the copy? | **Keep it.** You get it as a further sound track, which older equipment can play. / **Leave it out.** You get only the full track. On older equipment the player has to convert it. |
 | `same_track_twice`: Now and then a disc holds exactly the same track twice. What should happen to the second one? | **Keep it.** You get both. / **Leave it out.** You get one of them. |
 
@@ -238,13 +238,13 @@ A detail line says what each costs: "Everything makes larger files and takes lon
 | `special_subtitles`: Some subtitles are no dialogue: a written commentary, facts about the movie, or song texts to sing along. What should happen to them? | **Keep them.** You get them as further subtitles. / **Leave them out.** The file is without them. Where lazymkv is not sure what a track is, the track stays in or lazymkv asks you. |
 | `further_subtitles`: Some discs have the same subtitles more than once, or short ones that fit no kind above. What should happen to them? | **Keep them.** You get them as further subtitles. / **Leave them out.** The file is without them. |
 
-**What plays first.** These come last of the track questions, because they offer the languages chosen before.
+**What plays first.** These come last of the track questions, because they offer the languages chosen before. The movie's own language is offered only where it can be kept, like every other (KP3-E3).
 
 | Question | Answers |
 |---|---|
 | `first_language`: When a movie has more than one of your languages, which one should play first? | **The movie's own language.** / **(each language that can be kept).** Detail: It plays when you start the movie. The others are in the file too, and you can switch to them in your player. |
-| `first_track`: Sometimes one track is for more speakers, and another is stored more exactly. Which one should play first? | **The one for more speakers.** / **The one stored more exactly.** Detail: It plays when you start the movie. The other one is in the file too, or left out if you chose one track for each language. |
-| `first_subtitles`: When a movie plays in another language, which subtitles should show by themselves? | **The movie's own language**, if it is kept. / **(each language that can be kept).** / **None.** Detail: You can switch subtitles on and off in your player. |
+| `first_track`: Sometimes one track is for more speakers, and another is stored more exactly. Which one should play first? | **The one for more speakers.** Unless it is stored very roughly. / **The one stored more exactly.** Detail: It plays when you start the movie. The other one is in the file too, or left out if you chose one track for each language. |
+| `first_subtitles`: When a movie plays in another language, which subtitles should show by themselves? | **The movie's own language.** / **(each language that can be kept).** / **None.** Detail: This also goes for subtitles for the parts in another language, if you keep them. You can switch subtitles on and off in your player. |
 
 **The rest of the disc.**
 
@@ -272,19 +272,19 @@ A detail line says what each costs: "Everything makes larger files and takes lon
 
 A list that lacks the film's own language is accepted: a German film collection may be German only. No single disc is filed silent either, nor with nothing but a commentary. When no programme sound would be kept, the job is held with `no_wanted_audio`, and the sheet offers the languages the disc has (KO-3). The review also refuses to drop every sound track of a title that has sound (KC-9).
 
-**Saying it back.** `core::keep::say_back(&Answers, retention_days)` builds a few sentences from the answers, one each for sound, subtitles, versions and extras, then one for everything left out. It is shown before the answers are saved, and any time later. An example:
+**Saying it back.** `core::keep::say_back(&Answers, retention_days)` builds a few sentences from the answers, one each for sound, subtitles, versions and extras, then one for everything left out. It is shown before the answers are saved, and any time later. The sentence on tracks lazymkv is not sure about stands there whenever a kind is left out that it can be unsure about (KP3-E4). With `retention_days` 0 the copy "is deleted soon after the movie is filed". An example:
 
-> You get the sound in the movie's own language and in German, every track of them. German plays first. Of two tracks in one language, the one for more speakers plays first. Tracks on which the makers talk over the movie are kept.
-> You get subtitles in German. They show by themselves when a movie plays in another language. If a movie has ordinary ones and ones for the deaf and hard of hearing, you get both. Subtitles for the parts in another language are kept.
+> You get the sound in the movie's own language and in German, every ordinary track of them. German plays first. Of two tracks in one language, the one for more speakers plays first, unless it is stored very roughly. Tracks on which the makers talk over the movie are kept.
+> You get subtitles in German. They show by themselves when a movie plays in another language. If a language has ordinary ones and ones for the deaf and hard of hearing, you get both. Subtitles for the parts in another language are kept.
 > You get every version of a movie that lazymkv finds.
-> Left out of the file: sound in other languages, the voice that describes the picture for blind viewers, tracks with only music, the sound of a small second picture, simpler copies, second copies of a track, subtitles in other languages, subtitles that are no dialogue, and further subtitles. They can be had again only from the disc, or from lazymkv's own copy, which is deleted 7 days after the movie is filed, or earlier when room is needed.
+> Left out of the file: sound in other languages, the voice that describes the picture for blind viewers, tracks with only music or only music and effects, the sound of a small second picture, simpler copies, second copies of a track, subtitles in other languages, subtitles that are no dialogue, and further subtitles. They can be had again only from the disc, or from lazymkv's own copy, which is deleted 7 days after the movie is filed, or earlier when room is needed. Where lazymkv is not sure what a track is, the track stays in or lazymkv asks you.
 > Not copied at all: extras and the 3D picture. They can be had again only from the disc.
 
 ## 8. Before the answers are there
 
 - The engine tests `Keep::open()` where a new job would be made: the `NewJob` arm of `route`. While a question is open no job is made and the disc stays in the drive. A disc that comes back for a job that exists, and one ripped already, go on as today.
 - The snapshot gains `keep_open`, the keys still open, and `discs_waiting`, one entry for each drive whose disc waits at the gate, with the drive, the disc's label and the reason in a sentence. This also covers a disc that waits for `staging_root` or for a setting with a problem.
-- One notification for each time a disc is put in, however often the settings change while it waits: `waiting` with the new reason `answers`: "The disc in drive D: waits. lazymkv has to know first what to keep. Answer its questions in the app, or with lazymkvctl keep ask."
+- One notification for each time a disc is put in, however often the settings change while it waits: `waiting` with the new reason `answers`: "The disc in drive D: waits. lazymkv has to know first what to keep. Answer its questions with lazymkvctl keep ask." ("in the app, or" comes with the app.)
 - When the last answer is saved, `present_discs_arrive` starts the waiting disc, as it does for `staging_root`.
 - Jobs that exist go on: each has its own answers.
 - The same gate asks a second thing, for the app (its design, 9.2): while the setting `setup_done` is not on, no new job starts, and the snapshot says "the set-up is not finished yet." An installation with a `staging_root` from before the key counts as set up. It sends no notification.
@@ -294,9 +294,9 @@ A list that lacks the film's own language is accepted: a German film collection 
 | Command | What it does |
 |---|---|
 | `keep` | says back what is kept, and names the questions still open |
-| `keep ask` | asks the open questions, then says the answers back and asks whether to save them; nothing is saved without a `y` |
+| `keep ask` | asks the open questions, then says the answers back and asks whether to save them; nothing is saved without a `y`; when the save fails, the answers are printed as one `keep set` line (KP3-E28) |
 | `keep ask --all` | asks every question again; Enter leaves the earlier answer as it is, and the earlier answer is shown |
-| `keep set KEY=VALUE ...` | changes single answers, then says them back |
+| `keep set "KEY=VALUE" ...` | changes single answers, then says them back, also while other questions are open (KP3-E29); `"KEY="` opens a question again. All three say when the set-up is not finished yet, since no disc starts before (KP3-E33) |
 | `keep --json` | the group as stored, the open questions and the said-back sentences |
 
 ```
@@ -305,8 +305,8 @@ Sound, 3 of 4
 Some discs have a track on which the makers talk over the movie. What should happen to it?
 
   a  Keep it.       You get it as a further sound track, if it is in one of your languages.
-  b  Leave it out.  The file is without it. Where lazymkv is not sure what a track is, the track stays in
-                    or lazymkv asks you.
+  b  Leave it out.  The file is without it. Where lazymkv is not sure what a track is, the track
+                    stays in or lazymkv asks you.
 
 a or b, or Enter to leave this open:
 ```
@@ -328,7 +328,11 @@ A job keeps its answers, so a change counts from the next disc. Nothing filed is
 - The general answers it was made under.
 - The user's word "commentary", beside keep or drop, for sound and subtitles. Else a commentary that was kept would come back as a plain "keep" after the user changed the general answer.
 
-While these are still the user's general answers, the file applies whole, as today. Else only the user's own entries apply, with the film's identity, and the rest is decided anew. A file without the mark cannot say who decided. Plan 3 puts it to the owner again whose its entries are once an answer has changed (its question 2): reading them all as the user's would leave every newly chosen language and every commentary out of a second rip.
+While these are still the user's general answers, the file applies whole, as today. Else only the user's own entries apply, with the film's identity, and the rest is decided anew. A file without the mark cannot say who decided. The owner decided on 2026-12-27 (plan 3, question 2, KP3-R11) that its entries then count as lazymkv's own: reading them all as the user's would leave every newly chosen language and every commentary out of a second rip. Only what the older rules cannot have written stays the user's.
+
+**What is recorded at an approval** (KP3-R9, KP3-E11, KP3-E23). `review.json` holds `asked`, what the sheet asked about, and `named`, what the user said, also when nothing changes by it. An approval with either writes the remembered file. A "keep" of the user in a file that is not read whole counts without the place and the default that the rules wrote beside it (KP3-R14). While the general answers are the same, a disc that was approved is settled for its subtitles, unless the new job answers about them.
+
+**No title without its own sound** (KC-9, KP3-R10, KP3-E19, KP3-E24). An approval or a re-filing that would leave a wanted title without the movie's own sound is refused. The refusal names the way out: "keep" on a special track, "not wanted" where another title is left, or `--all`, which lists the sound tracks in other languages too.
 
 ### 9.2 Other languages
 
@@ -501,7 +505,7 @@ Applied by the pull request that builds each part.
 
 ## 15. The owner's answers
 
-The owner accepted all eight recommendations on 2026-12-27 ("Accept all eight"). Each point stands as it was put, and its recommendation is now the rule. Of KO-8, the reading itself is still to come.
+The owner accepted all eight recommendations on 2026-12-27 ("Accept all eight"). Each point stands as it was put, and its recommendation is now the rule. Of KO-8, the owner read the texts on 2026-12-28: "Texts are good".
 
 - **KO-1. Your own installation.** It waits until you have answered, as a new one does, or it goes on with today's rules until you have looked. *Recommended: it waits. You are the first to use the questions for real, and it takes one sitting.*
 - **KO-2. Subtitles in other languages.** A track is left out only when the disc or TheDiscDB says what it is, so some users get a few too many; or 8.7's rules on counts and timing also drop there, unmeasured. *Recommended: only on the disc's or the database's word.*

@@ -7,14 +7,16 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{first_kept_subtitle, hold_two_subs, remux_subtitle_tracks, subtitle_item_id, Client, WAIT};
+use common::{first_kept_subtitle, held, hold_two_subs, remux_subtitle_tracks, subtitle_item_id};
+use common::{Client, WAIT};
+use lazymkv_core::decision::FileDecision;
 use lazymkv_core::ipc::Reply;
 use lazymkv_core::job::{Action, Event, Held, NotifyEvent, State};
 use lazymkv_core::remembered::{
     overrides_from_value, Overrides, SubtitleOverride, SubtitleTrackOverride, TitleOverrideEntry, TitleRole,
 };
 use lazymkv_core::review::ReviewReason;
-use lazymkv_core::review_doc::{answers_of, HeldAs, ItemKind, LabelKind, ReviewDoc, ReviewLabel};
+use lazymkv_core::review_doc::{answers_of, asked_items, HeldAs, ItemKind, LabelKind, ReviewDoc, ReviewLabel};
 use lazymkv_engine::testkit::{ci_factor, Harness};
 use lazymkv_platform::Reach;
 use serde_json::{json, Value};
@@ -201,6 +203,213 @@ fn a_second_review_changes_one_track_and_keeps_the_other_answer() {
     assert_eq!(kept.len(), 2, "one remux per approval: {kept:?}");
     for each in &kept {
         assert!(!each.is_empty() && !each.contains(','), "one subtitle track kept: {kept:?}");
+    }
+}
+
+/// KP3-R9: an approval that only names a track with the word it stands as is recorded, in review.json and in the disc's
+/// remembered file, though it changes nothing; and so is one with nothing in it of a job whose two tracks were asked
+/// about. A job held for the file at its path alone was asked nothing: approved with nothing, it writes neither file.
+#[test]
+fn an_approval_that_only_confirms_writes_both_files() {
+    let settings = json!({"keep_tuning_evidence": false, "drive_settle_s": 0, "drive_ready_timeout_s": 1});
+    let one_track = || Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &["movie-direct"], settings.clone());
+    for (h, asks, confirms) in [(harness(), true, true), (harness(), true, false), (one_track(), false, false)] {
+        let (id, target) = hold_two_subs(&h);
+        let mut c = client(&h);
+        let doc = document(&mut c, &id);
+        let items = doc.titles.iter().flat_map(|title| &title.items);
+        let tracks: Vec<_> = items.filter(|item| item.kind == ItemKind::Subtitle).collect();
+        assert_eq!(tracks.iter().filter(|item| item.in_doubt).count(), if asks { 2 } else { 0 }, "{doc:?}");
+        fs::remove_file(&target).unwrap();
+        if asks {
+            common::file_with_both_subtitles(&h, &id);
+        }
+        let review = h.job_dir(&id).join("review.json");
+        let remembered = h.data().join("remembered").join(format!("{}.json", h.fingerprint("movie-direct")));
+        let mut approval = json!({"job": id, "action": "approve"});
+        if confirms {
+            // A name that is no item's is refused as an answer with it is, and nothing is written.
+            let wrong = json!({"job": id, "action": "approve", "named": {"t00-00800 sub 99": "regular"}});
+            assert_eq!(c.err("review_action", wrong), "no item \"t00-00800 sub 99\" on this sheet");
+            assert!(!review.exists());
+            approval["named"] = json!({tracks[0].id.clone(): tracks[0].stands});
+        }
+        c.ok("review_action", approval);
+        filed(&h, &id);
+        assert_eq!((review.is_file(), remembered.is_file()), (asks, asks), "{}", job_log(&h, &id));
+        if !asks {
+            continue;
+        }
+        assert_eq!(h.record(&id).titles[0].decision.as_ref().unwrap().subtitles.kept.len(), 2);
+        let written: Value = serde_json::from_str(&fs::read_to_string(&review).unwrap()).unwrap();
+        assert_eq!(overrides_from_value(&written["overrides"]).unwrap(), Overrides::default(), "{written}");
+        let reviews = written["reviews"].as_array().unwrap();
+        assert_eq!(reviews.len(), 1, "{written}");
+        assert_eq!(reviews[0]["asked"], json!([tracks[0].id, tracks[1].id]), "{written}");
+        let named = json!({tracks[0].id.clone(): tracks[0].stands});
+        assert_eq!(reviews[0].get("named"), confirms.then_some(&named), "{written}");
+    }
+}
+
+/// KP3-R9: the two subtitle tracks that the user was asked about and approved with nothing are the user's in the
+/// disc's remembered file, so the next rip of the disc, under the same answers, is not held for them. It is held for
+/// the first job's file at its path.
+#[test]
+fn a_question_approved_as_it_stands_is_not_asked_at_the_next_rip() {
+    let h = harness();
+    let first = common::filed_with_both_subtitles(&h);
+    let decided = |id: &str| h.record(id).titles[0].decision.clone().unwrap();
+    assert!(decided(&first).reviews.contains(&ReviewReason::SubtitleAmbiguous));
+    let remembered = h.data().join("remembered").join(format!("{}.json", h.fingerprint("movie-direct")));
+    let remembered: Value = serde_json::from_str(&fs::read_to_string(remembered).unwrap()).unwrap();
+    let title = &remembered["titles"][0];
+    assert_eq!(title["subtitles"].as_array().unwrap().len(), 2, "{remembered}");
+    assert!(title["subtitles"].as_array().unwrap().iter().all(|entry| entry["by"] == "user"), "{remembered}");
+    assert!(title["audio"].as_array().unwrap().iter().all(|entry| entry["by"] == "rules"), "{remembered}");
+    assert!(remembered["by"] == "rules" && remembered["keep"].is_object(), "{remembered}");
+
+    let mut c = client(&h);
+    c.ok("rip_again", json!({"job": first}));
+    h.remove("tok0");
+    h.insert("tok0", "movie-direct");
+    let second = format!("{}-2", h.fingerprint("movie-direct").to_ascii_lowercase());
+    h.wait("the second job is held", |h| h.job_ids().contains(&second) && h.state_of(&second) == "NeedsReview");
+    let (before, after) = (decided(&first), decided(&second));
+    assert_eq!(after.reviews, [ReviewReason::PathCollision]);
+    let kept = |decision: &FileDecision| -> Vec<_> {
+        decision.subtitles.kept.iter().map(|track| (track.stream, track.role)).collect()
+    };
+    assert_eq!(kept(&after), kept(&before));
+    assert!(after.subtitles.kept.iter().all(|track| track.decided_by == "remembered"), "{:?}", after.subtitles);
+}
+
+/// KP3-R9 for a question that names no track: neither subtitle track has a line, so none is kept and nothing on the
+/// sheet is in doubt. An approval with nothing in it is recorded all the same, and the disc's remembered file is
+/// written, so the next rip is held for the first job's file alone. A job from before the questions on what to keep
+/// writes no such file, also when a label puts its review into review.json.
+#[test]
+fn a_question_that_names_no_track_is_not_asked_at_the_next_rip() {
+    for of_the_group in [true, false] {
+        let h = harness();
+        let no_line = r#"{"packets": [{"pts_time": "3.000000", "duration_time": "0.000000", "size": "30"}]}"#;
+        for packets in ["packets-s0.json", "packets-s1.json"] {
+            fs::write(h.tools().join(packets), no_line).unwrap();
+        }
+        let fingerprint = h.fingerprint("movie-direct");
+        let [first, second] = [1, 2].map(|n| format!("{}-{n}", fingerprint.to_ascii_lowercase()));
+        let decided = |id: &str| h.record(id).titles[0].decision.clone().unwrap();
+        h.insert("tok0", "movie-direct");
+        h.wait("the job is held", |h| h.state_of(&first) == "NeedsReview");
+        assert_eq!(decided(&first).reviews, [ReviewReason::SubtitleAmbiguous]);
+        let mut approval = json!({"job": first, "action": "approve"});
+        if !of_the_group {
+            let path = h.job_dir(&first).join("settings.json");
+            let mut own: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert!(own.as_object_mut().unwrap().remove("keep").is_some());
+            fs::write(&path, own.to_string()).unwrap();
+            h.restart();
+            approval["labels"] = json!([{"title": 0, "stream": 1, "kind": "audio", "label": "commentary"}]);
+        }
+        let mut c = client(&h);
+        let doc = document(&mut c, &first);
+        assert!(asked_items(&doc).is_empty(), "{doc:?}");
+        c.ok("review_action", approval);
+        filed(&h, &first);
+        assert!(decided(&first).subtitles.kept.is_empty());
+        let review = fs::read_to_string(h.job_dir(&first).join("review.json")).expect("review.json is written");
+        let review: Value = serde_json::from_str(&review).unwrap();
+        assert_eq!(review["reviews"][0]["reasons"], json!(["subtitle_ambiguous"]), "{review}");
+        assert_eq!((review["reviews"][0].get("asked"), review["reviews"][0].get("named")), (None, None), "{review}");
+        let remembered = h.data().join("remembered").join(format!("{fingerprint}.json"));
+        assert_eq!(remembered.is_file(), of_the_group, "{}", job_log(&h, &first));
+        if of_the_group {
+            let remembered: Value = serde_json::from_str(&fs::read_to_string(remembered).unwrap()).unwrap();
+            let entries = remembered["titles"][0]["subtitles"].as_array().unwrap();
+            assert!(entries.iter().all(|entry| entry["by"] == "rules"), "{remembered}");
+            c.ok("rip_again", json!({"job": first}));
+            h.remove("tok0");
+            h.insert("tok0", "movie-direct");
+            h.wait("the second job is held", |h| h.job_ids().contains(&second) && h.state_of(&second) == "NeedsReview");
+            assert_eq!(decided(&second).reviews, [ReviewReason::PathCollision]);
+        }
+    }
+}
+
+/// `movie-direct` with two sound tracks in place of its one: stream 1 in the language `first`, or without one, and
+/// stream 2 in German.
+fn harness_with_two_sounds(first: Option<&str>) -> Harness {
+    let settings = json!({"keep_tuning_evidence": false, "drive_settle_s": 0, "drive_ready_timeout_s": 1});
+    let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &["movie-direct"], settings);
+    let scan = fs::read_to_string(h.tools().join("scan.txt")).unwrap();
+    let (sound, others): (Vec<&str>, Vec<&str>) = scan.lines().partition(|line| line.starts_with("SINFO:0,1,"));
+    let mut lines: Vec<String> = others.iter().map(|line| line.to_string()).collect();
+    // Attributes 3, 4 and 30 name the language.
+    let names_it = |line: &str| [3, 4, 30].iter().any(|at| line.starts_with(&format!("SINFO:0,1,{at},")));
+    for (stream, language) in [(1, first), (2, Some("deu"))] {
+        let own = sound.iter().filter(|line| !names_it(line));
+        lines.extend(own.map(|line| line.replacen("SINFO:0,1,", &format!("SINFO:0,{stream},"), 1)));
+        lines.extend(language.map(|code| format!("SINFO:0,{stream},3,0,\"{code}\"")));
+    }
+    fs::write(h.tools().join("scan.txt"), lines.join("\n") + "\n").unwrap();
+    let mut probed = json_file(&h.tools().join("ffprobe-streams.json"));
+    let mut second = probed["streams"][1].clone();
+    (second["index"], second["tags"]["language"]) = (json!(2), json!("ger"));
+    probed["streams"][1]["tags"] = first.map_or(json!({}), |code| json!({"language": code}));
+    probed["streams"].as_array_mut().unwrap().push(second);
+    fs::write(h.tools().join("ffprobe-streams.json"), probed.to_string()).unwrap();
+    let mut ident = json_file(&h.tools().join("ident-raw.json"));
+    let mut second = ident["tracks"][1].clone();
+    (second["id"], second["properties"]["language"]) = (json!(2), json!("ger"));
+    ident["tracks"][1]["properties"]["language"] = json!(first.unwrap_or("und"));
+    ident["tracks"].as_array_mut().unwrap().push(second);
+    fs::write(h.tools().join("ident-raw.json"), ident.to_string()).unwrap();
+    let hashes = "0,a,MD5=0f343b0931126a20f133d67c2b018a3b\n1,a,MD5=1f343b0931126a20f133d67c2b018a3b\n";
+    fs::write(h.tools().join("streamhash-1.txt"), hashes).unwrap();
+    h
+}
+
+fn json_file(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+/// KC-9 for two approvals of one job: while the file-phase slot is busy an approved job is still held, and can be
+/// approved again. The second approval is judged with the answers of the first, which are in review.json. So it cannot
+/// take the first one's sound track away and leave the movie silent, and one without words is taken where the first
+/// one named a track.
+#[test]
+fn a_second_approval_does_not_take_the_first_ones_sound_away() {
+    let answer = |stream: u32, word: &str| match word {
+        "drop" => json!({"title": 0, "stream": stream, "action": "drop"}),
+        _ => json!({"title": 0, "stream": stream, "action": "keep", "order": 0, "default": true}),
+    };
+    // Both tracks are left out for their languages; without a language the first one stands as kept.
+    for (language, stands) in [(Some("spa"), vec![]), (None, vec![1])] {
+        let h = harness_with_two_sounds(language);
+        let id = held(&h, "movie-direct");
+        let kept = |h: &Harness| -> Vec<u32> {
+            let decision = h.record(&id).titles[0].decision.clone().unwrap();
+            decision.audio.kept.iter().map(|track| track.stream).collect()
+        };
+        assert_eq!(kept(&h), stands, "{language:?}");
+        // The job of the disc's next rip holds the slot in its Probe.
+        let (slot, _) = common::second_rip_holds_the_slot(&h, &id);
+        let mut c = client(&h);
+        let mut first = json!({"job": id, "action": "approve"});
+        first["overrides"] = json!({"audio": [answer(1, "drop"), answer(2, "keep")]});
+        c.ok("review_action", first);
+        let review = h.job_dir(&id).join("review.json");
+        let recorded = json_file(&review);
+        let second = json!({"job": id, "action": "approve", "overrides": {"audio": [answer(2, "drop")]}});
+        let refused = "title t00-00800 would have no sound. Keep at least one of its sound tracks.";
+        assert_eq!(c.err("review_action", second), refused, "{language:?}");
+        assert_eq!(json_file(&review), recorded, "{language:?}");
+        c.ok("review_action", json!({"job": id, "action": "approve"}));
+        let audio = json_file(&review)["overrides"]["audio"].clone();
+        assert_eq!(audio, recorded["overrides"]["audio"], "{language:?}");
+        assert!(matches!(h.record(&id).state, State::NeedsReview { .. }), "{:?}", h.record(&id).state);
+
+        slot.release();
+        h.wait("the decision made again", |h| kept(h) == [2]);
     }
 }
 
