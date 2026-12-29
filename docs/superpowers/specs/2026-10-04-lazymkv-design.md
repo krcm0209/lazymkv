@@ -26,7 +26,7 @@ Decisions (D) made during design:
 
 - D1. When unsure, rip now into staging and queue the disc for review. Never block the walk-away. Review of a held job does not need the disc again.
 - D2. Multiple cuts of a film on one disc are all ripped and filed as editions. (The owner's answer, no longer everybody's rule: D24.)
-- D3. Signals: eject the tray, a Home Assistant notification, and a generic webhook. No Windows toast.
+- D3. Signals: eject the tray, a Home Assistant notification, and a generic webhook. No Windows toast. (No longer so: the owner decided on 2026-12-27 that the desktop app shows Windows messages, section 12; tray-app design, part 2.)
 - D4. No mandatory local staging. A staging path and library paths are configurable and may be any local or network location. In the owner's setup they are on a NAS.
 - D5. Stack: Rust with GPUI Kit for the UI. GPUI Kit's crates, ocrs, rten, `windows-sys` and the bundled tools are pinned exactly; every other crate takes a caret requirement, with `Cargo.lock` committed and CI building with `--locked` (ARCH-13).
 - D6. Track selection approach "A": rip every track of each chosen title, decide from the ripped file, write the final file with one remux. Selecting tracks at rip time is a later fast path (section 16).
@@ -137,13 +137,13 @@ Lookup order: the path in settings, then the release's `resources` folder, then 
 
 Newline-delimited JSON over the pipe. Every message is `{ "v": 1, "type": ..., "id": ..., "payload": ... }`.
 
-- On connect the engine sends `snapshot`: summaries of every job not finished and of the 50 most recently finished (filed, failed or discarded), with `history` paging through older ones (ENG-10); settings without secrets, with their problems; for each secret, whether it is set, and for a webhook URL its host (ENG-17); self-test results; the engine's version and start time; and every optical drive with its name, its state and the disc's label. A job's summary says when it was filed.
+- On connect the engine sends `snapshot` (an engine that is stopping sends `stopping` alone, see below): summaries of every job not finished and of the 50 most recently finished (filed, failed or discarded), with `history` paging through older ones (ENG-10); settings without secrets, with their problems; for each secret, whether it is set, and for a webhook URL its host (ENG-17); self-test results; the engine's version and start time; and every optical drive with its name, its state and the disc's label. A job's summary says when it was filed.
 - Engine to client: `job_update` (state changes, with the job's plan and review reasons), `progress` (at most once a second; with `overall`, how far the whole disc is, when it can be told), `selftest_result`, `command_output`, `overview` (the snapshot without its jobs, when any of it changed, at most once a second; a new client and a stop do not wait), `notice` (each notification of section 12) and `stopping` (the reason `stop`, `restart` or `update`; the last line before a connection ends because the engine stops).
 - Client to engine: `review` (a job's review document), `identity_search` (one TMDb search for a review, saving nothing), `review_action` (the actions in section 11), `settings_set`, `retry`, `cancel`, `discard`, `rip_again`, `run_selftest`, `hello`, `ui_quit`, `history`, `sessions` (every stored season session), `session_action` (`close` or `forget` one), `score` (the counts of PU-7, 16.1), `secret_set`, `secret_unset`, `shutdown`, `command`. Each gets an `ok` or `error` reply with the same `id`. `review_action` takes `approve` or `refinalise` with the owner's overrides and labels, and its error names the first answer that does not fit the job; `discard` is accepted for a held, failed or waiting job, and for a held job it may carry an identity to remember for the disc with no title (section 5; phase 4 design, part 8.4, Z4-9); `hello` names the kind of client and its version and is answered with the engine's version and start time; `ui_quit` is accepted only from a client that said `hello` as the app; `shutdown` may name its reason, `stop` when it does not. The payloads are those of the phase 2 design, part 9.3, of the phase 3 design, part 11, and of the phase 4 design, part 12, where `review` may also name an identity and a season to build the document for (Z4-31).
 - `v` must be 1. An unknown `v` or `type` gets an error reply, unknown payload fields are ignored, and a client line over 4 MiB is refused (ARCH-16, ENG-10).
 - The engine owns `%ProgramData%\lazymkv\settings.json`. Secrets are stored through `SecretStore` and never sent over the pipe after being set. `settings_set` is applied only when the resulting settings have no problem, and each job keeps the settings it started with (ENG-19). Secrets are set with `secret_set`; the TMDb token, both webhook URLs and the share credentials are secrets (ENG-17).
 - `cancel` kills the running tool's process tree and fails the step with class Unknown and 'cancelled by the owner'; the disc stays in, and the data stays until Retry or Discard (ENG-13).
-- A client that reconnects gets a fresh `snapshot`.
+- A client that reconnects gets a fresh `snapshot`. A client that connects or reconnects while the engine stops gets `stopping` alone, then the end of the connection.
 - A start that is refused once the data folder is known to be safe leaves its reason in `start-refused.json` there, for a client that then finds no engine.
 - `lazymkvctl report JOB` needs no engine: it reads the job's folder, writes a problem report to a file and sends nothing (PU-11, 16.1).
 
@@ -707,7 +707,7 @@ Planned: every message in plain words with the title first, and a command that s
 
 Phase 5 builds this in two parts (PU-9): 5a the tray icon, the status, the set-up with its self-test and the choices of 13.1, then release 0.1; 5b the review, the history and the settings pages. Until 5b a held job opens today's review sheet.
 
-- **Tray icon** with a menu (Open, Quit). Closing the window keeps the app in the tray.
+- **Tray icon** with a menu ("Open lazymkv", "Close this icon (discs still work)"). Closing the window keeps the app in the tray.
 - **Status**: the current disc, stage and progress; the file-phase job and queue; the "drive struggling" state; waiting jobs with their reasons.
 - **Review**: held jobs with their evidence and the actions in section 11.
 - **History**: filed, failed and discarded jobs with their decisions and notes.

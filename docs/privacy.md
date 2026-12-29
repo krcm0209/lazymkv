@@ -116,8 +116,8 @@ What goes there:
 
 The self-test also writes a small file in each of these folders and deletes it again. Apart from the tuning copy, the
 settings, logs and job records of lazymkv stay on this PC, in `C:\ProgramData\lazymkv`. If the engine cannot start, it
-may leave `start-refused.json` there too: the time, lazymkv's version and the reason, which can name a folder. The
-next start that works removes it.
+may leave `start-refused.json` there too: the time, lazymkv's version and the reason. The next start that works removes
+it.
 
 ## MakeMKV
 

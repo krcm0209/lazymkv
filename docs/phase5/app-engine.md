@@ -38,15 +38,18 @@ looks at once and then as follows:
 
 - An app runs that has not said `hello`: look again after 10 seconds. None runs: start one.
 - The second look in a row that finds such an app writes one line to `engine.log`, once in the engine's run:
-  `the desktop app runs, but it has not reported to the engine`. A start that is still under way does not count.
+  `the desktop app runs, but it has not reported to the engine`. A start that is still under way does not count. The
+  line can also come for an app that did say `hello`, when its connection ended while its process stays.
 - A connected app went away: look after 2 seconds.
-- After the first app, started or found open, the engine makes at most 3 starts in 10 minutes. Then one line goes to
-  `engine.log`, and nothing more is started until the engine's next start.
+- After the first app the engine makes at most 3 starts in 10 minutes. Then one line goes to `engine.log`, and nothing
+  more is started until the engine's next start. The first app is the one that the engine started, or one found open
+  that has said `hello`. An app found open that never said `hello` and then ends does not count: it gets four starts.
 - After `ui_quit` nothing is started. If the user opens the app again and it says `hello`, it is watched again.
 
 **A refused start.** If a start fails after the data folder was found safe, the engine writes the time, its version and
 the reason to `start-refused.json` there. The next start that succeeds removes the file. When no engine answers,
-`lazymkvctl` adds the reason as a second line. The exit code is as before.
+`lazymkvctl` adds the reason as a second line. The exit code is as before. It looks only in the default data folder, so
+after a refused start with `--data` it shows no second line.
 
 ## What GitHub's Windows machine showed
 
@@ -77,12 +80,12 @@ The Windows tests of the code written after that run are not covered by these li
 | EP-R3 | The engine's main loop waits with a time limit in place of a timer thread. | None seen. |
 | EP-R4 | The drives come from Windows, their names from MakeMKV. | A longer name on the status page. |
 | EP-R5 | `reading` ends with the engine's own read of the disc. A disc that could not be read shows as `disc` without a label. | None: the failure has its own message. |
-| EP-R6 | `overall` counts the bytes of the planned titles, and a title that is ripped again counts once. | A percentage that stands still for a while. |
+| EP-R6 | `overall` counts the bytes of the planned titles, and a title that is ripped again counts once. | A percentage that falls back when a title is ripped again, and then climbs a second time. |
 | EP-R7 | `notice` is always sent, since only the app shows Windows messages. | A program that ignores the setting shows a message. |
 | EP-R8 | `stopping` is sent on every way out that the engine chooses, so the app knows a stop from a crash. | – |
 | EP-R9 | `hello` is believed, and no process is watched: only this user's programs with raised rights reach the pipe. The end of the connection is the end of the app. | An app that hangs is not noticed. |
 | EP-R10 | The engine sees a running app by the app's own mutex, and never starts a second one. | – |
-| EP-R11 | After `ui_quit` nothing is started until the engine's next start. So an update brings the icon back. | A closed icon returns after an update. |
+| EP-R11 | After `ui_quit` nothing is started until the engine's next start. So an update brings the icon back. The exception: an app that the user opens again is watched again. | A closed icon returns after an update. |
 | EP-R12 | The app starts outside the engine's Job Objects, at normal priority, with a clean environment, and only from a folder that no ordinary program can change. | – |
 | EP-R13 | The reason of a refused start is written only into a data folder that is known to be safe. | For the earlier refusals the app has no reason to show. |
 
@@ -97,7 +100,7 @@ The Windows tests of the code written after that run are not covered by these li
 | EP-E5 | While `settings.json` cannot be read, every channel is on, like every setting at its default. The engine rips nothing then, and the user should hear of trouble. | A message goes to a channel that was switched off, at the user's own address. |
 | EP-E6 | A program whose command still runs at a stop gets `stopping` too. | Nothing. |
 | EP-E7 | The app is started with `CreateProcessW` and no inherited handles, since std's `Command` always hands them on. The app gets no streams. | Nothing. |
-| EP-E8 | If the engine may not look at the app's mutex, it takes it that no app runs, since the real app lets it look. | Three useless starts, then one log line. |
+| EP-E8 | If the engine may not look at the app's mutex, it takes it that no app runs, since the real app lets it look. | Four useless starts (the first and three more), then one log line. |
 | EP-E9 | A failed start gives the bare reason, and the log line says that the app was not started. | Nothing. |
 | EP-E10 | Giving up lasts until the engine's next start, also if the user opens the app later. | That app is not started again after a crash. |
 | EP-E11 | A start that is under way counts as an app that runs. | Nothing: without it a slow start gets a second app. |
@@ -123,8 +126,11 @@ And what the app has to know:
 - `notice` comes a moment before the `job_update` of the same change.
 - It reads `engine.version` first (`core::ipc::engine_version`), since the rest of another version's line may not fit.
 - `start-refused.json` can be older than the last refusal (EP-E13). Its `time` says which start it speaks of.
+- An engine started with `--data` writes that file into its own folder. A program that looks in the default data folder
+  does not find it.
 - After the engine gave up starting the app, that holds until the engine's next start.
-- `overall` can fall back or be missing within one disc: a whole-disc copy that cannot be used is followed by a rip that
-  starts near 0, and taking titles out of a good copy has no `overall`.
+- `overall` can fall back or be missing within one disc. It falls when a title is ripped again, by that title's share.
+  A whole-disc copy that cannot be used is followed by a rip that starts near 0, and taking titles out of a good copy
+  has no `overall`.
 - An app that needs more than 10 seconds from its start until it holds its mutex is started again, so the first real
   start is to be timed.

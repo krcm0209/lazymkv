@@ -393,7 +393,8 @@ mod tests {
         let host = Arc::new(FakeHost::new("2026-12-28", 0));
         let error = DesktopApp::new(program.clone(), &QUIET_APP, names(), host).start().unwrap_err();
         assert!(error.starts_with(&format!("{}: ", program.display())), "{error}");
-        assert!(error.contains("os error 193"), "{error}");
+        // Windows' own number depends on the file and on Windows: 193 on some, 216 in CI.
+        assert!(error.contains("(os error "), "{error}");
     }
 
     #[test]
