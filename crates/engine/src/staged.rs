@@ -4,9 +4,10 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use lazymkv_core::audio::pass::LEVEL_PREFIX;
+use lazymkv_core::audio::pass::{level_folder, LEVEL_PREFIX};
 
-use crate::step10a::PROXY_JSON;
+use crate::passes::{AudioRun, Runs};
+use crate::step10a::{MANIFEST, PROXY_JSON, STREAMHASH};
 
 /// The data folder's work folder, `<data>\work` (B1 (the worker's folder), T5-R4, T5-R39). Def: T5-14. Use: T5-14, T5-15.
 pub(crate) const WORK: &str = "work";
@@ -132,28 +133,40 @@ pub(crate) const SKIPPED_COMPLETE: &str = "steps 10 and 10a skipped: the staged 
 pub(crate) const CLEARED_INCOMPLETE: &str =
     "the staged tuning folder was incomplete, so it was deleted and steps 10 and 10a run again";
 
-/// What a re-run of the unit finds in a title's staged tuning folder (notes C3): `Complete` skips steps 10 and 10a,
-/// `Incomplete` is deleted and both run again, `Absent` (no folder) runs both. Def: T5-18. Use: T5-18.
+/// The job.log sentence of a title whose passes left all their files in the job folder alone, after `<key>: `.
+pub(crate) const FOUND_BEFORE: &str = "the passes do not run again: what they found is there";
+
+/// The job.log sentence of a title whose passes were stopped before their last file, where the job folder alone holds
+/// their files, after `<key>: `.
+pub(crate) const CLEARED_STOPPED: &str =
+    "an earlier measure was not complete, so what it left was deleted and the passes run again";
+
+/// What a re-run of the unit finds of a title's passes (notes C3): `Complete` runs nothing, `Incomplete` is deleted and
+/// all of them run again, `Absent` runs them. Def: T5-18. Use: T5-18.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Staged {
-    /// Every marker is there: steps 10 and 10a are skipped.
+    /// Every marker is there: nothing runs.
     Complete,
-    /// The folder is there without a marker: it is deleted and both steps run again.
+    /// Something is there without a marker: it is deleted and the passes run again.
     Incomplete,
-    /// No folder: both steps run.
+    /// Nothing is there: the passes run.
     Absent,
 }
 
-/// Whether a title's staged tuning folder is complete (notes C3): the staged level folder's own `audio-proxy.json`,
-/// written last there (T5-R13), or `streamhash.txt` with `keep_tuning_evidence` off or for a title whose probe lists
-/// no audio stream (`audio` false, T5-R66); and `subs-ocr\summary.json`, written last into the staged `subs-ocr\`
-/// (T5-R12), when step 10 runs for the title. Def: T5-18. Use: T5-18.
-pub(crate) fn staged_state(tuning: &Path, keep_tuning_evidence: bool, audio: bool, step10: bool) -> Staged {
-    if !tuning.is_dir() {
+/// Whether what `runs` leaves for a title is complete (notes C3; the what-to-keep design, part 10). Each run has a
+/// marker, its last file: in the staged tuning folder `tuning` the level folder's own `audio-proxy.json` (T5-R13), or
+/// `streamhash.txt`, also for a title without a sound track (T5-R66), and `subs-ocr\summary.json` of step 10 (T5-R12);
+/// in the job folder's `label_dir` the `manifest.txt` of the levels alone, in the folder of those tracks, or
+/// `streamhash.txt`. Without a run there is no marker, so nothing is missing. A staged folder that is gone counts only
+/// where a marker belongs in it. Def: T5-18. Use: T5-18.
+pub(crate) fn staged_state(tuning: &Path, label_dir: &Path, runs: &Runs) -> Staged {
+    if runs.staged() && !tuning.is_dir() {
         return Staged::Absent;
     }
-    let audio = if keep_tuning_evidence && audio {
-        match fs::read_dir(tuning) {
+    let audio = match &runs.audio {
+        AudioRun::Nothing => true,
+        AudioRun::NoAudio | AudioRun::Hashes { staged: true } => tuning.join(STREAMHASH).is_file(),
+        AudioRun::Evidence { .. } => match fs::read_dir(tuning) {
             Ok(entries) => entries.filter_map(Result::ok).any(|entry| {
                 let path = entry.path();
                 entry.file_name().to_str().is_some_and(|name| name.starts_with(LEVEL_PREFIX))
@@ -161,15 +174,19 @@ pub(crate) fn staged_state(tuning: &Path, keep_tuning_evidence: bool, audio: boo
                     && path.join(PROXY_JSON).is_file()
             }),
             Err(_) => false,
+        },
+        AudioRun::Levels { main, cands, .. } => {
+            label_dir.join(level_folder(*main, cands)).join(MANIFEST).is_file()
         }
-    } else {
-        tuning.join("streamhash.txt").is_file()
+        AudioRun::Hashes { staged: false } => label_dir.join(STREAMHASH).is_file(),
     };
-    let subs = !step10 || tuning.join("subs-ocr").join("summary.json").is_file();
+    let subs = !runs.step10 || tuning.join("subs-ocr").join("summary.json").is_file();
     if audio && subs {
         Staged::Complete
-    } else {
+    } else if runs.staged() || unit_outputs_left(label_dir) {
         Staged::Incomplete
+    } else {
+        Staged::Absent
     }
 }
 
@@ -261,6 +278,7 @@ pub(crate) enum UnitError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::passes::runs;
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
     use std::fs;
 
@@ -384,6 +402,11 @@ mod tests {
         assert_eq!(tuning_dir("S", "abc-1", "t00-00800"), job.join("tuning").join("t00-00800"));
     }
 
+    /// Today's runs, those of a job without passes.json.
+    fn today(evidence: bool, audio: bool, step10: bool) -> Runs {
+        runs(None, evidence, audio, step10)
+    }
+
     /// A staged title folder in `s`: each of `files` written as "x" under `tuning/`.
     fn staged(s: &Scratch, files: &[&str]) -> std::path::PathBuf {
         for file in files {
@@ -395,7 +418,7 @@ mod tests {
     #[test]
     fn a_missing_staged_folder_is_absent() {
         let s = Scratch::new("staged-absent");
-        assert_eq!(staged_state(&s.0.join("tuning"), true, true, true), Staged::Absent);
+        assert_eq!(staged_state(&s.0.join("tuning"), &s.0.join("job"), &today(true, true, true)), Staged::Absent);
     }
 
     #[test]
@@ -409,7 +432,7 @@ mod tests {
             "subs-ocr/sub-0.ocr.jsonl",
             "subs-ocr/summary.json",
         ]);
-        assert_eq!(staged_state(&tuning, true, true, true), Staged::Complete);
+        assert_eq!(staged_state(&tuning, &s.0.join("job"), &today(true, true, true)), Staged::Complete);
     }
 
     #[test]
@@ -421,49 +444,92 @@ mod tests {
             "audio-levels-20ms-1-2/main-mix.txt",
             "subs-ocr/summary.json",
         ]);
-        assert_eq!(staged_state(&tuning, true, true, true), Staged::Incomplete);
+        assert_eq!(staged_state(&tuning, &s.0.join("job"), &today(true, true, true)), Staged::Incomplete);
     }
 
     #[test]
     fn a_staged_folder_without_summary_json_where_step_10_runs_is_incomplete() {
         let s = Scratch::new("staged-no-summary");
         let tuning = staged(&s, &["audio-levels-20ms-1/audio-proxy.json", "subs-ocr/sub-0.ocr.jsonl"]);
-        assert_eq!(staged_state(&tuning, true, true, true), Staged::Incomplete);
+        assert_eq!(staged_state(&tuning, &s.0.join("job"), &today(true, true, true)), Staged::Incomplete);
     }
 
     #[test]
     fn without_step_10_summary_json_is_not_asked_for() {
         let s = Scratch::new("staged-no-step-10");
         let tuning = staged(&s, &["audio-levels-20ms-1/audio-proxy.json"]);
-        assert_eq!(staged_state(&tuning, true, true, false), Staged::Complete);
+        assert_eq!(staged_state(&tuning, &s.0.join("job"), &today(true, true, false)), Staged::Complete);
     }
 
     #[test]
     fn with_the_setting_off_streamhash_txt_is_the_audio_marker() {
         let s = Scratch::new("staged-off");
         let tuning = staged(&s, &["streamhash.txt", "subs-ocr/summary.json"]);
-        assert_eq!(staged_state(&tuning, false, true, true), Staged::Complete);
+        assert_eq!(staged_state(&tuning, &s.0.join("job"), &today(false, true, true)), Staged::Complete);
         let s = Scratch::new("staged-off-level-only");
         let tuning = staged(&s, &["audio-levels-20ms-1/audio-proxy.json", "subs-ocr/summary.json"]);
-        assert_eq!(staged_state(&tuning, false, true, true), Staged::Incomplete);
+        assert_eq!(staged_state(&tuning, &s.0.join("job"), &today(false, true, true)), Staged::Incomplete);
         let s = Scratch::new("staged-on-streamhash-only");
         let tuning = staged(&s, &["streamhash.txt", "subs-ocr/summary.json"]);
-        assert_eq!(staged_state(&tuning, true, true, true), Staged::Incomplete);
+        assert_eq!(staged_state(&tuning, &s.0.join("job"), &today(true, true, true)), Staged::Incomplete);
     }
 
     #[test]
     fn a_title_without_an_audio_stream_is_complete_with_streamhash_txt_whatever_the_setting() {
         let s = Scratch::new("staged-no-audio");
         let tuning = staged(&s, &["streamhash.txt"]);
-        assert_eq!(staged_state(&tuning, true, false, false), Staged::Complete);
-        assert_eq!(staged_state(&tuning, false, false, false), Staged::Complete);
-        assert_eq!(staged_state(&tuning, true, false, true), Staged::Incomplete);
+        assert_eq!(staged_state(&tuning, &s.0.join("job"), &today(true, false, false)), Staged::Complete);
+        assert_eq!(staged_state(&tuning, &s.0.join("job"), &today(false, false, false)), Staged::Complete);
+        assert_eq!(staged_state(&tuning, &s.0.join("job"), &today(true, false, true)), Staged::Incomplete);
         let s = Scratch::new("staged-no-audio-summary-only");
         let tuning = staged(&s, &["subs-ocr/summary.json"]);
-        assert_eq!(staged_state(&tuning, true, false, true), Staged::Incomplete);
+        assert_eq!(staged_state(&tuning, &s.0.join("job"), &today(true, false, true)), Staged::Incomplete);
         let s = Scratch::new("staged-no-audio-level-only");
         let tuning = staged(&s, &["audio-levels-20ms-1/audio-proxy.json"]);
-        assert_eq!(staged_state(&tuning, true, false, false), Staged::Incomplete);
+        assert_eq!(staged_state(&tuning, &s.0.join("job"), &today(true, false, false)), Staged::Incomplete);
+    }
+
+    /// The levels alone have their marker in the job folder, under the name of their own tracks. No staged folder is
+    /// asked for.
+    #[test]
+    fn the_levels_alone_are_complete_with_the_manifest_of_their_tracks() {
+        let s = Scratch::new("staged-levels-alone");
+        let (tuning, job) = (s.0.join("tuning"), s.0.join("job"));
+        let audio = AudioRun::Levels { main: 1, cands: vec![2, 3], hashes: false };
+        let levels = Runs { step10: false, audio };
+        assert_eq!(staged_state(&tuning, &job, &levels), Staged::Absent);
+        s.write("job/audio-levels-20ms-1-2/manifest.txt", "x");
+        assert_eq!(staged_state(&tuning, &job, &levels), Staged::Incomplete);
+        s.write("job/audio-levels-20ms-1-2-3/main-mix.txt", "x");
+        assert_eq!(staged_state(&tuning, &job, &levels), Staged::Incomplete);
+        s.write("job/audio-levels-20ms-1-2-3/manifest.txt", "x");
+        assert_eq!(staged_state(&tuning, &job, &levels), Staged::Complete);
+        // Step 10 has its marker in the staged folder, so that one is asked for.
+        let both = Runs { step10: true, ..levels };
+        assert_eq!(staged_state(&tuning, &job, &both), Staged::Absent);
+        s.write("tuning/subs-ocr/sub-0.ocr.jsonl", "x");
+        assert_eq!(staged_state(&tuning, &job, &both), Staged::Incomplete);
+        s.write("tuning/subs-ocr/summary.json", "x");
+        assert_eq!(staged_state(&tuning, &job, &both), Staged::Complete);
+    }
+
+    #[test]
+    fn the_checksums_alone_are_complete_with_the_job_folders_streamhash_txt() {
+        let s = Scratch::new("staged-hashes-alone");
+        let (tuning, job) = (s.0.join("tuning"), s.0.join("job"));
+        let hashes = Runs { step10: false, audio: AudioRun::Hashes { staged: false } };
+        assert_eq!(staged_state(&tuning, &job, &hashes), Staged::Absent);
+        s.write("job/streamhash-ffmpeg.txt", "x");
+        assert_eq!(staged_state(&tuning, &job, &hashes), Staged::Incomplete);
+        s.write("job/streamhash.txt", "x");
+        assert_eq!(staged_state(&tuning, &job, &hashes), Staged::Complete);
+    }
+
+    #[test]
+    fn a_title_with_nothing_to_measure_is_complete_without_a_file() {
+        let s = Scratch::new("staged-nothing");
+        let nothing = Runs { step10: false, audio: AudioRun::Nothing };
+        assert_eq!(staged_state(&s.0.join("tuning"), &s.0.join("job"), &nothing), Staged::Complete);
     }
 
     #[test]

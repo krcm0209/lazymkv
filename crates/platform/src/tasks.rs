@@ -1,7 +1,8 @@
 //! The desktop app's two tasks in Task Scheduler (its design, part 7.1; Ruling SH-R13): `engine`, which starts the
 //! engine at sign-in, and `app`, which starts the app with raised rights when it is asked to. Here is what needs no
 //! Windows call, compiled and tested on every system: the XML of a task, the check of the program it starts, the order
-//! of the steps, and the bounds on a registration and on a run of schtasks.exe. `win::SchTasks` puts them together.
+//! of the steps, how a task stands, and the bounds on a registration and on a run of schtasks.exe. `win::SchTasks` puts
+//! them together.
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -46,6 +47,18 @@ pub enum RunError {
     Missing,
     /// It is there and was not started, or schtasks.exe gave no answer. The text says why.
     Failed(String),
+}
+
+/// What `Autostart::state` finds. Def: the desktop app's engine part, task 10. Use: the self-test's `start_at_sign_in`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskState {
+    /// The task is there and switched on.
+    Ready,
+    /// The task is there and does not start by itself: it or each of its triggers is switched off, or it is the
+    /// engine's and has no trigger.
+    Off,
+    /// Task Scheduler answered, and schtasks.exe did not find the task.
+    Missing,
 }
 
 /// The tasks that belong together. Tests and the trial program have a set of their own.
@@ -131,6 +144,125 @@ impl TaskSet {
         }
         step(call, &format!("the task {task} could not be started"), &["/Run", "/TN", &task]).map_err(RunError::Failed)
     }
+
+    /// How the task `kind` stands: the set's own or, for the engine's, else the earlier one. The one that is there is
+    /// then read, since only its XML says whether it is switched off. Err when that is not known: a task that no lookup
+    /// found is missing only when `look` then says that Task Scheduler answers.
+    pub(crate) fn state(&self, kind: TaskKind, call: Call, look: Look) -> Result<TaskState, String> {
+        let earlier = self.earlier.clone().filter(|_| kind == TaskKind::Engine);
+        for task in std::iter::once(self.task(kind)).chain(earlier) {
+            if is_known(call, &task)? {
+                let xml = xml_of(call, &task).map_err(|error| format!("the task {task} could not be read: {error}"))?;
+                let never = kind == TaskKind::Engine && xml.triggers_off.is_empty();
+                return Ok(if xml.off() || never { TaskState::Off } else { TaskState::Ready });
+            }
+        }
+        let unknown = |error| format!("it is not known whether the task {} is there: {error}", self.task(kind));
+        look().map(|()| TaskState::Missing).map_err(unknown)
+    }
+}
+
+/// What the XML of a task says of its switches. Two places count: `Enabled` directly in `Settings`, and directly in a
+/// trigger. What is not said there is on.
+#[derive(Default)]
+struct Switches {
+    /// Whether the task itself is off.
+    task_off: bool,
+    /// Whether each trigger is off.
+    triggers_off: Vec<bool>,
+    /// Whether one of these switches has a value that is neither on nor off.
+    odd: bool,
+    /// Whether the text is one task from its beginning to its end.
+    whole: bool,
+}
+
+impl Switches {
+    /// Reads `xml`, which may also be a part of a task that begins with `Settings` or with a trigger. It knows as much
+    /// of XML as Task Scheduler writes, and passes over comments and the like. It ends at the first tag that does not
+    /// fit.
+    fn of(xml: &str) -> Switches {
+        let mut found = Switches::default();
+        // The names of the elements around the place that is read, and the text since the last start tag.
+        let (mut open, mut text) = (Vec::new(), String::new());
+        let mut rest = xml;
+        while let Some((before, tag)) = rest.split_once('<') {
+            text.push_str(before);
+            let passed = [("?", "?>"), ("!--", "-->"), ("![CDATA[", "]]>")]
+                .into_iter()
+                .find_map(|(start, end)| tag.strip_prefix(start).map(|inside| inside.split_once(end)));
+            if let Some(passed) = passed {
+                let Some((_, after)) = passed else { return Switches { whole: false, ..found } };
+                rest = after;
+                continue;
+            }
+            let Some(end) = tag_end(tag) else { return Switches { whole: false, ..found } };
+            let inside = &tag[..end];
+            rest = &tag[end + 1..];
+            if let Some(name) = inside.strip_prefix('/').map(str::trim_end) {
+                if open.pop() != Some(name) {
+                    return Switches { whole: false, ..found };
+                }
+                if name == "Enabled" {
+                    found.switch(&open, &text);
+                }
+                found.whole = open.is_empty() && name == "Task";
+            } else {
+                open.push(inside.trim_end_matches('/').split_whitespace().next().unwrap_or_default());
+                text.clear();
+                found.whole = false;
+                if is_trigger(&open) {
+                    found.triggers_off.push(false);
+                }
+                if inside.ends_with('/') && open.pop() == Some("Enabled") {
+                    found.switch(&open, "");
+                }
+            }
+        }
+        found
+    }
+
+    /// Takes the value of an `Enabled` directly in the innermost of the elements `open`, if that is one of the two
+    /// places that count.
+    fn switch(&mut self, open: &[&str], value: &str) {
+        let off = match open {
+            ["Settings"] | ["Task", "Settings"] => Some(&mut self.task_off),
+            _ if is_trigger(open) => self.triggers_off.last_mut(),
+            _ => None,
+        };
+        match (off, value.trim()) {
+            (None, _) | (_, "true" | "1") => {}
+            (Some(off), "false" | "0") => *off = true,
+            _ => self.odd = true,
+        }
+    }
+
+    /// Whether the task or each of its triggers is switched off. A task without a trigger is not.
+    fn off(&self) -> bool {
+        self.task_off || (!self.triggers_off.is_empty() && self.triggers_off.iter().all(|&off| off))
+    }
+}
+
+/// Whether the innermost of the elements `open` is a trigger. All have names such as `LogonTrigger`, which only a part
+/// of a task needs.
+fn is_trigger(open: &[&str]) -> bool {
+    match open {
+        ["Task", "Triggers", _] => true,
+        [name] => name.ends_with("Trigger"),
+        _ => false,
+    }
+}
+
+/// Where the `>` is that ends `tag`. One in the value of an attribute does not.
+fn tag_end(tag: &str) -> Option<usize> {
+    let mut quote = None;
+    tag.bytes().position(|byte| {
+        match quote {
+            Some(open) if byte == open => quote = None,
+            None if matches!(byte, b'"' | b'\'') => quote = Some(byte),
+            _ => {}
+        }
+        quote.is_none() && byte == b'>'
+    })
 }
 
 /// Makes the task of this full name with this XML and this descriptor. Err names the step that failed; a name that is
@@ -140,10 +272,61 @@ type Register<'a> = &'a dyn Fn(&str, &str, &str) -> Result<(), String>;
 /// One run of schtasks.exe with these arguments. Err when it could not be started or did not end by itself.
 type Call<'a> = &'a dyn Fn(&[&str]) -> Result<Ended, String>;
 
+/// Asks Task Scheduler itself for an answer, without schtasks.exe. Err when none came, with the step that failed.
+type Look<'a> = &'a dyn Fn() -> Result<(), String>;
+
 /// Whether Task Scheduler has the task `task`. schtasks.exe tells by its exit code alone, which does not say why.
 fn is_there(call: Call, task: &str) -> Result<bool, String> {
     let ended = call(&["/Query", "/TN", task]).map_err(|error| format!("the task {task} was not looked up: {error}"))?;
     Ok(ended.code == Some(0))
+}
+
+/// As `is_there`, but strict: any end other than 0 and 1 is an error. schtasks.exe ends with 1 when it does not know
+/// the task, and may do so too when Task Scheduler does not answer, so false alone does not say that the task is
+/// missing.
+fn is_known(call: Call, task: &str) -> Result<bool, String> {
+    let what = format!("the task {task} was not looked up");
+    let ended = call(&["/Query", "/TN", task]).map_err(|error| format!("{what}: {error}"))?;
+    match ended.code {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!("{what}: {}", ended.how())),
+    }
+}
+
+/// What the XML of the task `task` says of its switches. Err when it does not come, is too long or is not whole, or
+/// when a switch has a value that is neither on nor off.
+fn xml_of(call: Call, task: &str) -> Result<Switches, String> {
+    let ended = call(&["/Query", "/TN", task, "/XML"])?;
+    if ended.code != Some(0) {
+        return Err(ended.how());
+    }
+    if ended.output.len() > MOST_XML {
+        return Err(format!("its XML is longer than {MOST_XML} bytes"));
+    }
+    let switches = Switches::of(&letters(&ended.output));
+    if !switches.whole {
+        Err("its XML is not whole".into())
+    } else if switches.odd {
+        Err("a switch in its XML is neither on nor off".into())
+    } else {
+        Ok(switches)
+    }
+}
+
+/// The text of an XML that schtasks.exe wrote. Its first line names UTF-16 in any case, but it is written in the
+/// letters of the console, of which only the plain ones are sure to be right, unless a byte order mark says that it
+/// really is UTF-16. The plain ones are enough here, since every tag has only those.
+fn letters(output: &[u8]) -> String {
+    let utf_16 = |bytes: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = bytes.chunks_exact(2).map(|pair| unit([pair[0], pair[1]])).collect();
+        String::from_utf16_lossy(&units)
+    };
+    match output {
+        [0xFF, 0xFE, text @ ..] => utf_16(text, u16::from_le_bytes),
+        [0xFE, 0xFF, text @ ..] => utf_16(text, u16::from_be_bytes),
+        _ => String::from_utf8_lossy(output).into_owned(),
+    }
 }
 
 /// Removes the task `task` if it is there. The removal comes first and the lookup only after one that failed, since a
@@ -156,10 +339,10 @@ fn remove(call: Call, task: &str) -> Result<(), String> {
 /// One call that must succeed. Err begins with `what`.
 fn step(call: Call, what: &str, arguments: &[&str]) -> Result<(), String> {
     let ended = call(arguments).map_err(|error| format!("{what}: {error}"))?;
-    match ended.code {
-        Some(0) => Ok(()),
-        Some(code) => Err(format!("{what}: schtasks.exe ended with code {code}: {}", ended.said)),
-        None => Err(format!("{what}: schtasks.exe ended without a code: {}", ended.said)),
+    if ended.code == Some(0) {
+        Ok(())
+    } else {
+        Err(format!("{what}: {}", ended.how()))
     }
 }
 
@@ -277,7 +460,24 @@ pub(crate) struct Ended {
     pub(crate) code: Option<i32>,
     /// What it wrote, as `one_line` makes it.
     pub(crate) said: String,
+    /// What it wrote to standard output, its first `MOST_OUTPUT` bytes.
+    pub(crate) output: Vec<u8>,
 }
+
+impl Ended {
+    /// How schtasks.exe ended and what it said, for the text of an error.
+    fn how(&self) -> String {
+        let how = self.code.map_or("without a code".to_string(), |code| format!("with code {code}"));
+        format!("schtasks.exe ended {how}: {}", self.said)
+    }
+}
+
+/// The longest XML of a task that is read, in bytes, far longer than one of ours.
+const MOST_XML: usize = 64 * 1024;
+/// How much of standard output `run_to_end` keeps: one byte more, so that a longer XML shows.
+const MOST_OUTPUT: usize = MOST_XML + 1;
+/// How much of each stream it uses for `said`.
+const MOST_SAID: usize = 4096;
 
 /// Starts `spawn` through `guard` and waits for its end. Both its streams are read all the time, so it never waits on a
 /// full pipe. After `limit` it is ended, and that is an error, as is a program that does not start.
@@ -288,10 +488,10 @@ pub(crate) fn run_to_end(guard: &dyn ProcessGuard, spawn: &Spawn, limit: Duratio
     let killer = child.killer();
     let to_its_end = move || {
         let errors = child.take_stderr();
-        let errors = std::thread::spawn(move || beginning(errors));
-        let output = beginning(child.take_stdout());
-        let said = one_line(&errors.join().unwrap_or_default(), &output);
-        child.wait().map(|code| Ended { code, said })
+        let errors = std::thread::spawn(move || beginning(errors, MOST_SAID));
+        let output = beginning(child.take_stdout(), MOST_OUTPUT);
+        let said = one_line(&errors.join().unwrap_or_default(), &output[..output.len().min(MOST_SAID)]);
+        child.wait().map(|code| Ended { code, said, output })
     };
     match within(limit, to_its_end) {
         Some(ended) => ended.map_err(|error| format!("the end of {name} could not be read: {error}")),
@@ -302,11 +502,11 @@ pub(crate) fn run_to_end(guard: &dyn ProcessGuard, spawn: &Spawn, limit: Duratio
     }
 }
 
-/// The first 4096 bytes of `stream`, which is read to its end.
-fn beginning(mut stream: Box<dyn Read + Send>) -> Vec<u8> {
+/// The first `most` bytes of `stream`, which is read to its end.
+fn beginning(mut stream: Box<dyn Read + Send>, most: usize) -> Vec<u8> {
     let mut kept = Vec::new();
     // An error ends the reading; what came before it is kept.
-    let _ = stream.by_ref().take(4096).read_to_end(&mut kept);
+    let _ = stream.by_ref().take(most as u64).read_to_end(&mut kept);
     let _ = io::copy(&mut stream, &mut io::sink());
     kept
 }
@@ -469,6 +669,12 @@ mod tests {
         refuses: Vec<&'static str>,
         /// No call gets an answer.
         silent: bool,
+        /// Each call ends with this code, None for no code, and changes nothing.
+        code: Option<Option<i32>>,
+        /// The answer to the question for a task's XML.
+        xml: Vec<u8>,
+        /// Why the look at Task Scheduler itself fails, None when it answers.
+        unanswered: Option<&'static str>,
     }
 
     impl Scheduler {
@@ -508,15 +714,28 @@ mod tests {
         fn call(&self, arguments: &[&str]) -> Result<Ended, String> {
             let line = arguments.join(" ");
             let works = self.called(&line)?;
+            if let Some(code) = self.code {
+                return Ok(Ended { code, said: "ERROR: odd".into(), output: Vec::new() });
+            }
+            if let (true, ["/Query", "/TN", _, "/XML"]) = (works, arguments) {
+                return Ok(Ended { code: Some(0), said: "<Task".into(), output: self.xml.clone() });
+            }
             let mut tasks = self.tasks.borrow_mut();
             let done = works
                 && match *arguments {
                     ["/Query" | "/Run", "/TN", name] => tasks.contains(name),
                     ["/Delete", "/TN", name, "/F"] => tasks.remove(name),
+                    ["/Query", "/TN", _, "/XML"] => false,
                     _ => panic!("schtasks.exe does not know {line}"),
                 };
             let (code, said) = if done { (0, "SUCCESS") } else { (1, "ERROR: no") };
-            Ok(Ended { code: Some(code), said: said.into() })
+            Ok(Ended { code: Some(code), said: said.into(), output: Vec::new() })
+        }
+
+        /// Task Scheduler's own answer, which says nothing of a task.
+        fn look(&self) -> Result<(), String> {
+            self.calls.borrow_mut().push("look".into());
+            self.unanswered.map_or(Ok(()), |error| Err(error.to_string()))
         }
 
         fn tasks(&self) -> Vec<String> {
@@ -676,6 +895,222 @@ mod tests {
         assert!(registered(&silent).is_err());
     }
 
+    fn task_is_off(xml: &str) -> bool {
+        Switches::of(xml).off()
+    }
+
+    /// The XML of the task `kind` as we make it, with `from` replaced by `to`.
+    fn changed(kind: TaskKind, from: &str, to: &str) -> String {
+        let xml = task_xml(&TaskSpec { kind, ..any() });
+        assert!(xml.contains(from), "{xml}");
+        xml.replacen(from, to, 1)
+    }
+
+    const TRIGGER_ON: &str = "<LogonTrigger><Enabled>true</Enabled>";
+    const TRIGGER_OFF: &str = "<LogonTrigger><Enabled>false</Enabled>";
+
+    #[test]
+    fn a_task_is_off_when_it_or_its_trigger_is_off() {
+        for kind in [TaskKind::Engine, TaskKind::App] {
+            assert!(!task_is_off(&task_xml(&TaskSpec { kind, ..any() })), "{kind:?}, as we make it");
+            for off in ["false", "0", "\r\n  false\r\n"] {
+                assert!(task_is_off(&changed(kind, "<Settings>", &format!("<Settings><Enabled>{off}</Enabled>"))));
+            }
+        }
+        assert!(task_is_off(&changed(TaskKind::Engine, TRIGGER_ON, TRIGGER_OFF)));
+        assert!(task_is_off("<Settings><Enabled>false</Enabled></Settings>"));
+        assert!(task_is_off("<LogonTrigger>\r\n <Enabled> false </Enabled>"));
+        assert!(!task_is_off("<Settings><Enabled>true</Enabled></Settings>"));
+    }
+
+    #[test]
+    fn a_task_with_several_triggers_is_off_only_when_all_are() {
+        let with = |triggers: &str| {
+            changed(TaskKind::App, "<Triggers></Triggers>", &format!("<Triggers>\r\n  {triggers}\r\n</Triggers>"))
+        };
+        let on = "<TimeTrigger><Enabled>true</Enabled></TimeTrigger>";
+        let off = "<BootTrigger><Enabled>0</Enabled></BootTrigger>";
+        for (triggers, is_off) in [
+            (off.to_string(), true),
+            (format!("{off}{off}"), true),
+            (format!("{off}{on}"), false),
+            (format!("{on}{off}"), false),
+            // A trigger that says nothing of it is on.
+            (format!("{off}<LogonTrigger />"), false),
+            (format!("{off}<LogonTrigger><Delay>PT30S</Delay></LogonTrigger>"), false),
+        ] {
+            assert_eq!(task_is_off(&with(&triggers)), is_off, "{triggers}");
+        }
+    }
+
+    /// Only two places of a task say whether it is off, whatever stands in its other parts.
+    #[test]
+    fn a_word_in_another_place_switches_nothing_off() {
+        const OFF: &str = "<Enabled>false</Enabled>";
+        for (from, to) in [
+            ("<RegistrationInfo>", format!("<RegistrationInfo><Description>{}</Description>", xml_text(OFF))),
+            ("<RegistrationInfo>", format!("<RegistrationInfo><Description><![CDATA[{OFF}]]></Description>")),
+            ("<RegistrationInfo>", format!("<RegistrationInfo><Data><Settings>{OFF}</Settings></Data>")),
+            ("<RegistrationInfo>", format!("<RegistrationInfo><Data><LogonTrigger>{OFF}</LogonTrigger></Data>")),
+            ("<Settings>", format!("<!-- <Settings>{OFF}</Settings> --><Settings>")),
+            ("<Settings>", format!("<Settings><IdleSettings>{OFF}</IdleSettings>")),
+            ("<Settings>", format!("<Settings a='{OFF}' b=\"'>\">")),
+            (TRIGGER_ON, format!("<LogonTrigger><Repetition>{OFF}</Repetition><Enabled>true</Enabled>")),
+        ] {
+            let xml = changed(TaskKind::Engine, from, &to);
+            assert!(!task_is_off(&xml) && Switches::of(&xml).whole, "{to}");
+        }
+    }
+
+    /// `kind` as `scheduler` has it.
+    fn state(scheduler: &Scheduler, kind: TaskKind) -> Result<TaskState, String> {
+        TaskSet::release().state(kind, &|arguments| scheduler.call(arguments), &|| scheduler.look())
+    }
+
+    /// A scheduler with `tasks`, each of which has the XML `xml`.
+    fn holding(tasks: &[&str], xml: &[u8]) -> Scheduler {
+        Scheduler { xml: xml.to_vec(), ..Scheduler::with(tasks) }
+    }
+
+    #[test]
+    fn a_task_is_looked_up_by_its_name_and_the_engines_by_the_earlier_one_too() {
+        let engine = task_xml(&TaskSpec { kind: TaskKind::Engine, ..any() });
+        let (own, earlier) = (r"/Query /TN lazymkv\engine", "/Query /TN lazymkv-engine");
+        let calls = |scheduler: &Scheduler| scheduler.calls.borrow().clone();
+
+        let both = holding(&[EARLIER, BOTH[1]], engine.as_bytes());
+        assert_eq!(state(&both, TaskKind::Engine), Ok(TaskState::Ready));
+        assert_eq!(calls(&both), [own.to_string(), format!("{own} /XML")]);
+
+        let older = holding(&[EARLIER], engine.as_bytes());
+        assert_eq!(state(&older, TaskKind::Engine), Ok(TaskState::Ready));
+        assert_eq!(calls(&older), [own.to_string(), earlier.to_string(), format!("{earlier} /XML")]);
+        assert_eq!(state(&older, TaskKind::App), Ok(TaskState::Missing), "the earlier task starts no app");
+
+        let none = Scheduler::default();
+        assert_eq!(state(&none, TaskKind::Engine), Ok(TaskState::Missing));
+        assert_eq!(calls(&none), [own, earlier, "look"], "one look, and only after both names");
+    }
+
+    /// The app's task has no trigger, since it starts only when asked. The engine's would never start by itself so.
+    #[test]
+    fn a_task_that_does_not_start_by_itself_is_off() {
+        let xml = |kind, from: &str, to: &str| changed(kind, from, to).into_bytes();
+        let switched_off = "<Settings><Enabled>false</Enabled>";
+        let engines = [
+            (xml(TaskKind::Engine, "<Settings>", switched_off), TaskState::Off),
+            (xml(TaskKind::Engine, TRIGGER_ON, TRIGGER_OFF), TaskState::Off),
+            (xml(TaskKind::App, "<Triggers></Triggers>", "<Triggers />"), TaskState::Off),
+            (xml(TaskKind::App, "<Triggers></Triggers>", ""), TaskState::Off),
+        ];
+        for (xml, expected) in engines {
+            let shown = String::from_utf8_lossy(&xml);
+            assert_eq!(state(&holding(&BOTH, &xml), TaskKind::Engine), Ok(expected), "{shown}");
+        }
+        let app = task_xml(&any()).into_bytes();
+        assert_eq!(state(&holding(&BOTH, &app), TaskKind::App), Ok(TaskState::Ready));
+        let app = xml(TaskKind::App, "<Settings>", switched_off);
+        assert_eq!(state(&holding(&BOTH, &app), TaskKind::App), Ok(TaskState::Off));
+    }
+
+    /// The XML names UTF-16 in its first line whatever it is written in.
+    #[test]
+    fn the_xml_is_read_in_the_consoles_letters_and_in_utf_16() {
+        let folder = r"C:\Zoé & Co\lazymkv-engine.exe";
+        let on = task_xml(&spec(TaskKind::Engine, folder, "--no-window")).replace("><", ">\r\n  <");
+        let off = on.replace("<Enabled>true</Enabled>", "<Enabled>false</Enabled>");
+        for (xml, expected) in [(&on, TaskState::Ready), (&off, TaskState::Off)] {
+            // One byte for each letter, as an older console has it.
+            let console: Vec<u8> = xml.chars().map(|letter| u8::try_from(letter).unwrap()).collect();
+            let units = || std::iter::once(0xFEFF).chain(xml.encode_utf16());
+            let little: Vec<u8> = units().flat_map(u16::to_le_bytes).collect();
+            let big: Vec<u8> = units().flat_map(u16::to_be_bytes).collect();
+            for written in [console, xml.clone().into_bytes(), little, big] {
+                assert_eq!(state(&holding(&BOTH, &written), TaskKind::Engine), Ok(expected), "{:?}", &written[..8]);
+            }
+        }
+    }
+
+    /// Ready is only what was read whole.
+    #[test]
+    fn an_xml_that_cannot_be_read_is_a_failure() {
+        let whole = task_xml(&TaskSpec { kind: TaskKind::Engine, ..any() });
+        let cut = |end: &str| whole.split_once(end).unwrap().0.to_string();
+        for odd in [String::new(), "no XML".into(), cut("</Task>"), cut("</Settings>"), cut("<Settings>"), cut("Task>"),
+            whole.replace("</Triggers>", "</Trigger>"), whole.replace("Task", "Job"), format!("{whole}<Task>"),
+            format!("{whole}</Task>"), format!("<!--{whole}")] {
+            let error = state(&holding(&BOTH, odd.as_bytes()), TaskKind::Engine).unwrap_err();
+            assert_eq!(error, r"the task lazymkv\engine could not be read: its XML is not whole", "{odd}");
+        }
+
+        let mut long = whole.clone().into_bytes();
+        long.resize(MOST_XML, b' ');
+        assert_eq!(state(&holding(&BOTH, &long), TaskKind::Engine), Ok(TaskState::Ready));
+        long.push(b' ');
+        let error = state(&holding(&BOTH, &long), TaskKind::Engine).unwrap_err();
+        assert_eq!(error, r"the task lazymkv\engine could not be read: its XML is longer than 65536 bytes");
+    }
+
+    /// Neither the task's switch nor a trigger's counts as on when it says something else.
+    #[test]
+    fn a_switch_that_is_neither_on_nor_off_is_a_failure() {
+        let engine = |from: &str, to: &str| {
+            state(&holding(&BOTH, changed(TaskKind::Engine, from, to).as_bytes()), TaskKind::Engine)
+        };
+        let error = r"the task lazymkv\engine could not be read: a switch in its XML is neither on nor off";
+        for odd in ["<Enabled>maybe</Enabled>", "<Enabled>False</Enabled>", "<Enabled></Enabled>", "<Enabled />",
+            "<Enabled><![CDATA[false]]></Enabled>"] {
+            assert_eq!(engine("<Settings>", &format!("<Settings>{odd}")), Err(error.to_string()), "{odd}");
+            assert_eq!(engine(TRIGGER_ON, &format!("<LogonTrigger>{odd}")), Err(error.to_string()), "{odd}");
+            let elsewhere = format!("<Settings><IdleSettings>{odd}</IdleSettings>");
+            assert_eq!(engine("<Settings>", &elsewhere), Ok(TaskState::Ready), "{elsewhere}");
+        }
+        for on in ["true", "1", " true "] {
+            assert_eq!(engine("<Settings>", &format!("<Settings><Enabled>{on}</Enabled>")), Ok(TaskState::Ready));
+        }
+    }
+
+    /// schtasks.exe ends with 1 when it knows no such task, and may do so too when Task Scheduler does not answer. So a
+    /// task is missing only when Task Scheduler itself answered after that.
+    #[test]
+    fn an_error_is_never_a_missing_task() {
+        let silent = Scheduler { silent: true, ..Scheduler::with(&BOTH) };
+        let error = state(&silent, TaskKind::Engine).unwrap_err();
+        assert_eq!(error, r"the task lazymkv\engine was not looked up: no answer");
+
+        for (code, how) in [
+            (Some(-1_073_741_502), "with code -1073741502"),
+            (Some(2), "with code 2"),
+            (None, "without a code"),
+        ] {
+            let odd = Scheduler { code: Some(code), ..Scheduler::default() };
+            let error = state(&odd, TaskKind::Engine).unwrap_err();
+            let expected = format!(r"the task lazymkv\engine was not looked up: schtasks.exe ended {how}: ERROR: odd");
+            assert_eq!(error, expected);
+        }
+
+        for (kind, name) in [(TaskKind::Engine, "engine"), (TaskKind::App, "app")] {
+            let away = Scheduler { code: Some(Some(1)), unanswered: Some("Connect failed"), ..Scheduler::default() };
+            let expected = format!(r"it is not known whether the task lazymkv\{name} is there: Connect failed");
+            assert_eq!(state(&away, kind), Err(expected));
+        }
+
+        let unreadable = Scheduler::with(&BOTH).refusing(&[r"/Query /TN lazymkv\engine /XML"]);
+        let error = state(&unreadable, TaskKind::Engine).unwrap_err();
+        assert_eq!(error, r"the task lazymkv\engine could not be read: schtasks.exe ended with code 1: ERROR: no");
+    }
+
+    /// schtasks.exe did find it, so Task Scheduler answers.
+    #[test]
+    fn task_scheduler_itself_is_not_asked_about_a_task_that_was_found() {
+        let engine = task_xml(&TaskSpec { kind: TaskKind::Engine, ..any() });
+        for name in [BOTH[1], EARLIER] {
+            let found = Scheduler { unanswered: Some("Connect failed"), ..holding(&[name], engine.as_bytes()) };
+            assert_eq!(state(&found, TaskKind::Engine), Ok(TaskState::Ready), "{name}");
+            assert!(!found.calls.borrow().contains(&"look".to_string()), "{name}");
+        }
+    }
+
     #[test]
     fn a_failed_step_has_its_name_and_the_code_as_windows_writes_it() {
         assert_eq!(step_failed("RegisterTask", 0x8004_131A_u32 as i32), "RegisterTask failed with 0x8004131a");
@@ -704,6 +1139,8 @@ mod tests {
         assert_eq!(ended.code, Some(0));
         assert!(ended.said.starts_with("eeee") && ended.said.ends_with('…'), "{}", ended.said);
         assert_eq!(ended.said.encode_utf16().count(), 300);
+        // The test program's own first lines come before the 300,000 letters.
+        assert!(ended.output.len() == MOST_OUTPUT && ended.output.ends_with(b"oooo"), "{} bytes", ended.output.len());
     }
 
     #[test]

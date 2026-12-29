@@ -190,7 +190,7 @@ the desktop app yet.
 Four things that catch people out:
 
 - **You added or removed a layer-2 test.** `.github/workflows/ffmpeg.yml` requires an exact count
-  (`test result: ok. 14 passed; 0 failed`). Change the number there and in the comment above it.
+  (`test result: ok. 15 passed; 0 failed`). Change the number there and in the comment above it.
 - **You changed a dependency.** The `notices` job fails until `crates/ctl/crate-notices.txt` matches. Download the
   job's `crate-notices` artifact and commit it as that file. For the desktop app it is `crates/ui/crate-notices.txt`,
   from the artifact `app-crate-notices`.

@@ -1081,7 +1081,7 @@ fn version_runs(h: &Harness) -> Vec<(String, usize)> {
 /// spawns hold one version run per tool.
 #[test]
 fn a_tool_is_judged_once_per_engine_run() {
-    let (h, mut c) = watched_over(&[], limits(|_| {}));
+    let (h, mut c) = watched_over(&["movie-direct-two-audio"], limits(|_| {}));
     insert(&h);
     let id = id_of(&updates_until(&mut c, "Filed")[0]);
     for film in films_under(h.library()) {
@@ -1131,7 +1131,7 @@ fn probe_runs(h: &Harness) -> usize {
 /// `resumed`. Once ffmpeg's answer is new enough, the next check returns the job and it is filed.
 #[test]
 fn a_job_held_for_an_old_ffmpeg_stays_until_a_check_finds_it_new_enough() {
-    let (h, mut c) = watched("movie-direct-old-ffmpeg", limits(|_| {}));
+    let (h, mut c) = watched_over(&["movie-direct-two-audio", "movie-direct-old-ffmpeg"], limits(|_| {}));
     insert(&h);
     let id = id_of(&updates_until(&mut c, "AwaitingTool")[0]);
     h.settle();
@@ -1317,6 +1317,10 @@ fn a_rip_is_never_deleted_for_room_while_its_job_is_held_failed_waiting_or_runni
 fn a_filed_job_with_a_pending_tuning_copy_is_never_deleted_for_room() {
     let (h, _c, ids) = filed_jobs(&[], json!({}), 2);
     let (a, b) = (&ids[0], &ids[1]);
+    // A's staged tuning folder holds a file: a job that keeps no evidence has none, and then nothing is owed.
+    let staged = h.staging().join(a).join("tuning").join(KEY);
+    fs::create_dir_all(&staged).unwrap();
+    fs::write(staged.join("streamhash.txt"), "").unwrap();
     rewrite_record(&h, a, |record| record.tuning_copy = Some(TuningCopy::Pending));
     // The start's copy attempt waits for tuning_root, so A's copy stays pending.
     h.shares().set_reach(&root(h.tuning()), Reach::Unreachable("cable out".to_string()));

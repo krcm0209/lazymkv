@@ -33,12 +33,17 @@ Read these ten points first. Each is true of the code as built.
      `menu_agent_env` (see "The variables" below).
 
    Either way lazymkv makes one try for each job: it never starts a second run for the same job, not after a failure
-   and not after a restart of the engine.
+   and not after a restart of the engine. It makes none where nothing in the disc's menu can change what you keep under
+   your own answers (`lazymkvctl keep`). That is so, for example, when you keep every kind of sound and the movie's own
+   language is on the disc and among yours. It also waits until the movie's name is known, since the name can change
+   that.
 2. **It takes time, and other discs wait.** A run can take up to three hours (the disc's time stop, 10,800 seconds); the
    engine lets the runner go on for up to four hours (14,400 seconds) before it ends it. While it runs, the job stays
    in its inspecting step, and with `file_phase_concurrency` at its default of 1 the file phase of every other job
    waits behind it. Rips of other discs go on. Only one agent run goes at a time, so a second job waits for the first
    one's run.
+   The menu is played in English, because lazymkv looks for English words in it. The disc is told that you want your
+   first language of sound and your first language of subtitles, as your answers name them.
 3. **It runs as you, in your session.** lazymkv starts the agent program with the logged-on user's ordinary rights on
    purpose, so that the engine's raised rights never reach it. Your files, your logins and your network are open to it,
    and the rules under "What the user's set-up must hold" are the only limit on it.
@@ -71,7 +76,8 @@ Read these ten points first. Each is true of the code as built.
    the agent program and written nowhere. The variable must be set in the engine's own environment when the engine
    starts, so after you set one, restart the engine.
 8. **Where to see what happened.** The job's `job.log`, in the lines that begin `menu map:` (the table below). The
-   job's note `menu_map_not_used` carries the line's reason when the step made no map. The run's own folder is
+   job has a note when the step made no map, with the whole line in it. `menu_map_not_used` says that a map could have
+   been of use, and `menu_map_not_needed` that none was. Neither holds the job. The run's own folder is
    `%LOCALAPPDATA%\lazymkv\menu-agent\<job>\run`: the agent program's output, the sessions' logs and pictures of the
    menus. It is kept for `retention_days` days after its newest file and removed by the next run. One thing no run
    removes: when a job was cut short while you used a runtime file of the first form, and lazymkv has used another
@@ -102,6 +108,8 @@ second column.
 
 | Line | What it means | What you can do |
 |---|---|---|
+| `menu map: not made: nothing in the disc's menu can change what you keep` | Under your answers a map could change nothing for any title of the job, so no agent was started. The note is `menu_map_not_needed` | Nothing |
+| `menu map: not made: the disc's menu can now change what you keep, but its map is made only right after the rip` | Written by Decide after an answer in review, for a job that had the line above. The note is now `menu_map_not_used`. When a later answer takes the use away again, the line above and its note come back | Look at the sound tracks yourself in the review |
 | `menu map: not made: the job kept no menu files` | The job has no `menu-files` folder: the disc has no Java menu to play, or the mode was off when it arrived. No note | Nothing |
 | `menu map: not made: the disc has no disc ID, so no map could act` | A map can act only on a disc that has an ID; a DVD, or a disc whose key file cannot be read, has none | Nothing |
 | `menu map: not made: an earlier run for this job was cut short and is not started again` | A run for this job was started before and its end was not seen (the engine stopped, or the run was cut short), and no map was found | Nothing starts it again for this job; look at the lines before it |
@@ -147,9 +155,10 @@ second column.
 | `menu map: not used: the job's menu map is for another disc` | Decide read a map in the job folder that names another disc; it decides without the map. Written once for each Decide run | The map file was put there by hand: remove it |
 | `menu map: not used: the job has no disc ID, so its menu map cannot act` | Decide read a map but the job has no disc ID; it decides without the map. Written once for each Decide run | Nothing |
 
-**The checks' order.** The engine makes them in this order and writes the first that fails: the menu files, the disc ID,
-the runtime, the three programs, the launcher, Java and the three folders (these last only for a runtime file of the
-second form), the agent command, the user's own folder, the job's own run folder and, at the end, the access entry.
+**The checks' order.** The engine makes them in this order and writes the first that fails: whether a map could change
+anything, the menu files, the disc ID, the runtime, the three programs, the launcher, Java and the three folders (these
+last only for a runtime file of the second form), the agent command, the user's own folder, the job's own run folder
+and, at the end, the access entry.
 
 **One line in the engine's own log.** When the engine starts with the mode on and no runtime named, it adds the access
 entry to the `menu-runtime` folder beside it, so that the first job does not wait for it. What stands in the way is
@@ -159,10 +168,11 @@ goes on, and each job tries again.
 
 ### The self-test's four rows
 
-`lazymkvctl selftest` ends with four rows about the runtime. They only look: no program is started and nothing is
-changed. With the mode off each of the four passes, and its detail begins `agent mode is off; `, followed by what was
-found; with the mode on a row fails when what it looks at is not in order. The runner, `lazymkv-menu` and `lazymkv-ocr`
-have no row here, although a job needs them.
+`lazymkvctl selftest` has four rows about the runtime, just before its last row. They only look: no program is started
+and nothing is changed. With the mode off each of the four passes, and its detail begins `agent mode is off; `, followed
+by what was found; with the mode on a row fails when what it looks at is not in order. The runner, `lazymkv-menu` and
+`lazymkv-ocr` have no row here, although a job needs them. `lazymkvctl selftest menu_java` checks one of them again; the
+four are made together, so it takes as long as all four.
 
 | Row | Details when it passes | Details when it fails |
 |---|---|---|

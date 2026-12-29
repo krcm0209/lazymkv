@@ -5,6 +5,7 @@
 //! record fields (Task 3, spec 8.1), which read a value of another type as None.
 
 use super::{py_split, py_splitlines, py_strip, py_truthy, read_json, Ordered, PathKey, Tree};
+use crate::tracks::Counts;
 use serde_json::Value;
 
 /// The rip's track selection, from the profile's file name. Py: compare_tracks --selection.
@@ -100,6 +101,20 @@ pub struct MkvTrack {
     /// `recording::header`, the ones lazymkv reads.
     #[serde(default)]
     pub properties: serde_json::Map<String, Value>,
+}
+
+impl MkvTrack {
+    /// How many frames and bytes the track has, by the statistics that MakeMKV writes into the file:
+    /// `tag_number_of_frames` and `tag_number_of_bytes`, each digits in a string, or a number. The what-to-keep design,
+    /// part 10.2.
+    pub fn counts(&self) -> Counts {
+        let count = |key: &str| match self.properties.get(key)? {
+            Value::String(text) if text.bytes().all(|byte| byte.is_ascii_digit()) => text.parse().ok(),
+            Value::Number(number) => number.as_u64(),
+            _ => None,
+        };
+        Counts { frames: count("tag_number_of_frames"), bytes: count("tag_number_of_bytes") }
+    }
 }
 
 /// One chapter edition of mkvmerge -J.

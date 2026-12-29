@@ -1023,7 +1023,7 @@ mod tests {
     }
 
     /// The rows of `RULINGS` whose file is no output of a call: no exit file stands beside it.
-    const NO_CALLS: [&str; 31] = [
+    const NO_CALLS: [&str; 33] = [
         "settings.json",
         "state.json",
         "transitions.jsonl",
@@ -1037,6 +1037,7 @@ mod tests {
         "sessions.json",
         "review.json",
         "<t>/rip-summary.json",
+        "<t>/passes.json",
         "<t>/decide.json",
         "<t>/subs/index.json",
         "<t>/subs-ocr/summary.json",
@@ -1054,6 +1055,7 @@ mod tests {
         "menu-agent.stop",
         "menu-map.json",
         "menu-off.tsv",
+        "folder.json",
         "copy-scan.txt.new",
     ];
 

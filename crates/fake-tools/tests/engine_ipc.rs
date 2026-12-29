@@ -22,7 +22,7 @@ use lazymkv_core::review::ReviewReason;
 use lazymkv_engine::testkit::{ci_factor, Harness, StepScript};
 use lazymkv_engine::StepResult;
 use lazymkv_engine::NOTIFY_DRAIN_S;
-use lazymkv_platform::{IpcConnector, Reach, SecretStore};
+use lazymkv_platform::{IpcConnector, Reach, SecretStore, TaskState};
 use lazymkv_tools::makemkv::{EXIT_WAIT_PASSED, LISTING_PAST_LIMIT};
 use serde_json::{json, Value};
 
@@ -1795,7 +1795,7 @@ fn a_misspelt_key_is_refused_naming_it() {
     let (h, mut c, id, _) = held_two_subs();
     let before = h.transitions(&id).len();
     assert_eq!(c.err("review_action", json!({"job": id, "action": "approve", "overrides": {"subtitle": []}})),
-               "overrides: unknown key \"subtitle\" (identity, season, titles, audio, subtitles, collision)");
+               "overrides: unknown key \"subtitle\" (identity, season, titles, audio, subtitles, collision, folder)");
     assert_unchanged(&h, &id, before);
 }
 
@@ -2994,9 +2994,9 @@ fn the_engine_runs_the_makemkv_check_at_start_into_the_snapshot() {
     assert_eq!(makemkv["found"], json!("settings"));
     assert_eq!(makemkv["busy"], json!(false));
     let names: Vec<&str> = snapshot["selftest"]["checks"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["makemkvcon", "mkvmerge", "ffprobe", "ffmpeg", "java", "staging_root", "tuning_root",
+    assert_eq!(names, ["makemkvcon", "drive", "mkvmerge", "ffprobe", "ffmpeg", "java", "staging_root", "tuning_root",
                        "movies_root", "tv_root", "tmdb_token", "ha_webhook_url", "webhook_url", "menu_runtime",
-                       "menu_launcher", "menu_access", "menu_java"]);
+                       "menu_launcher", "menu_access", "menu_java", "start_at_sign_in"]);
     assert!(h.http().connects().is_empty(), "a start opens no connection (S80)");
 }
 
@@ -3104,12 +3104,15 @@ fn a_selftest_while_makemkvcon_runs_reports_the_last_check_marked_busy() {
     let busy = check(&result, "makemkvcon");
     assert_eq!(busy["busy"], json!(true));
     assert_eq!((busy["ok"].clone(), busy["version"].clone()), (at_start["ok"].clone(), at_start["version"].clone()));
+    // EP-R17: the engine's own run says nothing against MakeMKV.
+    assert_eq!((&busy["ok"], &busy["code"]), (&json!(true), &json!("ok")));
     c.ok("cancel", json!({"job": id}));
 }
 
 #[test]
 fn each_tool_check_reports_the_version_its_stand_in_prints() {
     let h = stand_in(&["movie-direct"], settings());
+    h.host().set_optical_drives(&["tok0"]);
     let mut c = Client::open(&h);
     let at_start = c.snapshot();
     assert_eq!(check(&at_start["selftest"], "mkvmerge")["detail"], json!("not checked since the engine started"));
@@ -3122,6 +3125,41 @@ fn each_tool_check_reports_the_version_its_stand_in_prints() {
             assert!(h.data().join(format!("selftest/{tool}-version.txt{suffix}")).is_file(), "{tool}{suffix}");
         }
     }
+    // EP-R14: over the pipe each row has a word of its own, and one that did not run yet says that.
+    let words = |selftest: &Value| -> Vec<String> {
+        selftest["checks"].as_array().unwrap().iter().map(|row| row["code"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(words(&at_start["selftest"])[1..], vec!["not_checked"; 17]);
+    assert_eq!(words(&result)[..6], ["ok"; 6]);
+    assert!(words(&result).iter().all(|word| word != "other" && word != "not_checked"), "{:?}", words(&result));
+    let minimum = lazymkv_core::settings::Settings::default().makemkv_min_version;
+    assert_eq!(check(&result, "makemkvcon")["minimum"], json!(minimum));
+    assert!(check(&result, "staging_root")["free_bytes"].is_u64(), "{result}");
+}
+
+/// EP-R18: the drives as Windows lists them, held against the stand-in's own drive listing, which names tok0, and the
+/// engine's task in Task Scheduler.
+#[test]
+fn a_selftest_looks_for_the_drive_and_for_the_start_at_sign_in() {
+    let h = stand_in(&["movie-direct"], settings());
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let mut seen = |drives: &[&str], task: Result<TaskState, String>| {
+        h.host().set_optical_drives(drives);
+        h.autostart().set_state(task);
+        let result = c.ok("run_selftest", Value::Null);
+        let (drive, start) = (check(&result, "drive"), check(&result, "start_at_sign_in"));
+        assert_eq!((&drive["ok"], &start["ok"]), (&json!(drive["code"] == "ok"), &json!(start["code"] == "ok")));
+        (drive["code"].clone(), drive["found"].clone(), start["code"].clone(), start["detail"].clone())
+    };
+    let (drive, found, start, _) = seen(&["tok0", "tok1"], Ok(TaskState::Ready));
+    assert_eq!((drive, found, start), (json!("ok"), json!("tok0"), json!("ok")));
+    let (drive, found, start, _) = seen(&["tok1"], Ok(TaskState::Off));
+    assert_eq!((drive, found, start), (json!("drive_unseen"), json!("tok1"), json!("task_off")));
+    let (drive, found, start, _) = seen(&[], Ok(TaskState::Missing));
+    assert_eq!((drive, found, start), (json!("no_drive"), Value::Null, json!("no_task")));
+    let (_, _, start, detail) = seen(&[], Err("no answer".to_string()));
+    assert_eq!((start, detail), (json!("failed"), json!("no answer")));
 }
 
 /// S80 as amended by call 9 of pull request 6's notes (decision E1, Ruling T6-R5): mkvmerge 64.0 and ffmpeg
@@ -3316,7 +3354,7 @@ fn a_hanging_start_check_ends_at_the_header_limit_and_the_engine_serves() {
     let mut c = Client::open(&h);
     let makemkv = check(&c.snapshot()["selftest"], "makemkvcon").clone();
     assert_eq!((&makemkv["ok"], &makemkv["busy"], &makemkv["version"]), (&json!(false), &json!(false), &Value::Null));
-    assert_eq!(makemkv["detail"], json!(LISTING_PAST_LIMIT));
+    assert_eq!((&makemkv["code"], &makemkv["detail"]), (&json!("not_run"), &json!(LISTING_PAST_LIMIT)));
     assert_eq!(LISTING_PAST_LIMIT, "makemkvcon did not finish the drive listing within the header limit and was killed");
     assert_eq!(recorded(&h), json!({"version": "2.0.0", "licence": null}), "a listing the limit killed is not observed");
     assert!(c.ok("history", json!({})).as_array().unwrap().is_empty());
@@ -3353,8 +3391,8 @@ fn a_hanging_self_test_listing_frees_the_disc_phase_token_at_the_limit() {
     };
     assert!(started.elapsed() >= Duration::from_secs(10), "{:?}", started.elapsed());
     let makemkv = check(&selftest, "makemkvcon");
-    assert_eq!((&makemkv["ok"], &makemkv["busy"], &makemkv["detail"]),
-               (&json!(false), &json!(false), &json!(LISTING_PAST_LIMIT)));
+    assert_eq!((&makemkv["ok"], &makemkv["busy"], &makemkv["code"], &makemkv["detail"]),
+               (&json!(false), &json!(false), &json!("not_run"), &json!(LISTING_PAST_LIMIT)));
     let id = c.until_state(None, "Scanned")["id"].as_str().unwrap().to_string();
     assert!(h.job_dir(&id).join("drive-list.txt").is_file());
 }
@@ -3373,8 +3411,8 @@ fn a_check_killed_by_the_exit_wait_is_not_ok() {
     let result = c.ok("run_selftest", Value::Null);
     assert!(started.elapsed() >= Duration::from_secs(10), "{:?}", started.elapsed());
     let makemkv = check(&result, "makemkvcon");
-    assert_eq!((&makemkv["ok"], &makemkv["busy"], &makemkv["detail"]),
-               (&json!(false), &json!(false), &json!(EXIT_WAIT_PASSED)));
+    assert_eq!((&makemkv["ok"], &makemkv["busy"], &makemkv["code"], &makemkv["detail"]),
+               (&json!(false), &json!(false), &json!("not_run"), &json!(EXIT_WAIT_PASSED)));
     assert_eq!(makemkv["version"], json!("2.0.0"));
 }
 

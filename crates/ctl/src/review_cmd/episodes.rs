@@ -5,17 +5,18 @@
 //! T44-R21) is asked the show, the season, the first episode where its sheet asks it, and each line, with its file of
 //! the copy to play, and nothing else: the answers go once after the last line.
 
+use lazymkv_core::folders::FolderAnswer;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::remembered::{TitleOverrideEntry, TitleRole};
 use lazymkv_core::review_doc::{
-    self, DocShow, DocTitle, FirstEpisode, HeldAs, Item, ItemKind, Point, PointKind, IDENTITY_ID,
-    SEASON_ID,
+    self, DocShow, DocTitle, FirstEpisode, Item, ItemKind, Point, PointKind, IDENTITY_ID, SEASON_ID,
 };
 use lazymkv_core::review_tv;
 use serde_json::json;
 
 use crate::argument_error;
 
+use super::folder::file_name;
 use super::guided::{Asked, Verdict};
 use super::identity::kind_word;
 use super::one_line::answer_text;
@@ -50,11 +51,12 @@ impl Session<'_> {
     /// with them and the new sheet is printed. A film picked on a film's sheet is asked no season. A job held after its
     /// copy is asked the same way: a show on its sheet, or picked, asks the season and the sheet again (T44-R16,
     /// T44-R21), and a film picked on a show's copy sheet asks the sheet again for the film, whose copy questions
-    /// follow. Another film picked on a held film's sheet asks the sheet again too (`another_film`): one that asks its
-    /// titles is printed again whole (T44-E7), and of any other only how short the disc is for that film is said
-    /// (`say_how_short`, PU-1). Then, when the sheet now in hand asks for the first episode (`asks_first`), that is
-    /// asked: a number asks `review` again with it and prints the new sheet (PU-15), and Enter sends nothing. Ok(true)
-    /// when the sheet was asked for again.
+    /// follow. Another film picked on a film's sheet asks the sheet again too (`another_film`): one that asks its
+    /// titles is printed again whole (T44-E7), and so is one with folders to choose from, or that says why the job
+    /// cannot be filed again; of any other only how short the disc is for that film is said (`say_how_short`, PU-1).
+    /// Then, when the sheet now in hand asks for the first episode (`asks_first`), that is asked: a number asks
+    /// `review` again with it and prints the new sheet (PU-15), and Enter sends nothing. Ok(true) when the sheet was
+    /// asked for again.
     pub(super) fn settle_the_sheet(&mut self, picked: Option<TmdbIdentity>) -> Result<bool, Stop> {
         self.picked = picked;
         let identity = picked.or(self.built.identity);
@@ -68,7 +70,7 @@ impl Session<'_> {
         if again {
             let quiet = another_film && !self.questions().iter().any(|(_, item)| item.kind == ItemKind::Title);
             self.sheet_again(identity, season, None).map_err(Stop::Failed)?;
-            if quiet {
+            if quiet && !self.asks_folder() && self.doc.cannot_refile.is_none() {
                 self.say_how_short();
             } else {
                 let _ = writeln!(self.out);
@@ -85,10 +87,11 @@ impl Session<'_> {
         Ok(true)
     }
 
-    /// Whether the first episode is asked (PU-15): the sheet in hand asks for it, and its episodes point takes answers.
+    /// Whether the first episode is asked (PU-15): the sheet in hand asks for it, its episodes point takes answers, and
+    /// it does not say why the job cannot be filed again, after which `guided` asks nothing more.
     fn asks_first(&self) -> bool {
         let asks = self.doc.show.as_ref().is_some_and(|show| matches!(show.first, Some(FirstEpisode::Ask(_))));
-        asks && self.episodes_open()
+        asks && self.episodes_open() && self.doc.cannot_refile.is_none()
     }
 
     /// Whether the sheet has an episodes point that takes answers.
@@ -164,14 +167,14 @@ impl Session<'_> {
         shows && (other_identity || other_season)
     }
 
-    /// Whether `identity` is a film other than the one a film's sheet held at the gate was built for: whether the disc
-    /// is too short is said for that film (PU-1), and so are the titles' differences from TMDb's running time and
-    /// their proposals, or Enter down the titles would file them by another film's length (T44-E7). Only the guided
-    /// questions ask this; the one-line form sends only what was typed.
+    /// Whether `identity` is a film other than the one a film's sheet, held at the gate or filed, was built for:
+    /// whether the disc is too short is said for that film (PU-1), and so are the titles' differences from TMDb's
+    /// running time and their proposals, or Enter down the titles would file them by another film's length (T44-E7);
+    /// and the folders to choose from are that film's (LF-R8). Only the guided questions ask this; the one-line form
+    /// sends only what was typed, and asks again only for a folder.
     fn another_film(&self, identity: Option<TmdbIdentity>) -> bool {
         let film = identity.is_some_and(|identity| identity.kind == TmdbKind::Movie);
-        let at_the_gate = self.doc.held == HeldAs::Gate && !self.doc.tv;
-        at_the_gate && film && identity != self.built.identity
+        !self.after_copy() && !self.doc.tv && film && identity != self.built.identity
     }
 
     /// Asks `review` again with `identity`, `season` and `first`, the first episode on the disc (each only when
@@ -202,14 +205,15 @@ impl Session<'_> {
         Ok(())
     }
 
-    /// The guided questions of a show's sheet after its steps (`settle_the_sheet`): each title's episode line, then the
-    /// track points (a group once, or each title by itself after `e`), then each title's file and the unlisted
-    /// episodes, then the last question. `y` sends the identity and the season the owner answered in this run
-    /// (T43-E47), every title's line once the episodes point was asked (T43-R11), and the track answers; a filed job
-    /// whose answers change nothing sends nothing (T33-R13). `asked_again` says the sheet was asked for another show or
-    /// season or with a first episode, which is a change. A show held after its copy asks no track and no last
-    /// question (`guided_copied_show`, T44-R21).
+    /// The guided questions of a show's sheet after its steps (`settle_the_sheet`): the folder (`folder_word`), each
+    /// title's episode line, then the track points (a group once, or each title by itself after `e`), then each
+    /// title's file and the unlisted episodes, then the last question. `y` sends the identity and the season the owner
+    /// answered in this run (T43-E47), the folder, every title's line once the episodes point was asked (T43-R11), and
+    /// the track answers; a filed job whose answers change nothing sends nothing (T33-R13). `asked_again` says the
+    /// sheet was asked for another show or season or with a first episode, which is a change. A show held after its
+    /// copy asks no track and no last question (`guided_copied_show`, T44-R21).
     pub(super) fn guided_show(mut self, asked_again: bool) -> i32 {
+        let Some(folder) = self.folder_word() else { return self.nothing_changed() };
         let Some(episodes) = self.ask_episodes() else { return self.nothing_changed() };
         if self.after_copy() {
             return self.guided_copied_show(&episodes);
@@ -221,6 +225,7 @@ impl Session<'_> {
             .collect();
         let Some(tracks) = self.ask_tracks(&not_wanted) else { return self.nothing_changed() };
         let mut words = self.sheet_words();
+        words.extend(folder);
         words.extend(episodes.iter().chain(&tracks).cloned());
         if self.filed() && !asked_again && self.changes_nothing(&words) {
             let _ = writeln!(self.out, "{NO_CHANGE_FILED}");
@@ -233,15 +238,15 @@ impl Session<'_> {
         // Under `e` a title's standing word is sent too (T43-E27), but only an answer that changes a track is listed.
         let changed: Vec<(String, String)> =
             tracks.iter().filter(|(id, word)| self.changes(id, word)).cloned().collect();
-        if !changed.is_empty() {
-            self.print_track_answers(&changed);
-        }
+        self.print_show_answers(&changed);
         self.print_files(&answers.overrides.titles);
-        let unanswered: Vec<String> =
-            self.unanswered_collisions(&words).iter().map(|path| format!("the file at {path}")).collect();
+        let mut unanswered = self.unanswered_points(&words);
+        unanswered.extend(self.unanswered_collisions(&words).iter().map(|path| format!("the file at {path}")));
         for what in &unanswered {
-            let _ = writeln!(self.out, "Not answered: {what}. Filing now would hold the job again.");
+            let said = self.not_answered(what);
+            let _ = writeln!(self.out, "{said}");
         }
+        self.say_no_folder();
         match self.ask_file_it() {
             Verdict::File => {}
             Verdict::NotYet | Verdict::Ended => return self.nothing_changed(),
@@ -379,11 +384,15 @@ impl Session<'_> {
     }
 
     /// The track and collision points that take answers, in the sheet's order, but those of titles answered not wanted
-    /// (a group's only when every title of it is): each changed answer as (item ID, word). A grouped point is asked
+    /// (a group's only when every title of it is) and, once a folder is answered that the sheet's paths are not in
+    /// (`leaves_its_paths`), the collision points: each changed answer as (item ID, word). A grouped point is asked
     /// once (`ask_group`). None when the input ended.
     fn ask_tracks(&mut self, not_wanted: &[String]) -> Option<Vec<(String, String)>> {
+        let left = self.leaves_its_paths();
         let tracks = |point: &&Point| {
-            point.answerable && matches!(point.kind, PointKind::Audio | PointKind::Subtitles | PointKind::Collision)
+            point.answerable
+                && matches!(point.kind, PointKind::Audio | PointKind::Subtitles | PointKind::Collision)
+                && !(left && point.kind == PointKind::Collision)
         };
         let points: Vec<Point> = self.doc.points.iter().filter(tracks).cloned().collect();
         let mut words = Vec::new();
@@ -500,14 +509,17 @@ impl Session<'_> {
         ids.iter().filter_map(|id| items.iter().find(|item| &item.id == id).cloned()).collect()
     }
 
-    /// The track answers `changed` before the last question (ruling T32-E27): `Your answers:` and each answer under
-    /// its title's line, the titles and their items in the sheet's order. A track of any title of a group is found,
-    /// not only of the group's first title, whose items alone are the point's. Called only with a change, so
-    /// `NO_CHANGE` is not said here.
-    fn print_track_answers(&mut self, changed: &[(String, String)]) {
+    /// The folder answered (`folder_line`) and the track answers `changed` before the last question (ruling T32-E27):
+    /// `Your answers:`, the folder, and each track answer under its title's line, the titles and their items in the
+    /// sheet's order. A track of any title of a group is found, not only of the group's first title, whose items alone
+    /// are the point's. With neither, nothing is printed: `NO_CHANGE` is not said of a show.
+    fn print_show_answers(&mut self, changed: &[(String, String)]) {
+        let mut lines: Vec<String> = self.folder_line().into_iter().collect();
+        if lines.is_empty() && changed.is_empty() {
+            return;
+        }
         let _ = writeln!(self.out, "Your answers:");
         let several = self.doc.titles.len() > 1;
-        let mut lines = Vec::new();
         for title in &self.doc.titles {
             let mut named = false;
             for item in &title.items {
@@ -527,7 +539,8 @@ impl Session<'_> {
     /// Before the last question (design part 8.1, T43-R21): `Files as: <path>` for each wanted title in the order of
     /// the sheet's lines, from `titles` (the roles the answers send) else the line as shown, and sentence 14 for each
     /// episode TMDb's season does not list (Z4-27). A title whose role is its line's keeps the line's file, which is
-    /// the one approving files; any other takes `review_tv::episode_path`'s.
+    /// the one approving files; any other takes `review_tv::episode_path`'s. After a folder is answered that the
+    /// sheet's paths are not in, each file is named in that one (`in_the_folder`).
     fn print_files(&mut self, titles: &[TitleOverrideEntry]) {
         let Some(show) = self.doc.show.clone() else { return };
         // The episodes point lists the lines in the sheet's order.
@@ -549,14 +562,34 @@ impl Session<'_> {
                 (true, Some(file)) => Some(file),
                 _ => review_tv::episode_path(&show, Some(*season), episodes),
             };
-            files.extend(file);
+            files.extend(file.and_then(|file| self.in_the_folder(&show, *season, episodes, file)));
             roles.push(TitleOverrideEntry { title: title.scan_title, role });
         }
         for file in files {
-            let _ = writeln!(self.out, "Files as: {file}");
+            let _ = writeln!(self.out, "Files as: {}", review_doc::shown_text(&file));
         }
         for note in review_tv::unlisted_notes(&show, &roles) {
             let _ = writeln!(self.out, "{note}");
+        }
+    }
+
+    /// `file`, the path of `episodes` of `season` in the folder the sheet's paths are in, for the folder the owner
+    /// answered: as it is when that is the same one or none; for `new` the file's name in the namer's own folder and
+    /// season folder; for another folder of the library, whose season folder is not known here, the name and the
+    /// folder.
+    fn in_the_folder(&self, show: &DocShow, season: u32, episodes: &[u32], file: String) -> Option<String> {
+        if !self.folder_moved() {
+            return Some(file);
+        }
+        let name = file_name(&file);
+        match self.folder.as_ref()? {
+            FolderAnswer::Use(folder) => Some(format!("{name}, in the folder {folder}")),
+            FolderAnswer::New => {
+                let mut own = show.clone();
+                own.naming.as_mut()?.folder = None;
+                let path = review_tv::episode_path(&own, Some(season), episodes)?;
+                Some(format!("{}{name}", &path[..path.len() - file_name(&path).len()]))
+            }
         }
     }
 }
@@ -611,10 +644,10 @@ fn track_row(item: &Item) -> String {
         true => unread,
     };
     let name = match (item.kind, item.stream) {
-        (ItemKind::Collision, _) | (_, None) => item.path.clone().unwrap_or_else(|| item.describe.clone()),
+        (ItemKind::Collision, _) | (_, None) => review_doc::shown_path(item),
         (_, Some(stream)) => format!("track {stream}"),
     };
-    let row = format!("{name}  {}", item.describe);
+    let row = format!("{name}  {}", review_doc::shown_text(&item.describe));
     match evidence {
         Some(evidence) => format!("{row}   {evidence}"),
         None => row,

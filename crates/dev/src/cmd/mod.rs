@@ -19,6 +19,9 @@ pub mod compare_scans;
 pub mod exp11;
 pub mod ocr_compare;
 pub mod decide;
+/// The measuring passes of a title: `passes.json`, and what a decision reads of their results (the what-to-keep design,
+/// part 10). No command of its own.
+pub mod passes;
 pub mod golden;
 pub mod plan;
 pub mod census;

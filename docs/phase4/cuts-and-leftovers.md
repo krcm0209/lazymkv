@@ -567,7 +567,8 @@ In the order they were made.
 - **T44-E4 (Task 7).** Sentence 28 (no Shows folder is set) is not shown at a copy hold. Why: its words ("Nothing was
   filed ... file the job again") are untrue there, and the job is held again at the gate after the extraction, where
   they are true. A warning at the copy hold needs new words and is left as a known limit. Cost if wrong: the owner
-  learns of the missing folder one step later; the extraction is kept.
+  learns of the missing folder one step later; the extraction is kept. Since 2026-12-28 the sentence ends with "then
+  answer this review", and an approval at either hold takes the folder that is set by then (spec 4.5).
 - **T44-E5 (Task 8).** The DVD scenario is its own scan (11-minute titles and a season marker in the label), not "the
   same plan on a DVD scan". Why: the play-all rule is never applied on a DVD, so the Blu-ray's shape would plan its
   22-minute titles as episodes in Direct mode on a DVD; the scenario only has to give a TV plan with no title on a DVD.
