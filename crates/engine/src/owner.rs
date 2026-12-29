@@ -992,9 +992,9 @@ impl DiscToken {
     }
 
     /// While `paused`, a job that has no token gets none, and the queue gives nothing: a new disc waits as it does
-    /// behind another disc. A job that has the token keeps it and gives it back as ever, and a MakeMKV check may still
-    /// take it (`CHECK_HOLDER`), since `lazymkvctl selftest` is to answer as usual (WR-R14). Def and use: the
-    /// installer's watcher, task 4.
+    /// behind another disc. A job or a check that has the token keeps it and gives it back as ever, and a MakeMKV check
+    /// may still take it (`CHECK_HOLDER`), since `lazymkvctl selftest` is to answer as usual (WR-R14). Def: the
+    /// installer's watcher, task 4. Use: the same, and `shutdown` with `force`.
     pub(crate) fn pause(&mut self, paused: bool) {
         self.paused = paused;
     }
@@ -2676,14 +2676,16 @@ impl Owner {
             }
             self.on_arrival(outcome);
         }
-        self.give_kept_answers();
+        self.give_kept_answers(&records);
     }
 
     /// Writes what waits for its turn, in the file phase's queue or for the disc phase's token, to `kept-answers.json`,
     /// for the next engine to give it again (WR-R18), and empties the queues, so that this one never does. First come
     /// the jobs that have their place in the file phase already, then the file phase's queue, then the token's. The
-    /// answers of a filing again are saved with its job before that, as at its grant. Def: the installer's watcher,
-    /// task 5. Use: `close_and_stop`, and `run` when a part failed.
+    /// answers of a filing again are saved with its job before that, as at its grant. When the file cannot be written,
+    /// the job.log of each job says that its answer is lost. Known and left so: when Windows signs the user out, it can
+    /// end the engine before the file is written, and the answers are lost then too, as at a crash. Def: the
+    /// installer's watcher, task 5. Use: `close_and_stop`, and `run` when a part failed.
     fn keep_waiting_answers(&mut self) {
         for (id, pending) in std::mem::take(&mut self.refile_saves) {
             if let Err(error) = self.save_refile(&id, pending) {
@@ -2697,16 +2699,30 @@ impl Owner {
         let mut for_slot = std::mem::take(&mut self.slot_events);
         waiting.extend(self.slots.queued().filter_map(|id| for_slot.remove_entry(id)));
         waiting.extend(for_token);
-        let answers: Vec<KeptAnswer> = waiting.into_iter().map(|(job, event)| KeptAnswer { job, event }).collect();
+        let answers: Vec<KeptAnswer> = waiting
+            .into_iter()
+            .map(|(job, event)| {
+                let updated_unix = self.jobs.get(&job).map_or(0, |held| held.record.updated_unix);
+                KeptAnswer { job, updated_unix, event }
+            })
+            .collect();
         if let Err(error) = self.store.keep_answers(&answers) {
             self.store.log(&format!("the answers that wait for their turn could not be kept: {error}"));
+            for KeptAnswer { job, event, .. } in &answers {
+                let tag = event_tag(event);
+                self.store.job_log(job, &format!("the {tag} that waited for its turn is lost at this stop: {error}"));
+            }
         }
     }
 
     /// Gives the answers that the last stop kept (`keep_waiting_answers`) again, in their order, each as it was given
     /// first. One that its job no longer takes is dropped with `deliver`'s line, and one of a job that is not there
-    /// with a line in engine.log. Def: the installer's watcher, task 5. Use: `restart`.
-    fn give_kept_answers(&mut self) {
+    /// with a line in engine.log. So is one whose job has another `updated_unix` in `loaded`, the records as the start
+    /// found them, with a line in job.log: a start that could not delete the file gave nothing, and the job has gone on
+    /// by another answer since. No start changes that time of a held, failed or filed job. It does of a waiting one
+    /// (EngineRestart), hence `loaded`; its return is then lost after a start that could not delete the file, and the
+    /// job waits on. Def: the installer's watcher, task 5. Use: `restart`.
+    fn give_kept_answers(&mut self, loaded: &[JobRecord]) {
         if self.stopping {
             return;
         }
@@ -2714,7 +2730,7 @@ impl Owner {
             Ok(kept) => kept,
             Err(error) => return self.store.log(&format!("the answers of the last stop are not given: {error}")),
         };
-        for KeptAnswer { job: id, event } in kept {
+        for KeptAnswer { job: id, updated_unix, event } in kept {
             let tag = event_tag(&event);
             let Some(job) = self.jobs.get(&id) else {
                 self.store.log(&format!("an answer of the last stop, {tag}, is not given: {}", no_job(&id)));
@@ -2723,6 +2739,11 @@ impl Owner {
             let state = &job.record.state;
             if reduce(state, &event).is_err() {
                 self.store.job_log(&id, &format!("rejected {tag} in {}", state.as_str()));
+                continue;
+            }
+            if !loaded.iter().any(|record| record.id == id && record.updated_unix == updated_unix) {
+                let line = format!("the {tag} kept at the last stop is not given: the job has changed since");
+                self.store.job_log(&id, &line);
                 continue;
             }
             let for_slot = match &event {
@@ -7271,7 +7292,8 @@ impl Owner {
     /// is not refused, but waits for the running steps (`wait_to_stop`, WR-R16). With `force`, a running command is
     /// stopped first, each running step is cancelled as `cancel` does, but a CheckSpace or Eject is let finish, and a
     /// running check is cancelled; the owner then waits for every step (`quiet_message`) and ends in `finish_shutdown`.
-    /// It takes over a stop that waits: that one's askers get their `ok` with its own, and what was held back is not
+    /// The token is paused, so that what waits for it stays in its queue when the check gives it back (WR-R18). It
+    /// takes over a stop that waits: that one's askers get their `ok` with its own, and what was held back is not
     /// started. A pulled disc's killed step is not a running step (M3, `is_running_step`; review round 1, V4, RR1-10):
     /// it is neither counted nor cancelled, so its job keeps waiting for its disc, and the owner still waits for it and
     /// drops its result (`step_done`, `shut_down`). A stop that is taken is noted as asked for (WR-R7).
@@ -7325,6 +7347,7 @@ impl Owner {
             self.unmark(job);
         }
         self.drop_queued_refiles();
+        self.token.pause(true);
         self.quiet = Some(Quiet { askers, reason, cancelled });
     }
 

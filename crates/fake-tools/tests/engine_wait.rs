@@ -12,14 +12,14 @@ use std::time::{Duration, Instant};
 
 use common::{Client, WAIT};
 use lazymkv_core::decision::Disposition;
-use lazymkv_core::ipc::CANCELLED;
+use lazymkv_core::ipc::{Reply, CANCELLED};
 use lazymkv_core::job::{Event, Failure, FailureClass, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::plan::Mode;
 use lazymkv_core::review::ReviewReason;
 use lazymkv_engine::testkit::{ci_factor, Harness, StepScript};
 use lazymkv_engine::StepResult;
-use lazymkv_platform::IpcConnector;
+use lazymkv_platform::{Host, IpcConnector};
 use serde_json::{json, Value};
 
 const DISC_A: &str = "movie-direct";
@@ -662,6 +662,7 @@ fn told_to_go_on(tag: &str, first: Script, state: &str, busy: Script, rest: Scri
     stopped(c, id);
     assert_eq!((h.state_of(&a).as_str(), count(&h, tag)), (state, 2), "it waited for its turn");
     assert_eq!(kept_jobs(&h), [a.as_str()]);
+    a_minute_later(&h);
     h.restart();
     wait_for_call(&h, tag, 3);
     assert_eq!(given(&h, &a, is_retry), 1);
@@ -780,11 +781,22 @@ fn a_part_that_fails_keeps_what_waits() {
     assert_eq!(given(&h, &a, is_approval), 1);
 }
 
-/// `kept-answers.json` with an approval of each of `jobs`.
-fn keep_approvals(h: &Harness, jobs: &[&str]) {
-    let event = Event::ReviewApproved { overrides: Default::default(), approved_reasons: vec![] };
-    let answers: Vec<Value> = jobs.iter().map(|job| json!({"job": job, "event": event})).collect();
+/// The clock of a harness moves only when it is told to.
+fn a_minute_later(h: &Harness) {
+    h.host().set_now_ms(h.host().now_ms() + 60_000);
+}
+
+/// `kept-answers.json` with `event` for each of `jobs` as it is now.
+fn keep(h: &Harness, jobs: &[&str], event: Event) {
+    let known = h.job_ids();
+    let changed = |job: &str| if known.iter().any(|id| id == job) { h.record(job).updated_unix } else { 0 };
+    let answer = |job: &&str| json!({"job": job, "updated_unix": changed(job), "event": event});
+    let answers: Vec<Value> = jobs.iter().map(answer).collect();
     fs::write(kept_file(h), json!({"format": "lazymkv kept answers v1", "answers": answers}).to_string()).unwrap();
+}
+
+fn job_log(h: &Harness, id: &str) -> String {
+    fs::read_to_string(h.job_dir(id).join("job.log")).unwrap_or_default()
 }
 
 #[test]
@@ -796,16 +808,61 @@ fn an_answer_the_job_no_longer_takes_is_dropped() {
     client(&h).ok("discard", json!({"job": a}));
     h.wait("the pass's end", |h| !h.busy());
     let (lines, calls) = (h.transitions(&a).len(), h.steps().calls());
-    keep_approvals(&h, &[a.as_str(), "no-such-job-1"]);
+    let approval = Event::ReviewApproved { overrides: Default::default(), approved_reasons: vec![] };
+    keep(&h, &[a.as_str(), "no-such-job-1"], approval);
     h.restart();
     all_dealt_with(&mut client(&h));
-    let log = fs::read_to_string(h.job_dir(&a).join("job.log")).unwrap();
+    let log = job_log(&h, &a);
     assert!(log.contains("rejected ReviewApproved in Discarded"), "{log}");
     assert!(h.engine_log().contains("no-such-job-1"), "{}", h.engine_log());
     assert_eq!((h.state_of(&a).as_str(), h.transitions(&a).len()), ("Discarded", lines));
     assert_eq!((h.job_ids(), h.steps().calls()), (vec![a], calls));
     assert!(!h.job_dir("no-such-job-1").exists());
     assert!(!kept_file(&h).exists());
+}
+
+/// A start that could not delete the file gave nothing, so the job was told to go on by hand. A later start finds the
+/// job failed again, but not as the stop had left it.
+#[test]
+fn an_answer_from_before_the_job_went_on_is_dropped() {
+    let failed = || Event::RemuxFailed { failure: failure(FailureClass::Unknown) };
+    let mut script = up_to("Remux", failed());
+    script.push(("Remux", step(failed())));
+    let h = scripted(script);
+    h.insert("tok0", DISC_A);
+    let a = id_of(&h, DISC_A);
+    h.wait("the job fails", |h| h.state_of(&a) == "Failed");
+    keep(&h, &[a.as_str()], Event::Retry);
+    let kept = fs::read(kept_file(&h)).unwrap();
+    fs::remove_file(kept_file(&h)).unwrap();
+    a_minute_later(&h);
+    client(&h).ok("retry", json!({"job": a}));
+    h.wait("the job fails again", |h| count(h, "Remux") == 2 && h.state_of(&a) == "Failed");
+    fs::write(kept_file(&h), kept).unwrap();
+    h.restart();
+    all_dealt_with(&mut client(&h));
+    assert_eq!((given(&h, &a, is_retry), count(&h, "Remux")), (1, 2));
+    let log = job_log(&h, &a);
+    assert!(log.contains("the Retry kept at the last stop is not given: the job has changed since"), "{log}");
+    assert!(!kept_file(&h).exists());
+}
+
+/// A folder has taken the file's name.
+#[test]
+fn an_answer_that_could_not_be_kept_is_named_in_the_jobs_log() {
+    let (h, a, _) = held_and_busy("Remux");
+    let (c, id) = ask(&h);
+    approve(&mut client(&h), &a);
+    fs::create_dir(kept_file(&h)).unwrap();
+    stopped(c, id);
+    let log = h.engine_log();
+    assert!(log.contains("the answers that wait for their turn could not be kept: "), "{log}");
+    let log = job_log(&h, &a);
+    assert!(log.contains("the ReviewApproved that waited for its turn is lost at this stop: "), "{log}");
+    fs::remove_dir(kept_file(&h)).unwrap();
+    h.restart();
+    all_dealt_with(&mut client(&h));
+    assert_eq!((h.state_of(&a).as_str(), given(&h, &a, is_approval)), ("NeedsReview", 0));
 }
 
 #[test]
@@ -901,4 +958,69 @@ fn a_forced_stop_keeps_the_approval_and_drops_the_filing_again() {
     all_dealt_with(&mut client(&h));
     assert_eq!((h.state_of(&filed).as_str(), given(&h, &filed, is_filing_again)), ("Filed", 0));
     assert_eq!(labels_of(&h, &filed), 0);
+}
+
+/// A folder has taken the name of review.json.
+#[test]
+fn a_filing_again_whose_answers_cannot_be_saved_at_the_stop_is_dropped() {
+    let (h, a) = filed_with_two();
+    let (hold, _) = common::second_rip_holds_the_slot(&h, &a);
+    let (c, id) = waiting(&h);
+    let mut other = client(&h);
+    let answer = common::refinalise_with_a_label(&h, &mut other, &a);
+    other.ok("review_action", answer);
+    let review = h.job_dir(&a).join("review.json");
+    fs::remove_file(&review).unwrap();
+    fs::create_dir(&review).unwrap();
+    hold.release();
+    stopped(c, id);
+    let log = job_log(&h, &a);
+    let line = log.lines().find(|line| line.starts_with(&format!("refinalise: {}: ", review.display())));
+    assert!(line.is_some_and(|line| line.ends_with("; the job stays as it is filed")), "{log}");
+    assert!(!kept_file(&h).exists());
+    fs::remove_dir(&review).unwrap();
+    h.restart();
+    all_dealt_with(&mut client(&h));
+    assert_eq!((h.state_of(&a).as_str(), given(&h, &a, is_filing_again)), ("Filed", 0));
+}
+
+/// Two jobs of the same disc: the Probe of one has the file phase's place, and the scan of the other was cancelled. The
+/// listing of a self-test has the token, so the Retry waits behind it, and the listing ends before the Probe does.
+#[test]
+fn a_forced_stop_keeps_a_retry_that_waits_behind_a_check() {
+    let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &[DISC_A], settings());
+    let probe = common::ProbeHold::new(&h);
+    h.insert("tok0", DISC_A);
+    h.deliver();
+    assert!(probe.wait_reached(), "the first job never reached its Probe");
+    let first = id_of(&h, DISC_A);
+    let mut other = client(&h);
+    other.ok("rip_again", json!({"job": first}));
+    let scan = common::ProbeHold::on(&h, &["info", "disc:0"]);
+    h.remove("tok0");
+    h.insert("tok0", DISC_A);
+    h.deliver();
+    assert!(scan.wait_reached(), "the second job never reached its scan");
+    let second = first.replace("-1", "-2");
+    let cancel = other.send("cancel", json!({"job": second}));
+    scan.release();
+    other.reply_to(cancel);
+    assert_eq!(h.state_of(&second), "Failed");
+    let listing = common::ProbeHold::on(&h, &["info", "disc:9999"]);
+    let mut checker = client(&h);
+    let check = checker.send("run_selftest", Value::Null);
+    assert!(listing.wait_reached(), "the self-test never listed the drives");
+    other.ok("retry", json!({"job": second}));
+    assert_eq!(h.state_of(&second), "Failed", "it waits for the token");
+    h.shutdown_handle().shutdown(true);
+    // The handle's request reaches the owner before this one, so the forced stop already waits for the Probe.
+    assert_eq!(other.err("review", json!({"job": first})), "the engine is stopping (design part 3.8)");
+    listing.release();
+    // The self-test's end is answered while the Probe still runs.
+    assert!(matches!(checker.reply_to(check).1, Reply::Error { .. }));
+    probe.release();
+    assert!(h.ended().0);
+    assert_eq!(kept_jobs(&h), [second.as_str()]);
+    h.restart();
+    h.wait("the Retry is given", |h| given(h, &second, is_retry) == 1);
 }

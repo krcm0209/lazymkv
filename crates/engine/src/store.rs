@@ -156,6 +156,8 @@ impl StoredFolder {
 pub(crate) struct KeptAnswer {
     /// The job's ID, as the file has it: nothing says that there is such a job.
     pub job: String,
+    /// The job's `updated_unix` when the file was written: a job with another one has gone on since (WR-R19).
+    pub updated_unix: u64,
     /// What the job is given when its turn comes.
     pub event: Event,
 }
@@ -1473,8 +1475,8 @@ mod tests {
         let approved_reasons = vec![lazymkv_core::review::ReviewReason::IdentityUnknown];
         let approval = Event::ReviewApproved { overrides: Default::default(), approved_reasons };
         vec![
-            KeptAnswer { job: "b-1".to_string(), event: approval },
-            KeptAnswer { job: "a-1".to_string(), event: Event::Retry },
+            KeptAnswer { job: "b-1".to_string(), updated_unix: 8, event: approval },
+            KeptAnswer { job: "a-1".to_string(), updated_unix: 7, event: Event::Retry },
         ]
     }
 
@@ -1487,7 +1489,7 @@ mod tests {
         store.keep_answers(&two_answers()).unwrap();
         let value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(value["format"], json!("lazymkv kept answers v1"));
-        assert_eq!(value["answers"][1], json!({"job": "a-1", "event": {"event": "Retry"}}));
+        assert_eq!(value["answers"][1], json!({"job": "a-1", "updated_unix": 7, "event": {"event": "Retry"}}));
         assert_eq!(store.take_kept_answers(), Ok(two_answers()));
         assert!(!path.exists());
         assert_eq!(store.take_kept_answers(), Ok(vec![]));
@@ -1511,7 +1513,7 @@ mod tests {
         for (text, reason) in [
             ("{", "EOF"),
             (r#"{"format": "lazymkv kept answers v2", "answers": []}"#, "lazymkv kept answers v2"),
-            (r#"{"format": "lazymkv kept answers v1", "answers": [{"job": "a-1"}]}"#, "event"),
+            (r#"{"format": "lazymkv kept answers v1", "answers": [{"job": "a-1", "updated_unix": 7}]}"#, "event"),
         ] {
             fs::write(&path, text).unwrap();
             let error = store.take_kept_answers().unwrap_err();
