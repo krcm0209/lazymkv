@@ -266,6 +266,7 @@ Then:
 | `lazymkvctl sessions forget ID` | Delete a season's record; no job and no file of the library is touched |
 | `lazymkvctl keep` | Say in plain words what is kept. `keep ask` asks the open questions, `keep ask --all` goes through all of them again |
 | `lazymkvctl settings get` | Show the settings |
+| `lazymkvctl test-message` | Send one test message to each webhook you set, and say whether it arrived |
 | `lazymkvctl stop` | Shut the engine down |
 
 `lazymkvctl --help` lists the rest.

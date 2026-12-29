@@ -433,6 +433,8 @@ pub enum NotifyEvent {
     Failed { class: FailureClass },
     /// The disc should be removed by hand.
     EjectFailed,
+    /// The owner asked for a test message (`lazymkvctl test-message`); no job sends it.
+    Test,
 }
 
 impl NotifyEvent {
@@ -447,6 +449,7 @@ impl NotifyEvent {
             NotifyEvent::Resumed => "resumed",
             NotifyEvent::Failed { .. } => "failed",
             NotifyEvent::EjectFailed => "eject_failed",
+            NotifyEvent::Test => "test",
         }
     }
 }

@@ -88,8 +88,9 @@ the reason.
 
 **Why:** so that you hear about a disc without looking at the PC.
 
-**When:** at each such event. A message that does not arrive is tried three times. The self-test only checks that the
-address accepts a connection; it sends no message.
+**When:** at each such event, and when you run `lazymkvctl test-message`, whose message names no disc. A message that
+does not arrive is tried three times. The self-test only checks that the address accepts a connection; it sends no
+message.
 
 **Turning it off:** set no webhook, or remove it with `lazymkvctl secret unset ha_webhook_url` and
 `lazymkvctl secret unset webhook_url`. If you use one, prefer an address on your own network or one that starts with

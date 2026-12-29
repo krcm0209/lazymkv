@@ -35,8 +35,11 @@ pub(crate) fn sure_title(record: &JobRecord) -> Option<&str> {
     plan.identity.title.as_deref().filter(|_| !plan.reviews.iter().any(doubt))
 }
 
+/// The message of `lazymkvctl test-message`, which is about no job and no drive.
+pub(crate) const TEST: &str = "This is a test message from lazymkv. If you can read it, messages reach you here.";
+
 /// The message of `event` (spec 12's `message`): the first words, a colon, then what happened and what to do. The
-/// record's message, the technical sentence, follows `Details:` where it helps.
+/// record's message, the technical sentence, follows `Details:` where it helps. A test message is `TEST` alone.
 pub(crate) fn message(event: &NotifyEvent, about: &About<'_>) -> String {
     let record = about.record;
     // Every event that names the job's number has a job.
@@ -55,6 +58,7 @@ pub(crate) fn message(event: &NotifyEvent, about: &About<'_>) -> String {
         NotifyEvent::EjectFailed => {
             "I am done with the disc, but the drive did not let it go. Take it out by hand.".to_string()
         }
+        NotifyEvent::Test => return TEST.to_string(),
     };
     format!("{}: {said}", first_words(Some(event), about))
 }
@@ -217,7 +221,7 @@ fn failed(class: FailureClass, record: Option<&JobRecord>, id: &str) -> String {
         return with_details(
             "the drive is set to another region than the disc. Use a drive of the disc's region, or change this \
              drive's region in Windows: Device Manager, the drive, Properties, DVD Region. Windows allows five changes \
-             in all, and the last one stays.",
+             in all, and the last one stays. Then put the disc in again.",
             record,
         );
     }
@@ -453,7 +457,7 @@ mod tests {
         let text = format!(
             "Casablanca: the drive is set to another region than the disc. Use a drive of the disc's region, or change \
              this drive's region in Windows: Device Manager, the drive, Properties, DVD Region. Windows allows five \
-             changes in all, and the last one stays. Details: {why}"
+             changes in all, and the last one stays. Then put the disc in again. Details: {why}"
         );
         for class in FailureClass::ALL {
             assert_eq!(told(failed(class), &record), text, "{class:?}");
@@ -703,6 +707,16 @@ mod tests {
                 "Casablanca: something went wrong, and this disc is not filed. To try again: lazymkvctl retry abc-1. \
                  Details: class {class}"
             )
+        );
+    }
+
+    /// The message of `lazymkvctl test-message` is about no job and no drive, so it has no first words.
+    #[test]
+    fn the_test_message_has_no_first_words() {
+        let about = About { record: None, disc_name: None, drive: None, short_film: None };
+        assert_eq!(
+            message(&NotifyEvent::Test, &about),
+            "This is a test message from lazymkv. If you can read it, messages reach you here."
         );
     }
 

@@ -314,7 +314,7 @@ fn the_waiting_reasons_are_spec_12s_six_in_its_order_and_the_open_answers() {
 }
 
 #[test]
-fn the_notification_events_are_spec_12s_eight_with_their_fields() {
+fn the_notification_events_are_spec_12s_nine_with_their_fields() {
     let cases = [
         (NotifyEvent::DiscDone, "disc_done", r#"{"event":"disc_done"}"#),
         (NotifyEvent::AlreadyRipped, "already_ripped", r#"{"event":"already_ripped"}"#),
@@ -332,6 +332,7 @@ fn the_notification_events_are_spec_12s_eight_with_their_fields() {
             r#"{"event":"failed","class":"MediaReadError"}"#,
         ),
         (NotifyEvent::EjectFailed, "eject_failed", r#"{"event":"eject_failed"}"#),
+        (NotifyEvent::Test, "test", r#"{"event":"test"}"#),
     ];
     for (event, name, written) in cases {
         assert_eq!(event.as_str(), name);

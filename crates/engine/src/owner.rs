@@ -23,9 +23,9 @@ use lazymkv_clients::{
 };
 use lazymkv_core::disc::{disc, Disc};
 use lazymkv_core::ipc::{
-    is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, DiscWaiting, JobSummary,
-    JobUpdate, Notification, OutputStream, Progress, Push, Request, SelfTest, Snapshot, CANCELLED, SECRET_NAMES,
-    WEBHOOK_SECRETS,
+    is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, ChannelResult, DiscWaiting,
+    JobSummary, JobUpdate, Notification, OutputStream, Progress, Push, Request, SelfTest, Snapshot, CANCELLED,
+    SECRET_NAMES, WEBHOOK_SECRETS,
 };
 use lazymkv_core::job::{
     job_id, job_lookup, new_job, reduce, Action, Event, FailureClass, Held, JobLookup, NotifyEvent, State, Tool,
@@ -74,7 +74,7 @@ use crate::ipc_server::{
     NO_CLIENT, SEARCH_NEEDS_A_NAME, STOPPING, UI_QUIT_REFUSED,
 };
 use crate::menu_map::{set_access_at_start, AgentSeam};
-use crate::notify::{spawn_notifier, NotifySink, NOTIFY_DRAIN_S};
+use crate::notify::{spawn_notifier, spawn_test, NotifySink, NOTIFY_DRAIN_S};
 use crate::relay::{
     child_words, command_answer, command_job, not_started, spawn_command_refetch, spawn_relay, spawn_retune_refetch,
     CommandJob, CommandRefetch, RetuneRefetch, RunningCommand, COMMAND_BUSY, COMMAND_FORMS, COMMAND_NO_CTL,
@@ -115,8 +115,9 @@ const REFEED_MINUTES: u32 = 1;
 const WEBHOOK_VALUE_SHAPE: &str = "the value must be an http or https URL with a host";
 
 /// The most review workers that run at a time (T35-R28): `review`, `identity_search`, `discard_preview`, a
-/// `refinalise`'s check of the rip and an approval's fetch of its identity's record. A `score`'s worker is counted with
-/// them (LF-T8). Another such request is refused with sentence 4 while that many still run. Def: T35-15. Use: T35-15.
+/// `refinalise`'s check of the rip and an approval's fetch of its identity's record. A `score`'s worker and a
+/// `test_message`'s are counted with them (LF-T8, PU-3). Another such request is refused with sentence 4 while that
+/// many still run. Def: T35-15. Use: T35-15.
 pub(crate) const REVIEW_WORKERS_MOST: usize = 8;
 
 /// The actions whose step returns no event, so their result writes no `returned no event` line (design part 5.2, PF-6:
@@ -376,6 +377,9 @@ pub(crate) enum Msg {
     /// A cleanup pass found every root of the discarded job reached and nothing of the job left on it (T35-R29), so
     /// the later passes of this engine run ask no share for it. Def: T35-15. Use: T35-15.
     DiscardCleaned { job: String },
+    /// A `test_message` worker ended (PU-3): the answer to the request `id` of `client`, what each channel did with the
+    /// message, or why it could not be sent.
+    TestMessageSent { client: u64, id: Option<u64>, answer: Result<Value, String> },
 }
 
 /// How a self-test or a retry's re-check ended (design part 9.4, S81). Def: T26. Use: T26.
@@ -2400,6 +2404,7 @@ impl Owner {
             Msg::RoomDone { volume, job, end } => self.room_done(volume, &job, end),
             Msg::RipsGone { jobs } => self.rips_gone(&jobs),
             Msg::DiscardCleaned { job } => self.cleaned.note(job),
+            Msg::TestMessageSent { client, id, answer } => self.reply(client, id, answer),
         }
     }
 
@@ -2465,6 +2470,8 @@ impl Owner {
             // The reports of the rooms are dropped like the asks, not the holds: a stop or a forced shutdown grants
             // nothing, and a restart forgets the holds (ruling T35-E32).
             Msg::RoomDone { .. } | Msg::RipsGone { .. } => {}
+            // A test message asked for before the shutdown began still answers its request.
+            Msg::TestMessageSent { client, id, answer } => self.reply(client, id, answer),
             // The forced shutdown cancelled every running rip and bumped its generation, so no mark is taken.
             Msg::Drive(_)
             | Msg::Struggling { .. }
@@ -4003,6 +4010,31 @@ impl Owner {
         self.reviews.push(spawn_search(http, token, query, answer));
     }
 
+    /// `test_message` (PU-3): `spawn_test` sends one message of event `test`, of no job and no drive, on a thread of
+    /// its own, since a channel that does not answer takes its attempts and waits, kept in `reviews`, which a stop does
+    /// not wait for. Its answer, `{"channels": [..]}`, comes back as `Msg::TestMessageSent` and goes to `client` only.
+    fn test_message(&mut self, client: u64, id: Option<u64>) {
+        if let Err(busy) = self.review_room() {
+            return self.reply(client, id, Err(busy));
+        }
+        let message = Notification {
+            event: NotifyEvent::Test,
+            job_id: None,
+            fingerprint: None,
+            title: None,
+            drive: None,
+            message: words::TEST.to_string(),
+            time: self.parts.host.now_unix(),
+        };
+        let sender = self.sender.clone();
+        let answer = move |sent: Result<Vec<ChannelResult>, String>| {
+            let answer = sent.map(|channels| json!({ "channels": channels }));
+            let _ = sender.send(Msg::TestMessageSent { client, id, answer });
+        };
+        let (http, secrets) = (Arc::clone(&self.parts.http), Arc::clone(&self.parts.secrets));
+        self.reviews.push(spawn_test(http, secrets, message, Arc::clone(&self.store), answer));
+    }
+
     /// `discard_preview` (phase 3 design, parts 6.8, 11; ruling T32-R7): `no_job` for a job the owner does not hold;
     /// otherwise the job's staging folder is counted by `spawn_preview` on a thread of its own, since it reads the
     /// staging share the owner thread never reads, kept in `reviews` with the review workers, which a stop does not
@@ -4522,6 +4554,7 @@ impl Owner {
             Request::Score => return self.score(client, id),
             Request::SessionAction { id: session, action } => self.session_action(&session, &action),
             Request::UiQuit => Err(UI_QUIT_REFUSED.to_string()),
+            Request::TestMessage => return self.test_message(client, id),
         };
         self.reply(client, id, answer);
     }

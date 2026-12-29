@@ -1,17 +1,23 @@
-//! Notifications (design part 8.6, spec 12): the sink they go to, the notifier thread that delivers them in order and
-//! engine.log's line for a notification the sink refuses (spec 12). The message each event carries is `words`'.
+//! Notifications (design part 8.6, spec 12): the sink they go to, the notifier thread that delivers them in order,
+//! the thread of a test message and engine.log's line for a notification the sink refuses (spec 12). The message each
+//! event carries is `words`'.
 
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use lazymkv_clients::{user_agent, HttpTransport, Response, TransportError, TIMEOUT_S};
-use lazymkv_core::ipc::{Notification, WEBHOOK_SECRETS};
+use lazymkv_core::ipc::{ChannelResult, Delivery, Notification, WEBHOOK_SECRETS};
 use lazymkv_platform::SecretStore;
 
+use crate::owner::panic_text;
 use crate::store::Store;
+
+/// The start of the answer of a test message whose worker panicked.
+const TEST_PANICKED: &str = "the test message could not be sent: ";
 
 /// Where notifications go (design part 8.6, S36; spec 12): the engine's notifier is `WebhookSink`, which the binary
 /// passes (design part 8.6). Def: T22; T3-21 makes `deliver` return a Result; T4-12 adds `stop_flag`. Use: T22, T26,
@@ -74,6 +80,26 @@ impl WebhookSink {
         WebhookSink { pause, ..self }
     }
 
+    /// Sends `notification` to each channel in turn and says what each did, in `WEBHOOK_SECRETS`' order: a channel
+    /// whose URL is unset is skipped, and each set one gets `ATTEMPT_WAITS_S`' attempts. `deliver` is this, so a test
+    /// message goes the way of every real one.
+    pub fn deliver_each(&self, notification: &Notification) -> Vec<ChannelResult> {
+        let body = serde_json::to_vec(notification).map_err(|error| format!("the notification is not JSON: {error}"));
+        let agent = user_agent();
+        let headers = [("Content-Type", "application/json"), ("User-Agent", agent.as_str())];
+        let channel = |name: &str| {
+            let Some(url) = self.secrets.get(name).filter(|url| !url.is_empty()) else {
+                return Delivery::NotSet;
+            };
+            let refused = match &body {
+                Ok(body) => self.try_channel(name, &url, &headers, body),
+                Err(reason) => Some(reason.clone()),
+            };
+            refused.map_or(Delivery::Delivered, |reason| Delivery::Failed { reason })
+        };
+        WEBHOOK_SECRETS.iter().map(|&name| ChannelResult { name: name.to_string(), result: channel(name) }).collect()
+    }
+
     fn stopping(&self) -> bool {
         self.stopping.load(Ordering::SeqCst)
     }
@@ -103,23 +129,7 @@ impl WebhookSink {
 
 impl NotifySink for WebhookSink {
     fn deliver(&mut self, notification: &Notification) -> Result<(), String> {
-        let body = serde_json::to_vec(notification).map_err(|error| format!("the notification is not JSON: {error}"))?;
-        let agent = user_agent();
-        let headers = [("Content-Type", "application/json"), ("User-Agent", agent.as_str())];
-        let mut reasons = Vec::new();
-        for name in WEBHOOK_SECRETS {
-            let Some(url) = self.secrets.get(name).filter(|url| !url.is_empty()) else {
-                continue;
-            };
-            if let Some(reason) = self.try_channel(name, &url, &headers, &body) {
-                reasons.push(reason);
-            }
-        }
-        if reasons.is_empty() {
-            Ok(())
-        } else {
-            Err(reasons.join("; "))
-        }
+        refused(&self.deliver_each(notification))
     }
 
     fn stop_flag(&self) -> Option<Arc<AtomicBool>> {
@@ -134,6 +144,22 @@ fn outcome_text(outcome: &Result<Response, TransportError>) -> String {
         Err(TransportError::Timeout) => format!("no answer within {TIMEOUT_S} s"),
         Err(TransportError::Unreachable(words)) => words.clone(),
         Err(TransportError::Unrecorded(_)) => "no recorded answer".to_string(),
+    }
+}
+
+/// Ok when no channel failed, else the failed channels' reasons.
+fn refused(channels: &[ChannelResult]) -> Result<(), String> {
+    let reasons: Vec<&str> = channels
+        .iter()
+        .filter_map(|channel| match &channel.result {
+            Delivery::Failed { reason } => Some(reason.as_str()),
+            Delivery::Delivered | Delivery::NotSet => None,
+        })
+        .collect();
+    if reasons.is_empty() {
+        Ok(())
+    } else {
+        Err(reasons.join("; "))
     }
 }
 
@@ -162,6 +188,29 @@ pub(crate) fn spawn_notifier(sink: Box<dyn NotifySink>, store: Arc<Store>) -> Se
     sender
 }
 
+/// Sends one test message (PU-3) on a thread of its own, through a sink of its own, since the notifier's may be
+/// waiting on another message, and hands what each channel did to `reply`. A refused channel writes `undelivered_line`
+/// to engine.log, as for every message. A panic is answered as `TEST_PANICKED` and its text. The owner keeps the
+/// handle; a stop does not wait for it.
+pub(crate) fn spawn_test(
+    http: Arc<dyn HttpTransport>,
+    secrets: Arc<dyn SecretStore>,
+    notification: Notification,
+    store: Arc<Store>,
+    reply: impl FnOnce(Result<Vec<ChannelResult>, String>) + Send + 'static,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        let sent = panic::catch_unwind(AssertUnwindSafe(|| {
+            let channels = WebhookSink::new(http, secrets).deliver_each(&notification);
+            if let Err(reason) = refused(&channels) {
+                store.log(&undelivered_line(&notification, &reason));
+            }
+            channels
+        }));
+        reply(sent.map_err(|payload| format!("{TEST_PANICKED}{}", panic_text(&*payload))));
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -171,7 +220,7 @@ mod tests {
     use std::time::Duration;
 
     use lazymkv_clients::{user_agent, HttpTransport, RecordedTransport, TransportError};
-    use lazymkv_core::ipc::Notification;
+    use lazymkv_core::ipc::{ChannelResult, Delivery, Notification};
     use lazymkv_core::job::{FailureClass, NotifyEvent};
     use lazymkv_core::testsupport::Scratch;
     use lazymkv_platform::fakes::MemorySecrets;
@@ -255,6 +304,40 @@ mod tests {
             assert!(headers.contains(&("User-Agent".to_string(), user_agent())));
         }
         assert!(pauses.lock().unwrap().is_empty());
+    }
+
+    fn channel_result(name: &str, result: Delivery) -> ChannelResult {
+        ChannelResult { name: name.to_string(), result }
+    }
+
+    /// `deliver_each` says what each channel did, in channel order: a channel that is not set gets no POST, and a
+    /// failed one gives the reason `deliver` gives, with no part of its URL.
+    #[test]
+    fn deliver_each_says_of_each_channel_whether_the_notification_arrived() {
+        let http = Arc::new(RecordedTransport::new());
+        http.answer(HA, 200, b"");
+        http.answer(HOOK, 204, b"");
+        let secrets = Arc::new(MemorySecrets::new().with("ha_webhook_url", HA).with("webhook_url", HOOK));
+        let (both, _) = sink(&http, &secrets);
+        let n = notification(NotifyEvent::Test, None);
+        assert_eq!(both.deliver_each(&n), [
+            channel_result("ha_webhook_url", Delivery::Delivered),
+            channel_result("webhook_url", Delivery::Delivered),
+        ]);
+        assert_eq!(http.posts().iter().map(|(url, _, _)| url.as_str()).collect::<Vec<_>>(), [HA, HOOK]);
+
+        let http = Arc::new(RecordedTransport::new());
+        http.answer(HOOK, 404, b"");
+        let secrets = Arc::new(MemorySecrets::new().with("webhook_url", HOOK));
+        let (one, _) = sink(&http, &secrets);
+        let results = one.deliver_each(&n);
+        let reason = "webhook_url: HTTP 404 after 3 attempts".to_string();
+        assert_eq!(results, [
+            channel_result("ha_webhook_url", Delivery::NotSet),
+            channel_result("webhook_url", Delivery::Failed { reason }),
+        ]);
+        assert_eq!(http.posts().iter().map(|(url, _, _)| url.as_str()).collect::<Vec<_>>(), [HOOK, HOOK, HOOK]);
+        assert!(!format!("{results:?}").contains("hook-sentinel"), "{results:?}");
     }
 
     #[test]

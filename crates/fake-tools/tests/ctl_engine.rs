@@ -14,6 +14,7 @@ use lazymkv_core::testsupport::{Scratch, ScratchExt};
 use lazymkv_ctl::{run, Env};
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_engine::testkit::{patient_limits, Harness};
+use lazymkv_platform::SecretStore;
 use lazymkv_tools::Limits;
 use serde_json::{json, Value};
 use std::fs;
@@ -163,6 +164,40 @@ fn selftest_sends_run_selftest_and_prints_the_result() {
     }
     let makemkvcon = checks.iter().find(|check| check["name"] == "makemkvcon").unwrap();
     assert_eq!(makemkvcon["found"], "settings");
+}
+
+/// PU-3: `test-message` prints one line per channel and exits 0 only when at least one channel is set and every set one
+/// got the message; with none set it says how to set one. No part of a URL is printed.
+#[test]
+fn test_message_says_for_each_channel_whether_the_message_arrived() {
+    let (harness, _) = engine(false);
+    let ha = "http://ha.local:8123/api/webhook/hook-sentinel-7f3a";
+    let hook = "http://hooks.local/api/webhook/hook-sentinel-1c4b";
+
+    let (code, out, err) = ctl(&harness, &["test-message"], b"");
+    let lines = "Home Assistant: not set up.\n\
+                 webhook: not set up.\n\
+                 To set one up: lazymkvctl secret set ha_webhook_url\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (1, lines, ""));
+
+    harness.secrets().set("ha_webhook_url", ha).unwrap();
+    harness.http().answer(ha, 200, b"");
+    let (code, out, err) = ctl(&harness, &["test-message"], b"");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "Home Assistant: delivered.\nwebhook: not set up.\n", ""));
+
+    harness.secrets().set("webhook_url", hook).unwrap();
+    harness.http().answer(hook, 404, b"");
+    let (code, out, err) = ctl(&harness, &["test-message"], b"");
+    let lines = "Home Assistant: delivered.\n\
+                 webhook: not delivered. Details: webhook_url: HTTP 404 after 3 attempts\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (1, lines, ""));
+    for needle in ["hook-sentinel", "/api/webhook", "hooks.local", "ha.local"] {
+        assert!(!out.contains(needle), "{out}");
+    }
+
+    let (code, out, err) = ctl(&harness, &["test-message", "now"], b"");
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(err.starts_with("usage: lazymkvctl test-message\n"), "{err}");
 }
 
 #[test]
