@@ -279,6 +279,15 @@ fn settings_set_refuses_a_folder_in_lazymkvs_own_and_one_around_it() {
             other => panic!("{other:?}"),
         }
     }
+    // SP-R6: the rule is asked only when the other rules find nothing.
+    let both = json!({"file_phase_concurrency": 0, "tv_root": h.data().join("films").display().to_string()});
+    match c.request("settings_set", both) {
+        Reply::Error { message, problems, .. } => {
+            assert_eq!((message.as_str(), problems.len()), ("settings_set refused: 1 problems", 1));
+            assert_eq!(problems[0].key, "file_phase_concurrency");
+        }
+        other => panic!("{other:?}"),
+    }
     assert_eq!(fs::read(h.data().join("settings.json")).unwrap(), before);
 }
 

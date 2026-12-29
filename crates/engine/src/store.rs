@@ -1063,6 +1063,8 @@ mod tests {
         store.log("fits");
         assert!(!tmp.0.join("engine.previous.log").exists());
         store.log("new");
+        // The length first: a log that was not turned over would be printed whole.
+        assert_eq!(fs::metadata(tmp.0.join("engine.log")).unwrap().len(), "7 new\n".len() as u64);
         assert_eq!(fs::read_to_string(tmp.0.join("engine.log")).unwrap(), "7 new\n");
         let kept = fs::metadata(tmp.0.join("engine.previous.log")).unwrap().len();
         assert_eq!(kept, 9_999_999 + "7 fits\n".len() as u64);

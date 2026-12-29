@@ -436,7 +436,7 @@ pub fn own_folder(root: &str, own: &[String]) -> Option<OwnFolder> {
 
 /// The parts of a path as Windows works them out, from the text alone. A leading `\\?\` or `\\.\` is taken off, also
 /// with `UNC\`. Empty parts and `.` are dropped, and the dots and spaces at a part's end. `..` takes the last part
-/// away, but never the drive, nor a share's computer and name.
+/// away, but never the first part, nor a share's computer and name.
 fn worked_out(path: &str) -> Vec<&str> {
     let separator = |c: char| c == '/' || c == '\\';
     let two = |text: &str| text.len() >= 2 && text.chars().take(2).all(separator);
@@ -912,6 +912,7 @@ mod tests {
             (r"C:\ProgramData\lazymkv. .\x", inside(1)),
             (r"C:\ProgramData\lazymkv\..\Films", None),
             (r"\\?\C:\ProgramData\lazymkv", inside(1)),
+            ("//?/C:/ProgramData/lazymkv/x", inside(1)),
             (r"\\.\C:\ProgramData", holds(1)),
             // Names that only begin alike, other drives and other computers.
             (r"C:\ProgramData\lazymkv-films", None),
@@ -929,7 +930,12 @@ mod tests {
         assert_eq!(own_folder(r"\\HOMESERVER\apps\films\..\..\..", &shared), up, "a share is the end of the way up");
         assert_eq!(own_folder(r"\\?\UNC\homeserver\apps\films\..\..\..", &shared), up);
         let within = Some(OwnFolder::Inside(shared[0].clone()));
-        assert_eq!(own_folder(r"\\?\UNC\homeserver\apps\lazymkv\x", &shared), within);
+        for root in [r"\\?\UNC\homeserver\apps\lazymkv\x", r"\\?\unc\homeserver\apps\lazymkv\x"] {
+            assert_eq!(own_folder(root, &shared), within, "{root}");
+        }
+        // SP-R3: "inside" is asked of all before "holds" is of any, also when the one that is held stands first.
+        let nested = [r"C:\a\b\c", r"C:\a"].map(String::from);
+        assert_eq!(own_folder(r"C:\a\b", &nested), Some(OwnFolder::Inside(nested[1].clone())));
     }
 
     #[test]

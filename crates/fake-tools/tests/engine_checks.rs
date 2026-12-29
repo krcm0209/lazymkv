@@ -382,8 +382,11 @@ fn a_folder_is_also_judged_by_its_real_place() {
         link(&target, &at);
         assert_eq!(tried_word(&mut c, "tv_root", &at.display().to_string()), word);
     }
-    let answer = tried(&mut c, "tv_root", &beside(&h, "link-to-inside_lazymkv").display().to_string());
+    let at = beside(&h, "link-to-inside_lazymkv").display().to_string();
+    let answer = tried(&mut c, "tv_root", &at);
     assert_eq!(answer["ok"], json!(false));
+    let detail = answer["detail"].as_str().unwrap();
+    assert!(detail.starts_with(&format!("{at} is really ")), "{detail}");
 }
 
 #[test]
@@ -605,6 +608,7 @@ fn a_folder_is_made_only_beside_others() {
     assert!(!beside(&h, "a").exists());
     assert_eq!(make(&h.data().join("mine")), word("inside_lazymkv", false));
     assert!(!h.data().join("mine").exists());
+    assert_eq!(make(h.data().parent().unwrap()), word("holds_lazymkv", false));
     assert_eq!(make(Path::new("series")), word("not_a_path", false));
     assert_eq!(make(Path::new("")), word("not_set", false));
     fs::write(beside(&h, "file"), "a file").unwrap();

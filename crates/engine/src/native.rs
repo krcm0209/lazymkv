@@ -273,8 +273,10 @@ fn start_engine(data: PathBuf, no_window: bool, options: NativeOptions) -> Resul
     };
     // The desktop app keeps its own files beside the default data folder, whatever `--data` says.
     let app_folder = program_data().map(|data| data.with_file_name("lazymkv-app"));
+    // A folder is compared by its full name, and `--data` can be a relative one.
+    let full_data = std::path::absolute(&data).unwrap_or_else(|_| data.clone());
     let config = EngineConfig {
-        own_folders: own_folders(exe.as_deref(), &data, app_folder),
+        own_folders: own_folders(exe.as_deref(), &full_data, app_folder),
         data,
         resources: beside(|paths| &paths.resources),
         limits_override: None,

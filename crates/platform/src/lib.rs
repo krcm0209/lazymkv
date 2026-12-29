@@ -795,8 +795,9 @@ pub fn rename_replacing(from: &Path, to: &Path) -> io::Result<()> {
 /// Appends `text` to the log `file` in one write. A file that already has `limit` bytes or more is first renamed over
 /// `previous`, so a file can be over the limit by the one text that took it there (SP-R8). When the size cannot be read
 /// or the rename fails, the text is appended all the same, and the next call tries again. It takes no lock and keeps no
-/// handle, so a panic hook can use it. It creates no folders. Def: the installer's small protections. Use: the
-/// engine's engine.log, the desktop app's app.log.
+/// handle, so a panic hook can use it. So callers that have no lock of their own and meet at the turn-over can lose the
+/// file at `previous`: the second renames the new, short log over the one that was just put there. It creates no
+/// folders. Def: the installer's small protections. Use: the engine's engine.log, the desktop app's app.log.
 pub fn append_rotated(file: &Path, previous: &Path, limit: u64, text: &[u8]) -> io::Result<()> {
     if std::fs::metadata(file).is_ok_and(|found| found.len() >= limit) {
         let _ = std::fs::rename(file, previous);
