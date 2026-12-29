@@ -13,6 +13,10 @@ name: FFmpeg
 # later commit records; once they are, any other bytes fail here. Only then is the first build uploaded as the
 # artifact ffmpeg-windows-x64, with its build settings, the licence texts, the inputs' digest and SHA256SUMS.
 #
+# A pull request that changes none of the build's inputs takes main's finished build of them from the cache in place of
+# building twice; its files are held to SHA256SUMS and to the manifest all the same, and the smoke job runs as ever. A
+# run for a tag always builds, so what is released never comes from a cache (docs/ci.md).
+#
 # The smoke job runs the programs on Windows (call 5): -version for both and ffmpeg -hide_banner -layouts, then the
 # whole of layer 2 (crates/fake-tools/tests/layer2.rs) with the three programs that ship as the tools under test: the
 # minimal ffmpeg.exe and ffprobe.exe, and the mkvmerge.exe of the manifest's MKVToolNix portable archive, checked and
@@ -21,15 +25,16 @@ name: FFmpeg
 # owner's item 3). The test program links lazymkvctl's crate, so the job restores the OCR (optical character
 # recognition) model cache as ci.yml's test job does; on a miss the models' build script downloads them by their pins.
 #
-# It runs on a push to a branch that changes the manifest, packaging/ffmpeg, packaging/release/archive.ps1 (the smoke
-# job's mkvmerge code) or this file (the workflow is part of what builds the bytes), by hand, and when release.yml calls
-# it (workflow_call). The push trigger names branches because GitHub does not apply a path filter to a tag push, so
-# without them every tag would also start a standalone run beside the one release.yml starts for a v* tag (the review
-# of pull request #21 (X4)).
+# It runs on a push to main that changes the manifest, packaging/ffmpeg, packaging/release/archive.ps1 (the smoke
+# job's mkvmerge code) or this file (the workflow is part of what builds the bytes), which saves the build for the pull
+# requests after it; by hand; and when release.yml calls it (workflow_call), which is how a pull request that changes
+# one of these files runs it. The push trigger names a branch because GitHub does not apply a path filter to a tag
+# push, so without it every tag would also start a standalone run beside the one release.yml starts for a v* tag (the
+# review of pull request #21 (X4)).
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
     paths: ['packaging/tools.json', 'packaging/ffmpeg/**', 'packaging/release/archive.ps1',
             '.github/workflows/ffmpeg.yml']
   workflow_dispatch:
@@ -58,14 +63,46 @@ jobs:
       - name: The release gate's self-test
         run: bash packaging/release/gate-selftest.sh
 
+      # The key holds everything the kept files are made and checked by. Only main saves under it (the last step but
+      # one), so a pull request cannot change what another run restores. A run for a tag, on main or started by hand
+      # restores nothing and builds from the sources.
+      - name: The build's key
+        id: key
+        env:
+          FILES: ${{ hashFiles('packaging/ffmpeg/**', '.github/workflows/ffmpeg.yml') }}
+        run: |
+          set -euo pipefail
+          digest="$(bash packaging/ffmpeg/inputs-digest.sh)"
+          echo "key=ffmpeg-windows-x64-$digest-$FILES" >> "$GITHUB_OUTPUT"
+
+      - name: Restore main's build of the same inputs
+        id: finished
+        if: >-
+          github.event_name != 'workflow_dispatch' && github.ref != 'refs/heads/main' &&
+          !startsWith(github.ref, 'refs/tags/')
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/out1
+          key: ${{ steps.key.outputs.key }}
+
+      - name: The restored files are whole
+        if: steps.finished.outputs.cache-hit == 'true'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/out1"
+          sha256sum --check --strict SHA256SUMS
+
       - name: First build
+        if: steps.finished.outputs.cache-hit != 'true'
         run: bash packaging/ffmpeg/build.sh "$RUNNER_TEMP/out1"
 
       - name: Second build, from clean
+        if: steps.finished.outputs.cache-hit != 'true'
         run: bash packaging/ffmpeg/build.sh "$RUNNER_TEMP/out2"
 
       # K4: the two builds of the same inputs must give the same bytes, or nothing is kept.
       - name: The two builds are byte-identical
+        if: steps.finished.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           for program in ffmpeg.exe ffprobe.exe; do
@@ -81,12 +118,20 @@ jobs:
         run: bash packaging/release/gate.sh hashes "$RUNNER_TEMP/out1/ffmpeg.exe" "$RUNNER_TEMP/out1/ffprobe.exe"
 
       - name: Write SHA256SUMS
+        if: steps.finished.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/out1"
           LC_ALL=C sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS"
           mv "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS
           cat SHA256SUMS
+
+      - name: Save the build
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/out1
+          key: ${{ steps.key.outputs.key }}
 
       - name: Upload the first build
         uses: actions/upload-artifact@v4

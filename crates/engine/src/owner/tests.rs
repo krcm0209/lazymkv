@@ -647,7 +647,7 @@ fn fire_timers_waits_for_a_timer_that_starts_after_it_is_called() {
 #[should_panic(expected = "fire_timers: no timer became pending within")]
 fn fire_timers_panics_when_no_timer_becomes_pending() {
     let h = Harness::new_scripted(Vec::new(), json!({}));
-    h.fire_timers();
+    h.fire_timers_within(Duration::from_millis(200));
 }
 
 /// Review round 1 (V11, RR1-12): a CheckSpace that panics in Planned, whose state takes no failure row, still feeds

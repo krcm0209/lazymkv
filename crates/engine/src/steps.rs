@@ -1045,10 +1045,10 @@ pub(crate) struct RealSteps {
 /// Use: T35-9.
 pub(crate) type StruggleFn = Arc<dyn Fn(&str, u64) + Send + Sync>;
 
-/// What RunScan calls, for tests only, once it has started a job's first lookup round: the receiver gets one `()` when
-/// the round has ended, whether its lookups were answered or not, and RunScan goes on when the call returns. Def:
-/// R29.c2c. Use: testkit.
-pub(crate) type RoundWait = Arc<dyn Fn(&Receiver<()>) + Send + Sync>;
+/// What RunScan calls, for tests only, once it has started a job's first lookup round, with the job's folder: the
+/// receiver gets one `()` when the round has ended, whether its lookups were answered or not, and RunScan goes on when
+/// the call returns. Def: R29.c2c. Use: testkit.
+pub(crate) type RoundWait = Arc<dyn Fn(&Path, &Receiver<()>) + Send + Sync>;
 
 impl RealSteps {
     /// The runner over the engine's configuration and platform parts (design part 5.2). `java_in_use` holds the last
@@ -1510,7 +1510,7 @@ impl Step<'_> {
                 }),
             );
             if let Some(wait) = &steps.round_wait {
-                wait(&end);
+                wait(&self.job.job_dir, &end);
             }
         }
     }
