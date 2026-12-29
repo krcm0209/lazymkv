@@ -55,13 +55,13 @@ You read all new sentences before each half is merged (TO-6). They are in this p
 
 ## Review Focus
 
-1. **The engine dies while its old process is still ending.** Task Scheduler ignores a start while the task's program runs (`IgnoreNew`). The app asks again until the engine is there, and does not say "did not start" after one lost request. (Task 2)
+1. **The user presses "Start lazymkv" while the old engine's process is still ending.** Task Scheduler ignores a start while the task's program runs (`IgnoreNew`). The app asks again until the engine is there, and does not say "did not start" after one lost request. (Task 2)
 2. **A button goes away while the keyboard is on it**: "Stop this copy" after the stop, "Answer" once the question is answered. The next Tab goes on from the same card, not from the top of the window. (Task 8)
 3. **The engine changes the job between the look and the press.** The engine refuses, the user reads a plain sentence with its reason, and the button works again. A second press before the answer sends nothing. (Task 6)
 4. **A long or foreign title, or a disc without a name.** Nothing is cut off, nothing is empty, and the sign still says what happens. (Tasks 5, 7)
 5. **Two messages wait in Windows' queue and the user clicks the older one.** The page opens at that one's job, not at the newest. (Task 12)
 
-## This plan's rulings (SP-R1 to SP-R31)
+## This plan's rulings (SP-R1 to SP-R32)
 
 Rulings made while building are SP-E1 onwards, in the ledger and the notes.
 
@@ -69,12 +69,13 @@ Rulings made while building are SP-E1 onwards, in the ledger and the notes.
 
 - **SP-R1. A machine without threads, and threads without decisions.** `Linker` takes events and the time and gives commands. `Pipe` holds the threads. So every row of 7.3 is a test without a wait. *Cost if wrong:* two files in place of one.
 - **SP-R2. While nothing answers, the app keeps looking:** every second for the first 30 seconds after a start or a loss, then every 5 seconds, also while the pipe refuses it, since a busy pipe refuses too. So a window opened right after sign-in, before the engine's 30 seconds are over, fills by itself. A pipe that opens and sends no snapshot this app can read within 10 seconds counts as refused. *Cost:* one failed call every 5 seconds.
-- **SP-R3. A start is asked for again every 5 seconds for 30 seconds** (Review Focus 1). After that the page says "lazymkv did not start". The three starts in 10 minutes that 7.3 allows count losses, not requests.
+- **SP-R3. A start is asked for again every 5 seconds for 30 seconds** (Review Focus 1). After that the page says "lazymkv did not start".
+- **SP-R32. The app starts an engine only when somebody presses the button.** The owner took a watcher process for the engine on 2026-12-29 (the installer design, 6.2, IO-3), so the design's own three starts in 10 minutes (7.3, TC-7) are not built. After a loss without `stopping` the app tries to connect for 30 seconds, then says "lazymkv is not running", with the reason if there is one. *Cost:* until the watcher is there, an engine that died stays down until somebody presses the button or signs in again.
 - **SP-R4. `Autostart::run` takes the earlier task `lazymkv-engine` when the new one is not there,** as `state` does already. On the owner's PC only that one exists. Otherwise "Start lazymkv" would offer to make new tasks there. *Cost:* none; the installer removes the earlier task.
 - **SP-R5. After `stopping`:** `stop` shows "not running" and starts nothing. `restart` waits 30 seconds for the engine to come back. `update` shows its sentence for 3 seconds and then ends the app without `ui_quit`, so that the new engine starts the new app. An ended app also frees its file for the installer.
 - **SP-R6. "Restart lazymkv" restarts the older side.** The engine is older: `shutdown` with `restart`, then its task. The app is older: it lets its names go, runs its own task, and ends only once Task Scheduler took that. If the task is missing or fails, the app takes its names back and says to restart the PC; on the owner's PC the app's task does not exist yet. If the row comes back, the next press takes the other side. A refusal, since a disc is in work, is asked again every 60 seconds. If the engine takes no request of this version, the page says to restart the PC. *Cost if wrong:* one press more.
 - **SP-R7. An engine that does not name its version counts as another version** (TC-8). All of those are older than pull request 2.
-- **SP-R8. The reason of a start that failed** is `start-refused.json` only when its `time` is not older than the app's own request to start (EP-E13). Otherwise the page gives no reason. An engine with `--data` writes elsewhere; then there is none either.
+- **SP-R8. The reason of a start that failed** is `start-refused.json` only when its `time` is not older than the app's own request to start (EP-E13), and after a loss not older than that loss. Otherwise the page gives no reason. An engine with `--data` writes elsewhere; then there is none either.
 - **SP-R9. An account that is not an administrator is told in Windows' own box, as today.** SH-R6 promised a page for it. But such an app has no icon, no name to hold and nothing to connect to, so a page would need a second kind of window for one sentence. *Cost if wrong:* one more state and a start without raised rights.
 
 **The page**
@@ -297,7 +298,7 @@ pub enum Incoming {
 pub fn incoming(line: &str, own_version: &str) -> Incoming;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)] pub struct Times { pub disc_out: Option<u64>, pub in_library: Option<u64> }
 // link.rs
-pub enum Link { Looking, Starting, Live, NotRunning { stopped: Option<u64>, task: TaskState }, DidNotStart { reason: Option<String> },
+pub enum Link { Looking, Starting, Live, NotRunning { stopped: Option<u64>, task: TaskState, reason: Option<String> }, DidNotStart { reason: Option<String> },
     Unreachable, Updating, OtherVersion { idle: bool, asked: bool, hopeless: bool } }
 pub enum LinkPress { Start, Repair, TryAgain, Restart }
 pub enum LinkEvent { Connected, NoConnection(ConnectError), Lost, Came(Heard), EngineRun(Result<(), RunError>), AppRun(Result<(), RunError>),
@@ -321,14 +322,14 @@ impl Pipe { pub fn new(connector: Box<dyn IpcConnector + Send>, tell: impl Fn(Pi
 
 | Test | Asserts |
 |---|---|
-| `nothing_listens` | `NoConnection(NotRunning)` at the first start: `LookAtTask`, no `RunEngine`; with `Task(Ok(Missing))` the link is `NotRunning { stopped: None, task: Missing }`; with `Task(Err(_))` it is `NotRunning` with `Ready`, so that "Start lazymkv" is there |
+| `nothing_listens` | `NoConnection(NotRunning)` at the first start: `LookAtTask`, no `RunEngine`; with `Task(Ok(Missing))` the link is `NotRunning { stopped: None, task: Missing, reason: None }`; with `Task(Err(_))` it is `NotRunning` with `Ready`, so that "Start lazymkv" is there |
 | `a_start_that_task_scheduler_refuses` | after a press `EngineRun(Err(Missing))` gives `NotRunning` with `Missing` at once, `EngineRun(Err(Failed(text)))` gives `DidNotStart { reason: Some(text) }` |
 | `a_pipe_that_says_nothing` | `Connected` and no snapshot for 10 s: `Disconnect` and `Unreachable` |
 | `it_keeps_looking` | `Connect` at each second up to 30, then at 35 and 40, not at 36 |
 | `a_start_is_asked_for_again_until_it_is_there` | `Pressed(Start)` at 0: `RunEngine` at 0, 5, 10 … 25; `Connected` and a snapshot at 27: `Live`, and no further `RunEngine` |
 | `it_did_not_start` | no connection for 30 s: `ReadRefusal`; a refusal with `time` 2 s after the press gives its `message`, one from before the press gives `None` |
-| `a_lost_engine_is_looked_for_then_started` | `Lost` at 0 without `stopping`: only `Connect` up to 10 s, `RunEngine` at 10 |
-| `three_starts_in_ten_minutes` | the fourth loss within 600 s gives `NotRunning` and no `RunEngine`; the same loss at 601 s after the first gives one |
+| `a_lost_engine_is_looked_for_and_never_started` | `Lost` at 0 without `stopping`: `Looking` and `Connect` each second; a connection and a snapshot at 20: `Live`; without one `LookAtTask` and `ReadRefusal` at 30, then `NotRunning { stopped: Some(0), .. }` with the refusal's `message` when its `time` is 0 or later, else `None`; no `RunEngine` in 600 s |
+| `only_a_press_starts_an_engine` | every event and 600 s of `Tick`s from each `Link`, without a `Pressed` before: never `RunEngine`; after `Pressed(Start)`, `Pressed(Repair)` with `Repaired(Ok)`, and `Pressed(Restart)` with `Lost`: `RunEngine` |
 | `a_stop_on_purpose_starts_nothing` | `Stopping(Stop)`, `Lost`: `NotRunning { stopped: Some(now), .. }`, never `RunEngine` |
 | `a_restart_is_waited_for` | `Stopping(Restart)`, `Lost`: `Starting`; at 30 s `NotRunning` |
 | `an_update_ends_the_app` | `Stopping(Update)`: `Updating`, `EndApp` at 3 s |
@@ -477,7 +478,7 @@ pub fn samples() -> Vec<(&'static str, Status)>;          // samples.rs: one for
   | Link | Cards |
   |---|---|
   | Live | This disc (without one: the last check), Waiting for you, Done today |
-  | NotRunning, DidNotStart | Start it again (Start lazymkv, Repair, or Start again with the reason); The disc in the drive, only when a title is known; If it stops again |
+  | NotRunning, DidNotStart | Start it again (Start lazymkv, Repair, or Start again; with the reason when there is one); The disc in the drive, only when a title is known; If it stops again |
   | Unreachable | Try again |
   | OtherVersion | Finish the update, its button not when `hopeless` |
   | Looking, Starting, Updating | none |
@@ -658,7 +659,7 @@ pub enum TrayClick { Open, Menu, Message, MessageShown, Nothing }            // 
 
 ### Task 14: 3b's end
 
-- [ ] **Step 1: Notes.** `app-status.md` and the page of words are brought up to date; `app-shell.md` and `app-engine.md` get "done" at the points this pull request took, the rest is handed to pull request 4. The design and its phase table are not touched: tell the session "Design the tray app" what differs (SP-R9, SP-R12, SP-R17, SP-R26).
+- [ ] **Step 1: Notes.** `app-status.md` and the page of words are brought up to date; `app-shell.md` and `app-engine.md` get "done" at the points this pull request took, the rest is handed to pull request 4. The design and its phase table are not touched: tell the session "Design the tray app" what differs (SP-R9, SP-R12, SP-R17, SP-R26, SP-R32).
 - [ ] **Step 2: Whole-branch review** (Opus, fresh). Work the findings in.
 - [ ] **Step 3: The words of 3b** go to the owner on one page: the icon's, the engine's without commands, the nine with "movie".
 
@@ -667,7 +668,7 @@ pub enum TrayClick { Open, Menu, Message, MessageShown, Nothing }            // 
 Before it: no disc in work, an app that is already there closed, one line to the session of the phone messages, since the engine stops for the install. The build is the zip of 3b's release run, installed with `engine-task.ps1 -Zip -Sha256`. The engine there starts through the earlier task.
 
 - [ ] **Step 1: The start.** The engine starts the app by itself. Measured from the engine's log line to `hello`, and until a second start is turned away: **at most 5 s; the engine starts a second one after 10** (EP-R10). If it is more, stop and find out why. The app has raised rights, only the icon shows, exactly one runs.
-- [ ] **Step 2: Losing the engine.** `lazymkvctl stop`: the page says not running, and nothing starts. "Start lazymkv": it is back within 30 s. The engine's process ended by hand, with no disc in work: back by itself.
+- [ ] **Step 2: Losing the engine.** `lazymkvctl stop`: the page says not running, and nothing starts. "Start lazymkv": it is back within 30 s. The engine's process ended by hand, with no disc in work: not running after 30 s, nothing starts by itself, and the button brings it back.
 - [ ] **Step 3: One disc of the owner's choice,** from "Put a disc in" to its ticket. The owner looks; I compare each state with `lazymkvctl watch`. If it is held, "Answer" opens the sheet.
 - [ ] **Step 4: Messages.** Two messages for different jobs close together: does `NIN_BALLOONSHOW` come, and does a click on the older one lead to its job (SP-R28)?
 - [ ] **Step 5: By hand** (13.3, for this page): Narrator reads a state that changes, once and without the percentage; keyboard alone; a contrast theme; text at 200%.
@@ -683,5 +684,6 @@ Before it: no disc in work, an app that is already there closed, one line to the
 | "Answer" and a message about a question lead to the review page; the sheet's texts say "movie" | the review page |
 | The Help page, the reason of a failure in full | pull request 5 |
 | The two times | the keep choices, plan 5; it then takes SP-R16's reading out |
+| The watcher that starts a dead engine again (IO-3), its message `engine_restarted`, the event that asks the app to close | the installer's own list of pull requests |
 | Both tasks for real, the earlier one removed, the program closed before its file is replaced | the installer |
 | A light look of our own (TO-3) | after the volunteers |
