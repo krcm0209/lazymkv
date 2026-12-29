@@ -65,14 +65,10 @@ fn filed_without_waiting(c: &mut Client) {
     }
 }
 
-/// The last overview not yet read, once none has come for longer than the second between two of them: the next change
-/// is sent at once, before the engine reads another message.
-fn all_sent(c: &mut Client) -> Option<Value> {
-    let mut last = None;
-    while let Some(overview) = c.next_overview_within(Duration::from_millis(1500)) {
-        last = Some(overview);
-    }
-    last
+/// Reads the overviews until none has come for longer than the second between two of them, so that the next change is
+/// sent at once, before the engine reads another message. It answers nothing: a slow engine may send one more.
+fn all_sent(c: &mut Client) {
+    while c.next_overview_within(Duration::from_millis(1500)).is_some() {}
 }
 
 fn json_of(path: &Path) -> Value {
@@ -383,10 +379,13 @@ fn a_client_hears_of_a_disc_that_starts_to_wait_when_its_turn_comes() {
     h.wait("the second disc is known", |h| h.drives_json()["drives"]["tok1"]["fingerprint"] == json!(second));
     let (mut c, _) = client(&h);
     c.ok("settings_set", json!({"keep": {"cuts": null}}));
-    assert_eq!(all_sent(&mut c).expect("the change is sent")["discs_waiting"], json!([]));
+    let overview = c.until_overview(|o| o["keep_open"] == json!(["cuts"]));
+    assert_eq!(overview["discs_waiting"], json!([]));
+    all_sent(&mut c);
 
-    // The disc in tok0 stays in its drive.
+    // The disc in tok0 stays in its drive. Requests are read in order, so the engine has the cancel before the rip ends.
     let cancel = c.send("cancel", json!({"job": format!("{}-1", h.fingerprint(DISC).to_ascii_lowercase())}));
+    c.ok("history", json!({}));
     hold.release();
     assert!(matches!(c.reply_to(cancel).1, Reply::Ok { .. }));
     let expected = json!([{"drive": "tok1", "label": "DISC-B", "reason": ANSWERS}]);
@@ -453,9 +452,9 @@ fn the_drive_of_a_waiting_disc_shows_a_disc_with_its_label() {
     let (mut c, _) = client(&h);
     h.insert("tok0", DISC);
     h.deliver();
-    let overview = all_sent(&mut c).expect("the disc is sent");
+    let overview = c.until_overview(|o| o["discs_waiting"] == waiting(ANSWERS));
     shown(&overview);
-    assert_eq!(overview["discs_waiting"], waiting(ANSWERS));
+    all_sent(&mut c);
     c.ok("settings_set", json!({"keep": todays_answers()}));
     c.until_overview(|o| {
         shown(o);

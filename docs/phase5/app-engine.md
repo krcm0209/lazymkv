@@ -37,7 +37,8 @@ waits for something else, it comes back with that reason. The one message about 
 **Channel switches.** The new setting `messages` has `windows`, `home_assistant` and `webhook`, all on. A webhook that
 is off is not called, keeps its address, and passes its row of the self-test with `switched off; it sends nothing`.
 The engine shows no Windows message itself; the app will, while `messages.windows` is on. An older engine does not
-read a `settings.json` that has this key.
+read a `settings.json` that has this key. A `lazymkvctl` from before this change cannot run `keep` against this engine:
+it says that the engine's snapshot is not one it reads, and ends with exit code 4. Both are installed together.
 
 **The app.** Only an engine that runs with `--no-window` starts it, and only if `lazymkv.exe` is beside the engine. It
 looks at once and then as follows:
@@ -99,7 +100,7 @@ The Windows tests of the code written after that run are not covered by these li
 
 | Ruling | What was decided, and why | If it is wrong |
 |---|---|---|
-| EP-E1 | The line about giving up names no number, since an app that was already open is started only 3 times. | Nothing. |
+| EP-E1 | The line about giving up names no number, since an app that was already open and has said `hello` is started only 3 times. | Nothing. |
 | EP-E2 | A Windows test is first seen to fail by a type check for Windows on the Mac, since each push costs a whole CI run. | A failure with another cause than the compiler's is seen only in CI. |
 | EP-E3 | The test package is `fake-tools`, not the name that the plan had. | Nothing. |
 | EP-E4 | An overview that is still owed goes out before a stop, and `stopping` after it, so the last word is the last. | Nothing. |
@@ -114,7 +115,7 @@ The Windows tests of the code written after that run are not covered by these li
 | EP-E13 | A start that is refused before the folder check leaves an older reason in place. `lazymkvctl` shows it with its time. | An old reason stands beside a new refusal. |
 | EP-E14 | A program that hears `stopping` with a reason it does not know takes it as `stop`: versions differ during an update, and a stop on purpose must not look like a crash. A `shutdown` with an unknown reason is still refused. | A later fourth reason shows as a plain stop. |
 | EP-E15 | A drive's state gets no such word, since the app reads the engine's version before the rest. | Nothing while the versions are compared first. |
-| EP-E16 | A disc that starts or stops waiting, and a change of the open questions, go out as `overview`. The second `snapshot` of KP3-R7 is gone: `lazymkvctl` reads only the first one, and one change should not come twice. | A program that reads only `snapshot` hears of it when it connects again. |
+| EP-E16 | A disc that starts or stops waiting, and a change of the open questions, go out as `overview`. The second `snapshot` of KP3-R7 is gone: no command of `lazymkvctl` needs it, and one change should not come twice. `lazymkvctl watch` prints every line, so it now shows the `overview` there. | A program that reads only `snapshot` hears of it when it connects again. |
 | EP-E17 | A change of the settings takes every disc off the list whose reason it settles, not only those that waited for the answers. Else the `overview` would show the finished set-up beside a disc that waits for it. | A disc that also waits for something else is off the list until the engine has read it again. |
 
 ## What pull request 3 takes
@@ -140,5 +141,9 @@ And what the app has to know:
 - `overall` can fall back or be missing within one disc. It falls when a title is ripped again, by that title's share.
   A whole-disc copy that cannot be used is followed by a rip that starts near 0, and taking titles out of a good copy
   has no `overall`.
+- For a disc that waits and is already in the drive when the engine starts, the message goes out before the engine
+  accepts a program. The app never gets that `notice`; it sees the disc only in `discs_waiting` of the snapshot.
+- The message about a disc that waits for the answers ends with `Answer its questions with lazymkvctl keep ask.` The app
+  gets that text as `notice`.
 - An app that needs more than 10 seconds from its start until it holds its mutex is started again, so the first real
   start is to be timed.
