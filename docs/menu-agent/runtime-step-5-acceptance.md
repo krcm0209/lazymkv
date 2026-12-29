@@ -223,3 +223,63 @@ this is its count of the work, drawn from the plan's allowance, and not a charge
 
 **What this run does not show:** another disc than the one of the earlier paid runs, a role that fails, or a reader at
 work.
+
+## What stays on the Windows machine
+
+**The installed build.** The owner was asked for the install by name and took the newest `main`, `aaaea19d`, and not
+the package that the proofs ran on. [Release 52540407755][p4], a dry run on that commit, built it: 55,483,322 bytes,
+SHA-256 `cc65550c490de780c17e5e2980ecab0d3e72383365c27f3f39ced6cfa6374c03`.
+
+[p4]: https://github.com/krcm0209/lazymkv/actions/runs/52540407755
+
+- **The two packages** hold the same 31 names, and 25 of the files are equal byte for byte, all of `menu-runtime` among
+  them. The six programs in `bin` differ. The digests of the inputs are `1ed27920…` and `62f2a6b8…` on both commits, and
+  the two launchers differ in 28 bytes: the build's stamp and the number that names its debug file.
+- **The install** was the maintainer's: that commit's own `scripts/engine-task.ps1`, on 2026-12-29. It was the script's
+  first install of a package that brings the menu runtime with it. The settings and records were copied first, 67 files,
+  each equal by hash. No engine ran for 13.7 seconds.
+- **After it** the installed tree's 31 files have the hashes they have in the zip, the run folder holds this build
+  alone, and the 24 jobs' records and the settings file are unchanged. The engine's task is on again and starts it at
+  the sign-in.
+- **The self-test's** 16 rows pass; the four rows of the menu say that agent mode is off.
+- **What this `main` brings besides:** no new disc starts before the owner has answered the 18 questions on what to
+  keep. That belongs to another piece of work.
+
+## Rulings made while building (MR5-E1 to MR5-E9), not yet ruled on by the owner
+
+- **MR5-E1 (a run with a wrong input is set aside, and all four tables start again).** The first containment run had
+  two inputs that were wrong for its rows. Why: a table counts as a whole, and the owner was asked before the second
+  run. If wrong: ten minutes of the machine's time were not needed.
+- **MR5-E2 (two Java folders).** The containment tables get the kit's own folder, as in CI. The Java tables and the
+  replay get the folder `jre`, which lazymkv takes. Why: one row reads a file that only the kit's own folder has. If
+  wrong: no containment row speaks for the access list of the folder `jre`; the Java table runs from it.
+- **MR5-E3 (a "no" is not tried again).** The proof's scripts repeat a table or a replay that a rip cut off, never one
+  that ended with a failed row. Why: a repeat must not hide a failure. If wrong: a person starts it again by hand.
+- **MR5-E4 (agent mode goes off while the disc's job goes on).** Why: the job takes a copy of the settings when it
+  starts, so no later disc meets the mode. If wrong: a note in the engine's log. Both jobs went on with their agent.
+- **MR5-E5 (every session must end with `cause=exit`, in the paid run too).** A real agent program may use up a
+  session's time by itself, which would be no fault of the package. Why the check stayed: the owner had approved the
+  plan with it, and a check that is changed after the first disc proves less. It held, so nothing hangs on it.
+- **MR5-E6 (`docs/privacy.md` is changed too).** The plan's list of documents does not name it. Why: it said that agent
+  mode cannot be used with a release's zip alone, which is no longer so. If wrong: two sentences go back.
+- **MR5-E7 (an engine that comes up late counts as installed).** The maintainer's install script waits 60 seconds, and
+  an engine may take two minutes to answer after its start. Why: starting it is the script's last act. The engine
+  answered in time, so nothing hangs on it.
+- **MR5-E8 (one read with raised rights has a gap).** The fetch looks for links in the user's folders and then reads
+  the files; a program of the user could put a link there in between. Why it stands: what is read goes only to a closed
+  folder and to the development machine. If wrong: a copy of a file that the user cannot read lies in a folder that the
+  user can read, until the clean-up.
+- **MR5-E9 (the packages of the two tests and of the install differ).** The proofs ran on the package of `1e36db3b`, and
+  the installed build is `aaaea19d`'s. Why: the owner chose the newer `main`, and the inputs of the launcher and of the
+  menu runtime are the same in both. If wrong: the older package is installed; both are kept.
+
+## What was not shown
+
+- Another machine. Everything ran on one computer with one user and one version of Windows.
+- More discs. One disc went through the package twice, once with the stand-in agent and once with a real one.
+- A person's own set-up. A raised PowerShell extracted the zip. Nobody extracted it with the Explorer, and the zip did
+  not come through a browser, so it had no mark of the web.
+- Another Java than Temurin 8. The release does not allow Java 11 or 17 yet.
+- A reader at work, or a role that fails, in a run with a real agent program.
+- A folder that a disc's program made impossible to delete, in a run of the engine. The tables show the folder, the
+  documents name the command that takes it away, and lazymkv's own answer to it comes before release 0.1.
