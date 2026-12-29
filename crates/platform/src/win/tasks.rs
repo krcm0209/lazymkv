@@ -120,7 +120,6 @@ fn schtasks(arguments: &[&str]) -> Result<Ended, String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::fs;
-    use std::io::Write;
     use std::process::Command;
     use std::time::Instant;
 
@@ -508,11 +507,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// Whether "End" in Task Scheduler ends the engine too or only the watcher that waits for it, shown with two
-    /// programs of Windows. It is not known yet (the installer design, part 16), so this only prints what it finds,
-    /// until a first run on CI has told.
+    /// "End" in Task Scheduler ends only the program that the task started, the watcher, and the engine that it waits
+    /// for goes on without one: found on Windows on 2026-12-29 (the installer design, part 16, had left it open), and
+    /// shown here with two programs of Windows.
     #[test]
-    fn what_the_end_of_a_task_ends() {
+    fn the_end_of_a_task_leaves_the_engine_running() {
         let trial = Trial::protected();
         let spec = TaskSpec {
             program: system_folder().unwrap().join("cmd.exe"),
@@ -539,14 +538,15 @@ pub(crate) mod tests {
         let begun = Instant::now();
         let left = loop {
             let left = waiting_and_waited_for().unwrap();
-            if left.is_empty() || begun.elapsed() >= Duration::from_secs(10) {
+            if !left.iter().any(|line| line.starts_with("cmd.exe ")) {
                 break left;
             }
+            assert!(begun.elapsed() < Duration::from_secs(10), "the started program was not ended: {left:?}");
             std::thread::sleep(Duration::from_millis(200));
         };
-        let line = format!("{:.1?} after a task was ended, this was left of its programs: {left:?}\n", begun.elapsed());
-        // Past the harness, which shows what a test prints only when it fails.
-        let _ = std::io::stderr().write_all(line.as_bytes());
+        assert!(matches!(&left[..], [line] if line.starts_with("ping.exe ")), "{left:?}");
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(waiting_and_waited_for().unwrap(), left, "the program that it waits for did not go on");
     }
 
     #[test]

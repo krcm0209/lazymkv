@@ -12,7 +12,8 @@ use std::ptr::null_mut;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use windows_sys::Win32::Foundation::{GetLastError, LocalFree, ERROR_SUCCESS, WAIT_OBJECT_0};
+use windows_sys::core::HRESULT;
+use windows_sys::Win32::Foundation::{GetLastError, LocalFree, ERROR_NOT_FOUND, ERROR_SUCCESS, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Diagnostics::Debug::{GetErrorMode, SetErrorMode, SEM_FAILCRITICALERRORS};
 use windows_sys::Win32::System::ErrorReporting::{WerGetFlags, WerSetFlags, WER_FAULT_REPORTING_NO_UI};
 use windows_sys::Win32::System::Registry::{
@@ -97,18 +98,25 @@ pub fn fail_critical_errors() {
     unsafe { SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS) };
 }
 
+/// `HRESULT_FROM_WIN32(ERROR_NOT_FOUND)`, 0x80070490: what `WerGetFlags` answers in a process that never set its
+/// flags (seen on Windows). Def: the installer's watcher, task 2. Use: `hide_crash_window`.
+const NO_WER_FLAGS: HRESULT = (0x8007_0000 | ERROR_NOT_FOUND) as HRESULT;
+
 /// Turns off, for this process, the window in which Windows Error Reporting tells of a crash. Such a window can hold
 /// the dead process until someone answers it, and the watcher starts a new engine only once the old one has really
 /// ended (ruling T2-3). The process's other flags are kept. It is not `SEM_NOGPFAULTERRORBOX`: with that flag Windows
 /// does not call Windows Error Reporting at all, so its record of the crash would be lost, every child inherits the
-/// flag, and it does not cover Rust's abort (`win::job`'s tests). Err is that of the call that failed. Def: the
-/// installer's watcher, task 2. Use: `native::run`.
+/// flag, and it does not cover Rust's abort (`win::job`'s tests). In a process that never set such flags, Windows
+/// answers the question for them with `NO_WER_FLAGS`, which counts as no flags. Err is that of the call that failed.
+/// Def: the installer's watcher, task 2. Use: `native::run`.
 pub fn hide_crash_window() -> io::Result<()> {
     let mut flags = 0;
     // SAFETY: GetCurrentProcess takes nothing and returns a pseudo handle that needs no closing, and `flags` is this
     // function's own and outlives the call.
     let read = unsafe { WerGetFlags(GetCurrentProcess(), &mut flags) };
-    if read < 0 {
+    if read == NO_WER_FLAGS {
+        flags = 0;
+    } else if read < 0 {
         return Err(hresult_error(read));
     }
     // SAFETY: the call takes flags only.
@@ -264,16 +272,23 @@ mod tests {
         assert_eq!(unsafe { GetErrorMode() }, after, "a second call changed the mode");
     }
 
-    /// The test first takes the flag off and sets another, so that there is one to keep.
+    /// The test starts as a process that never set its flags, which it is while no other test of this crate sets
+    /// them. It then takes the flag off and sets another, so that there is one to keep.
     #[test]
     fn hide_crash_window_adds_only_its_flag() {
         fn flags() -> u32 {
             let mut flags = 0;
             // SAFETY: GetCurrentProcess takes nothing and returns a pseudo handle, and `flags` outlives the call.
             let read = unsafe { WerGetFlags(GetCurrentProcess(), &mut flags) };
+            if read == NO_WER_FLAGS {
+                return 0;
+            }
             assert_eq!(read, 0, "WerGetFlags failed with {read:#x}");
             flags
         }
+        assert_eq!(flags(), 0, "flags were set before the test");
+        hide_crash_window().unwrap();
+        assert_eq!(flags(), WER_FAULT_REPORTING_NO_UI);
         let other = (flags() & !WER_FAULT_REPORTING_NO_UI) | WER_FAULT_REPORTING_FLAG_NOHEAP;
         // SAFETY: WerSetFlags takes flags only.
         let set = unsafe { WerSetFlags(other) };
