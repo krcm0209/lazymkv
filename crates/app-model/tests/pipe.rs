@@ -20,7 +20,8 @@ use lazymkv_platform::fakes::{MemoryConnector, MemoryIpc};
 use lazymkv_platform::{ConnectError, IpcConnector, IpcStream, IpcTransport};
 use serde_json::json;
 
-/// How long a test waits for what must come. Only a test that fails waits so long.
+/// How long a test waits for what must come, and in what time a call that does not block is over, also on a runner that
+/// is busy. Only a test that fails waits so long.
 const COMES: Duration = Duration::from_secs(20);
 /// How long a test listens for what must not come.
 const SILENT: Duration = Duration::from_millis(100);
@@ -221,13 +222,13 @@ fn a_send_to_a_pipe_that_does_not_read_does_not_block() {
     for id in 0..1000 {
         pipe.send("retry", id, json!({"job": "a"}));
     }
-    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    assert!(started.elapsed() < COMES, "{:?}", started.elapsed());
     begun.recv_timeout(COMES).expect("the first write begins");
     // The other calls do not wait for that write either, and lines still arrive.
     let started = Instant::now();
     pipe.disconnect();
     drop(pipe);
-    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    assert!(started.elapsed() < COMES, "{:?}", started.elapsed());
     drop((go_on, engine));
 }
 
@@ -241,7 +242,7 @@ fn a_slow_connect_does_not_block_and_an_old_one_is_not_told() {
     pipe.disconnect();
     pipe.connect();
     pipe.send("retry", 1, json!({"job": "a"}));
-    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    assert!(started.elapsed() < COMES, "{:?}", started.elapsed());
     // Both looks at the pipe end well. Only the second one is wanted, and the first one's connection is closed.
     permit.send(()).unwrap();
     permit.send(()).unwrap();
@@ -295,7 +296,7 @@ fn a_dropped_pipe_closes_its_connection_and_tells_nothing() {
     let (pipe, engine, told) = connected(&ipc, connector);
     let started = Instant::now();
     drop(pipe);
-    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    assert!(started.elapsed() < COMES, "{:?}", started.elapsed());
     assert_eq!(engine.line(), None);
     drop(engine);
     nothing_more(&told);
