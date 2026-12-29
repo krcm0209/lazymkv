@@ -358,6 +358,25 @@ pub const BUTTON_STARTING: &str = "Starting…";
 /// In the place of every other button.
 pub const BUTTON_ONE_MOMENT: &str = "One moment…";
 
+/// Asked before the copy of a disc is stopped.
+pub const ASK_STOP: &str = "Stop copying {title}? You can start it again later.";
+/// Asked before what was copied of a disc is deleted. The next sentences follow it, as far as each is true.
+pub const ASK_DELETE: &str = "Delete the copy of {title}?";
+/// How much that is, when the engine could count it.
+pub const DELETE_FREES: &str = "This frees {size}.";
+/// What it means for a movie.
+pub const DELETE_COSTS: &str = "To have the movie, you need to put the disc in again and copy it once more.";
+/// The same for a show.
+pub const DELETE_COSTS_SHOW: &str = "To have the episodes, you need to put the disc in again and copy it once more.";
+/// The library's files that this copy replaced are kept for some days, and are not deleted with it.
+pub const DELETE_KEEPS: &str = "{count} older files that lazymkv moved aside stay for now.";
+/// The same for one file.
+pub const DELETE_KEEPS_ONE: &str = "1 older file that lazymkv moved aside stays for now.";
+/// The engine refused what a button asked for; its reason stands below.
+pub const REFUSED: &str = "lazymkv could not do that.";
+/// The window with the questions about a disc, or about what to keep, did not open.
+pub const SHEET_NOT_OPENED: &str = "lazymkv could not open the questions.";
+
 /// The lines of the last check, and the titles of a problem that one of them found. The last one shows only then.
 pub const GROUP_MAKEMKV: &str = "MakeMKV";
 pub const GROUP_FOLDERS: &str = "Folders";

@@ -72,7 +72,7 @@ fn steps<'a>(view: &View<'a>, work: Work<'a>, others: &[Work<'a>]) -> Body {
 }
 
 /// Whether `job` is a show's: it names its episodes, or lazymkv could not find out which ones they are.
-fn is_show(job: &JobSummary) -> bool {
+pub(super) fn is_show(job: &JobSummary) -> bool {
     job.episodes.is_some() || job.review_reasons.contains(&ReviewReason::TvUnmapped)
 }
 

@@ -842,6 +842,46 @@ fn a_press_without_an_answer_shows_on_its_button() {
     assert_eq!(button(&starting.cards[0]).map(shown), Some(("Starting…", true)));
 }
 
+/// A question before a press names the disc as the page does, and knows a show from a movie (SP-E34).
+#[test]
+fn a_press_names_its_disc_as_the_page_does() {
+    let named = |story: &Story, press: Press| title_and_show(&press, &story.picture);
+    let of_job = |story: &Story| {
+        let presses = [Press::Answer, Press::TryAgain, Press::DeleteCopy, Press::CopyAgain, Press::Stop];
+        let mut found = presses.map(|press| named(story, press("lighthouse".into()))).to_vec();
+        found.dedup();
+        assert_eq!(found.len(), 1, "{found:?}");
+        found.remove(0)
+    };
+    let stopped = || failed(FailureClass::Unknown, State::Ripping);
+    let doubtful = |job: &mut JobSummary| job.review_reasons = vec![ReviewReason::IdentityAmbiguous];
+    assert_eq!(of_job(&in_state(stopped(), true, |_| {})), (LIGHTHOUSE.into(), false));
+    // A title that lazymkv is not sure of is not in a question either.
+    assert_eq!(of_job(&in_state(stopped(), true, doubtful)), (LABEL.into(), false));
+    assert_eq!(of_job(&in_state(stopped(), false, doubtful)), ("Your disc".into(), false));
+    let episodes = |job: &mut JobSummary| job.episodes = Some("season 1, episodes 1 to 3".into());
+    assert_eq!(of_job(&in_state(stopped(), true, episodes)), (LIGHTHOUSE.into(), true));
+    let unmapped = |job: &mut JobSummary| job.review_reasons = vec![ReviewReason::TvUnmapped];
+    assert_eq!(of_job(&in_state(stopped(), true, unmapped)), (LIGHTHOUSE.into(), true));
+
+    // A disc copied before: by a job that the app knows, and by one so old that the engine no longer lists it.
+    let show = filed("station", STATION, Some("Marmalade Station, season 1, episode 1"), at(18, 0));
+    let copied_before = |jobs: Vec<JobSummary>| {
+        let story = Story::begins(all_well(), jobs).drive(at(20, 6), E, Reading, None);
+        story.notice(at(20, 7), E, NotifyEvent::AlreadyRipped, Some(&show), "Said.").drive(at(20, 7), E, Disc, None)
+    };
+    let again = || Press::CopyAgain("station".into());
+    assert_eq!(named(&copied_before(vec![show.clone()]), again()), (STATION.into(), true));
+    assert_eq!(named(&copied_before(Vec::new()), again()), (STATION.into(), false));
+
+    // The job is gone between the look and the press: the question still has no hole.
+    assert_eq!(named(&quiet(), Press::Stop("gone".into())), ("Your disc".into(), false));
+    assert_eq!(title_and_show(&Press::Stop("gone".into()), &Picture::new()), ("Your disc".into(), false));
+    for press in [Press::AnswerKeep, Press::CheckAgain(None), Press::Link(LinkPress::Start)] {
+        assert_eq!(named(&quiet(), press), (String::new(), false));
+    }
+}
+
 #[test]
 fn a_disc_that_waits_without_a_job() {
     let waiting = |drive: &str, label: Option<&str>, reason: &str| DiscWaiting {

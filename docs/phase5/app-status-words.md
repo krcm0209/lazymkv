@@ -245,6 +245,30 @@ Any other problem that the check found has the name of its line as the title, or
 | Starting… | "Start lazymkv", "Repair" or "Start again" was pressed |
 | One moment… | any other button was pressed |
 
+### Questions after a press on a button
+
+lazymkv asks before it stops a copy and before it deletes one. You answer with Yes or No.
+
+| Text | When |
+|---|---|
+| Stop copying {title}? You can start it again later. | "Stop this copy" was pressed; for example Stop copying The Paper Lighthouse? You can start it again later. |
+| Delete the copy of {title}? | "Delete this copy" was pressed; for example Delete the copy of The Paper Lighthouse? The next lines follow in the same question. |
+| This frees {size}. | the size is known; for example This frees 48 GB. |
+| To have the movie, you need to put the disc in again and copy it once more. | always, for a movie |
+| To have the episodes, you need to put the disc in again and copy it once more. | always, for a show |
+| {count} older files that lazymkv moved aside stay for now. | you had lazymkv replace files in your library, and it still keeps the old ones; for example 2 older files that lazymkv moved aside stay for now. |
+| 1 older file that lazymkv moved aside stays for now. | the same, for one file |
+
+A whole question reads: Delete the copy of The Paper Lighthouse? This frees 48 GB. To have the movie, you need to put
+the disc in again and copy it once more.
+
+When a button could not do its work:
+
+| Text | When |
+|---|---|
+| lazymkv could not do that. | something has changed since you looked, or something went wrong; the reason stands below it |
+| lazymkv could not open the questions. | "Answer" was pressed, and the window with the questions did not open |
+
 ### For a screen reader only
 
 | Text | Example |
