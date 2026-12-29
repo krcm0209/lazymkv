@@ -50,7 +50,9 @@ use lazymkv_core::review_cuts;
 use lazymkv_core::review_doc::{self, DocInputs, ReviewDoc, ReviewLabel, ReviewWith, RipCheck};
 use lazymkv_core::review_tv;
 use lazymkv_core::robot::parse;
-use lazymkv_core::settings::{configured_root, ChangeRefused, Messages, Settings, SettingsProblem};
+use lazymkv_core::settings::{
+    configured_root, own_folder_problems, ChangeRefused, Messages, Settings, SettingsProblem,
+};
 use lazymkv_core::snapshot::DiscMeta;
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_core::unread::start_count_again;
@@ -474,7 +476,8 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         }
         None => (None, None),
     };
-    let store = Store::new(config.data.clone(), Arc::new(move || clock.now_unix()), console);
+    let store = Store::new(config.data.clone(), Arc::new(move || clock.now_unix()), console)
+        .with_own(&config.own_folders);
     #[cfg(any(test, feature = "testkit"))]
     let store = match hooks.persist_faults {
         Some(faults) => store.with_faults(faults),
@@ -4395,14 +4398,17 @@ impl Owner {
     /// job began without (spec 4.5): its own `settings.json` first, so that a decision after a restart has it, then the
     /// settings in hand, and a line in its job.log. A job that has its folder, or for whose kind none is set, is left
     /// as it is. Err, with nothing changed, is the problem the folder makes for a folder of the job's own (its staging
-    /// folder inside a library folder; `Settings::validate`), or the write's.
+    /// folder inside a library folder; `Settings::validate`) or for one of lazymkv's own (SP-R7;
+    /// `own_folder_problems`), or the write's.
     fn take_missing_folder(&mut self, job_id: &str, identity: Option<TmdbIdentity>) -> Result<(), String> {
         let taken = self.with_missing_folder(job_id, identity);
         let (Some(settings), Some(job)) = (taken, self.jobs.get_mut(job_id)) else {
             return Ok(());
         };
-        let before = job.settings.validate();
-        if let Some(made) = settings.validate().into_iter().find(|problem| !before.contains(problem)) {
+        let own = self.store.own();
+        let problems = |settings: &Settings| [settings.validate(), own_folder_problems(settings, own)].concat();
+        let before = problems(&job.settings);
+        if let Some(made) = problems(&settings).into_iter().find(|problem| !before.contains(problem)) {
             return Err(made.problem);
         }
         self.store.write_job_settings(job_id, &settings)?;
@@ -5007,10 +5013,10 @@ impl Owner {
         self.jobs.values().map(|job| job.record.clone()).collect()
     }
 
-    /// What a snapshot holds beside its jobs (design part 9.2, S77): the settings in force, `Settings::validate`'s
-    /// problems and the unset `staging_root`'s, the secrets' states, the last self-test, the open questions on what to
-    /// keep and the discs that wait, the engine's version and start, and the drives. Def: T26, as the snapshot's; the
-    /// desktop app's engine part, task 2.
+    /// What a snapshot holds beside its jobs (design part 9.2, S77): the settings in force, their problems
+    /// (`Store::settings`) and the unset `staging_root`'s, the secrets' states, the last self-test, the open questions
+    /// on what to keep and the discs that wait, the engine's version and start, and the drives. Def: T26, as the
+    /// snapshot's; the desktop app's engine part, task 2.
     fn overview(&self) -> Overview {
         let (settings, mut problems) = self.store.settings();
         if settings.staging_root.is_none() {
@@ -5313,7 +5319,8 @@ impl Owner {
 
     /// `settings_set` (design part 9.4, ENG-19): the settings in force with `changes` (`Settings::changed`). An
     /// unreadable result is refused with its error, one with problems or a key that has left section 14 with
-    /// `settings_set refused: <n> problems` and the problems; then nothing changes. Otherwise settings.json is written,
+    /// `settings_set refused: <n> problems` and the problems; then nothing changes. With none of these, a folder in one
+    /// of lazymkv's own or around one is refused in the same way (SP-R6). Otherwise settings.json is written,
     /// the slot takes the new `file_phase_concurrency`, the reply carries the new settings, and every disc already in a
     /// drive is an arrival, but one whose drive record says it was handled (L1, L1a). A disc that waited for something
     /// that is settled now is listed no more, so the clients hear of that and of the changed settings in one `overview`
@@ -5330,7 +5337,11 @@ impl Owner {
                 return self.parts.clients.send(client, line);
             }
         };
-        let line = match current.changed(changes) {
+        let changed = current.changed(changes).and_then(|settings| {
+            let problems = own_folder_problems(&settings, self.store.own());
+            if problems.is_empty() { Ok(settings) } else { Err(ChangeRefused::Problems(problems)) }
+        });
+        let line = match changed {
             Err(ChangeRefused::Unreadable(error)) => reply_error(id, &error, &[]),
             Err(ChangeRefused::Problems(problems)) => reply_error(id, &settings_refused(problems.len()), &problems),
             Ok(settings) => match self.store.write_settings(&settings) {
@@ -6403,13 +6414,6 @@ impl Owner {
         self.start_check();
     }
 
-    /// lazymkv's own folders, in which no folder of the settings may lie: the data folder and the one with the engine's
-    /// program. Def: the desktop app's engine part, task 12. Use: the same.
-    fn own_folders(&self) -> Vec<PathBuf> {
-        let program = std::env::current_exe().ok().and_then(|program| program.parent().map(Path::to_path_buf));
-        std::iter::once(self.parts.env.data.clone()).chain(program).collect()
-    }
-
     /// Whether a `makemkvcon` runs for a job: a RunScan or RipTitle worker, whose listing is part of it (design part
     /// 3.7, S80).
     fn makemkv_busy(&self) -> bool {
@@ -6490,13 +6494,13 @@ impl Owner {
             }
             // `caught`, not the catch below: a panic's text can hold the value.
             CheckWork::Value { name, value } => {
-                let (settings, own) = (self.store.settings().0, self.own_folders());
+                let (settings, own) = (self.store.settings().0, self.store.own().to_vec());
                 Box::new(move || {
                     CheckOutcome::Tried(caught(&name, || env.check_value(&settings, &own, &name, &value)))
                 })
             }
             CheckWork::Folder(path) => {
-                let own = self.own_folders();
+                let own = self.store.own().to_vec();
                 Box::new(move || CheckOutcome::Tried(caught(MADE_FOLDER, || env.make_folder(&own, &path))))
             }
             CheckWork::Folders { second } => {

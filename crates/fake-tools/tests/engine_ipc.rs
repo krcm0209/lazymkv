@@ -257,6 +257,31 @@ fn settings_set_with_a_problem_changes_nothing_and_lists_problems() {
     assert_eq!(fs::read(h.data().join("settings.json")).unwrap(), before);
 }
 
+/// No folder of the settings may lie in lazymkv's own folders, or hold one.
+#[test]
+fn settings_set_refuses_a_folder_in_lazymkvs_own_and_one_around_it() {
+    let h = Harness::new_scripted(vec![], json!({"movies_root": null, "tuning_root": null}));
+    let root = h.data().parent().unwrap().to_path_buf();
+    let before = fs::read(h.data().join("settings.json")).unwrap();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    for (key, value) in [
+        ("tv_root", h.data().join("films")),
+        ("tuning_root", h.data().to_path_buf()),
+        ("staging_root", root.join("program")),
+        ("staging_root", root),
+    ] {
+        match c.request("settings_set", json!({key: value.display().to_string()})) {
+            Reply::Error { message, problems, .. } => {
+                assert_eq!((message.as_str(), problems.len()), ("settings_set refused: 1 problems", 1));
+                assert_eq!(problems[0].key, key);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(fs::read(h.data().join("settings.json")).unwrap(), before);
+}
+
 /// Design part 9.4 ("names only the keys it changes"; ruling at the final review): a settings_set naming one tool path
 /// keeps the other four, as `ToolPaths` lets a file name only the programs it overrides.
 #[test]

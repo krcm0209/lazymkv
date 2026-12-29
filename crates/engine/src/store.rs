@@ -19,7 +19,7 @@ use lazymkv_core::record::{
     SESSION_FORMAT,
 };
 use lazymkv_core::remembered::Remembered;
-use lazymkv_core::settings::{configured_root, same_path, Settings, SettingsProblem};
+use lazymkv_core::settings::{configured_root, own_folder_problems, same_path, Settings, SettingsProblem};
 use lazymkv_platform::write_atomic;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -156,6 +156,9 @@ pub(crate) struct StoredSessions {
 pub(crate) struct Store {
     /// The data folder.
     data: PathBuf,
+    /// lazymkv's own folders, in which no folder of the settings may lie and which none may hold; none without
+    /// `with_own`.
+    own: Vec<String>,
     /// The Unix seconds of engine.log lines.
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
     /// The ConsoleMirror `start_until` puts over `EngineConfig.console` (standard error in a console run, the harness's
@@ -179,12 +182,25 @@ impl Store {
     ) -> Store {
         Store {
             data,
+            own: Vec::new(),
             now,
             console: Mutex::new(console),
             writing: Mutex::new(()),
             #[cfg(any(test, feature = "testkit"))]
             faults: None,
         }
+    }
+
+    /// The store with lazymkv's `own` folders, to which `settings_file` holds the settings' folders (SP-R1). Def: the
+    /// installer's small protections. Use: owner.rs (`start_until`).
+    pub(crate) fn with_own(mut self, own: &[PathBuf]) -> Store {
+        self.own = own.iter().map(|folder| folder.display().to_string()).collect();
+        self
+    }
+
+    /// lazymkv's own folders, as `with_own` had them. Def: the installer's small protections. Use: owner.rs.
+    pub(crate) fn own(&self) -> &[String] {
+        &self.own
     }
 
     /// The store with `faults`, which `persist` asks before each write (review round 1, V1). Def: PR #6 review (V1).
@@ -544,7 +560,7 @@ impl Store {
     }
 
     /// `<data>/settings.json` through `Settings::from_json` (design parts 3.5, 7.4). Absent gives
-    /// `Settings::default()` with its `validate()`. An unreadable file gives `Settings::default()` and one problem
+    /// `Settings::default()` with its problems. An unreadable file gives `Settings::default()` and one problem
     /// { key: "settings.json", problem: "<path>: <error>" } (Task 21's ruling), which is `settings_file`'s Err. In
     /// every case they are an installation's, through `Settings::for_installation` (KP3-R1): with the group `keep`,
     /// whose questions are all open where the file has none. Def: T21. Use: T22, T23, T25, T26.
@@ -552,16 +568,17 @@ impl Store {
         self.settings_file().unwrap_or_else(|problem| (Settings::default().for_installation(), vec![problem]))
     }
 
-    /// `<data>/settings.json` as the file says (review round 1, V13): Ok with the file's settings and `validate()`'s
-    /// problems, or with `Settings::default()` and its problems when the file is absent; Err with the one problem
-    /// { key: "settings.json", problem: "<path>: <error>" } when it cannot be read: not JSON, an unknown or ill-typed
-    /// key, not UTF-8, a byte-order mark, or a read error other than NotFound. `settings_set` never merges into the
-    /// stand-in defaults of an unreadable file (design part 7.4: reported, never overwritten). What it gives has been
-    /// through `Settings::for_installation` (KP3-R1). Def: PR #6 review (V13). Use: owner.rs (`settings_set`, `route`).
+    /// `<data>/settings.json` as the file says (review round 1, V13): Ok with the file's settings and their problems,
+    /// `validate()`'s and then those of a folder in one of lazymkv's own or around one (`own_folder_problems`), or with
+    /// `Settings::default()` and its problems when the file is absent; Err with the one problem { key: "settings.json",
+    /// problem: "<path>: <error>" } when it cannot be read: not JSON, an unknown or ill-typed key, not UTF-8, a
+    /// byte-order mark, or a read error other than NotFound. `settings_set` never merges into the stand-in defaults of
+    /// an unreadable file (design part 7.4: reported, never overwritten). What it gives has been through
+    /// `Settings::for_installation` (KP3-R1). Def: PR #6 review (V13). Use: owner.rs (`settings_set`, `route`).
     pub(crate) fn settings_file(&self) -> Result<(Settings, Vec<SettingsProblem>), SettingsProblem> {
         let path = self.data.join(SETTINGS_FILE);
         let unreadable = |error: String| SettingsProblem { key: SETTINGS_FILE.to_string(), problem: at(&path, error) };
-        let (settings, problems) = match fs::read_to_string(&path) {
+        let (settings, mut problems) = match fs::read_to_string(&path) {
             Ok(text) => Settings::from_json(&text).map_err(unreadable)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let settings = Settings::default();
@@ -570,6 +587,7 @@ impl Store {
             }
             Err(error) => return Err(unreadable(error.to_string())),
         };
+        problems.extend(own_folder_problems(&settings, &self.own));
         Ok((settings.for_installation(), problems))
     }
 

@@ -269,6 +269,17 @@ fn tried_word(c: &mut Client, name: &str, value: &str) -> String {
     answer["code"].as_str().unwrap_or_else(|| panic!("no word in {answer}")).to_string()
 }
 
+/// A link at `at` to the folder `target`: on Windows a junction, which needs no right.
+fn link(target: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, at).unwrap();
+    #[cfg(windows)]
+    {
+        let made = Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(at).arg(target).output().unwrap();
+        assert!(made.status.success(), "mklink /J failed");
+    }
+}
+
 fn is_empty(dir: &Path) -> bool {
     fs::read_dir(dir).unwrap().next().is_none()
 }
@@ -312,6 +323,7 @@ fn each_folder_that_will_not_do_has_its_word() {
     fs::create_dir(data.join("inside")).unwrap();
     let in_library = h.library().join("work");
     fs::create_dir(&in_library).unwrap();
+    let root = h.data().parent().unwrap().to_path_buf();
     for (name, value, code) in [
         ("movies_root", "".to_string(), "not_set"),
         ("movies_root", " ".to_string(), "not_set"),
@@ -324,6 +336,9 @@ fn each_folder_that_will_not_do_has_its_word() {
         ("tuning_root", text(missing.clone()), "missing"),
         ("movies_root", text(data.clone()), "inside_lazymkv"),
         ("staging_root", text(data.join("inside")), "inside_lazymkv"),
+        ("movies_root", text(root.clone()), "holds_lazymkv"),
+        ("tv_root", text(root.join("program").join("films")), "inside_lazymkv"),
+        ("staging_root", text(h.library().join("..").join("..").join("data")), "inside_lazymkv"),
         ("staging_root", text(in_library.clone()), "overlaps"),
     ] {
         let answer = tried(&mut c, name, &value);
@@ -351,6 +366,24 @@ fn each_folder_that_will_not_do_has_its_word() {
         let answer = tried(&mut c, "movies_root", &root);
         assert_eq!((&answer["code"], &answer["host"]), (&json!(code), &json!("homeserver")), "{answer}");
     }
+}
+
+#[test]
+fn a_folder_is_also_judged_by_its_real_place() {
+    let h = Harness::new_scripted(vec![], settings());
+    let (mut c, _) = opened(&h);
+    let root = h.data().parent().unwrap().to_path_buf();
+    for (target, word) in [
+        (h.data().to_path_buf(), "inside_lazymkv"),
+        (root, "holds_lazymkv"),
+        (h.library().to_path_buf(), "ok"),
+    ] {
+        let at = beside(&h, &format!("link-to-{word}"));
+        link(&target, &at);
+        assert_eq!(tried_word(&mut c, "tv_root", &at.display().to_string()), word);
+    }
+    let answer = tried(&mut c, "tv_root", &beside(&h, "link-to-inside_lazymkv").display().to_string());
+    assert_eq!(answer["ok"], json!(false));
 }
 
 #[test]

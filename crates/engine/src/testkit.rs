@@ -767,6 +767,7 @@ impl Harness {
         };
         let config = EngineConfig {
             data: self.data.clone(),
+            own_folders: vec![self.data.clone(), self.root.join(PROGRAM_FOLDER)],
             resources: None,
             limits_override: Some(*lock(&self.limits)),
             path_var: Some(OsString::new()),
@@ -1988,8 +1989,12 @@ impl Drop for Harness {
     }
 }
 
-/// The harness's scratch folders, `<temp>/engine-harness-<pid>-<n>/{data, staging, library/Movies, tuning, volumes}`,
-/// made empty (PF-2 names the root), and the path of the Shows folder `library/shows`, made only by `with_shows`.
+/// The folder under the harness's root that stands for the one of lazymkv's program (`EngineConfig.own_folders`).
+const PROGRAM_FOLDER: &str = "program";
+
+/// The harness's scratch folders, `<temp>/engine-harness-<pid>-<n>/{data, program, staging, library/Movies, tuning,
+/// volumes}`, made empty (PF-2 names the root), and the path of the Shows folder `library/shows`, made only by
+/// `with_shows`.
 struct Folders {
     root: PathBuf,
     data: PathBuf,
@@ -2015,7 +2020,8 @@ impl Folders {
             volumes: root.join("volumes"),
             root,
         };
-        for dir in [&folders.data, &folders.staging, &folders.library, &folders.tuning, &folders.volumes] {
+        let program = folders.root.join(PROGRAM_FOLDER);
+        for dir in [&folders.data, &program, &folders.staging, &folders.library, &folders.tuning, &folders.volumes] {
             fs::create_dir_all(dir).expect("the harness makes its scratch folders");
         }
         folders

@@ -38,6 +38,7 @@ use lazymkv_platform::{
     TaskSet, APP_PROGRAM, MUTEX_NAME, PIPE_NAME, QUIET_APP, SHARE_CALL_LIMIT,
 };
 
+use crate::own_folders::own_folders;
 use crate::{
     start, start_args, AppTimes, EngineConfig, EngineHandle, NotifySink, Services, ShutdownHandle, StartArgs, StdTimers,
     WebhookSink, CLEANUP_MINUTES, LAUNCHER_NAME, USAGE,
@@ -246,7 +247,8 @@ fn start_engine(data: PathBuf, no_window: bool, options: NativeOptions) -> Resul
     // within 30 s, or counts as unreachable (T35-R16).
     let shares = Arc::new(Bounded::new(share_connector(Arc::clone(&secrets)), SHARE_CALL_LIMIT));
     let host: Arc<dyn Host> = Arc::new(WinHost::new());
-    let paths = std::env::current_exe().ok().map(|exe| binary_paths(&exe));
+    let exe = std::env::current_exe().ok();
+    let paths = exe.as_deref().map(binary_paths);
     let beside = |path: fn(&BinaryPaths) -> &PathBuf| paths.as_ref().map(|paths| path(paths).clone());
     let (app, no_app) = match desktop_app(no_window, app, beside(|paths| &paths.app), Arc::clone(&host)) {
         Ok(app) => (app, None),
@@ -269,7 +271,10 @@ fn start_engine(data: PathBuf, no_window: bool, options: NativeOptions) -> Resul
         Some(console) => console,
         None => Box::new(io::stderr()),
     };
+    // The desktop app keeps its own files beside the default data folder, whatever `--data` says.
+    let app_folder = program_data().map(|data| data.with_file_name("lazymkv-app"));
     let config = EngineConfig {
+        own_folders: own_folders(exe.as_deref(), &data, app_folder),
         data,
         resources: beside(|paths| &paths.resources),
         limits_override: None,
