@@ -13,7 +13,8 @@ use crate::plan::movie::{is_a_stretch_of, parse_label, shorter, Shorter};
 use crate::plan::tv::without_play_all;
 
 /// From this length on `shorter` judges a title, 45 minutes: its quarter was measured on such titles only (KP6-R1). A
-/// shorter title is a repeat only when a filed title plays all its parts. Def: what-to-keep plan 6, T2.
+/// shorter title is a repeat only when a filed title, or another version of the film, plays all its parts. Def:
+/// what-to-keep plan 6, T2.
 pub const REPEAT_LONG_S: u32 = 2700;
 /// A DVD's title within this share of the length of all numbered episodes together plays them all (KP6-R1), as a whole
 /// percentage so that the test is exact in integers.
@@ -87,11 +88,18 @@ pub struct Selected {
 
 /// The extras of `disc`: the titles of at least `minlength_s` that are not `settled`, are no version or variant of the
 /// film (KP6-R3) and do not only repeat what is filed or another extra (KP6-R1). Titles with one segment map are one
-/// extra. A title that `record` describes is never held against the film or another extra. A play-all is no extra, its
-/// parts are; but one that `record` describes stays when none of its parts is described, settled or a version of the
-/// film. Its parts then lie in a longer extra: a named documentary in eight parts is one file with a name and not
-/// eight without, while a "Play All" of filed episodes goes (KP6-E4). The what-to-keep design, part 9.5. Def:
-/// what-to-keep plan 6, T2.
+/// extra. The what-to-keep design, part 9.5. Def: what-to-keep plan 6, T2.
+///
+/// On a Blu-ray two more kinds of title only repeat: a piece of a version of the film that is not filed (KP6-E5), and
+/// one that plays all of a filed title and more, such as an episode with a logo before it (KP6-E6). The first is not
+/// asked on a show's disc, one with `numbered` episodes: what looks like a version there is a play-all with a logo, and
+/// a gag reel in it is an extra.
+///
+/// A title that `record` describes is never held against another one, but for a play-all on a Blu-ray. A play-all is no
+/// extra, its parts are; one that `record` describes stays when none of its parts is described, settled or a version
+/// of the film. Its parts then lie in a longer extra: a named documentary in eight parts is one file with a name and
+/// not eight without, while a "Play All" of filed episodes goes (KP6-E4). On a DVD no play-all can be told by its
+/// parts, and a described title is believed, also when it is as long as all episodes together (KP6-E7).
 pub fn select(disc: &Disc, record: Option<&DiscDbRecord>, settled: &Settled<'_>, minlength_s: u32) -> Selected {
     let items = record.map(|record| items_by_title(record, disc)).unwrap_or_default();
     let Sifted { extras, evidence, loops } = sift(disc, &items, settled, minlength_s);
@@ -160,14 +168,16 @@ fn sift(disc: &Disc, items: &BTreeMap<u32, &DiscDbItem>, settled: &Settled<'_>, 
     }
     let all = groups(disc, &taken);
 
-    // A group that needs no sentence: it is settled, or it is a version or a variant of the film.
-    let is_known = |group: &Group| {
+    // A version or a variant of the film by its name.
+    let is_version = |group: &Group| {
         group.titles.iter().any(|title| {
-            settled.titles.contains(title)
-                || settled.passed.contains(title)
-                || items.get(title).is_some_and(|item| item.item_type == ItemType::MainMovie)
-                || has_film_label(disc, *title)
+            items.get(title).is_some_and(|item| item.item_type == ItemType::MainMovie) || has_film_label(disc, *title)
         })
+    };
+    // A group that needs no sentence.
+    let is_known = |group: &Group| {
+        group.titles.iter().any(|title| settled.titles.contains(title) || settled.passed.contains(title))
+            || is_version(group)
     };
     let is_described = |group: &Group| group.titles.iter().any(|title| items.contains_key(title));
     let (_, in_a_row) = without_play_all(&all, disc.is_dvd);
@@ -180,26 +190,52 @@ fn sift(disc: &Disc, items: &BTreeMap<u32, &DiscDbItem>, settled: &Settled<'_>, 
     // The filed groups come from all groups: a film that plays two other titles in a row counts as a play-all.
     let filed: Vec<&Group> =
         all.iter().filter(|group| group.titles.iter().any(|title| settled.titles.contains(title))).collect();
+    // The versions beside them: by name, or by their parts, also where the answers leave them out (`Settled.passed`). A
+    // play-all of the film and an extra is none.
+    let versions: Vec<&Group> = all
+        .iter()
+        .filter(|group| {
+            is_version(group)
+                || (group.seconds >= REPEAT_LONG_S
+                    && !is_described(group)
+                    && !in_a_row.contains(&group.titles[0])
+                    && filed.iter().any(|whole| repeats(group, whole)))
+        })
+        .collect();
     let seconds_of = |title: &u32| disc.titles.get(title).and_then(|title| title.seconds);
     let filed_seconds: Vec<u32> = settled.titles.iter().filter_map(seconds_of).collect();
     let all_episodes: Option<u32> = match settled.numbered {
         [] | [_] => None,
         numbered => numbered.iter().map(seconds_of).sum(),
     };
-    let (mut parts, mut as_long, mut all_in_a_row) = (Vec::new(), Vec::new(), Vec::new());
+    let is_a_piece = |group: &Group| {
+        let of_a_show = !settled.numbered.is_empty();
+        !of_a_show && group.seconds < REPEAT_LONG_S && versions.iter().any(|whole| lies_in(group, whole))
+    };
+    let (mut parts, mut pieces, mut and_more) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut as_long, mut all_episodes_long) = (Vec::new(), Vec::new());
     let mut rest = Vec::new();
     for group in left {
-        if is_described(&group) {
-            rest.push(group);
-        } else if !disc.is_dvd && filed.iter().any(|whole| repeats(&group, whole)) {
-            parts.push(group);
-        } else if disc.is_dvd && filed_seconds.iter().any(|&filed| filed.abs_diff(group.seconds) <= DURATION_MATCH_S) {
-            as_long.push(group);
-        } else if disc.is_dvd && all_episodes.is_some_and(|sum| plays_all(group.seconds, sum)) {
-            all_in_a_row.push(group);
+        let reason = if is_described(&group) {
+            &mut rest
+        } else if disc.is_dvd {
+            if filed_seconds.iter().any(|&filed| filed.abs_diff(group.seconds) <= DURATION_MATCH_S) {
+                &mut as_long
+            } else if all_episodes.is_some_and(|sum| plays_all(group.seconds, sum)) {
+                &mut all_episodes_long
+            } else {
+                &mut rest
+            }
+        } else if filed.iter().any(|whole| repeats(&group, whole)) {
+            &mut parts
+        } else if is_a_piece(&group) {
+            &mut pieces
+        } else if filed.iter().any(|title| lies_in(title, &group)) {
+            &mut and_more
         } else {
-            rest.push(group);
-        }
+            &mut rest
+        };
+        reason.push(group);
     }
 
     // A part of a part lies in the longest one too, so each is held against all that are left at this point.
@@ -211,8 +247,14 @@ fn sift(disc: &Disc, items: &BTreeMap<u32, &DiscDbItem>, settled: &Settled<'_>, 
 
     let evidence = [
         no_extras(&parts, "it is a part of what is filed", "they are parts of what is filed"),
+        no_extras(
+            &pieces,
+            "it is a part of another version of the movie",
+            "they are parts of another version of the movie",
+        ),
+        no_extras(&and_more, "it plays all of what is filed and more", "they play all of what is filed and more"),
         no_extras(&as_long, "it is as long as what is filed", "they are as long as what is filed"),
-        no_extras(&all_in_a_row, "it plays all episodes", "they play all episodes"),
+        no_extras(&all_episodes_long, "it plays all episodes", "they play all episodes"),
         no_extras(&inside, "it is in an extra", "they are in an extra"),
         no_extras(&play_alls, "it is a play-all", "they are play-alls"),
     ];
@@ -286,8 +328,9 @@ mod tests {
     const FILM_S: u32 = 6000;
 
     /// A made-up title.
+    #[derive(Clone)]
     struct Made {
-        seconds: u32,
+        seconds: Option<u32>,
         segments: String,
         chapters: &'static str,
         comment: Option<&'static str>,
@@ -296,7 +339,7 @@ mod tests {
 
     /// A title of this length with this segment map, four chapters, sound and no label.
     fn title(seconds: u32, segments: &str) -> Made {
-        Made { seconds, segments: segments.to_string(), chapters: "4", comment: None, sound: true }
+        Made { seconds: Some(seconds), segments: segments.to_string(), chapters: "4", comment: None, sound: true }
     }
 
     fn clock(seconds: u32) -> String {
@@ -309,17 +352,17 @@ mod tests {
         let dvd = kind == DVD;
         let sources: Vec<String> =
             (0..rows.len()).map(|n| if dvd { format!("{:02}", n + 1) } else { format!("{n:05}.mpls") }).collect();
-        let lengths: Vec<String> = rows.iter().map(|row| clock(row.seconds)).collect();
+        let lengths: Vec<Option<String>> = rows.iter().map(|row| row.seconds.map(clock)).collect();
         let attrs: Vec<Vec<(u32, &str)>> = rows
             .iter()
             .zip(sources.iter().zip(&lengths))
             .map(|(row, (source, length))| {
                 let mut list = vec![
                     (8, row.chapters),
-                    (9, length.as_str()),
                     (if dvd { 24 } else { 16 }, source.as_str()),
                     (26, row.segments.as_str()),
                 ];
+                list.extend(length.as_deref().map(|length| (9, length)));
                 list.extend(row.comment.map(|comment| (49, comment)));
                 list
             })
@@ -421,6 +464,87 @@ mod tests {
         let found = beside_the_film(&made(BLURAY, &rows), None);
         assert_eq!(found.extras, vec![other(1)]);
         assert_eq!(found.evidence, vec!["title 2 is no extra: it is a part of what is filed"]);
+    }
+
+    #[test]
+    fn a_piece_of_a_version_that_is_not_filed_is_no_extra() {
+        let rows = [title(FILM_S, "1,2,3,4,5"), title(5400, "1,2,3,8"), title(600, "8"), title(600, "9")];
+        let disc = made(BLURAY, &rows);
+        let version = "title 1 is no extra: it is a part of what is filed";
+        let piece = "title 2 is no extra: it is a part of another version of the movie";
+        let found = beside_the_film(&disc, None);
+        assert_eq!((numbers(&found), found.evidence), (vec![3], vec![version.to_string(), piece.to_string()]));
+        // The answers leave the version out, so it is passed over.
+        let settled = Settled { titles: &[0], numbered: &[], passed: &BTreeSet::from([1]) };
+        let found = select(&disc, None, &settled, MINLENGTH_S);
+        assert_eq!((numbers(&found), found.evidence), (vec![3], vec![piece.to_string()]));
+        // A piece that TheDiscDB describes is an extra.
+        let record = record(&disc, &[(2, "DeletedScene", "The Long Walk")]);
+        assert_eq!(numbers(&beside_the_film(&disc, Some(&record))), vec![2, 3]);
+    }
+
+    #[test]
+    fn a_piece_of_a_named_version_is_no_extra() {
+        // Title 1 is a main movie and title 3 has a label; no one title plays both parts of title 5.
+        let rows = [
+            title(FILM_S, "1,2,3"),
+            title(FILM_S + 600, "1,2,3,9"),
+            title(600, "9"),
+            Made { comment: Some("FPL_MainFeature_EXT"), ..title(FILM_S, "1,7,3") },
+            title(600, "7"),
+            title(600, "7,10"),
+        ];
+        let disc = made(BLURAY, &rows);
+        let record = record(&disc, &[(0, "MainMovie", "The Film"), (1, "MainMovie", "The Film (Extended)")]);
+        let found = beside_the_film(&disc, Some(&record));
+        assert_eq!(found.extras, vec![other(5)]);
+        let sentence = "titles 2 and 4 are no extras: they are parts of another version of the movie";
+        assert_eq!(found.evidence, vec![sentence]);
+    }
+
+    #[test]
+    fn the_film_and_an_extra_in_a_row_are_no_version_of_it() {
+        let disc = made(BLURAY, &[title(FILM_S, "1"), title(600, "8"), title(FILM_S + 600, "1,8")]);
+        assert_eq!(beside_the_film(&disc, None).extras, vec![other(1)]);
+        let settled = Settled { titles: &[0], numbered: &[], passed: &BTreeSet::from([2]) };
+        assert_eq!(select(&disc, None, &settled, MINLENGTH_S).extras, vec![other(1)]);
+    }
+
+    #[test]
+    fn a_show_s_disc_has_no_versions_whose_pieces_are_left_out() {
+        // Title 2 plays a logo, both episodes and the gag reel; one part in four is an episode's.
+        let rows = [title(1300, "1"), title(1310, "2"), title(2920, "90,1,2,5"), title(300, "5")];
+        let disc = made(BLURAY, &rows);
+        let settled = Settled { titles: &[0, 1], numbered: &[0, 1], passed: &BTreeSet::new() };
+        let found = select(&disc, None, &settled, MINLENGTH_S);
+        assert_eq!(found.extras, vec![other(3)]);
+        assert_eq!(found.evidence, vec!["title 2 is no extra: it is a part of what is filed"]);
+        assert_eq!(suggested(&disc, &[0, 1], &[2, 3]), BTreeSet::from([3]));
+    }
+
+    #[test]
+    fn what_plays_all_of_a_filed_title_and_more_is_no_extra() {
+        let mut rows = ["1", "2", "3", "4"].map(|part| title(1300, part)).to_vec();
+        rows.extend([title(5230, "90,1,2,3,4"), title(1330, "91,1"), title(300, "5")]);
+        let disc = made(BLURAY, &rows);
+        let episodes = [0, 1, 2, 3];
+        let settled = Settled { titles: &episodes, numbered: &episodes, passed: &BTreeSet::new() };
+        let found = select(&disc, None, &settled, MINLENGTH_S);
+        assert_eq!(found.extras, vec![other(6)]);
+        assert_eq!(found.evidence, vec!["titles 4 and 5 are no extras: they play all of what is filed and more"]);
+        assert_eq!(suggested(&disc, &episodes, &[4, 5, 6]), BTreeSet::from([6]));
+
+        let settled = Settled { titles: &[0], numbered: &[0], ..settled };
+        let disc = made(BLURAY, &[title(1300, "1"), title(1330, "90,1")]);
+        let found = select(&disc, None, &settled, MINLENGTH_S);
+        assert_eq!(found.extras, vec![]);
+        assert_eq!(found.evidence, vec!["title 1 is no extra: it plays all of what is filed and more"]);
+        assert_eq!(suggested(&disc, &[0], &[1]), BTreeSet::new());
+
+        // Nobody knows what else an episode with a cut-off map plays.
+        let disc = made(BLURAY, &[title(1300, "1,..."), title(1330, "90,1")]);
+        assert_eq!(select(&disc, None, &settled, MINLENGTH_S).extras, vec![other(1)]);
+        assert_eq!(suggested(&disc, &[0], &[1]), BTreeSet::from([1]));
     }
 
     #[test]
@@ -548,6 +672,40 @@ mod tests {
     }
 
     #[test]
+    fn a_described_title_with_a_cut_off_map_is_no_part_of_a_play_all() {
+        // Nobody knows what else title 4 plays, so the described play-all stays.
+        let mut rows = vec![title(FILM_S, "1"), title(300, "11"), title(400, "12"), title(700, "11,12")];
+        rows.push(title(350, "11,..."));
+        let disc = made(BLURAY, &rows);
+        let record = record(&disc, &[(3, "Featurette", "The Documentary"), (4, "Featurette", "Part One")]);
+        assert_eq!(numbers(&beside_the_film(&disc, Some(&record))), vec![3, 4]);
+    }
+
+    #[test]
+    fn a_described_play_all_of_a_labelled_variant_is_no_extra() {
+        // Only its label says that title 1 is a variant of the film.
+        let mut rows = [title(FILM_S, "1"), title(300, "11"), title(400, "12"), title(700, "11,12")];
+        rows[1].comment = Some("FPL_MainFeature_Narrative");
+        let disc = made(BLURAY, &rows);
+        let record = record(&disc, &[(3, "Extra", "Play All")]);
+        let found = beside_the_film(&disc, Some(&record));
+        assert_eq!(found.extras, vec![other(2)]);
+        assert_eq!(found.evidence, vec!["title 3 is no extra: it is a play-all"]);
+    }
+
+    #[test]
+    fn a_title_without_a_length_is_neither_an_extra_nor_a_loop() {
+        let rows = [
+            title(FILM_S, "1"),
+            Made { seconds: None, ..title(0, "2") },
+            Made { seconds: None, sound: false, ..title(0, "3") },
+        ];
+        let settled = Settled { titles: &[0], numbered: &[], passed: &BTreeSet::new() };
+        let nothing = Selected { extras: vec![], evidence: vec![], loops: vec![] };
+        assert_eq!(select(&made(BLURAY, &rows), None, &settled, 0), nothing);
+    }
+
+    #[test]
     fn the_same_title_twice_is_one_extra() {
         let disc = made(BLURAY, &[title(FILM_S, "1"), title(300, "2"), title(300, "2"), title(300, "3")]);
         assert_eq!(beside_the_film(&disc, None).extras, vec![other(1), other(3)]);
@@ -588,6 +746,13 @@ mod tests {
         // One episode alone is no sum.
         let found = select(&disc, None, &Settled { titles: &[0], numbered: &[0], ..settled }, MINLENGTH_S);
         assert_eq!(numbers(&found), vec![3, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn an_episode_without_a_length_leaves_no_sum_of_all() {
+        let rows = [title(1000, "1"), Made { seconds: None, ..title(0, "1") }, title(1000, "1"), title(2000, "1")];
+        let settled = Settled { titles: &[0, 1, 2], numbered: &[0, 1, 2], passed: &BTreeSet::new() };
+        assert_eq!(select(&made(DVD, &rows), None, &settled, MINLENGTH_S).extras, vec![other(3)]);
     }
 
     #[test]
