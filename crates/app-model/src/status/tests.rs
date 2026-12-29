@@ -13,11 +13,10 @@ use lazymkv_platform::TaskState;
 use super::*;
 use crate::asks::{Asks, Do};
 use crate::focus::{places, Place};
-use crate::incoming::Times;
 use crate::pipe::Ids;
 use crate::samples::{
     all_well, at, check, failed, filed, job, lighthouse, samples, SampleClock, Story, E, HARBOUR, KETTLES, LABEL,
-    LIGHTHOUSE, NOW, STATION,
+    LIGHTHOUSE, NOW, STATION, Times,
 };
 
 const F: &str = "F:";
@@ -460,7 +459,7 @@ fn the_share_is_whole_and_never_ahead_of_the_copy() {
 
 #[test]
 fn without_times_it_says_so() {
-    let over = Times { disc_out: Some(NOW), in_library: Some(NOW - 60) };
+    let over = Times { disc_out: Some(NOW - 360), in_library: Some(NOW - 300) };
     for times in [Times::default(), over] {
         let page = copied_to(0.62, times).page();
         assert_eq!([row(&page, "Disc out"), row(&page, "In your library")], [Some("no estimate yet"); 2]);
@@ -469,6 +468,29 @@ fn without_times_it_says_so() {
     }
     let started = in_state(State::Ripping, true, |_| {}).page();
     assert_eq!(started.note.as_deref(), Some("The copy has just started."));
+}
+
+/// SP-E58: the engine tells of a new time only when it moved by five minutes or more, so the app hears nothing of a
+/// copy that ends a little late.
+#[test]
+fn a_time_that_is_a_little_late_is_still_shown() {
+    let copying = copied_to(0.98, EXPECTED);
+    let shown = |minute: u64| {
+        let page = copying.page_at(at(20, minute));
+        (row(&page, "Disc out").unwrap_or_default().to_string(), page.note.unwrap_or_default())
+    };
+    let soon = "98% copied. You can take the disc out in a few minutes.";
+    assert_eq!(shown(42), ("8:40 PM".into(), soon.into()));
+    let none = "98% copied. There is no estimate yet for the disc.";
+    assert_eq!(shown(46), ("no estimate yet".into(), none.into()));
+
+    // The movie in the library, beside the sign and in the last step.
+    let library = |minute: u64| {
+        let page = copying.page_at(at(21, minute));
+        [row(&page, "In your library").unwrap_or_default(), &steps(&page).0[3].right].map(str::to_string)
+    };
+    assert_eq!(library(7), ["9:05 PM", "About 9:05\u{A0}PM"]);
+    assert_eq!(library(11), ["no estimate yet", "Later"]);
 }
 
 /// SP-E9: a clock that cannot say a time leaves no hole on the page.

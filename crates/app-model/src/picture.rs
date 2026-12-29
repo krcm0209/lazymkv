@@ -13,7 +13,7 @@ use lazymkv_core::ipc::{DriveState, DriveSummary, JobSummary, JobUpdate, Notific
 use lazymkv_core::job::{waiting_return, NotifyEvent, State};
 use lazymkv_core::review::ReviewReason;
 
-use crate::incoming::{Incoming, Times};
+use crate::incoming::Incoming;
 
 /// What the app knows of the engine, its drives and its jobs.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -37,8 +37,6 @@ pub struct Picture {
 pub struct KnownJob {
     /// The job as the engine told it last.
     pub summary: JobSummary,
-    /// When its disc comes out and when it is in the library, as far as the engine has an estimate.
-    pub times: Times,
     /// How far the whole disc is, from 0.0 to 1.0; None before the first share of the running step (SP-R15).
     pub overall: Option<f64>,
     /// The action that sent the last progress, by its name on the pipe; None before the first one in this state.
@@ -111,11 +109,11 @@ impl Picture {
     /// Adds what the engine says. A message of another version is not for here: the caller keeps it away.
     pub fn take(&mut self, incoming: Incoming, now_unix: u64) {
         match incoming {
-            Incoming::Snapshot(snapshot, times) => self.take_snapshot(*snapshot, times, now_unix),
+            Incoming::Snapshot(snapshot) => self.take_snapshot(*snapshot, now_unix),
             Incoming::Overview(overview) => self.take_overview(*overview, now_unix),
-            Incoming::Job(update, times) => {
+            Incoming::Job(update) => {
                 let JobUpdate { summary, .. } = *update;
-                self.take_job(summary, times, now_unix);
+                self.take_job(summary, now_unix);
             }
             Incoming::Progress(progress) => self.take_progress(progress, now_unix),
             Incoming::SelfTest(selftest) => {
@@ -209,15 +207,14 @@ impl Picture {
     }
 
     /// A connection begins. What the app has to have seen itself, such as the end of a copy, is not in a snapshot.
-    fn take_snapshot(&mut self, snapshot: Snapshot, mut times: BTreeMap<String, Times>, now_unix: u64) {
+    fn take_snapshot(&mut self, snapshot: Snapshot, now_unix: u64) {
         self.forget();
         self.was_copying = None;
         let Snapshot { jobs, overview } = snapshot;
         self.aside.retain(|aside| aside.at >= overview.engine.started_unix);
         self.take_overview(overview, now_unix);
         for summary in jobs {
-            let times = times.remove(&summary.id).unwrap_or_default();
-            self.take_job(summary, times, now_unix);
+            self.take_job(summary, now_unix);
         }
     }
 
@@ -241,7 +238,7 @@ impl Picture {
         self.overview = Some(overview);
     }
 
-    fn take_job(&mut self, summary: JobSummary, times: Times, now_unix: u64) {
+    fn take_job(&mut self, summary: JobSummary, now_unix: u64) {
         let early = self.early.remove(&summary.id);
         let known = self.jobs.iter().position(|job| job.summary.id == summary.id);
         let before = known.map(|at| self.jobs.remove(at));
@@ -252,12 +249,11 @@ impl Picture {
             return;
         }
         let job = match before {
-            Some(before) if before.summary.state == summary.state => KnownJob { summary, times, ..before },
+            Some(before) if before.summary.state == summary.state => KnownJob { summary, ..before },
             before => {
                 let before = before.as_ref();
                 let copy_ended = before.is_some_and(|job| job.summary.state.is_disc_phase() || job.saw_copy_end);
                 KnownJob {
-                    times,
                     overall: None,
                     action: None,
                     since: summary.updated_unix,
@@ -402,12 +398,14 @@ fn still_counts(aside: &Aside, overview: &Overview) -> bool {
 mod tests {
     use lazymkv_core::ipc::{DiscWaiting, DriveSummary, EngineInfo, SelfTest, StopReason};
     use lazymkv_core::job::{FailureClass, Held, WaitReason};
+    use lazymkv_core::pace::PaceKind;
     use lazymkv_core::plan::Mode;
     use lazymkv_core::settings::Settings;
     use serde_json::Value;
 
     use super::DriveState::{Disc, Empty, Reading};
     use super::*;
+    use crate::steps::{step, Step};
 
     /// When the engine of these tests started.
     const STARTED: u64 = 10;
@@ -453,13 +451,9 @@ mod tests {
         }
     }
 
-    fn told_with(summary: JobSummary, times: Times) -> Incoming {
-        Incoming::Job(Box::new(JobUpdate { summary, plan: None, collisions: None }), times)
-    }
-
     /// The `job_update` of `summary`.
     fn told(summary: JobSummary) -> Incoming {
-        told_with(summary, Times::default())
+        Incoming::Job(Box::new(JobUpdate { summary, plan: None, collisions: None }))
     }
 
     fn drive(state: DriveState) -> Incoming {
@@ -467,7 +461,7 @@ mod tests {
     }
 
     fn snapshot(overview: Overview, jobs: Vec<JobSummary>) -> Incoming {
-        Incoming::Snapshot(Box::new(Snapshot { jobs, overview }), BTreeMap::new())
+        Incoming::Snapshot(Box::new(Snapshot { jobs, overview }))
     }
 
     fn progress(id: &str, step: &str, overall: Option<f64>) -> Incoming {
@@ -536,11 +530,10 @@ mod tests {
     fn a_snapshot_replaces_everything() {
         let mut picture = picture(Disc, vec![job("a", State::Filed, 30), job("b", State::Ripping, 40)]);
         picture.take(notice(NotifyEvent::AlreadyRipped, Some("a"), 60), 60);
-        let times = Times { disc_out: Some(900), in_library: None };
-        let fresh = Snapshot { jobs: vec![job("b", State::Ripping, 40)], overview: overview(Disc) };
-        picture.take(Incoming::Snapshot(Box::new(fresh), BTreeMap::from([("b".to_string(), times)])), 70);
+        let fresh = JobSummary { expected_disc_out_unix: Some(900), ..job("b", State::Ripping, 40) };
+        picture.take(snapshot(overview(Disc), vec![fresh.clone()]), 70);
         assert_eq!(ids(&picture), ["b"]);
-        assert_eq!(known(&picture, "b").times, times);
+        assert_eq!(known(&picture, "b").summary, fresh);
         assert_eq!(kinds(&picture), [AsideKind::CopiedBefore]);
 
         // An engine that started after the message knows nothing of that disc.
@@ -579,6 +572,40 @@ mod tests {
         assert_eq!(share(&picture, "a"), (None, None));
     }
 
+    /// The steps after the copy tell of their own pieces, which are no part of the disc's percentage.
+    #[test]
+    fn the_progress_of_a_measuring_step_is_the_check_and_no_percentage() {
+        let shown = |picture: &Picture| {
+            let job = known(picture, "a");
+            (step(&job.summary.state, job.action.as_deref()), job.overall)
+        };
+        let of_step = |step: &str, part: Option<PaceKind>, limit_s: Option<u64>| {
+            Incoming::Progress(Progress {
+                job: "a".into(),
+                step: step.into(),
+                title: None,
+                fraction: 0.5,
+                overall: None,
+                part,
+                limit_s,
+            })
+        };
+        let copied = || {
+            let mut picture = picture(Disc, vec![job("a", State::Ripping, 40)]);
+            picture.take(progress("a", "RipTitle", Some(1.0)), 60);
+            assert_eq!(shown(&picture), (Some(Step::Copy), Some(1.0)));
+            picture
+        };
+        for part in [PaceKind::Subtitles, PaceKind::Reading, PaceKind::Levels, PaceKind::Checksums] {
+            let mut picture = copied();
+            picture.take(of_step("ExtractSubtitleEvidence", Some(part), None), 70);
+            assert_eq!(shown(&picture), (Some(Step::Check), None), "{part:?}");
+        }
+        let mut picture = copied();
+        picture.take(of_step("MakeMenuMap", None, Some(14_400)), 70);
+        assert_eq!(shown(&picture), (Some(Step::Check), None));
+    }
+
     #[test]
     fn a_progress_before_its_job_is_kept() {
         let mut picture = picture(Disc, Vec::new());
@@ -591,11 +618,16 @@ mod tests {
     #[test]
     fn the_times_are_those_of_the_last_message() {
         let mut picture = picture(Disc, vec![job("a", State::Ripping, 40)]);
-        let times = Times { disc_out: Some(900), in_library: Some(1900) };
-        picture.take(told_with(job("a", State::Ripping, 60), times), 60);
-        assert_eq!(known(&picture, "a").times, times);
-        picture.take(told(job("a", State::Ripping, 70)), 70);
-        assert_eq!(known(&picture, "a").times, Times::default());
+        let times = |picture: &Picture| {
+            let JobSummary { expected_disc_out_unix, expected_in_library_unix, .. } = known(picture, "a").summary;
+            (expected_disc_out_unix, expected_in_library_unix)
+        };
+        // The engine writes no record for a new time.
+        let expected_disc_out_unix = Some(900);
+        picture.take(told(JobSummary { expected_disc_out_unix, ..job("a", State::Ripping, 40) }), 60);
+        assert_eq!(times(&picture), (Some(900), None));
+        picture.take(told(job("a", State::Ripping, 40)), 70);
+        assert_eq!(times(&picture), (None, None));
     }
 
     #[test]

@@ -124,7 +124,8 @@ pub(super) fn live<'a>(view: &View<'a>, work: &[Work<'a>]) -> Front {
         Scene::DiscOut(job) => {
             let lines = [words::SMALL_COPIED, words::TITLE_DISC_OUT, words::LINE_DISC_OUT];
             let front = Front::of(lines, words::DIGITS_OUT).saying(view.title(job), words::TITLE_DISC_OUT);
-            front.row(words::ROW_LIBRARY, Some(or_no_estimate(view.clock.ahead(job.times.in_library))))
+            let in_library = view.clock.ahead(job.summary.expected_in_library_unix);
+            front.row(words::ROW_LIBRARY, Some(or_no_estimate(in_library)))
         }
         Scene::Waits(job, reason) => waits(view, view.title(job), &waiting_for(waits_for(reason)), Some(job.since)),
         Scene::DiscAgain(job) => {
@@ -233,8 +234,9 @@ fn copying(view: &View, title: &str, job: &KnownJob) -> Front {
     if job.summary.struggling {
         return front.in_trouble(title);
     }
-    let disc_out = view.clock.ahead(job.times.disc_out);
-    let when = job.times.disc_out.filter(|_| disc_out.is_some()).and_then(|out| in_minutes(out, view.clock.unix));
+    let expected = job.summary.expected_disc_out_unix;
+    let disc_out = view.clock.ahead(expected);
+    let when = expected.filter(|_| disc_out.is_some()).and_then(|out| in_minutes(out, view.clock.unix));
     front.note = match when {
         Some(when) if copied || job.overall.is_some() => {
             Some(filled(words::NOTE_COPIED, &[("percent", &share), ("when", &when)]))
@@ -243,7 +245,7 @@ fn copying(view: &View, title: &str, job: &KnownJob) -> Front {
         None if job.overall.is_some() => Some(filled(words::NOTE_NO_ESTIMATE, &[("percent", &share)])),
         _ => Some(words::NOTE_JUST_STARTED.into()),
     };
-    let in_library = view.clock.ahead(job.times.in_library);
+    let in_library = view.clock.ahead(job.summary.expected_in_library_unix);
     let front = front.row(words::ROW_DISC_OUT, Some(or_no_estimate(disc_out)));
     front.row(words::ROW_LIBRARY, Some(or_no_estimate(in_library)))
 }

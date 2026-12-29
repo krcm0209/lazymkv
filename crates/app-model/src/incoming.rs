@@ -1,7 +1,5 @@
-//! What one line of the engine's pipe means to the app (design part 7.3; Rulings SP-R7, SP-R16). The version comes
-//! first: an engine of another version may send what this app cannot read, or what it would read wrongly.
-
-use std::collections::BTreeMap;
+//! What one line of the engine's pipe means to the app (design part 7.3; Ruling SP-R7). The version comes first: an
+//! engine of another version may send what this app cannot read, or what it would read wrongly.
 
 use lazymkv_core::ipc::{engine_version, read_reply, Envelope, JobUpdate, Notification, Overview, Progress, Reply,
     SelfTest, Snapshot, StopReason, Stopping, PROTOCOL_VERSION};
@@ -25,12 +23,12 @@ pub enum Incoming {
         /// The line lists a job that is in work. Only a snapshot lists jobs.
         working: bool,
     },
-    /// Everything the engine has, and the times of each of its jobs, by the job's ID.
-    Snapshot(Box<Snapshot>, BTreeMap<String, Times>),
+    /// Everything the engine has.
+    Snapshot(Box<Snapshot>),
     /// All of that but the jobs.
     Overview(Box<Overview>),
     /// A job changed.
-    Job(Box<JobUpdate>, Times),
+    Job(Box<JobUpdate>),
     /// How far a step is.
     Progress(Progress),
     /// A check ended.
@@ -48,19 +46,6 @@ pub enum Incoming {
     },
     /// Nothing for the app: a kind of message it does not use, or a line it cannot read.
     Unknown,
-}
-
-/// When a job's disc comes out and when the job is in the library, as the engine expects it, in Unix seconds. Each is
-/// None while the engine has no estimate, and from an engine that makes none.
-///
-/// `core`'s types do not have the two yet, so they are read beside them (SP-R16). Whoever adds them there takes this
-/// out.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Times {
-    /// `expected_disc_out_unix`.
-    pub disc_out: Option<u64>,
-    /// `expected_in_library_unix`.
-    pub in_library: Option<u64>,
 }
 
 /// Reads one line of the engine, for an app of the version `own_version`.
@@ -81,15 +66,9 @@ fn pushed(Envelope { kind, payload, .. }: Envelope, own_version: &str) -> Incomi
         return other_version(&payload, true);
     }
     let read = match kind.as_str() {
-        "snapshot" => {
-            let times = times_of_jobs(&payload);
-            from_value(payload).map(|snapshot| Incoming::Snapshot(snapshot, times))
-        }
+        "snapshot" => from_value(payload).map(Incoming::Snapshot),
         "overview" => from_value(payload).map(Incoming::Overview),
-        "job_update" => {
-            let times = times(&payload);
-            from_value(payload).map(|update| Incoming::Job(update, times))
-        }
+        "job_update" => from_value(payload).map(Incoming::Job),
         "progress" => from_value(payload).map(Incoming::Progress),
         "selftest_result" => from_value(payload).map(Incoming::SelfTest),
         "notice" => from_value(payload).map(Incoming::Notice),
@@ -136,17 +115,10 @@ fn in_work(job: &Value) -> bool {
     name.is_some_and(|name| IN_WORK.contains(&name))
 }
 
-fn times_of_jobs(payload: &Value) -> BTreeMap<String, Times> {
-    jobs(payload).filter_map(|job| Some((job.get("id")?.as_str()?.to_string(), times(job)))).collect()
-}
-
-fn times(job: &Value) -> Times {
-    let unix = |key: &str| job.get(key).and_then(Value::as_u64);
-    Times { disc_out: unix("expected_disc_out_unix"), in_library: unix("expected_in_library_unix") }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use lazymkv_core::check_text::CheckCode;
     use lazymkv_core::ipc::{push_line, reply_error, reply_ok, EngineInfo, JobSummary, OutputStream, Push,
         SelfTestCheck};
@@ -285,38 +257,7 @@ mod tests {
     }
 
     #[test]
-    fn the_two_times_are_read_when_they_are_there() {
-        let jobs = vec![job("a", State::Ripping), job("b", State::Filed)];
-        let both = Times { disc_out: Some(100), in_library: Some(200) };
-        let with_times = |job: &mut Value| {
-            job["expected_disc_out_unix"] = json!(100);
-            job["expected_in_library_unix"] = json!(200);
-        };
-        let expects = |disc_out, in_library| JobSummary {
-            expected_disc_out_unix: disc_out,
-            expected_in_library_unix: in_library,
-            ..jobs[0].clone()
-        };
-        let bare = line(Push::Snapshot(snapshot(OWN, jobs.clone())));
-        let told = changed(&bare, |message| with_times(&mut message["payload"]["jobs"][0]));
-        let times = BTreeMap::from([("a".to_string(), both), ("b".to_string(), Times::default())]);
-        let read = snapshot(OWN, vec![expects(Some(100), Some(200)), jobs[1].clone()]);
-        assert_eq!(incoming(&told, OWN), Incoming::Snapshot(Box::new(read), times));
-
-        let update = JobUpdate { summary: jobs[0].clone(), plan: None, collisions: None };
-        let bare = line(Push::JobUpdate(update.clone()));
-        assert_eq!(incoming(&bare, OWN), Incoming::Job(Box::new(update.clone()), Times::default()));
-        let told = changed(&bare, |message| with_times(&mut message["payload"]));
-        let read = |summary| Box::new(JobUpdate { summary, ..update.clone() });
-        assert_eq!(incoming(&told, OWN), Incoming::Job(read(expects(Some(100), Some(200))), both));
-        // Without an estimate the engine may write `null`.
-        let one = changed(&told, |message| message["payload"]["expected_disc_out_unix"] = Value::Null);
-        let library = Times { disc_out: None, in_library: Some(200) };
-        assert_eq!(incoming(&one, OWN), Incoming::Job(read(expects(None, Some(200))), library));
-    }
-
-    #[test]
-    fn every_other_message_of_our_engine_is_read() {
+    fn every_message_of_our_engine_is_read() {
         let progress = Progress {
             job: "a".into(),
             step: "RipTitle".into(),
@@ -349,7 +290,12 @@ mod tests {
             message: "The Paper Lighthouse is in the library.".into(),
             time: 8,
         };
+        let expects = JobSummary { expected_disc_out_unix: Some(100), ..job("a", State::Ripping) };
+        let snapshot = snapshot(OWN, vec![expects.clone(), job("b", State::Filed)]);
+        let update = JobUpdate { summary: expects, plan: None, collisions: None };
         for (push, read) in [
+            (Push::Snapshot(snapshot.clone()), Incoming::Snapshot(Box::new(snapshot))),
+            (Push::JobUpdate(update.clone()), Incoming::Job(Box::new(update))),
             (Push::Overview(overview(OWN)), Incoming::Overview(Box::new(overview(OWN)))),
             (Push::Progress(progress.clone()), Incoming::Progress(progress)),
             (Push::SelftestResult(selftest.clone()), Incoming::SelfTest(selftest)),

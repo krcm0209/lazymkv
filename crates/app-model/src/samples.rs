@@ -14,7 +14,7 @@ use lazymkv_core::keep::Key;
 use lazymkv_core::settings::{Settings, SettingsProblem};
 use lazymkv_platform::TaskState;
 
-use crate::incoming::{Incoming, Times};
+use crate::incoming::Incoming;
 use crate::link::Link;
 use crate::picture::Picture;
 use crate::status::{status, Status};
@@ -62,6 +62,13 @@ impl Clock for SampleClock {
     }
 }
 
+/// When the engine expects a job's disc to be out and its movie to be in the library, in Unix seconds.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Times {
+    pub(crate) disc_out: Option<u64>,
+    pub(crate) in_library: Option<u64>,
+}
+
 /// An engine that tells a story, and the app's picture of it.
 #[derive(Clone)]
 pub(crate) struct Story {
@@ -74,7 +81,7 @@ impl Story {
     pub(crate) fn begins(overview: Overview, jobs: Vec<JobSummary>) -> Story {
         let mut picture = Picture::new();
         let snapshot = Snapshot { jobs, overview: overview.clone() };
-        picture.take(Incoming::Snapshot(Box::new(snapshot), BTreeMap::new()), at(19, 0));
+        picture.take(Incoming::Snapshot(Box::new(snapshot)), at(19, 0));
         Story { picture, overview }
     }
 
@@ -100,16 +107,16 @@ impl Story {
     }
 
     /// A job changes, at the time its record was written.
-    pub(crate) fn job(self, job: JobSummary) -> Story {
-        self.job_expected(job, Times::default())
+    pub(crate) fn job(mut self, job: JobSummary) -> Story {
+        let now = job.updated_unix;
+        let update = JobUpdate { summary: job, plan: None, collisions: None };
+        self.picture.take(Incoming::Job(Box::new(update)), now);
+        self
     }
 
     /// The same, with the times that the engine expects.
-    pub(crate) fn job_expected(mut self, job: JobSummary, times: Times) -> Story {
-        let now = job.updated_unix;
-        let update = JobUpdate { summary: job, plan: None, collisions: None };
-        self.picture.take(Incoming::Job(Box::new(update), times), now);
-        self
+    pub(crate) fn job_expected(self, job: JobSummary, Times { disc_out, in_library }: Times) -> Story {
+        self.job(JobSummary { expected_disc_out_unix: disc_out, expected_in_library_unix: in_library, ..job })
     }
 
     /// The copy of the job `id` moves on.

@@ -44,7 +44,8 @@ fn steps<'a>(view: &View<'a>, work: Work<'a>, others: &[Work<'a>]) -> Body {
     };
     let now = job.and_then(|job| step(&job.summary.state, job.action.as_deref())).unwrap_or(Step::Read);
     let show = job.is_some_and(|job| is_show(&job.summary));
-    let in_library = job.filter(|job| !job.summary.struggling).and_then(|job| view.clock.ahead(job.times.in_library));
+    let smooth = job.filter(|job| !job.summary.struggling);
+    let in_library = smooth.and_then(|job| view.clock.ahead(job.summary.expected_in_library_unix));
     let row = |step: Step| {
         let state = match (step as usize).checked_sub(now as usize) {
             None => StepState::Done,

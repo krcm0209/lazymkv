@@ -23,20 +23,29 @@ pub fn rounded(unix: u64) -> u64 {
     unix.saturating_add(FIVE_MINUTES / 2) / FIVE_MINUTES * FIVE_MINUTES
 }
 
-/// The clock time to show for what is expected at `until`; None once `until` is not later than `now` (SP-E25). It is
-/// the nearest five minutes, or the next ones where that would already be over.
+/// Whether nobody expects anything at `until` any more: it is five minutes past. The engine tells of a new time only
+/// when it moved by so much, so what ends a little late is still to come at the old one (SP-E58).
+fn is_over(until: u64, now: u64) -> bool {
+    now >= until.saturating_add(FIVE_MINUTES)
+}
+
+/// The clock time to show for what is expected at `until`; None once that is over. It is the nearest five minutes, or
+/// the next ones after `until` where the nearest are past. So it is never more than five minutes old.
 pub fn expected(until: u64, now: u64) -> Option<u64> {
-    if until <= now {
+    if is_over(until, now) {
         return None;
     }
     let nearest = rounded(until);
-    Some(if nearest > now { nearest } else { nearest.saturating_add(FIVE_MINUTES) })
+    Some(if nearest > now { nearest } else { until.div_ceil(FIVE_MINUTES).saturating_mul(FIVE_MINUTES) })
 }
 
-/// How long it is from `now` to `until`, in words; None once `until` is not later than `now`. Under five minutes it is
-/// "a few": rounding there would say "about 0", or 5 when hardly a minute or two are left.
+/// How long it is from `now` to `until`, in words; None once that is over. Under five minutes it is "a few", also when
+/// it is a little late: rounding there would say "about 0", or 5 when hardly a minute or two are left.
 pub fn in_minutes(until: u64, now: u64) -> Option<String> {
-    let left = until.checked_sub(now).filter(|left| *left > 0)?;
+    if is_over(until, now) {
+        return None;
+    }
+    let left = until.saturating_sub(now);
     if left < FIVE_MINUTES {
         return Some(words::IN_A_FEW_MINUTES.to_string());
     }
@@ -68,12 +77,19 @@ mod tests {
     }
 
     #[test]
-    fn an_expected_time_is_never_over() {
+    fn an_expected_time_counts_until_it_is_five_minutes_past() {
         assert_eq!(expected(at(42, 0), at(18, 0)), Some(at(40, 0)));
         assert_eq!(expected(at(42, 0), at(39, 59)), Some(at(40, 0)));
-        assert_eq!(expected(at(42, 0), at(41, 0)), Some(at(45, 0)));
-        assert_eq!(expected(at(42, 0), at(42, 0)), None);
+        // 5:40 is over from here on, and what is said does not change again.
+        for now in [at(40, 0), at(41, 0), at(42, 0), at(45, 0), at(46, 59)] {
+            assert_eq!(expected(at(42, 0), now), Some(at(45, 0)), "{now}");
+        }
+        assert_eq!(expected(at(42, 0), at(47, 0)), None);
         assert_eq!(expected(at(42, 0), at(50, 0)), None);
+        // One that needs no rounding stays what it is.
+        assert_eq!(expected(at(40, 0), at(44, 59)), Some(at(40, 0)));
+        assert_eq!(expected(at(40, 0), at(45, 0)), None);
+        assert_eq!(expected(at(43, 0), at(47, 59)), Some(at(45, 0)));
     }
 
     #[test]
@@ -93,8 +109,11 @@ mod tests {
         assert_eq!(said(300).as_deref(), Some("in about 5 minutes"));
         assert_eq!(said(449).as_deref(), Some("in about 5 minutes"));
         assert_eq!(said(450).as_deref(), Some("in about 10 minutes"));
-        assert_eq!(said(0), None);
-        assert_eq!(in_minutes(now - 1, now), None);
+        // One that is a little late can still come at any moment.
+        for late in [0, 1, 299] {
+            assert_eq!(in_minutes(now - late, now).as_deref(), Some("in a few minutes"), "{late}");
+        }
+        assert_eq!(in_minutes(now - 300, now), None);
         assert_eq!(in_minutes(0, now), None);
     }
 }
