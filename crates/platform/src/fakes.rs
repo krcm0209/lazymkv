@@ -15,8 +15,8 @@ use lazymkv_core::job::Tool;
 
 use crate::localtime::format_local_time;
 use crate::{AppProgram, Autostart, ConnectError, DriveEvent, DriveWatcher, Ejector, Host, IpcConnector, IpcStream,
-    IpcTransport, KeepAwake, KillHandle, Reach, RunError, SecretStore, ShareConnector, TaskKind, Tray, TrayMessage,
-    TrayView};
+    IpcTransport, KeepAwake, KillHandle, NoReach, Reach, RunError, SecretStore, ShareConnector, TaskKind, Tray,
+    TrayMessage, TrayView};
 
 /// Locks `mutex`, ignoring a poison left by a panicked test thread, so one failed test does not cascade into others.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -395,6 +395,8 @@ impl AppProgram for FakeApp {
 struct SharesState {
     free: BTreeMap<String, u64>,
     reach: BTreeMap<String, Reach>,
+    /// Why each root that `refuse` was told of is unreachable.
+    refusals: BTreeMap<String, NoReach>,
     volumes: BTreeMap<String, String>,
     stalls: BTreeMap<String, Gate>,
     /// Each root whose bounded listings `stall_listings` holds, with its gate. Def: whole-branch review B1.
@@ -413,6 +415,14 @@ struct SharesState {
     /// Per root, `set_free_after`'s countdown: how many more `free_bytes` calls answer as before, and the free bytes
     /// that take over after them. Def: T35-5. Use: T35-5.
     free_after: BTreeMap<String, (usize, u64)>,
+}
+
+impl SharesState {
+    /// `reach(root)` answers `reach` from now on, with no reason of an earlier `refuse`.
+    fn answer(&mut self, root: &str, reach: Reach) {
+        self.reach.insert(root.to_string(), reach);
+        self.refusals.remove(root);
+    }
 }
 
 /// One stall's state: whether it was released, and how many calls wait on it (engine.md:584).
@@ -452,7 +462,15 @@ impl FakeShares {
     /// T8-a).
     /// Def: T8. Use: T22 to T29.
     pub fn set_reach(&self, root: &str, reach: Reach) {
-        lock(&self.state).reach.insert(root.to_string(), reach);
+        lock(&self.state).answer(root, reach);
+    }
+
+    /// Makes `root` unreachable for the reason `why`, which `refusal(root)` then gives. A later `set_reach` of `root`
+    /// ends both. Def: the desktop app's engine part, task 9. Use: the same.
+    pub fn refuse(&self, root: &str, why: NoReach) {
+        let mut state = lock(&self.state);
+        state.answer(root, Reach::Unreachable(format!("{root} was refused: {why:?}")));
+        state.refusals.insert(root.to_string(), why);
     }
 
     /// Gives `b` the volume `a` has at the time of the call, so `volume(b)` then returns what `volume(a)` returned
@@ -590,9 +608,7 @@ impl ShareConnector for FakeShares {
             Some((left, reach)) if left > 0 => {
                 state.reach_after.insert(root.to_string(), (left - 1, reach));
             }
-            Some((_, reach)) => {
-                state.reach.insert(root.to_string(), reach);
-            }
+            Some((_, reach)) => state.answer(root, reach),
             None => {}
         }
         state.reach.get(root).cloned().unwrap_or(Reach::Reachable)
@@ -633,6 +649,10 @@ impl ShareConnector for FakeShares {
             return None;
         }
         state.access.get(root).copied()
+    }
+
+    fn refusal(&self, root: &str) -> Option<NoReach> {
+        lock(&self.state).refusals.get(root).copied()
     }
 
     fn before_listing(&self, dir: &Path) {
@@ -1216,6 +1236,22 @@ mod tests {
         assert_eq!(shares.access("/m"), Some("lazymkv's stored credential"));
         shares.set_reach("/s", Reach::Reachable);
         assert_eq!(shares.access("/s"), Some("the session's access"));
+    }
+
+    /// A refused root gives its word until it is told otherwise; a root that is only unreachable gives none.
+    #[test]
+    fn the_fake_gives_the_reason_it_was_given() {
+        let shares = FakeShares::new();
+        assert_eq!(shares.refusal("/s"), None);
+        shares.refuse("/s", NoReach::LoginRefused);
+        assert!(matches!(shares.reach("/s"), Reach::Unreachable(_)));
+        assert!(shares.free_bytes("/s").is_err());
+        assert_eq!((shares.refusal("/s"), shares.refusal("/m")), (Some(NoReach::LoginRefused), None));
+        shares.set_reach("/s", Reach::Unreachable("cable out".to_string()));
+        assert_eq!(shares.refusal("/s"), None);
+        shares.refuse("/s", NoReach::NoShare);
+        shares.set_reach_after("/s", 0, Reach::Reachable);
+        assert_eq!((shares.reach("/s"), shares.refusal("/s")), (Reach::Reachable, None));
     }
 
     #[test]

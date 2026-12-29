@@ -105,7 +105,7 @@ mod tests {
     use super::share_connector;
     use crate::fakes::MemorySecrets;
     use crate::testutil::skip;
-    use crate::Reach;
+    use crate::{NoReach, Reach};
 
     #[test]
     fn a_local_temp_folder_is_reachable_with_free_space() {
@@ -115,7 +115,7 @@ mod tests {
         let shares = share_connector(Arc::new(MemorySecrets::new()));
         assert_eq!(shares.reach(root), Reach::Reachable);
         assert!(shares.free_bytes(root).unwrap() > 0);
-        assert_eq!(shares.access(root), Some("local folder"));
+        assert_eq!((shares.access(root), shares.refusal(root)), (Some("local folder"), None));
         assert_eq!(shares.volume(root), Some(root[..2].to_ascii_uppercase()));
     }
 
@@ -132,7 +132,7 @@ mod tests {
         assert!(text.starts_with(&format!(r"{letter}:\ does not answer: ")), "{text}");
         assert!(text.contains("(os error "), "{text}");
         assert!(shares.free_bytes(&root).unwrap_err().raw_os_error().is_some());
-        assert_eq!(shares.access(&root), None);
+        assert_eq!((shares.access(&root), shares.refusal(&root)), (None, Some(NoReach::NoAnswer)));
     }
 }
 

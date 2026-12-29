@@ -667,7 +667,7 @@ impl From<String> for Unlisted {
 
 /// `list` of the folder `dir` bounded by `shares.listing_limit()`, with `shares.before_listing(dir)` called first on
 /// the listing's own thread (T35-R17). No answer within the limit is sentence 17 for `name` with `timed_out` set
-/// (T35-E28). Def: whole-branch review B1. Use: `step_mkv_files`, `file_phase::library_facts`.
+/// (T35-E28). Def: whole-branch review B1. Use: `step_mkv_files`, `file_phase::library_facts`, the self-test's folders.
 pub(crate) fn bounded_listing<T: Send + 'static>(
     shares: &Arc<dyn ShareConnector>,
     dir: &Path,

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use lazymkv_core::ipc::share_credential;
 
-use crate::{Reach, SecretStore, ShareConnector};
+use crate::{NoReach, Reach, SecretStore, ShareConnector};
 
 /// The prefix of lazymkv's Credential Manager entries (design part 6.1; Ruling W13): the secret
 /// `share:\\server\share` is the entry `lazymkv:share:\\server\share`, and `tmdb_token` the entry
@@ -35,6 +35,13 @@ pub fn share_of(root: &str) -> Option<String> {
         return None;
     }
     Some(format!(r"\\{server}\{share}"))
+}
+
+/// The computer that holds a root on a share, in the root's own letters: `server` for `\\server\share\folder`; None
+/// where `share_of` is None. It comes from the text alone, so a check that got no answer can name it too. Def: the
+/// desktop app's engine part, task 9. Use: the same, task 12.
+pub fn host_of(root: &str) -> Option<String> {
+    share_of(root)?.split('\\').nth(2).map(str::to_string)
 }
 
 /// The volume of a root, equal for two roots on one volume (design part 6.1, S11): `share_of(root)` in ASCII lower
@@ -97,11 +104,16 @@ const SESSION_CONFLICT_CODE: u32 = 1219;
 /// (R2). Any other error is the share not answering.
 const REFUSED: [u32; 13] = [5, 86, 1272, 1326, 1327, 1328, 1329, 1330, 1331, 1385, 1793, 1907, 1909];
 
-/// What `access` reports after a `reach` that got in to a drive root, through the session's own access, and through
-/// lazymkv's stored credential (design parts 6.1, 7.1).
+/// ERROR_BAD_NET_NAME: the computer answered, and it shares nothing under this name.
+const NO_SUCH_SHARE: u32 = 67;
+
+/// What `access` reports after a `reach` that got in to a drive root, and through lazymkv's stored credential (design
+/// parts 6.1, 7.1).
 const LOCAL_FOLDER: &str = "local folder";
-const SESSION_ACCESS: &str = "the session's access";
 const STORED_CREDENTIAL: &str = "lazymkv's stored credential";
+/// What `access` reports after a `reach` that got in through the session's own access (design parts 6.1, 7.1). Def:
+/// T3-14; public since the desktop app's engine part, task 9. Use: the self-test's folder rows.
+pub const SESSION_ACCESS: &str = "the session's access";
 
 /// The three Windows calls of the share connector (design part 6.1; Owner decision 7), behind a seam so that the
 /// fallback's order is tested on every system: `probe` answers whether a share root `\\server\share\` or a drive root
@@ -125,8 +137,8 @@ pub(crate) struct Shares<A: ShareApi> {
     secrets: Arc<dyn SecretStore>,
     /// volume_key -> (the refused value's hash, Windows' code), kept in memory only, for the engine's run.
     refused: Mutex<BTreeMap<String, (u64, u32)>>,
-    /// volume_key -> how the last reach got in.
-    access: Mutex<BTreeMap<String, &'static str>>,
+    /// volume_key -> how the last reach got in, or why it did not.
+    last: Mutex<BTreeMap<String, Result<&'static str, NoReach>>>,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -134,13 +146,13 @@ impl<A: ShareApi> Shares<A> {
     /// A connector over `api` that reads lazymkv's credentials from `secrets`, with no credential refused and no access
     /// recorded yet (Ruling W14). Def: T3-14. Use: T3-14.
     pub(crate) fn new(api: A, secrets: Arc<dyn SecretStore>) -> Shares<A> {
-        Shares { api, secrets, refused: Mutex::default(), access: Mutex::default() }
+        Shares { api, secrets, refused: Mutex::default(), last: Mutex::default() }
     }
 
-    /// Rules 2 to 6 of `reach` for a root with a target (Ruling W14): how it got in, or the Unreachable text. No lock
-    /// is held across an `api` call or a secret read. Two threads that meet one value at the same moment may each try
-    /// it once.
-    fn attempt(&self, target: &Target) -> Result<&'static str, String> {
+    /// Rules 2 to 6 of `reach` for a root with a target (Ruling W14): how it got in, or the reason in one word and the
+    /// Unreachable text (EP-R16). No lock is held across an `api` call or a secret read. Two threads that meet one
+    /// value at the same moment may each try it once.
+    fn attempt(&self, target: &Target) -> Result<&'static str, (NoReach, String)> {
         let first = match self.api.probe(&target.path) {
             Ok(()) => return Ok(if target.share.is_some() { SESSION_ACCESS } else { LOCAL_FOLDER }),
             Err(code) => code,
@@ -152,29 +164,34 @@ impl<A: ShareApi> Shares<A> {
             None => return Err(no_answer(&target.path, first)),
         };
         let Some(value) = self.secrets.get(&share_secret_name(share)) else {
-            return Err(format!(
+            let text = format!(
                 "{share} refused this session's access ({}), and this session can read no lazymkv credential for it",
                 os_error(first)
-            ));
+            );
+            return Err((NoReach::AsksLogin, text));
         };
         let Ok((user, password)) = share_credential(&value) else {
-            return Err(format!(
-                "lazymkv's stored credential for {share} is not a user name and a password on two lines"
-            ));
+            let text =
+                format!("lazymkv's stored credential for {share} is not a user name and a password on two lines");
+            return Err((NoReach::AsksLogin, text));
         };
         let hash = value_hash(&value);
         let remembered =
             lock(&self.refused).get(&target.key).filter(|(refused, _)| *refused == hash).map(|&(_, code)| code);
         if let Some(code) = remembered {
-            return Err(refused_text(share, first, code));
+            return Err((NoReach::LoginRefused, refused_text(share, first, code)));
         }
         match self.api.connect(share, user, password) {
-            Err(SESSION_CONFLICT_CODE) => Err(format!(
-                "{share}: {SESSION_CONFLICT}: this session already reaches the server as another user, so lazymkv's stored credential was not used"
+            Err(SESSION_CONFLICT_CODE) => Err((
+                NoReach::OtherLogin,
+                format!(
+                    "{share}: {SESSION_CONFLICT}: this session already reaches the server as another user, so \
+                     lazymkv's stored credential was not used"
+                ),
             )),
             Err(code) if REFUSED.contains(&code) => {
                 lock(&self.refused).insert(target.key.clone(), (hash, code));
-                Err(refused_text(share, first, code))
+                Err((NoReach::LoginRefused, refused_text(share, first, code)))
             }
             // The server did not answer the connection, so nothing is remembered and the next reach tries again.
             Err(code) => Err(no_answer(share, code)),
@@ -183,9 +200,12 @@ impl<A: ShareApi> Shares<A> {
                     lock(&self.refused).remove(&target.key);
                     Ok(STORED_CREDENTIAL)
                 }
-                Err(code) if REFUSED.contains(&code) => Err(format!(
-                    "{share} refused access again after connecting with lazymkv's stored credential: {}",
-                    os_error(code)
+                Err(code) if REFUSED.contains(&code) => Err((
+                    NoReach::NoAccess,
+                    format!(
+                        "{share} refused access again after connecting with lazymkv's stored credential: {}",
+                        os_error(code)
+                    ),
                 )),
                 // The connection was made but the share root did not answer: a network error, as the first probe reads it
                 // (PR #14 review round 1, R2).
@@ -199,16 +219,12 @@ impl<A: ShareApi> Shares<A> {
 impl<A: ShareApi> ShareConnector for Shares<A> {
     fn reach(&self, root: &str) -> Reach {
         let Some(target) = target(root) else { return Reach::Unreachable(neither(root)) };
-        match self.attempt(&target) {
-            Ok(access) => {
-                lock(&self.access).insert(target.key, access);
-                Reach::Reachable
-            }
-            Err(text) => {
-                lock(&self.access).remove(&target.key);
-                Reach::Unreachable(text)
-            }
-        }
+        let (last, reach) = match self.attempt(&target) {
+            Ok(access) => (Ok(access), Reach::Reachable),
+            Err((why, text)) => (Err(why), Reach::Unreachable(text)),
+        };
+        lock(&self.last).insert(target.key, last);
+        reach
     }
 
     fn free_bytes(&self, root: &str) -> io::Result<u64> {
@@ -222,7 +238,12 @@ impl<A: ShareApi> ShareConnector for Shares<A> {
 
     fn access(&self, root: &str) -> Option<&'static str> {
         let key = volume_key(root)?;
-        lock(&self.access).get(&key).copied()
+        lock(&self.last).get(&key).copied()?.ok()
+    }
+
+    fn refusal(&self, root: &str) -> Option<NoReach> {
+        let key = volume_key(root)?;
+        lock(&self.last).get(&key).copied()?.err()
     }
 }
 
@@ -264,9 +285,10 @@ fn neither(root: &str) -> String {
     format!("{root} is neither a drive folder nor a share")
 }
 
-/// The text of a share or a drive root that failed with `code` (Ruling W14).
-fn no_answer(place: &str, code: u32) -> String {
-    format!("{place} does not answer: {}", os_error(code))
+/// The reason and the text of a share or a drive root that failed with `code` (Ruling W14).
+fn no_answer(place: &str, code: u32) -> (NoReach, String) {
+    let why = if code == NO_SUCH_SHARE { NoReach::NoShare } else { NoReach::NoAnswer };
+    (why, format!("{place} does not answer: {}", os_error(code)))
 }
 
 /// The text of a stored credential Windows refused with `code`, after the session's access was refused with `first`.
@@ -300,7 +322,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use crate::fakes::MemorySecrets;
-    use crate::{Reach, SecretStore, ShareConnector};
+    use crate::{NoReach, Reach, SecretStore, ShareConnector};
 
     const ROOT: &str = r"\\nas\media\lazymkv-staging\engine";
     const NAME: &str = r"share:\\nas\media";
@@ -433,7 +455,8 @@ mod tests {
     #[test]
     fn the_session_access_is_tried_first_and_the_secret_store_not_read() {
         let (api, secrets) = (api(&[Ok(())], Ok(())), counted(&[(NAME, CREDENTIAL)]));
-        assert_eq!(connector(&api, &secrets).reach(ROOT), Reach::Reachable);
+        let shares = connector(&api, &secrets);
+        assert_eq!((shares.reach(ROOT), shares.refusal(ROOT)), (Reach::Reachable, None));
         assert_eq!(probes(&api), [r"\\nas\media\"]);
         assert!(connects(&api).is_empty());
         assert_eq!(secrets.gets.load(SeqCst), 0);
@@ -443,19 +466,26 @@ mod tests {
     fn a_refused_session_access_falls_back_to_the_stored_credential_once() {
         for code in [5, 86, 1272, 1326, 1327, 1328, 1329, 1330, 1331, 1385, 1793, 1907, 1909] {
             let (api, secrets) = (api(&[Err(code), Ok(())], Ok(())), counted(&[(NAME, CREDENTIAL)]));
-            assert_eq!(connector(&api, &secrets).reach(ROOT), Reach::Reachable, "{code}");
+            let shares = connector(&api, &secrets);
+            assert_eq!((shares.reach(ROOT), shares.refusal(ROOT)), (Reach::Reachable, None), "{code}");
             // assert!, not assert_eq!: a failure prints no recorded half of the credential.
             assert!(connects(&api) == [sentinels(r"\\nas\media")], "{code}: connect was not called with the stored credential's two halves");
             assert_eq!(probes(&api), [r"\\nas\media\", r"\\nas\media\"], "{code}");
         }
     }
 
+    /// The words of an error that is no refusal: with 67 the computer answers and shares nothing under this name.
+    const SILENT: [(u32, NoReach); 5] = [(53, NoReach::NoAnswer), (64, NoReach::NoAnswer), (67, NoReach::NoShare),
+        (121, NoReach::NoAnswer), (1231, NoReach::NoAnswer)];
+
     #[test]
     fn any_other_first_error_is_unreachable_with_no_fallback() {
-        for code in [53, 64, 67, 121, 1231] {
+        for (code, why) in SILENT {
             let (api, secrets) = (api(&[Err(code)], Ok(())), counted(&[(NAME, CREDENTIAL)]));
-            let reach = connector(&api, &secrets).reach(ROOT);
+            let shares = connector(&api, &secrets);
+            let reach = shares.reach(ROOT);
             assert_eq!(reach, Reach::Unreachable(format!(r"\\nas\media does not answer: {}", e(code))));
+            assert_eq!(shares.refusal(ROOT), Some(why), "{code}");
             assert!(connects(&api).is_empty());
             assert_eq!(secrets.gets.load(SeqCst), 0);
         }
@@ -465,9 +495,11 @@ mod tests {
     fn denied_with_no_readable_credential_says_so() {
         for code in [5, 1272] {
             let (api, secrets) = (api(&[Err(code)], Ok(())), counted(&[]));
-            let reach = connector(&api, &secrets).reach(ROOT);
+            let shares = connector(&api, &secrets);
+            let reach = shares.reach(ROOT);
             let text = format!(r"\\nas\media refused this session's access ({}), and this session can read no lazymkv credential for it", e(code));
             assert_eq!(reach, Reach::Unreachable(text), "{code}");
+            assert_eq!(shares.refusal(ROOT), Some(NoReach::AsksLogin), "{code}");
             assert!(connects(&api).is_empty());
         }
     }
@@ -475,9 +507,11 @@ mod tests {
     #[test]
     fn a_refused_connection_says_windows_refused_the_stored_credential() {
         let (api, secrets) = (api(&[Err(5)], Err(86)), counted(&[(NAME, CREDENTIAL)]));
-        let reach = connector(&api, &secrets).reach(ROOT);
+        let shares = connector(&api, &secrets);
+        let reach = shares.reach(ROOT);
         let text = format!(r"\\nas\media refused this session's access ({}), and Windows refused lazymkv's stored credential: {}; it is not tried again until it changes", e(5), e(86));
         assert_eq!(reach, Reach::Unreachable(text));
+        assert_eq!(shares.refusal(ROOT), Some(NoReach::LoginRefused));
         assert_eq!(probes(&api).len(), 1);
     }
 
@@ -485,28 +519,32 @@ mod tests {
     fn a_session_credential_conflict_is_named_and_not_retried() {
         let (api, secrets) = (api(&[Err(5)], Err(1219)), counted(&[(NAME, CREDENTIAL)]));
         let text = r"\\nas\media: ERROR_SESSION_CREDENTIAL_CONFLICT: this session already reaches the server as another user, so lazymkv's stored credential was not used";
-        assert_eq!(connector(&api, &secrets).reach(ROOT), Reach::Unreachable(text.to_string()));
+        let shares = connector(&api, &secrets);
+        assert_eq!(shares.reach(ROOT), Reach::Unreachable(text.to_string()));
+        assert_eq!(shares.refusal(ROOT), Some(NoReach::OtherLogin));
         assert_eq!((probes(&api).len(), connects(&api).len()), (1, 1));
     }
 
     #[test]
     fn a_retried_access_that_fails_again_says_so() {
         let (api, secrets) = (api(&[Err(5), Err(5)], Ok(())), counted(&[(NAME, CREDENTIAL)]));
-        let reach = connector(&api, &secrets).reach(ROOT);
+        let shares = connector(&api, &secrets);
+        let reach = shares.reach(ROOT);
         let text = format!(r"\\nas\media refused access again after connecting with lazymkv's stored credential: {}", e(5));
         assert_eq!(reach, Reach::Unreachable(text));
+        assert_eq!(shares.refusal(ROOT), Some(NoReach::NoAccess));
         assert_eq!(probes(&api).len(), 2);
     }
 
     #[test]
     fn a_second_probe_the_server_does_not_answer_says_so() {
-        for code in [53, 64, 1231] {
+        for (code, why) in SILENT {
             let (api, secrets) = (api(&[Err(5), Err(code)], Ok(())), counted(&[(NAME, CREDENTIAL)]));
             let shares = connector(&api, &secrets);
             let reach = shares.reach(ROOT);
             assert_eq!(reach, Reach::Unreachable(format!(r"\\nas\media does not answer: {}", e(code))), "{code}");
             assert_eq!((probes(&api).len(), connects(&api).len()), (2, 1), "{code}");
-            assert_eq!(shares.access(ROOT), None, "{code}");
+            assert_eq!((shares.access(ROOT), shares.refusal(ROOT)), (None, Some(why)), "{code}");
         }
     }
 
@@ -515,7 +553,9 @@ mod tests {
         for value in ["user-sentinel-7c1e", "user-sentinel-7c1e\npass-sentinel-4b9d\nthird", "\npass-sentinel-4b9d"] {
             let (api, secrets) = (api(&[Err(5)], Ok(())), counted(&[(NAME, value)]));
             let text = r"lazymkv's stored credential for \\nas\media is not a user name and a password on two lines";
-            assert_eq!(connector(&api, &secrets).reach(ROOT), Reach::Unreachable(text.to_string()), "{value:?}");
+            let shares = connector(&api, &secrets);
+            assert_eq!(shares.reach(ROOT), Reach::Unreachable(text.to_string()), "{value:?}");
+            assert_eq!(shares.refusal(ROOT), Some(NoReach::AsksLogin), "{value:?}");
             assert!(connects(&api).is_empty());
         }
     }
@@ -553,7 +593,9 @@ mod tests {
             let (api, secrets) = (api(&[Err(5)], Err(code)), counted(&[(NAME, CREDENTIAL)]));
             let shares = connector(&api, &secrets);
             let first = shares.reach(ROOT);
+            assert_eq!(shares.refusal(ROOT), Some(NoReach::LoginRefused), "{code}");
             assert_eq!(shares.reach(ROOT), first, "{code}");
+            assert_eq!(shares.refusal(ROOT), Some(NoReach::LoginRefused), "{code}: from memory");
             assert_eq!(connects(&api).len(), 1, "{code}");
             secrets.set(NAME, "user-sentinel-7c1e\npass-sentinel-4b9d-new").unwrap();
             shares.reach(ROOT);
@@ -563,11 +605,15 @@ mod tests {
 
     #[test]
     fn a_connection_the_server_does_not_answer_is_tried_again() {
-        let (api, secrets) = (api(&[Err(5)], Err(53)), counted(&[(NAME, CREDENTIAL)]));
-        let shares = connector(&api, &secrets);
-        assert_eq!(shares.reach(ROOT), Reach::Unreachable(format!(r"\\nas\media does not answer: {}", e(53))));
-        shares.reach(ROOT);
-        assert_eq!(connects(&api).len(), 2);
+        for (code, why) in SILENT {
+            let (api, secrets) = (api(&[Err(5)], Err(code)), counted(&[(NAME, CREDENTIAL)]));
+            let shares = connector(&api, &secrets);
+            let text = format!(r"\\nas\media does not answer: {}", e(code));
+            assert_eq!(shares.reach(ROOT), Reach::Unreachable(text), "{code}");
+            assert_eq!(shares.refusal(ROOT), Some(why), "{code}");
+            shares.reach(ROOT);
+            assert_eq!(connects(&api).len(), 2, "{code}");
+        }
     }
 
     /// Review Focus 1: the secret is stored with backslashes in the root's own case, since this store compares exactly.
@@ -600,6 +646,7 @@ mod tests {
             let shares = connector(&api, &secrets);
             let text = format!("{root} is neither a drive folder nor a share");
             assert_eq!(shares.reach(root), Reach::Unreachable(text.clone()));
+            assert_eq!(shares.refusal(root), None, "{root}: nobody was asked");
             assert_eq!(shares.free_bytes(root).unwrap_err().to_string(), text);
             assert!(probes(&api).is_empty());
         }
@@ -613,11 +660,46 @@ mod tests {
         assert_eq!(shares.free_bytes("c:/lazymkv/dev/staging").unwrap(), 123_456);
         assert_eq!(probes(&api), [r"C:\"]);
         assert_eq!(*api.frees.lock().unwrap(), [r"C:\"]);
-        let denied = self::api(&[Err(5)], Ok(()));
-        let reach = connector(&denied, &secrets).reach(r"Q:\x");
-        assert_eq!(reach, Reach::Unreachable(format!(r"Q:\ does not answer: {}", e(5))));
-        assert!(connects(&api).is_empty() && connects(&denied).is_empty());
+        // 3 is what Windows says of a letter without a drive, such as an unplugged one.
+        for code in [3, 5, 21] {
+            let denied = self::api(&[Err(code)], Ok(()));
+            let shares = connector(&denied, &secrets);
+            assert_eq!(shares.reach(r"Q:\x"), Reach::Unreachable(format!(r"Q:\ does not answer: {}", e(code))));
+            assert_eq!(shares.refusal(r"q:/y"), Some(NoReach::NoAnswer), "{code}");
+            assert!(connects(&denied).is_empty());
+        }
+        assert!(connects(&api).is_empty());
         assert_eq!(secrets.gets.load(SeqCst), 0);
+    }
+
+    /// `refusal` is about the last reach of the share, whichever of its folders that was for.
+    #[test]
+    fn refusal_reports_why_the_last_reach_failed() {
+        let (api, secrets) = (api(&[Err(5), Err(53), Ok(()), Err(67)], Ok(())), counted(&[]));
+        let shares = connector(&api, &secrets);
+        assert_eq!(shares.refusal(ROOT), None);
+        let why = || {
+            shares.reach(ROOT);
+            shares.refusal(r"\\NAS\Media\other")
+        };
+        assert_eq!([why(), why(), why(), why()],
+                   [Some(NoReach::AsksLogin), Some(NoReach::NoAnswer), None, Some(NoReach::NoShare)]);
+        assert_eq!(shares.refusal(r"\\nas\music"), None, "another share was not asked");
+    }
+
+    #[test]
+    fn a_shares_computer_is_named_as_the_root_writes_it() {
+        for (root, host) in [
+            (r"\\homeserver\media", Some("homeserver")),
+            (r"\\HomeServer\media\movies", Some("HomeServer")),
+            ("//homeserver/media/movies", Some("homeserver")),
+            (r"D:\movies", None),
+            (r"\\?\D:\movies", None),
+            ("/srv/media", None),
+            ("", None),
+        ] {
+            assert_eq!(host_of(root).as_deref(), host, "{root}");
+        }
     }
 
     #[test]

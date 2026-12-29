@@ -18,15 +18,18 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use lazymkv_clients::{authentication_url, user_agent, webhook_target, HttpTransport, TransportError, WebhookTarget};
-use lazymkv_core::check_text::CheckCode;
-use lazymkv_core::ipc::{OutputStream, SelfTest, SelfTestCheck, WEBHOOK_SECRETS};
+use lazymkv_core::check_text::{CheckCode, ROOM_FOR_A_DISC};
+use lazymkv_core::ipc::{share_credential, OutputStream, SelfTest, SelfTestCheck, WEBHOOK_SECRETS};
 use lazymkv_core::job::{Event, State, Tool};
 use lazymkv_core::plan::{Kind, Mode};
 use lazymkv_core::record::JobRecord;
 use lazymkv_core::settings::{version_triple, Settings};
 use lazymkv_core::toolver::{self, Standing};
-use lazymkv_platform::{rename_no_replace, write_atomic, Host, ProcessGuard, Reach, SecretStore, ShareConnector};
-use lazymkv_tools::makemkv::{Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT, LISTING_SILENT};
+use lazymkv_platform::shares::{host_of, share_of, share_secret_name, SESSION_ACCESS};
+use lazymkv_platform::{
+    rename_no_replace, write_atomic, Host, NoReach, ProcessGuard, Reach, SecretStore, ShareConnector,
+};
+use lazymkv_tools::makemkv::{busy_with, BusyWith, Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT, LISTING_SILENT};
 use lazymkv_tools::{
     find_tool, list_drives, run_recorded, save_debug_log, with_suffix, CancelToken, Found, LineAction, Limits, ToolCtx,
     ToolLocation,
@@ -41,7 +44,7 @@ use crate::space::{
     extract_check, make_root, planned_check, planned_remux_promise, rip_check, rip_promise, staged_bytes,
     staged_remux_check, unreachable, volume_of, Promises, SpaceCheck,
 };
-use crate::steps::version_of;
+use crate::steps::{bounded_listing, version_of};
 
 /// The folder of the data folder the self-test records into (design part 7.2, S79).
 const SELFTEST_DIR: &str = "selftest";
@@ -52,6 +55,8 @@ const DRIVE_LIST_FILE: &str = "drive-list.txt";
 /// The root probe's file, and its name after the rename (spec 7).
 const PROBE_FILE: &str = "lazymkv-selftest.probe";
 const PROBE_RENAMED: &str = "lazymkv-selftest.probe.renamed";
+/// The row of the work folder, the only one that warns of little room: a disc is copied there first.
+const WORK_FOLDER: &str = "staging_root";
 /// The detail of a check that the check's cancel token kept from running.
 const CANCELLED_UNRUN: &str = "the self-test was cancelled before this check ran";
 /// The detail of a check that has not run since the engine started (S80).
@@ -183,11 +188,20 @@ impl MakeMkv {
     }
 
     /// The last check marked busy, for a check that comes while a `makemkvcon` runs (design part 3.7, S80); without
-    /// one, a busy check that is not ok, with `why`.
-    fn busy(&self, why: &str) -> SelfTestCheck {
+    /// one, a busy check that is not ok, with `why`. A MakeMKV that is not the engine's own is `foreign`: then the
+    /// check says so and fails, and its version and place stay as last seen (EP-R17).
+    fn busy(&self, why: &str, foreign: Option<BusyWith>) -> SelfTestCheck {
         let last = lock(&self.state).last.clone();
-        let mut check = last.unwrap_or_else(|| check(Tool::Makemkvcon.as_str(), false, why.to_string()));
+        let mut check =
+            last.unwrap_or_else(|| check(Tool::Makemkvcon.as_str(), CheckCode::NotChecked, why.to_string()));
         check.busy = true;
+        if let Some(with) = foreign {
+            check.ok = false;
+            check.code = match with {
+                BusyWith::Window => CheckCode::MakemkvOpen,
+                BusyWith::CommandLine => CheckCode::MakemkvBusy,
+            };
+        }
         check
     }
 
@@ -217,9 +231,17 @@ fn shown_name(field: &str) -> Option<String> {
     Some(shown.to_string()).filter(|shown| !shown.is_empty())
 }
 
-/// A check with no path, version or place, not busy. Its word is `Other` until the desktop app's engine part, task 9,
-/// gives each row its own.
-pub(crate) fn check(name: &str, ok: bool, detail: String) -> SelfTestCheck {
+/// A check with its result in one word (EP-R14), not busy and every optional field None. It passes for the words that
+/// hold no disc up. Def: T26. Changed: the desktop app's engine part, task 9.
+pub(crate) fn check(name: &str, code: CheckCode, detail: String) -> SelfTestCheck {
+    let ok = matches!(
+        code,
+        CheckCode::Ok
+            | CheckCode::SessionLogin
+            | CheckCode::LittleRoom
+            | CheckCode::SwitchedOff
+            | CheckCode::ModeOff
+    );
     SelfTestCheck {
         name: name.to_string(),
         ok,
@@ -228,16 +250,22 @@ pub(crate) fn check(name: &str, ok: bool, detail: String) -> SelfTestCheck {
         version: None,
         found: None,
         busy: false,
-        code: CheckCode::Other,
+        code,
         host: None,
         minimum: None,
         free_bytes: None,
     }
 }
 
+/// `check`, passing whatever its word: for a value that is not set and need not be. Def: the desktop app's engine
+/// part, task 9. Use: the same.
+pub(crate) fn check_passing(name: &str, code: CheckCode, detail: String) -> SelfTestCheck {
+    SelfTestCheck { ok: true, ..check(name, code, detail) }
+}
+
 /// The check of `name` before it ran (S80): not ok, not busy, every optional field None. Def: T26. Use: T26.
 pub(crate) fn not_checked(name: &str) -> SelfTestCheck {
-    check(name, false, NOT_CHECKED.to_string())
+    check(name, CheckCode::NotChecked, NOT_CHECKED.to_string())
 }
 
 /// The self-test a start shows until the first `run_selftest` (S80): `makemkv`, the check at start, then the other
@@ -262,26 +290,29 @@ pub(crate) fn below_minimum(version: &str, minimum: &str) -> bool {
     matches!((version_of(version), version_triple(minimum)), (Some(have), Some(need)) if have < need)
 }
 
-/// A found tool's `ok` and detail (S80 as amended by call 9, decision E1, Ruling T6-R5): `<tool> <version>` at or
-/// above `minimum` or with no minimum; `<tool> is version <version>, below the minimum <minimum>`, not ok; and, ok,
-/// `<tool> <version>; the version could not be judged against the minimum <minimum>` for a version
+/// A found tool's word and detail (S80 as amended by call 9, decision E1, Ruling T6-R5): `<tool> <version>` at or
+/// above `minimum` or with no minimum; `<tool> is version <version>, below the minimum <minimum>`, `BelowMinimum`; and,
+/// `Ok`, `<tool> <version>; the version could not be judged against the minimum <minimum>` for a version
 /// `toolver::release_number` cannot read, `<tool> printed no version; it could not be judged against the minimum
 /// <minimum>` for no version, or `<tool> printed no version` for no version and no minimum. Def: T6-2. Use: T6-2.
-pub(crate) fn judged(name: &str, version: Option<&str>, minimum: Option<&str>) -> (bool, String) {
+pub(crate) fn judged(name: &str, version: Option<&str>, minimum: Option<&str>) -> (CheckCode, String) {
     let Some(minimum) = minimum else {
         return match version {
-            Some(version) => (true, format!("{name} {version}")),
-            None => (true, format!("{name} printed no version")),
+            Some(version) => (CheckCode::Ok, format!("{name} {version}")),
+            None => (CheckCode::Ok, format!("{name} printed no version")),
         };
     };
     let Some(version) = version else {
-        return (true, format!("{name} printed no version; it could not be judged against the minimum {minimum}"));
+        let detail = format!("{name} printed no version; it could not be judged against the minimum {minimum}");
+        return (CheckCode::Ok, detail);
     };
     match toolver::standing(version, minimum) {
-        Standing::AtLeast => (true, format!("{name} {version}")),
-        Standing::Below => (false, format!("{name} is version {version}, below the minimum {minimum}")),
+        Standing::AtLeast => (CheckCode::Ok, format!("{name} {version}")),
+        Standing::Below => {
+            (CheckCode::BelowMinimum, format!("{name} is version {version}, below the minimum {minimum}"))
+        }
         Standing::Unreadable => {
-            (true, format!("{name} {version}; the version could not be judged against the minimum {minimum}"))
+            (CheckCode::Ok, format!("{name} {version}; the version could not be judged against the minimum {minimum}"))
         }
     }
 }
@@ -355,23 +386,28 @@ pub(crate) fn tool_version(ctx: &ToolCtx, tool: Tool, program: &Path, out: &Path
     VersionRun::Completed(version_in(tool, &stdout, &stderr.unwrap_or_default()))
 }
 
-/// A found tool's `ok`, detail and version from its version run (S80 as amended by call 9, Ruling T6-R5; the review
+/// A found tool's word, detail and version from its version run (S80 as amended by call 9, Ruling T6-R5; the review
 /// of pull request #21 (X3)): a completed run is `judged` against `minimum` and keeps the version it printed; a run
-/// that did not complete is not ok and has no version, with `<tool> could not run: <error>` when it could not be
+/// that did not complete fails and has no version, with `<tool> could not run: <error>` when it could not be
 /// recorded or started, `<tool> did not finish its version run within the header limit and was killed` when
 /// `limits.header` killed it, and `the version run was cancelled` when the check's cancel token ended it, as the
 /// MakeMKV check words its listing's. Def: T26, the review of pull request #21 (X3). Use: T26.
-pub(crate) fn version_check(name: &str, run: VersionRun, minimum: Option<&str>) -> (bool, String, Option<String>) {
+pub(crate) fn version_check(
+    name: &str,
+    run: VersionRun,
+    minimum: Option<&str>,
+) -> (CheckCode, String, Option<String>) {
     match run {
         VersionRun::Completed(version) => {
-            let (ok, detail) = judged(name, version.as_deref(), minimum);
-            (ok, detail, version)
+            let (code, detail) = judged(name, version.as_deref(), minimum);
+            (code, detail, version)
         }
-        VersionRun::NotRun(error) => (false, format!("{name} could not run: {error}"), None),
+        VersionRun::NotRun(error) => (CheckCode::NotRun, format!("{name} could not run: {error}"), None),
         VersionRun::PastLimit => {
-            (false, format!("{name} did not finish its version run within the header limit and was killed"), None)
+            let detail = format!("{name} did not finish its version run within the header limit and was killed");
+            (CheckCode::NotRun, detail, None)
         }
-        VersionRun::Cancelled => (false, "the version run was cancelled".to_string(), None),
+        VersionRun::Cancelled => (CheckCode::Cancelled, "the version run was cancelled".to_string(), None),
     }
 }
 
@@ -383,8 +419,8 @@ pub(crate) fn below_its_minimum(tool: Tool, run: &VersionRun) -> Option<String> 
         return None;
     };
     let minimum = toolver::minimum(tool)?;
-    let (ok, detail) = judged(tool.as_str(), Some(version), Some(minimum));
-    (!ok).then_some(detail)
+    let (code, detail) = judged(tool.as_str(), Some(version), Some(minimum));
+    (code == CheckCode::BelowMinimum).then_some(detail)
 }
 
 /// A tool file's size and modification time, which say whether it changed since it was judged.
@@ -438,10 +474,19 @@ impl JudgedTools {
     }
 }
 
+/// The word of a folder that takes no write, rename or delete: only a refused access is `NoWrite`, and for any other
+/// error `detail` says what it was.
+fn no_write(error: &io::Error) -> CheckCode {
+    match error.kind() {
+        io::ErrorKind::PermissionDenied => CheckCode::NoWrite,
+        _ => CheckCode::Failed,
+    }
+}
+
 /// The write, rename and delete probe of spec 7 in `dir`: `lazymkv-selftest.probe` written, renamed with
-/// `rename_no_replace` and deleted; Err is the sentence of the step that failed.
-fn probe(dir: &Path) -> Result<(), String> {
-    let at = |path: &Path, error: io::Error| format!("{}: {error}", path.display());
+/// `rename_no_replace` and deleted; Err is the word and the sentence of the step that failed.
+fn probe(dir: &Path) -> Result<(), (CheckCode, String)> {
+    let at = |path: &Path, error: io::Error| (no_write(&error), format!("{}: {error}", path.display()));
     let (probe, renamed) = (dir.join(PROBE_FILE), dir.join(PROBE_RENAMED));
     let _ = fs::remove_file(&renamed);
     fs::write(&probe, b"lazymkv self-test\n").map_err(|error| at(&probe, error))?;
@@ -450,6 +495,55 @@ fn probe(dir: &Path) -> Result<(), String> {
         return Err(at(&renamed, error));
     }
     fs::remove_file(&renamed).map_err(|error| at(&renamed, error))
+}
+
+/// `probe` in `dir`, which is `root` itself, made when only its last folder is missing, or the partial folder of a
+/// `library` root that is there. Err is the word and the sentence of what failed.
+fn write_in(root: &str, dir: &Path, library: bool) -> Result<(), (CheckCode, String)> {
+    // A folder that this account may not even look at is there.
+    let not_there = |detail: String| match fs::metadata(root) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => (CheckCode::NoAccess, detail),
+        _ => (CheckCode::Missing, detail),
+    };
+    if !library {
+        make_root(root).map_err(not_there)?;
+    } else if !Path::new(root).is_dir() {
+        return Err(not_there(format!("{root} is not a folder")));
+    } else if let Err(error) = fs::create_dir(dir) {
+        if error.kind() != io::ErrorKind::AlreadyExists {
+            return Err((no_write(&error), format!("{}: {error}", dir.display())));
+        }
+    }
+    probe(dir)
+}
+
+/// Why a share did not answer in this self-test, by its volume key: the text of `reach`, and the reason when the
+/// connector gives one. Def: the desktop app's engine part, task 9. Use: the same.
+pub(crate) type Down = BTreeMap<String, (String, Option<NoReach>)>;
+
+/// The word of a root whose share or drive did not open (EP-R16).
+fn no_reach_word(why: NoReach) -> CheckCode {
+    match why {
+        NoReach::NoAnswer => CheckCode::NoAnswer,
+        NoReach::NoShare => CheckCode::Missing,
+        NoReach::AsksLogin => CheckCode::AsksLogin,
+        NoReach::LoginRefused => CheckCode::LoginRefused,
+        NoReach::OtherLogin => CheckCode::OtherLogin,
+        NoReach::NoAccess => CheckCode::NoAccess,
+    }
+}
+
+/// The `\\server\share` that holds `root`: from its own text, or else the volume the connector names for it. Asks no
+/// share.
+fn share_holding(shares: &dyn ShareConnector, root: &str) -> Option<String> {
+    share_of(root).or_else(|| share_of(&shares.volume(root)?))
+}
+
+/// Whether `root` is open only until the next restart: through this session's access, while lazymkv has no login of
+/// its own for `share`.
+fn until_restart(shares: &dyn ShareConnector, secrets: &dyn SecretStore, root: &str, share: &str) -> bool {
+    let stored = || secrets.get(&share_secret_name(share)).is_some_and(|value| share_credential(&value).is_ok());
+    shares.access(root) == Some(SESSION_ACCESS) && !stored()
 }
 
 /// The write, rename and delete probe of spec 7 in `root` (in `<root>/.lazymkv-partial` when `library`). Changed:
@@ -463,42 +557,70 @@ fn probe(dir: &Path) -> Result<(), String> {
 /// A library root that is not a folder fails with `<root> is not a folder`, and only the partial folder inside an
 /// existing root is made, so a mistyped or unmounted root never passes or leaves a folder behind (ruling at the final
 /// review). Def: T26, T3-17, its `down` PR #14 review round 1 (R36). Use: T26, T3-17.
+///
+/// Since the desktop app's engine part, task 9, the row says its word (EP-R14 to EP-R16), and its computer from the
+/// root's own text, so also when nothing answered. The calls on the folder's files run on a thread of their own under
+/// the shares' limit, because the share of a computer that was just switched off can hang there after `reach`; one that
+/// passes the limit counts as a share that did not answer. A root that passed says its free room, and warns of an
+/// access that ends with the next restart or, for the work folder, of little room.
 pub(crate) fn root_check(
     name: &str,
     root: Option<&str>,
     library: bool,
-    shares: &dyn ShareConnector,
-    down: &mut BTreeMap<String, String>,
+    shares: &Arc<dyn ShareConnector>,
+    secrets: &dyn SecretStore,
+    down: &mut Down,
 ) -> SelfTestCheck {
     let Some(root) = root else {
-        return check(name, false, format!("{name} is unset"));
+        return check(name, CheckCode::NotSet, format!("{name} is unset"));
     };
-    let dir = if library { Path::new(root).join(PARTIAL_FOLDER) } else { PathBuf::from(root) };
+    let share = share_holding(shares.as_ref(), root);
+    let row = |code: CheckCode, detail: String| SelfTestCheck {
+        path: Some(root.to_string()),
+        host: share.as_deref().and_then(host_of),
+        ..check(name, code, detail)
+    };
     let volume = shares.volume(root);
-    let reach = match volume.as_ref().and_then(|key| down.get(key)) {
-        Some(why) => Reach::Unreachable(why.clone()),
-        None => shares.reach(root),
-    };
-    if let (Reach::Unreachable(why), Some(key)) = (&reach, volume) {
-        down.entry(key).or_insert_with(|| why.clone());
-    }
-    let made = if let Reach::Unreachable(why) = reach {
-        Err(format!("{root} is unreachable: {why}"))
-    } else if !library {
-        make_root(root)
-    } else if !Path::new(root).is_dir() {
-        Err(format!("{root} is not a folder"))
-    } else {
-        match fs::create_dir(&dir) {
-            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(format!("{}: {error}", dir.display())),
-            _ => Ok(()),
+    let known = volume.as_ref().and_then(|key| down.get(key)).cloned();
+    let refused = known.or_else(|| match shares.reach(root) {
+        Reach::Reachable => None,
+        Reach::Unreachable(why) => Some((why, shares.refusal(root))),
+    });
+    if let Some((why, reason)) = refused {
+        let code = match reason {
+            Some(reason) => no_reach_word(reason),
+            // Neither a drive's folder nor a share's.
+            None if volume.is_none() => CheckCode::NotAPath,
+            None => CheckCode::Failed,
+        };
+        let detail = format!("{root} is unreachable: {why}");
+        if let Some(key) = volume {
+            down.entry(key).or_insert((why, reason));
         }
+        return row(code, detail);
+    }
+    let dir = if library { Path::new(root).join(PARTIAL_FOLDER) } else { PathBuf::from(root) };
+    let (at, to) = (root.to_string(), dir.clone());
+    let written = bounded_listing(shares, Path::new(root), root, move || Ok(write_in(&at, &to, library)));
+    match written {
+        Ok(Ok(())) => {}
+        Ok(Err((code, detail))) => return row(code, detail),
+        Err(silent) => {
+            if let Some(key) = volume {
+                down.insert(key, (silent.message.clone(), Some(NoReach::NoAnswer)));
+            }
+            return row(CheckCode::NoAnswer, silent.message);
+        }
+    }
+    let free_bytes = shares.free_bytes(root).ok();
+    let little = name == WORK_FOLDER && free_bytes.is_some_and(|free| free < ROOM_FOR_A_DISC);
+    let code = match &share {
+        Some(share) if until_restart(shares.as_ref(), secrets, root, share) => CheckCode::SessionLogin,
+        _ if little => CheckCode::LittleRoom,
+        _ => CheckCode::Ok,
     };
-    let (ok, detail) = match made.and_then(|()| probe(&dir)) {
-        Ok(()) => (true, format!("{} takes a write, a rename and a delete", dir.display())),
-        Err(error) => (false, error),
-    };
-    SelfTestCheck { path: Some(root.to_string()), ..check(name, ok, detail) }
+    let detail = format!("{} takes a write, a rename and a delete", dir.display());
+    SelfTestCheck { free_bytes, ..row(code, detail) }
 }
 
 /// The detail of the `tv_root` check when `tv_root` is not set: the check passes, as an unset webhook does, because a
@@ -510,12 +632,13 @@ pub(crate) const TV_ROOT_NOT_SET: &str = "tv_root is not set; a TV disc is held 
 /// Def: phase 4 pull request 2.
 pub(crate) fn tv_root_check(
     root: Option<&str>,
-    shares: &dyn ShareConnector,
-    down: &mut BTreeMap<String, String>,
+    shares: &Arc<dyn ShareConnector>,
+    secrets: &dyn SecretStore,
+    down: &mut Down,
 ) -> SelfTestCheck {
     match root {
-        Some(_) => root_check("tv_root", root, true, shares, down),
-        None => check("tv_root", true, TV_ROOT_NOT_SET.to_string()),
+        Some(_) => root_check("tv_root", root, true, shares, secrets, down),
+        None => check_passing("tv_root", CheckCode::NotSet, TV_ROOT_NOT_SET.to_string()),
     }
 }
 
@@ -528,12 +651,15 @@ pub(crate) const TUNING_ROOT_NOT_NEEDED: &str = "not set, and not needed: no tun
 pub(crate) fn tuning_root_check(
     root: Option<&str>,
     evidence: bool,
-    shares: &dyn ShareConnector,
-    down: &mut BTreeMap<String, String>,
+    shares: &Arc<dyn ShareConnector>,
+    secrets: &dyn SecretStore,
+    down: &mut Down,
 ) -> SelfTestCheck {
     match root {
-        None if !evidence => check("tuning_root", true, TUNING_ROOT_NOT_NEEDED.to_string()),
-        _ => root_check("tuning_root", root, false, shares, down),
+        None if !evidence => {
+            check_passing("tuning_root", CheckCode::NotSet, TUNING_ROOT_NOT_NEEDED.to_string())
+        }
+        _ => root_check("tuning_root", root, false, shares, secrets, down),
     }
 }
 
@@ -546,17 +672,26 @@ fn transport_text(error: &TransportError) -> String {
     }
 }
 
-/// GET authentication_url() with the bearer token; ok on 200 (design part 9.4, S53). Def: T26. Use: T26.
+/// GET authentication_url() with the bearer token; ok on 200 (design part 9.4, S53). Only 401 is TMDb's no to the
+/// token; any other answer is `Failed`, TMDb's own trouble. Def: T26. Use: T26.
 pub(crate) fn token_check(http: &dyn HttpTransport, token: Option<&str>) -> SelfTestCheck {
     const NAME: &str = "tmdb_token";
     let Some(token) = token else {
-        return check(NAME, false, "no tmdb_token is set".to_string());
+        return check(NAME, CheckCode::NotSet, "no tmdb_token is set".to_string());
     };
     let (bearer, agent) = (format!("Bearer {token}"), user_agent());
     match http.get(&authentication_url(), &[("Authorization", &bearer), ("User-Agent", &agent)]) {
-        Ok(response) if response.status == 200 => check(NAME, true, "TMDb answered 200 to the token".to_string()),
-        Ok(response) => check(NAME, false, format!("TMDb answered {} to the token", response.status)),
-        Err(error) => check(NAME, false, format!("TMDb could not be asked: {}", transport_text(&error))),
+        Ok(response) => {
+            let code = match response.status {
+                200 => CheckCode::Ok,
+                401 => CheckCode::KeyRefused,
+                _ => CheckCode::Failed,
+            };
+            check(NAME, code, format!("TMDb answered {} to the token", response.status))
+        }
+        Err(error) => {
+            check(NAME, CheckCode::NoAnswer, format!("TMDb could not be asked: {}", transport_text(&error)))
+        }
     }
 }
 
@@ -584,19 +719,20 @@ fn host_port(target: &WebhookTarget) -> String {
 /// `http.connect(host, port)`, no request and no TLS handshake, so the owner's automation never fires: Ok passes with
 /// `<host>:<port> accepted a connection`, Err fails with `<host>:<port> could not be reached: <transport_text>`.
 /// `path` is always None and no text holds the URL, its path, its query or its userinfo (the URL is a secret,
-/// ENG-17). Def: T4-13. Use: T4-13.
+/// ENG-17); a check that asked names the computer in `host` too. Def: T4-13. Use: T4-13.
 pub(crate) fn webhook_check(http: &dyn HttpTransport, name: &str, url: Option<&str>) -> SelfTestCheck {
     let Some(url) = url else {
-        return check(name, true, WEBHOOK_NOT_SET.to_string());
+        return check_passing(name, CheckCode::NotSet, WEBHOOK_NOT_SET.to_string());
     };
     let Some(target) = webhook_target(url) else {
-        return check(name, false, NOT_A_WEBHOOK_URL.to_string());
+        return check(name, CheckCode::NotAnAddress, NOT_A_WEBHOOK_URL.to_string());
     };
     let place = host_port(&target);
-    match http.connect(&target.host, target.port) {
-        Ok(()) => check(name, true, format!("{place} accepted a connection")),
-        Err(error) => check(name, false, format!("{place} could not be reached: {}", transport_text(&error))),
-    }
+    let (code, detail) = match http.connect(&target.host, target.port) {
+        Ok(()) => (CheckCode::Ok, format!("{place} accepted a connection")),
+        Err(error) => (CheckCode::NoAnswer, format!("{place} could not be reached: {}", transport_text(&error))),
+    };
+    SelfTestCheck { host: Some(target.host), ..check(name, code, detail) }
 }
 
 /// A waiting job as a `retry` re-checks it (Ruling S81): its record, its own settings (ENG-19) and its folder.
@@ -688,7 +824,8 @@ impl CheckEnv {
     }
 
     /// The MakeMKV check (design part 3.7, S79, S80): while a `makemkvcon` runs (`busy`, or another MakeMKV the
-    /// listing finds running) the last check marked busy, with no run; otherwise the drive listing recorded at
+    /// listing finds running) the last check marked busy, with no run, failing with `MakemkvOpen` or `MakemkvBusy`
+    /// where it is another MakeMKV (EP-R17); otherwise the drive listing recorded at
     /// `<data>/selftest/drive-list.txt`, its (version, licence code) observed. It is ok when `makemkvcon` is found,
     /// prints a version of at least `makemkv_min_version` and no licence message. The check becomes the last one. A
     /// listing the check's cancel token ended is not observed and does not become the last check. The listing runs
@@ -699,10 +836,10 @@ impl CheckEnv {
     pub(crate) fn makemkv_check(&self, settings: &Settings, busy: bool) -> SelfTestCheck {
         let name = Tool::Makemkvcon.as_str();
         if busy {
-            return self.makemkv.busy("a makemkvcon runs for a job and no check ran before it");
+            return self.makemkv.busy("a makemkvcon runs for a job and no check ran before it", None);
         }
         let Some(location) = self.locate(Tool::Makemkvcon, settings) else {
-            let missing = check(name, false, format!("{name} was not found"));
+            let missing = check(name, CheckCode::NotFound, format!("{name} was not found"));
             self.makemkv.set_last(&missing);
             return missing;
         };
@@ -716,41 +853,46 @@ impl CheckEnv {
             }
             Ok(listing)
         });
-        let (ok, detail, version) = match listed {
-            Err(error) if error.kind() == io::ErrorKind::ResourceBusy => return self.makemkv.busy(&error.to_string()),
-            Err(error) => (false, format!("the drive listing could not run: {error}"), None),
+        let (code, detail, version) = match listed {
+            Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
+                return self.makemkv.busy(&error.to_string(), busy_with(&error));
+            }
+            Err(error) => (CheckCode::NotRun, format!("the drive listing could not run: {error}"), None),
             Ok(listing) if listing.run.cancelled => {
-                let cancelled = check(name, false, "the drive listing was cancelled".to_string());
+                let cancelled = check(name, CheckCode::Cancelled, "the drive listing was cancelled".to_string());
                 return SelfTestCheck { path: Some(location.path.display().to_string()), ..cancelled };
             }
             // A listing the header limit killed is partial and may have stopped before a licence message (Ruling W20).
-            Ok(listing) if listing.kill == Kill::Limit => (false, LISTING_PAST_LIMIT.to_string(), None),
-            Ok(listing) if listing.kill == Kill::NoLine => (false, LISTING_SILENT.to_string(), None),
+            Ok(listing) if listing.kill == Kill::Limit => (CheckCode::NotRun, LISTING_PAST_LIMIT.to_string(), None),
+            Ok(listing) if listing.kill == Kill::NoLine => (CheckCode::NotRun, LISTING_SILENT.to_string(), None),
             Ok(listing) => {
                 let summary = listing.summary;
                 self.makemkv.observe(summary.version.clone(), summary.licence.as_ref().map(|message| message.code));
                 self.makemkv.drives_listed(&summary.drives);
                 let minimum = &settings.makemkv_min_version;
-                let (ok, detail) = match (&summary.version, &summary.licence) {
+                let (code, detail) = match (&summary.version, &summary.licence) {
                     // The listing printed its final message, so its summary is whole (M2; as steps.rs reads a job's).
-                    _ if listing.kill == Kill::ExitWait => (false, EXIT_WAIT_PASSED.to_string()),
+                    _ if listing.kill == Kill::ExitWait => (CheckCode::NotRun, EXIT_WAIT_PASSED.to_string()),
                     (_, Some(message)) => {
-                        (false, format!("MakeMKV printed licence message {}: {}", message.code, message.text))
+                        let detail = format!("MakeMKV printed licence message {}: {}", message.code, message.text);
+                        (CheckCode::LicenceRefused, detail)
                     }
-                    (None, None) => (false, format!("{name} printed no version")),
+                    (None, None) => (CheckCode::NotRun, format!("{name} printed no version")),
                     (Some(version), None) if below_minimum(version, minimum) => {
-                        (false, format!("{name} is version {version}, below makemkv_min_version {minimum}"))
+                        let detail = format!("{name} is version {version}, below makemkv_min_version {minimum}");
+                        (CheckCode::BelowMinimum, detail)
                     }
-                    (Some(version), None) => (true, format!("MakeMKV {version}")),
+                    (Some(version), None) => (CheckCode::Ok, format!("MakeMKV {version}")),
                 };
-                (ok, detail, summary.version)
+                (code, detail, summary.version)
             }
         };
         let found = SelfTestCheck {
             path: Some(location.path.display().to_string()),
             version,
             found: found_text(location.found),
-            ..check(name, ok, detail)
+            minimum: Some(settings.makemkv_min_version.clone()),
+            ..check(name, code, detail)
         };
         self.makemkv.set_last(&found);
         found
@@ -763,14 +905,17 @@ impl CheckEnv {
     /// or started, that the header limit killed or that the check's cancel token ended is not ok, with no version (the
     /// review of pull request #21 (X3)). The java check's detail also says Java use at the last scan, or that no scan
     /// ran yet. Once the check's cancel token is raised, no tool runs. Each run is judged into the engine's memory of
-    /// judged tools, on the self-test's thread (T35-R20).
+    /// judged tools, on the self-test's thread (T35-R20). A tool that lazymkv brings and that is missing, broken or too
+    /// old means a broken installation; where the settings name another one, the word is `Failed` instead, so that the
+    /// detail is read (the desktop app's engine part, task 9).
     fn tool_check(&self, settings: &Settings, tool: Tool) -> SelfTestCheck {
         let name = tool.as_str();
         if self.cancel.is_cancelled() {
-            return check(name, false, CANCELLED_UNRUN.to_string());
+            return check(name, CheckCode::Cancelled, CANCELLED_UNRUN.to_string());
         }
+        let minimum = toolver::minimum(tool);
         let mut found = match self.locate(tool, settings) {
-            None => check(name, false, format!("{name} was not found")),
+            None => check(name, CheckCode::NotFound, format!("{name} was not found")),
             Some(location) => {
                 let run = match self.record_path(&format!("{name}-version.txt")) {
                     Ok(out) => self.judged.judge(tool, &location.path, || {
@@ -778,15 +923,20 @@ impl CheckEnv {
                     }),
                     Err(error) => VersionRun::NotRun(error.to_string()),
                 };
-                let (ok, detail, version) = version_check(name, run, toolver::minimum(tool));
+                let (code, detail, version) = version_check(name, run, minimum);
                 SelfTestCheck {
                     path: Some(location.path.display().to_string()),
                     version,
                     found: found_text(location.found),
-                    ..check(name, ok, detail)
+                    ..check(name, code, detail)
                 }
             }
         };
+        found.minimum = minimum.map(str::to_string);
+        let broken = matches!(found.code, CheckCode::NotFound | CheckCode::NotRun | CheckCode::BelowMinimum);
+        if broken && names_its_own(settings, tool) {
+            found.code = CheckCode::Failed;
+        }
         if tool == Tool::Java {
             match *lock(&self.java_in_use) {
                 Some(java) => found.detail.push_str(&format!("; java in use at the last scan: {java}")),
@@ -810,24 +960,24 @@ impl CheckEnv {
         listed();
         let tools = [Tool::Mkvmerge, Tool::Ffprobe, Tool::Ffmpeg, Tool::Java];
         checks.extend(tools.map(|tool| self.tool_check(settings, tool)));
-        let shares = self.shares.as_ref();
-        let mut down = BTreeMap::new();
-        checks.push(root_check("staging_root", settings.staging_root.as_deref(), false, shares, &mut down));
+        let (shares, secrets) = (&self.shares, self.secrets.as_ref());
+        let mut down = Down::new();
+        checks.push(root_check(WORK_FOLDER, settings.staging_root.as_deref(), false, shares, secrets, &mut down));
         let (tuning, evidence) = (settings.tuning_root.as_deref(), settings.keep_tuning_evidence);
-        checks.push(tuning_root_check(tuning, evidence, shares, &mut down));
-        checks.push(root_check("movies_root", settings.movies_root.as_deref(), true, shares, &mut down));
-        checks.push(tv_root_check(settings.tv_root.as_deref(), shares, &mut down));
+        checks.push(tuning_root_check(tuning, evidence, shares, secrets, &mut down));
+        checks.push(root_check("movies_root", settings.movies_root.as_deref(), true, shares, secrets, &mut down));
+        checks.push(tv_root_check(settings.tv_root.as_deref(), shares, secrets, &mut down));
         checks.push(token_check(self.http.as_ref(), self.secrets.get("tmdb_token").as_deref()));
         for name in WEBHOOK_SECRETS {
             checks.push(if settings.messages.allows(name) {
                 webhook_check(self.http.as_ref(), name, self.secrets.get(name).as_deref())
             } else {
-                check(name, true, WEBHOOK_OFF.to_string())
+                check(name, CheckCode::SwitchedOff, WEBHOOK_OFF.to_string())
             });
         }
         // They hash the runtime's files, and the engine's stop waits for this thread.
         if self.cancel.is_cancelled() {
-            checks.extend(MENU_CHECKS.map(|name| check(name, false, CANCELLED_UNRUN.to_string())));
+            checks.extend(MENU_CHECKS.map(|name| check(name, CheckCode::Cancelled, CANCELLED_UNRUN.to_string())));
         } else {
             checks.extend(menu_checks(&self.agent, self.host.as_ref(), settings));
         }
@@ -908,6 +1058,17 @@ impl CheckEnv {
             }
             _ => None,
         }
+    }
+}
+
+/// Whether the settings name a program in the place of one that lazymkv brings.
+fn names_its_own(settings: &Settings, tool: Tool) -> bool {
+    let paths = &settings.tool_paths;
+    match tool {
+        Tool::Mkvmerge => paths.mkvmerge.is_some(),
+        Tool::Ffprobe => paths.ffprobe.is_some(),
+        Tool::Ffmpeg => paths.ffmpeg.is_some(),
+        Tool::Makemkvcon | Tool::Java => false,
     }
 }
 
@@ -1020,17 +1181,27 @@ fn space_freed(
 pub(crate) mod tests {
     use super::*;
     use lazymkv_clients::RecordedTransport;
-    use lazymkv_core::check_text::CHECK_ROWS;
+    use lazymkv_core::check_text::{check_text, CHECK_ROWS};
     use lazymkv_core::testsupport::Scratch;
-    use lazymkv_platform::fakes::FakeShares;
+    use lazymkv_platform::fakes::{FakeHost, FakeShares, MemorySecrets};
+    use lazymkv_platform::Bounded;
+    use lazymkv_tools::exe_name;
+    use std::time::Duration;
 
     use crate::menu_runtime::testparts::bare_seam;
 
     const HOOK: &str = "http://ha.local:8123/api/webhook/hook-sentinel-7f3a";
 
-    fn webhook_ok(name: &str, detail: &str, ok: bool) -> SelfTestCheck {
+    /// A webhook's whole row, spelled out: nothing but these five may be in it.
+    fn webhook_row(name: &str, code: CheckCode, ok: bool, host: Option<&str>, detail: &str) -> SelfTestCheck {
         SelfTestCheck { name: name.to_string(), ok, detail: detail.to_string(), path: None, version: None, found: None,
-            busy: false, code: CheckCode::Other, host: None, minimum: None, free_bytes: None }
+            busy: false, code, host: host.map(str::to_string), minimum: None, free_bytes: None }
+    }
+
+    /// `root_check` without a stored login.
+    fn probed(name: &str, root: Option<&str>, library: bool, shares: &Arc<FakeShares>, down: &mut Down)
+        -> SelfTestCheck {
+        root_check(name, root, library, &(Arc::clone(shares) as _), &MemorySecrets::new(), down)
     }
 
     #[test]
@@ -1038,7 +1209,8 @@ pub(crate) mod tests {
         let http = RecordedTransport::new();
         http.connect_answer("ha.local", 8123, Ok(()));
         let check = webhook_check(&http, "ha_webhook_url", Some(HOOK));
-        assert_eq!(check, webhook_ok("ha_webhook_url", "ha.local:8123 accepted a connection", true));
+        let accepted = "ha.local:8123 accepted a connection";
+        assert_eq!(check, webhook_row("ha_webhook_url", CheckCode::Ok, true, Some("ha.local"), accepted));
         assert_eq!(http.connects(), [("ha.local".to_string(), 8123)]);
         assert!(http.posts().is_empty());
         assert!(http.requests().is_empty());
@@ -1047,7 +1219,8 @@ pub(crate) mod tests {
     #[test]
     fn an_unset_webhook_passes_and_says_its_notifications_are_skipped() {
         let http = RecordedTransport::new();
-        assert_eq!(webhook_check(&http, "webhook_url", None), webhook_ok("webhook_url", WEBHOOK_NOT_SET, true));
+        assert_eq!(webhook_check(&http, "webhook_url", None),
+                   webhook_row("webhook_url", CheckCode::NotSet, true, None, WEBHOOK_NOT_SET));
         assert_eq!(WEBHOOK_NOT_SET, "not set; its notifications are skipped");
         assert!(http.connects().is_empty());
     }
@@ -1061,7 +1234,8 @@ pub(crate) mod tests {
         http.connect_answer("::1", 8123, Ok(()));
         let full = "http://user-sentinel-7c1e:pass-sentinel-4b9d@ha.local:8123/api/webhook/hook-sentinel-7f3a?x=1#f";
         let check = webhook_check(&http, "ha_webhook_url", Some(full));
-        assert_eq!(check, webhook_ok("ha_webhook_url", "ha.local:8123 accepted a connection", true));
+        let accepted = "ha.local:8123 accepted a connection";
+        assert_eq!(check, webhook_row("ha_webhook_url", CheckCode::Ok, true, Some("ha.local"), accepted));
         let text = serde_json::to_string(&check).unwrap();
         // Named `needle`, not `secret`: CodeQL reads a `secret` variable in a panic message as cleartext logging.
         for needle in ["user-sentinel-7c1e", "pass-sentinel-4b9d", "hook-sentinel-7f3a", "x=1", "/api/webhook", "#f"] {
@@ -1080,7 +1254,8 @@ pub(crate) mod tests {
         let http = RecordedTransport::new();
         http.connect_answer("ha.local", 8123, Err(TransportError::Unreachable("the connection was refused".to_string())));
         let refused = webhook_check(&http, "ha_webhook_url", Some(HOOK));
-        assert_eq!(refused, webhook_ok("ha_webhook_url", "ha.local:8123 could not be reached: the connection was refused", false));
+        let said = "ha.local:8123 could not be reached: the connection was refused";
+        assert_eq!(refused, webhook_row("ha_webhook_url", CheckCode::NoAnswer, false, Some("ha.local"), said));
         let slow = RecordedTransport::new();
         slow.connect_answer("ha.local", 8123, Err(TransportError::Timeout));
         assert_eq!(webhook_check(&slow, "ha_webhook_url", Some(HOOK)).detail,
@@ -1096,7 +1271,8 @@ pub(crate) mod tests {
         let http = RecordedTransport::new();
         for value in ["ftp://hook-sentinel-1c4b/x", "hook-sentinel-1c4b", "http:///hook-sentinel-1c4b", "http://h:0/hook-sentinel-1c4b"] {
             let check = webhook_check(&http, "webhook_url", Some(value));
-            assert_eq!(check, webhook_ok("webhook_url", NOT_A_WEBHOOK_URL, false), "{value}");
+            let refused = webhook_row("webhook_url", CheckCode::NotAnAddress, false, None, NOT_A_WEBHOOK_URL);
+            assert_eq!(check, refused, "{value}");
         }
         assert_eq!(NOT_A_WEBHOOK_URL, "the value is not an http or https URL");
         assert!(http.connects().is_empty());
@@ -1115,14 +1291,16 @@ pub(crate) mod tests {
         assert_eq!(names, known.collect::<Vec<_>>());
         for check in &first.checks[1..] {
             assert_eq!((check.ok, check.detail.as_str()), (false, "not checked since the engine started"), "{}", check.name);
+            assert_eq!(check.code, CheckCode::NotChecked, "{}", check.name);
         }
     }
 
     /// T42-R16: an unset `tv_root` passes with sentence 7, as an unset webhook passes.
     #[test]
     fn an_unset_tv_root_passes_and_says_so() {
-        let check = tv_root_check(None, &FakeShares::new(), &mut BTreeMap::new());
-        assert_eq!(check, super::check("tv_root", true, TV_ROOT_NOT_SET.to_string()));
+        let shares: Arc<dyn ShareConnector> = Arc::new(FakeShares::new());
+        let check = tv_root_check(None, &shares, &MemorySecrets::new(), &mut Down::new());
+        assert_eq!(check, check_passing("tv_root", CheckCode::NotSet, TV_ROOT_NOT_SET.to_string()));
         assert_eq!(TV_ROOT_NOT_SET, "tv_root is not set; a TV disc is held until it is");
     }
 
@@ -1132,7 +1310,8 @@ pub(crate) mod tests {
     fn a_set_tv_root_is_probed_inside_lazymkv_partial() {
         let s = Scratch::new("probe-tv");
         let root = s.0.to_str().unwrap();
-        let check = tv_root_check(Some(root), &FakeShares::new(), &mut BTreeMap::new());
+        let shares: Arc<dyn ShareConnector> = Arc::new(FakeShares::new());
+        let check = tv_root_check(Some(root), &shares, &MemorySecrets::new(), &mut Down::new());
         let partial = s.0.join(".lazymkv-partial");
         assert_eq!(check.name, "tv_root");
         assert!(check.ok, "{}", check.detail);
@@ -1161,7 +1340,7 @@ pub(crate) mod tests {
     fn a_library_root_is_probed_inside_lazymkv_partial_and_left_clean() {
         let s = Scratch::new("probe");
         let root = Some(s.0.to_str().unwrap());
-        let check = root_check("movies_root", root, true, &FakeShares::new(), &mut BTreeMap::new());
+        let check = probed("movies_root", root, true, &Arc::default(), &mut Down::new());
         assert!(check.ok, "{}", check.detail);
         assert_eq!(check.name, "movies_root");
         let partial = s.0.join(".lazymkv-partial");
@@ -1177,7 +1356,7 @@ pub(crate) mod tests {
         let s = Scratch::new("probe-missing");
         let missing = s.0.join("Moives");
         let root = Some(missing.to_str().unwrap());
-        let check = root_check("movies_root", root, true, &FakeShares::new(), &mut BTreeMap::new());
+        let check = probed("movies_root", root, true, &Arc::default(), &mut Down::new());
         assert!(!check.ok);
         assert_eq!(check.detail, format!("{} is not a folder", missing.display()));
         assert_eq!(check.path.as_deref(), missing.to_str());
@@ -1186,7 +1365,11 @@ pub(crate) mod tests {
 
     #[test]
     fn an_unset_root_fails_its_check() {
-        assert!(!root_check("tuning_root", None, false, &FakeShares::new(), &mut BTreeMap::new()).ok);
+        for name in ["staging_root", "tuning_root", "movies_root"] {
+            let unset = probed(name, None, false, &Arc::default(), &mut Down::new());
+            assert_eq!(unset, check(name, CheckCode::NotSet, format!("{name} is unset")));
+            assert!(!unset.ok, "{name}");
+        }
     }
 
     /// KP3-E10: without tuning evidence a missing `tuning_root` passes and says that it is not needed. Every other case
@@ -1194,15 +1377,18 @@ pub(crate) mod tests {
     #[test]
     fn a_tuning_root_that_is_not_needed_passes_and_says_so() {
         let s = Scratch::new("probe-tuning");
-        let shares = FakeShares::new();
-        let row = |root: Option<&str>, evidence: bool| tuning_root_check(root, evidence, &shares, &mut BTreeMap::new());
+        let shares = Arc::new(FakeShares::new());
+        let row = |root: Option<&str>, evidence: bool| {
+            tuning_root_check(root, evidence, &(Arc::clone(&shares) as _), &MemorySecrets::new(), &mut Down::new())
+        };
         let said = "not set, and not needed: no tuning evidence is kept";
-        assert_eq!(row(None, false), super::check("tuning_root", true, said.to_string()));
-        assert_eq!(row(None, true), super::check("tuning_root", false, "tuning_root is unset".to_string()));
+        assert_eq!(row(None, false), check_passing("tuning_root", CheckCode::NotSet, said.to_string()));
+        assert_eq!(check_text(&row(None, false)), "Not needed.");
+        assert_eq!(row(None, true), check("tuning_root", CheckCode::NotSet, "tuning_root is unset".to_string()));
         let missing = s.0.join("no").join("tuning");
         for (root, ok) in [(&s.0, true), (&missing, false)] {
             let root = root.to_str();
-            let probed = root_check("tuning_root", root, false, &shares, &mut BTreeMap::new());
+            let probed = probed("tuning_root", root, false, &shares, &mut Down::new());
             assert_eq!(probed.ok, ok, "{}", probed.detail);
             for evidence in [false, true] {
                 assert_eq!(row(root, evidence), probed);
@@ -1217,12 +1403,12 @@ pub(crate) mod tests {
         let s = Scratch::new("down-once");
         let (staging, tuning) = (s.0.join("staging"), s.0.join("tuning"));
         let (staging, tuning) = (staging.to_str().unwrap(), tuning.to_str().unwrap());
-        let shares = FakeShares::new();
+        let shares = Arc::new(FakeShares::new());
         shares.same_volume(staging, tuning);
         shares.set_reach(staging, Reach::Unreachable("share down".to_string()));
-        let mut down = BTreeMap::new();
-        assert!(!root_check("staging_root", Some(staging), false, &shares, &mut down).ok);
-        let check = root_check("tuning_root", Some(tuning), false, &shares, &mut down);
+        let mut down = Down::new();
+        assert!(!probed("staging_root", Some(staging), false, &shares, &mut down).ok);
+        let check = probed("tuning_root", Some(tuning), false, &shares, &mut down);
         assert!(!check.ok);
         assert_eq!(check.detail, format!("{tuning} is unreachable: share down"));
         assert_eq!(shares.reaches(tuning), 0);
@@ -1236,13 +1422,13 @@ pub(crate) mod tests {
         let s = Scratch::new("answered-again");
         let (staging, tuning) = (s.0.join("staging"), s.0.join("tuning"));
         let (staging, tuning) = (staging.to_str().unwrap(), tuning.to_str().unwrap());
-        let shares = FakeShares::new();
+        let shares = Arc::new(FakeShares::new());
         shares.same_volume(staging, tuning);
         shares.set_reach(tuning, Reach::Unreachable("dropped".to_string()));
-        let mut down = BTreeMap::new();
-        let first = root_check("staging_root", Some(staging), false, &shares, &mut down);
+        let mut down = Down::new();
+        let first = probed("staging_root", Some(staging), false, &shares, &mut down);
         assert!(first.ok, "{}", first.detail);
-        let check = root_check("tuning_root", Some(tuning), false, &shares, &mut down);
+        let check = probed("tuning_root", Some(tuning), false, &shares, &mut down);
         assert!(!check.ok);
         assert_eq!(check.detail, format!("{tuning} is unreachable: dropped"));
     }
@@ -1256,13 +1442,281 @@ pub(crate) mod tests {
         let movies = s.0.join("movies");
         fs::create_dir(&movies).unwrap();
         let movies = movies.to_str().unwrap();
-        let shares = FakeShares::new();
+        let shares = Arc::new(FakeShares::new());
         shares.set_reach(staging, Reach::Unreachable("share down".to_string()));
-        let mut down = BTreeMap::new();
-        assert!(!root_check("staging_root", Some(staging), false, &shares, &mut down).ok);
-        let check = root_check("movies_root", Some(movies), true, &shares, &mut down);
+        let mut down = Down::new();
+        assert!(!probed("staging_root", Some(staging), false, &shares, &mut down).ok);
+        let check = probed("movies_root", Some(movies), true, &shares, &mut down);
         assert!(check.ok, "{}", check.detail);
         assert_eq!(shares.reaches(movies), 1);
+    }
+
+    /// The share that the fake connector names as the volume of a scratch folder: the folder's file calls then run on
+    /// every system, and its row is one of a folder on a share.
+    const SHARE: &str = r"\\homeserver\media";
+    const LOGIN: &str = r"share:\\homeserver\media";
+
+    /// What is arranged for the work folder before its check.
+    #[derive(Clone, Copy, Debug)]
+    enum Case {
+        Refused(NoReach),
+        /// The share answers, and the calls on its files do not.
+        HangsAtTheWrite,
+        /// The folder and the one above it are not there.
+        NoFolder,
+        ReadOnly,
+        Unset,
+        SessionOnly,
+        SessionWithStoredLogin,
+        Free(u64),
+    }
+
+    /// A limit that a call which hangs passes soon, and a slow runner's other calls do not.
+    fn short_limit() -> Duration {
+        Duration::from_millis(250) * crate::testkit::ci_factor()
+    }
+
+    /// Makes `dir` refuse a new file. False when this process writes all the same, as root does; that is said past the
+    /// test capture.
+    #[cfg(unix)]
+    fn refuse_writes(dir: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let refused = fs::write(dir.join("try"), "x").is_err();
+        if !refused {
+            let line = "skipped: the process writes through mode 0o555 (root), so a folder closed for writing was not \
+                        checked\n";
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+        }
+        refused
+    }
+
+    /// Makes `dir` refuse the probe's file: a folder has its name, and Windows then refuses the write as it does where
+    /// the account may not write. A deny entry would not hold for the elevated runners.
+    #[cfg(windows)]
+    fn refuse_writes(dir: &Path) -> bool {
+        fs::create_dir(dir.join(PROBE_FILE)).unwrap();
+        true
+    }
+
+    /// The row of the work folder in `case`, asked through the bound the engine puts on every share call.
+    fn work_folder(case: Case) -> Option<SelfTestCheck> {
+        let s = Scratch::new("root-word");
+        let folder = if matches!(case, Case::NoFolder) { s.0.join("absent").join("work") } else { s.0.join("work") };
+        if !matches!(case, Case::NoFolder) {
+            fs::create_dir(&folder).unwrap();
+        }
+        let root = folder.to_str().unwrap();
+        let fake = Arc::new(FakeShares::new());
+        fake.same_volume(SHARE, root);
+        let mut secrets = MemorySecrets::new();
+        let mut limit = Duration::from_secs(30);
+        let mut hold = None;
+        match case {
+            Case::Refused(why) => fake.refuse(root, why),
+            Case::HangsAtTheWrite => {
+                limit = short_limit();
+                hold = Some(fake.stall_listings(root));
+            }
+            Case::ReadOnly if !refuse_writes(&folder) => return None,
+            Case::NoFolder | Case::ReadOnly | Case::Unset => {}
+            Case::SessionOnly => fake.set_access(root, SESSION_ACCESS),
+            Case::SessionWithStoredLogin => {
+                fake.set_access(root, SESSION_ACCESS);
+                secrets = secrets.with(LOGIN, "made-up-user\nmade-up-word");
+            }
+            Case::Free(bytes) => fake.set_free(root, bytes),
+        }
+        let shares: Arc<dyn ShareConnector> = Arc::new(Bounded::new(Arc::clone(&fake) as _, limit));
+        let asked = (!matches!(case, Case::Unset)).then_some(root);
+        let row = root_check("staging_root", asked, false, &shares, &secrets, &mut Down::new());
+        drop(hold);
+        assert_eq!(row.path.as_deref(), asked, "{case:?}");
+        assert_eq!(row.host.as_deref(), asked.map(|_| "homeserver"), "{case:?}");
+        assert_eq!(fake.free_reads(root), usize::from(row.ok), "{case:?}: the room is asked for last");
+        assert_eq!(row.free_bytes.is_some(), row.ok, "{case:?}");
+        Some(row)
+    }
+
+    #[test]
+    fn a_root_says_why() {
+        for (case, code, ok) in [
+            (Case::Refused(NoReach::AsksLogin), CheckCode::AsksLogin, false),
+            (Case::Refused(NoReach::LoginRefused), CheckCode::LoginRefused, false),
+            (Case::Refused(NoReach::OtherLogin), CheckCode::OtherLogin, false),
+            (Case::Refused(NoReach::NoAnswer), CheckCode::NoAnswer, false),
+            (Case::Refused(NoReach::NoShare), CheckCode::Missing, false),
+            (Case::Refused(NoReach::NoAccess), CheckCode::NoAccess, false),
+            (Case::HangsAtTheWrite, CheckCode::NoAnswer, false),
+            (Case::NoFolder, CheckCode::Missing, false),
+            (Case::ReadOnly, CheckCode::NoWrite, false),
+            (Case::Unset, CheckCode::NotSet, false),
+            (Case::SessionOnly, CheckCode::SessionLogin, true),
+            (Case::SessionWithStoredLogin, CheckCode::Ok, true),
+            (Case::Free(40_000_000_000), CheckCode::LittleRoom, true),
+            (Case::Free(400_000_000_000), CheckCode::Ok, true),
+        ] {
+            let Some(row) = work_folder(case) else { continue };
+            assert_eq!((row.code, row.ok), (code, ok), "{case:?}: {}", row.detail);
+            assert_ne!(check_text(&row), row.detail, "{case:?} has a sentence");
+        }
+    }
+
+    /// The computer's name comes from the root's own text, so also a share that never answered has it; a drive has
+    /// none, and an unplugged one says so.
+    #[test]
+    fn a_root_that_was_not_reached_names_its_computer() {
+        let shares = Arc::new(FakeShares::new());
+        let off = |host: &str| format!("The computer {host} does not answer. Is it switched on?");
+        for (root, host, said) in [
+            (r"\\HomeServer\media\work", Some("HomeServer"), off("HomeServer")),
+            ("//homeserver/media/work", Some("homeserver"), off("homeserver")),
+            (r"Q:\work", None, "This drive is not there. Is it plugged in?".to_string()),
+        ] {
+            shares.refuse(root, NoReach::NoAnswer);
+            let row = probed("staging_root", Some(root), false, &shares, &mut Down::new());
+            assert_eq!((row.code, row.host.as_deref()), (CheckCode::NoAnswer, host), "{root}");
+            assert_eq!(check_text(&row), said);
+        }
+    }
+
+    /// A connector that gives no reason leaves its text to be read, and one that knows no volume was given no path.
+    #[test]
+    fn a_root_without_a_reason_shows_the_engines_text() {
+        struct Nowhere;
+        impl ShareConnector for Nowhere {
+            fn reach(&self, root: &str) -> Reach {
+                Reach::Unreachable(format!("{root} is neither a drive folder nor a share"))
+            }
+            fn free_bytes(&self, _: &str) -> io::Result<u64> {
+                panic!("the room was asked for")
+            }
+            fn volume(&self, _: &str) -> Option<String> {
+                None
+            }
+        }
+        let nowhere: Arc<dyn ShareConnector> = Arc::new(Nowhere);
+        let row = root_check("staging_root", Some("Movies"), false, &nowhere, &MemorySecrets::new(), &mut Down::new());
+        assert_eq!((row.code, row.ok), (CheckCode::NotAPath, false));
+        let shares = Arc::new(FakeShares::new());
+        shares.set_reach(r"\\homeserver\media", Reach::Unreachable("cable out".to_string()));
+        let row = probed("movies_root", Some(r"\\homeserver\media"), true, &shares, &mut Down::new());
+        assert_eq!((row.code, row.ok), (CheckCode::Failed, false));
+        assert_eq!(check_text(&row), r"\\homeserver\media is unreachable: cable out");
+    }
+
+    /// The second folder of a share that did not answer has the first one's word, also when the first hung at the
+    /// write, and nothing of it is asked.
+    #[test]
+    fn the_second_folder_of_a_closed_share_has_its_word() {
+        for hangs in [false, true] {
+            let s = Scratch::new("down-word");
+            let (staging, movies) = (s.0.join("staging"), s.0.join("movies"));
+            fs::create_dir(&staging).unwrap();
+            fs::create_dir(&movies).unwrap();
+            let (staging, movies) = (staging.to_str().unwrap(), movies.to_str().unwrap());
+            let fake = Arc::new(FakeShares::new());
+            fake.same_volume(SHARE, staging);
+            fake.same_volume(SHARE, movies);
+            let hold = hangs.then(|| fake.stall_listings(staging));
+            if !hangs {
+                fake.refuse(staging, NoReach::LoginRefused);
+            }
+            let limit = if hangs { short_limit() } else { Duration::from_secs(30) };
+            let shares: Arc<dyn ShareConnector> = Arc::new(Bounded::new(Arc::clone(&fake) as _, limit));
+            let mut down = Down::new();
+            let code = if hangs { CheckCode::NoAnswer } else { CheckCode::LoginRefused };
+            let first = root_check("staging_root", Some(staging), false, &shares, &MemorySecrets::new(), &mut down);
+            assert_eq!((first.code, first.ok), (code, false), "{}", first.detail);
+            let second = tv_root_check(Some(movies), &shares, &MemorySecrets::new(), &mut down);
+            assert_eq!((second.code, second.host.as_deref()), (code, Some("homeserver")), "{}", second.detail);
+            assert!(second.detail.starts_with(&format!("{movies} is unreachable: ")), "{}", second.detail);
+            assert_eq!(fake.reaches(movies), 0);
+            assert!(fs::read_dir(movies).unwrap().next().is_none(), "something was made in it");
+            if hangs {
+                assert_eq!(first.detail, lazymkv_platform::did_not_answer(staging, limit));
+            }
+            drop(hold);
+        }
+    }
+
+    /// Several words at once: a failure goes before a warning, and the login before the room.
+    #[test]
+    fn the_most_important_word_is_said() {
+        let s = Scratch::new("root-words");
+        let root = s.0.to_str().unwrap();
+        let shares = Arc::new(FakeShares::new());
+        shares.same_volume(SHARE, root);
+        shares.set_access(root, SESSION_ACCESS);
+        shares.set_free(root, 1_000);
+        let row = |secrets: &MemorySecrets| {
+            root_check("staging_root", Some(root), false, &(Arc::clone(&shares) as _), secrets, &mut Down::new())
+        };
+        let none = MemorySecrets::new();
+        assert_eq!((row(&none).code, row(&none).free_bytes), (CheckCode::SessionLogin, Some(1_000)));
+        // A stored value that is no login lets nobody in after a restart.
+        assert_eq!(row(&MemorySecrets::new().with(LOGIN, "made-up-user")).code, CheckCode::SessionLogin);
+        assert_eq!(row(&MemorySecrets::new().with(LOGIN, "made-up-user\nmade-up-word")).code, CheckCode::LittleRoom);
+        shares.set_free_error(root, "the room cannot be read");
+        let stored = MemorySecrets::new().with(LOGIN, "made-up-user\nmade-up-word");
+        assert_eq!((row(&stored).code, row(&stored).ok, row(&stored).free_bytes), (CheckCode::Ok, true, None));
+        if refuse_writes(&s.0) {
+            assert_eq!((row(&none).code, row(&none).ok), (CheckCode::NoWrite, false));
+        }
+    }
+
+    #[test]
+    fn only_the_work_folder_warns_of_little_room() {
+        let s = Scratch::new("root-room");
+        let root = s.0.to_str();
+        let shares = Arc::new(FakeShares::new());
+        shares.set_free(root.unwrap(), 40_000_000_000);
+        for (name, library) in [("movies_root", true), ("tv_root", true), ("tuning_root", false)] {
+            let row = probed(name, root, library, &shares, &mut Down::new());
+            assert_eq!((row.code, row.free_bytes), (CheckCode::Ok, Some(40_000_000_000)), "{name}");
+            assert_eq!(check_text(&row), "lazymkv can save here. 40 GB free.");
+        }
+        for (free, code) in [(ROOM_FOR_A_DISC - 1, CheckCode::LittleRoom), (ROOM_FOR_A_DISC, CheckCode::Ok)] {
+            shares.set_free(root.unwrap(), free);
+            let row = probed("staging_root", root, false, &shares, &mut Down::new());
+            assert_eq!((row.code, row.ok), (code, true), "{free}");
+        }
+    }
+
+    /// Only a refused access is `NoWrite`: a file that stands where the partial folder goes is another fault.
+    #[test]
+    fn a_probe_that_fails_for_another_reason_shows_its_text() {
+        let s = Scratch::new("root-other-fault");
+        fs::write(s.0.join(PARTIAL_FOLDER), "a file").unwrap();
+        let row = probed("movies_root", s.0.to_str(), true, &Arc::default(), &mut Down::new());
+        assert_eq!((row.code, row.ok), (CheckCode::Failed, false), "{}", row.detail);
+        assert_eq!(check_text(&row), row.detail);
+    }
+
+    /// A folder that this account may not even look at is not called missing.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_may_not_be_looked_at_is_not_called_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = Scratch::new("root-closed");
+        let closed = s.0.join("closed");
+        let folder = closed.join("movies");
+        fs::create_dir_all(&folder).unwrap();
+        let mode = |mode| fs::set_permissions(&closed, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o000);
+        let seen = fs::metadata(&folder).is_ok();
+        let rows = [("movies_root", true), ("staging_root", false)]
+            .map(|(name, library)| probed(name, folder.to_str(), library, &Arc::default(), &mut Down::new()));
+        mode(0o755);
+        if seen {
+            let line = "skipped: the process looks through mode 0o000 (root), so \
+                        a_folder_that_may_not_be_looked_at_is_not_called_missing did not run\n";
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+            return;
+        }
+        for row in rows {
+            assert_eq!((row.code, row.ok), (CheckCode::NoAccess, false), "{}", row.detail);
+        }
     }
 
     #[test]
@@ -1281,19 +1735,54 @@ pub(crate) mod tests {
         assert!(!token_check(&RecordedTransport::new(), None).ok);
     }
 
+    /// Only 401 is a no to the key. Every other answer is TMDb's own trouble, and no answer is no answer.
+    #[test]
+    fn the_token_check_says_why() {
+        let told = |status: u16| {
+            let http = RecordedTransport::new();
+            http.answer(&authentication_url(), status, b"");
+            token_check(&http, Some("test-token"))
+        };
+        for (row, code, detail) in [
+            (told(200), CheckCode::Ok, "TMDb answered 200 to the token"),
+            (told(401), CheckCode::KeyRefused, "TMDb answered 401 to the token"),
+            (told(403), CheckCode::Failed, "TMDb answered 403 to the token"),
+            (told(500), CheckCode::Failed, "TMDb answered 500 to the token"),
+            (token_check(&RecordedTransport::new(), None), CheckCode::NotSet, "no tmdb_token is set"),
+        ] {
+            assert_eq!(row, check("tmdb_token", code, detail.to_string()));
+            assert_eq!(row.ok, code == CheckCode::Ok, "{detail}");
+        }
+        let silent = token_check(&RecordedTransport::new(), Some("test-token"));
+        assert_eq!((silent.code, silent.ok), (CheckCode::NoAnswer, false), "{}", silent.detail);
+        assert!(!silent.detail.contains("test-token"));
+    }
+
+    /// The rows that pass, beside `Ok` itself, are those that hold no disc up.
+    #[test]
+    fn whether_a_row_passed_follows_from_its_word() {
+        let passing = [CheckCode::Ok, CheckCode::SwitchedOff, CheckCode::ModeOff, CheckCode::SessionLogin,
+            CheckCode::LittleRoom];
+        for code in CheckCode::ALL {
+            let row = check("movies_root", code, "said".to_string());
+            assert_eq!((row.ok, row.code), (passing.contains(&code), code), "{code:?}");
+            assert_eq!(check_passing("movies_root", code, "said".to_string()), SelfTestCheck { ok: true, ..row });
+        }
+    }
+
     #[test]
     fn a_found_tool_is_judged_against_its_minimum() {
         let judged = |v: Option<&str>, m: Option<&str>| judged("ffmpeg", v, m);
-        assert_eq!(judged(Some("9.0.2"), Some("7.0")), (true, "ffmpeg 9.0.2".to_string()));
+        let unjudged = "could not be judged against the minimum 7.0";
+        assert_eq!(judged(Some("9.0.2"), Some("7.0")), (CheckCode::Ok, "ffmpeg 9.0.2".to_string()));
         assert_eq!(judged(Some("6.1.1-3ubuntu5"), Some("7.0")),
-                   (false, "ffmpeg is version 6.1.1-3ubuntu5, below the minimum 7.0".to_string()));
+                   (CheckCode::BelowMinimum, "ffmpeg is version 6.1.1-3ubuntu5, below the minimum 7.0".to_string()));
         assert_eq!(judged(Some("N-121000-g5d8a9d5e3b"), Some("7.0")),
-                   (true, "ffmpeg N-121000-g5d8a9d5e3b; the version could not be judged against the minimum 7.0"
-                       .to_string()));
+                   (CheckCode::Ok, format!("ffmpeg N-121000-g5d8a9d5e3b; the version {unjudged}")));
         assert_eq!(judged(None, Some("7.0")),
-                   (true, "ffmpeg printed no version; it could not be judged against the minimum 7.0".to_string()));
-        assert_eq!(judged(Some("21.0.2"), None), (true, "ffmpeg 21.0.2".to_string()));
-        assert_eq!(judged(None, None), (true, "ffmpeg printed no version".to_string()));
+                   (CheckCode::Ok, format!("ffmpeg printed no version; it {unjudged}")));
+        assert_eq!(judged(Some("21.0.2"), None), (CheckCode::Ok, "ffmpeg 21.0.2".to_string()));
+        assert_eq!(judged(None, None), (CheckCode::Ok, "ffmpeg printed no version".to_string()));
     }
 
     /// The review of pull request #21 (X3): a version run that completed is judged as before, whatever its exit code,
@@ -1301,23 +1790,26 @@ pub(crate) mod tests {
     /// check with no version.
     #[test]
     fn a_version_run_that_did_not_complete_fails_the_check() {
-        let text =
-            |ok: bool, detail: &str, version: Option<&str>| (ok, detail.to_string(), version.map(str::to_string));
+        let text = |code: CheckCode, detail: &str, version: Option<&str>| {
+            (code, detail.to_string(), version.map(str::to_string))
+        };
         let minimum = Some("7.0");
         assert_eq!(version_check("ffmpeg", VersionRun::Completed(Some("7.1".to_string())), minimum),
-                   text(true, "ffmpeg 7.1", Some("7.1")));
+                   text(CheckCode::Ok, "ffmpeg 7.1", Some("7.1")));
         assert_eq!(version_check("ffmpeg", VersionRun::Completed(Some("6.1.1".to_string())), minimum),
-                   text(false, "ffmpeg is version 6.1.1, below the minimum 7.0", Some("6.1.1")));
+                   text(CheckCode::BelowMinimum, "ffmpeg is version 6.1.1, below the minimum 7.0", Some("6.1.1")));
         assert_eq!(version_check("ffmpeg", VersionRun::Completed(None), minimum),
-                   text(true, "ffmpeg printed no version; it could not be judged against the minimum 7.0", None));
+                   text(CheckCode::Ok, "ffmpeg printed no version; it could not be judged against the minimum 7.0",
+                        None));
         assert_eq!(version_check("java", VersionRun::Completed(None), None),
-                   text(true, "java printed no version", None));
+                   text(CheckCode::Ok, "java printed no version", None));
         assert_eq!(version_check("ffmpeg", VersionRun::NotRun("access is denied".to_string()), minimum),
-                   text(false, "ffmpeg could not run: access is denied", None));
+                   text(CheckCode::NotRun, "ffmpeg could not run: access is denied", None));
         assert_eq!(version_check("mkvmerge", VersionRun::PastLimit, Some("65.0")),
-                   text(false, "mkvmerge did not finish its version run within the header limit and was killed", None));
+                   text(CheckCode::NotRun,
+                        "mkvmerge did not finish its version run within the header limit and was killed", None));
         assert_eq!(version_check("java", VersionRun::Cancelled, None),
-                   text(false, "the version run was cancelled", None));
+                   text(CheckCode::Cancelled, "the version run was cancelled", None));
     }
 
     /// The review of pull request #21 (X3): a program that cannot start gives `VersionRun::NotRun`, not a completed run
@@ -1326,7 +1818,7 @@ pub(crate) mod tests {
     fn a_program_that_cannot_start_is_a_version_run_that_did_not_run() {
         use std::time::Duration;
         let s = Scratch::new("version-not-run");
-        let host = lazymkv_platform::fakes::FakeHost::new("2026-10-23", 1_792_800_000);
+        let host = FakeHost::new("2026-10-23", 1_792_800_000);
         let guard = lazymkv_platform::native_guard();
         let second = Duration::from_secs(1);
         let limits = Limits { header: second * 10, scan: second, exit_wait: second, after_kill: Duration::ZERO,
@@ -1586,9 +2078,9 @@ pub(crate) mod tests {
             path_var: None,
             limits_override: None,
             processes: lazymkv_platform::native_guard(),
-            host: Arc::new(lazymkv_platform::fakes::FakeHost::new("2026-10-23", 1_792_800_000)),
+            host: Arc::new(FakeHost::new("2026-10-23", 1_792_800_000)),
             http: Arc::new(RecordedTransport::new()),
-            secrets: Arc::new(lazymkv_platform::fakes::MemorySecrets::new()),
+            secrets: Arc::new(MemorySecrets::new()),
             java_in_use: Arc::new(Mutex::new(None)),
             makemkv: Arc::new(MakeMkv::new(MakeMkvState { last: None, recorded: None, file: None })),
             cancel: CancelToken::default(),
@@ -1598,6 +2090,146 @@ pub(crate) mod tests {
             room_log: Arc::new(|_, _| {}),
             agent: bare_seam(&Arc::default()),
         }
+    }
+
+    /// A tool that lazymkv brings is missing or broken when the installation is; one that the settings name is not, so
+    /// its row shows the engine's text. MakeMKV and Java never come with lazymkv, so their words stay.
+    #[test]
+    fn a_tool_that_the_settings_name_shows_the_engines_text() {
+        let s = Scratch::new("tool-named");
+        let env = CheckEnv { resources: Some(s.0.join("resources")), ..fake_env(&s.0) };
+        fs::create_dir(s.0.join("resources")).unwrap();
+        let tools = [Tool::Mkvmerge, Tool::Ffprobe, Tool::Ffmpeg];
+        let nowhere = s.0.join("nowhere").display().to_string();
+        let mut named = Settings::default();
+        named.tool_paths.mkvmerge = Some(nowhere.clone());
+        named.tool_paths.ffprobe = Some(nowhere.clone());
+        named.tool_paths.ffmpeg = Some(nowhere);
+        let word = |settings: &Settings, tool: Tool| {
+            let row = env.tool_check(settings, tool);
+            assert_eq!(row.minimum.as_deref(), toolver::minimum(tool), "{tool:?}");
+            assert!(!row.ok, "{tool:?}: {}", row.detail);
+            row.code
+        };
+        for tool in tools {
+            assert_eq!(word(&Settings::default(), tool), CheckCode::NotFound, "{tool:?}");
+            assert_eq!(word(&named, tool), CheckCode::Failed, "{tool:?}");
+        }
+        assert_eq!(word(&Settings::default(), Tool::Java), CheckCode::NotFound);
+        assert_eq!(env.makemkv_check(&Settings::default(), false).code, CheckCode::NotFound);
+        // Now each is there and does not run: it is no program.
+        for tool in tools {
+            let file = s.0.join("resources").join(exe_name(tool));
+            fs::write(&file, "no program\n").unwrap();
+            let mut own = Settings::default();
+            let path = match tool {
+                Tool::Mkvmerge => &mut own.tool_paths.mkvmerge,
+                Tool::Ffprobe => &mut own.tool_paths.ffprobe,
+                _ => &mut own.tool_paths.ffmpeg,
+            };
+            *path = Some(file.display().to_string());
+            assert_eq!(word(&Settings::default(), tool), CheckCode::NotRun, "{tool:?}");
+            assert_eq!(word(&own, tool), CheckCode::Failed, "{tool:?}");
+        }
+    }
+
+    /// EP-R17: MakeMKV's open window and somebody else's use of its command line fail the row, each with its word; the
+    /// engine's own use leaves the last word and verdict. A job that waits for the tool goes on in all three, as it did
+    /// when all three only said busy.
+    #[test]
+    fn makemkvs_window_is_told_from_the_engines_own_run() {
+        let s = Scratch::new("makemkv-busy");
+        let mut settings = Settings::default();
+        for (name, path) in [("makemkvcon", &mut settings.tool_paths.makemkvcon),
+            ("mkvmerge", &mut settings.tool_paths.mkvmerge)] {
+            fs::write(s.0.join(name), "a made-up tool\n").unwrap();
+            *path = Some(s.0.join(name).display().to_string());
+        }
+        let host = Arc::new(FakeHost::new("2026-10-23", 1_792_800_000));
+        let new_env = || CheckEnv { host: Arc::clone(&host) as _, ..fake_env(&s.0) };
+        let goes_on = |env: &CheckEnv, row: &SelfTestCheck| {
+            env.tool_found(&settings, &State::Fingerprinted, None, || row.clone())
+        };
+        let somebodys = [("makemkv.exe", CheckCode::MakemkvOpen), ("makemkvcon64.exe", CheckCode::MakemkvBusy)];
+        let env = new_env();
+        for (code, detail) in [(CheckCode::Ok, "MakeMKV 2.0.0"), (CheckCode::LicenceRefused, "a licence message")] {
+            let last = SelfTestCheck { path: Some("the program".to_string()), version: Some("2.0.0".to_string()),
+                found: Some("settings".to_string()), ..check("makemkvcon", code, detail.to_string()) };
+            env.makemkv.set_last(&last);
+            for (running, code) in somebodys {
+                host.set_running(vec![running.to_string()]);
+                let row = env.makemkv_check(&settings, false);
+                assert_eq!(row, SelfTestCheck { ok: false, busy: true, code, ..last.clone() }, "{running}");
+                assert_eq!(goes_on(&env, &row), Some(Event::ToolFound { tool: Tool::Makemkvcon }), "{running}");
+            }
+            let row = env.makemkv_check(&settings, true);
+            assert_eq!(row, SelfTestCheck { busy: true, ..last }, "the engine's own run");
+            assert_eq!(goes_on(&env, &row), Some(Event::ToolFound { tool: Tool::Makemkvcon }));
+        }
+        // Before the first check nothing is known of a version or a place, and the job waits on.
+        for (running, code) in somebodys {
+            let env = new_env();
+            host.set_running(vec![running.to_string()]);
+            let row = env.makemkv_check(&settings, false);
+            let detail = format!("another MakeMKV process is running: {running}");
+            assert_eq!(row, SelfTestCheck { busy: true, ..check("makemkvcon", code, detail) });
+            assert_eq!(goes_on(&env, &row), None);
+        }
+        let env = new_env();
+        let row = env.makemkv_check(&settings, true);
+        let detail = "a makemkvcon runs for a job and no check ran before it".to_string();
+        assert_eq!(row, SelfTestCheck { busy: true, ..check("makemkvcon", CheckCode::NotChecked, detail) });
+        assert_eq!(goes_on(&env, &row), None);
+    }
+
+    /// Whatever the settings and the state of the machine, no row is left without a word.
+    #[test]
+    fn every_row_of_a_selftest_has_a_word() {
+        let s = Scratch::new("every-word");
+        let (work, movies) = (s.0.join("work"), s.0.join("movies"));
+        fs::create_dir(&work).unwrap();
+        fs::create_dir(&movies).unwrap();
+        fs::write(s.0.join("tool"), "no program\n").unwrap();
+        let tool = Some(s.0.join("tool").display().to_string());
+        let mut whole = Settings { staging_root: work.to_str().map(str::to_string),
+            movies_root: movies.to_str().map(str::to_string), tv_root: s.0.join("absent").to_str().map(str::to_string),
+            ..Settings::default() };
+        whole.tool_paths.makemkvcon = tool.clone();
+        whole.tool_paths.mkvmerge = tool.clone();
+        whole.tool_paths.java = tool;
+        whole.messages.webhook = false;
+        let host = Arc::new(FakeHost::new("2026-10-23", 1_792_800_000));
+        for (settings, running, busy, cancelled) in [
+            (&Settings::default(), "", false, false),
+            (&whole, "", false, false),
+            (&whole, "makemkv.exe", false, false),
+            (&whole, "", true, false),
+            (&whole, "", false, true),
+        ] {
+            host.set_running(vec![running.to_string()]);
+            let cancel = CancelToken::default();
+            if cancelled {
+                cancel.cancel();
+            }
+            // Without the ten seconds of rest after a listing that failed or was cancelled.
+            let limits = Limits { after_kill: Duration::ZERO, ..Limits::from_settings(settings) };
+            let (host, limits_override) = (Arc::clone(&host) as _, Some(limits));
+            let env = CheckEnv { host, cancel, limits_override, ..fake_env(&s.0) };
+            let rows = env.selftest(settings, busy, &|| {}).checks;
+            assert_eq!(rows.len(), 16);
+            for row in &rows {
+                assert_ne!(row.code, CheckCode::Other, "{}: {}", row.name, row.detail);
+            }
+            let stopped = rows.iter().filter(|row| row.code == CheckCode::Cancelled).map(|row| row.name.as_str());
+            let unrun = ["mkvmerge", "ffprobe", "ffmpeg", "java", "menu_runtime", "menu_launcher", "menu_access",
+                "menu_java"];
+            let stopped: Vec<&str> = stopped.filter(|name| *name != "makemkvcon").collect();
+            assert_eq!(stopped, if cancelled { unrun.to_vec() } else { Vec::new() });
+        }
+        let first = first_selftest(fake_env(&s.0).makemkv_check(&Settings::default(), false));
+        let words: Vec<CheckCode> = first.checks.iter().map(|row| row.code).collect();
+        assert_eq!(words[0], CheckCode::NotFound);
+        assert!(words[1..].iter().all(|code| *code == CheckCode::NotChecked), "{words:?}");
     }
 
     /// T35-R20: on the owner thread `tool_found` reads the memory of judged tools only. A needed tool remembered below

@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::Duration;
 
-use crate::{Reach, ShareConnector};
+use crate::{NoReach, Reach, ShareConnector};
 
 /// The bound on every share call the engine makes, and on its two bounded listings (design part 9.3; T35-R16,
 /// T35-R17). Def: T35-6. Use: T35-6.
@@ -68,10 +68,11 @@ enum Kind {
     FreeBytes,
 }
 
-/// A call's answer. An `io::Error` is not `Clone`, so a failed `free_bytes` is kept as its kind and text.
+/// A call's answer. A `reach` that failed has the inner connector's reason beside it. An `io::Error` is not `Clone`, so
+/// a failed `free_bytes` is kept as its kind and text.
 #[derive(Clone)]
 enum Answer {
-    Reach(Reach),
+    Reach(Reach, Option<NoReach>),
     FreeBytes(Result<u64, (io::ErrorKind, String)>),
 }
 
@@ -90,18 +91,26 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// on a thread of its own. No answer within the limit is `Reach::Unreachable` with sentence 17, or an `io::Error` of
 /// kind `TimedOut` with the same text. While a call of one root and kind has not returned, another caller of it waits
 /// for that call's answer, up to the limit, and starts none. `volume` and `access` go straight through, since neither
-/// does any input or output. Def: T35-6. Use: T35-6.
+/// does any input or output. `refusal` belongs to the last answer a caller of `reach` got: the inner connector's
+/// reason, or `NoReach::NoAnswer` past the limit (the desktop app's engine part, task 9). Def: T35-6. Use: T35-6.
 pub struct Bounded {
     inner: Arc<dyn ShareConnector>,
     limit: Duration,
     running: Arc<Running>,
+    /// Why the last `reach` of a volume failed, by volume.
+    refusals: Mutex<BTreeMap<String, NoReach>>,
 }
 
 impl Bounded {
     /// `inner`, each `reach` and `free_bytes` of it bounded by `limit` (T35-R16). The engine gives
     /// `SHARE_CALL_LIMIT`. Def: T35-6. Use: T35-6.
     pub fn new(inner: Arc<dyn ShareConnector>, limit: Duration) -> Bounded {
-        Bounded { inner, limit, running: Arc::default() }
+        Bounded { inner, limit, running: Arc::default(), refusals: Mutex::default() }
+    }
+
+    /// The volume of `root`, or `root` itself when it has none.
+    fn volume_or_root(&self, root: &str) -> String {
+        self.inner.volume(root).unwrap_or_else(|| root.to_string())
     }
 
     /// The answer of the running call of `root` and `kind`, started now when none runs; None when it has not come
@@ -140,7 +149,10 @@ impl Bounded {
             let ended = Ended { running, key: key.clone(), pending: Arc::clone(&pending) };
             let (root, kind) = &key;
             let answer = match kind {
-                Kind::Reach => Answer::Reach(inner.reach(root)),
+                Kind::Reach => match inner.reach(root) {
+                    Reach::Reachable => Answer::Reach(Reach::Reachable, None),
+                    unreachable => Answer::Reach(unreachable, inner.refusal(root)),
+                },
                 Kind::FreeBytes => {
                     Answer::FreeBytes(inner.free_bytes(root).map_err(|error| (error.kind(), error.to_string())))
                 }
@@ -160,7 +172,8 @@ impl Bounded {
 fn unstarted(root: &str, kind: Kind, error: &io::Error) -> Answer {
     let text = format!("{root} could not be asked: {error}");
     match kind {
-        Kind::Reach => Answer::Reach(Reach::Unreachable(text)),
+        // The share was not asked, so there is no reason of its own.
+        Kind::Reach => Answer::Reach(Reach::Unreachable(text), None),
         Kind::FreeBytes => Answer::FreeBytes(Err((io::ErrorKind::Other, text))),
     }
 }
@@ -186,10 +199,17 @@ impl Drop for Ended {
 
 impl ShareConnector for Bounded {
     fn reach(&self, root: &str) -> Reach {
-        match self.ask(root, Kind::Reach) {
-            Some(Answer::Reach(reach)) => reach,
-            _ => Reach::Unreachable(did_not_answer(root, self.limit)),
-        }
+        let (reach, why) = match self.ask(root, Kind::Reach) {
+            Some(Answer::Reach(reach, why)) => (reach, why),
+            _ => (Reach::Unreachable(did_not_answer(root, self.limit)), Some(NoReach::NoAnswer)),
+        };
+        let volume = self.volume_or_root(root);
+        let mut refusals = lock(&self.refusals);
+        match why {
+            Some(why) => refusals.insert(volume, why),
+            None => refusals.remove(&volume),
+        };
+        reach
     }
 
     fn free_bytes(&self, root: &str) -> io::Result<u64> {
@@ -206,6 +226,11 @@ impl ShareConnector for Bounded {
 
     fn access(&self, root: &str) -> Option<&'static str> {
         self.inner.access(root)
+    }
+
+    fn refusal(&self, root: &str) -> Option<NoReach> {
+        let volume = self.volume_or_root(root);
+        lock(&self.refusals).get(&volume).copied()
     }
 
     fn listing_limit(&self) -> Duration {
@@ -356,6 +381,56 @@ mod tests {
         assert_eq!(bounded.volume("/s"), Some("/a".to_string()));
         assert_eq!(bounded.access("/s"), Some("local folder"));
         caller.join().unwrap();
+    }
+
+    /// Every word of the inner connector comes through, for each folder of the share, and ends with the next answer.
+    #[test]
+    fn the_inner_connectors_reason_is_passed_through() {
+        let shares = Arc::new(FakeShares::new());
+        let bounded = bounded(&shares);
+        shares.same_volume("/s", "/s/other");
+        assert_eq!(bounded.refusal("/s"), None);
+        for why in [NoReach::NoAnswer, NoReach::NoShare, NoReach::AsksLogin, NoReach::LoginRefused,
+            NoReach::OtherLogin, NoReach::NoAccess] {
+            shares.refuse("/s", why);
+            assert!(matches!(bounded.reach("/s"), Reach::Unreachable(_)), "{why:?}");
+            assert_eq!([bounded.refusal("/s"), bounded.refusal("/s/other")], [Some(why); 2]);
+        }
+        assert_eq!(bounded.refusal("/m"), None, "another volume was not asked");
+        // A connector that does not say why, then one that got in.
+        shares.set_reach("/s", Reach::Unreachable("cable out".into()));
+        bounded.reach("/s");
+        assert_eq!(bounded.refusal("/s"), None);
+        shares.refuse("/s", NoReach::AsksLogin);
+        bounded.reach("/s");
+        shares.set_reach("/s", Reach::Reachable);
+        assert_eq!((bounded.reach("/s"), bounded.refusal("/s")), (Reach::Reachable, None));
+    }
+
+    /// A call past its limit is no answer, whatever the inner connector said before, and `refusal` waits for no call.
+    #[test]
+    fn a_call_past_its_limit_is_no_answer_and_refusal_never_waits() {
+        let shares = Arc::new(FakeShares::new());
+        shares.refuse("/s", NoReach::LoginRefused);
+        let bounded = Arc::new(bounded(&shares));
+        bounded.reach("/s");
+        let gate = shares.stall("/s");
+        let stalled = Arc::clone(&bounded);
+        let caller = std::thread::spawn(move || stalled.reach("/s"));
+        assert!(gate.wait_for_caller(Duration::from_secs(5) * ci_factor()));
+        // The call still runs, so the answer before it stands.
+        assert_eq!(bounded.refusal("/s"), Some(NoReach::LoginRefused));
+        caller.join().unwrap();
+        assert_eq!(bounded.refusal("/s"), Some(NoReach::NoAnswer));
+        // The late answer of the slow call changes nothing until the share is asked again.
+        gate.release();
+        let deadline = Instant::now() + Duration::from_secs(5) * ci_factor();
+        while !lock(&bounded.running).is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(bounded.refusal("/s"), Some(NoReach::NoAnswer));
+        bounded.reach("/s");
+        assert_eq!(bounded.refusal("/s"), Some(NoReach::LoginRefused));
     }
 
     #[test]

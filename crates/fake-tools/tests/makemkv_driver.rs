@@ -9,7 +9,8 @@ use lazymkv_engine::testkit::BusyRetry;
 use lazymkv_platform::StdProcessGuard;
 use lazymkv_core::ipc::CANCELLED;
 use lazymkv_tools::makemkv::{
-    Kill, COPY_SHARE_LOST, EXIT_WAIT_PASSED, LISTING_SILENT, RIP_SHARE_LOST, RIP_SILENT, SCAN_SILENT,
+    busy_with, BusyWith, Kill, COPY_SHARE_LOST, EXIT_WAIT_PASSED, LISTING_SILENT, RIP_SHARE_LOST, RIP_SILENT,
+    SCAN_SILENT,
 };
 use lazymkv_tools::{
     copy, list_drives, rip, scan, CancelToken, CopyOutcome, CopyRun, Limits, MakemkvFlags, RipOutcome, RipRun,
@@ -567,6 +568,7 @@ fn another_makemkvcon_running_fails_the_step_naming_it() {
     let error = listed.unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::ResourceBusy);
     assert_eq!(error.to_string(), "another MakeMKV process is running: makemkvcon64.exe");
+    assert_eq!(busy_with(&error), Some(BusyWith::CommandLine));
     env.host.set_running(vec!["MakeMKV.exe".to_string()]);
     let (ran, _, _) = rip_once(&scratch, &env, ONE_MKV, &format!("{VERSION}{ADDED_0}{SAVING}{SAVED}"), HEALTHY);
     assert_eq!(rip_failure(&ran.outcome), (UNKNOWN, "another MakeMKV process is running: MakeMKV.exe".to_string()));

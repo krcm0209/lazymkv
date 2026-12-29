@@ -472,6 +472,24 @@ pub enum Reach {
     Unreachable(String),
 }
 
+/// Why a share or a drive did not open, in one word (EP-R16). Def: the desktop app's engine part, task 9. Use: the
+/// same, task 12.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoReach {
+    /// The computer, the share or the drive does not answer.
+    NoAnswer,
+    /// The computer answers, and nothing is shared there under this name.
+    NoShare,
+    /// The share asks for a login, and lazymkv can read none for it.
+    AsksLogin,
+    /// Windows refused lazymkv's stored login.
+    LoginRefused,
+    /// Windows is already connected to the computer under another name.
+    OtherLogin,
+    /// The login was taken, and the share still does not let it in.
+    NoAccess,
+}
+
 /// Reaches the network shares the staging and library folders live on (spec 4.3, design part 4.2). Roots are the
 /// strings the owner's settings hold. Def: T8. Use: T23, T24.
 pub trait ShareConnector: Send + Sync {
@@ -487,6 +505,12 @@ pub trait ShareConnector: Send + Sync {
     /// "lazymkv's stored credential"; None before any, after a failed one, and for a connector that does not say.
     /// For job.log's share access line (design parts 6.1, 7.1). Def: T3-14. Use: T3-17.
     fn access(&self, _root: &str) -> Option<&'static str> {
+        None
+    }
+    /// Why the last `reach` of the share holding `root` failed (EP-R16); None after one that got in, and for a
+    /// connector that does not say. It answers from what that `reach` left behind and never asks the share. Def: the
+    /// desktop app's engine part, task 9. Use: the same.
+    fn refusal(&self, _root: &str) -> Option<NoReach> {
         None
     }
     /// The bound of the two listings a step's verdict rests on (design part 9.3; T35-R17): `SHARE_CALL_LIMIT`, or

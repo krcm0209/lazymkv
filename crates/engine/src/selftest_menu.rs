@@ -4,6 +4,7 @@
 //! recognition worker) stay outside. The rows only read: no program is started, no access entry is added and nothing is
 //! changed.
 
+use lazymkv_core::check_text::CheckCode;
 use lazymkv_core::ipc::SelfTestCheck;
 use lazymkv_core::settings::Settings;
 use lazymkv_platform::Host;
@@ -43,7 +44,8 @@ const ENTRY_MISSING: &str = "missing; with the mode on, the next job or the engi
 /// Off Windows there is no access entry.
 const ENTRY_NOT_CHECKED: &str = "not checked on this system";
 
-/// The four rows for `settings`. With the mode off each passes, and its detail says so before what was found.
+/// The four rows for `settings`, `Ok` or `Failed`. With the mode off each passes with `ModeOff`, and its detail says so
+/// before what was found.
 pub(crate) fn menu_checks(seam: &AgentSeam, host: &dyn Host, settings: &Settings) -> [SelfTestCheck; 4] {
     let checks = match found_runtime(seam, host, settings) {
         Ok(found) => [
@@ -54,13 +56,16 @@ pub(crate) fn menu_checks(seam: &AgentSeam, host: &dyn Host, settings: &Settings
         ],
         Err(reason) => MENU_CHECKS.map(|name| {
             let detail = if name == RUNTIME { reason.as_str() } else { NO_RUNTIME };
-            check(name, false, detail.to_string())
+            check(name, CheckCode::Failed, detail.to_string())
         }),
     };
     if !settings.menu_agent_command.is_off() {
         return checks;
     }
-    checks.map(|row| SelfTestCheck { ok: true, detail: format!("{MODE_OFF}{}", row.detail), ..row })
+    checks.map(|row| {
+        let detail = format!("{MODE_OFF}{}", row.detail);
+        SelfTestCheck { ok: true, code: CheckCode::ModeOff, detail, ..row }
+    })
 }
 
 /// The runtime file that was found, whether its files have their hashes and whether its folder can be handed on.
@@ -75,73 +80,76 @@ fn runtime_check(found: &FoundRuntime) -> SelfTestCheck {
             held_runtime(found).map(drop)
         }),
     };
-    let (ok, detail) = match held {
-        Ok(()) => (true, FILES_UNCHANGED.to_string()),
-        Err(reason) => (false, reason),
+    let (code, detail) = match held {
+        Ok(()) => (CheckCode::Ok, FILES_UNCHANGED.to_string()),
+        Err(reason) => (CheckCode::Failed, reason),
     };
     let source = if found.named { Found::Settings } else { Found::Resources };
     SelfTestCheck {
         path: Some(found.file.display().to_string()),
         found: found_text(source),
-        ..check(RUNTIME, ok, detail)
+        ..check(RUNTIME, code, detail)
     }
 }
 
 /// The launcher beside the engine, held to the gate's rule, and the menu work folder it is given.
 fn launcher_check(seam: &AgentSeam, host: &dyn Host, found: &FoundRuntime) -> SelfTestCheck {
     if found.parsed.layout == Layout::V1 {
-        return check(LAUNCHER, true, FIRST_FORM.to_string());
+        return check(LAUNCHER, CheckCode::Ok, FIRST_FORM.to_string());
     }
     let path = match beside(host, LAUNCHER_NAME, seam.launcher.as_deref()) {
         Ok(path) => path,
-        Err(reason) => return check(LAUNCHER, false, reason),
+        Err(reason) => return check(LAUNCHER, CheckCode::Failed, reason),
     };
     let work = seam.menu_work.as_deref().ok_or_else(|| NO_HOME.to_string()).and_then(held_work_folder);
-    let (ok, detail) = match work {
-        Ok(()) => (true, LAUNCHER_BESIDE.to_string()),
-        Err(reason) => (false, reason),
+    let (code, detail) = match work {
+        Ok(()) => (CheckCode::Ok, LAUNCHER_BESIDE.to_string()),
+        Err(reason) => (CheckCode::Failed, reason),
     };
-    SelfTestCheck { path: Some(path.display().to_string()), ..check(LAUNCHER, ok, detail) }
+    SelfTestCheck { path: Some(path.display().to_string()), ..check(LAUNCHER, code, detail) }
 }
 
 /// The access entry on the folder of the release's runtime, looked at and never added.
 fn access_check(seam: &AgentSeam, found: &FoundRuntime) -> SelfTestCheck {
-    let row = |ok, detail: &str| check(ACCESS, ok, detail.to_string());
+    let row = |code, detail: &str| check(ACCESS, code, detail.to_string());
     if found.named {
-        return row(true, NAMED_NOT_SET);
+        return row(CheckCode::Ok, NAMED_NOT_SET);
     }
     if found.parsed.layout == Layout::V1 {
-        return row(true, FIRST_FORM);
+        return row(CheckCode::Ok, FIRST_FORM);
     }
     let file = match &found.real {
         Ok(file) => file,
-        Err(reason) => return row(false, reason),
+        Err(reason) => return row(CheckCode::Failed, reason),
     };
     match seam.access.present(folder_of(file)) {
-        Ok(true) => row(true, ENTRY_THERE),
-        Ok(false) => row(false, ENTRY_MISSING),
-        Err(error) if error.kind() == io::ErrorKind::Unsupported => row(true, ENTRY_NOT_CHECKED),
-        Err(error) => row(false, &format!("cannot be read (Windows error {})", error.raw_os_error().unwrap_or(0))),
+        Ok(true) => row(CheckCode::Ok, ENTRY_THERE),
+        Ok(false) => row(CheckCode::Failed, ENTRY_MISSING),
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => row(CheckCode::Ok, ENTRY_NOT_CHECKED),
+        Err(error) => {
+            let code = error.raw_os_error().unwrap_or(0);
+            row(CheckCode::Failed, &format!("cannot be read (Windows error {code})"))
+        }
     }
 }
 
 /// The Java 8 that would play the menus, with its home and version.
 fn java_check(seam: &AgentSeam, host: &dyn Host, settings: &Settings, found: &FoundRuntime) -> SelfTestCheck {
     if found.parsed.layout == Layout::V1 {
-        return check(JAVA, true, FIRST_FORM.to_string());
+        return check(JAVA, CheckCode::Ok, FIRST_FORM.to_string());
     }
     let java = match find_menu_java(settings, host, seam.path_var.as_deref(), &*seam.registry) {
         Ok(java) => java,
-        Err(none) => return check(JAVA, false, none.sentence()),
+        Err(none) => return check(JAVA, CheckCode::Failed, none.sentence()),
     };
-    let (ok, detail) = match held_java_home(&java.home) {
-        Ok(_) => (true, format!("Java {}", java.version)),
-        Err(reason) => (false, reason),
+    let (code, detail) = match held_java_home(&java.home) {
+        Ok(_) => (CheckCode::Ok, format!("Java {}", java.version)),
+        Err(reason) => (CheckCode::Failed, reason),
     };
     SelfTestCheck {
         path: Some(java.home.display().to_string()),
         version: Some(java.version),
-        ..check(JAVA, ok, detail)
+        ..check(JAVA, code, detail)
     }
 }
 
@@ -153,6 +161,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
+    use lazymkv_core::check_text::CheckCode;
     use lazymkv_core::job::Tool;
     use lazymkv_core::settings::AgentCommandSetting;
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
@@ -165,7 +174,7 @@ mod tests {
 
     use crate::menu_runtime::testparts::{bare_seam, java, registry_of, release, Access, X64};
     use crate::selftest::tests::fake_env;
-    use crate::selftest::CheckEnv;
+    use crate::selftest::{check, CheckEnv};
 
     /// A guard that counts the programs it is asked to start, and starts none.
     #[derive(Default)]
@@ -265,8 +274,16 @@ mod tests {
         settings
     }
 
-    /// Each row's `ok` and detail.
+    /// Each row's `ok` and detail. Its word is `ModeOff` or `Ok` where it passed and `Failed` where it did not.
     fn said(rows: &[SelfTestCheck]) -> Vec<(bool, &str)> {
+        for row in rows {
+            let word = match (row.ok, row.detail.starts_with("agent mode is off; ")) {
+                (true, true) => CheckCode::ModeOff,
+                (true, false) => CheckCode::Ok,
+                (false, _) => CheckCode::Failed,
+            };
+            assert_eq!(row.code, word, "{}: {}", row.name, row.detail);
+        }
         rows.iter().map(|row| (row.ok, row.detail.as_str())).collect()
     }
 
@@ -281,7 +298,7 @@ mod tests {
     fn the_four_rows_pass_for_a_release_tree_with_the_mode_on() {
         let release = Release::new("selftest-menu-on");
         let rows = release.rows(&mode_on());
-        let row = |name: &str, detail: &str| super::check(name, true, detail.to_string());
+        let row = |name: &str, detail: &str| check(name, CheckCode::Ok, detail.to_string());
         let runtime = SelfTestCheck {
             path: shown(&release.file),
             found: Some("resources".to_string()),
@@ -417,7 +434,7 @@ mod tests {
         assert!(on.iter().enumerate().all(|(at, row)| row.ok == (at != index)), "{on:?}");
         let off = release.rows(&Settings::default());
         let said = format!("agent mode is off; {detail}");
-        assert_eq!(off[index], SelfTestCheck { ok: true, detail: said, ..on[index].clone() });
+        assert_eq!(off[index], SelfTestCheck { ok: true, code: CheckCode::ModeOff, detail: said, ..on[index].clone() });
         on[index].clone()
     }
 
@@ -483,7 +500,8 @@ mod tests {
         let detail = "the self-test was cancelled before this check ran";
         for settings in [mode_on(), Settings::default()] {
             let names = ["menu_runtime", "menu_launcher", "menu_access", "menu_java"];
-            assert_eq!(last_four(&env, &settings), names.map(|name| check(name, false, detail.to_string())));
+            let stopped = names.map(|name| check(name, CheckCode::Cancelled, detail.to_string()));
+            assert_eq!(last_four(&env, &settings), stopped);
         }
         assert_eq!(release.access.calls(), (0, 0));
     }

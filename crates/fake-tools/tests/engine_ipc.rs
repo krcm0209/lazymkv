@@ -3088,6 +3088,8 @@ fn a_selftest_while_makemkvcon_runs_reports_the_last_check_marked_busy() {
     let busy = check(&result, "makemkvcon");
     assert_eq!(busy["busy"], json!(true));
     assert_eq!((busy["ok"].clone(), busy["version"].clone()), (at_start["ok"].clone(), at_start["version"].clone()));
+    // EP-R17: the engine's own run says nothing against MakeMKV.
+    assert_eq!((&busy["ok"], &busy["code"]), (&json!(true), &json!("ok")));
     c.ok("cancel", json!({"job": id}));
 }
 
@@ -3106,6 +3108,16 @@ fn each_tool_check_reports_the_version_its_stand_in_prints() {
             assert!(h.data().join(format!("selftest/{tool}-version.txt{suffix}")).is_file(), "{tool}{suffix}");
         }
     }
+    // EP-R14: over the pipe each row has a word of its own, and one that did not run yet says that.
+    let words = |selftest: &Value| -> Vec<String> {
+        selftest["checks"].as_array().unwrap().iter().map(|row| row["code"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(words(&at_start["selftest"])[1..], vec!["not_checked"; 15]);
+    assert_eq!(words(&result)[..5], ["ok"; 5]);
+    assert!(words(&result).iter().all(|word| word != "other" && word != "not_checked"), "{:?}", words(&result));
+    let minimum = lazymkv_core::settings::Settings::default().makemkv_min_version;
+    assert_eq!(check(&result, "makemkvcon")["minimum"], json!(minimum));
+    assert!(check(&result, "staging_root")["free_bytes"].is_u64(), "{result}");
 }
 
 /// S80 as amended by call 9 of pull request 6's notes (decision E1, Ruling T6-R5): mkvmerge 64.0 and ffmpeg
