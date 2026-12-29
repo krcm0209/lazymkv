@@ -15,7 +15,9 @@ use lazymkv_core::verify::VerifyReport;
 
 use crate::ffmpeg::ceiling_passed;
 use crate::record::{with_suffix, Keep, LineAction, RunResult, ToolCtx};
-use crate::run::{code_text, mark_and_text, not_read_to_its_end, run_paused, run_while_moving, Moving};
+use crate::run::{
+    code_text, cut_short_in, mark_and_text, not_read_to_its_end, run_paused, run_while_moving, Moving,
+};
 
 /// The message of a final file's copy killed because its size had not grown for `limits.no_line` (FM-R13). Def: FM-4.
 /// Use: FM-4, FM-13.
@@ -159,8 +161,9 @@ pub fn copied_bytes(line: &str) -> Option<u64> {
 /// The final file's copy with the arguments of `final_args`, with no time limit, recorded into `out`. Each time the
 /// new file has grown, its size over `raw_bytes`, at most 1, goes to `ctx.on_progress`; none does when `raw_bytes` is
 /// 0 (FM-R11). `Err` holds, in this order: `CANCELLED`; `COPY_STALLED` when the file has not grown for
-/// `limits.no_line` (FM-R13); `ffmpeg exited with code <c>` for any code but 0; the sentence of `not_read_to_its_end`
-/// for the rip (FM-R9); and `ffmpeg changed times while it copied (<text>)` (FM-R17). Def: FM-4. Use: FM-6, FM-13.
+/// `limits.no_line` (FM-R13); for any exit code but 0 `ffmpeg exited with code <c>`, and behind it ` (<text>)` when the
+/// errors name a reason, see `copied_whole`; the sentence of `not_read_to_its_end` for the rip (FM-R9); and `ffmpeg
+/// changed times while it copied (<text>)` (FM-R17). Def: FM-4. Use: FM-6, FM-13.
 pub fn copy_final(
     ctx: &ToolCtx,
     program: &Path,
@@ -186,7 +189,7 @@ pub fn copy_final(
     if let Err(message) = copied_whole(&run, args, out) {
         return Ok(Err(message));
     }
-    Ok(match changed_times(out)? {
+    Ok(match first_said(out, changed_time_in)? {
         Some(said) => Err(format!("ffmpeg changed times while it copied ({said})")),
         None => Ok(()),
     })
@@ -195,7 +198,8 @@ pub fn copy_final(
 /// The subtitle file's copy with the arguments of `evidence_args`, recorded into `out` and killed once `ceiling` has
 /// passed since its start. It reports no progress, and a size that does not grow is no fault: with few subtitles
 /// FFmpeg may read tens of GB before it writes a byte (FM-R14). `Err` holds `CANCELLED`, `ceiling_passed`'s sentence,
-/// or what `copy_final` says of the exit code and of a rip that was not read to its end. Def: FM-4. Use: FM-6, FM-12.
+/// or what `copy_final` says of the exit code and of a rip that was not read to its end. A changed time with exit code
+/// 0 is no fault here. Def: FM-4. Use: FM-6, FM-12.
 pub fn copy_subtitles(
     ctx: &ToolCtx,
     program: &Path,
@@ -214,10 +218,16 @@ pub fn copy_subtitles(
 }
 
 /// What both copies ask of a run that ended by itself: exit code 0, and that the rip, the argument after `-i`, was read
-/// to its end.
+/// to its end. Behind any other exit code stands the first reason in the record of errors, a read that stopped early
+/// (FM-R9) or a changed time (FM-R17): `ffmpeg exited with code 234 (Non-monotonic DTS)`. Without a reason, or without
+/// the record, the code stands alone.
 fn copied_whole(run: &RunResult, args: &[String], out: &Path) -> Result<(), String> {
     if run.exit_code != Some(0) {
-        return Err(format!("ffmpeg exited with code {}", code_text(run.exit_code)));
+        let failed = format!("ffmpeg exited with code {}", code_text(run.exit_code));
+        return Err(match first_said(out, |line| cut_short_in(line).or_else(|| changed_time_in(line))) {
+            Ok(Some(said)) => format!("{failed} ({said})"),
+            Ok(None) | Err(_) => failed,
+        });
     }
     let raw = args.iter().skip_while(|arg| *arg != "-i").nth(1).map_or(Path::new(""), Path::new);
     not_read_to_its_end("ffmpeg", raw, out).map_or(Ok(()), Err)
@@ -228,20 +238,26 @@ fn copied_whole(run: &RunResult, args: &[String], out: &Path) -> Result<(), Stri
 /// error.
 const CHANGED_TIMES: [&str; 2] = ["replacing by guess", "Non-monotonic DTS"];
 
-/// The first of `CHANGED_TIMES` in `<out>.stderr`, in a line marked `[warning]` or higher or in one without a mark: a
-/// track's name stands in a line marked `[info]`.
-fn changed_times(out: &Path) -> io::Result<Option<&'static str>> {
+/// The text of `CHANGED_TIMES` in one line of errors, which is marked `[warning]` or higher or has no mark: a track's
+/// name stands in a line marked `[info]`.
+fn changed_time_in(line: &str) -> Option<&'static str> {
+    let (mark, text) = mark_and_text(line);
+    if !matches!(mark, None | Some("warning" | "error" | "fatal" | "panic")) {
+        return None;
+    }
+    CHANGED_TIMES.into_iter().find(|said| text.contains(said))
+}
+
+/// What `said_in` gives for the first line of `<out>.stderr` for which it gives anything.
+fn first_said(out: &Path, said_in: impl Fn(&str) -> Option<&'static str>) -> io::Result<Option<&'static str>> {
     let errors = std::fs::read(with_suffix(out, ".stderr"))?;
-    Ok(String::from_utf8_lossy(&errors).lines().find_map(|line| {
-        let (mark, text) = mark_and_text(line);
-        let counts = matches!(mark, None | Some("warning" | "error" | "fatal" | "panic"));
-        CHANGED_TIMES.into_iter().find(|said| counts && text.contains(said))
-    }))
+    Ok(String::from_utf8_lossy(&errors).lines().find_map(said_in))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::temp_dir;
     use lazymkv_core::recording::files::MkvTrack;
     use lazymkv_core::tracks::layout::OutputTrack;
 
@@ -405,5 +421,22 @@ mod tests {
         ] {
             assert_eq!(copied_bytes(line), bytes, "{line:?}");
         }
+    }
+
+    /// Both copies ask `copied_whole`. The recorder always makes a record of errors, so only here can it be missing.
+    #[test]
+    fn an_exit_code_stands_alone_without_a_record_of_errors() {
+        let out = temp_dir("copy-no-record").join("copy.txt");
+        let run = |exit_code: i32| RunResult {
+            exit_code: Some(exit_code), lines: 0, elapsed_ms: 0, started_unix: 0, timed_out: false, cancelled: false,
+            stdout: vec![],
+        };
+        let args = evidence_args(Path::new("t00.mks"), &[3], Path::new("raw.mkv"));
+        let failed = |code: i32| copied_whole(&run(code), &args, &out).unwrap_err();
+        assert_eq!(failed(234), "ffmpeg exited with code 234");
+        assert_eq!(failed(0),
+            "it is not known whether ffmpeg read raw.mkv to its end (the record of its errors cannot be read)");
+        std::fs::write(with_suffix(&out, ".stderr"), "[error] Error during demuxing: Input/output error\n").unwrap();
+        assert_eq!(failed(234), "ffmpeg exited with code 234 (Error during demuxing)");
     }
 }

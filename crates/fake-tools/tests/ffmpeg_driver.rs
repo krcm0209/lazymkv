@@ -318,17 +318,42 @@ const GUESS: &str = "[vost#0:0/copy @ 0x75d9080000] [warning] Invalid DTS: 82 PT
 const NON_MONOTONIC: &str = "[vost#0:0/copy @ 0x7492c78000] [warning] Non-monotonic DTS; previous: 875, current: 873; \
     changing to 875. This may result in incorrect timestamps in the output file.\n";
 
-/// `mkvmerge`'s exit code 1 was a warning; FFmpeg has none. The exit code comes before anything the errors say.
+/// The same as `NON_MONOTONIC` under `-xerror`, which ends the run with exit code 234 there.
+const NON_MONOTONIC_ENDS: &str = "[vost#0:0/copy @ 0x759ecb8000] [error] Non-monotonic DTS; previous: -375, \
+    current: -458; Error submitting a packet to the muxer: Invalid argument\n";
+
+/// `mkvmerge`'s exit code 1 was a warning; FFmpeg has none. Errors that name no known reason leave the code alone, and
+/// so do a name and a line of a lower level that hold the words of one.
 #[test]
 fn any_exit_code_but_0_fails() {
-    let (one, other) = (r#""stderr":"errors.txt","exit_code":1"#, r#""exit_code":234"#);
-    let errors = format!("{GUESS}{READ_ERROR}");
+    let errors = "[info]       title           : Read error, replacing by guess\n\
+        [in#0/matroska,webm @ 0x7715014000] [warning] Read error\n\
+        [out#0/matroska @ 0x759ec6c600] [error] Error muxing a packet\n";
+    let (one, other) = (r#""stderr":"errors.txt","exit_code":1"#, r#""stderr":"errors.txt","exit_code":234"#);
     let copying = Copying::new("copy-exit", &[one, other, one, other], &[("errors.txt", errors.as_bytes())]);
     for code in [1, 234] {
         assert_eq!(copying.film(100), Err(format!("ffmpeg exited with code {code}")));
     }
     for code in [1, 234] {
         assert_eq!(copying.subtitles(CEILING), Err(format!("ffmpeg exited with code {code}")));
+    }
+}
+
+/// The first text of FM-R9 or FM-R17 among the errors stands behind the exit code, in either copy.
+#[test]
+fn the_first_reason_stands_behind_the_exit_code() {
+    for (errors, said) in [
+        (READ_ERROR.to_string(), "Read error"),
+        (NON_MONOTONIC_ENDS.to_string(), "Non-monotonic DTS"),
+        (format!("{GUESS}{NON_MONOTONIC_ENDS}"), "replacing by guess"),
+        (format!("{GUESS}{READ_ERROR}"), "replacing by guess"),
+        (format!("{READ_ERROR}{GUESS}"), "Read error"),
+    ] {
+        let copying = Copying::new("copy-reason", &[r#""stderr":"errors.txt","exit_code":234"#],
+            &[("errors.txt", errors.as_bytes())]);
+        let failed = Err(format!("ffmpeg exited with code 234 ({said})"));
+        assert_eq!(copying.film(100), failed, "{errors}");
+        assert_eq!(copying.subtitles(CEILING), failed, "{errors}");
     }
 }
 

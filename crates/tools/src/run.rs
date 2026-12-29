@@ -155,9 +155,8 @@ pub(crate) fn mark_and_text(line: &str) -> (Option<&str>, &str) {
 /// every read error; `ffprobe` writes `Read error` for one kind only, EIO, and stops without a word for every other. So
 /// None for a run of `ffprobe` does not say that the file was read whole: its listing has to be counted too.
 ///
-/// Only errors are searched: lines marked `[error]`, `[fatal]` or `[panic]`, and lines without a mark, as `ffprobe -v
-/// error` writes them. At `level+verbose` FFmpeg also prints the names of tracks and chapters, marked `[info]`.
-/// An `<out>.stderr` that is missing or cannot be read gives `NO_RECORD`, never None. Def: FM-3. Use: FM-3.
+/// Only errors are searched (`cut_short_in`). An `<out>.stderr` that is missing or cannot be read gives `NO_RECORD`,
+/// never None. Def: FM-3. Use: FM-3.
 pub fn cut_short(out: &Path) -> Option<&'static str> {
     let Ok(errors) = File::open(with_suffix(out, ".stderr")) else { return Some(NO_RECORD) };
     let mut errors = BufReader::new(errors);
@@ -169,15 +168,21 @@ pub fn cut_short(out: &Path) -> Option<&'static str> {
             Ok(_) => {}
             Err(_) => return Some(NO_RECORD),
         }
-        let line = String::from_utf8_lossy(&line);
-        let (mark, text) = mark_and_text(&line);
-        if !matches!(mark, None | Some("error" | "fatal" | "panic")) {
-            continue;
-        }
-        if let Some(seen) = CUT_SHORT.into_iter().find(|seen| text.contains(seen)) {
+        if let Some(seen) = cut_short_in(&String::from_utf8_lossy(&line)) {
             return Some(seen);
         }
     }
+}
+
+/// The text of `CUT_SHORT` in one line of errors. Only an error counts: a line marked `[error]`, `[fatal]` or
+/// `[panic]`, or one without a mark, as `ffprobe -v error` writes them. At `level+verbose` FFmpeg also prints the names
+/// of tracks and chapters, marked `[info]`. Def: FM-4. Use: FM-3, FM-4.
+pub(crate) fn cut_short_in(line: &str) -> Option<&'static str> {
+    let (mark, text) = mark_and_text(line);
+    if !matches!(mark, None | Some("error" | "fatal" | "panic")) {
+        return None;
+    }
+    CUT_SHORT.into_iter().find(|seen| text.contains(seen))
 }
 
 /// The sentence for a run of `program` that ended with exit code 0 and of which `cut_short` says something:
