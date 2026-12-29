@@ -195,8 +195,9 @@ number that the sentence needs, `check_text` gives the engine's own text, `detai
   PATH` makes a folder, and `lazymkvctl secret stored NAME` sends `secret_stored`. The first two print the sentence and
   exit with 0 when the row passes and with 1 when not.
 
-The texts in `detail` stay as they were, but for a stored login that Windows could not use. If Windows gives no known
-reason, its text now follows `Windows could not use this login:`, where `does not answer:` stood.
+The texts in `detail` stay as they were, but for two. If Windows gives no known reason why it could not use a stored
+login, its text now follows `Windows could not use this login:`, where `does not answer:` stood. A stored TMDb key with
+a line break reads `the token holds a line break or another character that no token has`.
 
 ### The look at the folders after each start
 
@@ -214,9 +215,14 @@ The result is in the self-test and goes to every client.
   - `asks_login`: `homeserver asks for a name and a password.`
   - `login_refused`: `homeserver did not accept the name and password that lazymkv has.`
   - `other_login`: `Windows is already connected to homeserver under another name. Restart the ripping PC.`
+  - `login_blocked`: `homeserver knows the name that lazymkv has, but its account can't be used now. It may be locked,
+    switched off, or in need of a new password. Look at it on that computer.`
+  - `no_access`: `homeserver knows the name that lazymkv has, but does not let it open this folder. On that computer,
+    let the account in.`
 - After one of the first two the message ends with what to do, one command for each share: `Enter them on the ripping
   PC, in a Command Prompt that is not opened as administrator: lazymkvctl share-login \\homeserver\media`. A second
-  command follows after ` and `. A share's name with a space stands in quotation marks.
+  command follows after ` and `. A share's name with a space, a `&` or a `^` stands in
+  quotation marks.
 - A folder with `failed` reads `lazymkv could not check this folder. Details: ` and Windows' own text, after the reasons
   of the others and before the command.
 - Like the self-test, a look writes, renames and deletes one small file: in the work folder itself, and in
@@ -356,8 +362,8 @@ Windows' Task Scheduler:
 | EP-E31 | The second look asks only the folders that were closed, with the settings of its own time, and counts only a folder that the settings still have at its end. | A folder that closes between the two looks is not in the message. |
 | EP-E32 | A stop does not wait for a folder. The row in work and those after it are `cancelled`; those that are done keep their word. | One more thread for each check. |
 | EP-E33 | A job's `sentence` is made by the function that makes its message. The two can differ in two cases, told in [the engine's notes](../phase2/engine.md) at S84: a file that is already there at filing, and a lookup that is still open an hour later for another reason. | In these two cases the page and the message say it differently. |
-| EP-E34 | The message about closed folders has words of its own for a login, and ends with `lazymkvctl share-login` and the share. The form's sentences say "this folder" and "here", which mean nothing on a phone. The command comes last and without a full stop, so that it can be copied. | Three more sentences to keep in step with the form's. |
-| EP-E35 | A login that Windows does not take says the true reason. `login_blocked` is new, for an account that is known and can't be used now: errors 1327 to 1331, 1385, 1793, 1907 and 1909. "Did not accept this name and password" would make people try again, and lock it for longer. `no_answer` is said only for errors that mean it: 51, 53, 59, 64, 121, 1203, 1222, 1231, 1232, 1236 and 1460. Any other error is `failed` and shows Windows' text. This holds for a tried login and for the stored one; the first look at a share stays as it was. | An error that belongs to a word reads in Windows' own words until it is added. |
+| EP-E34 | The message about closed folders has words of its own for a login, and ends with `lazymkvctl share-login` and the share. The form's sentences say "this folder" and "here", which mean nothing on a phone. The command comes last and without a full stop, so that it can be copied. | Five more sentences to keep in step with the form's. |
+| EP-E35 | A login that Windows does not take says the true reason. `login_blocked` is new, for an account that is known and can't be used now: errors 1327 to 1331, 1385, 1793, 1907 and 1909. "Did not accept this name and password" would make people try again, and lock it for longer. `no_answer` is said only for errors that mean it: 51, 53, 59, 64, 121, 1203, 1222, 1231, 1232, 1236, 1256 and 1460. Any other error is `failed` and shows Windows' text. This holds for a tried login and for the stored one; the first look at a share stays as it was. | An error that belongs to a word reads in Windows' own words until it is added. |
 | EP-E36 | A TMDb key with a line break or another control character is `key_refused`, and TMDb is not asked, since no request can carry it. Nothing is cut off: what was tried must be what is saved. | Nothing: the sentence says to copy the key again. |
 | EP-E37 | After a stop the self-test asks nobody on the network any more. The rows of the key and the addresses are then `cancelled`. | Nothing: the next self-test asks them. |
 

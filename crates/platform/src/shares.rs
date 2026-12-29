@@ -120,8 +120,9 @@ const NO_SUCH_SHARE: u32 = 67;
 /// The codes with which `connect` says that nobody answered: ERROR_REM_NOT_LIST (51), ERROR_BAD_NETPATH (53),
 /// ERROR_UNEXP_NET_ERR (59), ERROR_NETNAME_DELETED (64), ERROR_SEM_TIMEOUT (121), ERROR_NO_NET_OR_BAD_PATH (1203),
 /// ERROR_NO_NETWORK (1222), ERROR_NETWORK_UNREACHABLE (1231), ERROR_HOST_UNREACHABLE (1232), ERROR_CONNECTION_ABORTED
-/// (1236) and ERROR_TIMEOUT (1460). Def: the desktop app's engine part, the fixes after the last review.
-const SILENCE: [u32; 11] = [51, 53, 59, 64, 121, 1203, 1222, 1231, 1232, 1236, 1460];
+/// (1236), ERROR_HOST_DOWN (1256) and ERROR_TIMEOUT (1460). Def: the desktop app's engine part, the fixes after the
+/// last review.
+const SILENCE: [u32; 12] = [51, 53, 59, 64, 121, 1203, 1222, 1231, 1232, 1236, 1256, 1460];
 
 /// What `access` reports after a `reach` that got in to a drive root, and through lazymkv's stored credential (design
 /// parts 6.1, 7.1).
@@ -763,7 +764,9 @@ mod tests {
 
     /// The codes of `connect` with which nobody answered.
     fn no_answers() -> impl Iterator<Item = (u32, NoReach)> {
-        [51, 53, 59, 64, 121, 1203, 1222, 1231, 1232, 1236, 1460].into_iter().map(|code| (code, NoReach::NoAnswer))
+        [51, 53, 59, 64, 121, 1203, 1222, 1231, 1232, 1236, 1256, 1460]
+            .into_iter()
+            .map(|code| (code, NoReach::NoAnswer))
     }
 
     /// Some of the many codes that say neither of a login nor of an answer: ERROR_BAD_DEV_TYPE, ERROR_REQ_NOT_ACCEP,

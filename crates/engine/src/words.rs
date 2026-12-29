@@ -161,6 +161,14 @@ fn closed_reason(row: &SelfTestCheck) -> String {
         (CheckCode::OtherLogin, Some(host)) => {
             format!("Windows is already connected to {host} under another name. Restart the ripping PC.")
         }
+        (CheckCode::LoginBlocked, Some(host)) => format!(
+            "{host} knows the name that lazymkv has, but its account can't be used now. It may be locked, switched \
+             off, or in need of a new password. Look at it on that computer."
+        ),
+        (CheckCode::NoAccess, Some(host)) => format!(
+            "{host} knows the name that lazymkv has, but does not let it open this folder. On that computer, let the \
+             account in."
+        ),
         (CheckCode::Failed, _) => format!("lazymkv could not check this folder. Details: {}", row.detail),
         _ => check_text(row),
     };
@@ -171,8 +179,8 @@ fn closed_reason(row: &SelfTestCheck) -> String {
 }
 
 /// The `lazymkvctl share-login` of each share whose computer wants a login that lazymkv does not have, once for each
-/// share, however its name is spelled. A share's name with a space stands in quotation marks, or the command would end
-/// at the space.
+/// share, however its name is spelled. A share's name with a space, a `&` or a `^` stands in quotation marks, since a
+/// Command Prompt would end the command there or lose the sign.
 fn login_commands(rows: &[SelfTestCheck]) -> Vec<String> {
     let wanted = rows.iter().filter(|row| matches!(row.code, CheckCode::AsksLogin | CheckCode::LoginRefused));
     let mut shares: Vec<String> = Vec::new();
@@ -181,7 +189,7 @@ fn login_commands(rows: &[SelfTestCheck]) -> Vec<String> {
             shares.push(share);
         }
     }
-    let command = |share: String| match share.contains(' ') {
+    let command = |share: String| match share.contains([' ', '&', '^']) {
         true => format!("lazymkvctl share-login \"{share}\""),
         false => format!("lazymkvctl share-login {share}"),
     };
@@ -1201,8 +1209,11 @@ mod tests {
             (CheckCode::OtherLogin,
                 "Windows is already connected to homeserver under another name. Restart the ripping PC.".to_string()),
             (CheckCode::LoginBlocked,
-                "homeserver knows this name, but its account can't be used now. It may be locked, switched off, or in \
-                 need of a new password. Look at it on that computer, then check again.".to_string()),
+                "homeserver knows the name that lazymkv has, but its account can't be used now. It may be locked, \
+                 switched off, or in need of a new password. Look at it on that computer.".to_string()),
+            (CheckCode::NoAccess,
+                "homeserver knows the name that lazymkv has, but does not let it open this folder. On that computer, \
+                 let the account in.".to_string()),
         ] {
             let row = closed_row(0, r"\\homeserver\media\Movies", code);
             assert_eq!(closed(&[row.clone()]), format!("lazymkv can't use the folder for movies. {said}"));
@@ -1236,9 +1247,11 @@ mod tests {
         ] {
             assert_eq!(closed(&rows), format!("lazymkv can't use the folders for movies and TV shows. {said}"));
         }
-        // A space would end the command's word.
-        let spaced = closed(&[closed_row(0, r"\\homeserver\my media\Movies", asks)]);
-        assert!(spaced.ends_with(r#"lazymkvctl share-login "\\homeserver\my media""#), "{spaced}");
+        // A Command Prompt would end the command at a space or a `&`, and swallow a `^`.
+        for share in [r"\\homeserver\my media", r"\\homeserver\Movies&TV", r"\\homeserver\a^b"] {
+            let text = closed(&[closed_row(0, &format!(r"{share}\Movies"), asks)]);
+            assert!(text.ends_with(&format!("lazymkvctl share-login \"{share}\"")), "{text}");
+        }
     }
 
     /// Windows' own text for a folder that could not be checked, such as a full share, is told as details, after the
