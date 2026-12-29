@@ -1030,7 +1030,7 @@ fn phase0_script(name: &str) -> (PathBuf, String) {
     (path, text)
 }
 
-/// The lines of a PowerShell script that are code: trimmed, neither empty nor a comment.
+/// The lines of a PowerShell or shell script that are code: trimmed, neither empty nor a `#` comment.
 fn code_lines(text: &str) -> Vec<&str> {
     text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).collect()
 }
@@ -1750,7 +1750,8 @@ fn the_smoke_run_reads_what_the_menu_rows_found() {
 }
 
 /// `lazymkv`'s own FFmpeg has the parts its copy of a rip needs: the `setts` bitstream filter and the `pipe` protocol,
-/// beside the muxers and the demuxer it had. Textual, on every system: the lines of `build.sh`'s configure block.
+/// beside the muxers and the demuxer it had. `configure` only warns about a part it does not know, so the script also
+/// looks for the two parts' defines and stops without them. Textual, on every system: the lines of `build.sh`.
 ///
 /// Def: FM-1. Use: FM-1.
 #[test]
@@ -1769,5 +1770,11 @@ fn the_ffmpeg_build_has_the_parts_the_copy_needs() {
         "--enable-demuxer=matroska",
     ] {
         assert!(block.contains(&line), "build.sh's configure block lacks the line {line}");
+    }
+    for line in [
+        "for define in 'CONFIG_SETTS_BSF 1' 'CONFIG_PIPE_PROTOCOL 1'; do",
+        r##"grep -qx "#define $define" config_components.h || fail "config_components.h lacks '#define $define'""##,
+    ] {
+        assert!(code.contains(&line), "build.sh lacks the line {line}");
     }
 }

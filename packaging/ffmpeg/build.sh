@@ -227,6 +227,11 @@ grep -qx 'License: LGPL version 2.1 or later' "$root/configure-summary.txt" \
 for define in 'CONFIG_ZLIB 1' 'CONFIG_GPL 0' 'CONFIG_VERSION3 0' 'CONFIG_NONFREE 0' 'HAVE_W32THREADS 1'; do
   grep -qx "#define $define" config.h || fail "config.h lacks '#define $define'"
 done
+# configure only warns about a part it does not know, so the two parts added to design part 11.2's line are checked in
+# the file that holds the components' defines.
+for define in 'CONFIG_SETTS_BSF 1' 'CONFIG_PIPE_PROTOCOL 1'; do
+  grep -qx "#define $define" config_components.h || fail "config_components.h lacks '#define $define'"
+done
 
 echo "== building FFmpeg $ffmpeg_version"
 make -j"$(nproc)" || fail "the FFmpeg build failed"
