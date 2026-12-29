@@ -82,8 +82,6 @@ struct Marker {
     kind: MarkerKind,
     number: u32,
     pieces: Range<usize>,
-    /// Whether it is in brackets, in words or in Roman numerals, which is read since 2026-12-29 (PU14-D6).
-    new_spelling: bool,
 }
 
 /// The words that start a season marker (spec 8.2 "`season`, `series` or `s` followed by a number").
@@ -122,14 +120,14 @@ fn marker_at(pieces: &[Piece], start: usize) -> Option<Marker> {
             return None;
         }
         let end = start + if in_brackets { 3 } else { 2 };
-        return Some(Marker { kind, number: number.text.parse().ok()?, pieces: start..end, new_spelling: in_brackets });
+        return Some(Marker { kind, number: number.text.parse().ok()?, pieces: start..end });
     }
     if bare != "disc" || after.is_some_and(|piece| piece.part == number.part || !piece.tag) {
         return None;
     }
     let text = if in_brackets { number.text.strip_suffix([')', ']'])? } else { number.text.as_str() };
     let index = NUMBER_WORDS.iter().position(|word| text.eq_ignore_ascii_case(word))?;
-    Some(Marker { kind, number: index as u32 % 10 + 1, pieces: start..start + 2, new_spelling: true })
+    Some(Marker { kind, number: index as u32 % 10 + 1, pieces: start..start + 2 })
 }
 
 /// Every marker of `pieces`, left to right; a piece belongs to one marker at most.
@@ -280,21 +278,18 @@ fn marker_only(tokens: &[String]) -> Vec<bool> {
         .collect()
 }
 
-/// The tokens of `raw` that may be its title's, and whether a bare year at their end may be the title's own: every
-/// token but a trailing format phrase, the separators before it and what follows it (PU-14, finding F15 of phase 4's
-/// acceptance). A disc number or a season marker after the phrase does not hide it, since cleaning drops those. All the
-/// tokens when the name has no such phrase. The year may be the title's after a phrase was dropped (PU14-R8), or when
-/// the name has a disc number in brackets, in words or in Roman numerals (PU14-D6).
-fn title_tokens(raw: &str) -> (Vec<String>, bool) {
+/// The tokens of `raw` that may be its title's: every token but a trailing format phrase, the separators before it and
+/// what follows it (PU-14, finding F15 of phase 4's acceptance). A disc number or a season marker after the phrase does
+/// not hide it, since cleaning drops those. All the tokens when the name has no such phrase.
+fn title_tokens(raw: &str) -> Vec<String> {
     let mut tokens = tokens(raw);
     let marker_only = marker_only(&tokens);
-    let new_spelling = markers(&pieces(&tokens)).iter().any(|marker| marker.new_spelling);
     let phrase = (0..tokens.len()).find(|&start| is_format_phrase(&tokens[start..], &marker_only[start..]));
     if let Some(start) = phrase {
         tokens.truncate(start);
         drop_separators(&mut tokens);
     }
-    (tokens, phrase.is_some() || new_spelling)
+    tokens
 }
 
 /// What cleaning keeps of `tokens`, token by token: the token's index, its text without its region and format tags (the
@@ -302,10 +297,9 @@ fn title_tokens(raw: &str) -> (Vec<String>, bool) {
 /// belongs to a marker is dropped from both, and a token whose text with its tags is then empty is not kept (`D1-` in
 /// `SHOW D1- X`, ruling J6). The trailing year is dropped from both too: the last token with a cleaned text, when that
 /// text is a year and an earlier token has one as well, so a year before a trailing tag (`ALIEN_1979_UHD`) goes as
-/// cleaning removes it. When `keep_year` (`title_tokens`) a year with no brackets stays in the text with the tags,
-/// since it may be the title's own (`Blade Runner 2049 - Ultra HD™`, PU14-R8; `Example 2000 (Disc 1)`, PU14-D6). Spec
-/// 8.1 "Cleaning".
-fn kept_tokens(tokens: &[String], keep_year: bool) -> Vec<(usize, String, String)> {
+/// cleaning removes it. With them comes that year when it has no brackets, since it may be the title's own
+/// (`BLADE_RUNNER_2049`, PU14-Y1). Spec 8.1 "Cleaning".
+fn kept_tokens(tokens: &[String]) -> (Vec<(usize, String, String)>, Option<String>) {
     let pieces = pieces(tokens);
     let in_marker: BTreeSet<usize> = markers(&pieces).into_iter().flat_map(|marker| marker.pieces).collect();
     let mut kept: Vec<(usize, String, String)> = Vec::new();
@@ -338,17 +332,13 @@ fn kept_tokens(tokens: &[String], keep_year: bool) -> Vec<(usize, String, String
         }
     }
     let cleaned: Vec<usize> = (0..kept.len()).filter(|&index| !kept[index].1.is_empty()).collect();
+    let mut year = None;
     if let [_, .., last] = cleaned.as_slice() {
         if is_year(&kept[*last].1) {
-            let bare = kept[*last].1.chars().all(|character| character.is_ascii_digit());
-            if keep_year && bare {
-                kept[*last].1.clear();
-            } else {
-                kept.remove(*last);
-            }
+            year = Some(kept.remove(*last).1).filter(|year| unbracketed(year) == year);
         }
     }
-    kept
+    (kept, year)
 }
 
 /// Spec 8.1 "Cleaning": underscores to spaces; disc numbers (`DISC 1`, `D1`, `DISC_1`, and since 2026-12-29 `(Disc 1)`,
@@ -369,9 +359,10 @@ fn kept_tokens(tokens: &[String], keep_year: bool) -> Vec<(usize, String, String
 /// `THE FILES`). A title whose tags are part of it (`PIRANHA_3D`, Piranha 3D) loses them here; `tagged` keeps them for
 /// plausibility (ruling H1). Def: T4. Use: T4.
 pub fn clean(raw: &str) -> String {
-    let (tokens, keep_year) = title_tokens(raw);
+    let tokens = title_tokens(raw);
     // Each kept token's cleaned text with the index of its token (G8a reads the order).
-    let kept: Vec<(usize, String)> = kept_tokens(&tokens, keep_year)
+    let kept: Vec<(usize, String)> = kept_tokens(&tokens)
+        .0
         .into_iter()
         .filter(|(_, cleaned, _)| !cleaned.is_empty())
         .map(|(token, cleaned, _)| (token, cleaned))
@@ -392,15 +383,50 @@ pub fn clean(raw: &str) -> String {
 /// Spec 8.1, ruling H1 (2026-10-19): the disc's own name with its region and format tags kept, which plausibility tries
 /// before the cleaned name. Underscores read as spaces, and the disc numbers, season markers and trailing year that
 /// `clean` removes go as it removes them, and so does a trailing format phrase (PU-14: `The Story of Us - Ultra HD™`
-/// gives `The Story of Us`), before which a bare year stays (`Blade Runner 2049 - Ultra HD™` gives
-/// `Blade Runner 2049`), as it does beside a disc number in brackets, in words or in Roman numerals (PU14-D6); every
-/// other region and format tag stays as written (with its brackets), and the whole-label rule of G8 is not applied.
-/// `PIRANHA_3D` gives `PIRANHA 3D`, `The Last of Us` gives itself,
+/// gives `The Story of Us`); every other region and format tag stays as written (with its brackets), and the
+/// whole-label rule of G8 is not applied. `PIRANHA_3D` gives `PIRANHA 3D`, `The Last of Us` gives itself,
 /// `ALIEN_1979_UHD` gives `ALIEN UHD`, `US_UHD` gives `US UHD`; a name without tags gives its cleaned form, also when a
-/// marker leaves an empty hyphen part (`SHOW D1- X` gives `SHOW X`, ruling J6). Def: H1. Use: H1 (`disc_name`).
+/// marker leaves an empty hyphen part (`SHOW D1- X` gives `SHOW X`, ruling J6). When the tags add nothing to the
+/// cleaned name, a bare trailing year stays, since it may be the title's own (`BLADE_RUNNER_2049` gives
+/// `BLADE RUNNER 2049`, PU14-Y1); beside a tag that adds something it goes, so `PIRANHA_3D_2010` is still searched as
+/// `PIRANHA 3D` (PU14-Y2). Def: H1. Use: H1 (`disc_name`).
 pub fn tagged(raw: &str) -> String {
-    let (tokens, keep_year) = title_tokens(raw);
-    kept_tokens(&tokens, keep_year).into_iter().map(|(_, _, with_tags)| with_tags).collect::<Vec<String>>().join(" ")
+    let (kept, year) = kept_tokens(&title_tokens(raw));
+    let mut words: Vec<String> = kept.into_iter().map(|(_, _, with_tags)| with_tags).collect();
+    if fold_name(&words.join(" ")) == fold_name(&clean(raw)) {
+        words.extend(year);
+    }
+    words.join(" ")
+}
+
+/// The cleaned name with the bare trailing year that `clean` removed, which may be the title's own: `BLADE_RUNNER_2049`
+/// and `BLADE_RUNNER_2049_UHD` give `BLADE RUNNER 2049` (PU14-Y1). None when cleaning removed no year or one in
+/// brackets, which is the release's.
+fn with_year(raw: &str) -> Option<String> {
+    Some(format!("{} {}", clean(raw), bare_year(raw)?))
+}
+
+/// The bare trailing year that `clean` removes from `raw`.
+fn bare_year(raw: &str) -> Option<String> {
+    kept_tokens(&title_tokens(raw)).1
+}
+
+/// The forms of the name that plausibility compares before the cleaned one, the most specific first, each with the
+/// words that say what it keeps: with its tags and its bare trailing year, with its tags (ruling H1), with that year
+/// (PU14-Y1, Y2). Only the forms that say something more: `PIRANHA_3D` has the second alone, `BLADE_RUNNER_2049` the
+/// third alone, and a name with neither has none.
+pub fn longer_forms(name: &DiscName) -> Vec<(&'static str, String)> {
+    let with_year = with_year(&name.raw);
+    let mut forms = Vec::new();
+    // `tagged` is the form with the year when the tags add nothing.
+    if name.has_tagged_form() && with_year.as_deref().map(fold_name) != Some(fold_name(&name.tagged)) {
+        if let Some(year) = bare_year(&name.raw) {
+            forms.push(("with its tags and its year kept", format!("{} {year}", name.tagged)));
+        }
+        forms.push(("with its tags kept", name.tagged.clone()));
+    }
+    forms.extend(with_year.map(|form| ("with its year kept", form)));
+    forms
 }
 
 /// Spec 8.1's generic or placeholder names ("for example `DVD_VIDEO`, `DISC_1`, `LOGICAL_VOLUME_ID`, `VOLUME_SET_ID`")
@@ -414,7 +440,7 @@ pub const GENERIC_NAMES: [&str; 8] =
 /// so are the disc number and the season marker (`Untitled (Disc 1)`, PU14-D7); a generic name is never searched
 /// (identity step 6). Def: T4. Use: T4.
 pub fn is_generic(raw: &str, cleaned: &str) -> bool {
-    let tokens = title_tokens(raw).0;
+    let tokens = title_tokens(raw);
     let mut unmarked: Vec<String> =
         tokens.iter().zip(marker_only(&tokens)).filter(|(_, marker)| !marker).map(|(token, _)| token.clone()).collect();
     drop_separators(&mut unmarked);
@@ -658,7 +684,8 @@ pub struct DiscName {
     /// `clean(raw)`.
     pub cleaned: String,
     /// `tagged(raw)`: the name with its region and format tags kept, which plausibility tries before `cleaned` (spec
-    /// 8.1, ruling H1); equal to `cleaned` for a name without tags.
+    /// 8.1, ruling H1), or with its bare trailing year when the tags add nothing (PU14-Y1); equal to `cleaned` for a
+    /// name with neither.
     pub tagged: String,
     /// `is_generic(raw, cleaned)`.
     pub generic: bool,
@@ -930,15 +957,36 @@ mod tests {
     }
 
     #[test]
-    fn a_year_before_a_disc_number_in_the_new_spellings_may_be_the_titles_own() {
+    fn a_bare_year_at_the_end_may_be_the_titles_own() {
         // Without it, `Example 2000` would be taken for the film `Example`.
-        for raw in ["Example 2000 (Disc 1)", "EXAMPLE_2000_DISC_ONE", "Example 2000 Disc II"] {
-            let year_kept = fold_name(&tagged(raw));
-            assert_eq!((fold_name(&clean(raw)).as_str(), year_kept.as_str()), ("example", "example 2000"), "{raw}");
+        for raw in [
+            "EXAMPLE_2000",
+            "Example 2000 Disc 1",
+            "EXAMPLE_2000_D1",
+            "Example 2000 (Disc 1)",
+            "EXAMPLE_2000_DISC_ONE",
+            "Example 2000 - Ultra HD™",
+        ] {
+            assert_eq!((fold_name(&clean(raw)).as_str(), fold_name(&tagged(raw)).as_str()), ("example", "example 2000"), "{raw}");
+            assert_eq!(with_year(raw).map(|form| fold_name(&form)).as_deref(), Some("example 2000"), "{raw}");
         }
-        // A year in brackets is not, and `Disc 1` is read as before.
-        for raw in ["Example (2000) (Disc 1)", "Example 2000 Disc 1", "EXAMPLE_2000_D1"] {
-            assert_eq!(fold_name(&tagged(raw)), "example", "{raw}");
+        // A year in brackets is the release's, a year alone is the name, and a year inside the name is no year at its end.
+        for raw in ["Example (2000)", "Example [2000] Disc 1", "Example (2000) - Ultra HD™", "2000", "Example", "Example 2000 Film"] {
+            assert_eq!(tagged(raw), clean(raw), "{raw}");
+            assert_eq!(with_year(raw), None, "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_year_does_not_take_the_place_of_a_tag_that_may_be_the_titles_own() {
+        for (raw, with_tags, year) in [
+            ("EXAMPLE_3D_2010", "EXAMPLE 3D", "EXAMPLE 2010"),
+            ("Example 3D 2010 (Disc 1)", "Example 3D", "Example 2010"),
+            ("Example 3D 2010 - Blu-ray™", "Example 3D", "Example 2010"),
+            ("The Example of Us 2023 Disc 1", "The Example of Us", "The Example of 2023"),
+            ("EXAMPLE_2049_UHD", "EXAMPLE UHD", "EXAMPLE 2049"),
+        ] {
+            assert_eq!((tagged(raw).as_str(), with_year(raw).as_deref()), (with_tags, Some(year)), "{raw}");
         }
     }
 
@@ -1203,7 +1251,7 @@ mod tests {
         assert_eq!(tagged("UHD"), "UHD");
         // A name without tags is its cleaned form, also when a marker leaves an empty hyphen part (`D1-`, J6).
         assert_eq!((clean("SHOW D1- X"), tagged("SHOW D1- X")), ("SHOW X".to_string(), "SHOW X".to_string()));
-        for raw in ["SMILE", "Pan's Labyrinth", "EXPENDABLES_3", "BLADE_RUNNER_2049", "2001 A SPACE ODYSSEY", "", "SHOW D1- X"] {
+        for raw in ["SMILE", "Pan's Labyrinth", "EXPENDABLES_3", "2001 A SPACE ODYSSEY", "", "SHOW D1- X"] {
             assert_eq!(tagged(raw), clean(raw), "{raw}");
         }
     }
@@ -1255,8 +1303,7 @@ mod tests {
         ] {
             assert_eq!((clean(raw).as_str(), tagged(raw).as_str()), (cleaned, with_tags), "{raw}");
         }
-        // With no phrase a trailing year leaves both forms, as before.
-        assert_eq!(tagged("BLADE_RUNNER_2049"), "BLADE RUNNER");
+        assert_eq!(tagged("BLADE_RUNNER_2049"), "BLADE RUNNER 2049");
     }
 
     #[test]

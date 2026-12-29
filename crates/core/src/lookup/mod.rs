@@ -765,7 +765,8 @@ fn plausible_for<'a>(
 }
 
 /// The evidence sentence naming the plausible results `found` of `search`; `form` says by which form of the name when
-/// it was not the cleaned name: the one with its tags kept (ruling H1) or without its marks (`found_by_name`).
+/// it was not the cleaned name: the one with its tags kept (ruling H1), with its year kept (PU14-Y1) or without its
+/// marks (`found_by_name`).
 fn plausible_sentence(
     found: &[(tmdb::TmdbIdentity, &tmdb::TmdbSearchResult)],
     search: &tmdb::TmdbSearch,
@@ -794,19 +795,19 @@ fn plausible_results<'a>(
     found
 }
 
-/// The results plausible for the disc's own name (spec 8.1, ruling H1): when the name with its tags kept differs from
-/// the cleaned name once both are folded (`name::fold_name`, so `(US)` and `US` are one name) and some result matches
-/// it, only those results (the more specific name wins: `PIRANHA_3D` is Piranha 3D, not Piranha); otherwise the results
-/// matching the cleaned name. Writes one evidence sentence.
+/// The results plausible for the disc's own name (spec 8.1, ruling H1): those matching the first of its longer forms
+/// that any result matches (`name::longer_forms`), since the more specific name wins: `PIRANHA_3D` is Piranha 3D and
+/// not Piranha, `BLADE_RUNNER_2049` is Blade Runner 2049 and not Blade Runner (PU14-Y1); otherwise the results matching
+/// the cleaned name. Writes one evidence sentence.
 fn plausible_by_name<'a>(
     search: &'a tmdb::TmdbSearch,
     disc_name: &name::DiscName,
     evidence: &mut Vec<String>,
 ) -> Vec<(tmdb::TmdbIdentity, &'a tmdb::TmdbSearchResult)> {
-    if disc_name.has_tagged_form() {
-        let found = plausible_for(search, &disc_name.tagged);
+    for (kept, form) in name::longer_forms(disc_name) {
+        let found = plausible_for(search, &form);
         if !found.is_empty() {
-            evidence.push(plausible_sentence(&found, search, Some(("with its tags kept", &disc_name.tagged))));
+            evidence.push(plausible_sentence(&found, search, Some((kept, &form))));
             return found;
         }
     }
