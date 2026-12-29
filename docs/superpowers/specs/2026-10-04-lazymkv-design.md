@@ -261,7 +261,8 @@ Planned: status says when the film is expected in the library (PU-8, phase 5a).
 
   The retention cleanup never touches `tuning_root`; only the owner deletes from it, except that the tuning refresh mirrors 8.1's deletion of a TMDb copy older than six months. When `tuning_root` is unreachable or short of space, the job goes on and gets the note `tuning_evidence_pending`; the retention cleanup does not delete that job's raw data until its tuning evidence has been written, which is retried whenever `tuning_root` is reachable. `tuning_root` may not be inside `staging_root` or a library root; settings refuse it, and setup tests it with a write, rename and delete like the other roots. `tuning_root` holds two trees: `recordings\<job id>\`, a copy of the job folder with no subtitle text, and `dataset\<job id>\<title key>\`, the compact copy and the OCR evidence. The evidence is written under the job's staging folder first and then copied, so an unreachable `tuning_root` never delays the decision (EVID-2, EVID-4).
 - **A folder that is there already** (PU-7; `docs/phase5/library-folders-and-score.md`). Exactly one folder with the same TMDb, IMDb or TheTVDB ID in its name is used without a question. Otherwise a folder whose name gives the same title, with no year or one at most a year away, holds the job with `folder_found`, and the owner picks one or a new one (section 11). When films and shows share one library root, an ID does not settle it: the title must fit too, and the folder is only offered. lazymkv renames and moves no folder that is there; one that filing a job again elsewhere leaves empty is removed ("Overwriting").
-- Planned, in phase 5a: filing into the real library, on the owner's word (PU-7), and no library, staging or tuning folder inside the program's folder (PU-10).
+- **lazymkv's own folders** (PU-10; `docs/phase5/small-protections.md`). No library, staging or tuning folder may be one of lazymkv's own folders, lie inside one or hold one. They are the program's folder, the data folder and the desktop app's folder. Settings refuse such a folder, and while `settings.json` holds one no disc starts.
+- Planned, in phase 5a: filing into the real library, on the owner's word (PU-7).
 
 ## 8. Decision rules
 
@@ -678,6 +679,13 @@ Every external process runs under `ProcessGuard`. Only one `makemkvcon` runs at 
 - If the staging share becomes unreachable during a rip or copy, the engine ends the attempt after `stall_timeout_s` without progress and classifies it as `Output`, not `MediaReadError`.
 - A blocked read can keep `makemkvcon` from exiting, after its final message or before it. The engine waits up to `exit_wait_min` (default 30) for it to exit after its final message, and a rip or copy that goes silent, printing no line of any kind (`PRGV` or `MSG`; every line starts the count again), gets the same `exit_wait_min`; the engine then kills the process tree, waits 10 s and, after the share check in 10.2, classes the run as `MediaReadError` with the note "process did not exit"; a title is then put off as any unread one (6.2 step 8), and a copy ends as 6.3 says. A run that keeps printing read errors is not silent and is never killed by this rule: MakeMKV's own retries end it, or `read_error_limit_min` above, or the owner's `cancel` (phase 3 design, Z14, amended by PU-5). Seen once, at phase 3's acceptance, with the network cable pulled at the mini PC during a rip to the share: `makemkvcon`'s write failed 31 s after the pull, it failed the title itself, and it exited with code 0 after 470.1 s, 36 s after the pull, before the stall check acted (`docs/phase3/acceptance.md`, T37-E7); other ways a share can drop (the NAS hanging, a slow share) are not verified. On an uncorrectable sector MakeMKV's own retries ended the title (24 at one offset; it gave the title up 212 s after the last progress, 712 s after the rip began) and the process exited (10.2).
 
+### 10.5 The backup and the logs' limits
+
+Built for PU-10; `docs/phase5/small-protections.md`.
+
+- **The backup.** At its first start as another version than the last one that used the data folder, the engine keeps the settings and the records in one file in `%ProgramData%\lazymkv\backups\`, before it writes anything else. The newest three stay. If the backup cannot be written, the engine does not start and says why. A record that cannot be read is left out and named in `engine.log`.
+- **The logs.** `engine.log` is turned over at 10 MB and the app's `app.log` at 2 MB, each with one older file beside it. A job's `job.log` ends at 5 MB with a line that says so.
+
 ## 11. Review queue
 
 A held job keeps, in its job folder and staging: the rip or disc copy, the scan output, navigation-file copies, database answers (a TMDb copy older than six months is deleted and fetched again when needed, 8.1), the plan with reasons and confidences, probe output and subtitle evidence.
@@ -797,7 +805,7 @@ What the design had to answer (its parts 9 to 11 do):
 
 | Key | Default | Meaning |
 |---|---|---|
-| `staging_root`, `movies_root`, `tv_root` | none | paths (section 7) |
+| `staging_root`, `movies_root`, `tv_root` | none | paths (section 7); not inside one of lazymkv's own folders nor around one |
 | `minlength_s` | 120 | MakeMKV minimum title length, seconds |
 | `cache_mb` | 1024 | MakeMKV read cache, MB. Not yet verified (EXP-04: not run); every phase 0 rip ran at 1024 straight to the share, with free RAM at least 2.97 GB during the UHD rips (EXP-01, EXP-11); the lowest of any rip was 1.79 GB (short-circuit-1986-dvd, DVD) |
 | `auto_threshold` | 0.85 | confidence needed to file automatically |
@@ -813,7 +821,7 @@ What the design had to answer (its parts 9 to 11 do):
 | `jellyfin10_compat` | off | add the square-bracket ID tag |
 | `retention_days` | 7 | how long raw data of filed jobs is kept |
 | `keep_tuning_evidence` | off | D16: keep the tuning evidence of every ripped title (6.4 step 10a, section 7) |
-| `tuning_root` | none (required while `keep_tuning_evidence` is on) | where the tuning evidence is kept; not inside `staging_root` or a library root |
+| `tuning_root` | none (required while `keep_tuning_evidence` is on) | where the tuning evidence is kept; not inside `staging_root` or a library root, nor inside one of lazymkv's own folders or around one |
 | `file_phase_concurrency` | 1 | simultaneous file-phase jobs |
 | `drive_settle_s` | 10 | wait after a disc arrives before touching the drive |
 | `drive_ready_timeout_s` | 120 | how long to wait for the volume to mount |

@@ -126,7 +126,8 @@ say.
 
 Apart from the tuning copy, the settings, logs and job records of lazymkv stay on this PC, in `C:\ProgramData\lazymkv`.
 If the engine cannot start, it may leave `start-refused.json` there too: the time, lazymkv's version and the reason. The
-next start that works removes it.
+next start that works removes it. The first start of a new version keeps a copy of the settings and records there, in
+the folder `backups`; the newest three copies stay.
 
 ## MakeMKV
 
