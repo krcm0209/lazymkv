@@ -115,6 +115,7 @@ fn doc_of(points: Vec<Point>, items: Vec<Item>) -> ReviewDoc {
         show: None,
         not_ripped: 0,
         with_choices: false,
+        no_library_folder: false,
     }
 }
 
@@ -1892,6 +1893,7 @@ fn the_one_line_form_with_nothing_left_open_says_queued_to_file() {
 #[test]
 fn an_open_identity_left_as_it_is_without_a_final_path_is_said_before_and_after_filing() {
     let mut doc = identity_doc(three_listed());
+    doc.identity.tmdb = None;
     doc.titles[0].final_path = None;
     let before =
         format!("Not answered: which film this is. Filing now would hold the job again.\n{FILE_IT_NOW_LINE}\n");
@@ -1904,6 +1906,62 @@ fn an_open_identity_left_as_it_is_without_a_final_path_is_said_before_and_after_
     let then = vec![Say::Ok(value_of(&doc)), Say::Ok(Value::Null)];
     let (_, out, _, _) = review(&["review", JOB], &doc, then, "1\ny\n", true);
     assert!(!out.contains("Not answered") && out.ends_with(&format!("{ACCEPTED}\n")), "{out}");
+}
+
+/// `doc` as it is while no library folder for its kind is set: its titles have no file to go to.
+fn without_a_folder(mut doc: ReviewDoc) -> ReviewDoc {
+    doc.no_library_folder = true;
+    for title in &mut doc.titles {
+        title.final_path = None;
+    }
+    doc
+}
+
+/// With no Movies folder set, an approval is taken and the job is held again: the guided form says so before the last
+/// question, in place of the line that the job would file, and after the approval.
+#[test]
+fn a_film_with_no_movies_folder_is_said_to_be_held_again() {
+    let doc = without_a_folder(doc_of(Vec::new(), Vec::new()));
+    let before = format!("No Movies folder is set. Filing now would hold the job again.\n{FILE_IT_NOW_LINE}\n");
+    let held = "Accepted. The job will be held again until a Movies folder is set.\n";
+    let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "y\n", true);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(kinds(&requests), ["review", "review_action"]);
+    assert!(out.contains(&before) && !out.contains(super::NO_CHANGE), "{out}");
+    assert!(out.ends_with(held) && !out.contains(ACCEPTED), "{out}");
+    // The one-line form says it after the approval, beside what is left unanswered.
+    let doc = without_a_folder(collision_doc());
+    let (code, out, _, _) = review(&["review", JOB, "--yes"], &doc, vec![Say::Ok(Value::Null)], "", false);
+    let unanswered = format!("Accepted. The job will be held again until the file at {FINAL} is answered.\n");
+    assert_eq!((code, out), (0, format!("{unanswered}{held}")));
+}
+
+/// A show's sheet names the Shows folder, in the guided form too.
+#[test]
+fn a_show_with_no_shows_folder_is_said_to_be_held_again() {
+    let mut doc = without_a_folder(show_doc());
+    doc.points.clear();
+    doc.show.as_mut().unwrap().naming = None;
+    let held = "Accepted. The job will be held again until a Shows folder is set.\n";
+    let (code, out, _, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "y\n", true);
+    assert_eq!((code, kinds(&requests)), (0, vec!["review", "review_action"]));
+    let before = format!("No Shows folder is set. Filing now would hold the job again.\n{FILE_IT_NOW_LINE}");
+    assert!(out.contains(&before), "{out}");
+    assert!(out.ends_with(held) && !out.contains(ACCEPTED), "{out}");
+}
+
+/// A title with no path is no question about the film when the job knows its film: only the folder is missing, or it
+/// was when the job was decided.
+#[test]
+fn a_known_film_with_no_final_path_is_not_asked_for_again() {
+    let mut set_since = identity_doc(three_listed());
+    set_since.titles[0].final_path = None;
+    for doc in [without_a_folder(set_since.clone()), set_since] {
+        let (code, out, _, _) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\ny\n", true);
+        assert_eq!(code, 0);
+        assert!(!out.contains("which film this is"), "{out}");
+        assert_eq!(out.contains("until a Movies folder is set."), doc.no_library_folder, "{out}");
+    }
 }
 
 #[test]
@@ -2380,7 +2438,6 @@ fn show_block() -> lazymkv_core::review_doc::DocShow {
         after: Some(11),
         play_from: Some("S:/staging/made-up-1/rip".to_string()),
         naming: Some(naming),
-        no_shows_folder: false,
     }
 }
 
