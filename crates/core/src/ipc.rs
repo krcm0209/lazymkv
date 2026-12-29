@@ -5,6 +5,7 @@
 //! read and write one JSON shape.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use serde_json::{json, Map, Value};
 
@@ -52,6 +53,52 @@ pub fn is_secret_name(name: &str) -> bool {
     name.strip_prefix(r"share:\\")
         .and_then(|rest| rest.split_once('\\'))
         .is_some_and(|(server, share)| !server.is_empty() && !share.is_empty() && !share.contains('\\'))
+}
+
+/// The values `check_value` tries, by the names of their settings and secrets: the four folders, then `SECRET_NAMES`. A
+/// share's name and password count too, under their secret's name (`is_checked_value`). Def: the desktop app's engine
+/// part, task 12. Use: the same.
+pub const CHECKED_VALUES: [&str; 7] =
+    ["staging_root", "tuning_root", "movies_root", "tv_root", "tmdb_token", "ha_webhook_url", "webhook_url"];
+
+/// Whether `check_value` knows how to try the value called `name`: one of `CHECKED_VALUES`, or a share's secret
+/// (`is_secret_name`). Def: the desktop app's engine part, task 12. Use: the same.
+pub fn is_checked_value(name: &str) -> bool {
+    CHECKED_VALUES.contains(&name) || is_secret_name(name)
+}
+
+/// A value that a client sends to be tried or stored: a key, an address, a login or a folder. Its `Debug` prints `…`,
+/// and a payload that holds something else in its place is refused without it, so that no log, no error and no panic
+/// text gets it by the way. Def: the desktop app's engine part, task 12. Use: the same.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Tried(String);
+
+impl Tried {
+    /// `value`, held back from now on.
+    pub fn new(value: impl Into<String>) -> Tried {
+        Tried(value.into())
+    }
+
+    /// The value itself, for the one place that tries or stores it.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Tried {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("…")
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Tried {
+    /// serde's own error would print a number or a yes that stands where the text belongs.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Tried, D::Error> {
+        match Value::deserialize(deserializer)? {
+            Value::String(value) => Ok(Tried(value)),
+            _ => Err(serde::de::Error::custom("the value is not a text")),
+        }
+    }
 }
 
 /// The text `secret_set` refuses a share credential's value with when it is not two lines (design parts 6.1, 9.4;
@@ -104,12 +151,31 @@ pub enum Request {
         /// The secret's name.
         name: String,
         /// The secret's value.
-        value: String,
+        value: Tried,
     },
     /// `secret_unset`: remove a stored secret (a name accepted by `is_secret_name`). It carries no value.
     SecretUnset {
         /// The secret's name.
         name: String,
+    },
+    /// `secret_stored`: a helper program with ordinary rights stored the secret, so the engine reads it and lists it
+    /// (the desktop app's design, part 9.9). It carries no value. Def: the desktop app's engine part, task 12.
+    SecretStored {
+        /// The secret's name.
+        name: String,
+    },
+    /// `check_value`: try a folder, a key, an address or a share's login before it is saved. Def: the desktop app's
+    /// engine part, task 12.
+    CheckValue {
+        /// The value's name (a name accepted by `is_checked_value`).
+        name: String,
+        /// The value.
+        value: Tried,
+    },
+    /// `make_folder`: make one folder, if the folder above it is there. Def: the desktop app's engine part, task 12.
+    MakeFolder {
+        /// The folder's full name.
+        path: String,
     },
     /// `retry`: run a failed or waiting job again.
     Retry {
@@ -274,17 +340,23 @@ struct SessionActionPayload {
     action: String,
 }
 
-/// The payload of `secret_set`.
+/// The payload of `secret_set` and `check_value`.
 #[derive(serde::Deserialize)]
-struct SecretPayload {
+struct NamedValuePayload {
     name: String,
-    value: String,
+    value: Tried,
 }
 
-/// The payload of `secret_unset`.
+/// The payload of `secret_unset` and `secret_stored`.
 #[derive(serde::Deserialize)]
 struct SecretNamePayload {
     name: String,
+}
+
+/// The payload of `make_folder`.
+#[derive(serde::Deserialize)]
+struct FolderPayload {
+    path: String,
 }
 
 /// The payload of `history`.
@@ -391,9 +463,9 @@ pub fn parse_request(line: &str) -> Result<(Option<u64>, Request), String> {
         "sessions" => Request::Sessions,
         "score" => Request::Score,
         "test_message" => Request::TestMessage,
-        "settings_set" | "secret_set" | "secret_unset" | "retry" | "cancel" | "discard" | "rip_again" | "history"
-        | "run_selftest" | "shutdown" | "command" | "review_action" | "review" | "discard_preview"
-        | "identity_search" | "session_action" | "hello" => {
+        "settings_set" | "secret_set" | "secret_unset" | "secret_stored" | "check_value" | "make_folder" | "retry"
+        | "cancel" | "discard" | "rip_again" | "history" | "run_selftest" | "shutdown" | "command" | "review_action"
+        | "review" | "discard_preview" | "identity_search" | "session_action" | "hello" => {
             let payload = match payload {
                 Value::Null if kind != "settings_set" => Value::Object(Map::new()),
                 other => other,
@@ -416,10 +488,16 @@ fn decode_request(kind: &str, payload: Value) -> Result<Request, String> {
             _ => return Err(format!("the {kind} payload is not an object")),
         },
         "secret_set" => {
-            let SecretPayload { name, value } = decode(kind, payload)?;
+            let NamedValuePayload { name, value } = decode(kind, payload)?;
             Request::SecretSet { name, value }
         }
         "secret_unset" => Request::SecretUnset { name: decode::<SecretNamePayload>(kind, payload)?.name },
+        "secret_stored" => Request::SecretStored { name: decode::<SecretNamePayload>(kind, payload)?.name },
+        "check_value" => {
+            let NamedValuePayload { name, value } = decode(kind, payload)?;
+            Request::CheckValue { name, value }
+        }
+        "make_folder" => Request::MakeFolder { path: decode::<FolderPayload>(kind, payload)?.path },
         "retry" => Request::Retry { job: decode::<JobPayload>(kind, payload)?.job },
         "cancel" => Request::Cancel { job: decode::<JobPayload>(kind, payload)?.job },
         "discard" => {
@@ -1138,7 +1216,13 @@ mod tests {
         };
         let cases: Vec<(&str, Request)> = vec![
             (r#"{"v":1,"type":"secret_set","id":2,"payload":{"name":"tmdb_token","value":"t0k"}}"#,
-                Request::SecretSet { name: "tmdb_token".to_string(), value: "t0k".to_string() }),
+                Request::SecretSet { name: "tmdb_token".to_string(), value: Tried::new("t0k") }),
+            (r#"{"v":1,"type":"check_value","id":2,"payload":{"name":"movies_root","value":"D:\\Movies"}}"#,
+                Request::CheckValue { name: "movies_root".to_string(), value: Tried::new(r"D:\Movies") }),
+            (r#"{"v":1,"type":"make_folder","id":2,"payload":{"path":"D:\\Movies"}}"#,
+                Request::MakeFolder { path: r"D:\Movies".to_string() }),
+            (r#"{"v":1,"type":"secret_stored","id":2,"payload":{"name":"tmdb_token"}}"#,
+                Request::SecretStored { name: "tmdb_token".to_string() }),
             (r#"{"v":1,"type":"secret_unset","id":2,"payload":{"name":"tmdb_token"}}"#,
                 Request::SecretUnset { name: "tmdb_token".to_string() }),
             (r#"{"v":1,"type":"retry","id":2,"payload":{"job":"a-1"}}"#, Request::Retry { job: job() }),
@@ -1236,6 +1320,47 @@ mod tests {
             let Reply::Error { id, message, .. } = refusal(&line(payload)) else { panic!("not an error reply") };
             assert_eq!(id, Some(2));
             assert!(message.starts_with("the run_selftest payload does not fit: "), "{payload}: {message}");
+        }
+    }
+
+    #[test]
+    fn the_values_that_can_be_tried_are_the_folders_and_the_secrets() {
+        assert_eq!(CHECKED_VALUES[..4], ["staging_root", "tuning_root", "movies_root", "tv_root"]);
+        assert_eq!(CHECKED_VALUES[4..], SECRET_NAMES);
+        assert!(CHECKED_VALUES.iter().all(|name| crate::check_text::CHECK_ROWS.contains(name)));
+        assert!(CHECKED_VALUES.into_iter().chain([r"share:\\homeserver\media"]).all(is_checked_value));
+        for other in ["", "moon", "cache_mb", "folder", "share:homeserver", r"share:\\homeserver\media\Movies"] {
+            assert!(!is_checked_value(other), "{other}");
+        }
+    }
+
+    /// A value that is tried or stored is not in the text of its request, which a log or a panic could print.
+    #[test]
+    fn a_request_does_not_print_its_value() {
+        for kind in ["secret_set", "check_value"] {
+            let line = format!(
+                r#"{{"v":1,"type":"{kind}","id":2,"payload":{{"name":"tmdb_token","value":"sentinel-5d1e"}}}}"#
+            );
+            let (_, request) = parse_request(&line).unwrap();
+            let shown = format!("{request:?}");
+            assert!(shown.contains("tmdb_token") && shown.contains('…'), "{shown}");
+            assert!(!shown.contains("5d1e"), "{shown}");
+        }
+    }
+
+    /// serde's own error would print a number or a yes that stands where a text belongs.
+    #[test]
+    fn a_value_that_is_no_text_is_refused_without_it() {
+        for kind in ["secret_set", "check_value"] {
+            for value in ["50115011", "true", r#"["50115011"]"#, r#"{"50115011":1}"#, "null"] {
+                let payload = format!(r#"{{"name":"tmdb_token","value":{value}}}"#);
+                let line = format!(r#"{{"v":1,"type":"{kind}","id":2,"payload":{payload}}}"#);
+                let refused = format!("the {kind} payload does not fit: the value is not a text");
+                assert_eq!(refusal(&line), error(Some(2), &refused), "{value}");
+            }
+            let line = format!(r#"{{"v":1,"type":"{kind}","id":2,"payload":{{"name":"tmdb_token"}}}}"#);
+            let refused = format!("the {kind} payload does not fit: missing field `value`");
+            assert_eq!(refusal(&line), error(Some(2), &refused));
         }
     }
 

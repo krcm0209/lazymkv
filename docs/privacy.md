@@ -51,14 +51,15 @@ these:
 - **The words you type** when you search for a film or a show in a review.
 - **The number of a film or show, and season numbers,** to fetch its title, year, original language, running time
   and episodes.
-- **Nothing but the token,** when the self-test checks that the token works.
+- **Nothing but the token,** when the self-test checks that the token works, or when you try one with
+  `lazymkvctl check-value`.
 
 **Why:** the title and year are what the file is named after, the running time shows whether lazymkv picked the right
 title, and the original language decides which audio is kept.
 
 **When:** for each new job, and again every hour while an answer is missing; when you search for, look at or choose a
-film or a show in a review; when you approve a job or file it again; when you run the self-test; and when a saved answer
-is more than six months old and is needed again.
+film or a show in a review; when you approve a job or file it again; when you run the self-test or try a token; and when
+a saved answer is more than six months old and is needed again.
 
 **Turning it off:** run `lazymkvctl secret unset tmdb_token`. Without a token lazymkv asks TMDb nothing. It still rips
 a new disc and gives it back, but the job then waits, or is held for you, and is not filed until you set a token again.
@@ -89,8 +90,8 @@ the web address of a search with the disc's name in it. Some messages have one m
 **Why:** so that you hear about a disc without looking at the PC.
 
 **When:** at each such event, and when you run `lazymkvctl test-message`, whose message names no disc. A message that
-does not arrive is tried three times. The self-test only checks that the address accepts a connection; it sends no
-message.
+does not arrive is tried three times. The self-test and `lazymkvctl check-value` only check that the address accepts
+a connection; they send no message.
 
 **Turning it off:** set no webhook, or remove it with `lazymkvctl secret unset ha_webhook_url` and
 `lazymkvctl secret unset webhook_url`. You can also switch one off and keep its address: set `messages.home_assistant`

@@ -433,6 +433,12 @@ struct SharesState {
     /// Per root, `set_free_after`'s countdown: how many more `free_bytes` calls answer as before, and the free bytes
     /// that take over after them. Def: T35-5. Use: T35-5.
     free_after: BTreeMap<String, (usize, u64)>,
+    /// The logins `accept_login` was told of, each as (share, name, password).
+    accepted: Vec<[String; 3]>,
+    /// The `try_login` calls, counted at entry, before a stall.
+    logins: usize,
+    /// Whether `reach` and `try_login` panic with what they were given.
+    panics: bool,
 }
 
 impl SharesState {
@@ -562,6 +568,24 @@ impl FakeShares {
         lock(&self.state).asked_again.get(root).copied().unwrap_or(0)
     }
 
+    /// Makes `try_login` take this login at `share`; it refuses every other one with `LoginRefused`. A share that
+    /// `refuse` was told of answers a login with that reason, and one that is stalled holds it. Def: the desktop app's
+    /// engine part, task 12. Use: the same.
+    pub fn accept_login(&self, share: &str, user: &str, secret_half: &str) {
+        lock(&self.state).accepted.push([share, user, secret_half].map(str::to_string));
+    }
+
+    /// How many times `try_login` was called. Def: the desktop app's engine part, task 12. Use: the same.
+    pub fn logins(&self) -> usize {
+        lock(&self.state).logins
+    }
+
+    /// Makes every later `reach` and `try_login` panic, with all that it was given in the panic's text. Def: the
+    /// desktop app's engine part, task 12. Use: the same.
+    pub fn panic_with_what_comes(&self) {
+        lock(&self.state).panics = true;
+    }
+
     /// Lets the next `reads` calls of `free_bytes(root)` answer as before; every later one answers `bytes`, as if
     /// `set_free(root, bytes)` had run just before it. A later `set_free_after` of the same root replaces the
     /// countdown. Def: T35-5. Use: T35-5.
@@ -637,6 +661,8 @@ impl ShareConnector for FakeShares {
     fn reach(&self, root: &str) -> Reach {
         *lock(&self.state).reaches.entry(root.to_string()).or_default() += 1;
         self.pass(root);
+        let panics = lock(&self.state).panics;
+        assert!(!panics, "the fake was made to panic at {root}");
         let mut state = lock(&self.state);
         // `set_reach_after`'s countdown: answer as before while calls are left, then take the new answer for good.
         match state.reach_after.remove(root) {
@@ -692,6 +718,21 @@ impl ShareConnector for FakeShares {
 
     fn ask_again(&self, root: &str) {
         *lock(&self.state).asked_again.entry(root.to_string()).or_default() += 1;
+    }
+
+    fn try_login(&self, share: &str, user: &str, secret_half: &str) -> Result<(), NoReach> {
+        lock(&self.state).logins += 1;
+        self.pass(share);
+        let state = lock(&self.state);
+        let accepted = state.accepted.iter().any(|login| *login == [share, user, secret_half]);
+        let (panics, refusal) = (state.panics, state.refusals.get(share).copied());
+        drop(state);
+        assert!(!panics, "the fake was made to panic at {share} with {user} and {secret_half}");
+        match refusal {
+            Some(why) => Err(why),
+            None if accepted => Ok(()),
+            None => Err(NoReach::LoginRefused),
+        }
     }
 
     fn before_listing(&self, dir: &Path) {

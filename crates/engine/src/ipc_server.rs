@@ -199,6 +199,11 @@ pub(crate) fn not_a_secret(name: &str) -> String {
     format!("{name} is not a secret name (design part 9.4)")
 }
 
+/// A `check_value` of a name `is_checked_value` refuses. Def: the desktop app's engine part, task 12. Use: the same.
+pub(crate) fn not_a_checked_value(name: &str) -> String {
+    format!("{name} is not a value that can be checked")
+}
+
 /// The answer to a `cancel` whose failure transition could not be persisted (S78 as amended at review round 1, V1,
 /// RR1-4): the job keeps its persisted state until a restart resumes it. Def: PR #6 review (V1). Use: owner.rs.
 pub(crate) fn cancel_not_persisted(id: &str) -> String {

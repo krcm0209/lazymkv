@@ -79,6 +79,11 @@ pub use plain::{is_plain_single, read_plain, PLAIN_MORE_THAN_ONE_LINK, PLAIN_NOT
 mod process;
 pub use process::StdProcessGuard;
 
+/// Work whose panics write nothing to standard error, because it holds a value that must not get there. Def: the
+/// desktop app's engine part, task 12. Use: the same.
+mod hush;
+pub use hush::{hushed, hushed_alike};
+
 /// The bound on every share call: `Bounded` around the share connector, and `within` for the two listings a step's
 /// verdict rests on (design part 9.3; T35-R16, T35-R17). Def: T35-6. Use: T35-6.
 mod bounded;
@@ -517,6 +522,10 @@ pub trait ShareConnector: Send + Sync {
     /// account access: someone may have let the account in since. A name or a password that Windows refused is not
     /// tried again. It asks no share. Def: the desktop app's engine part, task 9. Use: the self-test's folder rows.
     fn ask_again(&self, _root: &str) {}
+    /// One try of a login that is stored nowhere, at `share`, `\\server\share`. Err: why not. The stored login, the
+    /// memory of refused ones and what `access` and `refusal` say stay as they are. Windows keeps a login that it took
+    /// until the restart (EP-R22). Def: the desktop app's engine part, task 12. Use: the same.
+    fn try_login(&self, share: &str, user: &str, password: &str) -> Result<(), NoReach>;
     /// The bound of the two listings a step's verdict rests on (design part 9.3; T35-R17): `SHARE_CALL_LIMIT`, or
     /// the limit `Bounded` was given. Def: whole-branch review B1. Use: the engine's bounded listings.
     fn listing_limit(&self) -> Duration {

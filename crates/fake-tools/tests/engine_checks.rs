@@ -4,7 +4,9 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 
 use common::{Client, WAIT};
 use lazymkv_clients::authentication_url;
@@ -12,7 +14,7 @@ use lazymkv_core::check_text::CHECK_ROWS;
 use lazymkv_core::ipc::Reply;
 use lazymkv_core::job::Tool;
 use lazymkv_engine::testkit::{ci_factor, Harness};
-use lazymkv_platform::NoReach;
+use lazymkv_platform::{NoReach, SecretStore};
 use lazymkv_tools::exe_name;
 use serde_json::{json, Value};
 
@@ -234,4 +236,332 @@ fn a_row_can_be_checked_while_a_disc_is_ripped() {
     assert_eq!(result, with_row(&first, "movies_root", &result), "MakeMKV's row is as before and not busy");
     assert_eq!(h.state_of(&id), "Ripping");
     c.ok("cancel", json!({"job": id}));
+}
+
+// ---- A value that is only tried (the desktop app's engine part, task 12) ----
+
+/// A made-up share, the name of its login, and that login.
+const SHARE: &str = r"\\homeserver\media";
+const LOGIN: &str = r"share:\\homeserver\media";
+const NAME_AND_HALF: &str = "someone\nright-half";
+
+/// What stands for a key, an address or a password that nobody may see again.
+const SENTINEL: &str = "sentinel-5d1e";
+
+/// A folder of the scratch root, not made.
+fn beside(h: &Harness, name: &str) -> PathBuf {
+    h.staging().parent().unwrap().join(name)
+}
+
+/// The answer to a value that is tried.
+fn tried(c: &mut Client, name: &str, value: &str) -> Value {
+    c.ok("check_value", json!({"name": name, "value": value}))
+}
+
+/// The word of that answer, whose row must have the value's name.
+fn tried_word(c: &mut Client, name: &str, value: &str) -> String {
+    let answer = tried(c, name, value);
+    assert_eq!(answer["name"], json!(name));
+    answer["code"].as_str().unwrap_or_else(|| panic!("no word in {answer}")).to_string()
+}
+
+fn is_empty(dir: &Path) -> bool {
+    fs::read_dir(dir).unwrap().next().is_none()
+}
+
+#[test]
+fn a_folder_is_tried_and_nothing_is_saved() {
+    let h = Harness::new_scripted(vec![], settings());
+    let films = beside(&h, "films");
+    fs::create_dir(&films).unwrap();
+    let films_text = films.display().to_string();
+    h.shares().set_free(&films_text, 250_000_000_000);
+    let saved = || fs::read(h.data().join("settings.json")).unwrap();
+    let before = saved();
+    let (mut c, _) = opened(&h);
+    // Every folder is tried in itself: an empty one stays empty, with no `.lazymkv-partial`.
+    for name in ["movies_root", "tv_root", "staging_root", "tuning_root"] {
+        let answer = tried(&mut c, name, &films_text);
+        assert_eq!((&answer["code"], &answer["ok"]), (&json!("ok"), &json!(true)), "{answer}");
+        assert_eq!((&answer["name"], &answer["path"]), (&json!(name), &json!(films_text)));
+        assert_eq!(answer["free_bytes"], json!(250_000_000_000u64));
+        assert!(is_empty(&films), "{name}: something was left in the folder");
+    }
+    // Only the work folder warns of little room.
+    h.shares().set_free(&films_text, 3_000_000_000);
+    assert_eq!(tried_word(&mut c, "movies_root", &films_text), "ok");
+    assert_eq!(tried_word(&mut c, "staging_root", &films_text), "little_room");
+    // An overview that is owed goes out within a second.
+    assert_eq!(c.next_overview_within(Duration::from_millis(1500)), None);
+    assert_eq!(c.pushes.len(), 0, "a push came: {:?}", c.pushes);
+    assert_eq!(saved(), before);
+    assert_eq!(word(&opened(&h).1, "staging_root"), "not_checked", "the self-test took the answer");
+}
+
+#[test]
+fn each_folder_that_will_not_do_has_its_word() {
+    let h = Harness::new_scripted(vec![], settings());
+    let (mut c, _) = opened(&h);
+    let text = |path: PathBuf| path.display().to_string();
+    let missing = beside(&h, "missing");
+    let data = h.data().to_path_buf();
+    fs::create_dir(data.join("inside")).unwrap();
+    let in_library = h.library().join("work");
+    fs::create_dir(&in_library).unwrap();
+    for (name, value, code) in [
+        ("movies_root", "".to_string(), "not_set"),
+        ("movies_root", " ".to_string(), "not_set"),
+        ("staging_root", "".to_string(), "not_set"),
+        ("movies_root", "Movies".to_string(), "not_a_path"),
+        ("staging_root", "D:Movies".to_string(), "not_a_path"),
+        ("movies_root", text(missing.clone()), "missing"),
+        ("tv_root", text(missing.clone()), "missing"),
+        ("staging_root", text(missing.clone()), "missing"),
+        ("tuning_root", text(missing.clone()), "missing"),
+        ("movies_root", text(data.clone()), "inside_lazymkv"),
+        ("staging_root", text(data.join("inside")), "inside_lazymkv"),
+        ("staging_root", text(in_library.clone()), "overlaps"),
+    ] {
+        let answer = tried(&mut c, name, &value);
+        assert_eq!((&answer["code"], &answer["ok"]), (&json!(code), &json!(false)), "{name} {value}: {answer}");
+        assert!(!missing.exists(), "{name}: the missing folder was made");
+    }
+    assert!(is_empty(&in_library) && is_empty(&data.join("inside")));
+    // What need not be set passes, as in the self-test.
+    for name in ["tv_root", "tuning_root"] {
+        let answer = tried(&mut c, name, "");
+        assert_eq!((&answer["code"], &answer["ok"]), (&json!("not_set"), &json!(true)), "{answer}");
+    }
+    let root = format!(r"{SHARE}\movies");
+    for (why, code) in [
+        (NoReach::NoAnswer, "no_answer"),
+        (NoReach::NoShare, "missing"),
+        (NoReach::AsksLogin, "asks_login"),
+        (NoReach::LoginRefused, "login_refused"),
+        (NoReach::OtherLogin, "other_login"),
+        (NoReach::NoAccess, "no_access"),
+    ] {
+        h.shares().refuse(&root, why);
+        let answer = tried(&mut c, "movies_root", &root);
+        assert_eq!((&answer["code"], &answer["host"]), (&json!(code), &json!("homeserver")), "{answer}");
+    }
+}
+
+#[test]
+fn a_key_an_address_and_a_login_are_tried() {
+    let h = Harness::new_scripted(vec![], settings());
+    let (mut c, _) = opened(&h);
+    let stored = h.secrets().get("tmdb_token");
+    let asked = || h.http().requests().iter().filter(|(url, _)| *url == authentication_url()).count();
+    let before = asked();
+    // TMDb has a short key and a long one, and lazymkv needs the long one.
+    assert_eq!(tried_word(&mut c, "tmdb_token", "0123456789abcdef0123456789ABCDEF"), "short_key");
+    assert_eq!((tried_word(&mut c, "tmdb_token", ""), asked() - before), ("not_set".to_string(), 0));
+    h.http().answer(&authentication_url(), 200, b"{}");
+    assert_eq!((tried_word(&mut c, "tmdb_token", "a-long-key"), asked() - before), ("ok".to_string(), 1));
+    let (_, headers) = h.http().requests().pop().unwrap();
+    assert!(headers.contains(&("Authorization".to_string(), "Bearer a-long-key".to_string())));
+    h.http().answer(&authentication_url(), 401, b"{}");
+    assert_eq!(tried_word(&mut c, "tmdb_token", "a-long-key"), "key_refused");
+
+    assert_eq!(tried_word(&mut c, "webhook_url", "homeserver/hook"), "not_an_address");
+    assert_eq!(tried_word(&mut c, "webhook_url", ""), "not_set");
+    assert!(h.http().connects().is_empty());
+    h.http().connect_answer("homeserver", 8123, Ok(()));
+    for name in ["webhook_url", "ha_webhook_url"] {
+        let answer = tried(&mut c, name, "http://homeserver:8123/x");
+        assert_eq!((&answer["code"], &answer["host"]), (&json!("ok"), &json!("homeserver")), "{answer}");
+    }
+    assert_eq!(h.http().connects(), vec![("homeserver".to_string(), 8123); 2]);
+    assert!(h.http().posts().is_empty(), "something was posted");
+
+    h.shares().accept_login(SHARE, "someone", "right-half");
+    for (value, code, logins) in [
+        (NAME_AND_HALF, "ok", 1),
+        ("someone\nwrong-half", "login_refused", 2),
+        ("someone\r\nright-half", "ok", 3),
+        ("", "not_set", 3),
+        ("someone", "failed", 3),
+    ] {
+        let answer = tried(&mut c, LOGIN, value);
+        assert_eq!((&answer["code"], &answer["host"]), (&json!(code), &json!("homeserver")), "{answer}");
+        assert_eq!(h.shares().logins(), logins, "{code}");
+    }
+    // Nothing of it is stored, and the folder of the share was not asked for.
+    assert_eq!(h.secrets().get("tmdb_token"), stored);
+    for name in ["webhook_url", "ha_webhook_url", LOGIN] {
+        assert_eq!(h.secrets().get(name), None, "{name}");
+    }
+    assert_eq!(h.shares().reaches(SHARE), 0);
+}
+
+/// What `a_tried_value_is_nowhere` runs as a program of its own: every panic of it is written to standard error, which
+/// the test harness would hold back.
+#[test]
+#[ignore = "a_tried_value_is_nowhere starts it"]
+fn tries_a_value_that_nobody_may_see() {
+    let h = Harness::new_scripted(vec![], settings());
+    let (mut other, (mut c, _)) = (Client::open(&h), opened(&h));
+    let folder = beside(&h, SENTINEL).display().to_string();
+    let address = format!("http://{SENTINEL}:8123/{SENTINEL}");
+    let login = format!("{SENTINEL}\n{SENTINEL}");
+    let values = [("tmdb_token", SENTINEL), ("webhook_url", &address), (LOGIN, &login), ("movies_root", &folder)];
+    // No answer, an answer, and values of no use.
+    for (name, value) in values.into_iter().take(3) {
+        let answer = tried(&mut c, name, &value.replace(&format!("//{SENTINEL}"), "//homeserver"));
+        assert!(!answer.to_string().contains(SENTINEL), "{answer}");
+    }
+    h.http().answer(&authentication_url(), 401, b"{}");
+    for (name, value) in [("tmdb_token", SENTINEL), ("webhook_url", SENTINEL), (LOGIN, SENTINEL)] {
+        let answer = tried(&mut c, name, value);
+        assert_eq!(answer["ok"], json!(false));
+        assert!(!answer.to_string().contains(SENTINEL), "{answer}");
+    }
+    let refused = c.err("check_value", json!({"name": "moon", "value": SENTINEL}));
+    assert_eq!(refused, "moon is not a value that can be checked");
+
+    h.http().panic_with_what_comes();
+    h.shares().panic_with_what_comes();
+    for (name, value) in values {
+        let refused = c.err("check_value", json!({"name": name, "value": value}));
+        assert_eq!(refused, format!("the check of {name} failed inside lazymkv"));
+        assert!(h.engine_log().contains(&refused), "{}", h.engine_log());
+    }
+    let refused = c.err("make_folder", json!({"path": folder}));
+    assert_eq!(refused, "the check of folder failed inside lazymkv");
+    // The checks go on.
+    assert_eq!(tried_word(&mut c, "tmdb_token", "0123456789abcdef0123456789abcdef"), "short_key");
+
+    for name in ["tmdb_token", "webhook_url", LOGIN] {
+        assert!(!h.secrets().get(name).is_some_and(|stored| stored.contains(SENTINEL)), "{name} is stored");
+    }
+    c.ok("shutdown", json!({"force": false}));
+    assert!(c.pushes.is_empty(), "{:?}", c.pushes);
+    let (last, news) = c.to_the_end();
+    for (told, what) in [
+        (format!("{:?}", other.whole_connection()), "what every client is told"),
+        (format!("{last:?} {news:?}"), "what the asking client is told"),
+        (h.console_text(), "the engine's console"),
+    ] {
+        assert!(!told.contains(SENTINEL), "{what}: {told}");
+    }
+    let mut folders = vec![h.data().parent().unwrap().to_path_buf()];
+    while let Some(dir) = folders.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            assert!(!path.display().to_string().contains(SENTINEL), "{}", path.display());
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let held = fs::read(&path).unwrap();
+                assert!(!String::from_utf8_lossy(&held).contains(SENTINEL), "{}", path.display());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tried_value_is_nowhere() {
+    let run = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tries_a_value_that_nobody_may_see", "--ignored", "--nocapture"])
+        .output()
+        .unwrap();
+    let written = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    assert!(run.status.success() && written.contains("1 passed"), "{written}");
+    assert!(!written.contains(SENTINEL), "{written}");
+}
+
+#[test]
+fn a_share_that_hangs_gives_an_answer_and_holds_nothing() {
+    let h = Harness::new_scripted(vec![], settings());
+    let root = format!(r"{SHARE}\movies");
+    h.set_share_limit(Duration::from_millis(300) * ci_factor());
+    h.restart();
+    let _held = [h.shares().stall(&root), h.shares().stall(SHARE)];
+    let (mut c, _) = opened(&h);
+    let hanging = [("movies_root", root.as_str(), root.as_str()), (LOGIN, NAME_AND_HALF, SHARE)];
+    for (name, value, _) in hanging {
+        let answer = tried(&mut c, name, value);
+        assert_eq!((&answer["code"], &answer["host"]), (&json!("no_answer"), &json!("homeserver")), "{answer}");
+    }
+    let made = c.ok("make_folder", json!({"path": root}));
+    assert_eq!((&made["code"], &made["host"]), (&json!("no_answer"), &json!("homeserver")), "{made}");
+    assert_eq!(tried_word(&mut c, "tmdb_token", "0123456789abcdef0123456789abcdef"), "short_key");
+    // With a limit that this test never sees pass, only the stop can end the wait.
+    h.set_share_limit(Duration::from_secs(3600));
+    h.restart();
+    for (name, value, asked) in hanging {
+        let gate = h.shares().stall(asked);
+        let (mut c, _) = opened(&h);
+        c.send("check_value", json!({"name": name, "value": value}));
+        assert!(gate.wait_for_caller(WAIT * ci_factor()), "{name}: the check did not ask the share");
+        c.send("shutdown", json!({"force": false}));
+        assert!(h.wait_for_exit(WAIT * ci_factor()), "{name}: the engine waited for the share");
+        h.restart();
+    }
+}
+
+/// Someone waits in front of a form for this answer, so it does not wait for a self-test that has not begun.
+#[test]
+fn a_value_goes_before_the_checks_that_wait() {
+    let h = Harness::new_scripted(vec![], settings());
+    let gate = h.shares().stall(&h.library().display().to_string());
+    let (mut c, _) = opened(&h);
+    let running = c.send("run_selftest", json!({"names": ["movies_root"]}));
+    assert!(gate.wait_for_caller(WAIT * ci_factor()), "the check did not ask for the folder");
+    let waiting = c.send("run_selftest", json!({"names": ["tmdb_token"]}));
+    let first = c.send("check_value", json!({"name": "webhook_url", "value": ""}));
+    let folder = c.send("make_folder", json!({"path": h.library().display().to_string()}));
+    let last = c.send("check_value", json!({"name": "webhook_url", "value": "x"}));
+    // The owner thread answers in order, so all of them are in the queue when this answer comes.
+    c.ok("history", json!({}));
+    gate.release();
+    // `reply_to` fails on an answer to another request, so this is their order: the values as they came.
+    for id in [running, first, folder, last, waiting] {
+        assert!(matches!(c.reply_to(id).1, Reply::Ok { .. }), "{id}");
+    }
+}
+
+#[test]
+fn a_folder_is_made_only_beside_others() {
+    let h = Harness::new_scripted(vec![], settings());
+    let (mut c, _) = opened(&h);
+    let mut make = |path: &Path| {
+        let answer = c.ok("make_folder", json!({"path": path.display().to_string()}));
+        assert_eq!(answer["name"], json!("folder"));
+        (answer["code"].as_str().unwrap().to_string(), answer["ok"].as_bool().unwrap())
+    };
+    let word = |code: &str, ok: bool| (code.to_string(), ok);
+    let shows = beside(&h, "series");
+    assert_eq!(make(&shows), word("ok", true));
+    assert!(shows.is_dir() && is_empty(&shows));
+    assert_eq!(make(&shows), word("ok", true), "it is there already");
+    assert_eq!(make(&beside(&h, "a").join("b")), word("missing", false));
+    assert!(!beside(&h, "a").exists());
+    assert_eq!(make(&h.data().join("mine")), word("inside_lazymkv", false));
+    assert!(!h.data().join("mine").exists());
+    assert_eq!(make(Path::new("series")), word("not_a_path", false));
+    assert_eq!(make(Path::new("")), word("not_set", false));
+    fs::write(beside(&h, "file"), "a file").unwrap();
+    assert_eq!(make(&beside(&h, "file")), word("failed", false));
+    assert_eq!(fs::read_to_string(beside(&h, "file")).unwrap(), "a file");
+}
+
+#[test]
+fn a_secret_that_the_helper_stored_is_listed() {
+    let h = Harness::new_scripted(vec![], settings());
+    let (mut c, _) = opened(&h);
+    let missing = c.err("secret_stored", json!({"name": LOGIN}));
+    assert_eq!(missing, format!("nothing is stored under the name {LOGIN}"));
+    h.secrets().set(LOGIN, NAME_AND_HALF).unwrap();
+    assert_eq!(c.ok("secret_stored", json!({"name": LOGIN})), Value::Null);
+    let set = json!({"set": true, "host": null});
+    c.until_overview(|overview| overview["secrets"][LOGIN] == set);
+    assert_eq!(c.err("secret_stored", json!({"name": "tmdb"})), "tmdb is not a secret name (design part 9.4)");
+    // An address is looked at as `secret_set` looks at it.
+    h.secrets().set("webhook_url", SENTINEL).unwrap();
+    let refused = c.err("secret_stored", json!({"name": "webhook_url"}));
+    assert_eq!(refused, "webhook_url is stored, but the value must be an http or https URL with a host");
+    h.secrets().set("webhook_url", "http://homeserver:8123/x").unwrap();
+    assert_eq!(c.ok("secret_stored", json!({"name": "webhook_url"})), Value::Null);
 }

@@ -24,9 +24,10 @@ use lazymkv_clients::{
 use lazymkv_core::check_text::CHECK_ROWS;
 use lazymkv_core::disc::{disc, Disc};
 use lazymkv_core::ipc::{
-    is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, ChannelResult, ClientKind,
-    DiscWaiting, DriveState, DriveSummary, EngineInfo, JobSummary, JobUpdate, Notification, OutputStream, Overview,
-    Progress, Push, Request, SelfTest, Snapshot, StopReason, Stopping, CANCELLED, SECRET_NAMES, WEBHOOK_SECRETS,
+    is_checked_value, is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, ChannelResult,
+    ClientKind, DiscWaiting, DriveState, DriveSummary, EngineInfo, JobSummary, JobUpdate, Notification, OutputStream,
+    Overview, Progress, Push, Request, SelfTest, SelfTestCheck, Snapshot, StopReason, Stopping, Tried, CANCELLED,
+    SECRET_NAMES, WEBHOOK_SECRETS,
 };
 use lazymkv_core::job::{
     job_id, job_lookup, new_job, reduce, Action, Event, FailureClass, Held, JobLookup, NotifyEvent, State, Tool,
@@ -63,6 +64,7 @@ use crate::app_run::{AppKeeper, AppStep, AppTimes};
 use crate::arrival::{
     chain_inputs, read_arrival, spawn_arrival, spawn_recording, Arrival, FailedArrival, MenuKeeping,
 };
+use crate::check_value::{caught, MADE_FOLDER};
 use crate::cleanup::{run_pass, without_roots, CleanupJob};
 use crate::discard::spawn_preview;
 use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PARTIAL_FOLDER};
@@ -70,7 +72,7 @@ use crate::identity::{spawn_fetch, spawn_search, take_record, Fetched};
 use crate::ipc_server::{
     already_answered, already_refiling, cancel_event, cancel_not_persisted, discard_not_persisted, discard_running,
     failure_event, history_page, main_tag, no_discard, no_identity_to_remember, no_job, no_retry, no_rip_again,
-    no_running_step, no_session,
+    no_running_step, no_session, not_a_checked_value,
     not_a_review_action, not_a_secret, not_cancellable, not_filed, not_held, not_held_to_remember, nothing_to_refile,
     reviews_busy, rip_deleted, rip_deleted_early, rip_missing, rip_unchecked, secret_states, session_action_unknown,
     session_rows, settings_refused, snapshot_jobs, spawn_reader, spawn_serve, staging_unset, steps_running,
@@ -419,7 +421,7 @@ pub(crate) enum Msg {
     TestMessageSent { client: u64, id: Option<u64>, answer: Result<Value, String> },
 }
 
-/// How a self-test or a retry's re-check ended (design part 9.4, S81). Def: T26. Use: T26.
+/// How a self-test, a retry's re-check or the check of a value ended (design part 9.4, S81). Def: T26. Use: T26.
 pub(crate) enum CheckOutcome {
     /// The self-test's results, and the rows it was asked for (`CheckWork::Selftest`).
     Selftest { names: Vec<String>, selftest: SelfTest },
@@ -428,6 +430,9 @@ pub(crate) enum CheckOutcome {
     /// A waiting job's timed check, which answers no client (T35-R18), with the event its cleared condition gives, or
     /// the text of the panic that ended it. Def: T35-11. Use: T35-11.
     Timed { job: String, event: Result<Option<Event>, String> },
+    /// The row of a value that was tried or of a folder that was made, or the fixed text of a check that panicked. Def:
+    /// the desktop app's engine part, task 12. Use: the same.
+    Tried(Result<SelfTestCheck, String>),
     /// The check's thread panicked, with the panic's text.
     Panicked(String),
 }
@@ -1891,7 +1896,7 @@ struct Cancelled {
     replies: Vec<(u64, Option<u64>)>,
 }
 
-/// A self-test or a retry's re-check waiting for its turn: they run one at a time.
+/// A self-test, a retry's re-check or a value to try waiting for its turn: they run one at a time.
 struct PendingCheck {
     client: u64,
     id: Option<u64>,
@@ -1907,6 +1912,11 @@ enum CheckWork {
     /// A timed check of the waiting job, the re-check `retry` runs with no client to answer (T35-R18). Def: T35-11.
     /// Use: T35-11.
     Timed(String),
+    /// `check_value`: the value `name`, tried and stored nowhere. Def: the desktop app's engine part, task 12. Use: the
+    /// same.
+    Value { name: String, value: Tried },
+    /// `make_folder`: the folder of this name. Def and use: as `Value`.
+    Folder(String),
 }
 
 /// A forced shutdown waiting for its steps to end (design part 3.8, S83): the `shutdown` request to answer, why, and
@@ -4875,8 +4885,16 @@ impl Owner {
     fn on_request(&mut self, client: u64, id: Option<u64>, request: Request) {
         let answer = match request {
             Request::SettingsSet { changes } => return self.settings_set(client, id, changes),
-            Request::SecretSet { name, value } => self.secret_set(&name, &value),
+            Request::SecretSet { name, value } => self.secret_set(&name, value.as_str()),
             Request::SecretUnset { name } => self.secret_unset(&name),
+            Request::SecretStored { name } => self.secret_stored(&name),
+            Request::CheckValue { name, value } => {
+                if is_checked_value(&name) {
+                    return self.queue_value(client, id, CheckWork::Value { name, value });
+                }
+                Err(not_a_checked_value(&name))
+            }
+            Request::MakeFolder { path } => return self.queue_value(client, id, CheckWork::Folder(path)),
             Request::Retry { job } => return self.retry(client, id, &job),
             Request::Cancel { job } => return self.cancel(client, id, &job),
             Request::Discard { job, remember } => self.discard(&job, remember),
@@ -5199,6 +5217,27 @@ impl Owner {
         }
         self.parts.secrets.remove(name).map_err(|error| format!("{name} could not be removed: {error}"))?;
         self.share_secrets.remove(name);
+        self.mark_overview();
+        Ok(Value::Null)
+    }
+
+    /// `secret_stored`: a helper program with ordinary rights has stored the secret `name` (the desktop app's design,
+    /// part 9.9), so the overview lists it as set, as after `secret_set`. A webhook's address is looked at as
+    /// `secret_set` looks at it, and no answer holds the value. Def: the desktop app's engine part, task 12. Use: the
+    /// same.
+    fn secret_stored(&mut self, name: &str) -> Result<Value, String> {
+        if !is_secret_name(name) {
+            return Err(not_a_secret(name));
+        }
+        let Some(value) = self.parts.secrets.get(name) else {
+            return Err(format!("nothing is stored under the name {name}"));
+        };
+        if WEBHOOK_SECRETS.contains(&name) && webhook_target(&value).is_none() {
+            return Err(format!("{name} is stored, but {WEBHOOK_VALUE_SHAPE}"));
+        }
+        if !SECRET_NAMES.contains(&name) {
+            self.share_secrets.insert(name.to_string());
+        }
         self.mark_overview();
         Ok(Value::Null)
     }
@@ -6122,6 +6161,23 @@ impl Owner {
         self.start_check();
     }
 
+    /// Queues a value that is tried or a folder that is made before the self-tests and re-checks that wait, since
+    /// somebody waits for its answer in front of a form, and after the others of its kind. Def: the desktop app's
+    /// engine part, task 12. Use: the same.
+    fn queue_value(&mut self, client: u64, id: Option<u64>, work: CheckWork) {
+        let tried = |check: &&PendingCheck| matches!(check.work, CheckWork::Value { .. } | CheckWork::Folder(_));
+        let ahead = self.checks.iter().take_while(tried).count();
+        self.checks.insert(ahead, PendingCheck { client, id, work });
+        self.start_check();
+    }
+
+    /// lazymkv's own folders, in which no folder of the settings may lie: the data folder and the one with the engine's
+    /// program. Def: the desktop app's engine part, task 12. Use: the same.
+    fn own_folders(&self) -> Vec<PathBuf> {
+        let program = std::env::current_exe().ok().and_then(|program| program.parent().map(Path::to_path_buf));
+        std::iter::once(self.parts.env.data.clone()).chain(program).collect()
+    }
+
     /// Whether a `makemkvcon` runs for a job: a RunScan or RipTitle worker, whose listing is part of it (design part
     /// 3.7, S80).
     fn makemkv_busy(&self) -> bool {
@@ -6133,6 +6189,7 @@ impl Owner {
     fn lists_drives(&self, work: &CheckWork) -> bool {
         let job = match work {
             CheckWork::Selftest { names } => return rows_list_drives(names),
+            CheckWork::Value { .. } | CheckWork::Folder(_) => return false,
             CheckWork::Recheck(job) | CheckWork::Timed(job) => job,
         };
         match self.jobs.get(job).map(|job| &job.record.state) {
@@ -6199,6 +6256,17 @@ impl Owner {
                     CheckOutcome::Timed { job, event: checked.map_err(|payload| panic_text(&*payload)) }
                 })
             }
+            // `caught`, not the catch below: a panic's text can hold the value.
+            CheckWork::Value { name, value } => {
+                let (settings, own) = (self.store.settings().0, self.own_folders());
+                Box::new(move || {
+                    CheckOutcome::Tried(caught(&name, || env.check_value(&settings, &own, &name, &value)))
+                })
+            }
+            CheckWork::Folder(path) => {
+                let own = self.own_folders();
+                Box::new(move || CheckOutcome::Tried(caught(MADE_FOLDER, || env.make_folder(&own, &path))))
+            }
         };
         self.checking = true;
         self.check_cancel = Some(cancel);
@@ -6232,8 +6300,9 @@ impl Owner {
     /// A check ended (design part 9.4, S78, S81). The disc-phase token it may still hold is freed first. A self-test
     /// becomes the last one, is pushed to every client as `selftest_result`, then answers its request with itself, and
     /// after one with the row `makemkvcon` every AwaitingTool job whose re-check passes gets ToolFound. A re-check's
-    /// event is delivered, then its `retry` gets `ok`. A timed check answers no client (`timed_checked`). The next
-    /// check starts.
+    /// event is delivered, then its `retry` gets `ok`. A timed check answers no client (`timed_checked`). A value that
+    /// was tried and a folder that was made answer their request with their row, and nobody else hears of them. The
+    /// next check starts.
     fn on_checked(&mut self, client: u64, id: Option<u64>, outcome: CheckOutcome) {
         self.checking = false;
         self.check_cancel = None;
@@ -6255,6 +6324,13 @@ impl Owner {
                 self.reply(client, id, Ok(Value::Null));
             }
             CheckOutcome::Timed { job, event } => self.timed_checked(&job, event),
+            CheckOutcome::Tried(answer) => {
+                if let Err(text) = &answer {
+                    self.store.log(text);
+                }
+                let answer = answer.map(|row| serde_json::to_value(row).unwrap_or(Value::Null));
+                self.reply(client, id, answer);
+            }
             CheckOutcome::Panicked(text) => {
                 self.store.log(&format!("a check panicked: {text}"));
                 self.reply(client, id, Err(format!("the check panicked: {text}")));

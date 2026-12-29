@@ -7,8 +7,8 @@ use std::io::{BufRead, Read, Write};
 
 use lazymkv_core::check_text::check_text;
 use lazymkv_core::ipc::{
-    read_reply, ChannelResult, Delivery, Envelope, OutputStream, Reply, SelfTest, StartRefused, MAX_LINE_BYTES,
-    PROTOCOL_VERSION,
+    read_reply, ChannelResult, Delivery, Envelope, OutputStream, Reply, SelfTest, SelfTestCheck, StartRefused,
+    MAX_LINE_BYTES, PROTOCOL_VERSION,
 };
 use lazymkv_core::lookup::stale::civil_date;
 use lazymkv_core::review_doc::day_month;
@@ -24,9 +24,11 @@ use crate::{argument_error, relayed_paths, retune_spec, Env, NOT_ELEVATED, NOT_R
 
 /// Design part 9.6's engine commands as (name, synopsis after "usage: lazymkvctl "), in its table order.
 /// Def: T28. Use: T28.
-pub(crate) const ENGINE_COMMANDS: [(&str, &str); 17] = [
+pub(crate) const ENGINE_COMMANDS: [(&str, &str); 19] = [
     ("status", "status"), ("watch", "watch"), ("history", "history [--before JOB]"),
-    ("settings", "settings get | settings set FILE"), ("secret", "secret set NAME | secret unset NAME"),
+    ("settings", "settings get | settings set FILE"),
+    ("secret", "secret set NAME | secret unset NAME | secret stored NAME"),
+    ("check-value", "check-value NAME [--json]"), ("make-folder", "make-folder PATH"),
     ("selftest", "selftest [--plain] [NAME ...]"),
     ("retry", "retry JOB"), ("cancel", "cancel JOB"), ("rip-again", "rip-again JOB"), ("approve", "approve JOB"),
     ("stop", "stop [--force] [--for restart|update]"),
@@ -54,12 +56,16 @@ const NO_EXIT_CODE: &str = "lazymkvctl: the engine's reply has no exit_code";
 const BAD_OUTPUT: &str = "lazymkvctl: the engine's command_output has no stream and line";
 /// The message of exit 4 when `score`'s `ok` carries no counts.
 const NO_SCORE: &str = "lazymkvctl: the engine's reply is not a score";
+/// The argument error of `check-value` with a word too many, which can be the value.
+const NO_VALUE_WORD: &str = "it takes one NAME, and reads the value from standard input";
+/// The message of exit 4 when `check-value`'s or `make-folder`'s `ok` carries no check.
+const NO_CHECK: &str = "lazymkvctl: the engine's reply is not a check";
 /// The message of exit 4 when `test-message`'s `ok` carries no channels.
 const NO_CHANNELS: &str = "lazymkvctl: the engine's reply names no channels";
 
 /// Runs one engine command of design part 9.6; argv[0] is an ENGINE_COMMANDS name. Exits 0 on `ok`, 1 on `error`,
 /// 2 on an argument error, 4 when no engine answered (T28-d); `test-message` also exits 1 when its message did not
-/// arrive (`sent`). Def: T28. Use: T28.
+/// arrive (`sent`), and `check-value` and `make-folder` when their check did not pass. Def: T28. Use: T28.
 pub(crate) fn run(argv: &[String], env: Env) -> i32 {
     let name = argv[0].as_str();
     match exchange_of(name, &argv[1..], env.ctx, &mut *env.stdin).and_then(within_line_limit) {
@@ -159,6 +165,9 @@ enum Answer {
     Score,
     /// The reply's `channels`, one line each (`sent`); exit 0 or 1, or NO_CHANNELS and exit 4.
     TestMessage,
+    /// The reply's row, as its sentence (`check_text`) or, with `json`, as it came; exit 0 when it passed, else 1, or
+    /// NO_CHECK and exit 4.
+    Check { json: bool },
 }
 
 /// The checked exchange of engine command `name` over `words` (design part 9.6's table). Every check, the settings
@@ -166,7 +175,7 @@ enum Answer {
 /// too (Ruling T4-R18); Err is the argument error's text.
 fn exchange_of(name: &str, words: &[String], ctx: &Ctx, stdin: &mut dyn Read) -> Result<Exchange, String> {
     let job_request = |kind: &'static str| -> Result<Exchange, String> {
-        let job = one_job(words)?;
+        let job = one_word(words, "JOB")?;
         Ok(Exchange::ask(kind, json!({ "job": job }), Answer::Nothing))
     };
     match name {
@@ -186,6 +195,11 @@ fn exchange_of(name: &str, words: &[String], ctx: &Ctx, stdin: &mut dyn Read) ->
         }
         "settings" => settings(words, ctx),
         "secret" => secret(words, stdin),
+        "check-value" => check_value(words, stdin),
+        "make-folder" => {
+            let path = one_word(words, "PATH")?;
+            Ok(Exchange::ask("make_folder", json!({ "path": path }), Answer::Check { json: false }))
+        }
         "selftest" => {
             let mut args = Args::new(words, &["--plain"]);
             let plain = args.switch("--plain");
@@ -197,7 +211,7 @@ fn exchange_of(name: &str, words: &[String], ctx: &Ctx, stdin: &mut dyn Read) ->
         "cancel" => job_request("cancel"),
         "rip-again" => job_request("rip_again"),
         "approve" => {
-            let job = one_job(words)?;
+            let job = one_word(words, "JOB")?;
             Ok(Exchange::ask("review_action", json!({ "job": job, "action": "approve" }), Answer::Nothing))
         }
         "stop" => {
@@ -244,15 +258,16 @@ pub(crate) fn unrecognized(left: &[String]) -> Result<(), String> {
     }
 }
 
-/// The one JOB of `retry`, `cancel`, `rip-again` and `approve`.
-fn one_job(words: &[String]) -> Result<String, String> {
+/// The one word that is all a command takes, called `what` in its usage: the JOB of `retry`, `cancel`, `rip-again` and
+/// `approve`, and the PATH of `make-folder`.
+fn one_word(words: &[String], what: &str) -> Result<String, String> {
     let mut left = Args::new(words, &[]).positionals()?;
     if left.is_empty() {
-        return Err("the following arguments are required: JOB".to_string());
+        return Err(format!("the following arguments are required: {what}"));
     }
-    let job = left.remove(0);
+    let word = left.remove(0);
     unrecognized(&left)?;
-    Ok(job)
+    Ok(word)
 }
 
 /// `sessions` asks for the stored season sessions and prints the rows as `history` does. `sessions close ID` and
@@ -299,26 +314,47 @@ fn settings_file(ctx: &Ctx, file: &str) -> Result<Value, String> {
     }
 }
 
-/// `secret unset NAME` sends NAME as `secret_unset` and reads no standard input. `secret set NAME` sends NAME and
-/// standard input's value (T28-f) as `secret_set`. The owner types `tmdb_token` (the TMDb token the lookups and the
-/// self-test's token check send, design part 8.1) and the two webhook URLs this way only, never as an argument, at
-/// the elevated console (design part 9.6, A6); the value is never printed, and a refusal never holds it.
+/// `secret unset NAME` sends NAME as `secret_unset`, and `secret stored NAME` as `secret_stored`; neither reads
+/// standard input. `secret set NAME` sends NAME and standard input's value (T28-f) as `secret_set`. The owner types
+/// `tmdb_token` (the TMDb token the lookups and the self-test's token check send, design part 8.1) and the two webhook
+/// URLs this way only, never as an argument, at the elevated console (design part 9.6, A6); the value is never printed,
+/// and a refusal never holds it.
 fn secret(words: &[String], stdin: &mut dyn Read) -> Result<Exchange, String> {
     let words = Args::new(words, &[]).positionals()?;
     let name = match words.split_first() {
-        None => return Err("the following arguments are required: set or unset".to_string()),
-        Some((action, rest)) if action == "set" || action == "unset" => {
+        None => return Err("the following arguments are required: set, unset or stored".to_string()),
+        Some((action, rest)) if ["set", "unset", "stored"].contains(&action.as_str()) => {
             let (name, rest) = rest.split_first().ok_or("the following arguments are required: NAME")?;
             unrecognized(rest)?;
-            if action == "unset" {
-                return Ok(Exchange::ask("secret_unset", json!({ "name": name }), Answer::Nothing));
+            let named = |kind: &'static str| Ok(Exchange::ask(kind, json!({ "name": name }), Answer::Nothing));
+            match action.as_str() {
+                "unset" => return named("secret_unset"),
+                "stored" => return named("secret_stored"),
+                _ => name,
             }
-            name
         }
-        Some((action, _)) => return Err(format!("invalid choice: '{action}' (choose from 'set', 'unset')")),
+        Some((action, _)) => {
+            return Err(format!("invalid choice: '{action}' (choose from 'set', 'unset', 'stored')"));
+        }
     };
     let value = stdin_value(stdin)?;
     Ok(Exchange::ask("secret_set", json!({ "name": name, "value": value }), Answer::Nothing))
+}
+
+/// `check-value NAME` sends NAME and standard input's value, read as `secret set` reads it, as `check_value`: the
+/// engine tries the value and saves nothing. A value given as a word is refused with NO_VALUE_WORD, which does not hold
+/// it. Def: the desktop app's engine part, task 12.
+fn check_value(words: &[String], stdin: &mut dyn Read) -> Result<Exchange, String> {
+    let mut args = Args::new(words, &["--json"]);
+    let json = args.switch("--json");
+    let left = args.positionals().map_err(|_| NO_VALUE_WORD)?;
+    let name = match left.as_slice() {
+        [] => return Err("the following arguments are required: NAME".to_string()),
+        [name] => name,
+        _ => return Err(NO_VALUE_WORD.to_string()),
+    };
+    let value = stdin_value(stdin)?;
+    Ok(Exchange::ask("check_value", json!({ "name": name, "value": value }), Answer::Check { json }))
 }
 
 /// The whole of standard input with one trailing "\n" or "\r\n" removed (T28-f); Err when it cannot be read as text
@@ -502,6 +538,20 @@ fn answered(answer: &Answer, result: Value, selftest: Option<Value>, out: &mut d
             Some(Ok(channels)) => sent(&channels, out),
             _ => {
                 let _ = writeln!(err, "{NO_CHANNELS}");
+                4
+            }
+        },
+        Answer::Check { json } => match serde_json::from_value::<SelfTestCheck>(result.clone()) {
+            Ok(row) => {
+                if *json {
+                    print_json(out, &result);
+                } else {
+                    let _ = writeln!(out, "{}", check_text(&row));
+                }
+                i32::from(!row.ok)
+            }
+            Err(_) => {
+                let _ = writeln!(err, "{NO_CHECK}");
                 4
             }
         },
@@ -863,7 +913,7 @@ Why lazymkv asked (one disc can have several reasons):
         let (code, out, err) = call(&["secret", "set", "tmdb_token"], Some(&connector), value.as_bytes(), &scratch.0);
         assert_eq!((code, out.as_str()), (2, ""));
         assert_eq!(err, [
-            "usage: lazymkvctl secret set NAME | secret unset NAME".to_string(),
+            "usage: lazymkvctl secret set NAME | secret unset NAME | secret stored NAME".to_string(),
             format!("lazymkvctl secret: error: {REQUEST_TOO_LONG}"),
             String::new(),
         ].join("\n"));
@@ -999,6 +1049,13 @@ Why lazymkv asked (one disc can have several reasons):
             (vec!["secret", "set"], b"", "secret"),
             (vec!["secret", "set", "tmdb_token"], b"", "secret"),
             (vec!["secret", "unset"], b"", "secret"),
+            (vec!["secret", "stored"], b"", "secret"),
+            (vec!["secret", "stored", "a", "b"], b"", "secret"),
+            (vec!["check-value"], b"x", "check-value"),
+            (vec!["check-value", "tmdb_token"], b"", "check-value"),
+            (vec!["check-value", "--plain", "tmdb_token"], b"x", "check-value"),
+            (vec!["make-folder"], b"", "make-folder"),
+            (vec!["make-folder", "/a", "/b"], b"", "make-folder"),
             (vec!["selftest", "--all"], b"", "selftest"),
             (vec!["selftest", "--plain=yes"], b"", "selftest"),
             (vec!["retry"], b"", "retry"),
@@ -1072,6 +1129,7 @@ Why lazymkv asked (one disc can have several reasons):
             (vec!["selftest", "drive", "java"], "run_selftest", json!({"names": ["drive", "java"]}),
                 "{\n \"checks\": []\n}\n"),
             (vec!["selftest", "drive", "--plain", "java"], "run_selftest", json!({"names": ["drive", "java"]}), ""),
+            (vec!["secret", "stored", "tmdb_token"], "secret_stored", json!({"name": "tmdb_token"}), ""),
             (vec!["retry", "a-1"], "retry", json!({"job": "a-1"}), ""),
             (vec!["cancel", "a-1"], "cancel", json!({"job": "a-1"}), ""),
             (vec!["rip-again", "a-1"], "rip_again", json!({"job": "a-1"}), ""),
@@ -1215,6 +1273,87 @@ Why lazymkv asked (one disc can have several reasons):
         }
     }
 
+    /// Runs `lazymkvctl <argv>` against a peer that answers the row `row`; returns the request and what was printed.
+    fn row_answered(argv: &[&str], stdin: &[u8], row: Value) -> (Value, (i32, String, String)) {
+        let scratch = Scratch::new("ctl-check-value");
+        let (ipc, connector) = MemoryIpc::new();
+        let server = peer(ipc, vec![SNAPSHOT.to_string()], Some(vec![reply_ok(Some(1), row)]));
+        let printed = call(argv, Some(&connector), stdin, &scratch.0);
+        (request_of(&finish(server, connector)), printed)
+    }
+
+    /// A check's row as the engine sends it.
+    fn check_row(name: &str, ok: bool, code: &str) -> Value {
+        json!({"name": name, "ok": ok, "detail": "the engine's text", "path": null, "version": null, "found": null,
+               "busy": false, "code": code, "host": "homeserver", "minimum": null, "free_bytes": null})
+    }
+
+    #[test]
+    fn check_value_sends_stdins_value_and_prints_a_sentence() {
+        let said = |code: i32, text: &str| (code, format!("{text}\n"), String::new());
+        let login = r"share:\\homeserver\media";
+        for (name, stdin, value, (ok, code), printed) in [
+            ("tmdb_token", &b"tok-123\r\n"[..], "tok-123", (true, "ok"), said(0, "TMDb accepts this key.")),
+            (login, b"user\npass\n", "user\npass", (false, "login_refused"),
+                said(1, "homeserver did not accept this name and password.")),
+            // It passes, and so does its exit code.
+            ("webhook_url", b" ", " ", (true, "switched_off"), said(0, "Switched off.")),
+            ("movies_root", b"D:\\Movies", r"D:\Movies", (false, "failed"), said(1, "the engine's text")),
+        ] {
+            let row = check_row(name, ok, code);
+            let (request, out) = row_answered(&["check-value", name], stdin, row.clone());
+            let payload = json!({"name": name, "value": value});
+            assert_eq!(request, json!({"v": 1, "type": "check_value", "id": 1, "payload": payload}));
+            assert_eq!(out, printed, "{name}");
+            let (_, (exit, out, err)) = row_answered(&["check-value", name, "--json"], stdin, row.clone());
+            assert_eq!((exit, err.as_str()), (printed.0, ""));
+            assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), row);
+        }
+    }
+
+    #[test]
+    fn make_folder_sends_the_path_and_prints_a_sentence() {
+        for (ok, code, printed) in [
+            (true, "ok", "The folder is there now.\n"),
+            (false, "missing", "The folder above it does not exist either. Choose another one.\n"),
+        ] {
+            let argv = ["make-folder", r"D:\Movies"];
+            let (request, out) = row_answered(&argv, b"never read", check_row("folder", ok, code));
+            let payload = json!({"path": r"D:\Movies"});
+            assert_eq!(request, json!({"v": 1, "type": "make_folder", "id": 1, "payload": payload}));
+            assert_eq!(out, (i32::from(!ok), printed.to_string(), String::new()));
+        }
+    }
+
+    #[test]
+    fn an_answer_that_is_no_check_exits_4() {
+        let commands = ["check-value tmdb_token", "check-value tmdb_token --json", "make-folder /a"];
+        for argv in commands.map(|command| command.split(' ').collect::<Vec<_>>()) {
+            let (_, printed) = row_answered(&argv, b"x", json!({"name": 3}));
+            let refused = "lazymkvctl: the engine's reply is not a check\n";
+            assert_eq!(printed, (4, String::new(), refused.to_string()), "{argv:?}");
+        }
+    }
+
+    /// Other programs can read the words of a command line, and a shell keeps them, so a value is no word. The refusal
+    /// does not print it once more.
+    #[test]
+    fn a_value_among_the_words_is_refused_without_it() {
+        let scratch = Scratch::new("ctl-check-value-word");
+        let connector = MemoryConnector::failing(ConnectError::NotRunning);
+        for argv in [
+            &["check-value", "tmdb_token", "sentinel-5d1e"][..],
+            &["check-value", "tmdb_token", "--sentinel-5d1e"],
+            &["check-value", "tmdb_token", "--json=sentinel-5d1e"],
+        ] {
+            let (code, out, err) = call(argv, Some(&connector), b"typed", &scratch.0);
+            assert_eq!((code, out.as_str()), (2, ""), "{argv:?}");
+            assert_eq!(err, "usage: lazymkvctl check-value NAME [--json]\n\
+                             lazymkvctl check-value: error: it takes one NAME, and reads the value from standard \
+                             input\n", "{argv:?}");
+        }
+    }
+
     #[test]
     fn secret_unset_sends_the_name_and_reads_no_stdin() {
         let scratch = Scratch::new("ctl-secret-unset");
@@ -1235,8 +1374,8 @@ Why lazymkv asked (one disc can have several reasons):
         let (code, out, err) = call(&["secret", "forget", "tmdb_token"], Some(&connector), b"", &scratch.0);
         assert_eq!((code, out.as_str()), (2, ""));
         assert_eq!(err, [
-            "usage: lazymkvctl secret set NAME | secret unset NAME".to_string(),
-            "lazymkvctl secret: error: invalid choice: 'forget' (choose from 'set', 'unset')".to_string(),
+            "usage: lazymkvctl secret set NAME | secret unset NAME | secret stored NAME".to_string(),
+            "lazymkvctl secret: error: invalid choice: 'forget' (choose from 'set', 'unset', 'stored')".to_string(),
             String::new(),
         ].join("\n"));
         let (code, out, err) = call(&["secret", "unset"], Some(&connector), b"", &scratch.0);
@@ -1247,14 +1386,14 @@ Why lazymkv asked (one disc can have several reasons):
     }
 
     #[test]
-    fn secret_with_no_action_names_both_actions() {
+    fn secret_with_no_action_names_its_actions() {
         let scratch = Scratch::new("ctl-secret-no-action");
         let connector = MemoryConnector::failing(ConnectError::NotRunning);
         let (code, out, err) = call(&["secret"], Some(&connector), b"", &scratch.0);
         assert_eq!((code, out.as_str()), (2, ""));
         assert_eq!(err, [
-            "usage: lazymkvctl secret set NAME | secret unset NAME".to_string(),
-            "lazymkvctl secret: error: the following arguments are required: set or unset".to_string(),
+            "usage: lazymkvctl secret set NAME | secret unset NAME | secret stored NAME".to_string(),
+            "lazymkvctl secret: error: the following arguments are required: set, unset or stored".to_string(),
             String::new(),
         ].join("\n"));
     }

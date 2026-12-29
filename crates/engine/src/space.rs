@@ -581,6 +581,7 @@ mod tests {
     use lazymkv_core::robot::parse;
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
     use lazymkv_platform::fakes::FakeShares;
+    use lazymkv_platform::NoReach;
 
     /// movie-direct's plan: one title, `t00-00800`, whose estimate `planned_remux_promise` is more than 0.
     fn movie_plan() -> Plan {
@@ -953,6 +954,9 @@ mod tests {
         }
         fn volume(&self, root: &str) -> Option<String> {
             Some(root.to_string())
+        }
+        fn try_login(&self, share: &str, _: &str, _: &str) -> Result<(), NoReach> {
+            panic!("a login was tried at {share}")
         }
     }
 

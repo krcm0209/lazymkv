@@ -4,6 +4,9 @@
 /// engine part, task 5.
 mod app_run;
 mod arrival;
+/// A value that is tried before it is saved, and a folder that is made (`check_value`, `make_folder`). Def and use: the
+/// desktop app's engine part, task 12.
+mod check_value;
 mod cleanup;
 /// The `discard_preview` request's worker, which counts a job's staging folder off the owner thread (phase 3 design,
 /// part 6.8; ruling T32-R7). Def: P3-T10. Use: P3-T15, P3-T16.

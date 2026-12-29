@@ -69,8 +69,8 @@ const START_ROW: &str = "start_at_sign_in";
 const CANCELLED_UNRUN: &str = "the self-test was cancelled before this check ran";
 /// The detail of the row `START_ROW` when the check's cancel token was raised while Task Scheduler was asked.
 const CANCELLED_ASKING: &str = "the self-test was cancelled before Task Scheduler answered";
-/// How often the self-test looks at its cancel token while it waits for Task Scheduler.
-const CANCEL_LOOK: Duration = Duration::from_millis(50);
+/// How often a check looks at its cancel token while it waits for Task Scheduler or for a value that is tried.
+pub(crate) const CANCEL_LOOK: Duration = Duration::from_millis(50);
 /// The detail of a check that has not run since the engine started (S80).
 const NOT_CHECKED: &str = "not checked since the engine started";
 
@@ -544,7 +544,7 @@ impl JudgedTools {
 
 /// The word of a folder that takes no write, rename or delete: only a refused access is `NoWrite`, and for any other
 /// error `detail` says what it was.
-fn no_write(error: &io::Error) -> CheckCode {
+pub(crate) fn no_write(error: &io::Error) -> CheckCode {
     match error.kind() {
         io::ErrorKind::PermissionDenied => CheckCode::NoWrite,
         _ => CheckCode::Failed,
@@ -552,7 +552,7 @@ fn no_write(error: &io::Error) -> CheckCode {
 }
 
 /// Err once the check that asked for the file calls has given them up; nobody then reads the word or the text.
-fn still_wanted(given_up: &dyn Fn() -> bool) -> Result<(), (CheckCode, String)> {
+pub(crate) fn still_wanted(given_up: &dyn Fn() -> bool) -> Result<(), (CheckCode, String)> {
     if given_up() {
         return Err((CheckCode::NoAnswer, "given up".to_string()));
     }
@@ -578,13 +578,24 @@ fn probe(dir: &Path, given_up: &dyn Fn() -> bool) -> Result<(), (CheckCode, Stri
     fs::remove_file(&renamed).map_err(|error| at(&renamed, error))
 }
 
-/// `probe` in `dir`, which is `root` itself, made when only its last folder is missing, or the partial folder of a
-/// `library` root that is there. Err is the word and the sentence of what failed. Once `given_up` it makes nothing
-/// more.
+/// What a look at a folder may make there, and where it puts the probe's file. Def: the desktop app's engine part, task
+/// 12. Use: the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// The work folder or the tuning folder: made when only its last folder is missing.
+    Own,
+    /// A library: the file goes into its partial folder, which is made, and the library never.
+    Library,
+    /// A folder that is only tried: the file goes into the folder itself, and no folder is made.
+    Tried,
+}
+
+/// `probe` in `dir`, which is `root` itself or the partial folder of a library, with what `place` lets it make. Err is
+/// the word and the sentence of what failed. Once `given_up` it makes nothing more.
 fn write_in(
     root: &str,
     dir: &Path,
-    library: bool,
+    place: Place,
     given_up: &dyn Fn() -> bool,
 ) -> Result<(), (CheckCode, String)> {
     // A folder that this account may not even look at is there.
@@ -595,13 +606,16 @@ fn write_in(
     // This look can be the call that hangs, so `given_up` is asked after it.
     let there = Path::new(root).is_dir();
     still_wanted(given_up)?;
-    if !library {
+    if place == Place::Own {
         make_root(root).map_err(not_there)?;
     } else if !there {
         return Err(not_there(format!("{root} is not a folder")));
-    } else if let Err(error) = fs::create_dir(dir) {
-        if error.kind() != io::ErrorKind::AlreadyExists {
-            return Err((no_write(&error), format!("{}: {error}", dir.display())));
+    }
+    if place == Place::Library {
+        if let Err(error) = fs::create_dir(dir) {
+            if error.kind() != io::ErrorKind::AlreadyExists {
+                return Err((no_write(&error), format!("{}: {error}", dir.display())));
+            }
         }
     }
     probe(dir, given_up)
@@ -612,7 +626,7 @@ fn write_in(
 pub(crate) type Down = BTreeMap<String, (String, Option<NoReach>)>;
 
 /// The word of a root whose share or drive did not open (EP-R16).
-fn no_reach_word(why: NoReach) -> CheckCode {
+pub(crate) fn no_reach_word(why: NoReach) -> CheckCode {
     match why {
         NoReach::NoAnswer => CheckCode::NoAnswer,
         NoReach::NoShare => CheckCode::Missing,
@@ -666,12 +680,69 @@ pub(crate) fn root_check(
     let Some(root) = root else {
         return check(name, CheckCode::NotSet, format!("{name} is unset"));
     };
-    let share = share_holding(shares.as_ref(), root);
-    let row = |code: CheckCode, detail: String| SelfTestCheck {
-        path: Some(root.to_string()),
-        host: share.as_deref().and_then(host_of),
-        ..check(name, code, detail)
+    let place = if library { Place::Library } else { Place::Own };
+    folder_check(name, root, place, shares, secrets, down, || false)
+}
+
+/// `root_check` of the folder `root`, with what `place` lets it make. `over` is asked beside the limit of the folder's
+/// file calls, right before each change: whether whoever asked for the whole check has given it up. Def: the desktop
+/// app's engine part, task 12. Use: `root_check`, `CheckEnv::check_value`.
+pub(crate) fn folder_check(
+    name: &str,
+    root: &str,
+    place: Place,
+    shares: &Arc<dyn ShareConnector>,
+    secrets: &dyn SecretStore,
+    down: &mut Down,
+    over: impl Fn() -> bool + Send + 'static,
+) -> SelfTestCheck {
+    let dir = if place == Place::Library { Path::new(root).join(PARTIAL_FOLDER) } else { PathBuf::from(root) };
+    let (at, to) = (root.to_string(), dir.clone());
+    let written = in_folder(name, root, shares, down, move |given_up| {
+        write_in(&at, &to, place, &|| given_up() || over())
+    });
+    if let Err(row) = written {
+        return row;
+    }
+    let free_bytes = shares.free_bytes(root).ok();
+    let little = name == WORK_FOLDER && free_bytes.is_some_and(|free| free < ROOM_FOR_A_DISC);
+    let code = match share_holding(shares.as_ref(), root) {
+        Some(share) if until_restart(shares.as_ref(), secrets, root, &share) => CheckCode::SessionLogin,
+        _ if little => CheckCode::LittleRoom,
+        _ => CheckCode::Ok,
     };
+    let detail = format!("{} takes a write, a rename and a delete", dir.display());
+    SelfTestCheck { free_bytes, ..folder_row(shares.as_ref(), name, root, code, detail) }
+}
+
+/// The row `name` about the folder `root`, with the computer that `root` names. It asks no share. Def: the desktop
+/// app's engine part, task 12. Use: the same.
+pub(crate) fn folder_row(
+    shares: &dyn ShareConnector,
+    name: &str,
+    root: &str,
+    code: CheckCode,
+    detail: String,
+) -> SelfTestCheck {
+    SelfTestCheck {
+        path: Some(root.to_string()),
+        host: share_holding(shares, root).as_deref().and_then(host_of),
+        ..check(name, code, detail)
+    }
+}
+
+/// `work` on the files of the folder `root`, once its share or its drive has answered: what every look at a folder has
+/// in common, as `root_check` says it, with `down` as there. `work` runs under the shares' limit and is given the
+/// question whether it was given up (`bounded_writes`). Err is the whole row of what failed. Def: the desktop app's
+/// engine part, task 12. Use: `folder_check`, `CheckEnv::make_folder`.
+pub(crate) fn in_folder(
+    name: &str,
+    root: &str,
+    shares: &Arc<dyn ShareConnector>,
+    down: &mut Down,
+    work: impl FnOnce(&dyn Fn() -> bool) -> Result<(), (CheckCode, String)> + Send + 'static,
+) -> Result<(), SelfTestCheck> {
+    let row = |code: CheckCode, detail: String| folder_row(shares.as_ref(), name, root, code, detail);
     let volume = shares.volume(root);
     let known = volume.as_ref().and_then(|key| down.get(key)).cloned();
     let ask = || match shares.reach(root) {
@@ -697,35 +768,22 @@ pub(crate) fn root_check(
         ask()
     });
     if let Some(refused) = refused {
-        return closed(refused);
+        return Err(closed(refused));
     }
-    let dir = if library { Path::new(root).join(PARTIAL_FOLDER) } else { PathBuf::from(root) };
-    let (at, to) = (root.to_string(), dir.clone());
-    let written = bounded_writes(shares, Path::new(root), root, move |given_up| {
-        Ok(write_in(&at, &to, library, given_up))
-    });
-    match written {
-        Ok(Ok(())) => {}
+    match bounded_writes(shares, Path::new(root), root, move |given_up| Ok(work(given_up))) {
+        Ok(Ok(())) => Ok(()),
         Ok(Err((code, detail))) => {
-            let gone = if code == CheckCode::Missing && share.is_some() { ask() } else { None };
-            return gone.map_or_else(|| row(code, detail), closed);
+            let on_a_share = share_holding(shares.as_ref(), root).is_some();
+            let gone = if code == CheckCode::Missing && on_a_share { ask() } else { None };
+            Err(gone.map_or_else(|| row(code, detail), closed))
         }
         Err(silent) => {
             if let Some(key) = volume {
                 down.insert(key, (silent.message.clone(), Some(NoReach::NoAnswer)));
             }
-            return row(CheckCode::NoAnswer, silent.message);
+            Err(row(CheckCode::NoAnswer, silent.message))
         }
     }
-    let free_bytes = shares.free_bytes(root).ok();
-    let little = name == WORK_FOLDER && free_bytes.is_some_and(|free| free < ROOM_FOR_A_DISC);
-    let code = match &share {
-        Some(share) if until_restart(shares.as_ref(), secrets, root, share) => CheckCode::SessionLogin,
-        _ if little => CheckCode::LittleRoom,
-        _ => CheckCode::Ok,
-    };
-    let detail = format!("{} takes a write, a rename and a delete", dir.display());
-    SelfTestCheck { free_bytes, ..row(code, detail) }
 }
 
 /// The detail of the `tv_root` check when `tv_root` is not set: the check passes, as an unset webhook does, because a
@@ -1775,6 +1833,9 @@ pub(crate) mod tests {
             fn volume(&self, _: &str) -> Option<String> {
                 None
             }
+            fn try_login(&self, _: &str, _: &str, _: &str) -> Result<(), NoReach> {
+                panic!("a login was tried")
+            }
         }
         let nowhere: Arc<dyn ShareConnector> = Arc::new(Nowhere);
         let row = root_check("staging_root", Some("Movies"), false, &nowhere, &MemorySecrets::new(), &mut Down::new());
@@ -1886,7 +1947,8 @@ pub(crate) mod tests {
                     asked.set(asked.get() + 1);
                     asked.get() > steps
                 };
-                let written = write_in(root.to_str().unwrap(), &dir, library, &given_up);
+                let place = if library { Place::Library } else { Place::Own };
+                let written = write_in(root.to_str().unwrap(), &dir, place, &given_up);
                 assert_eq!(written.is_ok(), steps == 3, "{library} {steps}: {written:?}");
                 assert_eq!(asked.get(), 3.min(steps + 1), "{library} {steps}: it went on");
                 assert_eq!(dir.is_dir(), steps > 0, "{library} {steps}: the folder is made by the first step");

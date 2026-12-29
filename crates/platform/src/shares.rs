@@ -258,6 +258,14 @@ impl<A: ShareApi> ShareConnector for Shares<A> {
             refused.remove(&key);
         }
     }
+
+    fn try_login(&self, share: &str, user: &str, password: &str) -> Result<(), NoReach> {
+        self.api.connect(share, user, password).map_err(|code| match code {
+            SESSION_CONFLICT_CODE => NoReach::OtherLogin,
+            code if REFUSED.contains(&code) => refused_word(code),
+            code => no_answer(share, code).0,
+        })
+    }
 }
 
 /// Where `reach` and `free_bytes` look for a root (Ruling W14): `path` is the share root `\\server\share\` or the
@@ -385,7 +393,7 @@ mod tests {
     /// their fields, and every call is recorded.
     struct Api {
         answers: Mutex<VecDeque<Result<(), u32>>>,
-        connect: Result<(), u32>,
+        connect: Mutex<Result<(), u32>>,
         free: Result<u64, u32>,
         probes: Mutex<Vec<String>>,
         connects: Mutex<Vec<(String, String, String)>>,
@@ -395,7 +403,7 @@ mod tests {
     fn api_free(answers: &[Result<(), u32>], connect: Result<(), u32>, free: Result<u64, u32>) -> Arc<Api> {
         Arc::new(Api {
             answers: Mutex::new(answers.iter().copied().collect()),
-            connect,
+            connect: Mutex::new(connect),
             free,
             probes: Mutex::default(),
             connects: Mutex::default(),
@@ -416,7 +424,7 @@ mod tests {
         // `secret_half`, not `password`: a name CodeQL's cleartext-logging query keys on (Global Constraints).
         fn connect(&self, share: &str, user: &str, secret_half: &str) -> Result<(), u32> {
             self.connects.lock().unwrap().push((share.to_string(), user.to_string(), secret_half.to_string()));
-            self.connect
+            *self.connect.lock().unwrap()
         }
         fn free(&self, path: &str) -> Result<u64, u32> {
             self.frees.lock().unwrap().push(path.to_string());
@@ -654,6 +662,49 @@ mod tests {
                 shares.ask_again(ROOT);
             }
         }
+    }
+
+    /// A login that is only tried makes one connection with what was typed. It asks nothing else and leaves nothing.
+    #[test]
+    fn a_tried_login_connects_once_and_leaves_nothing() {
+        let refused = REFUSED.into_iter().filter(|code| *code != NO_RIGHTS).map(|code| (code, NoReach::LoginRefused));
+        let others = [(NO_RIGHTS, NoReach::NoAccess), (1219, NoReach::OtherLogin)];
+        let words = SILENT.into_iter().chain(refused).chain(others).map(|(code, why)| (Err(code), Err(why)));
+        for (answer, word) in words.chain([(Ok(()), Ok(()))]) {
+            let (api, secrets) = (api(&[Err(5)], answer), counted(&[(NAME, "stored-sentinel\nstored-half")]));
+            let shares = connector(&api, &secrets);
+            let tried = shares.try_login(r"\\nas\media", "user-sentinel-7c1e", "pass-sentinel-4b9d");
+            assert_eq!(tried, word, "{answer:?}");
+            assert!(connects(&api) == [sentinels(r"\\nas\media")], "{answer:?}: not one connection with this login");
+            assert_eq!((probes(&api).len(), secrets.gets.load(SeqCst)), (0, 0), "{answer:?}");
+            assert_eq!((shares.access(ROOT), shares.refusal(ROOT)), (None, None), "{answer:?}");
+            assert!(lock(&shares.refused).is_empty(), "{answer:?}: it is remembered as refused");
+        }
+    }
+
+    /// The memory of refused logins is about the stored one, also when the tried one is the same.
+    #[test]
+    fn a_wrong_login_that_was_tried_does_not_stop_the_stored_one() {
+        let (api, secrets) = (api(&[Err(5), Ok(())], Err(1326)), counted(&[(NAME, CREDENTIAL)]));
+        let shares = connector(&api, &secrets);
+        let try_it = || shares.try_login(r"\\nas\media", "user-sentinel-7c1e", "pass-sentinel-4b9d");
+        assert_eq!(try_it(), Err(NoReach::LoginRefused));
+        *api.connect.lock().unwrap() = Ok(());
+        assert_eq!(shares.reach(ROOT), Reach::Reachable, "the stored login was not tried");
+        assert_eq!(connects(&api).len(), 2);
+    }
+
+    /// The other way round: a stored login that was refused stays refused.
+    #[test]
+    fn a_good_login_that_was_tried_does_not_free_a_refused_one() {
+        let (api, secrets) = (api(&[Err(5)], Err(1326)), counted(&[(NAME, CREDENTIAL)]));
+        let shares = connector(&api, &secrets);
+        shares.reach(ROOT);
+        *api.connect.lock().unwrap() = Ok(());
+        assert_eq!(shares.try_login(r"\\nas\media", "another", "half"), Ok(()));
+        assert_eq!(shares.refusal(ROOT), Some(NoReach::LoginRefused));
+        assert!(matches!(shares.reach(ROOT), Reach::Unreachable(_)));
+        assert_eq!(connects(&api).len(), 2, "the refused login was tried again");
     }
 
     #[test]

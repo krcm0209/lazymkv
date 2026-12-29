@@ -274,6 +274,7 @@ Then:
 | `lazymkvctl keep` | Say in plain words what is kept. `keep ask` asks the open questions, `keep ask --all` goes through all of them again |
 | `lazymkvctl settings get` | Show the settings |
 | `lazymkvctl selftest --plain` | Check the setup again and say the result in words. Add names, such as `tmdb_token movies_root`, to check only these; without `--plain` it prints JSON with every detail |
+| `lazymkvctl check-value NAME` | Try a folder, the TMDb token or a webhook's address before you save it, and say the result in words. NAME is as in the self-test, such as `movies_root`. The value is read from the prompt, as in step 6, and saved nowhere |
 | `lazymkvctl test-message` | Send one test message to each webhook that is set and switched on, and say whether it arrived |
 | `lazymkvctl stop` | Shut the engine down |
 
