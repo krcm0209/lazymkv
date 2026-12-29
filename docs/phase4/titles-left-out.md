@@ -392,6 +392,7 @@ Left as they are:
   caught.** The owner types `n` on its line, and the lines after it still need their numbers typed. Suggestions that
   move up after a typed `n` are left for later (question 5).
 - **On a DVD nothing is left out by picture or data rate.** Only the running-time rule can act there.
+  (Since PU-16 the play-all rule acts there too: `docs/phase6/episode-suggestions.md`.)
 - **The running-time rule was not measured on public data,** which holds no TMDb running times. It is checked on
   stand-ins only.
 - **Every episode-length title is still ripped,** a feature too. Leaving a title out of the rip is a change of its own.

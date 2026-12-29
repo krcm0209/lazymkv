@@ -1,0 +1,8 @@
+{"responses":[
+ {"args_contain":["info","disc:9999"],"stdout":"drive-list.txt"},
+ {"args_contain":["info","disc:0"],"stdout":"scan.txt","timing":"scan.txt.timing.jsonl"},
+ {"args_contain":["mkv","disc:0","t00-title01"],"stdout":"rip-dvd.txt","creates":[{"dir_arg_from_end":1,"name":"title_t00.mkv","copy_from":"placeholder.mkv"}]},
+ {"args_contain":["mkv","disc:0","t01-title02"],"stdout":"rip-dvd.txt","creates":[{"dir_arg_from_end":1,"name":"title_t01.mkv","copy_from":"placeholder.mkv"}]},
+ {"args_contain":["mkv","disc:0","t02-title03"],"stdout":"rip-dvd.txt","creates":[{"dir_arg_from_end":1,"name":"title_t02.mkv","copy_from":"placeholder.mkv"}]},
+ {"args_contain":["mkv","disc:0","t03-title04"],"stdout":"rip-dvd.txt","creates":[{"dir_arg_from_end":1,"name":"title_t03.mkv","copy_from":"placeholder.mkv"}]},
+ {"args_contain":["mkv","disc:0","t04-title05"],"stdout":"rip-dvd.txt","creates":[{"dir_arg_from_end":1,"name":"title_t04.mkv","copy_from":"placeholder.mkv"}]}]}

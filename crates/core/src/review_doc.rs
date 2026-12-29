@@ -6,12 +6,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::decision::{FileDecision, MisnumberedEpisode, UnlistedEpisode};
+use crate::decision::{missing_pass, only_unmeasured, FileDecision, MisnumberedEpisode, UnlistedEpisode};
 use crate::disc::{Disc, Stream, Title};
 use crate::folders::{FolderAnswer, FoundFolder, WorkFolder};
 use crate::ipc::{job_summary, notes_on_titles};
 use crate::job::{Held, State};
-use crate::keep::{self, Key, Languages, SubtitleLanguages};
+use crate::keep::{self, Key, Languages, MissingPass, SubtitleLanguages};
 use crate::lang::{is_english, is_no_language, language_name};
 use crate::lookup::name::{evenly_equal, DiscName};
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord, TmdbSearch, TmdbSearchResult};
@@ -727,6 +727,14 @@ const MENU_SAYS_FOR_BLIND: &str = "the disc's menu calls the only sound in your 
      so it may not be the movie's own sound.";
 const AUDIO_REFERENCE_UNCLEAR: &str = "the track that sounds most like the film is not the first track of its language. \
      lazymkv cannot be sure which one is the film's own soundtrack.";
+/// The same where the disc's menu alone raised the reason: what it says of the main track (`menu_on_the_main_track`;
+/// KP4-E20, KP4-E22).
+const MENU_SAYS_MAIN_COMMENTARY: &str = "the disc's menu calls the main sound track a commentary, so it may not be \
+     the movie's own sound.";
+const MENU_SAYS_MAIN_FOR_BLIND: &str = "the disc's menu calls the main sound track a track for blind viewers, so it \
+     may not be the movie's own sound.";
+const MENU_LEAVES_ANOTHER_MAIN: &str = "without the tracks that the disc's menu calls a commentary or a track for \
+     blind viewers, another track would be the main one.";
 const COMMENTARY_DETECTED: &str = "one track sounds like people talking over the film, as a commentary does. lazymkv \
      does not drop a track on that alone.";
 const SUBTITLE_AMBIGUOUS: &str =
@@ -889,7 +897,7 @@ fn raises(reason: ReviewReason, kind: PointKind, has_items: bool) -> bool {
 /// is kept as given, so a title key stays in lower case (T42-R2's sentence 2). A titles point's path_collision is said
 /// by `more` (sentence 2 of T34-R9), not by its own sentence.
 fn point_sentence(kind: PointKind, reasons: &[ReviewReason], more: &[String]) -> String {
-    point_sentence_with(kind, reasons, more, sentence)
+    point_sentence_with(kind, reasons, more, |reason| sentence(reason).to_string())
 }
 
 /// `point_sentence` with `say` in place of `sentence` for each reason.
@@ -897,7 +905,7 @@ fn point_sentence_with(
     kind: PointKind,
     reasons: &[ReviewReason],
     more: &[String],
-    say: impl Fn(ReviewReason) -> &'static str,
+    say: impl Fn(ReviewReason) -> String,
 ) -> String {
     let label = match kind {
         PointKind::Identity => "Which film",
@@ -911,7 +919,7 @@ fn point_sentence_with(
     let said = reasons
         .iter()
         .filter(|reason| !(kind == PointKind::Titles && **reason == ReviewReason::PathCollision))
-        .map(|reason| (say(*reason).to_string(), true));
+        .map(|reason| (say(*reason), true));
     let mut parts: Vec<String> = Vec::new();
     for (at, (text, reason)) in said.chain(more.iter().map(|text| (text.clone(), false))).enumerate() {
         parts.push(match (at, reason) {
@@ -1494,18 +1502,52 @@ fn collision_item(inputs: &DocInputs<'_>, key: &str, title: u32, path: &str, cop
 }
 
 /// Of a title's tracks, the ones that `raised`, the reasons of its audio or its subtitles point, are about (KP3-R13):
-/// what the decision has in doubt for commentary_detected or subtitle_ambiguous. The other reasons of these points
-/// are about the title as a whole.
+/// what the decision has in doubt for commentary_detected or subtitle_ambiguous, and what a measuring pass without a
+/// result leaves to the user (KP4-E18). Else these reasons are about the title as a whole.
 fn tracks_asked_about(raised: &[ReviewReason], decision: Option<&FileDecision>) -> Vec<u32> {
+    let Some(decision) = decision else {
+        return Vec::new();
+    };
     let mut streams = Vec::new();
     for reason in raised {
-        match (reason, decision) {
-            (ReviewReason::CommentaryDetected, Some(decision)) => streams.extend(&decision.audio.in_doubt),
-            (ReviewReason::SubtitleAmbiguous, Some(decision)) => streams.extend(&decision.subtitles.in_doubt),
+        match reason {
+            ReviewReason::CommentaryDetected => streams.extend(&decision.audio.in_doubt),
+            ReviewReason::SubtitleAmbiguous => streams.extend(&decision.subtitles.in_doubt),
             _ => {}
         }
+        streams.extend(missing_for(*reason, decision).into_iter().flat_map(|(missing, _)| &missing.streams));
     }
     streams
+}
+
+/// The measuring passes without a result that raised `reason`, each with what nobody knows (`decision::missing_pass`).
+fn missing_for(reason: ReviewReason, decision: &FileDecision) -> Vec<(&MissingPass, &'static str)> {
+    let all = decision.missing.iter().filter_map(|missing| Some((missing, missing_pass(missing)?)));
+    all.filter(|(_, (raised, _))| *raised == reason).map(|(missing, (_, unknown))| (missing, unknown)).collect()
+}
+
+/// The sentences of `reason` on a track point (KP4-E18): its own, which says what lazymkv found, and then one for each
+/// pass without a result that raised it, which says what nobody measured. Its own is left out where only such passes
+/// raised it (`only_unmeasured`). Only what was measured says which track sounds most like the film, so a doubt that
+/// the disc's menu alone has is said in the menu's words (KP4-E22).
+fn track_sentences(reason: ReviewReason, decision: &FileDecision) -> String {
+    let missing = missing_for(reason, decision);
+    let of_menu = decision.audio.doubted_by_menu && reason == ReviewReason::AudioReferenceUnclear;
+    let found = if of_menu { menu_on_the_main_track(&decision.audio) } else { sentence(reason) };
+    let unknown = missing.into_iter().map(|(_, unknown)| format!("{}.", capitalised(unknown)));
+    let own = (!only_unmeasured(reason, decision)).then(|| found.to_string());
+    own.into_iter().chain(unknown).collect::<Vec<String>>().join(" ")
+}
+
+/// What the disc's menu says of the main track where it raised audio_reference_unclear: what it calls that one, or
+/// else that another one would be the main track without those that it names.
+fn menu_on_the_main_track(audio: &AudioDecision) -> &'static str {
+    let named = audio.menu.iter().find(|applied| applied.outcome == MenuOutcome::Reference);
+    match named.map(|applied| applied.role) {
+        Some(AudioRole::AudioDescription) => MENU_SAYS_MAIN_FOR_BLIND,
+        Some(_) => MENU_SAYS_MAIN_COMMENTARY,
+        None => MENU_LEAVES_ANOTHER_MAIN,
+    }
 }
 
 /// Marks every title and episode item of a titles point as asked about, when one of `raised` is a reason of the point
@@ -1712,13 +1754,13 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// episode_length_off out. When that sheet's film is too long for the ripped titles of a held job, no film-length title
 /// was left unripped and no title of the scan is long enough for it, `DocIdentity.short` is set and the identity point,
 /// then always shown, says so. In doubt (`Item.in_doubt`) are the items that a reason of their point is about: a track
-/// the decision has in doubt (`tracks_asked_about`), and the titles of a titles point that a reason raised
-/// (`ask_about_titles`). For a job with the answers on what to keep `all` also lists the sound tracks left out for
-/// their language (KP3-E24). The folder point (LF-R6) is the job's, from `inputs.folder`'s look at the library for the
-/// sheet's film or show (`folder_point`): open while that look has no answer or a title is held for folder_found, on a
-/// sheet built for another film or show for the look alone; else shown closed, with `all` or for a filed job, when it
-/// has a folder to choose. Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7
-/// and 11; pull request 4, Task 1; phase 4b, PU-1 and PU-2; the library folders plan, Task 4.
+/// the decision has in doubt or a pass without a result was due for (`tracks_asked_about`), and the titles of a titles
+/// point that a reason raised (`ask_about_titles`). For a job with the answers on what to keep `all` also lists the
+/// sound tracks left out for their language (KP3-E24). The folder point (LF-R6) is the job's, from `inputs.folder`'s
+/// look at the library for the sheet's film or show (`folder_point`): open while that look has no answer or a title is
+/// held for folder_found, on a sheet built for another film or show for the look alone; else shown closed, with `all`
+/// or for a filed job, when it has a folder to choose. Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4
+/// pull request 3, Tasks 4, 7 and 11; pull request 4, Task 1; phase 4b, PU-1 and PU-2; the library folders plan, Task 4.
 pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     document(inputs, inputs.all)
 }
@@ -1846,7 +1888,7 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
                 .filter(|reason| !filed && raises(*reason, kind, !ids.is_empty()) && !not_here(*reason))
                 .collect();
             let doubted = tracks_asked_about(&raised, title.decision.as_ref());
-            for item in items.iter_mut().filter(|item| Some(item.kind) == item_kind(kind)) {
+            for item in items.iter_mut().filter(|item| ids.contains(&item.id)) {
                 item.in_doubt = item.stream.is_some_and(|stream| doubted.contains(&stream));
             }
             let shown_anyway = every && matches!(kind, PointKind::Audio | PointKind::Subtitles) && !ids.is_empty();
@@ -1859,8 +1901,11 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
                     format!("Nothing is at {} now. {what_clears}", shown_text(path))
                 }
                 _ => point_sentence_with(kind, &raised, &[], |reason| match (reason, &title.decision) {
-                    (ReviewReason::NoWantedAudio, Some(decision)) => to_keep.missing_sound(&decision.audio, scanned),
-                    _ => sentence(reason),
+                    (ReviewReason::NoWantedAudio, Some(decision)) => {
+                        to_keep.missing_sound(&decision.audio, scanned).to_string()
+                    }
+                    (_, Some(decision)) => track_sentences(reason, decision),
+                    (_, None) => sentence(reason).to_string(),
                 }),
             };
             points.push(Point {
@@ -3710,6 +3755,7 @@ mod tests {
             menu: Vec::new(),
             in_doubt: Vec::new(),
             remembered_by: Vec::new(),
+            doubted_by_menu: false,
         };
         let subtitles = SubtitleDecision {
             kept: vec![kept_subtitle(9, 1224), kept_subtitle(33, 1410)],
@@ -3748,6 +3794,7 @@ mod tests {
             misnumbered: None,
             off_length: None,
             short: None,
+            missing: Vec::new(),
             confidences: Confidences { identity: 0.90, title: 0.98, track: 0.60 },
             reviews: vec![ReviewReason::SubtitleAmbiguous],
             notes: vec![commentary],

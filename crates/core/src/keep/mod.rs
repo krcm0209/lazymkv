@@ -1,14 +1,20 @@
 //! What is kept of a disc: the user's answers (the what-to-keep design, part 6) as the settings store them and as the
-//! rules read them, today's rules as one set of those answers, and the languages of one work in their order (part 9.2).
+//! rules read them, today's rules as one set of those answers, the languages of one work in their order (part 9.2), and
+//! the measuring passes that a title needs with them (`passes`, part 10).
 //! Pure: nothing here reads a file or a clock.
 
 mod languages;
+mod passes;
 mod questions;
 mod say_back;
 mod stored;
 mod titles;
 
 pub use languages::{own_language, Languages};
+pub use passes::{
+    asked_about, counted_events, level_streams, menu_languages, passes, ChecksumsEntry, Due, Entry, FileTracks,
+    LevelsEntry, MainIs, MissingPass, Pass, PassesFile, Sound, Standing, TitleFacts, PASSES_FILE, PASSES_FORM,
+};
 pub use questions::{questions, Offer, Page, Question, INTRO, NOT_YET, SET};
 pub use say_back::say_back;
 pub use stored::{Keep, Scope};

@@ -980,3 +980,144 @@ mod results_contract {
         assert_eq!(measured.measures.error(), Some("too short"));
     }
 }
+
+/// The rule over the tracks asked for alone (the design's skipped passes), and a copy's verdict beside it (KP4-E16).
+mod only {
+    use super::{centre, comment, mix};
+    use crate::audio::measures::Constants;
+    use crate::audio::rule::{results, results_of, FolderResults, Only, Plain, Rule, Verdict, OTHER_MAIN};
+    use crate::recording::{MemTree, PathKey};
+    use crate::testsupport::level_file_text;
+
+    /// A level folder of an English main stream `main` (checksum aa) and the English stereo candidates `(stream,
+    /// levels, checksum)`.
+    fn folder(tree: &mut MemTree, dir: &str, main: i64, cands: &[(i64, &[f64], &str)]) -> PathKey {
+        let english: Vec<_> = cands.iter().map(|&(n, values, md5)| (n, values, 2, md5)).collect();
+        folder_in(tree, dir, (main, "eng"), &english)
+    }
+
+    /// The same with the main stream's language, and with English candidates `(stream, levels, channels, checksum)`.
+    fn folder_in(tree: &mut MemTree, dir: &str, main: (i64, &str), cands: &[(i64, &[f64], u32, &str)]) -> PathKey {
+        tree.insert_file(&format!("{dir}/main-mix.txt"), level_file_text(mix()));
+        tree.insert_file(&format!("{dir}/main-fc.txt"), level_file_text(centre()));
+        let mut lines = vec![
+            "# lazymkv audio-levels v2 (experiment 13)".to_string(),
+            "file=x.mkv bytes=1 seconds=1 frame_ms=20 band_hz=300-3400".to_string(),
+            format!(
+                "main={} codec=dts profile=DTS-HD_MA channels=6 layout=5.1(side) language={} fc=yes frames=1 md5=aa",
+                main.0, main.1
+            ),
+        ];
+        for &(n, values, channels, md5) in cands {
+            tree.insert_file(&format!("{dir}/cand-{n}.txt"), level_file_text(values));
+            lines.push(format!(
+                "cand={n} codec=ac3 profile=- channels={channels} layout=x language=eng frames=1 md5={md5}"
+            ));
+        }
+        tree.insert_file(&format!("{dir}/manifest.txt"), lines.join("\n") + "\n");
+        PathKey::new(dir)
+    }
+
+    fn run(tree: &MemTree, dir: &PathKey, only: Option<&Only>) -> Result<FolderResults, String> {
+        let consts = Constants::default();
+        results_of(tree, dir, &Rule::default(), &consts, &mut Plain { consts: &consts }, only)
+    }
+
+    fn verdicts(res: &FolderResults) -> Vec<Verdict> {
+        res.candidates.iter().map(|c| c.verdict).collect()
+    }
+
+    fn streams(res: &FolderResults) -> Vec<&str> {
+        res.candidates.iter().map(|c| c.stream.as_str()).collect()
+    }
+
+    fn copies(res: &FolderResults) -> Vec<Option<&str>> {
+        res.candidates.iter().map(|c| c.duplicate_of.as_deref()).collect()
+    }
+
+    #[test]
+    fn the_rule_reads_only_the_asked_candidates() {
+        let copy: Vec<f64> = mix().iter().map(|v| v - 6.0).collect();
+        let mut tree = MemTree::new(".", "lazymkv-test");
+        let all = folder(&mut tree, "all", 1, &[(2, comment(), "bb"), (3, &copy[..], "cc"), (4, comment(), "cc")]);
+        let alone = folder(&mut tree, "alone", 1, &[(3, &copy[..], "cc")]);
+        let only = |main, cands: &[i64], md5| Only { main, cands: cands.to_vec(), md5 };
+        let one = run(&tree, &all, Some(&only(1, &[3], true))).expect("analysed");
+        let made = run(&tree, &alone, None).expect("analysed");
+        assert_eq!(one.candidates.len(), 1);
+        assert_eq!(format!("{:?}", one.candidates), format!("{:?}", made.candidates));
+        // 4 has the checksum of 3: without checksums it is measured like any other
+        let both = only(1, &[3, 4], false);
+        let res = run(&tree, &all, Some(&both)).expect("analysed");
+        assert_eq!(copies(&res), [None, None]);
+        assert!(!verdicts(&res).contains(&Verdict::Duplicate), "{:?}", verdicts(&res));
+        // a track that is not asked for is no twin
+        let res = run(&tree, &all, Some(&only(1, &[4], true))).expect("analysed");
+        assert_eq!(copies(&res), [None]);
+        assert_eq!(run(&tree, &all, Some(&only(2, &[3], true))), Err(OTHER_MAIN.to_string()));
+        // one that the folder lacks gives no result and no error
+        let res = run(&tree, &alone, Some(&only(1, &[3, 4], true))).expect("analysed");
+        assert_eq!(streams(&res), ["3"]);
+    }
+
+    #[test]
+    fn the_asked_candidates_are_judged_by_their_numbers_whatever_the_folder_s_order() {
+        let mut tree = MemTree::new(".", "lazymkv-test");
+        // 10 and 3 are copies of each other
+        let dir = folder(&mut tree, "d", 1, &[(10, comment(), "cc"), (2, mix(), "bb"), (3, comment(), "cc")]);
+        let res = run(&tree, &dir, Some(&Only { main: 1, cands: vec![10, 3, 2], md5: true })).expect("analysed");
+        assert_eq!(streams(&res), ["2", "3", "10"]);
+        assert_eq!(copies(&res), [None, None, Some("3")]);
+        // without `only` the folder's order stays
+        assert_eq!(copies(&run(&tree, &dir, None).expect("analysed")), [None, None, Some("10")]);
+    }
+
+    #[test]
+    fn an_asked_candidate_has_no_peer_that_is_not_asked_for() {
+        let mut tree = MemTree::new(".", "lazymkv-test");
+        // 3 is an English dub that the levels take for a commentary, 4 follows it, and 5 is a copy of 4
+        let dub = comment();
+        let late: Vec<f64> = [-100.0; 3].iter().copied().chain(dub[..dub.len() - 3].iter().map(|v| v - 6.0)).collect();
+        let cands = [(3, dub, 6, "bb"), (4, &late[..], 2, "cc"), (5, &late[..], 2, "cc")];
+        let dir = folder_in(&mut tree, "d", (1, "spa"), &cands);
+        let asked = |cands: &[i64]| {
+            run(&tree, &dir, Some(&Only { main: 1, cands: cands.to_vec(), md5: true })).expect("analysed")
+        };
+        assert_eq!(verdicts(&asked(&[4])), [Verdict::CommentaryCrossLanguage]);
+        assert_eq!(verdicts(&asked(&[3, 4])), [Verdict::CommentaryCrossLanguage, Verdict::NoteCommentary]);
+        // the copy has the verdict that the peer run changed
+        let res = asked(&[3, 4, 5]);
+        let expected = [Verdict::CommentaryCrossLanguage, Verdict::NoteCommentary, Verdict::NoteCommentary];
+        assert_eq!(verdicts(&res), expected);
+        assert_eq!(copies(&res), [None, None, Some("4")]);
+    }
+
+    #[test]
+    fn a_copy_has_the_verdict_of_its_twin() {
+        let mut tree = MemTree::new(".", "lazymkv-test");
+        // 4 is a copy of 3, 5 is a copy of the main track
+        let dir = folder(&mut tree, "d", 2, &[(3, comment(), "cc"), (4, comment(), "cc"), (5, mix(), "aa")]);
+        let only = Only { main: 2, cands: vec![3, 4, 5], md5: true };
+        let res = run(&tree, &dir, Some(&only)).expect("analysed");
+        assert_eq!(verdicts(&res), [Verdict::Commentary, Verdict::Commentary, Verdict::Keep]);
+        assert_eq!(copies(&res), [None, Some("3"), Some("2")]);
+        let consts = Constants::default();
+        let plain = results(&tree, &dir, &Rule::default(), &consts, &mut Plain { consts: &consts }).expect("analysed");
+        assert_eq!(verdicts(&plain), [Verdict::Commentary, Verdict::Duplicate, Verdict::Duplicate]);
+        // the veto: stream 1, a 5.1 stream of the same language, comes before the reference
+        let streams: Vec<_> = [(1, 6), (2, 6), (3, 2), (4, 2), (5, 6)]
+            .iter()
+            .map(|&(index, channels)| serde_json::json!({
+                "index": index, "codec_type": "audio", "codec_name": "ac3", "channels": channels,
+                "tags": {"language": "eng"}
+            }))
+            .collect();
+        tree.insert_file("d/streams.json", serde_json::json!({"streams": streams}).to_string());
+        let res = run(&tree, &dir, Some(&only)).expect("analysed");
+        assert_eq!(res.veto.holds, Some(true));
+        assert_eq!(verdicts(&res), [Verdict::ReferenceUnclear, Verdict::ReferenceUnclear, Verdict::Keep]);
+        assert_eq!(copies(&res), [None, Some("3"), Some("2")]);
+        let plain = run(&tree, &dir, None).expect("analysed");
+        assert_eq!(verdicts(&plain), [Verdict::ReferenceUnclear, Verdict::Duplicate, Verdict::Duplicate]);
+    }
+}

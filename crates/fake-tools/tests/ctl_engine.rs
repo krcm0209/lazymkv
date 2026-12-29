@@ -3,7 +3,7 @@
 mod common;
 
 use common::{
-    file_with_one_subtitle, filed_as_the_three_episodes, filed_with_both_subtitles, first_kept_subtitle,
+    ctl_as, file_with_one_subtitle, filed_as_the_three_episodes, filed_with_both_subtitles, first_kept_subtitle,
     hold_two_subs, refiling_end, remux_subtitle_tracks, subtitle_item_id, tv_harness, tv_held, FINAL,
     SKETCHES,
 };
@@ -43,18 +43,6 @@ fn engine(filed_job: bool) -> (Harness, Option<String>) {
 
 fn ctl(harness: &Harness, argv: &[&str], stdin: &[u8]) -> (i32, String, String) {
     ctl_as(harness, argv, stdin, false)
-}
-
-/// `ctl` at a terminal when `interactive`, so `review` asks its questions and reads the answers from `stdin`.
-fn ctl_as(harness: &Harness, argv: &[&str], stdin: &[u8], interactive: bool) -> (i32, String, String) {
-    let scratch = Scratch::new("ctl-engine");
-    let ctx = Ctx::for_test(&scratch.0);
-    let connector = harness.client();
-    let mut input = stdin;
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
-    let code = run(&argv, Env { ctx: &ctx, connector: Some(&connector), stdin: &mut input, out: &mut out, err: &mut err, interactive });
-    (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
 }
 
 fn json_of(text: &str) -> Value {
