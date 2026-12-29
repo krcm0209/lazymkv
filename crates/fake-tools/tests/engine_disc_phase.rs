@@ -929,7 +929,8 @@ fn short_staging_space_waits_in_awaiting_space() {
     assert!(message.starts_with(&format!("{} needs ", root(h.staging()))), "{message}");
     assert!(message.ends_with(" GB needed, 0.0 GB free)"), "{message}");
     let waiting = h.notifications().into_iter().find(|n| n.event == NotifyEvent::Waiting { reason: WaitReason::Space });
-    assert_eq!(waiting.expect("a waiting notification").message, format!("waiting: space: {message}"));
+    let told = "Synthetic Movie: there is not enough free space. Free some, and I go on by myself.";
+    assert_eq!(waiting.expect("a waiting notification").message, format!("{told} Details: {message}"));
 }
 
 #[test]
@@ -957,7 +958,9 @@ fn an_unreachable_library_at_check_space_names_it_in_the_waiting_message() {
     let why = format!("{movies} is unreachable: cable out");
     assert_eq!(record.message.as_deref(), Some(why.as_str()));
     let waiting = h.notifications().into_iter().find(|n| n.event == NotifyEvent::Waiting { reason: WaitReason::Share });
-    assert_eq!(waiting.expect("a waiting notification").message, format!("waiting: share: {why}"));
+    let told =
+        "Synthetic Movie: I cannot reach the network share. Check that the storage is on. I try again by myself.";
+    assert_eq!(waiting.expect("a waiting notification").message, format!("{told} Details: {why}"));
     let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
     assert!(log.contains(&format!("check space: {why}")), "{log}");
 }

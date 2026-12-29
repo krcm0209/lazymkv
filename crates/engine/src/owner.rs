@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use lazymkv_clients::{
     reason_text, webhook_target, HttpTransport, Lookup, LookupBook, LookupState, PendingReason, Seasons,
 };
-use lazymkv_core::disc::disc;
+use lazymkv_core::disc::{disc, Disc};
 use lazymkv_core::ipc::{
     is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, DiscWaiting, JobSummary,
     JobUpdate, Notification, OutputStream, Progress, Push, Request, SelfTest, Snapshot, CANCELLED, SECRET_NAMES,
@@ -42,6 +42,7 @@ use lazymkv_core::record::{
 };
 use lazymkv_core::remembered::{overrides_from_value, Overrides, Remembered, TitleRole};
 use lazymkv_core::review::{Note, Noted, ReviewReason};
+use lazymkv_core::review_cuts;
 use lazymkv_core::review_doc::{self, DocInputs, ReviewDoc, ReviewLabel, ReviewWith, RipCheck};
 use lazymkv_core::robot::parse;
 use lazymkv_core::settings::{configured_root, ChangeRefused, Settings, SettingsProblem};
@@ -55,7 +56,9 @@ use lazymkv_platform::{
 use lazymkv_tools::CancelToken;
 use serde_json::{json, Map, Value};
 
-use crate::arrival::{read_arrival, spawn_arrival, spawn_recording, Arrival, FailedArrival, MenuKeeping};
+use crate::arrival::{
+    chain_inputs, read_arrival, spawn_arrival, spawn_recording, Arrival, FailedArrival, MenuKeeping,
+};
 use crate::cleanup::{run_pass, without_roots, CleanupJob};
 use crate::discard::spawn_preview;
 use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PARTIAL_FOLDER};
@@ -71,7 +74,7 @@ use crate::ipc_server::{
     NO_CLIENT, SEARCH_NEEDS_A_NAME, STOPPING, UI_QUIT_REFUSED,
 };
 use crate::menu_map::{set_access_at_start, AgentSeam};
-use crate::notify::{self, spawn_notifier, NotifySink, NOTIFY_DRAIN_S};
+use crate::notify::{spawn_notifier, NotifySink, NOTIFY_DRAIN_S};
 use crate::relay::{
     child_words, command_answer, command_job, not_started, spawn_command_refetch, spawn_relay, spawn_retune_refetch,
     CommandJob, CommandRefetch, RetuneRefetch, RunningCommand, COMMAND_BUSY, COMMAND_FORMS, COMMAND_NO_CTL,
@@ -96,6 +99,7 @@ use crate::timers::Timers;
 use crate::tuning::{
     copy_dataset, pending_line, refresh_recordings, CopyEnd, CopyFn, TuningJob, COPIED, RECORDINGS,
 };
+use crate::words;
 use crate::{
     EngineConfig, SHARE_CHECK_MINUTES, SPACE_CHECK_MINUTES, TOOL_CHECK_MINUTES, WAIT_CHECK_MOST_MINUTES,
 };
@@ -1174,17 +1178,30 @@ fn held_for_its_numbers(record: &JobRecord) -> bool {
     (unmapped || misnumbered) && matches!(record.state, State::NeedsReview { .. })
 }
 
-/// The job's review document from local files only: the record and the job folder's `scan.txt` (read as
-/// `Step::planned_scan` reads it) and saved search (`job_search`; T34-R12), with `facts`, and no staged paths,
+/// The disc of the job folder's `scan.txt`, read as `Step::planned_scan` reads it.
+fn job_scan(job_dir: &Path) -> Result<Disc, String> {
+    let path = job_dir.join("scan.txt");
+    let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    disc(&parse(&String::from_utf8_lossy(&bytes))).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The line a `film_too_short` hold's message says of the film's length, as the sheet says it; None when no decision
+/// has the lengths or scan.txt cannot be read.
+fn short_film_line(record: &JobRecord, settings: &Settings, job_dir: &Path) -> Option<String> {
+    let short = record.titles.iter().find_map(|title| title.decision.as_ref()?.short)?;
+    let scanned = job_scan(job_dir).ok()?;
+    Some(review_cuts::held_short_line(record.plan.as_ref()?, &scanned, settings, short))
+}
+
+/// The job's review document from local files only: the record and the job folder's `scan.txt` (`job_scan`) and saved
+/// search (`job_search`; T34-R12), with `facts`, and no staged paths,
 /// subtitle lines, unread reasons, colliding files or empty paths, since the owner thread never reads a share; a
 /// collision item needs only the decision's path and its `path_collision` reason. It is the document to check answers
 /// against (`review_doc::build_to_check`), since the request does not say whether the sheet was asked for with `--all`.
 /// Def: P3-T8 (from `review_answers`). Use: phase 3 pull request 4, Task 7. Changed: phase 4 pull request 3, Tasks 4
 /// and 7.
 fn local_doc(record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<ReviewDoc, String> {
-    let path = job_dir.join("scan.txt");
-    let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let scanned = disc(&parse(&String::from_utf8_lossy(&bytes))).map_err(|error| format!("{}: {error}", path.display()))?;
+    let scanned = job_scan(job_dir)?;
     let (staged, collisions) = (BTreeMap::new(), BTreeMap::new());
     let (lines, unread) = (BTreeMap::new(), BTreeMap::new());
     let nothing_at = BTreeSet::new();
@@ -2153,7 +2170,7 @@ impl Owner {
             slot.root = Some(root.clone());
             let number = slot.number;
             let walk = read_arrival(&drive, &root, number, host.as_ref());
-            walked.push(walk.map_err(|sentence| FailedArrival { drive, number, sentence }));
+            walked.push(walk.map_err(|failure| FailedArrival { drive, number, failure }));
         }
         let discs: Vec<(String, Option<String>)> = walked
             .iter()
@@ -2886,8 +2903,8 @@ impl Owner {
     /// holds its fingerprint with `handled` true (design part 9.4, L1a).
     fn on_arrival(&mut self, outcome: Result<Arrival, FailedArrival>) {
         match outcome {
-            Err(FailedArrival { drive, number, sentence }) => {
-                self.store.log(&format!("{drive}: {sentence}"));
+            Err(FailedArrival { drive, number, failure }) => {
+                self.store.log(&format!("{drive}: {}", failure.sentence));
                 let slot = self.drive(&drive);
                 if slot.number == number {
                     slot.waits = None;
@@ -2898,8 +2915,8 @@ impl Owner {
                     job_id: None,
                     fingerprint: None,
                     title: None,
+                    message: words::arrival_message(&drive, &failure),
                     drive: Some(drive),
-                    message: sentence,
                     time: self.parts.host.now_unix(),
                 });
                 self.push_waits();
@@ -2937,7 +2954,7 @@ impl Owner {
                     job_id: None,
                     fingerprint,
                     title: None,
-                    message: notify::answers_wait(&drive),
+                    message: words::answers_wait(&drive),
                     drive: Some(drive),
                     time: self.parts.host.now_unix(),
                 });
@@ -3061,7 +3078,7 @@ impl Owner {
         if let Some(job) = self.jobs.get(id) {
             let event = NotifyEvent::AlreadyRipped;
             self.send(Notification {
-                message: notify::message(&event, Some(&job.record)),
+                message: self.job_message(&event, job, drive),
                 event,
                 job_id: Some(id.to_string()),
                 fingerprint: Some(job.record.fingerprint.clone()),
@@ -3695,9 +3712,29 @@ impl Owner {
             fingerprint: Some(job.record.fingerprint.clone()),
             title: title_of(&job.record),
             drive: Some(job.record.drive.clone()),
-            message: notify::message(event, Some(&job.record)),
+            message: self.job_message(event, job, &job.record.drive),
             time: self.parts.host.now_unix(),
         });
+    }
+
+    /// The words of a job's notification about the disc in `drive`, with what they need from the job folder's local
+    /// files: the disc's own name when the plan gives no sure title, and the line on the film's length for a
+    /// `film_too_short` hold.
+    fn job_message(&self, event: &NotifyEvent, job: &Job, drive: &str) -> String {
+        let record = &job.record;
+        let job_dir = self.store.job_dir(&record.id);
+        let unsure = words::sure_title(record).is_none();
+        let name = unsure.then(|| chain_inputs(&job_dir).ok()?.name).flatten();
+        let too_short = matches!(event, NotifyEvent::NeedsReview { reasons }
+            if reasons.contains(&ReviewReason::FilmTooShort));
+        let short_film = too_short.then(|| short_film_line(record, &job.settings, &job_dir)).flatten();
+        let about = words::About {
+            record: Some(record),
+            disc_name: name.as_ref().map(|name| name.raw.as_str()),
+            drive: Some(drive),
+            short_film: short_film.as_deref(),
+        };
+        words::message(event, &about)
     }
 
     /// Hands a notification to the notifier thread.
@@ -5205,17 +5242,17 @@ impl Owner {
     /// `review.json` that does not read is refused), no file is written, as in phase 2, and the answer is None. Any
     /// other approval is checked against the job's review document built for the answers' identity and season with the
     /// record in hand (`review_answers`, `doc_facts`; design part 8.6), and a labels file that does not read is
-    /// refused; then the approval is Some, to be taken. A job held after its copy is held too (T36-R10): a label is
-    /// refused with sentence 15; then the answers are read as above and checked by `review_doc::check` against the
-    /// job's document built, as at the gate, for the answers' identity and season with the record in hand: a film's
-    /// copy sheet, or a show's (T44-R16), whose episode answers are checked as on the show's sheet at the gate
-    /// (T44-R20). It refuses no title answer (sentence 11), a track answer (sentence 15), answers that want no title
-    /// (sentence 12) and every refusal of a title answer, and the approval is Some, with no label entry. After this, as
-    /// at the gate, `review_action` asks `record_source` where the record the answers need comes from: a film's
-    /// identity is fetched each time, a show's when its record is not in hand. The answers kept are named for every
-    /// title by `take_approval` (`named_answers`): every title they do not name is not wanted (T44-R19). Def: phase 3
-    /// pull request 4, Task 11 (from `review_action`, T26, P3-T8). Changed: phase 3 pull request 6, Task 9; phase 4
-    /// pull request 3, Task 7; phase 4 pull request 4, Task 8; phase 4b, Tasks 5 and 8b.
+    /// refused; then the approval is Some, to be taken. A job held after its copy is held too (T36-R10): right after
+    /// the hold, a label is refused with sentence 15; then the answers are read as above and checked by
+    /// `review_doc::check` against the job's document built, as at the gate, for the answers' identity and season with
+    /// the record in hand: a film's copy sheet, or a show's (T44-R16), whose episode answers are checked as on the
+    /// show's sheet at the gate (T44-R20). It refuses no title answer (sentence 11), a track answer (sentence 15),
+    /// answers that want no title (sentence 12) and every refusal of a title answer, and the approval is Some, with no
+    /// label entry. After this, as at the gate, `review_action` asks `record_source` where the record the answers need
+    /// comes from: a film's identity is fetched each time, a show's when its record is not in hand. The answers kept
+    /// are named for every title by `take_approval` (`named_answers`): every title they do not name is not wanted
+    /// (T44-R19). Def: phase 3 pull request 4, Task 11 (from `review_action`, T26, P3-T8). Changed: phase 3 pull
+    /// request 6, Task 9; phase 4 pull request 3, Task 7; phase 4 pull request 4, Task 8; phase 4b, Tasks 5 and 8b.
     fn approval(
         &mut self,
         job_id: &str,

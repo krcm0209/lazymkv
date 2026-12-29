@@ -1,7 +1,6 @@
-//! Notifications (design part 8.6, spec 12): the sink they go to, the message each event carries, the notifier thread
-//! that delivers them in order and engine.log's line for a notification the sink refuses (spec 12).
+//! Notifications (design part 8.6, spec 12): the sink they go to, the notifier thread that delivers them in order and
+//! engine.log's line for a notification the sink refuses (spec 12). The message each event carries is `words`'.
 
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
@@ -10,16 +9,9 @@ use std::time::{Duration, Instant};
 
 use lazymkv_clients::{user_agent, HttpTransport, Response, TransportError, TIMEOUT_S};
 use lazymkv_core::ipc::{Notification, WEBHOOK_SECRETS};
-use lazymkv_core::job::{FailureClass, NotifyEvent};
-use lazymkv_core::plan::season::episodes_sentence;
-use lazymkv_core::record::JobRecord;
 use lazymkv_platform::SecretStore;
 
 use crate::store::Store;
-
-/// What a `failed` notification of class `MediaReadError` adds to its message (spec 12): the disc may read in the other
-/// drive.
-const TRY_THE_OTHER_DRIVE: &str = "; try the other drive";
 
 /// Where notifications go (design part 8.6, S36; spec 12): the engine's notifier is `WebhookSink`, which the binary
 /// passes (design part 8.6). Def: T22; T3-21 makes `deliver` return a Result; T4-12 adds `stop_flag`. Use: T22, T26,
@@ -152,81 +144,6 @@ fn outcome_text(outcome: &Result<Response, TransportError>) -> String {
 pub(crate) fn undelivered_line(notification: &Notification, reason: &str) -> String {
     let job = notification.job_id.as_deref().unwrap_or("no job");
     format!("notification {} for {job} was not delivered: {reason}", notification.event.as_str())
-}
-
-/// Spec 12's `message` for each event (design part 8.6), from the job's record when the event has a job:
-/// - `disc_done`: "the disc phase is done and the disc was ejected";
-/// - `already_ripped`: "the disc was already ripped as job <id> and was ejected";
-/// - `filed`: "filed at <first title's filed path>", or "filed"; for a TV job (T42-R18, sentence 5) "filed <the
-///   show and the episodes> as <n> files under <the show folder>" ("1 file" for one), the folder taken from the
-///   first title that has a filed path;
-/// - `needs_review`: "held for review: <reasons, snake_case, joined by ", ">";
-/// - `waiting`: "waiting: <reason>", plus ": <record.message>" when the record has one;
-/// - `resumed`: "resumed";
-/// - `failed`: the record's message, else "failed with class <class>", followed by "; try the other drive" for class
-///   `MediaReadError` (spec 12);
-/// - `eject_failed`: "the eject failed; remove the disc by hand".
-///
-/// Def: T22. Use: T22, T24, T26.
-pub(crate) fn message(event: &NotifyEvent, record: Option<&JobRecord>) -> String {
-    let state_message = record.and_then(|record| record.message.clone());
-    match event {
-        NotifyEvent::DiscDone => "the disc phase is done and the disc was ejected".to_string(),
-        NotifyEvent::AlreadyRipped => match record {
-            Some(record) => format!("the disc was already ripped as job {} and was ejected", record.id),
-            None => "the disc was already ripped and was ejected".to_string(),
-        },
-        NotifyEvent::Filed => {
-            let first = record.and_then(|record| record.titles.first()).and_then(|title| title.filed.as_ref());
-            // A TV job's titles include those not wanted (a play-all title), so it takes the first filed one.
-            let first_filed = record.and_then(|record| record.titles.iter().find_map(|title| title.filed.as_ref()));
-            let tv = record.and_then(tv_sentence).zip(first_filed);
-            match (tv, first) {
-                (Some((episodes, filed)), _) => {
-                    let count = record
-                        .map_or(0, |record| record.titles.iter().filter(|title| title.filed.is_some()).count());
-                    let files = if count == 1 { "1 file".to_string() } else { format!("{count} files") };
-                    match Path::new(&filed.path).parent().and_then(Path::parent) {
-                        Some(show) => format!("filed {episodes} as {files} under {}", show.display()),
-                        None => format!("filed at {}", filed.path),
-                    }
-                }
-                (None, Some(filed)) => format!("filed at {}", filed.path),
-                (None, None) => "filed".to_string(),
-            }
-        }
-        NotifyEvent::NeedsReview { reasons } => {
-            let reasons: Vec<&str> = reasons.iter().map(|reason| reason.as_str()).collect();
-            format!("held for review: {}", reasons.join(", "))
-        }
-        NotifyEvent::Waiting { reason } => match state_message {
-            Some(message) => format!("waiting: {}: {message}", reason.as_str()),
-            None => format!("waiting: {}", reason.as_str()),
-        },
-        NotifyEvent::Resumed => "resumed".to_string(),
-        NotifyEvent::Failed { class } => {
-            let message = state_message.unwrap_or_else(|| format!("failed with class {}", class.as_str()));
-            match class {
-                FailureClass::MediaReadError => format!("{message}{TRY_THE_OTHER_DRIVE}"),
-                _ => message,
-            }
-        }
-        NotifyEvent::EjectFailed => "the eject failed; remove the disc by hand".to_string(),
-    }
-}
-
-/// The message of the `waiting` notification with the reason `answers`, for the new disc in `drive`, which has no job
-/// (the what-to-keep design, part 8).
-pub(crate) fn answers_wait(drive: &str) -> String {
-    format!(
-        "The disc in drive {drive} waits. lazymkv has to know first what to keep. Answer its questions with lazymkvctl \
-         keep ask."
-    )
-}
-
-/// Sentence 3 of the record's plan (T42-R18), None for a film or a job with no plan.
-fn tv_sentence(record: &JobRecord) -> Option<String> {
-    record.plan.as_ref().and_then(episodes_sentence)
 }
 
 /// The notifier thread (design part 4.4): it drains the channel in order into the sink, writes `undelivered_line` of
@@ -464,110 +381,5 @@ mod tests {
         assert_eq!(sink.deliver(&notification(NotifyEvent::DiscDone, Some("abc-1"))),
                    Err("ha_webhook_url: HTTP 500 after 1 attempt (the engine was stopping)".to_string()));
         assert_eq!(http.posts().len(), 1);
-    }
-
-    /// A job `abc-1` in `Filed` whose plan is movie-direct's, made a TV plan of "Stand-in Show" (2011) with `episodes`
-    /// as its titles' (season 1) numbers, one wanted title each; `filed` gives each title's filed path.
-    fn tv_job(episodes: &[&[u32]], filed: &[&str]) -> lazymkv_core::record::JobRecord {
-        use lazymkv_core::disc::disc;
-        use lazymkv_core::job::State;
-        use lazymkv_core::lookup::LookupInputs;
-        use lazymkv_core::plan::movie::LibraryFacts;
-        use lazymkv_core::plan::tv::Episode;
-        use lazymkv_core::plan::{plan as make_plan, Kind, PlanInputs, PlannedRole};
-        use lazymkv_core::record::{FiledFile, JobRecord, TitleRecord, JOB_FORMAT};
-        use lazymkv_core::robot::parse;
-        use lazymkv_core::settings::Settings;
-
-        let scan = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct/scan.txt");
-        let typed = disc(&parse(&fs::read_to_string(scan).unwrap())).unwrap();
-        let settings =
-            Settings { staging_root: Some("/s".into()), movies_root: Some("/m".into()), ..Settings::default() };
-        let mut plan = make_plan(&PlanInputs {
-            disc: &typed, fingerprint: Some("AAA"), disc_id: None, lookups: LookupInputs::default(), remembered: None,
-            overrides: None, earlier: None, sessions: &[], library: &LibraryFacts::default(), settings: &settings,
-        })
-        .unwrap();
-        plan.kind = Kind::Tv;
-        plan.identity.title = Some("Stand-in Show".to_string());
-        plan.identity.year = Some(2011);
-        let template = plan.titles[0].clone();
-        plan.titles = episodes
-            .iter()
-            .enumerate()
-            .map(|(at, numbers)| {
-                let mut title = template.clone();
-                title.key = format!("t{at:02}-0080{at}");
-                title.title = at as u32;
-                title.role = PlannedRole::Episode(Episode { season: Some(1), episodes: numbers.to_vec(), name: None });
-                title
-            })
-            .collect();
-        let titles = filed
-            .iter()
-            .enumerate()
-            .map(|(at, path)| TitleRecord {
-                key: format!("t{at:02}-0080{at}"), scan_title: at as u32, rip_index: Some(0), attempts: 1,
-                verified: true, verify_failures: 0, read_errors: vec![], rip_reviews: vec![], decision: None,
-                filed: Some(FiledFile { path: path.to_string(), size: 1, mtime_unix: 1 }), in_library: None,
-                rip_started_ms: None, copy_index: None,
-            })
-            .collect();
-        JobRecord {
-            format: JOB_FORMAT.to_string(), id: "abc-1".to_string(), fingerprint: "AAA".to_string(), disc_id: None,
-            drive: "tok0".to_string(), created_unix: 1, updated_unix: 1, state: State::Filed, message: None,
-            rip_again: false, profile: "job.mmcp.xml".to_string(), plan: Some(plan), titles, filed_unix: None,
-            collisions: vec![], notes: vec![], tuning_copy: None, rip_deleted_unix: None, copy_read_failures: 0,
-        }
-    }
-
-    const SHOW_FOLDER: &str = "M:/Shows/Stand-in Show (2011) {tmdb-900201}";
-
-    /// T42-R18, sentence 5: the show, the episodes, the number of files and the show's folder.
-    #[test]
-    fn a_tv_jobs_filed_message_names_the_show_the_episodes_and_the_folder() {
-        let first = format!("{SHOW_FOLDER}/Season 01/Stand-in Show (2011) - S01E01 - First.mkv");
-        let job = tv_job(&[&[1], &[2, 3], &[4]], &[&first, "x/Season 01/b.mkv", "x/Season 01/c.mkv"]);
-        assert_eq!(
-            super::message(&NotifyEvent::Filed, Some(&job)),
-            "filed Stand-in Show (2011), season 1, episodes 1 to 4 as 3 files under M:/Shows/Stand-in Show (2011) {tmdb-900201}"
-        );
-    }
-
-    #[test]
-    fn one_file_reads_as_1_file() {
-        let only = format!("{SHOW_FOLDER}/Season 01/Stand-in Show (2011) - S01E02 - Second.mkv");
-        let job = tv_job(&[&[2]], &[&only]);
-        assert_eq!(
-            super::message(&NotifyEvent::Filed, Some(&job)),
-            "filed Stand-in Show (2011), season 1, episode 2 as 1 file under M:/Shows/Stand-in Show (2011) {tmdb-900201}"
-        );
-    }
-
-    /// A TV disc whose first title is not wanted (a play-all title, never filed): the sentence takes the first title
-    /// that has a filed path, so the message is still sentence 5.
-    #[test]
-    fn a_tv_jobs_filed_message_skips_a_first_title_not_filed() {
-        let first = format!("{SHOW_FOLDER}/Season 01/Stand-in Show (2011) - S01E01 - First.mkv");
-        let second = format!("{SHOW_FOLDER}/Season 01/Stand-in Show (2011) - S01E02 - Second.mkv");
-        let mut job = tv_job(&[&[9], &[1], &[2]], &["x/play-all.mkv", &first, &second]);
-        job.plan.as_mut().unwrap().titles[0].role = lazymkv_core::plan::PlannedRole::NotWanted;
-        job.titles[0].filed = None;
-        assert_eq!(
-            super::message(&NotifyEvent::Filed, Some(&job)),
-            "filed Stand-in Show (2011), season 1, episodes 1 to 2 as 2 files under M:/Shows/Stand-in Show (2011) {tmdb-900201}"
-        );
-    }
-
-    /// A film's `filed` message is `filed at <path>`, or `filed` with no filed title, as it was; so is a TV job that
-    /// has no filed title.
-    #[test]
-    fn a_films_filed_message_is_unchanged() {
-        let mut film = tv_job(&[&[1]], &["M:/Movies/F (2000)/F (2000).mkv"]);
-        film.plan.as_mut().unwrap().kind = lazymkv_core::plan::Kind::Movie;
-        assert_eq!(super::message(&NotifyEvent::Filed, Some(&film)), "filed at M:/Movies/F (2000)/F (2000).mkv");
-        let none = tv_job(&[&[1]], &[]);
-        assert_eq!(super::message(&NotifyEvent::Filed, Some(&none)), "filed");
-        assert_eq!(super::message(&NotifyEvent::Filed, None), "filed");
     }
 }

@@ -1913,10 +1913,7 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
                 if let Some(short) = short.filter(|_| said.contains(&ReviewReason::FilmTooShort)) {
                     said.retain(|reason| *reason != ReviewReason::FilmTooShort);
                     let long = review_cuts::long_enough(inputs.disc, inputs.settings, short.runtime_min);
-                    let mut line = match long.is_empty() {
-                        true => review_cuts::short_film_line(&short),
-                        false => review_cuts::longer_title_line(&review_cuts::as_filed(plan, short)),
-                    };
+                    let mut line = review_cuts::held_short_line(plan, inputs.disc, inputs.settings, short);
                     let mut decisions = record.titles.iter().filter_map(|title| title.decision.as_ref());
                     let every_path = decisions.all(|decision| decision.path.is_some());
                     let silent = |title: &DocTitle| is_wanted(title, &[]) && without_own_sound(title, &[]);

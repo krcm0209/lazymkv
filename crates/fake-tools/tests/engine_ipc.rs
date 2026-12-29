@@ -2239,6 +2239,20 @@ fn held_half_film() -> (Harness, Client, String) {
     (h, c, id)
 }
 
+/// The hold's message says how much of the film the disc holds, as the sheet does, from the job folder's scan.
+#[test]
+fn a_held_half_films_message_says_how_much_of_the_film_the_disc_holds() {
+    let (h, _c, id) = held_half_film();
+    h.settle();
+    let held = h.notifications().into_iter().filter(|sent| matches!(sent.event, NotifyEvent::NeedsReview { .. }));
+    let held: Vec<String> = held.map(|sent| sent.message).collect();
+    let told = format!(
+        "Synthetic Movie: This disc holds 1 h 59 min of a film that runs 2 h 59 min. It may be one of two discs. \
+         Answer with: lazymkvctl review {id}"
+    );
+    assert_eq!(held, [told]);
+}
+
 /// PU-1: the length of a film the owner names in review is checked too. The job is held once more, and a plain
 /// approval then files it.
 #[test]
@@ -3802,7 +3816,12 @@ fn a_media_read_error_failure_message_says_try_the_other_drive() {
     h.wait("the failed notification", failed_sent);
     let failed = h.notifications().pop().unwrap();
     assert_eq!(failed.event, NotifyEvent::Failed { class: FailureClass::MediaReadError });
-    assert!(failed.message.ends_with("; try the other drive"), "{}", failed.message);
+    // The scripted steps make no plan, so the message names the disc by its own name.
+    assert_eq!(
+        failed.message,
+        "The disc \"MOVIE-DIRECT\": the drive could not read the whole disc. Clean the disc and put it in again, \
+         and I go on where I stopped. If that does not help, try the other drive."
+    );
 }
 
 // ---- Share work off the owner thread and the share checks (engine.md:584 to :590; Rulings W15, W21) ----

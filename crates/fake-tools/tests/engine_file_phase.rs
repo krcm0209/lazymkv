@@ -1960,7 +1960,11 @@ fn an_unreadable_title_folder_fails_the_probe_with_its_error() {
     let message = record.message.unwrap_or_default();
     assert!(message.starts_with(&format!("{}: ", dir.display())) && !message.contains("holds 0"), "{message}");
     let failed = h.notifications().into_iter().last().unwrap();
-    assert_eq!((failed.event, failed.message), (NotifyEvent::Failed { class: FailureClass::Unknown }, message));
+    let told = format!(
+        "Synthetic Movie: something went wrong, and this disc is not filed. To try again: lazymkvctl retry {id}. \
+         Details: {message}"
+    );
+    assert_eq!((failed.event, failed.message), (NotifyEvent::Failed { class: FailureClass::Unknown }, told));
 }
 
 /// Review round 1, V3: the same for Remux, after a restart in Remuxing, whose promise rebuild falls back to the plan's
@@ -2009,7 +2013,8 @@ fn an_unreadable_title_folder_at_a_short_remux_check_waits_naming_only_the_short
     assert!(!message.contains("staged files"), "{message}");
     let waiting = h.notifications().into_iter().last().unwrap();
     assert_eq!(waiting.event, NotifyEvent::Waiting { reason: WaitReason::Space });
-    assert_eq!(waiting.message, format!("waiting: space: {message}"));
+    let told = "Synthetic Movie: there is not enough free space. Free some, and I go on by myself.";
+    assert_eq!(waiting.message, format!("{told} Details: {message}"));
     let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
     let line = format!("check space: the staged files could not be read: {}: ", dir.display());
     assert!(log.contains(&line), "{log}");

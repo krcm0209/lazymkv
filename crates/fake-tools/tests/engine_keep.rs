@@ -126,8 +126,7 @@ fn one_notification_for_each_insertion_however_often_the_settings_change() {
     assert_eq!((&sent[0].job_id, sent[0].drive.as_deref()), (&None, Some("tok0")));
     assert_eq!(
         sent[0].message,
-        "The disc in drive tok0 waits. lazymkv has to know first what to keep. Answer its questions with lazymkvctl \
-         keep ask."
+        "The disc in drive tok0: before I rip it, I need to know what to keep. Answer with: lazymkvctl keep ask"
     );
 
     h.remove("tok0");
