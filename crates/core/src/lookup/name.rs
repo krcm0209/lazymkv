@@ -8,14 +8,16 @@
 //! whitespace); each token splits on hyphens into parts; each part splits into pieces, the maximal runs of ASCII
 //! digits and of other characters. `EXAMPLE SHOW S3D3` has the pieces `EXAMPLE`, `SHOW`, `S`, `3`, `D`, `3`, and `Pan's`
 //! is one piece. A season marker is a piece `season`, `series` or `s` (any case) followed by a digit piece; a disc
-//! number is a piece `disc` or `d` followed by a digit piece. A piece of a tag token or of a tag part belongs to no
-//! marker, so the `S` and the `D` of the format tag `S3D` (stereoscopic 3D) start none (spec 8.2, ruling OR6). Cleaning
-//! drops a part whose every piece belongs to a marker, and the region and format tags; the name with its tags kept
+//! number is a piece `disc` or `d` followed by a digit piece, or `disc` followed by a number in words or in Roman
+//! numerals, with or without brackets around the two (`marker_at`). A piece of a tag token or of a tag part belongs to
+//! no marker, so the `S` and the `D` of the format tag `S3D` (stereoscopic 3D) start none (spec 8.2, ruling OR6).
+//! Cleaning drops a part whose every piece belongs to a marker, and the region and format tags; the name with its tags kept
 //! (`tagged`, ruling H1) drops the same parts but keeps the tags. Both drop a trailing format phrase, such as
 //! `- Ultra HD Blu-ray™` (PU-14). When no search result has the cleaned name, it is compared once more without a part
 //! mark and a bracketed edition mark at its end, such as `(EXT.) PT. 1` (`without_marks`).
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use unicode_normalization::char::canonical_combining_class;
 use unicode_normalization::UnicodeNormalization;
@@ -74,42 +76,69 @@ enum MarkerKind {
     Disc,
 }
 
-/// A season marker or a disc number: its number, and the indices of its word piece and its digit piece.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A season marker or a disc number: its number, and the pieces that are the marker.
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Marker {
     kind: MarkerKind,
     number: u32,
-    word: usize,
-    digits: usize,
+    pieces: Range<usize>,
+    /// Whether it is in brackets, in words or in Roman numerals, which is read since 2026-12-29 (PU14-D6).
+    new_spelling: bool,
 }
 
 /// The words that start a season marker (spec 8.2 "`season`, `series` or `s` followed by a number").
 const SEASON_WORDS: [&str; 3] = ["season", "series", "s"];
 /// The words that start a disc number (spec 8.1 "`DISC 1`, `D1`").
 const DISC_WORDS: [&str; 2] = ["disc", "d"];
+/// The numbers after `disc` or a part word that are no digits, folded: one to ten in words, then in Roman numerals.
+const NUMBER_WORDS: [&str; 20] = [
+    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "i", "ii", "iii", "iv", "v", "vi",
+    "vii", "viii", "ix", "x",
+];
 
-/// Every marker of `pieces`, left to right; a digit piece belongs to one marker at most.
-fn markers(pieces: &[Piece]) -> Vec<Marker> {
-    let mut found = Vec::new();
-    let mut index = 0;
-    while index + 1 < pieces.len() {
-        let (word, next) = (&pieces[index], &pieces[index + 1]);
-        if !word.digits && next.digits && !word.tag && !next.tag {
-            let lower = word.text.to_ascii_lowercase();
-            let kind = if SEASON_WORDS.contains(&lower.as_str()) {
-                Some(MarkerKind::Season)
-            } else if DISC_WORDS.contains(&lower.as_str()) {
-                Some(MarkerKind::Disc)
-            } else {
-                None
-            };
-            if let (Some(kind), Ok(number)) = (kind, next.text.parse::<u32>()) {
-                found.push(Marker { kind, number, word: index, digits: index + 1 });
-                index += 2;
-                continue;
-            }
+/// The marker that starts at the piece `start`: a season word or a disc word and the digits after it. A disc number may
+/// stand in round or square brackets of its own (`(Disc 1)`, but not `(Disc 1 of 2)`), and after `disc` it may be a
+/// word of `NUMBER_WORDS` that is a whole hyphen part (`DISC ONE`, `Disc II`; not `D II`, not `Disc V2`), with no
+/// further part but a tag after it in its token (`Disc II-UHD`, not `Disc X-Example`; the owner, 2026-12-29).
+fn marker_at(pieces: &[Piece], start: usize) -> Option<Marker> {
+    let (word, number) = (&pieces[start], pieces.get(start + 1)?);
+    if word.digits || word.tag || number.tag {
+        return None;
+    }
+    let lower = word.text.to_ascii_lowercase();
+    let bare = lower.strip_prefix(['(', '[']).unwrap_or(&lower);
+    let in_brackets = bare.len() < lower.len();
+    let kind = if SEASON_WORDS.contains(&lower.as_str()) {
+        MarkerKind::Season
+    } else if DISC_WORDS.contains(&bare) {
+        MarkerKind::Disc
+    } else {
+        return None;
+    };
+    let after = pieces.get(start + 2).filter(|piece| piece.token == number.token);
+    if number.digits {
+        let closes = |piece: &Piece| piece.part == number.part && matches!(piece.text.as_str(), ")" | "]");
+        if in_brackets && !after.is_some_and(closes) {
+            return None;
         }
-        index += 1;
+        let end = start + if in_brackets { 3 } else { 2 };
+        return Some(Marker { kind, number: number.text.parse().ok()?, pieces: start..end, new_spelling: in_brackets });
+    }
+    if bare != "disc" || after.is_some_and(|piece| piece.part == number.part || !piece.tag) {
+        return None;
+    }
+    let text = if in_brackets { number.text.strip_suffix([')', ']'])? } else { number.text.as_str() };
+    let index = NUMBER_WORDS.iter().position(|word| text.eq_ignore_ascii_case(word))?;
+    Some(Marker { kind, number: index as u32 % 10 + 1, pieces: start..start + 2, new_spelling: true })
+}
+
+/// Every marker of `pieces`, left to right; a piece belongs to one marker at most.
+fn markers(pieces: &[Piece]) -> Vec<Marker> {
+    let mut found: Vec<Marker> = Vec::new();
+    for start in 0..pieces.len() {
+        if found.last().is_none_or(|marker| marker.pieces.end <= start) {
+            found.extend(marker_at(pieces, start));
+        }
     }
     found
 }
@@ -126,10 +155,27 @@ pub fn parse_season(raw: &str) -> Option<u32> {
     first_marker(raw, MarkerKind::Season)
 }
 
-/// A disc number from `disc N`, `disc_N`, `discN`, `dN`, `D1` (`CHERNOBYL_D1` gives 1, `S3D3` gives 3); the D of `3D`
-/// or `S3D` starts none (ruling OR6). Spec 8.1. Def: T4. Use: T4.
+/// A disc number from `disc N`, `disc_N`, `discN`, `dN`, `D1` (`CHERNOBYL_D1` gives 1, `S3D3` gives 3), each also in
+/// brackets of its own (`(Disc 1)`), and from `disc` with `one` to `ten` or `I` to `X` (`marker_at`); the D of `3D` or
+/// `S3D` starts none (ruling OR6). Spec 8.1. Def: T4. Use: T4.
 pub fn parse_disc_number(raw: &str) -> Option<u32> {
     first_marker(raw, MarkerKind::Disc)
+}
+
+/// The disc number that cleaning takes out of `raw`: the first one whose hyphen parts hold nothing but markers. In
+/// `D2: Example Film` the `D2:` stays in the name, so it is the title's and says nothing about the disc (PU14-D4).
+pub fn dropped_disc_number(raw: &str) -> Option<u32> {
+    let pieces = pieces(&tokens(raw));
+    let found = markers(&pieces);
+    let in_marker: BTreeSet<usize> = found.iter().flat_map(|marker| marker.pieces.clone()).collect();
+    let part_of = |index: usize| (pieces[index].token, pieces[index].part);
+    let kept: BTreeSet<(usize, usize)> =
+        (0..pieces.len()).filter(|index| !in_marker.contains(index)).map(part_of).collect();
+    found
+        .iter()
+        .filter(|marker| marker.kind == MarkerKind::Disc)
+        .find(|marker| marker.pieces.clone().all(|index| !kept.contains(&part_of(index))))
+        .map(|marker| marker.number)
 }
 
 /// Spec 8.2: the name contains `season`, `series` or `s` followed by a number (as `parse_season` finds it). A disc
@@ -185,6 +231,13 @@ fn is_separator(token: &str) -> bool {
     !token.is_empty() && token.chars().all(|character| matches!(character, '-' | '–' | '—' | ':' | '|'))
 }
 
+/// Drops the separators at the end of `tokens`.
+fn drop_separators(tokens: &mut Vec<String>) {
+    while tokens.last().is_some_and(|token| is_separator(token)) {
+        tokens.pop();
+    }
+}
+
 /// Whether `tokens` are one format phrase and nothing else (PU14-R1, R2): it starts with a word of `PHRASE_WORDS` or
 /// with `Ultra HD`, every further token is such a word, `Disc` right after a Blu-ray word, `3D` or `S3D`, a sign, or a
 /// token cleaning drops for its marker (`in_marker`), and the phrase holds a trademark sign. A word may stand in
@@ -215,29 +268,33 @@ fn is_format_phrase(tokens: &[String], in_marker: &[bool]) -> bool {
     tokens.iter().any(|token| token.contains(is_sign))
 }
 
-/// The tokens of `raw` that may be its title's, and whether a phrase was dropped: every token but a trailing format
-/// phrase, the separators before it and what follows it (PU-14, finding F15 of phase 4's acceptance). A disc number or
-/// a season marker after the phrase does not hide it, since cleaning drops those. All the tokens when the name has no
-/// such phrase.
-fn title_tokens(raw: &str) -> (Vec<String>, bool) {
-    let mut tokens = tokens(raw);
-    let pieces = pieces(&tokens);
-    let in_marker: BTreeSet<usize> =
-        markers(&pieces).iter().flat_map(|marker| [marker.word, marker.digits]).collect();
-    let marker_only: Vec<bool> = (0..tokens.len())
+/// Whether each of `tokens` holds pieces of markers and nothing else.
+fn marker_only(tokens: &[String]) -> Vec<bool> {
+    let pieces = pieces(tokens);
+    let in_marker: BTreeSet<usize> = markers(&pieces).into_iter().flat_map(|marker| marker.pieces).collect();
+    (0..tokens.len())
         .map(|token| {
             let mut own = pieces.iter().enumerate().filter(|(_, piece)| piece.token == token).peekable();
             own.peek().is_some() && own.all(|(index, _)| in_marker.contains(&index))
         })
-        .collect();
+        .collect()
+}
+
+/// The tokens of `raw` that may be its title's, and whether a bare year at their end may be the title's own: every
+/// token but a trailing format phrase, the separators before it and what follows it (PU-14, finding F15 of phase 4's
+/// acceptance). A disc number or a season marker after the phrase does not hide it, since cleaning drops those. All the
+/// tokens when the name has no such phrase. The year may be the title's after a phrase was dropped (PU14-R8), or when
+/// the name has a disc number in brackets, in words or in Roman numerals (PU14-D6).
+fn title_tokens(raw: &str) -> (Vec<String>, bool) {
+    let mut tokens = tokens(raw);
+    let marker_only = marker_only(&tokens);
+    let new_spelling = markers(&pieces(&tokens)).iter().any(|marker| marker.new_spelling);
     let phrase = (0..tokens.len()).find(|&start| is_format_phrase(&tokens[start..], &marker_only[start..]));
     if let Some(start) = phrase {
         tokens.truncate(start);
-        while tokens.last().is_some_and(|token| is_separator(token)) {
-            tokens.pop();
-        }
+        drop_separators(&mut tokens);
     }
-    (tokens, phrase.is_some())
+    (tokens, phrase.is_some() || new_spelling)
 }
 
 /// What cleaning keeps of `tokens`, token by token: the token's index, its text without its region and format tags (the
@@ -245,12 +302,12 @@ fn title_tokens(raw: &str) -> (Vec<String>, bool) {
 /// belongs to a marker is dropped from both, and a token whose text with its tags is then empty is not kept (`D1-` in
 /// `SHOW D1- X`, ruling J6). The trailing year is dropped from both too: the last token with a cleaned text, when that
 /// text is a year and an earlier token has one as well, so a year before a trailing tag (`ALIEN_1979_UHD`) goes as
-/// cleaning removes it. After a dropped format phrase (`phrase`) a year with no brackets stays in the text with the
-/// tags, since it may be the title's own (`Blade Runner 2049 - Ultra HD™`, PU14-R8). Spec 8.1 "Cleaning".
-fn kept_tokens(tokens: &[String], phrase: bool) -> Vec<(usize, String, String)> {
+/// cleaning removes it. When `keep_year` (`title_tokens`) a year with no brackets stays in the text with the tags,
+/// since it may be the title's own (`Blade Runner 2049 - Ultra HD™`, PU14-R8; `Example 2000 (Disc 1)`, PU14-D6). Spec
+/// 8.1 "Cleaning".
+fn kept_tokens(tokens: &[String], keep_year: bool) -> Vec<(usize, String, String)> {
     let pieces = pieces(tokens);
-    let in_marker: BTreeSet<usize> =
-        markers(&pieces).iter().flat_map(|marker| [marker.word, marker.digits]).collect();
+    let in_marker: BTreeSet<usize> = markers(&pieces).into_iter().flat_map(|marker| marker.pieces).collect();
     let mut kept: Vec<(usize, String, String)> = Vec::new();
     for (token, word) in tokens.iter().enumerate() {
         if is_tag(word) {
@@ -284,7 +341,7 @@ fn kept_tokens(tokens: &[String], phrase: bool) -> Vec<(usize, String, String)> 
     if let [_, .., last] = cleaned.as_slice() {
         if is_year(&kept[*last].1) {
             let bare = kept[*last].1.chars().all(|character| character.is_ascii_digit());
-            if phrase && bare {
+            if keep_year && bare {
                 kept[*last].1.clear();
             } else {
                 kept.remove(*last);
@@ -294,8 +351,9 @@ fn kept_tokens(tokens: &[String], phrase: bool) -> Vec<(usize, String, String)> 
     kept
 }
 
-/// Spec 8.1 "Cleaning": underscores to spaces; disc numbers (`DISC 1`, `D1`, `DISC_1`), season markers (`SEASON 3`,
-/// `S3`, `S3D3`, `SERIES 2`), region and format tags (whole tokens, case-insensitive: UHD, 4K, BD, BD50, BLURAY,
+/// Spec 8.1 "Cleaning": underscores to spaces; disc numbers (`DISC 1`, `D1`, `DISC_1`, and since 2026-12-29 `(Disc 1)`,
+/// `DISC ONE` and `Disc II`, `marker_at`), season markers (`SEASON 3`, `S3`, `S3D3`,
+/// `SERIES 2`), region and format tags (whole tokens, case-insensitive: UHD, 4K, BD, BD50, BLURAY,
 /// BLU-RAY, BDROM, DVD, DVD9, NTSC, PAL, US, UK, EU, WW, DOM, INT, R1 to R6, RETAIL, and S3D and 3D, the stereoscopic
 /// 3D tags of ruling OR6) and a trailing year (1900 to 2099 as the last token) removed; repeated spaces collapsed;
 /// trimmed. A bare number that is not a tag stays (`EXPENDABLES_3` gives `EXPENDABLES 3`). A marker or a tag that is a
@@ -311,9 +369,9 @@ fn kept_tokens(tokens: &[String], phrase: bool) -> Vec<(usize, String, String)> 
 /// `THE FILES`). A title whose tags are part of it (`PIRANHA_3D`, Piranha 3D) loses them here; `tagged` keeps them for
 /// plausibility (ruling H1). Def: T4. Use: T4.
 pub fn clean(raw: &str) -> String {
-    let (tokens, phrase) = title_tokens(raw);
+    let (tokens, keep_year) = title_tokens(raw);
     // Each kept token's cleaned text with the index of its token (G8a reads the order).
-    let kept: Vec<(usize, String)> = kept_tokens(&tokens, phrase)
+    let kept: Vec<(usize, String)> = kept_tokens(&tokens, keep_year)
         .into_iter()
         .filter(|(_, cleaned, _)| !cleaned.is_empty())
         .map(|(token, cleaned, _)| (token, cleaned))
@@ -335,13 +393,14 @@ pub fn clean(raw: &str) -> String {
 /// before the cleaned name. Underscores read as spaces, and the disc numbers, season markers and trailing year that
 /// `clean` removes go as it removes them, and so does a trailing format phrase (PU-14: `The Story of Us - Ultra HD™`
 /// gives `The Story of Us`), before which a bare year stays (`Blade Runner 2049 - Ultra HD™` gives
-/// `Blade Runner 2049`); every other region and format tag stays as written (with its brackets), and the whole-label
-/// rule of G8 is not applied. `PIRANHA_3D` gives `PIRANHA 3D`, `The Last of Us` gives itself,
+/// `Blade Runner 2049`), as it does beside a disc number in brackets, in words or in Roman numerals (PU14-D6); every
+/// other region and format tag stays as written (with its brackets), and the whole-label rule of G8 is not applied.
+/// `PIRANHA_3D` gives `PIRANHA 3D`, `The Last of Us` gives itself,
 /// `ALIEN_1979_UHD` gives `ALIEN UHD`, `US_UHD` gives `US UHD`; a name without tags gives its cleaned form, also when a
 /// marker leaves an empty hyphen part (`SHOW D1- X` gives `SHOW X`, ruling J6). Def: H1. Use: H1 (`disc_name`).
 pub fn tagged(raw: &str) -> String {
-    let (tokens, phrase) = title_tokens(raw);
-    kept_tokens(&tokens, phrase).into_iter().map(|(_, _, with_tags)| with_tags).collect::<Vec<String>>().join(" ")
+    let (tokens, keep_year) = title_tokens(raw);
+    kept_tokens(&tokens, keep_year).into_iter().map(|(_, _, with_tags)| with_tags).collect::<Vec<String>>().join(" ")
 }
 
 /// Spec 8.1's generic or placeholder names ("for example `DVD_VIDEO`, `DISC_1`, `LOGICAL_VOLUME_ID`, `VOLUME_SET_ID`")
@@ -351,11 +410,16 @@ pub const GENERIC_NAMES: [&str; 8] =
 
 /// Spec 8.1: `DVD_VIDEO`, `DISC_1`, `LOGICAL_VOLUME_ID`, `VOLUME_SET_ID`, `BLURAY`, `BDROM`, `UNTITLED`, `UNDEFINED`, a
 /// cleaned name that is empty, or one with no letter. The raw name is compared upper-case, its underscores and spaces
-/// read alike (`dvd video` is `DVD_VIDEO`) and a trailing format phrase left out (`UNTITLED - Blu-ray™`, PU-14); a
-/// generic name is never searched (identity step 6). Def: T4. Use: T4.
+/// read alike (`dvd video` is `DVD_VIDEO`) and a trailing format phrase left out (`UNTITLED - Blu-ray™`, PU-14), and
+/// so are the disc number and the season marker (`Untitled (Disc 1)`, PU14-D7); a generic name is never searched
+/// (identity step 6). Def: T4. Use: T4.
 pub fn is_generic(raw: &str, cleaned: &str) -> bool {
-    let key = title_tokens(raw).0.join("_").to_ascii_uppercase();
-    GENERIC_NAMES.contains(&key.as_str()) || !cleaned.chars().any(char::is_alphabetic)
+    let tokens = title_tokens(raw).0;
+    let mut unmarked: Vec<String> =
+        tokens.iter().zip(marker_only(&tokens)).filter(|(_, marker)| !marker).map(|(token, _)| token.clone()).collect();
+    drop_separators(&mut unmarked);
+    let placeholder = |tokens: &[String]| GENERIC_NAMES.contains(&tokens.join("_").to_ascii_uppercase().as_str());
+    placeholder(&tokens) || placeholder(&unmarked) || !cleaned.chars().any(char::is_alphabetic)
 }
 
 /// Case-folded (Unicode lowercase), every character that is not alphanumeric or a space removed, spaces collapsed and
@@ -385,11 +449,6 @@ pub fn plausible(result: &TmdbSearchResult, cleaned: &str) -> bool {
 
 /// The words that start a part mark, folded (finding H1 of phase 4b).
 const PART_WORDS: [&str; 2] = ["pt", "part"];
-/// The numbers a part mark carries beside one or two digits, folded.
-const PART_NUMBERS: [&str; 20] = [
-    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "i", "ii", "iii", "iv", "v", "vi",
-    "vii", "viii", "ix", "x",
-];
 /// The words that are an edition mark alone, folded: `(EXT.)`, `(Remastered)`.
 const EDITION_WORDS: [&str; 7] =
     ["ext", "extended", "unrated", "uncut", "theatrical", "remastered", "restored"];
@@ -428,7 +487,7 @@ fn part_mark(tokens: &[String]) -> usize {
         return 1;
     }
     let before = tokens.len().checked_sub(2).map(|index| word(&tokens[index])).unwrap_or_default();
-    let numbered = is_part_digits(&last) || PART_NUMBERS.contains(&last.as_str());
+    let numbered = is_part_digits(&last) || NUMBER_WORDS.contains(&last.as_str());
     if numbered && PART_WORDS.contains(&before.as_str()) {
         2
     } else {
@@ -465,9 +524,7 @@ fn drop_mark(tokens: &mut Vec<String>, mark: fn(&[String]) -> usize) -> bool {
         return false;
     }
     tokens.truncate(tokens.len() - count);
-    while tokens.last().is_some_and(|token| is_separator(token)) {
-        tokens.pop();
-    }
+    drop_separators(tokens);
     true
 }
 
@@ -484,6 +541,8 @@ pub fn without_marks(name: &DiscName) -> Option<WithoutMarks> {
     let mut left: Vec<String> = Vec::new();
     for whole in [&name.tagged, &name.cleaned] {
         let mut tokens = tokens(whole);
+        // `(Extended) - Disc 1`: cleaning took the disc number and left the hyphen after the mark.
+        drop_separators(&mut tokens);
         let without_part = drop_mark(&mut tokens, part_mark);
         if drop_mark(&mut tokens, edition_mark) || without_part {
             part |= without_part;
@@ -739,6 +798,157 @@ mod tests {
         assert_eq!(parse_disc_number("SHOW_d02"), Some(2));
         for raw in ["EXPENDABLES_3", "JOHN_WICK_UHD", "BLACKADDER SERIES 2", "DVD9", "R2", ""] {
             assert_eq!(parse_disc_number(raw), None, "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_disc_number_in_brackets_is_read_and_removed_with_them() {
+        for (raw, number) in [
+            ("Example Film (Disc 1)", 1),
+            ("Example Film [Disc 2]", 2),
+            ("EXAMPLE_FILM_(DISC_3)", 3),
+            ("Example Film (disc4)", 4),
+            ("Example Film (Disc-5)", 5),
+            ("Example Film (D6)", 6),
+            ("(Disc 12) Example Film", 12),
+            ("Example Film (Disc 1) UHD", 1),
+        ] {
+            assert_eq!(parse_disc_number(raw), Some(number), "{raw}");
+            assert_eq!(fold_name(&clean(raw)), "example film", "{raw}");
+        }
+        assert_eq!(tagged("Example 3D (Disc 1)"), "Example 3D");
+        let name = disc_name(Some("Example Show: Season 2 (Disc 3)"), None).unwrap();
+        assert_eq!((name.cleaned.as_str(), name.season, name.disc), ("Example Show:", Some(2), Some(3)));
+    }
+
+    #[test]
+    fn a_disc_number_in_words_or_roman_numerals_is_read_and_removed() {
+        let words = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"];
+        let romans = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
+        for written in [words, romans] {
+            for (number, text) in (1..).zip(written) {
+                for raw in [
+                    format!("Example Film Disc {text}"),
+                    format!("EXAMPLE_FILM_DISC_{}", text.to_uppercase()),
+                    format!("example film - disc {}", text.to_lowercase()),
+                    format!("Example Film Disc-{text}"),
+                    format!("Example Film (Disc {text})"),
+                    format!("Disc {text} Example Film"),
+                    format!("Example Film Disc {text} - Blu-ray™"),
+                ] {
+                    assert_eq!(parse_disc_number(&raw), Some(number), "{raw}");
+                    assert_eq!(fold_name(&clean(&raw)), "example film", "{raw}");
+                    assert_eq!(fold_name(&tagged(&raw)), "example film", "{raw}");
+                }
+            }
+        }
+        let name = disc_name(Some("Example Show Season 12 - Disc Two"), None).unwrap();
+        assert_eq!((name.cleaned.as_str(), name.season, name.disc), ("Example Show -", Some(12), Some(2)));
+    }
+
+    #[test]
+    fn what_only_looks_like_a_disc_number_stays_in_the_name() {
+        for raw in [
+            "Example Film Disc",
+            "Example Film Disc A",
+            "Example Film Disc Eleven",
+            "Example Film Disc Onehundred",
+            "Example Film Disc V2",
+            "Example Film Bonus Disc",
+            "Example Film Discs One",
+            "Example Discovery One",
+            "Example Film D One",
+            "Example Film D II",
+            "Example Film One",
+            "Example Film II",
+            "Example Film (Disc 1",
+            "Example Film (Disc One",
+            "Example Film Disc One)",
+            "Example Film (Disc 1 of 2)",
+            "Example Film (Disc One of Two)",
+            "Example Film (Discs 1)",
+            "Example Film (1)",
+        ] {
+            assert_eq!(parse_disc_number(raw), None, "{raw}");
+            assert_eq!(clean(raw), raw, "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_season_in_words_or_in_brackets_is_read_as_before() {
+        for raw in ["Example Show Season One", "Example Show (Season 2)", "Example Show (S2)", "Example Show Series II"] {
+            assert_eq!((parse_season(raw), parse_disc_number(raw)), (None, None), "{raw}");
+            assert!(!has_season_marker(raw), "{raw}");
+            assert_eq!(clean(raw), raw, "{raw}");
+        }
+        // Brackets around more than the disc number leave it as it was read before.
+        for raw in ["Example Show (Season 1 Disc 2)", "[Example Show S1 D2]"] {
+            assert_eq!(parse_disc_number(raw), Some(2), "{raw}");
+        }
+        assert_eq!(clean("[Example Show S1 D2]"), "[Example Show D2]");
+    }
+
+    #[test]
+    fn a_name_that_is_only_a_disc_number_in_words_or_brackets_is_generic() {
+        for raw in ["DISC ONE", "DISC_II", "(Disc 1)", "[Disc Two]", "Blu-ray™ (Disc 1)", "UHD (Disc 2)"] {
+            assert_eq!(clean(raw), "", "{raw}");
+            assert!(is_generic(raw, &clean(raw)), "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_disc_number_in_brackets_does_not_hide_a_format_phrase() {
+        for raw in [
+            "Example Film - Ultra HD Blu-ray™ (Disc 1)",
+            "Example Film - Blu-ray™ - Disc One",
+            "Example Film (Disc 1) - Ultra HD™",
+        ] {
+            assert_eq!((clean(raw).as_str(), tagged(raw).as_str()), ("Example Film", "Example Film"), "{raw}");
+            assert_eq!(parse_disc_number(raw), Some(1), "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_disc_number_after_the_marks_of_the_name_uncovers_them() {
+        assert_eq!(short("Example Film (Extended) (Disc 1)"), Some(("Example Film".to_string(), false)));
+        // The hyphen that a dropped disc number leaves behind does not hide them.
+        for raw in ["Example Film (Restored Version) – Disc 1", "Example Film (Extended) - DISC ONE"] {
+            assert_eq!(short(raw), Some(("Example Film".to_string(), false)), "{raw}");
+        }
+        assert_eq!(short("EXAMPLE FILM PT. 2 - DISC TWO"), Some(("EXAMPLE FILM".to_string(), true)));
+        assert_eq!(short("Example Film - Disc One"), None);
+    }
+
+    #[test]
+    fn a_number_word_that_a_hyphen_joins_to_more_is_no_disc_number() {
+        for raw in ["Example Disc I-II", "Example Film Disc One-Two", "Disc X-Example", "Example Film (Disc One)-Two"] {
+            assert_eq!(parse_disc_number(raw), None, "{raw}");
+            assert_eq!(clean(raw), raw, "{raw}");
+        }
+        // A tag after the hyphen is no part of the title.
+        assert_eq!((clean("Example Film Disc II-UHD").as_str(), parse_disc_number("Disc II-UHD")), ("Example Film", Some(2)));
+    }
+
+    #[test]
+    fn a_year_before_a_disc_number_in_the_new_spellings_may_be_the_titles_own() {
+        // Without it, `Example 2000` would be taken for the film `Example`.
+        for raw in ["Example 2000 (Disc 1)", "EXAMPLE_2000_DISC_ONE", "Example 2000 Disc II"] {
+            let year_kept = fold_name(&tagged(raw));
+            assert_eq!((fold_name(&clean(raw)).as_str(), year_kept.as_str()), ("example", "example 2000"), "{raw}");
+        }
+        // A year in brackets is not, and `Disc 1` is read as before.
+        for raw in ["Example (2000) (Disc 1)", "Example 2000 Disc 1", "EXAMPLE_2000_D1"] {
+            assert_eq!(fold_name(&tagged(raw)), "example", "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_placeholder_with_a_disc_number_is_still_a_placeholder() {
+        for raw in ["Untitled (Disc 1)", "UNTITLED_DISC_ONE", "UNTITLED - Disc II", "DVD_VIDEO_DISC_ONE", "UNTITLED_DISC_1"] {
+            assert!(is_generic(raw, &clean(raw)), "{raw}");
+        }
+        for raw in ["Untitled (2019)", "Untitled Example (Disc 1)", "The Untitled (Disc 1)"] {
+            assert!(!is_generic(raw, &clean(raw)), "{raw}");
         }
     }
 
