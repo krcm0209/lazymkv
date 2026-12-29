@@ -116,9 +116,10 @@ The look:
   3. The remembered entry of this work (`folders.json`) under the same root, a folder or `new`.
   4. The namer's own folder exists: it is used.
   5. One listing of the root (`read_dir`; each entry's name and `file_type()`), then LF-R4.
-  - A named folder of steps 1 to 3 gets one metadata read. When it is no longer a folder, step 5 follows, and unless
-    that finds exactly one folder with the same ID, the question is asked, with an empty list too. A film with an
-    edition in the `plex` style is looked up by its folder without the edition tag.
+  - A named folder of steps 1 to 3 gets one metadata read. When it is no longer a folder, step 5 follows. A listing that
+    has it after all settles it. Else, unless the listing finds exactly one folder with the same ID, the question is
+    asked, with an empty list too. A film with an edition in the `plex` style is looked up by its folder without the
+    edition tag.
 - **LF-R2. What is never read:** a file's name is dropped as it is listed, no metadata is asked for any listed entry, no
   folder is opened but the picked show's (LF-R10), and a link is not followed or offered. Left out are a name that is
   not valid Unicode and one that `folders::usable` refuses, in the look and in an answer alike: empty, over
@@ -197,10 +198,11 @@ Filing into an existing folder:
   filed into is never renamed or moved.
 - **LF-R15. The replay.** The engine writes `<job>/folder.json` when a folder is used, a list was found, a picked folder
   is gone or the answer is `new`, and removes an older one otherwise. `found` is carried over from the earlier file of
-  the same identity when no listing was made. The relay hands it to `decide` as `--folder`, as it hands the menu map, so
-  a replay builds the same path and raises the same reason. The library facts stay unread by a replay (T32-E12). One
-  difference is accepted: a job that File held because its folder was gone keeps the `decide.json` it had until its next
-  Decide, so a replay in between shows the folder's question where that file does not.
+  the same identity when no listing was made, without a folder that File found gone; a folder that is used is always in
+  it. The relay hands it to `decide` as `--folder`, as it hands the menu map, so a replay builds the same path and
+  raises the same reason. The library facts stay unread by a replay (T32-E12). One difference is accepted: a job that
+  File held because its folder was gone keeps the `decide.json` it had until its next Decide, so a replay in between
+  shows the folder's question where that file does not.
 
 The score:
 
