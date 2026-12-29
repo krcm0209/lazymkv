@@ -1086,6 +1086,7 @@ fn decision_section(inputs: &DecideInputs, plan: &PlanDoc, doc: &DecideDoc) -> R
         },
         subtitles: SubtitleFacts {
             events,
+            counts: BTreeMap::new(),
             removed,
             discdb,
             text: (!text.is_empty()).then_some(&text),
