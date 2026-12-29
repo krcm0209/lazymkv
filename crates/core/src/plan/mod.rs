@@ -3472,6 +3472,7 @@ mod tests {
             overrides: None,
             remembered_differs: false,
             missing: Vec::new(),
+            folder: None,
             settings: &settings,
         })
         .unwrap();
@@ -3544,6 +3545,7 @@ mod tests {
             overrides: None,
             remembered_differs: false,
             missing: Vec::new(),
+            folder: None,
             settings: &settings,
         })
         .unwrap();
@@ -5696,6 +5698,7 @@ mod tests {
                 overrides: Some(answers),
                 remembered_differs: false,
                 missing: Vec::new(),
+                folder: None,
                 settings: &settings,
             })
             .unwrap();
@@ -5770,6 +5773,7 @@ mod tests {
             overrides: answers,
             remembered_differs: false,
             missing: Vec::new(),
+            folder: None,
             settings,
         })
         .unwrap();

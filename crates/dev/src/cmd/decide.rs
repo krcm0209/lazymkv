@@ -1,6 +1,6 @@
 //! `lazymkv-dev decide (<slug> <label> | --rec DIR) [--text DIR] [--selection all|eng] [--settings FILE]
 //! [--tmdb-search FILE] [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE] [--menu MAP]
-//! [--evidence DIR]`
+//! [--evidence DIR] [--sessions FILE] [--planned FILE] [--folder FILE]`
 //! (port spec 3.4; `--settings FILE`, spec 14's settings for the plan and decision sections and the subtitles section's
 //! event threshold, is phase 1's; the three replay flags are phase 2's; `--menu MAP` is menu maps increment 3's;
 //! `--overrides FILE` is phase 3's): the first
@@ -56,6 +56,10 @@
 //! title role, the plan section is the plan made again from the job's plan (`cmd::plan::PlanOptions.again`), and a
 //! title that is not wanted is skipped with decide's sentence. Phase 4 pull request 4 (T44-R15) adds `--planned FILE`,
 //! a job folder's state.json, read as plan's is (`cmd::plan::PlanOptions.planned`).
+//!
+//! The library folders plan (LF-R15) adds `--folder FILE`, a job folder's folder.json: the library folder that the
+//! engine's look found for the film or show, so that a replay, which never reads the library, builds the same path and
+//! raises the same reason (`DecideInputs.folder`). A file that `read_work_folder` refuses exits 2.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -69,6 +73,7 @@ use lazymkv_core::audio::report::{folder_json, FolderJson};
 use lazymkv_core::audio::rule::{results_of, AnalyseFn, Only, Plain, Rule as AudioRule, Verdict};
 use lazymkv_core::decision::{decide as file_decision, same_path_reviews, wanted_of, DecisionInputs, FileDecision};
 use lazymkv_core::disc::{self, Disc, StreamKind, Title};
+use lazymkv_core::folders::{usable, WorkFolder, WORK_FOLDER_FORMAT};
 use lazymkv_core::keep::{counted_events, Answers, FileTracks, PassesFile, TitleFacts};
 use lazymkv_core::lang::Wanted;
 use lazymkv_core::lookup::discdb::{match_titles, DiscDbRecord, DiscDbTitle};
@@ -108,14 +113,15 @@ const NAME: &str = "decide";
 /// The usage line, under the command's name: spec 3.4's synopsis with the --evidence flag every slug command takes.
 const USAGE: &str = "decide (<slug> <label> | --rec DIR) [--text DIR] [--selection all|eng] [--settings FILE] \
                      [--tmdb-search FILE] [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE] \
-                     [--menu MAP] [--evidence DIR] [--sessions FILE] [--planned FILE]";
+                     [--menu MAP] [--evidence DIR] [--sessions FILE] [--planned FILE] [--folder FILE]";
 /// decide's long flags, as `run` declares them; lazymkvctl reads a relayed decide's words with them (V10's ruling).
 /// `--overrides` is phase 3's (phase 3 design, part 6.4), `--again` pull request 4's (T34-R6) and `--sessions` phase
-/// 4's (T42-R20), `--planned` phase 4 pull request 4's (T44-R15). Def: PR #14 review round 1 (V10), P3-T7. Use: T19,
-/// PR #14 review round 1 (V10), menu maps increment 3 (`--menu`), P3-T8, P3-T12, P3-T16.
-pub const FLAGS: [&str; 13] = [
+/// 4's (T42-R20), `--planned` phase 4 pull request 4's (T44-R15), `--folder` the library folders plan's (LF-R15). Def:
+/// PR #14 review round 1 (V10), P3-T7. Use: T19, PR #14 review round 1 (V10), menu maps increment 3 (`--menu`), P3-T8,
+/// P3-T12, P3-T16.
+pub const FLAGS: [&str; 14] = [
     "--rec", "--text", "--selection", "--settings", "--tmdb-search", "--tmdb-record", "--remembered", "--overrides",
-    "--again", "--evidence", "--menu", "--sessions", "--planned",
+    "--again", "--evidence", "--menu", "--sessions", "--planned", "--folder",
 ];
 /// What -h prints after the usage line.
 const HELP: &str = "
@@ -156,12 +162,14 @@ arguments:
                         match: planned with a lookup pending, no match is read and the plan says so; planned with a
                         match that fit, the match is read whatever is pending now; neither, no match is read (as
                         plan's; phase 4 design, part 10)
+  --folder FILE         a job's folder.json: the folder of the library that the film or show goes into, or the
+                        question about it (default: a folder with lazymkv's own name)
   --evidence DIR        the evidence clone (default: LAZYMKV_EVIDENCE, else corpus/owner)
 
 exit status: 0; 1 when a reconcile verdict is no; 2 for an argument error, an unreadable scan.txt or
-mkvmerge.json, a label that is not a rip label, a review file that cannot be read or is refused, a menu map that
-cannot be read or does not pass the format's rules, a menu-off.tsv beside it that cannot be read or parsed, or a
-library root in the settings file that is not absolute (a map never changes the exit code otherwise: with a
+mkvmerge.json, a label that is not a rip label, a review file or a folder file that cannot be read or is refused, a
+menu map that cannot be read or does not pass the format's rules, a menu-off.tsv beside it that cannot be read or
+parsed, or a library root in the settings file that is not absolute (a map never changes the exit code otherwise: with a
 meta.json that cannot be read the menu key says so and decide exits as without a map); 3 when the evidence clone is
 not there; 3 when a TMDb copy of the folder is more than six months old and cannot be fetched again (TMDB_TOKEN
 unset, or the fetch failed; design part 8.4, K15); an engine job folder is read as it is. A sessions file that is
@@ -420,6 +428,9 @@ pub struct DecideInputs {
     /// `passes::title_passes` for `plan`: which it needs now (KP4-R7). None in the rules from before the choices, and
     /// for a title that is not decided. `passes::read_sections` fills it, then `audio` and `subtitles` by it.
     pub now: Option<PassesFile>,
+    /// The library folder of the film or show (LF-R15): `run` fills it from `--folder` and the engine from its look at
+    /// the library; the readers give None.
+    pub folder: Option<WorkFolder>,
 }
 
 /// `<title key>/decide.json` as the engine writes it (design part 7.1): decide's document, then the audio content
@@ -526,6 +537,7 @@ pub fn read_without_sections(
         menu: None,
         measured: read_passes(tree, &label_dir),
         now: None,
+        folder: None,
     })
 }
 
@@ -730,6 +742,20 @@ pub fn menu_input(rec: &Recording, map: MenuMap, off: OffDecisions, inputs: &Dec
     MenuInput { disc_id: disc_id_of(rec).map_err(|refused| refused.line), map, off, playlists }
 }
 
+/// `--folder FILE` (LF-R15): a job folder's folder.json, which the engine reads and hands on through the same function.
+/// Refused as `<file>: <sentence>` when it cannot be read, is of another format or is no `WorkFolder`, and when it
+/// names a folder that is never filed into (`folders::usable`), so no name in it leads out of the library.
+pub fn read_work_folder(ctx: &Ctx, path: &Path) -> Result<WorkFolder, Refused> {
+    let (shown, text) = option_text(ctx, path)?;
+    let refused = |why: String| Refused { code: 2, line: format!("{shown}: {why}") };
+    let folder: WorkFolder = serde_json::from_str(&text).map_err(|error| refused(error.to_string()))?;
+    if folder.format != WORK_FOLDER_FORMAT {
+        return Err(refused(format!("the format is \"{}\", not \"{WORK_FOLDER_FORMAT}\"", folder.format)));
+    }
+    folder.using.iter().chain(folder.seasons.values()).try_for_each(|name| usable(name)).map_err(refused)?;
+    Ok(folder)
+}
+
 /// mkvmerge.json: Err is the read or decode text, or "<shown>: <serde_json's message>" when it is not the JSON
 /// compare_tracks reads (as Task 3's command words it).
 fn read_ident(tree: &dyn Tree, path: &PathKey) -> Result<MkvmergeIdent, String> {
@@ -923,6 +949,10 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
         Ok(value) => value,
         Err(message) => return usage_error(err, NAME, USAGE, &message),
     };
+    let folder = match parsed.flag("--folder") {
+        Ok(value) => value,
+        Err(message) => return usage_error(err, NAME, USAGE, &message),
+    };
     let words = match parsed.positionals() {
         Ok(words) => words,
         Err(message) => return usage_error(err, NAME, USAGE, &message),
@@ -978,6 +1008,13 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
             }
         },
     };
+    let folder = match folder.map(|path| read_work_folder(ctx, Path::new(&path))).transpose() {
+        Ok(folder) => folder,
+        Err(refused) => {
+            let _ = writeln!(err, "lazymkv-dev {}: error: {}", NAME, refused.line);
+            return refused.code;
+        }
+    };
     let text = ocr_text_dir(ctx, text.as_deref());
     let options = PlanOptions {
         settings: settings.map(PathBuf::from),
@@ -997,6 +1034,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
         }
     };
     inputs.menu = menu_given.map(|(map, off)| menu_input(&rec, map, off, &inputs));
+    inputs.folder = folder;
     let doc = decide_doc(&inputs);
     let value = match serde_json::to_value(&doc) {
         Ok(value) => value,
@@ -1086,6 +1124,7 @@ fn decision_section(inputs: &DecideInputs, plan: &PlanDoc, doc: &DecideDoc) -> R
         overrides: inputs.overrides.as_ref(),
         remembered_differs: found.remembered_differs,
         missing: missing(inputs, &found),
+        folder: inputs.folder.as_ref(),
         settings: &plan.settings,
     };
     // The job-level step after every title is decided (spec 7, 8.9): decide holds one title, so it never raises here.
@@ -2266,7 +2305,7 @@ SINFO:0,4,6,0,"PGS"
         let usage = "usage: lazymkv-dev decide (<slug> <label> | --rec DIR) [--text DIR] [--selection all|eng] \
                      [--settings FILE] [--tmdb-search FILE] [--tmdb-record FILE] [--remembered FILE] \
                      [--overrides FILE] [--again FILE] [--menu MAP] [--evidence DIR] [--sessions FILE] \
-                     [--planned FILE]\n";
+                     [--planned FILE] [--folder FILE]\n";
         let cases: [(&[&str], &str); 9] = [
             (&[], "the following arguments are required: slug, label"),
             (&["recs/disc-a"], "the following arguments are required: label"),
@@ -3996,6 +4035,55 @@ SINFO:0,4,6,0,"PGS"
         }
     }
 
+    /// LF-R15: `--folder` gives the path and the reason that the engine's look at the library gave, and a file that is
+    /// no folder.json exits 2, naming it.
+    #[test]
+    fn a_folder_file_gives_the_folder_and_the_question() {
+        let tmp = Scratch::new("decision-folder");
+        let root = tmp.0.clone();
+        disc_b(&root);
+        write(&root.join("recs/disc-b/thediscdb-hash.json"), discdb_answer());
+        write(&root.join("recs/disc-b/tmdb.json"), tmdb_answer(4242));
+        write(&root.join("settings.json"), json!({"movies_root": "/srv/media/Movies"}).to_string());
+        let words = ["recs/disc-b", "all-tracks", "--settings", "settings.json"];
+        let with = |folder: Value| {
+            write(&root.join("folder.json"), folder.to_string());
+            run_in(&root, &[&words[..], &["--folder", "folder.json"]].concat())
+        };
+        let decided = |(code, out, err): (i32, String, String)| {
+            assert_eq!((code, err.as_str()), (0, ""));
+            let doc: Value = serde_json::from_str(&out).unwrap();
+            let decision = &doc["decision"]["decision"];
+            (decision["path"]["components"][0].clone(), decision["reviews"].clone())
+        };
+        let namers = json!("Made Up Film (2001) {tmdb-4242}");
+        assert_eq!(decided(run_in(&root, &words)), (namers.clone(), json!([])));
+        let file = |using: Value, open: bool| {
+            json!({"format": "lazymkv folder v1", "identity": {"kind": "movie", "id": 4242}, "using": using,
+                   "found": [{"name": "Made Up Film (2001)"}], "open": open})
+        };
+        let by_hand = json!("Made Up Film (2001)");
+        assert_eq!(decided(with(file(by_hand.clone(), false))), (by_hand.clone(), json!([])));
+        assert_eq!(decided(with(file(Value::Null, true))), (namers.clone(), json!(["folder_found"])));
+        let mut another = file(by_hand, false);
+        another["identity"]["id"] = json!(9999);
+        assert_eq!(decided(with(another)), (namers, json!([])), "another film's file says nothing");
+
+        let refused = |folder: Value| {
+            let (code, out, err) = with(folder);
+            assert_eq!((code, out.as_str()), (2, ""));
+            err.strip_prefix("lazymkv-dev decide: error: folder.json: ").unwrap_or_else(|| panic!("{err}")).to_string()
+        };
+        let mut newer = file(Value::Null, true);
+        newer["format"] = json!("lazymkv folder v2");
+        assert_eq!(refused(newer), "the format is \"lazymkv folder v2\", not \"lazymkv folder v1\"\n");
+        assert_eq!(refused(file(json!("../out"), false)), "folder: \"../out\" is not the name of a folder\n");
+        let mut season = file(json!("Made Up Film (2001)"), false);
+        season["seasons"] = json!({"1": ".."});
+        assert_eq!(refused(season), "folder: \"..\" is not the name of a folder\n");
+        assert!(refused(json!({"format": "lazymkv folder v1"})).starts_with("missing field"));
+    }
+
     #[test]
     fn a_printed_document_reads_back_whole() {
         let tmp = Scratch::new("decision-read-back");
@@ -4026,7 +4114,7 @@ SINFO:0,4,6,0,"PGS"
             Some(
                 "(<slug> <label> | --rec DIR) [--text DIR] [--selection all|eng] [--settings FILE] [--tmdb-search FILE] \
                  [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE] [--menu MAP] \
-                 [--sessions FILE] [--planned FILE]"
+                 [--sessions FILE] [--planned FILE] [--folder FILE]"
             )
         );
     }

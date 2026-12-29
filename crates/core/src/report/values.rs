@@ -1282,6 +1282,7 @@ pub(super) mod tests {
             "audio": [{ "title": 0, "stream": 1, "action": "keep", "order": 0, "default": true }],
             "subtitles": [{ "title": 0, "stream": 7, "action": "keep", "role": "forced" }],
             "collision": [{ "path": "\\\\zqnas\\Zq\\Zqtmdb Title (1913)\\x.mkv", "action": "keep_both" }],
+            "folder": { "use": "Zq Folder (2001)" },
         })
     }
 
@@ -1691,8 +1692,9 @@ pub(super) mod tests {
     /// disc's own name for something.
     #[test]
     fn nothing_private_is_left_in_any_file() {
-        const PRIVATE: [&str; 10] = [
+        const PRIVATE: [&str; 11] = [
             "Zqpers", "zqnas", "Zqtmdb", "Zqchoice", "Zqline", "zqhash", "own cut", "ZQDRIVE", "ZQ_TOKEN", "Zqprogram",
+            "Zq Folder",
         ];
         for (file, value) in files() {
             let text = cleaned(file, &value).0.to_string();
@@ -2018,6 +2020,38 @@ pub(super) mod tests {
         let approved = clean(rows_of("transitions.jsonl"), &transitions()[8], &mut shared, &mut cuts);
         assert_eq!(approved["event"]["overrides"]["titles"][0]["edition"], own);
         assert_eq!(approved["event"]["overrides"]["collision"][0], json!({ "path": "", "action": "keep_both" }));
+    }
+
+    /// LF-R22: the answer that names a folder of the library goes with its key, and as a ruling it is not counted. The
+    /// user's word for it, a number of the sheet's list or `new`, passes as every answer's word does.
+    #[test]
+    fn a_folder_answer_stays_out_of_a_report() {
+        let approved = transitions().into_iter().find(|line| line["event"]["event"] == "ReviewApproved").unwrap();
+        for (file, value, at) in
+            [("review.json", review(), "/overrides"), ("transitions.jsonl", approved, "/event/overrides")]
+        {
+            let with = |folder: Option<Value>| {
+                let mut value = value.clone();
+                let answers = value.pointer_mut(at).unwrap().as_object_mut().unwrap();
+                answers.remove("folder");
+                answers.extend(folder.map(|folder| ("folder".to_string(), folder)));
+                value
+            };
+            let without = cleaned(file, &with(None));
+            for folder in [json!({ "use": "Zq Folder (2001)" }), json!("new")] {
+                let value = with(Some(folder));
+                assert_eq!(cleaned(file, &value), without, "{file}");
+                assert_eq!(without_ruling(rows_of(file), &value), Vec::<String>::new(), "{file}");
+            }
+            assert_eq!(without.0.pointer(at).unwrap().get("folder"), None, "{file}");
+            let read: Overrides = serde_json::from_value(without.0.pointer(at).unwrap().clone()).unwrap();
+            assert_eq!((read.folder, read.season), (None, Some(1)), "{file}");
+        }
+        for word in ["1", "new"] {
+            let mut answers = review();
+            answers["reviews"][0]["named"] = json!({ "folder": word });
+            assert_eq!(cleaned("review.json", &answers).0["reviews"][0]["named"], json!({ "folder": word }));
+        }
     }
 
     /// The count says what kind of thing went, for a value that has no ruling or does not fit its pass too.
