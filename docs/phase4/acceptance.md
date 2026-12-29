@@ -672,7 +672,7 @@ commit"), kept two levels above any job folder. It is not pushed without the own
 ## What is left for later
 
 Since 2026-12-27 the main design gives these a place (its section 16): the real libraries (PU-7) in phase 5a, F8 in the
-review screen of phase 5b, F9 and F15 in phase 6 (PU-13, PU-14). F16 has its own fix,
+app's review page (in phase 5a since 2026-12-29), F9 and F15 in phase 6 (PU-13, PU-14). F16 has its own fix,
 [krcm0209/lazymkv#85](https://github.com/krcm0209/lazymkv/pull/85). F1 (PU-9) is fixed, and F6 and F14 are built, since
 2026-12-27.
 
