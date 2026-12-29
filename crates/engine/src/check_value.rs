@@ -65,19 +65,23 @@ fn refused_by_name(env: &CheckEnv, own: &[PathBuf], name: &str, root: &str) -> O
     row(CheckCode::InsideLazymkv, format!("{root} is inside lazymkv's own folder {mine}"))
 }
 
-/// The problem that `settings` would have with `root` as `name` and do not have today: folders that lie in each other.
+/// The problem that `settings` have with `root` as `name` and not without a folder there: folders that lie in each
+/// other. So a folder that is saved already is judged as a new one is, and other values' problems are not its fault.
 /// The settings are the engine's own, not other values that were tried.
 fn overlap(settings: &Settings, name: &str, root: &str) -> Option<String> {
-    let mut changed = settings.clone();
-    let folder = match name {
-        "staging_root" => &mut changed.staging_root,
-        "tuning_root" => &mut changed.tuning_root,
-        "movies_root" => &mut changed.movies_root,
-        _ => &mut changed.tv_root,
+    let problems = |root: Option<&str>| {
+        let mut changed = settings.clone();
+        let folder = match name {
+            "staging_root" => &mut changed.staging_root,
+            "tuning_root" => &mut changed.tuning_root,
+            "movies_root" => &mut changed.movies_root,
+            _ => &mut changed.tv_root,
+        };
+        *folder = root.map(str::to_string);
+        changed.validate()
     };
-    *folder = Some(root.to_string());
-    let today = settings.validate();
-    changed.validate().into_iter().find(|problem| !today.contains(problem)).map(|problem| problem.problem)
+    let others = problems(None);
+    problems(Some(root)).into_iter().find(|problem| !others.contains(problem)).map(|problem| problem.problem)
 }
 
 /// Makes the folder `path` when the one above it is there; one that is there already is fine. Err is the word and the
@@ -449,8 +453,10 @@ mod tests {
         assert!(!s.0.join("a").exists());
     }
 
+    /// Whatever else is wrong in the settings is no fault of the folder that is tried, and what is wrong with this
+    /// folder stays wrong when it is the one that is saved already.
     #[test]
-    fn only_a_new_problem_of_the_settings_is_an_overlap() {
+    fn a_folder_overlaps_when_the_settings_have_a_problem_only_with_it() {
         let settings = |staging: &str, movies: &str, tuning: &str| Settings {
             staging_root: Some(staging.to_string()),
             movies_root: Some(movies.to_string()),
@@ -470,11 +476,17 @@ mod tests {
         ] {
             assert_eq!(overlap(&fine, name, root).is_some(), overlaps, "{name} {root}");
         }
-        // The tuning folder is wrong already, which is no fault of the folder that is tried.
+        // The tuning folder is wrong already.
         let wrong = settings("/pc/work", "/share/movies", "/share/movies/tuning");
         assert!(!wrong.validate().is_empty());
         assert_eq!(overlap(&wrong, "staging_root", "/pc/other"), None);
         assert!(overlap(&wrong, "staging_root", "/share/movies/work").is_some());
+        for again in ["/share/movies/tuning", "/Share/Movies/Tuning/", "/share/movies/other"] {
+            assert!(overlap(&wrong, "tuning_root", again).is_some(), "{again}");
+        }
+        assert_eq!(overlap(&wrong, "tuning_root", "/pc/tuning"), None);
+        assert!(overlap(&wrong, "movies_root", "/share/movies").is_some());
+        assert_eq!(overlap(&wrong, "movies_root", "/share/films"), None);
     }
 
     #[test]
