@@ -143,7 +143,9 @@ impl Session {
 
     /// The page as it is at `now_unix`.
     pub fn status(&self, clock: &dyn Clock, now_unix: u64) -> Status {
-        status(self.linker.link(), &self.picture, self.asks.pending(), clock, now_unix)
+        let mut pending = self.asks.pending().clone();
+        pending.extend(self.linker.waiting().map(Press::Link));
+        status(self.linker.link(), &self.picture, &pending, clock, now_unix)
     }
 
     /// What there is to do after `event`, which came at `now_unix`, in this order. Nothing after [`Command::End`].
@@ -451,6 +453,13 @@ mod tests {
             format!("{:?}", self.page()).contains(text)
         }
 
+        /// What the button for `press` says and whether it waits, when the page has it.
+        fn button(&self, press: &Press) -> Option<(&'static str, bool)> {
+            let page = self.page();
+            let mut buttons = page.cards.iter().filter_map(|card| card.body.button());
+            buttons.find(|button| button.press == *press).map(|button| (button.label, button.waits))
+        }
+
         /// Presses a button that is on the page and sends one request, and gives its number.
         fn sends(&mut self, press: Press) -> u64 {
             assert!(self.page().offers(&press), "{press:?}");
@@ -714,6 +723,53 @@ mod tests {
         assert!(again > id);
         assert_eq!(app.came(answer(again, Ok(Value::Null))), []);
         assert_eq!(app.lost(), [Command::Log("lost"), Command::Link(LinkCommand::RunEngine)]);
+    }
+
+    /// SP-E67: else the page is the same before and after the press, and the button seems broken.
+    #[test]
+    fn a_press_about_the_connection_shows_that_it_waits() {
+        let refused = || Event::Pipe(PipeEvent::NoConnection(ConnectError::Refused));
+        let again = Press::Link(LinkPress::TryAgain);
+        let (free, waits) = (Some((words::BUTTON_TRY_AGAIN, false)), Some((words::BUTTON_ONE_MOMENT, true)));
+        let mut app = App::starts();
+        app.on(refused());
+        let before = app.page();
+        assert_eq!(app.button(&again), free);
+        assert_eq!(app.on(Event::Pressed(again.clone())), [Command::Link(LinkCommand::Connect)]);
+        assert_ne!(app.page(), before);
+        assert_eq!(app.button(&again), waits);
+        assert_eq!(app.on(Event::Pressed(again.clone())), []);
+        // The refusal, and the button is free again.
+        app.on(refused());
+        app.on(Event::Tick);
+        assert_eq!(app.page(), before);
+        assert_eq!(app.on(Event::Pressed(again.clone())), [Command::Link(LinkCommand::Connect)]);
+        app.on(refused());
+
+        // The app has just looked by itself.
+        app.now += 5;
+        assert!(app.on(Event::Tick).contains(&Command::Link(LinkCommand::Connect)));
+        assert_eq!(app.button(&again), free);
+        assert_eq!(app.on(Event::Pressed(again.clone())), []);
+        assert_eq!(app.button(&again), waits);
+
+        // The older engine is asked for its restart.
+        let mut app = App::beside(OLDER);
+        let before = app.page();
+        assert_eq!(app.button(&restart()), Some((words::BUTTON_RESTART, false)));
+        let asked = app.sends(restart());
+        assert_ne!(app.page(), before);
+        assert_eq!(app.button(&restart()), waits);
+        app.came(answer(asked, Err("a job is running")));
+        assert_eq!(app.button(&restart()), Some((words::BUTTON_RESTART_IDLE, true)));
+
+        // The app is the older side, and its own start fails.
+        let mut app = App::beside(NEWER);
+        assert_eq!(app.on(Event::Pressed(restart())), [Command::Link(LinkCommand::RunApp)]);
+        assert_eq!(app.button(&restart()), waits);
+        app.on(Event::Answered(LinkEvent::AppRun(Err(RunError::Missing))));
+        assert_eq!(app.button(&restart()), None);
+        assert!(app.shows(words::UPDATE_RESTART_PC));
     }
 
     #[test]

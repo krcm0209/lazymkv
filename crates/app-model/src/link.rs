@@ -206,6 +206,9 @@ pub struct Linker {
     looked_at: Option<u64>,
     /// The last look that failed found a pipe, which did not take this app or said nothing to it.
     refused: bool,
+    /// The user pressed "Try again", and no tick has come yet that found the look for it answered. Only for a
+    /// `Link::Unreachable`. A refusal comes within a moment, so without the tick nobody would see the button change.
+    tries_again: bool,
     /// Only for a `Link::Starting`.
     start: Start,
     /// When the engine that this app saw last went, in Unix seconds.
@@ -236,6 +239,7 @@ impl Linker {
             since: 0,
             looked_at: None,
             refused: false,
+            tries_again: false,
             start: Start::ByItself,
             stopped: None,
             started_unix: 0,
@@ -252,6 +256,20 @@ impl Linker {
         &self.link
     }
 
+    /// The press whose button is still on the page and which is under way: the user has to see that it was taken
+    /// (SP-E67). Every other press changes the link at once.
+    pub fn waiting(&self) -> Option<LinkPress> {
+        match (&self.link, &self.other) {
+            (Link::Unreachable, _) => self.tries_again.then_some(LinkPress::TryAgain),
+            // Once the engine has refused, the link itself says that the restart was asked for.
+            (Link::OtherVersion { hopeless: false, .. }, Some(other)) => {
+                let no_answer = other.restart.as_ref().is_some_and(|restart| !restart.answered);
+                (no_answer || self.app_asked).then_some(LinkPress::Restart)
+            }
+            _ => None,
+        }
+    }
+
     /// What there is to do after `event`, which came at `now_unix`. An event that does not fit the state, such as an
     /// answer that comes late, changes nothing.
     pub fn on(&mut self, event: LinkEvent, now_unix: u64) -> Vec<LinkCommand> {
@@ -261,6 +279,12 @@ impl Linker {
         if self.ended || (self.link == Link::Updating && event != LinkEvent::Tick) {
             return Vec::new();
         }
+        let commands = self.after(event, now_unix);
+        self.tries_again &= self.link == Link::Unreachable;
+        commands
+    }
+
+    fn after(&mut self, event: LinkEvent, now_unix: u64) -> Vec<LinkCommand> {
         match event {
             LinkEvent::Connected => {
                 self.pipe = Pipe::Open { since: self.clock, known: false };
@@ -516,7 +540,11 @@ impl Linker {
                 self.since = self.clock;
                 vec![LinkCommand::Repair]
             }
-            (LinkPress::TryAgain, Link::Unreachable) if self.pipe == Pipe::Closed => self.look(),
+            (LinkPress::TryAgain, Link::Unreachable) if !self.tries_again => {
+                self.tries_again = true;
+                // A look that is out, or a pipe that is open and has said nothing yet, answers this press too.
+                if self.pipe == Pipe::Closed { self.look() } else { Vec::new() }
+            }
             (LinkPress::Restart, Link::OtherVersion { hopeless: false, .. }) if !self.app_asked => self.restart(),
             _ => Vec::new(),
         }
@@ -557,6 +585,7 @@ impl Linker {
             self.not_let_in();
             commands.push(LinkCommand::Disconnect);
         }
+        self.tries_again &= self.pipe != Pipe::Closed;
         // An engine that has just opened its pipe is about to say its first word.
         if self.clock - self.since >= COMES_UP_S && !matches!(self.pipe, Pipe::Open { .. }) {
             commands.extend(self.waited_enough());
@@ -1278,6 +1307,86 @@ mod tests {
         let refused = || [Pressed(LinkPress::Restart), RestartAnswer(Err("no".into()))];
         let steps = [other_engine("0.1.0", 0), all_at(1, refused()), all_at(9, refused()), ticks(10..=69)].concat();
         assert_eq!(seconds_of(AskRestart, &steps), [1, 9, 69]);
+    }
+
+    /// The press that shows as waiting after `steps`.
+    fn waiting(steps: &[Step]) -> Option<LinkPress> {
+        let mut linker = Linker::new(OWN);
+        for (event, second) in steps {
+            linker.on(event.clone(), *second);
+        }
+        linker.waiting()
+    }
+
+    /// SP-E67.
+    #[test]
+    fn try_again_waits_until_the_look_is_answered_and_a_tick_has_come() {
+        let again = Some(LinkPress::TryAgain);
+        let refused = all_at(0, [Tick, NoConnection(Refused)]);
+        assert_eq!(waiting(&refused), None);
+        let pressed = [refused.clone(), all_at(1, [Pressed(LinkPress::TryAgain)])].concat();
+        assert_eq!(waiting(&pressed), again);
+        // A refusal comes within a moment, so the button would only flicker.
+        let answered = [pressed.clone(), all_at(1, [NoConnection(Refused)])].concat();
+        assert_eq!(waiting(&answered), again);
+        assert_eq!(waiting(&[answered, all_at(2, [Tick])].concat()), None);
+        // An answer that takes its time.
+        let slow = [pressed, ticks(2..=9)].concat();
+        assert_eq!(waiting(&slow), again);
+        assert_eq!(waiting(&[slow, all_at(9, [NoConnection(Refused)]), all_at(10, [Tick])].concat()), None);
+
+        // The app looks by itself, and nobody pressed anything.
+        let looks = [refused, ticks(1..=5)].concat();
+        assert_eq!((seconds_of(Connect, &looks), waiting(&looks)), (vec![0, 5], None));
+        // A press then waits for the look that is out, also once the pipe is open and says nothing.
+        let looks = [looks, all_at(6, [Pressed(LinkPress::TryAgain)])].concat();
+        let open = [looks, all_at(7, [Tick, Connected]), ticks(8..=8)].concat();
+        assert_eq!((seconds_of(Connect, &open), waiting(&open)), (vec![0, 5], again));
+        let closed = [open.clone(), all_at(9, [Lost, Tick])].concat();
+        assert_eq!((link(&closed), waiting(&closed)), (Link::Unreachable, None));
+        let silent = [open, ticks(9..=7 + SILENCE_S)].concat();
+        assert_eq!((seconds_of(Disconnect, &silent), waiting(&silent)), (vec![7 + SILENCE_S], None));
+    }
+
+    /// SP-E67: whatever the look found, a later "Try again" is not one that somebody has pressed.
+    #[test]
+    fn try_again_waits_no_more_once_the_page_is_another() {
+        let pressed = all_at(0, [Tick, NoConnection(Refused), Pressed(LinkPress::TryAgain)]);
+        for found in [
+            vec![NoConnection(ConnectError::NotRunning)],
+            vec![Connected, Came(Heard::Snapshot)],
+            vec![Connected, other(Some("0.1.0"), true, false)],
+            vec![Connected, stopping(StopReason::Stop), Lost],
+            vec![Connected, stopping(StopReason::Restart), Lost],
+        ] {
+            let steps = [pressed.clone(), all_at(0, found)].concat();
+            assert_ne!(link(&steps), Link::Unreachable);
+            assert_eq!(waiting(&steps), None, "{steps:?}");
+        }
+        // The engine that was there is gone, another one is started, and it does not let the app in.
+        let gone = [pressed, all_at(0, [NoConnection(ConnectError::NotRunning), Pressed(LinkPress::Start)])].concat();
+        let steps = [gone, no_connection(Refused, 1..=29), all_at(30, [NoConnection(Refused), Tick])].concat();
+        assert_eq!((link(&steps), waiting(&steps)), (Link::Unreachable, None));
+    }
+
+    /// SP-E67.
+    #[test]
+    fn a_restart_waits_for_its_answer() {
+        let restart = Some(LinkPress::Restart);
+        let of = |version: &str| [other_engine(version, 0), all_at(1, [Pressed(LinkPress::Restart)])].concat();
+        assert_eq!(waiting(&other_engine("0.1.0", 0)), None);
+        // The engine is older. Once it refused, the link says itself that the restart was asked for.
+        assert_eq!(waiting(&of("0.1.0")), restart);
+        let refused = [of("0.1.0"), all_at(2, [RestartAnswer(Err("1 job is running".into()))])].concat();
+        assert_eq!(waiting(&refused), None);
+        assert!(matches!(link(&refused), Link::OtherVersion { asked: true, .. }));
+        assert_eq!(waiting(&[of("0.1.0"), all_at(2, [RestartAnswer(Ok(()))])].concat()), None);
+        // The app is older, and its own task is started.
+        assert_eq!(waiting(&of("0.3.0")), restart);
+        assert_eq!(waiting(&[of("0.3.0"), ticks(2..=9)].concat()), restart);
+        let failed = [of("0.3.0"), all_at(2, [AppRun(Err(Missing))])].concat();
+        assert_eq!(waiting(&failed), None);
+        assert!(matches!(link(&failed), Link::OtherVersion { hopeless: true, .. }));
     }
 
     /// Only a snapshot lists the jobs, so a later line would make every engine look idle.
