@@ -1,20 +1,18 @@
 //! The mkvmerge driver (design parts 5.3, 5.7, 5.11): the header read, the remux's arguments and the remux itself,
-//! and step 10's subtitle extraction. Every call runs below normal priority and records its run with `run_recorded`.
-//! A call that is killed pauses `limits.after_kill` before it returns (S56).
+//! and step 10's subtitle extraction. Every call goes through `crate::run`: below normal priority, recorded, and with
+//! a pause of `limits.after_kill` after a kill (S56).
 
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, Instant};
 
 use lazymkv_core::disc::StreamKind;
 use lazymkv_core::ipc::CANCELLED;
 use lazymkv_core::recording::files::MkvmergeIdent;
 use lazymkv_core::tracks::layout::Layout;
 use lazymkv_core::verify::VerifyReport;
-use lazymkv_platform::seconds_text;
 
-use crate::record::{ms_since, run_recorded, run_watched, LineAction, RunResult, ToolCtx};
+use crate::record::{Keep, ToolCtx};
+use crate::run::{code_text, run_header, run_while_moving, Moving};
 
 /// The message of a remux or an extraction killed for printing no `#GUI#progress` line for `limits.no_line` since its
 /// start or its last progress line (sentence 11; T35-R10, T35-E5). Def: T35-8. Use: T35-8.
@@ -151,89 +149,20 @@ pub fn extract(ctx: &ToolCtx, program: &Path, args: &[String], out: &Path) -> io
     run_gui(ctx, program, args, out)
 }
 
-/// A `--gui-mode` call of mkvmerge with no time limit: the shared body of `remux` and `extract`. The watcher of
-/// `run_watched` copies `ctx.cancel` and kills the run once `limits.no_line` has passed since the start or the last
-/// `#GUI#progress` line, any such line, moved or not (T35-R10, T35-E5); of the two, the first to come names the kill.
-/// The pause after a kill is `run_paused`'s, as after any kill (S56).
+/// A `--gui-mode` call of mkvmerge with no time limit: the shared body of `remux` and `extract`. Any `#GUI#progress`
+/// line counts as movement for `run_while_moving`, moved or not (T35-R10, T35-E5).
 fn run_gui(ctx: &ToolCtx, program: &Path, args: &[String], out: &Path) -> io::Result<Result<(), String>> {
-    let stalled = AtomicBool::new(false);
-    // Taken before the spawn; the last progress line in milliseconds since then.
-    let started = Instant::now();
-    let last_progress = AtomicU64::new(0);
-    let (cancel, no_line) = (ctx.cancel.clone(), ctx.limits.no_line);
-    let (stalled_ref, progress_ref) = (&stalled, &last_progress);
-    let verdict = move |_: &AtomicBool| {
-        if cancel.is_cancelled() {
-            return true;
+    let ended = run_while_moving(ctx, program, args, out, Keep::All, &mut |line| {
+        if let Some(fraction) = gui_progress(line) {
+            (ctx.on_progress)(fraction);
         }
-        let last = Duration::from_millis(progress_ref.load(Ordering::SeqCst));
-        if started.elapsed().saturating_sub(last) < no_line {
-            return false;
-        }
-        stalled_ref.store(true, Ordering::SeqCst);
-        true
-    };
-    let ran = run_watched(ctx, verdict, |inner_ctx| {
-        run_paused(inner_ctx, program, args, out, None, &mut |line| {
-            if line.starts_with(PROGRESS_PREFIX) {
-                last_progress.store(ms_since(started), Ordering::SeqCst);
-            }
-            if let Some(fraction) = gui_progress(line) {
-                (ctx.on_progress)(fraction);
-            }
-            LineAction::Continue
-        })
-    });
-    let run = ran?;
-    Ok(if run.cancelled && stalled.load(Ordering::SeqCst) {
-        Err(STALLED.to_string())
-    } else if run.cancelled {
-        Err(CANCELLED.to_string())
-    } else if matches!(run.exit_code, Some(0 | 1)) {
-        Ok(())
-    } else {
-        Err(format!("mkvmerge exited with code {}", code_text(run.exit_code)))
-    })
-}
-
-/// `exit_code` as text, or `none` when the process ended without one.
-pub(crate) fn code_text(exit_code: Option<i32>) -> String {
-    exit_code.map_or_else(|| "none".to_string(), |code| code.to_string())
-}
-
-/// `run_recorded` below normal priority, then the pause of S56 after any kill. It pauses too when the recorder gives
-/// `Err`, because the recorder kills the tool on its error paths without saying so.
-pub(crate) fn run_paused(
-    ctx: &ToolCtx,
-    program: &Path,
-    args: &[String],
-    out: &Path,
-    limit: Option<Duration>,
-    on_line: &mut dyn FnMut(&str) -> LineAction,
-) -> io::Result<RunResult> {
-    let ran = run_recorded(ctx, program, args, out, limit, true, on_line);
-    if ran.as_ref().map_or(true, |run| run.timed_out || run.cancelled) {
-        std::thread::sleep(ctx.limits.after_kill);
-    }
-    ran
-}
-
-/// A header call of `label` under `limits.header` (design part 5.3): the finished run, or the `Err` text when the
-/// owner cancelled it or it passed the limit and was killed. Def: T14. Use: T14.
-pub(crate) fn run_header(
-    ctx: &ToolCtx,
-    program: &Path,
-    args: &[String],
-    out: &Path,
-    label: &str,
-) -> io::Result<Result<RunResult, String>> {
-    let run = run_paused(ctx, program, args, out, Some(ctx.limits.header), &mut |_| LineAction::Continue)?;
-    Ok(if run.cancelled {
-        Err(CANCELLED.to_string())
-    } else if run.timed_out {
-        Err(format!("{label} did not finish within {} s and was killed", seconds_text(ctx.limits.header)))
-    } else {
-        Ok(run)
+        line.starts_with(PROGRESS_PREFIX)
+    })?;
+    Ok(match ended {
+        Moving::Stalled => Err(STALLED.to_string()),
+        Moving::Cancelled => Err(CANCELLED.to_string()),
+        Moving::Ended(run) if matches!(run.exit_code, Some(0 | 1)) => Ok(()),
+        Moving::Ended(run) => Err(format!("mkvmerge exited with code {}", code_text(run.exit_code))),
     })
 }
 

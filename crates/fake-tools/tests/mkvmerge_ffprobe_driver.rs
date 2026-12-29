@@ -1,5 +1,6 @@
 //! The mkvmerge and ffprobe drivers against the stand-in (design parts 5.3, 5.7, 5.11; Ruling S12), step 10's
-//! extraction and packet listing, and call 24's size cross-check against the runner's own ffprobe.
+//! extraction and packet listing, the header read and the shared ways of running a tool (FM-3), and call 24's size
+//! cross-check against the runner's own ffprobe.
 
 use lazymkv_core::ipc::{OutputStream, CANCELLED};
 use lazymkv_core::job::Tool;
@@ -12,9 +13,12 @@ use lazymkv_platform::fakes::FakeHost;
 use lazymkv_engine::testkit::{ci_factor, BusyRetry};
 use lazymkv_platform::StdProcessGuard;
 use lazymkv_tools::mkvmerge::STALLED;
-use lazymkv_tools::{exe_name, extract, extract_args, ident, packets, packets_args, probe, remux, CancelToken, Limits, ToolCtx};
+use lazymkv_tools::{
+    cut_short, exe_name, extract, extract_args, header, header_args, ident, packets, packets_args, probe, remux,
+    run_while_moving, with_suffix, CancelToken, Keep, Limits, Moving, ToolCtx,
+};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -330,6 +334,128 @@ fn a_packet_listing_past_its_ceiling_is_killed_and_says_so() {
     assert_eq!(listed.unwrap(), Err("ffprobe did not finish within 0.3 s and was killed".to_string()));
     assert!(!env.cancel.is_cancelled());
     assert!(started.elapsed() >= Duration::from_millis(600), "the driver returned before limits.after_kill (S56)");
+}
+
+// ---- the header read, a run that must move on, and a read that stopped early (FM-3) ----
+
+/// What `ffprobe` answers to `header_args`, shortened: a picture, a French sound track and two chapters.
+const HEADER: &str = r#"{"streams":[{"index":0,"codec_name":"hevc","codec_type":"video"},{"index":1,"codec_name":"dts","profile":"DTS-HD MA","codec_type":"audio","channels":6,"tags":{"language":"fra"}}],"chapters":[{"id":1},{"id":2}],"format":{"duration":"7150.000000"}}
+"#;
+
+#[test]
+fn a_header_is_read_by_ffprobe() {
+    assert_eq!(header_args(Path::new("film.mkv")), ["-v", "error", "-show_entries",
+        "stream:stream_tags:stream_disposition:format:chapter", "-of", "json", "film.mkv"]);
+    let scratch = Scratch::new("header");
+    let env = Env::new();
+    let program = stand_in(&scratch, "ffprobe", r#"{"responses":[{"stdout":"header.json",
+        "args_contain":["-show_entries","stream:stream_tags:stream_disposition:format:chapter","film.mkv"]}]}"#,
+        &[("header.json", HEADER.as_bytes())]);
+    let out = scratch.0.join("job/t00-00800/header.json");
+    let read = env.run(|ctx| header(ctx, &program, &scratch.0.join("film.mkv"), &out)).unwrap().unwrap();
+    let tracks: Vec<(&str, &str)> = read.tracks.iter().map(|t| (t.r#type.as_str(), t.codec.as_str())).collect();
+    assert_eq!(tracks, [("video", "HEVC/H.265/MPEG-H"), ("audio", "DTS-HD Master Audio")]);
+    assert_eq!(read.tracks[1].properties["language"], "fre");
+    assert_eq!(read.chapters[0].num_entries, 2);
+    assert_eq!(read.container.properties.duration, 7_150_000_000_000);
+    assert_eq!(fs::read_to_string(&out).unwrap(), HEADER);
+}
+
+#[test]
+fn a_header_read_that_fails_says_so() {
+    let scratch = Scratch::new("header-fails");
+    let env = Env::new();
+    let program = stand_in(&scratch, "ffprobe", r#"{"responses":[
+        {"args_contain":["-show_entries","broken.mkv"],"stdout":"header.json","exit_code":1},
+        {"args_contain":["-show_entries","empty.mkv"],"stdout":"empty.json"}]}"#,
+        &[("header.json", HEADER.as_bytes()), ("empty.json", b"{\n\n}\n")]);
+    let out = scratch.0.join("job/t00-00800/header.json");
+    let read = |name: &str| env.run(|ctx| header(ctx, &program, &scratch.0.join(name), &out)).unwrap().unwrap_err();
+    assert_eq!(read("broken.mkv"), "ffprobe exited with code 1");
+    assert_eq!(read("empty.mkv"), format!("{}: the header holds no chapter list", out.display()));
+}
+
+/// FM-R13: a program may print a line every so often while its work stands still. The stand-in prints one line a
+/// hundred times, 100 ms apart, and then hangs. Were each line taken for movement, all hundred would come.
+#[test]
+fn lines_that_do_not_move_end_the_run() {
+    let scratch = Scratch::new("not-moving");
+    let mut env = Env::new();
+    env.limits.no_line = Duration::from_millis(200);
+    env.limits.after_kill = Duration::from_millis(300);
+    env.watchdog();
+    let pauses: Vec<String> = (1..100).map(|line| format!(r#"{{"after_line":{line},"ms":100}}"#)).collect();
+    let scenario = format!(
+        r#"{{"responses":[{{"args_contain":["film.mkv"],"stdout":"lines.txt","hang_after_line":100,"pauses":[{}]}}]}}"#,
+        pauses.join(",")
+    );
+    let program = stand_in(&scratch, "ffmpeg", &scenario, &[("lines.txt", "total_size=5\n".repeat(100).as_bytes())]);
+    for keep in [Keep::All, Keep::ErrorsOnly] {
+        let out = scratch.0.join(format!("job/{keep:?}.txt"));
+        let (mut lines, mut largest) = (0, String::new());
+        let started = Instant::now();
+        let ended = env.run(|ctx| {
+            run_while_moving(ctx, &program, &["film.mkv".to_string()], &out, keep, &mut |line| {
+                lines += 1;
+                let moved = line > largest.as_str();
+                largest = line.to_string();
+                moved
+            })
+        });
+        assert!(matches!(ended, Ok(Moving::Stalled)), "{keep:?}: {ended:?}");
+        assert!(lines < 100, "{keep:?}: all lines came, so a line that did not move counted");
+        assert!(started.elapsed() >= Duration::from_millis(500), "{keep:?}: returned before limits.after_kill (S56)");
+        assert!(!env.cancel.is_cancelled(), "{keep:?}: the test's cancel ended the run");
+    }
+}
+
+/// FM-R9: `ffprobe` and `ffmpeg` end with 0 after a read that stopped half-way, and only say so. The lines are theirs.
+#[test]
+fn a_read_cut_short_is_seen() {
+    let scratch = Scratch::new("cut-short");
+    let out = scratch.0.join("copy.txt");
+    let errors = with_suffix(&out, ".stderr");
+    let other = "[matroska,webm @ 0x78b9018000] Could not find codec parameters for stream 3 (Subtitle: \
+        hdmv_pgs_subtitle (pgssub)): unspecified size\n";
+    let filler = other.repeat(20_000);
+    for (line, seen) in [
+        ("[matroska,webm @ 0x78b9018000] Read error at pos. 5000 (0x1388)\n", Some("Read error")),
+        ("[in#0/matroska,webm @ 0x78b9018000] [error] Error during demuxing: Input/output error\n",
+            Some("Error during demuxing")),
+        ("[matroska,webm @ 0x78b9018000] File ended prematurely", Some("File ended prematurely")),
+        ("", None),
+    ] {
+        let text = [b"title: caf\xe9 \xff\r\n", filler.as_bytes(), line.as_bytes()].concat();
+        fs::write(&errors, text).unwrap();
+        assert_eq!(cut_short(&out), seen, "{line}");
+    }
+    fs::write(&errors, "").unwrap();
+    assert_eq!(cut_short(&out), None, "a run without an error line");
+    // Without the record nothing proves that the read came to its end.
+    fs::remove_file(&errors).unwrap();
+    assert_eq!(cut_short(&out), Some("the record of its errors cannot be read"));
+    fs::create_dir(&errors).unwrap();
+    assert_eq!(cut_short(&out), Some("the record of its errors cannot be read"));
+}
+
+#[test]
+fn subtitle_packets_cut_short_are_an_error() {
+    let scratch = Scratch::new("packets-cut");
+    let env = Env::new();
+    let program = stand_in(&scratch, "ffprobe", r#"{"responses":[
+        {"args_contain":["s:0","packet=pts_time"],"stdout":"packets.json","stderr":"cut.txt"},
+        {"args_contain":["s:1","packet=pts_time"],"stdout":"packets.json","stderr":"cut.txt","exit_code":1},
+        {"args_contain":["s:2","packet=pts_time"],"stdout":"packets.json","stderr":"other.txt"}]}"#,
+        &[("packets.json", PACKETS.as_bytes()), ("cut.txt", b"[matroska,webm @ 0x78b9018000] Read error\n"),
+            ("other.txt", b"[matroska,webm @ 0x78b9018000] Could not find codec parameters\n")]);
+    let evidence = scratch.0.join("staging/t00.mks");
+    let listed = |stream: i64| {
+        let out = scratch.0.join(format!("job/t00/subs/sub-{stream}.packets.json"));
+        env.run(|ctx| packets(ctx, &program, &packets_args(stream, &evidence), &out, CEILING)).unwrap()
+    };
+    assert_eq!(listed(0), Err("ffprobe could not read t00.mks to its end (Read error)".to_string()));
+    assert_eq!(listed(1), Err("ffprobe exited with code 1".to_string()), "another end keeps its sentence");
+    assert_eq!(listed(2), Ok(()));
 }
 
 /// The ffprobe call 24's cross-check runs: `LAZYMKV_TEST_FFPROBE`, else the first `ffprobe` on `PATH` (K11's lookup

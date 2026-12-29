@@ -1,0 +1,151 @@
+//! The ways of running a tool that the drivers of mkvmerge, ffprobe and ffmpeg share (design part 5.3): below normal
+//! priority and recorded, with the pause of S56 after a kill; under a time limit, or for as long as the work moves on.
+//! And what a finished run's errors say of a read that stopped early (FM-R9).
+
+use std::fs::File;
+use std::io::{self, BufRead, BufReader};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use lazymkv_core::ipc::CANCELLED;
+use lazymkv_platform::{seconds_text, Spawn};
+
+use crate::record::{
+    ms_since, run_kept, run_recorded, run_watched, with_suffix, Keep, LineAction, RunResult, ToolCtx,
+};
+
+/// `exit_code` as text, or `none` when the process ended without one.
+pub(crate) fn code_text(exit_code: Option<i32>) -> String {
+    exit_code.map_or_else(|| "none".to_string(), |code| code.to_string())
+}
+
+/// `run_recorded` below normal priority, then the pause of S56 after any kill. It pauses too when the recorder gives
+/// `Err`, because the recorder kills the tool on its error paths without saying so.
+pub(crate) fn run_paused(
+    ctx: &ToolCtx,
+    program: &Path,
+    args: &[String],
+    out: &Path,
+    limit: Option<Duration>,
+    on_line: &mut dyn FnMut(&str) -> LineAction,
+) -> io::Result<RunResult> {
+    pause_after_kill(ctx, run_recorded(ctx, program, args, out, limit, true, on_line))
+}
+
+/// `ran` as it is, after the pause that `run_paused` describes.
+fn pause_after_kill(ctx: &ToolCtx, ran: io::Result<RunResult>) -> io::Result<RunResult> {
+    if ran.as_ref().map_or(true, |run| run.timed_out || run.cancelled) {
+        std::thread::sleep(ctx.limits.after_kill);
+    }
+    ran
+}
+
+/// A header call of `label` under `limits.header` (design part 5.3): the finished run, or the `Err` text when the
+/// owner cancelled it or it passed the limit and was killed. Def: T14. Use: T14.
+pub(crate) fn run_header(
+    ctx: &ToolCtx,
+    program: &Path,
+    args: &[String],
+    out: &Path,
+    label: &str,
+) -> io::Result<Result<RunResult, String>> {
+    let run = run_paused(ctx, program, args, out, Some(ctx.limits.header), &mut |_| LineAction::Continue)?;
+    Ok(if run.cancelled {
+        Err(CANCELLED.to_string())
+    } else if run.timed_out {
+        Err(format!("{label} did not finish within {} s and was killed", seconds_text(ctx.limits.header)))
+    } else {
+        Ok(run)
+    })
+}
+
+/// How a run of `run_while_moving` ended. Def: FM-3. Use: FM-3, FM-4, FM-5.
+#[derive(Clone, Debug)]
+pub enum Moving {
+    /// The tool ended by itself, with any exit code.
+    Ended(RunResult),
+    /// It was killed because nothing had moved for `limits.no_line`.
+    Stalled,
+    /// It was killed because `ctx.cancel` was raised.
+    Cancelled,
+}
+
+/// Runs `program` below normal priority with no time limit, recorded into `out` as `keep` says. `moved` is asked of
+/// each line of standard output whether the work moved on; the run is killed once `limits.no_line` has passed since
+/// the start or the last line that did (T35-R10, T35-E5; FM-R13). Of that and a cancel, the first to come names the
+/// kill. After a kill, or an error of the recorder, it pauses `limits.after_kill` (S56). Def: FM-3. Use: FM-3, FM-4,
+/// FM-5.
+pub fn run_while_moving(
+    ctx: &ToolCtx,
+    program: &Path,
+    args: &[String],
+    out: &Path,
+    keep: Keep,
+    moved: &mut dyn FnMut(&str) -> bool,
+) -> io::Result<Moving> {
+    let stalled = AtomicBool::new(false);
+    // Taken before the spawn; the last line that moved in milliseconds since then.
+    let started = Instant::now();
+    let last_moved = AtomicU64::new(0);
+    let (cancel, no_line) = (ctx.cancel.clone(), ctx.limits.no_line);
+    let (stalled_ref, moved_ref) = (&stalled, &last_moved);
+    let verdict = move |_: &AtomicBool| {
+        if cancel.is_cancelled() {
+            return true;
+        }
+        let last = Duration::from_millis(moved_ref.load(Ordering::SeqCst));
+        if started.elapsed().saturating_sub(last) < no_line {
+            return false;
+        }
+        stalled_ref.store(true, Ordering::SeqCst);
+        true
+    };
+    let spawn = Spawn { program: program.to_path_buf(), args: args.to_vec(), below_normal: true, ..Spawn::default() };
+    let run = run_watched(ctx, verdict, |inner_ctx| {
+        let ran = run_kept(inner_ctx, &spawn, out, keep, None, &mut |line| {
+            // The time it came, not the time `moved` took to look at it.
+            let arrived = ms_since(started);
+            if moved(line) {
+                last_moved.store(arrived, Ordering::SeqCst);
+            }
+            LineAction::Continue
+        });
+        pause_after_kill(inner_ctx, ran)
+    })?;
+    Ok(if run.cancelled && stalled.load(Ordering::SeqCst) {
+        Moving::Stalled
+    } else if run.cancelled {
+        Moving::Cancelled
+    } else {
+        Moving::Ended(run)
+    })
+}
+
+/// What FFmpeg's programs write of a read that stopped before the end of a file (FM-R9).
+const CUT_SHORT: [&str; 3] = ["Read error", "Error during demuxing", "File ended prematurely"];
+
+/// What `cut_short` gives when the errors of the run are not there to be read.
+const NO_RECORD: &str = "the record of its errors cannot be read";
+
+/// What `<out>.stderr` says of a read that stopped early, the first of `CUT_SHORT` in it; None when it holds none of
+/// them. `ffprobe` and `ffmpeg` end with exit code 0 after such a read, so only this tells it from a whole one (FM-R9).
+/// An `<out>.stderr` that is missing or cannot be read is no proof of a whole read, so it gives `NO_RECORD`, never
+/// None. Def: FM-3. Use: FM-3, FM-4, FM-5.
+pub fn cut_short(out: &Path) -> Option<&'static str> {
+    let Ok(errors) = File::open(with_suffix(out, ".stderr")) else { return Some(NO_RECORD) };
+    let mut errors = BufReader::new(errors);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match errors.read_until(b'\n', &mut line) {
+            Ok(0) => return None,
+            Ok(_) => {}
+            Err(_) => return Some(NO_RECORD),
+        }
+        let text = String::from_utf8_lossy(&line);
+        if let Some(seen) = CUT_SHORT.into_iter().find(|seen| text.contains(seen)) {
+            return Some(seen);
+        }
+    }
+}

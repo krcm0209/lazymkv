@@ -1,17 +1,18 @@
-//! The ffprobe driver (design parts 5.3, 5.7): the streams read of step 9, below normal priority under
-//! `limits.header`, step 10's packet listing (below normal priority, under a ceiling) and the argument list of step
-//! 10a's proxy check.
+//! The ffprobe driver (design parts 5.3, 5.7): the header read (FM-R4) and the streams read of step 9, below normal
+//! priority under `limits.header`, step 10's packet listing (below normal priority, under a ceiling) and the argument
+//! list of step 10a's proxy check.
 
 use std::io;
 use std::path::Path;
 use std::time::Duration;
 
 use lazymkv_core::ipc::CANCELLED;
-use lazymkv_core::recording::files::FfprobeStreams;
+use lazymkv_core::recording::files::{FfprobeStreams, MkvmergeIdent};
+use lazymkv_core::recording::header::file_header;
 
 use crate::ffmpeg::ceiling_passed;
-use crate::mkvmerge::{code_text, run_header, run_paused};
 use crate::record::{LineAction, ToolCtx};
+use crate::run::{code_text, cut_short, run_header, run_paused};
 
 /// `["-v","error","-show_streams","-show_format","-of","json",<raw>]` (design part 5.7 step 9). Def: T14. Use: T14,
 /// T24.
@@ -38,6 +39,32 @@ pub fn probe(ctx: &ToolCtx, program: &Path, raw: &Path, out: &Path) -> io::Resul
     })
 }
 
+/// `["-v","error","-show_entries","stream:stream_tags:stream_disposition:format:chapter","-of","json",<file>]`: what
+/// `recording::header::file_header` reads. It asks for more than Probe does, the chapters, under arguments of its own
+/// (FM-R4). Def: FM-3. Use: FM-3, FM-10.
+pub fn header_args(file: &Path) -> Vec<String> {
+    ["-v", "error", "-show_entries", "stream:stream_tags:stream_disposition:format:chapter", "-of", "json"]
+        .into_iter()
+        .map(String::from)
+        .chain([file.display().to_string()])
+        .collect()
+}
+
+/// The header of `file` with `ffprobe`, in the shape `mkvmerge -J` gave (FM-R1), under `limits.header`, below normal
+/// priority, recorded into `out`. Exit code 0 parses the standard output; a cancel, the time limit or any other exit
+/// code gives the `Err` text, as with `probe`. Def: FM-3. Use: FM-11 to FM-13.
+pub fn header(ctx: &ToolCtx, program: &Path, file: &Path, out: &Path) -> io::Result<Result<MkvmergeIdent, String>> {
+    let label = "ffprobe";
+    let run = match run_header(ctx, program, &header_args(file), out, label)? {
+        Ok(run) => run,
+        Err(message) => return Ok(Err(message)),
+    };
+    Ok(match run.exit_code {
+        Some(0) => file_header(&run.stdout).map_err(|error| format!("{}: {error}", out.display())),
+        code => Err(format!("{label} exited with code {}", code_text(code))),
+    })
+}
+
 /// `["-v","error","-select_streams","s:<stream>","-show_entries","packet=pts_time,duration_time,size","-of","json",
 /// <evidence>]`: the packets of subtitle stream `stream` of the evidence file (design part 5.7 step 10). Def: T5-13.
 /// Use: T5-14, T5-24.
@@ -54,9 +81,11 @@ pub fn packets_args(stream: i64, evidence: &Path) -> Vec<String> {
 /// The packet listing of `args`, below normal priority, killed once `ceiling` has passed since its start (T35-R11;
 /// design part 5.3's 120 s covers only the header calls `mkvmerge -J` and `ffprobe -show_streams`), recorded into
 /// `out`, which is the listing `subs\sub-<n>.packets.json` names, read later by `core::verify::read_packets_file`.
-/// Exit code 0 gives `Ok`; a cancel gives `CANCELLED`, the ceiling `ffmpeg::ceiling_passed` (sentence 12), and any
-/// other exit code `ffprobe exited with code <c>`, as phase 0's `probe-title.ps1` refuses any exit but 0 (design part
-/// 5.7 step 10). Def: T5-13, T35-8. Use: T5-14, T5-24.
+/// Exit code 0 gives `Ok`, unless `cut_short` finds that the read stopped early: then the listing holds only a part of
+/// the packets, and the text is `ffprobe could not read <file name> to its end (<what it says>)`, of the last of
+/// `args` (FM-R9). A cancel gives `CANCELLED`, the ceiling `ffmpeg::ceiling_passed` (sentence 12), and any other exit
+/// code `ffprobe exited with code <c>`, as phase 0's `probe-title.ps1` refuses any exit but 0 (design part 5.7 step
+/// 10). Def: T5-13, T35-8, FM-3. Use: T5-14, T5-24.
 pub fn packets(
     ctx: &ToolCtx,
     program: &Path,
@@ -69,10 +98,13 @@ pub fn packets(
         Err(CANCELLED.to_string())
     } else if run.timed_out {
         Err(ceiling_passed(program, ceiling))
-    } else if run.exit_code == Some(0) {
-        Ok(())
-    } else {
+    } else if run.exit_code != Some(0) {
         Err(format!("ffprobe exited with code {}", code_text(run.exit_code)))
+    } else if let Some(text) = cut_short(out) {
+        let file = args.last().and_then(|file| Path::new(file).file_name()).unwrap_or_default();
+        Err(format!("ffprobe could not read {} to its end ({text})", file.to_string_lossy()))
+    } else {
+        Ok(())
     })
 }
 

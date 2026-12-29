@@ -3,8 +3,8 @@
 /// The ffmpeg driver: step 10a's argument lists and its runner (design parts 5.3, 5.7 step 10a; R5-code-27). Def:
 /// T5-13. Use: T5-17.
 pub mod ffmpeg;
-/// The ffprobe driver: the streams read of step 9, step 10's packet listing and step 10a's proxy check (design parts
-/// 5.3, 5.7, 5.11). Def: T14, T5-13. Use: T24, T5-14, T5-17.
+/// The ffprobe driver: the header read, the streams read of step 9, step 10's packet listing and step 10a's proxy
+/// check (design parts 5.3, 5.7, 5.11; FM-R4). Def: T14, T5-13, FM-3. Use: T24, T5-14, T5-17, FM-11 to FM-13.
 pub mod ffprobe;
 mod lookup;
 /// The makemkvcon drivers: the drive listing, the scan, the rip and the whole-disc copy (design parts 5.3, 5.4, 5.6;
@@ -27,13 +27,14 @@ pub mod mkvmerge;
 /// parts 5.3, 10.7, 10.8; K2). Def: T5-9. Use: T5-10, T5-15.
 pub mod ocr;
 mod record;
+mod run;
 mod snapshot;
 /// The OCR worker's memory limit: `run_worker` through `lazymkv_platform::MemoryLimited` at a fixed 2 gibibytes
 /// (GiB) (design part 5.3; notes A1, A2 and call 10; T6-R2). Def: T6-1. Use: T6-1.
 pub mod worker_limit;
 
 pub use ffmpeg::{ceiling_passed, layouts_args, pass_ceiling, run_ffmpeg, streamhash_args};
-pub use ffprobe::{packets, packets_args, probe, probe_args, proxy_check_args};
+pub use ffprobe::{header, header_args, packets, packets_args, probe, probe_args, proxy_check_args};
 pub use lookup::{exe_name, find_tool, Found, ToolLocation};
 pub use makemkv::{
     backup_args, copy, drive_index, drive_list_args, list_drives, rip, rip_args, save_debug_log, scan, scan_args,
@@ -44,9 +45,10 @@ pub use menu_files::{keep_menu_files, size_text, MenuFilesKept, Stop, MENU_FILES
 pub use mkvmerge::{extract, extract_args, gui_progress, ident, ident_args, remux, remux_args};
 pub use ocr::{end_reason, frame_args, ocr_args, parse_frames, run_worker, FramesEnd, WorkerEnd, RTEN_NUM_THREADS};
 pub use record::{
-    run_recorded, run_recorded_in, tee_lines, with_suffix, CancelToken, Clock, LineAction, Limits, RealClock,
-    RunResult, ToolCtx,
+    run_kept, run_recorded, run_recorded_in, tee_lines, with_suffix, CancelToken, Clock, Keep, LineAction, Limits,
+    RealClock, RunResult, ToolCtx,
 };
+pub use run::{cut_short, run_while_moving, Moving};
 pub use snapshot::{list_files, snapshot};
 pub use worker_limit::{read_frames, run_worker_limited, WORKER_MEMORY_LIMIT};
 
