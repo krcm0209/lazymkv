@@ -69,7 +69,9 @@ fn status_prints_the_snapshot() {
     assert_eq!((code, err.as_str()), (0, ""));
     let snapshot = json_of(&out);
     let keys: Vec<&str> = snapshot.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["jobs", "settings", "problems", "secrets", "selftest", "keep_open", "discs_waiting"]);
+    let expected =
+        ["jobs", "settings", "problems", "secrets", "selftest", "keep_open", "discs_waiting", "engine", "drives"];
+    assert_eq!(keys, expected);
     assert_eq!(snapshot["jobs"][0]["id"], id.as_str());
     assert_eq!(snapshot["jobs"][0]["state"], json!({"state": "Filed"}));
     assert!(snapshot["selftest"]["checks"].is_array());
@@ -194,6 +196,22 @@ fn test_message_says_for_each_channel_whether_the_message_arrived() {
     for needle in ["hook-sentinel", "/api/webhook", "hooks.local", "ha.local"] {
         assert!(!out.contains(needle), "{out}");
     }
+
+    // A channel that is switched off gets nothing, and the line says how to switch it on.
+    let files = Scratch::new("ctl-test-message");
+    let switch = |messages: &str| {
+        let file = files.write_path("messages.json", &format!(r#"{{"messages": {messages}}}"#));
+        assert_eq!(ctl(&harness, &["settings", "set", file.to_str().unwrap()], b"").0, 0);
+    };
+    switch(r#"{"webhook": false}"#);
+    let (code, out, err) = ctl(&harness, &["test-message"], b"");
+    let off = "webhook: switched off. To switch it on, set messages.webhook to true in the settings.\n";
+    assert_eq!((code, out, err.as_str()), (0, format!("Home Assistant: delivered.\n{off}"), ""));
+    switch(r#"{"home_assistant": false, "webhook": false}"#);
+    let (code, out, err) = ctl(&harness, &["test-message"], b"");
+    let ha_off =
+        "Home Assistant: switched off. To switch it on, set messages.home_assistant to true in the settings.\n";
+    assert_eq!((code, out, err.as_str()), (1, format!("{ha_off}{off}"), ""));
 
     let (code, out, err) = ctl(&harness, &["test-message", "now"], b"");
     assert_eq!((code, out.as_str()), (2, ""));

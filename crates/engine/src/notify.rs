@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use lazymkv_clients::{user_agent, HttpTransport, Response, TransportError, TIMEOUT_S};
 use lazymkv_core::ipc::{ChannelResult, Delivery, Notification, WEBHOOK_SECRETS};
+use lazymkv_core::settings::Messages;
 use lazymkv_platform::SecretStore;
 
 use crate::owner::panic_text;
@@ -23,10 +24,10 @@ const TEST_PANICKED: &str = "the test message could not be sent: ";
 /// passes (design part 8.6). Def: T22; T3-21 makes `deliver` return a Result; T4-12 adds `stop_flag`. Use: T22, T26,
 /// T29, T3-21, T3-23, T4-12, T4-17.
 pub trait NotifySink: Send {
-    /// Delivers one notification, or gives why it could not. The notifier then writes `undelivered_line` to engine.log
-    /// and goes on, so a notification never blocks a job (spec 12, design part 3.5). The reason never holds a secret,
-    /// such as a webhook URL (spec 12).
-    fn deliver(&mut self, notification: &Notification) -> Result<(), String>;
+    /// Delivers one notification to the channels `messages` has on, or gives why it could not. The notifier then writes
+    /// `undelivered_line` to engine.log and goes on, so a notification never blocks a job (spec 12, design part 3.5).
+    /// The reason never holds a secret, such as a webhook URL (spec 12).
+    fn deliver(&mut self, notification: &Notification, messages: &Messages) -> Result<(), String>;
     /// The flag `EngineHandle::stop` raises so the sink skips its waits (design part 8.6; Ruling T4-R13); None for
     /// a sink that never waits. Def: T4-12. Use: T4-12.
     fn stop_flag(&self) -> Option<Arc<AtomicBool>> {
@@ -47,8 +48,9 @@ const PAUSE_STEP: Duration = Duration::from_millis(50);
 
 /// The engine's notifier (design part 8.6, spec 12; Rulings T4-R12, T4-R13): each notification POSTed as the JSON of
 /// `Notification` to `ha_webhook_url`, then `webhook_url`, each read from the secrets at delivery and skipped when
-/// unset, with `Content-Type: application/json` and `User-Agent: lazymkv/<version>`; any 2xx delivers; three attempts
-/// per channel. A failed channel's reason names the channel, never its URL. Def: T4-12. Use: T4-12, T4-17, T4-18.
+/// unset or its channel is switched off, with `Content-Type: application/json` and `User-Agent: lazymkv/<version>`;
+/// any 2xx delivers; three attempts per channel. A failed channel's reason names the channel, never its URL.
+/// Def: T4-12. Use: T4-12, T4-17, T4-18.
 pub struct WebhookSink {
     http: Arc<dyn HttpTransport>,
     secrets: Arc<dyn SecretStore>,
@@ -80,14 +82,17 @@ impl WebhookSink {
         WebhookSink { pause, ..self }
     }
 
-    /// Sends `notification` to each channel in turn and says what each did, in `WEBHOOK_SECRETS`' order: a channel
-    /// whose URL is unset is skipped, and each set one gets `ATTEMPT_WAITS_S`' attempts. `deliver` is this, so a test
-    /// message goes the way of every real one.
-    pub fn deliver_each(&self, notification: &Notification) -> Vec<ChannelResult> {
+    /// Sends `notification` to each channel in turn and says what each did, in `WEBHOOK_SECRETS`' order: a channel that
+    /// `messages` has off or whose URL is unset is skipped, and each other one gets `ATTEMPT_WAITS_S`' attempts.
+    /// `deliver` is this, so a test message goes the way of every real one.
+    pub fn deliver_each(&self, notification: &Notification, messages: &Messages) -> Vec<ChannelResult> {
         let body = serde_json::to_vec(notification).map_err(|error| format!("the notification is not JSON: {error}"));
         let agent = user_agent();
         let headers = [("Content-Type", "application/json"), ("User-Agent", agent.as_str())];
         let channel = |name: &str| {
+            if !messages.allows(name) {
+                return Delivery::Off;
+            }
             let Some(url) = self.secrets.get(name).filter(|url| !url.is_empty()) else {
                 return Delivery::NotSet;
             };
@@ -128,8 +133,8 @@ impl WebhookSink {
 }
 
 impl NotifySink for WebhookSink {
-    fn deliver(&mut self, notification: &Notification) -> Result<(), String> {
-        refused(&self.deliver_each(notification))
+    fn deliver(&mut self, notification: &Notification, messages: &Messages) -> Result<(), String> {
+        refused(&self.deliver_each(notification, messages))
     }
 
     fn stop_flag(&self) -> Option<Arc<AtomicBool>> {
@@ -153,7 +158,7 @@ fn refused(channels: &[ChannelResult]) -> Result<(), String> {
         .iter()
         .filter_map(|channel| match &channel.result {
             Delivery::Failed { reason } => Some(reason.as_str()),
-            Delivery::Delivered | Delivery::NotSet => None,
+            Delivery::Delivered | Delivery::NotSet | Delivery::Off => None,
         })
         .collect();
     if reasons.is_empty() {
@@ -172,15 +177,16 @@ pub(crate) fn undelivered_line(notification: &Notification, reason: &str) -> Str
     format!("notification {} for {job} was not delivered: {reason}", notification.event.as_str())
 }
 
-/// The notifier thread (design part 4.4): it drains the channel in order into the sink, writes `undelivered_line` of
-/// each notification the sink refuses through `store`, the one writer of engine.log (design part 3.5), and ends once
-/// every sender is gone. Def: T22; T3-21 adds `store`. Use: T22, T3-21.
+/// The notifier thread (design part 4.4): it drains the channel in order into the sink, each notification with the
+/// channels settings.json has on when its turn comes, writes `undelivered_line` of each notification the sink refuses
+/// through `store`, the one writer of engine.log (design part 3.5), and ends once every sender is gone. Def: T22; T3-21
+/// adds `store`. Use: T22, T3-21.
 pub(crate) fn spawn_notifier(sink: Box<dyn NotifySink>, store: Arc<Store>) -> Sender<Notification> {
     let (sender, notifications) = channel::<Notification>();
     thread::spawn(move || {
         let mut sink = sink;
         for notification in notifications {
-            if let Err(reason) = sink.deliver(&notification) {
+            if let Err(reason) = sink.deliver(&notification, &store.settings().0.messages) {
                 store.log(&undelivered_line(&notification, &reason));
             }
         }
@@ -201,7 +207,7 @@ pub(crate) fn spawn_test(
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let sent = panic::catch_unwind(AssertUnwindSafe(|| {
-            let channels = WebhookSink::new(http, secrets).deliver_each(&notification);
+            let channels = WebhookSink::new(http, secrets).deliver_each(&notification, &store.settings().0.messages);
             if let Err(reason) = refused(&channels) {
                 store.log(&undelivered_line(&notification, &reason));
             }
@@ -222,6 +228,7 @@ mod tests {
     use lazymkv_clients::{user_agent, HttpTransport, RecordedTransport, TransportError};
     use lazymkv_core::ipc::{ChannelResult, Delivery, Notification};
     use lazymkv_core::job::{FailureClass, NotifyEvent};
+    use lazymkv_core::settings::Messages;
     use lazymkv_core::testsupport::Scratch;
     use lazymkv_platform::fakes::MemorySecrets;
     use lazymkv_platform::SecretStore;
@@ -253,7 +260,7 @@ mod tests {
     }
 
     impl NotifySink for FirstOnly {
-        fn deliver(&mut self, _: &Notification) -> Result<(), String> {
+        fn deliver(&mut self, _: &Notification, _: &Messages) -> Result<(), String> {
             if std::mem::replace(&mut self.delivered, true) {
                 Err("refused by the test sink".to_string())
             } else {
@@ -295,7 +302,7 @@ mod tests {
         let secrets = Arc::new(MemorySecrets::new().with("ha_webhook_url", HA).with("webhook_url", HOOK));
         let (mut sink, pauses) = sink(&http, &secrets);
         let n = notification(NotifyEvent::Filed, Some("abc-1"));
-        assert_eq!(sink.deliver(&n), Ok(()));
+        assert_eq!(sink.deliver(&n, &Messages::default()), Ok(()));
         let posts = http.posts();
         assert_eq!(posts.iter().map(|(url, _, _)| url.as_str()).collect::<Vec<_>>(), [HA, HOOK]);
         for (_, headers, body) in &posts {
@@ -320,7 +327,7 @@ mod tests {
         let secrets = Arc::new(MemorySecrets::new().with("ha_webhook_url", HA).with("webhook_url", HOOK));
         let (both, _) = sink(&http, &secrets);
         let n = notification(NotifyEvent::Test, None);
-        assert_eq!(both.deliver_each(&n), [
+        assert_eq!(both.deliver_each(&n, &Messages::default()), [
             channel_result("ha_webhook_url", Delivery::Delivered),
             channel_result("webhook_url", Delivery::Delivered),
         ]);
@@ -330,7 +337,7 @@ mod tests {
         http.answer(HOOK, 404, b"");
         let secrets = Arc::new(MemorySecrets::new().with("webhook_url", HOOK));
         let (one, _) = sink(&http, &secrets);
-        let results = one.deliver_each(&n);
+        let results = one.deliver_each(&n, &Messages::default());
         let reason = "webhook_url: HTTP 404 after 3 attempts".to_string();
         assert_eq!(results, [
             channel_result("ha_webhook_url", Delivery::NotSet),
@@ -340,13 +347,30 @@ mod tests {
         assert!(!format!("{results:?}").contains("hook-sentinel"), "{results:?}");
     }
 
+    /// A channel that is switched off is not called and says so, whether its URL is set or not.
+    #[test]
+    fn deliver_each_calls_no_channel_that_is_switched_off() {
+        let http = Arc::new(RecordedTransport::new());
+        http.answer(HA, 200, b"");
+        http.answer(HOOK, 200, b"");
+        let n = notification(NotifyEvent::Test, None);
+        let webhook_off = Messages { webhook: false, ..Messages::default() };
+        let expected =
+            [channel_result("ha_webhook_url", Delivery::Delivered), channel_result("webhook_url", Delivery::Off)];
+        let secrets = Arc::new(MemorySecrets::new().with("ha_webhook_url", HA).with("webhook_url", HOOK));
+        assert_eq!(sink(&http, &secrets).0.deliver_each(&n, &webhook_off), expected);
+        let secrets = Arc::new(MemorySecrets::new().with("ha_webhook_url", HA));
+        assert_eq!(sink(&http, &secrets).0.deliver_each(&n, &webhook_off), expected);
+        assert_eq!(http.posts().iter().map(|(url, _, _)| url.as_str()).collect::<Vec<_>>(), [HA, HA]);
+    }
+
     #[test]
     fn a_failing_channel_is_tried_three_times_with_waits_of_1_and_4_seconds() {
         let http = Arc::new(RecordedTransport::new());
         http.answer(HA, 500, b"");
         let secrets = Arc::new(MemorySecrets::new().with("ha_webhook_url", HA));
         let (mut sink, pauses) = sink(&http, &secrets);
-        assert_eq!(sink.deliver(&notification(NotifyEvent::DiscDone, Some("abc-1"))),
+        assert_eq!(sink.deliver(&notification(NotifyEvent::DiscDone, Some("abc-1")), &Messages::default()),
                    Err("ha_webhook_url: HTTP 500 after 3 attempts".to_string()));
         assert_eq!(http.posts().len(), 3);
         assert_eq!(*pauses.lock().unwrap(), [Duration::from_secs(1), Duration::from_secs(4)]);
@@ -361,7 +385,7 @@ mod tests {
             let secrets = Arc::new(MemorySecrets::new().with("ha_webhook_url", url));
             let (mut sink, _) = sink(&http, &secrets);
             let n = notification(NotifyEvent::DiscDone, Some("abc-1"));
-            let reason = sink.deliver(&n).unwrap_err();
+            let reason = sink.deliver(&n, &Messages::default()).unwrap_err();
             let expected = if fault.is_some() { "no answer within 10 s" } else { "no recorded answer" };
             assert_eq!(reason, format!("ha_webhook_url: {expected} after 3 attempts"));
             let line = undelivered_line(&n, &reason);
@@ -379,7 +403,7 @@ mod tests {
         let (mut sink, pauses) = sink(&http, &secrets);
         sink.stop_flag().expect("the sink has a stop flag").store(true, Ordering::SeqCst);
         for job in ["abc-1", "abc-2"] {
-            assert_eq!(sink.deliver(&notification(NotifyEvent::Filed, Some(job))),
+            assert_eq!(sink.deliver(&notification(NotifyEvent::Filed, Some(job)), &Messages::default()),
                        Err("ha_webhook_url: HTTP 500 after 1 attempt (the engine was stopping)".to_string()));
         }
         assert_eq!(http.posts().len(), 2);
@@ -393,14 +417,15 @@ mod tests {
             http.answer(HA, status, b"");
             let secrets = Arc::new(MemorySecrets::new().with("ha_webhook_url", HA));
             let (mut sink, _) = sink(&http, &secrets);
-            assert_eq!(sink.deliver(&notification(NotifyEvent::Filed, Some("abc-1"))), Ok(()), "{status}");
+            let n = notification(NotifyEvent::Filed, Some("abc-1"));
+            assert_eq!(sink.deliver(&n, &Messages::default()), Ok(()), "{status}");
             assert_eq!(http.posts().len(), 1, "{status}");
         }
         let http = Arc::new(RecordedTransport::new());
         http.answer(HA, 300, b"");
         let secrets = Arc::new(MemorySecrets::new().with("ha_webhook_url", HA));
         let (mut sink, _) = sink(&http, &secrets);
-        assert_eq!(sink.deliver(&notification(NotifyEvent::Filed, Some("abc-1"))),
+        assert_eq!(sink.deliver(&notification(NotifyEvent::Filed, Some("abc-1")), &Messages::default()),
                    Err("ha_webhook_url: HTTP 300 after 3 attempts".to_string()));
     }
 
@@ -409,7 +434,7 @@ mod tests {
         let http = Arc::new(RecordedTransport::new());
         let secrets = Arc::new(MemorySecrets::new());
         let (mut sink, _) = sink(&http, &secrets);
-        assert_eq!(sink.deliver(&notification(NotifyEvent::Filed, Some("abc-1"))), Ok(()));
+        assert_eq!(sink.deliver(&notification(NotifyEvent::Filed, Some("abc-1")), &Messages::default()), Ok(()));
         assert!(http.posts().is_empty());
         let scratch = Scratch::new("notifier-unset");
         let store = Arc::new(Store::new(scratch.0.clone(), Arc::new(|| 7), None));
@@ -435,7 +460,7 @@ mod tests {
         http.answer(HOOK, 500, b"");
         let secrets = Arc::new(MemorySecrets::new().with("ha_webhook_url", HA).with("webhook_url", HOOK));
         let (mut sink, _) = sink(&http, &secrets);
-        assert_eq!(sink.deliver(&notification(NotifyEvent::Filed, Some("abc-1"))),
+        assert_eq!(sink.deliver(&notification(NotifyEvent::Filed, Some("abc-1")), &Messages::default()),
                    Err("webhook_url: HTTP 500 after 3 attempts".to_string()));
         assert_eq!(http.posts().iter().map(|(url, _, _)| url.as_str()).collect::<Vec<_>>(), [HA, HOOK, HOOK, HOOK]);
     }
@@ -446,11 +471,29 @@ mod tests {
         http.answer(HA, 200, b"");
         let secrets = Arc::new(MemorySecrets::new());
         let (mut sink, _) = sink(&http, &secrets);
-        assert_eq!(sink.deliver(&notification(NotifyEvent::DiscDone, Some("abc-1"))), Ok(()));
+        assert_eq!(sink.deliver(&notification(NotifyEvent::DiscDone, Some("abc-1")), &Messages::default()), Ok(()));
         assert!(http.posts().is_empty());
         secrets.set("ha_webhook_url", HA).unwrap();
-        assert_eq!(sink.deliver(&notification(NotifyEvent::Filed, Some("abc-1"))), Ok(()));
+        assert_eq!(sink.deliver(&notification(NotifyEvent::Filed, Some("abc-1")), &Messages::default()), Ok(()));
         assert_eq!(http.posts().iter().map(|(url, _, _)| url.as_str()).collect::<Vec<_>>(), [HA]);
+    }
+
+    /// A switched off channel is not called, and its address stays stored for when it is switched on again.
+    #[test]
+    fn a_channel_that_is_off_is_not_called_and_keeps_its_address() {
+        let http = Arc::new(RecordedTransport::new());
+        http.answer(HA, 200, b"");
+        http.answer(HOOK, 200, b"");
+        let secrets = Arc::new(MemorySecrets::new().with("ha_webhook_url", HA).with("webhook_url", HOOK));
+        let (mut sink, _) = sink(&http, &secrets);
+        let n = notification(NotifyEvent::Filed, Some("abc-1"));
+        let off = Messages { home_assistant: false, ..Messages::default() };
+        assert_eq!(sink.deliver(&n, &off), Ok(()));
+        let called = || http.posts().iter().map(|(url, _, _)| url.clone()).collect::<Vec<_>>();
+        assert_eq!(called(), [HOOK]);
+        assert_eq!(sink.deliver(&n, &Messages { webhook: false, ..off }), Ok(()));
+        assert_eq!(called(), [HOOK]);
+        assert_eq!(secrets.get("ha_webhook_url").as_deref(), Some(HA));
     }
 
     #[test]
@@ -461,7 +504,7 @@ mod tests {
         let sink = WebhookSink::new(Arc::clone(&http) as Arc<dyn HttpTransport>, Arc::clone(&secrets) as _);
         let flag = sink.stop_flag().expect("the sink has a stop flag");
         let mut sink = sink.with_pause(Arc::new(move |_| flag.store(true, Ordering::SeqCst)));
-        assert_eq!(sink.deliver(&notification(NotifyEvent::DiscDone, Some("abc-1"))),
+        assert_eq!(sink.deliver(&notification(NotifyEvent::DiscDone, Some("abc-1")), &Messages::default()),
                    Err("ha_webhook_url: HTTP 500 after 1 attempt (the engine was stopping)".to_string()));
         assert_eq!(http.posts().len(), 1);
     }

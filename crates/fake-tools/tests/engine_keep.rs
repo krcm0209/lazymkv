@@ -1,10 +1,12 @@
 //! The gate before a new job (the what-to-keep design, part 8; plan 3, Task 8): a new disc waits until every question
-//! on what to keep is answered and the set-up is finished, the snapshot says so, and one notification tells of it.
+//! on what to keep is answered and the set-up is finished, the snapshot and the `overview` say so, and one notification
+//! tells of it.
 
 mod common;
 
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use common::{held, wait_filed, Client, ProbeHold};
 use lazymkv_core::ipc::Reply;
@@ -49,17 +51,24 @@ fn job_folders(h: &Harness) -> usize {
     fs::read_dir(h.data().join("jobs")).map_or(0, |entries| entries.count())
 }
 
-/// Every push until a job is filed: how many of them were snapshots.
-fn snapshots_until_filed(c: &mut Client) -> usize {
-    let mut snapshots = 0;
+/// Reads until a job is filed. No overview until then lists a disc that waits, and no second snapshot comes.
+fn filed_without_waiting(c: &mut Client) {
     loop {
         let envelope = c.push();
-        match envelope.kind.as_str() {
-            "snapshot" => snapshots += 1,
-            "job_update" if envelope.payload["state"]["state"] == "Filed" => return snapshots,
-            _ => {}
+        assert_ne!(envelope.kind, "snapshot");
+        if envelope.kind == "job_update" && envelope.payload["state"]["state"] == "Filed" {
+            break;
         }
     }
+    while let Some(overview) = c.next_overview_within(Duration::ZERO) {
+        assert_eq!(overview["discs_waiting"], json!([]));
+    }
+}
+
+/// Reads the overviews until none has come for longer than the second between two of them, so that the next change is
+/// sent at once, before the engine reads another message. It answers nothing: a slow engine may send one more.
+fn all_sent(c: &mut Client) {
+    while c.next_overview_within(Duration::from_millis(1500)).is_some() {}
 }
 
 fn json_of(path: &Path) -> Value {
@@ -91,16 +100,20 @@ fn a_disc_put_in_before_the_answers_waits_and_the_last_answer_starts_it() {
     all_but_one["cuts"] = json!(null);
     c.ok("settings_set", json!({ "keep": all_but_one }));
     asked_first(&h, "tok0", 2);
-    let snapshot = c.snapshot();
-    assert_eq!((&snapshot["keep_open"], &snapshot["discs_waiting"]), (&json!(["cuts"]), &waiting(ANSWERS)));
+    let overview = c.until_overview(|o| {
+        assert_eq!(o["discs_waiting"], waiting(ANSWERS), "it waits all the time");
+        o["keep_open"] == json!(["cuts"])
+    });
+    assert_eq!(overview["settings"]["keep"]["cuts"], json!(null));
     h.settle();
     assert_eq!(job_folders(&h), 0);
     assert!(h.ejector().calls().is_empty());
 
     c.ok("settings_set", json!({"keep": {"cuts": "every"}}));
-    let snapshot = c.snapshot();
-    assert_eq!((&snapshot["keep_open"], &snapshot["discs_waiting"]), (&json!([]), &json!([])));
-    assert_eq!(snapshots_until_filed(&mut c), 0);
+    // The client hears of the last answer and of the disc in one overview.
+    let overview = c.until_overview(|o| o["keep_open"] == json!([]));
+    assert_eq!(overview["discs_waiting"], json!([]));
+    filed_without_waiting(&mut c);
     let ids = h.job_ids();
     assert_eq!(ids.len(), 1);
     let own = json_of(&h.job_dir(&ids[0]).join("settings.json"));
@@ -207,9 +220,11 @@ fn a_disc_waits_until_the_set_up_is_finished() {
     assert_eq!(snapshot["discs_waiting"], waiting(ANSWERS));
 
     c.ok("settings_set", json!({"keep": todays_answers()}));
-    assert_eq!(c.snapshot()["discs_waiting"], json!([]));
-    let snapshot = c.snapshot();
-    assert_eq!((&snapshot["keep_open"], &snapshot["discs_waiting"]), (&json!([]), &waiting(SET_UP)));
+    let overview = c.until_overview(|o| {
+        assert!(o["keep_open"] != json!([]) || o["discs_waiting"] != waiting(ANSWERS), "{o}");
+        o["discs_waiting"] == waiting(SET_UP)
+    });
+    assert_eq!(overview["keep_open"], json!([]));
     // The user reads what is missing, and engine.log names its key.
     let logged = "tok0: no job starts: the set-up is not finished (setup_done is not on)\n";
     assert_eq!(h.engine_log().matches(logged).count(), 1, "{}", h.engine_log());
@@ -217,9 +232,38 @@ fn a_disc_waits_until_the_set_up_is_finished() {
     assert_eq!((h.notifications().len(), job_folders(&h)), (1, 0));
 
     c.ok("settings_set", json!({"setup_done": true}));
-    assert_eq!(snapshots_until_filed(&mut c), 1);
+    c.until_overview(|o| o["discs_waiting"] == json!([]));
+    filed_without_waiting(&mut c);
     let (_, snapshot) = client(&h);
     assert_eq!(snapshot["discs_waiting"], json!([]));
+}
+
+/// The overview with the changed setting does not list the disc with a reason that the change has ended, although its
+/// walk has only begun.
+#[test]
+fn a_disc_is_listed_no_more_with_a_reason_that_is_gone() {
+    let broken = json!({"keep_tuning_evidence": true, "tuning_root": null});
+    for (key, before) in [
+        ("setup_done", json!({"setup_done": false})),
+        ("staging_root", json!({"staging_root": null})),
+        ("keep_tuning_evidence", broken),
+    ] {
+        let h = on(&[DISC], before);
+        let (mut c, _) = client(&h);
+        h.insert("tok0", DISC);
+        h.deliver();
+        c.until_overview(|o| o["discs_waiting"] != json!([]));
+        all_sent(&mut c);
+        let set = match key {
+            "setup_done" => json!(true),
+            "staging_root" => json!(h.staging()),
+            _ => json!(false),
+        };
+        c.ok("settings_set", json!({key: set}));
+        let overview = c.next_overview();
+        assert_eq!((&overview["settings"][key], &overview["discs_waiting"]), (&set, &json!([])), "{key}");
+        filed_without_waiting(&mut c);
+    }
 }
 
 #[test]
@@ -239,7 +283,7 @@ fn a_known_disc_goes_on_while_a_question_is_open() {
     fs::write(h.tools().join("makemkvcon64.json"), fs::read(answers).unwrap()).unwrap();
     let (mut c, _) = client(&h);
     c.ok("settings_set", json!({"keep": null}));
-    assert_eq!(c.snapshot()["keep_open"].as_array().unwrap().len(), 18);
+    c.until_overview(|o| o["keep_open"].as_array().unwrap().len() == 18);
 
     // The job that waits for its disc takes it.
     h.insert("tok0", DISC);
@@ -267,14 +311,15 @@ fn a_disc_that_waits_for_a_folder_or_a_broken_setting_is_listed() {
     let (mut c, _) = client(&h);
     h.insert("tok0", DISC);
     h.deliver();
-    assert_eq!(c.snapshot()["discs_waiting"], waiting("staging_root is not set."));
+    let overview = c.until_overview(|o| o["discs_waiting"] != json!([]));
+    assert_eq!(overview["discs_waiting"], waiting("staging_root is not set."));
     assert!(h.engine_log().contains("tok0: no job starts: staging_root is unset"));
     h.settle();
     assert!(h.notifications().is_empty());
     // The walk that the next change starts fails.
     fs::remove_dir_all(root.join("BDMV").join("STREAM")).unwrap();
     c.ok("settings_set", json!({"cache_mb": 512}));
-    assert_eq!(c.snapshot()["discs_waiting"], json!([]));
+    c.until_overview(|o| o["discs_waiting"] == json!([]));
 
     let h = on(&[DISC], json!({}));
     fs::write(h.data().join("settings.json"), "{").unwrap();
@@ -308,8 +353,8 @@ fn an_answer_that_opens_another_question_stops_the_next_disc_only() {
     assert_eq!((&snapshot["keep_open"], &snapshot["discs_waiting"]), (&json!([]), &json!([])));
 
     c.ok("settings_set", json!({"keep": {"sound_languages": ["eng", "deu"]}}));
-    let snapshot = c.snapshot();
-    assert_eq!((&snapshot["keep_open"], &snapshot["discs_waiting"]), (&json!(["first_language"]), &json!([])));
+    let overview = c.until_overview(|o| o["keep_open"] == json!(["first_language"]));
+    assert_eq!(overview["discs_waiting"], json!([]));
     hold.release();
     wait_filed(&h, &id);
     asked_first(&h, "tok1", 1);
@@ -318,6 +363,32 @@ fn an_answer_that_opens_another_question_stops_the_next_disc_only() {
     let (_, snapshot) = client(&h);
     assert_eq!(snapshot["keep_open"], json!(["first_language"]));
     assert_eq!(snapshot["discs_waiting"], json!([{"drive": "tok1", "label": "DISC-B", "reason": ANSWERS}]));
+}
+
+/// The walk of the disc in tok1 ended long before, and nothing else changes in a drive when its turn comes.
+#[test]
+fn a_client_hears_of_a_disc_that_starts_to_wait_when_its_turn_comes() {
+    let h = on(&[DISC], json!({}));
+    let hold = ProbeHold::on(&h, &["mkv", "disc:0", KEY]);
+    h.insert("tok0", DISC);
+    h.deliver();
+    assert!(hold.wait_reached(), "the rip never started");
+    h.insert("tok1", "disc-b");
+    let second = h.fingerprint("disc-b");
+    h.wait("the second disc is known", |h| h.drives_json()["drives"]["tok1"]["fingerprint"] == json!(second));
+    let (mut c, _) = client(&h);
+    c.ok("settings_set", json!({"keep": {"cuts": null}}));
+    let overview = c.until_overview(|o| o["keep_open"] == json!(["cuts"]));
+    assert_eq!(overview["discs_waiting"], json!([]));
+    all_sent(&mut c);
+
+    // The disc in tok0 stays in its drive. Requests are read in order, so the engine has the cancel before the rip ends.
+    let cancel = c.send("cancel", json!({"job": format!("{}-1", h.fingerprint(DISC).to_ascii_lowercase())}));
+    c.ok("history", json!({}));
+    hold.release();
+    assert!(matches!(c.reply_to(cancel).1, Reply::Ok { .. }));
+    let expected = json!([{"drive": "tok1", "label": "DISC-B", "reason": ANSWERS}]);
+    c.until_overview(|o| o["discs_waiting"] == expected);
 }
 
 /// Review Focus 4: a whole settings file saved by a version from before the questions.
@@ -344,17 +415,18 @@ fn a_settings_file_from_before_is_refused_by_name() {
     assert_eq!(fs::read(&path).unwrap(), before);
 }
 
-/// KP3-R7.
+/// KP3-R7: as an `overview`, and in no second snapshot beside it.
 #[test]
 fn a_client_hears_of_a_waiting_disc_without_connecting_again() {
     let h = on(&[DISC], json!({"keep": null}));
     let (mut c, _) = client(&h);
     h.insert("tok0", DISC);
     h.deliver();
-    assert_eq!(c.snapshot()["discs_waiting"], waiting(ANSWERS));
+    let overview = c.until_overview(|o| o["discs_waiting"] != json!([]));
+    assert_eq!(overview["discs_waiting"], waiting(ANSWERS));
     h.remove("tok0");
     h.deliver();
-    assert_eq!(c.snapshot()["discs_waiting"], json!([]));
+    c.until_overview(|o| o["discs_waiting"] == json!([]));
     h.settle();
     c.ok("history", json!({}));
     assert!(c.pushes.is_empty(), "{:?}", c.pushes);
@@ -363,7 +435,33 @@ fn a_client_hears_of_a_waiting_disc_without_connecting_again() {
     let (mut c, _) = client(&h);
     h.insert("tok0", DISC);
     h.deliver();
-    assert_eq!(snapshots_until_filed(&mut c), 0);
+    filed_without_waiting(&mut c);
+}
+
+/// The engine is done with reading a disc that waits, whatever it waits for, so its drive shows a disc with its label.
+/// The walk that a change of the settings starts is no new reading either.
+#[test]
+fn the_drive_of_a_waiting_disc_shows_a_disc_with_its_label() {
+    let shown = |o: &Value| {
+        let drives = o["drives"].as_array().unwrap();
+        assert_eq!((drives.len(), &drives[0]["drive"]), (1, &json!("tok0")));
+        assert_eq!((&drives[0]["state"], &drives[0]["label"]), (&json!("disc"), &json!(LABEL)));
+    };
+    let h = on(&[DISC], json!({"keep": null, "setup_done": false}));
+    let (mut c, _) = client(&h);
+    h.insert("tok0", DISC);
+    h.deliver();
+    let overview = c.until_overview(|o| o["discs_waiting"] == waiting(ANSWERS));
+    shown(&overview);
+    all_sent(&mut c);
+    c.ok("settings_set", json!({"keep": todays_answers()}));
+    c.until_overview(|o| {
+        shown(o);
+        o["discs_waiting"] == waiting(SET_UP)
+    });
+    let (_, snapshot) = client(&h);
+    shown(&snapshot);
+    assert_eq!(snapshot["discs_waiting"], waiting(SET_UP));
 }
 
 /// An installation from before the questions, updated while a job is held: the job has its own settings and goes on,

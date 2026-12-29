@@ -4070,7 +4070,7 @@ SINFO:0,4,6,0,"PGS"
         let engine = EngineDecideDoc {
             doc: doc.clone(),
             audio_rule_version: RULE_VERSION,
-            lazymkv_version: env!("CARGO_PKG_VERSION").to_string(),
+            lazymkv_version: lazymkv_core::VERSION.to_string(),
         };
         let value = serde_json::to_value(&engine).unwrap();
         let keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
