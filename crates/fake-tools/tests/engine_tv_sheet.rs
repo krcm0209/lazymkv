@@ -1589,6 +1589,14 @@ fn two_unknown_discs_ripped_before_either_is_reviewed_get_numbers_that_follow() 
 /// A made-up fingerprint of another disc of `SHOW`'s season 1.
 const ANOTHER_DISC: &str = "0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F";
 
+/// Writes `session`, a season 1 of `SHOW`, where the engine stores it.
+fn store_session(h: &Harness, session: &SeasonSession) {
+    let mut stored = serde_json::to_value(session).unwrap();
+    stored.as_object_mut().unwrap().insert("format".to_string(), json!("lazymkv session v1"));
+    fs::create_dir_all(h.data().join("sessions")).unwrap();
+    fs::write(h.data().join("sessions").join(format!("{}-s01.json", SHOW.id)), stored.to_string()).unwrap();
+}
+
 /// Review Focus 2 (design part 7.3, T42-R4, T42-E13): before the disc goes in, `SHOW`'s stored season 1 holds this
 /// disc's episodes 1 to 4 from an earlier plan and another disc's 5 and 6. The job's plan reads that session (its
 /// sessions.json holds it). The approval names `OTHER`: `OTHER`'s season 1 holds the disc's episodes, and `SHOW`'s no
@@ -1600,10 +1608,7 @@ fn an_answer_that_changes_the_show_writes_the_new_shows_session_and_releases_the
     let mut earlier = SeasonSession::new(SHOW.id, 1, Some(8));
     lazymkv_core::plan::tv::assign(&mut earlier, &fingerprint, &[(1, 0), (2, 1), (3, 1), (4, 2)]);
     lazymkv_core::plan::tv::assign(&mut earlier, ANOTHER_DISC, &[(5, 0), (6, 1)]);
-    let mut stored = serde_json::to_value(&earlier).unwrap();
-    stored.as_object_mut().unwrap().insert("format".to_string(), json!("lazymkv session v1"));
-    fs::create_dir_all(h.data().join("sessions")).unwrap();
-    fs::write(h.data().join("sessions").join(format!("{}-s01.json", SHOW.id)), stored.to_string()).unwrap();
+    store_session(&h, &earlier);
     let id = held(&h);
     let copy: Value = serde_json::from_str(&job_file(&h, &id, "sessions.json")).unwrap();
     assert_eq!(copy["sessions"], json!([serde_json::to_value(&earlier).unwrap()]), "the plan read SHOW's session");
@@ -1794,11 +1799,14 @@ fn a_second_disc_put_in_first_is_filed_from_the_episode_the_owner_names() {
     let summary = lazymkv_core::ipc::job_summary(&h.record(&id));
     assert_eq!((h.state_of(&id), summary.review_reasons), ("NeedsReview".into(), vec![ReviewReason::TvUnmapped]));
     let plan = h.record(&id).plan.expect("a plan");
-    let planned: Vec<Vec<u32>> =
-        plan.titles.iter().filter_map(|title| match &title.role {
+    let planned: Vec<Vec<u32>> = plan
+        .titles
+        .iter()
+        .filter_map(|title| match &title.role {
             PlannedRole::Episode(episode) => Some(episode.episodes.clone()),
             _ => None,
-        }).collect();
+        })
+        .collect();
     assert_eq!(planned, vec![Vec::<u32>::new(); 4]);
     let mut c = client(&h);
     let doc = sheet(&mut c, &id, json!({}));
@@ -1897,10 +1905,7 @@ fn a_later_disc_is_asked_when_no_known_disc_holds_episode_1() {
     answer_film_result(&h);
     let mut earlier = SeasonSession::new(SHOW.id, 1, Some(8));
     lazymkv_core::plan::tv::assign(&mut earlier, ANOTHER_DISC, &[(5, 0), (6, 1)]);
-    let mut stored = serde_json::to_value(&earlier).unwrap();
-    stored.as_object_mut().unwrap().insert("format".to_string(), json!("lazymkv session v1"));
-    fs::create_dir_all(h.data().join("sessions")).unwrap();
-    fs::write(h.data().join("sessions").join(format!("{}-s01.json", SHOW.id)), stored.to_string()).unwrap();
+    store_session(&h, &earlier);
     let id = second_ended(&h);
     let mut c = client(&h);
     let doc = sheet(&mut c, &id, json!({}));
