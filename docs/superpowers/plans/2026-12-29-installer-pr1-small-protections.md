@@ -51,7 +51,7 @@ Rulings made while building are SP-E1 onwards, in the notes.
 
 **Folders**
 
-- **SP-R1.** The engine is told its own folders in `EngineConfig`, and no longer asks for the program's path at each check. A native run names three (the design, 6.1). The test harness names its data folder and a made-up `<root>/program`.
+- **SP-R1.** The engine is told its own folders in `EngineConfig`, and no longer asks for the program's path at each check. A native run names three (the design, 6.1). The test harness names its data folder and a made-up `<root>/program`. Amended while building (SP-E2): when `bin` is at the top of a drive or a share, `bin` itself is the program's folder.
 - **SP-R2.** The rule compares names by a function of its own. `path_inside` stays as it is: it also compares the final paths of films, and `folders.rs` counts a path's parts after it. So two of the user's folders that lie in each other through `..` are still not seen (`docs/phase5/app-engine.md`, "what the set-up has to know").
 - **SP-R3.** "Inside" is looked for first, in all own folders, then "holds". The folder itself counts as inside.
 - **SP-R4.** A leading `\\?\` or `\\.\`, also with `UNC\`, is taken off before names are compared.
@@ -69,7 +69,7 @@ Rulings made while building are SP-E1 onwards, in the notes.
 - **SP-R10.** The version in a backup's name is the one its records come from. A missing `last-version.txt` means `0.0.0`: every build before this one has that number. A file that can't be read, or whose text can be no version, gives `unknown`.
 - **SP-R11.** "Records" are the files of the list below, the settings included. With none of them there is no backup, only `last-version.txt`.
 - **SP-R12.** `last-version.txt` is written after the backup. If either can't be written, the engine does not start, and a backup just made is taken away again, so that each new try does not add one. A file that can't be read, a folder that can't be listed and a name that `ustar_append` refuses are left out and logged (question 1). None of lazymkv's own names is refused.
-- **SP-R13.** The newest three are found by the date in the name, not by the file's own date. Files with other names in `backups\` are never touched.
+- **SP-R13.** The newest three are found by the date in the name, not by the file's own date. Files with other names in `backups\` are never touched. Amended while building (SP-E4): the backup just made always stays and counts as one of the three.
 - **SP-R14.** `folders.json` belongs to the list. It came to main with PU-7 while the design was written, which does not name it. Task 6 corrects the design.
 
 ## Files
@@ -102,7 +102,7 @@ Rulings made while building are SP-E1 onwards, in the notes.
   - `pub fn own_folder_problems(settings: &Settings, own: &[String]) -> Vec<SettingsProblem>`
   - `CheckCode::HoldsLazymkv`, the word `holds_lazymkv`
 
-- [ ] **Step 1: Write the failing tests** in `settings.rs`:
+- [x] **Step 1: Write the failing tests** in `settings.rs`:
 
 ```rust
 #[test]
@@ -165,11 +165,11 @@ fn each_folder_of_the_settings_is_held_to_the_rule() {
 
 In `check_text.rs`: the row `(FOLDERS, CheckCode::HoldsLazymkv, "lazymkv itself is inside this folder. Please choose another one.")` in `SENTENCES`, the word `"holds_lazymkv"` after `"inside_lazymkv"`, and `HoldsLazymkv` right after `InsideLazymkv` in the enum, in `ALL` (now 35) and in `place`, which moves the later numbers up by one.
 
-- [ ] **Step 2: Run them.** `CARGO test --locked --offline -p lazymkv-core settings::` and `... check_text::`. Expected: does not compile, `OwnFolder` and `HoldsLazymkv` not found.
-- [ ] **Step 3: Implement.** The names go through one private function, `fn worked_out(path: &str) -> Vec<&str>`: take the prefix off (SP-R4), split on `/` and `\`, then go through the parts. An empty part and `.` are dropped. `..` takes the last part away, but never the drive (one part) or the server and share (two parts, when the path began with two separators or with `UNC\` after its prefix). From every other part the dots and spaces at its end are dropped, and a part of which nothing is left counts as `.`. Compare as `path_inside` does, part by part without regard to ASCII case; a path without a part holds nothing. `own_folder_problems` goes in the settings' order: staging, movies, tv, tuning. In `check_text.rs` the arm for `HoldsLazymkv` stands beside the one at 321; the match ends in `_ => None`, so the compiler does not ask for it.
-- [ ] **Step 4: The match in `selftest.rs`** (347): `HoldsLazymkv` beside `InsideLazymkv`, a row that does not pass.
-- [ ] **Step 5: Run again,** and `CARGO check --locked --offline -p lazymkv-engine`. Expected: PASS, compiles.
-- [ ] **Step 6: Commit** `feat: a rule for folders inside and around lazymkv's own`.
+- [x] **Step 2: Run them.** `CARGO test --locked --offline -p lazymkv-core settings::` and `... check_text::`. Expected: does not compile, `OwnFolder` and `HoldsLazymkv` not found.
+- [x] **Step 3: Implement.** The names go through one private function, `fn worked_out(path: &str) -> Vec<&str>`: take the prefix off (SP-R4), split on `/` and `\`, then go through the parts. An empty part and `.` are dropped. `..` takes the last part away, but never the drive (one part) or the server and share (two parts, when the path began with two separators or with `UNC\` after its prefix). From every other part the dots and spaces at its end are dropped, and a part of which nothing is left counts as `.`. Compare as `path_inside` does, part by part without regard to ASCII case; a path without a part holds nothing. `own_folder_problems` goes in the settings' order: staging, movies, tv, tuning. In `check_text.rs` the arm for `HoldsLazymkv` stands beside the one at 321; the match ends in `_ => None`, so the compiler does not ask for it.
+- [x] **Step 4: The match in `selftest.rs`** (347): `HoldsLazymkv` beside `InsideLazymkv`, a row that does not pass.
+- [x] **Step 5: Run again,** and `CARGO check --locked --offline -p lazymkv-engine`. Expected: PASS, compiles.
+- [x] **Step 6: Commit** `feat: a rule for folders inside and around lazymkv's own`.
 
 ### Task 2: engine: the rule in its three places, and the real place
 
@@ -186,7 +186,7 @@ In `check_text.rs`: the row `(FOLDERS, CheckCode::HoldsLazymkv, "lazymkv itself 
   - `Store::with_own(self, own: &[PathBuf]) -> Store` and `Store::own(&self) -> &[String]`
   - `CheckEnv::check_value` and `make_folder` take `own: &[String]`
 
-- [ ] **Step 1: Write the failing tests.** In `own_folders.rs`, over joined paths, so that they run on three systems:
+- [x] **Step 1: Write the failing tests.** In `own_folders.rs`, over joined paths, so that they run on three systems:
 
 ```rust
 #[test]
@@ -265,13 +265,13 @@ In `engine_file_phase.rs`, `a_folder_that_holds_the_jobs_staging_folder_is_refus
 3. The approval through `copy_client` is refused; the text begins with `movies_root <data>/films is inside lazymkv's own folder `.
 4. The state, the count of transitions and the job's own settings are as before, and there is no `review.json`.
 
-- [ ] **Step 2: Run them.** `CARGO test --locked --offline -p lazymkv-engine --lib own_folders`, then `-p fake-tools --test engine_checks each_folder_that`, `a_folder_is_also`, `--test engine_ipc settings_set_refuses_a_folder`, `--test engine_keep a_folder_of_lazymkvs`, `--test engine_file_phase an_approval_takes_no`. Expected: the first does not compile. The others compile and fail: another word (`overlaps`, `missing`, `ok`) in place of the two, `settings_set` succeeds, `disc-b` starts a job, and the approval is taken.
-- [ ] **Step 3: `EngineConfig::own_folders`.** Native: `own_folders(current_exe, &data, program_data().map(|data| data.with_file_name("lazymkv-app")))`. The harness: the data folder and `<root>/program`, which it makes with its others. The function has no caller outside Windows, so it gets `#[cfg_attr(not(windows), allow(dead_code))]`, as `platform/src/drives.rs` has it. `Owner::own_folders` goes; its two uses take `self.store.own()`.
-- [ ] **Step 4: The store.** `with_own` keeps the folders as text. `settings_file` adds `own_folder_problems(&settings, &self.own)` after the settings' own problems, also for an absent file. A store without `with_own` has none, so its many tests stay.
-- [ ] **Step 5: `settings_set` and the approval.** After `changed` gave `Ok(settings)`: if `own_folder_problems` finds any, the reply is the one of `ChangeRefused::Problems` and nothing is written. `take_missing_folder` (4397) asks `own_folder_problems` right after its `validate`, in the same way: the first problem that the job's own settings did not have is its Err.
-- [ ] **Step 6: `check_value`.** `refused_by_name` asks `own_folder`: `Inside` keeps its word and detail, `Holds` gives `HoldsLazymkv` with `{root} holds lazymkv's own folder {mine}`. `tried_folder`'s work begins with the real place (SP-R5): `real_path` of the root when `host_of(&root)` is None, and of each own folder, whose name stays when it has none. A match gives the same two words, with the detail `{root} is really {real}, ` and then `inside` or `around lazymkv's own folder {mine}`. The real place is asked before `folder_check`, which writes a file.
-- [ ] **Step 7: Run them again,** with `--test engine_file_phase a_folder_that`, and `CARGO test --locked --offline -p lazymkv-engine --lib check_value`, `... store::`. Expected: PASS.
-- [ ] **Step 8: Commit** `feat: settings refuse lazymkv's own folders and the folders around them`.
+- [x] **Step 2: Run them.** `CARGO test --locked --offline -p lazymkv-engine --lib own_folders`, then `-p fake-tools --test engine_checks each_folder_that`, `a_folder_is_also`, `--test engine_ipc settings_set_refuses_a_folder`, `--test engine_keep a_folder_of_lazymkvs`, `--test engine_file_phase an_approval_takes_no`. Expected: the first does not compile. The others compile and fail: another word (`overlaps`, `missing`, `ok`) in place of the two, `settings_set` succeeds, `disc-b` starts a job, and the approval is taken.
+- [x] **Step 3: `EngineConfig::own_folders`.** Native: `own_folders(current_exe, &data, program_data().map(|data| data.with_file_name("lazymkv-app")))`. The harness: the data folder and `<root>/program`, which it makes with its others. The function has no caller outside Windows, so it gets `#[cfg_attr(not(windows), allow(dead_code))]`, as `platform/src/drives.rs` has it. `Owner::own_folders` goes; its two uses take `self.store.own()`.
+- [x] **Step 4: The store.** `with_own` keeps the folders as text. `settings_file` adds `own_folder_problems(&settings, &self.own)` after the settings' own problems, also for an absent file. A store without `with_own` has none, so its many tests stay.
+- [x] **Step 5: `settings_set` and the approval.** After `changed` gave `Ok(settings)`: if `own_folder_problems` finds any, the reply is the one of `ChangeRefused::Problems` and nothing is written. `take_missing_folder` (4397) asks `own_folder_problems` right after its `validate`, in the same way: the first problem that the job's own settings did not have is its Err.
+- [x] **Step 6: `check_value`.** `refused_by_name` asks `own_folder`: `Inside` keeps its word and detail, `Holds` gives `HoldsLazymkv` with `{root} holds lazymkv's own folder {mine}`. `tried_folder`'s work begins with the real place (SP-R5): `real_path` of the root when `host_of(&root)` is None, and of each own folder, whose name stays when it has none. A match gives the same two words, with the detail `{root} is really {real}, ` and then `inside` or `around lazymkv's own folder {mine}`. The real place is asked before `folder_check`, which writes a file.
+- [x] **Step 7: Run them again,** with `--test engine_file_phase a_folder_that`, and `CARGO test --locked --offline -p lazymkv-engine --lib check_value`, `... store::`. Expected: PASS.
+- [x] **Step 8: Commit** `feat: settings refuse lazymkv's own folders and the folders around them`.
 
 ### Task 3: the logs' limits
 
@@ -282,7 +282,7 @@ In `engine_file_phase.rs`, `a_folder_that_holds_the_jobs_staging_folder_is_refus
 **Interfaces:**
 - Produces: `pub fn append_rotated(file: &Path, previous: &Path, limit: u64, text: &[u8]) -> io::Result<()>` in `lazymkv_platform`.
 
-- [ ] **Step 1: Write the failing tests.** `platform`:
+- [x] **Step 1: Write the failing tests.** `platform`:
 
 ```rust
 #[test]
@@ -352,11 +352,11 @@ fn job_log_ends_at_five_megabytes_with_one_line() {
 
 `app-model`: `a_full_log_is_kept_aside`, the same as the engine's with `AppLog::start`, 2,000,000 bytes and `app.previous.log`.
 
-- [ ] **Step 2: Run them.** `CARGO test --locked --offline -p lazymkv-platform --lib --features fakes log`, `-p lazymkv-engine --lib store::`, `-p lazymkv-app-model log::`. Expected: `append_rotated` not found, then no `engine.previous.log`, and a `job.log` without its last line.
-- [ ] **Step 3: Implement `append_rotated`.** If `file` has `limit` bytes or more, `fs::rename` it over `previous`, whose failure is ignored. Then open, append, one `write_all`. No lock and no kept handle: `AppLog` is used from a panic hook.
-- [ ] **Step 4: Use it** in `Store::log` (still under the console's lock) and `AppLog::line`. `AppLog::start` still begins a new file. `job_log`: return when the file has 5,000,000 bytes or more, else SP-R9. The constants stand beside `ENGINE_LOG` and `JOB_LOG`; the doc comments say the limit.
-- [ ] **Step 5: Run again.** Expected: PASS, also `a_console_that_takes_no_output_never_holds_up_engine_log` and `a_log_that_cannot_be_kept_aside_is_continued`.
-- [ ] **Step 6: Commit** `feat: the logs have a size limit`.
+- [x] **Step 2: Run them.** `CARGO test --locked --offline -p lazymkv-platform --lib --features fakes log`, `-p lazymkv-engine --lib store::`, `-p lazymkv-app-model log::`. Expected: `append_rotated` not found, then no `engine.previous.log`, and a `job.log` without its last line.
+- [x] **Step 3: Implement `append_rotated`.** If `file` has `limit` bytes or more, `fs::rename` it over `previous`, whose failure is ignored. Then open, append, one `write_all`. No lock and no kept handle: `AppLog` is used from a panic hook.
+- [x] **Step 4: Use it** in `Store::log` (still under the console's lock) and `AppLog::line`. `AppLog::start` still begins a new file. `job_log`: return when the file has 5,000,000 bytes or more, else SP-R9. The constants stand beside `ENGINE_LOG` and `JOB_LOG`; the doc comments say the limit.
+- [x] **Step 5: Run again.** Expected: PASS, also `a_console_that_takes_no_output_never_holds_up_engine_log` and `a_log_that_cannot_be_kept_aside_is_continued`.
+- [x] **Step 6: Commit** `feat: the logs have a size limit`.
 
 ### Task 4: `core`: a writer for tar files
 
@@ -369,7 +369,7 @@ fn job_log_ends_at_five_megabytes_with_one_line() {
   - `pub fn ustar_append(archive: &mut Vec<u8>, name: &str, modified_unix: u64, data: &[u8]) -> Result<(), String>`
   - `pub fn ustar_end(archive: &mut Vec<u8>)`
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
 
 ```rust
 #[test]
@@ -402,10 +402,10 @@ fn a_name_that_does_not_fit_adds_nothing() {
 }
 ```
 
-- [ ] **Step 2: Run them.** `CARGO test --locked --offline -p lazymkv-core ustar::`. Expected: `ustar_append` not found.
-- [ ] **Step 3: Implement.** The header's fields are those of `ustar_build` (mode `0000644`, owner and group 0, type `0`, `ustar\0`, `00`), with the time as eleven octal digits. A name has 1 to 100 bytes of ASCII, with `/` between folders. Data of 8 GiB or more is refused too. The module's first comment now says that it reads and writes.
-- [ ] **Step 4: Run again.** Expected: PASS.
-- [ ] **Step 5: Commit** `feat: core writes tar files`.
+- [x] **Step 2: Run them.** `CARGO test --locked --offline -p lazymkv-core ustar::`. Expected: `ustar_append` not found.
+- [x] **Step 3: Implement.** The header's fields are those of `ustar_build` (mode `0000644`, owner and group 0, type `0`, `ustar\0`, `00`), with the time as eleven octal digits. A name has 1 to 100 bytes of ASCII, with `/` between folders. Data of 8 GiB or more is refused too. The module's first comment now says that it reads and writes.
+- [x] **Step 4: Run again.** Expected: PASS.
+- [x] **Step 5: Commit** `feat: core writes tar files`.
 
 ### Task 5: engine: the backup before a new version's first start
 
@@ -420,7 +420,7 @@ fn a_name_that_does_not_fit_adds_nothing() {
 
 **What is kept:** `settings.json`, `drives.json`, `folders.json`, the files right in `remembered\` and `sessions\` that end in `.json`, and of each folder in `jobs\` the files `settings.json`, `state.json`, `transitions.jsonl`, `review.json`, `review-labels.json`. Each under its path from the data folder, with `/`, and the file's own time, in the order of names.
 
-- [ ] **Step 1: Write the failing tests** in `backup.rs`:
+- [x] **Step 1: Write the failing tests** in `backup.rs`:
 
 ```rust
 const AT: &str = "2026-12-29 14:15:03.120";
@@ -563,12 +563,12 @@ fn a_new_versions_first_start_keeps_the_records_as_they_were() {
 
 In `native.rs` (Windows' CI): `a_failed_backup_leaves_its_reason`. A data folder made with `with_old_reason`, a `settings.json` holding `{}` and a file named `backups`; `running` with `test_options`; exit code 1, `read_start_refused(&data)` has the text on standard error, which holds `could not be backed up`; there is no `engine.log`.
 
-- [ ] **Step 2: Run them.** `CARGO test --locked --offline -p lazymkv-engine --lib backup::`. Expected: does not compile, `before_start` not found.
-- [ ] **Step 3: Implement `backup.rs`.** The order is: read the last version (SP-R10; a version has 1 to 40 of `0-9A-Za-z.+-`), return if the file is there and names this one, collect the files (SP-R11, SP-R12), `write_atomic` the archive, `write_atomic` `last-version.txt` (SP-R12), then delete what is too much. A name of a backup is `<anything>-yyyy-MM-dd-HHmmss.tar`; with `TEMP_SUFFIX` after it, it is one that a crash left, and goes. What can't be deleted is a line in the log. An unreadable or missing file is told apart: a missing one is no news.
-- [ ] **Step 4: Call it** at the top of `start_until`, before the console's mirror and the store: nothing may write to the data folder before it. Its lines are logged right after `engine started`. An error is `start_until`'s own, and `native.rs` then leaves it as `start-refused.json`, as it does today.
-- [ ] **Step 5: The harness** writes `last-version.txt` with `VERSION` beside `settings.json`, so that no other test makes a backup; `native_with` (`testkit.rs:1760`), which empties the data folder, writes it again too. `whole_job.rs:251` gets `"last-version.txt"` in its set.
-- [ ] **Step 6: Run** `CARGO test --locked --offline -p lazymkv-engine --lib backup::` and `-p fake-tools --test engine_restart a_new_versions`. Expected: PASS.
-- [ ] **Step 7: Commit** `feat: a new version keeps the settings and records before its first start`.
+- [x] **Step 2: Run them.** `CARGO test --locked --offline -p lazymkv-engine --lib backup::`. Expected: does not compile, `before_start` not found.
+- [x] **Step 3: Implement `backup.rs`.** The order is: read the last version (SP-R10; a version has 1 to 40 of `0-9A-Za-z.+-`), return if the file is there and names this one, collect the files (SP-R11, SP-R12), `write_atomic` the archive, `write_atomic` `last-version.txt` (SP-R12), then delete what is too much. A name of a backup is `<anything>-yyyy-MM-dd-HHmmss.tar`; with `TEMP_SUFFIX` after it, it is one that a crash left, and goes. What can't be deleted is a line in the log. An unreadable or missing file is told apart: a missing one is no news.
+- [x] **Step 4: Call it** at the top of `start_until`, before the console's mirror and the store: nothing may write to the data folder before it. Its lines are logged right after `engine started`. An error is `start_until`'s own, and `native.rs` then leaves it as `start-refused.json`, as it does today.
+- [x] **Step 5: The harness** writes `last-version.txt` with `VERSION` beside `settings.json`, so that no other test makes a backup; `native_with` (`testkit.rs:1760`), which empties the data folder, writes it again too. `whole_job.rs:251` gets `"last-version.txt"` in its set.
+- [x] **Step 6: Run** `CARGO test --locked --offline -p lazymkv-engine --lib backup::` and `-p fake-tools --test engine_restart a_new_versions`. Expected: PASS.
+- [x] **Step 7: Commit** `feat: a new version keeps the settings and records before its first start`.
 
 ### Task 6: documents, review, ready
 

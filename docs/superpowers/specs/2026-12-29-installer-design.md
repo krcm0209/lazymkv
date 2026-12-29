@@ -222,7 +222,7 @@ The uninstaller has no line that deletes with a wildcard, and CI looks for one i
 - not one of lazymkv's own folders, not inside one, and none of them inside it. So `C:\` and `C:\Program Files` are refused too;
 - lazymkv's own folders are the program's folder with everything in it (today only `bin`), the data folder, and `C:\ProgramData\lazymkv-app`. An engine that does not stand in a folder `bin`, such as a build on a developer's PC, takes its own folder in place of the first.
 
-**Where.** The rule is one function over names, without a look at the disk. It is called in the three places that exist: `check_value` and `make_folder`, `settings_set`, and the settings' problems that the engine asks for before each new disc. So a file edited by hand and settings from before an update meet it too. With such a problem no disc starts, and the reason is shown, as for every other problem of the settings.
+**Where.** The rule is one function over names, without a look at the disk. It is called in four places: `check_value` and `make_folder`, `settings_set`, the settings' problems that the engine asks for before each new disc, and the approval of a held job that takes the library folder it had none of (SP-R7). So a file edited by hand and settings from before an update meet it too. With such a problem no disc starts, and the reason is shown, as for every other problem of the settings.
 
 **By name and by place.** Before names are compared, `.` and `..` are worked out, and dots and spaces at the end of a name are dropped, since Windows drops them. `check_value` alone, which touches the disk anyway and runs with a time limit, also asks a drive inside the PC for the folder's real place. That sees through a junction, a short name such as `PROGRA~1` and a drive letter made with `subst`. The app tries every folder there before it saves it. Somebody who writes a junction into `settings.json` by hand gets past, and so does a network path that leads back to this PC. Nothing is lost by it: the uninstaller deletes only by its list (IC-18).
 
@@ -268,13 +268,13 @@ The uninstaller has no line that deletes with a wildcard, and CI looks for one i
 
 **When.** At its first start as another version than the last one that used the data folder, the engine makes the backup before it writes anything else. That version stands in `last-version.txt` in the data folder. If the file is missing and there are records, as on the maintainer's PC, it makes one too. So a backup also comes with an update by zip, and its code is tested on all three systems. Setup needs no part in it (IC-9).
 
-**What.** The settings, `drives.json`, `remembered`, `sessions`, and of each job `settings.json`, `state.json`, `transitions.jsonl`, `review.json` and `review-labels.json`. Not the recordings, which are large, are never rewritten by a new version, and are not needed to go on. Not the passwords, which are not in files.
+**What.** The settings, `drives.json`, `folders.json`, `remembered`, `sessions`, and of each job `settings.json`, `state.json`, `transitions.jsonl`, `review.json` and `review-labels.json`. Not the recordings, which are large, are never rewritten by a new version, and are not needed to go on. Not the passwords, which are not in files.
 
 **Where.** One file, `backups\<version>-<date>-<time>.tar` in the data folder. The data folder's rights fit already. Windows 11 opens such a file by itself. One file, and not a folder, because the engine looks at every entry of the data folder at each start.
 
-**How many.** The newest three.
+**How many.** The newest three. The one just made is always among them (SP-E4).
 
-**If it fails,** for want of room, the engine does not start and says why, and `start-refused.json` carries it to Setup and the app. The old records are as they were.
+**If it fails,** for want of room, the engine does not start and says why, and `start-refused.json` carries it to Setup and the app. The old records are as they were. A record that can't be read does not stop the start: it is left out and named in `engine.log` (the owner, 2026-12-29).
 
 **Builds without a number.** Until 0.1 every build is version 0.0.0, so an update from one to the next makes no backup. CI's test writes an older number into `last-version.txt` instead (9.1).
 
@@ -508,6 +508,8 @@ The owner accepted all eight recommended answers on 2026-12-29.
 - **IC-23.** `menu-remove` runs at each removal, whether agent mode was used or not.
 - **IC-24.** Setup shows no licence page, makes no icon on the desktop, and does not open the window itself.
 - **IC-25.** With the watcher the app no longer starts a dead engine by itself.
+
+The calls of pull request 1 are SP-R1 to SP-R14 in `docs/superpowers/plans/2026-12-29-installer-pr1-small-protections.md`. Those made while it was built are SP-E1 to SP-E5 in `docs/phase5/small-protections.md`.
 
 ## 16. What the plans have to settle
 
