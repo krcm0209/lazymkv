@@ -34,6 +34,7 @@ mod menu_runtime;
 pub mod native;
 mod notify;
 mod owner;
+mod pace;
 mod passes;
 /// The check a `refinalise` runs: whether a filed job's rip is still there to be filed again (phase 3 design, part 7;
 /// ruling T33-R3). Def: T33-12.

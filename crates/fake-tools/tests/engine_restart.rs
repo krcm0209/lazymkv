@@ -1118,6 +1118,20 @@ fn a_restart_with_a_complete_staged_folder_skips_steps_10_and_10a() {
         let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
         assert!(log.contains("t00-00800: steps 10 and 10a skipped: the staged tuning folder is complete"), "{log}");
         assert_eq!(got, expected, "{scenarios:?}");
+        // A reading that lost a stream says nothing of how long one takes. The second engine runs none of it again.
+        let reading = if scenarios.len() == 2 { "reading t00-00800 4: measured" } else { "reading t00-00800 4: done" };
+        let first = [
+            "rip t00-00800 4096: t00-00800/rip.txt",
+            "rip t00-00800 4096: measured",
+            "subtitles t00-00800 4096: t00-00800/evidence-mkvmerge.txt",
+            "subtitles t00-00800 4096: measured",
+            "reading t00-00800 4: lazymkv-ocr s0",
+            reading,
+            "levels t00-00800 4096: t00-00800/pass.txt",
+            "levels t00-00800 4096: measured",
+        ];
+        let ends = &common::TITLE_MEASURED;
+        assert_eq!(common::news_of(&h, &id), [&first[..], ends, ends].concat(), "{scenarios:?}");
     }
 }
 

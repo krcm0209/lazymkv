@@ -29,7 +29,7 @@ use lazymkv_core::tracks::subtitle::SubtitleTrack;
 use lazymkv_core::tracks::SubtitleRole;
 use lazymkv_ctl::{run, Env};
 use lazymkv_dev::evidence::Ctx;
-use lazymkv_engine::testkit::{ci_factor, patient_limits, retry_busy, Harness};
+use lazymkv_engine::testkit::{ci_factor, patient_limits, retry_busy, Harness, NewsSeen};
 use lazymkv_platform::{IpcConnector, Reach, Spawn};
 use lazymkv_tools::Limits;
 use serde_json::{json, Value};
@@ -1041,3 +1041,35 @@ pub fn ctl_as(harness: &Harness, argv: &[&str], stdin: &[u8], interactive: bool)
     let code = run(&argv, env);
     (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
 }
+
+/// What the steps said so far of the long work of the job `id`, in order, for the expected times: "<kind> <title>
+/// <size>: <what>", with "-" for what the piece does not say. `what` is "measured" or "done" at its end, and at its
+/// beginning the first run that job.log names after it, which has to be the piece's own.
+pub fn news_of(h: &Harness, id: &str) -> Vec<String> {
+    let log = fs::read_to_string(h.job_dir(id).join("job.log")).unwrap();
+    let run_after = |lines: usize| {
+        let run = log.lines().skip(lines).find_map(|line| line.strip_prefix("run "));
+        run.and_then(|run| run.split_once(": ")).map_or("no run", |(name, _)| name)
+    };
+    let line = |news: NewsSeen| {
+        let what = match (news.done, news.ms) {
+            (false, _) => run_after(news.log_lines),
+            (true, Some(_)) => "measured",
+            (true, None) => "done",
+        };
+        let (kind, title) = (json!(news.work.kind), news.work.title.unwrap_or_else(|| "-".to_string()));
+        let size = news.work.size.map_or_else(|| "-".to_string(), |size| size.to_string());
+        format!("{} {title} {size}: {what}", kind.as_str().unwrap())
+    };
+    h.news().into_iter().filter(|news| news.job == id).map(line).collect()
+}
+
+/// The news at the end of the measuring step for `movie-direct`'s film: each piece of the title is done, whether it
+/// ran or not, and then the menu map, which no agent program makes here.
+pub const TITLE_MEASURED: [&str; 5] = [
+    "subtitles t00-00800 4096: done",
+    "levels t00-00800 4096: done",
+    "checksums t00-00800 4096: done",
+    "reading t00-00800 -: done",
+    "menu_map - -: done",
+];

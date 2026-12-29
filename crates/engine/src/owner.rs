@@ -36,6 +36,7 @@ use lazymkv_core::job::{
 };
 use lazymkv_core::keep::Key;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
+use lazymkv_core::pace::{estimate, moved, sentence, stage, Expected, JobLine, Pace, Stage, When};
 use lazymkv_core::plan::season::{episode_numbers_text, plan_seasons, sessions_in_force};
 use lazymkv_core::plan::tv::{self, SeasonSession};
 use lazymkv_core::plan::{Kind, Plan};
@@ -82,8 +83,9 @@ use crate::ipc_server::{
     waits_for_its_disc, Clients, ProgressGate, CLIENT_DRAIN,
     NO_CLIENT, SEARCH_NEEDS_A_NAME, STOPPING, UI_QUIT_REFUSED,
 };
-use crate::menu_map::{set_access_at_start, AgentSeam};
+use crate::menu_map::{set_access_at_start, AgentSeam, RUNNER_SECONDS};
 use crate::notify::{spawn_notifier, spawn_test, NotifySink, NOTIFY_DRAIN_S};
+use crate::pace::{is_lost, sample_of, say_lost, stage_of, with_just_out, Paces, Watch};
 use crate::relay::{
     child_words, command_answer, command_job, not_started, spawn_command_refetch, spawn_relay, spawn_retune_refetch,
     CommandJob, CommandRefetch, RetuneRefetch, RunningCommand, COMMAND_BUSY, COMMAND_FORMS, COMMAND_NO_CTL,
@@ -101,7 +103,7 @@ use crate::selftest::{
 };
 use crate::space::{rebuild_promises, released_steps, volume_of, Promises, PromisedStep};
 use crate::staged;
-use crate::steps::{spawn_round, staged_keys, RealSteps, RoundWait};
+use crate::steps::{spawn_round, staged_keys, News, NewsSeenFn, RealSteps, RoundWait};
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::PersistFaults;
 use crate::store::{console_mirror, MirrorDrain, Persisted, Store, CONSOLE_DRAIN, CONSOLE_QUEUE};
@@ -306,6 +308,8 @@ pub(crate) struct TestHooks {
     /// Sent the job's id once at the end of each refresh of its tuning recordings, whatever its end (design part 7.5).
     /// Def: T5-20. Use: T5-20.
     pub(crate) refresh_done: Option<Sender<String>>,
+    /// Called with the news of the steps on their own thread, before the owner thread gets them.
+    pub(crate) news_seen: Option<NewsSeenFn>,
     /// The seam MakeMenuMap and the start use in place of `AgentSeam::native`. Def: the engine step's task 7.
     pub(crate) agent_seam: Option<AgentSeam>,
 }
@@ -321,11 +325,14 @@ pub(crate) enum Msg {
     Optical(Vec<String>),
     /// A worker's result, for the job's `generation` when it was handed.
     StepDone { job: String, generation: u64, result: StepResult },
-    /// A running step's progress: the running action's serde tag, the title key and the fraction (S7).
-    Progress { job: String, step: String, title: Option<String>, fraction: f64 },
+    /// A running step's progress: the running action's serde tag, the title key and the fraction (S7), for the job's
+    /// `generation` when it was handed.
+    Progress { job: String, generation: u64, step: String, title: Option<String>, fraction: f64 },
     /// The drive of the job's step handed at `generation` is struggling (design part 9.3; T35-R12, T35-E9).
     /// Def: T35-9. Use: T35-9.
     Struggling { job: String, generation: u64 },
+    /// News of a long step of the job, handed at `generation`, for the expected times (`Owner::on_pace`).
+    Pace { job: String, generation: u64, news: News },
     /// A StartTimer timer of the job ran out; a refeed timer sends `Refeed` instead (Ruling T3-20-a).
     Timer { job: String },
     /// A refeed timer of the job ran out: its kept event, if it still has one, is fed again (Rulings W23, T3-20-a).
@@ -489,6 +496,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
     let refresh_done = hooks.refresh_done;
     let (file_rename, file_replace) = (hooks.file_rename, hooks.file_replace);
     let (round_wait, look_every) = (hooks.round_wait, hooks.look_every);
+    let news_seen = hooks.news_seen;
     store.log(&format!("engine started (lazymkv {})", lazymkv_core::VERSION));
     remove_work_folder(&store, &config.data);
     let outbox = Outbox::default();
@@ -561,7 +569,15 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
             let _ = marks.send(Msg::Struggling { job: job.to_string(), generation });
         };
         let real = real.with_file_rename(file_rename).with_file_replace(file_replace).with_round_wait(round_wait);
-        Arc::new(real.with_look_every(look_every).with_struggling(Arc::new(struggling)))
+        // The news of the long steps reach it as `Msg::Pace`.
+        let told = sender.clone();
+        let pace = move |job: &str, generation: u64, news: News| {
+            if let Some(seen) = &news_seen {
+                seen(job, &news);
+            }
+            let _ = told.send(Msg::Pace { job: job.to_string(), generation, news });
+        };
+        Arc::new(real.with_look_every(look_every).with_struggling(Arc::new(struggling)).with_pace(Arc::new(pace)))
     });
     let Platform { drives, ejector, awake, host, secrets, shares, ipc, .. } = platform;
     let started_unix = host.now_unix();
@@ -736,6 +752,12 @@ impl EngineHandle {
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn room_done(&self, volume: &str, job: &str, end: RoomEnd) {
         let _ = self.sender.send(Msg::RoomDone { volume: volume.to_string(), job: job.to_string(), end });
+    }
+
+    /// Sends `Msg::Pace` as a step does.
+    #[cfg(test)]
+    pub(crate) fn pace_news(&self, job: &str, generation: u64, news: News) {
+        let _ = self.sender.send(Msg::Pace { job: job.to_string(), generation, news });
     }
 
     /// Sends `Msg::TuningCopy` (design part 7.5). Def: T5-19. Use: T5-19.
@@ -2071,6 +2093,8 @@ struct Owner {
     token: DiscToken,
     /// The file-phase slot and its queue (design part 5.7).
     slots: SlotQueue,
+    /// What the expected times are made of.
+    paces: Paces,
     /// The jobs whose lookup round for their current Ejected entry has run and left nothing pending (R24.1).
     rounds_done: BTreeSet<String>,
     /// The jobs with a lookup round running (design part 8.3).
@@ -2274,6 +2298,11 @@ impl Owner {
                 (DrivesFile { format, drives: BTreeMap::new(), drive_incapable: Vec::new() }, false)
             }
         };
+        let speeds = store.pace().unwrap_or_else(|error| {
+            store.log(&format!("pace.json is dropped, so the expected times begin anew: {error}"));
+            Pace::default()
+        });
+        let paces = Paces::new(speeds, Watch::new(parts.env.agent.clone(), Arc::clone(&parts.host)));
         let times = parts.app.as_ref().map(|(_, times)| *times).unwrap_or_default();
         let mut owner = Owner {
             store,
@@ -2291,6 +2320,7 @@ impl Owner {
             drives_writable,
             token: DiscToken::default(),
             slots,
+            paces,
             rounds_done: BTreeSet::new(),
             rounds_running: BTreeSet::new(),
             workers: Vec::new(),
@@ -2565,6 +2595,7 @@ impl Owner {
             if self.parts.env.makemkv.take_named() {
                 self.mark_overview();
             }
+            self.tell_moved();
             self.after_message();
             let now = Instant::now();
             if self.next_due().is_some_and(|due| due <= now) {
@@ -2669,8 +2700,11 @@ impl Owner {
                 self.mark_overview();
             }
             Msg::StepDone { job, generation, result } => self.on_step_done(&job, generation, result),
-            Msg::Progress { job, step, title, fraction } => self.on_progress(job, step, title, fraction),
+            Msg::Progress { job, generation, step, title, fraction } => {
+                self.on_progress(job, generation, step, title, fraction)
+            }
             Msg::Struggling { job, generation } => self.on_struggling(&job, generation),
+            Msg::Pace { job, generation, news } => self.on_pace(&job, generation, news),
             Msg::Timer { job } => self.on_timer(&job),
             Msg::Refeed { job } => self.on_refeed(&job),
             Msg::WaitCheck { job, round } => self.on_wait_check(&job, round),
@@ -2718,7 +2752,9 @@ impl Owner {
     }
 
     /// One message while a forced shutdown waits for its steps (design part 3.8, PF-29): a step's end is fed, with
-    /// only its notifications performed, progress still goes out, and nothing new starts: drive events, arrivals,
+    /// only its notifications performed, the progress of a step that was not cancelled still goes out, and nothing new
+    /// starts: the shutdown bumped the generation of each step it cancelled, so the progress of those stops too, and of
+    /// their news only the speed of a piece that ended well is kept. Drive events, arrivals,
     /// timers and lookup rounds are dropped, a new client is told `stopping` with the shutdown's reason and closed
     /// (`turn_away`), and every request is refused. The shutdown stopped and answered a running command already
     /// (`stop_command`), so its end is dropped; a client that leaves still kills a command it runs (Ruling T3-22-c). A
@@ -2727,7 +2763,10 @@ impl Owner {
     fn quiet_message(&mut self, message: Msg) {
         match message {
             Msg::StepDone { job, generation, result } => self.on_step_done(&job, generation, result),
-            Msg::Progress { job, step, title, fraction } => self.on_progress(job, step, title, fraction),
+            Msg::Progress { job, generation, step, title, fraction } => {
+                self.on_progress(job, generation, step, title, fraction)
+            }
+            Msg::Pace { job, news, .. } => self.keep_speed(&job, &news),
             Msg::Ejected { drive } => self.on_ejected(&drive),
             Msg::RoundDone { job, .. } => {
                 self.rounds_running.remove(&job);
@@ -3766,6 +3805,7 @@ impl Owner {
         if leaves_the_gate(&transition) {
             self.sessions_at_the_gate(id);
         }
+        self.pace_after(id, &transition.new);
         self.release_promises(id, &transition);
         self.promise_on_return(id, &transition);
         if self.stop_after.as_ref().is_some_and(|stop| stop(&transition)) {
@@ -4268,7 +4308,7 @@ impl Owner {
                     let (progress_to, progress_job, step) = (sender.clone(), job.clone(), action_tag(action));
                     let progress = move |title: Option<&str>, fraction: f64| {
                         let (job, step, title) = (progress_job.clone(), step.clone(), title.map(str::to_string));
-                        let _ = progress_to.send(Msg::Progress { job, step, title, fraction });
+                        let _ = progress_to.send(Msg::Progress { job, generation, step, title, fraction });
                     };
                     let result = steps.run(&context, action, cancel.clone(), &progress);
                     let ended = result.event.is_some();
@@ -4914,13 +4954,168 @@ impl Owner {
     }
 }
 
+/// The expected times: what the steps say of their work goes into `Paces`, and the clients are told of the times that
+/// come out of it. A time that nothing happens to is told to nobody.
+impl Owner {
+    /// `Msg::Pace`: a measured piece gives its speed (`keep_speed`). All else counts only from the step that runs, as
+    /// a struggling mark does (`on_struggling`).
+    fn on_pace(&mut self, id: &str, generation: u64, news: News) {
+        self.keep_speed(id, &news);
+        if !self.runs_at(id, generation) {
+            return;
+        }
+        match news {
+            News::Began(work) => self.paces.watch.began(id, work, self.parts.host.now_ms()),
+            News::Done { work, .. } => self.paces.watch.ended(id, &work),
+        }
+        self.paces.due = true;
+    }
+
+    /// Keeps the speed of a piece that ended well and was measured, from whatever step it comes, and writes pace.json
+    /// at once. When that fails, engine.log says so and the engine goes on with what it holds.
+    fn keep_speed(&mut self, id: &str, news: &News) {
+        let News::Done { work, ms: Some(ms) } = news else {
+            return;
+        };
+        let (job, job_dir, watch) = (self.jobs.get(id), self.store.job_dir(id), &mut self.paces.watch);
+        let sample = sample_of(work, *ms, || watch.origin(&job_dir, &job?.record));
+        if self.paces.pace.add(sample) {
+            if let Err(error) = self.store.write_pace(&self.paces.pace) {
+                self.store.log(&format!("pace.json could not be written: {error}"));
+            }
+        }
+    }
+
+    /// Whether a step of the job that was handed at `generation` runs and is its current one.
+    fn runs_at(&self, id: &str, generation: u64) -> bool {
+        self.jobs.get(id).is_some_and(|job| job.generation == generation)
+            && self.workers.iter().any(|worker| worker.job == id && worker.generation == generation)
+    }
+
+    /// After a persisted transition of the job into `new`: a job that is over or waits has no work to come.
+    fn pace_after(&mut self, id: &str, new: &State) {
+        let stands = stage(new);
+        if !matches!(stands, Some(Stage::Disc | Stage::File)) {
+            self.paces.watch.forget(id);
+        }
+        if stands.is_none() {
+            self.paces.sent.remove(id);
+        }
+        self.paces.due = true;
+    }
+
+    /// What is expected of each job that is not over. This is the one place that works it out. A job that waits for
+    /// its place in the file phase with an answer counts as in the state it goes on in. A disc that the job's own
+    /// Eject step gives out counts as in the drive until the step is done, whatever the drive says before.
+    fn expected(&mut self) -> BTreeMap<String, Expected> {
+        let now_ms = self.parts.host.now_ms();
+        let (mut lines, mut lost, mut just_out) = (Vec::new(), Vec::new(), Vec::new());
+        let mut jobs: Vec<&Job> = self.jobs.values().collect();
+        jobs.sort_by_key(|job| (job.record.created_unix, &job.record.id));
+        for job in jobs {
+            let (record, id) = (&job.record, &job.record.id);
+            let answered = self.slot_events.get(id).and_then(|event| reduce(&record.state, event).ok());
+            let state = answered.map_or_else(|| record.state.clone(), |(state, _)| state);
+            let ejects = |worker: &Worker| worker.job == *id && worker.eject_drive.is_some();
+            let disc_in = job.disc.is_some() || self.workers.iter().any(ejects);
+            let waits = match stage_of(&state, disc_in, self.placed.contains(id)) {
+                None => continue,
+                Some(stage) => matches!(stage, Stage::Waits(_)).then_some(stage),
+            };
+            if let Some(stage) = waits {
+                lines.push(JobLine { id: id.clone(), origin: None, stage, running: None, to_come: None });
+                continue;
+            }
+            lines.extend(self.paces.watch.line(&self.store.job_dir(id), record, &job.settings, &state, now_ms));
+            if is_lost(record, &state) {
+                lost.push(id.clone());
+            }
+            if state == (State::Ejected { after_copy: false }) && !self.kept.contains(id) {
+                just_out.push(id.clone());
+            }
+        }
+        // `commit` sends the update of a job whose disc is out before `file_slot` puts it into the line.
+        let places = with_just_out(self.slots.places(), just_out.into_iter());
+        let mut expected = estimate(now_ms, &self.paces.pace, &lines, &places);
+        for id in &lost {
+            say_lost(&mut expected, id);
+        }
+        expected
+    }
+
+    /// `expected` for the snapshot of a client that is new. What it shows is kept as sent only of a job of which
+    /// nothing was sent to the clients there are; with no client there, all that was sent is forgotten.
+    fn expected_shown(&mut self) -> BTreeMap<String, Expected> {
+        if self.parts.clients.count() == 0 {
+            self.paces.sent.clear();
+        }
+        let expected = self.expected();
+        for (id, expected) in &expected {
+            self.paces.sent.entry(id.clone()).or_insert(*expected);
+        }
+        expected
+    }
+
+    /// `summary` with what `expected` holds for its job: the two times, and the sentence over them.
+    fn with_expected(&self, summary: JobSummary, expected: &BTreeMap<String, Expected>) -> JobSummary {
+        let Some(expected) = expected.get(&summary.id) else {
+            return summary;
+        };
+        let host = &self.parts.host;
+        let local = |unix: u64| host.local_time(unix.saturating_mul(1000)).chars().take(16).collect::<String>();
+        let (disc, library) = match *expected {
+            Expected::Times { disc, library } => (disc, library),
+            Expected::Waits(_) => (None, None),
+        };
+        let unix = |when: Option<When>| match when {
+            Some(When::At(unix)) => Some(unix),
+            _ => None,
+        };
+        JobSummary {
+            expected_disc_out_unix: unix(disc),
+            expected_in_library_unix: unix(library),
+            expected: Some(sentence(expected, host.now_unix(), &local)),
+            ..summary
+        }
+    }
+
+    /// Broadcasts `job_update` of `id` with the times as they are now (`publish_with`), if a client is there.
+    fn publish(&mut self, id: &str) {
+        if self.parts.clients.count() > 0 && self.jobs.contains_key(id) {
+            let expected = self.expected();
+            self.publish_with(id, &expected);
+        }
+    }
+
+    /// Sends a `job_update` of each job of which the clients were told something else than what is expected now, when
+    /// something happened that can move a time. It runs once at the end of a message, since the places of the file
+    /// phase are settled only then: `commit` sends the update of a job that is filed or held before `file_slot` frees
+    /// its place, and the times of the jobs behind it are wrong until that is done.
+    fn tell_moved(&mut self) {
+        let is_due = std::mem::take(&mut self.paces.due);
+        if !is_due || self.stopping || self.parts.clients.count() == 0 {
+            return;
+        }
+        let expected = self.expected();
+        let tells = |id: &&String| match (self.paces.sent.get(*id), expected.get(*id)) {
+            (Some(sent), Some(now)) => moved(sent, now),
+            (sent, now) => sent.is_some() != now.is_some(),
+        };
+        let told: Vec<String> = self.jobs.keys().filter(tells).cloned().collect();
+        for id in told {
+            self.publish_with(&id, &expected);
+        }
+    }
+}
+
 /// The IPC clients' side of the owner (design parts 3.7, 3.8, 9.1 to 9.4; Rulings S76 to S84; Task 26): the
 /// pushes, the snapshot, each request's answer, the deliveries a Retry, a return or an approval waits for, the checks
 /// and the shutdown.
 impl Owner {
     /// Broadcasts `job_update` of `id`'s record after its persisted transition (design part 9.2, S84): the summary, the
-    /// plan, and `collisions` only in NeedsReview with a list that is not empty.
-    fn publish(&self, id: &str) {
+    /// plan, and `collisions` only in NeedsReview with a list that is not empty. The summary has the times that
+    /// `expected` holds for the job, and `Paces::sent` keeps them.
+    fn publish_with(&mut self, id: &str, expected: &BTreeMap<String, Expected>) {
         let clients = &self.parts.clients;
         let Some(job) = self.jobs.get(id).filter(|_| clients.count() > 0) else {
             return;
@@ -4929,8 +5124,13 @@ impl Owner {
         let held = matches!(record.state, State::NeedsReview { .. }) && !record.collisions.is_empty();
         let collisions = held.then(|| record.collisions.clone());
         let summary = JobSummary { struggling: self.struggling.has(id), ..job_summary(record) };
-        let update = JobUpdate { summary: self.with_sentence(summary), plan: record.plan.clone(), collisions };
+        let summary = self.with_expected(self.with_sentence(summary), expected);
+        let update = JobUpdate { summary, plan: record.plan.clone(), collisions };
         clients.broadcast(&push_line(&Push::JobUpdate(update), None));
+        match expected.get(id) {
+            Some(expected) => self.paces.sent.insert(id.to_string(), *expected),
+            None => self.paces.sent.remove(id),
+        };
     }
 
     /// `summary` with the `sentence` of its job: the message of the notification that tells of the job's state
@@ -4959,8 +5159,10 @@ impl Owner {
         }
     }
 
-    /// Clears the job's struggling mark, with a `job_update` when it had one (T35-R12). Def: T35-9. Use: T35-9.
+    /// Clears the job's struggling mark, with a `job_update` when it had one (T35-R12): its step ended or is being
+    /// stopped, so no piece of it runs any more. Def: T35-9. Use: T35-9.
     fn unmark(&mut self, id: &str) {
+        self.paces.watch.stopped(id);
         if self.struggling.clear(id) {
             self.publish(id);
         }
@@ -4977,15 +5179,27 @@ impl Owner {
     }
 
     /// A running step's progress, pushed as `progress` when the job pushed none in the last second (design part 9.2,
-    /// S7).
-    fn on_progress(&mut self, job: String, step: String, title: Option<String>, fraction: f64) {
-        if !fraction.is_finite() || self.parts.clients.count() == 0 || !self.gate.admit(&job, Instant::now()) {
+    /// S7). That of a step that was cancelled, or whose disc was taken out, is dropped. The expected times get every
+    /// fraction, with a client or without one. The menu step has none: it says 0 once, so that goes out at any time,
+    /// with the step's limit, and says nothing of how far the step is.
+    fn on_progress(&mut self, job: String, generation: u64, step: String, title: Option<String>, fraction: f64) {
+        if !fraction.is_finite() || !self.runs_at(&job, generation) {
             return;
         }
         let fraction = fraction.clamp(0.0, 1.0);
+        let is_menu = step == "MakeMenuMap";
+        if !is_menu {
+            self.paces.watch.fraction(&job, fraction, self.parts.host.now_ms());
+        }
+        if self.parts.clients.count() == 0 || !(is_menu || self.gate.admit(&job, Instant::now())) {
+            return;
+        }
+        self.paces.due = true;
+        let part = self.paces.watch.running(&job).filter(|_| step == "ExtractSubtitleEvidence");
+        let limit_s = is_menu.then_some(RUNNER_SECONDS);
         let record = self.jobs.get(&job).map(|held| &held.record);
         let overall = record.and_then(|record| progress::overall(record, &step, title.as_deref(), fraction));
-        let progress = Progress { job, step, title, fraction, overall, part: None, limit_s: None };
+        let progress = Progress { job, step, title, fraction, overall, part, limit_s };
         self.parts.clients.broadcast(&push_line(&Push::Progress(progress), None));
     }
 
@@ -4998,7 +5212,8 @@ impl Owner {
         let overview = self.overview();
         self.tell_overview(&overview);
         let jobs = snapshot_jobs(&self.records(), self.struggling.jobs());
-        let jobs = jobs.into_iter().map(|summary| self.with_sentence(summary)).collect();
+        let expected = self.expected_shown();
+        let jobs = jobs.into_iter().map(|summary| self.with_expected(self.with_sentence(summary), &expected)).collect();
         let client = clients.add(writer);
         clients.send(client, push_line(&Push::Snapshot(Snapshot { jobs, overview }), None));
         spawn_reader(client, reader, clients, self.sender.clone());
@@ -5574,6 +5789,7 @@ impl Owner {
         }
         self.slot_events.insert(id.to_string(), event);
         self.slots.join(id);
+        self.paces.due = true;
         self.grant_next();
     }
 

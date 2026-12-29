@@ -304,6 +304,13 @@ fn what_is_to_come_in_every_state() {
         let extracted = ToCome { disc: None, library: Some(file) };
         assert_eq!(to_come(&State::Extracting, &done), Some(extracted), "{mode:?}");
 
+        // Of two titles only the one that is not out is still ripped; the passes run over both.
+        let mut one = two_titles(mode, false, true);
+        one.titles[0].out = true;
+        let rest = to_come(&State::Ripping, &one).unwrap();
+        assert_eq!(rest.disc, Some(vec![extra(Rip)]), "{mode:?}");
+        assert_eq!(rest.library, to_come(&State::Inspecting, &one).unwrap().library, "{mode:?}");
+
         let back = || Box::new(State::Inspecting);
         for (state, at) in [
             (State::Detected, Some(Stage::Planning)),
@@ -410,6 +417,15 @@ fn what_cannot_be_placed_has_no_estimate() {
     let all = estimate(0, &a_byte_a_second(), &jobs, &places(1, &["holds"], &["queued"]));
     assert_eq!(all["queued"], times(None, not_yet));
     assert_eq!(all["rips"], times(not_yet, not_yet));
+}
+
+/// A job whose disc is out already is ready for the file phase now, though its stage still says `Disc`.
+#[test]
+fn a_disc_that_is_out_ends_now() {
+    let out = on_disc("out", None, &[], remuxed(300));
+    let out = JobLine { to_come: Some(ToCome { disc: None, library: remuxed(300) }), ..out };
+    let all = estimate(5_000, &a_byte_a_second(), &[out], &places(1, &[], &[]));
+    assert_eq!(all["out"], times(None, Some(When::At(305))));
 }
 
 #[test]

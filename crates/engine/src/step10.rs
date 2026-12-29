@@ -244,12 +244,17 @@ fn extract_into(
     Ok(Extracted { evidence: evidence.to_path_buf(), index })
 }
 
+/// Whether the worker reads a subtitle track of this language: English, or one that is not named.
+pub(crate) fn read_language(language: Option<&str>) -> bool {
+    matches!(language, None | Some("eng" | "en" | "und" | ""))
+}
+
 /// The index entries the worker reads (design part 10.2 step 3; T5-R11; R2-decoders-47): language `eng`, `en`, `und`,
 /// empty or absent, and a codec that `is_text_codec` does not name, in index order. Def: T5-15. Use: T5-15.
 pub(crate) fn ocr_streams(index: &[SubsIndexEntry]) -> Vec<&SubsIndexEntry> {
     index
         .iter()
-        .filter(|entry| matches!(entry.language.as_deref(), None | Some("eng" | "en" | "und" | "")))
+        .filter(|entry| read_language(entry.language.as_deref()))
         .filter(|entry| !is_text_codec(entry.codec.as_deref()))
         .collect()
 }
@@ -264,11 +269,11 @@ pub(crate) fn stream_cap(over: Option<Duration>, events: usize) -> Duration {
 /// T5-R8, T5-R9, T5-R12, T5-R55, T5-R57, T5-R59): each `ocr_streams` entry of `extracted.index` read by `worker` in
 /// `title_work`, one at a time, its cap `cap(events)`; a read stream's output moved into `<tuning>\subs-ocr\` and its
 /// `sub-<n>.frames.json` written into `<label_dir>\subs-ocr\`; `summary.json` written there and then copied into the
-/// staged folder; `title_work` deleted. `log` gets each run's job.log lines. `told` gets the events that are read and
-/// all that are to be read: (0, all) before the first run, and then, while a worker runs, each time `look` has passed,
-/// as many as its output has lines. Without any event it is not called. Err: `Failed` for a local or argument
-/// failure (and `CANCELLED` once the cancel is raised), `Staging` for a staging write that failed. Def: T5-15.
-/// Use: T5-15, T5-18.
+/// staged folder; `title_work` deleted. `log` gets each run's job.log lines. `told` gets how far the title is and all
+/// its events that are to be read: (0, all) before the first run, and then, while a worker runs, each time `look` has
+/// passed, the events of all earlier streams, read or not, and as many more as this one's output has lines. Without
+/// any event it is not called. Err: `Failed` for a local or argument failure (and `CANCELLED` once the cancel is
+/// raised), `Staging` for a staging write that failed. Def: T5-15. Use: T5-15, T5-18.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn read_streams(
     ctx: &ToolCtx,
@@ -339,7 +344,7 @@ fn to_read<'a>(index: &'a [SubsIndexEntry], label_dir: &Path, clear_max: i64) ->
 }
 
 /// How many of a stream's `events` the worker has read, by the line feeds in its output so far. None when that cannot
-/// be read, as before its first line.
+/// be read, as before the file is there: the worker makes it before its first line.
 fn events_read(records: &Path, events: u64) -> Option<u64> {
     let bytes = fs::read(records).ok()?;
     Some((bytes.iter().filter(|byte| **byte == b'\n').count() as u64).min(events))

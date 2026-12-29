@@ -54,9 +54,20 @@ mod tests {
         };
         let hour = Duration::from_secs(3600);
         assert_eq!(while_looking(hour, &look, || 7), 7);
-        let broken = || while_looking::<()>(hour, &look, || panic!("the work broke"));
-        let panicked = catch_unwind(AssertUnwindSafe(broken)).unwrap_err();
-        assert_eq!(panicked.downcast_ref::<&str>(), Some(&"the work broke"));
         assert_eq!(looks.load(Ordering::SeqCst), 0);
+        // On a thread of its own, so that a look that goes on after a panic fails the test instead of holding it.
+        let (send, ended) = channel();
+        thread::spawn(move || {
+            let looks = AtomicUsize::new(0);
+            let look = || {
+                looks.fetch_add(1, Ordering::SeqCst);
+            };
+            let broken = || while_looking::<()>(hour, &look, || panic!("the work broke"));
+            let panicked = catch_unwind(AssertUnwindSafe(broken)).unwrap_err();
+            let word = panicked.downcast_ref::<&str>().map(|word| word.to_string());
+            let _ = send.send((word, looks.load(Ordering::SeqCst)));
+        });
+        let ended = ended.recv_timeout(Duration::from_secs(60)).expect("a panic of the work ends the looking");
+        assert_eq!(ended, (Some("the work broke".to_string()), 0));
     }
 }

@@ -372,10 +372,14 @@ pub struct JobLine {
 }
 
 impl JobLine {
-    /// When the disc is out.
+    /// When the disc is out: now when it is out already.
     fn disc_end(&self, now_ms: u64, pace: &Pace) -> End {
-        let pieces = self.to_come.as_ref().and_then(|to_come| to_come.disc.as_deref());
-        End::At(now_ms).after(self.sum(pace, self.running.as_ref(), pieces))
+        let now = End::At(now_ms);
+        match &self.to_come {
+            Some(ToCome { disc: None, .. }) => now,
+            Some(ToCome { disc: Some(pieces), .. }) => now.after(self.sum(pace, self.running.as_ref(), Some(pieces))),
+            None => End::NotYet,
+        }
     }
 
     /// The time in milliseconds that the file phase still takes. The running piece is part of it once the disc is out.

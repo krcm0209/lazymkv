@@ -16,10 +16,11 @@ use lazymkv_core::ipc::Reply;
 use lazymkv_core::job::Event;
 use lazymkv_core::menu::answer::ANSWER_FORM;
 use lazymkv_core::menu::{FILE_NAME, FIXTURE};
+use lazymkv_core::pace::PaceKind;
 use lazymkv_core::record::Transition;
 use lazymkv_core::review::Note;
 use lazymkv_dev::evidence::Ctx;
-use lazymkv_engine::testkit::{ci_factor, EntryThere, Harness};
+use lazymkv_engine::testkit::{ci_factor, EntryThere, Harness, NewsSeen};
 use lazymkv_engine::{AgentSeam, RuntimeAccess};
 use lazymkv_platform::{native_guard, plain_user_starter};
 use lazymkv_tools::menu_agent::job::{job_home, run_folder, END_FILE, PLAN_FILE};
@@ -825,6 +826,14 @@ fn a_job_with_the_mode_on_files_with_its_map() {
     assert!(!a.m.root().join("disc").join(&id).exists(), "the job's disc tree was removed");
     assert_eq!(a.starts(&id), 2);
     assert_eq!(h.state_of(&id), "Filed");
+    // The step says that it begins before it says so in job.log, and it is measured.
+    let of_the_map = |news: &NewsSeen| news.work.kind == PaceKind::MenuMap;
+    let news: Vec<NewsSeen> = h.news().into_iter().filter(of_the_map).collect();
+    let [began, ended] = &news[..] else { panic!("{news:?}") };
+    assert_eq!((&began.work.title, began.work.size, began.done), (&None, None, false));
+    assert!(ended.done && ended.ms.is_some(), "{ended:?}");
+    let at = job_log(&h, &id).lines().position(|line| line == STARTED).unwrap();
+    assert!((began.log_lines..ended.log_lines).contains(&at), "{at}: {news:?}");
 }
 
 /// The same job with the mode off. The Java-menu fixture's own tests stop at Fingerprinted and compare with no stored

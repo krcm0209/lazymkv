@@ -22,6 +22,7 @@ use lazymkv_core::lookup::{search_queries, LookupInputs};
 use lazymkv_core::lookup::tmdb::TmdbRecord;
 use lazymkv_core::menu::FILE_NAME as MENU_MAP_FILE;
 use lazymkv_core::naming::{edition_label, NamedPath};
+use lazymkv_core::pace::Places;
 use lazymkv_core::plan::movie::{LibraryFacts, THEATRICAL_CUT};
 use lazymkv_core::plan::season::plan_seasons;
 use lazymkv_core::plan::{refresh_identity, Plan};
@@ -89,6 +90,11 @@ impl SlotQueue {
         for queued in queue {
             self.join(queued);
         }
+    }
+
+    /// The places as the estimate of the expected times takes them.
+    pub(crate) fn places(&self) -> Places {
+        Places { count: self.capacity, holders: self.holders.clone(), queue: self.queue.iter().cloned().collect() }
     }
 
     /// Sets the number of places to `capacity`, after a `settings_set` of `file_phase_concurrency` (design part 9.4);
@@ -1389,6 +1395,15 @@ mod tests {
         assert!(!slots.after("b-1", &State::Remuxing));
         assert!(slots.after("b-1", &State::Filed));
         assert_eq!(slots.next(), Some("a-1".to_string()));
+    }
+
+    #[test]
+    fn places_shows_the_holders_and_the_line_in_order() {
+        let mut slots = SlotQueue::new(2);
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<String>>();
+        slots.seed(&ids(&["b-1", "a-1"]), &ids(&["d-1", "c-1"]));
+        let places = Places { count: 2, holders: ids(&["b-1", "a-1"]), queue: ids(&["d-1", "c-1"]) };
+        assert_eq!(slots.places(), places);
     }
 
     #[test]

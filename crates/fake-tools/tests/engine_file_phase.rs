@@ -553,6 +553,9 @@ fn with_the_setting_off_the_streamhash_pass_is_recorded_beside_streamhash_txt() 
     assert!(log.contains(&format!("run {KEY}/streamhash-ffmpeg.txt: ")), "{log}");
     assert!(log.contains(&format!("ended {KEY}/streamhash-ffmpeg.txt: exit 0 after ")), "{log}");
     assert!(!staged(&h, &id).join("streamhash-ffmpeg.txt").exists(), "the capture is the job folder's only");
+    let news = common::news_of(&h, &id);
+    let pass = ["checksums t00-00800 4096: t00-00800/streamhash-ffmpeg.txt", "checksums t00-00800 4096: measured"];
+    assert_eq!(news[2..9], [&pass[..], &common::TITLE_MEASURED].concat());
 }
 
 #[test]
@@ -577,6 +580,21 @@ fn a_proxy_that_clips_at_minus_18_is_made_again_at_minus_30_and_nothing_else_cha
     assert_eq!(audio(&h, &id), audio(&plain, &plain_id));
     let line = format!("{KEY}: the audio proxy of stream 1 (mix) clips at -18 dB, so the title's proxy is made again at -30 dB");
     assert!(job_log(&h, &id).contains(&line));
+    // Both decodes say how far they are, into a file of their own working folder, and nothing else does.
+    let says = |spawn: &Spawn| spawn.args.iter().any(|arg| arg == "-progress");
+    assert_eq!(h.spawns().into_iter().filter(says).count(), passes.len());
+    assert!(passes.iter().all(|pass| pass.args[..4] == ["-progress", "progress.txt", "-stats_period", "5"]));
+    // The second decode says nothing of how long one takes.
+    let started = [
+        "rip t00-00800 4096: t00-00800/rip.txt",
+        "rip t00-00800 4096: measured",
+        "levels t00-00800 4096: t00-00800/pass.txt",
+        "levels t00-00800 4096: measured",
+        "levels t00-00800 4096: t00-00800/redo/pass.txt",
+        "levels t00-00800 4096: done",
+    ];
+    let remux = ["remux t00-00800 4096: t00-00800/remux-mkvmerge.txt", "remux t00-00800 4096: measured"];
+    assert_eq!(common::news_of(&h, &id), [&started[..], &common::TITLE_MEASURED, &remux].concat());
 }
 
 #[test]
@@ -3660,6 +3678,16 @@ fn an_extraction_whose_title_moved_scans_the_copy_again_and_extracts_it_under_it
     let failed = events(&h, &id).into_iter().filter(|e| matches!(e, Event::ExtractFailed { .. })).count();
     assert_eq!(failed, 0);
     assert!(final_path(&h).is_file());
+    // The title moved under its first run, so that one began and nothing was measured of it.
+    let bytes = json_of(&h.job_dir(&id).join("meta.json"))["total_bytes"].clone();
+    let expected = [
+        format!("copy - {bytes}: backup.txt"),
+        format!("copy - {bytes}: measured"),
+        "extract t00-00800 4096: t00-00800/extract.txt".to_string(),
+        "extract t00-00800 4096: t00-00800/extract.txt".to_string(),
+        "extract t00-00800 4096: measured".to_string(),
+    ];
+    assert_eq!(common::news_of(&h, &id)[..5], expected);
 }
 
 /// T36-R17 and sentence 18: the copy's second scan lists the film under index 0 again, and its second extraction

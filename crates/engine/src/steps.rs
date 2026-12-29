@@ -341,7 +341,7 @@ pub(crate) fn staged_dir_of(staging: &str, id: &str, plan: Option<&Plan>, title:
 
 /// The titles of `plan` that have a staged file (T36-R29): in copy mode the wanted titles only, since a title that is
 /// not wanted was never extracted; in direct mode every title, whose rip is kept (T34-R5). Def: T36-10.
-fn staged_titles(plan: &Plan) -> impl Iterator<Item = &PlannedTitle> {
+pub(crate) fn staged_titles(plan: &Plan) -> impl Iterator<Item = &PlannedTitle> {
     let copy = plan.mode == Mode::Copy;
     plan.titles.iter().filter(move |title| !copy || title.role != PlannedRole::NotWanted)
 }
@@ -366,7 +366,7 @@ fn plan_of<'p>(decides: &'p Plan, plan: &'p Plan, key: &str) -> &'p Plan {
 
 /// Whether the staged title `planned` gets decided: its role in `decides`, the plan that Decide would use, or its own
 /// where that plan has no such title.
-fn gets_decided(decides: &Plan, planned: &PlannedTitle) -> bool {
+pub(crate) fn gets_decided(decides: &Plan, planned: &PlannedTitle) -> bool {
     let title = decides.titles.iter().find(|title| title.key == planned.key);
     title.unwrap_or(planned).role != PlannedRole::NotWanted
 }
@@ -1153,6 +1153,9 @@ pub enum News {
 /// What `RealSteps` tells its news: the job's ID, the generation its step was handed at, and the news.
 pub type PaceFn = Arc<dyn Fn(&str, u64, News) + Send + Sync>;
 
+/// What sees the news too, for tests only (`TestHooks::news_seen`): the job's ID and the news.
+pub(crate) type NewsSeenFn = Arc<dyn Fn(&str, &News) + Send + Sync>;
+
 /// What `RealSteps` tells of a struggling drive: the job's ID and the generation its step was handed at. Def: T35-9.
 /// Use: T35-9.
 pub(crate) type StruggleFn = Arc<dyn Fn(&str, u64) + Send + Sync>;
@@ -1369,8 +1372,22 @@ fn reading_piece(key: &str, events: Option<u64>) -> Work {
     Work { kind: PaceKind::Reading, title: Some(key.to_string()), size: events }
 }
 
+/// Whether step 10 runs for the planned title (design part 5.7 step 10): `step10_runs` over the scan title narrowed to
+/// `Selection::All`'s streams, less the streams that the MSG:4047 lines of `rip_log` removed. Before the title is there
+/// it has no log.
+pub(crate) fn step10_due(
+    scan: &Scan,
+    typed: &Disc,
+    planned: &PlannedTitle,
+    rip_log: Option<&str>,
+) -> Result<bool, String> {
+    let title = typed.title(planned.title)?;
+    let selection = selected_streams(scan, planned.title, Selection::All)?;
+    Ok(step10_runs(&rip_title(title, &selection), &removed_scan_streams(rip_log, &selection)))
+}
+
 /// The bytes of the job's disc, as the `meta.json` in `job_dir` has them.
-fn disc_bytes(job_dir: &Path) -> Option<u64> {
+pub(crate) fn disc_bytes(job_dir: &Path) -> Option<u64> {
     read_json(&job_dir.join("meta.json"))?["total_bytes"].as_u64()
 }
 
@@ -3241,7 +3258,6 @@ impl Step<'_> {
                 let cap = |events: usize| stream_cap(over, events);
                 let log = |line: &str| self.log(line);
                 let clear_max = self.job.settings.sub_clear_max_bytes;
-                let look = self.steps.look_every;
                 // The number of the title's events, 0 until the first word of them, with which the reading begins.
                 let events = AtomicU64::new(0);
                 let told = |read: u64, all: u64| {
@@ -3261,7 +3277,7 @@ impl Step<'_> {
                         clear_max,
                         &cap,
                         &log,
-                        look,
+                        self.steps.look_every,
                         &told,
                     )
                 });
@@ -3545,14 +3561,9 @@ impl Step<'_> {
         Some(MapWanted { audio_lang, pg_lang })
     }
 
-    /// Whether step 10 runs for the planned title (design part 5.7 step 10): `step10_runs` over the scan title narrowed
-    /// to `Selection::All`'s streams, less the streams the rip log's MSG:4047 lines removed (the rip's or the
-    /// extraction's, `title_log`).
+    /// `step10_due` with the title's log (the rip's or the extraction's, `title_log`).
     fn needs_step10(&self, scan: &Scan, typed: &Disc, planned: &PlannedTitle) -> Result<bool, String> {
-        let title = typed.title(planned.title)?;
-        let selection = selected_streams(scan, planned.title, Selection::All)?;
-        let rip_log = self.title_log(&planned.key);
-        Ok(step10_runs(&rip_title(title, &selection), &removed_scan_streams(rip_log.as_deref(), &selection)))
+        step10_due(scan, typed, planned, self.title_log(&planned.key).as_deref())
     }
 
     /// One title's decision document (design parts 5.7 step 11, 6.4): `decide_doc` over `engine_decide_inputs` with the

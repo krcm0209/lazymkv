@@ -42,6 +42,7 @@ use lazymkv_core::keep::todays_answers;
 use lazymkv_core::lookup::discdb::parse_dischash;
 use lazymkv_core::lookup::name::disc_name;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::pace::Work;
 use lazymkv_core::record::{JobRecord, Transition, TuningCopy};
 use lazymkv_core::settings::Messages;
 use lazymkv_core::snapshot::{disc_meta, unit_key_file};
@@ -79,7 +80,7 @@ use crate::owner::panic_text;
 use crate::owner::{action_tag, start_until, EngineHandle, StopAfter, TestHooks, NO_EVENT_ACTIONS};
 use crate::room::{Ask, RoomEnd};
 use crate::space::volume_of;
-use crate::steps::RoundWait;
+use crate::steps::{News, NewsSeenFn, RoundWait};
 use crate::store::{PersistFault, PersistFaults};
 use crate::tuning::CopyFn;
 use crate::{
@@ -332,6 +333,26 @@ pub enum StepScript {
     /// Reports its progress every 10 ms until the duration has passed or its cancel token is raised, then returns the
     /// result: a rip's stream of messages to the owner thread. Def: the desktop app's engine part, task 2.
     Reporting(Duration, StepResult),
+    /// Does what the test says, so that a step can wait for the test or report a fraction of its choice.
+    Does(StepDoes),
+}
+
+/// The work of a `StepScript::Does` step: it gets the step's cancel token and its progress.
+pub type StepDoes = Box<dyn FnOnce(&CancelToken, &(dyn Fn(Option<&str>, f64) + Sync)) -> StepResult + Send>;
+
+/// One piece of news of a step, for the expected times.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewsSeen {
+    /// The job's ID.
+    pub job: String,
+    /// The piece of work.
+    pub work: Work,
+    /// Whether the piece ended; else it began.
+    pub done: bool,
+    /// How long it took, when it ended and was measured.
+    pub ms: Option<u64>,
+    /// How many lines the job's job.log had by then.
+    pub log_lines: usize,
 }
 
 /// How often a `StepScript::Reporting` step reports.
@@ -418,6 +439,7 @@ impl StepRunner for ScriptedSteps {
                 }
                 result
             }
+            Some(StepScript::Does(work)) => work(&cancel, progress),
             None if NO_EVENT_ACTIONS.contains(&tag.as_str()) => StepResult { event: None, message: None },
             None => StepResult { event: None, message: Some(format!("no scripted result for {tag}")) },
         }
@@ -579,6 +601,8 @@ pub struct Harness {
     app: Mutex<Option<(FakeApp, AppTimes)>>,
     /// The tasks in Task Scheduler, shared by every engine the harness starts.
     autostart: FakeAutostart,
+    /// The news of the steps of every engine the harness started (`TestHooks::news_seen`).
+    news: Arc<Mutex<Vec<NewsSeen>>>,
     /// The native run's thread, which returns `run_with`'s exit code (`new_native`); None for every other harness and
     /// once `native_exit`, `stop` or the drop took it.
     #[cfg(windows)]
@@ -834,6 +858,15 @@ impl Harness {
                 lock(&urls).ended.insert(folder.to_path_buf());
             }
         });
+        let (news, jobs) = (Arc::clone(&self.news), self.data.join("jobs"));
+        let news_seen: NewsSeenFn = Arc::new(move |job: &str, told: &News| {
+            let (work, done, ms) = match told {
+                News::Began(work) => (work.clone(), false, None),
+                News::Done { work, ms } => (work.clone(), true, *ms),
+            };
+            let log = fs::read_to_string(jobs.join(job).join("job.log")).unwrap_or_default();
+            lock(&news).push(NewsSeen { job: job.to_string(), work, done, ms, log_lines: log.lines().count() });
+        });
         let hooks = TestHooks {
             stop_after: Some(stop_after),
             persist_faults: Some(persist_faults),
@@ -846,6 +879,7 @@ impl Harness {
             round_wait: Some(round_wait),
             look_every: Some(POLL),
             refresh_done: Some(refresh_done),
+            news_seen: Some(news_seen),
             agent_seam: lock(&self.agent_seam).clone(),
         };
         let engine = start_until(config, services, hooks).expect("the harness's engine starts");
@@ -1420,6 +1454,19 @@ impl Harness {
         let answer = lock(&self.engine).as_ref().expect("an engine runs").ask_room(for_job, volume, free, ask);
         let cap = WAIT_CAP * ci_factor();
         answer.recv_timeout(cap).expect("the owner answers an ask for room").map(|grant| grant.job)
+    }
+
+    /// What the steps said of their long work so far, in order, for the expected times.
+    pub fn news(&self) -> Vec<NewsSeen> {
+        self.deliver();
+        lock(&self.news).clone()
+    }
+
+    /// Tells the owner thread `news` of `job`, as its step handed at `generation` would.
+    #[cfg(test)]
+    pub(crate) fn pace_news(&self, job: &str, generation: u64, news: News) {
+        self.deliver();
+        lock(&self.engine).as_ref().expect("an engine runs").pace_news(job, generation, news);
     }
 
     /// Tells the owner, as an asker does, how the early deletion of `job`'s rip on the harness's staging volume ended
@@ -2098,6 +2145,7 @@ impl Folders {
             agent_seam: Mutex::default(),
             app: Mutex::default(),
             autostart,
+            news: Arc::default(),
             #[cfg(windows)]
             native: Mutex::default(),
             #[cfg(windows)]

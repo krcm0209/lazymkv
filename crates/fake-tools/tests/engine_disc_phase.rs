@@ -928,6 +928,9 @@ fn index_drift_rescans_as_rescan_2_and_rips_the_mapped_index() {
     let summary = json_of(&dir.join(KEY).join("rip-summary.json"));
     assert_eq!((&summary["title"], &summary["rip_index"]), (&json!(0), &json!(1)));
     assert_eq!(h.record(&id).titles[0].rip_index, Some(1));
+    // The title moved under its first run, so that one began and nothing was measured of it.
+    let begun = "rip t00-00800 4096: t00-00800/rip.txt";
+    assert_eq!(common::news_of(&h, &id)[..3], [begun, begun, "rip t00-00800 4096: measured"]);
 }
 
 /// The text of `<name>` in the title folder `dir`, with `\n` line ends.

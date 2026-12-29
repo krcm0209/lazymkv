@@ -44,7 +44,7 @@ use lazymkv_tools::{CancelToken, MENU_FILES_DIR};
 use serde_json::{json, Value};
 
 use crate::menu_keep::NoteChange;
-use crate::menu_runtime::{open_to_container, run_places, ContainerAccess};
+use crate::menu_runtime::{open_to_container, run_places, ContainerAccess, FoundRuntime, Places};
 pub(crate) use crate::menu_runtime::{found_runtime, set_access_at_start};
 pub use crate::menu_runtime::{RuntimeAccess, LAUNCHER_NAME, MENU_PROFILE, MENU_WORK_DIR};
 use crate::EngineConfig;
@@ -456,6 +456,52 @@ fn make_with(
     MapNotes { not_used, not_needed: NoteChange::Remove }
 }
 
+/// What a run needs that is there before it starts.
+pub(crate) struct Ready<'a> {
+    disc_id: &'a str,
+    found: FoundRuntime,
+    runner: PathBuf,
+    menu: PathBuf,
+    worker: PathBuf,
+    /// None with a runtime file of the first form, which names its own launcher and Java.
+    places: Option<Places>,
+    commands: AgentCommands,
+    home: &'a PathBuf,
+}
+
+/// The gates of a run from the disc ID to HOME, which start nothing, change nothing and wait for nothing. Err is the
+/// reason of the first one that refuses. Use: `run_for`, and the expected times, which ask whether a map is to come.
+pub(crate) fn ready<'a>(
+    seam: &'a AgentSeam,
+    host: &dyn Host,
+    record: &'a JobRecord,
+    settings: &Settings,
+) -> Result<Ready<'a>, String> {
+    let disc_id = disc_id_of(record).ok_or(NO_DISC_ID)?;
+    let found = found_runtime(seam, host, settings)?;
+    let runner = beside(host, RUNNER_NAME, seam.runner.as_deref())?;
+    let menu = beside(host, MENU_NAME, seam.menu.as_deref())?;
+    let worker = beside(host, WORKER_NAME, seam.worker.as_deref())?;
+    let places = match found.parsed.layout {
+        Layout::V1 => None,
+        Layout::V2 => {
+            let launcher = beside(host, LAUNCHER_NAME, seam.launcher.as_deref())?;
+            Some(run_places(seam, host, settings, &found, launcher)?)
+        }
+    };
+    let setting = &settings.menu_agent_command;
+    let commands = AgentCommands {
+        explorer: setting.explorer().to_vec(),
+        checker: setting.checker().map(<[String]>::to_vec),
+        reader: setting.reader().map(<[String]>::to_vec),
+    };
+    commands.check().map_err(|sentence| format!("{REFUSED}{sentence}"))?;
+    // The menu work folder stands beside HOME, so the one is not known without the other.
+    let no_work = places.as_ref().is_some_and(|places| places.menu_work.is_none());
+    let home = seam.home.as_ref().filter(|_| !no_work).ok_or(NO_HOME)?;
+    Ok(Ready { disc_id, found, runner, menu, worker, places, commands, home })
+}
+
 /// The gates of a job that needs a map, and its run. Gives the change of the note `menu_map_not_used`.
 #[allow(clippy::too_many_arguments)]
 fn run_for(
@@ -474,45 +520,11 @@ fn run_for(
         log(&not_made(NO_MENU_FILES));
         return NoteChange::Leave;
     }
-    let Some(disc_id) = disc_id_of(record) else {
-        return said(log, not_made(NO_DISC_ID));
-    };
-    let found = match found_runtime(seam, host, settings) {
-        Ok(found) => found,
-        Err(reason) => return said(log, not_made(&reason)),
-    };
-    let programs = beside(host, RUNNER_NAME, seam.runner.as_deref()).and_then(|runner| {
-        Ok((runner, beside(host, MENU_NAME, seam.menu.as_deref())?, beside(host, WORKER_NAME, seam.worker.as_deref())?))
-    });
-    let (runner, menu, worker) = match programs {
-        Ok(programs) => programs,
-        Err(reason) => return said(log, not_made(&reason)),
-    };
-    // A runtime file of the first form names its own launcher and Java.
-    let places = match found.parsed.layout {
-        Layout::V1 => None,
-        Layout::V2 => {
-            let launcher = beside(host, LAUNCHER_NAME, seam.launcher.as_deref());
-            match launcher.and_then(|launcher| run_places(seam, host, settings, &found, launcher)) {
-                Ok(places) => Some(places),
-                Err(reason) => return said(log, not_made(&reason)),
-            }
-        }
-    };
-    let setting = &settings.menu_agent_command;
-    let commands = AgentCommands {
-        explorer: setting.explorer().to_vec(),
-        checker: setting.checker().map(<[String]>::to_vec),
-        reader: setting.reader().map(<[String]>::to_vec),
-    };
-    if let Err(sentence) = commands.check() {
-        return said(log, not_made(&format!("{REFUSED}{sentence}")));
-    }
-    // The menu work folder stands beside HOME, so the one is not known without the other.
-    let no_work = places.as_ref().is_some_and(|places| places.menu_work.is_none());
-    let Some(home) = seam.home.as_ref().filter(|_| !no_work) else {
-        return said(log, not_made(NO_HOME));
-    };
+    let Ready { disc_id, found, runner, menu, worker, places, commands, home } =
+        match ready(seam, host, record, settings) {
+            Ok(ready) => ready,
+            Err(reason) => return said(log, not_made(&reason)),
+        };
     // SC-14: one run at a time; a job that waits says so once and answers a cancel with nothing more written.
     let Some(_held) = take_lock(&seam.lock, cancel, log) else {
         return NoteChange::Leave;
@@ -852,7 +864,7 @@ fn shown_name(name: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{OnceCell, RefCell};
     use std::io::Read;
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
     use std::thread::JoinHandle;
@@ -869,6 +881,7 @@ mod tests {
     use crate::menu_runtime::testparts::{
         java, link_dir, registry_of, release, v1_file, v2_folder, Access, X64, X86,
     };
+    use crate::pace::menu_to_come;
 
     /// The fixture map's disc ID, in lower case: the job's.
     const DISC: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -1188,6 +1201,46 @@ mod tests {
         assert_eq!((profile.region.as_str(), profile.country.as_str()), ("A", "us"));
         let languages = [profile.menu_lang.as_str(), &profile.audio_lang, &profile.pg_lang];
         assert_eq!(languages, ["eng", "fra", "deu"]);
+    }
+
+    /// The expected times count a map only when the step would start its run: with an agent, the menu files, a disc ID,
+    /// a runtime, the programs, HOME and no mark.
+    #[test]
+    fn the_menu_map_is_to_come_only_when_it_will_run() {
+        let asked = |case: &Case| {
+            let (seam, host, settings, record) = (&case.seam, &case.host, &case.settings, &case.record);
+            menu_to_come(&OnceCell::new(), seam, host, &case.job_dir, record, settings)
+        };
+        let without: Vec<(&str, Box<dyn Fn(&mut Case)>)> = vec![
+            ("agent", Box::new(|case: &mut Case| case.settings.menu_agent_command = AgentCommandSetting::default())),
+            ("menu-files", Box::new(|case: &mut Case| {
+                fs::remove_dir_all(case.job_dir.join(MENU_FILES_DIR)).unwrap();
+            })),
+            ("disc-id", Box::new(|case: &mut Case| case.record.disc_id = None)),
+            ("runtime", Box::new(|case: &mut Case| case.settings.tool_paths.menu_runtime = None)),
+            ("runner", Box::new(|case: &mut Case| case.seam.runner = None)),
+            ("menu", Box::new(|case: &mut Case| case.seam.menu = None)),
+            ("worker", Box::new(|case: &mut Case| case.seam.worker = None)),
+            ("home", Box::new(|case: &mut Case| case.seam.home = None)),
+            ("mark", Box::new(|case: &mut Case| fs::write(case.job_dir.join(MARK_FILE), "{").unwrap())),
+        ];
+        for (name, take) in without {
+            let mut case = case(&format!("menu-to-come-{name}"), None);
+            assert!(asked(&case), "{name}");
+            take(&mut case);
+            assert!(!asked(&case), "{name}");
+            assert_eq!(case.starter.calls(), 0);
+        }
+        // The checks are asked once, and the mark each time.
+        let case = case("menu-to-come-once", None);
+        let is_ready = OnceCell::new();
+        let (seam, host, settings, record) = (&case.seam, &case.host, &case.settings, &case.record);
+        let kept = || menu_to_come(&is_ready, seam, host, &case.job_dir, record, settings);
+        assert!(kept());
+        fs::remove_dir_all(case.job_dir.join(MENU_FILES_DIR)).unwrap();
+        assert!(kept());
+        fs::write(case.job_dir.join(MARK_FILE), "{").unwrap();
+        assert!(!kept());
     }
 
     #[test]
