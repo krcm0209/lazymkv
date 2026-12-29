@@ -272,7 +272,7 @@ three that the clean-up itself had written had none. Read back after it: the eng
 31 files are still the package's; agent mode is off; the engine reports no problem; the other 23 jobs' records are
 unchanged; and no folder, one-off task or container profile of this step is left.
 
-## Rulings made while building (MR5-E1 to MR5-E10), not yet ruled on by the owner
+## Rulings made while building (MR5-E1 to MR5-E10), accepted by the owner on 2026-12-29
 
 - **MR5-E1 (a run with a wrong input is set aside, and all four tables start again).** The first containment run had
   two inputs that were wrong for its rows; no other table had run yet. Why: a table counts as a whole, and the owner was
