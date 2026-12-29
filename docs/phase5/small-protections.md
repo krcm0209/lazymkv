@@ -60,7 +60,8 @@ that moment, the line is added all the same, and the next line tries again.
   starts has another number, it makes the backup before it writes anything else there. Then it writes its own number
   into the file. A missing file counts as `0.0.0` and always means a backup, if there is anything to keep.
 - **What.** `settings.json`, `drives.json`, `folders.json`, the `.json` files in `remembered\` and `sessions\`, and of
-  each job `settings.json`, `state.json`, `transitions.jsonl`, `review.json` and `review-labels.json`.
+  each job `settings.json`, `state.json`, `transitions.jsonl`, `review.json` and `review-labels.json`. Since the second
+  pull request also `kept-answers.json` (`stopping-and-coming-back.md`).
 - **What not.** The recordings, the logs, the copies of TMDb's and TheDiscDB's answers, and the passwords, which are in
   no file. A job's `folder.json` is not in it either: a folder that a person picked is also in `review.json` and, once
   the film or show is filed, in `folders.json`, as is one that was found by its ID. Any other is looked up again.

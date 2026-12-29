@@ -31,7 +31,7 @@ pub(crate) const ENGINE_COMMANDS: [(&str, &str); 20] = [
     ("check-value", "check-value NAME [--json]"), ("make-folder", "make-folder PATH"),
     ("selftest", "selftest [--plain] [NAME ...]"),
     ("retry", "retry JOB"), ("cancel", "cancel JOB"), ("rip-again", "rip-again JOB"), ("approve", "approve JOB"),
-    ("stop", "stop [--force] [--for restart|update]"),
+    ("stop", "stop [--force | --wait] [--for restart|update]"),
     ("review", "review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]"),
     ("discard", "discard JOB [--yes] [--remember \"KIND ID\"]"),
     ("sessions", "sessions | sessions close ID | sessions forget ID"),
@@ -47,6 +47,10 @@ pub(crate) const ENGINE_COMMANDS: [(&str, &str); 20] = [
 pub(crate) const REQUEST_TOO_LONG: &str = "the request is longer than 4 MiB, the most the engine reads in one line";
 /// The message of exit 4 when the connection closes before the answer (T28-d).
 pub(crate) const CLOSED: &str = "lazymkvctl: the engine closed the connection before replying";
+/// What `stop --wait` says on standard error before it asks: the answer can take as long as a rip (WR-R20). Def: the
+/// installer's watcher, task 6. Use: the same.
+const STOP_WAITS: &str = "lazymkvctl: lazymkv stops as soon as no step runs, which can take an hour or more. To take \
+                          this back, end this command.";
 /// The message of exit 1 when `selftest`'s `ok` came with no `selftest_result` push before it (T28-i).
 const NO_SELFTEST: &str = "lazymkvctl: the engine replied without a self-test result";
 /// The message of exit 4 when `selftest --plain` cannot read the self-test it got.
@@ -127,17 +131,19 @@ struct Exchange {
     request: Option<String>,
     /// What ends the exchange.
     wait: Wait,
+    /// A line for standard error, written once an engine answers the connection and before the request goes out.
+    says: Option<&'static str>,
 }
 
 impl Exchange {
     /// An exchange that sends `kind` with `payload` and waits for its reply.
     fn ask(kind: &'static str, payload: Value, answer: Answer) -> Exchange {
-        Exchange { request: Some(request_line(kind, payload)), wait: Wait::Reply(answer) }
+        Exchange { request: Some(request_line(kind, payload)), wait: Wait::Reply(answer), says: None }
     }
 
     /// An exchange that sends nothing and waits for `wait`.
     fn listen(wait: Wait) -> Exchange {
-        Exchange { request: None, wait }
+        Exchange { request: None, wait, says: None }
     }
 }
 
@@ -222,11 +228,19 @@ fn exchange_of(name: &str, words: &[String], ctx: &Ctx, stdin: &mut dyn Read) ->
             Ok(Exchange::ask("review_action", json!({ "job": job, "action": "approve" }), Answer::Nothing))
         }
         "stop" => {
-            let mut args = Args::new(words, &["--force", "--for"]);
+            let mut args = Args::new(words, &["--force", "--wait", "--for"]);
             let force = args.switch("--force");
+            let wait = args.switch("--wait");
             let reason = args.flag("--for")?;
             nothing_left(args)?;
+            if force && wait {
+                return Err("argument --wait: not allowed with argument --force".to_string());
+            }
+            // The key goes out only with `--wait`, so a plain stop's line stays as older engines got it.
             let mut payload = json!({ "force": force });
+            if wait {
+                payload["wait"] = json!(true);
+            }
             match reason.as_deref() {
                 None => {}
                 Some(reason @ ("restart" | "update")) => payload["reason"] = json!(reason),
@@ -234,7 +248,8 @@ fn exchange_of(name: &str, words: &[String], ctx: &Ctx, stdin: &mut dyn Read) ->
                     return Err(format!("argument --for: invalid choice: '{other}' (choose from 'restart', 'update')"));
                 }
             }
-            Ok(Exchange::ask("shutdown", payload, Answer::Nothing))
+            let says = wait.then_some(STOP_WAITS);
+            Ok(Exchange { says, ..Exchange::ask("shutdown", payload, Answer::Nothing) })
         }
         "sessions" => sessions(words),
         "folders" => folders(words),
@@ -419,7 +434,8 @@ fn refusal_line(refused: &StartRefused) -> String {
 }
 
 /// Opens one connection, sends the exchange's request with id 1 (T28-c), then reads the engine's lines until the
-/// exchange's wait is met, and returns the exit code. Each line goes through `read_reply`:
+/// exchange's wait is met, and returns the exit code. The exchange's `says` line, if there is one, goes to standard
+/// error after the connection is open and before the request is sent. Each line goes through `read_reply`:
 /// - a `command_output` push of request 1 writes its line to `out` or `err`, chosen by its stream;
 /// - a `selftest_result` push is kept for `Answer::Selftest`;
 /// - a `snapshot` push ends `Wait::Snapshot`;
@@ -429,7 +445,7 @@ fn refusal_line(refused: &StartRefused) -> String {
 /// The connection's close exits 0 under `Wait::Close` and 4 with CLOSED otherwise; a line that cannot be read or that
 /// `read_reply` refuses exits 4 (T28-d).
 fn talk(env: Env, exchange: Exchange) -> i32 {
-    let Exchange { request, wait } = exchange;
+    let Exchange { request, wait, says } = exchange;
     let IpcStream { mut reader, mut writer } = match open(env.connector) {
         Ok(stream) => stream,
         Err(message) => {
@@ -437,6 +453,9 @@ fn talk(env: Env, exchange: Exchange) -> i32 {
             return 4;
         }
     };
+    if let Some(said) = says {
+        let _ = writeln!(env.err, "{said}");
+    }
     if let Some(line) = request {
         let sent = writer.write_all(line.as_bytes()).and_then(|()| writer.write_all(b"\n")).and_then(|()| writer.flush());
         if sent.is_err() {
@@ -1195,6 +1214,9 @@ Why lazymkv asked (one disc can have several reasons):
             (vec!["stop", "--force"], "shutdown", json!({"force": true}), ""),
             (vec!["stop", "--for", "update"], "shutdown", json!({"force": false, "reason": "update"}), ""),
             (vec!["stop", "--force", "--for=restart"], "shutdown", json!({"force": true, "reason": "restart"}), ""),
+            (vec!["stop", "--wait"], "shutdown", json!({"force": false, "wait": true}), ""),
+            (vec!["stop", "--wait", "--for", "update"], "shutdown",
+                json!({"force": false, "wait": true, "reason": "update"}), ""),
             (vec!["sessions"], "sessions", Value::Null, "[]\n"),
             (vec!["sessions", "close", "900201-s01"], "session_action",
                 json!({"id": "900201-s01", "action": "close"}), ""),
@@ -1214,9 +1236,80 @@ Why lazymkv asked (one disc can have several reasons):
             let request = request_of(&finish(server, connector));
             // The peer's self-test has no rows, so each one that is named is told on standard error.
             let named = payload["names"].as_array().into_iter().flatten();
-            let told: String = named.map(|name| format!("lazymkvctl: the engine sent no row {name}\n")).collect();
+            let mut told: String = named.map(|name| format!("lazymkvctl: the engine sent no row {name}\n")).collect();
+            if payload["wait"] == true {
+                told = WAITING.to_string();
+            }
             assert_eq!(request, json!({"v": 1, "type": kind, "id": 1, "payload": payload}), "{argv:?}");
             assert_eq!((code, out.as_str(), err), (0, printed, told), "{argv:?}");
+        }
+    }
+
+    /// What `stop --wait` says on standard error, letter for letter (WR-R20).
+    const WAITING: &str = "lazymkvctl: lazymkv stops as soon as no step runs, which can take an hour or more. To take \
+                           this back, end this command.\n";
+
+    /// An engine that ends before its `ok` leaves the stop unconfirmed, so `stop --wait` says so as a plain stop does:
+    /// with a `stopping` line first, or with none.
+    #[test]
+    fn stop_wait_with_no_ok_before_the_end_exits_4() {
+        let scratch = Scratch::new("ctl-stop-wait");
+        let stopping = r#"{"v":1,"type":"stopping","id":null,"payload":{"reason":"restart"}}"#.to_string();
+        for last in [vec![stopping], Vec::new()] {
+            let (ipc, connector) = MemoryIpc::new();
+            let server = peer(ipc, vec![SNAPSHOT.to_string()], Some(last));
+            let (code, out, err) = call(&["stop", "--wait"], Some(&connector), b"", &scratch.0);
+            finish(server, connector);
+            assert_eq!((code, out.as_str(), err), (4, "", format!("{WAITING}{}\n", super::CLOSED)));
+        }
+    }
+
+    /// A connection whose writer fails at its first write, so that no request goes out.
+    struct Unwritable;
+
+    impl IpcConnector for Unwritable {
+        fn connect(&self) -> Result<IpcStream, ConnectError> {
+            struct Broken;
+            impl Write for Broken {
+                fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                    Err(std::io::ErrorKind::BrokenPipe.into())
+                }
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Ok(())
+                }
+            }
+            Ok(IpcStream { reader: Box::new(std::io::empty()), writer: Box::new(Broken) })
+        }
+    }
+
+    /// The waiting line is written before the request goes out, so it is there even when the request cannot be sent.
+    #[test]
+    fn stop_wait_says_that_it_waits_before_it_asks() {
+        let scratch = Scratch::new("ctl-stop-order");
+        let (code, out, err) = call(&["stop", "--wait"], Some(&Unwritable), b"", &scratch.0);
+        assert_eq!((code, out.as_str(), err), (4, "", format!("{WAITING}{}\n", super::CLOSED)));
+    }
+
+    /// With no engine there is nothing to wait for, and nothing says so.
+    #[test]
+    fn stop_wait_with_no_engine_says_only_that() {
+        let scratch = Scratch::new("ctl-stop-none");
+        let down = Down(None);
+        let (code, out, err) = call(&["stop", "--wait"], Some(&down), b"", &scratch.0);
+        assert_eq!((code, out.as_str(), err), (4, "", format!("{NOT_RUNNING}\n")));
+    }
+
+    #[test]
+    fn stop_takes_force_or_wait_and_not_both() {
+        let scratch = Scratch::new("ctl-stop-both");
+        let connector = MemoryConnector::failing(ConnectError::NotRunning);
+        for argv in [["stop", "--force", "--wait"], ["stop", "--wait", "--force"]] {
+            let (code, out, err) = call(&argv, Some(&connector), b"", &scratch.0);
+            assert_eq!((code, out.as_str()), (2, ""), "{argv:?}");
+            let told = "usage: lazymkvctl stop [--force | --wait] [--for restart|update]\n";
+            assert!(err.starts_with(told), "{argv:?}: {err}");
+            let why = "lazymkvctl stop: error: argument --wait: not allowed with argument --force\n";
+            assert!(err.ends_with(why), "{argv:?}: {err}");
         }
     }
 
