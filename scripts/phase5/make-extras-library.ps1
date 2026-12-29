@@ -8,8 +8,13 @@
 # \\server\share\<folder>[\<folder>...] and not in or under a share's Movies or Shows folder.
 # -FilmId, -ShowAId and -ShowBId are the TMDb ids of the film and the two shows named below, looked up at
 # themoviedb.org before the run; both parts take the same three.
-# -Part Main places the film in two versions and one episode of each show; both folders must be empty.
+# -Part Main places the film in two versions and one episode of each show. Both folders may hold other things, but
+# none of the three title folders may be there yet:
+#   -Movies\A Trip to the Moon (1902) {tmdb-<FilmId>}
+#   -Shows\The Lone Ranger (1949) {tmdb-<ShowAId>}
+#   -Shows\Dragnet (1951) {tmdb-<ShowBId>}
 # -Part Extras places the extras; the files of Main must be there and none of its own.
+# Clean-up afterwards, by hand: delete exactly these three folders, and nothing else.
 # The script creates neither folder, never overwrites a file and never deletes anything in them. All clips of a part
 # are made on C: before the first copy, so a failed encode leaves the libraries untouched; the clips are removed when
 # the script ends.
@@ -46,7 +51,8 @@ function New-Clip([string]$Size, [string]$Colour, [int]$Tone, [string]$Out) {
 # always a terminating error.
 function Place([string]$Source, [string]$Destination) {
     [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($Destination)) | Out-Null
-    [System.IO.File]::Copy($Source, $Destination, $false)
+    try { [System.IO.File]::Copy($Source, $Destination, $false) }
+    catch { throw "cannot copy to ${Destination}: $($_.Exception.Message)" }
     $length = (Get-Item -LiteralPath $Destination -ErrorAction Stop).Length
     if ($length -ne (Get-Item -LiteralPath $Source -ErrorAction Stop).Length) { throw "short copy: $Destination" }
     [void]$placed.Add([pscustomobject]@{ path = $Destination; bytes = $length })
@@ -64,16 +70,6 @@ function Assert-TestFolder([string]$Name, [string]$Path) {
     }
     if (-not (Test-Path -LiteralPath $folder -PathType Container)) { throw "$Name $folder does not exist or cannot be reached; the owner creates the test folder first" }
     $folder
-}
-
-function Assert-Empty([string]$Folder) {
-    $entries = @(Get-ChildItem -LiteralPath $Folder -Force -ErrorAction Stop)
-    $ignore = '.DS_Store', 'Thumbs.db', 'desktop.ini', '@eaDir', '#recycle', '$RECYCLE.BIN', 'System Volume Information'
-    $present = @($entries | Where-Object { $ignore -notcontains $_.Name } | ForEach-Object { $_.Name })
-    if ($present.Count -gt 0) {
-        $shown = ($present | Select-Object -First 5) -join ', '
-        throw "$Folder is not empty (found: $shown); -Part Main needs the empty folder the owner made for this test"
-    }
 }
 
 function New-Entry([string]$Destination, [string]$Size, [string]$Colour, [int]$Tone) {
@@ -119,8 +115,9 @@ try {
     )
 
     if ($Part -eq 'Main') {
-        Assert-Empty $movieRoot
-        Assert-Empty $showRoot
+        # A folder or a file of one of these names means an earlier run or a title of the owner's: nothing is added.
+        $there = @($filmDir, $showADir, $showBDir | Where-Object { Test-Path -LiteralPath $_ })
+        if ($there.Count -gt 0) { throw "already there: $($there -join ', '); -Part Main needs its three title folders to be new" }
         $wanted = $main
     } else {
         foreach ($entry in $main) {
