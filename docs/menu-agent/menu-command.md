@@ -280,6 +280,19 @@ at most five seconds in all for that, and so does one clearing of the list befor
 during those seconds. Any other error of a deletion or a move, and an error of a read, is tried 10 times, 10
 milliseconds apart.
 
+**A folder that keeps the user out.** On Windows a disc's program can give a folder it makes an access list that denies
+the user its removal. So the first time the deletion of a session's folder is answered with "access denied" (error 5),
+lazymkv opens the session folder and every folder in it up, once, and tries again:
+
+- Each folder gets a new list with every right for the user, the administrators and the system. The user may do that
+  because the folder is the user's own.
+- Where the program took the owner's rights away too, the list cannot be changed. Such a folder is deleted by its name,
+  which works when it is empty.
+- **One that holds files stays.** It cannot be listed, so nobody but its maker knows which names to delete. The session
+  stays in `uncleaned.txt`, as below.
+- No link and no junction is followed, and the list of a file is never changed, since a file can have a second name
+  outside the session.
+
 **When it does not work.** The session's name stays in `uncleaned.txt`, and the next session of that `WORK`, of this job
 or a later one, tries the deletion first. While it fails, every session is refused with `a session's folder could not be
 removed`. A line of `uncleaned.txt` is a session's two or three plain names joined by `/`; a line of another form, or
