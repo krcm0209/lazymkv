@@ -7,6 +7,7 @@
 //! `write_bytes_needed` are section 7's space checks. Used by the decision (Task 13) and by `lazymkv-dev plan` and
 //! `decide` (Tasks 15 and 16).
 
+pub mod extras;
 pub mod guards;
 pub mod kind;
 pub mod movie;

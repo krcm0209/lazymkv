@@ -1274,7 +1274,7 @@ pub fn shorter(group: &Group, longest: &Group, dvd: bool) -> Shorter {
 }
 
 /// Whether `group` plays nothing but one stretch of `whole`, a longer title.
-fn is_a_stretch_of(group: &Group, whole: &Group) -> bool {
+pub(super) fn is_a_stretch_of(group: &Group, whole: &Group) -> bool {
     let length = group.segments.len();
     length > 0 && length < whole.segments.len() && whole.segments.windows(length).any(|part| part == group.segments)
 }
