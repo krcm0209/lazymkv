@@ -1,9 +1,9 @@
 //! Which measuring passes a title needs (the what-to-keep design, parts 10.1 and 10.2): `TitleFacts` holds what is
 //! known of a title before anything is measured, and `passes` says from it and the user's answers which pass is due,
 //! and why. A pass is skipped only when it is certain that nothing it finds changes what is kept or asked; in doubt it
-//! runs. So the levels are also due for a track the user kept where "one track for each language" could leave out
-//! another one for it, and the checksums where the menu could name a track with the main one's packets. `proof` tries
-//! this on made-up titles. The rulings KP4-R1 to KP4-R13 are plan 4's.
+//! runs. So a track that nothing marks and that the user kept is measured like an open one, and the checksums are also
+//! due where the menu could name a track with the main one's packets, or where a copy would be measured against its
+//! twin. `proof` tries this on made-up titles. The rulings KP4-R1 to KP4-R13 are plan 4's.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,7 +12,7 @@ use super::{
 };
 use crate::codec::{Codec, Family};
 use crate::disc::{Flags, Stream, StreamKind, Title};
-use crate::lang::{is_english, is_no_language, norm_lang, Wanted};
+use crate::lang::{is_no_language, norm_lang, Wanted};
 use crate::remembered::AudioOverride;
 use crate::tracks::audio::{
     decide_audio, descriptions, is_marked, reference, words_of, AudioDecision, AudioDrop, AudioFacts,
@@ -109,7 +109,9 @@ pub struct TitleFacts {
     pub sound: Vec<Sound>,
     /// The main track with what its language is; None where no track in a language could be it.
     pub main: Option<(u32, MainIs)>,
-    /// Whether English subtitles are chosen and the title has two or more that can be told apart (`step10_runs`).
+    /// Whether English subtitles are chosen. While nobody knows the film's own language, that one can be English.
+    pub english: bool,
+    /// Whether they are and the title has two or more that can be told apart (`step10_runs`).
     pub timed: bool,
 }
 
@@ -170,30 +172,19 @@ impl TitleFacts {
         let names_own =
             matches!(&answers.subtitle_languages, SubtitleLanguages::List(list) if list.contains(&Language::Own));
         let english = Languages::of_subtitles(answers, work).contains("eng") || (own_unknown && names_own);
-        TitleFacts { sound, main, timed: english && step10_runs(title, removed) }
+        TitleFacts { sound, main, english, timed: english && step10_runs(title, removed) }
     }
 
-    /// The tracks that the levels could say something of: the open ones beside `main`, and with one track for each
-    /// language also one the user kept that `could_push_out` another. A verdict on a marked track or on one without a
-    /// language is not read, and beside those cases one on a track the user kept changes only the order (KP4-R2).
-    fn in_question(&self, answers: &Answers, main: u32) -> Vec<u32> {
-        let one_each = answers.sound_tracks == SoundTracks::First;
-        let asked = self.sound.iter().filter(|sound| match sound.standing {
-            Standing::Open => sound.stream != main,
-            Standing::Kept => sound.stream != main && one_each && self.could_push_out(sound, main),
-            _ => false,
+    /// The tracks that the levels could say something of: beside `main` the open ones, and those the user kept that
+    /// nothing marks. Such a one can hold the place that another track of its language then loses, and the content rule
+    /// measures a suspected track again, against the first one of its language. A verdict on a track without a language
+    /// is not read, and a marked track is never measured.
+    fn in_question(&self, main: u32) -> Vec<u32> {
+        let asked = self.sound.iter().filter(|sound| {
+            let unmarked = matches!(sound.standing, Standing::Open | Standing::Kept);
+            unmarked && sound.language.is_some() && sound.stream != main
         });
         asked.map(|sound| sound.stream).collect()
-    }
-
-    /// Whether `kept`, which the user kept, could count as the first track of its language in place of one that then
-    /// goes (`tracks::audio::first_tracks`): an open one, or `main`. That one ranks before every unmarked track of its
-    /// language, so `kept` alone never takes its place. But a marked one that the user kept too stands in the order
-    /// without counting as the first, and beside it the guards can put `main` behind `kept`.
-    fn could_push_out(&self, kept: &Sound, main: u32) -> bool {
-        let beside = || self.sound.iter().filter(|other| other.language == kept.language);
-        let added = beside().any(|other| other.standing == Standing::Settled && other.answered);
-        beside().any(|other| if other.stream == main { added } else { other.standing == Standing::Open })
     }
 
     /// Whether another track could have the main one's packets, so that the menu's word on it would count as its word
@@ -208,8 +199,7 @@ impl TitleFacts {
 
     /// Whether two tracks that would both be kept could have the same packets, whatever their kinds and languages.
     fn has_two_alike(&self) -> bool {
-        let kept: Vec<&Sound> = self.sound.iter().filter(|sound| self.would_be_kept(sound)).collect();
-        kept.iter().enumerate().any(|(at, one)| kept[at + 1..].iter().any(|other| alike(one, other)))
+        any_two_alike(self.sound.iter().filter(|sound| self.would_be_kept(sound)))
     }
 
     /// Whether a track is kept as far as is known. While nobody knows the film's own language, the main track is open
@@ -272,6 +262,11 @@ fn alike(one: &Sound, other: &Sound) -> bool {
         && same(one.counts.frames, other.counts.frames)
 }
 
+fn any_two_alike<'a>(sound: impl Iterator<Item = &'a Sound>) -> bool {
+    let sound: Vec<&Sound> = sound.collect();
+    sound.iter().enumerate().any(|(at, one)| sound[at + 1..].iter().any(|other| alike(one, other)))
+}
+
 /// Which passes a title needs, one entry for each, in the order of `Pass::ALL`. The what-to-keep design, part 10.1.
 pub fn passes(answers: &Answers, facts: &TitleFacts) -> Vec<(Pass, Due)> {
     Pass::ALL.into_iter().map(|pass| (pass, due(pass, answers, facts))).collect()
@@ -280,7 +275,7 @@ pub fn passes(answers: &Answers, facts: &TitleFacts) -> Vec<(Pass, Due)> {
 /// The main track and the tracks to measure against it, ascending, when the levels are due.
 pub fn level_streams(answers: &Answers, facts: &TitleFacts) -> Option<(u32, Vec<u32>)> {
     let (main, is) = facts.main?;
-    let asked = facts.in_question(answers, main);
+    let asked = facts.in_question(main);
     // With the main track in a language that is left out, a lone commentary could be filed as the film's sound.
     let matters = levels_matter(answers) || is == MainIs::LeftOut;
     (matters && !asked.is_empty()).then_some((main, asked))
@@ -308,23 +303,19 @@ fn menu_matters(answers: &Answers) -> bool {
     levels_matter(answers) || left_out(answers, Key::SoundForBlind)
 }
 
-/// Whether the answers can keep English subtitles and do not keep every kind of them. The text can put any kind in
-/// doubt, so a kind that is left out counts also beside "both" for the deaf. The film's own language can be English;
-/// whether it is, `TitleFacts.timed` knows.
+/// Whether the answers do not keep every kind of subtitles. The text can put any kind in doubt, so a kind that is left
+/// out counts also beside "both" for the deaf.
 fn subtitles_matter(answers: &Answers) -> bool {
-    let english = |language: &Language| match language {
-        Language::Own => true,
-        Language::Code(code) => is_english(code),
-    };
-    let can_be_english = match &answers.subtitle_languages {
-        SubtitleLanguages::Every => true,
-        SubtitleLanguages::None => false,
-        SubtitleLanguages::List(list) => list.iter().any(english),
-    };
     let kinds = [Key::ForeignParts, Key::SpecialSubtitles, Key::FurtherSubtitles];
-    let some_left_out =
-        answers.subtitles_for_deaf != DeafSubtitles::Both || kinds.into_iter().any(|key| left_out(answers, key));
-    can_be_english && some_left_out
+    answers.subtitles_for_deaf != DeafSubtitles::Both || kinds.into_iter().any(|key| left_out(answers, key))
+}
+
+/// Whether two of the tracks that the levels are due for could have the same packets, the main one among them. Without
+/// the checksums the content rule would then measure a second copy again, against its own twin, and only note it.
+fn measures_two_alike(answers: &Answers, facts: &TitleFacts) -> bool {
+    level_streams(answers, facts).is_some_and(|(main, asked)| {
+        any_two_alike(facts.sound.iter().filter(|sound| sound.stream == main || asked.contains(&sound.stream)))
+    })
 }
 
 /// One row of the table: `why` the pass is due, if it is; else whether that is for the answers or for the title.
@@ -337,13 +328,15 @@ fn due(pass: Pass, answers: &Answers, facts: &TitleFacts) -> Due {
                 Some("two tracks have the same format and size, and a second copy would be left out")
             } else if why_menu(answers, facts).is_some() && facts.has_one_like_the_main() {
                 Some("two tracks have the same format and size, and the menu can name one of them")
+            } else if measures_two_alike(answers, facts) {
+                Some("two tracks have the same format and size, and a copy must not be measured against its twin")
             } else {
                 None
             };
             (matters, why)
         }
         Pass::Subtitles => {
-            let matters = subtitles_matter(answers);
+            let matters = facts.english && subtitles_matter(answers);
             let why = "there are two or more tracks, and the answers do not keep every kind";
             (matters, (matters && facts.timed).then_some(why))
         }
@@ -357,10 +350,8 @@ fn due(pass: Pass, answers: &Answers, facts: &TitleFacts) -> Due {
 }
 
 fn why_levels(answers: &Answers, facts: &TitleFacts) -> Option<&'static str> {
-    let (_, asked) = level_streams(answers, facts)?;
-    let mut sound = facts.sound.iter();
-    let some_open = sound.any(|sound| sound.standing == Standing::Open && asked.contains(&sound.stream));
-    Some(if left_out(answers, Key::Commentaries) && some_open {
+    level_streams(answers, facts)?;
+    Some(if left_out(answers, Key::Commentaries) {
         "a commentary that nothing marks would be left out, and one of these tracks could be one"
     } else if answers.sound_tracks == SoundTracks::First {
         "only one track of each language stays, and it must not be a commentary"
@@ -408,11 +399,13 @@ mod tests {
     use crate::codec::codec;
     use crate::disc::{disc, Title};
     use crate::keep::{
-        Answers, DeafSubtitles, FirstSubtitles, KeepOrLeave, Language, SoundLanguages, SoundTracks, SubtitleLanguages,
+        Answers, DeafSubtitles, FirstSubtitles, FirstTrack, KeepOrLeave, Language, SoundLanguages, SoundTracks,
+        SubtitleLanguages,
     };
     use crate::lang::wanted_languages;
     use crate::recording::files::MkvTrack;
     use crate::remembered::AudioOverride;
+    use crate::review::ReviewReason;
     use crate::robot::parse;
     use crate::settings::Settings;
     use crate::testsupport::scan_text;
@@ -512,19 +505,14 @@ mod tests {
     }
 
     /// When a pass is due: whatever the answers are, or with these ones only.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug)]
     enum Cell {
         Never,
-        /// The checksums: because of the menu, whatever `same_track_twice` says.
         Always,
         /// `commentaries` out, or `first`.
         L,
         /// `same_track_twice` out.
         C,
-        /// The same, or the menu map is due by M.
-        CorM,
-        /// The same, or because of the menu, which is always due.
-        CorAlways,
         /// Commentaries or sound for the blind out, or `first`.
         M,
         /// Not every kind of subtitles is kept.
@@ -546,119 +534,163 @@ mod tests {
     #[test]
     fn every_answer_and_every_title_shape_gives_the_cell_written_here() {
         use Cell::*;
-        let every = || SoundLanguages::Every;
-        let german = || list(&["deu"]);
+        let every = everything;
+        let german = || sound_in(list(&["deu"]));
         let (own, other, left_out) = (Some(MainIs::Own), Some(MainIs::Other), Some(MainIs::LeftOut));
-        // The shape, the film's language, the chosen ones, the tracks, the user's word, what the main track is, and the
-        // cells of the levels, the checksums and the menu map. Two tracks of one format are alike: no count is known.
-        type Shape =
-            (&'static str, Option<&'static str>, SoundLanguages, Vec<Track>, Word, Option<MainIs>, [Cell; 3]);
+        /// The levels, the checksums and the menu map. The checksums have three reasons, of which the first that holds
+        /// is given: a second copy that would be left out, the menu's word on one of two, and a copy that would be
+        /// measured against its twin.
+        type Cells = (Cell, [Cell; 3], Cell);
+        // The shape, the film's language, the answers beside the ones tried, the tracks, the user's word, what the main
+        // track is, and the cells. Two tracks of one format are alike: no count is known.
+        type Shape = (&'static str, Option<&'static str>, Answers, Vec<Track>, Word, Option<MainIs>, Cells);
+        let never = [Never, Never, Never];
         let shapes: Vec<Shape> = vec![
-            ("R alone", Some("en"), every(), vec![("eng", "DTS", "0")], None, own, [Never, Never, Never]),
+            ("R alone", Some("en"), every(), vec![("eng", "DTS", "0")], None, own, (Never, never, Never)),
             (
                 "R and its simpler copy, alike", Some("en"), every(),
-                vec![("eng", "DTS", "1024"), ("eng", "DTS", "2304")], None, own, [Never, Never, Never],
+                vec![("eng", "DTS", "1024"), ("eng", "DTS", "2304")], None, own, (Never, never, Never),
             ),
             (
                 "R, one open", Some("en"), every(),
-                vec![("eng", "DTS", "0"), ("eng", "DD", "0")], None, own, [L, Never, M],
+                vec![("eng", "DTS", "0"), ("eng", "DD", "0")], None, own, (L, never, M),
             ),
             (
                 "R, one open in another language", Some("en"), every(),
-                vec![("eng", "DTS", "0"), ("fra", "DD", "0")], None, own, [L, Never, M],
+                vec![("eng", "DTS", "0"), ("fra", "DD", "0")], None, own, (L, never, M),
             ),
             (
                 "R, one open, alike", Some("en"), every(),
-                vec![("eng", "DTS", "0"), ("eng", "DTS", "0")], None, own, [L, CorM, M],
+                vec![("eng", "DTS", "0"), ("eng", "DTS", "0")], None, own, (L, [C, M, L], M),
             ),
             (
                 "R, one open in another language, alike", Some("en"), every(),
-                vec![("eng", "DTS", "0"), ("fra", "DTS", "0")], None, own, [L, CorM, M],
+                vec![("eng", "DTS", "0"), ("fra", "DTS", "0")], None, own, (L, [C, M, L], M),
+            ),
+            (
+                "R, two open, alike", Some("es"), every(),
+                vec![("spa", "DD", "0"), ("eng", "DTS", "0"), ("eng", "DTS", "0")], None, own, (L, [C, Never, L], M),
+            ),
+            (
+                "R, one kept by the user, unmarked", Some("en"), every(),
+                vec![("eng", "DTS", "0"), ("eng", "DD", "0")], Some((2, KEEP)), own, (L, never, M),
+            ),
+            (
+                "R, one kept by the user, unmarked, alike", Some("en"), every(),
+                vec![("eng", "DTS", "0"), ("eng", "DTS", "0")], Some((2, KEEP)), own, (L, [C, Never, L], M),
+            ),
+            (
+                "R, one kept by the user, unmarked, in a language not chosen", Some("en"), sound_in(list(&["own"])),
+                vec![("eng", "DTS", "0"), ("fra", "DD", "0")], Some((2, KEEP)), own, (L, never, M),
+            ),
+            (
+                "R, one kept by the user, unmarked, without a language", Some("en"), every(),
+                vec![("eng", "DTS", "0"), ("", "DD", "0")], Some((2, KEEP)), own, (Never, never, M),
             ),
             (
                 "R, one settled by its mark, alike", Some("en"), every(),
-                vec![("eng", "DTS", "0"), ("eng", "DTS", "512")], None, own, [Never, CorM, M],
+                vec![("eng", "DTS", "0"), ("eng", "DTS", "512")], None, own, (Never, [C, M, Never], M),
             ),
             (
-                "R, one kept by the user, alike", Some("en"), every(),
-                vec![("eng", "DTS", "0"), ("eng", "DTS", "0")], Some((2, KEEP)), own, [Never, C, M],
-            ),
-            (
-                "R, one kept by the user in another language", Some("en"), every(),
-                vec![("eng", "DTS", "0"), ("fra", "DD", "0")], Some((2, KEEP)), own, [Never, Never, M],
-            ),
-            (
-                "R, one kept by the user and one open in its language", Some("es"), every(),
-                vec![("spa", "DD", "0"), ("eng", "DTS", "0"), ("eng", "DTS", "0")], Some((2, KEEP)), own, [L, C, M],
+                "R, one settled by its mark and the user, alike", Some("en"), every(),
+                vec![("eng", "DTS", "0"), ("eng", "DTS", "1")], Some((2, KEEP)), own, (Never, [C, Never, Never], M),
             ),
             (
                 "R, one without a language", Some("en"), every(),
-                vec![("eng", "DTS", "0"), ("", "DD", "0")], None, own, [Never, Never, M],
+                vec![("eng", "DTS", "0"), ("", "DD", "0")], None, own, (Never, never, M),
             ),
             (
-                "R, one out, alike", Some("en"), every(),
-                vec![("eng", "DTS", "0"), ("eng", "DTS", "0")], Some((2, AudioOverride::Drop)), own, [Never, Never, M],
+                "R, one out by the user's word, alike", Some("en"), every(),
+                vec![("eng", "DTS", "0"), ("eng", "DTS", "0")], Some((2, AudioOverride::Drop)), own,
+                (Never, never, M),
+            ),
+            (
+                "R, one out by its mark, alike", Some("en"),
+                Answers { picture_in_picture: KeepOrLeave::LeaveOut, ..everything() },
+                vec![("eng", "DTS", "0"), ("eng", "DTS", "512")], None, own, (Never, [Never, M, Never], M),
             ),
             (
                 "no R, two without a language", Some("en"), every(),
-                vec![("", "DTS", "0"), ("", "DD", "0")], None, None, [Never, Never, M],
+                vec![("", "DTS", "0"), ("", "DD", "0")], None, None, (Never, never, M),
             ),
             (
                 "no R, two without a language, an unknown film", None, every(),
-                vec![("", "DTS", "0"), ("", "DD", "0")], None, None, [Never, Never, M],
+                vec![("", "DTS", "0"), ("", "DD", "0")], None, None, (Never, never, M),
             ),
             (
                 "R `Other`, one without a language", Some("es"), every(),
-                vec![("deu", "DTS", "0"), ("", "DD", "0")], None, other, [Never, Never, Always],
+                vec![("deu", "DTS", "0"), ("", "DD", "0")], None, other, (Never, never, Always),
             ),
             (
                 "R `Other`, one without a language, an unknown film", None, every(),
-                vec![("deu", "DTS", "0"), ("", "DD", "0")], None, other, [Never, Never, Always],
+                vec![("deu", "DTS", "0"), ("", "DD", "0")], None, other, (Never, never, Always),
+            ),
+            (
+                "R `LeftOut`, one open", Some("es"), german(),
+                vec![("spa", "DTS", "0"), ("deu", "DD", "0")], None, left_out, (Always, never, Always),
             ),
             (
                 "R `LeftOut`, one open, alike", Some("es"), german(),
-                vec![("spa", "DTS", "0"), ("deu", "DTS", "0")], None, left_out, [Always, Always, Always],
+                vec![("spa", "DTS", "0"), ("deu", "DTS", "0")], None, left_out,
+                (Always, [Never, Always, Always], Always),
             ),
             (
                 "R `LeftOut`, one open, alike, an unknown film", None, german(),
-                vec![("eng", "DTS", "0"), ("deu", "DTS", "0")], None, left_out, [Always, Always, Always],
+                vec![("eng", "DTS", "0"), ("deu", "DTS", "0")], None, left_out,
+                (Always, [Never, Always, Always], Always),
+            ),
+            (
+                "R `LeftOut`, two open, alike", Some("es"), german(),
+                vec![("spa", "DD", "0"), ("deu", "DTS", "0"), ("deu", "DTS", "0")], None, left_out,
+                (Always, [C, Never, Always], Always),
+            ),
+            (
+                "R `LeftOut`, one kept by the user, unmarked, alike, an unknown film", None, german(),
+                vec![("eng", "DTS", "0"), ("deu", "DTS", "0")], Some((2, KEEP)), left_out,
+                (Always, [Never, Never, Always], Always),
+            ),
+            (
+                "R `LeftOut`, one settled by its mark", Some("es"), german(),
+                vec![("spa", "DTS", "0"), ("deu", "DD", "512")], None, left_out, (Never, never, Always),
             ),
             (
                 "R `LeftOut`, one settled by its mark, alike", Some("es"), german(),
-                vec![("spa", "DTS", "0"), ("deu", "DTS", "512")], None, left_out, [Never, Always, Always],
+                vec![("spa", "DTS", "0"), ("deu", "DTS", "512")], None, left_out,
+                (Never, [Never, Always, Never], Always),
             ),
             (
-                "R `LeftOut`, one kept by the user, alike, an unknown film", None, german(),
-                vec![("eng", "DTS", "0"), ("deu", "DTS", "0")], Some((2, KEEP)), left_out, [Never, Never, Always],
+                "R `LeftOut`, one without a language", Some("es"), german(),
+                vec![("spa", "DTS", "0"), ("", "DD", "0")], None, left_out, (Never, never, Always),
             ),
             (
                 "R `LeftOut`, one without a language, alike", Some("es"), german(),
-                vec![("spa", "DTS", "0"), ("", "DTS", "0")], None, left_out, [Never, Always, Always],
+                vec![("spa", "DTS", "0"), ("", "DTS", "0")], None, left_out, (Never, [Never, Always, Never], Always),
             ),
             (
                 "R `LeftOut`, one without a language, alike, an unknown film", None, german(),
-                vec![("eng", "DTS", "0"), ("", "DTS", "0")], None, left_out, [Never, Always, Always],
+                vec![("eng", "DTS", "0"), ("", "DTS", "0")], None, left_out, (Never, [Never, Always, Never], Always),
             ),
             // Not in the design's table: what the user's "keep" on R changes, and a title of which nothing is kept.
             (
                 "R `LeftOut` and kept by the user, one open, alike", Some("es"), german(),
-                vec![("spa", "DTS", "0"), ("deu", "DTS", "0")], Some((1, KEEP)), left_out, [Always, CorAlways, Always],
+                vec![("spa", "DTS", "0"), ("deu", "DTS", "0")], Some((1, KEEP)), left_out,
+                (Always, [C, Always, Always], Always),
             ),
             (
                 "R kept by the user, one settled by its mark", Some("en"), every(),
-                vec![("eng", "DTS", "0"), ("eng", "DD", "512")], Some((1, KEEP)), own, [Never, Never, M],
+                vec![("eng", "DTS", "0"), ("eng", "DD", "512")], Some((1, KEEP)), own, (Never, never, M),
             ),
             (
-                "no R, one kept by the user in a language not chosen, one without a language", Some("en"),
-                list(&["own"]),
-                vec![("deu", "DTS", "0"), ("", "DTS", "0")], Some((1, KEEP)), None, [Never, C, Always],
+                "no R, one kept by the user in a language not chosen, one without a language, alike", Some("en"),
+                sound_in(list(&["own"])),
+                vec![("deu", "DTS", "0"), ("", "DTS", "0")], Some((1, KEEP)), None, (Never, [C, Never, Never], Always),
             ),
             (
-                "no R, two in languages not chosen, alike", Some("es"), list(&["own"]),
-                vec![("deu", "DTS", "0"), ("fra", "DTS", "0")], None, None, [Never, Never, Never],
+                "no R, two in languages not chosen, alike", Some("es"), sound_in(list(&["own"])),
+                vec![("deu", "DTS", "0"), ("fra", "DTS", "0")], None, None, (Never, never, Never),
             ),
         ];
-        for (shape, original, languages, tracks, word, main_is, [levels, checksums, menu]) in shapes {
+        for (shape, original, others, tracks, word, main_is, (levels, [copy, named, measured], menu)) in shapes {
             let title = title_of(&tracks);
             for case in 0..16 {
                 let [first, commentaries, blind, twice] = [1, 2, 4, 8].map(|bit| case & bit != 0);
@@ -667,7 +699,7 @@ mod tests {
                     commentaries: left_out_if(commentaries),
                     sound_for_blind: left_out_if(blind),
                     same_track_twice: left_out_if(twice),
-                    ..sound_in(languages.clone())
+                    ..others.clone()
                 };
                 let facts = facts_of(&title, original, &word, &answers);
                 assert_eq!(facts.main, main_is.map(|is| (1, is)), "{shape}");
@@ -681,13 +713,14 @@ mod tests {
                      movie's sound"
                 };
                 let why_copy = "two tracks have the same format and size, and a second copy would be left out";
-                let copy = if matches!(checksums, CorM | CorAlways) { C } else { checksums };
-                let named = matches!(checksums, Always | CorAlways) || (checksums == CorM && m);
-                let copy = cell_is(if copy == C { C } else { Never }, twice, why_copy);
-                let named = Due {
-                    due: named,
-                    why: "two tracks have the same format and size, and the menu can name one of them",
-                };
+                let why_named = "two tracks have the same format and size, and the menu can name one of them";
+                let why_measured =
+                    "two tracks have the same format and size, and a copy must not be measured against its twin";
+                let checksums = [
+                    cell_is(copy, twice, why_copy),
+                    cell_is(named, m, why_named),
+                    cell_is(measured, l, why_measured),
+                ];
                 let why_menu = if m {
                     "the menu can name a track that the answers leave out"
                 } else {
@@ -695,7 +728,7 @@ mod tests {
                 };
                 let expected = [
                     (Pass::Levels, cell_is(levels, l, why_levels)),
-                    (Pass::Checksums, if named.due && !copy.due { named } else { copy }),
+                    (Pass::Checksums, *checksums.iter().find(|cell| cell.due).unwrap_or(&checksums[0])),
                     // Every kind of subtitles is kept.
                     (Pass::Subtitles, Due { due: false, why: ALIKE }),
                     (Pass::MenuMap, cell_is(menu, m, why_menu)),
@@ -763,10 +796,8 @@ mod tests {
                 let german = SubtitleLanguages::List(languages(&["deu"]));
                 for languages in own_and_none.iter().chain([&german]) {
                     let (_, due) = read(&[full, full], &BTreeSet::new(), &answers(languages));
-                    assert!(!due.due, "{languages:?}: {deaf:?} {case}");
+                    assert_eq!(due, Due { due: false, why: ALIKE }, "{languages:?}: {deaf:?} {case}");
                 }
-                let (_, due) = read(&[full, full], &BTreeSet::new(), &answers(&german));
-                assert_eq!(due.why, ALIKE);
             }
         }
     }
@@ -880,51 +911,30 @@ mod tests {
     }
 
     #[test]
-    fn a_track_the_user_kept_is_measured_where_another_could_go_for_it() {
-        let first = |commentaries| Answers {
-            sound_tracks: SoundTracks::First,
-            commentaries: left_out_if(commentaries),
-            ..everything()
-        };
+    fn a_track_the_user_kept_is_measured_unless_it_is_marked() {
         let work = wanted_languages(Some("es"));
-        let read = |title: &Title, kept: &[u32], answers: &Answers| {
-            let words = kept.iter().map(|stream| (*stream, KEEP)).collect();
-            let audio = AudioFacts { reviewed: Some(&words), ..AudioFacts::default() };
-            let facts = TitleFacts::read(title, &work, &audio, &BTreeSet::new(), &FileTracks::new(), answers);
-            (level_streams(answers, &facts), passes(answers, &facts)[0].1.why)
-        };
-        let commentary = "a commentary that nothing marks would be left out, and one of these tracks could be one";
-        let one_each = "only one track of each language stays, and it must not be a commentary";
-        // An open track of its language could go for it. Where every track stays, only the open one is in question.
-        let title = title_of(&[("spa", "DTS", "0"), ("eng", "DTS", "0"), ("eng", "DD", "0")]);
-        assert_eq!(read(&title, &[2], &first(true)), (Some((1, vec![2, 3])), commentary));
-        assert_eq!(read(&title, &[2], &first(false)), (Some((1, vec![2, 3])), one_each));
-        let every = Answers { sound_tracks: SoundTracks::Every, ..first(true) };
-        assert_eq!(read(&title, &[2], &every), (Some((1, vec![3])), commentary));
-        // Not one of another language, and not the main one.
-        let title = title_of(&[("spa", "DTS", "0"), ("eng", "DTS", "0"), ("deu", "DD", "0")]);
-        assert_eq!(read(&title, &[2], &first(true)).0, Some((1, vec![3])));
-        let title = title_of(&[("spa", "DTS", "0"), ("spa", "DD", "0")]);
-        assert_eq!(read(&title, &[2], &first(true)).0, None);
-        // But a marked track that the user kept too can put the main one behind it.
-        let title = title_of(&[("spa", "DD stereo", "1"), ("spa", "DD mono", "0"), ("spa", "DD stereo", "0")]);
-        for commentaries in [true, false] {
-            assert_eq!(read(&title, &[1, 3], &first(commentaries)), (Some((2, vec![3])), one_each));
-        }
-        assert_eq!(read(&title, &[3], &first(false)).0, None);
-        let words = BTreeMap::from([(1, KEEP), (3, KEEP)]);
-        let kept = |verdict: Verdict| {
-            let audio = AudioFacts {
-                reviewed: Some(&words),
-                verdicts: BTreeMap::from([(3, verdict)]),
-                verdict_reference: Some(2),
-                ..AudioFacts::default()
+        let title = title_of(&[("spa", "DTS", "0"), ("eng", "MA stereo", "0"), ("eng", "DD", "0"), ("eng", "DD", "1")]);
+        let words = BTreeMap::from([(2, KEEP), (4, KEEP)]);
+        let known = AudioFacts { reviewed: Some(&words), ..AudioFacts::default() };
+        for (sound_tracks, first_track) in
+            [(SoundTracks::Every, FirstTrack::Speakers), (SoundTracks::First, FirstTrack::Quality)]
+        {
+            let answers =
+                Answers { sound_tracks, first_track, commentaries: KeepOrLeave::LeaveOut, ..everything() };
+            let facts = TitleFacts::read(&title, &work, &known, &BTreeSet::new(), &FileTracks::new(), &answers);
+            // The content rule compares the tracks of a language with its first one, so it needs that one too.
+            assert_eq!(level_streams(&answers, &facts), Some((1, vec![2, 3])));
+            // And a doubt found on it is asked about: with one track for each language the other one would go for it.
+            let found = AudioFacts {
+                verdicts: BTreeMap::from([(2, Verdict::ReferenceUnclear), (3, Verdict::Keep)]),
+                verdict_reference: Some(1),
+                ..known.clone()
             };
-            let decision = decide_audio(&title, &work, &audio, &first(true));
-            decision.kept.iter().map(|track| track.stream).collect::<BTreeSet<u32>>()
-        };
-        assert_eq!(kept(Verdict::Keep), BTreeSet::from([1, 3]));
-        assert_eq!(kept(Verdict::Commentary), BTreeSet::from([1, 2, 3]));
+            let decision = decide_audio(&title, &work, &found, &answers);
+            let is_first = sound_tracks == SoundTracks::First;
+            assert_eq!(decision.dropped, if is_first { vec![(3, AudioDrop::NotFirst)] } else { vec![] });
+            assert_eq!(decision.reviews, [ReviewReason::AudioReferenceUnclear]);
+        }
     }
 
     #[test]

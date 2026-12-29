@@ -1148,22 +1148,10 @@ fn a_track_the_user_kept_is_not_asked_about_again() {
     let decision = decide_chosen(&title, Some("en"), &facts, &answers);
     assert_eq!(order_of(&decision), vec![1, 2, 3]);
     assert_eq!(decision.reviews, Vec::new());
-    // Nor for a doubt about the reference, whose causes count beside a verdict on another track alone.
-    for (verdict, against, veto_holds) in
-        [(Verdict::ReferenceUnclear, 1, false), (Verdict::ReferenceUnclear, 1, true), (Verdict::Keep, 2, false)]
-    {
-        let on = |streams: &[u32]| AudioFacts {
-            verdicts: streams.iter().map(|stream| (*stream, verdict)).collect(),
-            verdict_reference: Some(against),
-            veto_holds,
-            ..facts.clone()
-        };
-        let decision = decide_chosen(&title, Some("en"), &on(&[3]), &answers);
-        assert_eq!(decision.reviews, Vec::new(), "{verdict:?} {against} {veto_holds}");
-        let both = on(&[2, 3]);
-        let decision = decide_chosen(&title, Some("en"), &both, &answers);
-        assert_eq!(decision.reviews, vec![ReviewReason::AudioReferenceUnclear], "{both:?}");
-    }
+    // A doubt about the reference is another question, which the word on stream 3 does not answer.
+    let unclear = AudioFacts { verdicts: BTreeMap::from([(3, Verdict::ReferenceUnclear)]), ..facts };
+    let decision = decide_chosen(&title, Some("en"), &unclear, &answers);
+    assert_eq!(decision.reviews, vec![ReviewReason::AudioReferenceUnclear]);
     // The only track has no language, on the disc or once the French one is left out.
     let own = no_commentaries(|answers| answers.sound_languages = list(&["own"]));
     let nameless = || dd("", "6", "640 Kb/s");

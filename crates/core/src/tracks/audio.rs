@@ -709,7 +709,7 @@ pub fn decide_audio(title: &Title, work: &Wanted, facts: &AudioFacts<'_>, answer
         let (_, reviews) = noted_before_choices(&arranged, work, facts, &languages);
         reviews.contains(&ReviewReason::AudioReferenceUnclear)
     } else {
-        reference_in_doubt(title, &arranged, facts, answers, &languages, &overrides)
+        reference_in_doubt(title, &arranged, facts, answers, &languages)
     };
     let matters =
         arranged.reference.is_some_and(|reference| reference_matters(title, reference, answers, &languages));
@@ -981,24 +981,20 @@ impl Against {
 /// Whether the measures leave it open which track is the film's sound, for chosen answers (the what-to-keep design,
 /// part 9.3), judged on the arrangement before the menu and before the first tracks are picked. The causes are those of
 /// `apply_verdicts`: a verdict of reference-unclear, D21's veto, or a measure against another track. A verdict counts
-/// only on a track of the film's own sound in a language that the user did not keep, since nothing is left to decide
-/// about one they kept; and the other two causes count only beside such a verdict.
+/// only on a track of the film's own sound in a language, and the other two causes only beside such a verdict.
 fn reference_in_doubt(
     title: &Title,
     arranged: &Arrangement,
     facts: &AudioFacts<'_>,
     answers: &Answers,
     languages: &TitleLanguages<'_>,
-    overrides: &BTreeMap<u32, (AudioOverride, Source)>,
 ) -> bool {
     let (Some(measured), Some(reference)) = (facts.verdict_reference, arranged.reference) else {
         return false;
     };
-    let judged = arranged
-        .kept
-        .iter()
-        .filter(|track| track.group != LangGroup::NoLanguage && !user_kept(overrides, track.stream));
-    let verdicts: Vec<Verdict> = judged.filter_map(|track| facts.verdicts.get(&track.stream).copied()).collect();
+    let in_a_language = arranged.kept.iter().filter(|track| track.group != LangGroup::NoLanguage);
+    let verdicts: Vec<Verdict> =
+        in_a_language.filter_map(|track| facts.verdicts.get(&track.stream).copied()).collect();
     let unclear = measured != reference || facts.veto_holds || verdicts.contains(&Verdict::ReferenceUnclear);
     !verdicts.is_empty() && unclear && reference_matters(title, reference, answers, languages)
 }
