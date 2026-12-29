@@ -61,15 +61,15 @@ first episode typed, 999 are.
 - **R7.** While the question stands, the titles that want a number are listed in the order the numbers will follow, and
   the sheet says which order that is. The owner plays the first row to answer, and by scan title that row is another
   title on many Blu-rays.
-- **R8.** A `review` request that gives only `first` makes the engine fetch nothing from TMDb. Such a request is
+- **R8.** A `review` request that gives only `first` makes the engine fetch nothing from TMDb. A request is
   fetched for only when it names an identity or a season, and a first episode names neither.
 - **R9.** A later disc is also asked when the session holds episodes of other discs but not episode 1. Without this, the
   disc after a set started from a later disc would be offered episode 1. This goes a little further than the words of C1
   and C4 as the owner approved them, and it was put to the owner with the pull request. The cost is one typed number on
   each further disc of such a set.
 - **R10.** When the first episode given is taken, the sheet says so and names the episode the numbers start at.
-- **R11.** With no season known, neither the sheet nor the plan says "of this season": there is no season that "this"
-  could name.
+- **R11.** When a disc is asked and no season is known, neither the sheet nor the plan says "of this season": there is
+  no season that "this" could name.
 - **R12.** TMDb's running times may still leave out the title listed first once the start is given, so the first number
   goes to the next title. The rule on running times is unchanged.
 - **R13.** When another disc holds a later episode, the sheet says `and start at episode 1, the first one that no other
@@ -89,8 +89,9 @@ first episode typed, 999 are.
 - The sentence on where the numbers start can name a number that the open lines skip, when a line of the same sheet
   already stands on it.
 - While the question stands, a point about audio or subtitles still lists its titles by scan title.
-- At a hold after a whole-disc copy, the line that says Enter means "not wanted" where nothing is shown stands above
-  rows that show `?`. Enter there is refused, and the refusal says what to type.
+- The line that says what Enter does stands above rows that show `?`, both at the gate, where it says `Enter = as
+  shown`, and at a hold after a whole-disc copy, where it says that Enter means "not wanted" where nothing is shown.
+  Enter on such a row is refused, and the refusal says what to type.
 
 ## How it was checked
 
