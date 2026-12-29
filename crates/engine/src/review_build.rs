@@ -364,7 +364,7 @@ fn read_evidence(job: &JobContext, scanned: &Disc, shares: &dyn ShareConnector, 
             read.retention_ended = retention_ended(&job.record, job.settings.retention_days, now_unix);
         }
         if read.retention_ended.is_none() {
-            read.rip = Some(rip_state(job, shares, now_unix));
+            read.rip = Some(rip_state(job, &[], shares, now_unix));
         }
     }
     read

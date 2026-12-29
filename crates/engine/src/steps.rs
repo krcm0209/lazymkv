@@ -553,7 +553,7 @@ const DVD_NO_TITLE_TO_RIP: &str =
 enum FallBack {
     /// The copy's scan failed: sentence 5.
     ScanFailed,
-    /// The copy's scan matches none of the `offered` titles: sentence 6.
+    /// The copy's scan matches none of the `offered` titles that are no extras: sentence 6.
     NoneMatched { offered: usize },
     /// The copy failed a second time on a read error: sentence 7.
     SecondReadError,
@@ -2893,7 +2893,10 @@ impl Step<'_> {
                     let n = title.scan_title;
                     let sentence =
                         format!("the copy listed another title under index {index} twice: title {n} was not extracted");
-                    self.log(&format!("{key}: {sentence}"));
+                    // `or_left_out` writes it for an extra.
+                    if !plan.is_extra(key) {
+                        self.log(&format!("{key}: {sentence}"));
+                    }
                     return Ok(unknown(failed, sentence));
                 }
                 RipOutcome::IndexMismatch => {
@@ -2999,11 +3002,13 @@ impl Step<'_> {
     ///    of a class that waits is the step's own, and any other takes the fallback with sentence 5.
     /// 5. Each title of the disc's scan is matched in the copy's scan by `match_in_copy`, with the `MSG:3309` pairs of
     ///    both scans (T36-R12, T36-E9). A plan with no title offers every title of the disc's scan the copy matches
-    ///    (`offering`, T36-R8). An offered title with no match writes job.log sentence 9; when none is matched the step
-    ///    takes the fallback with sentence 6.
+    ///    (`offering`, T36-R8). An offered title with no match writes job.log sentence 9; when none but extras is
+    ///    matched the step takes the fallback with sentence 6, which does not count the extras (the what-to-keep
+    ///    design, part 9.5).
     /// 6. One edit posts the plan, a record for each title the offer added, each offered title's `copy_index`, and,
     ///    after hash errors, `copy_hash_errors` in each offered title's `rip_reviews` (T36-R13). The step gives
-    ///    CopyDone { scan_listed_titles: true, hash_errors } when at least one offered title is matched.
+    ///    CopyDone { scan_listed_titles: true, hash_errors } when at least one offered title that is no extra is
+    ///    matched. An extra that is not matched is left out when it is extracted.
     ///
     /// A complete copy is never deleted here: the fallback after its scan keeps it (spec 6.3 step 6a). A licence
     /// message gives LicenceMessage. Every other failure gives CopyFailed { second: false } with its sentence.
@@ -3091,9 +3096,16 @@ impl Step<'_> {
                 self.log(&format!("the copy's scan does not list title {}", title.title));
             }
         }
-        if indexes.iter().all(|(_, index)| index.is_none()) {
-            let why = FallBack::NoneMatched { offered: offered.titles.len() };
-            return self.copy_unusable(plan, why, hash_errors);
+        // An extra in the copy is no reason to let go of the disc: the movie could then not be ripped from either.
+        let decides: Vec<Option<u32>> = offered
+            .titles
+            .iter()
+            .zip(&indexes)
+            .filter(|(title, _)| !title.role.is_extra())
+            .map(|(_, (_, index))| *index)
+            .collect();
+        if decides.iter().all(Option::is_none) {
+            return self.copy_unusable(plan, FallBack::NoneMatched { offered: decides.len() }, hash_errors);
         }
         let added: Vec<TitleRecord> = offered
             .titles
@@ -3499,7 +3511,7 @@ impl Step<'_> {
         if !plan.identity.lookup_pending {
             return plan;
         }
-        refreshed_plan(&plan, &job.job_dir, &job.lookups, &job.settings).unwrap_or(plan)
+        refreshed_plan(&plan, &job.record, &job.job_dir, &job.lookups, &job.settings).unwrap_or(plan)
     }
 
     /// What runs for the title `planned` of `plan`, and what an earlier run of the step left of it. Its passes are
@@ -3964,9 +3976,10 @@ impl Step<'_> {
     /// part 9.5; KP6-E19): each main title of `plan`, the plan made again or refreshed, that is no main title in the
     /// record's plan. That is an extra, or a title that was not wanted, which may have been an extra before. A step
     /// that ended in the middle of this left the record's plan as it was, so the next one starts here again, and
-    /// `staged_state` skips the runs that are complete. A title that was left out has no file, and the step fails with
-    /// `not_copied`: the user cannot name it a main title, but a plan refreshed with a late lookup can hold it as one.
-    /// Def: what-to-keep plan 6, T7.
+    /// `staged_state` skips the runs that are complete. A plan that a late lookup refreshed has the main titles that it
+    /// had, since a refresh never changes which titles are extras (KP6-E22), so only an answer adds one. A title that
+    /// was left out has no file, and the step fails with `not_copied`: a sheet refuses such an answer, so only a
+    /// `review.json` that was changed by hand holds one. Def: what-to-keep plan 6, T7.
     fn read_named_extras(&self, plan: &Plan) -> Result<(), StepResult> {
         if !keeps_extras(&self.job.settings) {
             return Ok(());
@@ -4082,7 +4095,7 @@ impl Step<'_> {
         let refreshed = plan.identity.lookup_pending;
         if refreshed {
             let job = self.job;
-            let refreshed = refreshed_plan(&plan, &job.job_dir, &job.lookups, &job.settings);
+            let refreshed = refreshed_plan(&plan, &job.record, &job.job_dir, &job.lookups, &job.settings);
             plan = refreshed.map_err(|error| unknown(failed, error))?;
         }
         if plan.main_titles().next().is_none() {
@@ -5234,8 +5247,9 @@ impl Step<'_> {
     /// LF-R12: once every title is filed, `<data>/folders.json` says which folder under `root` the next disc of the
     /// film or show goes into (`folders::note_filing`). `folder` is the job's folder.json, when it is of the plan's
     /// film or show. It gives an entry only when this job found the folder out: by an ID in its name, or by the user's
-    /// `answer`. `filed` is the path of one of the job's files now. A job that was filed before, with every file in
-    /// the same folder, says nothing new. Err is the whole reason, with the file's path.
+    /// `answer`. `filed` is the path of one of the job's files now. A job that was filed before, with every main title
+    /// in the same folder, says nothing new. An extra does not count: one whose rip is gone stays where it was when its
+    /// movie is filed elsewhere. Err is the whole reason, with the file's path.
     fn remember_folder(
         &self,
         plan: &Plan,
@@ -5262,7 +5276,8 @@ impl Step<'_> {
             })
         });
         let record = &self.job.record;
-        let mut earlier = record.titles.iter().filter_map(|title| title.in_library.as_ref());
+        let main = record.titles.iter().filter(|title| !plan.is_extra(&title.key));
+        let mut earlier = main.filter_map(|title| title.in_library.as_ref());
         let again = record.filed_unix.is_some() && earlier.all(|earlier| in_one_folder(root, &earlier.path, filed));
         let work = plan.identity.tmdb;
         let written = self.steps.store.update_folders(|entries| note_filing(entries, self.id, work, found_out, again));

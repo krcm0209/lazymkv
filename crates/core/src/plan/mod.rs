@@ -26,8 +26,8 @@ use crate::lookup::discdb::{match_titles, DiscDbRecord};
 use crate::lookup::name::DiscName;
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
 use crate::lookup::{
-    discdb_identity, identify, kind_match, record_to_fetch, Identity, IdentityStep, KindMatch, LookupInputs,
-    RuntimeFacts, REMEMBERED_CONFIDENCE,
+    discdb_entry_is_of, discdb_identity, identify, kind_match, record_to_fetch, Identity, IdentityStep, KindMatch,
+    LookupInputs, RuntimeFacts, REMEMBERED_CONFIDENCE,
 };
 pub use crate::lookup::{KindMatchRecord, KIND_LOOKUP_PENDING};
 use crate::plan::extras::{ExtraKind, Settled};
@@ -568,7 +568,8 @@ pub(crate) fn plan_with(inputs: &PlanInputs<'_>, answers: &Answers) -> Result<Pl
 
     // 8.9 (F16): the map's episode names are for the show TheDiscDB names only. Under another identity the owner gave,
     // in review or remembered, each episode keeps its season and numbers and no name, as in a plan made again
-    // (`unnamed`). An extra keeps its kind and no name.
+    // (`unnamed`). An extra keeps its kind and no name too, but an entry without a TMDb ID is asked for its title
+    // (KP6-E22).
     let given = lookups.reviewed.or(lookups.remembered);
     let another_identity = given.is_some() && given != discdb_identity(&lookups);
     if let (true, Some(found)) = (another_identity, mapped_tv.as_mut()) {
@@ -736,7 +737,7 @@ pub(crate) fn plan_with(inputs: &PlanInputs<'_>, answers: &Answers) -> Result<Pl
         if keeps_extras {
             found = kept_extras(inputs, discdb, &titles, &planned, roles, &versions_left_out);
         }
-        if another_identity {
+        if given.is_some_and(|given| !discdb_entry_is_of(&lookups, given)) {
             found.extras.iter_mut().for_each(|extra| extra.name = None);
         }
         add_titles(disc, &mut titles, extra_entries(found.extras, roles));
@@ -1074,12 +1075,44 @@ pub(crate) fn kept_episode(planned: &PlannedTitle, given: &TitleRole) -> Option<
 
 /// The role as an extra of a ripped title in a plan made again: the usual work's (`fresh`), since the first plan may
 /// have been made for another film or before TheDiscDB answered, else the one it had; None when neither is an extra.
-/// With the `same_identity` in both plans a kind or a name that it had is not lost to a usual work that knows neither.
+/// With the `same_identity` in both plans it keeps the name it had where the usual work has none, and the kind where
+/// the usual work knows no better than `Other`.
 fn extra_again(ripped: &PlannedTitle, fresh: &Plan, same_identity: bool) -> Option<PlannedRole> {
     let had = Some(&ripped.role).filter(|role| role.is_extra());
     let found = fresh.extras().find(|planned| planned.title == ripped.title).map(|planned| &planned.role);
-    let knows_nothing = found == Some(&PlannedRole::Extra { kind: ExtraKind::Other, name: None });
-    if same_identity && knows_nothing { had.or(found) } else { found.or(had) }.cloned()
+    match (had, found) {
+        (Some(PlannedRole::Extra { kind: its_kind, name }), Some(PlannedRole::Extra { kind, name: None }))
+            if same_identity =>
+        {
+            Some(PlannedRole::Extra { kind: better_kind(*kind, *its_kind), name: name.clone() })
+        }
+        _ => found.or(had).cloned(),
+    }
+}
+
+/// `kind`, but for `Other`, which says that nothing is known: then the kind it `had`.
+fn better_kind(kind: ExtraKind, had: ExtraKind) -> ExtraKind {
+    if kind == ExtraKind::Other { had } else { kind }
+}
+
+/// The titles of `plan` with a kind and a name for each extra that has no name, where TheDiscDB's entry in `lookups`
+/// describes it (KP6-E22): what a plan made with the entry says of it. The name is taken only from an entry of the
+/// film or show in hand, as there. Every other title stays, and so does an extra with a name.
+fn extras_named_late(plan: &Plan, lookups: &LookupInputs<'_>, disc: &Disc) -> Vec<PlannedTitle> {
+    let mut titles = plan.titles.clone();
+    let Some(entry) = lookups.discdb_by_fingerprint.or(lookups.discdb_by_disc_id) else { return titles };
+    let given = lookups.reviewed.or(lookups.remembered);
+    let is_of_it = given.is_none_or(|given| discdb_entry_is_of(lookups, given));
+    let filed: Vec<u32> = plan.main_titles().map(|title| title.title).collect();
+    let described = extras::described(disc, entry, &filed);
+    for title in &mut titles {
+        let Some(found) = described.get(&title.title) else { continue };
+        if let PlannedRole::Extra { kind, name: name @ None } = &mut title.role {
+            *kind = better_kind(found.kind, *kind);
+            *name = found.name.clone().filter(|_| is_of_it);
+        }
+    }
+    titles
 }
 
 /// `ripped`, an extra with the role of `extra_again`. Every other title stays as it is.
@@ -1155,14 +1188,16 @@ pub const REFRESHED_IDENTITY: &str = "the identity was made again with the answe
 /// over `lookups` with the plan's kind and the runtime facts the plan identified with (`PlanEvidence.runtime`); a
 /// Remembered or Reviewed identity stays (the plan's identity is passed as `remembered` or `reviewed` when `lookups`
 /// gives none). The ripped titles (their keys and roles), the title confidence, the mode, the notes, the versions left
-/// out and the season session are kept: the disc is gone, so the titles cannot change. Refreshed: the identity and
-/// identity confidence; the identity's review reasons (the plan's identity_unknown and identity_ambiguous give way to
-/// the new identity's, and to the kind contradiction's identity_ambiguous when a search identity is of the other kind
-/// than the plan's; the titles being kept, it adds no title_ambiguous); the wanted languages (`wanted_languages` of the
-/// new identity's original language); and the evidence (a sentence naming the new step, then the kind contradiction's).
-/// Pure: phase 2 runs it for `job::Action::RefreshIdentity`, persists the refreshed plan and passes it to the next
-/// Decide (`decision::DecisionInputs.plan`). Spec 8.1, 10.1. Def: PR #3 review (F6). Use: phase 2.
-pub fn refresh_identity(plan: &Plan, lookups: &LookupInputs<'_>, settings: &Settings) -> Plan {
+/// out and the season session are kept: the disc is gone, so the titles cannot change. Only an extra without a name
+/// takes its kind and its name from the answer, read against `scan`, the disc's (`extras_named_late`); None leaves it
+/// as it is. Refreshed: the identity and identity confidence; the identity's review reasons (the plan's
+/// identity_unknown and identity_ambiguous give way to the new identity's, and to the kind contradiction's
+/// identity_ambiguous when a search identity is of the other kind than the plan's; the titles being kept, it adds no
+/// title_ambiguous); the wanted languages (`wanted_languages` of the new identity's original language); and the
+/// evidence (a sentence naming the new step, then the kind contradiction's). Pure: phase 2 runs it for
+/// `job::Action::RefreshIdentity`, persists the refreshed plan and passes it to the next Decide
+/// (`decision::DecisionInputs.plan`). Spec 8.1, 10.1. Def: PR #3 review (F6). Use: phase 2.
+pub fn refresh_identity(plan: &Plan, lookups: &LookupInputs<'_>, settings: &Settings, scan: Option<&Disc>) -> Plan {
     let mut lookups = lookups.clone();
     match plan.identity.step {
         IdentityStep::Remembered => lookups.remembered = lookups.remembered.or(plan.identity.tmdb),
@@ -1187,10 +1222,12 @@ pub fn refresh_identity(plan: &Plan, lookups: &LookupInputs<'_>, settings: &Sett
             .chain(kind_review)
             .collect(),
     );
+    let titles = scan.map_or_else(|| plan.titles.clone(), |disc| extras_named_late(plan, &lookups, disc));
     Plan {
         wanted: wanted_languages(identity.original_language.as_deref()),
         identity_confidence: identity.confidence,
         identity,
+        titles,
         reviews,
         evidence: PlanEvidence { sentences, ..plan.evidence.clone() },
         ..plan.clone()
@@ -3719,7 +3756,7 @@ mod tests {
             record: Some(&tmdb),
             ..LookupInputs::default()
         };
-        let refreshed = refresh_identity(&plan, &answered, &settings);
+        let refreshed = refresh_identity(&plan, &answered, &settings, None);
         assert_eq!((refreshed.identity.step, refreshed.identity.tmdb), (IdentityStep::DiscdbOne, Some(movie_id(77))));
         assert_eq!((refreshed.identity_confidence, refreshed.identity.lookup_pending), (0.95, false));
         assert_eq!(refreshed.reviews, Vec::<ReviewReason>::new());
@@ -3769,7 +3806,7 @@ mod tests {
         planned_inputs.remembered = Some(&remembered);
         let plan = run(&planned_inputs);
         assert_eq!((plan.identity.step, plan.identity_confidence), (IdentityStep::Remembered, 1.0));
-        let refreshed = refresh_identity(&plan, &LookupInputs::default(), &settings);
+        let refreshed = refresh_identity(&plan, &LookupInputs::default(), &settings, None);
         assert_eq!((refreshed.identity.step, refreshed.identity.tmdb), (IdentityStep::Remembered, Some(movie_id(6537))));
         assert_eq!(refreshed.identity_confidence, 1.0);
         assert_eq!(refreshed.titles, plan.titles);
@@ -5858,7 +5895,7 @@ mod tests {
         // The refresh with the record in hand keeps the kind, the source and the mark.
         let settings = Settings::default();
         let answered = searched(name.as_ref(), &search, Some(&record));
-        let refreshed = refresh_identity(&plans[0], &answered, &settings);
+        let refreshed = refresh_identity(&plans[0], &answered, &settings, None);
         assert_eq!((refreshed.kind, refreshed.kind_source), (Kind::Tv, KindSource::Structure));
         assert!(refreshed.evidence.kind_lookup_pending);
         assert!(!refreshed.evidence.kind_match_fit);
@@ -6107,13 +6144,13 @@ mod tests {
         let pending = LookupInputs { name: name.as_ref(), tmdb_pending: true, ..LookupInputs::default() };
         let before = plan_under(&disc, &cinema, pending, None, None);
         assert_eq!(before.identity.tmdb, None);
-        let refreshed = refresh_identity(&before, &known(), &cinema);
+        let refreshed = refresh_identity(&before, &known(), &cinema, None);
         assert_eq!(refreshed.identity.tmdb, Some(record.identity));
         assert_eq!(short(&refreshed, None), (vec![1], None));
         // The engine starts again and reads the plan from the job's file.
         let read: Plan = serde_json::from_str(&serde_json::to_string(&before).unwrap()).unwrap();
         assert_eq!(read, before);
-        assert_eq!(short(&refresh_identity(&read, &known(), &cinema), None), (vec![1], None));
+        assert_eq!(short(&refresh_identity(&read, &known(), &cinema, None), None), (vec![1], None));
         // The plan is made again after the rip, and again from its own result (T34-R6).
         let nothing = Overrides::default();
         let mut earlier = before;
@@ -6329,6 +6366,7 @@ mod tests {
 
     // What-to-keep plan 6: the extras in the plan (the what-to-keep design, part 9.5).
 
+    use crate::lookup::discdb::ItemType;
     use crate::plan::extras::ExtraKind;
 
     /// The settings of a job whose answers are today's rules, but for this one about extras.
@@ -6743,6 +6781,149 @@ mod tests {
         }
     }
 
+    /// `extras_database` as an entry without TMDb's ID, whose third title is an extra of no kind that has a
+    /// folder of its own.
+    fn entry_without_an_id() -> DiscDbRecord {
+        let mut record = extras_database();
+        record.media.as_mut().unwrap().external_ids.tmdb = None;
+        record.titles[2].item.as_mut().unwrap().item_type = ItemType::Extra;
+        record
+    }
+
+    /// The titles of `film_with_extras` as `entry_without_an_id` names them, or without the names.
+    fn entry_roles(named: bool) -> Vec<(u32, PlannedRole)> {
+        let name = |name: &'static str| Some(name).filter(|_| named);
+        vec![
+            (1, feature(None)),
+            (2, extra(ExtraKind::Featurette, name("Making the Film"))),
+            (3, extra(ExtraKind::Other, name("Teaser"))),
+        ]
+    }
+
+    /// TMDb's record of the film `id` with this title.
+    fn film_called(id: i64, title: &str) -> TmdbRecord {
+        parse_movie(&tmdb_movie_json(id, title, title, "2001-02-03", "en", Some(100)), "movie.json").unwrap()
+    }
+
+    /// KP6-E22: an entry of TheDiscDB without a TMDb ID is of the film in hand when it has that film's title, whatever
+    /// its letters and marks.
+    #[test]
+    fn an_entry_without_a_tmdb_id_names_the_extras_of_the_film_with_its_title() {
+        let (disc, settings, record) = (film_with_extras(), keeping_extras(), entry_without_an_id());
+        let first = plan_under(&disc, &settings, known(&record), None, None);
+        assert_eq!(roles_of(&first), entry_roles(true));
+        let (own, other) = (film_called(501, "MADE UP: Film"), film_called(777, "Another Film"));
+        for (film, is_named) in [(&own, true), (&other, false)] {
+            let lookups = || LookupInputs { record: Some(film), ..known(&record) };
+            let answers = Overrides { identity: Some(film.identity), ..Overrides::default() };
+            for earlier in [None, Some(&first)] {
+                let plan = plan_under(&disc, &settings, lookups(), Some(&answers), earlier);
+                assert_eq!(roles_of(&plan), entry_roles(is_named), "{}", film.title);
+            }
+        }
+        // While TMDb's record is not there nobody can tell, so no name is taken.
+        let answers = Overrides { identity: Some(movie_id(501)), ..Overrides::default() };
+        let plan = plan_under(&disc, &settings, known(&record), Some(&answers), None);
+        assert_eq!(roles_of(&plan), entry_roles(false));
+    }
+
+    /// A review that says the film again takes no name away, whatever the kind of the extra: the names in hand are of
+    /// this film.
+    #[test]
+    fn an_extra_keeps_its_name_while_the_film_stays_the_same() {
+        let (disc, settings, record) = (film_with_extras(), keeping_extras(), entry_without_an_id());
+        let answers = Overrides { identity: Some(movie_id(501)), ..Overrides::default() };
+        let film = film_called(501, "Made Up Film");
+        let lookups = LookupInputs { record: Some(&film), ..known(&record) };
+        let first = plan_under(&disc, &settings, lookups, Some(&answers), None);
+        assert_eq!(roles_of(&first), entry_roles(true));
+        // TMDb's record is gone from the job, so the plan made afresh has the kinds and no names.
+        let again = plan_under(&disc, &settings, known(&record), Some(&answers), Some(&first));
+        assert_eq!(again.identity.tmdb, first.identity.tmdb);
+        assert_eq!(roles_of(&again), entry_roles(true));
+        let another = Overrides { identity: Some(movie_id(777)), ..Overrides::default() };
+        let plan = plan_under(&disc, &settings, known(&record), Some(&another), Some(&first));
+        assert_eq!(roles_of(&plan), entry_roles(false));
+    }
+
+    /// KP6-E22: a plan made before TheDiscDB answered has extras without a name. The answer that the job waited for
+    /// names them, as in a plan made with it, and changes no title.
+    #[test]
+    fn a_late_answer_names_the_extras_that_have_no_name() {
+        let (disc, settings, record) = (film_with_extras(), keeping_extras(), extras_database());
+        let whole = plan_under(&disc, &settings, known(&record), None, None);
+        let early = plan_under(&disc, &settings, LookupInputs::default(), None, None);
+        assert_eq!(roles_of(&early), vec![(1, feature(None)), (2, nameless()), (3, nameless())]);
+        let late = refresh_identity(&early, &known(&record), &settings, Some(&disc));
+        assert_eq!(late.titles, whole.titles);
+        // Without the scan the names stay away, and nothing else differs.
+        let unread = refresh_identity(&early, &known(&record), &settings, None);
+        assert_eq!(unread, Plan { titles: early.titles.clone(), ..late.clone() });
+        // Once named, a second look changes nothing, and neither does one with no answer.
+        assert_eq!(refresh_identity(&late, &known(&record), &settings, Some(&disc)).titles, late.titles);
+        assert_eq!(refresh_identity(&late, &LookupInputs::default(), &settings, Some(&disc)).titles, late.titles);
+        // A job without extras comes out as it did.
+        let leave_out = answered_extras(KeepOrLeave::LeaveOut);
+        let early = plan_under(&disc, &leave_out, LookupInputs::default(), None, None);
+        let with = |scan| refresh_identity(&early, &known(&record), &leave_out, scan);
+        assert_eq!(with(Some(&disc)), with(None));
+        assert_eq!(with(Some(&disc)).titles, early.titles);
+    }
+
+    /// The names of a late answer are for the film that it names, by TMDb's ID or by the title (KP6-E22). Which titles
+    /// are extras never changes, also when the answer calls one the film.
+    #[test]
+    fn a_late_answer_for_another_film_names_no_extra() {
+        let (disc, settings) = (film_with_extras(), keeping_extras());
+        let (with_id, without) = (extras_database(), entry_without_an_id());
+        let (own, other) = (film_called(501, "Made Up Film"), film_called(777, "Another Film"));
+        for (record, film, is_named) in
+            [(&with_id, &own, true), (&with_id, &other, false), (&without, &own, true), (&without, &other, false)]
+        {
+            let answers = Overrides { identity: Some(film.identity), ..Overrides::default() };
+            let pending = LookupInputs { record: Some(film), ..LookupInputs::default() };
+            let early = plan_under(&disc, &settings, pending, Some(&answers), None);
+            assert_eq!(roles_of(&early)[1..], [(2, nameless()), (3, nameless())]);
+            assert_eq!(early.identity.step, IdentityStep::Reviewed);
+            let answered = LookupInputs { record: Some(film), ..known(record) };
+            let late = refresh_identity(&early, &answered, &settings, Some(&disc));
+            let has_name = |planned: &PlannedTitle| matches!(&planned.role, PlannedRole::Extra { name: Some(_), .. });
+            assert_eq!(late.extras().map(has_name).collect::<Vec<_>>(), [is_named; 2], "{}", film.title);
+            let whole = plan_under(&disc, &settings, answered, Some(&answers), None);
+            assert_eq!(roles_of(&late), roles_of(&whole), "{}", film.title);
+        }
+        // The user called title 2 an extra, and the answer calls it a film of its own.
+        let mut calls_it_a_film = extras_database();
+        calls_it_a_film.titles[1].item.as_mut().unwrap().item_type = ItemType::MainMovie;
+        let early = plan_under(&disc, &settings, LookupInputs::default(), None, None);
+        let late = refresh_identity(&early, &known(&calls_it_a_film), &settings, Some(&disc));
+        assert_eq!(roles_of(&late)[1], (2, extra(ExtraKind::Other, Some("Making the Film"))));
+        assert_eq!(late.main_titles().map(|title| title.title).collect::<Vec<_>>(), [1]);
+    }
+
+    /// Two titles that play the same parts are one extra. The plan took the first, and the answer names the second.
+    #[test]
+    fn a_late_answer_names_an_extra_by_its_other_title() {
+        let settings = keeping_extras();
+        let disc = made_disc(
+            false,
+            "MADE_UP_FILM",
+            &[
+                made(1, "1:40:00", "16", "00001.mpls", "1", "30000000000", "", ENG),
+                made(2, "0:10:00", "4", "00002.mpls", "2", "1000000000", "", ENG),
+                made(4, "0:10:00", "4", "00004.mpls", "2", "1000000000", "", ENG),
+            ],
+        );
+        let mut record = extras_database();
+        record.titles.truncate(2);
+        record.titles[1].source_file = Some("00004.mpls".to_string());
+        let early = plan_under(&disc, &settings, LookupInputs::default(), None, None);
+        assert_eq!(roles_of(&early), vec![(1, feature(None)), (2, nameless())]);
+        let late = refresh_identity(&early, &known(&record), &settings, Some(&disc));
+        let named = extra(ExtraKind::Featurette, Some("Making the Film"));
+        assert_eq!(roles_of(&late), vec![(1, feature(None)), (2, named)]);
+    }
+
     #[test]
     fn an_extra_the_answers_do_not_name_stays_one() {
         let (disc, settings, record) = (film_with_extras(), keeping_extras(), extras_database());
@@ -6960,6 +7141,27 @@ mod tests {
             assert_eq!(plan.titles.iter().map(|title| title.remembered).collect::<Vec<_>>(), [true, false, false]);
             assert!(plan.notes.iter().any(|noted| noted.note == Note::ExtraLeftOut), "{:?}", plan.notes);
         }
+    }
+
+    /// The same when TheDiscDB's entry has no TMDb ID (KP6-E22): the same extra has the same name, so it is filed once.
+    #[test]
+    fn a_second_rip_finds_the_names_of_an_entry_without_a_tmdb_id_again() {
+        use crate::decision::{remember, Made};
+        let (disc, record, settings) = (film_with_extras(), entry_without_an_id(), keeping_extras());
+        let film = film_called(501, "Made Up Film");
+        let page = search_json(&[("movie", 501, "Made Up Film", "Made Up Film", "2001-02-03")]);
+        let search = parse_search(&page, "search").unwrap();
+        let lookups = || LookupInputs { search: Some(&search), record: Some(&film), ..known(&record) };
+        let first = plan_under(&disc, &settings, lookups(), None, None);
+        assert_eq!((first.identity.tmdb, roles_of(&first)), (Some(movie_id(501)), entry_roles(true)));
+        let made = Made { keep: settings.keep.as_ref(), ..Made::default() };
+        let file = remember("FP", &disc, &first, &[], &Overrides::default(), &made).unwrap();
+        let library = LibraryFacts::default();
+        let mut second = inputs(&disc, lookups(), &settings, &library);
+        second.remembered = Some(&file);
+        let plan = run(&second);
+        assert_eq!(plan.identity.step, IdentityStep::Remembered);
+        assert_eq!(roles_of(&plan), entry_roles(true));
     }
 
     #[test]

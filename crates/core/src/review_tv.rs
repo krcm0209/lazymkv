@@ -1375,9 +1375,10 @@ pub fn unlisted_notes(show: &DocShow, titles: &[TitleOverrideEntry]) -> Vec<Stri
     notes
 }
 
-/// Sentence 20.
-fn no_episode(job: &str, title: u32) -> String {
-    format!("job {job}: title {title} has no episode. Give every title an episode number, or mark it not wanted.")
+/// Sentence 20, which while extras are kept names that word too.
+fn no_episode(doc: &ReviewDoc, title: u32) -> String {
+    let mark = if doc.extras_kept { "mark it an extra or not wanted" } else { "mark it not wanted" };
+    format!("job {}: title {title} has no episode. Give every title an episode number, or {mark}.", doc.job)
 }
 
 /// Sentence 22.
@@ -1492,11 +1493,11 @@ pub fn every_title_named(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), S
     for title in shown {
         match every.iter().find(|entry| entry.title == title.scan_title).map(|entry| &entry.role) {
             Some(TitleRole::Episodes { episodes, .. }) if episodes.is_empty() => {
-                return Err(no_episode(&doc.job, title.scan_title));
+                return Err(no_episode(doc, title.scan_title));
             }
             Some(_) => {}
             None if stands_without_season(title) => return Err(no_season(&doc.job, title.scan_title)),
-            None => return Err(no_episode(&doc.job, title.scan_title)),
+            None => return Err(no_episode(doc, title.scan_title)),
         }
     }
     Ok(())
@@ -1570,7 +1571,7 @@ pub fn check_episodes(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), Stri
             .collect();
         numberless.sort_unstable();
         if let Some(title) = numberless.first() {
-            return Err(no_episode(job, *title));
+            return Err(no_episode(doc, *title));
         }
         let missing = |number: u32| shown.iter().any(|title| title.scan_title == number && title.missing_from_copy);
         let wanted = |entry: &&TitleOverrideEntry| !is_left(entry);
@@ -4822,6 +4823,33 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         assert_eq!(title_rows(&text), expected, "{text}");
     }
 
+    /// A show that is held for a subtitle has no row for its titles, so the sheet counts its extras. With the rows on
+    /// the sheet nothing counts them again.
+    #[test]
+    fn a_show_s_sheet_without_rows_counts_its_extras() {
+        let (disc, mut record) = three_and_two_extras();
+        let planned = record.plan.as_mut().unwrap();
+        planned.reviews = vec![];
+        planned.titles.iter_mut().for_each(|title| title.suggested = false);
+        for title in &mut record.titles[..3] {
+            let number = title.scan_title;
+            title.decision = Some(decided(&disc, number, &format!(r"M:\Shows\Made Up\{number}.mkv")));
+        }
+        record.titles[0].decision.as_mut().unwrap().reviews = vec![ReviewReason::SubtitleAmbiguous];
+        let given = |all: bool| keeping_extras(Given { all, ..Given::default() });
+        let doc = sheet(&record, &disc, &given(false));
+        assert!(doc.tv && doc.extras.is_empty());
+        assert_eq!(doc.points.iter().map(|point| point.kind).collect::<Vec<_>>(), [PointKind::Subtitles]);
+        let text = render(&doc);
+        assert!(text.contains("\n\n2 extras are filed too. They need no answer.\n"), "{text}");
+        let text = render(&sheet(&record, &disc, &given(true)));
+        assert!(text.contains("title 4   9:00    an extra") && !text.contains("filed too"), "{text}");
+        // One that was not copied is not filed.
+        record.titles[4].left_out = Some("it could not be read".to_string());
+        let text = render(&sheet(&record, &disc, &given(false)));
+        assert!(text.contains("\n\n1 extra is filed too. It needs no answer.\n"), "{text}");
+    }
+
     /// While extras are kept, a title that looks like a special feature is suggested as an extra, with today's reason.
     #[test]
     fn a_title_that_looks_like_a_special_feature_is_suggested_as_an_extra() {
@@ -4849,7 +4877,15 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         assert!(waits_for_an_answer(&title.items[0]) && !wants_a_number(line));
         let kept = [("t01-00002 episode", "1"), ("t02-00003 episode", "2"), ("t03-00004 episode", "3")];
         let answers = answers_of(&doc, &words(&kept)).unwrap().overrides;
-        assert_eq!(check(&doc, &answers), Err(no_episode("job-1", 7)));
+        // The refusal names the word that the sheet suggests. Without extras it does not.
+        let refused = "job job-1: title 7 has no episode. Give every title an episode number, or mark it an extra or \
+                       not wanted.";
+        assert_eq!(check(&doc, &answers), Err(refused.to_string()));
+        assert_eq!(every_title_named(&doc, &answers), Err(refused.to_string()));
+        let (disc, record, given) = held_pictured(&feature_and_three_episodes());
+        let doc = sheet(&record, &disc, &given);
+        let refused = "job job-1: title 7 has no episode. Give every title an episode number, or mark it not wanted.";
+        assert_eq!(check(&doc, &answers), Err(refused.to_string()));
 
         // Two are counted in the plural.
         let looks = [

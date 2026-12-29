@@ -29,7 +29,7 @@ use crate::remembered::{
     SubtitleTrackOverride, TitleOverrideEntry, TitleRole,
 };
 use crate::review::{sorted_unique, Note, Noted, ReviewReason};
-use crate::review_cuts::{self, TmdbDiff};
+use crate::review_cuts::{self, SettledExtra, TmdbDiff};
 use crate::review_tv;
 use crate::settings::{same_path, Settings};
 use crate::tracks::audio::{AudioDecision, AudioDrop, AudioTrack, MenuOutcome};
@@ -188,7 +188,7 @@ pub struct ReviewDoc {
     pub extras_kept: bool,
     /// The extras that lazymkv found and that go beside the film without a line here, by title key: the sheet only
     /// counts them, and they take no answer (KP6-R12, KP6-E18). One that was not copied from the disc is not among
-    /// them. Left out when empty.
+    /// them, nor is a long one of a disc that was copied whole, which has its line (KP6-E21). Left out when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extras: Vec<CountedExtra>,
 }
@@ -803,6 +803,9 @@ const TITLES_NOT_OPEN: &str = "nothing is open here, and each title can still be
 /// The titles point of a hold after the copy (sentence 16), after the point's reasons.
 const COPIED_WHOLE: &str = "The disc was copied whole. Say which title is the film. Nothing is extracted until you do. \
      Each title names a file of the copy to play.";
+/// After `COPIED_WHOLE` while extras are kept: the plan made again settles each title that is not answered (KP6-E21).
+const LEFT_OPEN_IS_AN_EXTRA: &str =
+    "A title you leave open is kept as an extra, unless it only repeats another title.";
 /// A title of a hold after the copy that the copy's scan does not list, on the sheet (sentence 17).
 pub(crate) const NOT_IN_COPY: &str = "not in the copy's scan";
 
@@ -918,12 +921,21 @@ fn not_copied_for(title: &DocTitle, word: &str) -> Option<String> {
     (!is_out).then(|| not_copied(title.scan_title, why))
 }
 
-/// How many extras go beside the film without a line of their own; None for none.
-fn extras_line(count: usize) -> Option<String> {
-    match count {
-        0 => None,
-        1 => Some("1 extra goes beside the movie. It needs no answer.".to_string()),
-        n => Some(format!("{n} extras go beside the movie. They need no answer.")),
+/// How many extras are filed that have no row of their own on the sheet; None for none. Those are the ones that the
+/// document only counts and each title that stands as an extra while no point shows it, but for one that was left out.
+/// With a row for another extra the line says "more".
+fn extras_line(doc: &ReviewDoc) -> Option<String> {
+    let rows: BTreeSet<&String> = doc.points.iter().flat_map(|point| &point.items).collect();
+    let filed = doc.titles.iter().filter(|title| title.left_out.is_none()).flat_map(|title| &title.items);
+    let (shown, not_shown): (Vec<&Item>, Vec<&Item>) =
+        filed.filter(|item| item.stands == review_tv::EXTRA).partition(|item| rows.contains(&item.id));
+    let more = if shown.is_empty() { "" } else { "more " };
+    match (doc.extras.len() + not_shown.len(), doc.show.is_some()) {
+        (0, _) => None,
+        (1, false) => Some(format!("1 {more}extra goes beside the movie. It needs no answer.")),
+        (n, false) => Some(format!("{n} {more}extras go beside the movie. They need no answer.")),
+        (1, true) => Some(format!("1 {more}extra is filed too. It needs no answer.")),
+        (n, true) => Some(format!("{n} {more}extras are filed too. They need no answer.")),
     }
 }
 
@@ -1824,10 +1836,20 @@ fn candidates(
 /// sheet only counts the extras, so that nothing is asked about them, but for two: one that the user named themselves,
 /// so that they can take the word back (KP6-E18), and one among `long`, the titles that the sheet calls long enough to
 /// be the film. A disc that was planned as a show may have the film among its extras, so its film's sheet lists them,
-/// as a show's sheet always does. One that was `left_out` can be neither.
+/// as a show's sheet always does. One that was `left_out` can be neither. `left_open_after_a_copy` has the third kind.
 fn lists_extra(plan: &Plan, title: &TitleRecord, tv: bool, long: &[u32]) -> bool {
     let may_be_the_film = || named_an_extra(plan, title.scan_title) || long.contains(&title.scan_title);
     tv || plan.kind == Kind::Tv || (title.left_out.is_none() && may_be_the_film())
+}
+
+/// Whether `title`, an extra of a film that `lists_extra` only counts, is long enough to be a film on a disc that was
+/// copied whole (KP6-E21). Only there was the user asked what the titles are, and one that they left open became an
+/// extra, also when it is a version of the film. So its sheet lists it as the extra it is, to be dropped or named a
+/// version. Nothing is suggested for it.
+fn left_open_after_a_copy(plan: &Plan, title: &TitleRecord, disc: &Disc, settings: &Settings) -> bool {
+    let seconds = disc.titles.get(&title.scan_title).and_then(|scanned| scanned.seconds);
+    let is_long = seconds.is_some_and(|seconds| u64::from(seconds) >= u64::from(settings.feature_min_minutes) * 60);
+    plan.mode == Mode::Copy && title.left_out.is_none() && is_long
 }
 
 /// Whether the user's own answers made the scan title `number` the extra that `plan` has (`PlannedTitle.remembered`).
@@ -1972,11 +1994,21 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
     });
     let long = short.map(|short| review_cuts::long_enough(inputs.disc, inputs.settings, short.runtime_min));
     let mut extras = Vec::new();
+    // The extras with a row of which nothing is suggested, whatever their length.
+    let mut settled = Vec::new();
     for title in ordered {
         let is_extra = plan.is_extra(&title.key);
-        if extras_kept && is_extra && !lists_extra(plan, title, tv, long.as_deref().unwrap_or_default()) {
-            extras.extend(title.left_out.is_none().then(|| counted_extra(title)));
-            continue;
+        if extras_kept && is_extra {
+            let by_the_user = named_an_extra(plan, title.scan_title);
+            let is_listed = lists_extra(plan, title, tv, long.as_deref().unwrap_or_default());
+            if !is_listed && !left_open_after_a_copy(plan, title, inputs.disc, inputs.settings) {
+                extras.extend(title.left_out.is_none().then(|| counted_extra(title)));
+                continue;
+            }
+            if title.left_out.is_none() && (by_the_user || !is_listed) {
+                let seconds = inputs.disc.title(title.scan_title)?.seconds;
+                settled.push(SettledExtra { key: title.key.clone(), seconds, by_the_user });
+            }
         }
         // An extra holds no job, whatever the drive said of it.
         let reasons = if is_extra { Vec::new() } else { title_reasons(title) };
@@ -2230,8 +2262,9 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
                 // Nothing is suggested on a point that takes no answer.
                 let asked = !filed && !ids.is_empty() && !only_nowhere;
                 let runtime = review_cuts::film_runtime(inputs.tmdb, film).filter(|_| asked);
-                let open = titles.iter_mut().filter(|title| !named_an_extra(plan, title.scan_title));
-                more.extend(runtime.and_then(|minutes| review_cuts::propose(open, minutes)));
+                let is_settled = |title: &DocTitle| settled.iter().any(|extra| extra.key == title.key);
+                let open = titles.iter_mut().filter(|title| !is_settled(title));
+                more.extend(runtime.and_then(|minutes| review_cuts::propose(open, minutes, &settled)));
                 // PU-1: how short the film is, from its decisions, which all hold the same lengths, in place of the
                 // reason's own sentence. Every title filed as the film is under the mark, so a title of the scan that
                 // is long enough is not filed as the film.
@@ -2453,7 +2486,8 @@ fn doc_identity(plan: &Plan, search: Option<&TmdbSearch>, session_order: &[i64])
 /// item and its line, with `review_tv::show_block_after_copy`'s block. The points: the identity point when the plan
 /// has an identity reason (or with `all`), answerable on either sheet (phase 4 design, part 8.2), and always the
 /// titles point, whose reasons are the job's titles reasons and copy_hash_errors when a title carries it (T36-R13),
-/// and whose sentence ends with sentence 16 (on a show's sheet, its show form after sentence 5, `COPIED_WHOLE_SHOW`).
+/// and whose sentence ends with sentence 16 (on a show's sheet, its show form after sentence 5, `COPIED_WHOLE_SHOW`),
+/// on a film's sheet with what becomes of a title left open while extras are kept (`LEFT_OPEN_IS_AN_EXTRA`).
 /// No track, collision or rip point: nothing is extracted yet. The titles are asked about as at the gate
 /// (`ask_about_titles`). A film's extras that the copy holds are counted as at the gate, those it lacks are not.
 /// Changed: phase 4 pull request 4, Task 7; what-to-keep plan 6, T7.
@@ -2563,7 +2597,9 @@ fn after_copy(inputs: &DocInputs<'_>, plan: &Plan, to_keep: &WhatToKeep) -> Resu
                 .filter(|planned| titles.iter().any(|shown| shown.key == planned.key))
                 .map(|planned| format!("{} title", planned.key))
                 .collect();
-            (ids, point_sentence(PointKind::Titles, &titles_raised, &[COPIED_WHOLE.to_string()]))
+            let mut more = vec![COPIED_WHOLE.to_string()];
+            more.extend(extras_kept.then(|| LEFT_OPEN_IS_AN_EXTRA.to_string()));
+            (ids, point_sentence(PointKind::Titles, &titles_raised, &more))
         }
     };
     points.push(Point {
@@ -2967,7 +3003,8 @@ enum Filed {
 /// one it does not offer. On a copy job's sheet after the extraction a role other than not wanted for a title never
 /// extracted is refused, with sentence 14 when filed and sentence 23 at a hold (T36-R21, T36-E21), after the title is
 /// known to the sheet and named once; so is one but `extra` for an extra that was left out (`has_no_file`). An extra
-/// that the sheet only counts takes no answer at all (`ReviewDoc.extras`), and extras alone leave no title to file.
+/// that the sheet only counts takes no answer at all (`ReviewDoc.extras`), and extras alone leave no title to file. A
+/// title that stands as an extra needs no role (14): one that is not named stays one (`plan::made_again`, KP6-E21).
 fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), String> {
     if entries.is_empty() {
         return Ok(());
@@ -2980,6 +3017,10 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
     let title_items = items_of(doc).filter(|item| item.kind == ItemKind::Title);
     let shown: Vec<(u32, &str)> = title_items.map(|item| (item.title, title_key_of(item))).collect();
     let after_copy = doc.held == HeldAs::AfterCopy;
+    let stays = |number: u32| {
+        let mut items = items_of(doc).filter(|item| item.kind == ItemKind::Title && item.title == number);
+        items.any(|item| item.stands == review_tv::EXTRA)
+    };
     for entry in entries {
         if doc.extras.iter().any(|extra| extra.scan_title == entry.title) {
             return Err(extra_takes_no_answer(entry.title));
@@ -3014,7 +3055,7 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
         if entries.iter().all(is_left) {
             return Err(NOTHING_TO_EXTRACT.to_string());
         }
-    } else if let Some((number, key)) = shown.iter().find(|(number, _)| !named.contains(number)) {
+    } else if let Some((number, key)) = shown.iter().find(|(number, _)| !named.contains(number) && !stays(*number)) {
         return Err(unsaid(*number, key));
     }
     if entries.iter().all(is_left) {
@@ -3634,7 +3675,7 @@ fn named_first(body: &str) -> (&str, &str) {
 /// (`review_tv::show_rows`), and sentence 18's `Files as:` line. A sheet for another film than the job's own shows no
 /// path, since the document's are the job's own (`files_as_another`); a show's files are named for the sheet's show.
 /// Before the paths stand the notes on titles that were left out (`is_on_the_sheet`), each as a sentence, and how many
-/// extras go beside the film (`ReviewDoc.extras`). A folder point's rows are the library's folders (`folder_rows`).
+/// extras are filed that have no row (`extras_line`). A folder point's rows are the library's folders (`folder_rows`).
 /// Def: P3-T5. Use: P3-T9, P3-T13, P3-T14. Changed: phase 4 pull request 3, Task 4.
 pub fn render(doc: &ReviewDoc) -> String {
     let when = day_month(doc.since_unix);
@@ -3707,7 +3748,7 @@ pub fn render(doc: &ReviewDoc) -> String {
             finals.map(|path| format!("Files as: {}", shown_text(path))).collect()
         }
     };
-    let last: Vec<String> = extras_line(doc.extras.len()).into_iter().chain(files).collect();
+    let last: Vec<String> = extras_line(doc).into_iter().chain(files).collect();
     if !last.is_empty() {
         out.push('\n');
         for line in last {

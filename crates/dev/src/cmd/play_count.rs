@@ -146,7 +146,7 @@ pub fn disc_play(map: &MenuMap, disc: &Disc, equal: &[(String, String)], plan: &
     let Some(effect) = &map.play.effect else {
         return DiscPlay::NoPlay;
     };
-    let listed: BTreeSet<u32> = plan.wanted_titles().map(|planned| planned.title).collect();
+    let listed: BTreeSet<u32> = plan.main_titles().map(|planned| planned.title).collect();
     let started = titles_of(&effect.playlist, disc, equal);
     let same_content = |title: u32| {
         plan.evidence
@@ -702,6 +702,29 @@ mod tests {
         assert!(film_in_versions(&plan));
         plan.titles.remove(0);
         assert!(!film_in_versions(&plan));
+    }
+
+    /// The plan of a disc whose extras are kept lists them too. Play that starts one does not start the film.
+    #[test]
+    fn play_that_starts_an_extra_does_not_start_the_film() {
+        let tmp = Scratch::new("play-count-extra");
+        let scan = scan_of(ONE_FILM);
+        tmp.write("rec/scan.txt", &scan);
+        let ctx = Ctx::for_test(&tmp.0);
+        let rec = resolve_recording(&ctx, None, "rec").unwrap();
+        let mut doc = plan_doc(&ctx, &PlanSource::Recording(&rec), &PlanOptions::default()).unwrap();
+        let mut extra = doc.plan.titles[0].clone();
+        (extra.title, extra.seconds) = (1, Some(300));
+        extra.role = PlannedRole::Extra { kind: ExtraKind::Other, name: None };
+        doc.plan.titles.push(extra);
+        let typed = disc(&parse(&text_mode(&scan))).unwrap();
+        for (playlist, points_at) in [("00800", PointsAt::Planned), ("00900", PointsAt::Shorter)] {
+            let map = read(&map_value(ID_A, playlist));
+            let DiscPlay::Film(found) = disc_play(&map, &typed, &[], &doc.plan, &doc.settings) else {
+                panic!("{playlist}: no film");
+            };
+            assert_eq!(found.points_at, points_at, "{playlist}");
+        }
     }
 
     fn meta(id: &str) -> String {

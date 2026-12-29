@@ -76,6 +76,21 @@ fn sheet_with(record: &JobRecord, disc: &Disc, settings: &Settings) -> ReviewDoc
 
 /// `sheet_with` with TMDb's record of the film in hand, as a real job has it.
 fn sheet_beside(record: &JobRecord, disc: &Disc, settings: &Settings, tmdb: Option<&TmdbRecord>) -> ReviewDoc {
+    the_sheet(record, disc, settings, tmdb, true)
+}
+
+/// The sheet as it comes without `--all`: a held job's has only the points that are open.
+fn open_points(record: &JobRecord, disc: &Disc, settings: &Settings) -> ReviewDoc {
+    the_sheet(record, disc, settings, None, false)
+}
+
+fn the_sheet(
+    record: &JobRecord,
+    disc: &Disc,
+    settings: &Settings,
+    tmdb: Option<&TmdbRecord>,
+    all: bool,
+) -> ReviewDoc {
     let staged: BTreeMap<String, String> = record
         .titles
         .iter()
@@ -90,7 +105,7 @@ fn sheet_beside(record: &JobRecord, disc: &Disc, settings: &Settings, tmdb: Opti
         unread: &BTreeMap::new(),
         collisions: &none,
         nothing_at: &BTreeSet::new(),
-        all: true,
+        all,
         rip: RipCheck::Kept,
         search: None,
         with: ReviewWith::default(),
@@ -261,7 +276,7 @@ fn a_title_the_user_called_an_extra_keeps_its_line_on_a_film_s_sheet() {
         assert_eq!(doc.reasons, []);
         let text = render(&doc);
         assert!(text.contains("   title t01-00803   1:57:00   4 chapters   1.0 GB   an extra\n"), "{text}");
-        assert!(text.contains("\n\n1 extra goes beside the movie. It needs no answer.\nFiles as: "), "{text}");
+        assert!(text.contains("\n\n1 more extra goes beside the movie. It needs no answer.\nFiles as: "), "{text}");
 
         // The film and the extra change places.
         let given = words(&[("t00-00801 title", "extra"), ("t01-00803 title", "feature")]);
@@ -321,6 +336,148 @@ fn a_film_held_after_its_copy_counts_its_extras() {
     let named = roles(vec![entry(SCAN_TITLE, TitleRole::Feature)]);
     assert_eq!(naming_every_title(&doc, named.clone()), named);
     assert_eq!(check(&doc, &named), Ok(()));
+}
+
+/// Without `--all` a held sheet may have no row for a title that is an extra by the user's own word. It is counted
+/// then, and with its row on the sheet only the others are, so that none is missing and none is there twice.
+#[test]
+fn the_count_holds_every_extra_that_has_no_row_on_the_sheet() {
+    let disc = disc_with(&["0:50:00", "0:10:00", "0:09:00"]);
+    let mut held = job(&disc);
+    held.plan.as_mut().unwrap().titles[1].remembered = true;
+    held.titles[3].left_out = Some("it could not be read".to_string());
+    decided(&mut held).reviews = vec![ReviewReason::SubtitleAmbiguous];
+    let doc = open_points(&held, &disc, &keeping());
+    assert_eq!(counted(&doc), [4]);
+    let kinds: Vec<PointKind> = doc.points.iter().map(|point| point.kind).collect();
+    assert_eq!(kinds, [PointKind::Subtitles]);
+    let text = render(&doc);
+    assert!(text.contains("\n\n2 extras go beside the movie. They need no answer.\nFiles as: "), "{text}");
+    let text = render(&sheet_with(&held, &disc, &keeping()));
+    assert!(text.contains("   title t01-00803   0:50:00   4 chapters   1.0 GB   an extra\n"), "{text}");
+    assert!(text.contains("\n\n1 more extra goes beside the movie. It needs no answer.\nFiles as: "), "{text}");
+
+    // Two more, and none.
+    held.titles[3].left_out = None;
+    let text = render(&sheet_with(&held, &disc, &keeping()));
+    assert!(text.contains("\n\n2 more extras go beside the movie. They need no answer.\nFiles as: "), "{text}");
+    for at in [2, 3] {
+        held.plan.as_mut().unwrap().titles[at].remembered = true;
+    }
+    let text = render(&sheet_with(&held, &disc, &keeping()));
+    assert!(!text.contains("beside the movie"), "{text}");
+    assert!(render(&open_points(&held, &disc, &keeping())).contains("\n3 extras go beside the movie. "));
+}
+
+/// `disc`'s job copied whole and held after its copy, with every title in the copy.
+fn held_after_its_copy(disc: &Disc) -> JobRecord {
+    let mut held = job(disc);
+    held.state = State::NeedsReview { held: Held::AfterCopy };
+    held.plan.as_mut().unwrap().mode = Mode::Copy;
+    for (at, title) in held.titles.iter_mut().enumerate() {
+        (title.rip_index, title.decision, title.copy_index) = (None, None, Some(at as u32));
+    }
+    held
+}
+
+/// While extras are kept a title left open after a copy becomes one, and the sheet that asks says so. Without extras
+/// the sheet is as it was.
+#[test]
+fn a_copy_s_sheet_says_what_becomes_of_a_title_left_open() {
+    let disc = disc_with(&["1:57:00"]);
+    let mut held = held_after_its_copy(&disc);
+    held.plan.as_mut().unwrap().titles[1].role = PlannedRole::Feature { edition: None, theatrical: false };
+    let sentence_of = |settings: &Settings| {
+        let doc = sheet_with(&held, &disc, settings);
+        assert_eq!(doc.titles.len(), 2);
+        doc.points.iter().find(|point| point.kind == PointKind::Titles).unwrap().sentence.clone()
+    };
+    let today = "Titles: the disc was copied whole. Say which title is the film. Nothing is extracted until you do. \
+                 Each title names a file of the copy to play.";
+    let more = "A title you leave open is kept as an extra, unless it only repeats another title.";
+    assert_eq!(sentence_of(&keeping()), format!("{today} {more}"));
+    for settings in [library_folders(), answered(KeepOrLeave::LeaveOut)] {
+        assert_eq!(sentence_of(&settings), today);
+    }
+}
+
+/// KP6-E21: after a copy of the whole disc a title that was left open is an extra, also a version of the movie. Each
+/// one that is long enough to be a movie has its row on every later sheet, with the word it has now, so that it can be
+/// dropped or named a version. Nothing is asked about it and nothing suggested, and the answers need not name it.
+#[test]
+fn a_long_extra_of_a_copied_disc_can_be_dropped_or_named_a_version() {
+    let disc = disc_with(&["1:57:00", "0:45:00", "0:44:59"]);
+    let mut held = job(&disc);
+    assert_eq!(counted(&sheet_with(&held, &disc, &keeping())), [3, 4, 5]);
+    held.plan.as_mut().unwrap().mode = Mode::Copy;
+    for (state, state_name) in [(held.state.clone(), "held"), (State::Filed, "filed")] {
+        held.state = state;
+        let doc = sheet_beside(&held, &disc, &keeping(), Some(&film_of(118)));
+        let shown: Vec<(u32, &str)> =
+            doc.titles.iter().map(|title| (title.scan_title, title.items[0].stands.as_str())).collect();
+        assert_eq!(shown, [(SCAN_TITLE, "feature"), (3, "extra"), (4, "extra")], "{state_name}");
+        assert_eq!(counted(&doc), [5], "{state_name}");
+        assert_eq!(proposals(&doc), [(None, None), (None, None), (None, None)], "{state_name}");
+        assert!(doc.titles[1..].iter().all(|title| !title.items[0].in_doubt));
+        let text = render(&doc);
+        assert!(text.contains("   title t01-00803   1:57:00   4 chapters   1.0 GB   an extra\n"), "{text}");
+        assert!(text.contains("\n1 more extra goes beside the movie. It needs no answer.\n"), "{text}");
+        assert_eq!(check(&doc, &Overrides::default()), Ok(()), "{state_name}");
+
+        // It takes each word, and what it stands as is no answer.
+        for (word, role) in [("not_wanted", TitleRole::Ignored), ("cut Extended Cut", cut("Extended Cut"))] {
+            let given = answers_of(&doc, &words(&[("t01-00803 title", word)])).unwrap().overrides;
+            let film = entry(SCAN_TITLE, TitleRole::Feature);
+            assert_eq!(given.titles, [film, entry(3, role), entry(4, TitleRole::Extra)], "{state_name}");
+            assert_eq!(check(&doc, &given), Ok(()), "{state_name}");
+        }
+        let stands = answers_of(&doc, &words(&[("t01-00803 title", "extra")])).unwrap().overrides;
+        assert_eq!(stands, Overrides::default());
+        // Answers that name only the film, or the film and one extra, do not have to name the others.
+        for named in [
+            vec![entry(SCAN_TITLE, cut("Extended Cut"))],
+            vec![entry(SCAN_TITLE, TitleRole::Feature), entry(4, TitleRole::Ignored)],
+        ] {
+            assert_eq!(check(&doc, &naming_every_title(&doc, roles(named))), Ok(()), "{state_name}");
+        }
+        let given = roles(vec![entry(3, TitleRole::Feature)]);
+        let unsaid = "the answers do not say what title 2 (t00-00801) is: once one title has a role, every title \
+                      needs one";
+        assert_eq!(check(&doc, &given), Err(unsaid.to_string()));
+    }
+
+    // The job's own shortest feature decides, and an extra that was left out has no file to be a version.
+    let longer = Settings { feature_min_minutes: 60, ..keeping() };
+    assert_eq!(counted(&sheet_with(&held, &disc, &longer)), [4, 5]);
+    held.titles[1].left_out = Some("there was no room for it".to_string());
+    assert_eq!(counted(&sheet_with(&held, &disc, &longer)), [4, 5]);
+    assert_eq!(sheet_with(&held, &disc, &longer).titles.len(), 1);
+
+    // The sheet of the hold itself counts what the plan calls an extra, as before: nothing stands there yet.
+    let held = held_after_its_copy(&disc);
+    assert_eq!(counted(&sheet_with(&held, &disc, &keeping())), [3, 4, 5]);
+}
+
+/// The titles point does not say that no title fits TMDb's running time while an extra does.
+#[test]
+fn an_extra_that_fits_the_running_time_is_named_when_no_other_title_does() {
+    let disc = disc_with(&["1:30:00", "2:10:00", "0:10:00"]);
+    let mut held = job(&disc);
+    let plan = held.plan.as_mut().unwrap();
+    plan.titles[1].role = PlannedRole::Feature { edition: None, theatrical: false };
+    plan.titles[2].remembered = true;
+    plan.reviews = vec![ReviewReason::TitleAmbiguous];
+    let said = |held: &JobRecord| {
+        let doc = sheet_beside(held, &disc, &keeping(), Some(&film_of(130)));
+        assert_eq!(doc.titles[2].items[0].proposed, None);
+        let point = doc.points.iter().find(|point| point.kind == PointKind::Titles).unwrap();
+        point.sentence.split_once("TMDb gives this film 130 min. ").unwrap().1.to_string()
+    };
+    assert_eq!(said(&held), "Title t02-00804 fits it, but you called it an extra.");
+    // After a copy lazymkv made it one.
+    let plan = held.plan.as_mut().unwrap();
+    (plan.mode, plan.titles[2].remembered) = (Mode::Copy, false);
+    assert_eq!(said(&held), "Title t02-00804 fits it, but it is kept as an extra.");
 }
 
 /// Without extras no document holds a key about them, no title offers the word, and it is refused as any other word.

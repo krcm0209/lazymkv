@@ -122,6 +122,23 @@ pub fn suggested(disc: &Disc, numbered: &[u32], open: &[u32]) -> BTreeSet<u32> {
     open.iter().copied().filter(|title| extras.iter().any(|group| group.titles.contains(title))).collect()
 }
 
+/// What `record` says of each title of `disc` that is an extra, for a plan that was made before the record was there
+/// (KP6-E22): the kind and the name that `select` would give it, by the title's own item or that of a title that plays
+/// the same parts. A title that plays the parts of one of the `filed` titles has none, since `select` finds no extra
+/// there. Def: what-to-keep plan 6. Use: `plan::refresh_identity`.
+pub(super) fn described(disc: &Disc, record: &DiscDbRecord, filed: &[u32]) -> BTreeMap<u32, Extra> {
+    let items = items_by_title(record, disc);
+    let every: Vec<u32> = disc.titles.keys().copied().collect();
+    let mut described = BTreeMap::new();
+    for group in groups(disc, &every) {
+        let is_known = group.titles.iter().any(|title| items.contains_key(title));
+        if is_known && !group.titles.iter().any(|title| filed.contains(title)) {
+            described.extend(group.titles.iter().map(|title| (*title, extra_of(&group, &items))));
+        }
+    }
+    described
+}
+
 /// TheDiscDB's item of each scan title it describes.
 fn items_by_title<'a>(record: &'a DiscDbRecord, disc: &Disc) -> BTreeMap<u32, &'a DiscDbItem> {
     match_titles(record, disc)

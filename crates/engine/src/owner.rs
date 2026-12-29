@@ -93,7 +93,7 @@ use crate::relay::{
     CommandJob, CommandRefetch, RetuneRefetch, RunningCommand, COMMAND_BUSY, COMMAND_FORMS, COMMAND_NO_CTL,
     COMMAND_WRITABLE, STALE_EXIT,
 };
-use crate::refile::{checked_rip, retention_ended, spawn_check, RipState};
+use crate::refile::{checked_rip, named_main, retention_ended, spawn_check, RipState};
 use crate::restart::{holds_slot, plan_restart, reads_drive, rebuild_book};
 use crate::review_build::{spawn_review, Built, ReviewJob};
 use crate::review_store::{self, label_entries, LabelEntry, Reviewed};
@@ -902,7 +902,8 @@ impl Outbox {
     }
 
     /// `edit` for a step with the token `cancel`: posts nothing and gives false once it is cancelled (R22.11). The
-    /// token is read under the outbox's lock, so after a cancel one `take` has everything the step ever posts.
+    /// token is read under the outbox's lock, so after a cancel one `take` has every edit that the step ever posts
+    /// through here. `edit` and `feed_first` do not ask for the token, so what they post can come after that `take`.
     /// Def: what-to-keep plan 6, T5. Use: steps.rs.
     pub(crate) fn edit_unless(
         &self,
@@ -3960,7 +3961,7 @@ impl Owner {
         let (Some(job), Some(plan)) = (self.jobs.get(id), record.plan.as_ref()) else {
             return;
         };
-        match refreshed_plan(plan, &self.store.job_dir(id), &job.lookups, &job.settings) {
+        match refreshed_plan(plan, record, &self.store.job_dir(id), &job.lookups, &job.settings) {
             Ok(refreshed) => record.plan = Some(refreshed),
             Err(error) => self.store.job_log(id, &format!("the identity was not refreshed: {error}")),
         }
@@ -6258,11 +6259,12 @@ impl Owner {
     /// and a labels file that does not read. Then the re-filing is kept in `refiles` and its rip is checked on a thread
     /// of its own, kept in `reviews`, which a stop does not wait for: by `spawn_check`, or, when the answers hold an
     /// identity, by the worker of `spawn_fetch`, which fetches the film's record first and checks the rip
-    /// (`checked_rip`) only when the fetch succeeded (ruling T34-R11). The request is answered when the worker ends
-    /// (`refile_checked`). Nothing is written before the file-phase slot is granted to the job (`save_refile`, ruling
-    /// T33-E19): the fetched record waits in the pending re-filing. The reasons are the filed job's summary's, which
-    /// its filed decision approved; `refile_kept` takes the reasons about lengths out of what is approved when another
-    /// film or show is named (`approved_with`, PU-1, PU-2). Def: T33-12. Changed: phase 3 pull request 4, Task 11.
+    /// (`checked_rip`) only when the fetch succeeded (ruling T34-R11). Either asks also for the rip of an extra that
+    /// the answers make a main title (`named_main`). The request is answered when the worker ends (`refile_checked`).
+    /// Nothing is written before the file-phase slot is granted to the job (`save_refile`, ruling T33-E19): the fetched
+    /// record waits in the pending re-filing. The reasons are the filed job's summary's, which its filed decision
+    /// approved; `refile_kept` takes the reasons about lengths out of what is approved when another film or show is
+    /// named (`approved_with`, PU-1, PU-2). Def: T33-12. Changed: phase 3 pull request 4, Task 11.
     fn refinalise(
         &mut self,
         client: u64,
@@ -6280,6 +6282,7 @@ impl Owner {
             return self.reply(client, id, Err(busy));
         }
         let source = self.record_source(job_id, &pending.answers);
+        let main = named_main(&pending.answers);
         self.refiles.insert(job_id.to_string(), pending);
         let sender = self.sender.clone();
         let job = job_id.to_string();
@@ -6294,11 +6297,11 @@ impl Owner {
                 let reply = move |rip: RipState| {
                     let _ = sender.send(Msg::RefileChecked { client, id, job, checked: Ok((rip, held)) });
                 };
-                return self.reviews.push(spawn_check(context, shares, now, reply));
+                return self.reviews.push(spawn_check(context, main, shares, now, reply));
             }
         };
         let reply = move |fetched: Result<Fetched, String>| {
-            let checked = fetched.map(|fetched| (checked_rip(&context, shares.as_ref(), now), Some(fetched)));
+            let checked = fetched.map(|fetched| (checked_rip(&context, &main, shares.as_ref(), now), Some(fetched)));
             let _ = sender.send(Msg::RefileChecked { client, id, job, checked });
         };
         let (http, token) = (Arc::clone(&self.parts.http), self.parts.secrets.get("tmdb_token"));

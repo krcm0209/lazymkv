@@ -45,11 +45,24 @@ fn unsettled(title: &mut DocTitle, fits: bool) -> Option<&mut Item> {
     is_open.then_some(item)
 }
 
+/// An extra on a film's sheet that is settled, however long it is: nothing is suggested for it. Use: `propose`.
+pub(crate) struct SettledExtra {
+    pub key: String,
+    pub seconds: Option<u32>,
+    /// The user called it an extra; else lazymkv made it one after a copy of the whole disc.
+    pub by_the_user: bool,
+}
+
 /// Fills `proposed` and `tmdb_diff` on the title items of `titles` that have no settled role (T44-R2, R4, R5) and gives
 /// the sentence the titles point adds; None, and nothing filled, with fewer than two such titles. A title with no
-/// length has no difference, and then nothing is proposed. The caller leaves out an extra that the user named, since
-/// that one is settled however long it is (KP6-E18). Def: phase 4 pull request 4, Task 1.
-pub(crate) fn propose<'a>(titles: impl IntoIterator<Item = &'a mut DocTitle>, runtime_min: u32) -> Option<String> {
+/// length has no difference, and then nothing is proposed. The caller gives the extras that are settled as `extras`
+/// and not among `titles` (KP6-E18, KP6-E21): the sentence names those that fit when no title does. Def: phase 4 pull
+/// request 4, Task 1.
+pub(crate) fn propose<'a>(
+    titles: impl IntoIterator<Item = &'a mut DocTitle>,
+    runtime_min: u32,
+    extras: &[SettledExtra],
+) -> Option<String> {
     let target = i64::from(runtime_min) * 60;
     let fits = |seconds: u32| within(f64::from(seconds), target as f64, MOVIE_RUNTIME_TOLERANCE);
     let mut open: Vec<(String, Option<u32>, &mut Item)> = titles
@@ -83,10 +96,36 @@ pub(crate) fn propose<'a>(titles: impl IntoIterator<Item = &'a mut DocTitle>, ru
             open[chosen].0
         ),
         (None, true, _) => "A title has no length, so nothing is suggested.".to_string(),
-        (None, false, 0) => "No title fits it, so nothing is suggested.".to_string(),
+        (None, false, 0) => {
+            let fitting: Vec<&SettledExtra> = extras.iter().filter(|extra| extra.seconds.is_some_and(fits)).collect();
+            extras_that_fit(&fitting).unwrap_or_else(|| "No title fits it, so nothing is suggested.".to_string())
+        }
         (None, false, n) => format!("{n} titles fit it, so nothing is suggested."),
     };
     Some(format!("TMDb gives this film {runtime_min} min. {why}"))
+}
+
+/// The sentence that names the settled extras `fitting` the running time; None for none. One that the user called an
+/// extra is named before any other, since that word is the user's to take back.
+fn extras_that_fit(fitting: &[&SettledExtra]) -> Option<String> {
+    let by_the_user = fitting.iter().any(|extra| extra.by_the_user);
+    let keys: Vec<&str> =
+        fitting.iter().filter(|extra| extra.by_the_user == by_the_user).map(|extra| extra.key.as_str()).collect();
+    match (keys.as_slice(), by_the_user) {
+        ([], _) => None,
+        ([key], true) => Some(format!("Title {key} fits it, but you called it an extra.")),
+        ([key], false) => Some(format!("Title {key} fits it, but it is kept as an extra.")),
+        (keys, true) => Some(format!("Titles {} fit it, but you called them extras.", all_of(keys))),
+        (keys, false) => Some(format!("Titles {} fit it, but they are kept as extras.", all_of(keys))),
+    }
+}
+
+/// `a and b`, or `a, b and c`.
+fn all_of(keys: &[&str]) -> String {
+    match keys {
+        [first @ .., last] if !first.is_empty() => format!("{} and {last}", first.join(", ")),
+        _ => keys.concat(),
+    }
 }
 
 /// A difference in words (the row of "New sentences"): `the length TMDb gives`, `9 min longer than TMDb's 119 min` or
@@ -258,7 +297,7 @@ mod tests {
     #[test]
     fn one_title_that_fits_is_the_film_and_each_other_a_cut() {
         let mut titles = [title("t00-00801", Some(7122), "feature"), title("t01-00805", Some(6000), "feature")];
-        assert_eq!(propose(&mut titles, 119).as_deref(), Some(ONE_FITS));
+        assert_eq!(propose(&mut titles, 119, &[]).as_deref(), Some(ONE_FITS));
         assert_eq!(shown(&titles), vec![(Some("feature"), diff(0, 119)), (Some("cut"), diff(-19, 119))]);
     }
 
@@ -266,7 +305,7 @@ mod tests {
     fn no_title_that_fits_proposes_nothing_and_keeps_the_differences() {
         let mut titles = [title("t00-00801", Some(7122), "feature"), title("t01-00805", Some(6000), "feature")];
         let said = "TMDb gives this film 109 min. No title fits it, so nothing is suggested.";
-        assert_eq!(propose(&mut titles, 109).as_deref(), Some(said));
+        assert_eq!(propose(&mut titles, 109, &[]).as_deref(), Some(said));
         assert_eq!(shown(&titles), vec![(None, diff(10, 109)), (None, diff(-9, 109))]);
     }
 
@@ -274,8 +313,35 @@ mod tests {
     fn two_titles_that_fit_propose_nothing() {
         let mut titles = [title("t00-00801", Some(7122), "feature"), title("t01-00805", Some(7170), "feature")];
         let said = "TMDb gives this film 119 min. 2 titles fit it, so nothing is suggested.";
-        assert_eq!(propose(&mut titles, 119).as_deref(), Some(said));
+        assert_eq!(propose(&mut titles, 119, &[]).as_deref(), Some(said));
         assert_eq!(shown(&titles), vec![(None, diff(0, 119)), (None, diff(1, 119))]);
+    }
+
+    /// Where no title fits, an extra that does is named, one by the user's own word before any other.
+    #[test]
+    fn a_settled_extra_that_fits_is_named_when_no_title_does() {
+        let extra = |key: &str, seconds: u32, by_the_user: bool| SettledExtra {
+            key: key.to_string(),
+            seconds: Some(seconds),
+            by_the_user,
+        };
+        let said = |extras: &[SettledExtra], runtime_min: u32| {
+            let mut titles = [title("t00", Some(7122), "feature"), title("t01", Some(6000), "feature")];
+            let said = propose(&mut titles, runtime_min, extras).unwrap();
+            said.split_once(" min. ").unwrap().1.to_string()
+        };
+        let none = "No title fits it, so nothing is suggested.";
+        assert_eq!(said(&[extra("t02", 600, true)], 109), none);
+        let (by_the_user, other) = (|| extra("t02", 6540, true), || extra("t03", 6540, false));
+        assert_eq!(said(&[by_the_user()], 109), "Title t02 fits it, but you called it an extra.");
+        assert_eq!(said(&[other()], 109), "Title t03 fits it, but it is kept as an extra.");
+        assert_eq!(said(&[other(), by_the_user()], 109), "Title t02 fits it, but you called it an extra.");
+        let two = [by_the_user(), extra("t04", 6540, true)];
+        assert_eq!(said(&two, 109), "Titles t02 and t04 fit it, but you called them extras.");
+        let three = [other(), extra("t04", 6540, false), extra("t05", 6540, false)];
+        assert_eq!(said(&three, 109), "Titles t03, t04 and t05 fit it, but they are kept as extras.");
+        // With a title that fits nothing is said of an extra.
+        assert!(said(&[extra("t02", 7122, true)], 119).starts_with("Title t00 fits it and is suggested"));
     }
 
     /// Review Focus 2: a title with no length proposes nothing and has no difference; nothing panics.
@@ -283,7 +349,7 @@ mod tests {
     fn a_title_with_no_length_proposes_nothing() {
         let mut titles = [title("t00-00801", Some(7122), "feature"), title("t01-00805", None, "feature")];
         let said = "TMDb gives this film 119 min. A title has no length, so nothing is suggested.";
-        assert_eq!(propose(&mut titles, 119).as_deref(), Some(said));
+        assert_eq!(propose(&mut titles, 119, &[]).as_deref(), Some(said));
         assert_eq!(shown(&titles), vec![(None, diff(0, 119)), (None, None)]);
     }
 
@@ -295,7 +361,7 @@ mod tests {
             title("t01-00805", Some(6000), "cut Extended"),
             title("t02-00807", Some(6000), "not_wanted"),
         ];
-        assert_eq!(propose(&mut titles, 119), None);
+        assert_eq!(propose(&mut titles, 119, &[]), None);
         assert_eq!(shown(&titles), vec![(None, None); 3]);
         // Beside them, two unsettled titles are proposed, and the settled ones still have nothing.
         let mut titles = [
@@ -303,7 +369,7 @@ mod tests {
             title("t01-00805", Some(6000), "cut Extended"),
             title("t02-00807", Some(2700), "episode"),
         ];
-        assert!(propose(&mut titles, 119).is_some());
+        assert!(propose(&mut titles, 119, &[]).is_some());
         assert_eq!(shown(&titles), vec![(Some("feature"), diff(0, 119)), (None, None), (Some("cut"), diff(-74, 119))]);
     }
 
@@ -313,10 +379,10 @@ mod tests {
         let mut never = title("t02-00807", Some(6000), "feature");
         never.not_extracted = true;
         let mut titles = [title("t00-00801", Some(7122), "feature"), never.clone()];
-        assert_eq!(propose(&mut titles, 119), None);
+        assert_eq!(propose(&mut titles, 119, &[]), None);
         assert_eq!(shown(&titles), vec![(None, None); 2]);
         let mut titles = [title("t00-00801", Some(7122), "feature"), title("t01-00805", Some(6000), "feature"), never];
-        assert_eq!(propose(&mut titles, 119).as_deref(), Some(ONE_FITS));
+        assert_eq!(propose(&mut titles, 119, &[]).as_deref(), Some(ONE_FITS));
         assert_eq!(shown(&titles), vec![(Some("feature"), diff(0, 119)), (Some("cut"), diff(-19, 119)), (None, None)]);
     }
 
@@ -325,10 +391,10 @@ mod tests {
     fn fits_is_on_the_seconds() {
         // 119 min is 7140 s; 3% of it is 214.2 s, so 7354 s fits and 7355 s does not; both round to 4 min longer.
         let mut titles = [title("t00-00801", Some(7354), "feature"), title("t01-00805", Some(6000), "feature")];
-        propose(&mut titles, 119);
+        propose(&mut titles, 119, &[]);
         assert_eq!(shown(&titles)[0], (Some("feature"), diff(4, 119)));
         let mut titles = [title("t00-00801", Some(7355), "feature"), title("t01-00805", Some(6000), "feature")];
-        propose(&mut titles, 119);
+        propose(&mut titles, 119, &[]);
         assert_eq!(shown(&titles)[0], (None, diff(4, 119)));
     }
 

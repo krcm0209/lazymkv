@@ -15,6 +15,7 @@ use lazymkv_clients::{
     SeasonsFetched, StaleCopy,
 };
 use lazymkv_core::decision::wanted_of;
+use lazymkv_core::disc::{disc, Disc};
 use lazymkv_core::job::State;
 use lazymkv_core::keep::PassesFile;
 use lazymkv_core::lang::Wanted;
@@ -24,13 +25,13 @@ use lazymkv_core::menu::FILE_NAME as MENU_MAP_FILE;
 use lazymkv_core::naming::{edition_label, NamedPath};
 use lazymkv_core::plan::movie::{LibraryFacts, THEATRICAL_CUT};
 use lazymkv_core::plan::season::plan_seasons;
-use lazymkv_core::plan::{refresh_identity, Plan};
+use lazymkv_core::plan::{refresh_identity, Plan, PlannedRole};
 use lazymkv_core::recording::files::{FfprobeStreams, MkvmergeIdent, Selection};
 use lazymkv_core::recording::{read_text, text_mode, Encoding, Errors, Tree};
 use lazymkv_core::reconcile::{reconcile, RipLog, RIP_LOG_NAMES};
 use lazymkv_core::review_doc::REVIEW_FILE;
 use lazymkv_core::robot::parse;
-use lazymkv_core::record::{FiledFile, JobRecord};
+use lazymkv_core::record::{FiledFile, JobRecord, TitleRecord};
 use lazymkv_core::settings::{path_inside, same_path, EditionStyle, Settings};
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_dev::cmd::decide::{
@@ -672,21 +673,38 @@ fn read_library_facts(
 
 /// The plan with its identity made again from the job's saved answers (design part 8.4, R24.2): `refresh_identity`
 /// over the book's `lookup_inputs` with the disc name of `chain_inputs(job_dir)`, the identity of the job's
-/// `review.json` as `reviewed` (T34-R14) and the job's settings, the book locked only for the refresh. Err is
-/// chain_inputs' sentence, or the sentence of a `review.json` that cannot be read (T34-E20: the plan is not refreshed
-/// with another film's identity); each caller keeps the plan it has and says so. It also runs on the owner thread and
-/// reads only the job folder. Def: T24, T34-9. Use: T24, T34-9.
+/// `review.json` as `reviewed` (T34-R14) and the job's settings, the book locked only for the refresh. The disc's scan
+/// goes with them when an extra still has to get its name (`scan_for_names`, KP6-E22). Err is chain_inputs' sentence,
+/// or the sentence of a `review.json` that cannot be read (T34-E20: the plan is not refreshed with another film's
+/// identity); each caller keeps the plan it has and says so. It also runs on the owner thread and reads only the job
+/// folder. Def: T24, T34-9. Use: T24, T34-9.
 pub(crate) fn refreshed_plan(
     plan: &Plan,
+    record: &JobRecord,
     job_dir: &Path,
     lookups: &Mutex<LookupBook>,
     settings: &Settings,
 ) -> Result<Plan, String> {
     let inputs = chain_inputs(job_dir)?;
     let reviewed = reviewed_identity(job_dir)?;
+    let scan = scan_for_names(plan, record, job_dir);
     let book = lookups.lock().unwrap_or_else(PoisonError::into_inner);
     let lookup = LookupInputs { reviewed, ..book.lookup_inputs(inputs.name.as_ref()) };
-    Ok(refresh_identity(plan, &lookup, settings))
+    Ok(refresh_identity(plan, &lookup, settings, scan.as_ref()))
+}
+
+/// The scan of the job's disc when `plan` has an extra without a name that a late answer can name (KP6-E22), else None.
+/// A job that has a file in the library, or had one, keeps the names that its extras were filed with. A scan that
+/// cannot be read gives None too: the extras then stay without a name, and the job goes on.
+fn scan_for_names(plan: &Plan, record: &JobRecord, job_dir: &Path) -> Option<Disc> {
+    let nameless = |role: &PlannedRole| matches!(role, PlannedRole::Extra { name: None, .. });
+    let has_filed = |title: &TitleRecord| title.filed.is_some() || title.in_library.is_some();
+    let is_new = record.filed_unix.is_none() && !record.titles.iter().any(has_filed);
+    if !is_new || !plan.extras().any(|extra| nameless(&extra.role)) {
+        return None;
+    }
+    let bytes = fs::read(job_dir.join("scan.txt")).ok()?;
+    disc(&parse(&String::from_utf8_lossy(&bytes))).ok()
 }
 
 /// A lookup's word in the waiting message and job.log, the first word of its status line except the record's
@@ -1324,7 +1342,7 @@ mod tests {
     use super::*;
     use lazymkv_clients::{PendingReason, RecordedTransport};
     use lazymkv_core::naming::join;
-    use lazymkv_core::record::{JobRecord, TitleRecord, JOB_FORMAT};
+    use lazymkv_core::record::JOB_FORMAT;
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
 
     /// T44-R15: the job's state.json is `planned` when it holds a plan, and `again` as before.
@@ -1451,17 +1469,23 @@ mod tests {
         assert!(!is_own(&link, &[recorded]).unwrap());
     }
 
-    #[test]
-    fn the_own_files_of_a_job_are_its_titles_in_library_entries() {
-        let entry = |path: &str| FiledFile { path: path.to_string(), size: 1, mtime_unix: 2 };
-        let title = |key: &str, in_library: Option<FiledFile>| TitleRecord {
+    fn an_entry(path: &str) -> FiledFile {
+        FiledFile { path: path.to_string(), size: 1, mtime_unix: 2 }
+    }
+
+    fn a_title(key: &str, in_library: Option<FiledFile>) -> TitleRecord {
+        TitleRecord {
             key: key.to_string(), scan_title: 0, rip_index: None, attempts: 0, verified: false, verify_failures: 0,
             read_errors: vec![], rip_reviews: vec![], decision: None, filed: None, in_library, rip_started_ms: None,
             copy_index: None,
             read_failures: 0,
             left_out: None,
-        };
-        let record = JobRecord {
+        }
+    }
+
+    /// The record of a job with `titles` that was never filed.
+    fn a_record(titles: Vec<TitleRecord>) -> JobRecord {
+        JobRecord {
             format: JOB_FORMAT.to_string(),
             id: "abc-1".to_string(),
             fingerprint: "ABC".to_string(),
@@ -1474,12 +1498,8 @@ mod tests {
             rip_again: false,
             profile: "job.mmcp.xml".to_string(),
             plan: None,
-            titles: vec![
-                title("t00", Some(entry("/lib/a.mkv"))),
-                title("t01", None),
-                title("t02", Some(entry("/lib/b.mkv"))),
-            ],
-            filed_unix: Some(3),
+            titles,
+            filed_unix: None,
             collisions: vec![],
             notes: vec![],
             tuning_copy: None,
@@ -1487,8 +1507,18 @@ mod tests {
             copy_read_failures: 0,
             titles_read: 0,
             unread: false,
-        };
-        assert_eq!(own_files(&record), vec![entry("/lib/a.mkv"), entry("/lib/b.mkv")]);
+        }
+    }
+
+    #[test]
+    fn the_own_files_of_a_job_are_its_titles_in_library_entries() {
+        let titles = vec![
+            a_title("t00", Some(an_entry("/lib/a.mkv"))),
+            a_title("t01", None),
+            a_title("t02", Some(an_entry("/lib/b.mkv"))),
+        ];
+        let record = JobRecord { filed_unix: Some(3), ..a_record(titles) };
+        assert_eq!(own_files(&record), vec![an_entry("/lib/a.mkv"), an_entry("/lib/b.mkv")]);
     }
 
     /// `library_facts` over shares that answer at once, its Err as its sentence.
@@ -1901,8 +1931,9 @@ mod tests {
         let mut book = LookupBook::default();
         book.answers.search = Some(parse_search(&page, "search").unwrap());
         let lookups = Mutex::new(book);
+        let record = a_record(vec![]);
         // Without answers the search's film is the identity.
-        let refreshed = refreshed_plan(&plan, &job.0, &lookups, &settings).unwrap();
+        let refreshed = refreshed_plan(&plan, &record, &job.0, &lookups, &settings).unwrap();
         assert_eq!(refreshed.identity.tmdb, Some(movie(900002)));
         assert_ne!(refreshed.identity.step, IdentityStep::Reviewed);
         // With an identity in review.json it is the reviewed one.
@@ -1910,13 +1941,67 @@ mod tests {
             "review.json",
             r#"{"format":"lazymkv review v1","overrides":{"identity":{"kind":"movie","id":900003}},"reviews":[]}"#,
         );
-        let refreshed = refreshed_plan(&plan, &job.0, &lookups, &settings).unwrap();
+        let refreshed = refreshed_plan(&plan, &record, &job.0, &lookups, &settings).unwrap();
         assert_eq!((refreshed.identity.step, refreshed.identity.tmdb), (IdentityStep::Reviewed, Some(movie(900003))));
         // A file that cannot be read is an Err naming it, and no plan: the search's film does not replace the answer.
         job.write("review.json", "not json");
-        let error = refreshed_plan(&plan, &job.0, &lookups, &settings).unwrap_err();
+        let error = refreshed_plan(&plan, &record, &job.0, &lookups, &settings).unwrap_err();
         let path = job.0.join("review.json");
         assert!(error.starts_with(&format!("{}: ", path.display())), "{error}");
+    }
+
+    /// KP6-E22: a late answer names the extras of a job that has filed nothing yet. A scan that cannot be read leaves
+    /// them without a name, and so does a job that was filed before: its files keep the names that they have.
+    #[test]
+    fn a_refresh_names_the_extras_until_something_is_filed() {
+        use lazymkv_core::keep::todays_answers;
+        use lazymkv_core::lookup::discdb::parse_dischash;
+        use lazymkv_core::plan::{plan as make_plan, PlanInputs};
+
+        let scenario = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-extras");
+        let read = |name: &str| fs::read_to_string(scenario.join(name)).unwrap();
+        let typed = disc(&parse(&read("scan.txt"))).unwrap();
+        let mut keep = todays_answers();
+        keep.set(lazymkv_core::keep::Key::Extras, Some("keep")).unwrap();
+        let settings = Settings { keep: Some(keep), ..Settings::default() };
+        let plan = make_plan(&PlanInputs {
+            disc: &typed, fingerprint: Some("ABC"), disc_id: None, lookups: LookupInputs::default(), remembered: None,
+            overrides: None, earlier: None, sessions: &[], library: &LibraryFacts::default(), settings: &settings,
+        })
+        .unwrap();
+        let names = |plan: &Plan| -> Vec<Option<String>> {
+            let name = |role: &PlannedRole| match role {
+                PlannedRole::Extra { name, .. } => name.clone(),
+                _ => panic!("{role:?}"),
+            };
+            plan.extras().map(|extra| name(&extra.role)).collect()
+        };
+        assert_eq!(names(&plan), [None, None, None]);
+        let mut book = LookupBook::default();
+        book.answers.by_fingerprint = parse_dischash(&read("thediscdb-extras.json"), "test").unwrap();
+        let lookups = Mutex::new(book);
+        let job = Scratch::new("refresh-extras");
+        job.write(
+            "meta.json",
+            concat!(
+                r#"{"volume_label":"SYNTHETIC_MOVIE","format":"bluray","fingerprint":"ABC","disc_id":null,"#,
+                r#""file_count":5,"total_bytes":1,"captured_unix":7}"#
+            ),
+        );
+        let refreshed = |record: &JobRecord| {
+            names(&refreshed_plan(&plan, record, &job.0, &lookups, &settings).unwrap())
+        };
+        let new = a_record(vec![a_title("t00-00800", None)]);
+        assert_eq!(refreshed(&new), [None, None, None], "there is no scan");
+        job.write("scan.txt", "no scan");
+        assert_eq!(refreshed(&new), [None, None, None], "the scan has no title");
+        job.write("scan.txt", read("scan.txt"));
+        let named = [Some("Making the Movie".to_string()), Some("Teaser".to_string()), None];
+        assert_eq!(refreshed(&new), named);
+        let has_a_file = a_record(vec![a_title("t00-00800", Some(an_entry("/lib/a.mkv")))]);
+        for filed in [has_a_file, JobRecord { filed_unix: Some(3), ..new }] {
+            assert_eq!(refreshed(&filed), [None, None, None]);
+        }
     }
 
     #[test]

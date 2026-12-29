@@ -13,15 +13,17 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use common::{
-    answer_number, approve_titles, change_answer, collision_item, episodes, extracted_keys, files_under, held,
+    answer_number, approve_titles, change_answer, collision_item, ctl_as, episodes, extracted_keys, files_under, held,
     held_after_copy, hold_without_watchdogs, job_log, job_of, limits, logged_state, lose_at_spawn, not_wanted, put,
     refiling_end, remuxes_of, rips, run_job, title, wait_filed, wait_taken, Client, ProbeHold, FINAL, WAIT,
 };
-use lazymkv_clients::{dischash_url, record_url, season_url, HttpTransport};
+use lazymkv_clients::{dischash_url, record_url, season_url, HttpTransport, TransportError};
 use lazymkv_core::ipc::{Notification, CANCELLED};
 use lazymkv_core::job::{Event, FailureClass, NotifyEvent, State, Tool};
+use lazymkv_core::keep::News;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
-use lazymkv_core::plan::PlannedRole;
+use lazymkv_core::plan::extras::ExtraKind;
+use lazymkv_core::plan::{Mode, Plan, PlannedRole};
 use lazymkv_core::record::{FiledFile, TitleRecord};
 use lazymkv_core::review::Note;
 use lazymkv_core::review_doc::{answers_of, ReviewDoc};
@@ -402,6 +404,30 @@ fn a_disc_taken_out_among_the_extras_lets_the_film_go_on() {
     assert_eq!(h.ejector().calls(), Vec::<String>::new());
 }
 
+/// The engine stops in the middle of an extra's rip and the disc stays in the drive. The film is not ripped again, and
+/// no extra is lost: the one that was cut short is ripped from its start.
+#[test]
+fn a_stop_in_the_middle_of_an_extra_s_rip_goes_on_with_the_disc() {
+    let h = keeping_extras();
+    hold_without_watchdogs(&h);
+    let good = fs::read(h.tools().join("makemkvcon64.json")).unwrap();
+    let needles = ["mkv", "disc:0", EXTRAS[1]];
+    change_answer(&h, "makemkvcon64.json", &needles, |rip| rip["hang_after_line"] = json!(3));
+    h.insert("tok0", DISC);
+    wait_taken(&h, &answer_number(&h, &needles));
+    let id = job_of(&h, DISC);
+    put(&h.staging().join(&id).join("rip").join(EXTRAS[1]).join("title_t02.mkv"), b"half");
+    put(&h.tools().join("makemkvcon64.json"), &good);
+    h.restart();
+    wait_filed(&h, &id);
+    h.settle();
+    film_is_filed(&h, &id);
+    assert_eq!(rips(&h), [FILM, EXTRAS[0], EXTRAS[1], EXTRAS[1], EXTRAS[2]]);
+    assert_eq!(left_out(&h, &id), []);
+    assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, UNNAMED]));
+    assert_eq!(h.ejector().calls(), ["tok0"]);
+}
+
 /// What a job is after something went wrong with its film: its state, its message, its notes, its film's record, the
 /// rips, the ejects and the messages that were sent.
 fn end_of(h: &Harness, id: &str) -> Value {
@@ -483,6 +509,252 @@ fn an_extra_missing_from_the_copy_is_left_out() {
     assert!([EXTRAS[0], EXTRAS[2]].iter().all(|key| title(&record, key).verified), "{:?}", record.titles);
     // No database names one, so each has its number on the disc, whatever became of the others.
     assert_eq!(in_library(&h), beside(FOLDER, &["Other/Extra 01 (12 min).mkv", "Other/Extra 03 (5 min).mkv"]));
+}
+
+/// A film's scenario for a disc that is copied whole: no database knows the disc, so the film is chosen at 0.85.
+const COPIED: [&str; 3] = ["movie-direct", "movie-extras", "movie-extras-copy"];
+
+/// The settings of a job that is held after its copy, with the extras kept.
+fn held_after_its_copy() -> Value {
+    json!({"direct_candidates_max": 0, "auto_threshold": 0.86, "keep": {"extras": "keep"}})
+}
+
+/// The scan `known` with its `titles` alone, numbered from 0 in this order, as MakeMKV scans a disc that has only them.
+fn scan_of(known: &str, titles: &[u32]) -> String {
+    let about = |kind: &str, title: u32| format!("{kind}:{title},");
+    let file = |title: u32| -> String {
+        let start = format!("TINFO:{title},16,0,\"");
+        let line = known.lines().find(|line| line.starts_with(&start)).expect("the title's file");
+        line[start.len()..].trim_end_matches('"').to_string()
+    };
+    let of_titles =
+        |line: &&str| ["MSG:3307,", "TCOUNT:", "TINFO:", "SINFO:"].iter().any(|kind| line.starts_with(kind));
+    let mut text = String::new();
+    for line in known.lines().filter(|line| !of_titles(line)) {
+        if line.starts_with("MSG:5011,") {
+            for (n, title) in titles.iter().enumerate() {
+                let file = file(*title);
+                text += &format!(
+                    "MSG:3307,16777216,2,\"File {file} was added as title #{n}\",\"File %1 was added as title #%2\",\
+                     \"{file}\",\"{n}\"\n"
+                );
+            }
+            text += &format!("{line}\nTCOUNT:{}\n", titles.len());
+        } else {
+            text += &format!("{line}\n");
+        }
+    }
+    for (n, title) in (0u32..).zip(titles) {
+        for kind in ["TINFO", "SINFO"] {
+            let (from, to) = (about(kind, *title), about(kind, n));
+            for line in known.lines().filter(|line| line.starts_with(&from)) {
+                let line = line.replacen(&from, &to, 1).replace(&format!("title_t0{title}"), &format!("title_t0{n}"));
+                text += &format!("{line}\n");
+            }
+        }
+    }
+    text
+}
+
+/// The disc of `movie-extras`, which no database knows, with a title 4 beside its film and its three extras: as the
+/// film, but `time` long and from another part of the disc. The scan of the disc's whole copy lists the titles
+/// `listed`. Each title can be ripped from the disc, and from the copy when it is listed there.
+fn copied_whole(settings: Value, time: &str, listed: &[u32]) -> Harness {
+    let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &COPIED, settings);
+    let tool = |name: &str| h.tools().join(name);
+    let read = |name: &str| fs::read_to_string(tool(name)).unwrap();
+    let known = read("scan.txt");
+    let film = |line: &&str| line.starts_with("TINFO:0,") || line.starts_with("SINFO:0,");
+    let long: String = known.lines().filter(film).map(|line| format!("{line}\n").replacen(":0,", ":4,", 1)).collect();
+    let long = long.replace("1:59:10", time).replace("00800.mpls", "00801.mpls").replace("title_t00", "title_t04");
+    let known = format!("{known}{}", long.replace("TINFO:4,26,0,\"1\"", "TINFO:4,26,0,\"2\""));
+    let copy = scan_of(&known, listed);
+    put(&tool("scan.txt"), scan_of(&known, &[0, 1, 2, 3, 4]).as_bytes());
+    put(&tool("copy-scan.txt"), copy.as_bytes());
+
+    // A run on the copy lists the copy's titles too. The run on title 1 says that a track without lines was removed.
+    let whole = |lines: Vec<&str>| lines.into_iter().map(|line| format!("{line}\n")).collect::<String>();
+    let of_a_title = |line: &&str| line.starts_with("MSG:3307,");
+    for (from, to) in [("extract-00.txt", "extract.txt"), ("extract-01.txt", "extract-of-1.txt")] {
+        let said = read(from);
+        let (before, after) = said.split_once("MSG:5011,").unwrap();
+        let head = whole(before.lines().filter(|line| !of_a_title(line)).collect());
+        let added = whole(copy.lines().filter(of_a_title).collect());
+        put(&tool(to), format!("{head}{added}MSG:5011,{after}").as_bytes());
+    }
+
+    // A title's key has its place in the plan, which title 4 can change, so each answer goes by the title's file.
+    let scenarios = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-extras");
+    let of_the_disc = |name: &str| -> Value {
+        let mut text = fs::read_to_string(scenarios.join(name)).unwrap();
+        for key in [FILM, EXTRAS[0], EXTRAS[1], EXTRAS[2]] {
+            text = text.replace(key, &key[3..]);
+        }
+        serde_json::from_str(&text).unwrap()
+    };
+    let mut makemkv: Value = serde_json::from_str(&read("makemkvcon64.json")).unwrap();
+    let answers = makemkv["responses"].as_array_mut().unwrap();
+    answers.retain(|answer| answer["args_contain"][0] != "mkv");
+    let mut rips = of_the_disc("makemkvcon64.json")["responses"].as_array().unwrap().clone();
+    answers.extend(rips.drain(..).filter(|answer| answer["args_contain"][0] == "mkv"));
+    for (n, title) in listed.iter().enumerate() {
+        let file = ["-00800", "-00901", "-00902", "-00903", "-00801"][*title as usize];
+        let name = format!("title_t0{n}.mkv");
+        let saved = json!([{"dir_arg_from_end": 1, "name": name, "copy_from": "placeholder.mkv"}]);
+        let said = if *title == 1 { "extract-of-1.txt" } else { "extract.txt" };
+        answers.push(json!({"args_contain": ["mkv", "file:", file], "stdout": said, "creates": saved}));
+    }
+    put(&tool("makemkvcon64.json"), &serde_json::to_vec(&makemkv).unwrap());
+
+    let mut minutes = time.split(':').map(|part| part.parse::<u64>().unwrap());
+    let seconds = minutes.by_ref().fold(0, |all, part| all * 60 + part);
+    // The new file of title 4 as an extra, whose sound track has no name, and as the film or a version of it.
+    for (from, to) in [
+        ("ident-raw.json", "ident-04.json"),
+        ("partial-ident-01.json", "partial-ident-04.json"),
+        ("partial-ident.json", "partial-ident-04-film.json"),
+    ] {
+        let mut ident: Value = serde_json::from_str(&read(from)).unwrap();
+        ident["container"]["properties"]["duration"] = json!(seconds * 1_000_000_000);
+        ident["chapters"][0]["num_entries"] = json!(12);
+        put(&tool(to), ident.to_string().as_bytes());
+    }
+    let mut mkvmerge = of_the_disc("mkvmerge.json");
+    let answers = mkvmerge["responses"].as_array_mut().unwrap();
+    let remux = answers.iter().find(|answer| answer["args_contain"][2] == "-00800").unwrap().clone();
+    let of_title_4 = [
+        json!({"args_contain": ["-J", "title_t04.mkv"], "stdout": "ident-04.json"}),
+        json!({"args_contain": ["--gui-mode", "-o", "-00801"], "stdout": remux["stdout"], "creates": remux["creates"]}),
+        json!({"args_contain": ["-J", "-00801.mkv.partial"], "stdout": "partial-ident-04.json"}),
+    ];
+    answers.splice(0..0, of_title_4);
+    put(&tool("mkvmerge.json"), &serde_json::to_vec(&mkvmerge).unwrap());
+    h
+}
+
+/// The extras of a disc that was copied whole are extracted when there is room for them. The library is on the staging
+/// root's volume, as in `an_extra_without_room_is_left_out_and_a_smaller_one_is_ripped`.
+#[test]
+fn an_extra_of_a_copied_disc_without_room_is_left_out() {
+    let h = copied_whole(held_after_its_copy(), "0:04:00", &[0, 1, 2, 3, 4]);
+    let id = held_after_copy(&h, DISC);
+    let root = |path: &Path| path.to_str().unwrap().to_string();
+    h.shares().same_volume(&root(h.staging()), &root(h.library()));
+    let film = ProbeHold::on(&h, &["mkv", "file:", FILM]);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.send("review_action", json!({"job": id, "action": "approve", "overrides": the_film_again()}));
+    assert!(film.wait_reached(), "the film's extraction never started");
+    h.shares().set_free(&root(h.staging()), 6000);
+    h.shares().set_free(&root(h.library()), 6000);
+    film.release();
+    wait_filed(&h, &id);
+    h.settle();
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert!(!states(&h, &id).contains(&"AwaitingSpace".to_string()));
+    assert_eq!(left_out(&h, &id), because(&[EXTRAS[0], "t04-00801"], "there was no room for it"));
+    assert_eq!(extracted_keys(&h), [FILM, EXTRAS[1], EXTRAS[2]]);
+    assert_eq!(in_library(&h), beside(FOLDER, &["Other/Extra 02 (3 min).mkv", "Other/Extra 03 (5 min).mkv"]));
+}
+
+/// A cancel once the film of a disc that was copied whole is filed leaves out the extras that are left, as KP6-R7 says.
+#[test]
+fn a_cancel_among_the_extras_of_a_copied_disc_ends_filed() {
+    let h = copied_whole(held_after_its_copy(), "0:04:00", &[0, 1, 2, 3, 4]);
+    hold_without_watchdogs(&h);
+    hang_the_first_remux(&h, "-00902");
+    let id = held_after_copy(&h, DISC);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    approve_titles(&mut c, &id, 0);
+    h.wait("the second extra's partial file", |h| partial_of(h, &id, EXTRAS[1]).is_file());
+    assert_eq!(c.ok("cancel", json!({"job": id})), Value::Null);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    h.settle();
+    assert_eq!(h.record(&id).message, None);
+    let stopped = [EXTRAS[1], EXTRAS[2], "t04-00801"].map(|key| format!("{key}: left out: it was stopped"));
+    assert_eq!(notes(&h, &id), stopped);
+    assert_eq!(in_library(&h), beside(FOLDER, &["Other/Extra 01 (12 min).mkv"]));
+}
+
+/// A job of a disc that was copied whole, filed after the user named the film alone: the job's ID.
+fn filed_after_its_copy(h: &Harness) -> String {
+    let id = held_after_copy(h, DISC);
+    let mut c = Client::open(h);
+    c.snapshot();
+    approve_titles(&mut c, &id, 0);
+    wait_filed(h, &id);
+    h.settle();
+    id
+}
+
+/// The key of the disc's title `number` in the job.
+fn key_of(h: &Harness, id: &str, number: u32) -> String {
+    let record = h.record(id);
+    record.titles.iter().find(|title| title.scan_title == number).expect("the title's record").key.clone()
+}
+
+/// The answer that the title is an extra.
+fn an_extra(title: u32) -> Value {
+    json!({"title": title, "role": "extra"})
+}
+
+/// The final review's C1: the copy's scan has an extra and neither of the two titles that can be the film, so the copy
+/// is of no use, and the disc is still in the drive. The film is ripped from it, as without extras.
+#[test]
+fn a_copy_that_has_only_an_extra_does_not_take_the_disc_away_from_the_film() {
+    let h = copied_whole(json!({"direct_candidates_max": 1, "keep": {"extras": "keep"}}), "1:59:10", &[1]);
+    h.insert("tok0", DISC);
+    let id = job_of(&h, DISC);
+    h.wait("the job stops", |h| ["NeedsReview", "Filed", "Failed"].contains(&logged_state(h, &id).as_str()));
+    h.settle();
+    let log = job_log(&h, &id);
+    let sentence = "the copy's scan matches none of the 2 offered titles: direct mode for 1 titles";
+    assert_eq!(log.lines().filter(|line| line.ends_with(sentence)).count(), 1, "{log}");
+    let lines = h.transitions(&id);
+    let at = |what: &dyn Fn(&Event) -> bool| lines.iter().position(|line| line.event.as_ref().is_some_and(what));
+    let copied = at(&|event| matches!(event, Event::CopyDone { .. })).expect("the copy's end");
+    assert_eq!(lines[copied].event, Some(Event::CopyDone { scan_listed_titles: false, hash_errors: false }));
+    assert_eq!(lines[copied].new, State::Planned { mode: Mode::Direct });
+    let ripped = at(&|event| *event == Event::TitleVerified { last: true }).expect("the last rip");
+    let ejected = at(&|event| *event == Event::Ejected).expect("the eject");
+    assert!(copied < ripped && ripped < ejected, "{lines:?}");
+    assert_eq!(h.ejector().calls(), ["tok0"]);
+    assert_eq!(rips(&h).len(), 4, "{:?}", rips(&h));
+
+    // Two titles can be the film, so the job asks which one it is.
+    assert_eq!(h.state_of(&id), "NeedsReview", "{:?}", h.record(&id).message);
+    review(&h, &id, "approve", json!({"titles": [{"title": 0, "role": "feature"}]}));
+    wait_filed(&h, &id);
+    h.settle();
+    let extras = ["Other/Extra 01 (12 min).mkv", "Other/Extra 02 (3 min).mkv", "Other/Extra 03 (5 min).mkv"];
+    assert_eq!(in_library(&h), beside(FOLDER, &extras));
+    assert_eq!(left_out(&h, &id), []);
+}
+
+/// An extraction that meets another title under its number twice leaves the extra out. job.log says why once.
+#[test]
+fn an_extra_that_moves_twice_in_the_copy_is_said_once() {
+    let h = copied_whole(held_after_its_copy(), "0:04:00", &[0, 1, 2, 3, 4]);
+    let id = held_after_copy(&h, DISC);
+    let said = fs::read_to_string(h.tools().join("extract.txt")).unwrap();
+    put(&h.tools().join("extract-other.txt"), said.replace("00901", "00999").as_bytes());
+    change_answer(&h, "makemkvcon64.json", &["mkv", "file:", "-00901"], |extraction| {
+        extraction["stdout"] = json!("extract-other.txt");
+        extraction.as_object_mut().unwrap().remove("creates");
+    });
+    let mut c = Client::open(&h);
+    c.snapshot();
+    approve_titles(&mut c, &id, 0);
+    drop(c);
+    wait_filed(&h, &id);
+    h.settle();
+    assert_eq!(left_out(&h, &id), because(&[EXTRAS[0]], "reading it failed"));
+    let log = job_log(&h, &id);
+    let sentence = "the copy listed another title under index 1 twice: title 1 was not extracted";
+    let lines: Vec<&str> = log.lines().filter(|line| line.contains(sentence)).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].ends_with(&format!("{}: {sentence}", EXTRAS[0])), "{lines:?}");
 }
 
 // ---- Filing (what-to-keep plan 6, T6) ----
@@ -950,6 +1222,41 @@ fn first_extra_called(h: &Harness, name: &str, kind: &str) {
     h.http().answer(&url, 200, record.to_string().as_bytes());
     // The scenario's own answer is served first.
     h.http().get(&url, &[]).expect("the scenario answers its disc");
+}
+
+/// KP6-E22: TheDiscDB did not answer before the rips, so the plan has no name for an extra. The job waits for the
+/// answer before it decides, and then has the kinds and the names, as with an answer that came in time.
+#[test]
+fn an_answer_that_comes_after_the_rips_names_the_extras() {
+    let h = keeping_extras();
+    let url = dischash_url(&h.fingerprint(DISC));
+    let answer = fs::read(h.tools().join("thediscdb-extras.json")).unwrap();
+    h.http().fail(&url, TransportError::Timeout);
+    h.http().answer(&url, 200, &answer);
+    // The scenario's own answer is served first.
+    h.http().get(&url, &[]).expect("the scenario answers its disc");
+    h.scan_waits_for_lookups(false);
+    let rip = ProbeHold::on(&h, &["mkv", "disc:0", EXTRAS[0]]);
+    h.insert("tok0", DISC);
+    h.deliver();
+    assert!(rip.wait_reached(), "the first extra's rip never started");
+    let id = job_of(&h, DISC);
+    let early = h.record(&id).plan.unwrap();
+    assert!(early.identity.lookup_pending);
+    assert_eq!(early.extras().map(|extra| extra.role.clone()).collect::<Vec<_>>(), vec![nameless(); 3]);
+    rip.release();
+    wait_filed(&h, &id);
+    h.settle();
+    film_is_filed(&h, &id);
+    assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, UNNAMED]));
+    recorded(&h, &id, FOLDER, [Some(MAKING), Some(TEASER), Some(UNNAMED)]);
+    let keys = |plan: &Plan| plan.titles.iter().map(|title| title.key.clone()).collect::<Vec<_>>();
+    assert_eq!(keys(&h.record(&id).plan.unwrap()), keys(&early));
+}
+
+/// An extra of which nothing is known.
+fn nameless() -> PlannedRole {
+    PlannedRole::Extra { kind: ExtraKind::Other, name: None }
 }
 
 /// Two names that differ in the case of their letters are one name on a Windows share.
@@ -1421,6 +1728,134 @@ fn an_extra_whose_rip_is_gone_stays_where_it_is() {
     assert_eq!(PathBuf::from(&teaser.filed.as_ref().unwrap().path), h.library().join(FOLDER).join(TEASER));
     let [note] = &notes(&h, &id)[..] else { panic!("{:?}", notes(&h, &id)) };
     assert!(note.starts_with("t02-00902: left out: "), "{note}");
+}
+
+/// Asks for the job `id` to be filed again with `titles` while the ripped file of an extra, in `folder` of the job's
+/// staging folder, is gone. That is refused: the job stays filed as it was, and nothing of the answers is kept.
+fn is_refused_without_its_rip(h: &Harness, id: &str, folder: &str, titles: Value) {
+    let folder = folder.split('/').fold(h.staging().join(id), |path, part| path.join(part));
+    fs::remove_dir_all(&folder).unwrap();
+    let answers = || fs::read(h.job_dir(id).join("review.json")).ok();
+    let before = (h.record(id), files_under(h.library()), files_under(&h.shows()), answers());
+    let mut c = Client::open(h);
+    c.snapshot();
+    let request = json!({"job": id, "action": "refinalise", "overrides": {"titles": titles}});
+    let refused = c.err("review_action", request);
+    let said = format!(
+        "job {id}'s rip is not on the staging share ({} holds no ripped file): to change the job, rip the disc again \
+         (rip-again)",
+        folder.display()
+    );
+    assert_eq!(refused, said);
+    h.settle();
+    assert_eq!((h.record(id), files_under(h.library()), files_under(&h.shows()), answers()), before);
+    assert_eq!(h.state_of(id), "Filed");
+}
+
+/// The final review's C2: the film is filed again without an extra whose rip is gone, but an answer that makes that
+/// extra the film, a version of it or an episode needs the rip.
+#[test]
+fn an_extra_whose_rip_is_gone_cannot_be_named_the_film_or_an_episode() {
+    let h = copied_whole(held_after_its_copy(), "1:50:00", &[0, 1, 2, 3, 4]);
+    let id = filed_after_its_copy(&h);
+    let long = format!("extract/{}", key_of(&h, &id, 4));
+    let the_film = json!([an_extra(0), {"title": 4, "role": "feature"}]);
+    is_refused_without_its_rip(&h, &id, &long, the_film);
+    fs::create_dir(h.staging().join(&id).join("extract").join(key_of(&h, &id, 4))).unwrap();
+    let a_version = json!([{"title": 0, "role": "feature"}, {"title": 4, "role": "cut", "edition": "Extended Cut"}]);
+    is_refused_without_its_rip(&h, &id, &long, a_version);
+    // An answer that makes it neither needs no rip.
+    let dropped = json!([{"title": 0, "role": "feature"}, not_wanted(4)]);
+    review(&h, &id, "refinalise", json!({ "titles": dropped }));
+    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+
+    let h = a_show_with_extras();
+    let id = run_job(&h, "tok0", DISC);
+    let titles = json!([episodes(0, 1, &[1]), episodes(1, 1, &[2, 3]), episodes(2, 1, &[4]), episodes(4, 1, &[5]),
+                        an_extra(5), an_extra(6)]);
+    is_refused_without_its_rip(&h, &id, "rip/t03-00810", titles);
+}
+
+/// The final review's Cm1: a file of an extra that stayed in the earlier film's folder says nothing about where the
+/// job's film was filed before. So an entry of folders.json that the user removed meanwhile does not come back.
+#[test]
+fn an_extra_left_in_another_folder_brings_no_forgotten_folder_back() {
+    let h = keeping_extras();
+    let id = held_for_the_folder(&h);
+    review(&h, &id, "approve", json!({"folder": {"use": BY_HAND}}));
+    wait_filed(&h, &id);
+    h.settle();
+    fs::remove_dir_all(h.staging().join(&id).join("rip").join(EXTRAS[1])).unwrap();
+    let theirs = "Another Synthetic Movie";
+    fs::create_dir(h.library().join(theirs)).unwrap();
+    let mut answers = another_film(&h);
+    answers["folder"] = json!({"use": theirs});
+    review(&h, &id, "refinalise", answers);
+    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+    h.settle();
+    let teaser = title(&h.record(&id), EXTRAS[1]).in_library.clone().unwrap();
+    assert_eq!(PathBuf::from(teaser.path), h.library().join(BY_HAND).join(TEASER));
+
+    let remembered = h.data().join("folders.json");
+    let mut file: Value = serde_json::from_slice(&fs::read(&remembered).unwrap()).unwrap();
+    assert_eq!(file["folders"][0]["folder"], theirs);
+    file["folders"] = json!([]);
+    let forgotten = serde_json::to_vec(&file).unwrap();
+    put(&remembered, &forgotten);
+    review(&h, &id, "refinalise", the_film_again());
+    assert_eq!(refiling_end(&h, &id, 2), "Filed", "{:?}", h.record(&id).message);
+    h.settle();
+    let after: Value = serde_json::from_slice(&fs::read(&remembered).unwrap()).unwrap();
+    assert_eq!(after, file);
+}
+
+/// The film and a long extra of a disc that was copied whole are the other way round: title 4 takes the film's file
+/// name, and what title 0 was filed as is not deleted there.
+#[test]
+fn a_film_and_an_extra_that_change_places_are_both_there() {
+    let h = copied_whole(held_after_its_copy(), "1:50:00", &[0, 1, 2, 3, 4]);
+    let id = filed_after_its_copy(&h);
+    let long = key_of(&h, &id, 4);
+    // Each remux of the second filing writes its title's file on the disc.
+    let path = h.tools().join("mkvmerge.json");
+    let mut scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    // As an extra title 0 keeps its sound track without a name.
+    let mut ident: Value = serde_json::from_slice(&fs::read(h.tools().join("partial-ident-01.json")).unwrap()).unwrap();
+    ident["container"]["properties"]["duration"] = json!(7150_u64 * 1_000_000_000);
+    ident["chapters"][0]["num_entries"] = json!(12);
+    fs::write(h.tools().join("as-an-extra.json"), ident.to_string()).unwrap();
+    for answer in scenario["responses"].as_array_mut().unwrap() {
+        let needles = answer["args_contain"].clone();
+        if needles[0] == "--gui-mode" {
+            let file = needles[2].as_str().unwrap();
+            fs::write(h.tools().join(file), format!("title {file}")).unwrap();
+            answer["creates"][0]["copy_from"] = json!(file);
+        }
+        for (file, ident) in [("-00800", "as-an-extra.json"), ("-00801", "partial-ident-04-film.json")] {
+            if needles == json!(["-J", format!("{file}.mkv.partial")]) {
+                answer["stdout"] = json!(ident);
+            }
+        }
+    }
+    put(&path, &serde_json::to_vec(&scenario).unwrap());
+    let titles = json!([an_extra(0), {"title": 4, "role": "feature"}]);
+    review(&h, &id, "refinalise", json!({ "titles": titles }));
+    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+    h.settle();
+    let now_extra = "Other/Extra 01 (119 min).mkv";
+    let extras = [now_extra, "Other/Extra 02 (12 min).mkv", "Other/Extra 03 (3 min).mkv", "Other/Extra 04 (5 min).mkv"];
+    assert_eq!(in_library(&h), beside(FOLDER, &extras), "{}", job_log(&h, &id));
+    let made_from = |file: &Path| fs::read_to_string(file).unwrap();
+    let (film, other) = (h.library().join(common::FINAL), h.library().join(FOLDER).join(now_extra));
+    assert_eq!([made_from(&film), made_from(&other)], ["title -00801", "title -00800"]);
+    let record = h.record(&id);
+    assert!(title(&record, FILM).decision.is_none() && title(&record, &long).decision.is_some());
+    assert!(!h.job_dir(&id).join(FILM).join("decide.json").exists());
+    for (key, file) in [(FILM, &other), (long.as_str(), &film)] {
+        let filed = title(&record, key).in_library.clone().unwrap();
+        assert_eq!(&PathBuf::from(filed.path), file, "{key}");
+    }
+    assert_eq!(notes(&h, &id), Vec::<String>::new());
 }
 
 #[test]
@@ -1994,9 +2429,9 @@ fn an_extra_that_was_left_out_cannot_be_named_an_episode() {
     assert_eq!(reads_of_the_short_one(&h), 0);
 }
 
-/// A plan that is made anew by itself, as after a late lookup, can call an extra without a file an episode. The job
-/// then fails with the sentence that a sheet's refusal has, and nothing looks for the file. The saved answers are
-/// changed here to make such a plan.
+/// No sheet takes an answer that makes an extra without a file an episode. Saved answers that say it all the same, as
+/// in a `review.json` that was changed by hand, end the job with the sentence of the sheet's refusal, and nothing looks
+/// for the file.
 #[test]
 fn a_plan_that_calls_a_left_out_extra_an_episode_says_that_it_was_not_copied() {
     let h = an_unmapped_show();
@@ -2082,6 +2517,107 @@ fn an_installation_from_before_goes_on_without_extras_and_is_told_once() {
     assert_eq!(told().len(), 1);
 }
 
+/// A job that an older version held after its copy: its own settings say `everything` and are from before the question,
+/// and its plan has no extra. Only the film is named. No question comes, and the title that was left open is an extra.
+#[test]
+fn a_job_held_after_its_copy_before_the_question_goes_on() {
+    let mut settings = held_after_its_copy();
+    settings["keep"] = json!({"asked": 1, "extras": null});
+    let h = copied_whole(settings, "1:50:00", &[0, 1, 2, 3, 4]);
+    let id = held_after_copy(&h, DISC);
+    h.settle();
+    let held = h.record(&id).plan.unwrap();
+    assert_eq!((held.titles.len(), held.extras().count()), (2, 0));
+    let own = h.job_dir(&id).join("settings.json");
+    let mut read: Value = serde_json::from_slice(&fs::read(&own).unwrap()).unwrap();
+    assert_eq!((&read["keep"]["asked"], &read["keep"]["extras"]), (&json!(1), &json!(null)));
+    read["keep"]["scope"] = json!("everything");
+    put(&own, &serde_json::to_vec(&read).unwrap());
+    let of_the_job = fs::read(&own).unwrap();
+    h.restart();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    approve_titles(&mut c, &id, 0);
+    drop(c);
+    wait_filed(&h, &id);
+    h.settle();
+    let record = h.record(&id);
+    let plan = record.plan.unwrap();
+    let others = plan.titles.iter().filter(|planned| planned.key != FILM).map(|planned| &planned.role);
+    assert_eq!(others.collect::<Vec<_>>(), [&PlannedRole::Extra { kind: ExtraKind::Other, name: None }]);
+    assert_eq!(in_library(&h), beside(FOLDER, &[THE_LONG_ONE]));
+    assert_eq!(states(&h, &id).iter().filter(|state| *state == "NeedsReview").count(), 1);
+    assert_eq!(fs::read(&own).unwrap(), of_the_job);
+}
+
+/// Where drives.json is refused lazymkv cannot note that it told the user, so it sends no message at each start. The
+/// snapshot says it.
+#[test]
+fn with_a_refused_drives_json_only_the_snapshot_has_the_news() {
+    let h = from_before(json!({"asked": 1, "extras": "keep"}));
+    let refused = br#"{"format":"lazymkv drives v99"}"#;
+    put(&h.data().join("drives.json"), refused);
+    say_in_settings(&h, |settings| settings["keep"]["extras"] = json!(null));
+    for _ in 0..2 {
+        h.restart();
+        h.settle();
+        let mut c = Client::open(&h);
+        assert_eq!(c.snapshot()["keep_news"], News::Extras.text());
+        assert_eq!(told(&h), Vec::<String>::new());
+    }
+    assert_eq!(fs::read(h.data().join("drives.json")).unwrap(), refused);
+}
+
+/// A user who chose to keep everything is told that the extras are part of it now, once.
+#[test]
+fn a_user_who_keeps_everything_is_told_that_extras_are_kept_now() {
+    let h = from_before(json!({"asked": 1, "extras": null, "scope": "everything"}));
+    let news = News::ExtrasByEverything.text();
+    h.settle();
+    assert_eq!(told(&h), [news]);
+    let mut c = Client::open(&h);
+    assert_eq!(c.snapshot()["keep_news"], news);
+    drop(c);
+    let id = run_job(&h, "tok0", DISC);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, UNNAMED]));
+    h.restart();
+    h.settle();
+    assert_eq!(told(&h), [news]);
+}
+
+/// settings.json can become one from before the question while the engine runs, as when an old copy of it is put back.
+/// The next change of a setting then tells the user, once.
+#[test]
+fn a_change_of_the_settings_tells_what_is_new() {
+    let h = from_before(json!({"asked": 1, "extras": "keep"}));
+    h.settle();
+    let mut c = Client::open(&h);
+    assert_eq!(c.snapshot().get("keep_news"), None);
+    assert_eq!(told(&h), Vec::<String>::new());
+    say_in_settings(&h, |settings| settings["keep"]["extras"] = json!(null));
+    for cache in [512, 256] {
+        c.ok("settings_set", json!({"cache_mb": cache}));
+        c.until_overview(|o| o["settings"]["cache_mb"] == cache && o["keep_news"] == News::Extras.text());
+        h.settle();
+        assert_eq!(told(&h), [News::Extras.text()]);
+    }
+}
+
+/// The messages about a new question that were sent.
+fn told(h: &Harness) -> Vec<String> {
+    let sent = h.notifications().into_iter().filter(|sent| sent.event == NotifyEvent::NewQuestion);
+    sent.map(|sent| sent.message).collect()
+}
+
+/// Changes the installation's settings.json as `change` says.
+fn say_in_settings(h: &Harness, change: impl FnOnce(&mut Value)) {
+    let path = h.data().join("settings.json");
+    let mut settings: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    change(&mut settings);
+    put(&path, &serde_json::to_vec(&settings).unwrap());
+}
+
 /// A job's own settings stand: one that was held before the question was answered files as it was planned, also when
 /// the installation keeps the extras by now. One that kept everything before extras were part of it says `everything`
 /// in its own file and has a plan without them: nothing of an extra is ripped or filed for it either.
@@ -2116,4 +2652,91 @@ fn a_job_from_before_keeps_its_own_answers() {
         assert_eq!(in_library(&h), beside(FOLDER, &[&format!("{FOLDER} - 1080p 2.mkv")]), "{scope}");
         assert_eq!(notes(&h, &id), Vec::<String>::new(), "{scope}");
     }
+}
+
+// ---- A title that the user left open after a whole-disc copy (KP6-E21) ----
+
+/// The extras of `copied_whole`'s disc but for title 4, by their place on it when title 4 is an extra too.
+const BESIDE_THE_LONG_ONE: [&str; 3] =
+    ["Other/Extra 02 (12 min).mkv", "Other/Extra 03 (3 min).mkv", "Other/Extra 04 (5 min).mkv"];
+const THE_LONG_ONE: &str = "Other/Extra 01 (110 min).mkv";
+
+/// A job of the disc whose title 4, 110 minutes long, the user left open after the copy, filed: its ID, and the key of
+/// that title.
+fn with_a_long_extra(h: &Harness) -> (String, String) {
+    let id = filed_after_its_copy(h);
+    let all = [&[THE_LONG_ONE], &BESIDE_THE_LONG_ONE[..]].concat();
+    assert_eq!(in_library(h), beside(FOLDER, &all), "{}", job_log(h, &id));
+    let long = key_of(h, &id, 4);
+    (id, long)
+}
+
+/// The other extras once title 4 is none: a number counts the extras without a name.
+const WITHOUT_THE_LONG_ONE: [&str; 3] =
+    ["Other/Extra 01 (12 min).mkv", "Other/Extra 02 (3 min).mkv", "Other/Extra 03 (5 min).mkv"];
+
+/// Files the job again with one answer, given as `lazymkvctl review JOB --answer` takes it, for the `round`-th time.
+fn answered(h: &Harness, id: &str, answer: &str, round: usize) {
+    let (code, out, err) = ctl_as(h, &["review", id, "--answer", answer, "--yes"], b"", false);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(refiling_end(h, id, round), "Filed", "{:?}", h.record(id).message);
+    h.settle();
+}
+
+/// The film's sheet of the filed job lists the title as the extra it is. The user can leave it so, by Enter or by an
+/// answer about something else, and can drop it.
+#[test]
+fn a_long_extra_of_a_copied_disc_can_be_dropped_later() {
+    let h = copied_whole(held_after_its_copy(), "1:50:00", &[0, 1, 2, 3, 4]);
+    let (id, long) = with_a_long_extra(&h);
+    let before = h.record(&id);
+    let (code, out, err) = ctl_as(&h, &["review", id.as_str()], &b"\n".repeat(9), true);
+    assert_eq!(code, 0, "{out}{err}");
+    for said in [
+        format!("   title {long}   1:50:00   12 chapters   0.0 GB   an extra\n"),
+        "\n3 more extras go beside the movie. They need no answer.\n".to_string(),
+        format!("\ntitle {long} is:  f the film   c a named cut   x an extra   n not wanted     [Enter = x]\n"),
+        "\nYour answers change nothing, so the job stays as it is filed.\n".to_string(),
+    ] {
+        assert!(out.contains(&said), "{said}: {out}");
+    }
+    h.settle();
+    assert_eq!(h.record(&id), before);
+
+    // An answer about the film alone asks for nothing about the others, and changes none of them.
+    answered(&h, &id, &format!("{FILM} title=cut Extended Cut"), 1);
+    let film = format!("{FOLDER} - 1080p Extended Cut.mkv");
+    let filed = |extras: &[&str]| -> BTreeSet<String> {
+        extras.iter().chain([&film.as_str()]).map(|file| format!("{FOLDER}/{file}")).collect()
+    };
+    assert_eq!(in_library(&h), filed(&[&[THE_LONG_ONE], &BESIDE_THE_LONG_ONE[..]].concat()));
+
+    answered(&h, &id, &format!("{long} title=not_wanted"), 2);
+    assert_eq!(in_library(&h), filed(&WITHOUT_THE_LONG_ONE));
+    let record = h.record(&id);
+    assert_eq!((&title(&record, &long).filed, &title(&record, &long).in_library), (&None, &None));
+    let planned = record.plan.unwrap().titles.into_iter().find(|planned| planned.key == long).unwrap();
+    assert_eq!(planned.role, PlannedRole::NotWanted);
+    assert_eq!(record.notes, []);
+}
+
+/// Named a version of the film, the title is read and decided as one and filed beside the film.
+#[test]
+fn a_long_extra_of_a_copied_disc_can_be_named_a_version_later() {
+    let h = copied_whole(held_after_its_copy(), "1:50:00", &[0, 1, 2, 3, 4]);
+    let (id, long) = with_a_long_extra(&h);
+    assert!(title(&h.record(&id), &long).decision.is_none());
+    change_answer(&h, "mkvmerge.json", &["-J", "-00801.mkv.partial"], |ident| {
+        ident["stdout"] = json!("partial-ident-04-film.json");
+    });
+    answered(&h, &id, &format!("{long} title=cut Extended Cut"), 1);
+    let versions = ["Theatrical Cut", "Extended Cut"].map(|cut| format!("{FOLDER} - 1080p {cut}.mkv"));
+    let files = versions.iter().map(String::as_str).chain(WITHOUT_THE_LONG_ONE);
+    assert_eq!(in_library(&h), files.map(|file| format!("{FOLDER}/{file}")).collect(), "{}", job_log(&h, &id));
+    let record = h.record(&id);
+    assert!(title(&record, &long).decision.is_some());
+    assert!(h.job_dir(&id).join(&long).join("decide.json").is_file());
+    let filed = title(&record, &long).in_library.clone().unwrap();
+    assert_eq!(PathBuf::from(filed.path), h.library().join(FOLDER).join(&versions[1]));
+    assert_eq!(record.notes, []);
 }
