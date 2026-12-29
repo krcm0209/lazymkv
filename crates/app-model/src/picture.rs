@@ -350,6 +350,7 @@ impl Picture {
             | NotifyEvent::Failed { .. }
             | NotifyEvent::FoldersClosed { .. }
             | NotifyEvent::EngineRestarted
+            | NotifyEvent::NewQuestion
             | NotifyEvent::Test => return,
         };
         let Some(drive) = notice.drive else { return };
@@ -476,6 +477,7 @@ mod tests {
             secrets: BTreeMap::new(),
             selftest: SelfTest::default(),
             keep_open: Vec::new(),
+            keep_news: None,
             discs_waiting: Vec::new(),
             engine: EngineInfo { version: "0.2.0".into(), started_unix: STARTED },
             drives: vec![DriveSummary { drive: E.into(), name: None, state: drive, label }],
@@ -822,6 +824,7 @@ mod tests {
             NotifyEvent::Waiting { reason: WaitReason::Answers },
             NotifyEvent::FoldersClosed { folders: Vec::new() },
             NotifyEvent::EngineRestarted,
+            NotifyEvent::NewQuestion,
             NotifyEvent::Test,
         ] {
             picture.take(notice(event, None, 60), 60);

@@ -77,7 +77,8 @@ neither clippy nor rustfmt.
 | `d808139b` | The app's job passed, with the page connected to the engine: 91 tests plain and 98 with `demo` |
 | `a51b04c4` | Every check passed, with the changes after the last review and with the engine's watcher from `main`. 8315 tests on Linux; 1153 (engine) and 7406 (the rest) on Windows; the app's tests: 92 plain and 99 with `demo` |
 
-That is the last commit of code. Only documents changed after it.
+After that `main` came in once more, with extras (krcm0209/lazymkv#151). For it the app got one message and one field
+that it passes over for now. Nothing else in the code changed.
 
 The pictures show every made-up state, some also at 320 pixels, at 200% text and in a contrast theme. They were looked
 through at `b2e5b3ec`, from which SP-E53 to E55 came. At `d808139b` all states were looked at again, by the
@@ -260,6 +261,8 @@ SP-R26 differs too and comes with 3b.
 - the engine says whose disc is in a drive (SP-E20), which ends the app's guessing;
 - `engine_restarted`, which the engine sends to the app after a crash ([notes](stopping-and-coming-back.md)). The page
   passes it over, since it is about no disc; Windows' message has to say it;
+- `new_question` and `keep_news`: what an update changed about what is kept ([notes](what-to-keep.md)). The page has no
+  place for it yet;
 - the icon's states and tooltip, Windows' messages, and a click that leads to its job. The page can do the last part
   already (`MainPage::lead_to`), and nothing calls it yet;
 - the app in the release zip, with the fonts' licences and the app's notices; `release.yml` then leaves out nothing of

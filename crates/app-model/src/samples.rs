@@ -205,6 +205,7 @@ pub(crate) fn all_well() -> Overview {
         secrets: BTreeMap::new(),
         selftest: SelfTest { checks: CHECK_ROWS.iter().map(row).collect(), finished_unix: Some(at(18, 0)) },
         keep_open: Vec::new(),
+        keep_news: None,
         discs_waiting: Vec::new(),
         engine: EngineInfo { version: "0.1.0".into(), started_unix: at(9, 0) },
         drives: vec![drive(E, DriveState::Empty, None)],

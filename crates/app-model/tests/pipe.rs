@@ -363,6 +363,7 @@ fn a_session_speaks_through_the_pipe() {
         secrets: Default::default(),
         selftest: SelfTest::default(),
         keep_open: Vec::new(),
+        keep_news: None,
         discs_waiting: Vec::new(),
         engine: EngineInfo { version: VERSION.into(), started_unix: 900 },
         drives: Vec::new(),

@@ -138,6 +138,7 @@ mod tests {
             secrets: BTreeMap::new(),
             selftest: SelfTest::default(),
             keep_open: Vec::new(),
+            keep_news: None,
             discs_waiting: Vec::new(),
             engine: EngineInfo { version: version.into(), started_unix: 7 },
             drives: Vec::new(),
