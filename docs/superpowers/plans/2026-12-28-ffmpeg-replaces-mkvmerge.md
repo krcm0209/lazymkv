@@ -69,7 +69,7 @@ Rulings made while building are FM-E1 onwards, in the notes (`docs/phase2/ffmpeg
 - **FM-R6. One builder's common part for both copies,** the final file and the subtitle file of step 10, since the trial copied subtitles with the same options.
 - **FM-R7. `-y` always.** Without it FFmpeg finds the old file, says so and ends with exit code **0**, and the old file would be taken for the new one.
 - **FM-R8. Every mark is written for every track,** `0` when it has none, so nothing MakeMKV wrote is left over. Name and language likewise, empty or `und`.
-- **FM-R9. The end of a read is proved, not believed.** After a read error in the middle of a file both programs end with 0 (tried with a file whose reading fails half-way). So both copies get `-xerror`, and after every copy and listing the recorded errors are searched for `Read error`, `Error during demuxing` and `File ended prematurely`. One of them makes the run a failed read. Other lines are no failure: good files give several. *Cost if wrong:* a rip that `mkvmerge` would have taken cut short is refused; that is meant.
+- **FM-R9. The end of a read is proved, not believed.** After a read error in the middle of a file both programs end with 0 (tried with a file whose reading fails half-way). So both copies get `-xerror`, and after every copy and listing the recorded errors are searched for `Read error`, `Error during demuxing` and `File ended prematurely`. One of them makes the run a failed read, and so does a record of errors that cannot be read. Only lines that FFmpeg marks as errors are searched (`[error]`, `[fatal]`, `[panic]`; `ffprobe -v error` marks none, so there every line counts), since at `level+verbose` it also prints the tracks' names. Other error lines are no failure: good files give several. *Cost if wrong:* a rip that `mkvmerge` would have taken cut short is refused; that is meant.
 - **FM-R10. `-fflags -autobsf` for the output.** Without it FFmpeg's writer joins subtitle pictures that are spread over several blocks, and the comparison would refuse a good film each time (seen on a made-up file).
 - **FM-R11. Progress is `total_size` over the rip's size,** at most 1. The clock (`out_time`) can run ahead of the copy. It comes on standard output (`-progress pipe:1 -stats_period 2`), which needs `pipe` in the build.
 - **FM-R12. VC-1 is copied without `setts`, by the times as stored.** FFmpeg takes the times of such a track for decoding times and has no showing times. Tried on made-up files, with and without a VC-1 decoder: times in decoding order come out exactly; in showing order FFmpeg stops within the first pictures with exit code 234. So nothing wrong is filed. If Task 7 finds showing order, the way out is a patch of a few lines to our own FFmpeg, which reads and writes such times as showing times; it gets a plan of its own.
@@ -80,7 +80,7 @@ Rulings made while building are FM-E1 onwards, in the notes (`docs/phase2/ffmpeg
 **Checking**
 
 - **FM-R16. Counts, for each kept track.** FFmpeg reports at its end how many packets and bytes it read and wrote. Written must equal read, and both must equal the numbers MakeMKV put into the rip's header (`NUMBER_OF_FRAMES`, `NUMBER_OF_BYTES`, in all 649 recorded tracks). Tried on 2026-12-29: MakeMKV's packets were right on all 32 tracks of the trial's four rips that have a recorded header, and on 45 recorded subtitle tracks; its bytes on 44 of these 45, and too high on the one text track. So MakeMKV's bytes are not compared for text. For pictures and sound its bytes are not proved yet; Task 7 does that, and a kind for which they do not hold is left out as text is. A header without the numbers is no failure: then only read and written are compared, and job.log says so. A missing report of FFmpeg's is a failure. *Cost if wrong:* a good film is not filed, and Retry does not help.
-- **FM-R17. FFmpeg's words about times.** `replacing by guess` and `Non-monotonic DTS` say that it changed a time. For the final file each makes the copy a failure. The fault of the trial gives the first one (tried on a made-up film without `setts`). This covers the whole film at no cost.
+- **FM-R17. FFmpeg's words about times.** `replacing by guess` and `Non-monotonic DTS` say that it changed a time (looked for only in lines marked `[warning]` or higher). For the final file each makes the copy a failure. The fault of the trial gives the first one (tried on a made-up film without `setts`). This covers the whole film at no cost.
 - **FM-R18. Three pieces of 60 seconds,** at the start, in the middle and at the end, read from both files with `ffprobe -read_intervals`. A jump lands a little differently in the two files, so the 10 seconds at each inner edge are not compared. Compared are the packets in their order: size, checksum, mark as a place to start from, time, and for subtitles how long each shows. A film of less than 240 seconds is one piece. Tried on a made-up film of ten minutes: equal for a good copy, different for one whose times were 3 ms off.
 - **FM-R19. Times in a piece.** A packet of the rip without a time is not compared by time (about a sixth of the TrueHD packets). A time that is missing only in the finished file is a difference. A picture's time is its showing time, or the stored decoding time when there is none (VC-1); a picture with neither is an error. Sound lengths are left out: the header field that gives them is not written for DTS, E-AC-3, TrueHD and PCM (the report).
 - **FM-R20. A difference is `FileVerifyFailed`,** like today's wrong header: nothing is filed, the rip stays, Retry copies again. Before it is called a difference, both shares are asked whether they still answer (`share_or_unknown`). The pieces' listings are not stored, since with several TrueHD tracks they would add tens of MB to a job's folder.
@@ -177,24 +177,24 @@ The rest: `id` is `index`; `subtitle` becomes `subtitles`; streams that are `att
 
 ```rust
 // record.rs. run_recorded_in is run_kept with Keep::All.
-pub(crate) enum Keep { All, ErrorsOnly }
-pub(crate) fn run_kept(ctx: &ToolCtx, spawn: &Spawn, out: &Path, keep: Keep, limit: Option<Duration>,
+pub enum Keep { All, ErrorsOnly }
+pub fn run_kept(ctx: &ToolCtx, spawn: &Spawn, out: &Path, keep: Keep, limit: Option<Duration>,
     on_line: &mut dyn FnMut(&str) -> LineAction) -> io::Result<RunResult>;
 // run.rs: code_text, run_paused and run_header move here from mkvmerge.rs unchanged, and:
-pub(crate) enum Moving { Ended(RunResult), Stalled, Cancelled }
+pub enum Moving { Ended(RunResult), Stalled, Cancelled }
 /// Below normal priority, no time limit. `moved` says of each line whether the work moved on; the run is killed once
 /// `limits.no_line` has passed since the start or the last line that did.
-pub(crate) fn run_while_moving(ctx: &ToolCtx, program: &Path, args: &[String], out: &Path, keep: Keep,
+pub fn run_while_moving(ctx: &ToolCtx, program: &Path, args: &[String], out: &Path, keep: Keep,
     moved: &mut dyn FnMut(&str) -> bool) -> io::Result<Moving>;
 /// FM-R9: what `<out>.stderr` says of a read that stopped early: "Read error", "Error during demuxing" or "File ended
-/// prematurely"; None when it says none of them.
-pub(crate) fn cut_short(out: &Path) -> Option<&'static str>;
+/// prematurely" in a line marked as an error or not marked; "the record of its errors cannot be read"; None when it is whole.
+pub fn cut_short(out: &Path) -> Option<&'static str>;
 // ffprobe.rs: ["-v","error","-show_entries","stream:stream_tags:stream_disposition:format:chapter","-of","json",<file>]
 pub fn header_args(file: &Path) -> Vec<String>;
 pub fn header(ctx: &ToolCtx, program: &Path, file: &Path, out: &Path) -> io::Result<Result<MkvmergeIdent, String>>;
 ```
 
-`ffprobe::packets`, which reads the subtitle file back for step 10, asks `cut_short` too: today a read error half-way leaves it with part of the packets and exit code 0.
+`header` asks `cut_short` after exit code 0, and so does `ffprobe::packets`, which reads the subtitle file back for step 10: today a read error half-way leaves it with part of the packets and exit code 0.
 
 With `Keep::ErrorsOnly` there is no `<out>` and no `<out>.timing.jsonl`, `RunResult.stdout` is empty and `ctx.on_output` is not called for standard output; `<out>.stderr` and `<out>.exit.json` (with the number of lines) are written.
 
