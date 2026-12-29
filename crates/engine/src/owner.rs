@@ -45,6 +45,7 @@ use lazymkv_core::remembered::{overrides_from_value, Overrides, Remembered, Titl
 use lazymkv_core::review::{Note, Noted, ReviewReason};
 use lazymkv_core::review_cuts;
 use lazymkv_core::review_doc::{self, DocInputs, ReviewDoc, ReviewLabel, ReviewWith, RipCheck};
+use lazymkv_core::review_tv;
 use lazymkv_core::robot::parse;
 use lazymkv_core::settings::{configured_root, ChangeRefused, Messages, Settings, SettingsProblem};
 use lazymkv_core::snapshot::DiscMeta;
@@ -218,7 +219,7 @@ pub struct JobContext {
     pub record: JobRecord,
     /// `<data>/jobs/<id>` (design part 7.1).
     pub job_dir: PathBuf,
-    /// The settings the job started with (ENG-19).
+    /// The job's own settings (ENG-19; `Job.settings`).
     pub settings: Settings,
     /// The volume root of the drive holding the job's disc, None while the disc is out.
     pub drive_root: Option<PathBuf>,
@@ -1117,10 +1118,10 @@ fn is_empty_value(value: Option<&Value>) -> bool {
     }
 }
 
-/// What the owner thread hands `local_doc` besides the job's local files (phase 4 design, parts 8.2, 8.6): the
-/// settings the job started with, the identity and season the document is built for, the record in hand for that
-/// identity (`Owner::record_in_hand`), and the stored season sessions and show order, read from the engine's own data
-/// folder. Def: phase 4 pull request 3, Task 7.
+/// What the owner thread hands `local_doc` besides the job's local files (phase 4 design, parts 8.2, 8.6): the job's
+/// settings (`Owner::with_missing_folder`'s for a held job without its folder), the identity and season the document is
+/// built for, the record in hand for that identity (`Owner::record_in_hand`), and the stored season sessions and show
+/// order, read from the engine's own data folder. Def: phase 4 pull request 3, Task 7.
 struct DocFacts {
     settings: Settings,
     with: ReviewWith,
@@ -1302,6 +1303,13 @@ fn approved_with(planned: Option<TmdbIdentity>, answers: &Overrides, shown: &[Re
     shown.iter().copied().filter(|reason| !another || !measured.contains(reason)).collect()
 }
 
+/// The kind the job `record` files as with `identity` answered (`review_tv::sheet_kind`): the answer's, else its
+/// plan's. None with neither, for a job that is not planned.
+fn files_as(record: &JobRecord, identity: Option<TmdbIdentity>) -> Option<Kind> {
+    let with = ReviewWith { identity, ..ReviewWith::default() };
+    record.plan.as_ref().map(|plan| review_tv::sheet_kind(plan, &with))
+}
+
 /// The film or show the job's plan names, as `approved_with` takes it. Def: phase 4b, Task 5.
 fn planned_film(record: &JobRecord) -> Option<TmdbIdentity> {
     record.plan.as_ref().and_then(|plan| plan.identity.tmdb)
@@ -1424,8 +1432,8 @@ fn remove_work_folder(store: &Store, data: &Path) {
     }
 }
 
-/// The settings a loaded job started with, from its own settings.json (ENG-19), else the engine's, and with them its
-/// answers on what to keep (KP3-R15).
+/// The settings a loaded job keeps, from its own settings.json (ENG-19), else the engine's, and with them its answers
+/// on what to keep (KP3-R15).
 fn job_settings(store: &Store, job_dir: &Path) -> Settings {
     fs::read_to_string(job_dir.join("settings.json"))
         .ok()
@@ -1579,7 +1587,7 @@ struct Parts {
 /// One job as the owner holds it.
 struct Job {
     record: JobRecord,
-    /// The settings the job started with (ENG-19).
+    /// The settings the job started with (ENG-19), and the library folder an approval took (`take_missing_folder`).
     settings: Settings,
     /// Bumped when the engine stops the job's running step, so its result is dropped (R-A7).
     generation: u64,
@@ -4001,8 +4009,8 @@ impl Owner {
 
     /// The words of a job's notification about the disc in `drive`, with what they need from the job folder's local
     /// files: the disc's own name when the plan gives no sure title, and the line on the film's length for a
-    /// `film_too_short` hold. And from the job: whether its disc is in no drive, and whether its settings set no library
-    /// folder for the plan's kind.
+    /// `film_too_short` hold. And from the job: whether its disc is in no drive, and, at the disposition gate, whether
+    /// its settings have no library folder for its kind and the engine's have one by now.
     fn job_message(&self, event: &NotifyEvent, job: &Job, drive: &str) -> String {
         let record = &job.record;
         let job_dir = self.store.job_dir(&record.id);
@@ -4011,13 +4019,10 @@ impl Owner {
         let too_short = matches!(event, NotifyEvent::NeedsReview { reasons }
             if reasons.contains(&ReviewReason::FilmTooShort));
         let short_film = too_short.then(|| short_film_line(record, &job.settings, &job_dir)).flatten();
-        let no_folder = record.plan.as_ref().map(|plan| plan.kind).filter(|kind| {
-            let root = match kind {
-                Kind::Movie => &job.settings.movies_root,
-                Kind::Tv => &job.settings.tv_root,
-            };
-            configured_root(root.as_deref()).is_none()
-        });
+        let at_the_gate = record.state == (State::NeedsReview { held: Held::DispositionGate });
+        let no_folder = files_as(record, None)
+            .filter(|kind| at_the_gate && job.settings.library_root(*kind).is_none())
+            .map(|kind| words::NoFolder { kind, set_now: self.store.settings().0.library_root(kind).is_some() });
         let about = words::About {
             record: Some(record),
             disc_name: name.as_ref().map(|name| name.raw.as_str()),
@@ -4164,9 +4169,12 @@ impl Owner {
     /// `client` only (a client that has gone gets nothing). A job with nothing to review gets `review_doc::build`'s
     /// refusal. Def: P3-T9. Use: P3-T13, P3-T14, P3-T16. Changed: phase 4 pull request 3, Task 7.
     fn review(&mut self, client: u64, id: Option<u64>, job_id: &str, all: bool, with: ReviewWith) {
-        let Some(context) = self.context(job_id) else {
+        let Some(mut context) = self.context(job_id) else {
             return self.reply(client, id, Err(no_job(job_id)));
         };
+        if let Some(settings) = self.with_missing_folder(job_id, with.identity) {
+            context.settings = settings;
+        }
         if let Err(busy) = self.review_room() {
             return self.reply(client, id, Err(busy));
         }
@@ -4227,16 +4235,55 @@ impl Owner {
         booked.filter(mine).or_else(|| held.filter(mine)).or_else(|| folder().filter(mine))
     }
 
-    /// What `local_doc` is given for the job `job_id` with `with` (phase 4 design, parts 8.2, 8.6): the job's
-    /// settings, the record in hand for the sheet's identity (`with`'s, else the plan's; `record_in_hand`), or `tmdb`
-    /// when given, and the stored sessions and show order of the engine's own data folder. None for a job the owner
-    /// does not hold. Def: phase 4 pull request 3, Task 7.
+    /// The settings of the job `job_id` with the library folder an approval of it takes (spec 4.5,
+    /// `Settings::with_missing_folder`): the engine's, for the kind the job files as with `identity` answered
+    /// (`files_as`). None when it takes none, and for a job that is not held: filing a filed job again keeps the job's
+    /// own settings. The job's sheet and the check of its answers are built with them, so both show what the approval
+    /// files.
+    fn with_missing_folder(&self, job_id: &str, identity: Option<TmdbIdentity>) -> Option<Settings> {
+        let job = self.jobs.get(job_id).filter(|job| matches!(job.record.state, State::NeedsReview { .. }))?;
+        job.settings.with_missing_folder(files_as(&job.record, identity)?, &self.store.settings().0)
+    }
+
+    /// An approval of the job `job_id` with `identity` answered, none for the plan's own, takes the library folder the
+    /// job began without (spec 4.5): its own `settings.json` first, so that a decision after a restart has it, then the
+    /// settings in hand, and a line in its job.log. A job that has its folder, or for whose kind none is set, is left
+    /// as it is. Err, with nothing changed, is the problem the folder makes for a folder of the job's own (its staging
+    /// folder inside a library folder; `Settings::validate`), or the write's.
+    fn take_missing_folder(&mut self, job_id: &str, identity: Option<TmdbIdentity>) -> Result<(), String> {
+        let taken = self.with_missing_folder(job_id, identity);
+        let (Some(settings), Some(job)) = (taken, self.jobs.get_mut(job_id)) else {
+            return Ok(());
+        };
+        let before = job.settings.validate();
+        if let Some(made) = settings.validate().into_iter().find(|problem| !before.contains(problem)) {
+            return Err(made.problem);
+        }
+        self.store.write_job_settings(job_id, &settings)?;
+        for (key, had, has) in [
+            ("movies_root", &job.settings.movies_root, &settings.movies_root),
+            ("tv_root", &job.settings.tv_root, &settings.tv_root),
+        ] {
+            if let Some(folder) = has.as_ref().filter(|_| had != has) {
+                let line = format!("{key} was not set when the job began; it files under {folder} now");
+                self.store.job_log(job_id, &line);
+            }
+        }
+        job.settings = settings;
+        Ok(())
+    }
+
+    /// What `local_doc` is given for the job `job_id` with `with` (phase 4 design, parts 8.2, 8.6): the job's settings,
+    /// with the folder an approval would take (`with_missing_folder`), the record in hand for the sheet's identity
+    /// (`with`'s, else the plan's; `record_in_hand`), or `tmdb` when given, and the stored sessions and show order of
+    /// the engine's own data folder. None for a job the owner does not hold. Def: phase 4 pull request 3, Task 7.
     fn doc_facts(&self, job_id: &str, with: ReviewWith, tmdb: Option<TmdbRecord>) -> Option<DocFacts> {
         let job = self.jobs.get(job_id)?;
         let identity = with.identity.or_else(|| job.record.plan.as_ref().and_then(|plan| plan.identity.tmdb));
         let tmdb = tmdb.or_else(|| self.record_in_hand(job_id, identity));
+        let settings = self.with_missing_folder(job_id, with.identity).unwrap_or_else(|| job.settings.clone());
         Some(DocFacts {
-            settings: job.settings.clone(),
+            settings,
             with,
             tmdb,
             sessions: self.store.sessions().sessions,
@@ -5096,10 +5143,10 @@ impl Owner {
     /// drive is an arrival, but one whose drive record says it was handled (L1, L1a). A disc that waited for something
     /// that is settled now is listed no more, so the clients hear of that and of the changed settings in one `overview`
     /// (the what-to-keep design, part 8); its walk then says whether it waits for something else. Each job keeps its
-    /// own settings. A settings.json that cannot be read is refused with `settings_set refused: 1 problems` and the
-    /// store's `settings.json` problem, and is left as it is: nothing is merged or written, the slot keeps its capacity
-    /// and no disc becomes an arrival (review round 1, V13; design part 7.4: reported, never overwritten). The owner
-    /// fixes or removes the file by hand; an absent file is the defaults.
+    /// own settings (`take_missing_folder` is the one exception). A settings.json that cannot be read is refused with
+    /// `settings_set refused: 1 problems` and the store's `settings.json` problem, and is left as it is: nothing is
+    /// merged or written, the slot keeps its capacity and no disc becomes an arrival (review round 1, V13; design part
+    /// 7.4: reported, never overwritten). The owner fixes or removes the file by hand; an absent file is the defaults.
     fn settings_set(&mut self, client: u64, id: Option<u64>, changes: Map<String, Value>) {
         let current = match self.store.settings_file() {
             Ok((current, _)) => current,
@@ -5687,7 +5734,9 @@ impl Owner {
             let about_tracks = review_store::ask_about_tracks(&reasons);
             let asked = |doc: &ReviewDoc| recorded && (about_tracks || !review_doc::asked_items(doc).is_empty());
             let Some(doc) = doc.filter(asked) else {
-                let approved_reasons = approved_with(planned_film(&record), &review_store::saved(&job_dir)?, &reasons);
+                let saved = review_store::saved(&job_dir)?;
+                self.take_missing_folder(job_id, saved.identity)?;
+                let approved_reasons = approved_with(planned_film(&record), &saved, &reasons);
                 self.wait_for_slot(job_id, Event::ReviewApproved { overrides: Overrides::default(), approved_reasons });
                 return Ok(None);
             };
@@ -5763,8 +5812,9 @@ impl Owner {
     /// still refuse runs first: a job the owner no longer holds (`no_job`), a job no longer held at the disposition
     /// gate (`not_held`, a job discarded while TMDb was asked among them), a labels file that does not read, and the
     /// answers checked again and named for every title with the record they need (`named_answers`), so an approval
-    /// that answers one title of a show's sheet files every wanted title. Then a record to save (`fetched`: one TMDb
-    /// was asked for now, or the one the job's last sheet fetched) is saved, its files and its lines in
+    /// that answers one title of a show's sheet files every wanted title. Then the job takes the library folder it
+    /// began without, at either hold (`take_missing_folder`, which can refuse too). Then a record to save (`fetched`:
+    /// one TMDb was asked for now, or the one the job's last sheet fetched) is saved, its files and its lines in
     /// `lookup-status.txt` written and the job's lookup book made again from the job folder (`take_record`, T34-E22),
     /// and the job's sheet record is dropped; then the review is recorded in `review.json` with what was asked and what
     /// the user named, also when there is no answer beside them (`review_store::record`), the labels appended to
@@ -5796,6 +5846,8 @@ impl Owner {
         }
         let PendingApproval { answers, entries, asked, named, reasons, time_unix, after_copy } = pending;
         let answers = self.named_answers(job_id, answers, fetched.as_ref().map(|fetched| fetched.record.clone()))?;
+        let saved = review_store::saved(&job_dir)?;
+        self.take_missing_folder(job_id, answers.identity.or(saved.identity))?;
         if let Some(fetched) = &fetched {
             take_record(&job_dir, fetched, &lookups, &self.parts.host.local_date())?;
         }
