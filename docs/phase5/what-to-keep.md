@@ -798,6 +798,9 @@ question on which of two sound tracks plays first.
   too, and a job is in the library when `filed` is said, after its extras. No sentence changes. The speed of an extra's
   piece is not kept in `pace.json`, since a small file is mostly the program's start and a disc's extras could fill all
   ten samples (KP6-E24, E25).
+- **A stop that waits** (`lazymkvctl stop --wait`, `stopping-and-coming-back.md`) holds the next extra's rip back. When
+  the disc is taken out meanwhile, the extras still to be ripped are left out at once, and the next engine files the
+  movie. Two tests in `engine_wait.rs` show it, one during an extra's rip and one before a rip that is held back.
 
 ### The trial on the owner's Jellyfin
 
