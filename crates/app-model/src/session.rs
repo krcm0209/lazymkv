@@ -59,7 +59,8 @@ pub enum Command {
     /// Do what the connection needs. Never `SayHello`, `AskRestart` or `EndApp`: those come as [`Do::Send`] and
     /// [`Command::End`].
     Link(LinkCommand),
-    /// Do what a press needs, or send a request of the connection. Never `CopiesAgain`, which only the page needs.
+    /// Do what a press needs, or send a request of the connection. Never `CopiesAgain` or `TriesAgain`, which only the
+    /// page needs.
     Do(Do),
     /// Take the app's names back, which `RunApp` let go (SP-E61).
     TakeNamesBack,
@@ -285,6 +286,10 @@ impl Session {
                     self.picture.copy_again_asked(job);
                     continue;
                 }
+                Do::TriesAgain(job) => {
+                    self.picture.tries_again(job);
+                    continue;
+                }
                 // The box that stands asks the same, and its answer counts for this question.
                 Do::Ask { id, about, .. } if self.boxes.insert(about.clone(), *id).is_some() => continue,
                 _ => {}
@@ -378,8 +383,9 @@ mod tests {
     use super::*;
     use crate::link::LinkPress;
     use crate::samples::{
-        all_well, at, drive, failed, filed, job, lighthouse, SampleClock, E, HARBOUR, LABEL, LIGHTHOUSE,
+        all_well, at, drive, failed, filed, job, lighthouse, SampleClock, E, HARBOUR, KETTLES, LABEL, LIGHTHOUSE,
     };
+    use crate::status::{Body, Entry};
     use crate::words;
 
     /// A session and the time.
@@ -458,6 +464,15 @@ mod tests {
             let page = self.page();
             let mut buttons = page.cards.iter().filter_map(|card| card.body.button());
             buttons.find(|button| button.press == *press).map(|button| (button.label, button.waits))
+        }
+
+        /// What waits for the user under this key.
+        fn entry(&self, key: &str) -> Option<Entry> {
+            let entries = self.page().cards.into_iter().flat_map(|card| match card.body {
+                Body::Entries { entries, .. } => entries,
+                _ => Vec::new(),
+            });
+            entries.into_iter().find(|entry| entry.key == key)
         }
 
         /// Presses a button that is on the page and sends one request, and gives its number.
@@ -856,6 +871,95 @@ mod tests {
         assert!(!app.shows(words::WAITING_FOR_COPY));
         assert_eq!(app.came(answer(asked, Ok(Value::Null))), []);
         assert!(app.shows(words::WAITING_FOR_COPY));
+    }
+
+    /// SP-E68. The engine says yes at once, and tells nothing of a job that only joins the line at the files.
+    #[test]
+    fn a_failed_disc_whose_turn_comes_later_says_so() {
+        let again = || Press::TryAgain("lighthouse".into());
+        let delete = || Press::DeleteCopy("lighthouse".into());
+        let broken = |updated| {
+            let state = failed(FailureClass::Unknown, State::Remuxing);
+            JobSummary { sentence: Some("It failed.".into()), ..lighthouse(updated, state) }
+        };
+        let queued = format!("It failed. {}", words::WAITING_FOR_TURN);
+        let said = |app: &App| {
+            let entry = app.entry("lighthouse").expect("its entry");
+            (entry.said, entry.buttons.iter().map(|button| button.press.clone()).collect::<Vec<_>>())
+        };
+        let free = || ("It failed.".to_string(), vec![again(), delete()]);
+        let waits_its_turn = || (queued.clone(), vec![delete()]);
+        let pressed = || {
+            let other = job("kettles", Some(KETTLES), at(18, 40), State::Remuxing);
+            let mut app = App::connected(all_well(), vec![other, broken(at(18, 50))]);
+            assert_eq!(said(&app), free());
+            let asked = app.sends(again());
+            assert_eq!(said(&app).1, [again(), delete()]);
+            (app, asked)
+        };
+        let in_line = || {
+            let (mut app, asked) = pressed();
+            assert_eq!(app.came(answer(asked, Ok(Value::Null))), []);
+            assert_eq!(said(&app), waits_its_turn());
+            app
+        };
+        let mut app = in_line();
+        assert_eq!(app.on(Event::Pressed(again())), []);
+        // The engine tells a new time of it, and it still waits.
+        app.job(JobSummary { expected_in_library_unix: Some(at(21, 0)), ..broken(at(18, 50)) });
+        assert_eq!(said(&app), waits_its_turn());
+        // Its turn comes, and it fails once more.
+        app.job(lighthouse(app.now, State::Remuxing));
+        assert_eq!(app.entry("lighthouse"), None);
+        app.job(broken(app.now));
+        assert_eq!(said(&app), free());
+
+        // Nothing was before it: then it is at work before the engine has said yes.
+        let (mut app, asked) = pressed();
+        app.job(lighthouse(app.now, State::Remuxing));
+        app.came(answer(asked, Ok(Value::Null)));
+        app.job(broken(app.now));
+        assert_eq!(said(&app), free());
+
+        // The engine refuses, or is gone and comes back: a new engine has no such line.
+        let (mut app, asked) = pressed();
+        app.came(answer(asked, Err("no")));
+        assert_eq!(said(&app), free());
+        let mut app = in_line();
+        app.lost();
+        app.connects(all_well(), vec![broken(at(18, 50))]);
+        assert_eq!(said(&app), free());
+    }
+
+    /// SP-E68: the same at the drive. Without its disc the engine lets it go when its turn comes.
+    #[test]
+    fn a_failed_disc_that_waits_for_the_drive_needs_to_stay_in() {
+        let broken = JobSummary {
+            sentence: Some("It failed.".into()),
+            ..lighthouse(at(18, 50), failed(FailureClass::MediaReadError, State::Ripping))
+        };
+        let mut overview = with_the_disc_in();
+        overview.drives.push(drive("F:", DriveState::Disc, None));
+        let copied = JobSummary { drive: "F:".into(), ..job("kettles", Some(KETTLES), at(18, 40), State::Ripping) };
+        let mut app = App::connected(overview.clone(), vec![copied, broken]);
+        let asked = app.sends(Press::TryAgain("lighthouse".into()));
+        app.came(answer(asked, Ok(Value::Null)));
+        let said = |app: &App| app.entry("lighthouse").expect("its entry").said;
+        assert_eq!(said(&app), "It failed. lazymkv tries this one again when the work before it is done.");
+        overview.drives[0] = drive(E, DriveState::Empty, None);
+        app.came(Incoming::Overview(Box::new(overview)));
+        assert_eq!(said(&app), "It failed. Put the disc in again.");
+    }
+
+    /// Of a disc that waits for something else the engine's own sentence says what it waits for (SP-E68).
+    #[test]
+    fn a_waiting_disc_that_is_tried_again_stays_as_it_is() {
+        let waits = State::AwaitingShare { return_to: Box::new(State::Remuxing) };
+        let mut app = App::connected(all_well(), vec![lighthouse(at(18, 50), waits)]);
+        let before = app.page();
+        let asked = app.sends(Press::TryAgain("lighthouse".into()));
+        app.came(answer(asked, Ok(Value::Null)));
+        assert_eq!(app.page(), before);
     }
 
     /// SP-E61.

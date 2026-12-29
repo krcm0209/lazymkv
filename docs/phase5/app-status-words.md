@@ -181,6 +181,7 @@ This card stands first while no disc is in work.
 | Other discs go on while this one waits. | below a disc with a question |
 | Put the disc in again. lazymkv goes on with it. | the disc was taken out before its copy was done |
 | Put the disc in again. | after the reason why a copy failed or was stopped, when the disc is out |
+| lazymkv tries this one again when the work before it is done. | after the reason why a copy failed, in place of the button: you chose "Try again", and the work on another disc comes first |
 | Put the disc in again. lazymkv then copies it once more. | you chose "Copy it again" |
 | A setting | the title, when a setting is wrong; the reason stands below it |
 | Folder for movies | the title, when the check found a problem with this folder |

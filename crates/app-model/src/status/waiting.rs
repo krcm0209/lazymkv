@@ -85,9 +85,16 @@ fn of_job<'a>(view: &View<'a>, job: &'a KnownJob) -> Option<Entry> {
             if capable && disc_missing && !has_a_younger_job(view, job) {
                 said = followed_by(&said, words::DISC_FIRST);
             }
+            // Without its disc the engine lets it go when its turn comes, so that sentence comes first (SP-E68).
+            let waits_its_turn = job.waits_its_turn && !disc_missing;
+            if waits_its_turn {
+                said = followed_by(&said, words::WAITING_FOR_TURN);
+            }
             let again = button(words::BUTTON_TRY_AGAIN, Press::TryAgain(id.clone()), true);
+            // The engine deletes a job that stands in its line too, and takes it out of there.
             let delete = button(words::BUTTON_DELETE_COPY, Press::DeleteCopy(id.clone()), false);
-            let buttons = (capable && !disc_missing).then_some(again).into_iter().chain([delete]).collect();
+            let can_try = capable && !disc_missing && !waits_its_turn;
+            let buttons = can_try.then_some(again).into_iter().chain([delete]).collect();
             return Some(entry(id.clone(), view.title(job), said, buttons));
         }
         // The engine refuses every press on a disc that is not there.

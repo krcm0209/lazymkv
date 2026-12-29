@@ -51,6 +51,9 @@ pub struct KnownJob {
     /// Since its disc went, the app saw its drive begin to read one: the user has taken this one out, and the sign no
     /// longer tells of it (SP-E28, SP-E33). It stays so when that disc leaves too, until the job has its disc again.
     pub next_disc_came: bool,
+    /// The engine took "Try again" for this failed job and left it as it was: the work on another disc comes first.
+    /// Until the job takes another state (SP-E68).
+    pub waits_its_turn: bool,
     /// What [`Picture::disc_in`] said after the last message.
     disc_was_in: bool,
     /// When the app heard the last progress of its disc phase, in Unix seconds.
@@ -200,6 +203,14 @@ impl Picture {
         }
     }
 
+    /// The engine agreed to try `job` again. It says so at once, and tells nothing of a job that only joins a line. One
+    /// that it started has told of its new state before this answer (SP-E68).
+    pub fn tries_again(&mut self, job: &str) {
+        for known in self.jobs.iter_mut().filter(|known| known.summary.id == job) {
+            known.waits_its_turn = matches!(known.summary.state, State::Failed { .. });
+        }
+    }
+
     /// The title that was being copied when the connection was lost, if its disc was in the drive; None again from the
     /// next snapshot on. Without a sure title it is the disc's own name.
     pub fn was_copying(&self) -> Option<&str> {
@@ -260,6 +271,7 @@ impl Picture {
                     saw_copy_end: copy_ended && summary.state.is_file_phase(),
                     disc_left: before.and_then(|job| job.disc_left),
                     next_disc_came: before.is_some_and(|job| job.next_disc_came),
+                    waits_its_turn: false,
                     disc_was_in: before.is_some_and(|job| job.disc_was_in),
                     last_progress: before.and_then(|job| job.last_progress),
                     summary,

@@ -45,6 +45,9 @@ pub enum Do {
     Tell(String),
     /// The engine copies the disc of this job once more, which `Picture::copy_again_asked` has to know (SP-E3).
     CopiesAgain(String),
+    /// The engine goes on with this job, at once or when the work before it is done, which `Picture::tries_again` has
+    /// to know (SP-E68).
+    TriesAgain(String),
 }
 
 /// The presses of the page that are not done yet.
@@ -131,6 +134,7 @@ impl Asks {
             // The question takes over the number of its request, which is done.
             (Ok(found), Some(disc), press) => self.ask(id, before_deleting(&disc, &found), press),
             (Ok(_), None, Press::CopyAgain(job)) => vec![Do::CopiesAgain(job)],
+            (Ok(_), None, Press::TryAgain(job)) => vec![Do::TriesAgain(job)],
             (Ok(_), None, _) => Vec::new(),
         }
     }
@@ -280,7 +284,7 @@ mod tests {
         let mut page = Page::default();
         assert_eq!(page.press(try_again()), about_the_job(1, "retry"));
         assert_eq!(page.pending(), [try_again()]);
-        assert_eq!(page.ok(1), []);
+        assert_eq!(page.ok(1), [Do::TriesAgain(JOB.into())]);
         assert_eq!(page.pending(), []);
     }
 
@@ -295,7 +299,7 @@ mod tests {
         // An answer to a request of somebody else in the app, or to none, frees nothing.
         assert_eq!(page.ok(9), []);
         assert_eq!(page.press(try_again()), []);
-        assert_eq!(page.ok(1), []);
+        assert_eq!(page.ok(1), [Do::TriesAgain(JOB.into())]);
         assert_eq!(page.pending(), [Press::TryAgain("another".into()), Press::CheckAgain(None)]);
         assert_eq!(page.press(try_again()), about_the_job(4, "retry"));
     }

@@ -269,6 +269,9 @@ pub const WAITING_BELOW: &str = "Other discs go on while this one waits.";
 pub const WAITING_FOR_DISC: &str = "Put the disc in again. lazymkv goes on with it.";
 /// After the engine's sentence on a failed copy, when its disc is not in the drive.
 pub const DISC_FIRST: &str = "Put the disc in again.";
+/// After the engine's sentence on a failed copy, in the place of [`BUTTON_TRY_AGAIN`], once that was pressed and the
+/// work on another disc comes first (SP-E68).
+pub const WAITING_FOR_TURN: &str = "lazymkv tries this one again when the work before it is done.";
 /// Beside a disc that was copied before, once the user chose [`BUTTON_COPY_AGAIN`].
 pub const WAITING_FOR_COPY: &str = "Put the disc in again. lazymkv then copies it once more.";
 /// The title of a setting that is wrong; the engine's reason stands beside it.
