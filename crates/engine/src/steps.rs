@@ -3552,7 +3552,7 @@ impl Step<'_> {
         };
         let needs_it = |planned: &&PlannedTitle| {
             let key = &planned.key;
-            let passes = if was_fetched { made_now(key) } else { job_passes(&ctx, job_dir, key).ok().flatten() };
+            let passes = if was_fetched { made_now(key) } else { job_passes(job_dir, key) };
             passes.is_none_or(|passes| passes.menu_map.due)
         };
         let mut decided = staged_titles(plan).filter(|planned| gets_decided(&decides, planned));

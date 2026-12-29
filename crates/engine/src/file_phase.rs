@@ -16,7 +16,7 @@ use lazymkv_clients::{
 };
 use lazymkv_core::decision::wanted_of;
 use lazymkv_core::job::State;
-use lazymkv_core::keep::PassesFile;
+use lazymkv_core::keep::{PassesFile, PASSES_FILE};
 use lazymkv_core::lang::Wanted;
 use lazymkv_core::lookup::{search_queries, LookupInputs};
 use lazymkv_core::lookup::tmdb::TmdbRecord;
@@ -39,7 +39,7 @@ use lazymkv_dev::cmd::decide::{
     rec_folder, record_for_naming, replay_answers, replay_remembered, DecideInputs, FileFacts, MenuInput, PlanEntry,
     RipLogText,
 };
-use lazymkv_dev::cmd::passes::{read_passes, read_sections};
+use lazymkv_dev::cmd::passes::{passes_of, read_passes, read_sections};
 use lazymkv_dev::cmd::plan::{plan_doc, read_sessions, replay_overrides, PlanOptions, PlanSource};
 use lazymkv_dev::evidence::{resolve_recording, Ctx};
 use lazymkv_platform::{write_atomic, ShareConnector};
@@ -472,10 +472,10 @@ pub(crate) fn read_back_inputs(
     Ok(inputs)
 }
 
-/// The passes.json of the title `key` in a job folder (`read_passes`): None where there is none.
-pub(crate) fn job_passes(ctx: &Ctx, job_dir: &Path, key: &str) -> Result<Option<PassesFile>, String> {
-    let (rec, label) = rec_folder(ctx, &job_dir.join(key).display().to_string()).map_err(|refused| refused.line)?;
-    read_passes(&rec.tree, &rec.dir.join(&label))
+/// The passes.json of the title `key` in a job folder, read by its own path: None where there is none, and where it
+/// does not read (`passes_of`).
+pub(crate) fn job_passes(job_dir: &Path, key: &str) -> Option<PassesFile> {
+    passes_of(&fs::read(job_dir.join(key).join(PASSES_FILE)).ok()?).ok()
 }
 
 /// The languages of the work that the title `key` of `plan` is filed under, as `decide_doc` reads them (`wanted_of`):

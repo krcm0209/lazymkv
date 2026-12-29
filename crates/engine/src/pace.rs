@@ -41,6 +41,9 @@ pub(crate) mod tests;
 /// opens the disc, and then again from nothing.
 const SETTLE_MS: u64 = 120_000;
 
+/// What the listing says of the titles of one plan, by title key: the tables that stand in for a passes.json.
+type Listed = BTreeMap<String, PassesFile>;
+
 /// What is to come of one title's file.
 #[derive(Debug, PartialEq, Eq)]
 struct TitlePasses {
@@ -53,8 +56,8 @@ struct TitlePasses {
 /// The passes that the measuring step will run over the file of `planned`, a title of `plan`, and whether the title
 /// needs the menu map. This is the one place that knows it. The step fixes the passes in the title's passes.json before
 /// its first run; until then, and when that file does not read, the disc's listing alone says them. What the listing
-/// cannot say yet makes a pass due that is then skipped, and such a pass leaves at the end of its title. Err says why
-/// nothing is known.
+/// cannot say yet makes a pass due that is then skipped, and such a pass leaves at the end of its title. `listed` keeps
+/// what the listing says of the titles of `plan`. Err says why nothing is known.
 fn passes_to_come(
     job_dir: &Path,
     scan: &Scan,
@@ -62,10 +65,11 @@ fn passes_to_come(
     plan: &Plan,
     planned: &PlannedTitle,
     settings: &Settings,
+    listed: &mut Listed,
 ) -> Result<TitlePasses, String> {
     let title = typed.title(planned.title)?;
     let decided = gets_decided(plan, planned);
-    let table = table_of(job_dir, title, plan, planned, settings)?;
+    let table = table_of(job_dir, title, plan, planned, settings, listed)?;
     let audio = title.streams.iter().any(|stream| stream.kind == StreamKind::Audio);
     let evidence = table.as_ref().map_or(settings.keep_tuning_evidence, |table| table.evidence);
     let runs = runs(table.as_ref(), evidence, audio, step10_due(scan, typed, planned, None)?);
@@ -88,6 +92,7 @@ fn table_of(
     plan: &Plan,
     planned: &PlannedTitle,
     settings: &Settings,
+    listed: &mut Listed,
 ) -> Result<Option<PassesFile>, String> {
     let answers = settings.answers()?;
     if answers.before_choices {
@@ -97,16 +102,19 @@ fn table_of(
     if !gets_decided(plan, planned) {
         return Ok(Some(PassesFile { evidence, ..nothing_due("the title is not wanted") }));
     }
-    let ctx = Ctx::from_process();
-    if let Ok(Some(fixed)) = job_passes(&ctx, job_dir, &planned.key) {
+    if let Some(fixed) = job_passes(job_dir, &planned.key) {
         return Ok(Some(fixed));
     }
-    let work = job_work(&ctx, job_dir, plan, &planned.key);
-    let (nothing_said, no_file) = (AudioFacts::default(), FileTracks::new());
-    let facts = TitleFacts::read(title, &work, &nothing_said, &BTreeSet::new(), &no_file, &answers);
-    let listed = PassesFile::of(&answers, &facts, &|stream| i64::from(stream));
-    let listed = if settings.menu_agent_command.is_off() { listed.without_menu() } else { listed };
-    Ok(Some(PassesFile { evidence, ..listed }))
+    let made = || {
+        // This reads the whole job folder.
+        let work = job_work(&Ctx::from_process(), job_dir, plan, &planned.key);
+        let (nothing_said, no_file) = (AudioFacts::default(), FileTracks::new());
+        let facts = TitleFacts::read(title, &work, &nothing_said, &BTreeSet::new(), &no_file, &answers);
+        let table = PassesFile::of(&answers, &facts, &|stream| i64::from(stream));
+        let table = if settings.menu_agent_command.is_off() { table.without_menu() } else { table };
+        PassesFile { evidence, ..table }
+    };
+    Ok(Some(listed.entry(planned.key.clone()).or_insert_with(made).clone()))
 }
 
 /// Whether `title` has a subtitle track that the reader reads (`step10::ocr_streams`), as far as the listing says it.
@@ -245,6 +253,9 @@ struct DiscFacts {
     bytes: Option<u64>,
     /// `menu_to_come` keeps its answer here.
     is_ready: OnceCell<bool>,
+    /// Each title's table is made when it is first needed, and kept as long as the plan: the owner thread asks for the
+    /// passes after each piece of news, and to make one takes a walk through the whole job folder.
+    listed: Listed,
     /// None until they are asked for, and again after each piece of news.
     passes: Option<Result<JobPasses, String>>,
 }
@@ -402,7 +413,7 @@ impl DiscFacts {
         let scan = parse(&String::from_utf8_lossy(&fs::read(job_dir.join("scan.txt")).ok()?));
         let typed = disc(&scan).ok()?;
         let (format, bytes) = (disc_format(&typed), disc_bytes(job_dir));
-        Some(DiscFacts { scan, typed, format, bytes, is_ready: OnceCell::new(), passes: None })
+        Some(DiscFacts { scan, typed, format, bytes, is_ready: OnceCell::new(), listed: Listed::new(), passes: None })
     }
 
     /// The job's work in `state`, in which a title that was given up is read no more. None when its passes are not
@@ -436,7 +447,7 @@ impl DiscFacts {
     }
 
     fn read_passes(
-        &self,
+        &mut self,
         agent: &AgentSeam,
         host: &dyn Host,
         job_dir: &Path,
@@ -446,7 +457,8 @@ impl DiscFacts {
     ) -> Result<JobPasses, String> {
         let (mut titles, mut needs_map) = (BTreeMap::new(), false);
         for planned in staged_titles(plan) {
-            let passes = passes_to_come(job_dir, &self.scan, &self.typed, plan, planned, settings)?;
+            let (scan, typed, listed) = (&self.scan, &self.typed, &mut self.listed);
+            let passes = passes_to_come(job_dir, scan, typed, plan, planned, settings, listed)?;
             titles.insert(planned.key.clone(), passes.kinds);
             needs_map |= passes.menu;
         }

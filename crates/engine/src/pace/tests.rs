@@ -2,7 +2,10 @@ use std::fs;
 use std::path::PathBuf;
 
 use lazymkv_core::job::FailureClass;
-use lazymkv_core::keep::{todays_answers, Keep, KeepOrLeave, SoundLanguages, SubtitleLanguages, PASSES_FILE};
+use lazymkv_core::keep::{
+    todays_answers, Keep, KeepOrLeave, Language, SoundLanguages, SubtitleLanguages, PASSES_FILE,
+};
+use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::lookup::LookupInputs;
 use lazymkv_core::pace::{When, PACE_KEPT};
 use lazymkv_core::plan::movie::LibraryFacts;
@@ -158,7 +161,8 @@ impl Case {
         let scan = parse(&fs::read_to_string(self.scratch.0.join("scan.txt")).unwrap());
         let plan = self.record.plan.as_ref().unwrap();
         let typed = disc(&scan).unwrap();
-        passes_to_come(&self.scratch.0, &scan, &typed, plan, &plan.titles[0], &self.settings).unwrap().kinds
+        let (planned, mut listed) = (&plan.titles[0], Listed::new());
+        passes_to_come(&self.scratch.0, &scan, &typed, plan, planned, &self.settings, &mut listed).unwrap().kinds
     }
 
     /// The job's line at `now_ms`, in the state of its record.
@@ -247,6 +251,9 @@ fn a_pass_that_does_not_run_is_not_counted() {
     case.scratch.write(&path, "{");
     let read_from_the_listing = case.passes();
     fs::remove_file(case.scratch.0.join(&path)).unwrap();
+    assert_eq!(read_from_the_listing, case.passes());
+    // So does one of another form.
+    write(&case, &PassesFile { form: "made up".to_string(), ..nothing_due("made up") });
     assert_eq!(read_from_the_listing, case.passes());
     // Nobody decides a title that is not wanted, so nothing of it is due but the evidence.
     case.record.plan.as_mut().unwrap().titles[0].role = PlannedRole::NotWanted;
@@ -457,6 +464,82 @@ fn the_passes_are_read_again_after_a_piece_of_news() {
     assert_eq!(library(&mut case), [Remux]);
 }
 
+/// A job whose two English subtitle tracks are read only when English is the film's own language, which the record of
+/// the film in the job's folder says.
+fn subtitles_of_the_own_language(tag: &str) -> Case {
+    let own = Some(SubtitleLanguages::List(vec![Language::Own]));
+    let keep = Keep { subtitle_languages: own, further_subtitles: Some(KeepOrLeave::LeaveOut), ..keep_all() };
+    let mut case = case(tag, "movie-direct-two-subs", settings(Some(keep), false));
+    case.record.state = State::Inspecting;
+    let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900_001 };
+    case.record.plan.as_mut().unwrap().identity.tmdb = Some(film);
+    case.scratch.write(&format!("{}/rip.txt", case.key(0)), "");
+    case
+}
+
+impl Case {
+    fn write_record(&self, language: &str) {
+        let text = format!(
+            r#"{{"id":900001,"title":"Synthetic Movie","original_title":"Synthetic Movie","release_date":"2001-02-03",
+                "original_language":"{language}","kind":"movie","runtime":119,"fetched_at":"2026-10-01"}}"#
+        );
+        self.scratch.write("tmdb-record.json", text);
+    }
+
+    /// The kinds that are to come from the disc's end on, after a piece of news of something else.
+    fn after_news(&mut self) -> Vec<PaceKind> {
+        self.watch.ended(JOB, &Work { kind: Subtitles, title: Some("t09".to_string()), size: None });
+        kinds(&self.to_come().unwrap().1)
+    }
+}
+
+/// What the listing says of a title is worked out once for each plan, when it is first needed: the folder is not read
+/// again for it while news come. The step's own passes.json counts from the next news on.
+#[test]
+fn what_the_listing_says_is_worked_out_once_for_each_plan() {
+    let mut case = subtitles_of_the_own_language("pace-once");
+    let path = format!("{}/{PASSES_FILE}", case.key(0));
+    let fixed = serde_json::to_string(&nothing_due("made up")).unwrap();
+    case.write_record("en");
+    assert_eq!(case.after_news(), [Subtitles, Reading, Remux]);
+    case.write_record("fr");
+    assert_eq!(case.after_news(), [Subtitles, Reading, Remux]);
+    case.scratch.write(&path, &fixed);
+    assert_eq!(case.after_news(), [Remux]);
+    fs::remove_file(case.scratch.0.join(&path)).unwrap();
+    assert_eq!(case.after_news(), [Subtitles, Reading, Remux]);
+    case.record.plan.as_mut().unwrap().evidence.sentences.push("made up".to_string());
+    assert_eq!(case.after_news(), [Remux], "with another plan the record is read again");
+
+    // While passes.json is there nothing is worked out, so the record counts as it is when the file is gone.
+    let mut case = subtitles_of_the_own_language("pace-late");
+    case.write_record("fr");
+    case.scratch.write(&path, &fixed);
+    assert_eq!(case.after_news(), [Remux]);
+    case.write_record("en");
+    fs::remove_file(case.scratch.0.join(&path)).unwrap();
+    assert_eq!(case.after_news(), [Subtitles, Reading, Remux]);
+}
+
+/// passes.json is read by its own path and the job's folder is not listed for it: a folder that cannot be listed, as
+/// one that a step deletes at that moment, does not hide it.
+#[cfg(unix)]
+#[test]
+fn passes_json_is_read_without_a_look_at_the_rest_of_the_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut case = subtitles_of_the_own_language("pace-path");
+    let fixed = serde_json::to_string(&nothing_due("made up")).unwrap();
+    case.scratch.write(&format!("{}/{PASSES_FILE}", case.key(0)), fixed);
+    let closed = case.scratch.0.join("closed");
+    fs::create_dir(&closed).unwrap();
+    let mode = |mode: u32| fs::set_permissions(&closed, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    let found = case.after_news();
+    // Open again before the assertion, so that the test's folder can be deleted.
+    mode(0o755);
+    assert_eq!(found, [Remux]);
+}
+
 #[test]
 fn a_job_that_is_over_is_forgotten() {
     let mut case = case("pace-forget", "movie-direct", settings(None, false));
@@ -614,7 +697,8 @@ fn a_map_is_to_come_only_with_a_title_that_needs_it() {
         let scan = parse(&fs::read_to_string(case.scratch.0.join("scan.txt")).unwrap());
         let plan = case.record.plan.as_ref().unwrap();
         let typed = disc(&scan).unwrap();
-        passes_to_come(&case.scratch.0, &scan, &typed, plan, &plan.titles[0], &case.settings).unwrap().menu
+        let (planned, mut listed) = (&plan.titles[0], Listed::new());
+        passes_to_come(&case.scratch.0, &scan, &typed, plan, planned, &case.settings, &mut listed).unwrap().menu
     };
     assert!(needs_it(&case), "each job from before the choices makes its map");
     case.settings.keep = Some(keep_all());

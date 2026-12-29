@@ -13,7 +13,7 @@ use lazymkv_core::audio::pass::{manifest_text, parse_layouts, pass_streams, LEVE
 use lazymkv_core::audio::report::FolderJson;
 use lazymkv_core::audio::rule::{AnalyseFn, Measured, Plain, Verdict, Veto, RULE_VERSION};
 use lazymkv_core::recording::files::FfprobeStreams;
-use lazymkv_core::recording::{read_text, Encoding, Errors};
+use lazymkv_core::recording::{read_json, read_text, Encoding, Errors};
 use serde_json::{json, Value};
 
 use super::super::tests::{digest, Rip, FILM, QUIET, TALK};
