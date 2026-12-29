@@ -596,6 +596,7 @@ const SETTINGS: &[Row] = &[
     ("/messages/windows", Word),
     ("/messages/home_assistant", Word),
     ("/messages/webhook", Word),
+    ("/version_check", Word),
 ];
 
 /// `cmd::decide::EngineDecideDoc` of `lazymkv-dev`, but for its decision and the groups of rows above.

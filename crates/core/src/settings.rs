@@ -299,6 +299,9 @@ pub struct Settings {
     pub tool_paths: ToolPaths,
     /// All on: which channels the engine's messages go to. Def: the desktop app's engine part, task 3.
     pub messages: Messages,
+    /// On: the engine asks GitHub once a day whether a new version of lazymkv is out (the installer's design, part
+    /// 6.6). Off: it makes no such request, and says nothing of one. No rule and no job reads it.
+    pub version_check: bool,
     /// None: whether the set-up is finished, which a new disc waits for (the what-to-keep design, part 8; KP3-R16). An
     /// installation always has it (`for_installation`); no rule and no job reads it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -373,6 +376,7 @@ impl Default for Settings {
             menu_agent_env: Vec::new(),
             tool_paths: ToolPaths::default(),
             messages: Messages::default(),
+            version_check: true,
             setup_done: None,
         }
     }
@@ -1019,7 +1023,7 @@ mod tests {
                 r#""menu_agent_command":[],"menu_agent_env":[],"#,
                 r#""tool_paths":{"makemkvcon":null,"mkvmerge":null,"ffprobe":null,"ffmpeg":null,"java":null,"#,
                 r#""menu_runtime":null},"#,
-                r#""messages":{"windows":true,"home_assistant":true,"webhook":true}}"#,
+                r#""messages":{"windows":true,"home_assistant":true,"webhook":true},"version_check":true}"#,
             )
         );
         assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), Settings::default());
@@ -1035,6 +1039,13 @@ mod tests {
         assert!(read.messages.allows("ha_webhook_url") && !read.messages.allows("webhook_url"));
         assert!(!Messages { home_assistant: false, ..Messages::default() }.allows("ha_webhook_url"));
         assert!(Messages { windows: false, home_assistant: false, webhook: false }.allows("tmdb_token"));
+    }
+
+    #[test]
+    fn the_version_check_is_on_until_it_is_switched_off() {
+        let read = |value: serde_json::Value| serde_json::from_value::<Settings>(value).unwrap().version_check;
+        assert!(read(serde_json::json!({"minlength_s": 120})), "a file from before the setting");
+        assert!(!read(serde_json::json!({"version_check": false})));
     }
 
     #[test]
