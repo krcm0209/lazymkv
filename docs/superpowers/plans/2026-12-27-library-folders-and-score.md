@@ -192,7 +192,7 @@ Filing into an existing folder:
   wrote it, each job of that work that is held at the gate for `folder_found` alone, and would file by itself without it
   (`disposition`), is decided again by itself: `ReviewApproved` with the answers it has and no approved reason, through
   `wait_for_slot`, with no line in its `review.json` and one in its job.log. Any other reason holds it again. A job
-  whose own folder answer names a folder that is gone is left as it is: its answer counts before the entry.
+  that has a folder answer of its own is left as it is: that answer counts before the entry.
 - **LF-R14. How it is changed:** `lazymkvctl folders` lists the entries, `lazymkvctl folders forget ID` drops one, and
   a filed job takes `lazymkvctl review JOB --answer folder=2` or `folder=new` while its rip is kept, which files it
   again and deletes the job's own old file (section 7's existing rule, Z4-16 for a folder left empty). Its list is the

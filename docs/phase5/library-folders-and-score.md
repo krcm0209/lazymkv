@@ -41,7 +41,8 @@ The sheet of a held job, with a made-up film:
 Which folder should it go in? Type a number from the list, or "new".     [Enter = 1]
 ```
 
-With several folders, or one that lazymkv uses for another film or show, Enter leaves the question open. In one line
+The question comes after the film or show, its season and its first episode, and before the titles. With several
+folders, or one that lazymkv uses for another film or show, Enter leaves the question open. In one line
 the answer is `--answer folder=1` or `--answer folder=new`.
 
 A film's files are named after the folder they go in, as Jellyfin and Plex want for versions: `Synthetic Movie
@@ -54,7 +55,7 @@ there (`Season 1` for `Season 01`), else into a new one. No folder that is there
   disc of it is not asked, and neither is the library listed.
 - Discs that wait together for the same answer go on by themselves after the first of them is filed. One that also
   waited for something else stays held, also when you have answered that part already: `lazymkvctl approve JOB` files
-  it then.
+  it then. A disc for which you picked a folder that is gone by now stays held too, and waits for a new answer.
 - `lazymkvctl folders` lists what is remembered, and `lazymkvctl folders forget movie-900001` drops one entry. No file
   is touched.
 - `lazymkvctl review JOB --answer folder=2` on a filed job files it again in the other folder while its rip is kept, and
@@ -81,6 +82,8 @@ ruled on them:
 | After another folder is picked for a show, the client names the file and the folder, not the full path | it does not know that folder's season folders | a shorter line |
 | A job filed again in the folder it was in writes no entry | an older job would take back a newer choice | the folder is asked for once more |
 | A job corrected to another film inside the same folder writes the entry of the new film | else the right film would have none | one entry |
+| A waiting disc with a folder answer of its own is not sent on by another disc | its answer counts before what is remembered, so it would only be held again | one answer more |
+| No first-episode question (PU-15) on the sheet of a filed show that cannot be filed again | nothing can follow from the answer | one question missing |
 | `lazymkvctl folders` leaves out entries of another library root | they are not used while that root is not set | an entry is not seen until the root is set again |
 
 ## Known limits of the folder question
@@ -109,7 +112,8 @@ Other limits:
 - A very long title is cut in the folder's name that the sheet shows after `new`, as it is on the disk.
 - A folder's number in the one-line form is that of the sheet as it is now. A number read on an earlier sheet can mean
   another folder. Without `--yes` the folder's name is printed first and nothing is sent.
-- After another folder is picked, a file that was in the way at the old path is still named as unanswered.
+- After another folder is picked, the questions still ask about a file that was in the way at the old path. The answer
+  has no effect then.
 - In a job that was held at filing because its folder was gone, a replay shows the question while the recorded decision
   does not, until the job is decided again.
 - A waiting disc can stay held although its folder is known by then: after a stop of the engine at that moment, or with
