@@ -1699,7 +1699,7 @@ mod tests {
         }
 
         let asked = old.for_installation();
-        assert_eq!(asked.keep.as_ref().unwrap().open(), Key::ALL[..18]);
+        assert_eq!(asked.keep.as_ref().unwrap().open(), Key::ALL[..19]);
         let written = serde_json::to_value(&asked).unwrap();
         for key in ["prefer_most_channels", "original_language_first"] {
             assert_eq!(written.get(key), None, "{key}");
@@ -1776,9 +1776,9 @@ mod tests {
         assert_eq!(but_one.keep, Some(Keep { cuts: None, asked: None, ..todays_answers() }));
         let last = but_one.changed(changes(json!({"keep": {"cuts": "every", "asked": null}}))).unwrap();
         assert_eq!(last.keep, Some(Keep { asked: Some(SET), ..todays_answers() }));
-        assert_eq!(SET, 1);
+        assert_eq!(SET, 2);
         let opened = last.changed(changes(json!({"keep": {"cuts": null}}))).unwrap();
-        assert_eq!(opened.keep, Some(Keep { cuts: None, asked: Some(1), ..todays_answers() }));
+        assert_eq!(opened.keep, Some(Keep { cuts: None, asked: Some(2), ..todays_answers() }));
 
         // What is wrong is refused, and the other objects are merged one level deep too.
         assert_eq!(

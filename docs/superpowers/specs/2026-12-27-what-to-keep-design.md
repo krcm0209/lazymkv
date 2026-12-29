@@ -243,7 +243,7 @@ A detail line says what each costs: "Everything makes larger files and takes lon
 | Question | Answers |
 |---|---|
 | `first_language`: When a movie has more than one of your languages, which one should play first? | **The movie's own language.** / **(each language that can be kept).** Detail: It plays when you start the movie. The others are in the file too, and you can switch to them in your player. |
-| `first_track`: Sometimes one track is for more speakers, and another is stored more exactly. Which one should play first? | **The one for more speakers.** Unless it is stored very roughly. / **The one stored more exactly.** Detail: It plays when you start the movie. The other one is in the file too, or left out if you chose one track for each language. |
+| `first_track`: One language can have two tracks: one for more speakers, and one that is less compressed. Which one should play first? | **The one for more speakers.** Unless it is very heavily compressed. / **The less compressed one.** Also when it is for fewer speakers. Detail: For example, an old movie can have its original stereo sound in full quality, and a newer surround version that is compressed. The one you choose plays when you start the movie. The other one is in the file too, or left out if you chose one track for each language. |
 | `first_subtitles`: When a movie plays in another language, which subtitles should show by themselves? | **The movie's own language.** / **(each language that can be kept).** / **None.** Detail: This also goes for subtitles for the parts in another language, if you keep them. You can switch subtitles on and off in your player. |
 
 **The rest of the disc.**

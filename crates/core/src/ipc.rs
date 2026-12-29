@@ -820,6 +820,10 @@ pub struct Overview {
     /// The questions on what to keep that are open (`Keep::open`; the what-to-keep design, part 8).
     #[serde(default)]
     pub keep_open: Vec<Key>,
+    /// What an update changed about what is kept (`keep::News::text`), for as long as it holds; not written otherwise.
+    /// Def: what-to-keep plan 6, Task 8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_news: Option<String>,
     /// The discs that wait in a drive without a job, by drive (the what-to-keep design, part 8).
     #[serde(default)]
     pub discs_waiting: Vec<DiscWaiting>,
@@ -1592,6 +1596,7 @@ mod tests {
             secrets: BTreeMap::from([("tmdb_token".to_string(), SecretState { set: false, host: None })]),
             selftest: SelfTest::default(),
             keep_open: vec![Key::Cuts],
+            keep_news: Some("what is new".to_string()),
             discs_waiting: vec![DiscWaiting { drive: "D:".to_string(), label: None, reason: "why".to_string() }],
             engine: EngineInfo { version: "0.1.0".to_string(), started_unix: 1_800_000_000 },
             drives: vec![
@@ -1615,19 +1620,22 @@ mod tests {
         let line = push_line(&Push::Snapshot(Snapshot { jobs: vec![], overview: overview() }), None);
         let Ok(Reply::Push(envelope)) = read_reply(&line) else { panic!("not a push: {line}") };
         let keys: Vec<&str> = envelope.payload.as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(keys, ["jobs", "settings", "problems", "secrets", "selftest", "keep_open", "discs_waiting", "engine",
-            "drives"]);
+        assert_eq!(keys, ["jobs", "settings", "problems", "secrets", "selftest", "keep_open", "keep_news",
+            "discs_waiting", "engine", "drives"]);
+        // Without news there is no key.
+        let without = serde_json::to_value(Overview { keep_news: None, ..overview() }).unwrap();
+        assert_eq!(without.get("keep_news"), None);
     }
 
     #[test]
     fn a_snapshot_of_an_older_engine_reads_with_no_version() {
         let mut old = serde_json::to_value(Snapshot { jobs: vec![], overview: overview() }).unwrap();
-        for key in ["keep_open", "discs_waiting", "engine", "drives"] {
+        for key in ["keep_open", "keep_news", "discs_waiting", "engine", "drives"] {
             old.as_object_mut().unwrap().remove(key);
         }
-        let Overview { keep_open, discs_waiting, engine, drives, .. } =
+        let Overview { keep_open, keep_news, discs_waiting, engine, drives, .. } =
             serde_json::from_value::<Snapshot>(old).unwrap().overview;
-        assert_eq!((keep_open, discs_waiting), (vec![], vec![]));
+        assert_eq!((keep_open, keep_news, discs_waiting), (vec![], None, vec![]));
         assert_eq!((engine, drives), (EngineInfo::default(), vec![]));
     }
 

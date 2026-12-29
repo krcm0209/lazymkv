@@ -331,7 +331,8 @@ impl Store {
         match read_checked(&self.data.join(DRIVES_FILE), DRIVES_FORMAT)? {
             Some((drives, _)) => Ok(drives),
             None => {
-                Ok(DrivesFile { format: DRIVES_FORMAT.to_string(), drives: BTreeMap::new(), drive_incapable: vec![] })
+                let format = DRIVES_FORMAT.to_string();
+                Ok(DrivesFile { format, drives: BTreeMap::new(), drive_incapable: vec![], told_questions: None })
             }
         }
     }
@@ -1036,7 +1037,8 @@ mod tests {
     }
 
     fn empty_drives() -> DrivesFile {
-        DrivesFile { format: DRIVES_FORMAT.to_string(), drives: BTreeMap::new(), drive_incapable: Vec::new() }
+        let format = DRIVES_FORMAT.to_string();
+        DrivesFile { format, drives: BTreeMap::new(), drive_incapable: Vec::new(), told_questions: None }
     }
 
     #[test]

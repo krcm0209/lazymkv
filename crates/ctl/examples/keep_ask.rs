@@ -44,6 +44,8 @@ fn engine(ipc: &MemoryIpc) {
             secrets: BTreeMap::new(),
             selftest: SelfTest::default(),
             keep_open: settings.keep.clone().unwrap_or_default().open(),
+            // A fresh installation has no news.
+            keep_news: None,
             discs_waiting: Vec::new(),
             engine: EngineInfo::default(),
             drives: Vec::new(),

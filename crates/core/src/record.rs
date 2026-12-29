@@ -257,6 +257,10 @@ pub struct DrivesFile {
     pub drives: BTreeMap<String, DriveRecord>,
     /// The DriveIncapable failures seen so far.
     pub drive_incapable: Vec<DriveIncapableEntry>,
+    /// The set of questions (`keep::SET`) whose news was last told by a notification; not written before the first.
+    /// Def: what-to-keep plan 6, Task 8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told_questions: Option<u32>,
 }
 
 /// One drive's last disc and whether its arrival was handled (design part 7.4, L1a). Def: T6. Use: T22.
@@ -526,6 +530,7 @@ mod tests {
             format: DRIVES_FORMAT.to_string(),
             drives: BTreeMap::from([("D:".to_string(), DriveRecord { fingerprint: None, handled: false })]),
             drive_incapable: vec![],
+            told_questions: None,
         };
         let text = serde_json::to_string(&file).unwrap();
         assert_eq!(
@@ -533,6 +538,10 @@ mod tests {
             r#"{"format":"lazymkv drives v1","drives":{"D:":{"fingerprint":null,"handled":false}},"drive_incapable":[]}"#
         );
         assert_eq!(serde_json::from_str::<DrivesFile>(&text).unwrap(), file);
+        let told = DrivesFile { told_questions: Some(2), ..file };
+        let text = serde_json::to_string(&told).unwrap();
+        assert!(text.ends_with(r#","drive_incapable":[],"told_questions":2}"#), "{text}");
+        assert_eq!(serde_json::from_str::<DrivesFile>(&text).unwrap(), told);
     }
 
     #[test]

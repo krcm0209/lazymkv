@@ -2,7 +2,7 @@ use crate::{run, Env};
 use lazymkv_core::ipc::{
     parse_request, push_line, reply_error, reply_ok, EngineInfo, Overview, Push, Request, SelfTest, Snapshot,
 };
-use lazymkv_core::keep::{questions, say_back, todays_answers, Keep, Key, INTRO};
+use lazymkv_core::keep::{questions, say_back, todays_answers, Keep, Key, Scope, INTRO};
 use lazymkv_core::settings::{ChangeRefused, Settings, SettingsProblem};
 use lazymkv_core::testsupport::Scratch;
 use lazymkv_dev::evidence::Ctx;
@@ -54,12 +54,14 @@ fn settings_with(keep: Keep) -> Settings {
 /// The payload of the snapshot an engine with `settings` sends.
 fn snapshot_of(settings: Settings, problems: Vec<SettingsProblem>) -> Value {
     let keep_open = settings.keep.clone().unwrap_or_default().open();
+    let keep_news = settings.keep.as_ref().and_then(Keep::news).map(|news| news.text().to_string());
     let overview = Overview {
         settings,
         problems,
         secrets: BTreeMap::new(),
         selftest: SelfTest::default(),
         keep_open,
+        keep_news,
         discs_waiting: Vec::new(),
         engine: EngineInfo::default(),
         drives: Vec::new(),
@@ -250,7 +252,7 @@ fn a_question_is_drawn_as_the_design_draws_it() {
 fn enter_leaves_a_question_open_and_the_rest_is_saved() {
     let two_open = todays_with(&[(Key::Commentaries, None), (Key::Cuts, None)]);
     let (out, requests) = well(with(two_open.clone(), &["keep", "ask"], "\nb\ny\n"));
-    assert_eq!(headings(&out), ["Sound, 3 of 4", "The rest of the disc, 1 of 1"]);
+    assert_eq!(headings(&out), ["Sound, 3 of 4", "The rest of the disc, 1 of 2"]);
     assert!(out.contains(LEAVE_OPEN) && out.contains("\na, b or c, or Enter to leave this open:\n"), "{out}");
     assert_eq!(requests, saves(json!({"cuts": "longest"})));
     // KP3-E29: what was answered in this run is said back too.
@@ -379,9 +381,9 @@ fn the_movie_s_own_language_is_offered_only_where_it_is_kept() {
 
 #[test]
 fn keep_ask_all_shows_the_earlier_answer_and_marks_nothing() {
-    let enter = "\n".repeat(18);
+    let enter = "\n".repeat(19);
     let (out, requests) = well(with(todays_answers(), &["keep", "ask", "--all"], &enter));
-    assert_eq!((headings(&out).len(), requests.len()), (18, 0), "{out}");
+    assert_eq!((headings(&out).len(), requests.len()), (19, 0), "{out}");
     // The answers stand as they do for a question that is open.
     let asked = "Your answer so far: Leave it out.\na or b, or Enter to leave it as it is:\n";
     assert!(out.contains(&format!("\n\n{COMMENTARIES}{asked}")), "{out}");
@@ -391,7 +393,7 @@ fn keep_ask_all_shows_the_earlier_answer_and_marks_nothing() {
     assert!(out.contains("Your answer so far: English.\na or b, or Enter to leave it as it is:\n"), "{out}");
     assert!(!out.contains(SAVE) && out.ends_with(NOTHING_CHANGED), "{out}");
     // The answer that stands, given once more, changes nothing; only a changed one is sent.
-    let typed = format!("b\n\n\na\n{}y\n", "\n".repeat(14));
+    let typed = format!("b\n\n\na\n{}y\n", "\n".repeat(15));
     let (_, requests) = well(with(todays_answers(), &["keep", "ask", "--all"], &typed));
     assert_eq!(requests, saves(json!({"commentaries": "keep"})));
 }
@@ -399,7 +401,7 @@ fn keep_ask_all_shows_the_earlier_answer_and_marks_nothing() {
 #[test]
 fn an_answer_no_longer_possible_is_open_again() {
     let german = [(Key::SoundLanguages, Some("own,eng,deu")), (Key::FirstLanguage, Some("deu"))];
-    let typed = format!("\na, en\n{}a\n\n\n\ny\n", "\n".repeat(12));
+    let typed = format!("\na, en\n{}a\n\n\n\n\ny\n", "\n".repeat(12));
     let (out, requests) = well(with(todays_with(&german), &["keep", "ask", "--all"], &typed));
     let asked = "\n  a  The movie's own language.\n  b  English.\n\n\
                  Your earlier answer, German, is no longer possible, so this is asked again.\n\
@@ -590,24 +592,45 @@ commentaries is saved, but it does not count while the other answers stand as th
 You get the sound in every language on the disc";
     assert!(out.starts_with(saved), "{out}");
 
+    // The extras are asked about, so the answer counts and nothing is said against it. The output whole.
     let (out, requests) = well(with(todays_answers(), &["keep", "set", "extras=keep", "picture_3d=leave_out"], ""));
     assert_eq!(requests, saves(json!({"extras": "keep", "picture_3d": "leave_out"})));
-    let saved = "\
+    let whole = "\
 Saved:
-  extras
-    keep
+  Many discs have extras: making-of movies, trailers, deleted scenes. What should happen to them?
+    Keep them.
   picture_3d
     leave_out
 
-extras is saved, but lazymkv does not copy extras yet.
 picture_3d is saved, but lazymkv does not copy the 3D picture yet.
 
-You get the sound ";
-    assert!(out.starts_with(saved), "{out}");
+You get the sound in the movie's own language and in English, every ordinary track of them. The
+movie's own language plays first. Of two tracks in one language, the one for more speakers plays
+first, unless it is very heavily compressed.
+
+You get subtitles in English. They show by themselves when a movie plays in another language. If a
+language has ordinary ones and ones for the deaf and hard of hearing, you get both. Subtitles for
+the parts in another language are kept.
+
+You get every version of a movie that lazymkv finds. You get the extras of a disc, each as a file of
+its own beside the movie.
+
+Left out of the file: sound in other languages, tracks on which the makers talk over the movie, the
+voice that describes the picture for blind viewers, tracks with only music or only music and
+effects, the sound of a small second picture, simpler copies, second copies of a track, subtitles in
+other languages, subtitles that are no dialogue, and further subtitles. They can be had again only
+from the disc, or from lazymkv's own copy, which is deleted 7 days after the movie is filed, or
+earlier when room is needed. Where lazymkv is not sure what a track is, the track stays in or
+lazymkv asks you.
+
+Not copied at all: the 3D picture. It can be had again only from the disc.
+";
+    assert_eq!(out, whole);
 
     // Nothing is saved under a question that is open again.
     let (out, _) = well(with(everything, &["keep", "set", "commentaries=", "extras="], ""));
-    let opened = "\n    Not answered any more.\n  extras\n    Not answered any more.\n\nYou get the sound";
+    let opened = "\n    Not answered any more.\n  Many discs have extras: making-of movies, trailers, deleted scenes. \
+                  What should happen to them?\n    Not answered any more.\n\nYou get the sound";
     assert!(out.contains(opened), "{out}");
 }
 
@@ -758,6 +781,46 @@ fn keep_json_holds_the_three_parts() {
     assert!(help.contains(&format!("\n  {synopsis}")), "{help}");
 }
 
+/// The what-to-keep design, part 9.7: `keep` says what an update changed for as long as it holds, and `keep ask` asks
+/// the new question without saying that any disc waits.
+#[test]
+fn keep_says_what_an_update_added_until_it_is_answered() {
+    let before = Keep { asked: Some(1), extras: None, ..todays_answers() };
+    let everything = Keep { scope: Some(Scope::Everything), ..before.clone() };
+    for (keep, news) in [
+        (
+            before.clone(),
+            "lazymkv can now keep the extras of a disc: making-of movies, trailers, deleted scenes. Until you say what \
+             you want, they are left out as before. Answer with lazymkvctl keep ask.",
+        ),
+        (
+            everything,
+            "lazymkv can now keep the extras of a disc. You chose to keep everything, so it keeps them from now on, \
+             each as a file of its own. Copying a disc takes longer.",
+        ),
+    ] {
+        // A paragraph of its own, after what is said back.
+        let (out, requests) = well(with(keep.clone(), &["keep"], ""));
+        assert_eq!((flat(&out), requests.len()), (format!("{} {news}", said(&keep)), 0), "{out}");
+        assert!(out.contains("\n\nlazymkv can now keep the extras"), "{out}");
+        let (out, _) = well(with(keep.clone(), &["keep", "--json"], ""));
+        let says = say_back(&keep.answers().unwrap(), 7);
+        let printed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(printed, json!({"keep": keep, "open": [], "says": says, "news": news}));
+    }
+    let (out, requests) = well(with(before.clone(), &["keep", "set", "cuts=longest"], ""));
+    assert_eq!(requests, saves(json!({"cuts": "longest"})));
+    assert!(flat(&out).ends_with("Answer with lazymkvctl keep ask."), "{out}");
+
+    let (out, requests) = well(with(before, &["keep", "ask"], "a\ny\n"));
+    assert_eq!(headings(&out), ["The rest of the disc, 2 of 2"]);
+    // No disc waits, so the line that says so is not there.
+    assert!(out.starts_with(&format!("{}\n{}\n\nThe rest of the disc, 2 of 2\n", INTRO[0], INTRO[1])), "{out}");
+    assert_eq!(requests, saves(json!({"extras": "keep"})));
+    assert!(!out.contains("lazymkv can now keep"), "{out}");
+    assert!(out.ends_with(SAVED), "{out}");
+}
+
 /// Every form of the command that reaches the engine.
 const FORMS: [&[&str]; 5] = [
     &["keep"], &["keep", "--json"], &["keep", "ask"], &["keep", "ask", "--all"], &["keep", "set", "cuts=every"],
@@ -803,10 +866,10 @@ fn an_unreadable_settings_file_is_said_before_any_question() {
 /// Every question once, with the list of languages in between.
 #[test]
 fn no_line_is_longer_than_100_columns() {
-    let typed = "b\n?\na, German\na\na\nb\nb\nb\nb\nb\na, German\na\na\nb\nb\nb\na\nb\na\ny\n";
+    let typed = "b\n?\na, German\na\na\nb\nb\nb\nb\nb\na, German\na\na\nb\nb\nb\na\nb\na\na\ny\n";
     let (out, requests) = well(with(Keep::default(), &["keep", "ask"], typed));
-    assert_eq!((headings(&out).len(), requests.len()), (18, 1), "{out}");
-    assert_eq!(requests[0]["payload"]["keep"].as_object().unwrap().len(), 18);
+    assert_eq!((headings(&out).len(), requests.len()), (19, 1), "{out}");
+    assert_eq!(requests[0]["payload"]["keep"].as_object().unwrap().len(), 19);
     for line in out.lines() {
         assert!(line.chars().count() <= 100 && line.trim_end() == line, "{line:?}");
     }

@@ -7,6 +7,7 @@ use lazymkv_core::check_text::{check_text, CheckCode};
 use lazymkv_core::decision::only_unmeasured;
 use lazymkv_core::ipc::{job_summary, SelfTestCheck, CANCELLED};
 use lazymkv_core::job::{wait_reason, waiting_return, FailureClass, Held, NotifyEvent, State, WaitReason};
+use lazymkv_core::keep::News;
 use lazymkv_core::lookup::name::disc_name;
 use lazymkv_core::plan::season::episodes_text;
 use lazymkv_core::plan::Kind;
@@ -38,6 +39,8 @@ pub(crate) struct About<'a> {
     /// For `folders_closed`: the self-test's rows of the folders that lazymkv can't use, in the order of the message.
     /// Def: the desktop app's engine part, task 13. Use: the same.
     pub folders: &'a [SelfTestCheck],
+    /// For `new_question`: what is told. Def: what-to-keep plan 6, Task 8.
+    pub news: Option<News>,
 }
 
 /// The library folder a job's own settings do not have.
@@ -126,6 +129,7 @@ pub(crate) fn message(event: &NotifyEvent, about: &About<'_>) -> String {
         }
         NotifyEvent::FoldersClosed { .. } => return closed_text(about.folders),
         NotifyEvent::Test => return TEST.to_string(),
+        NotifyEvent::NewQuestion => return about.news.map_or_else(String::new, |news| news.text().to_string()),
     };
     format!("{}: {said}", first_words(Some(event), about))
 }
@@ -512,7 +516,7 @@ mod tests {
     use lazymkv_core::disc::disc;
     use lazymkv_core::ipc::{SelfTestCheck, CANCELLED};
     use lazymkv_core::job::{FailureClass, Held, NotifyEvent, State, WaitReason};
-    use lazymkv_core::keep::Pass;
+    use lazymkv_core::keep::{News, Pass};
     use lazymkv_core::lookup::LookupInputs;
     use lazymkv_core::plan::extras::ExtraKind;
     use lazymkv_core::plan::movie::LibraryFacts;
@@ -1347,6 +1351,26 @@ mod tests {
             message(&NotifyEvent::Test, &About::default()),
             "This is a test message from lazymkv. If you can read it, messages reach you here."
         );
+    }
+
+    /// What a user is told after an update that added a question is about no disc, so it has no first words.
+    #[test]
+    fn the_message_about_a_new_question_has_no_first_words() {
+        for (news, text) in [
+            (
+                News::Extras,
+                "lazymkv can now keep the extras of a disc: making-of movies, trailers, deleted scenes. Until you say \
+                 what you want, they are left out as before. Answer with lazymkvctl keep ask.",
+            ),
+            (
+                News::ExtrasByEverything,
+                "lazymkv can now keep the extras of a disc. You chose to keep everything, so it keeps them from now \
+                 on, each as a file of its own. Copying a disc takes longer.",
+            ),
+        ] {
+            let about = About { news: Some(news), ..About::default() };
+            assert_eq!(message(&NotifyEvent::NewQuestion, &about), text);
+        }
     }
 
     /// The message about the folders of `rows`, which has no first words.

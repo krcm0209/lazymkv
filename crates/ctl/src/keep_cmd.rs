@@ -171,11 +171,16 @@ pub(crate) fn run(argv: &[String], env: Env) -> i32 {
     match form {
         Form::Say { json: true } => {
             let says = keep.answers().map(|answers| say_back(&answers, days)).unwrap_or_default();
-            print_json(out, &json!({"keep": keep, "open": keep.open(), "says": says}));
+            let mut printed = json!({"keep": keep, "open": keep.open(), "says": says});
+            if let Some(news) = keep.news() {
+                printed["news"] = json!(news.text());
+            }
+            print_json(out, &printed);
             0
         }
         Form::Say { json: false } => {
             say(out, &keep, days);
+            say_news(out, &keep);
             say_set_up(out, set_up);
             0
         }
@@ -183,6 +188,7 @@ pub(crate) fn run(argv: &[String], env: Env) -> i32 {
             Ok(Stands { keep, days, set_up }) => {
                 say_saved(out, &keep, &keys);
                 say(out, &keep, days);
+                say_news(out, &keep);
                 say_set_up(out, set_up);
                 0
             }
@@ -265,7 +271,6 @@ fn say_saved(out: &mut dyn Write, keep: &Keep, keys: &[Key]) {
         keys.iter().copied().filter(|key| keep.value(*key).is_some() && !shown.contains(key)).collect();
     for key in &idle {
         let why = match key {
-            Key::Extras => "lazymkv does not copy extras yet",
             Key::Picture3d => "lazymkv does not copy the 3D picture yet",
             _ => "it does not count while the other answers stand as they do",
         };
@@ -309,6 +314,15 @@ fn say(out: &mut dyn Write, keep: &Keep, days: u32) {
             }
             let _ = writeln!(out, "\n{NO_NEW_DISC}");
         }
+    }
+}
+
+/// What an update changed about what is kept, as a paragraph of its own, for as long as `Keep::news` has something to
+/// say (the what-to-keep design, part 9.7).
+fn say_news(out: &mut dyn Write, keep: &Keep) {
+    if let Some(news) = keep.news() {
+        let _ = writeln!(out);
+        print_wrapped(out, news.text());
     }
 }
 
@@ -514,9 +528,10 @@ impl Asking<'_> {
         }
     }
 
-    /// Asks each open question, with `all` each one that is shown, and puts the answers into `keep`. Which those are is
-    /// worked out again before each question; an answer hides, shows or takes back only questions that come after it.
-    /// False when there was nothing to ask.
+    /// Asks each open question and each that an update added (`Keep::unasked`), with `all` each one that is shown, and
+    /// puts the answers into `keep`. Which those are is worked out again before each question; an answer hides, shows
+    /// or takes back only questions that come after it. The line that no disc starts is left out while none is open,
+    /// since none waits for a question that an update added. False when there was nothing to ask.
     fn ask_each(&mut self, keep: &mut Keep, all: bool) -> Result<bool, Ended> {
         let mut page: Option<Page> = None;
         for question in questions() {
@@ -527,12 +542,17 @@ impl Asking<'_> {
                 // Taking an answer back is never refused.
                 let _ = keep.set(question.key, None);
             }
-            let asked = if all { shown.clone() } else { keep.open() };
+            let open = keep.open();
+            let asked = if all { shown.clone() } else { [open.clone(), keep.unasked()].concat() };
             if !asked.contains(&question.key) {
                 continue;
             }
             if page.is_none() {
-                let _ = writeln!(self.out, "{}", INTRO.join("\n"));
+                let [first, second, no_disc_starts] = INTRO;
+                let _ = writeln!(self.out, "{first}\n{second}");
+                if !open.is_empty() {
+                    let _ = writeln!(self.out, "{no_disc_starts}");
+                }
             }
             self.print_heading(question, &shown, page != Some(question.page));
             page = Some(question.page);

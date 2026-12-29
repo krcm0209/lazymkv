@@ -2024,3 +2024,96 @@ fn a_plan_that_calls_a_left_out_extra_an_episode_says_that_it_was_not_copied() {
     assert_eq!(reads_of_the_short_one(&h), 0);
     assert_eq!(files_under(&h.shows()), BTreeSet::new());
 }
+
+// ---- An installation from before the question (what-to-keep plan 6, T8) ----
+
+/// The film and its extras, with `keep` as what the settings hold beside today's answers.
+fn from_before(keep: Value) -> Harness {
+    let settings = json!({ "keep": keep });
+    Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &["movie-direct", "movie-extras"], settings)
+}
+
+/// The design's part 9.7 and KO-4: no disc waits for the new question, the extras stay out, and the user is told once.
+#[test]
+fn an_installation_from_before_goes_on_without_extras_and_is_told_once() {
+    let h = from_before(json!({"asked": 1, "extras": null}));
+    let news = "lazymkv can now keep the extras of a disc: making-of movies, trailers, deleted scenes. Until you say \
+                what you want, they are left out as before. Answer with lazymkvctl keep ask.";
+    let told = || -> Vec<Notification> {
+        let sent = h.notifications().into_iter();
+        sent.filter(|sent| sent.event == NotifyEvent::NewQuestion).collect()
+    };
+    let first = run_job(&h, "tok0", DISC);
+    assert_eq!(h.state_of(&first), "Filed");
+    assert_eq!(rips(&h), [FILM]);
+    assert_eq!(in_library(&h), beside(FOLDER, &[]));
+    let sent = told();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(serde_json::to_value(&sent[0].event).unwrap(), json!({"event": "new_question"}));
+    let of_no_job = (&sent[0].job_id, &sent[0].fingerprint, &sent[0].title, &sent[0].drive);
+    assert_eq!(of_no_job, (&None, &None, &None, &None));
+    assert_eq!(sent[0].message, news);
+    let mut c = Client::open(&h);
+    assert_eq!(c.snapshot()["keep_news"], news);
+    // A change of something else is no answer, and no second message comes.
+    c.ok("settings_set", json!({"cache_mb": 512}));
+    c.until_overview(|o| o["settings"]["cache_mb"] == 512 && o["keep_news"] == news);
+    drop(c);
+
+    h.restart();
+    h.settle();
+    let mut c = Client::open(&h);
+    assert_eq!(c.snapshot()["keep_news"], news);
+    assert_eq!(told().len(), 1);
+    assert_eq!(h.drives_json()["told_questions"], 2);
+
+    c.ok("settings_set", json!({"keep": {"extras": "keep"}}));
+    let overview = c.until_overview(|o| o.get("keep_news").is_none());
+    assert_eq!(overview["settings"]["keep"]["asked"], 2);
+    // The next disc has its extras: the same one once more, with the first film out of the way.
+    fs::remove_file(h.library().join(FINAL)).unwrap();
+    c.ok("rip_again", json!({"job": first}));
+    h.remove("tok0");
+    h.insert("tok0", DISC);
+    let second = first.replace("-1", "-2");
+    wait_filed(&h, &second);
+    h.settle();
+    assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, UNNAMED]));
+    assert_eq!(told().len(), 1);
+}
+
+/// A job's own settings stand: one that was held before the question was answered files as it was planned, also when
+/// the installation keeps the extras by now. One that kept everything before extras were part of it says `everything`
+/// in its own file and has a plan without them: nothing of an extra is ripped or filed for it either.
+#[test]
+fn a_job_from_before_keeps_its_own_answers() {
+    for scope in ["choose", "everything"] {
+        let h = from_before(json!({"asked": 1, "extras": null}));
+        fs::create_dir_all(h.library().join(FOLDER)).unwrap();
+        put(&h.library().join(FINAL), THEIRS);
+        let id = held(&h, DISC);
+        h.settle();
+        assert_eq!(h.record(&id).plan.unwrap().extras().count(), 0);
+        let own = h.job_dir(&id).join("settings.json");
+        let mut read: Value = serde_json::from_slice(&fs::read(&own).unwrap()).unwrap();
+        assert_eq!((&read["keep"]["asked"], &read["keep"]["extras"]), (&json!(1), &json!(null)));
+        read["keep"]["scope"] = json!(scope);
+        put(&own, &serde_json::to_vec(&read).unwrap());
+        let of_the_job = fs::read(&own).unwrap();
+
+        h.restart();
+        let mut c = Client::open(&h);
+        c.snapshot();
+        c.ok("settings_set", json!({"keep": {"extras": "keep"}}));
+        let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id}))).unwrap();
+        let answers = answers_of(&doc, &[(collision_item(&doc).id, "keep_both".to_string())]).unwrap();
+        let overrides = serde_json::to_value(&answers.overrides).unwrap();
+        c.ok("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
+        wait_filed(&h, &id);
+        h.settle();
+        assert_eq!(fs::read(&own).unwrap(), of_the_job, "{scope}");
+        assert_eq!(rips(&h), [FILM], "{scope}");
+        assert_eq!(in_library(&h), beside(FOLDER, &[&format!("{FOLDER} - 1080p 2.mkv")]), "{scope}");
+        assert_eq!(notes(&h, &id), Vec::<String>::new(), "{scope}");
+    }
+}

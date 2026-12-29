@@ -34,7 +34,7 @@ use lazymkv_core::job::{
     job_id, job_lookup, new_job, reduce, Action, Event, FailureClass, Held, JobLookup, NotifyEvent, State, Tool,
     WaitReason,
 };
-use lazymkv_core::keep::Key;
+use lazymkv_core::keep::{Keep, Key, News, SET};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
 use lazymkv_core::plan::season::{episode_numbers_text, plan_seasons, sessions_in_force};
 use lazymkv_core::plan::tv::{self, SeasonSession};
@@ -1481,6 +1481,11 @@ fn open_questions(settings: &Settings) -> Vec<Key> {
     settings.keep.clone().unwrap_or_default().open()
 }
 
+/// What an update changed about what is kept under these settings (`Keep::news`); None without a group.
+fn news_of(settings: &Settings) -> Option<News> {
+    settings.keep.as_ref().and_then(Keep::news)
+}
+
 /// The plan's identity title, the `title` of a job's notifications (S42).
 fn title_of(record: &JobRecord) -> Option<String> {
     record.plan.as_ref().and_then(|plan| plan.identity.title.clone())
@@ -2287,7 +2292,8 @@ impl Owner {
             Err(error) => {
                 store.log(&format!("drives.json is refused, so the drives are kept in memory only: {error}"));
                 let format = DRIVES_FORMAT.to_string();
-                (DrivesFile { format, drives: BTreeMap::new(), drive_incapable: Vec::new() }, false)
+                let (drives, drive_incapable) = (BTreeMap::new(), Vec::new());
+                (DrivesFile { format, drives, drive_incapable, told_questions: None }, false)
             }
         };
         let times = parts.app.as_ref().map(|(_, times)| *times).unwrap_or_default();
@@ -2357,6 +2363,7 @@ impl Owner {
             app_start: None,
             closed_folders: Vec::new(),
         };
+        owner.tell_news();
         owner.restart(present);
         owner
     }
@@ -3243,11 +3250,36 @@ impl Owner {
     /// Rewrites `drive`'s record in drives.json (design part 7.4, L1a), unless drives.json was refused.
     fn record_drive(&mut self, drive: &str, fingerprint: Option<String>, handled: bool) {
         self.drive_records.drives.insert(drive.to_string(), DriveRecord { fingerprint, handled });
+        self.write_drives();
+    }
+
+    /// Rewrites drives.json from the records, unless it was refused.
+    fn write_drives(&self) {
         if self.drives_writable {
             if let Err(error) = self.store.write_drives(&self.drive_records) {
                 self.store.log(&format!("drives.json could not be written: {error}"));
             }
         }
+    }
+
+    /// Tells of what an update changed about what is kept, once (the what-to-keep design, part 9.7): a notification of
+    /// no job while `Keep::news` has something to say and drives.json does not yet hold this set of questions as told,
+    /// which it is then made to. Where drives.json was refused that cannot be written, so the snapshot alone says it
+    /// (`Overview::keep_news`). Def: what-to-keep plan 6, Task 8.
+    fn tell_news(&mut self) {
+        let told = self.drive_records.told_questions.is_some_and(|set| set >= SET);
+        if told || !self.drives_writable {
+            return;
+        }
+        let Some(news) = news_of(&self.store.settings().0) else {
+            return;
+        };
+        let event = NotifyEvent::NewQuestion;
+        let message = words::message(&event, &words::About { news: Some(news), ..words::About::default() });
+        let time = self.parts.host.now_unix();
+        self.send(Notification { event, job_id: None, fingerprint: None, title: None, drive: None, message, time });
+        self.drive_records.told_questions = Some(SET);
+        self.write_drives();
     }
 
     /// Design part 5.4's arrival: a new arrival number, a stale queued arrival of the drive dropped, and the
@@ -4242,6 +4274,7 @@ impl Owner {
             disc_out: job.disc.is_none(),
             no_folder,
             folders: &[],
+            news: None,
         };
         words::message(event, &about)
     }
@@ -5121,7 +5154,8 @@ impl Owner {
         let secrets = secret_states(self.parts.secrets.as_ref(), &self.share_secrets);
         let (keep_open, discs_waiting) = (open_questions(&settings), self.discs_waiting());
         let (selftest, engine, drives) = (self.selftest.clone(), self.engine_info(), self.drive_summaries());
-        Overview { settings, problems, secrets, selftest, keep_open, discs_waiting, engine, drives }
+        let keep_news = news_of(&settings).map(|news| news.text().to_string());
+        Overview { settings, problems, secrets, selftest, keep_open, keep_news, discs_waiting, engine, drives }
     }
 
     /// The engine's version and start, for the overview and the answer to `hello`.
@@ -5446,6 +5480,7 @@ impl Owner {
                     }
                     self.grant_next();
                     self.present_discs_arrive(&settings);
+                    self.tell_news();
                     self.mark_overview();
                     return;
                 }
