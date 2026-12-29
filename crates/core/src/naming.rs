@@ -4,7 +4,8 @@
 //! 32-character cap of edition names (spec 8.4) and the 90-character cap of episode titles (8.9); the distinguishing
 //! label spec 11's "Resolve collision" gives the new file when the owner keeps both (`- 2160p 2`). Pure (RP19): a
 //! root is the settings' text and a path takes its root's own separator, never the host's (`join`). Written from the
-//! spec (RP20). Task 13's `decision::decide` builds the final path with it; Task 16 prints it.
+//! spec (RP20). Task 13's `decision::decide` builds the final path with it; Task 16 prints it. `movie_path_in` and
+//! `tv_path_in` build the same paths in a folder that is already in the library (LF-R9).
 
 use std::collections::BTreeSet;
 
@@ -270,8 +271,8 @@ const EXTENSION: &str = ".mkv";
 pub struct NamedPath {
     /// The library root as the settings give it (`movies_root` or `tv_root`), unchanged.
     pub root: String,
-    /// The components under the root, each through `sanitise`, in order: the work's folder (and for TV the season
-    /// folder), then the file name.
+    /// The components under the root, in order: the work's folder (and for TV the season folder), then the file name.
+    /// Each went through `sanitise`, but for the name of a folder that was there already (LF-R9).
     pub components: Vec<String>,
     /// `join(root, components)`.
     pub path: String,
@@ -313,29 +314,87 @@ pub fn movie_path(
     copy: Option<u32>,
     settings: &Settings,
 ) -> (NamedPath, Vec<Noted>) {
-    let mut notes = Vec::new();
-    let tag = compat_or_note(work, settings, &mut notes);
-    // ` (Year) {tmdb-ID}[ compat]`: what follows the title in both components.
-    let tagged = format!("{} {{tmdb-{}}}{tag}", year_suffix(work), work.tmdb_id);
+    movie_path_in(None, root, work, resolution, edition, copy, settings)
+}
+
+/// `movie_path`, or the film's path in `folder`, a folder that is already under `root` (LF-R9). Its name is taken
+/// exactly as it is, in both components, and only what follows it goes through `sanitise`: what `movie_path` writes
+/// after `Title (Year) {tmdb-ID}[ compat]`, so that the file begins with the folder's name as the servers want it. In
+/// the Plex style an edition's folder is `<folder> {edition-<Ed>}`. Such a folder gets no compat tag, so there is no
+/// note about one. For a name that `folders::usable` lets through both components stay within 255 bytes: where the
+/// letters of the edition are too many for that, the edition is cut and its tag stays whole.
+pub fn movie_path_in(
+    folder: Option<&str>,
+    root: &str,
+    work: &Work,
+    resolution: &str,
+    edition: Option<&str>,
+    copy: Option<u32>,
+    settings: &Settings,
+) -> (NamedPath, Vec<Noted>) {
     let label = match copy {
         Some(n) => format!("{resolution} {n}"),
         None => resolution.to_string(),
     };
     let edition = edition.map(str::trim).filter(|name| !name.is_empty());
-    // What follows the title in the folder and in the file name's stem.
-    let (folder, stem) = match (edition, settings.edition_style) {
-        (None, _) => (tagged.clone(), format!("{tagged} - {label}")),
-        (Some(name), EditionStyle::Combined) => (tagged.clone(), format!("{tagged} - {label} {name} {{edition-{name}}}")),
-        (Some(name), EditionStyle::Plex) => {
-            let folder = format!("{tagged} {{edition-{name}}}");
-            let stem = format!("{folder} - {label}");
-            (folder, stem)
-        }
-        (Some(name), EditionStyle::Jellyfin) => (tagged.clone(), format!("{tagged} - {label} {name}")),
-    };
-    let title = title_within(&work.title, stem.len() + EXTENSION.len());
-    let components = vec![sanitise(&format!("{title}{folder}"), false), file_name(&format!("{title}{stem}"))];
+    let (folder_end, stem_end) = film_ends(&label, edition, settings.edition_style);
+    if let Some(folder) = folder {
+        let room = (COMPONENT_MAX_BYTES - EXTENSION.len()).saturating_sub(folder.len());
+        let over = stem_end.len().saturating_sub(room);
+        let (folder_end, stem_end) = match edition.filter(|_| over > 0) {
+            Some(name) => {
+                // The Combined style writes the name twice.
+                let times = if settings.edition_style == EditionStyle::Combined { 2 } else { 1 };
+                let kept = cap_bytes(name, name.len().saturating_sub(over.div_ceil(times)));
+                film_ends(&label, Some(trim_end_spaces_and_periods(kept)), settings.edition_style)
+            }
+            None => (folder_end, stem_end),
+        };
+        let components = vec![after(folder, &folder_end), format!("{}{EXTENSION}", after(folder, &stem_end))];
+        return (named(root, components), Vec::new());
+    }
+    let mut notes = Vec::new();
+    let tag = compat_or_note(work, settings, &mut notes);
+    // ` (Year) {tmdb-ID}[ compat]`: what follows the title in both components.
+    let tagged = format!("{} {{tmdb-{}}}{tag}", year_suffix(work), work.tmdb_id);
+    let title = title_within(&work.title, tagged.len() + stem_end.len() + EXTENSION.len());
+    let own = format!("{title}{tagged}");
+    let components = vec![sanitise(&format!("{own}{folder_end}"), false), file_name(&format!("{own}{stem_end}"))];
     (named(root, components), notes)
+}
+
+/// What follows a film's own name in its folder and in its file name's stem, by settings.edition_style (spec 8.9): the
+/// file has the label, and an edition stands in one or both.
+fn film_ends(label: &str, edition: Option<&str>, style: EditionStyle) -> (String, String) {
+    match (edition, style) {
+        (None, _) => (String::new(), format!(" - {label}")),
+        (Some(name), EditionStyle::Combined) => (String::new(), format!(" - {label} {name} {{edition-{name}}}")),
+        (Some(name), EditionStyle::Plex) => {
+            let tag = format!(" {{edition-{name}}}");
+            let stem = format!("{tag} - {label}");
+            (tag, stem)
+        }
+        (Some(name), EditionStyle::Jellyfin) => (String::new(), format!(" - {label} {name}")),
+    }
+}
+
+/// The name of a folder that is there, unchanged, and `end` sanitised behind it.
+fn after(folder: &str, end: &str) -> String {
+    match sanitise(end, false).as_str() {
+        "" => folder.to_string(),
+        end => format!("{folder} {end}"),
+    }
+}
+
+/// The folder that the namer gives a film or show directly under its root: the first component of `movie_path`, without
+/// an edition, or of `tv_path`. Of a title so long that it is cut, a file's label or numbers can leave one with more or
+/// fewer letters than this.
+pub fn work_folder(work: &Work, settings: &Settings) -> String {
+    let (path, _) = match work.kind {
+        TmdbKind::Movie => movie_path("", work, resolution_label(2160), None, None, settings),
+        TmdbKind::Tv => tv_path("", work, 1, &[1], None, None, settings),
+    };
+    path.components.into_iter().next().unwrap_or_default()
 }
 
 /// `compat_tag`'s tag, or "" with the note compat_tag_omitted pushed when compat is on and the tag cannot be built
@@ -414,24 +473,47 @@ pub fn tv_path(
     copy: Option<u32>,
     settings: &Settings,
 ) -> (NamedPath, Vec<Noted>) {
+    tv_path_in(None, root, work, season, episodes, episode_name, copy, settings)
+}
+
+/// `tv_path`, or the episode's path in `folder` (LF-R9): the name of a show's folder that is already under `root`, and
+/// that of the season's folder in it when there is one, both exactly as they are. Without one the season folder is
+/// `Season NN`. The file name is `tv_path`'s. Such a folder gets no compat tag, so there is no note about one.
+#[allow(clippy::too_many_arguments)]
+pub fn tv_path_in(
+    folder: Option<(&str, Option<&str>)>,
+    root: &str,
+    work: &Work,
+    season: u32,
+    episodes: &[u32],
+    episode_name: Option<&str>,
+    copy: Option<u32>,
+    settings: &Settings,
+) -> (NamedPath, Vec<Noted>) {
     let mut notes = Vec::new();
     let tag = compat_or_note(work, settings, &mut notes);
     let year = year_suffix(work);
     // What follows the show's title in the show folder, and in the file name up to the episode title.
-    let folder = format!("{year} {{tmdb-{}}}{tag}", work.tmdb_id);
+    let own_folder = format!("{year} {{tmdb-{}}}{tag}", work.tmdb_id);
     let mut code = format!("{year} - {}", episode_code(season, episodes));
     if let Some(n) = copy {
         code = format!("{code} {n}");
     }
-    let show = title_within(&work.title, folder.len().max(code.len() + EXTENSION.len()));
-    let season_folder = format!("Season {season:02}");
+    let show = title_within(&work.title, own_folder.len().max(code.len() + EXTENSION.len()));
+    let numbered = format!("Season {season:02}");
     let mut stem = format!("{show}{code}");
     let title = episode_name.map(|name| episode_title(&joined_names(name, episodes)));
     if let Some(name) = title.filter(|name| !name.is_empty()) {
         stem = format!("{stem} - {name}");
     }
-    let components = vec![sanitise(&format!("{show}{folder}"), false), sanitise(&season_folder, false), file_name(&stem)];
-    (named(root, components), notes)
+    let (show_folder, season_folder) = match folder {
+        Some((name, season_folder)) => {
+            notes.clear();
+            (name.to_string(), season_folder.map_or(numbered, str::to_string))
+        }
+        None => (sanitise(&format!("{show}{own_folder}"), false), sanitise(&numbered, false)),
+    };
+    (named(root, vec![show_folder, season_folder, file_name(&stem)]), notes)
 }
 
 /// `SNNENN` for one episode, `SNNENN-ENN` from the lowest to the highest of two or more, `SNN` for none (spec 8.9).
@@ -1313,6 +1395,136 @@ mod tests {
         );
         assert_eq!(path.components[0].len(), 254);
         assert_eq!(path.components[2].len(), 255);
+    }
+
+    /// A made-up film whose own folder would be `Synthetic Movie (2001) {tmdb-900001}`.
+    fn synthetic_movie() -> Work {
+        movie(900001, "Synthetic Movie", Some(2001), Some("tt9000001"))
+    }
+
+    /// The components of the synthetic film in the folder `folder`, in 2160p.
+    fn in_folder(folder: &str, edition: Option<&str>, copy: Option<u32>, style: EditionStyle) -> Vec<String> {
+        let settings = styled(style, false);
+        let (path, notes) =
+            movie_path_in(Some(folder), MOVIES, &synthetic_movie(), "2160p", edition, copy, &settings);
+        assert!(notes.is_empty());
+        assert_eq!((path.root.as_str(), path.path), (MOVIES, join(MOVIES, &path.components)));
+        path.components
+    }
+
+    /// LF-R9: the file begins with the folder's name in every style, and what follows it is what spec 8.9 writes.
+    #[test]
+    fn a_film_in_an_existing_folder_is_named_after_it() {
+        let folder = "Synthetic Movie (2001)";
+        let cut = |style| in_folder(folder, Some("Long Cut"), None, style);
+        assert_eq!(cut(EditionStyle::Jellyfin), [folder, "Synthetic Movie (2001) - 2160p Long Cut.mkv"]);
+        assert_eq!(
+            cut(EditionStyle::Combined),
+            [folder, "Synthetic Movie (2001) - 2160p Long Cut {edition-Long Cut}.mkv"]
+        );
+        assert_eq!(
+            cut(EditionStyle::Plex),
+            [
+                "Synthetic Movie (2001) {edition-Long Cut}",
+                "Synthetic Movie (2001) {edition-Long Cut} - 2160p.mkv",
+            ]
+        );
+        for style in EditionStyle::ALL {
+            assert_eq!(in_folder(folder, None, None, style), [folder, "Synthetic Movie (2001) - 2160p.mkv"]);
+            assert_eq!(in_folder(folder, Some(" "), None, style), [folder, "Synthetic Movie (2001) - 2160p.mkv"]);
+            assert_eq!(in_folder(folder, None, Some(2), style), [folder, "Synthetic Movie (2001) - 2160p 2.mkv"]);
+        }
+    }
+
+    /// LF-R9: nothing of the folder's name goes through `sanitise`, so the file is made in the folder that is there.
+    #[test]
+    fn an_existing_folders_name_is_kept_as_it_is() {
+        for folder in ["Synthetic  Movie (2001)", "Synthe\u{301}tic Movie", " Synthetic Movie? [2001]", "con"] {
+            for style in EditionStyle::ALL {
+                assert_eq!(in_folder(folder, None, None, style), [folder.to_string(), format!("{folder} - 2160p.mkv")]);
+            }
+            let cut = in_folder(folder, Some("Long Cut"), None, EditionStyle::Plex);
+            let own = format!("{folder} {{edition-Long Cut}}");
+            assert_eq!(cut, [own.clone(), format!("{own} - 2160p.mkv")]);
+        }
+        let show = "Exa\u{301}mple  Show";
+        let folder = Some((show, Some("season  3")));
+        let (path, _) = tv_path_in(folder, SHOWS, &example_show(), 3, &[16], None, None, &Settings::default());
+        assert_eq!(parts(&path), [show, "season  3", "Example Show (2005) - S03E16.mkv"]);
+    }
+
+    /// LF-R2: the longest folder that is filed into leaves room for the longest label and edition in plain letters.
+    /// An edition whose letters take more bytes is cut, so that its tag stays whole.
+    #[test]
+    fn the_longest_existing_folder_leaves_room_for_an_edition_and_its_tag() {
+        let folder = "F".repeat(crate::folders::FOLDER_MAX_BYTES);
+        let plain = "E".repeat(EDITION_MAX_CHARS);
+        let wide = "\u{65e5}".repeat(EDITION_MAX_CHARS);
+        for style in EditionStyle::ALL {
+            let name = |edition: &str| match style {
+                EditionStyle::Combined => format!("{folder} - 2160p 99 {edition} {{edition-{edition}}}.mkv"),
+                EditionStyle::Plex => format!("{folder} {{edition-{edition}}} - 2160p 99.mkv"),
+                EditionStyle::Jellyfin => format!("{folder} - 2160p 99 {edition}.mkv"),
+            };
+            let whole = in_folder(&folder, Some(&plain), Some(99), style);
+            assert_eq!(whole[1], name(&plain), "{}", style.as_str());
+            assert!(whole[1].len() <= COMPONENT_MAX_BYTES);
+            let cut = in_folder(&folder, Some(&wide), Some(99), style);
+            let kept = cut[1].matches('\u{65e5}').count() / if style == EditionStyle::Combined { 2 } else { 1 };
+            assert_eq!(cut[1], name(&"\u{65e5}".repeat(kept)), "{}", style.as_str());
+            assert!((COMPONENT_MAX_BYTES - 6..=COMPONENT_MAX_BYTES).contains(&cut[1].len()), "{}", cut[1].len());
+            if style == EditionStyle::Plex {
+                assert_eq!(cut[0], format!("{folder} {{edition-{}}}", "\u{65e5}".repeat(kept)));
+            }
+        }
+    }
+
+    /// LF-R9: the file is named as in the namer's own folder, and only the two folders are those that are there.
+    #[test]
+    fn an_episode_in_an_existing_folder_uses_its_season_folder() {
+        let show = "Example Show";
+        let settings = Settings::default();
+        let name = Some("Part One/Part Two");
+        for (season, given, expected) in [
+            (1, Some("Season 1"), "Season 1"),
+            (1, None, "Season 01"),
+            (0, Some("Specials"), "Specials"),
+            (0, None, "Season 00"),
+        ] {
+            let folder = Some((show, given));
+            let (path, notes) = tv_path_in(folder, SHOWS, &example_show(), season, &[1, 2], name, Some(2), &settings);
+            let (own, _) = tv_path(SHOWS, &example_show(), season, &[1, 2], name, Some(2), &settings);
+            assert_eq!(parts(&path), [show, expected, own.components[2].as_str()]);
+            assert_eq!(path.path, join(SHOWS, &path.components));
+            assert!(notes.is_empty());
+        }
+    }
+
+    /// In a folder that is there the namer writes no tag, so none is left out.
+    #[test]
+    fn an_existing_folder_gets_no_compat_tag_and_no_note_about_one() {
+        let work = movie(1999, "Film", Some(2010), None);
+        let (path, notes) = movie_path_in(Some("Film (2010)"), MOVIES, &work, "1080p", None, None, &compat_on());
+        assert_eq!((parts(&path), notes), (vec!["Film (2010)", "Film (2010) - 1080p.mkv"], Vec::new()));
+        let work = show(2010, "Show", Some(2008), None, None);
+        let folder = Some(("Show (2008)", None));
+        let (path, notes) = tv_path_in(folder, SHOWS, &work, 1, &[1], None, None, &compat_on());
+        assert_eq!(parts(&path), ["Show (2008)", "Season 01", "Show (2008) - S01E01.mkv"]);
+        assert_eq!(notes, Vec::new());
+    }
+
+    #[test]
+    fn a_works_own_folder_is_the_first_component_of_its_path() {
+        for settings in [Settings::default(), compat_on(), styled(EditionStyle::Plex, false)] {
+            for work in [example_film(), movie(4242, &"A".repeat(300), None, None)] {
+                let (path, _) = movie_path(MOVIES, &work, "1080p", None, None, &settings);
+                assert_eq!(work_folder(&work, &settings), path.components[0]);
+            }
+            let (path, _) = tv_path(SHOWS, &example_show(), 3, &[16], None, None, &settings);
+            assert_eq!(work_folder(&example_show(), &settings), path.components[0]);
+        }
+        assert_eq!(work_folder(&example_film(), &Settings::default()), "Example Film (2006) {tmdb-4242}");
+        assert_eq!(work_folder(&example_show(), &compat_on()), "Example Show (2005) {tmdb-4343} [tmdbid-4343]");
     }
 
     #[test]

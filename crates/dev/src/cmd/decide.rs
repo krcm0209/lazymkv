@@ -1100,6 +1100,7 @@ fn decision_section(inputs: &DecideInputs, plan: &PlanDoc, doc: &DecideDoc) -> R
         read_errors,
         overrides: inputs.overrides.as_ref(),
         remembered_differs,
+        folder: None,
         settings,
     };
     // The job-level step after every title is decided (spec 7, 8.9): decide holds one title, so it never raises here.

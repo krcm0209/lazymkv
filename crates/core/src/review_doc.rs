@@ -78,6 +78,8 @@ pub enum HeldAs {
 pub enum PointKind {
     /// Which film this is: a point of the job, answered by the ID `IDENTITY_ID`.
     Identity,
+    /// Which folder of the library the film or show goes in: a point of the job (LF-R6).
+    Folder,
     /// Which titles are the film: a point of the job, answered by each title's item; on a TV job it has no item.
     Titles,
     /// A title's audio tracks.
@@ -599,6 +601,7 @@ const IDENTITY_UNKNOWN: &str =
     "lazymkv could not tell which film this disc holds. Neither the disc's name nor the film databases named it.";
 const IDENTITY_AMBIGUOUS: &str = "lazymkv is not sure which film this disc holds. More than one film fits what it read, \
      or the one it found was matched by its name alone.";
+const FOLDER_FOUND: &str = "Your library already has a folder that looks like this one.";
 const TITLE_AMBIGUOUS: &str = "lazymkv cannot tell which title on the disc is the film. Several titles look alike, or \
      the likeliest one runs far from the film's length.";
 /// For a decision without the lengths; with them the titles point says `short_film_line` or `longer_title_line`.
@@ -744,6 +747,7 @@ fn sentence(reason: ReviewReason) -> &'static str {
     match reason {
         ReviewReason::IdentityUnknown => IDENTITY_UNKNOWN,
         ReviewReason::IdentityAmbiguous => IDENTITY_AMBIGUOUS,
+        ReviewReason::FolderFound => FOLDER_FOUND,
         ReviewReason::TitleAmbiguous => TITLE_AMBIGUOUS,
         ReviewReason::FilmTooShort => FILM_TOO_SHORT,
         ReviewReason::MultipleFeatures => MULTIPLE_FEATURES,
@@ -771,6 +775,7 @@ fn sentence(reason: ReviewReason) -> &'static str {
 fn kind_of(reason: ReviewReason) -> PointKind {
     match reason {
         ReviewReason::IdentityUnknown | ReviewReason::IdentityAmbiguous => PointKind::Identity,
+        ReviewReason::FolderFound => PointKind::Folder,
         ReviewReason::TitleAmbiguous
         | ReviewReason::FilmTooShort
         | ReviewReason::MultipleFeatures
@@ -815,6 +820,7 @@ fn point_sentence_with(
 ) -> String {
     let label = match kind {
         PointKind::Identity => "Which film",
+        PointKind::Folder => "Folder",
         PointKind::Titles => "Titles",
         PointKind::Audio => "Audio",
         PointKind::Subtitles => "Subtitles",
@@ -1452,7 +1458,7 @@ fn item_kind(kind: PointKind) -> Option<ItemKind> {
         PointKind::Subtitles => Some(ItemKind::Subtitle),
         PointKind::Collision => Some(ItemKind::Collision),
         PointKind::Titles => Some(ItemKind::Title),
-        PointKind::Identity | PointKind::Rip => None,
+        PointKind::Identity | PointKind::Folder | PointKind::Rip => None,
     }
 }
 

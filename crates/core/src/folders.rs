@@ -1,5 +1,6 @@
 //! Which folders of the library look like the film or show of a job, by their names alone: LF-R5 and LF-R10 of the
-//! library folders plan. A folder's name is Jellyfin's `Name (year) [metadata provider id]`, with the year and the ID
+//! library folders plan; and what a look at the library gave (`WorkFolder`), with the user's answer to its question
+//! (`FolderAnswer`). A folder's name is Jellyfin's `Name (year) [metadata provider id]`, with the year and the ID
 //! optional (LF-R0). Pure: the engine lists the library and hands the names in.
 
 use std::collections::BTreeMap;
@@ -8,11 +9,85 @@ use unicode_normalization::char::is_combining_mark;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::lookup::name::fold_name;
-use crate::lookup::tmdb::TmdbRecord;
+use crate::lookup::tmdb::{TmdbIdentity, TmdbRecord};
+use crate::review_doc::shown_text;
 
 /// The longest name of a folder that is filed into, in bytes (LF-R2): it leaves room for what the namer adds to it in
 /// a file's name of 255 bytes.
 pub const FOLDER_MAX_BYTES: usize = 160;
+
+/// `WorkFolder.format`.
+pub const WORK_FOLDER_FORMAT: &str = "lazymkv folder v1";
+
+/// The user's answer to "Which folder should it go in?" (LF-R1): `{"use": "<name>"}`, a folder that is in the library,
+/// or `"new"`, the namer's own folder.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderAnswer {
+    Use(String),
+    New,
+}
+
+/// How the folder in use was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderHow {
+    /// It is the one folder with an ID of the work (LF-R4).
+    Id,
+    /// The user named it.
+    Answer,
+    /// An earlier job of the same work was filed in it (LF-R12).
+    Remembered,
+}
+
+/// A folder of the library that looks like the work.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FoundFolder {
+    pub name: String,
+    /// The title of another film or show that this folder is remembered for (LF-R4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_for: Option<String>,
+}
+
+/// What a look at the library gave for one film or show, a job's `folder.json` (LF-R15). While `open` is true the
+/// question is not answered. Then, or with `using` None, the work's folder is the namer's own.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WorkFolder {
+    /// `WORK_FOLDER_FORMAT`.
+    pub format: String,
+    /// The film or show that was looked for. For any other one this says nothing.
+    pub identity: TmdbIdentity,
+    /// The folder to file into. None is the namer's own folder, by the answer `new`.
+    pub using: Option<String>,
+    /// How `using` was found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub how: Option<FolderHow>,
+    /// The folders that look like the work, in the order of the question's list. They stay after the answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub found: Vec<FoundFolder>,
+    /// A folder that was picked and is no longer there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gone: Option<String>,
+    /// Whether the question is still to be answered (LF-R6).
+    pub open: bool,
+    /// A show's season folders inside `using`, by season (`season_folders`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seasons: BTreeMap<u32, String>,
+}
+
+/// Err when a folder called `name` is never filed into (LF-R2): the name is empty, longer than `FOLDER_MAX_BYTES`, or
+/// ends in a space or a period, or it holds `/`, `\`, `:` or a control character. So it is always one folder directly
+/// under a library's root. The refusal shows the name as `shown_text` does.
+pub fn usable(name: &str) -> Result<(), String> {
+    let refused = name.is_empty()
+        || name.len() > FOLDER_MAX_BYTES
+        || name.ends_with([' ', '.'])
+        || name.chars().any(|c| matches!(c, '/' | '\\' | ':') || c.is_control());
+    if refused {
+        return Err(format!("folder: \"{}\" is not the name of a folder", shown_text(name)));
+    }
+    Ok(())
+}
 
 /// Why a folder's name looks like a work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -472,18 +547,19 @@ mod tests {
 
     #[test]
     fn a_title_of_digits_is_a_title() {
-        let film = titled("2001", Some(1968));
-        for name in ["2001", "2001 (1968)", "2001 1968"] {
+        let film = titled("2001", Some(1950));
+        for name in ["2001", "2001 (1950)", "2001 1950"] {
             assert_eq!(fit(name, &film, false), Some(Fit::SameTitle), "{name}");
         }
-        assert_eq!(fit("(1968)", &film, false), None);
+        assert_eq!(fit("(1950)", &film, false), None);
     }
 
     #[test]
     fn matches_puts_each_name_in_one_list() {
         let names = owned(&[
-            "Synthetic Movie Part and Parcel (2002)", "Old Name {tmdb-900001}", "Another Synthetic Movie (2001)",
-            "Pelicula Sintetica (2001) [tmdbid-900001]", "Pelicula Sintetica (2001)", "Pelicula Sintetica {tmdb-7}",
+            "Synthetic Movie Part and Parcel (2002)", "Pelicula Sintetica (2001) [tmdbid-900001]",
+            "Another Synthetic Movie (2001)", "Old Name {tmdb-900001}", "Pelicula Sintetica (2001)",
+            "Pelicula Sintetica {tmdb-7}",
         ]);
         let expected = Matches {
             same_id: owned(&["Old Name {tmdb-900001}", "Pelicula Sintetica (2001) [tmdbid-900001]"]),
@@ -532,5 +608,73 @@ mod tests {
         assert_eq!(picked(&["Specials", "Season 00", "Season 0"]), ["Season 00"]);
         assert_eq!(picked(&["season 1", "Season 001", "Season 1"]), ["Season 001"]);
         assert_eq!(picked(&["Specials", "Season 2", "Season 01", "Season 1"]), ["Specials", "Season 01", "Season 2"]);
+    }
+
+    #[test]
+    fn a_name_is_usable_when_it_is_one_folders_own_name() {
+        let longest = "F".repeat(FOLDER_MAX_BYTES);
+        let good = [
+            "Synthetic Movie (2001)", "Synthetic  Movie", " Synthetic Movie", ".Synthetic Movie", "Pel\u{301}icula",
+            "字幕", "Synthetic Movie? [2001] {tmdb-900001}", "S.H", longest.as_str(),
+        ];
+        for name in good {
+            assert_eq!(usable(name), Ok(()), "{name}");
+        }
+        let long = "F".repeat(FOLDER_MAX_BYTES + 1);
+        // 54 letters of three bytes each: the limit counts bytes.
+        let wide = "字".repeat(54);
+        let bad = [
+            "", ".", "..", "Synthetic/Movie", "Synthetic\\Movie", "C:", "Synthetic Movie ", "Synthetic Movie.", " ",
+            long.as_str(), wide.as_str(),
+        ];
+        for name in bad {
+            assert_eq!(usable(name), Err(format!("folder: \"{name}\" is not the name of a folder")));
+        }
+        // What could move the cursor of the terminal that shows the refusal is not in it.
+        for name in ["Synthetic\nMovie", "Synthetic\u{1b}Movie", "Synthetic\u{85}Movie\u{202e}"] {
+            assert_eq!(usable(name), Err("folder: \"SyntheticMovie\" is not the name of a folder".to_string()));
+        }
+    }
+
+    #[test]
+    fn a_work_folder_reads_back_and_leaves_out_what_it_does_not_have() {
+        let own = WorkFolder {
+            format: WORK_FOLDER_FORMAT.to_string(),
+            identity: TmdbIdentity { kind: TmdbKind::Movie, id: 900001 },
+            using: None,
+            how: None,
+            found: Vec::new(),
+            gone: None,
+            open: false,
+            seasons: BTreeMap::new(),
+        };
+        let text = serde_json::to_string(&own).unwrap();
+        assert_eq!(
+            text,
+            r#"{"format":"lazymkv folder v1","identity":{"kind":"movie","id":900001},"using":null,"open":false}"#
+        );
+        assert_eq!(serde_json::from_str::<WorkFolder>(&text).unwrap(), own);
+        let found = |name: &str, used_for: Option<&str>| FoundFolder {
+            name: name.to_string(),
+            used_for: used_for.map(str::to_string),
+        };
+        let show = WorkFolder {
+            format: WORK_FOLDER_FORMAT.to_string(),
+            identity: TmdbIdentity { kind: TmdbKind::Tv, id: 900002 },
+            using: Some("Stand-in Show".to_string()),
+            how: Some(FolderHow::Remembered),
+            found: vec![found("Stand-in Show", None), found("Stand-in Show (2011)", Some("Another Stand-in"))],
+            gone: Some("Stand-in Show (2010)".to_string()),
+            open: true,
+            seasons: BTreeMap::from([(0, "Specials".to_string()), (1, "Season 1".to_string())]),
+        };
+        let value = serde_json::to_value(&show).unwrap();
+        assert_eq!(value["how"], "remembered");
+        assert_eq!(value["found"][0], serde_json::json!({ "name": "Stand-in Show" }));
+        assert_eq!(value["seasons"], serde_json::json!({ "0": "Specials", "1": "Season 1" }));
+        assert_eq!(serde_json::from_str::<WorkFolder>(&value.to_string()).unwrap(), show);
+        for (how, word) in [(FolderHow::Id, "id"), (FolderHow::Answer, "answer")] {
+            assert_eq!(serde_json::to_value(how).unwrap(), word);
+        }
     }
 }
