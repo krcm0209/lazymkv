@@ -8,6 +8,7 @@ use lazymkv_core::lookup::name::disc_name;
 use lazymkv_core::plan::season::episodes_text;
 use lazymkv_core::record::JobRecord;
 use lazymkv_core::review::{sorted_unique, ReviewReason};
+use lazymkv_tools::makemkv::WRONG_REGION;
 
 use crate::arrival::{ArrivalFailure, ArrivalFailureKind};
 
@@ -193,11 +194,20 @@ fn reason_words(reason: ReviewReason, short_film: Option<&str>) -> &str {
     }
 }
 
-/// A job the owner cancelled is known by its record's message.
+/// A job the owner cancelled is known by its record's message, and a scan that failed on a disc of another region by
+/// how that message starts, whatever the class.
 fn failed(class: FailureClass, record: Option<&JobRecord>, id: &str) -> String {
     let message = record.and_then(|record| record.message.as_deref());
     if message == Some(CANCELLED) {
         return format!("stopped, as you asked. To start it again: lazymkvctl retry {id}");
+    }
+    if message.is_some_and(|message| message.starts_with(WRONG_REGION)) {
+        return with_details(
+            "the drive is set to another region than the disc. Use a drive of the disc's region, or change this \
+             drive's region in Windows: Device Manager, the drive, Properties, DVD Region. Windows allows five changes \
+             in all, and the last one stays.",
+            record,
+        );
     }
     match class {
         FailureClass::MediaReadError => with_details(
@@ -240,6 +250,7 @@ mod tests {
     use lazymkv_core::review::ReviewReason;
     use lazymkv_core::robot::parse;
     use lazymkv_core::settings::Settings;
+    use lazymkv_tools::makemkv::WRONG_REGION;
 
     use super::{answers_wait, arrival_message, message, About};
     use crate::arrival::{ArrivalFailure, ArrivalFailureKind};
@@ -419,6 +430,26 @@ mod tests {
             told(failed(FailureClass::Unknown), &cancelled),
             "Casablanca: stopped, as you asked. To start it again: lazymkvctl retry abc-1"
         );
+    }
+
+    /// A failure whose message starts with `WRONG_REGION` says what to do about the region, whatever the class; a
+    /// cancelled job stays first.
+    #[test]
+    fn a_wrong_region_says_how_to_change_it() {
+        let why = format!("{WRONG_REGION}: made-up sentence");
+        let record = with_message(film_job(), &why);
+        let text = format!(
+            "Casablanca: the drive is set to another region than the disc. Use a drive of the disc's region, or change \
+             this drive's region in Windows: Device Manager, the drive, Properties, DVD Region. Windows allows five \
+             changes in all, and the last one stays. Details: {why}"
+        );
+        for class in FailureClass::ALL {
+            assert_eq!(told(failed(class), &record), text, "{class:?}");
+        }
+        // The sentence elsewhere in a message is not this case.
+        let record = with_message(film_job(), &format!("made-up sentence: {WRONG_REGION}"));
+        let said = told(failed(FailureClass::Unknown), &record);
+        assert!(said.starts_with("Casablanca: something went wrong"), "{said}");
     }
 
     #[test]

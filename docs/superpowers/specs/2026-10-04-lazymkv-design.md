@@ -560,6 +560,7 @@ Messages acted on:
 | 2019 | write error | `Output` |
 | 3338 | downloading the latest keys (`HK`) | logged; a normal online message, not a failure, and its absence is no trigger (EXP-05) |
 | 3028 | a DVD title added ("Title #N was added (C cell(s), H:MM:SS)"), one line per title in index order; N is the DVD title number, attribute 24, not the index (6.2 step 6) | index guard on a DVD |
+| 3032 | the drive's region does not match the disc's (seen in other projects' logs; not yet seen in a recording of ours) | recognised, with no class of its own: MakeMKV prints it also for discs it then reads, so it fails nothing. A scan that then ends without `MSG:5011` and `TCOUNT` stays `Unknown`, its message starts by naming the region, and the owner is told how to change it |
 | 3307, 3308 | file added as title #N (0-based); 3308 is the angle form; a DVD prints neither. N is the number at the moment of adding: it is the scan's index only when no title with a lower number is skipped afterwards by a 3309 (amended 2026-12-25, T45-E12) | index guard on a Blu-ray or UHD; a line with no readable N makes the guard report a mismatch (6.2 step 6, T45-E14) |
 | 3309 | a title was skipped as equal to another; its first parameter names the skipped file. A file that had been added leaves the title list, and one that was never added changes nothing (amended 2026-12-25 from 75 recorded logs, T45-E12) | logged; the index guard counts the skipped title out (6.2 step 6) |
 | 3344 | Java runtime in use | labels in 8.3 are trusted only when seen |
@@ -573,7 +574,7 @@ Messages acted on:
 | 5021, 5050, 5052, 5055, 5095 | key or evaluation problems | `Licence` |
 | 5069, 5070, 5079 | backup failed; completed; completed with hash failures | whole-disc copy result (6.3) |
 
-Other projects' logs also show `3032` (region mismatch) and `3303` with `5010` and no titles (the disc's key is unknown to MakeMKV). Not yet verified: no disc of phase 0 produced them, so they stay `Unknown`.
+Other projects' logs also show `3303` with `5010` and no titles (the disc's key is unknown to MakeMKV). Not yet verified: no disc of phase 0 produced it, so it stays `Unknown`.
 
 Seen in phase 0 but not acted on: `1002` (a `LIBMKV_TRACE` line), `1003` (debug lines), `1004` (debug log enabled), `1011` (LibreDrive mode), `2023` (the count of read errors of one type), `3006` (opening files on the hard drive), `3007` (direct disc access mode), `3025` (a title shorter than `--minlength`, skipped), `4007` (AV synchronization issues found in a file, printed with `4047`), `5072` (backing up the disc into a folder), `5081` (backup done) and `5085` (content hash table loaded).
 
