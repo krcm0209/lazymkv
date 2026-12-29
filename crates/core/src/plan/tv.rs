@@ -590,10 +590,11 @@ fn free_from(session: Option<&SeasonSession>, episode: u32) -> Option<u32> {
 }
 
 /// The disc's number when its first episode has to be asked for (PU-15): the disc's name gives 2 or higher and
-/// `session`, without the disc's own entries, holds no episode. None otherwise.
+/// `session`, without the disc's own entries, does not hold episode 1 (no session, or one with no episode, holds none).
+/// The episodes of another disc without episode 1 do not say where this one starts. None otherwise.
 pub fn first_unknown(disc_number: Option<u32>, session: Option<&SeasonSession>) -> Option<u32> {
-    let holds_none = session.is_none_or(|session| session.assigned.is_empty());
-    disc_number.filter(|number| *number >= 2 && holds_none)
+    let holds_first = session.is_some_and(|session| session.get(1).is_some());
+    disc_number.filter(|number| *number >= 2 && !holds_first)
 }
 
 /// 8.5 second bullet: 0.60 with tv_unmapped; the episode-length groups' representatives, taken in `order` over `disc`
@@ -2311,6 +2312,11 @@ mod tests {
         }
         let mut session = SeasonSession::new(900201, 1, Some(9));
         assert_eq!(first_unknown(Some(3), Some(&session)), Some(3));
+        // Another disc's later episodes do not say where this one starts; a session that holds episode 1 does.
+        assign(&mut session, FIREFLY_1_API, &[(4, 0), (5, 1), (6, 2)]);
+        assert_eq!(first_unknown(Some(3), Some(&session)), Some(3));
+        assert_eq!(first_unknown(Some(1), Some(&session)), None);
+        let mut session = SeasonSession::new(900201, 1, Some(9));
         assign(&mut session, FIREFLY_1_API, &[(1, 0)]);
         assert_eq!(first_unknown(Some(3), Some(&session)), None);
     }

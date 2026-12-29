@@ -375,7 +375,7 @@ pub struct DocShow {
     /// document then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first: Option<FirstEpisode>,
-    /// The highest episode another disc holds in the session, None when no earlier disc is known.
+    /// The highest episode another disc holds in the session, None when no other disc's episode is known.
     pub after: Option<u32>,
     /// The folder of the ripped files, to play a title from (sentence 9); None with no staged file.
     pub play_from: Option<String>,

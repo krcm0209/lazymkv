@@ -566,9 +566,9 @@ fn plan_with(inputs: &PlanInputs<'_>, answers: &Answers) -> Result<Plan, String>
             let episodes = record.and_then(|record| season.and_then(|season| record.season(season)));
             // T43-R4: the suggestions follow the order measured for the disc's format.
             let order = tv::suggest_order(tv::disc_format(disc));
-            // PU-15: a later disc with no earlier one known is suggested no episode number.
+            // PU-15: a later disc is suggested no episode number when no known disc holds episode 1.
             let unknown = tv::first_unknown(disc_number, found);
-            sentences.extend(unknown.map(first_episode_asked));
+            sentences.extend(unknown.map(|disc_number| first_episode_asked(disc_number, season, found)));
             let start = Some(start).filter(|_| unknown.is_none());
             Planned::Tv(tv::unmapped(&episode_groups, disc, order, season, start, episodes, found))
         }
@@ -743,12 +743,14 @@ pub fn own_entries_do_not_count(session_file: &str) -> String {
 }
 
 /// The evidence sentence of a disc whose first episode is not known (`tv::first_unknown`, PU-15): `disc_number` is its
-/// number.
-fn first_episode_asked(disc_number: u32) -> String {
-    format!(
-        "the disc's name says disc {disc_number} and no earlier disc of the season is known: review asks for its first \
-         episode (8.5)"
-    )
+/// number, `season` its season when it is known, and `session` that season's session, without the disc's own entries.
+fn first_episode_asked(disc_number: u32, season: Option<u32>, session: Option<&SeasonSession>) -> String {
+    let why = match (season, session) {
+        (None, _) => "its season is not known",
+        (Some(_), Some(session)) if !session.assigned.is_empty() => "no known disc of the season holds episode 1",
+        (Some(_), _) => "no earlier disc of the season is known",
+    };
+    format!("the disc's name says disc {disc_number} and {why}: review asks for its first episode (8.5)")
 }
 
 /// The evidence sentence of a plan made again after the rip (T34-R6). Def: phase 3 pull request 4.
@@ -2991,12 +2993,15 @@ mod tests {
             .evidence
             .sentences
             .contains(&"the show has several open season sessions: review asks for the season (8.5)".to_string()));
-        // PU-15: disc 2 goes on neither session, so it is suggested no number.
+        // PU-15: disc 2 goes on neither session, so it is suggested no number, and no word is said of earlier discs.
         let name = disc_name(None, Some("SHOW_D2"));
         planned_inputs.lookups.name = name.as_ref();
         let plan = run(&planned_inputs);
         assert_eq!(episode_numbers(&plan), vec![Vec::<u32>::new(); 3]);
-        assert!(plan.evidence.sentences.contains(&FIRST_EPISODE_ASKED.to_string()), "{:?}", plan.evidence.sentences);
+        let asked = "the disc's name says disc 2 and its season is not known: review asks for its first episode (8.5)";
+        let sentences = &plan.evidence.sentences;
+        assert!(sentences.contains(&asked.to_string()), "{sentences:?}");
+        assert!(!sentences.contains(&FIRST_EPISODE_ASKED.to_string()), "{sentences:?}");
     }
 
     /// The plan of a disc named `label` that no database knows: three titles of 44 minutes of the show 99, whose season
@@ -3043,7 +3048,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_starts_disc_2_only_when_it_holds_an_episode() {
+    fn a_session_starts_disc_2_only_when_it_holds_episode_1() {
         // The disc before is known by its show and season alone: no answer gave its episodes yet.
         let attached = session_with(99, 1, None, "EARLIER", &[]);
         let plan = three_of_season_1("MADE_UP_S1_D2", &[attached]);
@@ -3058,6 +3063,24 @@ mod tests {
         assert!(!sentences.contains(&FIRST_EPISODE_ASKED.to_string()), "{sentences:?}");
         let starts = "season session 99-s01.json gives season 1 and starts the suggestions at episode 4".to_string();
         assert!(sentences.contains(&starts), "{sentences:?}");
+    }
+
+    /// A disc put in after a later one: the episodes that one holds say nothing of where this one starts (PU-15).
+    #[test]
+    fn a_later_disc_is_planned_with_no_numbers_when_no_disc_holds_episode_1() {
+        let sessions = [session_with(99, 1, None, "ANOTHER", &[(4, 7), (5, 8), (6, 9)])];
+        let plan = three_of_season_1("MADE_UP_S1_D3", &sessions);
+        assert_eq!(episode_numbers(&plan), vec![Vec::<u32>::new(); 3]);
+        let sentences = &plan.evidence.sentences;
+        let asked = "the disc's name says disc 3 and no known disc of the season holds episode 1: review asks for its \
+                     first episode (8.5)";
+        assert!(sentences.contains(&asked.to_string()), "{sentences:?}");
+        assert!(sentences.contains(&"season session 99-s01.json gives season 1".to_string()), "{sentences:?}");
+        assert!(!sentences.iter().any(|sentence| sentence.contains("starts the suggestions")), "{sentences:?}");
+        // The same disc as disc 1 is suggested episodes 1 to 3.
+        let plan = three_of_season_1("MADE_UP_S1_D1", &sessions);
+        assert_eq!(episode_numbers(&plan), vec![vec![1], vec![2], vec![3]]);
+        assert!(!plan.evidence.sentences.iter().any(|sentence| sentence.contains("first episode")));
     }
 
     #[test]
