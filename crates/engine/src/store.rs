@@ -210,6 +210,14 @@ impl Store {
         Ok(dir)
     }
 
+    /// Replaces the settings `create_job` wrote, for the one change a job's settings ever take (spec 4.5): the library
+    /// folder it was made without. Err is `<path>: <reason>`.
+    pub(crate) fn write_job_settings(&self, id: &str, settings: &Settings) -> Result<(), String> {
+        let _writing = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let path = self.job_dir(id).join(SETTINGS_FILE);
+        pretty(settings).and_then(|text| write_atomic(&path, &text)).map_err(|error| at(&path, error))
+    }
+
     /// Appends "<line>\n" to `<data>/jobs/<id>/job.log` (design part 7.1: the engine's own lines about the job).
     /// Errors are ignored, as engine.log's are. Def: T22. Use: T22 to T26.
     pub(crate) fn job_log(&self, id: &str, line: &str) {

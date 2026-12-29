@@ -13,8 +13,9 @@ use lazymkv_core::folders::{
     matches, season_folders, usable, FolderAnswer, FolderHow, FoundFolder, WorkFolder, WORK_FOLDER_FORMAT,
 };
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
+use lazymkv_core::lookup::Kind;
 use lazymkv_core::naming::work_folder;
-use lazymkv_core::settings::{configured_root, path_inside, same_path, Settings};
+use lazymkv_core::settings::{path_inside, same_path, Settings};
 use lazymkv_platform::{did_not_answer, Reach, ShareConnector};
 
 use crate::file_phase::folder_unread;
@@ -29,7 +30,10 @@ pub(crate) const FOLDER_COPY: &str = "folder.json";
 pub(crate) struct Ask {
     /// The library root of the plan's kind.
     pub(crate) root: String,
+    /// The job's own settings.
     pub(crate) settings: Settings,
+    /// The engine's settings at the time of the look, for `shared_root` alone.
+    pub(crate) now: Settings,
     /// TMDb's record of the film or show.
     pub(crate) record: TmdbRecord,
     /// The user's answer in the job's review.json.
@@ -112,10 +116,17 @@ impl Ask {
         FoundFolder { used_for: other.map(|entry| entry.title.clone()), name }
     }
 
-    /// Whether films and shows are in one root, where an ID in a folder's name is not enough (LF-R5).
+    /// Whether films and shows are in one root, where an ID in a folder's name is not enough (LF-R5): the root is the
+    /// other kind's too, in the job's own settings or in the engine's. A job keeps the settings it began with and takes
+    /// only the library folder it had none of (spec 4.5), so its own can lack the other kind's.
     fn shared_root(&self) -> bool {
-        let roots = [&self.settings.movies_root, &self.settings.tv_root].map(|root| configured_root(root.as_deref()));
-        matches!(roots, [Some(movies), Some(shows)] if same_path(movies, shows))
+        let other = match self.record.identity.kind {
+            TmdbKind::Movie => Kind::Tv,
+            TmdbKind::Tv => Kind::Movie,
+        };
+        let is_the_others =
+            |settings: &Settings| settings.library_root(other).is_some_and(|root| same_path(root, &self.root));
+        is_the_others(&self.settings) || is_the_others(&self.now)
     }
 
     /// The namer's own folder, with the list the user was asked with.
@@ -368,7 +379,15 @@ mod tests {
         /// The film, with nothing settled yet.
         fn film(&self) -> Ask {
             let settings = Settings { movies_root: Some(self.root()), ..Settings::default() };
-            Ask { root: self.root(), settings, record: film(), answer: None, earlier: None, remembered: Vec::new() }
+            Ask {
+                root: self.root(),
+                settings,
+                now: Settings::default(),
+                record: film(),
+                answer: None,
+                earlier: None,
+                remembered: Vec::new(),
+            }
         }
 
         /// The show, with nothing settled yet.
@@ -614,9 +633,11 @@ mod tests {
     #[test]
     fn in_one_root_for_films_and_shows_an_id_is_asked_about() {
         let library = Library::with(&["Synthetic Movie {tmdb-900001}", "Old Name (2001) {tmdb-900001}"]);
-        let mut ask = library.film();
-        ask.settings.tv_root = Some(library.root());
-        assert_eq!(library.folder(&ask), earlier(None, &["Synthetic Movie {tmdb-900001}"], true));
+        let asked = earlier(None, &["Synthetic Movie {tmdb-900001}"], true);
+        let shared = Settings { tv_root: Some(library.root()), ..library.film().settings };
+        assert_eq!(library.folder(&Ask { settings: shared.clone(), ..library.film() }), asked);
+        // The job's own settings lack the Shows folder, which the engine has by now.
+        assert_eq!(library.folder(&Ask { now: shared, ..library.film() }), asked);
     }
 
     #[test]

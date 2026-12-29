@@ -24,7 +24,7 @@ use lazymkv_core::plan::tv::SeasonSession;
 use lazymkv_core::record::{JobRecord, TuningCopy};
 use lazymkv_core::recording::files::FilesEntry;
 use lazymkv_core::review_doc::{self, DocInputs, PointKind, ReviewDoc, ReviewWith, RipCheck};
-use lazymkv_core::settings::configured_root;
+use lazymkv_core::settings::{configured_root, Settings};
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_dev::cmd::sheet::{job_record, job_scan, job_search, job_work_folder, title_reading};
 use lazymkv_dev::evidence::Ctx;
@@ -55,6 +55,8 @@ pub(crate) struct ReviewJob {
     pub sessions: Vec<SeasonSession>,
     pub session_order: Vec<i64>,
     pub folders: Vec<StoredFolder>,
+    /// The engine's settings of the moment, for the look at the library (`folders::Ask`).
+    pub now: Settings,
     pub held: Option<Fetched>,
     pub http: Arc<dyn HttpTransport>,
     pub token: Option<String>,
@@ -178,6 +180,7 @@ fn library_folder(
     let ask = Ask {
         root: root.to_string(),
         settings: settings.clone(),
+        now: job.now.clone(),
         record: record.clone(),
         answer: None,
         earlier: None,
@@ -609,7 +612,7 @@ mod tests {
         let http = Arc::new(RecordedTransport::new());
         let mut job = ReviewJob {
             context, with: ReviewWith::default(), all: false, sessions: vec![], session_order: vec![], folders: vec![],
-            held: None, http: Arc::clone(&http) as Arc<dyn HttpTransport>, token: Some("t0k".to_string()),
+            now: Settings::default(), held: None, http: Arc::clone(&http) as Arc<dyn HttpTransport>, token: Some("t0k".to_string()),
             today: "2026-12-28".to_string(),
         };
         for first in [None, Some(9)] {
@@ -667,6 +670,7 @@ mod tests {
                 job: "abc-1".to_string(),
                 time_unix: 7,
             }],
+            now: Settings::default(),
             held: None,
             http: Arc::new(OfflineTransport),
             token: None,

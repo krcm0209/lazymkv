@@ -160,8 +160,9 @@ impl Session<'_> {
 
     /// The answers that change an item, before `FILE_IT_NOW` (ruling T32-E27; design part 6.3): `Your answers:` and
     /// one line per answer (`review_doc::answer_line`), under each title's line when the job has several titles; or
-    /// `NO_CHANGE` when none changes an item, unless the folder is left open: the job may then be held again. A film
-    /// picked at the identity question comes first, as `the film: <film>`, and then the folder (`folder_line`).
+    /// `NO_CHANGE` when none changes an item (nothing while the folder is left open or no library folder is set: the
+    /// job may then be held again). A film picked at the identity question comes first, as `the film: <film>`, and then
+    /// the folder (`folder_line`).
     pub(super) fn print_answers(&mut self, words: &[(String, String)], identity: Option<&str>) {
         let questions = self.questions();
         let changed: Vec<(&String, &Item, &str)> = questions
@@ -172,7 +173,8 @@ impl Session<'_> {
             .collect();
         let folder = self.folder_line();
         if changed.is_empty() && identity.is_none() && folder.is_none() {
-            if !self.folder_is_open() {
+            // With no library folder the job does not file as it stands: `say_no_folder` says so.
+            if !self.folder_is_open() && !self.doc.no_library_folder {
                 let _ = writeln!(self.out, "{NO_CHANGE}");
             }
             return;

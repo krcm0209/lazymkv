@@ -151,6 +151,7 @@ impl Session<'_> {
             let said = self.not_answered(what);
             let _ = writeln!(self.out, "{said}");
         }
+        self.say_no_folder();
         // A job held after its copy is not asked "File it now?": its answered titles are sent (T36-R10).
         let verdict = if self.after_copy() { Verdict::File } else { self.ask_file_it() };
         match verdict {

@@ -93,7 +93,7 @@ fn inputs_of<'a>(record: &'a JobRecord, disc: &'a Disc) -> DocInputs<'a> {
     static NO_LINES: BTreeMap<(String, u32), Vec<String>> = BTreeMap::new();
     static NONE_UNREAD: BTreeMap<(String, u32), String> = BTreeMap::new();
     static NO_PATHS: BTreeSet<String> = BTreeSet::new();
-    static SETTINGS: LazyLock<Settings> = LazyLock::new(shows_folder);
+    static SETTINGS: LazyLock<Settings> = LazyLock::new(library_folders);
     DocInputs {
         record,
         disc,

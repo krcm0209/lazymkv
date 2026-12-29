@@ -3315,6 +3315,7 @@ impl Step<'_> {
         let ask = Ask {
             root: root.to_string(),
             settings: self.job.settings.clone(),
+            now: self.steps.store.settings().0,
             record,
             answer: overrides.and_then(|overrides| overrides.folder),
             earlier: self.job_folder(ctx).unwrap_or_else(|error| {

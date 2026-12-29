@@ -30,8 +30,16 @@ pub(crate) struct About<'a> {
     pub folder_gone: bool,
     /// The job's disc is in no drive.
     pub disc_out: bool,
-    /// The job's kind, when no library folder for that kind is set in the job's settings; else None.
-    pub no_folder: Option<Kind>,
+    /// The library folder a job held at the disposition gate has none of; None for a job that has it.
+    pub no_folder: Option<NoFolder>,
+}
+
+/// The library folder a job's own settings do not have.
+#[derive(Clone, Copy)]
+pub(crate) struct NoFolder {
+    pub kind: Kind,
+    /// Whether the engine's settings have it by now, so that an approval takes it (spec 4.5).
+    pub set_now: bool,
 }
 
 /// The title of the plan's identity; None with no plan, with no title, and while the identity is in doubt
@@ -210,20 +218,27 @@ fn filed(record: Option<&JobRecord>) -> String {
     format!("{episodes} {are} in the library, {count} under {}", show.display())
 }
 
-/// The first two reasons in the order of the review reasons, how many more there are, and how to answer. With no
-/// reason and no library folder for the job's kind, that the folder was not set, and what files the disc: the job keeps
-/// the settings it began with, so no answer in its review does.
+/// The first two reasons in the order of the review reasons, how many more there are, and how to answer. While no
+/// library folder for the job's kind is set, no answer files it, so the message says to set one first, unless the title
+/// is in doubt (`sure_title`): the kind is then a guess. With no reason, the missing folder is why the job is held, also
+/// when one is set by now: approving the review then files it.
 fn needs_review(reasons: &[ReviewReason], about: &About<'_>, id: &str) -> String {
     let reasons = sorted_unique(reasons.to_vec());
-    if let (true, Some(kind)) = (reasons.is_empty(), about.no_folder) {
-        let folder = match kind {
-            Kind::Movie => "films",
-            Kind::Tv => "shows",
+    let folder = |missing: NoFolder| match missing.kind {
+        Kind::Movie => "films",
+        Kind::Tv => "shows",
+    };
+    if let (true, Some(missing)) = (reasons.is_empty(), about.no_folder) {
+        let folder = folder(missing);
+        return match missing.set_now {
+            false => format!(
+                "no folder for {folder} is set, so I could not file it. Set one, then: lazymkvctl review {id}"
+            ),
+            true => format!(
+                "no folder for {folder} was set when this disc came in. One is set now, so this files it: lazymkvctl \
+                 review {id}"
+            ),
         };
-        return format!(
-            "no folder for {folder} was set when this disc came in, so I could not file it. Set one, then: lazymkvctl \
-             rip-again {id}, and put the disc in again."
-        );
     }
     let mut said: Vec<String> =
         reasons.iter().take(2).map(|reason| reason_words(*reason, about).to_string()).collect();
@@ -234,6 +249,10 @@ fn needs_review(reasons: &[ReviewReason], about: &About<'_>, id: &str) -> String
         0 => {}
         1 => said.push("There is 1 more question.".to_string()),
         more => said.push(format!("There are {more} more questions.")),
+    }
+    let sure = about.record.and_then(sure_title).is_some();
+    if let Some(missing) = about.no_folder.filter(|missing| sure && !missing.set_now) {
+        said.push(format!("No folder for {} is set either, so set one first.", folder(missing)));
     }
     said.push(format!("Answer with: lazymkvctl review {id}"));
     said.join(" ")
@@ -341,7 +360,7 @@ mod tests {
     use lazymkv_core::unread::unfinished_text;
     use lazymkv_tools::makemkv::WRONG_REGION;
 
-    use super::{answers_wait, arrival_message, message, About};
+    use super::{answers_wait, arrival_message, message, About, NoFolder};
     use crate::arrival::{ArrivalFailure, ArrivalFailureKind};
 
     /// A job `abc-1` of the film "Casablanca", surely identified, made from movie-direct's plan, with no message.
@@ -922,24 +941,53 @@ mod tests {
         }
     }
 
-    /// A job held with no review reason because no library folder for its kind is set says so.
+    /// A job held with no review reason because no library folder for its kind is set says so, and names the review
+    /// that files it, whether the folder is set by now or not.
     #[test]
     fn a_hold_for_want_of_a_library_folder_says_which_is_not_set() {
         let record = film_job();
         for (kind, folder) in [(Kind::Tv, "shows"), (Kind::Movie, "films")] {
-            let about = About { no_folder: Some(kind), ..in_d(&record) };
+            let missing = |set_now: bool| About { no_folder: Some(NoFolder { kind, set_now }), ..in_d(&record) };
             assert_eq!(
-                message(&held(&[]), &about),
+                message(&held(&[]), &missing(false)),
                 format!(
-                    "Casablanca: no folder for {folder} was set when this disc came in, so I could not file it. Set \
-                     one, then: lazymkvctl rip-again abc-1, and put the disc in again."
+                    "Casablanca: no folder for {folder} is set, so I could not file it. Set one, then: lazymkvctl \
+                     review abc-1"
                 )
             );
-            // A hold with a reason says the reason.
             assert_eq!(
-                message(&held(&[ReviewReason::TvUnmapped]), &about),
-                "Casablanca: I need to know which season and episodes these are. Answer with: lazymkvctl review abc-1"
+                message(&held(&[]), &missing(true)),
+                format!(
+                    "Casablanca: no folder for {folder} was set when this disc came in. One is set now, so this files \
+                     it: lazymkvctl review abc-1"
+                )
             );
+        }
+    }
+
+    /// A hold with a reason says the reason first. It names the folder only while none is set, since an approval takes
+    /// one that is, and not while the title is in doubt, since the answer may make the film a show.
+    #[test]
+    fn a_hold_with_a_reason_names_the_missing_library_folder_too() {
+        let record = film_job();
+        for (kind, folder) in [(Kind::Tv, "shows"), (Kind::Movie, "films")] {
+            let missing = |set_now: bool| About { no_folder: Some(NoFolder { kind, set_now }), ..in_d(&record) };
+            assert_eq!(
+                message(&held(&[ReviewReason::CommentaryDetected]), &missing(false)),
+                format!(
+                    "Casablanca: One sound track may be a commentary. No folder for {folder} is set either, so set one \
+                     first. Answer with: lazymkvctl review abc-1"
+                )
+            );
+            assert_eq!(
+                message(&held(&[ReviewReason::CommentaryDetected]), &missing(true)),
+                "Casablanca: One sound track may be a commentary. Answer with: lazymkvctl review abc-1"
+            );
+            let mut doubtful = film_job();
+            doubtful.plan.as_mut().unwrap().reviews = vec![ReviewReason::IdentityAmbiguous];
+            let about = About { no_folder: Some(NoFolder { kind, set_now: false }), ..in_d(&doubtful) };
+            let told = message(&held(&[ReviewReason::IdentityAmbiguous]), &about);
+            assert!(!told.contains("folder"), "{told}");
         }
     }
 

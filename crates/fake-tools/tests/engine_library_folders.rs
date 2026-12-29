@@ -774,6 +774,86 @@ fn a_sheet_asked_again_for_another_film_looks_for_its_folder() {
     assert!(text.contains(&format!("As it stands: the folder {ANOTHERS}.")), "{text}");
 }
 
+/// movie-direct held because no Movies folder is set, which is set now and has `folders`.
+fn held_without_a_movies_folder(folders: &[&str]) -> (Harness, String) {
+    let settings = json!({"keep_tuning_evidence": false, "drive_settle_s": 0, "drive_ready_timeout_s": 1,
+                          "movies_root": null});
+    let h = Harness::new(fake_tool(), &["movie-direct"], settings);
+    for folder in folders {
+        fs::create_dir(h.library().join(folder)).unwrap();
+    }
+    let (id, state) = first_stop(&h);
+    assert_eq!(state, "NeedsReview", "{:?}", h.record(&id).message);
+    let none: [ReviewReason; 0] = [];
+    assert_eq!(common::decided_reasons(&h, &id), [none], "held for want of a Movies folder alone");
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("settings_set", json!({"movies_root": library_text(&h)}));
+    (h, id)
+}
+
+/// Spec 4.5 beside LF-R7: the job of a film that had no Movies folder takes the one that is set by its approval, and
+/// that decision is the first that can look in it. A folder that looks like the film is asked about then, and the job
+/// makes none beside it.
+#[test]
+fn a_movies_folder_set_after_the_hold_is_looked_in_at_the_approval() {
+    let (h, id) = held_without_a_movies_folder(&[BY_HAND]);
+    let own = sheet(&h, &id, None);
+    assert_eq!((listed(&own), asks_for_the_folder(&own), own.no_library_folder), (None, false, false));
+    assert_eq!((h.shares().listings(&library_text(&h)), folder_json(&h, &id)), (0, Value::Null), "nothing looked yet");
+
+    approve(&h, &id, json!({}));
+    assert_eq!(stopped_after(&h, &id, 2), "NeedsReview", "{:?}", h.record(&id).message);
+    h.settle();
+    assert_eq!(common::decided_reasons(&h, &id)[1], [ReviewReason::FolderFound]);
+    assert_eq!(movies(&h), set(&[BY_HAND]));
+    let own = sheet(&h, &id, None);
+    assert_eq!((listed(&own), asks_for_the_folder(&own)), (Some(vec![BY_HAND]), true));
+
+    approve_using(&h, &id, BY_HAND);
+    wait_filed(&h, &id);
+    h.settle();
+    assert_eq!(fs::read(film_in(&h, BY_HAND)).unwrap(), FILM);
+    assert_eq!(movies(&h), set(&[BY_HAND]));
+}
+
+/// The sheet of such a job for another film looks in the Movies folder that the approval takes, so the film and its
+/// folder are answered in one go, as LF-R8 has it for any other job.
+#[test]
+fn a_sheet_for_another_film_looks_in_the_movies_folder_that_was_missing() {
+    let (h, id) = held_without_a_movies_folder(&[BY_HAND, ANOTHERS]);
+    h.http().answer(&record_url(ANOTHER), 200, &common::film_record(ANOTHER.id, "Another Synthetic Movie", 119));
+    let doc = sheet(&h, &id, Some(ANOTHER));
+    assert_eq!((listed(&doc), doc.no_library_folder), (Some(vec![ANOTHERS]), false));
+    let words = [("identity", "movie 900002"), ("folder", "1")].map(|(id, word)| (id.to_string(), word.to_string()));
+    let answers = review_doc::answers_of(&doc, &words).unwrap().overrides;
+    approve(&h, &id, serde_json::to_value(answers).unwrap());
+    assert_eq!(stopped_after(&h, &id, 2), "Filed", "{:?}", h.record(&id).message);
+    h.settle();
+    assert_eq!(fs::read(film_in(&h, ANOTHERS)).unwrap(), FILM);
+    assert_eq!(movies(&h), set(&[BY_HAND, ANOTHERS]));
+}
+
+/// LF-R5 beside spec 4.5: Movies and Shows are one folder by the time the review is approved, and the job took only the
+/// setting it had none of. The folder with the film's TMDb ID can then be a show's, so it is not used, and the sheet
+/// for another film does not list one either.
+#[test]
+fn a_missing_movies_folder_that_is_the_shows_folder_too_needs_more_than_an_id() {
+    let shows = ["Some Show (2011) {tmdb-900001}", "Some Other Show (2012) {tmdb-900002}"];
+    let (h, id) = held_without_a_movies_folder(&shows);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("settings_set", json!({"tv_root": library_text(&h)}));
+    h.http().answer(&record_url(ANOTHER), 200, &common::film_record(ANOTHER.id, "Another Synthetic Movie", 119));
+    assert_eq!(listed(&sheet(&h, &id, Some(ANOTHER))), None);
+    approve(&h, &id, json!({}));
+    assert_eq!(stopped_after(&h, &id, 2), "Filed", "{:?}", h.record(&id).message);
+    h.settle();
+    assert_eq!(fs::read(h.library().join(FINAL)).unwrap(), FILM);
+    assert_eq!(movies(&h), set(&[shows[0], shows[1], NAMERS]));
+    assert!(names_in(&h.library().join(shows[0])).is_empty());
+}
+
 /// LF-R8: a library that does not answer gives the sheet for another film without the folder point, and Decide asks
 /// later.
 #[test]

@@ -246,6 +246,7 @@ impl Session<'_> {
             let said = self.not_answered(what);
             let _ = writeln!(self.out, "{said}");
         }
+        self.say_no_folder();
         match self.ask_file_it() {
             Verdict::File => {}
             Verdict::NotYet | Verdict::Ended => return self.nothing_changed(),

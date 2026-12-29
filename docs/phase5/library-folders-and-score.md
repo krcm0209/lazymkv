@@ -118,6 +118,9 @@ Other limits:
 - When the share drops for just the moment in which lazymkv checks, at filing, that a picked folder is there, the job is
   held as if the folder were gone. Approving it as it stands files it.
 - A disc that had to be copied whole can ask twice in a row: first for its titles, then for the folder.
+- So can a disc that was held because no library folder was set. The folder that is set by then is first looked in when
+  the review is approved. When it has a folder that looks like the film or show, the disc is held once more, although
+  the message, the review and the line after the approval said that it would be filed.
 - A show's folder can be renamed while one of its jobs has filed some episodes and not all. When you picked that folder,
   or lazymkv found or remembers it, the job asks again; with the answer `new`, the episodes that were filed before stay
   in the renamed folder too. When lazymkv made the folder itself, or when a season folder was renamed, the job fails
@@ -223,6 +226,9 @@ were made while it was built, and the owner has not ruled on them:
 - A disc that only had to wait counts as "without a question", also when the owner had to free some space.
 - A rip the owner cancelled and tried again counts as "after a failure".
 - An answer to a filed job that only adds labels counts as "corrected later".
+- A disc that was held because no library folder was set is left out, as one of other library folders, from the moment
+  one is set until its review is approved. Once it is filed it counts as "after a question". That hold gives no reason
+  for the list.
 - A job whose own copy of the settings cannot be read counts as one for the folders set when the engine started. A later
   version that removes a setting must check this, since every job made before it would then lose its own folders.
 - A broken job folder that is deleted while the engine runs stays a gap until the engine starts again.

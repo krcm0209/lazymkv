@@ -285,9 +285,23 @@ impl Session<'_> {
         0
     }
 
+    /// The library folder that is not set, so that no answer files the job; None for a job that has it.
+    fn missing_folder(&self) -> Option<&'static str> {
+        let folder = if self.doc.tv { "Shows" } else { "Movies" };
+        self.doc.no_library_folder.then_some(folder)
+    }
+
+    /// Says before the last question that filing now would hold the job again for want of a library folder.
+    fn say_no_folder(&mut self) {
+        if let Some(folder) = self.missing_folder() {
+            let _ = writeln!(self.out, "No {folder} folder is set. Filing now would hold the job again.");
+        }
+    }
+
     /// Ruling T34-E30, read from the document and `words` only: `IDENTITY_UNANSWERED` when the identity point is open
-    /// (answerable, with a reason), `words` give no identity, a wanted title has no final path and the sheet has no
-    /// folders to choose from; then `FOLDER_UNANSWERED` when they leave the folder open (`folder_left_open`); then
+    /// (answerable, with a reason), the job names no film, `words` give none and a wanted title has no final path (one
+    /// of a known film may have none for want of a library folder, or while its folder is open or gone); then
+    /// `FOLDER_UNANSWERED` when `words` leave the folder open (`folder_left_open`); then
     /// `TITLES_UNANSWERED` when `words` give no title answer and two or more wanted titles share a final path. The
     /// engine holds such a job again.
     fn unanswered_points(&self, words: &[(String, String)]) -> Vec<String> {
@@ -305,10 +319,8 @@ impl Session<'_> {
                 && !point.reasons.is_empty()
                 && point.items.iter().any(|id| id == IDENTITY_ID)
         });
-        let identity_given = words.iter().any(|(id, _)| id == IDENTITY_ID);
-        // A sheet with folders is for a known film (LF-R6): a path it leaves out waits for the folder.
-        let film_unknown = self.doc.folder.is_none() && wanted.iter().any(|title| title.final_path.is_none());
-        if identity_open && !identity_given && film_unknown {
+        let known = self.doc.identity.tmdb.is_some() || words.iter().any(|(id, _)| id == IDENTITY_ID);
+        if identity_open && !known && wanted.iter().any(|title| title.final_path.is_none()) {
             unanswered.push(IDENTITY_UNANSWERED.to_string());
         }
         unanswered.extend(folder);
@@ -469,9 +481,10 @@ impl Session<'_> {
     /// for a held job and `REFILED` for a filed job. With something left `unanswered` the engine holds the job again,
     /// so each gets a line that says so (`accepted_without`) in place of the accepted line:
     /// `the file at <path>` for a collision (ruling T32-E26), `TITLES_UNANSWERED` or `IDENTITY_UNANSWERED` (ruling
-    /// T34-E30), `FOLDER_UNANSWERED`. A job held after its copy gets `EXTRACTED` (sentence 19), and nothing is said to
-    /// be left unanswered: the engine refuses answers that give no title a role, and holds the extracted job again for
-    /// what it still needs.
+    /// T34-E30), `FOLDER_UNANSWERED`; and with no library folder set, `Accepted. The job will be held again until a
+    /// <kind> folder is set.` A job held after its copy gets `EXTRACTED` (sentence 19), and nothing is said to be left
+    /// unanswered: the engine refuses answers that give no title a role, and holds the extracted job again for what it
+    /// still needs.
     fn send(&mut self, answers: &Answers, unanswered: &[String]) -> i32 {
         let (action, accepted) = match self.doc.held {
             HeldAs::Filed => ("refinalise", REFILED),
@@ -479,14 +492,18 @@ impl Session<'_> {
             HeldAs::Gate => ("approve", ACCEPTED),
         };
         let unanswered = if self.after_copy() { &[] } else { unanswered };
+        let no_folder = self
+            .missing_folder()
+            .map(|folder| format!("Accepted. The job will be held again until a {folder} folder is set."));
+        let held_again: Vec<String> =
+            unanswered.iter().map(|what| self.accepted_without(what)).chain(no_folder).collect();
         match self.peer.ask("review_action", approval(&self.job, answers, action)) {
-            Ok(_) if unanswered.is_empty() => {
+            Ok(_) if held_again.is_empty() => {
                 let _ = writeln!(self.out, "{accepted}");
                 0
             }
             Ok(_) => {
-                for what in unanswered {
-                    let said = self.accepted_without(what);
+                for said in held_again {
                     let _ = writeln!(self.out, "{said}");
                 }
                 0
