@@ -243,7 +243,8 @@ impl Session<'_> {
         let mut unanswered = self.unanswered_points(&words);
         unanswered.extend(self.unanswered_collisions(&words).iter().map(|path| format!("the file at {path}")));
         for what in &unanswered {
-            let _ = writeln!(self.out, "Not answered: {what}. Filing now would hold the job again.");
+            let said = self.not_answered(what);
+            let _ = writeln!(self.out, "{said}");
         }
         match self.ask_file_it() {
             Verdict::File => {}
@@ -382,11 +383,15 @@ impl Session<'_> {
     }
 
     /// The track and collision points that take answers, in the sheet's order, but those of titles answered not wanted
-    /// (a group's only when every title of it is): each changed answer as (item ID, word). A grouped point is asked
+    /// (a group's only when every title of it is) and, once a folder is answered that the sheet's paths are not in
+    /// (`leaves_its_paths`), the collision points: each changed answer as (item ID, word). A grouped point is asked
     /// once (`ask_group`). None when the input ended.
     fn ask_tracks(&mut self, not_wanted: &[String]) -> Option<Vec<(String, String)>> {
+        let left = self.leaves_its_paths();
         let tracks = |point: &&Point| {
-            point.answerable && matches!(point.kind, PointKind::Audio | PointKind::Subtitles | PointKind::Collision)
+            point.answerable
+                && matches!(point.kind, PointKind::Audio | PointKind::Subtitles | PointKind::Collision)
+                && !(left && point.kind == PointKind::Collision)
         };
         let points: Vec<Point> = self.doc.points.iter().filter(tracks).cloned().collect();
         let mut words = Vec::new();

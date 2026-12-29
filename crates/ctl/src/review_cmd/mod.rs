@@ -339,6 +339,34 @@ impl Session<'_> {
             .collect()
     }
 
+    /// The line before the last question for `what`, which is left unanswered: filing now holds the job, "again" when
+    /// it is held now. For the folder while one that was picked is gone (`DocFolder.gone`), the engine looks for that
+    /// one first.
+    fn not_answered(&self, what: &str) -> String {
+        let again = if self.filed() { "" } else { " again" };
+        let then = match self.looks_for_the_old_folder(what) {
+            true => format!("looks for the old folder again, and holds the job{again} if it is still gone"),
+            false => format!("would hold the job{again}"),
+        };
+        format!("Not answered: {what}. Filing now {then}.")
+    }
+
+    /// The line in place of the accepted line for `what`, which was left unanswered: `not_answered`'s, once the engine
+    /// has accepted.
+    fn accepted_without(&self, what: &str) -> String {
+        let again = if self.filed() { "" } else { " again" };
+        let then = match self.looks_for_the_old_folder(what) {
+            true => format!("lazymkv looks for the old folder again, and holds the job{again} if it is still gone"),
+            false => format!("The job will be held{again} until {what} is answered"),
+        };
+        format!("Accepted. {then}.")
+    }
+
+    /// Whether `what` is the folder question and a folder that was picked is gone.
+    fn looks_for_the_old_folder(&self, what: &str) -> bool {
+        what == FOLDER_UNANSWERED && self.doc.folder.as_ref().is_some_and(|folder| folder.gone.is_some())
+    }
+
     /// `id` as the document names an item: whole, or without its title key when the job has one title.
     fn full_id(&self, id: &str) -> String {
         let named = |each: &str| self.doc.titles.iter().flat_map(|title| &title.items).any(|item| item.id == each);
@@ -439,7 +467,7 @@ impl Session<'_> {
     /// Sends the owner's answers as `review_action`'s `approve` (`refinalise` for a filed job), and says how to watch
     /// the job when the engine accepts (ruling T32-R6); it does not wait for the remux. The accepted line is `ACCEPTED`
     /// for a held job and `REFILED` for a filed job. With something left `unanswered` the engine holds the job again,
-    /// so each gets `Accepted. The job will be held again until <what> is answered.` in place of the accepted line:
+    /// so each gets a line that says so (`accepted_without`) in place of the accepted line:
     /// `the file at <path>` for a collision (ruling T32-E26), `TITLES_UNANSWERED` or `IDENTITY_UNANSWERED` (ruling
     /// T34-E30), `FOLDER_UNANSWERED`. A job held after its copy gets `EXTRACTED` (sentence 19), and nothing is said to
     /// be left unanswered: the engine refuses answers that give no title a role, and holds the extracted job again for
@@ -458,7 +486,7 @@ impl Session<'_> {
             }
             Ok(_) => {
                 for what in unanswered {
-                    let said = format!("Accepted. The job will be held again until {what} is answered.");
+                    let said = self.accepted_without(what);
                     let _ = writeln!(self.out, "{said}");
                 }
                 0

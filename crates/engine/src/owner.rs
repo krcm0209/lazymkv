@@ -1253,6 +1253,12 @@ fn short_film_line(record: &JobRecord, settings: &Settings, job_dir: &Path) -> O
     Some(review_cuts::held_short_line(record.plan.as_ref()?, &scanned, settings, short))
 }
 
+/// Whether the job's folder.json says that a library folder that was picked for its film or show is gone; not when it
+/// does not read (`job_work_folder`).
+fn picked_folder_gone(job_dir: &Path) -> bool {
+    job_work_folder(&Ctx::from_process(), job_dir).is_some_and(|folder| folder.gone.is_some())
+}
+
 /// The job's review document from local files only: the record and the job folder's `scan.txt` (`job_scan`), saved
 /// search (`job_search`; T34-R12) and folder.json (`job_work_folder`, which says nothing on a document for another film
 /// or show than the job's own), with `facts`, and no staged paths,
@@ -4080,7 +4086,8 @@ impl Owner {
         });
     }
 
-    /// The words of a job's notification about the disc in `drive`, with what they need from the job folder's local
+    /// The words of a job's notification about the disc in `drive`, with what they need from the job folder: for a
+    /// `folder_found` hold, from its folder.json, whether a library folder that was picked is gone, and from its local
     /// files: the disc's own name when the plan gives no sure title, and the line on the film's length for a
     /// `film_too_short` hold. And from the job: whether its disc is in no drive, and whether its settings set no library
     /// folder for the plan's kind.
@@ -4089,6 +4096,9 @@ impl Owner {
         let job_dir = self.store.job_dir(&record.id);
         let unsure = words::sure_title(record).is_none();
         let name = unsure.then(|| chain_inputs(&job_dir).ok()?.name).flatten();
+        let folder_gone = matches!(event, NotifyEvent::NeedsReview { reasons }
+            if reasons.contains(&ReviewReason::FolderFound))
+            && picked_folder_gone(&job_dir);
         let too_short = matches!(event, NotifyEvent::NeedsReview { reasons }
             if reasons.contains(&ReviewReason::FilmTooShort));
         let short_film = too_short.then(|| short_film_line(record, &job.settings, &job_dir)).flatten();
@@ -4104,6 +4114,7 @@ impl Owner {
             disc_name: name.as_ref().map(|name| name.raw.as_str()),
             drive: Some(drive),
             short_film: short_film.as_deref(),
+            folder_gone,
             disc_out: job.disc.is_none(),
             no_folder,
         };

@@ -15,10 +15,10 @@ use lazymkv_core::folders::{
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
 use lazymkv_core::naming::work_folder;
 use lazymkv_core::settings::{configured_root, path_inside, same_path, Settings};
-use lazymkv_platform::{did_not_answer, ShareConnector};
+use lazymkv_platform::{did_not_answer, Reach, ShareConnector};
 
 use crate::file_phase::folder_unread;
-use crate::steps::{bounded_listing, Unlisted};
+use crate::steps::{bounded_listing, library_unanswered, Unlisted};
 use crate::store::StoredFolder;
 
 /// The job folder's `WorkFolder`, which a replay reads as `--folder` (LF-R15).
@@ -146,8 +146,10 @@ impl Ask {
 
 /// The library folder of the work of `ask`: the first of LF-R1's steps that applies. All reads are in one bounded
 /// listing, so a library that does not answer within the limit is an Err with `timed_out` set, which names the folder
-/// that was being read, and is never read as a library without the folder (LF-R3). A folder that is not there is no
-/// Err, the root included. Any other error is `folder_unread`'s sentence.
+/// that was being read, and is never read as a library without the folder (LF-R3). So is a library whose share does
+/// not answer `reach` when a folder to be listed is not found (`Library::folders_in`), with the sentence of
+/// `library_unanswered`. A folder that is not there is no Err, the root included. Any other error is `folder_unread`'s
+/// sentence.
 pub(crate) fn look(shares: &Arc<dyn ShareConnector>, ask: &Ask) -> Result<Look, Unlisted> {
     let (first, how) = match ask.picked() {
         Some(Picked::ItsOwn) => return Ok(Look { folder: Some(ask.its_own()), listed: None }),
@@ -156,9 +158,9 @@ pub(crate) fn look(shares: &Arc<dyn ShareConnector>, ask: &Ask) -> Result<Look, 
     };
     let folder = Path::new(&ask.root).join(&first);
     let reading = Arc::new(Mutex::new(folder.clone()));
-    let library = Library { shares: Arc::clone(shares), reading: Arc::clone(&reading) };
+    let library = Library { shares: Arc::clone(shares), root: ask.root.clone(), reading: Arc::clone(&reading) };
     let (asked, path) = (ask.clone(), folder.clone());
-    let looked = bounded_listing(shares, &folder, &folder.display().to_string(), move || {
+    let read = move || {
         if !is_folder(&path)? {
             return list(&library, &asked, how.map(|how| (first, how)));
         }
@@ -166,19 +168,18 @@ pub(crate) fn look(shares: &Arc<dyn ShareConnector>, ask: &Ask) -> Result<Look, 
         let Some(how) = how else { return Ok(Look::default()) };
         let seasons = library.seasons(&asked, &path)?;
         Ok(Look { folder: Some(asked.uses(first, how, seasons)), listed: None })
-    });
-    looked.map_err(|mut unlisted| {
-        if unlisted.timed_out {
-            let last = reading.lock().unwrap_or_else(PoisonError::into_inner).display().to_string();
-            unlisted.message = did_not_answer(&last, shares.listing_limit());
-        }
-        unlisted
+    };
+    let looked = bounded_listing(shares, &folder, &folder.display().to_string(), move || Ok(read()));
+    looked.unwrap_or_else(|mut unlisted| {
+        let last = reading.lock().unwrap_or_else(PoisonError::into_inner).display().to_string();
+        unlisted.message = did_not_answer(&last, shares.listing_limit());
+        Err(unlisted)
     })
 }
 
 /// Step 5 of LF-R1: the root's listing, and what its names give (LF-R4). `picked` is a picked folder that was not
 /// there a moment ago; when the listing has it, it is there and is used.
-fn list(library: &Library, ask: &Ask, picked: Option<(String, Option<FolderHow>)>) -> Result<Look, String> {
+fn list(library: &Library, ask: &Ask, picked: Option<(String, Option<FolderHow>)>) -> Result<Look, Unlisted> {
     let root = Path::new(&ask.root);
     let started = Instant::now();
     let names = library.folders_in(root)?;
@@ -215,6 +216,7 @@ fn list(library: &Library, ask: &Ask, picked: Option<(String, Option<FolderHow>)
 /// The library as the look reads it, on the bounded listing's own thread.
 struct Library {
     shares: Arc<dyn ShareConnector>,
+    root: String,
     /// The folder that is being read, which the caller names when no answer came.
     reading: Arc<Mutex<PathBuf>>,
 }
@@ -222,14 +224,29 @@ struct Library {
 impl Library {
     /// The names of the folders in `dir` that can be filed into, none when `dir` is not there. No entry's metadata is
     /// read. A file, a link, a name that is not valid Unicode and one that `usable` refuses are left out (LF-R2).
-    fn folders_in(&self, dir: &Path) -> Result<Vec<String>, String> {
+    ///
+    /// A share that drops for a moment reports `dir` as NotFound, its root included. So `dir` is read once more after
+    /// a `reach` of the root that answers, and only a second NotFound says that `dir` is not there. A root that does
+    /// not answer is an Err with `timed_out` set, as a listing with no answer in time is.
+    fn folders_in(&self, dir: &Path) -> Result<Vec<String>, Unlisted> {
         *self.reading.lock().unwrap_or_else(PoisonError::into_inner) = dir.to_path_buf();
-        self.shares.before_listing(dir);
+        let not_found = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+        let read = || {
+            self.shares.before_listing(dir);
+            fs::read_dir(dir)
+        };
+        let mut entries = read();
+        if entries.as_ref().is_err_and(not_found) {
+            if let Reach::Unreachable(why) = self.shares.reach(&self.root) {
+                return Err(Unlisted { message: library_unanswered(&self.root, &why), timed_out: true });
+            }
+            entries = read();
+        }
         let unread = |error: io::Error| folder_unread(dir, &error);
-        let entries = match fs::read_dir(dir) {
+        let entries = match entries {
             Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(unread(error)),
+            Err(error) if not_found(&error) => return Ok(Vec::new()),
+            Err(error) => return Err(unread(error).into()),
         };
         let mut names = Vec::new();
         for entry in entries {
@@ -242,7 +259,7 @@ impl Library {
     }
 
     /// The season folders in the show's folder `picked`; none for a film (LF-R10).
-    fn seasons(&self, ask: &Ask, picked: &Path) -> Result<BTreeMap<u32, String>, String> {
+    fn seasons(&self, ask: &Ask, picked: &Path) -> Result<BTreeMap<u32, String>, Unlisted> {
         match ask.record.identity.kind {
             TmdbKind::Movie => Ok(BTreeMap::new()),
             TmdbKind::Tv => Ok(season_folders(&self.folders_in(picked)?)),
@@ -315,6 +332,7 @@ mod tests {
     use lazymkv_core::testsupport::Scratch;
     use lazymkv_platform::fakes::FakeShares;
     use lazymkv_platform::Bounded;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     /// The folder that the namer gives the film.
@@ -658,7 +676,7 @@ mod tests {
         let library = Library::with(&[BY_HAND, SAME_ID, "Stand-in Show (2011)"]);
         fs::create_dir(library.scratch.0.join("Stand-in Show (2011)").join("Season 1")).unwrap();
         let reading = Arc::new(Mutex::new(PathBuf::new()));
-        let listing = super::Library { shares: Arc::clone(&library.shares) as _, reading };
+        let listing = super::Library { shares: Arc::clone(&library.shares) as _, root: library.root(), reading };
         let listed = |ask: &Ask, name: &str, how| list(&listing, ask, Some((name.to_string(), how))).unwrap();
         let asked = earlier(None, &[BY_HAND, "Synthetic Movie"], true);
         let ask = Ask { answer: use_folder(BY_HAND), earlier: Some(asked), ..library.film() };
@@ -787,6 +805,86 @@ mod tests {
         let gate = library.shares.stall_listings(show.to_str().unwrap());
         assert_eq!(look(&bounded(&library), &library.show()), Err(named(show)));
         gate.release();
+    }
+
+    /// A share that drops once, just before `folder` is listed for the first time, so nothing is found there. At the
+    /// next `reach` it answers, and has the folder again, unless it is `away`.
+    struct Drops {
+        folder: PathBuf,
+        away: Option<&'static str>,
+        dropped: AtomicBool,
+    }
+
+    impl Drops {
+        /// The look of `ask` through a share that drops at `folder`.
+        fn look(folder: &Path, away: Option<&'static str>, ask: &Ask) -> Result<Look, Unlisted> {
+            let shares = Drops { folder: folder.to_path_buf(), away, dropped: AtomicBool::new(false) };
+            look(&(Arc::new(shares) as Arc<dyn ShareConnector>), ask)
+        }
+
+        fn elsewhere(&self) -> PathBuf {
+            self.folder.with_file_name("elsewhere")
+        }
+    }
+
+    impl ShareConnector for Drops {
+        fn reach(&self, _root: &str) -> Reach {
+            if let Some(why) = self.away {
+                return Reach::Unreachable(why.to_string());
+            }
+            fs::rename(self.elsewhere(), &self.folder).unwrap();
+            Reach::Reachable
+        }
+
+        fn free_bytes(&self, _root: &str) -> io::Result<u64> {
+            Ok(u64::MAX)
+        }
+
+        fn volume(&self, _root: &str) -> Option<String> {
+            None
+        }
+
+        fn before_listing(&self, dir: &Path) {
+            if dir == self.folder && !self.dropped.swap(true, Ordering::SeqCst) {
+                fs::rename(&self.folder, self.elsewhere()).unwrap();
+            }
+        }
+    }
+
+    /// The film's folder by hand in a root of its own, and a show's folder with one season in another, each with what
+    /// looks for it.
+    fn film_and_show(library: &Library) -> [(PathBuf, Ask); 2] {
+        library.add("Movies/Synthetic Movie (2001)");
+        library.add("Shows/Old Name [tmdbid-900201]/season 1");
+        let [movies, shows] = ["Movies", "Shows"].map(|name| library.scratch.0.join(name));
+        let below = |root: &Path, ask: Ask| Ask { root: root.to_str().unwrap().to_string(), ..ask };
+        let (film, show) = (below(&movies, library.film()), below(&shows, library.show()));
+        [(movies, film), (shows.join("Old Name [tmdbid-900201]"), show)]
+    }
+
+    /// A share that drops for a moment has none of its folders, its root included, and may answer again right after
+    /// that: the folder is read once more before the library counts as one without it.
+    #[test]
+    fn a_folder_that_a_dropped_share_did_not_have_is_read_again() {
+        let library = Library::with(&[]);
+        let [(root, film), (shows_own, show)] = film_and_show(&library);
+        let looked = Drops::look(&root, None, &film).unwrap();
+        assert_eq!(looked.folder, Some(earlier(None, &[BY_HAND], true)));
+        assert_eq!(looked.listed.map(|listed| listed.names), Some(1));
+        // The season folders of a show's folder, too: without them a second season folder is made.
+        let looked = Drops::look(&shows_own, None, &show).unwrap();
+        assert_eq!(looked.folder.unwrap().seasons, BTreeMap::from([(1, "season 1".to_string())]));
+    }
+
+    /// While the share does not answer, a folder that is not found is as one that gave no answer in time.
+    #[test]
+    fn a_folder_that_is_not_there_while_the_share_is_away_is_no_missing_folder() {
+        let library = Library::with(&[]);
+        for (folder, ask) in film_and_show(&library) {
+            let message = format!("the library share holding {} does not answer (cable out)", ask.root);
+            let looked = Drops::look(&folder, Some("cable out"), &ask);
+            assert_eq!(looked, Err(Unlisted { message, timed_out: true }), "{}", folder.display());
+        }
     }
 
     /// The film's entry by the job `job`.

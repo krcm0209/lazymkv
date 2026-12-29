@@ -54,8 +54,9 @@ impl Session<'_> {
     /// film picked there is asked the film's questions below. On a film's sheet, except at that hold, another film
     /// picked asks the sheet again for it before the next question (`settle_the_sheet`; T44-E7, PU-1); for a filed job
     /// that is a change, and one that cannot be filed again by then is asked nothing more. The folder is asked before
-    /// the titles (`folder_word`). A film held for its length whose identity is not asked is told once, before the
-    /// first question, how to name another (`say_how_to_name_another_film`).
+    /// the titles (`folder_word`); a file in the way at a path the job then leaves is not asked about. A film held for
+    /// its length whose identity is not asked is told once, before the first question, how to name another
+    /// (`say_how_to_name_another_film`).
     pub(super) fn guided(mut self) -> i32 {
         self.print_sheet();
         if self.filed() && self.doc.cannot_refile.is_some() {
@@ -99,6 +100,10 @@ impl Session<'_> {
         // The titles the owner has said are not wanted: their tracks are not asked (T34-R17).
         let mut not_wanted: Vec<String> = Vec::new();
         for (key, item) in self.questions() {
+            // Nothing is filed at the sheet's paths once a folder is answered that they are not in.
+            if item.kind == ItemKind::Collision && self.leaves_its_paths() {
+                continue;
+            }
             let is_title = item.kind == ItemKind::Title;
             if !is_title && not_wanted.contains(&key) {
                 continue;
@@ -143,7 +148,8 @@ impl Session<'_> {
             unanswered.extend(self.unanswered_collisions(&words).iter().map(|path| format!("the file at {path}")));
         }
         for what in &unanswered {
-            let _ = writeln!(self.out, "Not answered: {what}. Filing now would hold the job again.");
+            let said = self.not_answered(what);
+            let _ = writeln!(self.out, "{said}");
         }
         // A job held after its copy is not asked "File it now?": its answered titles are sent (T36-R10).
         let verdict = if self.after_copy() { Verdict::File } else { self.ask_file_it() };

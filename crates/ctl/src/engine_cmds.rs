@@ -537,7 +537,8 @@ fn folders_text(rows: &Value) -> Option<String> {
         Some(format!("{}  {}  goes into  {folder}\n", text("id")?, text("title")?))
     };
     let lines: String = rows.as_array()?.iter().map(line).collect::<Option<_>>()?;
-    Some(if lines.is_empty() { "No folder is remembered.\n".to_string() } else { lines })
+    let nothing = "No folder is remembered for the library folders set now.\n";
+    Some(if lines.is_empty() { nothing.to_string() } else { lines })
 }
 
 /// `test-message` in words (PU-3): one line per channel, how to switch on one that is off, and with none set how to set
@@ -1103,7 +1104,8 @@ Why lazymkv asked (one disc can have several reasons):
                 json!({"id": "900201-s01", "action": "close"}), ""),
             (vec!["sessions", "forget", "900201-s01"], "session_action",
                 json!({"id": "900201-s01", "action": "forget"}), ""),
-            (vec!["folders"], "folders", Value::Null, "No folder is remembered.\n"),
+            (vec!["folders"], "folders", Value::Null,
+                "No folder is remembered for the library folders set now.\n"),
             (vec!["folders", "forget", "movie-900001"], "folder_action",
                 json!({"id": "movie-900001", "action": "forget"}),
                 "Forgotten. The next disc of it is looked up again.\n"),

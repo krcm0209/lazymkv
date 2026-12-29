@@ -16,8 +16,9 @@ impl Session<'_> {
     /// (`needs_sheet_again`), `review` is asked again with them first, and without `--yes` that sheet is printed
     /// (design part 8.2). So it is for a folder given beside another film: its number is one of that film's sheet. A
     /// filed job whose new sheet says that it cannot be filed again is sent nothing: that sentence is the answer, with
-    /// the exit code of a re-filing that the engine refuses. Without `--yes` the answers are then shown, with the one
-    /// line that sends them, and nothing is sent.
+    /// the exit code of a re-filing that the engine refuses. Without `--yes` the one line that sends the answers is
+    /// then shown, and nothing is sent. A folder answered is named first in both forms (`folder_line`): its number
+    /// does not say which one it is.
     pub(super) fn on_the_command_line(mut self, options: &Options) -> i32 {
         let (identity, season) = match self.sheet_given(&options.answers, options.yes) {
             Ok(given) => given,
@@ -58,7 +59,11 @@ impl Session<'_> {
             Err(message) => return argument_error(self.err, "review", &message),
         };
         self.folder = answers.overrides.folder.clone();
+        let folder = self.folder_line();
         if !options.yes {
+            if let Some(folder) = &folder {
+                let _ = writeln!(self.out, "{folder}");
+            }
             match one_line(&self.job_again(), &words) {
                 Some(line) => {
                     let _ = writeln!(self.out, "Nothing was sent. To send these answers, add --yes:");
@@ -78,6 +83,9 @@ impl Session<'_> {
         }
         let mut unanswered = self.unanswered_points(&words);
         unanswered.extend(self.unanswered_collisions(&words).iter().map(|path| format!("the file at {path}")));
+        if let Some(folder) = &folder {
+            let _ = writeln!(self.out, "{folder}");
+        }
         self.send(&answers, &unanswered)
     }
 

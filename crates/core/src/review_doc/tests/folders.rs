@@ -17,6 +17,9 @@ const A_YEAR_OFF: &str = "Synthetic Movie (2002)";
 /// Sentence 1 for one folder and for two.
 const ONE: &str = "Your library already has a folder that looks like this one.";
 const TWO: &str = "Your library already has 2 folders that look like this one.";
+/// What it says after a folder that is gone.
+const BACK: &str =
+    "If it has its name back by now, approve the job without answering this: lazymkv looks for it again.";
 
 fn film(id: i64) -> TmdbIdentity {
     TmdbIdentity { kind: TmdbKind::Movie, id }
@@ -29,6 +32,13 @@ fn held_for_the_folder(disc: &Disc) -> JobRecord {
     identity.tmdb = Some(film(900001));
     (identity.title, identity.year) = (Some("Synthetic Movie".to_string()), Some(2001));
     decided(&mut held).reviews = vec![ReviewReason::FolderFound];
+    held
+}
+
+/// The same job held for a subtitle track, with its folder settled.
+fn held_for_a_track(disc: &Disc) -> JobRecord {
+    let mut held = held_for_the_folder(disc);
+    decided(&mut held).reviews = vec![ReviewReason::SubtitleAmbiguous];
     held
 }
 
@@ -256,6 +266,12 @@ fn a_filed_job_shows_its_list_closed_and_takes_an_answer() {
     assert_eq!(answer(&doc, "2"), using(A_YEAR_OFF));
     let in_its_own = filed_doc(&answered(None, &[BY_HAND]));
     let text = render(&in_its_own);
+    assert!(text.contains(&format!("\n   As it stands: the folder {NAMERS}.\n")), "it was made: {text}");
+    // On a held job the answer `new` waits to be filed.
+    let disc = film_disc();
+    let settled = answered(None, &[BY_HAND]);
+    let held = built_with(&held_for_a_track(&disc), &disc, Some(&settled), ReviewWith::default(), true).unwrap();
+    let text = render(&held);
     assert!(text.contains(&format!("\n   As it stands: a new folder, {NAMERS}.\n")), "{text}");
 }
 
@@ -276,8 +292,7 @@ fn the_answer_that_stands_changes_nothing() {
 #[test]
 fn a_held_job_can_be_given_the_folder_that_stands() {
     let disc = film_disc();
-    let mut held = held_for_the_folder(&disc);
-    decided(&mut held).reviews = vec![ReviewReason::SubtitleAmbiguous];
+    let held = held_for_a_track(&disc);
     let doc = doc_of(&held, &disc, Some(&answered(Some(BY_HAND), &[BY_HAND, A_YEAR_OFF])));
     assert_eq!(answer(&doc, "1"), using(BY_HAND));
     let in_its_own = doc_of(&held, &disc, Some(&answered(None, &[BY_HAND])));
@@ -308,8 +323,7 @@ fn a_filed_job_with_no_folder_to_choose_has_no_point() {
 fn a_settled_folder_of_a_held_job_is_shown_with_all() {
     let disc = film_disc();
     let settled = answered(Some(BY_HAND), &[BY_HAND, A_YEAR_OFF]);
-    let mut held = held_for_the_folder(&disc);
-    decided(&mut held).reviews = vec![ReviewReason::SubtitleAmbiguous];
+    let held = held_for_a_track(&disc);
     let doc = doc_of(&held, &disc, Some(&settled));
     assert_eq!(folder_point(&doc), None);
     assert_eq!(answer(&doc, "2"), using(A_YEAR_OFF));
@@ -335,11 +349,12 @@ fn a_job_without_a_path_yet_is_asked_for_the_folder_too() {
 #[test]
 fn a_picked_folder_that_is_gone_is_said_first() {
     let doc = held_doc(&gone(BY_HAND, &[]));
-    let said = "Folder: the folder Synthetic Movie (2001) is not in your library any more.";
+    let said = format!("Folder: the folder Synthetic Movie (2001) is not in your library any more. {BACK}");
     assert_eq!(folder_point(&doc).unwrap().sentence, said);
     let text = render(&doc);
     let block = "
 1. Folder: the folder Synthetic Movie (2001) is not in your library any more.
+   If it has its name back by now, approve the job without answering this: lazymkv looks for it again.
 
    new  a new folder, Synthetic Movie (2001) {tmdb-900001}
 
@@ -352,6 +367,23 @@ fn a_picked_folder_that_is_gone_is_said_first() {
     assert_eq!(folder_point(&with_two).unwrap().sentence, format!("{said} {TWO}"));
     let with_one = held_doc(&gone(BY_HAND, &[A_YEAR_OFF]));
     assert_eq!(folder_point(&with_one).unwrap().sentence, format!("{said} {ONE}"));
+}
+
+/// The document names the folder that is gone while its question is open, so that what an approval does can be said.
+#[test]
+fn the_document_names_a_folder_that_is_gone() {
+    let named = |doc: &ReviewDoc| doc.folder.as_ref().unwrap().gone.clone();
+    for found in [vec![], vec![A_YEAR_OFF]] {
+        let doc = held_doc(&gone(BY_HAND, &found));
+        assert_eq!(named(&doc).as_deref(), Some(BY_HAND));
+        let saved = serde_json::to_value(&doc).unwrap();
+        assert_eq!(saved["folder"]["gone"], BY_HAND);
+        assert_eq!(serde_json::from_value::<ReviewDoc>(saved).unwrap(), doc);
+    }
+    assert_eq!(named(&held_doc(&asked_with(&[BY_HAND]))), None);
+    // Once the question is closed no folder is looked for again.
+    let closed = WorkFolder { gone: Some(A_YEAR_OFF.to_string()), ..answered(Some(BY_HAND), &[BY_HAND]) };
+    assert_eq!(named(&filed_doc(&closed)), None);
 }
 
 #[test]
@@ -368,7 +400,8 @@ fn a_folder_that_is_gone_is_never_offered() {
 fn the_sheet_keeps_the_name_of_a_folder_that_is_gone_in_one_piece() {
     for name in ["Dr. Synthetic (2001)", "It is not in your library any more. Again"] {
         let text = render(&held_doc(&gone(name, &[A_YEAR_OFF])));
-        let lines = format!("\n1. Folder: the folder {name} is not in your library any more.\n   {ONE}\n");
+        let lines =
+            format!("\n1. Folder: the folder {name} is not in your library any more.\n   {BACK}\n   {ONE}\n");
         assert!(text.contains(&lines), "{text}");
     }
 }
@@ -539,7 +572,9 @@ fn a_reason_without_its_list_is_a_point_without_an_answer() {
     let doc = doc_of(&held_for_the_folder(&disc), &disc, None);
     let point = folder_point(&doc).unwrap();
     assert!(!point.answerable && point.items.is_empty(), "{point:?}");
-    assert_eq!(point.sentence, format!("Folder: {}", lower_first(ONE)));
+    let said = "Folder: lazymkv asked which folder of your library to use, but the list cannot be shown. Approve the \
+                job, and it looks again.";
+    assert_eq!(point.sentence, said);
     let text = render(&doc);
     assert!(text.contains("One point needs your answer.\n") && !text.contains("As it stands"), "{text}");
 }
@@ -568,6 +603,32 @@ fn a_sheet_for_another_film_has_that_films_folders() {
     }
 }
 
+/// The final paths of a document are those of the job's own film. A sheet for another film does not print them, but for
+/// one that says that the job cannot be filed again, on which nothing is answered: it prints what it did.
+#[test]
+fn a_sheet_for_another_film_names_no_file_of_the_jobs_own() {
+    let disc = film_disc();
+    let with = || ReviewWith { identity: Some(film(1)), ..ReviewWith::default() };
+    let settled = WorkFolder { identity: film(1), ..answered(Some("F (2000)"), &["F (2000)"]) };
+    let open = WorkFolder { identity: film(1), ..asked_with(&["F (2000)"]) };
+    let too_late = "made-up sentence";
+    for job in [held_for_the_folder(&disc), filed_job(&disc)] {
+        for folder in [&settled, &open] {
+            let mut doc = sheet_for_another(&job, &disc, folder, with());
+            assert!(doc.titles[0].final_path.is_some(), "the document keeps it");
+            let text = render(&doc);
+            assert!(!text.contains("Files as:"), "{text}");
+            doc.cannot_refile = Some(too_late.to_string());
+            let text = render(&doc);
+            assert!(text.contains("\nFiles as: ") && text.ends_with(&format!("\n{too_late}\n")), "{text}");
+        }
+    }
+    let mut filed = sheet_for_another(&filed_job(&disc), &disc, &settled, with());
+    filed.cannot_refile = Some(too_late.to_string());
+    let text = render(&filed);
+    assert!(text.contains("\n   As it stands: the folder F (2000).\n"), "{text}");
+}
+
 /// A look that settles the other film's folder by itself, by its ID or as remembered, asks nothing: a filed job's sheet
 /// shows the point closed, and a held one's has none without `--all`. Naming that folder is an answer on either: the
 /// job is not filed as that film, so nothing stands for it yet. The document says so, and that of the job's own film,
@@ -585,7 +646,9 @@ fn the_settled_folder_of_another_film_asks_nothing() {
         assert!(point.answerable && point.reasons.is_empty(), "{point:?}");
         let text = render(&filed);
         assert!(text.contains(" Nothing is open.\n"), "{text}");
-        assert!(text.contains("\n   As it stands: the folder F (2000).\n"), "{text}");
+        assert!(text.contains("\n   Found for this film: the folder F (2000).\n"), "{text}");
+        assert!(!text.contains("As it stands: the folder"), "{text}");
+        assert_eq!(enter(&filed), "[Enter = take it]");
         assert_eq!(answer(&filed, "1"), using(named));
         assert_eq!(answer(&filed, "2"), using("F"));
         assert_eq!(answer(&filed, "new"), Ok(Some(FolderAnswer::New)));
@@ -618,6 +681,17 @@ fn a_job_held_after_its_copy_is_not_asked_for_the_folder() {
     assert_eq!((folder_point(&doc), &doc.folder), (None, &None));
 }
 
+/// The only folder of a list is Enter's answer, but not while a folder that was picked is gone: that one can have its
+/// name back, and the sheet says to approve without an answer then.
+#[test]
+fn enter_takes_no_folder_in_place_of_one_that_is_gone() {
+    let by_enter = |folder: &WorkFolder| folder_by_enter(&held_doc(folder));
+    assert_eq!(by_enter(&asked_with(&[A_YEAR_OFF])), Some(0));
+    let missing = gone(BY_HAND, &[A_YEAR_OFF]);
+    assert_eq!(by_enter(&missing), None);
+    assert_eq!(answer(&held_doc(&missing), "1"), using(A_YEAR_OFF), "it is taken when it is typed");
+}
+
 /// Sentence 3, each form.
 #[test]
 fn the_folder_question_is_sentence_3() {
@@ -629,9 +703,10 @@ fn the_folder_question_is_sentence_3() {
     let mut marked = asked_with(&[A_YEAR_OFF]);
     marked.found[0].used_for = Some("Another Synthetic Movie".to_string());
     assert_eq!(question(&marked), open);
+    assert_eq!(question(&gone(BY_HAND, &[A_YEAR_OFF])), open);
     assert_eq!(
         question(&gone(BY_HAND, &[])),
-        "Type \"new\" for a new folder, or give the old one its name back and answer later.     [Enter = leave it open]"
+        "Type \"new\" for a new folder. If the old one has its name back, just press Enter.     [Enter = leave it open]"
     );
     let filed = filed_doc(&answered(Some(BY_HAND), &[BY_HAND]));
     assert_eq!(folder_question(&filed), format!("{asked}     [Enter = leave it as it is]"));

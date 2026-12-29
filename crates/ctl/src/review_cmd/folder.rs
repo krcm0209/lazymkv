@@ -83,7 +83,8 @@ impl Session<'_> {
         }
     }
 
-    /// Sentence 4: the folder answered, as the list before the last question shows it. None when none was.
+    /// Sentence 4: the folder answered, as the list before the last question and the one-line form show it. None when
+    /// none was.
     pub(super) fn folder_line(&self) -> Option<String> {
         self.folder.as_ref().map(|folder| match folder {
             FolderAnswer::Use(name) => format!("  the folder: {}", review_doc::shown_text(name)),

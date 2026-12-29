@@ -214,8 +214,8 @@ fn killed_scan(message: &str) -> bool {
 
 /// The head of every sentence about a library share that does not answer: `the library share holding <root> does not
 /// answer (<why>)` (design part 6.1; review round 1's V7, the round of pull request 2). Each site adds its own tail.
-/// Def: PR #14 review round 1 (R52). Use: decide, remux, file, delete_partial_file.
-fn library_unanswered(root: &str, why: &str) -> String {
+/// Def: PR #14 review round 1 (R52). Use: decide, remux, file, delete_partial_file, `folders::look`.
+pub(crate) fn library_unanswered(root: &str, why: &str) -> String {
     format!("the library share holding {root} does not answer ({why})")
 }
 
@@ -696,8 +696,9 @@ pub(crate) fn mkv_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// A bounded listing's error (design part 9.3; T35-E28): its sentence, and whether it is the listing that did not
-/// answer within the share limit. Such a listing is a lost share at once; any other error is classed by `reach` as
-/// before. A plain sentence converts to one that did not time out. Def: whole-branch review B1.
+/// answer within the share limit, or one of `folders::look` that found nothing while the share did not answer. Such a
+/// listing is a lost share at once; any other error is classed by `reach` as before. A plain sentence converts to one
+/// that did not time out. Def: whole-branch review B1.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Unlisted {
     pub(crate) message: String,
@@ -3787,7 +3788,8 @@ impl Step<'_> {
     /// the final path holds a file of the verified size (the title's `filed` size, RP-7). A partial file that is gone
     /// with any other file at the final path (another size, or no verified size recorded) is a collision and holds the
     /// job with `collided` (Ruling T32-E8: the row deletes the partial file anyway and the approval remuxes again); a
-    /// partial file that is gone with nothing at the final path gives FileFailed { Unknown }. Off Windows, where
+    /// partial file that is gone with nothing at the final path gives FileFailed { Unknown }, unless the folder that
+    /// was picked is gone too (LF-R11, below). Off Windows, where
     /// `rename_no_replace` is a hard link then a remove (S13), a rename stopped between the two leaves both names on
     /// one file (`one_file`): its partial name is then removed and the rename taken as done, and a remove that fails
     /// after the link gives FileFailed { Unknown } with a message saying the final path holds the file. On Windows
@@ -3809,7 +3811,9 @@ impl Step<'_> {
     /// is held with `folder_gone`: FileCollided with `folder_found`, and the question open again. Decide lets no job
     /// with an open question come this far, so an open folder.json is such a hold that a crash or a stop cut short: the
     /// job is held again, before any title is looked at. A folder.json that does not read cannot say which folder was
-    /// picked: a title that is still to be filed gives FileFailed { Unknown } with `<key>: <its sentence>`.
+    /// picked: a title that is still to be filed gives FileFailed { Unknown } with `<key>: <its sentence>`. A title
+    /// that is in no place, neither as a partial file nor at its final path, asks for the folder too: a title that was
+    /// filed before the job was cut short went away with it, and the job is held in the same way.
     ///
     /// Replace (phase 3 design, part 6.7; Def: P3-T11. Use: P3-T16): for a title whose final path has a `Replace`
     /// answer in the job's review.json, and only then, `replace_existing` moves the file found at exactly that path
@@ -3940,6 +3944,11 @@ impl Step<'_> {
                         if let Reach::Unreachable(why) = self.steps.shares.reach(&path.root) {
                             return Ok(with(Event::ShareLost, unanswered(&why)));
                         }
+                        // LF-R11: a title filed before the job was cut short went away with its folder.
+                        let folder = folder.as_ref().ok().and_then(Option::as_ref);
+                        if let Some(ended) = self.without_its_folder(key, folder, path, &unanswered) {
+                            return ended;
+                        }
                         let (gone, shown) = (partial.display(), &path.path);
                         let message = format!("the partial file {gone} is gone and {shown} holds no file");
                         return Ok(unknown(failed, message));
@@ -3948,15 +3957,8 @@ impl Step<'_> {
             }
             // LF-R11: the folder that was picked is never made here.
             let folder = folder.as_ref().map_err(|error| unknown(failed, format!("{key}: {error}")))?;
-            if let Some((folder, name)) = folder.as_ref().and_then(|folder| Some((folder, folder.using.as_ref()?))) {
-                let there = is_there(&self.steps.shares, &Path::new(&path.root).join(name));
-                if !there.map_err(|error| self.unlisted(failed, &library, error))? {
-                    // A share that stopped answering since the first `reach` reports a missing path as NotFound.
-                    if let Reach::Unreachable(why) = self.steps.shares.reach(&path.root) {
-                        return Ok(with(Event::ShareLost, unanswered(&why)));
-                    }
-                    return self.folder_gone(key, folder);
-                }
+            if let Some(ended) = self.without_its_folder(key, folder.as_ref(), path, &unanswered) {
+                return ended;
             }
             if let Some(folder) = target.parent() {
                 match fs::create_dir_all(folder) {
@@ -4192,6 +4194,32 @@ impl Step<'_> {
         let forgotten = forgotten
             .then(|| format!("{key}: the earlier answer for {path} is forgotten, so the sheet asks again"));
         self.held_at_filing(key, HeldAtFiling::Collision(path.to_string()), sentence, &note, forgotten)
+    }
+
+    /// How File ends at the title `key`, whose final path is `path`, when the library folder that `folder`, the job's
+    /// folder.json, names for the film or show is not there (LF-R11): `folder_gone`, or ShareLost with `unanswered`'s
+    /// sentence while the library root does not answer. A read of the folder that fails or gives no answer is
+    /// `unlisted`'s. None when the folder is there, and when folder.json names none.
+    fn without_its_folder(
+        &self,
+        key: &str,
+        folder: Option<&WorkFolder>,
+        path: &NamedPath,
+        unanswered: &dyn Fn(&str) -> String,
+    ) -> Option<Outcome> {
+        let folder = folder?;
+        match is_there(&self.steps.shares, &Path::new(&path.root).join(folder.using.as_ref()?)) {
+            Ok(true) => None,
+            Ok(false) => Some(match self.steps.shares.reach(&path.root) {
+                // A share that stopped answering since the first `reach` reports a missing path as NotFound.
+                Reach::Unreachable(why) => Ok(with(Event::ShareLost, unanswered(&why))),
+                Reach::Reachable => self.folder_gone(key, folder),
+            }),
+            Err(error) => {
+                let failed = |failure| Event::FileFailed { failure };
+                Some(Ok(self.unlisted(failed, &[Some(path.root.as_str())], error)))
+            }
+        }
     }
 
     /// The library folder that `folder`, the job's folder.json, names for the film or show is gone when the title `key`

@@ -279,7 +279,7 @@ fn sessions_close_and_forget_over_the_test_pipe() {
 fn folders_are_listed_and_forgotten_over_the_test_pipe() {
     let (harness, _) = engine(false);
     let done = |text: &str| (0, text.to_string(), String::new());
-    assert_eq!(ctl(&harness, &["folders"], b""), done("No folder is remembered.\n"));
+    assert_eq!(ctl(&harness, &["folders"], b""), done("No folder is remembered for the library folders set now.\n"));
     let entry = |id: i64, title: &str, folder: Value| {
         json!({"kind": "movie", "tmdb_id": id, "title": title, "root": harness.library().to_str().unwrap(),
                "folder": folder, "how": "answer", "job": "a-1", "time_unix": 7})

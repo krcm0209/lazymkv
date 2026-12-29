@@ -405,6 +405,22 @@ fn a_volume_that_never_appears_fails_after_drive_ready_timeout_s() {
     assert!(h.ejector().calls().is_empty());
 }
 
+/// A hold's message says that a library folder is gone only when the job's folder.json says so. One that is not there
+/// or does not read says nothing, so the message is the one for a folder that was found.
+#[test]
+fn a_folder_json_that_does_not_read_names_no_folder_as_gone() {
+    use lazymkv_core::testsupport::Scratch;
+    let s = Scratch::new("picked-folder-gone");
+    let asked = json!({"format": "lazymkv folder v1", "identity": {"kind": "movie", "id": 900001}, "open": true});
+    let mut gone = asked.clone();
+    gone["gone"] = json!("Synthetic Movie (2001)");
+    assert!(!picked_folder_gone(&s.0), "no folder.json");
+    for (text, expected) in [(asked.to_string(), false), (gone.to_string(), true), ("{".to_string(), false)] {
+        std::fs::write(s.0.join("folder.json"), &text).unwrap();
+        assert_eq!(picked_folder_gone(&s.0), expected, "{text}");
+    }
+}
+
 /// KP3-R15: a job whose own settings.json is gone or does not read has the installation's answers; one that reads has
 /// its own, by the rules from before the choices when it holds none.
 #[test]

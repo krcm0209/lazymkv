@@ -2719,6 +2719,34 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         assert!(render(&asked).contains(rows), "{}", render(&asked));
     }
 
+    /// A sheet for another show than the job's own names the files as that show's, in the folder that was found for it.
+    #[test]
+    fn a_sheet_for_another_show_names_the_folder_found_for_it() {
+        let (disc, record) = three();
+        let other = TmdbIdentity { kind: TmdbKind::Tv, id: 900402 };
+        let folder = WorkFolder {
+            format: WORK_FOLDER_FORMAT.to_string(),
+            identity: other,
+            using: Some("Another".to_string()),
+            how: Some(FolderHow::Remembered),
+            found: vec![FoundFolder { name: "Another".to_string(), used_for: None }],
+            gone: None,
+            open: false,
+            seasons: BTreeMap::new(),
+        };
+        let doc = sheet(&record, &disc, &Given {
+            with: ReviewWith { identity: Some(other), ..ReviewWith::default() },
+            tmdb: Some(TmdbRecord { identity: other, title: "Made Up Too".to_string(), ..show_record(3) }),
+            folder: Some(folder),
+            all: true,
+            ..Given::default()
+        });
+        let text = render(&doc);
+        assert!(text.contains("\n   Found for this show: the folder Another.\n"), "{text}");
+        let first = r"M:\Shows\Another\Season 03\Made Up Too (2005) - S03E01 - Made Up 1.mkv";
+        assert!(text.contains(&format!("\nFiles as: {first}  and 2 more\n")), "{text}");
+    }
+
     /// LF-R6, LF-R11: a show held at filing has decisions whose path is in the folder that is gone, or in its season
     /// folder. Their lines show the namer's own path, as the lines without a decision do; Decide's own path stays.
     #[test]

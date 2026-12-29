@@ -34,6 +34,8 @@ const RENAMED: &str = "Watched already";
 
 /// The bytes of the stand-in remux's file.
 const FILM: &[u8] = b"lazymkv-test-mkv";
+/// The bytes of a file that the user had in the folder before.
+const THEIRS: &[u8] = b"a file that lazymkv did not make";
 
 fn fake_tool() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_fake-tool"))
@@ -213,6 +215,40 @@ fn an_answer_new_makes_the_folder() {
     assert_eq!(kept["found"], json!([{"name": BY_HAND}]));
 }
 
+/// A folder made by hand has the film in it as a rule. A file with the very name that the film would get holds the job,
+/// as a file at the final path always does, and nothing happens to it.
+#[test]
+fn a_file_of_the_same_name_in_the_picked_folder_holds_the_job() {
+    let h = movies_with(&[], &[BY_HAND]);
+    let theirs = film_in(&h, BY_HAND);
+    fs::write(&theirs, THEIRS).unwrap();
+    let id = held_for_the_folder(&h);
+    approve_using(&h, &id, BY_HAND);
+    assert_eq!(stopped_after(&h, &id, 2), "NeedsReview", "{:?}", h.record(&id).message);
+    h.settle();
+    assert_eq!(common::decided_reasons(&h, &id)[1], [ReviewReason::PathCollision]);
+    assert_eq!(folder_json(&h, &id)["using"], BY_HAND, "the folder is settled");
+    assert_eq!(names_in(&h.library().join(BY_HAND)), set(&[&format!("{BY_HAND} - 1080p.mkv")]));
+    assert_eq!(fs::read(&theirs).unwrap(), THEIRS);
+    assert_eq!((movies(&h), partial_files(&h)), (set(&[BY_HAND]), BTreeSet::new()));
+}
+
+/// The same with a file of another name, `<folder>.mkv`: the film is filed beside it, and it stays as it is.
+#[test]
+fn a_file_of_another_name_in_the_picked_folder_stays_beside_the_film() {
+    let h = movies_with(&[], &[BY_HAND]);
+    let theirs = h.library().join(BY_HAND).join(format!("{BY_HAND}.mkv"));
+    fs::write(&theirs, THEIRS).unwrap();
+    let id = held_for_the_folder(&h);
+    approve_using(&h, &id, BY_HAND);
+    wait_filed(&h, &id);
+    h.settle();
+    let both = [format!("{BY_HAND} - 1080p.mkv"), format!("{BY_HAND}.mkv")];
+    assert_eq!(names_in(&h.library().join(BY_HAND)), both.into());
+    assert_eq!((fs::read(film_in(&h, BY_HAND)).unwrap(), fs::read(&theirs).unwrap()), (FILM.into(), THEIRS.into()));
+    assert_eq!(movies(&h), set(&[BY_HAND]));
+}
+
 /// An approval that does not say which folder holds the job again: filing it would make the second folder (LF-R6).
 #[test]
 fn an_approval_without_the_answer_holds_again() {
@@ -272,9 +308,45 @@ fn a_folder_renamed_after_the_answer_is_asked_about_again() {
     assert_eq!((&kept["gone"], &kept["open"], &kept["using"]), (&json!(BY_HAND), &json!(true), &Value::Null));
     assert_eq!(kept.get("found"), None, "nothing looks like the film any more");
     assert_eq!(movies(&h), set(&[RENAMED]));
+    let told: Vec<String> = h.notifications().into_iter().map(|sent| sent.message).collect();
+    let what = ["Your library already has a folder that looks like this one.",
+                "The folder this belongs in is not in your library any more."];
+    let messages = what.map(|what| format!("Synthetic Movie: {what} Answer with: lazymkvctl review {id}"));
+    let holds: Vec<&String> = told.iter().filter(|message| message.contains("Answer with")).collect();
+    assert_eq!(holds, messages.iter().collect::<Vec<_>>());
     let lines = said(&h, &id);
     let gone = format!("{BY_HAND} is not there any more");
     assert_eq!(lines[1..], [gone.as_str(), "1 folder name read, 0 look like this one"]);
+}
+
+/// LF-R6: the job is held because the folder that was answered, or the one that is remembered, is gone. It has its name
+/// back when the user approves without an answer, so the film is filed in it and no folder is made.
+#[test]
+fn a_folder_that_has_its_name_back_is_used_without_an_answer() {
+    for answered in [true, false] {
+        let h = movies_with(&[], &[BY_HAND]);
+        let id = if answered {
+            let id = held_for_the_folder(&h);
+            rename(&h, BY_HAND, RENAMED);
+            approve_using(&h, &id, BY_HAND);
+            assert_eq!(stopped_after(&h, &id, 2), "NeedsReview", "{:?}", h.record(&id).message);
+            h.settle();
+            id
+        } else {
+            write_entries(&h, &[by_another(h.library(), "movie", 900001, json!(BY_HAND))]);
+            rename(&h, BY_HAND, RENAMED);
+            held_for_the_folder(&h)
+        };
+        assert_eq!(folder_json(&h, &id)["gone"], BY_HAND);
+        assert_eq!(sheet(&h, &id, None).folder.unwrap().gone.as_deref(), Some(BY_HAND));
+        let decided = common::decided_reasons(&h, &id).len();
+        rename(&h, RENAMED, BY_HAND);
+        approve(&h, &id, json!({}));
+        assert_eq!(stopped_after(&h, &id, decided + 1), "Filed", "{:?}", h.record(&id).message);
+        h.settle();
+        assert_eq!(fs::read(film_in(&h, BY_HAND)).unwrap(), FILM);
+        assert_eq!(movies(&h), set(&[BY_HAND]), "answered: {answered}");
+    }
 }
 
 /// A second folder that looks like the film.
@@ -1130,6 +1202,70 @@ fn show_stopped_before_filing() -> (Harness, String) {
     h.stopped_at_event("FileVerified");
     assert_eq!(files_under(&h.shows().join(".lazymkv-partial")).len(), 3);
     (h, id)
+}
+
+/// `show_stopped_before_filing`, whose filing then failed after the first episode, and whose folder was called `name`
+/// before the retry: the retry holds the job, and moves and deletes nothing in the library.
+fn show_renamed_between_two_episodes(name: &str) -> (Harness, String) {
+    let (h, id) = show_stopped_before_filing();
+    let renames = AtomicUsize::new(0);
+    h.file_rename_with(move |_, _| {
+        let cut = renames.fetch_add(1, Ordering::SeqCst) == 1;
+        cut.then(|| Err(std::io::Error::other("the share hiccuped")))
+    });
+    h.restart();
+    h.wait("Failed or Filed", |h| ["Failed", "Filed"].contains(&logged_state(h, &id).as_str()));
+    h.settle();
+    assert_eq!((logged_state(&h, &id).as_str(), episodes_in(&h, SHOW)), ("Failed", episodes(&FIRST_DISC[..1])));
+    fs::rename(h.shows().join(SHOW), h.shows().join(name)).unwrap();
+
+    let lines = h.transitions(&id).len();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("retry", json!({"job": id}));
+    h.wait("the retry has ended", |h| {
+        let state = logged_state(h, &id);
+        h.transitions(&id).len() > lines + 1 && ["NeedsReview", "Failed", "Filed"].contains(&state.as_str())
+    });
+    h.settle();
+    assert!(held_at_filing(&h, &id), "{:?}", h.record(&id).message);
+    assert_eq!(folder_json(&h, &id)["gone"], SHOW);
+    assert_eq!((names_in(&h.shows()), episodes_in(&h, name)), (set(&[name]), episodes(&FIRST_DISC[..1])));
+    (h, id)
+}
+
+/// LF-R11 for a show that was cut short between two episodes: the first one went away with the folder, so its partial
+/// file and its file in the library are both not found. That is no failure: the job asks which folder it goes in.
+#[test]
+fn a_show_whose_folder_is_renamed_between_two_episodes_asks_again() {
+    // The folder has its name back: the first episode's file is the job's own there, so it is replaced in place.
+    let (h, id) = show_renamed_between_two_episodes(RENAMED);
+    fs::rename(h.shows().join(RENAMED), h.shows().join(SHOW)).unwrap();
+    approve(&h, &id, json!({}));
+    wait_filed(&h, &id);
+    h.settle();
+    assert_eq!((names_in(&h.shows()), episodes_in(&h, SHOW)), (set(&[SHOW]), episodes(&FIRST_DISC)));
+
+    // The folder under its new name is picked: the first episode is there already, so the job is held for it, and it is
+    // neither filed twice nor deleted.
+    let other = "Stand-in Show";
+    let (h, id) = show_renamed_between_two_episodes(other);
+    let decided = common::decided_reasons(&h, &id).len();
+    approve_using(&h, &id, other);
+    assert_eq!(stopped_after(&h, &id, decided + 1), "NeedsReview", "{:?}", h.record(&id).message);
+    h.settle();
+    assert_eq!(common::decided_reasons(&h, &id)[decided], [ReviewReason::PathCollision]);
+    assert_eq!((names_in(&h.shows()), episodes_in(&h, other)), (set(&[other]), episodes(&FIRST_DISC[..1])));
+
+    // A new folder is asked for: it gets every episode, and what is in the renamed folder stays there.
+    let (h, id) = show_renamed_between_two_episodes(RENAMED);
+    approve(&h, &id, json!({"folder": "new"}));
+    wait_filed(&h, &id);
+    h.settle();
+    let namers = format!("{SHOW} {{tmdb-900201}}");
+    assert_eq!(names_in(&h.shows()), set(&[RENAMED, &namers]));
+    assert_eq!(episodes_in(&h, &namers), episodes(&FIRST_DISC));
+    assert_eq!(episodes_in(&h, RENAMED), episodes(&FIRST_DISC[..1]));
 }
 
 /// LF-R12: a job that fails after its first title is filed remembers nothing.

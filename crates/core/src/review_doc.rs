@@ -185,6 +185,10 @@ pub struct DocFolder {
     /// The question's list, without a folder that is gone. The number that answers a folder is its place here, from 1.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub found: Vec<FoundFolder>,
+    /// The folder that was picked and is gone, while the question is open. Left out when None, as in a document from
+    /// before it was said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gone: Option<String>,
     /// The folder of the list that is used. None is the namer's own, or an open question.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub using: Option<String>,
@@ -665,9 +669,14 @@ const IDENTITY_UNKNOWN: &str =
 const IDENTITY_AMBIGUOUS: &str = "lazymkv is not sure which film this disc holds. More than one film fits what it read, \
      or the one it found was matched by its name alone.";
 const FOLDER_FOUND: &str = "Your library already has a folder that looks like this one.";
-/// After "The folder <name>", of a folder that was picked and is no longer there; `FOLDER_FOUND` follows when there is
-/// a list.
+/// After "The folder <name>", of a folder that was picked and is no longer there; `FOLDER_BACK` follows, then
+/// `FOLDER_FOUND` when there is a list.
 const FOLDER_GONE: &str = " is not in your library any more.";
+const FOLDER_BACK: &str =
+    "If it has its name back by now, approve the job without answering this: lazymkv looks for it again.";
+/// For a folder point of a document without `ReviewDoc.folder`, which has no list and takes no answer.
+const FOLDER_NOT_LISTED: &str = "lazymkv asked which folder of your library to use, but the list cannot be shown. \
+     Approve the job, and it looks again.";
 const TITLE_AMBIGUOUS: &str = "lazymkv cannot tell which title on the disc is the film. Several titles look alike, or \
      the likeliest one runs far from the film's length.";
 /// For a decision without the lengths; with them the titles point says `short_film_line` or `longer_title_line`.
@@ -1936,7 +1945,7 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
     }
     let folder = library.and_then(|folder| doc_folder(inputs, plan, folder, folder_open));
     if folder_open || (every && folder.is_some()) {
-        points.push(folder_point(library, folder.as_ref(), folder_open));
+        points.push(folder_point(folder.as_ref(), folder_open));
     }
     let mut titles_raised = raised(PointKind::Titles);
     if !shared.is_empty() {
@@ -2114,22 +2123,31 @@ fn doc_folder(inputs: &DocInputs<'_>, plan: &Plan, folder: &WorkFolder, open: bo
     }
     let work = review_tv::work_of(inputs, plan, folder.identity)?;
     let another = !review_tv::own_identity(plan, &inputs.with);
-    Some(DocFolder { found, using: folder.using.clone(), new: work_folder(&work, inputs.settings), another })
+    let new = work_folder(&work, inputs.settings);
+    let gone = folder.gone.clone().filter(|_| open);
+    Some(DocFolder { found, gone, using: folder.using.clone(), new, another })
 }
 
 /// The job's folder point (LF-R6), with sentence 1 of the library folders plan while the question is open: the folder
-/// that is gone, then how many look like the film or show. `folder` is what the sheet can offer; without it, as when a
-/// job's folder.json cannot be read, the point takes no answer, and an approval makes the look again.
-fn folder_point(library: Option<&WorkFolder>, folder: Option<&DocFolder>, open: bool) -> Point {
+/// that is gone and that an approval looks for it again, then how many look like the film or show. `folder` is what the
+/// sheet can offer; without it, as when a job's folder.json cannot be read, the point takes no answer and says that an
+/// approval makes the look again.
+fn folder_point(folder: Option<&DocFolder>, open: bool) -> Point {
     let mut said: Vec<String> = Vec::new();
-    if open {
-        let gone = library.and_then(|library| library.gone.as_deref());
-        said.extend(gone.map(|name| format!("The folder {}{FOLDER_GONE}", shown_text(name))));
-        match folder.map_or(1, |folder| folder.found.len()) {
-            0 if gone.is_some() => {}
-            0 | 1 => said.push(FOLDER_FOUND.to_string()),
-            several => said.push(format!("Your library already has {several} folders that look like this one.")),
+    match folder.filter(|_| open) {
+        Some(folder) => {
+            if let Some(gone) = &folder.gone {
+                said.push(format!("The folder {}{FOLDER_GONE}", shown_text(gone)));
+                said.push(FOLDER_BACK.to_string());
+            }
+            match folder.found.len() {
+                0 if folder.gone.is_some() => {}
+                0 | 1 => said.push(FOLDER_FOUND.to_string()),
+                several => said.push(format!("Your library already has {several} folders that look like this one.")),
+            }
         }
+        None if open => said.push(FOLDER_NOT_LISTED.to_string()),
+        None => {}
     }
     Point {
         kind: PointKind::Folder,
@@ -2649,6 +2667,12 @@ fn no_such_folder(number: &str, listed: usize) -> String {
     format!("there is no folder {number} on this sheet: answer with {answers}")
 }
 
+/// Whether `doc` is the sheet of another film or show than the job's own, with folders of that one, and the job can
+/// still be filed as it.
+fn files_as_another(doc: &ReviewDoc) -> bool {
+    doc.cannot_refile.is_none() && doc.folder.as_ref().is_some_and(|folder| folder.another)
+}
+
 /// Whether the folder is still to be answered on `doc`.
 fn folder_is_open(doc: &ReviewDoc) -> bool {
     doc.points.iter().any(|point| point.kind == PointKind::Folder && !point.reasons.is_empty())
@@ -3162,24 +3186,29 @@ pub fn identity_question(default: Option<usize>) -> String {
 }
 
 /// The folder that Enter takes for an open question: the place in `DocFolder.found` of the only one, when it is not
-/// remembered for another film or show (LF-R4); else Enter leaves the question open. Def: the library folders plan,
-/// Task 4. Use: Task 5.
+/// remembered for another film or show (LF-R4) and no folder that was picked is gone; else Enter leaves the question
+/// open. The one that is gone can have its name back, and an approval without an answer looks for it again. Def: the
+/// library folders plan, Task 4. Use: Task 5.
 pub fn folder_by_enter(doc: &ReviewDoc) -> Option<usize> {
-    let only = matches!(doc.folder.as_ref()?.found.as_slice(), [only] if only.used_for.is_none());
-    (only && folder_is_open(doc)).then_some(0)
+    let folder = doc.folder.as_ref()?;
+    let only = matches!(folder.found.as_slice(), [only] if only.used_for.is_none());
+    (only && folder.gone.is_none() && folder_is_open(doc)).then_some(0)
 }
 
 /// The folder question (sentence 3 of the library folders plan): a number of the list or `new`, and what Enter does.
-/// With no folder in the list it asks for `new` alone. Only for a folder point that is `answerable`: one without
-/// `ReviewDoc.folder` takes no answer. Def: the library folders plan, Task 4. Use: Task 5.
+/// With no folder in the list, so that a folder that was picked is gone, it asks for `new` alone. While one is gone
+/// Enter takes no folder (`folder_by_enter`). A folder that was found for another film or show than the job's own is
+/// not the job's yet, so Enter takes it. Only for a folder point that is `answerable`: one without `ReviewDoc.folder`
+/// takes no answer. Def: the library folders plan, Task 4. Use: Task 5.
 pub fn folder_question(doc: &ReviewDoc) -> String {
     let asked = match doc.folder.as_ref().is_some_and(|folder| !folder.found.is_empty()) {
         true => "Which folder should it go in? Type a number from the list, or \"new\".",
-        false => "Type \"new\" for a new folder, or give the old one its name back and answer later.",
+        false => "Type \"new\" for a new folder. If the old one has its name back, just press Enter.",
     };
     let enter = match folder_by_enter(doc) {
         Some(at) => (at + 1).to_string(),
         None if folder_is_open(doc) => "leave it open".to_string(),
+        None if files_as_another(doc) => "take it".to_string(),
         None => "leave it as it is".to_string(),
     };
     format!("{asked}     [Enter = {enter}]")
@@ -3323,8 +3352,10 @@ fn named_first(body: &str) -> (&str, &str) {
 /// hold after the copy a title's row has its segment map and its file of the copy to play, and the titles point is
 /// open whatever its reasons. A show's sheet (phase 4 design, part 8.1) has sentence 1's head line, the identity's
 /// list with its marks and no line of what stands, the show block and one line per title on its episodes point
-/// (`review_tv::show_rows`), and sentence 18's `Files as:` line. Before the paths stand the notes on titles that were
-/// left out (`is_on_the_sheet`), each as a sentence. A folder point's rows are the library's folders (`folder_rows`).
+/// (`review_tv::show_rows`), and sentence 18's `Files as:` line. A sheet for another film than the job's own shows no
+/// path, since the document's are the job's own (`files_as_another`); a show's files are named for the sheet's show.
+/// Before the paths stand the notes on titles that were left out (`is_on_the_sheet`), each as a sentence. A folder
+/// point's rows are the library's folders (`folder_rows`).
 /// Def: P3-T5. Use: P3-T9, P3-T13, P3-T14. Changed: phase 4 pull request 3, Task 4.
 pub fn render(doc: &ReviewDoc) -> String {
     let when = day_month(doc.since_unix);
@@ -3390,6 +3421,7 @@ pub fn render(doc: &ReviewDoc) -> String {
     }
     let files: Vec<String> = match &doc.show {
         Some(_) => review_tv::files_line(doc).into_iter().collect(),
+        None if files_as_another(doc) => Vec::new(),
         None => {
             let finals = doc.titles.iter().filter_map(|title| title.final_path.as_ref());
             finals.map(|path| format!("Files as: {}", shown_text(path))).collect()
@@ -3469,8 +3501,9 @@ fn identity_rows(out: &mut String, indent: &str, identity: &DocIdentity) {
 }
 
 /// The folder point's rows (sentence 2 of the library folders plan): the list numbered from 1, each folder with the
-/// other film or show it is used for, then the namer's own as `new`; then the folder as it stands. A sheet that has
-/// no folders to offer has none.
+/// other film or show it is used for, then the namer's own as `new`; then the folder as it stands, or the one that was
+/// found for another film or show than the job's own. The namer's own folder that a filed job is in was made, so it is
+/// no new one. A sheet that has no folders to offer has none.
 fn folder_rows(out: &mut String, indent: &str, doc: &ReviewDoc) {
     let Some(folder) = &doc.folder else { return };
     out.push('\n');
@@ -3483,12 +3516,18 @@ fn folder_rows(out: &mut String, indent: &str, doc: &ReviewDoc) {
     }
     let its_own = format!("a new folder, {}", shown_text(&folder.new));
     out.push_str(&format!("{indent}{FOLDER_NEW}  {its_own}\n\n"));
-    let stands = match &folder.using {
-        _ if folder_is_open(doc) => "not answered".to_string(),
-        Some(name) => format!("the folder {}", shown_text(name)),
-        None => its_own,
+    let named = |name: &str| format!("the folder {}", shown_text(name));
+    let (said, stands) = match &folder.using {
+        _ if folder_is_open(doc) => ("As it stands", "not answered".to_string()),
+        Some(name) if files_as_another(doc) => match doc.show {
+            Some(_) => ("Found for this show", named(name)),
+            None => ("Found for this film", named(name)),
+        },
+        Some(name) => ("As it stands", named(name)),
+        None if doc.held == HeldAs::Filed && !folder.another => ("As it stands", named(&folder.new)),
+        None => ("As it stands", its_own),
     };
-    out.push_str(&format!("{indent}As it stands: {stands}.\n"));
+    out.push_str(&format!("{indent}{said}: {stands}.\n"));
 }
 
 /// A titles point's rows (sentence 1): each title's key, facts and role (`the film?` or `a named cut?` for a proposal),
