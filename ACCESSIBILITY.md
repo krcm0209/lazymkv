@@ -95,9 +95,6 @@ dark ground and stay the same in GitHub's light and dark themes. No page has bee
 - **`status`, `watch`, `history`, `sessions` and `settings get` print JSON only.** That is long and hard to follow by
   ear, and `watch` prints a new line at each change. The desktop app's status page is meant to say in words what the
   first two hold. Until then the [notifications](#notifications) are the easiest way to follow a disc.
-- **`review` can lose its connection.** This happens when you take some minutes for your answers while another disc is
-  being copied. The disc still waits, and only the last step is lost: after its last question, `review` prints your
-  answers as one command, which you can then run. We found this by reading the code.
 - **Some commands say nothing when they worked,** such as `settings set`, `secret set`, `retry`, `cancel` and `stop`.
   Only the exit code tells you. `share-login` shows no sign for the letters of a password while you type it.
 - **The number of a job is long.** It has to be typed or pasted into `review`, `retry` and others.

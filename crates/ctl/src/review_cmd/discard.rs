@@ -2,10 +2,11 @@ use std::io::{BufRead, BufReader, Write};
 
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_dev::Args;
+use lazymkv_platform::IpcConnector;
 use serde_json::{json, Value};
 
 use crate::engine_cmds::ENGINE_COMMANDS;
-use crate::peer::Peer;
+use crate::peer::ask;
 use crate::{argument_error, Env};
 
 use super::identity::{kind_word, typed_identity};
@@ -14,7 +15,7 @@ use super::{discarded, Session, NOTHING_CHANGED};
 impl Session<'_> {
     /// `x`: asks the engine what a discard deletes, asks the owner to type `discard`, and only then sends it.
     pub(super) fn discard(&mut self) -> i32 {
-        discard_job(&mut self.peer, &self.job, None, Some(&mut self.input), &mut *self.out, &mut *self.err)
+        discard_job(self.connector, &self.job, None, Some(&mut self.input), &mut *self.out, &mut *self.err)
     }
 
     /// `r`, confirmed (T43-R23, T43-E46): as `x`, the engine's preview and the typed word, and only then `discard`
@@ -22,7 +23,7 @@ impl Session<'_> {
     /// nothing, as at `x`; the engine's refusal (sentence 29's second half) is printed as any refusal is.
     pub(super) fn discard_remembering(&mut self) -> i32 {
         let remember = self.remembers();
-        discard_job(&mut self.peer, &self.job, remember, Some(&mut self.input), &mut *self.out, &mut *self.err)
+        discard_job(self.connector, &self.job, remember, Some(&mut self.input), &mut *self.out, &mut *self.err)
     }
 
     /// The identity `r` remembers (T43-R23): the one the owner picked in this run, else the one the sheet is built
@@ -73,21 +74,14 @@ pub(crate) fn discard(argv: &[String], env: Env) -> i32 {
             return argument_error(err, "discard", &message);
         }
     };
-    let mut peer = match Peer::connect(connector) {
-        Ok(peer) => peer,
-        Err(message) => {
-            let _ = writeln!(err, "{message}");
-            return 4;
-        }
-    };
     let mut input = BufReader::new(stdin);
-    discard_job(&mut peer, &job, remember, if yes { None } else { Some(&mut input) }, out, err)
+    discard_job(connector, &job, remember, if yes { None } else { Some(&mut input) }, out, err)
 }
 
-/// The discard of `job` on `peer`, remembering `remember` when given: with `input`, the preview and the question
+/// The discard of `job`, remembering `remember` when given: with `input`, the preview and the question
 /// first, and nothing is sent unless the owner types the word; without it (`--yes`), `discard` alone.
 fn discard_job(
-    peer: &mut Peer,
+    connector: Option<&dyn IpcConnector>,
     job: &str,
     remember: Option<TmdbIdentity>,
     input: Option<&mut dyn BufRead>,
@@ -95,7 +89,7 @@ fn discard_job(
     err: &mut dyn Write,
 ) -> i32 {
     if let Some(input) = input {
-        let preview = match peer.ask("discard_preview", json!({"job": job})) {
+        let preview = match ask(connector, "discard_preview", json!({"job": job})) {
             Ok(preview) => preview,
             Err(failure) => return failure.report(err),
         };
@@ -104,13 +98,13 @@ fn discard_job(
             return 0;
         }
     }
-    send_discard(peer, job, remember, out, err)
+    send_discard(connector, job, remember, out, err)
 }
 
 /// Sends `discard` for `job`, with `remember` when given, and says what the engine's `ok` means: the rip is deleted,
 /// or with an identity the first half of sentence 29.
 fn send_discard(
-    peer: &mut Peer,
+    connector: Option<&dyn IpcConnector>,
     job: &str,
     remember: Option<TmdbIdentity>,
     out: &mut dyn Write,
@@ -120,7 +114,7 @@ fn send_discard(
     if let Some(identity) = remember {
         payload["remember"] = serde_json::to_value(identity).expect("an identity serialises");
     }
-    match peer.ask("discard", payload) {
+    match ask(connector, "discard", payload) {
         Ok(_) => {
             let said = remember.map_or_else(|| discarded(job), remembered);
             let _ = writeln!(out, "{said}");
