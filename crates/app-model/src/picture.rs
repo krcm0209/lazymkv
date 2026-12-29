@@ -349,6 +349,7 @@ impl Picture {
             | NotifyEvent::Resumed
             | NotifyEvent::Failed { .. }
             | NotifyEvent::FoldersClosed { .. }
+            | NotifyEvent::EngineRestarted
             | NotifyEvent::Test => return,
         };
         let Some(drive) = notice.drive else { return };
@@ -820,6 +821,7 @@ mod tests {
         for event in [
             NotifyEvent::Waiting { reason: WaitReason::Answers },
             NotifyEvent::FoldersClosed { folders: Vec::new() },
+            NotifyEvent::EngineRestarted,
             NotifyEvent::Test,
         ] {
             picture.take(notice(event, None, 60), 60);

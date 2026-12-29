@@ -732,7 +732,7 @@ mod tests {
         let commands = app.on(Event::Pressed(restart()));
         let [asked] = &commands[..] else { panic!("one request, not {commands:?}") };
         let (id, request) = sent(asked);
-        assert_eq!(request, Request::Shutdown { force: false, reason: StopReason::Restart });
+        assert_eq!(request, Request::Shutdown { force: false, wait: false, reason: StopReason::Restart });
         // A disc is in work. The user is not told in a box, since the page says it.
         assert_eq!(app.came(answer(id, Err("a job is running"))), []);
         assert!(app.shows(words::UPDATE_BY_ITSELF));

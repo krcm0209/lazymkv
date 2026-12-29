@@ -79,8 +79,8 @@ neither clippy nor rustfmt.
 The code changed after that, last with `07b2851e`. No run of it in CI had been seen when this was written.
 
 The pictures show every made-up state, some also at 320 pixels, at 200% text and in a contrast theme. They were looked
-through at `b2e5b3ec`, from which SP-E53 to E55 came. At `d808139b` all states were looked at again, once by the session
-that built the page and once by the final review.
+through at `b2e5b3ec`, from which SP-E53 to E55 came. At `d808139b` the final review looked at all states, and
+the session that built the page at four of them.
 
 The design has drawings of three states only: a disc that is copied, no disc, and lazymkv that does not run. The page
 matches those but for two things. The title in the card "The disc in the drive" is not bold, and the bar has no "Set-up"
@@ -132,7 +132,7 @@ was named.
 | SP-R29 | A disc is in work only while it is in its drive. A job without its disc waits, with no button. | – |
 | SP-R30 | A button stands only where the engine takes it. | – |
 | SP-R31 | Java never counts as a problem, since it stops nothing. | – |
-| SP-R32 | The app starts an engine only when somebody presses the button, since the installer brings a watcher for the engine. | Until then a dead engine stays down until a press or a sign-in. |
+| SP-R32 | The app starts an engine only when somebody presses the button, since the installer brings a watcher for the engine. | The watcher came with krcm0209/lazymkv#146. Once it gives up, a dead engine stays down until a press or a sign-in. |
 | SP-R33 | "Delete this copy" is the word for discard. | – |
 
 ### The rulings made while it was built
@@ -256,10 +256,12 @@ SP-R26 differs too and comes with 3b.
 
 - the engine's messages in parts and "movie" in all of them; the refusal's texts are looked at there too (SP-E37);
 - the engine says whose disc is in a drive (SP-E20), which ends the app's guessing;
+- `engine_restarted`, which the engine sends to the app after a crash ([notes](stopping-and-coming-back.md)). The page
+  passes it over, since it is about no disc; Windows' message has to say it;
 - the icon's states and tooltip, Windows' messages, and a click that leads to its job. The page can do the last part
   already (`MainPage::lead_to`), and nothing calls it yet;
 - the app in the release zip, with the fonts' licences and the app's notices; `release.yml` then leaves out nothing of
-  the app; CI starts the shipped program; version information;
+  the app; CI starts the shipped program, and the clean-up of `smoke.ps1` ends the app too; version information;
 - the first real start on the owner's PC (Task 15).
 
 **Pull request 4, the set-up:** "Set-up" in the bar, the button to a check's step, the open step on the sign, what to
@@ -274,6 +276,8 @@ keep in the app, and a button for a wrong setting.
 - a job names its disc, so that two unnamed discs that wait can be told apart;
 - `hello` and `ui_quit` are read under every protocol number, before that number ever changes. Else an engine of another
   protocol starts an app again that the user closed;
+- "Restart when lazymkv is idle" asks again each minute. `shutdown` has a `wait` now, with which the engine would stop by
+  itself after the running step; the page does not use it;
 - with a second client connected, the app's expected time can be almost ten minutes off until a new one is sent.
 
 ## What stays open

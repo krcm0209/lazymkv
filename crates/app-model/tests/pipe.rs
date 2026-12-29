@@ -332,7 +332,7 @@ fn every_request_is_one_the_engine_takes() {
         ("run_selftest", json!({"names": []}), Request::RunSelftest { names: Vec::new() }),
         ("run_selftest", json!({"names": ["java"]}), Request::RunSelftest { names: vec!["java".into()] }),
         ("shutdown", json!({"force": false, "reason": "restart"}),
-            Request::Shutdown { force: false, reason: StopReason::Restart }),
+            Request::Shutdown { force: false, wait: false, reason: StopReason::Restart }),
         ("ui_quit", json!({}), Request::UiQuit),
     ] {
         let id = ids.next();
