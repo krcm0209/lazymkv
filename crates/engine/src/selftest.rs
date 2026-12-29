@@ -345,6 +345,7 @@ pub(crate) fn folder_closed(row: &SelfTestCheck) -> bool {
         | CheckCode::NoAccess
         | CheckCode::NoWrite
         | CheckCode::InsideLazymkv
+        | CheckCode::HoldsLazymkv
         | CheckCode::Overlaps
         | CheckCode::KeyRefused
         | CheckCode::ShortKey
