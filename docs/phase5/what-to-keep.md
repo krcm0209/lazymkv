@@ -811,7 +811,17 @@ the show's `Featurettes` and `Other`, and one of Dragnet (1951) in a season's `O
 a show. The owner is asked whether the movie still shows once with its two versions, whether its extras show and play,
 and whether a show's page shows its extras without a further season or episode. Plex was not tried.
 
-The clips have been in place since 2026-12-29. The owner has not yet answered what Jellyfin shows of the extras.
+The owner looked on 2026-12-29 and answered each of the five questions with yes:
+
+| Asked | So |
+|---|---|
+| Is the movie there once, with the two versions 2160p and 1080p and nothing else? | no extra shows as a movie or a version |
+| Does its page show "Making the Movie", "The Long Walk" and "Extra 01 (12 min)"? | `Featurettes`, `Deleted Scenes` and `Other` stand |
+| Can its trailer be played? | `Trailers` stands |
+| Does one of the three extras play? | |
+| Does The Lone Ranger's page show its two extras, and no further season or episode? | a show's extras stay in the show's folder |
+
+So no folder and no name changes. The owner did not say what Dragnet shows; its place in a season's folder is not used.
 
 ### Rulings
 
