@@ -273,7 +273,7 @@ pub fn piece_differences(pairs: &[TrackPair], piece: Piece, seconds: u64, rip: &
     finished: &PieceListing) -> Vec<String>;
 ```
 
-`seconds` is the rip's length, whole seconds, for both files. FFmpeg's report lines, after any `[…]` before them:
+`seconds` is the length of the rip's pictures in whole seconds, for both files: MakeMKV's own (`tag_duration` of the video track), the file's where that is missing. On 31 recorded titles the two are at most 0.05 s apart; where they are not, the last pictures and not the file's end say where the last piece lies. FFmpeg's report lines, after any `[…]` before them:
 
 ```text
 Input stream #0:1 (audio): 17227 packets read (7200182 bytes);
@@ -286,10 +286,10 @@ The intervals and what is compared of them (by the rip's times, `T` = `seconds`)
 |---|---|---|---|
 | `Whole` | none | the first packet | the last |
 | `Start` | `%+60` | the first packet | 50 s |
-| `Middle` | `<T/2-30>%+60` | T/2-20 s | T/2+20 s |
+| `Middle` | `<T/2-30>%<T/2+30>` | T/2-20 s | T/2+20 s |
 | `End` | `<T-60>%` | T-50 s | the last packet |
 
-How a line is read: a line whose first field is no number is skipped (side data); of the others the first seven fields count, `N/A` is a missing time or length, the hash is compared as text, and a number of fields below seven or a number that does not read is an `Err` with the line's number, never its text. The time is `pts`; for the first of `streams`, the video track, it is `dts` when `pts` is missing, and an `Err` when both are (FM-R19). A piece without a picture is an `Err`: `<file name> holds no picture in the piece at its start` (`in its middle`, `at its end`; `holds no picture` for `Whole`). Another track may be empty. In `Start` and `Middle` the last picture must lie at or after the end of the part that is compared, or the read stopped early: `<file name> was not read to the end of the piece at its start` (`in its middle`). After the end `cut_short` is asked: `ffprobe could not read <file name> to its end (…)`.
+How a line is read: a line whose first field is no number is skipped (side data); of the others the first seven fields count, `N/A` is a missing time or length, the hash is compared as text, and a number of fields below seven or a number that does not read is an `Err` with the line's number, never its text. The time is `pts`; for the first of `streams`, the video track, it is `dts` when `pts` is missing, and an `Err` when both are (FM-R19). A piece without a picture is an `Err`: `<file name> holds no picture in the piece at its start` (`in its middle`, `at its end`; `holds no picture` for `Whole`). Another track may be empty. In `Start` and `Middle` the last picture must lie at or after the end of the part that is compared, or the read stopped early: `<file name> was not read to the end of the piece at its start` (`in its middle`). In `Middle` and `End` a picture must lie at or before the start of that part (`<file name> holds no picture before the part to compare in its middle`, `at its end`), and in `End` one within it. After the end `cut_short` is asked: `ffprobe could not read <file name> to its end (…)`.
 
 How a track of a piece is compared: the rip's packets from the first with a time in the range to the last with one. The finished file's list must hold a packet with the first one's time and hash; from there on, the same number of packets are compared one by one. For `Whole` and at the film's start and end the finished file must hold no packet before or after them.
 
