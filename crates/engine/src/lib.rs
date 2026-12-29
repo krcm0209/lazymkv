@@ -64,6 +64,9 @@ mod store;
 pub mod testkit;
 mod timers;
 mod tuning;
+/// The watcher that starts a crashed engine again (the installer design, part 6.2). Def: the installer's watcher,
+/// task 1. Use: the installer's watcher, task 2.
+pub mod watcher;
 /// The words of the owner's messages (spec 12); `notify` delivers them.
 mod words;
 
