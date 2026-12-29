@@ -616,6 +616,19 @@ fn a_command_without_an_engine_says_why_the_last_start_was_refused() {
 
 Starts from main after 2a is merged, on a branch of its own.
 
+**Corrections of 2026-12-28, evening.** main got the problem report (#109), the questions on what to keep (#117) and the check of episode numbers (#119) after this plan was written. The tasks below were compared with the code by reading. Where a task says something else, this list holds.
+
+- **Task 8.** `ipc.rs` pins `"payload":{"checks":[]}` for `selftest_result`: it gets `"finished_unix":null`. A test in `selftest.rs` builds a whole `SelfTestCheck` and needs the four new fields.
+- **Task 9.** EP-R27 is on main already, as KP3-E10: `tuning_root_check` passes with `not set, and not needed: no tuning evidence is kept`. The function, its text and its tests stay; it only gets its word, `NotSet`. `root_check` still fails an unset folder, and `an_unset_root_fails_its_check` stays.
+- `root_check`, `tv_root_check` and `tuning_root_check` all take the shares, so all three change. They share the map `down`, which keeps the text of a share that did not answer; it keeps the `NoReach` too, else the second folder of that share has no word.
+- `SwitchedOff` is set in `selftest()`, where a webhook that is off gets its row, and `ModeOff` in `selftest_menu.rs`, where the four rows are written anew.
+- The program that keeps MakeMKV busy is named in the private `struct Busy` of `crates/tools/src/makemkv.rs`. That file and `-p lazymkv-tools` belong to the task.
+- **Task 10.** `last_four` in `selftest_menu.rs` takes the last four rows; with `start_at_sign_in` last it has to pick them by name. The drive row takes its letters from the listing that `makemkv_check` runs, not from the names that `MakeMkv` keeps: a job's listing feeds those too. `native.rs` builds the real `Autostart` (`SchTasks`) as `crates/ui/src/start.rs` does, and the harness sets its fake to `Ready`.
+- **Task 11.** A test in `engine_cmds.rs` pins `selftest x` as a wrong argument; now the engine refuses an unknown row. The call in `selftest_menu.rs` changes too.
+- **Task 12.** Two tests in `engine_cmds.rs` pin the usage line of `secret`, and `ENGINE_COMMANDS` has a fixed length.
+- **Task 14** is skipped while PU-3 is not on main.
+- **Task 15, step 5.** The merged build has the questions on what to keep: after the installation no new disc starts until `lazymkvctl keep ask` is answered, and tuning evidence is off unless it is turned on. The question to the owner says so in place of "It changes no setting", and asks for a copy of `settings.json` first.
+
 ### Task 8: `core`: a word and a sentence for every result
 
 **Files:** Create `crates/core/src/check_text.rs`. Modify `crates/core/src/{lib,ipc}.rs`, and every place that builds a `SelfTestCheck` (`crates/engine/src/{selftest,selftest_menu}.rs`).
