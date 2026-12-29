@@ -104,7 +104,7 @@ fn create(program: &Path, arguments: &[String]) -> Result<(), String> {
 /// The app is played by a copy of this test program that runs only `app_stand_in`, and the engine by one that runs
 /// only `starter_stand_in`. Both know what to do by their names and their folder, since the app gets no variable.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
     use std::io::Write;
     use std::os::windows::process::CommandExt;
@@ -128,7 +128,7 @@ mod tests {
     use crate::{write_atomic, Autostart, TaskKind, APP_PROGRAM, QUIET_APP, TEMP_SUFFIX};
 
     /// The arguments that make a copy run only `app_stand_in`.
-    const AS_APP: [&str; 4] = ["--exact", "win::app::tests::app_stand_in", "--ignored", "--nocapture"];
+    pub(crate) const AS_APP: [&str; 4] = ["--exact", "win::app::tests::app_stand_in", "--ignored", "--nocapture"];
     /// The arguments that make a copy run only `starter_stand_in`.
     const AS_STARTER: [&str; 4] = ["--exact", "win::app::tests::starter_stand_in", "--ignored", "--nocapture"];
     /// The app's stand-in runs as long as this file is beside it.
@@ -144,7 +144,7 @@ mod tests {
     const LOOK: Duration = Duration::from_millis(50);
 
     /// The longest wait for something that must happen.
-    fn limit() -> Duration {
+    pub(crate) fn limit() -> Duration {
         Duration::from_secs(20) * ci_factor()
     }
 
@@ -159,10 +159,10 @@ mod tests {
 
     /// The two programs of one test in its folder. A drop ends the app's stand-ins and waits for their end, so that the
     /// folder can go after it.
-    struct Stand(PathBuf);
+    pub(crate) struct Stand(PathBuf);
 
     impl Stand {
-        fn new(folder: &Path) -> Stand {
+        pub(crate) fn new(folder: &Path) -> Stand {
             let own = std::env::current_exe().unwrap();
             fs::write(folder.join(STAY), "").unwrap();
             let stand = Stand(folder.to_path_buf());
@@ -207,12 +207,12 @@ mod tests {
         }
 
         /// Whether there are `count` such files within `bound`.
-        fn came(&self, start: &str, count: usize, bound: Duration) -> bool {
+        pub(crate) fn came(&self, start: &str, count: usize, bound: Duration) -> bool {
             soon(bound, || self.written(start).len() >= count)
         }
 
         /// The text of one such file, once there is one.
-        fn first(&self, start: &str) -> String {
+        pub(crate) fn first(&self, start: &str) -> String {
             assert!(self.came(start, 1, limit()), "no file {start} came within {:?}", limit());
             self.written(start).remove(0)
         }
@@ -251,7 +251,7 @@ mod tests {
     }
 
     /// The rest of the line of `report` that begins with `name`.
-    fn value<'a>(report: &'a str, name: &str) -> &'a str {
+    pub(crate) fn value<'a>(report: &'a str, name: &str) -> &'a str {
         report.lines().find_map(|line| line.strip_prefix(name)).unwrap_or_else(|| panic!("no {name} in {report}"))
     }
 

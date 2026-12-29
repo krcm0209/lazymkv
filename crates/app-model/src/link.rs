@@ -157,14 +157,21 @@ enum Pipe {
 }
 
 /// What a `Link::Starting` waits for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Start {
     /// The engine said that it restarts; nobody here asked for that.
     ByItself,
     /// The user wants a start, and the tasks are being repaired first.
     AfterRepair,
-    /// The user wants a start, and this is when the task was last run.
-    Asked { run_at: u64 },
+    /// The user wants a start, and Task Scheduler was asked for it.
+    Asked {
+        /// When the task was last run.
+        run_at: u64,
+        /// Task Scheduler took a request since the press.
+        taken: bool,
+        /// Why the last request after that one failed. None when it was taken, or when no text says why.
+        failure: Option<String>,
+    },
 }
 
 /// The engine of another version behind the open pipe.
@@ -415,18 +422,23 @@ impl Linker {
     /// Runs the engine's task because the user wants it: the only way to a `RunEngine` beside its repetition.
     fn start(&mut self, now_unix: u64) -> Vec<LinkCommand> {
         self.link = Link::Starting;
-        self.start = Start::Asked { run_at: self.clock };
+        self.start = Start::Asked { run_at: self.clock, taken: false, failure: None };
         self.since = self.clock;
         self.started_unix = now_unix;
         vec![LinkCommand::RunEngine]
     }
 
+    /// The first answer to a press counts at once. Once a request was taken, a repeat that fails ends nothing: the
+    /// program that the task started may be coming up. It is only kept as the reason (SP-E11).
     fn engine_run(&mut self, result: Result<(), RunError>) {
-        if self.link != Link::Starting || !matches!(self.start, Start::Asked { .. }) {
-            return;
-        }
+        let (Link::Starting, Start::Asked { taken, failure, .. }) = (&self.link, &mut self.start) else { return };
         match result {
-            Ok(()) => {}
+            Ok(()) => {
+                *taken = true;
+                *failure = None;
+            }
+            Err(RunError::Missing) if *taken => *failure = None,
+            Err(RunError::Failed(reason)) if *taken => *failure = Some(reason),
             Err(RunError::Missing) => {
                 self.link = Link::NotRunning { stopped: self.stopped, task: TaskState::Missing, reason: None };
             }
@@ -447,15 +459,17 @@ impl Linker {
         }
     }
 
-    /// Takes the reason of a refused start, unless it is older than what the page tells of (SP-R8).
+    /// Takes the reason of a refused start, unless it is older than what the page tells of (SP-R8). The engine's own
+    /// words take the place of a repeat's failure, but not of the answer that ended a start or a repair at once.
     fn refusal(&mut self, refusal: Option<StartRefused>) {
         let (reason, since) = match &mut self.link {
             Link::NotRunning { stopped: Some(stopped), reason, .. } => (reason, *stopped),
             Link::DidNotStart { reason } => (reason, self.started_unix),
             _ => return,
         };
-        if reason.is_none() {
-            *reason = refusal.filter(|refusal| refusal.time >= since).map(|refusal| refusal.message);
+        let Some(refusal) = refusal.filter(|refusal| refusal.time >= since) else { return };
+        if reason.is_none() || matches!(self.start, Start::Asked { taken: true, .. }) {
+            *reason = Some(refusal.message);
         }
     }
 
@@ -556,15 +570,15 @@ impl Linker {
 
     /// The engine had its time to come up or to come back.
     fn waited_enough(&mut self) -> Vec<LinkCommand> {
-        match (&self.link, self.start) {
+        match (&self.link, &mut self.start) {
             // A repair ends by itself, and the start comes after it.
             (Link::Starting, Start::AfterRepair) => Vec::new(),
             (Link::Looking | Link::Starting, _) if self.refused => {
                 self.link = Link::Unreachable;
                 Vec::new()
             }
-            (Link::Starting, Start::Asked { .. }) => {
-                self.link = Link::DidNotStart { reason: None };
+            (Link::Starting, Start::Asked { failure, .. }) => {
+                self.link = Link::DidNotStart { reason: failure.take() };
                 vec![LinkCommand::ReadRefusal]
             }
             (Link::Looking | Link::Starting, _) => self.not_running(),
@@ -575,7 +589,7 @@ impl Linker {
     /// Repeats the start or the restart that the user asked for, while it has not come about.
     fn ask_again(&mut self) -> Option<LinkCommand> {
         match (&mut self.link, &mut self.start, &mut self.other) {
-            (Link::Starting, Start::Asked { run_at }, _)
+            (Link::Starting, Start::Asked { run_at, .. }, _)
                 if self.clock - *run_at >= AGAIN_S && self.clock - self.since < COMES_UP_S =>
             {
                 *run_at = self.clock;
@@ -808,6 +822,83 @@ mod tests {
         let steps = [waiting, live(27), ticks(28..=100)].concat();
         assert_eq!(seconds_of(RunEngine, &steps), [0, 5, 10, 15, 20, 25]);
         assert_eq!(link(&steps), Link::Live);
+    }
+
+    /// The ways to a `RunEngine`, all in second 0.
+    fn starts() -> [Vec<Step>; 3] {
+        [
+            [none_there(0), all_at(0, [Pressed(LinkPress::Start)])].concat(),
+            [none_there(0), all_at(0, [Pressed(LinkPress::Repair), Repaired(Ok(()))])].concat(),
+            [other_engine("0.1.0", 0), all_at(0, [Pressed(LinkPress::Restart), RestartAnswer(Ok(())), Lost])].concat(),
+        ]
+    }
+
+    /// Ruling SP-E11. The program that a taken request started still comes up, or the old one still ends.
+    #[test]
+    fn a_repeat_that_fails_does_not_end_the_start() {
+        for way in starts() {
+            for error in [Missing, Failed("It runs.".into())] {
+                let repeated = [way.clone(), all_at(0, [EngineRun(Ok(()))]), nobody(1..=5)].concat();
+                let failed = [repeated, all_at(6, [EngineRun(Err(error.clone()))])].concat();
+                assert_eq!(link(&failed), Link::Starting, "{error:?} after {way:?}");
+                let steps = [failed, nobody(6..=10), all_at(10, [EngineRun(Err(error))]), nobody(11..=26)].concat();
+                assert_eq!(link(&steps), Link::Starting);
+                assert_eq!(seconds_of(RunEngine, &steps), [0, 5, 10, 15, 20, 25]);
+                assert_eq!(link(&[steps, live(27)].concat()), Link::Live);
+            }
+        }
+    }
+
+    /// Ruling SP-E11. The engine's own words (SP-R8) say more than Task Scheduler's.
+    #[test]
+    fn a_failed_repeat_is_the_reason_when_no_engine_came() {
+        let failed = |reason: &str| EngineRun(Err(Failed(reason.into())));
+        let waited = |way: &[Step], answers: &[LinkEvent]| {
+            let mut steps = [way.to_vec(), all_at(0, [EngineRun(Ok(()))])].concat();
+            for (answer, second) in answers.iter().zip([5, 10, 15]) {
+                steps.extend([(Tick, second), (answer.clone(), second)]);
+            }
+            [steps, nobody(16..=30)].concat()
+        };
+        for way in starts() {
+            let steps = waited(&way, &[failed("It runs.")]);
+            assert_eq!(link(&steps), did_not_start(Some("It runs.")), "{way:?}");
+            assert_eq!(seconds_of(ReadRefusal, &steps), [30]);
+            for (answer, reason) in [(refusal(3), "The folder is gone."), (Refusal(None), "It runs.")] {
+                assert_eq!(link(&[steps.clone(), all_at(31, [answer])].concat()), did_not_start(Some(reason)));
+            }
+        }
+        let [way, ..] = starts();
+        for (answers, reason) in [
+            (vec![failed("It runs."), failed("No answer.")], Some("No answer.")),
+            (vec![failed("It runs."), EngineRun(Ok(()))], None),
+            (vec![failed("It runs."), EngineRun(Ok(())), failed("No answer.")], Some("No answer.")),
+            // It has no text; "Start again" then finds out at once.
+            (vec![failed("It runs."), EngineRun(Err(Missing))], None),
+        ] {
+            assert_eq!(link(&waited(&way, &answers)), did_not_start(reason), "{answers:?}");
+        }
+    }
+
+    /// Every press begins anew, whatever the start before it brought.
+    #[test]
+    fn the_first_answer_to_the_next_press_counts_at_once() {
+        let failed = |reason: &str| EngineRun(Err(Failed(reason.into())));
+        let [way, ..] = starts();
+        let before = [way, all_at(0, [EngineRun(Ok(())), failed("It runs.")]), nobody(1..=30)].concat();
+        let pressed = |press, answer| [before.clone(), all_at(31, [Pressed(press), answer])].concat();
+        let denied = Repaired(Err("Access is denied.".into()));
+        for (steps, expected) in [
+            (pressed(LinkPress::Start, failed("It is off.")), did_not_start(Some("It is off."))),
+            (pressed(LinkPress::Start, EngineRun(Err(Missing))), not_running(None, TaskState::Missing, None)),
+            (pressed(LinkPress::Repair, denied), did_not_start(Some("Access is denied."))),
+        ] {
+            assert_eq!(link(&steps), expected);
+            // The answer to the `ReadRefusal` of the start before, which comes late.
+            assert_eq!(link(&[steps, all_at(31, [refusal(3)])].concat()), expected);
+        }
+        let steps = [pressed(LinkPress::Start, EngineRun(Ok(()))), nobody(32..=61)].concat();
+        assert_eq!(link(&steps), did_not_start(None));
     }
 
     /// An engine that opened its pipe in the last moment is waited for, and no other one is started.
