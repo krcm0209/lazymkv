@@ -9,8 +9,8 @@ use lazymkv_engine::testkit::BusyRetry;
 use lazymkv_platform::StdProcessGuard;
 use lazymkv_core::ipc::CANCELLED;
 use lazymkv_tools::makemkv::{
-    Kill, COPY_SHARE_LOST, EXIT_WAIT_PASSED, LISTING_SILENT, READ_ERRORS_PAST_LIMIT, RIP_SHARE_LOST, RIP_SILENT,
-    SCAN_SILENT,
+    busy_with, BusyWith, Kill, COPY_SHARE_LOST, EXIT_WAIT_PASSED, LISTING_SILENT, READ_ERRORS_PAST_LIMIT,
+    RIP_SHARE_LOST, RIP_SILENT, SCAN_SILENT,
 };
 use lazymkv_tools::{
     copy, list_drives, rip, scan, CancelToken, CopyOutcome, CopyRun, Limits, MakemkvFlags, RipOutcome, RipRun,
@@ -199,6 +199,7 @@ fn a_drive_listing_finds_the_index_and_ignores_msg_5010() {
     assert_eq!(listing.summary.drives.len(), 2);
     assert_eq!(listing.run.exit_code, Some(0));
     assert_eq!(listing.kill, Kill::None);
+    assert!(listing.ended, "its final message came");
     assert_eq!(fs::read(&out).unwrap(), DRIVES.as_bytes());
     let other = env.run(|ctx| list_drives(ctx, &program, false, "tok1", &out, None)).unwrap();
     assert_eq!(other.index, None);
@@ -223,6 +224,7 @@ fn a_listing_with_a_limit_is_killed_when_it_hangs() {
     assert!(started.elapsed() >= Duration::from_secs(5), "{:?}", started.elapsed());
     assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
     assert_eq!(listing.kill, Kill::Limit);
+    assert!(!listing.ended, "its final message did not come");
     assert!(listing.run.timed_out);
     assert!(!listing.run.cancelled);
     assert_eq!(listing.index, Some(0));
@@ -569,6 +571,7 @@ fn another_makemkvcon_running_fails_the_step_naming_it() {
     let error = listed.unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::ResourceBusy);
     assert_eq!(error.to_string(), "another MakeMKV process is running: makemkvcon64.exe");
+    assert_eq!(busy_with(&error), Some(BusyWith::CommandLine));
     env.host.set_running(vec!["MakeMKV.exe".to_string()]);
     let (ran, _, _) = rip_once(&scratch, &env, ONE_MKV, &format!("{VERSION}{ADDED_0}{SAVING}{SAVED}"), HEALTHY);
     assert_eq!(rip_failure(&ran.outcome), (UNKNOWN, "another MakeMKV process is running: MakeMKV.exe".to_string()));

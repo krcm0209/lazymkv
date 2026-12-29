@@ -8,9 +8,9 @@ code as it is today.
 | To whom | What | When | How to turn it off |
 |---|---|---|---|
 | [TheDiscDB](#thediscdb) | Two codes worked out from the disc | A new job for a disc | There is no switch today |
-| [TMDb](#tmdb) | Your TMDb token, the disc's name, what you type in a review | A new job, a review, a self-test | Remove the token; new discs are then ripped but not filed |
-| [Your webhook](#your-webhook) | A short message about each job, with the film's title or the disc's name, and at times a file's full path | Only if you set one | Switch it off or remove the webhook |
-| [Your network share](#your-own-storage) | The films, the rips and what was read from their subtitles; more with tuning evidence on | Only if you choose a share | Choose a local folder |
+| [TMDb](#tmdb) | Your TMDb token, the disc's name, what you type in a review | A new job, a review, a job that you file again, an answer that is missing or out of date, a self-test, a token that you try | Remove the token; new discs are then ripped but not filed |
+| [Your webhook](#your-webhook) | A short message about each job, with the film's title or the disc's name, and at times a file's full path | Only if you set one; trying one makes a connection and sends no message | Switch it off or remove the webhook |
+| [Your network share](#your-own-storage) | The films, the rips and what was read from their subtitles; more with tuning evidence on | Only if you choose a share; trying one sends a small file or your login | Choose a local folder |
 | [MakeMKV's own servers](#makemkv) | What MakeMKV sends is not known to us | When MakeMKV runs | In MakeMKV's preferences |
 | [Your AI agent's service](#agent-mode) | Pictures and text from the disc's menu | Only in agent mode, which is off | Leave it off |
 
@@ -51,23 +51,25 @@ these:
 - **The words you type** when you search for a film or a show in a review.
 - **The number of a film or show, and season numbers,** to fetch its title, year, original language, running time
   and episodes.
-- **Nothing but the token,** when the self-test checks that the token works.
+- **Nothing but the token,** when the self-test checks that the token works, or when you try one with
+  `lazymkvctl check-value`.
 
 **Why:** the title and year are what the file is named after, the running time shows whether lazymkv picked the right
 title, and the original language decides which audio is kept.
 
 **When:** for each new job, and again every hour while an answer is missing; when you search for, look at or choose a
-film or a show in a review; when you approve a job or file it again; when you run the self-test; and when a saved answer
-is more than six months old and is needed again.
+film or a show in a review; when you approve a job or file it again; when you run the self-test or try a token; and when
+a saved answer is more than six months old and is needed again.
 
-**Turning it off:** run `lazymkvctl secret unset tmdb_token`. Without a token lazymkv asks TMDb nothing. It still rips
-a new disc and gives it back, but the job then waits, or is held for you, and is not filed until you set a token again.
+**Turning it off:** run `lazymkvctl secret unset tmdb_token`. Without a stored token lazymkv asks TMDb nothing, unless
+you try one with `lazymkvctl check-value`. It still rips a new disc and gives it back, but the job then waits, or is
+held for you, and is not filed until you set a token again.
 
 ## Your webhook
 
 If you give lazymkv a webhook address, such as Home Assistant's, it sends a short message there when something happens
-to a disc: ripped, already ripped, filed, held for you, waiting, going on again, failed, or not ejected. This is a
-complete example (the film is made up):
+to a disc: ripped, already ripped, filed, held for you, waiting, going on again, failed, or not ejected. It also sends
+one when it cannot use one of your folders after a start. This is a complete example (the film is made up):
 
 ```json
 {
@@ -84,13 +86,15 @@ complete example (the film is made up):
 As the example shows, **the message can hold a full path,** with the name of your server and your folders. For a show
 it names the show, the season, the episodes and the show's folder. When the title is not sure, a message begins with
 the disc's own name where it has one. A message about a problem can hold a path too, or a line that a tool printed, or
-the web address of a search with the disc's name in it. Some messages have one more field, with the reason.
+the web address of a search with the disc's name in it. A message about folders that lazymkv cannot use can name the
+computer that holds them and the share. Some messages have one more field, with the reason or with the names of those
+settings, such as `movies_root`.
 
-**Why:** so that you hear about a disc without looking at the PC.
+**Why:** so that you hear about a disc, or about a folder that lazymkv cannot use, without looking at the PC.
 
 **When:** at each such event, and when you run `lazymkvctl test-message`, whose message names no disc. A message that
-does not arrive is tried three times. The self-test only checks that the address accepts a connection; it sends no
-message.
+does not arrive is tried three times. The self-test and `lazymkvctl check-value` only check that the address accepts
+a connection; they send no message.
 
 **Turning it off:** set no webhook, or remove it with `lazymkvctl secret unset ha_webhook_url` and
 `lazymkvctl secret unset webhook_url`. You can also switch one off and keep its address: set `messages.home_assistant`
@@ -114,10 +118,15 @@ What goes there:
   MakeMKV's logs, the disc's file list, the websites' answers and your review answers. The setting is off unless you
   turn it on. That folder is for you alone, and lazymkv sends it nowhere else.
 
-The self-test also writes a small file in each of these folders and deletes it again. Apart from the tuning copy, the
-settings, logs and job records of lazymkv stay on this PC, in `C:\ProgramData\lazymkv`. If the engine cannot start, it
-may leave `start-refused.json` there too: the time, lazymkv's version and the reason. The next start that works removes
-it.
+The self-test also writes a small file in each of these folders and deletes it again. After each start lazymkv does the
+same by itself in the folders for work in progress, movies and TV shows. `lazymkvctl check-value` does it in a folder
+that you type, before it is one of your settings. If you try a share's user name and password with it,
+they go to the computer with that share before they are saved. `lazymkvctl make-folder` makes one empty folder where you
+say.
+
+Apart from the tuning copy, the settings, logs and job records of lazymkv stay on this PC, in `C:\ProgramData\lazymkv`.
+If the engine cannot start, it may leave `start-refused.json` there too: the time, lazymkv's version and the reason. The
+next start that works removes it.
 
 ## MakeMKV
 
@@ -208,7 +217,8 @@ more, and leaves out each part in which it still finds something.
 - **File paths.** Neither website is ever sent one. Your webhook can be, as shown above.
 - **Your MakeMKV key.** lazymkv reads it for one purpose: to remove it from the MakeMKV logs that it keeps.
 - **Your token, webhook addresses and share passwords.** They are kept in Windows Credential Manager. The token goes
-  only to TMDb, a webhook address is used only to reach that webhook, and a password goes only to its share.
+  only to TMDb, a webhook address is used only to reach that webhook, and a password goes only to its share. One that
+  you only try goes to the same place and is not kept.
 
 lazymkv downloads no program, no update and no model while it runs, and it does not look for a new version of itself.
 Everything it needs is in the release zip, apart from MakeMKV, Java, and the two things agent mode needs: the menu
