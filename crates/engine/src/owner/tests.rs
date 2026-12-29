@@ -103,6 +103,26 @@ fn already_ripped_sends_already_ripped_and_ejects_outside_the_reducer() {
     assert_eq!(h.drives_json()["drives"]["tok0"], json!({"fingerprint": null, "handled": false}));
 }
 
+/// The disc's own name is read from the job folder's local files; with a meta.json that cannot be read, the drive
+/// names the disc.
+#[test]
+fn a_job_whose_meta_json_cannot_be_read_is_named_by_its_drive() {
+    let h = Harness::new_scripted(disc_phase(), json!({}));
+    h.insert("tok0", "disc-a");
+    let id = id_of(&h, "disc-a");
+    h.wait("Ejected", |h| reached(h, &id, "Ejected"));
+    h.remove("tok0");
+    h.settle();
+    std::fs::write(h.job_dir(&id).join("meta.json"), "not json").unwrap();
+    h.insert("tok0", "disc-a");
+    h.wait("already_ripped", |h| h.notifications().iter().any(|n| n.event == NotifyEvent::AlreadyRipped));
+    let again = format!(
+        "The disc in drive tok0: this disc was ripped before, so it comes out again. To rip it once more: \
+         lazymkvctl rip-again {id}"
+    );
+    assert_eq!(h.notifications().last().map(|sent| sent.message.clone()), Some(again));
+}
+
 #[test]
 fn a_second_drives_disc_queues_and_starts_at_the_first_jobs_ejected() {
     let mut token = DiscToken::default();
@@ -691,7 +711,8 @@ fn a_panicking_space_check_before_the_rip_waits_for_the_share_and_gives_the_toke
     let waiting = h.notifications().into_iter().find(|n| n.event == share).unwrap();
     assert_eq!(
         waiting.message,
-        "The disc \"DISC-A\": I cannot reach the network share. Check that the storage is on. I try again by myself. \
+        "The disc \"DISC-A\": I cannot reach the network share or write to it. Check that the storage is on. I try \
+         again by myself. \
          Details: the step panicked: scripted space check panic"
     );
     h.insert("tok1", "disc-b");

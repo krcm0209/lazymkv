@@ -959,7 +959,8 @@ fn an_unreachable_library_at_check_space_names_it_in_the_waiting_message() {
     assert_eq!(record.message.as_deref(), Some(why.as_str()));
     let waiting = h.notifications().into_iter().find(|n| n.event == NotifyEvent::Waiting { reason: WaitReason::Share });
     let told =
-        "Synthetic Movie: I cannot reach the network share. Check that the storage is on. I try again by myself.";
+        "Synthetic Movie: I cannot reach the network share or write to it. Check that the storage is on. I try again \
+         by myself.";
     assert_eq!(waiting.expect("a waiting notification").message, format!("{told} Details: {why}"));
     let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
     assert!(log.contains(&format!("check space: {why}")), "{log}");
