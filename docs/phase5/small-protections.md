@@ -152,6 +152,12 @@ SP-R1 to SP-R14 stand in the plan. These were made while it was built, and the o
   one name too many away, as in `C:\Films\...\..`, so such a path can be judged wrongly.
 - **Two refused folders** have to be changed in one `settings_set`. Until then every other change is refused too, as
   with every problem of the settings.
+- **The settings are read last.** All reads of a backup share one wait of 2 seconds (SP-E7). When a record before them
+  stays held for all of it, `settings.json` gets one try. If it is held at that moment too, the backup lacks it, and
+  only `engine.log` says so.
+- **A `last-version.txt` that stays held** for 2 seconds counts as one that can't be read. Then also a start of the same
+  version makes a backup named `unknown`, or is refused if the file is still held when the version is noted. The next
+  start works again once the file is free.
 
 ## What CI measured
 
@@ -164,8 +170,9 @@ that need Windows to say anything:
 - `check_value` sees through a junction.
 - A program whose `bin` is at the top of a drive claims only that `bin`.
 
-The numbers of the last head follow. The wait for a held file (SP-E7) and the full name of a relative `--data` came
-after that commit, and only a run on Windows tries them.
+The wait for a held file (SP-E7) came after that commit, and its test holds a real file on Windows. The full name of a
+relative `--data` came after it too. CI only compiles it, and no test starts an engine with one. The numbers of the last
+run are in the pull request's text (krcm0209/lazymkv#139).
 
 ## What the next pull requests take
 
