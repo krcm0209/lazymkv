@@ -40,7 +40,8 @@ Task Manager ends a program with 1, so an engine that a person ends there stays 
 - A new start comes after a pause of 2 seconds. There are at most 3 new starts in 10 minutes and 5 in 24 hours, in
   windows that move.
 - When the watcher gives up, it leaves "lazymkv stopped by itself several times, so it was not started again." in
-  `start-refused.json` and ends with the engine's last code, or 1 when there is none.
+  `start-refused.json`, but only if the data folder passes the engine's own check (WR-R4). It ends with the engine's
+  last code, or 1 when there is none.
 - When the watcher itself can't start the engine, it says so on standard error and ends with 1.
 - The new engine writes `the engine before this one ended by itself with the code <code>` to `engine.log`. A code above
   255 reads as Windows' own lists show it, such as `0xC0000005`.
@@ -68,6 +69,7 @@ before does not know `wait` and refuses the stop while a step runs.
   behind another disc.
 - Three steps still run, since they belong to the step before them: `VerifyFile`, so that an hour of ripping is not
   done twice; `Eject`, so that a bad disc is not copied again; and `DeletePartialFile`, which no restart would do.
+  `DeletePartialFile` goes on only when nothing but these three is in its step: with a `Remux` behind it, it is held.
 - All else goes on: requests, notices, timers, lookups, checks, the cleanup and the copies of tuning evidence.
   `cancel` ends a step that runs, and the stop follows.
 
@@ -78,34 +80,36 @@ runs, as before. A forced one takes over, and all of them get their `ok`.
 lines is closed by the engine and counts as gone. The steps that were held back start then, unless the job has moved on
 or its disc has left. `engine.log` says when a wait begins and when it is taken back.
 
-**The exit of `stop --wait`** is 0 when the engine answered the stop, also when a forced stop, a stop from the console
-or a failed part came first. When the engine is gone without an answer, the command says "the engine closed the
-connection before replying" and ends with 4.
+**The exit of `stop --wait`** is 0 when the engine answers the waiting stop with `ok`, also when a forced stop, a stop
+from the console or a failed part ends the wait early. A `stop --wait` that arrives while the engine already stops gets
+`stopping` alone and no `ok`: it says "the engine closed the connection before replying" and ends with 4, as it does
+whenever the engine is gone without an answer.
 
 ## The kept answers
 
 An approval, a Retry, a filing again and the return of a job that waited can each wait for their turn, and they were
 only in memory. They are now written to `kept-answers.json` in the data folder when a `shutdown` stops the engine and
-when a failed part ends it. The next start deletes the file and then gives the answers again, in their order.
+when a failed part ends it. The next start deletes the file and then gives the answers again, in their order. A sign-out
+or a restart of Windows ends the engine without a stop, so no file is written then.
 
 - An answer is dropped, with a line, when its job no longer takes it, has changed since or is gone.
 - A file that can't be deleted gives nothing at that start. A damaged one is deleted and named in `engine.log`.
 - A file that can't be written is named in `engine.log`, and each job's `job.log` says that its answer is lost.
-- A forced stop that cancels a step drops a filing again whose answers are not saved yet, as before, and keeps the
-  rest.
-- After a crash the answers are lost, as before.
+- A forced stop while a step runs drops a filing again whose answers are not saved yet, as before, and keeps the rest.
+- After a crash, a sign-out or a restart of Windows the answers are lost, as before.
 
 The backup takes the file (`crates/engine/src/backup.rs`). The problem report does not read it.
 
 ## Rulings
 
 WR-R1 to WR-R21 stand in the plan. None of them was changed. Two are built a little further than they read: WR-E5 for
-WR-R17, and WR-E6 for WR-R19. These matter to later work:
+WR-R17, and WR-E6 for WR-R19. The reason that WR-R5 gives for a sign-out is not right (see "What is not known"). These
+matter to later work:
 
 | Ruling | In short | Who needs it |
 |---|---|---|
 | WR-R1 | The watcher adds `--watched`, and after a crash `--restarted-after <code>`. Neither is in the usage line | Whoever reads an engine's command line |
-| WR-R5 | The watcher handles no Ctrl+C, closed window or sign-out, so Windows ends it and no engine is started then | The proof on one PC |
+| WR-R5 | The watcher handles no Ctrl+C, closed window or sign-out. No engine is to be started during a sign-out or a restart of Windows | The proof on one PC |
 | WR-R8 | A part that fails ends the engine, at the cost of a step that runs | Whoever adds a thread to the engine |
 | WR-R11 | The messages kept for the app are a list | Pull request 3 |
 | WR-R12 | The three steps above are the only ones that start while a stop waits | Whoever adds a step |
@@ -122,9 +126,9 @@ These were made while it was built. **The owner has not ruled on WR-E1 to WR-E11
 | WR-E4 | An event of a step that could not be saved, which a timer would try again, is lost by a waiting stop as by a plain one. A stop that waited for it might never come. | The job repeats that step after the start. |
 | WR-E5 | Whether an asker is still there is asked of the engine's list of clients after each message, not only heard from the client's own thread: a client that takes no more lines is closed without such a word. | A stop is taken back that somebody still wanted. |
 | WR-E6 | `kept-answers.json` is read, deleted and only then decoded, so a damaged file is deleted too. Each answer carries its job's `updated_unix` and is dropped when the job has another one at the start, so none counts twice. | An answer is dropped that could still have counted, and is given again by hand. |
-| WR-E7 | When Windows signs the user out, it may end the engine before the file is written. | The waiting answers are lost then, as before this pull request. |
-| WR-E8 | A forced stop now keeps waiting approvals and Retries, which it lost before. It drops only the filings again whose answers are not saved yet, and only when it cancels a step. | An answer counts after a forced stop that was meant to drop it. |
-| WR-E9 | `stop --wait` ends with 0 whenever the engine answered the stop, whatever else had begun to stop it. With no answer it ends with 4, as a plain stop does. | A script takes a stop for done that it did not cause, or asks once more. |
+| WR-E7 | A sign-out or a restart of Windows ends the engine without a stop, so no file is written. | The waiting answers are lost then, as before this pull request. |
+| WR-E8 | A forced stop now keeps waiting approvals and Retries, which it lost before. It drops only the filings again whose answers are not saved yet, and only while a step runs. | An answer counts after a forced stop that was meant to drop it. |
+| WR-E9 | `stop --wait` ends with 0 when the engine answers the waiting stop with `ok`, also when a forced stop, a stop from the console or a failed part ends the wait early. With no answer it ends with 4, as a plain stop does, also when it arrives while the engine already stops. | A script takes a stop for done that it did not cause, or asks once more. |
 | WR-E10 | The line of a failed part is written without the log's lock. | If it meets the log's turn-over at 10 MB, `engine.previous.log` can be lost. |
 | WR-E11 | One case is left. A start can't delete the file, the user approves by hand and names another film, the engine crashes while that approval still waits for its turn, and a later start can delete the file. | The old approval then counts, and it could approve the length of the other film. A second mark would close it. |
 
@@ -146,9 +150,10 @@ The numbers of the last run are in the pull request's text.
 
 CI can't show these. They are looked at on the owner's PC with pull request 6, in steps that are asked by name.
 
-- What a sign-out and a restart of Windows do. Both processes should be told, and the watcher then ends by itself
-  (WR-R5). Windows does not tell a console program that has loaded `user32` or `gdi32`, so this is expected and not
-  proven.
+- What a sign-out and a restart of Windows do to the two processes. Each ends the engine without a stop. The engine
+  loads `user32`, so no console event is expected to reach it, or the watcher, which is the same program. WR-R5 says
+  that both are told; that is not right. What it wants stays: no engine is started during a sign-out. Not tried: whether
+  the watcher is ended before it can start a new engine.
 - Whether Windows' own window about a crashed program can hold a crashed engine open (WR-E1). The watcher starts the
   next one only when the crashed one is really gone.
 
@@ -161,7 +166,6 @@ says that none runs, and one starts right after.
 |---|---|
 | Pull request 3, the version notice | `send_and_keep` for `new_version`. It does not send to an app that is already connected, and `new_version` needs that too |
 | Pull request 4, `setup stop` | `wait` over a connection that it holds and reads, so that the wait ends when Setup ends. It waits until **both** processes of `lazymkv-engine.exe` have ended, since the watcher keeps the file open too. An engine that crashes while a stop waits is started again, so it asks again, as after WR-E2 |
-| Pull request 5, the installer | Once `lazymkv.exe` lies beside the engine in the release's tree, the second start in `smoke.ps1` starts the desktop app too, so its clean-up must end the app |
-| The app's status page | It starts no dead engine by itself, waits up to 30 seconds, and gets `engine_restarted` as a `notice` after its `hello`. While a stop waits, the expected times of a job whose next step is held go on as if it were about to start; the page may say that lazymkv is about to stop |
+| The app's status page | It starts no dead engine by itself, waits up to 30 seconds, and gets `engine_restarted` as a `notice` after its `hello`. While a stop waits, the expected times of a job whose next step is held go on as if it were about to start; the page may say that lazymkv is about to stop. Its pull request puts `lazymkv.exe` into the release, so the second start in `smoke.ps1` then starts the desktop app too, and its clean-up must end the app |
 
 `smoke.ps1` run on a PC with stored notification addresses sends the real message about a restart.

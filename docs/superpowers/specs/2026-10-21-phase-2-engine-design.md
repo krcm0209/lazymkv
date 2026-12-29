@@ -235,7 +235,7 @@ A new request, `shutdown`, stops the engine, and `lazymkvctl stop` sends it [ARC
 
 The rips and the rest of the staging data stay for Retry or phase 3's Discard (R-A1). In a console run, Ctrl+C is a forced shutdown. On exit the engine releases the mutex and closes the pipe, and the task ends. A logoff stops the engine without the request; ProcessGuard's Job Objects then end its tools, and at the next start the engine performs what `core::job::resume` returns for each job [PIPE-1-interim].
 
-Added 2026-12-29 (PU-10, `docs/phase5/stopping-and-coming-back.md`): `shutdown` with `wait` set, which `lazymkvctl stop --wait` sends, is not refused while a step runs. The running steps end, no other starts but `VerifyFile`, `Eject` and `DeletePartialFile`, and the engine then stops; when the client goes away first, it goes on. Ending the task from Task Scheduler ends only the watcher (part 3.1), so the engine goes on.
+Added 2026-12-29 (PU-10, `docs/phase5/stopping-and-coming-back.md`): `shutdown` with `wait` set, which `lazymkvctl stop --wait` sends, is not refused while a step runs. The running steps end, no other starts but `VerifyFile`, `Eject` and, when it is the whole step, `DeletePartialFile`, and the engine then stops; when no client that asked is still connected, it goes on. Answers that were given and wait for their turn are written to `kept-answers.json` at a `shutdown` and when a failed part ends the engine, and given again after the next start; a logoff writes none. Ending the task from Task Scheduler ends only the watcher (part 3.1), so the engine goes on.
 
 ### 3.9 What of spec 4.1 waits for phase 5
 

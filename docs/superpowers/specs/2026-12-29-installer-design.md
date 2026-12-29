@@ -150,7 +150,7 @@ Today a stop is refused while any step runs, and `--force` makes the job fail. A
 
 - `shutdown` gets a new field, `wait`. An engine from before knows no such field and answers as today.
 - While it waits, the engine answers everything as usual, shows its progress and takes no new disc. This is not today's state after `--force`, in which every request is turned away. It is a state of its own, asked at the same places where a new step would start.
-- Three steps still start, because they belong to the step before them: `VerifyFile`, `Eject` and `DeletePartialFile` (WR-R12).
+- Three steps still start, because they belong to the step before them: `VerifyFile`, `Eject` and, when it is the whole step, `DeletePartialFile` (WR-R12).
 - Answers that were given and wait for their turn, such as an approval or a Retry, are written to `kept-answers.json` at the stop and given again after the next start (WR-R18).
 - **It can be taken back.** If the program that asked goes away before the stop, the engine carries on with its queue. Windows does not end a program because the one that started it ended. So `setup stop` watches Setup's process and ends with it. Without that, an engine whose Setup was closed would stop an hour later with nobody there to start it.
 - With no step running it stops at once, as today.
