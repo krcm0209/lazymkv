@@ -75,12 +75,15 @@ neither clippy nor rustfmt.
 | `b2e5b3ec` | The first drawn page. Two tests of the app failed and were fixed. 63 pictures |
 | `c9e8780a` | Every check passed. The app's tests: 86 plain and 92 with `demo` |
 | `d808139b` | The app's job passed, with the page connected to the engine: 91 tests plain and 98 with `demo` |
+| `a51b04c4` | Every check passed, with the changes after the last review and with the engine's watcher from `main`. 8315 tests on Linux; 1153 (engine) and 7406 (the rest) on Windows; the app's tests: 92 plain and 99 with `demo` |
 
-The code changed after that, last with `07b2851e`. No run of it in CI had been seen when this was written.
+That is the last commit of code. Only documents changed after it.
 
 The pictures show every made-up state, some also at 320 pixels, at 200% text and in a contrast theme. They were looked
 through at `b2e5b3ec`, from which SP-E53 to E55 came. At `d808139b` all states were looked at again, by the
-final review and by the session that built the page, and nothing was wrong with a drawing.
+final review and by the session that built the page, and nothing was wrong with a drawing. The run of `a51b04c4` drew one
+new state and two that changed; the others are the same to the last pixel. No picture shows "Next: ..." or "lazymkv
+tries this one again ...".
 
 The design has drawings of three states only: a disc that is copied, no disc, and lazymkv that does not run. The page
 matches those but for two things. The title in the card "The disc in the drive" is not bold, and the bar has no "Set-up"
@@ -243,8 +246,7 @@ SP-R26 differs too and comes with 3b.
   restarted itself with raised rights), the restart after an update, closing the icon, and the zoom after a restart.
 - "Restart lazymkv" with the app's task missing has no test of the part in `ui`.
 - **No screen reader has read the page.** Keyboard, text size and contrast have not been tried by hand on it.
-- The pictures come from a runner whose screen gives at most 1028 by 749 pixels. Nobody has looked at one since the
-  changes that followed the review (SP-E67 to E77).
+- The pictures come from a runner whose screen gives at most 1028 by 749 pixels.
 - Titles in letters that are written from right to left are in no picture and no test.
 - The tests of the page use stand-in letters (SH-R12).
 - Processor time and memory have not been measured with this page.
