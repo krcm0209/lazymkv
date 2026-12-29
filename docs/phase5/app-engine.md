@@ -221,8 +221,8 @@ The result is in the self-test and goes to every client.
     let the account in.`
 - After one of the first two the message ends with what to do, one command for each share: `Enter them on the ripping
   PC, in a Command Prompt that is not opened as administrator: lazymkvctl share-login \\homeserver\media`. A second
-  command follows after ` and `. A share's name with a space, a `&` or a `^` stands in
-  quotation marks.
+  command follows after ` and `. A share's name with a space, a `&` or a `^` stands in quotation
+  marks.
 - A folder with `failed` reads `lazymkv could not check this folder. Details: ` and Windows' own text, after the reasons
   of the others and before the command.
 - Like the self-test, a look writes, renames and deletes one small file: in the work folder itself, and in
