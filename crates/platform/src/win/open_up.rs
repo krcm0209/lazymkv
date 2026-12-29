@@ -40,7 +40,9 @@ pub(crate) fn open_up_folders(base: &Path, names: &[&str]) -> io::Result<()> {
     let list = Descriptor::from_sddl(&format!("D:P(A;;FA;;;{user})(A;;FA;;;BA)(A;;FA;;;SY)"))?;
     let mut parent =
         OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(base)?;
-    let mut path = base.to_path_buf();
+    // The folders are listed by a path that starts with `\\?\`: in any other, Windows takes a dot or a space off the
+    // end of a name, and the folder listed would not be the one opened.
+    let mut path = fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
     for name in above {
         parent = real_folder(&parent, OsStr::new(name), FILE_READ_ATTRIBUTES)?;
         path.push(name);
