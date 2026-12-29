@@ -27,7 +27,7 @@ use crate::times::Clock;
 const SOON: Duration = Duration::from_secs(1);
 /// How long otherwise.
 const LATER: Duration = Duration::from_secs(5);
-/// How long the end of the app waits for the engine's answer to `ui_quit` (SP-R6, SP-E60).
+/// How long the end of the app waits for the engine's answer to `ui_quit` (SP-R6, SP-E64).
 const LAST_ANSWER: Duration = Duration::from_secs(2);
 
 /// What happened.
@@ -105,6 +105,8 @@ pub struct Session {
     asks: Asks,
     /// For all requests of the app's whole life.
     ids: Ids,
+    /// The app has said `hello` on the pipe that is open, so the engine there can know of it.
+    greeted: bool,
     /// The number of the last request that the engine restart.
     restart: Option<u64>,
     /// The boxes on the screen by the press that each is about, and the question that its answer counts for: the last
@@ -123,6 +125,7 @@ impl Default for Session {
             picture: Picture::new(),
             asks: Asks::new(),
             ids: Ids::new(),
+            greeted: false,
             restart: None,
             boxes: BTreeMap::new(),
             window_open: false,
@@ -155,6 +158,7 @@ impl Session {
             Event::Pipe(PipeEvent::NoConnection(error)) => self.link(LinkEvent::NoConnection(error), now_unix),
             Event::Pipe(PipeEvent::Came(incoming)) => self.came(incoming, now_unix),
             Event::Pipe(PipeEvent::Lost) => {
+                self.greeted = false;
                 self.picture.forget();
                 self.asks.lost();
                 self.link(LinkEvent::Lost, now_unix)
@@ -193,7 +197,14 @@ impl Session {
 
     fn for_link(&mut self, command: LinkCommand) -> Command {
         match command {
-            LinkCommand::SayHello => self.request("hello", json!({ "client": ClientKind::App, "version": VERSION })).1,
+            LinkCommand::SayHello => {
+                self.greeted = true;
+                self.request("hello", json!({ "client": ClientKind::App, "version": VERSION })).1
+            }
+            LinkCommand::Disconnect => {
+                self.greeted = false;
+                Command::Link(command)
+            }
             LinkCommand::AskRestart => {
                 let (id, request) = self.request("shutdown", json!({ "force": false, "reason": StopReason::Restart }));
                 self.restart = Some(id);
@@ -281,9 +292,10 @@ impl Session {
         commands
     }
 
-    /// Without an engine nobody has to know that the app ends (SP-E60).
+    /// An engine that has the app's hello starts it again when it goes without a word, so it hears that the user wants
+    /// this end, whatever the link says (SP-E64). Without such an engine nobody has to know.
     fn close(&mut self) -> Vec<Command> {
-        if *self.linker.link() != Link::Live {
+        if !self.greeted {
             return self.over();
         }
         let (id, quit) = self.request("ui_quit", json!({}));
@@ -470,6 +482,30 @@ mod tests {
 
     fn other_version(engine: Option<&str>) -> Incoming {
         Incoming::OtherVersion { version: engine.map(str::to_string), same_protocol: true, working: false }
+    }
+
+    /// An app at each moment in which an engine at the other end of the pipe has its hello.
+    fn greeted() -> [(&'static str, App); 6] {
+        let says_hello = || {
+            let mut app = App::starts();
+            app.on(Event::Pipe(PipeEvent::Connected));
+            app
+        };
+        let mut other_protocol = says_hello();
+        other_protocol.came(Incoming::OtherVersion { version: None, same_protocol: false, working: false });
+        let mut updating = App::copying();
+        updating.came(Incoming::Stopping(StopReason::Update));
+        let mut again = App::copying();
+        again.lost();
+        again.on(Event::Pipe(PipeEvent::Connected));
+        [
+            ("live", App::copying()),
+            ("another version", App::beside(OLDER)),
+            ("another protocol", other_protocol),
+            ("before the snapshot", says_hello()),
+            ("before an update", updating),
+            ("after a loss, before the next snapshot", again),
+        ]
     }
 
     fn copied_before() -> Incoming {
@@ -859,27 +895,25 @@ mod tests {
         }
     }
 
-    /// SP-R6, SP-E60.
+    /// SP-R6, SP-E64. An engine that hears nothing takes the end for a crash, and starts the app again.
     #[test]
     fn the_app_says_that_it_ends_and_waits_a_moment_for_the_answer() {
-        let closes = || {
-            let mut app = App::copying();
-            let commands = app.on(Event::Close);
-            let [quit, Command::TimeUpIn(LAST_ANSWER)] = &commands[..] else { panic!("{commands:?}") };
-            let (id, request) = sent(quit);
-            assert_eq!(request, Request::UiQuit);
-            (app, id)
-        };
         let ends: [fn(u64) -> Event; 4] = [
             |id| Event::Pipe(PipeEvent::Came(answer(id, Ok(Value::Null)))),
-            |id| Event::Pipe(PipeEvent::Came(answer(id, Err("no")))),
+            // Also from an engine that does not know the word.
+            |id| Event::Pipe(PipeEvent::Came(answer(id, Err("unknown message type")))),
             |_| Event::Pipe(PipeEvent::Lost),
             |_| Event::TimeUp,
         ];
         for end in ends {
-            let (mut app, id) = closes();
-            assert_eq!(app.on(end(id)), [Command::End], "{:?}", end(id));
-            assert_eq!(app.on(end(id)), [], "{:?}", end(id));
+            for (moment, mut app) in greeted() {
+                let commands = app.on(Event::Close);
+                let [quit, Command::TimeUpIn(LAST_ANSWER)] = &commands[..] else { panic!("{moment}: {commands:?}") };
+                let (id, request) = sent(quit);
+                assert_eq!(request, Request::UiQuit, "{moment}");
+                assert_eq!(app.on(end(id)), [Command::End], "{moment}: {:?}", end(id));
+                assert_eq!(app.on(end(id)), [], "{moment}: {:?}", end(id));
+            }
         }
     }
 
@@ -894,7 +928,8 @@ mod tests {
             Event::Confirmed(stop(), true),
             Event::Window(true),
             Event::Tick,
-            Event::Pipe(PipeEvent::Came(answer(999, Ok(Value::Null)))),
+            // The answer to hello, which can be on its way.
+            Event::Pipe(PipeEvent::Came(answer(1, Ok(Value::Null)))),
             Event::Pipe(PipeEvent::Came(Incoming::Stopping(StopReason::Update))),
         ] {
             assert_eq!(app.on(event.clone()), [], "{event:?}");
@@ -903,18 +938,25 @@ mod tests {
     }
 
     #[test]
-    fn without_an_engine_the_app_ends_at_once() {
-        let mut lost = App::copying();
-        lost.lost();
-        for mut app in [App::starts(), lost, App::beside(OLDER)] {
-            assert_eq!(app.on(Event::Close), [Command::End]);
-            assert_eq!(app.on(Event::Close), []);
+    fn without_an_engine_that_has_its_hello_the_app_ends_at_once() {
+        let lost = greeted().map(|(moment, mut app)| {
+            app.lost();
+            (moment, app)
+        });
+        // The app gave it up, since it said nothing for ten seconds.
+        let mut silent = App::starts();
+        silent.on(Event::Pipe(PipeEvent::Connected));
+        silent.now += 10;
+        assert!(silent.on(Event::Tick).contains(&Command::Link(LinkCommand::Disconnect)));
+        for (moment, mut app) in [("the first look", App::starts()), ("given up", silent)].into_iter().chain(lost) {
+            assert_eq!(app.on(Event::Close), [Command::End], "{moment}");
+            assert_eq!(app.on(Event::Close), [], "{moment}");
         }
         // Time is up only for an app that ends.
         assert_eq!(App::copying().on(Event::TimeUp), []);
     }
 
-    /// SP-R5: the new engine starts the new app, which `ui_quit` would forbid.
+    /// SP-R5: the user did not close it.
     #[test]
     fn for_an_update_the_app_ends_by_itself_without_a_word() {
         let mut app = App::copying();

@@ -513,7 +513,9 @@ impl Running {
         let Running { instance, tray, text_size, records, .. } = self;
         // While the names are held: after that the log can be the next app's.
         records.ended();
-        // Before all that takes time, so that a new start does not signal an app that ends, but becomes the app itself.
+        // They were kept while the engine was told of the end, so a start in that time only signals this app and brings
+        // no window: an engine that reads `ui_quit` after the hello of a new app would not watch that one (SP-E66).
+        // From here on a start becomes the app itself, so they go before all that takes time.
         drop(instance);
         // On a thread of its own, since a drop joins the icon's thread. When it takes too long the program ends all the
         // same, and Explorer removes the icon by itself later.
