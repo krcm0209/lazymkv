@@ -28,7 +28,8 @@ program that does the work. What it says about a failed check is the same in eve
 
 ### The sign, title
 
-Most of the time the title of the movie or show stands here. These stand in its place:
+Most of the time the title of the movie or show stands here. While a disc is read, the disc's own name stands here.
+These stand in its place:
 
 | Text | When |
 |---|---|
@@ -130,7 +131,7 @@ Sizes:
 | The copy has just started. | nothing is known of the copy yet |
 | {percent}% copied. You can take the disc out {when}. | 62% copied. You can take the disc out in about 20 minutes. |
 | in about {minutes} minutes | for `{when}` in the line above |
-| in a few minutes | the same, when less than five minutes are left |
+| in a few minutes | the same, when less than five minutes are left, or the time is just past |
 | {percent}% copied. There is no estimate yet for the disc. | nobody knows yet how long it takes |
 | The drive has trouble with this disc. lazymkv keeps trying. | the drive reads badly |
 
@@ -179,7 +180,7 @@ This card stands first while no disc is in work.
 | Nothing. If lazymkv is not sure about a disc, it asks you here. | nothing waits |
 | Other discs go on while this one waits. | below a disc with a question |
 | Put the disc in again. lazymkv goes on with it. | the disc was taken out before its copy was done |
-| Put the disc in again. | after the reason why a copy failed, when the disc is out |
+| Put the disc in again. | after the reason why a copy failed or was stopped, when the disc is out |
 | Put the disc in again. lazymkv then copies it once more. | you chose "Copy it again" |
 | A setting | the title, when a setting is wrong; the reason stands below it |
 | Folder for movies | the title, when the check found a problem with this folder |
@@ -187,6 +188,9 @@ This card stands first while no disc is in work.
 | Folder for work in progress | the same |
 
 Any other problem that the check found has the name of its line as the title, or "Drive".
+
+Two discs of one show would have the same title here. Then each is called by its season and episodes too, for example
+"Marmalade Station, season 1, episodes 1 to 4". A question about such a disc calls it the same.
 
 ### Card: Done today
 
@@ -240,10 +244,10 @@ Any other problem that the check found has the name of its line as the title, or
 | Start again | starts it, after a start that failed |
 | Restart lazymkv | after an update |
 | Restart when lazymkv is idle | the same, while a disc is in work |
-| Stopping… | "Stop this copy" was pressed |
+| Stopping… | you answered Yes after "Stop this copy" |
 | Checking… | "Check again" was pressed |
-| Starting… | "Start lazymkv", "Repair" or "Start again" was pressed |
-| One moment… | any other button was pressed |
+| Starting… | "Start lazymkv", "Repair" or "Start again" waits; today the page changes at once, so you do not see it |
+| One moment… | any other button waits for its answer |
 
 ### Questions after a press on a button
 

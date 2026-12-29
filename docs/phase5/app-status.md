@@ -1,0 +1,280 @@
+# Phase 5a: the desktop app's status page
+
+These are the notes of the first half (3a) of the desktop app's third pull request, krcm0209/lazymkv#143. The design is
+`docs/superpowers/specs/2026-12-27-tray-app-design.md` ("the design"), the plan
+`docs/superpowers/plans/2026-12-29-tray-app-status.md` ("the plan"). The owner approved the plan on 2026-12-29. The
+second half (3b) has the icon's states, the messages from the icon and the app in the release zip.
+
+A "ruling" is a decision with its reason and its cost if it is wrong. The plan's own are SP-R1 to SP-R33, those made
+while it was built SP-E1 to SP-E66. Both are in tables below.
+
+## What this pull request delivers
+
+The app talks to the engine, and its status page shows what lazymkv is doing.
+
+- A sign says what matters most: which disc is in work, that a disc can come out, that something waits, or that
+  lazymkv does not run.
+- Beside it stand the share that is copied, when the disc comes out and when the movie is in the library.
+- Cards below hold the four steps of the disc in work (without one, the last check), what waits for you, and what was
+  added today.
+- Buttons go on with a waiting disc, stop a copy, delete a failed copy, copy a disc once more, check again, and start
+  or restart lazymkv. Before it stops or deletes, lazymkv asks.
+- "Answer" opens the questions in a console window, as `lazymkvctl review` and `lazymkvctl keep ask` show them.
+- A screen reader is told of a new state once, without the percentage.
+- There is a scrollbar, and the app remembers its own zoom.
+
+The release zip still does not carry the app. The icon beside the clock looks and reads as before, and no Windows
+message tells of a disc. All of the page's sentences are in [one list](app-status-words.md).
+
+## How it fits together
+
+`crates/app-model` decides everything, without a window and without a Windows call. `crates/ui` draws and carries out
+what it is told.
+
+| In `app-model` | What it does |
+|---|---|
+| `Linker` | the connection as a machine: what follows from an event at a given time (SP-R1) |
+| `Pipe` | the threads that open, read and write the engine's pipe |
+| `Incoming` | reads one line of the engine |
+| `Picture` | holds what the engine told |
+| `status` | makes the whole page, one plain value, from the connection, the picture and the presses that wait |
+| `Asks` | what a press on a button does: a request, a question first, or a program to open |
+| `Session` | holds `Linker`, `Picture` and `Asks`, takes each event and says what `ui` has to do (SP-E46) |
+
+| In `ui` | What it does |
+|---|---|
+| `parts/` | the sign, digits, bulbs, steps, entries, tickets, buttons, scrollbar |
+| `page.rs` | draws the page's value, keeps the focus and what is in view |
+| `app.rs` | one channel for all that happens, and carries out the session's commands |
+| `threads.rs` | Windows' boxes, Task Scheduler and the console window, each on a thread of its own |
+
+**A message from the engine.** A thread of `Pipe` reads the line and `Incoming` reads its meaning. It goes through the
+app's channel to `Session`. `Linker` takes what concerns the connection, and `Picture` takes the rest while the app is
+connected. `status` then makes the page anew, and it is drawn only when it differs from the last one.
+
+**A press.** The button's press goes through the same channel. `Session` takes it only while a page made at that moment
+still has the button. A press about the connection goes to `Linker`, any other to `Asks`. `Asks` gives a request for
+the pipe, a question for a box of Windows, or a program to open. The engine's answer, or the box's, comes back through
+the channel. Until then the button does nothing more.
+
+**What it writes.** The folder `lazymkv-app` now holds `app.log`, `app.previous.log`, `app-closed-once` and
+`app-zoom`. The log gets a line when the connection changes: `connected`, `lost`, `not running`, `other version`.
+
+## What CI runs, and what it showed
+
+The jobs are those of [the shell's notes](app-shell.md#what-ci-runs-and-what-it-measured). `ci.yml` tests
+`app-model` and `platform` on Linux and Windows; a pull request's run has no macOS job ([docs/ci.md](../ci.md)).
+`app.yml` builds and tests `crates/ui` on Windows, keeps pictures of the states, and starts the trial program. CI runs
+neither clippy nor rustfmt.
+
+| Commit | What came of it |
+|---|---|
+| `163a0295` | The first run of the pull request: 23 checks passed, 1 skipped. 8016 tests on Linux; 1083 (engine) and 7160 (the rest) on Windows; 102 of the app, plain and `demo` together |
+| `4d76db2f` | 19 checks passed, 1 skipped, with the parts of the page proven on Windows |
+| `b2e5b3ec` | The first drawn page. Two tests of the app failed and were fixed. 63 pictures |
+| `c9e8780a` | Every check passed. The app's tests: 86 plain and 92 with `demo` |
+| `d808139b` | The app's job passed, with the page connected to the engine: 91 tests plain and 98 with `demo` |
+
+The last commit of code, `f44b78d5`, had not run in CI when this was written.
+
+The pictures were looked through once, at `b2e5b3ec`. The page matched the design's drawings in every state, at 320
+pixels, at 200% text and in a contrast theme. SP-E53 to E55 came from that look. The runner's screen gives at most 1028
+by 749 pixels, so no picture shows a window of 1280.
+
+## Rulings
+
+### The owner's decisions
+
+| Date | Decision |
+|---|---|
+| 2026-12-29 | The plan with its seven recommended answers: two pull requests; "Answer" opens the text sheet until the review page exists; both times' rows say "no estimate yet" until the engine tells them; "movie" in the older messages with 3b; one line in each lock file for `serde_json`; Windows' own box for an account that is not an administrator; one draft pull request for each half |
+| 2026-12-29 | "Delete this copy" is the word for discard (given for the review page's design; SP-R33 and SP-E8) |
+
+The owner reads all new sentences before the merge (the design, TO-6).
+
+### The plan's rulings
+
+The owner approved the plan with these. SP-R25 to R28 belong to 3b and will be in its notes. A dash means that no cost
+was named.
+
+| Ruling | What was decided, and why | If it is wrong |
+|---|---|---|
+| SP-R1 | The connection's decisions are a machine without threads, the threads are apart from it. So each row of the design's table 7.3 is a test without a wait. | Two files in place of one. |
+| SP-R2 | While nothing answers, the app looks every second for 30 s after a start or a loss, then every 5 s. A pipe that sends no readable first message within 10 s counts as refused. | One failed call every 5 s. |
+| SP-R3 | A start is asked for again every 5 s for 30 s, since Task Scheduler ignores a start while the old engine still ends. | – |
+| SP-R4 | The earlier task `lazymkv-engine` is run when the new one is not there, or "Start lazymkv" would offer to make new tasks. | None. The installer removes the earlier task. |
+| SP-R5 | After a stop on purpose nothing starts. After a restart the app waits 30 s. For an update it says so for 3 s and ends, and the new engine starts the new app. | – |
+| SP-R6 | "Restart lazymkv" restarts the older of engine and app. A refusal while a disc is in work is asked again every 60 s. If nothing helps, the page says to restart the PC. | One press more. |
+| SP-R7 | An engine that names no version counts as another one. | – |
+| SP-R8 | Why a start failed is shown only when the engine wrote it after the app's own request, or after the loss. | No reason is shown. |
+| SP-R9 | An account that is not an administrator is told in Windows' own box, not on a page. Such an app has no icon and nothing to connect to. | One more state and a start without raised rights. |
+| SP-R10 | One value holds the whole page. It is drawn only when it changes, and tests, trial and pictures use the same made-up ones. | – |
+| SP-R11 | The order on the sign: not connected; set-up; a disc in work; a disc that needs a hand, was copied before or could not be copied; work that goes on without its disc; waiting; a disc with which nothing happens; no disc. A disc that was not copied keeps the sign for 10 minutes after it left. | One number. |
+| SP-R12 | "Take the disc out" shows only for a disc whose copy the app saw end. No program can know that an open drive was emptied. | An app that starts in the middle does not say it. |
+| SP-R13 | "Copied before" is remembered by the app, since the engine only says it once. | An app that was not running does not know. |
+| SP-R14 | A step comes from the job's state, and from the running action when the engine names one. | – |
+| SP-R15 | The percentage is the engine's, also when it falls. 40 bulbs, 20 below 980 px, 10 below 640. Nothing is animated. | – |
+| SP-R16 | The two times were to be read beside the types of `core`. SP-E57 replaced this: they are read from the engine's own fields. | – |
+| SP-R17 | Minutes in a sentence are rounded to 5, below 5 "in a few minutes". | – |
+| SP-R18 | "Free space" is the smallest of the three folders' free space, since any of them stops a disc. | – |
+| SP-R19 | The last check has four lines, and a fifth, "Parts of lazymkv", only when it has a problem. | – |
+| SP-R20 | Until the set-up exists, a failed check gets "Check again", a disc that waits on what to keep gets "Answer", and "Finish the set-up first" has no button. | Three places that pull request 4 changes. |
+| SP-R21 | The questions before "Stop this copy" and "Delete this copy" are Windows' own boxes. | A box in our look, later. |
+| SP-R22 | The questions open as `lazymkvctl` in a console window of its own, which waits for a key at its end. | – |
+| SP-R23 | The app's zoom is remembered. | One file. |
+| SP-R24 | A new state is said once, with title and state and never the percentage. | – |
+| SP-R29 | A disc is in work only while it is in its drive. A job without its disc waits, with no button. | – |
+| SP-R30 | A button stands only where the engine takes it. | – |
+| SP-R31 | Java never counts as a problem, since it stops nothing. | – |
+| SP-R32 | The app starts an engine only when somebody presses the button, since the installer brings a watcher for the engine. | Until then a dead engine stays down until a press or a sign-in. |
+| SP-R33 | "Delete this copy" is the word for discard. | – |
+
+### The rulings made while it was built
+
+The owner has not ruled on these, but for SP-E8, which records the owner's word.
+
+| Ruling | What was decided, and why | If it is wrong |
+|---|---|---|
+| SP-E1 | The presses of the connection can be put in order, as the set of waiting presses needs. | Nothing. |
+| SP-E2 | The minutes while a disc is read count from when the app saw the drive begin, since the engine sends no time. Widened by SP-E19. | An app that starts in the middle counts from its own start. |
+| SP-E3 | The app remembers that "Copy it again" was chosen. | One variant. |
+| SP-E4 | The words of the steps and the check are with all others. | Nothing. |
+| SP-E5 | One function writes a size, for the free space and the question before deleting. | Nothing. |
+| SP-E6 | A sentence with parts has named places, so that the test over the list of words holds it. | Nothing. |
+| SP-E7 | The app reads only the engine's two times, not its sentence on why there is none. | A less exact sentence. |
+| SP-E8 | "Delete this copy". No "Answered" sentence and no "Change something"; the window has Status and Help. | – |
+| SP-E9 | A time that Windows gives no text for counts as unknown, so nothing on the page ends in an empty place. | Nothing. |
+| SP-E10 | The connection's choices where the plan said nothing stand. Among them: an engine that still ends does not undo a start the user just asked for, and an answer of an engine with another protocol is still read. | – |
+| SP-E11 | Once Task Scheduler took a start, a later request that fails ends nothing. Its reason is kept. | Up to 30 s more of "starting". |
+| SP-E12 | One test on Windows shows that a start of a running task is no error. | Nothing. |
+| SP-E13 | "Since" is when the app first heard of the job's present state. | After a start of the app it can be later than the truth. |
+| SP-E14 | Only another job that still needs its disc takes a drive from a job. A disc's files are still worked on after it left. | One condition. |
+| SP-E15 | A failure without a job is passed over while a job has its disc in that drive. | Such a disc is told of only after that job. |
+| SP-E16 | Whose disc a drive holds is told by the job's last word, so one job claims it. | Wrong for some seconds, or for minutes after an engine start. |
+| SP-E17 | A verified copy shows 100% while the drive opens. | Nothing. |
+| SP-E18 | The ten minutes of SP-R11 count from when the app saw that disc leave. | One field. |
+| SP-E19 | Once the app saw a drive begin to read, an older job cannot claim that disc. | A disc that comes back while another is in work reads "Put the disc in again" until its turn. |
+| SP-E20 | For 3b: the engine says whose disc is in a drive, and the guessing ends. 3a does not change `core`. | – |
+| SP-E21 | A size is rounded down, as the check does. | 999.5 GB reads "999 GB". |
+| SP-E22 | A step never goes back when a late action of the engine belongs to an earlier one. | An action that runs ahead shows the later step. |
+| SP-E23 | The set-up is open until the engine says it was finished. | Nothing. |
+| SP-E24 | The minutes while a disc is read count from the job's start when the app did not see the drive begin. Amended by SP-E31. | Some seconds. |
+| SP-E25 | An expected time that is past counted as none. SP-E58 changes this. | – |
+| SP-E26 | One rule says when a title is sure. | Nothing. |
+| SP-E27 | A title with braces in it is never read as a place in a sentence. | Nothing. |
+| SP-E28 | "Take the disc out" also ends when the drive reads again. | A disc pushed back in loses the sentence. |
+| SP-E29 | "Put the disc in again." goes once the same disc has a younger job. | A younger job that the engine no longer sends brings it back. |
+| SP-E30 | "You already have this one" goes when its job is deleted, and a failed job shows as failed. | – |
+| SP-E31 | A job made more than 180 s after the drive began to read counts its minutes from its own start, since the disc waited. | A shorter wait counts in. |
+| SP-E32 | A disc with a job comes before a drive that only reads, so a second drive does not take the percentage away. | The new disc shows only as "Also in work" at first. |
+| SP-E33 | A failed disc leaves the sign once its drive reads another one. | The failed job is then only in the card. |
+| SP-E34 | A question knows whether the disc is a show's, and speaks of episodes. | One argument. |
+| SP-E35 | While a question is on the screen the button does not say that it waits, and a second press does nothing. | One set. |
+| SP-E36 | A press about the connection goes to `Linker`, not to `Asks`. | Nothing. |
+| SP-E37 | A refusal shows the engine's reason as it is, also with a job's number or a command in it. | An ugly sentence in a box. |
+| SP-E38 | A press, and a Yes, count only while the page still has that button. So a late Yes cannot stop other work. | A late Yes does nothing. |
+| SP-E39 | A question calls a disc without a title "your disc". | One text. |
+| SP-E40 | When the movie is in the library already, the question says that it stays. | An older job the engine no longer sends brings the other sentence back. |
+| SP-E41 | A question has a number, so an old box cannot answer a newer one. | – |
+| SP-E42 | SP-E40 also while the disc's earlier job is worked on again. | If filing again fails, "stays" is untrue; the old file is kept among the older files. |
+| SP-E43 | All bulbs are lit only at 100%, and one as soon as something is copied. | Nothing. |
+| SP-E44 | An entry takes the focus only when the page leads there, not by a mouse press. A screen reader hears its title and what is said. | Nothing. |
+| SP-E45 | The page and its connection were built and reviewed in two parts. | One review more. |
+| SP-E46 | What follows from each event is in `Session`, in `app-model`, so it is tested on every system. | One file. |
+| SP-E47 | The last check's rows look like the steps: name, word and mark. A ticket can have the focus. | Nothing. |
+| SP-E48 | Between the two parts the real page only said that it was looking. It ended with the second. | – |
+| SP-E49 | A sign, card, entry or ticket has the focus ring only after a key, but for the one the page led to. | Nothing. |
+| SP-E50 | When a focused entry goes, the one in its place gets the focus, else the last one, else the card. | Nothing. |
+| SP-E51 | When none of the cards is left, the sign gets the focus. | Nothing. |
+| SP-E52 | Two entries with the same title are called by their season and episodes. | Two discs without a name stay equal. |
+| SP-E53 | A button that waits looks like one that cannot be pressed. | Nothing. |
+| SP-E54 | A time does not break between the number and AM or PM. | Nothing. |
+| SP-E55 | A made-up state no longer has one movie in two places. | Nothing. |
+| SP-E56 | A question names a disc as its entry does. | Nothing. |
+| SP-E57 | The two times come from the engine's own fields, which it has since main `4c37cff4`. | Nothing. |
+| SP-E58 | An expected time counts until it is five minutes past, since the engine sends a new one only then. | A time up to five minutes old. |
+| SP-E59 | While a box still stands, the same question opens no second one. | The older box's second sentence can be out of date. |
+| SP-E60 | Closing the icon told the engine only while connected. SP-E64 replaces this. | – |
+| SP-E61 | While the app has let its names go to start the new one, it writes nothing. | – |
+| SP-E62 | The trial program connects to nothing. | Nothing. |
+| SP-E63 | The zoom is kept in the file `app-zoom` as its percentage. A file that does not read counts as none. | Nothing. |
+| SP-E64 | Closing the icon tells the engine whenever the app has greeted it, also beside another version, and waits at most 2 s. | 2 s beside an engine that does not know the message. |
+| SP-E65 | Only a zoom step can be kept. | Nothing. |
+| SP-E66 | During those 2 s a second start brings no window. | The user starts lazymkv once more. |
+
+## What differs from the design
+
+- The app never starts the engine by itself (SP-R32). The design has it try three times after 10 s. The app looks for
+  30 s after a loss, then says that lazymkv is not running.
+- An account that is not an administrator gets Windows' own box, not a page (SP-R9).
+- "Take the disc out" shows only for a copy that the app saw end (SP-R12).
+- Minutes in a sentence are rounded to 5 (SP-R17).
+- The sign's order is finer than the design's five cases (SP-R11).
+- On the sign, a disc that waits says "Intermission" and "Waiting for" with a short word, and a failed one "Could not be
+  copied". The engine's own sentence is in the card only.
+- Until the set-up exists, the bar has no "Set-up" and "Finish the set-up first" names no step and has no button
+  (SP-R20).
+
+SP-R26 differs too and comes with 3b.
+
+## Not tested
+
+- **The app has never run against a real engine.** Its tests use made-up states and a pipe in memory. Only the trial
+  program is started in CI, and it connects to nothing. No test starts the program that would be shipped.
+- So none of this has been seen on a real PC: the page following a disc, the boxes in front of the window, Task
+  Scheduler's answers to "Start lazymkv" and "Repair", the console window with the questions (also from an app that
+  restarted itself with raised rights), the restart after an update, closing the icon, and the zoom after a restart.
+- "Restart lazymkv" with the app's task missing has no test of the part in `ui`.
+- **No screen reader has read the page.** Keyboard, text size and contrast have not been tried by hand on it.
+- The pictures come from a runner whose screen gives at most 1028 by 749 pixels. No look at them after the last
+  changes to the page is recorded.
+- The tests of the page use stand-in letters (SH-R12).
+- Processor time and memory have not been measured with this page.
+- The sitting on the owner's PC is Task 15 of 3b.
+
+## What the next pull requests take
+
+**3b:**
+
+- the engine's messages in parts and "movie" in all of them; the refusal's texts are looked at there too (SP-E37);
+- the engine says whose disc is in a drive (SP-E20), which ends the app's guessing;
+- the icon's states and tooltip, Windows' messages, and a click that leads to its job. The page can do the last part
+  already (`MainPage::lead_to`), and nothing calls it yet;
+- the app in the release zip, with the fonts' licences and the app's notices; `release.yml` then leaves out nothing of
+  the app; CI starts the shipped program; version information;
+- the first real start on the owner's PC (Task 15).
+
+**Pull request 4, the set-up:** "Set-up" in the bar, the button to a check's step, the open step on the sign, what to
+keep in the app, and a button for a wrong setting.
+
+**The review page:** "Answer" leads there instead of to the console window, and "Change something" on a ticket.
+
+**The installer:** it removes the files of `lazymkv-app` by name, `app-zoom` among them.
+
+**Later work in the engine:**
+
+- a job names its disc, so that two unnamed discs that wait can be told apart;
+- `hello` and `ui_quit` are read under every protocol number, before that number ever changes. Else an engine of another
+  protocol starts an app again that the user closed;
+- with a second client connected, the app's expected time can be almost ten minutes off until a new one is sent.
+
+## What stays open
+
+- An app that starts while a disc is copied, with an older failed job of the same drive: once the disc is out, the old
+  job takes the sign for ten minutes. After an engine start the wrong job can keep a drive for some minutes. Both end
+  with SP-E20.
+- "Put the disc in again." stays on an old entry until the disc's new job exists. That takes up to 130 s, and longer
+  while another copy runs or questions are open.
+- A drive that goes from empty to a disc without the app seeing it read keeps "Take the disc out".
+- "Try again" can show for a moment after a read error, until the drive reports that it is empty.
+- A disc that sticks in its drive can lose "Take it out by hand" when the engine looks at it again.
+- An app that starts in the middle of a copy shows 0% for about a second.
+- A disc whose title is not sure can read "Your disc" although its drive's name is known.
+- One refused look at the pipe can show "lazymkv can't be reached" for some seconds after a stop.
+- "Try again" on that page shows nothing while it looks, and nothing if it still cannot get in.
+- "Starting…" never shows, since the page changes at once. A press on "Restart lazymkv" that restarts the app itself
+  shows nothing while it does.
+- A title with hyphens, or in Thai, can get smaller letters on the sign than it needs.
+- Whoever used the mouse on "Status" and then scrolled jumps to the top when a zoom makes the bar one row or two.
+- A refusal can show the engine's text with a job's number or a command (SP-E37).
+- Closing the icon within a second of "Restart lazymkv" can leave the new app without the engine watching it.
