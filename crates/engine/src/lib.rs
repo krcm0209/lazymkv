@@ -19,6 +19,8 @@ mod folders;
 /// 3 pull request 4, Task 10.
 mod identity;
 mod ipc_server;
+/// Looks at how far a step's program is, while it runs. Def and use: the expected times.
+mod look;
 /// The job's side of keeping a Java menu's files while it is `Detected`, shared by the new job's recording and the
 /// Fingerprint step (plan: agent mode step 3, KF-9 to KF-14).
 mod menu_keep;

@@ -301,6 +301,8 @@ pub(crate) struct TestHooks {
     /// Called by RunScan with the end of the lookup round it started, before it goes on; None starts the round beside
     /// the scan (`RealSteps::with_round_wait`, Ruling R29.c2c). Def: R29.c2c.
     pub(crate) round_wait: Option<RoundWait>,
+    /// How often a step looks at how far its program is (`RealSteps::with_look_every`); None is `look::LOOK_EVERY`.
+    pub(crate) look_every: Option<Duration>,
     /// Sent the job's id once at the end of each refresh of its tuning recordings, whatever its end (design part 7.5).
     /// Def: T5-20. Use: T5-20.
     pub(crate) refresh_done: Option<Sender<String>>,
@@ -486,7 +488,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
     let (copy_done, copy_with) = (hooks.copy_done, hooks.copy_with);
     let refresh_done = hooks.refresh_done;
     let (file_rename, file_replace) = (hooks.file_rename, hooks.file_replace);
-    let round_wait = hooks.round_wait;
+    let (round_wait, look_every) = (hooks.round_wait, hooks.look_every);
     store.log(&format!("engine started (lazymkv {})", lazymkv_core::VERSION));
     remove_work_folder(&store, &config.data);
     let outbox = Outbox::default();
@@ -559,7 +561,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
             let _ = marks.send(Msg::Struggling { job: job.to_string(), generation });
         };
         let real = real.with_file_rename(file_rename).with_file_replace(file_replace).with_round_wait(round_wait);
-        Arc::new(real.with_struggling(Arc::new(struggling)))
+        Arc::new(real.with_look_every(look_every).with_struggling(Arc::new(struggling)))
     });
     let Platform { drives, ejector, awake, host, secrets, shares, ipc, .. } = platform;
     let started_unix = host.now_unix();

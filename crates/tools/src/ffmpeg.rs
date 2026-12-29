@@ -175,6 +175,19 @@ mod tests {
         assert_eq!(progress_fraction(&format!("{text}out_time_us=N/A\n"), 100), Some(0.5), "a line without a time");
     }
 
+    /// CR and LF at the end of a line read as LF alone.
+    #[test]
+    fn a_line_may_end_with_cr_and_lf() {
+        for text in [
+            "out_time_us=25000000\nprogress=continue\nout_time_us=50000000\n",
+            "out_time_us=25000000\nprogress=continue\nout_time_us=50000000\nout_time_us=99",
+            "out_time_us=N/A\nprogress=continue\n",
+            "out_time_us=99000000\nprogress=end\n",
+        ] {
+            assert_eq!(progress_fraction(&text.replace('\n', "\r\n"), 100), progress_fraction(text, 100), "{text}");
+        }
+    }
+
     #[test]
     fn the_end_is_the_end() {
         assert_eq!(progress_fraction("out_time_us=99000000\nprogress=end\n", 100), Some(1.0));

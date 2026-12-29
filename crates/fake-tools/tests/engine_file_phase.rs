@@ -527,7 +527,12 @@ fn with_the_setting_off_step_10a_writes_only_streamhash_txt_in_both_places() {
     let pass = spawns_holding(&h, &["0:a", "streamhash"]);
     assert_eq!(pass.len(), 1);
     assert_eq!(
-        pass[0].args,
+        pass[0].args[..4],
+        ["-progress", "progress.txt", "-stats_period", "5"],
+        "how far it is goes into a file of its working folder"
+    );
+    assert_eq!(
+        pass[0].args[4..],
         ["-i", raw.to_str().unwrap(), "-map", "0:a", "-c", "copy", "-f", "streamhash", "-hash", "md5", "streamhash.txt"]
     );
     assert!(pass[0].below_normal);

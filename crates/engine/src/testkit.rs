@@ -844,6 +844,7 @@ impl Harness {
             file_rename: Some(file_rename),
             file_replace: Some(file_replace),
             round_wait: Some(round_wait),
+            look_every: Some(POLL),
             refresh_done: Some(refresh_done),
             agent_seam: lock(&self.agent_seam).clone(),
         };
