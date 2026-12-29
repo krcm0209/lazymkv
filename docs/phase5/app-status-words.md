@@ -58,7 +58,8 @@ These stand in its place:
 | Take it out by hand | the disc was not copied, and the drive did not open |
 | Waiting for {what} | a disc waits; the next table has the words for `{what}` |
 | Put the disc in again | the disc was taken out before its copy was done |
-| You already have this one. The disc comes out. | the disc was copied before |
+| You already have this one. The disc comes out. | the disc was copied before, and is in your library |
+| This one was copied before. The disc comes out. | the disc was copied before, and is not in your library yet: its copy waits, is worked on, or could not be put there |
 | Could not be copied | the work on the disc failed |
 | You stopped this copy | you stopped it |
 | lazymkv does not copy this disc | the disc can't be read, or is no movie or show |
@@ -93,9 +94,9 @@ The large letters:
 | {percent}% | a disc is copied; for example 62% |
 | {minutes} min | a disc is read; for example 12 min |
 | Ready | no disc is in the drive |
-| Out | the disc can come out |
+| Out | the disc can come out, or was copied before and is not in your library yet |
 | Waits | something waits |
-| Done | the disc was copied before |
+| Done | the disc was copied before, and is in your library |
 | Stopped | the disc was not copied |
 | Set-up | the set-up is not finished |
 | Off | lazymkv does not run, or can't be reached |

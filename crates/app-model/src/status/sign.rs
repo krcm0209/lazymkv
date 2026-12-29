@@ -4,10 +4,12 @@
 use lazymkv_core::ipc::{DiscWaiting, DriveState, DriveSummary};
 use lazymkv_core::job::{wait_reason, State, WaitReason};
 
-use super::{is_read, was_stopped, waits_for, Bulbs, Digits, Now, Running, SignText, View, Work};
+use super::{
+    copied_before, is_read, job_of, was_stopped, waits_for, Bulbs, Digits, Now, Running, SignText, View, Work,
+};
 use crate::checks::free_space;
 use crate::link::Link;
-use crate::picture::{Aside, AsideKind, KnownJob};
+use crate::picture::{needs_disc, Aside, AsideKind, KnownJob};
 use crate::times::in_minutes;
 use crate::words::{self, filled};
 
@@ -165,7 +167,8 @@ fn scene<'a>(view: &View<'a>, work: &[Work<'a>]) -> Scene<'a> {
     let just_left = |left: Option<u64>| left.is_some_and(|left| view.clock.unix <= left + SHOWN_AFTER_IT_LEFT_S);
     let in_drive = |id: &str| view.drive(id).is_some_and(|drive| drive.state != DriveState::Empty);
     let still = |aside: &&Aside| in_drive(&aside.drive) || just_left(picture.drive_empty_since(&aside.drive));
-    let failed = picture.jobs().filter(|job| matches!(job.summary.state, State::Failed { .. }));
+    // One that failed after its copy was done is in the card only: nothing is wrong with its disc (SP-E72).
+    let failed = picture.jobs().filter(|job| failed_in_its_copy(job));
     let failed = failed.filter(|job| picture.disc_in(job) || just_left(job.disc_left) && !job.next_disc_came);
     // A failed job whose disc has to be taken out by hand has both. Of equals the last one wins, the more useful here.
     let asides = picture.aside().iter().filter(still).map(|aside| (aside.at, Scene::Aside(aside)));
@@ -260,7 +263,12 @@ fn or_no_estimate(time: Option<String>) -> String {
     time.unwrap_or_else(|| words::NO_ESTIMATE.into())
 }
 
-/// A disc whose job failed, or was stopped by the user.
+/// Whether `job` failed, or was stopped, before its disc was copied.
+fn failed_in_its_copy(job: &KnownJob) -> bool {
+    matches!(job.summary.state, State::Failed { .. }) && needs_disc(&job.summary.state)
+}
+
+/// A disc whose copy failed, or was stopped by the user.
 fn not_copied<'a>(view: &View<'a>, job: &'a KnownJob) -> Front {
     let (small, line) = if was_stopped(job) {
         (words::SMALL_STOPPED, words::LINE_STOPPED)
@@ -274,18 +282,18 @@ fn not_copied<'a>(view: &View<'a>, job: &'a KnownJob) -> Front {
 /// A disc that is no job's, or that has to be taken out by hand.
 fn of_aside<'a>(view: &View<'a>, aside: &'a Aside) -> Front {
     let title = view.title_of_aside(aside);
-    let job = aside.job.as_ref().and_then(|id| view.picture.jobs().find(|job| job.summary.id == *id));
-    let failed = job.filter(|job| matches!(job.summary.state, State::Failed { .. }));
-    if let (AsideKind::CopiedBefore, Some(job)) = (aside.kind, failed) {
+    let job = aside.job.as_ref().and_then(|id| job_of(view.picture, id));
+    if let (AsideKind::CopiedBefore, Some(job)) = (aside.kind, job.filter(|job| failed_in_its_copy(job))) {
         // Nobody has a movie whose copy failed (SP-E30).
         return not_copied(view, job);
     }
     let front = match aside.kind {
         AsideKind::CopiedBefore => {
-            Front::of([words::SMALL_SEEN, title, words::LINE_COPIED_BEFORE], words::DIGITS_DONE)
+            let (line, digits) = copied_before(job);
+            Front::of([words::SMALL_SEEN, title, line], digits)
         }
         AsideKind::NotCopied => Front::of([words::SMALL_NO_SHOW, title, words::LINE_NOT_TAKEN], words::DIGITS_STOPPED),
-        AsideKind::ByHand if job.is_none() || failed.is_some() => {
+        AsideKind::ByHand if job.is_none_or(|job| matches!(job.summary.state, State::Failed { .. })) => {
             Front::of([words::SMALL_NO_SHOW, title, words::LINE_BY_HAND], words::DIGITS_OUT)
         }
         AsideKind::ByHand => {

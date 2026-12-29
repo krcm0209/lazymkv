@@ -143,8 +143,11 @@ pub const WAITS_FOR_ANSWERS: &str = "your answers";
 pub const WAITS_FOR_SETTING: &str = "a setting";
 /// The disc of a copy that is not finished is not in the drive.
 pub const LINE_DISC_AGAIN: &str = "Put the disc in again";
-/// The disc was copied before.
+/// The disc was copied before, and is in the library.
 pub const LINE_COPIED_BEFORE: &str = "You already have this one. The disc comes out.";
+/// The disc was copied before, and is not in the library yet: its copy waits, is worked on, or could not be filed
+/// (SP-E73).
+pub const LINE_SEEN_BEFORE: &str = "This one was copied before. The disc comes out.";
 /// The work on the disc failed.
 pub const LINE_NOT_COPIED: &str = "Could not be copied";
 /// The user stopped the copy.
@@ -188,7 +191,7 @@ pub const DIGITS_READY: &str = "Ready";
 pub const DIGITS_OUT: &str = "Out";
 /// Something waits.
 pub const DIGITS_WAITS: &str = "Waits";
-/// The disc was copied before.
+/// The disc was copied before, and is in the library.
 pub const DIGITS_DONE: &str = "Done";
 /// The disc was not copied.
 pub const DIGITS_STOPPED: &str = "Stopped";

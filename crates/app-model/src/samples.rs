@@ -409,6 +409,21 @@ fn in_the_drive() -> Vec<(&'static str, Status)> {
                 .drive(at(20, 17), E, DriveState::Disc, Some("TIN_HARBOUR"))
                 .page(),
         ),
+        (
+            "copied_before_and_not_in_the_library",
+            evening()
+                .job(question())
+                .drive(at(20, 16), E, DriveState::Reading, None)
+                .notice(
+                    at(20, 17),
+                    E,
+                    NotifyEvent::AlreadyRipped,
+                    Some(&question()),
+                    "This disc was copied before, so it comes out again.",
+                )
+                .drive(at(20, 17), E, DriveState::Disc, Some("SEVEN_KETTLES"))
+                .page(),
+        ),
         ("could_not_be_copied", unreadable().page()),
         (
             "stopped",

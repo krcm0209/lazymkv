@@ -12,8 +12,8 @@ use lazymkv_core::settings::SettingsProblem;
 use super::cards::{text, with_a_large_letter};
 use super::sign::waiting_for;
 use super::{
-    job_of, title_with_episodes, was_stopped, waits_for, Body, Card, Entry, NoTime, Now, PageButton, Pending, Press,
-    View,
+    copied_before, job_of, title_with_episodes, was_stopped, waits_for, Body, Card, Entry, NoTime, Now, PageButton,
+    Pending, Press, View,
 };
 use crate::checks::title_of_problem;
 use crate::picture::{needs_disc, Aside, AsideKind, KnownJob, Picture};
@@ -137,7 +137,7 @@ fn entry(key: String, title: &str, said: String, buttons: Vec<PageButton>) -> En
 /// The entry of a disc that no job's state tells of.
 fn of_aside<'a>(view: &View<'a>, aside: &'a Aside) -> Entry {
     let own_words = match aside.kind {
-        AsideKind::CopiedBefore => words::LINE_COPIED_BEFORE,
+        AsideKind::CopiedBefore => copied_before(aside.job.as_ref().and_then(|id| job_of(view.picture, id))).0,
         AsideKind::NotCopied => words::LINE_NOT_TAKEN,
         AsideKind::ByHand => words::LINE_BY_HAND,
     };

@@ -466,6 +466,17 @@ fn was_stopped(job: &KnownJob) -> bool {
     job.summary.message.as_deref() == Some(CANCELLED)
 }
 
+/// The line and the large digits for a disc that was copied before, by `job`. Only a filed one is in the library
+/// (SP-E73). The engine lists its unfinished jobs and the last ones that it finished, so one that is not among them was
+/// filed long ago.
+fn copied_before(job: Option<&KnownJob>) -> (&'static str, &'static str) {
+    if job.is_none_or(|job| matches!(job.summary.state, State::Filed)) {
+        (words::LINE_COPIED_BEFORE, words::DIGITS_DONE)
+    } else {
+        (words::LINE_SEEN_BEFORE, words::DIGITS_OUT)
+    }
+}
+
 /// What a job waits for.
 fn waits_for(reason: WaitReason) -> &'static str {
     match reason {

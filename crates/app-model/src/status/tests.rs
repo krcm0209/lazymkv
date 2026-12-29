@@ -255,7 +255,7 @@ fn every_state_without_a_job_has_its_sign() {
 #[test]
 fn every_link_has_its_sign() {
     let not_running = |stopped| Link::NotRunning { stopped, task: TaskState::Ready, reason: None };
-    let other = Link::OtherVersion { idle: true, asked: false, hopeless: false };
+    let other = |asked: bool, hopeless| Link::OtherVersion { idle: !asked, asked, hopeless };
     let not_copied = "A disc you put in now is not copied";
     let table = [
         (not_running(Some(NOW)), ["Closed", "lazymkv is not running", not_copied, "Off"], Running::No),
@@ -281,7 +281,7 @@ fn every_link_has_its_sign() {
             Running::NotConnected,
         ),
         (
-            other,
+            other(false, false),
             ["One moment", "lazymkv was updated", "Start it again to finish", "Soon"],
             Running::NotConnected,
         ),
@@ -670,19 +670,63 @@ fn a_disc_that_is_back_is_not_asked_for() {
     assert_eq!(old(&back("").0), asks());
 }
 
-/// SP-E30: nobody has a movie whose copy failed.
+/// SP-E73: nobody has a movie that is not in the library yet. SP-E30: and none whose copy failed.
 #[test]
-fn a_disc_copied_before_whose_job_failed_has_the_sign_of_that_job() {
-    let before = |state: State| {
-        let known = JobSummary { drive: F.into(), ..job("harbour", Some(HARBOUR), at(18, 0), state) };
-        let story = Story::begins(all_well(), vec![known.clone()]).drive(at(20, 6), E, Reading, None);
-        story.notice(at(20, 7), E, NotifyEvent::AlreadyRipped, Some(&known), "Said.").drive(at(20, 7), E, Disc, None)
+fn a_disc_copied_before_says_whether_the_movie_is_there() {
+    // The page while the disc comes out again, and what its entry says when the engine says nothing.
+    let before = |state: Option<State>| {
+        let known = state.clone().unwrap_or(State::Filed);
+        let known = JobSummary { drive: F.into(), ..job("harbour", Some(HARBOUR), at(18, 0), known) };
+        let jobs = state.map(|_| known.clone()).into_iter().collect();
+        let story = Story::begins(all_well(), jobs).drive(at(20, 6), E, Reading, None);
+        let story = story.notice(at(20, 7), E, NotifyEvent::AlreadyRipped, Some(&known), " ");
+        let page = story.drive(at(20, 7), E, Disc, None).page();
+        let entry = entries(&page).iter().find(|entry| entry.key == "disc E:").expect("the disc's entry").said.clone();
+        (page, entry)
     };
-    let had = ["Seen before", HARBOUR, "You already have this one. The disc comes out.", "Done"];
-    assert_eq!(sign(&before(State::NeedsReview { held: Held::DispositionGate }).page()), had);
-    let page = before(failed(FailureClass::Unknown, State::Remuxing)).page();
+    let there = "You already have this one. The disc comes out.";
+    // A job that the engine no longer lists was filed long ago.
+    for state in [Some(State::Filed), None] {
+        let (page, entry) = before(state);
+        assert_eq!((sign(&page), entry.as_str()), (["Seen before", HARBOUR, there, "Done"], there));
+    }
+    let not_there = "This one was copied before. The disc comes out.";
+    for state in [
+        State::NeedsReview { held: Held::DispositionGate },
+        State::AwaitingShare { return_to: boxed(State::Remuxing) },
+        State::Remuxing,
+        failed(FailureClass::Unknown, State::Remuxing),
+    ] {
+        let (page, entry) = before(Some(state.clone()));
+        assert_eq!(sign(&page), ["Seen before", HARBOUR, not_there, "Out"], "{state:?}");
+        assert_eq!((entry.as_str(), row(&page, "Drive")), (not_there, Some("Disc")), "{state:?}");
+    }
+    let (page, _) = before(Some(failed(FailureClass::Unknown, State::Ripping)));
     assert_eq!(sign(&page), ["No show", HARBOUR, "Could not be copied", "Stopped"]);
     assert_eq!(row(&page, "Since"), Some("6:00 PM"));
+}
+
+/// SP-E72: the copy is good, and the sign would send the user to clean the disc.
+#[test]
+fn a_job_that_failed_after_its_copy_is_in_the_card_only() {
+    for from in [State::Extracting, State::Remuxing, State::Verified] {
+        let copied = in_state(State::Ripping, false, |_| {}).job(lighthouse(at(20, 10), from.clone()));
+        assert_eq!(copied.page().sign.title, "Take the disc out", "{from:?}");
+        // Two minutes after its disc left, and well within the ten in which a failed disc keeps the sign.
+        let page = copied.job(lighthouse(at(20, 12), failed(FailureClass::Unknown, from.clone()))).page();
+        assert_eq!(sign(&page), ["Next show", "Put a disc in", "lazymkv does the rest", "Ready"], "{from:?}");
+        assert_eq!(entries(&page)[0].title, LIGHTHOUSE, "{from:?}");
+    }
+}
+
+/// The engine tells of both in one second, the failure first. What the user has to do is worth more than the reason,
+/// which the card has.
+#[test]
+fn a_failed_disc_that_did_not_come_out_has_to_be_taken_out() {
+    let state = failed(FailureClass::Unknown, State::Ripping);
+    let job = lighthouse(at(20, 8), state.clone());
+    let story = in_state(state, true, |_| {}).notice(at(20, 8), E, NotifyEvent::EjectFailed, Some(&job), "Said.");
+    assert_eq!(sign(&story.page()), ["No show", LIGHTHOUSE, "Take it out by hand", "Out"]);
 }
 
 /// SP-E31: a disc that waited, for an answer or behind another copy, gets its job only when the reading begins.
@@ -1454,6 +1498,7 @@ fn every_sign_has_a_sample() {
         ["Intermission", "Waiting for free space"],
         ["Intermission", "Put the disc in again"],
         ["Seen before", "You already have this one. The disc comes out."],
+        ["Seen before", "This one was copied before. The disc comes out."],
         ["No show", "Could not be copied"],
         ["Stopped", "You stopped this copy"],
         ["No show", "lazymkv does not copy this disc"],
