@@ -15,6 +15,7 @@ only the engine itself needs Windows, a drive and MakeMKV.
 - [Bundled tools and their pins](#bundled-tools-and-their-pins)
 - [Where the design is written down](#where-the-design-is-written-down)
 - [Pull requests](#pull-requests)
+- [Releases](#releases)
 
 ## Ways to help
 
@@ -167,7 +168,7 @@ Every pull request runs `.github/workflows/ci.yml`:
 | Job | What it does |
 |---|---|
 | `test` | Builds and tests the workspace on Linux, macOS and Windows with `--locked`, with real mkvmerge and FFmpeg installed for the second layer. Linux also builds the OCR worker, runs the `ocr-trial` tests and checks that the OCR engine is linked into `lazymkv-ocr` only. |
-| `guard` | Fails if anything under `corpus/owner/` is tracked or if any file holds something shaped like a TMDb token. |
+| `guard` | Fails if anything under `corpus/owner/` is tracked, if any file holds something shaped like a TMDb token, or if `Cargo.toml` names a release version that `CHANGELOG.md` has no text for. |
 | `notices` | Regenerates the third-party licence notices with `cargo about` and fails if they differ from `crates/ctl/crate-notices.txt`, or for the desktop app's crates from `crates/ui/crate-notices.txt`. |
 | `models` | Fetches the two OCR model files once and caches them for the other jobs. |
 
@@ -319,6 +320,22 @@ and its part 16.1 holds the plan updates cited as `PU` numbers.
   small change of that kind.
 - **Leave `Cargo.lock` alone** unless the change is a dependency update, and then make that the whole pull request.
   Several crates are pinned exactly on purpose (`ocrs`, `rten`, `windows-sys`); the comments in `Cargo.toml` say why.
+- **Leave `CHANGELOG.md` alone.** It is written once for each [release](#releases), so that pull requests do not
+  conflict there.
 - **Run the checks** in [Test data](#test-data-and-what-never-goes-in-this-repository) before you push.
 
 lazymkv is MIT-licensed, and contributions are accepted under the same licence.
+
+## Releases
+
+Only the maintainer makes a release:
+
+1. **A pull request raises the version** in the root `Cargo.toml` and in both lock files, and gives `CHANGELOG.md` a
+   section for it. The heading is the version alone, such as `## 0.1.0`. The section says what is new for somebody who
+   uses lazymkv, without phase names or ruling IDs. Links have their full address, and each paragraph or list entry is
+   one line, since the text is also shown on the release's page, which keeps line breaks.
+2. **A tag `v<version>`** on the merged commit starts the Release workflow. It builds everything again and makes a
+   draft release with that section as its text. It makes none, and says why, while something a release needs is
+   missing, such as a [bundled tool's](#bundled-tools-and-their-pins) check on a real machine or the sources of the
+   libraries inside `mkvmerge.exe`.
+3. **The maintainer reads the draft and publishes it.** Nothing is published by itself.
