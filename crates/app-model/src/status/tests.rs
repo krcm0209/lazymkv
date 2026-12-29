@@ -1236,8 +1236,83 @@ fn two_discs_of_one_show_are_told_apart() {
     assert_eq!(titles(&story), [first, second]);
 }
 
+/// SP-E75: the engine lets the second disc wait without a word, and it would look refused.
 #[test]
-fn a_disc_behind_another_is_not_nothing() {
+fn a_disc_behind_another_is_next() {
+    let below = |story: &Story| steps(&story.page()).1.to_vec();
+    let next = |label: &str| vec![format!("Next: {label}")];
+    let none: Vec<String> = Vec::new();
+    let read = copied_to(0.62, EXPECTED).drive(at(20, 11), F, Reading, None);
+    assert_eq!(below(&read), ["Also in work: Your disc"]);
+    let story = read.clone().drive(at(20, 13), F, Disc, Some("QUIET_KETTLES"));
+    assert_eq!(below(&story), next("QUIET_KETTLES"));
+    assert_eq!(sign(&story.page())[..3], ["Now showing", LIGHTHOUSE, "Copying from the disc"]);
+    assert_eq!(below(&read.clone().drive(at(20, 13), F, Disc, None)), next("Your disc"));
+    let goes_on = story.clone().copied(NOW, "lighthouse", 0.7).then(NOW, |_| {});
+    assert_eq!(below(&goes_on), next("QUIET_KETTLES"));
+
+    // It goes once something tells of the disc, also when that is taken back, and once the disc is out.
+    let refused = NotifyEvent::Failed { class: FailureClass::Unknown };
+    assert_eq!(below(&story.clone().notice(at(20, 14), F, refused, None, "Said.")), none);
+    let harbour = filed("harbour", HARBOUR, None, at(16, 12));
+    let seen = story.clone().notice(at(20, 14), F, NotifyEvent::AlreadyRipped, Some(&harbour), "Said.");
+    assert_eq!(below(&seen), none);
+    let waits = story.clone().then(at(20, 14), |overview| {
+        overview.discs_waiting = vec![DiscWaiting { drive: F.into(), label: None, reason: "It waits.".into() }];
+    });
+    assert_eq!(below(&waits), none);
+    assert_eq!(below(&waits.then(at(20, 15), |overview| overview.discs_waiting.clear())), none);
+    let began = story.clone().job(kettles(at(20, 14), State::Detected));
+    assert_eq!(below(&began), ["Also in work: The Paper Lighthouse"]);
+    assert_eq!(below(&began.clone().job(kettles(at(20, 15), State::Discarded))), none);
+    let out = story.drive(at(20, 14), F, Empty, None);
+    assert_eq!(below(&out), none);
+
+    // Its copy is done, and the drive did not let it go.
+    let copied = began.job(kettles(at(20, 15), State::Remuxing));
+    assert_eq!(below(&copied), ["Also in work: Seven Quiet Kettles"]);
+    let done = copied.job(kettles(at(20, 16), State::Filed));
+    assert_eq!(below(&done), none);
+    // Another disc comes into that drive, and an app that starts now has not seen it come.
+    let another = done.drive(at(20, 16), F, Empty, None).drive(at(20, 17), F, Reading, None);
+    assert_eq!(below(&another.drive(NOW, F, Disc, Some("TIN_HARBOUR"))), next("TIN_HARBOUR"));
+    assert_eq!(below(&copied_to(0.62, EXPECTED).drive(at(20, 13), F, Disc, Some("QUIET_KETTLES"))), none);
+}
+
+/// Two drives and three discs: each is told of from the moment it lies in its drive.
+#[test]
+fn every_disc_in_a_row_has_its_place() {
+    let first = |story: &Story| {
+        let page = story.page();
+        (page.sign.title.clone(), page.sign.line.clone(), steps(&page).1.to_vec())
+    };
+    let shown = |title: &str, line: &str, below: &[&str]| {
+        (title.to_string(), line.to_string(), below.iter().map(|line| line.to_string()).collect::<Vec<_>>())
+    };
+    let copying = "Copying from the disc";
+    let story = copied_to(0.62, EXPECTED).drive(at(20, 11), F, Reading, None);
+    let story = story.drive(at(20, 13), F, Disc, Some("QUIET_KETTLES"));
+    assert_eq!(first(&story), shown(LIGHTHOUSE, copying, &["Next: QUIET_KETTLES"]));
+    // The first is copied, and its disc comes out. The second begins, and the third comes in.
+    let story = story.job(lighthouse(NOW, State::Inspecting)).drive(NOW, E, Empty, None);
+    assert_eq!(first(&story), shown("Take the disc out", "You can put the next one in", &[]));
+    let story = story.job(kettles(NOW + 1, State::Detected));
+    let read = "Reading the disc";
+    assert_eq!(first(&story), shown("QUIET_KETTLES", read, &["Also in work: The Paper Lighthouse"]));
+    let story = story.job(kettles(NOW + 60, State::Ripping)).drive(NOW + 70, E, Reading, None);
+    let below = ["Also in work: Your disc", "Also in work: The Paper Lighthouse"];
+    assert_eq!(first(&story), shown(KETTLES, copying, &below));
+    let story = story.drive(NOW + 80, E, Disc, Some("TIN_HARBOUR"));
+    let below = ["Also in work: The Paper Lighthouse", "Next: TIN_HARBOUR"];
+    assert_eq!(first(&story), shown(KETTLES, copying, &below));
+    let harbour = job("harbour", Some(HARBOUR), NOW + 300, State::Detected);
+    let story = story.job(kettles(NOW + 290, State::Inspecting)).drive(NOW + 291, F, Empty, None).job(harbour);
+    let below = ["Also in work: Seven Quiet Kettles", "Also in work: The Paper Lighthouse"];
+    assert_eq!(first(&story), shown("TIN_HARBOUR", read, &below));
+}
+
+#[test]
+fn nothing_happens_with_a_disc_that_nothing_tells_of() {
     let story = quiet().drive(at(20, 6), E, Disc, None);
     let nothing = ["Intermission", "Your disc", "Nothing happens with this disc right now", "Waits"];
     assert_eq!(sign(&story.page()), nothing);

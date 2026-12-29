@@ -1,7 +1,7 @@
 //! The cards beside "Waiting for you": the disc in work with its four steps, the last check, what was filed, and what
 //! to do when the app is not connected (design 8.1).
 
-use lazymkv_core::ipc::JobSummary;
+use lazymkv_core::ipc::{DriveSummary, JobSummary};
 use lazymkv_core::job::State;
 use lazymkv_core::review::ReviewReason;
 use lazymkv_platform::TaskState;
@@ -66,11 +66,16 @@ fn steps<'a>(view: &View<'a>, work: Work<'a>, others: &[Work<'a>]) -> Body {
         StepRow { label: step.label(show), state, right }
     };
     let also = |work: &Work<'a>| filled(words::ALSO_IN_WORK, &[("title", view.title_of_work(*work))]);
+    // Only a disc that is in its drive keeps the others waiting (SP-E75).
+    let behind = if matches!(work, Work::Copy(_)) { Vec::new() } else { view.picture.untold() };
+    let next = |drive: &DriveSummary| {
+        filled(words::NEXT_DISC, &[("title", view.label(&drive.drive).unwrap_or(words::YOUR_DISC))])
+    };
     let copies = |job: &&KnownJob| matches!(job.summary.state, State::Ripping | State::Copying);
     let stop = |job: &KnownJob| view.pending.button(words::BUTTON_STOP, Press::Stop(job.summary.id.clone()), false);
     Body::Steps {
         rows: Step::ALL.map(row),
-        also: others.iter().map(also).collect(),
+        also: others.iter().map(also).chain(behind.into_iter().map(next)).collect(),
         button: job.filter(copies).map(stop),
     }
 }

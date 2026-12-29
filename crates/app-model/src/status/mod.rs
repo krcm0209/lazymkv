@@ -167,7 +167,7 @@ pub enum Body {
     Steps {
         /// The steps in their order.
         rows: [StepRow; 4],
-        /// A line for each other disc in work.
+        /// A line for each other disc in work, then one for each disc that waits in another drive until that is done.
         also: Vec<String>,
         /// The button that stops the copy.
         button: Option<PageButton>,

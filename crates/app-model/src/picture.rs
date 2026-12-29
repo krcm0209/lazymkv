@@ -1,5 +1,5 @@
 //! What the engine told, kept for the page (design parts 7.3 and 8; Rulings SP-R12, SP-R13, SP-R15, SP-R29, SP-E2,
-//! SP-E3, SP-E13 to SP-E16, SP-E18, SP-E19, SP-E68). No clock: the caller gives the time.
+//! SP-E3, SP-E13 to SP-E16, SP-E18, SP-E19, SP-E68, SP-E75). No clock: the caller gives the time.
 //!
 //! The engine never says whose disc a drive holds, so the app has to tell it from what came last
 //! ([`Picture::disc_in`]). For that and the rest three things in the order of the engine's messages matter. The notice
@@ -26,11 +26,21 @@ pub struct Picture {
     early: BTreeMap<String, Progress>,
     /// Of an empty drive: when the app saw it become empty. Of one with a disc: when the app saw it begin to read that
     /// disc. Without the drives whose disc came or left before the app looked.
-    since: BTreeMap<String, u64>,
+    since: BTreeMap<String, Since>,
     /// Kept over a loss, since the engine tells of such a disc only once.
     aside: Vec<Aside>,
     was_copying: Option<String>,
     checks_ended: u64,
+}
+
+/// Since when a drive is empty, or has the disc that is in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Since {
+    /// In Unix seconds.
+    at: u64,
+    /// The engine has told of that disc. It stays so when what it told is taken back, as when its job is deleted
+    /// (SP-E75).
+    told: bool,
 }
 
 /// A job, and what the messages about it add up to.
@@ -159,7 +169,7 @@ impl Picture {
     pub fn disc_in(&self, job: &KnownJob) -> bool {
         let JobSummary { id, drive, state, .. } = &job.summary;
         let holds_a_disc = self.drive(drive).is_some_and(|drive| drive.state != DriveState::Empty);
-        let came_after_it = self.since.get(drive).is_some_and(|since| *since > job.last_word());
+        let came_after_it = self.since.get(drive).is_some_and(|since| since.at > job.last_word());
         // SP-E14: the work on a disc that came out goes on while its drive has the next one, so such a job claims none.
         let of_another_job = |other: &KnownJob| {
             other.summary.id != *id
@@ -182,14 +192,25 @@ impl Picture {
     /// before the app looked.
     pub fn drive_empty_since(&self, drive: &str) -> Option<u64> {
         self.drive(drive).filter(|drive| drive.state == DriveState::Empty)?;
-        self.since.get(drive).copied()
+        self.since.get(drive).map(|since| since.at)
     }
 
     /// When the app saw `drive` begin to read the disc that is in it, in Unix seconds, for as long as that disc is in
     /// (SP-E2, SP-E19). None for an empty drive, and when the disc was read before the app looked.
     pub fn drive_reading_since(&self, drive: &str) -> Option<u64> {
         self.drive(drive).filter(|drive| drive.state != DriveState::Empty)?;
-        self.since.get(drive).copied()
+        self.since.get(drive).map(|since| since.at)
+    }
+
+    /// The drives with a disc that is read and that the engine has not told of, the one that was read first at the
+    /// front (SP-E75). While another disc is in work the engine lets the next one wait without a word.
+    pub fn untold(&self) -> Vec<&DriveSummary> {
+        let drives = self.overview.iter().flat_map(|overview| &overview.drives);
+        let read = drives.filter(|drive| drive.state == DriveState::Disc);
+        let since = read.filter_map(|drive| Some((self.since.get(&drive.drive)?, drive)));
+        let mut untold: Vec<_> = since.filter(|(since, _)| !since.told).collect();
+        untold.sort_by_key(|(since, _)| since.at);
+        untold.into_iter().map(|(_, drive)| drive).collect()
     }
 
     /// The discs that no job's state tells of, at most one for each drive.
@@ -244,16 +265,17 @@ impl Picture {
         let mut since = BTreeMap::new();
         for DriveSummary { drive, state, .. } in &overview.drives {
             let known = self.since.get(drive).copied();
+            let begins = Some(Since { at: now_unix, told: false });
             let seen = match (self.drive(drive).map(|before| before.state), state) {
                 (Some(before), now) if before == *now => known,
                 // It is the same disc still.
                 (Some(DriveState::Reading), DriveState::Disc) => known,
                 // SP-E2: also of a drive that the app sees for the first time.
-                (_, DriveState::Reading) => Some(now_unix),
-                (Some(_), DriveState::Empty) => Some(now_unix),
+                (_, DriveState::Reading) => begins,
+                (Some(_), DriveState::Empty) => begins,
                 (None, DriveState::Empty) | (_, DriveState::Disc) => None,
             };
-            since.extend(seen.map(|at| (drive.clone(), at)));
+            since.extend(seen.map(|since| (drive.clone(), since)));
         }
         self.since = since;
         self.aside.retain(|aside| still_counts(aside, &overview));
@@ -348,8 +370,17 @@ impl Picture {
     }
 
     /// Notes of each job when its disc went (SP-E18), and whether its drive has read another one since (SP-E28,
-    /// SP-E33). After every message, since each kind of them can say so.
+    /// SP-E33); and of each drive whether anything has told of its disc (SP-E75). After every message, since each kind
+    /// of them can say so.
     fn note_discs(&mut self, now_unix: u64) {
+        let of_job = |drive: &str| self.jobs.iter().any(|job| job.summary.drive == drive && self.disc_in(job));
+        let of_no_job = |drive: &str| self.aside.iter().any(|aside| aside.drive == drive);
+        let waits = |drive: &str| self.overview.as_ref().is_some_and(|overview| waits_in(overview, drive));
+        let told = self.since.keys().map(|drive| of_job(drive) || of_no_job(drive) || waits(drive));
+        let told: Vec<bool> = told.collect();
+        for (since, told) in self.since.values_mut().zip(told) {
+            since.told |= told;
+        }
         let look = |job: &KnownJob| (self.disc_in(job), self.drive_reading_since(&job.summary.drive));
         let looks: Vec<_> = self.jobs.iter().map(look).collect();
         for (job, (in_now, reads_since)) in self.jobs.iter_mut().zip(looks) {
