@@ -178,8 +178,11 @@ zlib_header_version="$(sed -n 's/^#define ZLIB_VERSION "\(.*\)"$/\1/p' "$zlib_pr
 [ "$zlib_header_version" = "$zlib_version" ] \
   || fail "zlib.h says version '$zlib_header_version', not the pinned $zlib_version"
 
-# Design part 11.2's line, then only the two flags that point the build at this zlib (notes call 3). The commas are
-# FFmpeg's own list separators inside one argument, not array separators.
+# Design part 11.2's line with the setts filter and the pipe protocol added, then only the two flags that point the
+# build at this zlib (notes call 3). The commas are FFmpeg's own list separators inside one argument, not array
+# separators.
+# The setts bitstream filter is there because it keeps the times of reordered pictures when a rip is copied.
+# The pipe protocol is there because it lets the engine read the copy's progress from standard output.
 # shellcheck disable=SC2054
 configure_args=(
   --enable-cross-compile --target-os=mingw32 --arch=x86_64
@@ -194,8 +197,9 @@ configure_args=(
   --enable-parser=mlp,dca,ac3,aac,mpegaudio,flac
   --enable-encoder=flac,pcm_s16le
   --enable-muxer=matroska,null,streamhash
+  --enable-bsf=setts
   --enable-filter=pan,aresample,highpass,lowpass,asetnsamples,astats,ametadata,aformat,anull,asplit,volume
-  --enable-protocol=file
+  --enable-protocol=file,pipe
   --extra-cflags="-I$zlib_prefix/include"
   --extra-ldflags="-L$zlib_prefix/lib"
 )

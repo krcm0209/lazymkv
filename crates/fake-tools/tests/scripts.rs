@@ -11,7 +11,7 @@
 //! the runtime file's text it writes, `packaging/release/fixtures/runtime.json`, is read on every system. On Windows,
 //! `engine-task.ps1`'s list of a tree's files is held against its list.
 //! `packaging/release/assemble.ps1`, `packaging/release/smoke.ps1` and `.github/workflows/release.yml` are read as
-//! text on every system.
+//! text on every system, and so is `packaging/ffmpeg/build.sh`'s configure line.
 
 use std::fs;
 #[cfg(windows)]
@@ -1746,5 +1746,28 @@ fn the_smoke_run_reads_what_the_menu_rows_found() {
         r#"format!("{MODE_OFF}{}", row.detail)"#,
     ] {
         assert!(source.contains(part), "selftest_menu.rs lacks {part}");
+    }
+}
+
+/// `lazymkv`'s own FFmpeg has the parts its copy of a rip needs: the `setts` bitstream filter and the `pipe` protocol,
+/// beside the muxers and the demuxer it had. Textual, on every system: the lines of `build.sh`'s configure block.
+///
+/// Def: FM-1. Use: FM-1.
+#[test]
+fn the_ffmpeg_build_has_the_parts_the_copy_needs() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("packaging");
+    let path = path.join("ffmpeg").join("build.sh");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let code = code_lines(&text);
+    let start = code.iter().position(|line| *line == "configure_args=(").expect("build.sh has no configure_args=(");
+    let length = code[start..].iter().position(|line| *line == ")").expect("configure_args has no end");
+    let block = &code[start + 1..start + length];
+    for line in [
+        "--enable-bsf=setts",
+        "--enable-protocol=file,pipe",
+        "--enable-muxer=matroska,null,streamhash",
+        "--enable-demuxer=matroska",
+    ] {
+        assert!(block.contains(&line), "build.sh's configure block lacks the line {line}");
     }
 }
