@@ -368,6 +368,35 @@ fn a_volume_that_never_appears_fails_after_drive_ready_timeout_s() {
     assert!(h.ejector().calls().is_empty());
 }
 
+/// KP3-R15: a job whose own settings.json is gone or does not read has the installation's answers; one that reads has
+/// its own, by the rules from before the choices when it holds none.
+#[test]
+fn job_settings_follow_the_installation_when_a_job_s_own_do_not_read() {
+    use lazymkv_core::keep::{todays_answers, Answers, Keep, KeepOrLeave};
+    use lazymkv_core::testsupport::Scratch;
+    let s = Scratch::new("job-settings");
+    let store = Store::new(s.0.clone(), Arc::new(|| 7), None);
+    let job = s.0.join("jobs").join("a-1");
+    fs::create_dir_all(&job).unwrap();
+    let answered = Keep { commentaries: Some(KeepOrLeave::Keep), ..todays_answers() };
+    let open = Keep { cuts: None, ..todays_answers() };
+    let sentence = "not every question on what to keep is answered: cuts. Answer them with lazymkvctl keep ask";
+    for (keep, answers) in [(answered.clone(), Ok(answered.answers().unwrap())), (open, Err(sentence.to_string()))] {
+        store.write_settings(&Settings { keep: Some(keep), ..Settings::default() }).unwrap();
+        for own in [None, Some("{")] {
+            let _ = fs::remove_file(job.join("settings.json"));
+            if let Some(text) = own {
+                fs::write(job.join("settings.json"), text).unwrap();
+            }
+            assert_eq!(job_settings(&store, &job).answers(), answers, "{own:?}");
+        }
+        fs::write(job.join("settings.json"), r#"{"prefer_most_channels": false}"#).unwrap();
+        let own = Settings { prefer_most_channels: Some(false), ..Settings::default() };
+        assert_eq!(job_settings(&store, &job), own);
+        assert_eq!(own.answers(), Ok(Answers::before_choices(&own)));
+    }
+}
+
 #[test]
 fn no_job_starts_while_settings_have_a_problem_or_staging_root_is_unset() {
     let h = Harness::new_scripted(vec![], json!({"staging_root": null}));
@@ -478,7 +507,7 @@ fn restart_keeps_the_data_folder_and_the_drive_script() {
 #[test]
 fn the_engine_logs_its_start_and_stop() {
     let h = Harness::new_scripted(vec![], json!({}));
-    let started = format!("engine started (lazymkv {})", env!("CARGO_PKG_VERSION"));
+    let started = format!("engine started (lazymkv {})", lazymkv_core::VERSION);
     h.wait("started", |h| h.engine_log().contains(&started));
     h.restart();
     h.wait("started again", |h| h.engine_log().matches(&started).count() == 2);
@@ -618,7 +647,7 @@ fn fire_timers_waits_for_a_timer_that_starts_after_it_is_called() {
 #[should_panic(expected = "fire_timers: no timer became pending within")]
 fn fire_timers_panics_when_no_timer_becomes_pending() {
     let h = Harness::new_scripted(Vec::new(), json!({}));
-    h.fire_timers();
+    h.fire_timers_within(Duration::from_millis(200));
 }
 
 /// Review round 1 (V11, RR1-12): a CheckSpace that panics in Planned, whose state takes no failure row, still feeds
@@ -703,42 +732,87 @@ fn a_restart_makes_a_waiting_jobs_moved_disc_drive_its_records_drive() {
     assert_eq!(h.record(&a).drive, "tok1");
 }
 
-/// Sends one request over a new IPC connection and returns its reply, skipping the snapshot and pushes before it. The
-/// lines are read on a helper thread and each is waited for 20 s, times `ci_factor` (R29.c2, R29.c5; the final review
-/// of review round 1, C4), so an engine that never answers fails the test instead of hanging the binary.
-fn request(h: &Harness, kind: &str, payload: serde_json::Value) -> serde_json::Value {
-    use lazymkv_platform::IpcConnector;
-    use std::io::{BufRead, Write};
-    use std::sync::mpsc::{channel, RecvTimeoutError};
-    let stream = h.client().connect().unwrap_or_else(|_| panic!("the engine accepts the client"));
-    let (mut reader, mut writer) = (stream.reader, stream.writer);
-    let (send, lines) = channel();
-    std::thread::spawn(move || loop {
-        let mut line = String::new();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {
-                if send.send(line).is_err() {
-                    break;
+/// One IPC connection: its lines, read on a helper thread so that no test waits for ever, and its writer, which holds
+/// the connection open.
+struct Peer {
+    lines: Receiver<String>,
+    writer: Box<dyn std::io::Write + Send>,
+}
+
+impl Peer {
+    fn open(h: &Harness) -> Peer {
+        use lazymkv_platform::IpcConnector;
+        use std::io::BufRead;
+        let stream = h.client().connect().unwrap_or_else(|_| panic!("the engine accepts the client"));
+        let mut reader = stream.reader;
+        let (send, lines) = channel();
+        std::thread::spawn(move || loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if send.send(line).is_err() {
+                        break;
+                    }
                 }
             }
-        }
-    });
-    let line = json!({"v": 1, "type": kind, "id": 1, "payload": payload});
-    writer.write_all(format!("{line}\n").as_bytes()).unwrap();
-    writer.flush().unwrap();
-    let wait = std::time::Duration::from_secs(20) * crate::testkit::ci_factor();
-    loop {
-        let line = match lines.recv_timeout(wait) {
-            Ok(line) => line,
-            Err(RecvTimeoutError::Disconnected) => panic!("the engine closed the connection"),
-            Err(RecvTimeoutError::Timeout) => panic!("no line from the engine within {wait:?}"),
-        };
-        let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
-        if reply["id"] == json!(1) {
-            return reply;
+        });
+        Peer { lines, writer: stream.writer }
+    }
+
+    /// The first line `wanted` takes, the ones before it skipped. They are waited for 20 s in all, times `ci_factor`
+    /// (R29.c2, R29.c5; the final review of review round 1, C4), so an engine that never answers fails the test instead
+    /// of hanging the binary.
+    fn until(&mut self, wanted: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+        let wait = Duration::from_secs(20) * crate::testkit::ci_factor();
+        let deadline = Instant::now() + wait;
+        loop {
+            let line = match self.lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(line) => line,
+                Err(RecvTimeoutError::Disconnected) => panic!("the engine closed the connection"),
+                Err(RecvTimeoutError::Timeout) => panic!("no such line from the engine within {wait:?}"),
+            };
+            let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if wanted(&value) {
+                return value;
+            }
         }
     }
+
+    /// The payload of the next snapshot or `overview` that is `done`.
+    fn overview(&mut self, done: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+        let shown = |line: &serde_json::Value| line["type"] == json!("snapshot") || line["type"] == json!("overview");
+        self.until(|line| shown(line) && done(&line["payload"]))["payload"].take()
+    }
+
+    /// Waits until the engine shows the drives as `expected` (`drives_in`).
+    fn until_drives(&mut self, expected: &[&str]) {
+        self.overview(|overview| drives_in(overview) == expected);
+    }
+}
+
+/// Each drive of an overview or a snapshot as "<drive> <state>[ <label>]", in its order.
+fn drives_in(overview: &serde_json::Value) -> Vec<String> {
+    let words = |drive: &serde_json::Value| {
+        let words = ["drive", "state", "label"].map(|key| drive[key].as_str().map(str::to_string));
+        words.into_iter().flatten().collect::<Vec<_>>().join(" ")
+    };
+    overview["drives"].as_array().expect("the overview has drives").iter().map(words).collect()
+}
+
+/// The drives as a client that connects now is shown them.
+fn drives_now(h: &Harness) -> Vec<String> {
+    drives_in(&Peer::open(h).overview(|_| true))
+}
+
+/// Sends one request over a new IPC connection and returns its reply, skipping the snapshot and pushes before it
+/// (`Peer::until`).
+fn request(h: &Harness, kind: &str, payload: serde_json::Value) -> serde_json::Value {
+    let mut peer = Peer::open(h);
+    let line = json!({"v": 1, "type": kind, "id": 1, "payload": payload});
+    peer.writer.write_all(format!("{line}\n").as_bytes()).unwrap();
+    peer.writer.flush().unwrap();
+    peer.until(|reply| reply["id"] == json!(1))
 }
 
 /// Review round 1 (V1): a rip result whose transition cannot be persisted feeds the state's failure row, persisted as
@@ -841,6 +915,281 @@ fn a_request_whose_document_cannot_be_built_is_taken_and_engine_log_says_why() {
     );
     let log = fs::read_to_string(data.0.join("engine.log")).unwrap();
     assert_eq!(log.lines().filter(|logged| logged.ends_with(&line)).count(), 1, "{log}");
+}
+
+/// A film of one title with two English sound tracks, held at the disposition gate because the content rule takes the
+/// second one for a commentary, and its scan: as the rules decide it for a job with `settings`.
+fn held_for_a_commentary(id: &str, settings: &Settings) -> (lazymkv_core::record::JobRecord, String) {
+    use lazymkv_core::audio::rule::Verdict;
+    use lazymkv_core::decision::{decide, DecisionInputs};
+    use lazymkv_core::lookup::LookupInputs;
+    use lazymkv_core::plan::{plan, PlanInputs};
+    use lazymkv_core::testsupport::scan_text;
+    use lazymkv_core::tracks::audio::AudioFacts;
+    use lazymkv_core::tracks::subtitle::SubtitleFacts;
+    let video: &[(u32, &str)] = &[(1, "Video"), (5, "V_MPEG4/ISO/AVC"), (6, "Mpeg4"), (19, "1920x1080")];
+    let surround: &[(u32, &str)] =
+        &[(1, "Audio"), (3, "eng"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "640 Kb/s"), (14, "6")];
+    let stereo: &[(u32, &str)] =
+        &[(1, "Audio"), (3, "eng"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "192 Kb/s"), (14, "2")];
+    let attrs: &[(u32, &str)] = &[(8, "24"), (9, "1:58:42"), (11, "40000000000"), (16, "00801.mpls"), (26, "1")];
+    let scan = scan_text(&[(1, "Blu-ray disc")], &[(0, attrs, &[(0, video), (1, surround), (2, stereo)])]);
+    let typed = disc(&parse(&scan)).unwrap();
+    let library = Default::default();
+    let planned = plan(&PlanInputs {
+        disc: &typed,
+        fingerprint: None,
+        disc_id: None,
+        lookups: LookupInputs::default(),
+        remembered: None,
+        overrides: None,
+        earlier: None,
+        sessions: &[],
+        library: &library,
+        settings,
+    });
+    let planned = planned.unwrap();
+    let decision = decide(&DecisionInputs {
+        plan: &planned,
+        disc: &typed,
+        planned: &planned.titles[0],
+        title: typed.title(0).unwrap(),
+        audio: AudioFacts {
+            verdicts: BTreeMap::from([(2, Verdict::Commentary)]),
+            verdict_reference: Some(1),
+            ..AudioFacts::default()
+        },
+        subtitles: SubtitleFacts::default(),
+        record: None,
+        library: &library,
+        rip_reviews: vec![],
+        read_errors: vec![],
+        overrides: None,
+        remembered_differs: false,
+        settings,
+    });
+    let decision = decision.unwrap();
+    assert!(decision.reviews.contains(&ReviewReason::CommentaryDetected), "{:?}", decision.reviews);
+    let mut record = held_job(id, State::NeedsReview { held: Held::DispositionGate }, None).record;
+    record.filed_unix = None;
+    record.titles = vec![lazymkv_core::record::TitleRecord {
+        key: planned.titles[0].key.clone(),
+        scan_title: 0,
+        rip_index: Some(0),
+        attempts: 1,
+        verified: true,
+        verify_failures: 0,
+        read_errors: vec![],
+        rip_reviews: vec![],
+        decision: Some(decision),
+        filed: None,
+        in_library: None,
+        rip_started_ms: None,
+        copy_index: None,
+    }];
+    record.plan = Some(planned);
+    (record, scan)
+}
+
+/// Writes the folder of `held_for_a_commentary`'s job, whose own settings.json is `own`: a job of the next restart.
+fn write_held_for_a_commentary(h: &Harness, id: &str, own: &serde_json::Value) {
+    let (settings, _) = Settings::from_json(&own.to_string()).unwrap();
+    let (record, scan) = held_for_a_commentary(id, &settings);
+    fs::create_dir_all(h.job_dir(id)).unwrap();
+    for (name, text) in [
+        ("settings.json", own.to_string()),
+        ("scan.txt", scan),
+        ("state.json", serde_json::to_string(&record).unwrap()),
+    ] {
+        fs::write(h.job_dir(id).join(name), text).unwrap();
+    }
+}
+
+/// KP3-E24: the user calls the one listed sound track a commentary, and the title has another one in a language not
+/// chosen. The approval is refused, and says how to see that track; the sheet of all items lists it, and with "keep" on
+/// it the approval is taken and recorded, and the decision is made again. No sound is in the movie's own language then,
+/// so the job is held again.
+#[test]
+fn sound_kept_in_another_language_is_decided_again_and_the_job_is_held_again() {
+    use lazymkv_core::remembered::{AudioOverride, AudioTrackOverride};
+    use lazymkv_core::tracks::audio::AudioDrop;
+    let again = Event::DecisionDone {
+        disposition: lazymkv_core::decision::Disposition::NeedsReview,
+        reasons: vec![ReviewReason::OriginalLanguageMissing],
+        has_path: true,
+    };
+    let h = Harness::new_scripted(vec![("Decide", ok(again))], json!({}));
+    let own: serde_json::Value =
+        serde_json::from_slice(&fs::read(h.data().join("settings.json")).unwrap()).unwrap();
+    write_held_for_a_commentary(&h, "a-1", &own);
+    let mut record = h.record("a-1");
+    let audio = &mut record.titles[0].decision.as_mut().unwrap().audio;
+    audio.kept.retain(|track| track.stream == 1);
+    (audio.dropped, audio.in_doubt) = (vec![(2, AudioDrop::UnwantedLanguage)], vec![1]);
+    fs::write(h.job_dir("a-1").join("state.json"), serde_json::to_string(&record).unwrap()).unwrap();
+    h.restart();
+    let approve = |answers: &[(u32, AudioOverride)], named: serde_json::Value| {
+        let audio = answers.iter().map(|(stream, action)| AudioTrackOverride {
+            title: 0,
+            stream: *stream,
+            action: action.clone(),
+        });
+        let overrides = Overrides { audio: audio.collect(), ..Overrides::default() };
+        let payload = json!({"job": "a-1", "action": "approve", "overrides": overrides, "named": named});
+        request(&h, "review_action", payload)
+    };
+    let refused = approve(&[(1, AudioOverride::Commentary)], json!({"t00-00801 audio 1": "commentary"}));
+    let said = "title t00-00801 would have no sound. Keep at least one of its sound tracks. To see its sound tracks in \
+                other languages too: lazymkvctl review a-1 --all";
+    assert_eq!((&refused["type"], &refused["payload"]["message"]), (&json!("error"), &json!(said)), "{refused}");
+    assert!(!h.job_dir("a-1").join("review.json").exists());
+
+    let listed = |all: bool| {
+        let sheet = request(&h, "review", json!({"job": "a-1", "all": all}));
+        let items = &sheet["payload"]["result"]["titles"][0]["items"];
+        let items = items.as_array().unwrap_or_else(|| panic!("{sheet}"));
+        items.iter().any(|item| item["id"] == json!("t00-00801 audio 2"))
+    };
+    assert_eq!([false, true].map(listed), [false, true]);
+    let keep = AudioOverride::Keep { order: Some(1), default: false };
+    let named = json!({"t00-00801 audio 1": "commentary", "t00-00801 audio 2": "keep"});
+    let taken = approve(&[(1, AudioOverride::Commentary), (2, keep)], named.clone());
+    assert_eq!(taken["type"], json!("ok"), "{taken}");
+    let written = fs::read(h.job_dir("a-1").join("review.json")).unwrap();
+    let written: serde_json::Value = serde_json::from_slice(&written).unwrap();
+    assert_eq!(written["reviews"][0]["named"], named, "{written}");
+    assert_eq!(written["reviews"][0]["asked"], json!(["t00-00801 audio 1"]), "{written}");
+    let decided_again = |h: &Harness| {
+        let lines = h.transitions("a-1").into_iter();
+        lines.filter(|line| matches!(line.event, Some(Event::DecisionDone { .. }))).map(|line| line.new).next()
+    };
+    h.wait("the decision made again", |h| decided_again(h).is_some());
+    assert_eq!(decided_again(&h), Some(State::NeedsReview { held: Held::DispositionGate }));
+    assert_eq!(h.steps().calls(), ["Decide"]);
+}
+
+/// KP3-R9 and KP3-R13: an approval without an answer of a job that a question holds is recorded, with the track that
+/// was asked about, before the job goes on. A job from before the questions on what to keep, whose own settings.json
+/// has no answers to them, records nothing.
+#[test]
+fn a_question_approved_as_it_stands_is_recorded() {
+    let h = Harness::new_scripted(vec![("Decide", StepScript::Hang), ("Decide", StepScript::Hang)], json!({}));
+    let of_the_group: serde_json::Value =
+        serde_json::from_slice(&fs::read(h.data().join("settings.json")).unwrap()).unwrap();
+    assert!(of_the_group["keep"].is_object(), "{of_the_group}");
+    let mut before = of_the_group.clone();
+    before.as_object_mut().unwrap().remove("keep");
+    let jobs = [("a-1", &of_the_group), ("b-1", &before)];
+    for (id, own) in jobs {
+        write_held_for_a_commentary(&h, id, own);
+    }
+    h.restart();
+    for (id, _) in jobs {
+        let answer = request(&h, "review_action", json!({"job": id, "action": "approve"}));
+        assert_eq!(answer["type"], json!("ok"), "{answer}");
+    }
+    let approved = |id: &str| {
+        h.transitions(id).into_iter().find_map(|line| match line.event {
+            Some(Event::ReviewApproved { overrides, .. }) => Some(overrides),
+            _ => None,
+        })
+    };
+    h.wait("the first job approved", |_| approved("a-1").is_some());
+    assert_eq!(approved("a-1"), Some(Overrides::default()));
+    let written = fs::read(h.job_dir("a-1").join("review.json")).unwrap();
+    let written: serde_json::Value = serde_json::from_slice(&written).unwrap();
+    let reviews = written["reviews"].as_array().unwrap();
+    assert_eq!(reviews.len(), 1, "{written}");
+    assert_eq!(reviews[0]["asked"], json!(["t00-00801 audio 2"]), "{written}");
+    assert_eq!(reviews[0].get("named"), None, "{written}");
+    assert!(!h.job_dir("b-1").join("review.json").exists());
+}
+
+/// KC-9 and KP3-R10: whichever way it is approved, a title that would have no sound is refused, nothing is written and
+/// the job stays held. A job from before the questions on what to keep is approved as it was.
+#[test]
+fn a_title_is_not_approved_without_sound() {
+    use lazymkv_core::remembered::{AudioOverride, AudioTrackOverride};
+    use lazymkv_core::tracks::audio::AudioDrop;
+    let h = Harness::new_scripted((0..4).map(|_| ("Decide", StepScript::Hang)).collect(), json!({}));
+    let of_the_group: serde_json::Value =
+        serde_json::from_slice(&fs::read(h.data().join("settings.json")).unwrap()).unwrap();
+    let mut before = of_the_group.clone();
+    before.as_object_mut().unwrap().remove("keep");
+    // Of each kind one job as the rules decide it, and one whose two sound tracks are both left out.
+    for (id, own, silent) in
+        [("a-1", &of_the_group, false), ("a-2", &of_the_group, true), ("b-1", &before, false), ("b-2", &before, true)]
+    {
+        write_held_for_a_commentary(&h, id, own);
+        if silent {
+            let mut record = h.record(id);
+            let decision = record.titles[0].decision.as_mut().unwrap();
+            decision.audio.kept.clear();
+            decision.audio.dropped = vec![(1, AudioDrop::UnwantedLanguage), (2, AudioDrop::UnwantedLanguage)];
+            decision.reviews = vec![ReviewReason::NoWantedAudio];
+            fs::write(h.job_dir(id).join("state.json"), serde_json::to_string(&record).unwrap()).unwrap();
+        }
+    }
+    h.restart();
+    let answers = |words: &[(u32, AudioOverride)]| {
+        let audio = words.iter().map(|(stream, action)| AudioTrackOverride {
+            title: 0,
+            stream: *stream,
+            action: action.clone(),
+        });
+        serde_json::to_value(Overrides { audio: audio.collect(), ..Overrides::default() }).unwrap()
+    };
+    let approve = |id: &str, more: serde_json::Value| {
+        let mut payload = json!({"job": id, "action": "approve"});
+        payload.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        request(&h, "review_action", payload)
+    };
+    let keep = || AudioOverride::Keep { order: Some(0), default: true };
+    let both = answers(&[(1, AudioOverride::Drop), (2, AudioOverride::Drop)]);
+    // The movie has one title, so to call it not wanted is no way out (KP3-E19).
+    let refused = "title t00-00801 would have no sound. Keep at least one of its sound tracks.";
+    for (id, more) in [
+        ("a-1", json!({"overrides": both})),
+        ("a-1", json!({"overrides": answers(&[(1, AudioOverride::Drop), (2, AudioOverride::Commentary)])})),
+        ("a-2", json!({})),
+        ("a-2", json!({"named": {"t00-00801 audio 1": "drop"}})),
+        ("a-2", json!({"overrides": answers(&[(2, AudioOverride::Commentary)])})),
+    ] {
+        let lines = h.transitions(id).len();
+        let answer = approve(id, more.clone());
+        assert_eq!(answer["payload"]["message"], json!(refused), "{id} {more}: {answer}");
+        assert_eq!(h.transitions(id).len(), lines, "{id} {more}");
+        assert!(!h.job_dir(id).join("review.json").exists(), "{id} {more}");
+    }
+    for (id, more) in [
+        ("a-1", json!({"overrides": answers(&[(2, AudioOverride::Drop)])})),
+        ("a-2", json!({"overrides": answers(&[(1, keep())])})),
+        ("b-1", json!({"overrides": both})),
+        ("b-2", json!({})),
+    ] {
+        let answer = approve(id, more);
+        assert_eq!(answer["type"], json!("ok"), "{id} {answer}");
+    }
+}
+
+/// An approval without an answer that is to be recorded is refused, as one with an answer is, while the job's
+/// review-labels.json does not read: nothing is written and the job stays held.
+#[test]
+fn a_question_is_not_approved_as_it_stands_beside_a_labels_file_that_does_not_read() {
+    let h = Harness::new_scripted(vec![], json!({}));
+    let own: serde_json::Value = serde_json::from_slice(&fs::read(h.data().join("settings.json")).unwrap()).unwrap();
+    write_held_for_a_commentary(&h, "a-1", &own);
+    h.restart();
+    let labels = h.job_dir("a-1").join("review-labels.json");
+    fs::write(&labels, b"{").unwrap();
+    let before = h.transitions("a-1").len();
+    let answer = request(&h, "review_action", json!({"job": "a-1", "action": "approve"}));
+    let refused = format!("{}: EOF while parsing an object at line 1 column 1", labels.display());
+    assert_eq!((&answer["type"], &answer["payload"]["message"]), (&json!("error"), &json!(refused)), "{answer}");
+    assert_eq!(h.record("a-1").state, State::NeedsReview { held: Held::DispositionGate });
+    assert_eq!(h.transitions("a-1").len(), before);
+    assert!(!h.job_dir("a-1").join("review.json").exists());
+    assert_eq!(fs::read(&labels).unwrap(), b"{", "the file is left as it was");
 }
 
 /// T35-E9: a mark is taken only from the job's running step; a late mark of an ended or cancelled step, whose
@@ -1123,4 +1472,114 @@ fn a_discs_episode_numbers_read_as_the_summary_reads_them() {
     assert_eq!(episode_numbers_text(&[5, 1, 2, 3, 3]), "episodes 1 to 3 and 5");
     assert_eq!(episode_numbers_text(&[1, 3, 5, 6]), "episodes 1, 3 and 5 to 6");
     assert_eq!(episode_numbers_text(&[2, 7]), "episodes 2 and 7");
+}
+
+// ---- What a drive holds (the desktop app's engine part, task 2) ----
+
+/// Settings under which a walk waits for its volume as long as a test needs.
+fn patient() -> serde_json::Value {
+    json!({"drive_ready_timeout_s": 600})
+}
+
+/// Moves the volume `root` away, so a walk of it waits, and gives where it is now.
+fn put_away(root: &Path) -> PathBuf {
+    let away = root.with_extension("away");
+    std::fs::rename(root, &away).unwrap();
+    away
+}
+
+#[test]
+fn a_disc_being_walked_is_reading() {
+    let h = Harness::new_scripted(vec![], patient());
+    let mut peer = Peer::open(&h);
+    let root = h.volume_root("disc-a");
+    let away = put_away(&root);
+    h.insert_root("tok0", &root);
+    h.deliver();
+    peer.until_drives(&["tok0 reading"]);
+    std::fs::rename(&away, &root).unwrap();
+    peer.until_drives(&["tok0 disc DISC-A"]);
+}
+
+/// The walk after a `settings_set` is the engine's own business: the disc in the drive is known already.
+#[test]
+fn the_walk_that_settings_set_starts_leaves_the_drive_at_disc() {
+    let h = Harness::new_scripted(vec![], json!({"staging_root": null}));
+    let mut peer = Peer::open(&h);
+    let root = h.volume_root("disc-a");
+    h.insert("tok0", "disc-a");
+    h.deliver();
+    peer.until_drives(&["tok0 disc DISC-A"]);
+    let away = put_away(&root);
+    assert_eq!(request(&h, "settings_set", patient())["type"], json!("ok"));
+    let during = peer.overview(|overview| overview["settings"]["drive_ready_timeout_s"] == json!(600));
+    assert_eq!(drives_in(&during), ["tok0 disc DISC-A"]);
+    std::fs::rename(&away, &root).unwrap();
+    let refused = "tok0: no job starts: staging_root is unset";
+    h.wait("the second walk", |h| h.engine_log().matches(refused).count() == 2);
+    assert_eq!(drives_now(&h), ["tok0 disc DISC-A"]);
+}
+
+/// The failure is reported as every failed walk is, but the drive shows what is in it now.
+#[test]
+fn a_late_failure_of_a_disc_that_is_gone_changes_nothing() {
+    let failed_once = |h: &Harness| {
+        h.wait("the failure", |h| !h.notifications().is_empty());
+        let sent = h.notifications();
+        assert_eq!(sent.len(), 1);
+        assert_eq!((sent[0].drive.as_deref(), sent[0].job_id.clone()), (Some("tok0"), None));
+        let sentence = "tok0: the volume did not appear within drive_ready_timeout_s (1 s)";
+        assert_eq!(h.engine_log().matches(sentence).count(), 1);
+    };
+    let missing = |h: &Harness, name: &str| h.data().parent().unwrap().join("volumes").join(name);
+
+    // Pulled out during the walk.
+    let h = Harness::new_scripted(vec![], json!({}));
+    h.host().set_optical_drives(&["tok0"]);
+    Peer::open(&h).until_drives(&["tok0 empty"]);
+    h.insert_root("tok0", &missing(&h, "first"));
+    h.remove("tok0");
+    failed_once(&h);
+    Peer::open(&h).until_drives(&["tok0 empty"]);
+
+    // Another disc in its place. The engine reads the settings at each arrival, so only the second walk is patient.
+    let h = Harness::new_scripted(vec![], json!({}));
+    let mut peer = Peer::open(&h);
+    h.insert_root("tok0", &missing(&h, "first"));
+    h.deliver();
+    peer.until_drives(&["tok0 reading"]);
+    let file = h.data().join("settings.json");
+    let mut settings: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    settings["drive_ready_timeout_s"] = json!(600);
+    lazymkv_platform::write_atomic(&file, settings.to_string().as_bytes()).unwrap();
+    h.remove("tok0");
+    h.insert_root("tok0", &missing(&h, "second"));
+    failed_once(&h);
+    Peer::open(&h).until_drives(&["tok0 reading"]);
+}
+
+#[test]
+fn a_late_success_of_a_disc_that_is_gone_changes_nothing() {
+    let h = Harness::new_scripted(vec![], patient());
+    let root = h.volume_root("disc-a");
+    let away = put_away(&root);
+    h.insert_root("tok0", &root);
+    h.remove("tok0");
+    h.insert_root("tok0", &root.with_file_name("second"));
+    h.wait("the removal", |h| h.drives_json()["drives"]["tok0"] == json!({"fingerprint": null, "handled": false}));
+    std::fs::rename(&away, &root).unwrap();
+    let dropped = "tok0: the disc was removed before its arrival was handled";
+    h.wait("the late walk's end", |h| h.engine_log().contains(dropped));
+    Peer::open(&h).until_drives(&["tok0 reading"]);
+}
+
+/// The start walks each disc before a client can connect, also one whose job goes on and that is no arrival.
+#[test]
+fn a_disc_that_is_in_at_the_start_is_a_disc() {
+    let script = vec![("RunScan", StepScript::Hang), ("RunScan", StepScript::Hang)];
+    let h = Harness::new_scripted(script, json!({}));
+    h.insert("tok0", "disc-a");
+    h.wait("the scan", |h| h.steps().calls() == ["RunScan"]);
+    h.restart();
+    assert_eq!(drives_now(&h), ["tok0 disc DISC-A"]);
 }

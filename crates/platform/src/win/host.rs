@@ -32,6 +32,7 @@ use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime};
 
+use super::drives::optical_drives;
 use super::{
     elevation_type, linked_token, own_token, profile_folder, registry_text, until_nul, wide, LocalMemory,
     MAXIMUM_ALLOWED, SE_GROUP_INTEGRITY,
@@ -146,6 +147,11 @@ impl Host for WinHost {
     /// Ruling W17: true at the first call that fails, so a lookup never trusts what it could not judge.
     fn user_writable(&self, path: &Path) -> bool {
         writable(path).unwrap_or(true)
+    }
+
+    /// The drive watcher's list without its question whether a volume answers.
+    fn optical_drives(&self) -> Vec<String> {
+        optical_drives(|_| true).into_keys().collect()
     }
 }
 
@@ -429,6 +435,16 @@ mod tests {
     const PROFILE_LIST: &str = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
     /// The LAZYMKV_TEST_HELPER value that makes `install_paths_child` write its install paths and its debug log.
     const INSTALL_PATHS_CHILD: &str = "print-install-paths";
+
+    /// The machine may have no optical drive, so only the call and the form of its answer are tested.
+    #[test]
+    fn the_optical_drives_are_a_list_without_a_disc_too() {
+        let drives = WinHost::new().optical_drives();
+        assert!(drives.is_sorted(), "{drives:?}");
+        for drive in &drives {
+            assert!(matches!(drive.as_bytes(), [b'A'..=b'Z', b':']), "{drives:?}");
+        }
+    }
 
     /// `local_time`'s text back into its fields.
     fn fields(text: &str) -> SYSTEMTIME {

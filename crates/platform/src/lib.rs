@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use lazymkv_core::ipc::{StartRefused, START_REFUSED_FILE};
 use lazymkv_core::job::Tool;
 
 /// The in-memory fakes of every platform trait, for the tests of the crates above this one and for this crate's own
@@ -38,6 +39,34 @@ pub mod eject;
 /// the scan's filter, whether a volume answers, and the queue of arrivals and removals. `win::drives` makes the
 /// Windows calls. Def: T3-16. Use: T3-16.
 pub mod drives;
+
+/// The icon beside the clock (the desktop app's design, parts 4, 6 and 10): what it shows, what comes back from it, and
+/// the parts that need no Windows call, compiled and tested on every system. `win::WinTray` makes the Windows calls.
+/// Def: the desktop app's shell, task 3. Use: the same, task 9.
+pub mod tray;
+pub use tray::{Tray, TrayEvent, TrayIcon, TrayIcons, TrayMessage, TrayView, TrayWords};
+
+/// The look of Windows that the desktop app follows (its design, part 5.2): the colors of a contrast theme and the size
+/// of text. `win::system_look` and `win::TextSizeWatch` read them. Def: the desktop app's shell, task 4. Use: the
+/// app's model, and the same, task 9.
+pub mod look;
+
+/// What the desktop app's window needs beside GPUI, since the app draws its top bar itself (its design, part 5.2): the
+/// parts that need no Windows call, compiled and tested on every system. `win::top_bar` makes the Windows calls.
+/// Def: the desktop app's shell, task 10b. Use: the same.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod top_bar;
+
+/// Which web addresses the desktop app opens. `win::open_link` opens them. Def: the desktop app's shell, task 4. Use:
+/// the same, task 9.
+pub mod links;
+
+/// The app's two tasks in Task Scheduler (its design, part 7.1; Ruling SH-R13): what is written into them, the order of
+/// the steps that make, remove and start them, and the check of the programs they start, compiled and tested on every
+/// system. `win::SchTasks` does it with Task Scheduler's own interface and Windows' schtasks.exe. Def: the desktop
+/// app's shell, task 5. Use: the same, task 9.
+pub mod tasks;
+pub use tasks::{RunError, TaskKind, TaskSet, TaskSpec};
 
 /// The command line and the environment block of a Windows process start, compiled and tested on every system (SC-2).
 /// `win::user_start` passes them to `CreateProcessW`. Def: the engine step's task 3.
@@ -520,25 +549,71 @@ pub enum ConnectError {
     NoTransport,
 }
 
+/// The most of `START_REFUSED_FILE` that is read: far more than any refusal, which is one sentence.
+const START_REFUSED_MOST: u64 = 64 * 1024;
+
+/// Why the last start was refused, from `START_REFUSED_FILE` in the data folder `data`. None when there is no file,
+/// it cannot be read, it is larger than `START_REFUSED_MOST`, or `StartRefused::read` takes it for something else.
+/// Def: the desktop app's engine part, task 6. Use: the same, `win::PipeConnector`.
+pub fn read_start_refused(data: &Path) -> Option<StartRefused> {
+    let file = std::fs::File::open(data.join(START_REFUSED_FILE)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(START_REFUSED_MOST + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > START_REFUSED_MOST {
+        return None;
+    }
+    StartRefused::read(&bytes)
+}
+
 /// The client's end of the pipe (spec 4.3, design part 4.2). Def: T8. Use: T28.
 pub trait IpcConnector {
     /// Opens a connection to the engine.
     fn connect(&self) -> Result<IpcStream, ConnectError>;
+    /// Why the last start of the engine behind this pipe was refused, for a client that no engine answers; None when
+    /// none is known. Its texts hold no control character. Def: the desktop app's engine part, task 6. Use: the same.
+    fn last_refusal(&self) -> Option<StartRefused> {
+        None
+    }
 }
 
-/// Registers the engine to start at sign-in (spec 4.3, design part 4.2). Declared only in this pull request; the
-/// Windows implementation is phase 5's. Def: T8. Use: phase 5.
+/// The tasks that start the engine at sign-in and the desktop app with raised rights (spec 4.3, design part 4.2; the
+/// desktop app's design, part 7.1). `win::SchTasks` is the real one, `fakes::FakeAutostart` keeps what it was asked.
+/// The texts of its errors are technical details; the app puts its own sentence before them.
+/// Def: T8; the desktop app's shell, task 5. Use: the same, task 9.
 pub trait Autostart {
-    /// Registers the engine to start at sign-in.
+    /// Registers the tasks, in place of those that are there, which needs raised rights. Each one is removed first, so
+    /// after an error one may be missing until the next installation.
     fn install(&self) -> Result<(), String>;
-    /// Removes the registration.
+    /// Removes the tasks, which needs raised rights. Ok also when they are not there.
     fn remove(&self) -> Result<(), String>;
+    /// Starts the task `kind` now. The app's any program of the user may start; the engine's needs raised rights, and
+    /// `Failed` comes without them. Ok says that the start was accepted, not that the program runs.
+    fn run(&self, kind: TaskKind) -> Result<(), RunError>;
 }
+
+/// The desktop app as the engine sees it (its design, part 7.1). `win::DesktopApp` is the real one, `fakes::FakeApp` a
+/// test's. Def: the desktop app's engine part, task 4. Use: the same, task 5.
+pub trait AppProgram: Send + Sync {
+    /// Whether an app runs in this session.
+    fn runs(&self) -> bool;
+    /// Starts it with raised rights and only its icon. Ok says that it was started, not that it came up. The text of an
+    /// error is the bare reason, a technical detail for the log: the caller puts before it that the app was not
+    /// started.
+    fn start(&self) -> Result<(), String>;
+}
+
+/// The file name of the desktop app's program, which is beside the engine's.
+/// Def: the desktop app's engine part, task 4. Use: `TaskKind::App`; the same, task 5.
+pub const APP_PROGRAM: &str = "lazymkv.exe";
+/// The arguments with which the engine starts the app: it has raised rights already, and only its icon is wanted
+/// (Ruling SH-R3). Def: the desktop app's engine part, task 4. Use: the same, task 5.
+pub const QUIET_APP: [&str; 2] = ["--elevated", "--quiet"];
 
 /// What the engine asks of the machine it runs on (spec 4.3, design part 4.2): the clock, the calendar date and the
 /// local time, MakeMKV's registration key and debug log, the running programs, a disc's label, where each tool is
-/// installed by default, and whether a non-elevated process of the user could write a path.
-/// Def: T8; T3-7 adds now_ms, local_time and user_writable. Use: T11, T22, T3-8, T3-9, T3-22, T3-23.
+/// installed by default, whether a non-elevated process of the user could write a path, and the optical drives.
+/// Def: T8; T3-7 adds now_ms, local_time and user_writable; the desktop app's engine part, task 2, adds optical_drives.
+/// Use: T11, T22, T3-8, T3-9, T3-22, T3-23.
 pub trait Host: Send + Sync {
     /// The current time, in seconds since the Unix epoch.
     fn now_unix(&self) -> u64;
@@ -563,6 +638,12 @@ pub trait Host: Send + Sync {
     /// file or a folder, delete a child, delete it, or change its access list or owner; for a file, write, append,
     /// delete it, or change its access list or owner. True when it cannot be told.
     fn user_writable(&self, path: &Path) -> bool;
+    /// The IDs of the optical drives, with a disc or without (`drive_id`'s form), sorted. It asks no drive, so an empty
+    /// or a busy one answers at once. None here, for a host that does not know its drives.
+    /// Def: the desktop app's engine part, task 2. Use: the same, the engine's drive thread.
+    fn optical_drives(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Everything the engine takes from the operating system, in one bundle (spec 4.3, design part 4.2). On Windows
@@ -698,6 +779,25 @@ mod tests {
 
     use super::*;
     use lazymkv_core::testsupport::Scratch;
+
+    #[test]
+    fn a_refused_start_is_read_from_the_data_folder_and_anything_else_gives_none() {
+        let scratch = Scratch::new("refused-read");
+        let file = scratch.0.join("start-refused.json");
+        assert_eq!(read_start_refused(&scratch.0), None, "no file");
+        fs::write(&file, "half of a li").unwrap();
+        assert_eq!(read_start_refused(&scratch.0), None, "not JSON");
+        let text = r#"{"time":7,"version":"0.1.0","message":"no\nway"}"#;
+        fs::write(&file, text).unwrap();
+        let read = StartRefused { time: 7, version: "0.1.0".to_string(), message: "no way".to_string() };
+        assert_eq!(read_start_refused(&scratch.0), Some(read));
+        // Still JSON with the three keys, and far longer than any refusal.
+        fs::write(&file, format!("{text}{}", " ".repeat(100_000))).unwrap();
+        assert_eq!(read_start_refused(&scratch.0), None, "very large");
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert_eq!(read_start_refused(&scratch.0), None, "a folder");
+    }
 
     #[test]
     fn make_sparse_file_sets_the_length_and_refuses_an_existing_file() {

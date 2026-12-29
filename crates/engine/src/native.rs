@@ -12,28 +12,35 @@
 //! <pipe> (design part 3.3)`; any other start failure, `lazymkv-engine: the engine could not start: <error>`; a stop
 //! that failed, `lazymkv-engine: the engine did not stop cleanly: <error>`; and `STOPPED_STARTING` when the console
 //! stops a start.
+//!
+//! A start that fails once the data folder is known to be safe also leaves its text there, in `START_REFUSED_FILE`,
+//! since the console window of an engine in the background is hidden; the next start that succeeds removes the file.
 
 use std::ffi::OsString;
 use std::fmt::Display;
+use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use lazymkv_clients::{HttpTransport, UreqTransport};
-use lazymkv_platform::security::TokenFacts;
+use lazymkv_core::ipc::{StartRefused, START_REFUSED_FILE};
+use lazymkv_core::VERSION;
+use lazymkv_platform::security::{AppNames, TokenFacts};
 use lazymkv_platform::win::{
     fail_critical_errors, hide_console_window, on_console_stop, own_token, program_data, protect_data_folder,
-    set_windows_folder_variables, share_connector, CredentialStore, EngineMutex, MutexRefusal, PipeServer, WinDrives,
-    WinEjector, WinHost, WinKeepAwake,
+    set_windows_folder_variables, share_connector, CredentialStore, DesktopApp, EngineMutex, MutexRefusal, PipeServer,
+    WinDrives, WinEjector, WinHost, WinKeepAwake,
 };
 use lazymkv_platform::{
-    native_guard, Bounded, DriveWatcher, Ejector, Platform, ProcessGuard, SecretStore, MUTEX_NAME, PIPE_NAME,
-    SHARE_CALL_LIMIT,
+    native_guard, write_atomic, AppProgram, Bounded, DriveWatcher, Ejector, Host, Platform, ProcessGuard, SecretStore,
+    APP_PROGRAM, MUTEX_NAME, PIPE_NAME, QUIET_APP, SHARE_CALL_LIMIT,
 };
 
 use crate::{
-    start, start_args, EngineConfig, NotifySink, Services, ShutdownHandle, StdTimers, WebhookSink, CLEANUP_MINUTES,
-    LAUNCHER_NAME, USAGE,
+    start, start_args, AppTimes, EngineConfig, EngineHandle, NotifySink, Services, ShutdownHandle, StartArgs, StdTimers,
+    WebhookSink, CLEANUP_MINUTES, LAUNCHER_NAME, USAGE,
 };
 
 /// A start whose token is not elevated (design part 3.2; Ruling W3). Def: T3-23. Use: T3-23.
@@ -46,6 +53,9 @@ pub const STOPPED_STARTING: &str = "lazymkv-engine: stopped by the console while
 /// A start with no `--data` whose registry gives no ProgramData folder (design part 3.1; Ruling W1, amended after the
 /// whole-branch review (F2)).
 const NO_PROGRAM_DATA: &str = "lazymkv-engine: the registry's ProgramData could not be read; give --data DIR";
+/// The line of engine.log of an engine in the background that has no desktop app to start. Def: the desktop app's
+/// engine part, task 5.
+const NO_APP: &str = "the desktop app is not beside the engine";
 
 /// What `run_with` builds the engine from; each None takes the production part (Rulings W26, W27; design parts 8.1,
 /// 8.6). Def: T3-23; T4-17 adds notify and cleanup_minutes. Use: T3-23, T4-17.
@@ -82,6 +92,9 @@ pub struct NativeOptions {
     /// What `--no-window` calls first (OR-10). None: `win::hide_console_window`, its answer ignored (a process with no
     /// console window has nothing to hide).
     pub hide_window: Option<Box<dyn FnOnce() + Send>>,
+    /// The desktop app an engine with `--no-window` starts and keeps open. None: `win::DesktopApp` beside the engine.
+    /// Def: the desktop app's engine part, task 5.
+    pub app: Option<Arc<dyn AppProgram>>,
 }
 
 impl NativeOptions {
@@ -104,6 +117,7 @@ impl NativeOptions {
             program_data_var: None,
             cleanup_minutes: Some(CLEANUP_MINUTES),
             hide_window: None,
+            app: None,
         }
     }
 }
@@ -113,9 +127,9 @@ impl NativeOptions {
 /// (`set_windows_folder_variables`, design part 3.5), the arguments, with `--no-window` the console window hidden
 /// (`NativeOptions::hide_window`), the elevation check, the default data folder's place when no `--data` is given
 /// (whole-branch review F2), the mutex, the data folder, the first pipe instance, the console handler, the process's
-/// critical-error mode (`fail_critical_errors`, review round 1 of pull request 3, V6), then `start`. Returns 0 after a
-/// clean stop, 1 for a refusal or a failed start, and 2 for a usage error; every refusal's text goes to `err` (Step 3
-/// lists them). Def: T3-23; T4-17. Use: T3-23, T4-17.
+/// critical-error mode (`fail_critical_errors`, review round 1 of pull request 3, V6), then `start`, with `--no-window`
+/// also of the desktop app (`desktop_app`). Returns 0 after a clean stop, 1 for a refusal or a failed start, and 2 for
+/// a usage error; every refusal's text goes to `err` (Step 3 lists them). Def: T3-23; T4-17. Use: T3-23, T4-17.
 pub fn run_with(args: &[String], err: &mut dyn Write, mut options: NativeOptions) -> i32 {
     // Design part 3.5: first of all, while no other thread of the engine runs and no Windows call that would follow a
     // foreign folder was made. Every tool the engine starts inherits the two.
@@ -138,7 +152,7 @@ pub fn run_with(args: &[String], err: &mut dyn Write, mut options: NativeOptions
             }
         }
     }
-    match run(parsed.data, options) {
+    match run(parsed, options) {
         Ok(()) => 0,
         Err(text) => {
             let _ = writeln!(err, "{text}");
@@ -148,27 +162,14 @@ pub fn run_with(args: &[String], err: &mut dyn Write, mut options: NativeOptions
 }
 
 /// `run_with` after the arguments (Ruling W3's order): Err is the refusal's or the failure's start-up text. The mutex
-/// is held until this returns, on every path, so the engine releases it on exit (design part 3.8).
-fn run(data: Option<String>, options: NativeOptions) -> Result<(), String> {
-    let NativeOptions {
-        mutex,
-        pipe,
-        drives,
-        ejector,
-        processes,
-        secrets,
-        http,
-        notify,
-        console,
-        console_stop,
-        token,
-        program_data_var,
-        cleanup_minutes,
-        hide_window: _,
-    } = options;
+/// is held until this returns, on every path, so the engine releases it on exit (design part 3.8). Once the data folder
+/// is known to be safe, a start that fails leaves its text there (`leave_reason`) and a start that succeeds removes
+/// what an earlier one left. What goes wrong after `start` has returned leaves nothing.
+fn run(args: StartArgs, mut options: NativeOptions) -> Result<(), String> {
+    let StartArgs { data, no_window } = args;
     // Design part 3.2; Ruling W3: the check only reads the token, so it comes before the mutex, the first step with an
     // effect.
-    let token = match token {
+    let token = match options.token.take() {
         Some(token) => token,
         None => own_token().map_err(|error| could_not_start(&error))?,
     };
@@ -179,10 +180,38 @@ fn run(data: Option<String>, options: NativeOptions) -> Result<(), String> {
     // inputs, so it too comes before the mutex.
     let data = match data {
         Some(data) => PathBuf::from(data),
-        None => default_data(program_data_var.or_else(|| std::env::var_os("ProgramData")))?,
+        None => default_data(options.program_data_var.take().or_else(|| std::env::var_os("ProgramData")))?,
     };
-    let _mutex = EngineMutex::take(&mutex).map_err(|refusal| mutex_refusal_text(&mutex, &refusal))?;
+    let _mutex =
+        EngineMutex::take(&options.mutex).map_err(|refusal| mutex_refusal_text(&options.mutex, &refusal))?;
     protect_data_folder(&data, &token.user_sid).map_err(|text| format!("lazymkv-engine: {text}"))?;
+    let engine = start_engine(data.clone(), no_window, options).inspect_err(|text| leave_reason(&data, text))?;
+    // A file that cannot be removed stays: its time says which start it speaks of.
+    let _ = fs::remove_file(data.join(START_REFUSED_FILE));
+    engine.wait_for_exit(None);
+    engine.stop().map_err(|error| format!("lazymkv-engine: the engine did not stop cleanly: {error}"))
+}
+
+/// The start in the data folder `data`, which `protect_data_folder` has checked, up to the return of `start`: the
+/// running engine, or the text of what was refused. `run` calls it once it holds the mutex.
+fn start_engine(data: PathBuf, no_window: bool, options: NativeOptions) -> Result<EngineHandle, String> {
+    let NativeOptions {
+        pipe,
+        drives,
+        ejector,
+        processes,
+        secrets,
+        http,
+        notify,
+        console,
+        console_stop,
+        cleanup_minutes,
+        app,
+        mutex: _,
+        token: _,
+        program_data_var: _,
+        hide_window: _,
+    } = options;
     let ipc = PipeServer::bind(&pipe).map_err(|error| match error.kind() {
         io::ErrorKind::AddrInUse => {
             format!("lazymkv-engine: another process holds the pipe {pipe} (design part 3.3)")
@@ -216,6 +245,13 @@ fn run(data: Option<String>, options: NativeOptions) -> Result<(), String> {
     // consumer, the steps, the checks and the self-test, reads it through `Platform.shares`. Each of its calls answers
     // within 30 s, or counts as unreachable (T35-R16).
     let shares = Arc::new(Bounded::new(share_connector(Arc::clone(&secrets)), SHARE_CALL_LIMIT));
+    let host: Arc<dyn Host> = Arc::new(WinHost::new());
+    let paths = std::env::current_exe().ok().map(|exe| binary_paths(&exe));
+    let beside = |path: fn(&BinaryPaths) -> &PathBuf| paths.as_ref().map(|paths| path(paths).clone());
+    let (app, no_app) = match desktop_app(no_window, app, beside(|paths| &paths.app), Arc::clone(&host)) {
+        Ok(app) => (app, None),
+        Err(line) => (None, Some(line)),
+    };
     let platform = Platform {
         drives,
         ejector,
@@ -224,11 +260,10 @@ fn run(data: Option<String>, options: NativeOptions) -> Result<(), String> {
         shares,
         secrets,
         ipc: Arc::new(ipc),
-        host: Arc::new(WinHost::new()),
+        host,
     };
-    let services = Services { platform, http, notify, timers: Arc::new(StdTimers), steps: None };
-    let paths = std::env::current_exe().ok().map(|exe| binary_paths(&exe));
-    let beside = |path: fn(&BinaryPaths) -> &PathBuf| paths.as_ref().map(|paths| path(paths).clone());
+    let app = app.map(|app| (app, AppTimes::default()));
+    let services = Services { platform, http, notify, timers: Arc::new(StdTimers), steps: None, app };
     let console: Box<dyn Write + Send> = match console {
         Some(console) => console,
         None => Box::new(io::stderr()),
@@ -249,9 +284,42 @@ fn run(data: Option<String>, options: NativeOptions) -> Result<(), String> {
         menu_runtime: beside(|paths| &paths.menu_runtime),
     };
     let engine = start(config, services).map_err(|error| could_not_start(&error))?;
+    if let Some(line) = no_app {
+        engine.log(line);
+    }
     *lock(&slot) = Some(engine.shutdown_handle());
-    engine.wait_for_exit(None);
-    engine.stop().map_err(|error| format!("lazymkv-engine: the engine did not stop cleanly: {error}"))
+    Ok(engine)
+}
+
+/// Leaves why this start failed in the data folder `data`, which `protect_data_folder` has checked, for a client that
+/// then meets no engine. `write_atomic` puts it there, so that a reader never sees half of it. A write that fails is
+/// ignored: the start has failed already, and `run` returns its own text.
+fn leave_reason(data: &Path, text: &str) {
+    let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
+    let refused = StartRefused { time, version: VERSION.to_string(), message: text.to_string() };
+    let Ok(bytes) = serde_json::to_vec(&refused) else {
+        return;
+    };
+    let _ = write_atomic(&data.join(START_REFUSED_FILE), &bytes);
+}
+
+/// The desktop app this engine starts and keeps open: none without `no_window`, since an engine in a window was started
+/// by hand; else `given`, a test's own; else the program at `beside`. Err is the line for engine.log when that is not
+/// there. Def: the desktop app's engine part, task 5.
+fn desktop_app(
+    no_window: bool,
+    given: Option<Arc<dyn AppProgram>>,
+    beside: Option<PathBuf>,
+    host: Arc<dyn Host>,
+) -> Result<Option<Arc<dyn AppProgram>>, &'static str> {
+    if !no_window {
+        return Ok(None);
+    }
+    if given.is_some() {
+        return Ok(given);
+    }
+    let program = beside.filter(|program| program.is_file()).ok_or(NO_APP)?;
+    Ok(Some(Arc::new(DesktopApp::new(program, &QUIET_APP, AppNames::release(), host))))
 }
 
 /// The data folder of a start with no `--data` (design part 3.1; Ruling W1, amended after the whole-branch review
@@ -342,6 +410,8 @@ pub(crate) struct BinaryPaths {
     pub menu_launch: PathBuf,
     /// The runtime file in the folder `menu-runtime` beside the executable's folder (MR3-R1).
     pub menu_runtime: PathBuf,
+    /// The desktop app, `APP_PROGRAM`, beside the executable. Def: the desktop app's engine part, task 5.
+    pub app: PathBuf,
 }
 
 /// The release's files around the running executable `exe` (design parts 9.5, 10.7, 11.5; Ruling W26; SC-1; MR3-R4):
@@ -358,18 +428,29 @@ pub(crate) fn binary_paths(exe: &Path) -> BinaryPaths {
         menu: sibling("lazymkv-menu"),
         menu_launch: sibling(LAUNCHER_NAME),
         menu_runtime: folder.join("..").join("menu-runtime").join("runtime.json"),
+        app: folder.join(APP_PROGRAM),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::io;
     use std::path::{Path, PathBuf};
     use std::process::Command;
+    use std::sync::mpsc::{channel, Receiver};
+    use std::thread;
+    use std::time::{Duration, Instant};
 
+    use lazymkv_clients::OfflineTransport;
+    use lazymkv_core::testsupport::Scratch;
+    use lazymkv_platform::fakes::{FakeApp, FakeHost, MemorySecrets, RecordingEjector, ScriptedDrives};
+    use lazymkv_platform::security::test_name;
     use lazymkv_platform::win::MutexRefusal;
+    use lazymkv_platform::{read_start_refused, DriveEvent, GuardedChild, Spawn, TEMP_SUFFIX};
 
     use super::*;
+    use crate::testkit::{ci_factor, MemorySink};
 
     #[test]
     fn each_mutex_refusal_has_its_start_up_text() {
@@ -439,6 +520,186 @@ mod tests {
         assert_eq!(CLEANUP_MINUTES, 60);
     }
 
+    /// It only looks for the file and starts nothing.
+    #[test]
+    fn only_a_background_engine_starts_an_app_and_only_one_that_is_there() {
+        let scratch = Scratch::new("native-app");
+        let program = scratch.0.join(APP_PROGRAM);
+        let host = || Arc::new(FakeHost::new("2026-12-28", 0));
+        let beside = |no_window| desktop_app(no_window, None, Some(program.clone()), host()).map(|app| app.is_some());
+        assert_eq!(beside(true), Err("the desktop app is not beside the engine"));
+        assert_eq!(beside(false), Ok(false), "an engine in a window says nothing of the app");
+        fs::write(&program, "").unwrap();
+        assert_eq!(beside(true), Ok(true));
+        assert_eq!(beside(false), Ok(false));
+        let unknown = desktop_app(true, None, None, host());
+        assert_eq!(unknown.err(), Some("the desktop app is not beside the engine"));
+        let fake = || Some(Arc::new(FakeApp::new()) as Arc<dyn AppProgram>);
+        assert!(desktop_app(true, fake(), None, host()).unwrap().is_some(), "a test's own needs no file");
+        assert!(desktop_app(false, fake(), None, host()).unwrap().is_none());
+    }
+
+    /// No engine of these tests starts a program, so none meets a MakeMKV that is installed here.
+    struct NoProcesses;
+
+    impl ProcessGuard for NoProcesses {
+        fn spawn(&self, _: &Spawn) -> io::Result<Box<dyn GuardedChild>> {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "no processes in this test"))
+        }
+    }
+
+    /// A drive watcher whose thread panics at its first wait, so the engine runs and then does not stop cleanly.
+    struct PanickingDrives;
+
+    impl DriveWatcher for PanickingDrives {
+        fn next(&mut self, _: Duration) -> Option<DriveEvent> {
+            panic!("the drive watcher of a test panics")
+        }
+
+        fn present(&self) -> Vec<(String, PathBuf)> {
+            Vec::new()
+        }
+    }
+
+    /// A test's own mutex and pipe, and test parts for every service.
+    fn test_options(tag: &str) -> NativeOptions {
+        let name = test_name(tag);
+        NativeOptions {
+            mutex: format!(r"Global\{name}"),
+            pipe: format!(r"\\.\pipe\{name}"),
+            drives: Some(Box::new(ScriptedDrives::new().0)),
+            ejector: Some(Arc::new(RecordingEjector::new())),
+            processes: Some(Arc::new(NoProcesses)),
+            secrets: Some(Arc::new(MemorySecrets::new())),
+            http: Some(Arc::new(OfflineTransport)),
+            notify: Some(Box::new(MemorySink::new().0)),
+            console: Some(Box::new(io::sink())),
+            console_stop: Some(Box::new(|_| Ok(()))),
+            cleanup_minutes: None,
+            ..NativeOptions::production()
+        }
+    }
+
+    /// `data` made and protected as an engine makes it, holding the reason an earlier start left.
+    fn with_old_reason(data: &Path) -> PathBuf {
+        protect_data_folder(data, &own_token().unwrap().user_sid).unwrap();
+        let file = data.join(START_REFUSED_FILE);
+        fs::write(&file, r#"{"time":1,"version":"0.0.0","message":"an earlier refusal"}"#).unwrap();
+        file
+    }
+
+    fn cap() -> Duration {
+        Duration::from_secs(30) * ci_factor()
+    }
+
+    /// `run_with(["--data", data])` on a thread; the receiver gets its exit code and standard error.
+    fn running(data: &Path, options: NativeOptions) -> Receiver<(i32, String)> {
+        let args = vec!["--data".to_string(), data.display().to_string()];
+        let (send, got) = channel();
+        thread::spawn(move || {
+            let mut err = Vec::new();
+            let code = run_with(&args, &mut err, options);
+            let _ = send.send((code, String::from_utf8(err).unwrap()));
+        });
+        got
+    }
+
+    fn ended(run: Receiver<(i32, String)>) -> (i32, String) {
+        run.recv_timeout(cap()).unwrap_or_else(|_| panic!("run_with did not return within {:?}", cap()))
+    }
+
+    /// An engine over `data`, which holds an earlier start's reason, stopped by the console once that file is gone:
+    /// what `run_with` then returned.
+    fn started_then_stopped(data: &Path, mut options: NativeOptions) -> (i32, String) {
+        let file = with_old_reason(data);
+        let (send, handlers) = channel();
+        options.console_stop = Some(Box::new(move |handler| {
+            let _ = send.send(handler);
+            Ok(())
+        }));
+        let run = running(data, options);
+        let handler = handlers.recv_timeout(cap()).expect("the console handler");
+        let deadline = Instant::now() + cap();
+        // The file goes after `start` returned and the handle is in its slot, so from here the handler asks for a
+        // shutdown. Called before that, it would end this process.
+        while file.exists() {
+            if let Ok(ended) = run.try_recv() {
+                panic!("the engine did not start: {ended:?}");
+            }
+            assert!(Instant::now() < deadline, "a start left the old reason in place for {:?}", cap());
+            thread::sleep(Duration::from_millis(20));
+        }
+        handler();
+        ended(run)
+    }
+
+    fn unix_now() -> u64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
+    }
+
+    #[test]
+    fn a_start_refused_after_the_folder_was_checked_leaves_its_reason() {
+        let scratch = Scratch::new("native-refused");
+        let data = scratch.0.join("data");
+        let options = test_options("native-refused");
+        let held = PipeServer::bind(&options.pipe).expect("another process's pipe");
+        let before = unix_now();
+        let (code, err) = ended(running(&data, options));
+        drop(held);
+        assert_eq!(code, 1, "{err}");
+        let refused = read_start_refused(&data).expect("the reason");
+        assert_eq!((refused.version.as_str(), format!("{}\n", refused.message)), (VERSION, err));
+        assert!((before..=unix_now()).contains(&refused.time), "{}", refused.time);
+        assert!(!data.join(format!("{START_REFUSED_FILE}{TEMP_SUFFIX}")).exists());
+    }
+
+    #[test]
+    fn a_start_leaves_no_old_reason() {
+        let scratch = Scratch::new("native-started");
+        let data = scratch.0.join("data");
+        assert_eq!(started_then_stopped(&data, test_options("native-started")), (0, String::new()));
+        assert!(!data.join(START_REFUSED_FILE).exists());
+    }
+
+    #[test]
+    fn a_second_engine_writes_no_reason() {
+        let scratch = Scratch::new("native-second-reason");
+        let data = scratch.0.join("data");
+        // The first engine's folder, so that a write would succeed.
+        protect_data_folder(&data, &own_token().unwrap().user_sid).unwrap();
+        let options = test_options("native-second-reason");
+        let first = EngineMutex::take(&options.mutex).expect("the first engine's mutex");
+        let ended = ended(running(&data, options));
+        drop(first);
+        assert_eq!(ended, (1, format!("{ENGINE_RUNNING}\n")));
+        assert!(!data.join(START_REFUSED_FILE).exists());
+    }
+
+    #[test]
+    fn a_folder_that_others_can_change_gets_no_file() {
+        let scratch = Scratch::new("native-unsafe");
+        let data = scratch.0.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let sid = own_token().unwrap().user_sid;
+        let set = Command::new("icacls").arg(&data).args(["/setowner", &format!("*{sid}")]).output().unwrap();
+        assert!(set.status.success(), "icacls /setowner: {}", String::from_utf8_lossy(&set.stdout));
+        let (code, err) = ended(running(&data, test_options("native-unsafe")));
+        assert_eq!(code, 1, "{err}");
+        assert!(err.contains("the engine will not use it"), "{err}");
+        assert_eq!(fs::read_dir(&data).unwrap().count(), 0, "nothing was written");
+    }
+
+    #[test]
+    fn an_engine_that_ran_and_stopped_badly_leaves_no_reason() {
+        let scratch = Scratch::new("native-bad-stop");
+        let data = scratch.0.join("data");
+        let options = NativeOptions { drives: Some(Box::new(PanickingDrives)), ..test_options("native-bad-stop") };
+        let (code, err) = started_then_stopped(&data, options);
+        assert_eq!(code, 1, "{err}");
+        assert!(err.starts_with("lazymkv-engine: the engine did not stop cleanly: "), "{err}");
+        assert!(!data.join(START_REFUSED_FILE).exists());
+    }
+
     #[test]
     fn binary_paths_gives_the_siblings_and_the_two_folders() {
         let expected = BinaryPaths {
@@ -449,6 +710,7 @@ mod tests {
             menu: PathBuf::from(r"C:\lazymkv\bin\lazymkv-menu.exe"),
             menu_launch: PathBuf::from(r"C:\lazymkv\bin\lazymkv-menu-launch.exe"),
             menu_runtime: PathBuf::from(r"C:\lazymkv\bin\..\menu-runtime\runtime.json"),
+            app: PathBuf::from(r"C:\lazymkv\bin\lazymkv.exe"),
         };
         assert_eq!(binary_paths(Path::new(r"C:\lazymkv\bin\lazymkv-engine.exe")), expected);
     }

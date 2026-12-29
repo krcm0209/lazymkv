@@ -1,4 +1,5 @@
 /target
+/crates/ui/target
 .DS_Store
 # The owner's disc recordings: the private repository lazymkv-evidence, cloned here, never part of this repository.
 corpus/owner/

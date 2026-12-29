@@ -1,10 +1,12 @@
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{self, IdentityCandidate, PointKind, IDENTITY_ID};
 use serde_json::json;
 
+use crate::peer::{Failure, UNREADABLE_REPLY};
+
 use super::one_line::titled;
-use super::peer::Failure;
-use super::{Session, NOT_A_CHOICE, NUMBER_NAME, UNREADABLE_REPLY};
+use super::{Session, NOT_A_CHOICE, NUMBER_NAME};
 
 /// The most rows of a search that are printed, and that a number can pick (T34-R13).
 const SEARCH_ROWS: usize = 10;
@@ -48,7 +50,10 @@ impl Session<'_> {
             let Some(typed) = self.read_line() else { return Identified::Ended };
             if typed.is_empty() {
                 return match default.and_then(|at| listed.get(at)) {
-                    Some(found) => picked(found),
+                    Some(found) => {
+                        self.by_enter.insert(IDENTITY_ID.to_string());
+                        picked(found)
+                    }
                     None => Identified::Enter,
                 };
             }
@@ -73,6 +78,29 @@ impl Session<'_> {
                 Ok(None) => {}
                 Err(code) => return Identified::Failed(code),
             }
+        }
+    }
+
+    /// On a job held for its film's length whose sheet does not ask which film it is, says how to be asked: a wrong
+    /// film found for the disc is a likely cause, and with `--all` the sheet has an identity point (PU-1). Said before
+    /// the first question, when only the sheet has been asked for, so leaving there changes nothing.
+    pub(super) fn say_how_to_name_another_film(&mut self) {
+        if self.asks_identity() || !self.doc.reasons.contains(&ReviewReason::FilmTooShort) {
+            return;
+        }
+        let _ = writeln!(
+            self.out,
+            "If this disc holds another film, press Ctrl+C and run: lazymkvctl review {} --all",
+            self.job
+        );
+    }
+
+    /// Prints the identity point's sentence when it says how little the disc holds of the film the sheet is built for
+    /// (PU-1, `DocIdentity::short`); nothing otherwise.
+    pub(super) fn say_how_short(&mut self) {
+        let point = self.doc.points.iter().find(|point| point.kind == PointKind::Identity);
+        if let Some(point) = point.filter(|_| self.doc.identity.short.is_some()) {
+            let _ = writeln!(self.out, "{}", point.sentence);
         }
     }
 

@@ -5,10 +5,10 @@ use lazymkv_dev::Args;
 use serde_json::{json, Value};
 
 use crate::engine_cmds::ENGINE_COMMANDS;
+use crate::peer::Peer;
 use crate::{argument_error, Env};
 
 use super::identity::{kind_word, typed_identity};
-use super::peer::Peer;
 use super::{discarded, Session, NOTHING_CHANGED};
 
 impl Session<'_> {

@@ -1,4 +1,11 @@
 # Dependabot version updates: https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
+#
+# The desktop app has a lock file of its own, crates/ui/Cargo.lock, which Dependabot does not watch. The crates that
+# lazymkv-core, lazymkv-platform and lazymkv-app-model name themselves (serde, regex, windows-sys and the like, nine
+# today) must have the same version in both files. So a pull request that moves one of them is red (lazymkv-app-model's
+# test `locks`) until the command that the failed test prints was run on its branch:
+#   cargo update --manifest-path crates/ui/Cargo.toml -p NAME --precise VERSION
+# Where the file holds several versions of a crate, NAME is name@version, with the version that is to move.
 
 version: 2
 updates:

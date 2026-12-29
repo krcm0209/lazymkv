@@ -2,10 +2,10 @@
 //! data folder, the verdict on the token at the other end of the pipe, the environment a guarded child gets, the
 //! production names and the tests' own names. Compiled and tested on every system; `platform::win` applies them.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::{ConnectError, UserStartError};
+use crate::{ConnectError, TaskKind, UserStartError};
 
 /// The SID (security identifier) of the LocalSystem account (design part 3.5). Def: T3-2. Use: T3-2, T3-11.
 pub const SYSTEM_SID: &str = "S-1-5-18";
@@ -22,6 +22,33 @@ pub const MUTEX_SDDL: &str = "O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)";
 /// reads and writes from a lower level (design part 3.4, P6). Def: T3-2. Use: T3-11.
 pub fn pipe_sddl(owner_sid: &str) -> String {
     format!("D:P(A;;GRGW;;;{owner_sid})(A;;GRGW;;;SY)S:(ML;;NWNR;;;HI)")
+}
+
+/// The rights a second start of the desktop app gets on the show event: to set it (EVENT_MODIFY_STATE) and to read who
+/// owns it (READ_CONTROL). The right to wait on it (SYNCHRONIZE) is left out on purpose: each signal ends one wait, so
+/// a program that could wait would take signals away from the app, whose window then would not open.
+/// Def: the desktop app's shell, task 4. Use: `show_event_sddl`, `win::signal_app`.
+pub(crate) const SHOW_EVENT_RIGHTS: u32 = 0x2_0002;
+
+/// The descriptor of the event that asks the running desktop app to show its window (its design, part 7.1): owner
+/// Administrators, full access for SYSTEM and Administrators, and `SHOW_EVENT_RIGHTS` for `owner_sid`, whose programs
+/// without raised rights the medium label lets in. None of them can change the event's list or owner.
+/// Def: the desktop app's shell, task 4. Use: `win::AppInstance`.
+pub fn show_event_sddl(owner_sid: &str) -> String {
+    format!("O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;{SHOW_EVENT_RIGHTS:#x};;;{owner_sid})S:(ML;;NW;;;ME)")
+}
+
+/// The descriptor of the task `kind` in Task Scheduler (the desktop app's design, part 7.1): owner Administrators,
+/// since an owner can change the list (Ruling SH-E15), and full access for SYSTEM and Administrators. `user_sid`, whose
+/// programs without raised rights start the app through its task, may read and start that one, which includes ending
+/// it. The engine's task the user may only read, so that no such program can end the engine in the middle of a disc
+/// (Ruling SH-E16). Def: the desktop app's shell, task 5. Use: `tasks::task_xml`, `TaskSet::register`.
+pub fn task_sddl(kind: TaskKind, user_sid: &str) -> String {
+    let rights = match kind {
+        TaskKind::Engine => "GR",
+        TaskKind::App => "GRGX",
+    };
+    format!("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;{rights};;;{user_sid})")
 }
 
 /// The data folder's access list: protected from the parent's, inherited by everything below, full control for
@@ -124,6 +151,24 @@ pub const PIPE_NAME: &str = r"\\.\pipe\lazymkv";
 /// it. Def: T3-2. Use: T3-23.
 pub const MUTEX_NAME: &str = r"Global\lazymkv-engine";
 
+/// The names one desktop app at a time goes by, in the namespace of the user's own logon session (its design, part
+/// 7.1). Tests and the trial program have names of their own. Def: the desktop app's shell, task 4. Use: the same,
+/// task 9.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppNames {
+    /// The mutex the running app holds.
+    pub mutex: String,
+    /// The event that asks it to show its window.
+    pub show_event: String,
+}
+
+impl AppNames {
+    /// The names of the released app.
+    pub fn release() -> AppNames {
+        AppNames { mutex: r"Local\lazymkv-app".into(), show_event: r"Local\lazymkv-app-show".into() }
+    }
+}
+
 /// The names Windows defines for a logon session: the only ones of the engine's environment a guarded child inherits
 /// (review round 1 of pull request 3 (V1)). Their values come from the engine's own environment, which
 /// `HKCU\Environment` and `Volatile Environment` shape (`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP` and
@@ -166,6 +211,11 @@ pub const CHILD_ENV_NAMES: [&str; 31] = [
     "TMP",
 ];
 
+/// Whether `name` is one of `CHILD_ENV_NAMES`, ignoring ASCII case; a name that is not valid UTF-8 is not.
+fn kept(name: &OsStr) -> bool {
+    name.to_str().is_some_and(|name| CHILD_ENV_NAMES.iter().any(|kept| kept.eq_ignore_ascii_case(name)))
+}
+
 /// The environment a guarded child gets: the pairs of `inherited` whose name is valid UTF-8 and equals a name of
 /// `CHILD_ENV_NAMES` ignoring ASCII case, in their order and with their own spelling, then `extra` in its order, so
 /// that where `extra` names a kept variable again, std's later `env` wins. Every other name is dropped, `=C:`-style
@@ -180,11 +230,19 @@ pub fn child_environment<I: IntoIterator<Item = (OsString, OsString)>>(
     inherited: I,
     extra: &[(String, String)],
 ) -> Vec<(OsString, OsString)> {
-    let listed = |name: &str| CHILD_ENV_NAMES.iter().any(|kept| kept.eq_ignore_ascii_case(name));
-    let mut environment: Vec<(OsString, OsString)> =
-        inherited.into_iter().filter(|(name, _)| name.to_str().is_some_and(listed)).collect();
+    let mut environment: Vec<(OsString, OsString)> = inherited.into_iter().filter(|(name, _)| kept(name)).collect();
     environment.extend(extra.iter().map(|(name, value)| (OsString::from(name), OsString::from(value))));
     environment
+}
+
+/// The variables the desktop app removes from its own environment: every one of `names` that is not in
+/// `CHILD_ENV_NAMES`. It is `child_environment`'s rule for the app itself, whose libraries read variables that a
+/// program without raised rights can set for it. Only the names that start with `=` stay as well: they are Windows' own
+/// entries, such as `=C:`, the current folder of a drive, and std may panic when it is asked to remove one.
+/// Def: the desktop app's shell, task 4. Use: `win::prepare_process`.
+pub fn names_to_drop(names: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    let windows_own = |name: &OsStr| name.as_encoded_bytes().starts_with(b"=");
+    names.into_iter().filter(|name| !kept(name) && !windows_own(name)).collect()
 }
 
 /// The count `test_name` appends, process-wide, from 0.
@@ -377,10 +435,34 @@ mod tests {
         assert_eq!(child_environment(inherited(), &[]), pairs(&[("PATH", "p")]));
     }
 
+    /// The desktop app has raised rights: a program without them may ask it to show its window, and may neither change
+    /// the event nor take it over.
+    #[test]
+    fn an_ordinary_program_of_the_user_may_only_signal() {
+        assert_eq!(
+            show_event_sddl("S-1-5-21-1"),
+            "O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x20002;;;S-1-5-21-1)S:(ML;;NW;;;ME)"
+        );
+    }
+
+    #[test]
+    fn only_windows_own_variables_stay() {
+        let names = ["Path", "GPUI_DISABLE_DIRECT_COMPOSITION", "SystemRoot", "RUST_LOG"].map(OsString::from);
+        assert_eq!(names_to_drop(names), ["GPUI_DISABLE_DIRECT_COMPOSITION", "RUST_LOG"].map(OsString::from));
+    }
+
+    /// Windows keeps the current folder of each drive, and more, in entries whose name starts with `=`.
+    #[test]
+    fn windows_entries_that_start_with_an_equals_sign_are_left_alone() {
+        assert_eq!(names_to_drop(["=C:", "=::", "=ExitCode"].map(OsString::from)), Vec::<OsString>::new());
+    }
+
     #[test]
     fn the_production_names_are_the_designs() {
         assert_eq!(PIPE_NAME, r"\\.\pipe\lazymkv");
         assert_eq!(MUTEX_NAME, r"Global\lazymkv-engine");
+        let app = AppNames { mutex: r"Local\lazymkv-app".into(), show_event: r"Local\lazymkv-app-show".into() };
+        assert_eq!(AppNames::release(), app);
         assert_eq!(MUTEX_SDDL, "O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)");
         assert_eq!((SYSTEM_SID, ADMINISTRATORS_SID, HIGH_INTEGRITY_SID), ("S-1-5-18", "S-1-5-32-544", "S-1-16-12288"));
     }

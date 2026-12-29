@@ -1900,6 +1900,7 @@ const DAY: u64 = 86_400;
 
 /// movie-direct with `movie-direct-two-subs`, held for its ambiguous subtitles and approved with no answer, so filed
 /// with both subtitle tracks: the harness, a client that has had its snapshot, the filed job's ID and its library file.
+/// Its review.json holds that approval, which was asked about both tracks (KP3-R9).
 fn filed_two_subs() -> (Harness, Client, String, std::path::PathBuf) {
     let h = stand_in(&["movie-direct", "movie-direct-two-subs"], settings());
     let mut c = Client::open(&h);
@@ -1924,14 +1925,30 @@ fn refinalise_dropping(h: &Harness, id: &str) -> Value {
            "labels": [{"title": title, "stream": stream, "kind": "subtitle", "label": "commentary"}]})
 }
 
-/// Asserts that a refused `refinalise` left the filed job as it was: still Filed, no new transition, no answers file,
-/// no labels file, and its library file with the bytes it had.
-fn assert_still_filed(h: &Harness, id: &str, transitions: usize, target: &Path, bytes: &[u8]) {
+/// The actions of the reviews that `id`'s review.json holds, in their order.
+fn reviews_of(h: &Harness, id: &str) -> Vec<String> {
+    let review = fs::read_to_string(h.job_dir(id).join("review.json")).unwrap();
+    let review: Value = serde_json::from_str(&review).unwrap();
+    let action = |each: &Value| each["action"].as_str().unwrap().to_string();
+    review["reviews"].as_array().unwrap().iter().map(action).collect()
+}
+
+/// What a refused `refinalise` leaves as it is: the number of the job's transitions, and the bytes of its review.json
+/// and of its library file.
+fn as_filed(h: &Harness, id: &str, target: &Path) -> (usize, Vec<u8>, Vec<u8>) {
+    let review = fs::read(h.job_dir(id).join("review.json")).unwrap();
+    (h.transitions(id).len(), review, fs::read(target).unwrap())
+}
+
+/// Asserts that a refused `refinalise` left the filed job as it was: still Filed, no new transition, its review.json
+/// and its library file with the bytes they had (`before`, which `as_filed` read), and no labels file.
+fn assert_still_filed(h: &Harness, id: &str, target: &Path, before: &(usize, Vec<u8>, Vec<u8>)) {
     assert_eq!(h.record(id).state, State::Filed);
-    assert_eq!(h.transitions(id).len(), transitions);
-    assert!(!h.job_dir(id).join("review.json").exists(), "no review.json was written");
+    let (transitions, review, library) = as_filed(h, id, target);
+    assert_eq!(transitions, before.0);
+    assert!(review == before.1, "review.json was written: {}", String::from_utf8_lossy(&review));
     assert!(!h.job_dir(id).join("review-labels.json").exists(), "no review-labels.json was written");
-    assert_eq!(fs::read(target).unwrap(), bytes, "the library file is untouched");
+    assert!(library == before.2, "the library file is untouched");
 }
 
 /// The staging folder of the job's first title, which holds its ripped file.
@@ -1956,9 +1973,8 @@ fn refinalise_files_a_filed_job_again_with_the_answer() {
     let dir = h.job_dir(&id);
     let review: Value = serde_json::from_str(&fs::read_to_string(dir.join("review.json")).unwrap()).unwrap();
     let reviews = review["reviews"].as_array().unwrap();
-    assert_eq!(reviews.len(), 1, "{review}");
-    assert_eq!(reviews[0]["action"], json!("refinalise"));
-    assert_eq!(reviews[0]["time_unix"], json!(later));
+    assert_eq!(reviews_of(&h, &id), ["approve", "refinalise"], "{review}");
+    assert_eq!(reviews[1]["time_unix"], json!(later));
     let labels: Value = serde_json::from_str(&fs::read_to_string(dir.join("review-labels.json")).unwrap()).unwrap();
     assert_eq!(labels["labels"], json!([{"time_unix": later, "title_key": key, "stream": stream, "kind": "subtitle",
                                          "label": "commentary", "verdict": verdict}]));
@@ -1988,18 +2004,22 @@ fn refinalise_of_a_job_that_is_not_filed_is_refused_naming_its_state() {
 #[test]
 fn refinalise_without_an_answer_is_refused() {
     let (h, mut c, id, target) = filed_two_subs();
-    let (before, bytes) = (h.transitions(&id).len(), fs::read(&target).unwrap());
+    let before = as_filed(&h, &id, &target);
     let refused = format!("job {id}: no answer was given, so there is nothing to file again");
     assert_eq!(c.err("review_action", json!({"job": id, "action": "refinalise"})), refused);
     let empty = json!({"job": id, "action": "refinalise", "overrides": {}, "labels": []});
     assert_eq!(c.err("review_action", empty), refused);
-    assert_still_filed(&h, &id, before, &target, &bytes);
+    // Naming a track with the word it stands as asks for nothing either.
+    let (key, _, stream, stands) = kept_subtitle(&h, &id);
+    let named = json!({"job": id, "action": "refinalise", "named": {format!("{key} sub {stream}"): stands}});
+    assert_eq!(c.err("review_action", named), refused);
+    assert_still_filed(&h, &id, &target, &before);
 }
 
 #[test]
 fn refinalise_after_the_retention_ended_is_refused_naming_the_day() {
     let (h, mut c, id, target) = filed_two_subs();
-    let (before, bytes) = (h.transitions(&id).len(), fs::read(&target).unwrap());
+    let before = as_filed(&h, &id, &target);
     let filed = h.record(&id).filed_unix.unwrap();
     // The fixture's retention_days is the default, 7: eight days on, the retention has ended, and no pass has run.
     h.host().set_now_ms((filed + 8 * DAY) * 1000);
@@ -2008,13 +2028,13 @@ fn refinalise_after_the_retention_ended_is_refused_naming_the_day() {
     assert_eq!(c.err("review_action", refinalise_dropping(&h, &id)), format!(
         "job {id}'s rip was kept until {year:04}-{month:02}-{day:02} and is deleted: to change the job, rip the disc \
          again (rip-again)"));
-    assert_still_filed(&h, &id, before, &target, &bytes);
+    assert_still_filed(&h, &id, &target, &before);
 }
 
 #[test]
 fn refinalise_of_a_job_whose_rip_is_missing_is_refused_naming_rip_again() {
     let (h, mut c, id, target) = filed_two_subs();
-    let (before, bytes) = (h.transitions(&id).len(), fs::read(&target).unwrap());
+    let before = as_filed(&h, &id, &target);
     let folder = rip_folder(&h, &id);
     for entry in fs::read_dir(&folder).unwrap() {
         fs::remove_file(entry.unwrap().path()).unwrap();
@@ -2022,19 +2042,19 @@ fn refinalise_of_a_job_whose_rip_is_missing_is_refused_naming_rip_again() {
     assert_eq!(c.err("review_action", refinalise_dropping(&h, &id)), format!(
         "job {id}'s rip is not on the staging share ({} holds no ripped file): to change the job, rip the disc again \
          (rip-again)", folder.display()));
-    assert_still_filed(&h, &id, before, &target, &bytes);
+    assert_still_filed(&h, &id, &target, &before);
 }
 
 #[test]
 fn refinalise_while_the_staging_share_is_down_is_refused_and_nothing_is_saved() {
     let (h, mut c, id, target) = filed_two_subs();
-    let (before, bytes) = (h.transitions(&id).len(), fs::read(&target).unwrap());
+    let before = as_filed(&h, &id, &target);
     let staging = h.staging().to_str().unwrap().to_string();
     h.shares().set_reach(&staging, Reach::Unreachable("cable out".to_string()));
     assert_eq!(c.err("review_action", refinalise_dropping(&h, &id)), format!(
         "the staging share did not answer (cable out), so the rip of job {id} could not be checked; nothing was \
          changed"));
-    assert_still_filed(&h, &id, before, &target, &bytes);
+    assert_still_filed(&h, &id, &target, &before);
 }
 
 #[test]
@@ -2049,7 +2069,7 @@ fn a_second_refinalise_while_the_first_is_checked_is_refused() {
     other.snapshot();
     assert_eq!(other.err("review_action", refinalise_dropping(&h, &id)),
                format!("job {id} is already queued to file again"));
-    assert!(!h.job_dir(&id).join("review.json").exists(), "nothing is saved while the rip is checked");
+    assert_eq!(reviews_of(&h, &id), ["approve"], "nothing is saved while the rip is checked");
     gate.release();
     assert!(matches!(c.reply_to(first).1, Reply::Ok { .. }), "the first refinalise is accepted");
     c.until_state(Some(&id), "Filed");
@@ -2062,7 +2082,7 @@ fn a_second_refinalise_while_the_first_is_checked_is_refused() {
 #[test]
 fn on_a_filed_job_a_season_answer_is_refused_and_titles_answers_are_checked() {
     let (h, mut c, id, target) = filed_two_subs();
-    let (before, bytes) = (h.transitions(&id).len(), fs::read(&target).unwrap());
+    let before = as_filed(&h, &id, &target);
     let season = json!({"job": id, "action": "refinalise", "overrides": {"season": 2}});
     assert_eq!(c.err("review_action", season), "no item \"season\" on this sheet");
     let title = h.record(&id).titles[0].scan_title;
@@ -2070,7 +2090,7 @@ fn on_a_filed_job_a_season_answer_is_refused_and_titles_answers_are_checked() {
     let titles = json!({"job": id, "action": "refinalise", "overrides": ignored});
     assert_eq!(c.err("review_action", titles),
                "the answers leave no title to file: at least one title must be the film or a named cut");
-    assert_still_filed(&h, &id, before, &target, &bytes);
+    assert_still_filed(&h, &id, &target, &before);
 }
 
 #[test]
@@ -2154,6 +2174,358 @@ fn a_job_filed_before_in_library_existed_is_filed_again_in_place() {
     let files: Vec<_> = fs::read_dir(target.parent().unwrap()).unwrap().map(|entry| entry.unwrap().path()).collect();
     assert_eq!(files, vec![target.clone()], "one file in the film's folder");
     assert!(h.record(&id).titles[0].in_library.is_some());
+}
+
+// ---- A film far shorter than TMDb's running time (phase 4b, PU-1) ----
+
+/// Another film than the disc's own, whose record `with_another_film` answers.
+const ANOTHER: i64 = 900003;
+
+/// TMDb answers `ANOTHER` with a running time of 170 min, too long for the disc's 1 h 59 min as well.
+fn with_another_film(h: &Harness) {
+    let film = TmdbIdentity { kind: TmdbKind::Movie, id: ANOTHER };
+    h.http().answer(&record_url(film), 200, &common::film_record(ANOTHER, "Another Made Up Film", 170));
+}
+
+/// The film's file once the job is filed as `ANOTHER`.
+const ANOTHER_FINAL: &str =
+    "Another Made Up Film (1999) {tmdb-900003}/Another Made Up Film (1999) {tmdb-900003} - 1080p.mkv";
+
+/// A `review_action` for `id` that names the film `film`.
+fn naming_a_film(id: &str, action: &str, film: i64) -> Value {
+    json!({"job": id, "action": action, "overrides": {"identity": {"kind": "movie", "id": film}}})
+}
+
+/// The reasons the job's last ReviewApproved or ReFinalise approves.
+fn last_approved(h: &Harness, id: &str) -> Vec<ReviewReason> {
+    let approved = |line: lazymkv_core::record::Transition| match line.event {
+        Some(Event::ReviewApproved { approved_reasons, .. } | Event::ReFinalise { approved_reasons }) => {
+            Some(approved_reasons)
+        }
+        _ => None,
+    };
+    h.transitions(id).into_iter().filter_map(approved).last().expect("an approval or a re-filing")
+}
+
+/// The reasons the last review in the job's review.json was given.
+fn last_reviewed(h: &Harness, id: &str) -> Value {
+    let review: Value = serde_json::from_slice(&fs::read(h.job_dir(id).join("review.json")).unwrap()).unwrap();
+    review["reviews"].as_array().unwrap().last().unwrap()["reasons"].clone()
+}
+
+/// Answers that keep the job's one sound track, first and as the default: a track answer that changes nothing.
+fn keeping_the_sound(h: &Harness, id: &str) -> Value {
+    let title = h.record(id).titles[0].scan_title;
+    json!({"audio": [{"title": title, "stream": 1, "action": "keep", "order": 0, "default": true}]})
+}
+
+/// Asserts that the answers saved in the job's review.json name `ANOTHER` while its plan still names its first film.
+fn another_film_is_saved_and_not_planned(h: &Harness, id: &str) {
+    let review: Value = serde_json::from_slice(&fs::read(h.job_dir(id).join("review.json")).unwrap()).unwrap();
+    assert_eq!(review["overrides"]["identity"], json!({"kind": "movie", "id": ANOTHER}));
+    assert_eq!(h.record(id).plan.unwrap().identity.tmdb, Some(common::FILM));
+}
+
+/// A disc whose main title TheDiscDB names, 1 h 59 min of a film TMDb says runs 179 min, held for `film_too_short`
+/// alone.
+fn held_half_film() -> (Harness, Client, String) {
+    let h = stand_in(&["movie-direct", "movie-direct-main-playlist"], settings());
+    h.http().answer(&record_url(common::FILM), 200, &common::film_of(&h, 179));
+    common::skip_the_scenarios_film(&h);
+    let id = common::held(&h, DISC_A);
+    assert_eq!(common::decided_reasons(&h, &id), [[ReviewReason::FilmTooShort]]);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    (h, c, id)
+}
+
+/// PU-1: the length of a film the owner names in review is checked too. The job is held once more, and a plain
+/// approval then files it.
+#[test]
+fn a_film_named_in_review_that_is_too_long_for_the_disc_is_held_once_more() {
+    let h = stand_in(&["movie-direct", "movie-direct-no-identity"], settings());
+    with_another_film(&h);
+    let id = common::held(&h, DISC_A);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", naming_a_film(&id, "approve", ANOTHER));
+    assert_eq!(common::stopped_after(&h, &id, 2), "NeedsReview", "{:?}", h.record(&id).message);
+    assert_eq!(
+        common::decided_reasons(&h, &id),
+        [[ReviewReason::IdentityUnknown], [ReviewReason::FilmTooShort]]
+    );
+    assert!(!h.library().join(ANOTHER_FINAL).exists());
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    assert_eq!(common::stopped_after(&h, &id, 3), "Filed", "{:?}", h.record(&id).message);
+    assert!(h.library().join(ANOTHER_FINAL).is_file());
+}
+
+/// PU-1: a job held as too short for one film is given another film, which is too long for the disc as well. The
+/// approval was given for the first film's length, so the job is held again; a plain approval then files it.
+#[test]
+fn a_second_film_that_is_too_long_is_held_too() {
+    let (h, mut c, id) = held_half_film();
+    with_another_film(&h);
+    c.ok("review_action", naming_a_film(&id, "approve", ANOTHER));
+    assert_eq!(common::stopped_after(&h, &id, 2), "NeedsReview", "{:?}", h.record(&id).message);
+    assert_eq!(common::decided_reasons(&h, &id)[1], [ReviewReason::FilmTooShort]);
+    assert_eq!(last_approved(&h, &id), []);
+    assert_eq!(last_reviewed(&h, &id), json!(["film_too_short"]), "review.json keeps what the owner was shown");
+    let short = h.record(&id).titles[0].decision.clone().unwrap().short;
+    assert_eq!(short.map(|short| short.runtime_min), Some(170), "the length of the film named last");
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    assert_eq!(common::stopped_after(&h, &id, 3), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(last_approved(&h, &id), [ReviewReason::FilmTooShort]);
+    assert!(h.library().join(ANOTHER_FINAL).is_file());
+}
+
+/// PU-1: an answer that names the job's own film again keeps the approval of its length, at the gate and when the filed
+/// job is filed again.
+#[test]
+fn the_same_film_named_again_is_not_held_again_for_its_length() {
+    let (h, mut c, id) = held_half_film();
+    c.ok("review_action", naming_a_film(&id, "approve", common::FILM.id));
+    assert_eq!(common::stopped_after(&h, &id, 2), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(last_approved(&h, &id), [ReviewReason::FilmTooShort]);
+    c.ok("review_action", naming_a_film(&id, "refinalise", common::FILM.id));
+    assert_eq!(common::stopped_after(&h, &id, 3), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(last_approved(&h, &id), [ReviewReason::FilmTooShort]);
+}
+
+/// PU-1: the same when a filed job is given another film: its filed decision's length was the first film's. The job is
+/// held, and the first film's file stays until the approval files it as the other film.
+#[test]
+fn a_filed_half_film_given_another_film_that_is_too_long_is_held() {
+    let (h, mut c, id) = held_half_film();
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    assert_eq!(common::stopped_after(&h, &id, 2), "Filed", "{:?}", h.record(&id).message);
+    with_another_film(&h);
+    c.ok("review_action", naming_a_film(&id, "refinalise", ANOTHER));
+    assert_eq!(common::stopped_after(&h, &id, 3), "NeedsReview", "{:?}", h.record(&id).message);
+    assert_eq!(common::decided_reasons(&h, &id)[2], [ReviewReason::FilmTooShort]);
+    assert_eq!(last_approved(&h, &id), []);
+    assert_eq!(last_reviewed(&h, &id), json!(["film_too_short"]), "review.json keeps what the owner was shown");
+    assert!(h.library().join(FINAL).is_file() && !h.library().join(ANOTHER_FINAL).exists());
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    assert_eq!(common::stopped_after(&h, &id, 4), "Filed", "{:?}", h.record(&id).message);
+    assert!(h.library().join(ANOTHER_FINAL).is_file() && !h.library().join(FINAL).exists());
+}
+
+/// PU-1 with the questions on what to keep (KP3-R9): a half film approved as it stands is remembered as the user's
+/// answer, so the next rip of the disc files without the question. The approval counts for that one film: another film
+/// for which the disc is too short as well is held.
+#[test]
+fn a_half_film_approved_once_is_filed_without_a_question_at_the_next_rip() {
+    let (h, mut c, id) = held_half_film();
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    assert_eq!(common::stopped_after(&h, &id, 2), "Filed", "{:?}", h.record(&id).message);
+    let read = |path: &Path| -> Value { serde_json::from_slice(&fs::read(path).unwrap()).unwrap() };
+    let review = read(&h.job_dir(&id).join("review.json"));
+    let asked = json!([format!("{} title", h.record(&id).titles[0].key)]);
+    assert_eq!(review["reviews"][0]["asked"], asked, "{review}");
+    let remembered = read(&h.data().join("remembered").join(format!("{}.json", h.fingerprint(DISC_A))));
+    assert_eq!(remembered["by"], json!("user"), "{remembered}");
+
+    // The first job's file at its path would hold the second one.
+    fs::remove_file(h.library().join(FINAL)).unwrap();
+    c.ok("rip_again", json!({"job": id}));
+    h.remove("tok0");
+    h.insert("tok0", DISC_A);
+    let second = id.replace("-1", "-2");
+    h.wait("the second job", |h| h.job_ids().contains(&second));
+    assert_eq!(common::stopped_after(&h, &second, 1), "Filed", "{:?}", h.record(&second).message);
+    assert_eq!(common::decided_reasons(&h, &second), [[]]);
+    assert!(h.library().join(FINAL).is_file());
+
+    with_another_film(&h);
+    c.ok("review_action", naming_a_film(&second, "refinalise", ANOTHER));
+    assert_eq!(common::stopped_after(&h, &second, 2), "NeedsReview", "{:?}", h.record(&second).message);
+    assert_eq!(common::decided_reasons(&h, &second)[1], [ReviewReason::FilmTooShort]);
+    c.ok("review_action", json!({"job": second, "action": "approve"}));
+    assert_eq!(common::stopped_after(&h, &second, 3), "Filed", "{:?}", h.record(&second).message);
+    assert!(h.library().join(ANOTHER_FINAL).is_file());
+}
+
+/// PU-1, Review Focus 1: a half film filed before the check existed, so its record says nothing of its length. A track
+/// answer decides it again: it is held once, for its length, and an approval files it.
+#[test]
+fn a_filed_half_film_changed_afterwards_is_held_once() {
+    let (h, mut c, id) = held_half_film();
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    h.run_until("Filed");
+    // The record as an engine without the check wrote it: no reason, no lengths, filed without a question.
+    let path = h.job_dir(&id).join("state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let decision = state["titles"][0]["decision"].as_object_mut().unwrap();
+    assert_eq!(decision.insert("reviews".to_string(), json!([])), Some(json!(["film_too_short"])));
+    assert!(decision.remove("short").is_some());
+    assert_eq!(decision.insert("disposition".to_string(), json!("auto_file")), Some(json!("needs_review")));
+    fs::write(&path, serde_json::to_string_pretty(&state).unwrap()).unwrap();
+    h.restart();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let keep = keeping_the_sound(&h, &id);
+    c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": keep}));
+    assert_eq!(common::stopped_after(&h, &id, 3), "NeedsReview", "{:?}", h.record(&id).message);
+    assert_eq!(last_approved(&h, &id), [], "the filed decision had no reason");
+    assert_eq!(common::decided_reasons(&h, &id)[2], [ReviewReason::FilmTooShort]);
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    assert_eq!(common::stopped_after(&h, &id, 4), "Filed", "{:?}", h.record(&id).message);
+    assert!(h.library().join(FINAL).is_file());
+}
+
+/// Makes the held job `id` one from before the questions on what to keep: its own settings without their answers, read
+/// by the engine started again.
+fn from_before_the_questions(h: &Harness, id: &str) -> Client {
+    let path = h.job_dir(id).join("settings.json");
+    let mut own: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(own.as_object_mut().unwrap().remove("keep").is_some());
+    fs::write(&path, own.to_string()).unwrap();
+    h.restart();
+    let mut c = Client::open(h);
+    c.snapshot();
+    c
+}
+
+/// `held_half_film` approved with `ANOTHER` named while a second rip of the disc has the file-phase slot: the answer is
+/// saved and the approval waits, so the job is still held and its plan still names the first film. Gives the hold on
+/// the second rip's Probe too.
+fn another_film_waits_for_the_slot() -> (Harness, Client, String, common::ProbeHold) {
+    another_film_waits(held_half_film())
+}
+
+/// The same for this held half film.
+fn another_film_waits((h, mut c, id): (Harness, Client, String)) -> (Harness, Client, String, common::ProbeHold) {
+    with_another_film(&h);
+    let (hold, _) = common::second_rip_holds_the_slot(&h, &id);
+    c.ok("review_action", naming_a_film(&id, "approve", ANOTHER));
+    assert_eq!(h.state_of(&id), "NeedsReview");
+    another_film_is_saved_and_not_planned(&h, &id);
+    (h, c, id, hold)
+}
+
+/// Asserts that the job's next decision holds it for the length of `ANOTHER` with nothing filed as that film, and that
+/// one plain approval then files it.
+fn held_for_the_other_film_then_filed(h: &Harness, c: &mut Client, id: &str, decisions: usize) {
+    assert_eq!(common::stopped_after(h, id, decisions), "NeedsReview", "{:?}", h.record(id).message);
+    assert_eq!(common::decided_reasons(h, id)[decisions - 1], [ReviewReason::FilmTooShort]);
+    assert_eq!(last_approved(h, id), []);
+    let short = h.record(id).titles[0].decision.clone().unwrap().short;
+    assert_eq!(short.map(|short| short.runtime_min), Some(170));
+    assert!(!h.library().join(ANOTHER_FINAL).exists());
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    assert_eq!(common::stopped_after(h, id, decisions + 1), "Filed", "{:?}", h.record(id).message);
+    assert_eq!(last_approved(h, id), [ReviewReason::FilmTooShort]);
+    assert!(h.library().join(ANOTHER_FINAL).is_file());
+}
+
+/// PU-1: a plain approval given while the one that named another film still waits for the slot takes its place. The
+/// saved answers name the other film, so its length is not approved by it. So it is for a job from before the questions
+/// on what to keep too, whose plain approval is not recorded.
+#[test]
+fn a_plain_approval_over_a_waiting_one_does_not_approve_the_other_films_length() {
+    for of_the_group in [true, false] {
+        let (h, mut c, id) = held_half_film();
+        if !of_the_group {
+            drop(c);
+            c = from_before_the_questions(&h, &id);
+        }
+        let (h, mut c, id, hold) = another_film_waits((h, c, id));
+        c.ok("review_action", json!({"job": id, "action": "approve"}));
+        assert_eq!(common::decided_reasons(&h, &id).len(), 1, "both approvals came before the slot was free");
+        let review: Value = serde_json::from_slice(&fs::read(h.job_dir(&id).join("review.json")).unwrap()).unwrap();
+        assert_eq!(review["reviews"].as_array().unwrap().len(), if of_the_group { 2 } else { 1 }, "{review}");
+        hold.release();
+        held_for_the_other_film_then_filed(&h, &mut c, &id, 2);
+    }
+}
+
+/// PU-1: the same when the second approval holds a track answer and names no film.
+#[test]
+fn a_track_answer_over_a_waiting_approval_does_not_approve_the_other_films_length() {
+    let (h, mut c, id, hold) = another_film_waits_for_the_slot();
+    let keep = keeping_the_sound(&h, &id);
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": keep}));
+    assert_eq!(common::decided_reasons(&h, &id).len(), 1, "both approvals came before the slot was free");
+    hold.release();
+    held_for_the_other_film_then_filed(&h, &mut c, &id, 2);
+}
+
+/// PU-1 with two approvals of the job's own film (KP3-E34): the one that waits for the slot has a track answer, and the
+/// one that takes its place has none. The sheet of both showed the film's length, so the job files at once, with the
+/// answer of the first.
+#[test]
+fn a_plain_approval_over_a_waiting_one_approves_the_films_own_length() {
+    let (h, mut c, id) = held_half_film();
+    let (hold, _) = common::second_rip_holds_the_slot(&h, &id);
+    let keep = keeping_the_sound(&h, &id);
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": keep}));
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    assert_eq!(common::decided_reasons(&h, &id).len(), 1, "both approvals came before the slot was free");
+    hold.release();
+    assert_eq!(common::stopped_after(&h, &id, 2), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(last_approved(&h, &id), [ReviewReason::FilmTooShort]);
+    let review: Value = serde_json::from_slice(&fs::read(h.job_dir(&id).join("review.json")).unwrap()).unwrap();
+    assert_eq!(review["overrides"]["audio"], keep["audio"], "{review}");
+    let asked: Vec<&Value> = review["reviews"].as_array().unwrap().iter().map(|given| &given["asked"]).collect();
+    let film = json!([format!("{} title", h.record(&id).titles[0].key)]);
+    assert_eq!(asked, [&film, &film], "{review}");
+}
+
+/// PU-1: a plain approval whose saved answers cannot be read is refused, since they may name another film.
+#[test]
+fn a_plain_approval_with_an_unreadable_review_json_is_refused() {
+    let (h, mut c, id) = held_half_film();
+    let review = h.job_dir(&id).join("review.json");
+    fs::write(&review, b"not json").unwrap();
+    let refusal = c.err("review_action", json!({"job": id, "action": "approve"}));
+    assert!(refusal.starts_with(&format!("{}: ", review.display())), "{refusal}");
+    h.settle();
+    assert_eq!(h.state_of(&id), "NeedsReview");
+    assert_eq!(common::decided_reasons(&h, &id).len(), 1, "nothing was delivered");
+}
+
+/// PU-1: the engine is stopped while the approval that named another film waits for the slot. The waiting approval is
+/// lost and its saved answers are not, so a plain approval to the engine that starts again does not approve that film's
+/// length.
+#[test]
+fn a_plain_approval_after_a_restart_does_not_approve_the_other_films_length() {
+    let (h, mut c, id, hold) = another_film_waits_for_the_slot();
+    h.shutdown_handle().shutdown(true);
+    // The handle's request reaches the owner before this one, so the forced shutdown already waits for the Probe.
+    assert_eq!(c.err("review", json!({"job": id})), "the engine is stopping (design part 3.8)");
+    hold.release();
+    assert!(h.wait_for_exit(WAIT * ci_factor()), "the forced shutdown never ended");
+    drop(c);
+    h.restart();
+    another_film_is_saved_and_not_planned(&h, &id);
+    assert_eq!(common::decided_reasons(&h, &id).len(), 1, "the waiting approval was not delivered");
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    held_for_the_other_film_then_filed(&h, &mut c, &id, 2);
+}
+
+/// PU-1: a filed job is given another film, whose answer is saved, but the ReFinalise cannot be persisted, so the job
+/// stays filed as the first. A later re-filing that names no film is planned as the other one: its length is not
+/// approved by the first film's.
+#[test]
+fn a_later_refiling_does_not_approve_the_length_of_a_film_saved_before() {
+    let (h, mut c, id) = held_half_film();
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    assert_eq!(common::stopped_after(&h, &id, 2), "Filed", "{:?}", h.record(&id).message);
+    with_another_film(&h);
+    h.refuse_persists(|_, transition| matches!(transition.event, Some(Event::ReFinalise { .. })));
+    c.ok("review_action", naming_a_film(&id, "refinalise", ANOTHER));
+    let undone = "ReFinalise was not delivered: its transition could not be persisted";
+    let logged = |h: &Harness| fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap().contains(undone);
+    h.wait("the undelivered ReFinalise", logged);
+    h.allow_persists();
+    another_film_is_saved_and_not_planned(&h, &id);
+    assert_eq!(h.state_of(&id), "Filed");
+    let keep = keeping_the_sound(&h, &id);
+    c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": keep}));
+    held_for_the_other_film_then_filed(&h, &mut c, &id, 3);
 }
 
 // ---- Discard (phase 3 design, part 6.8; ruling T32-R7) ----
@@ -2582,11 +2954,11 @@ fn no_subtitle_line_reaches_a_log_or_a_push() {
 }
 
 #[test]
-fn ui_quit_is_refused_naming_phase_5() {
+fn ui_quit_is_refused_to_a_client_that_is_not_the_app() {
     let h = scripted(vec![]);
     let mut c = Client::open(&h);
     c.snapshot();
-    assert_eq!(c.err("ui_quit", Value::Null), "ui_quit waits for phase 5's user interface (R-A8)");
+    assert_eq!(c.err("ui_quit", Value::Null), "ui_quit is for the desktop app, after its hello");
 }
 
 // ---- Self-test (design parts 3.7, 9.4) ----
@@ -3020,6 +3392,25 @@ fn a_selftest_probes_each_library_root_inside_lazymkv_partial() {
     assert_eq!(left, vec![std::ffi::OsString::from(".lazymkv-partial")]);
 }
 
+/// KP3-E10: an installation without a tuning_root needs none while no tuning evidence is kept.
+#[test]
+fn a_selftest_without_tuning_evidence_needs_no_tuning_root() {
+    for (evidence, ok, detail) in [
+        (false, true, "not set, and not needed: no tuning evidence is kept"),
+        (true, false, "tuning_root is unset"),
+    ] {
+        let mut settings = settings();
+        settings["keep_tuning_evidence"] = json!(evidence);
+        settings["tuning_root"] = Value::Null;
+        let h = stand_in(&["movie-direct"], settings);
+        let mut c = Client::open(&h);
+        c.snapshot();
+        let result = c.ok("run_selftest", Value::Null);
+        let found = check(&result, "tuning_root");
+        assert_eq!((&found["ok"], &found["detail"]), (&json!(ok), &json!(detail)), "{found}");
+    }
+}
+
 /// T42-R16: a set `tv_root` is probed inside its `.lazymkv-partial`, and nothing else is left in the Shows folder.
 #[test]
 fn a_selftest_probes_the_shows_folder_when_it_is_set() {
@@ -3266,6 +3657,19 @@ fn a_shutdown_without_force_is_accepted_while_only_a_pulled_discs_killed_step_ru
     assert_eq!(c.ok("shutdown", json!({"force": false})), Value::Null);
     assert_eq!(c.line(), None);
     h.restart(); // the old engine has waited for the killed rip and dropped its result
+    assert_waits_for_its_disc(&h, &id);
+}
+
+/// The clients there were have heard why already, and the engine waits for the killed rip. A client that comes then has
+/// to hear the same reason, or the desktop app takes the stop for a crash.
+#[test]
+fn a_client_that_connects_while_a_stop_waits_for_a_killed_step_hears_why() {
+    let (h, mut c, id) = pulled_mid_rip();
+    assert_eq!(c.ok("shutdown", json!({"force": false, "reason": "update"})), Value::Null);
+    let lines = Client::open(&h).whole_connection();
+    assert_eq!(lines, [("stopping".to_string(), json!({"reason": "update"}))]);
+    assert!(!h.wait_for_exit(Duration::ZERO), "the engine still waited for the killed rip");
+    h.restart();
     assert_waits_for_its_disc(&h, &id);
 }
 

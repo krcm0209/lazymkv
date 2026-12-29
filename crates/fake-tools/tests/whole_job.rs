@@ -107,6 +107,7 @@ fn a_media_arrival_takes_a_synthetic_movie_disc_to_a_filed_placeholder() {
     let scenario_before = files_under(&scenario_dir());
     let (harness, job) = filed_job();
     let settings = read_json(&job.join("settings.json"));
+    assert_eq!(settings["keep"], serde_json::to_value(lazymkv_core::keep::todays_answers()).unwrap());
     let root_text = |key: &str| settings[key].as_str().unwrap().to_string();
     let (movies_text, staging, tuning) =
         (root_text("movies_root"), PathBuf::from(root_text("staging_root")), PathBuf::from(root_text("tuning_root")));
@@ -227,7 +228,7 @@ fn a_media_arrival_takes_a_synthetic_movie_disc_to_a_filed_placeholder() {
     assert_eq!(last_two, ["lazymkv_version", "audio_rule_version"]);
     assert_eq!(object["audio_rule_version"], json!(lazymkv_core::audio::rule::RULE_VERSION));
     // The workspace gives every package one version (Cargo.toml:7), so fake-tools' version is the engine's.
-    assert_eq!(object["lazymkv_version"], json!(env!("CARGO_PKG_VERSION")));
+    assert_eq!(object["lazymkv_version"], json!(lazymkv_core::VERSION));
     object.shift_remove("audio_rule_version");
     object.shift_remove("lazymkv_version");
     let path = |name: &str| job.join(name).to_str().unwrap().to_string();

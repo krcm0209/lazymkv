@@ -5,6 +5,7 @@
 //! the same answers from it. The labels the owner's answers give, `review-labels.json`, are kept beside it (part 6.6).
 //! Def: P3-T7. Use: P3-T8, P3-T12, P3-T16.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -17,13 +18,30 @@ use lazymkv_platform::write_atomic;
 use serde_json::Value;
 
 /// One review of the job (phase 3 design, part 6.4): when it was given (seconds since the Unix epoch), its action
-/// (`approve`, ...) and the review reasons the document showed. Field order is the file's key order. Def: P3-T7.
-/// Use: P3-T8, P3-T12, P3-T16.
+/// (`approve`, ...) and the review reasons the document showed; then what it asked and what the user named (the
+/// what-to-keep design, plan 3, KP3-R9), each left out when empty, as in every review of a job from before the
+/// questions on what to keep. Field order is the file's key order. Def: P3-T7. Use: P3-T8, P3-T12, P3-T16.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Reviewed {
     pub time_unix: u64,
     pub action: String,
     pub reasons: Vec<ReviewReason>,
+    /// The IDs of the items that the reasons were about (`review_doc::asked_items`), sorted; empty for a re-filing, and
+    /// for a question that names no item (`ask_about_tracks`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<String>,
+    /// Every item ID that the user gave a word for, with the word, also when the word is what stands
+    /// (`review_doc::Answers.named`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub named: BTreeMap<String, String>,
+}
+
+/// Whether one of these reasons is a question about a title's tracks. An approval answers it also when it names no
+/// track, so that `asked` is empty: for a job whose own settings have the answers on what to keep, that review is
+/// recorded and remembered like one with an item in doubt (the what-to-keep design, plan 3, KP3-R9).
+pub(crate) fn ask_about_tracks(reasons: &[ReviewReason]) -> bool {
+    let about_tracks = [ReviewReason::SubtitleAmbiguous, ReviewReason::CommentaryDetected];
+    reasons.iter().any(|reason| about_tracks.contains(reason))
 }
 
 /// `review.json` (phase 3 design, part 6.4): `REVIEW_FORMAT`, the merged answers of every review, and the reviews in
@@ -53,6 +71,12 @@ pub(crate) fn read(job_dir: &Path) -> Result<Option<ReviewFile>, String> {
     let reviews = value.get("reviews").cloned().unwrap_or(Value::Null);
     let reviews = serde_json::from_value(reviews).map_err(|error| format!("{shown}: reviews: {error}"))?;
     Ok(Some(ReviewFile { format: REVIEW_FORMAT.to_string(), overrides, reviews }))
+}
+
+/// The merged answers `<job_dir>/review.json` holds, none when there is no file: what `record` merges the next answers
+/// onto (`Overrides::merged`). Err is `read`'s. Def: phase 4b, Task 5.
+pub(crate) fn saved(job_dir: &Path) -> Result<Overrides, String> {
+    Ok(read(job_dir)?.map(|file| file.overrides).unwrap_or_default())
 }
 
 /// One more review recorded (phase 3 design, part 6.4, Z5): the file as `read` gives it (none yet is an empty one; a
@@ -222,7 +246,8 @@ mod tests {
 
     /// An approval at `time_unix` of a document that showed `subtitle_ambiguous`.
     fn approval(time_unix: u64) -> Reviewed {
-        Reviewed { time_unix, action: "approve".to_string(), reasons: vec![ReviewReason::SubtitleAmbiguous] }
+        let reasons = vec![ReviewReason::SubtitleAmbiguous];
+        Reviewed { time_unix, action: "approve".to_string(), reasons, asked: vec![], named: BTreeMap::new() }
     }
 
     #[test]

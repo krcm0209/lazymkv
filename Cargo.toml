@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/capture", "crates/fake-tools", "crates/dev", "crates/platform", "crates/tools", "crates/clients", "crates/engine", "crates/ctl", "crates/ocr-models", "crates/ocr", "crates/menu-launch", "crates/menu-proof"]
+members = ["crates/core", "crates/capture", "crates/fake-tools", "crates/dev", "crates/platform", "crates/tools", "crates/clients", "crates/engine", "crates/ctl", "crates/ocr-models", "crates/ocr", "crates/menu-launch", "crates/menu-proof", "crates/app-model"]
 
 [workspace.package]
 edition = "2021"
@@ -15,7 +15,7 @@ serde = { version = "1", features = ["derive"] }
 # float_roundtrip: every float parses to the exact f64 Python's repr wrote.
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 regex = "1"
-fancy-regex = "0.20"
+fancy-regex = "0.22"
 unicode-normalization = "0.1"
 # The Windows API declarations, used by lazymkv-platform, lazymkv-menu-launch and lazymkv-menu-proof and pinned
 # exactly (design parts 4.3, 4.5, 4.7; P33).

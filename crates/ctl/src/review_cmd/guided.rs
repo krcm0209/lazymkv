@@ -9,7 +9,7 @@ use super::episodes::Stop;
 use super::identity::{kind_word, Identified};
 use super::one_line::one_line;
 use super::{
-    Session, CUT_NAME, FILE_IT_AGAIN, FILE_IT_NOW, NOT_A_CHOICE, NO_CHANGE_FILED, NO_PLAIN_LINE,
+    Session, CUT_NAME, FILE_IT_AGAIN, FILE_IT_NOW, NOT_A_CHOICE, NO_CHANGE_FILED, NO_LINE_AGAIN, NO_PLAIN_LINE,
     NO_TITLE_ANSWERED,
 };
 
@@ -50,13 +50,15 @@ impl Session<'_> {
     /// only, which are its sheet's points, and no last question: with no title answered it gets `NO_TITLE_ANSWERED`
     /// (sentence 20) and nothing is sent, else its answers are sent (T36-R10). A show's copy hold is asked the show,
     /// the season and each line by `guided_show` (T44-R21), and a film picked there is asked the film's questions
-    /// below. On a film's sheet held at the gate, another film picked asks the sheet again for it before its titles
-    /// are asked (`settle_the_sheet`, T44-E7).
+    /// below. On a film's sheet held at the gate, another film picked asks the sheet again for it before the next
+    /// question (`settle_the_sheet`; T44-E7, PU-1). A film held for its length whose identity is not asked is told
+    /// once, before the first question, how to name another (`say_how_to_name_another_film`).
     pub(super) fn guided(mut self) -> i32 {
         self.print_sheet();
         if self.filed() && self.doc.cannot_refile.is_some() {
             return 0;
         }
+        self.say_how_to_name_another_film();
         let mut words: Vec<(String, String)> = Vec::new();
         let mut identity: Option<String> = None;
         let mut picked = None;
@@ -94,15 +96,17 @@ impl Session<'_> {
                 let _ = writeln!(self.out, "{}", self.title_line(&key));
                 named = Some(key.clone());
             }
-            let word = match self.ask_item(&item) {
-                Asked::Word(word) => word,
-                Asked::Enter | Asked::Each => item.stands.clone(),
+            let (word, typed) = match self.ask_item(&item) {
+                Asked::Word(word) => (word, true),
+                Asked::Enter | Asked::Each => (item.stands.clone(), false),
                 Asked::Ended => return self.nothing_changed(),
             };
             // A title with a proposal sends the word it was answered with, also one equal to what stands (T44-R7).
             // Only `feature` and `cut` are a proposal: an unknown word from a newer engine is none (`is_proposal`).
-            if word != item.stands || is_proposal(&item) {
+            if (typed && !self.stands(&item, &word)) || is_proposal(&item) {
                 words.push((item.id.clone(), word.clone()));
+            } else if typed {
+                self.confirmed.push((item.id.clone(), word.clone()));
             }
             if is_title && word == "not_wanted" {
                 not_wanted.push(key);
@@ -136,7 +140,7 @@ impl Session<'_> {
             Verdict::Discard => return self.discard(),
             Verdict::Remember => return self.discard_remembering(),
         }
-        let answers = match review_doc::answers_of(&self.doc, &words) {
+        let answers = match self.answers_for(&words) {
             Ok(answers) => answers,
             Err(message) => return argument_error(self.err, "review", &message),
         };
@@ -145,10 +149,14 @@ impl Session<'_> {
     }
 
     /// The line that gives `words` again without the questions, in the document's order (`one_line`), after its
-    /// heading; `NO_PLAIN_LINE` when a shell may change them. Said before the guided answers are sent, on a film's
-    /// sheet, a show's and a show's copy hold alike.
+    /// heading; `NO_PLAIN_LINE` when a shell may change them, `NO_LINE_AGAIN` when no line gives the same answers
+    /// (`as_typed`). Said before the guided answers are sent, on a film's sheet, a show's and a show's copy hold alike.
     pub(super) fn print_again(&mut self, words: Vec<(String, String)>) {
-        match one_line(&self.job, &self.in_document_order(words)) {
+        let Some(words) = self.as_typed(words) else {
+            let _ = writeln!(self.out, "{NO_LINE_AGAIN}");
+            return;
+        };
+        match one_line(&self.job_again(), &self.in_document_order(words)) {
             Some(line) => {
                 let _ = writeln!(self.out, "To give these answers again without the questions:");
                 let _ = writeln!(self.out, "{line}");
@@ -200,9 +208,13 @@ impl Session<'_> {
             let _ = self.out.flush();
             let Some(typed) = self.read_line() else { return Asked::Ended };
             if typed.is_empty() {
-                // Enter takes the proposal the line shows (T44-R7); an item without one keeps what stands.
+                // Enter takes the proposal the line shows (T44-R7); an item without one keeps what stands. The user
+                // named nothing by it, but a proposed cut's name is typed (KP3-E1).
                 match item.proposed.as_deref().filter(|_| is_proposal(item)) {
-                    Some("feature") => return Asked::Word("feature".to_string()),
+                    Some("feature") => {
+                        self.by_enter.insert(item.id.clone());
+                        return Asked::Word("feature".to_string());
+                    }
                     Some("cut") => match self.ask_cut_name() {
                         CutName::Named(name) => return Asked::Word(format!("cut {name}")),
                         CutName::Back => continue,

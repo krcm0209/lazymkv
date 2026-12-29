@@ -1,7 +1,7 @@
 # The desktop app: tray icon, guided set-up and status
 
 Date: 2026-12-27.
-Status: approved by the owner on 2026-12-27, with the recommended answer to each of the six points in part 16 (TO-1 to TO-6). Nothing is built. Reviewed once by a fresh reader, whose findings are worked in. The six points and their answers are in part 16, the designer's own calls in part 17 (TC-1 to TC-32).
+Status: approved by the owner on 2026-12-27, with the recommended answer to each of the six points in part 16 (TO-1 to TO-6). The first pull request of part 15 is built since 2026-12-28 (krcm0209/lazymkv#98); its notes are `docs/phase5/app-shell.md`. Where it went another way, this document says so at that place. Reviewed once by a fresh reader, whose findings are worked in. The six points and their answers are in part 16, the designer's own calls in part 17 (TC-1 to TC-32).
 
 "The spec" is `docs/superpowers/specs/2026-10-04-lazymkv-design.md`. This document works out its section 13 for phase 5a (PU-9). "The keep design" is `docs/superpowers/specs/2026-12-27-what-to-keep-design.md`, written at the same time in another session. It owns the texts of the questions on what to keep and the two expected times.
 
@@ -65,12 +65,13 @@ Anti-goals:
 - *A, the tray icon's own messages* (`Shell_NotifyIconW` with `NIF_INFO`; my call, TC-2). Windows shows them like any other message. They need no registration by an installer and come from code we write anyway. They have no buttons: a click opens the app at the right place.
 - *B, GPUI's own messages.* They can carry buttons. But they need an app identity that an installer registers, and Microsoft's own newer message library names elevated apps as not supported. Whether that also holds for the older calls that GPUI uses is not verified.
 
-Both are tried in the first pull request on the mini PC (part 13.4). If A does not appear from an elevated app, B is tried. If neither does, the owner decides.
+Both are tried in the first pull request on the mini PC (part 13.4). If A does not appear from an elevated app, B is tried. If neither does, the owner decides. A appeared in the first trial on 2026-12-28, and a click on it opened the app, so B was not tried.
 
 **The start at sign-in.** Task Scheduler needs either the `windows` crate or `schtasks.exe`.
 
 - *A, `schtasks.exe` with an XML file* (my call, TC-3). No new crate. The settings are the ones `scripts/engine-task.ps1` uses today. Success is read from the exit code, never from the translated output. The XML is written into the engine's protected data folder, and `schtasks.exe` is started by its full path in the system folder. In a temporary folder another program could swap the file and so get highest rights.
 - *B, the `windows` crate.* Exact errors, but a large crate in `platform` for two calls. The phase 2 design kept it out for its build time.
+- *C, Task Scheduler's own programming interface, called by hand over `windows-sys`* (**this is what was built**, SH-E18 and SH-E23). A was built first. CI then showed that `schtasks.exe` with an XML file leaves the old owner and the old rights on a task that is already there, so another program could keep its hold on ours. With C no file is written, so there is none to swap, and still no crate is new. Each task is removed first and then made. Looking up, starting and removing stay with `schtasks.exe`, by its full path and its exit code, as in A.
 
 ## 5. The look
 
@@ -82,6 +83,8 @@ A theater lobby at night: a lit sign with black letters in a neon frame, amber d
 - **The row of bulbs** under the sign is the progress bar. A bulb lights when the copy moves on.
 - **Ticket stubs** are finished work: gold for a movie, teal for episodes. The words say which, too.
 - **The lights go out** when lazymkv is not running. The page then says so in words.
+
+**The top bar** is the app's own, on the page's black, in place of Windows' title bar (Ruling SH-E37). One row holds the name, the pages, Help and, in the window's corner, Minimize, Maximize or Restore, and Close. It stays while the page scrolls below it. This is so down to a width of 640 px at 100%. When later pages make the row longer, its limit may grow, but at half of a screen that is 1920 wide (960 px at 100%) everything stays in the one row (Ruling SH-E44, from the second trial). Below the limit, which larger text reaches in a wider window, the bar holds only the name and the three buttons, and the pages and Help are in a second row that scrolls with the page. No line is between the two rows, nor below the bar. The bar must do all that Windows' own does: the app tells Windows which part of it is which, so Windows itself moves the window, snaps it and offers the places for that on Maximize. The app adds what Windows and GPUI then leave out: a screen reader's press on the three buttons, the window's menu at a right-click, an answer to Windows for the place where the mouse is now (GPUI's own is one move late, so the arrows of the window's edge could stay on Maximize; Ruling SH-E43), the buttons' top edge (where GPUI would change the window's size instead), the light on what the mouse rests on after a quick move from the page to the bar, and the right place of a window that fills the screen when the screen's scale changes. A control that is put into the bar later must keep the mouse from the ground behind it, or the window moves when it is pressed.
 
 ### 5.1 Colors and letters
 
@@ -101,12 +104,17 @@ The colors are fixed names in one file of `app-model`. A unit test works out eve
 | Tube off | `#8A7F9C` | edges of fields and cards | 4.7 | 3 |
 | Sign cream with ink `#15101C` | `#FFF3D6` | letters on the sign | 16.9 | 4.5 |
 | Sign red on cream | `#B3122E` | the small line on the sign | 6.2 | 4.5 |
+| Button under the mouse, pressed | `#342B4F`, `#241E36` | the ground of every button but the main one, under its letters and its edge | letters 11.6, edge 3.4 | 4.5, 3 |
+| Main button under the mouse, pressed | `#FFD772`, `#E0A521` | its ground and its edge | 8.5 | 4.5 |
+| Close under the mouse, pressed | `#B3122E`, `#8A0E24` | the ground of the button that closes the window, under its sign | 6.1 | 4.5 |
+
+Every control answers to the mouse: its ground changes under it and once more while it is pressed, and nothing moves, changes its size or is animated (Ruling SH-E34, from the first trial). The fields, switches, links and choices of later pages need both states as well, and in a contrast theme both are the theme's highlight with the theme's own letters for it.
 
 Fonts shipped with the app: Anton (letters on the sign), Jersey 10 (digits), Barlow (everything one reads). All are under the SIL Open Font License. Their licence texts go into `licenses\`. The fonts are three downloads that the owner is asked for by name when the first pull request starts.
 
 A title may hold letters these fonts lack, such as Cyrillic or Japanese. Windows' own fonts then stand in. This is tested with made-up titles. A long title goes onto a second line, then gets smaller, down to 38 px. It is never cut off.
 
-GPUI draws the glow of a frame, but it has no glow for text. The name "lazymkv" is therefore a picture, made once from Tilt Neon, with the word as its accessible name. The carpet is a picture too, and hidden from screen readers.
+GPUI draws the glow of a frame, but it has no glow for text. The name "lazymkv" is therefore a picture, made once from Tilt Neon, with the word as its accessible name. The carpet is a picture too, and hidden from screen readers. It lies on the page's own black, since the owner did not like a ground of its own in the first trial. It never makes a page scroll: it takes the room that the page leaves in the window, at most 112 px, is drawn smaller where that is less, and is left out below 40 px.
 
 ### 5.2 Meeting WCAG 2.2, level AA
 
@@ -115,9 +123,9 @@ GPUI draws the glow of a frame, but it has no glow for text. The name "lazymkv" 
 | 1.1.1, 4.1.2 | every control has a role and a name; pictures without meaning are hidden from screen readers |
 | 1.4.1 | no state by color alone: each has a mark and a word |
 | 1.4.3, 1.4.11 | the table above, held by a test |
-| 1.4.4, 1.4.10 | text up to 200%; below 980 px of width the cards form one column; no sideways scrolling, down to 320 px in the drawings |
-| 2.1.1, 2.1.2, 2.4.3 | everything by keyboard, in reading order, with no trap |
-| 2.4.7, 2.4.11 | a cream ring, 3 px wide, 3 px away from the control; the page scrolls so that it is never hidden |
+| 1.4.4, 1.4.10 | text up to 200%; below 980 px of width the cards form one column, and below 640 px only the name and the window's buttons stay at the top (Ruling SH-E44); no sideways scrolling, down to 320 px in the drawings; all but the carpet is at most 1280 px wide, which grows with the text, and stands in the middle (Ruling SH-E36) |
+| 2.1.1, 2.1.2, 2.4.3 | everything by keyboard, in reading order, with no trap; the window's own three buttons are left out as in any window, and Alt+Space, Alt+F4 and Windows with an arrow do the same |
+| 2.4.7, 2.4.11 | a cream ring, 3 px wide, 3 px away from the control; the page scrolls so that it is never hidden, and it scrolls below the top bar, not under it |
 | 2.2.2, 2.3.1 | nothing blinks, scrolls or flickers |
 | 2.5.8 | buttons are at least 44 px high; the limit is 24 |
 | 3.2.6 | Help is always at the same place, top right |
@@ -160,12 +168,12 @@ WCAG is written for web pages. For a desktop program it is applied as the W3C's 
 The installer registers both. The app can repair them. Registering them removes today's task `lazymkv-engine` in the same step, so that two engines never race at sign-in. The trial on the mini PC uses names of its own and removes them again.
 
 - **At sign-in** the engine starts, opens its pipe, and starts the app with normal priority. Only the icon appears. The window opens by itself only until the set-up was finished once.
-- **From the Start menu** `lazymkv.exe` starts with ordinary rights. It first asks a running app to show its window, through a named event. If there is none, it runs the task `lazymkv\app`. Then it ends. This way Windows asks no question each time. It is not verified yet that an ordinary program may start a task with highest rights; the first pull request tries it. If not, Windows' usual question appears.
+- **From the Start menu** `lazymkv.exe` starts with ordinary rights. It first asks a running app to show its window, through a named event. If there is none, it runs the task `lazymkv\app`. Then it ends. This way Windows asks no question each time, as the first trial showed. If the task is missing or does not start, Windows' usual question appears.
 - **One app at a time.** A named mutex sees to it. A second app asks the first to show its window and ends with code 0.
 
-**Safety.** Both tasks run fixed programs from the program's folder, which only an administrator can change. An ordinary program can start them, but it gives them no arguments. An elevated program still inherits environment variables that any ordinary program may set. So the app cleans its own environment and that of what it starts by the engine's rule for its children, and loads libraries only from its own and the system folder.
+**Safety.** Both tasks run fixed programs from the program's folder, which only an administrator can change. An ordinary program can start the app's task, but it gives it no arguments. The engine's it can only read (SH-E16): the right to start a task is also the right to end it, and such a program must not stop a disc in work. An elevated program still inherits environment variables that any ordinary program may set. So the app cleans its own environment and that of what it starts by the engine's rule for its children, and loads libraries only from its own and the system folder.
 
-**The app says who it is.** After it connects it sends `hello` with its version. The engine then watches that process. Only this client may send `ui_quit`. An engine that was replaced waits 10 seconds for a running app to say hello before it starts one.
+**The app says who it is.** After it connects it sends `hello` with its version. The engine then watches that process (not so as built: part 19). Only this client may send `ui_quit`. An engine that was replaced waits 10 seconds for a running app to say hello before it starts one.
 
 ### 7.2 Closing
 
@@ -443,7 +451,7 @@ The trial's build on the mini PC took 13 minutes for a debug build and 19 for a 
 - A new job on `windows-latest` builds `ui`, runs its tests and keeps the program as an artifact. It runs only when `crates/ui`, `app-model`, `core` or `platform` changed, with a cache of its own.
 - `release.yml` builds `lazymkv.exe` beside the five programs of today, from the third pull request on, when the app has something to show.
 - The job that collects the licences of all crates reads today's lock file only. It gets a second run for `ui`. If one of GPUI's crates has a licence that is not on the accepted list in `about.toml`, the owner decides.
-- What the job needs (the MSVC tools and the Windows SDK with `fxc.exe`) should be on GitHub's Windows image. This and the job's time are not verified. The first pull request measures them.
+- What the job needs (the MSVC tools and the Windows SDK with `fxc.exe`) is on GitHub's Windows image. The first run took 14 minutes, without a cache; later runs with one take about 5 (measured on 2026-12-28).
 - While a task is built, a person or an agent compiles `app-model` only, in one target folder for the whole piece of work.
 
 ### 13.3 By hand, once for each release
@@ -452,7 +460,7 @@ With Windows' Narrator: the set-up from start to end, and a status that changes.
 
 ### 13.4 On the mini PC, asked for by name
 
-First pull request: does a message appear from an elevated app; does the task start without a question; does a browser opened from the app stay open when the app ends; does the icon come back after Explorer restarts; does the app follow Windows' text size; memory and processor time.
+First pull request: does a message appear from an elevated app; does the task start without a question; does a browser opened from the app stay open when the app ends; does the icon come back after Explorer restarts; does the app follow Windows' text size; memory and processor time. All answers were yes and all measurements within the limits, on 2026-12-28; the table is in `docs/phase5/app-shell.md`.
 
 Limits, from the October trial with room to spare: at most 120 MB of memory; with the window closed at most 0.5% of the processor; with the window open during a copy at most 5%.
 
@@ -493,7 +501,7 @@ The owner answered all six on 2026-12-27 as recommended ("Approve as recommended
 
 - **TC-1.** Two crates, with `ui` in a workspace of its own (part 4).
 - **TC-2.** Windows messages come from the tray icon, without buttons (part 4).
-- **TC-3.** `schtasks.exe` with an XML file for the start at sign-in (part 4).
+- **TC-3.** `schtasks.exe` with an XML file for the start at sign-in (part 4). *Built otherwise:* the tasks are made through Task Scheduler's own programming interface, and `schtasks.exe` does the rest.
 - **TC-4.** Two tasks, so that a start from the Start menu asks nothing (7.1).
 - **TC-5.** At sign-in only the icon appears; the window opens by itself only while the set-up is unfinished.
 - **TC-6.** "Close this icon (discs still work)" in place of the spec's "Quit".
@@ -521,7 +529,7 @@ The owner answered all six on 2026-12-27 as recommended ("Approve as recommended
 - **TC-28.** For a folder on another computer the step offers to store a login even if it opens already.
 - **TC-29.** "Stop this copy" and "Copy it again" are on the status page in 5a.
 - **TC-30.** The app opens MakeMKV's window itself, elevated as the app is.
-- **TC-31.** The task file lies in the protected data folder, and the app cleans its environment as the engine does.
+- **TC-31.** The task file lies in the protected data folder, and the app cleans its environment as the engine does. *Built otherwise:* there is no task file any more.
 - **TC-32.** An account that is not an administrator is told so before the first step.
 
 ## 18. What this changes in other documents
@@ -535,18 +543,33 @@ The owner answered all six on 2026-12-27 as recommended ("Approve as recommended
 | The spec, 4.6 | the pins: `gpui-kit =1.1.0`, `gpui =0.3.0`; `gpui-pre` and `gpui-tray` go |
 | The spec, 12 and 14 | Windows messages as a channel; `messages`; `setup_done` |
 | The spec, 13 | the menu's words; a pointer to this document |
-| The phase 2 design, 14.1 | `schtasks.exe` is chosen; `ui_quit` and the elevated app are done in 5a |
+| The phase 2 design, 14.1 | how the tasks are made (part 4, C); `ui_quit` and the elevated app are done in 5a |
 
 They change with the pull request that builds each point, not before.
 
-## 19. Not verified yet
+## 19. What is verified, and what is not yet
 
-- That a message from the tray icon appears when the app is elevated (13.4).
-- That a program with ordinary rights may start a task with highest rights without a question (13.4).
-- That GitHub's Windows image has all that GPUI's release build needs, and how long the job takes (13.2).
-- That Windows tells the app when its text size changes, and that a screen reader reads the app well (13.3, 13.4).
+**Verified by the first pull request**, in CI and in the trial's two sittings on 2026-12-28:
+
+- A message from the tray icon appears when the app is elevated (13.4).
+- A program with ordinary rights may start a task with highest rights without a question (13.4).
+- GitHub's Windows image has all that GPUI's release build needs. The job's times are in 13.2.
+- The app hears of a new text size in Windows and follows it without a restart (13.4).
+- GPUI lets its graphics go when the window closes, and a new window gets them again.
+
+**Verified by the second pull request's first half**, in CI with stand-ins for the engine and the app ([notes](../../phase5/app-engine.md)):
+
+- The app that the engine's code starts runs at normal priority with a clean environment, takes over no handle, and outlives the program that started it.
+- A task can start its program again while the app of its last run still runs.
+
+**Corrected.** Part 7.1 says that the engine watches the app's process. It watches none. `hello` is believed, and the end of the connection is the end of the app: only this user's programs with raised rights reach the pipe (EP-R9). An app that hangs is not noticed.
+
+**Not verified yet:**
+
+- Whether the app takes over the low memory and disk priority of the engine's task, and what ending that task by hand does to the app.
+- That a screen reader reads the app well (13.3). In the second sitting Narrator read Status, Help and the window's three buttons as it should. The rest of the page has not been heard, and CI only reads the roles and names that it gets.
 - The way to MakeMKV's key ("Help", then "Register") in version 2.1.0, what each of its five messages about the key means and which one a fresh install prints, and the form and the names on TMDb's pages. All are looked up before pull request 4 writes the words.
 - That MakeMKV's window can be started from the elevated app and read its key from the same place.
 - That Windows' folder dialog shows network computers to an elevated program.
 
-What is known about GPUI Kit was read on 2026-12-27 on crates.io, in its release notes and in the source of `gpui` 0.3.0. Nothing was built for this design.
+What is known about GPUI Kit was read on 2026-12-27 on crates.io, in its release notes and in the source of `gpui` 0.3.0. Nothing was built for this design before the first pull request.

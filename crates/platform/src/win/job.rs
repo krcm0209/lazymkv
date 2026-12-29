@@ -248,7 +248,7 @@ impl GuardedChild for JobChild {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{self, BufRead, BufReader, Read};
     use std::mem::size_of;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -260,7 +260,7 @@ mod tests {
 
     use lazymkv_core::testsupport::Scratch;
     use windows_sys::core::BOOL;
-    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Console::{GenerateConsoleCtrlEvent, SetConsoleCtrlHandler, CTRL_BREAK_EVENT};
     use windows_sys::Win32::System::JobObjects::{
         JobObjectExtendedLimitInformation, QueryInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -299,7 +299,7 @@ mod tests {
     const PROBE_ARGS: [&str; 4] = ["--exact", "win::job::tests::probe_child", "--ignored", "--nocapture"];
 
     /// A handle to the running process `pid`, opened while it runs, so a reused id cannot answer for it.
-    fn open_process(pid: u32) -> OwnedHandle {
+    pub(crate) fn open_process(pid: u32) -> OwnedHandle {
         // SAFETY: OpenProcess takes no pointer; a null result is checked before the handle is owned.
         let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         assert!(!raw.is_null(), "process {pid} could not be opened: {}", io::Error::last_os_error());
@@ -308,7 +308,7 @@ mod tests {
     }
 
     /// Whether `process` ended within `bound`.
-    fn ended_within(process: &OwnedHandle, bound: Duration) -> bool {
+    pub(crate) fn ended_within(process: &OwnedHandle, bound: Duration) -> bool {
         // SAFETY: the handle is open for the whole call.
         unsafe { WaitForSingleObject(process.as_raw_handle(), bound.as_millis() as u32) == WAIT_OBJECT_0 }
     }
@@ -652,23 +652,32 @@ mod tests {
         assert_eq!(child.wait().unwrap(), Some(0));
     }
 
-    /// The limits `job` holds, read back with `QueryInformationJobObject`.
+    /// The limits `job` holds.
     fn limits_of(job: &super::Job) -> JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+        read_limits(job.0.as_raw_handle()).expect("the job's limits could not be read")
+    }
+
+    /// The limits of the open job `job`, or with a null one of the job that this process is in, read back with
+    /// `QueryInformationJobObject`. Err when this process is in none.
+    pub(crate) fn read_limits(job: HANDLE) -> io::Result<JOBOBJECT_EXTENDED_LIMIT_INFORMATION> {
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         let length = size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
-        // SAFETY: the job handle is open; `info` is the structure JobObjectExtendedLimitInformation fills, it outlives
-        // the call, and `length` is its size; the length written is not asked for.
+        // SAFETY: the job handle is open, or null for the job of this process; `info` is the structure
+        // JobObjectExtendedLimitInformation fills, it outlives the call, and `length` is its size; the length written
+        // is not asked for.
         let read = unsafe {
             QueryInformationJobObject(
-                job.0.as_raw_handle(),
+                job,
                 JobObjectExtendedLimitInformation,
                 (&mut info as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
                 length,
                 null_mut(),
             )
         };
-        assert_ne!(read, 0, "the job's limits could not be read: {}", io::Error::last_os_error());
-        info
+        if read == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(info)
     }
 
     /// Review round 1 of pull request 3 (R1): a guarded child that raises an exception nothing handles ends with the

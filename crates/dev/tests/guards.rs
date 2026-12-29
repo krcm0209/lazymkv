@@ -6,12 +6,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use lazymkv_clients::RecordedTransport;
+use lazymkv_core::lookup::tmdb::TmdbEpisode;
+use lazymkv_core::plan::guards::NameVerdict;
 use lazymkv_core::plan::movie::TitleRule;
 use lazymkv_core::testsupport::scan_text;
 use lazymkv_dev::cmd::episode_order::Skipped;
-use lazymkv_dev::cmd::guards::episodes::{
-    length_ratio, name_verdict, tv_disc, Listed, NameVerdict, TvDisc, LENGTH_BANDS,
-};
+use lazymkv_dev::cmd::guards::episodes::{length_ratio, tv_disc, TvDisc, LENGTH_BANDS};
 use lazymkv_dev::cmd::guards::films::{film_disc, halves, too_short, FilmDisc, FLOORS};
 use lazymkv_dev::cmd::guards::{metadata, run};
 use lazymkv_dev::evidence::Ctx;
@@ -135,18 +135,25 @@ fn a_disc_that_structure_chose_from_is_held_today_already() {
 }
 
 #[test]
-fn the_films_own_title_with_other_punctuation_is_taken_for_a_cuts_name_today() {
+fn the_films_own_title_with_other_punctuation_is_no_cuts_name() {
     let named = |film_title: &str, item: &str| {
         let (log, record) = disc(&[(120, Some(("MainMovie", item, "", "")))]);
         let media = metadata(&film_metadata(film_title), "metadata").unwrap();
         film_disc(&log, &record, &media, Some(&film_answer(film_title, 120)), "made-up").unwrap()
     };
     let same = named("Made-Up: The Film", "Made Up - The Film");
-    assert_eq!((same.named_cuts, same.punctuation_cuts), (1, 1));
+    assert_eq!((same.named_cuts, same.punctuation_cuts), (0, 0));
     let cut = named("Made Up", "Made Up (Extended Cut)");
     assert_eq!((cut.named_cuts, cut.punctuation_cuts), (1, 0));
     let plain = named("Made Up", "Made Up");
     assert_eq!((plain.named_cuts, plain.punctuation_cuts), (0, 0));
+    // lazymkv compares the item's title with the media's Title alone, so one that is only its FullTitle in other
+    // punctuation is still taken for a cut's name.
+    let (log, record) = disc(&[(120, Some(("MainMovie", "MadeUp - The Film", "", "")))]);
+    let both = film_metadata("Made Up").replace(r#""FullTitle": "Made Up""#, r#""FullTitle": "Made-Up: The Film""#);
+    let media = metadata(&both, "metadata").unwrap();
+    let full = film_disc(&log, &record, &media, Some(&film_answer("Made Up", 120)), "made-up").unwrap();
+    assert_eq!((full.named_cuts, full.punctuation_cuts), (1, 1));
 }
 
 #[test]
@@ -274,39 +281,11 @@ fn show_answer(season: u32, episodes: &[(u32, &str, u32)]) -> String {
 
 const SHOW: &str = r#"{"Title": "Made Up", "FullTitle": "Made Up", "Type": "Series", "Year": 2002, "ExternalIds": {"Tmdb": "1437"}}"#;
 
-fn season(names: &[(u32, &str)]) -> Vec<Listed> {
-    names.iter().map(|(number, name)| Listed { number: *number, name: Some(name.to_string()), minutes: Some(45) }).collect()
-}
-
-#[test]
-fn a_name_is_the_listed_episodes_own_anothers_or_nobodys() {
-    let listed = season(&[(1, "The Train Job"), (2, "Bushwhacked"), (3, "Our Mrs. Reynolds"), (11, "Serenity")]);
-    assert_eq!(name_verdict(Some("The Train Job"), &[1], &listed), NameVerdict::Own);
-    // Case, spaces and punctuation do not matter.
-    assert_eq!(name_verdict(Some("OUR MRS REYNOLDS"), &[3], &listed), NameVerdict::Own);
-    assert_eq!(name_verdict(Some("Serenity"), &[1], &listed), NameVerdict::Another(vec![11]));
-    assert_eq!(name_verdict(Some("The Message"), &[2], &listed), NameVerdict::Nobody);
-    assert_eq!(name_verdict(None, &[1], &listed), NameVerdict::Unknown);
-    assert_eq!(name_verdict(Some("  "), &[1], &listed), NameVerdict::Unknown);
-    // A number the season does not list is `episode_unlisted`'s, but the name can still be another's.
-    assert_eq!(name_verdict(Some("Serenity"), &[14], &listed), NameVerdict::Another(vec![11]));
-}
-
-#[test]
-fn a_name_that_two_other_episodes_share_names_neither() {
-    let listed = season(&[(1, "Pilot"), (2, "Twins"), (3, "Twins")]);
-    assert_eq!(name_verdict(Some("Twins"), &[1], &listed), NameVerdict::Nobody);
-    assert_eq!(name_verdict(Some("Twins"), &[2], &listed), NameVerdict::Own);
-}
-
-#[test]
-fn a_title_with_two_episodes_is_read_name_by_name() {
-    let listed = season(&[(1, "One"), (2, "Two"), (3, "Three"), (4, "Four")]);
-    assert_eq!(name_verdict(Some("One / Two"), &[1, 2], &listed), NameVerdict::Own);
-    assert_eq!(name_verdict(Some("Three/Four"), &[1, 2], &listed), NameVerdict::Another(vec![3, 4]));
-    // One name for the pair, and it is the first one's: the pair is not doubted.
-    assert_eq!(name_verdict(Some("One"), &[1, 2], &listed), NameVerdict::Own);
-    assert_eq!(name_verdict(Some("One / Four"), &[1, 2], &listed), NameVerdict::Nobody);
+fn season(names: &[(u32, &str)]) -> Vec<TmdbEpisode> {
+    names
+        .iter()
+        .map(|&(episode_number, name)| TmdbEpisode { episode_number, name: Some(name.to_string()), runtime: Some(45) })
+        .collect()
 }
 
 #[test]
@@ -317,7 +296,7 @@ fn a_length_is_measured_against_the_sum_of_its_episodes() {
     assert_eq!(length_ratio(Some(90 * 60), &[1], &listed), Some(2.0));
     assert_eq!(length_ratio(None, &[1], &listed), None);
     assert_eq!(length_ratio(Some(90 * 60), &[1, 9], &listed), None);
-    let unknown = [Listed { number: 1, name: None, minutes: None }];
+    let unknown = [TmdbEpisode { episode_number: 1, name: None, runtime: None }];
     assert_eq!(length_ratio(Some(45 * 60), &[1], &unknown), None);
 }
 
@@ -329,7 +308,7 @@ fn show(rows: &[Row<'_>], episodes: &[(u32, &str, u32)]) -> TvDisc {
 }
 
 #[test]
-fn the_pinned_firefly_disc_would_be_filed_under_the_wrong_numbers_today() {
+fn the_pinned_firefly_disc_would_be_filed_under_the_wrong_numbers_without_the_two_checks() {
     let release =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/thediscdb/series/Firefly (2002)/2003-dvd-the-complete-series");
     let read = |name: &str| fs::read_to_string(release.join(name)).unwrap();
@@ -358,7 +337,7 @@ fn a_right_disc_is_one_whose_every_name_is_the_listed_episodes_own() {
     // Two names that changed places are two wrong numbers.
     let swapped = show(&[row(45, "Two", "1"), row(45, "One", "2")], &listed);
     assert!(swapped.held_by_name());
-    // An episode TMDb does not list is held today already (`episode_unlisted`).
+    // An episode TMDb does not list is held without the two checks too (`episode_unlisted`).
     let unlisted = show(&[row(45, "One", "1"), row(45, "Nine", "9")], &listed);
     assert!(!unlisted.files_today);
 }

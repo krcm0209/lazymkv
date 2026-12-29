@@ -15,12 +15,23 @@ only the engine itself needs Windows, a drive and MakeMKV.
 - [Bundled tools and their pins](#bundled-tools-and-their-pins)
 - [Where the design is written down](#where-the-design-is-written-down)
 - [Pull requests](#pull-requests)
+- [Releases](#releases)
 
 ## Ways to help
 
-- **Tell us about a disc lazymkv got wrong.** Open an issue with the output of `lazymkvctl review JOB --json` or
-  `lazymkvctl plan --job JOB`, and say what you expected. These hold your disc's title, track list and paths, so read
-  them before you post. Never attach anything ripped from a disc, a MakeMKV key or a TMDb token.
+- **Tell us about a disc lazymkv got wrong.** Find the job with `lazymkvctl status`, or an older one with `lazymkvctl
+  history`, and run `lazymkvctl report JOB`. It writes one text file into the current folder, or to the place you give
+  with `--to FILE`, and sends nothing. Read the file, open an issue, and say what you expected. Attach the file, and do
+  not paste what the command printed, since that shows your folder.
+  - **An issue is public.** The name of your Windows account, your folders, your keys and the text of the subtitles are
+    taken out of the file. It does show which disc it is, with every name that is on the disc, also a person's.
+    `lazymkvctl report JOB --small` does not name the disc, and we can do less with it.
+    [What each form holds](docs/privacy.md#a-problem-report).
+  - **Do not post the output of `review --json` or `plan`.** Both hold your folders, and `review --json` also holds
+    lines of the subtitles.
+  - **No job?** lazymkv makes none for a disc that it could not read at all. Then tell us what the message said, without
+    the names of your folders.
+  - Never attach anything ripped from a disc, a MakeMKV key or a TMDb token.
 - **Fix a bug or build something.** For anything that changes what lazymkv decides (which title, which tracks, what
   name), open an issue first. Those rules were settled one by one with their reasons written down, and a change needs
   to be weighed against them. See [Where the design is written down](#where-the-design-is-written-down).
@@ -152,25 +163,40 @@ defaults would rewrite, so do not run `cargo fmt` over files you touch. Match th
 
 ## What CI checks
 
-Every pull request runs `.github/workflows/ci.yml`:
+Every pull request runs `.github/workflows/ci.yml`. [docs/ci.md](docs/ci.md) says when a job is left out, and why:
 
 | Job | What it does |
 |---|---|
-| `test` | Builds and tests the workspace on Linux, macOS and Windows with `--locked`, with real mkvmerge and FFmpeg installed for the second layer. Linux also builds the OCR worker, runs the `ocr-trial` tests and checks that the OCR engine is linked into `lazymkv-ocr` only. |
-| `guard` | Fails if anything under `corpus/owner/` is tracked or if any file holds something shaped like a TMDb token. |
-| `notices` | Regenerates the third-party licence notices with `cargo about` and fails if they differ from `crates/ctl/crate-notices.txt`. |
-| `models` | Fetches the two OCR model files once and caches them for the other jobs. |
+| `models` | Decides in which jobs the change is tested, and fetches the two OCR model files once and caches them for the other jobs. |
+| `test` | Builds and tests the workspace on Linux and Windows with `--locked`, and on macOS once the change is on `main`, with real mkvmerge and FFmpeg installed for the second layer. Linux also builds the OCR worker, runs the `ocr-trial` tests and checks that the OCR engine is linked into `lazymkv-ocr` only. On Windows the tests are in two jobs. |
+| `programs` | Builds the workspace on Windows as a developer does, and keeps agent mode's programs as an artifact. |
+| `guard` | Fails if anything under `corpus/owner/` is tracked, if any file holds something shaped like a TMDb token, if a path rule no longer fits the repository, or if `Cargo.toml` names a release version that `CHANGELOG.md` has no text for. |
+| `notices` | Regenerates the third-party licence notices with `cargo about` and fails if they differ from `crates/ctl/crate-notices.txt`, or for the desktop app's crates from `crates/ui/crate-notices.txt`. |
+
+A pull request that changes something the desktop app is built from also runs `.github/workflows/app.yml`. Those are
+`crates/ui`, `crates/app-model`, `crates/core`, `crates/platform`, the root `Cargo.toml`, the toolchain pin and
+`.cargo`. So does a change of the workflow itself or of the two scripts in `.github/scripts` it uses:
+
+| Job | What it does |
+|---|---|
+| `app` | On Windows only: tests the app, builds it and the trial program, keeps both and pictures of the pages as artifacts, and really starts the trial program. |
 
 A pull request that touches `crates/`, `packaging/`, the manifests or the toolchain pin also runs the Release dry run,
-which builds FFmpeg and the menu runtime twice each and requires the two builds to be identical, assembles the zip, and
-starts the launcher and the engine from it on a Windows runner.
+which assembles the zip and starts the launcher and the engine from it on a Windows runner. FFmpeg and the menu runtime
+are built twice each, and the two builds must be identical; a pull request that does not change what they are built
+from takes `main`'s finished build. `crates/ui` and `crates/app-model` do not count here: the release holds nothing of
+the desktop app yet.
 
-Three things that catch people out:
+Four things that catch people out:
 
 - **You added or removed a layer-2 test.** `.github/workflows/ffmpeg.yml` requires an exact count
   (`test result: ok. 6 passed; 0 failed`). Change the number there and in the comment above it.
 - **You changed a dependency.** The `notices` job fails until `crates/ctl/crate-notices.txt` matches. Download the
-  job's `crate-notices` artifact and commit it as that file.
+  job's `crate-notices` artifact and commit it as that file. For the desktop app it is `crates/ui/crate-notices.txt`,
+  from the artifact `app-crate-notices`.
+- **You moved a crate that our own crates name directly.** The desktop app has a lock file of its own,
+  `crates/ui/Cargo.lock`, and the test `our_crates_use_the_same_versions_in_both_locks` fails until both have the same
+  version. It prints the command to run.
 - **You changed an OCR model pin.** The two SHA-256 values are repeated in `crates/ocr-models/src/pins.rs`,
   `packaging/tools.json` and the `env` block of all three workflows.
 
@@ -187,6 +213,8 @@ scans every pull request.
 | `crates/clients` | library | TheDiscDB and TMDb over HTTPS, and a transport that replays recorded answers in tests. |
 | `crates/engine` | `lazymkv-engine` | The job owner: the pipeline's steps, persistence, restart, cleanup, notifications and the IPC server. Windows only. |
 | `crates/ctl` | `lazymkvctl` | The command line. The engine commands go over the named pipe; `plan`, `decide`, `retune`, `licenses` and `export-models` run locally. |
+| `crates/app-model` | library | What the desktop app decides and says, without a window: how it starts, what follows from each event, colors, sizes, and every sentence of the app. |
+| `crates/ui` | `lazymkv` | The desktop app's window and icon, on GPUI Kit. A workspace of its own with its own `Cargo.lock`, so no command for the whole workspace builds it. Only `app.yml` does. Windows only. |
 | `crates/ocr` | `lazymkv-ocr` | The OCR worker process, and the only crate that links the OCR engine (ocrs and rten). |
 | `crates/ocr-models` | library | The two ocrs model files, fetched and checked by its build script and embedded. |
 | `crates/dev` | `lazymkv-dev` | Developer commands over recordings: `plan`, `decide`, `retune`, `compare-job`, menu maps and the phase 0 analysers. The engine and `lazymkvctl` call its library. |
@@ -294,6 +322,22 @@ and its part 16.1 holds the plan updates cited as `PU` numbers.
   small change of that kind.
 - **Leave `Cargo.lock` alone** unless the change is a dependency update, and then make that the whole pull request.
   Several crates are pinned exactly on purpose (`ocrs`, `rten`, `windows-sys`); the comments in `Cargo.toml` say why.
+- **Leave `CHANGELOG.md` alone.** It is written once for each [release](#releases), so that pull requests do not
+  conflict there.
 - **Run the checks** in [Test data](#test-data-and-what-never-goes-in-this-repository) before you push.
 
 lazymkv is MIT-licensed, and contributions are accepted under the same licence.
+
+## Releases
+
+Only the maintainer makes a release:
+
+1. **A pull request raises the version** in the root `Cargo.toml` and in both lock files, and gives `CHANGELOG.md` a
+   section for it. The heading is the version alone, such as `## 0.1.0`. The section says what is new for somebody who
+   uses lazymkv, without phase names or ruling IDs. Links have their full address, and each paragraph or list entry is
+   one line, since the text is also shown on the release's page, which keeps line breaks.
+2. **A tag `v<version>`** on the merged commit starts the Release workflow. It builds everything again and makes a
+   draft release with that section as its text. It makes none, and says why, while something a release needs is
+   missing, such as a [bundled tool's](#bundled-tools-and-their-pins) check on a real machine or the sources of the
+   libraries inside `mkvmerge.exe`.
+3. **The maintainer reads the draft and publishes it.** Nothing is published by itself.

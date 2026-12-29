@@ -1,9 +1,11 @@
 //! The start of a program with the logged-on user's own rights (SC-2): the desktop shell's process becomes the new
-//! process's parent, so the new process gets the shell's token, the user's ordinary logon, and not the engine's raised
-//! one. The shell's token and then the new process's own are checked to be the engine's user, in the engine's session,
-//! not raised, before the new process runs; the new process is put in a Job Object of the engine's, which ends it when
-//! the engine ends, before its own token is checked. A process that was created and then fails a step is ended before
-//! the error is returned: through `TerminateProcess`, and once it is in its Job Object through the Job's end too.
+//! process's parent, so the new process gets the shell's token, the user's ordinary logon, and not this process's
+//! raised one. The shell's token and then the new process's own are checked to be this process's user, in its session,
+//! not raised, before the new process runs. `start_lowered` does that for the engine's `DesktopStarter` and for the
+//! desktop app's `open_link`. `DesktopStarter` puts the new process in a Job Object, which ends it when the engine
+//! ends, before its own token is checked; `open_link` puts it in none. A process that was created and then fails a
+//! step is ended before the error is returned: through `TerminateProcess`, and once it is in a Job Object through the
+//! Job's end too.
 
 use std::io::{self, Read};
 use std::mem::size_of;
@@ -41,47 +43,60 @@ pub struct DesktopStarter;
 
 impl UserStarter for DesktopStarter {
     fn start(&self, spawn: &UserSpawn) -> Result<Box<dyn GuardedChild>, UserStartError> {
-        let program = spawn.program.to_str().ok_or_else(|| invalid("the program's path is not Unicode"))?;
-        let mut line: Vec<u16> = windows_command_line(program, &spawn.args).map_err(invalid)?.encode_utf16().collect();
-        line.push(0);
-        let block = windows_env_block(&environment(&spawn.env)?).map_err(invalid)?;
-        // SAFETY: GetCurrentProcess takes nothing and returns a pseudo handle that needs no closing.
-        let (own, own_session) = facts_and_session(unsafe { GetCurrentProcess() }).map_err(UserStartError::Os)?;
-        let check = |process: HANDLE| -> Result<(), UserStartError> {
-            let (facts, session) = facts_and_session(process).map_err(UserStartError::Os)?;
-            lowered_verdict(&facts, session, &own.user_sid, own_session)
-        };
-        let shell = open_shell()?;
-        check(shell.as_raw_handle())?;
-        let (process, thread) = create(&shell, &wide(&spawn.program), &mut line, &block, &wide(&spawn.cwd))?;
-        drop(shell);
-        // From here the process exists, suspended: every failure ends it before the error is returned.
-        let end = |process: &OwnedHandle| {
-            // SAFETY: the process handle is open, with every right, for the whole call.
-            unsafe { TerminateProcess(process.as_raw_handle(), 1) };
-        };
-        let job = match Job::new(None).and_then(|job| job.assign(&process).map(|()| job)) {
-            Ok(job) => job,
-            Err(error) => {
-                end(&process);
-                return Err(UserStartError::Os(error));
-            }
-        };
-        // In its Job from here: a failure also ends it as the Job drops (kill on close).
-        let started = check(process.as_raw_handle()).map_err(not_lowered).and_then(|()| {
-            // SAFETY: the thread handle is open, with every right, for the whole call.
-            if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
-                return Err(UserStartError::Os(io::Error::last_os_error()));
-            }
-            Ok(())
-        });
-        match started {
-            Ok(()) => Ok(Box::new(LoweredChild { process, job: Arc::new(job) })),
-            Err(error) => {
-                end(&process);
-                drop(job);
-                Err(error)
-            }
+        // In its Job from here: a later failure also ends it as the Job drops (kill on close).
+        let in_job = |process: &OwnedHandle| Job::new(None).and_then(|job| job.assign(process).map(|()| job));
+        let (process, job) = start_lowered(spawn, in_job)?;
+        Ok(Box::new(LoweredChild { process, job: Arc::new(job) }))
+    }
+}
+
+/// Starts `spawn` with the logged-on user's own rights, in the order `DesktopStarter` describes, and returns the
+/// running process and what `hold` made for it. `hold` gets the new process while it is suspended, before its token is
+/// checked, and may put it in a Job Object. On an error the process is ended before what `hold` made drops.
+/// Def: the engine step's task 3; the desktop app's shell, task 4. Use: `DesktopStarter`, `win::open_link`.
+pub(super) fn start_lowered<T>(
+    spawn: &UserSpawn,
+    hold: impl FnOnce(&OwnedHandle) -> io::Result<T>,
+) -> Result<(OwnedHandle, T), UserStartError> {
+    let program = spawn.program.to_str().ok_or_else(|| invalid("the program's path is not Unicode"))?;
+    let mut line: Vec<u16> = windows_command_line(program, &spawn.args).map_err(invalid)?.encode_utf16().collect();
+    line.push(0);
+    let block = environment_block(&spawn.env).map_err(invalid)?;
+    // SAFETY: GetCurrentProcess takes nothing and returns a pseudo handle that needs no closing.
+    let (own, own_session) = facts_and_session(unsafe { GetCurrentProcess() }).map_err(UserStartError::Os)?;
+    let check = |process: HANDLE| -> Result<(), UserStartError> {
+        let (facts, session) = facts_and_session(process).map_err(UserStartError::Os)?;
+        lowered_verdict(&facts, session, &own.user_sid, own_session)
+    };
+    let shell = open_shell()?;
+    check(shell.as_raw_handle())?;
+    let (process, thread) = create(&shell, &wide(&spawn.program), &mut line, &block, &wide(&spawn.cwd))?;
+    drop(shell);
+    // From here the process exists, suspended: every failure ends it before the error is returned.
+    let end = |process: &OwnedHandle| {
+        // SAFETY: the process handle is open, with every right, for the whole call.
+        unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+    };
+    let held = match hold(&process) {
+        Ok(held) => held,
+        Err(error) => {
+            end(&process);
+            return Err(UserStartError::Os(error));
+        }
+    };
+    let started = check(process.as_raw_handle()).map_err(not_lowered).and_then(|()| {
+        // SAFETY: the thread handle is open, with every right, for the whole call.
+        if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+            return Err(UserStartError::Os(io::Error::last_os_error()));
+        }
+        Ok(())
+    });
+    match started {
+        Ok(()) => Ok((process, held)),
+        Err(error) => {
+            end(&process);
+            drop(held);
+            Err(error)
         }
     }
 }
@@ -95,22 +110,23 @@ fn not_lowered(error: UserStartError) -> UserStartError {
 }
 
 /// An `Os` error of kind `InvalidInput` with `text`.
-fn invalid(text: &'static str) -> UserStartError {
+pub(super) fn invalid(text: &'static str) -> UserStartError {
     UserStartError::Os(io::Error::new(io::ErrorKind::InvalidInput, text))
 }
 
-/// The variables of the new process: `child_environment` of the engine's own and `extra`, as text, with only the last
-/// of names equal without regard to ASCII case kept, so a name of `extra` replaces a kept one.
-fn environment(extra: &[(String, String)]) -> Result<Vec<(String, String)>, UserStartError> {
+/// The variables of a new process as the block CreateProcessW takes: `child_environment` of this process's own and
+/// `extra`, with only the last of names equal without regard to ASCII case kept, so a name of `extra` replaces a kept
+/// one. Def: the engine step's task 3. Use: `start_lowered`, `DesktopApp`.
+pub(super) fn environment_block(extra: &[(String, String)]) -> Result<Vec<u16>, &'static str> {
     let mut pairs: Vec<(String, String)> = Vec::new();
     for (name, value) in child_environment(std::env::vars_os(), extra) {
         let (Some(name), Some(value)) = (name.to_str(), value.to_str()) else {
-            return Err(invalid("a variable that is not Unicode"));
+            return Err("a variable that is not Unicode");
         };
         pairs.retain(|(kept, _)| !kept.eq_ignore_ascii_case(name));
         pairs.push((name.to_string(), value.to_string()));
     }
-    Ok(pairs)
+    windows_env_block(&pairs)
 }
 
 /// The desktop shell's process, opened for creating a process and reading its token; `NoDesktop` when no shell window

@@ -48,8 +48,9 @@ pub(crate) const NO_CLIENT: u64 = 0;
 /// How often a job may push progress (design part 9.2).
 const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 
-/// `ui_quit`'s refusal (Ruling S76). Def: T26. Use: T26.
-pub(crate) const UI_QUIT_REFUSED: &str = "ui_quit waits for phase 5's user interface (R-A8)";
+/// `ui_quit`'s refusal to a client that is not the app (Ruling S76). Def: T26. Use: T26. Changed: the desktop app's
+/// engine part, task 5.
+pub(crate) const UI_QUIT_REFUSED: &str = "ui_quit is for the desktop app, after its hello";
 /// The reply to a request that comes while a forced shutdown waits for its steps (design part 3.8). Def: T26.
 /// Use: T26.
 pub(crate) const STOPPING: &str = "the engine is stopping (design part 3.8)";
@@ -428,9 +429,24 @@ impl Clients {
         lock(&self.queues).remove(&client);
     }
 
+    /// Queues `last` for `client` and closes it under one lock, so no other thread's line comes after it. A full queue
+    /// loses the line, as `send` does. Def: the desktop app's engine part, task 3. Use: the same.
+    pub(crate) fn close_after(&self, client: u64, last: String) {
+        if let Some(queue) = lock(&self.queues).remove(&client) {
+            let _ = queue.try_send(last);
+        }
+    }
+
     /// `close` of every client, at shutdown (design part 3.8). Def: T26. Use: T26.
     pub(crate) fn close_all(&self) {
         lock(&self.queues).clear();
+    }
+
+    /// `close_after` of every client, all under one lock. Def: the desktop app's engine part, task 3. Use: the same.
+    pub(crate) fn close_all_after(&self, last: &str) {
+        for queue in std::mem::take(&mut *lock(&self.queues)).into_values() {
+            let _ = queue.try_send(last.to_string());
+        }
     }
 
     /// Waits until every writer thread `add` started has ended and dropped its writer, at most `bound`; true when all

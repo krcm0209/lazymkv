@@ -1,4 +1,4 @@
-//! lazymkv-ctl: lazymkvctl's commands. plan, decide and retune run locally through lazymkv_dev::dispatch; licenses and export-models run here over the texts and model bytes this program carries; the rest go to the engine over IPC (design parts 4.1, 9.5, 9.6, 11.4).
+//! lazymkv-ctl: lazymkvctl's commands. plan, decide and retune run locally through lazymkv_dev::dispatch; licenses and export-models run here over the texts and model bytes this program carries, and report over a job's folder; the rest go to the engine over IPC (design parts 4.1, 9.5, 9.6, 11.4).
 
 use lazymkv_dev::cmd::{decide, plan};
 use lazymkv_dev::evidence::{default_spec, Ctx};
@@ -9,9 +9,12 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 mod engine_cmds;
+mod keep_cmd;
 pub mod licenses;
 pub mod menu_remove;
 pub mod models;
+mod peer;
+mod report;
 mod review_cmd;
 mod share_login;
 
@@ -31,16 +34,17 @@ pub struct Env<'a> {
     pub out: &'a mut dyn Write,
     /// Standard error.
     pub err: &'a mut dyn Write,
-    /// Whether standard input is a terminal: only then does `review` ask its questions (phase 3 design, part 6.3).
+    /// Whether standard input is a terminal: only then do `review` (phase 3 design, part 6.3) and `keep ask` ask their
+    /// questions.
     pub interactive: bool,
 }
 
 /// The commands lazymkvctl runs itself through lazymkv-dev's dispatcher (design part 9.5, P23). Def: T27. Use: T27, T28.
 pub const LOCAL_COMMANDS: [&str; 3] = ["plan", "decide", "retune"];
 
-/// The commands lazymkvctl runs itself with what it carries (design parts 9.6, 11.4; ARCH-17; OR-3; MR3-R22): no
-/// engine and no lazymkv-dev. Def: T5-23; OR-3. Use: T5-23, T5-26, OR-3.
-pub const OWN_COMMANDS: [&str; 4] = ["licenses", "export-models", "share-login", "menu-remove"];
+/// The commands lazymkvctl runs itself with what it carries, or over files (design parts 9.6, 11.4; ARCH-17; OR-3;
+/// MR3-R22; PU-11): no engine and none of lazymkv-dev's commands. Def: T5-23; OR-3. Use: T5-23, T5-26, OR-3.
+pub const OWN_COMMANDS: [&str; 5] = ["licenses", "export-models", "share-login", "menu-remove", "report"];
 
 /// The message of exit 4 when this build has no engine transport (design part 4.2, S38). Def: T27. Use: T27, T28.
 pub const NO_TRANSPORT: &str = "lazymkvctl: no engine transport exists in this build";
@@ -81,6 +85,7 @@ commands run here (design parts 9.5, 9.6):
   export-models DIR
   share-login SHARE
   menu-remove      remove agent mode's container profile and its work folder (run without administrator rights)
+  report JOB [--small] [--to FILE] [--data DIR]      write a file about one job, to attach to a bug report
 ";
 
 /// Writes `lazymkvctl --help`'s words: USAGE, then one indented line per `ENGINE_COMMANDS` synopsis (PF-33).
@@ -116,6 +121,9 @@ pub fn run_with(argv: &[String], env: Env, vault: Option<Vault>, removal: Option
     if name == "menu-remove" {
         return menu_remove::run(argv, env, removal);
     }
+    if name == "report" {
+        return report::run(argv, env);
+    }
     if OWN_COMMANDS.contains(&name.as_str()) {
         return own(argv, env);
     }
@@ -127,6 +135,9 @@ pub fn run_with(argv: &[String], env: Env, vault: Option<Vault>, removal: Option
     }
     if name == "discard" {
         return review_cmd::discard(argv, env);
+    }
+    if name == "keep" {
+        return keep_cmd::run(argv, env);
     }
     if engine_cmds::ENGINE_COMMANDS.iter().any(|(command, _)| command == name) {
         return engine_cmds::run(argv, env);

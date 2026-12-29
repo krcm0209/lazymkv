@@ -555,6 +555,12 @@ mod tests {
         path.to_string_lossy().into_owned()
     }
 
+    /// The flag and path of the settings.json of `folder`, which the child gets also when the file is not there
+    /// (KP3-E8).
+    fn settings_of(folder: &Path) -> Vec<String> {
+        vec!["--settings".to_string(), text(folder.join("settings.json"))]
+    }
+
     #[test]
     fn the_child_words_are_the_job_folders_then_the_clients_own() {
         let s = Scratch::new("relay-words");
@@ -592,11 +598,12 @@ mod tests {
         let job = rooted_job(folder.clone(), false, None);
         let plan = words(&["plan", "--job", "a-1"]);
         let decide = words(&["decide", "--job", "a-1", "--title", "t00-00800"]);
-        let remembered = vec!["--remembered".to_string(), text(folder.join("remembered.json"))];
+        let mut replay = settings_of(&folder);
+        replay.extend(["--remembered".to_string(), text(folder.join("remembered.json"))]);
         let mut plan_child = vec!["plan".to_string(), text(folder.clone())];
-        plan_child.extend(remembered.clone());
+        plan_child.extend(replay.clone());
         let mut decide_child = vec!["decide".to_string(), "--rec".to_string(), text(folder.join("t00-00800"))];
-        decide_child.extend(remembered);
+        decide_child.extend(replay);
         assert_eq!(child_words(&plan, &job, None), Ok(plan_child.clone()));
         assert_eq!(child_words(&decide, &job, None), Ok(decide_child.clone()));
         s.write(&format!("a-1/{REVIEW_FILE}"), "{}");
@@ -625,8 +632,10 @@ mod tests {
             "e".to_string(),
         ];
         let mut plan_child = vec!["plan".to_string(), text(folder.clone())];
+        plan_child.extend(settings_of(&folder));
         plan_child.extend(tail.clone());
         let mut decide_child = vec!["decide".to_string(), "--rec".to_string(), text(folder.join("t00-00800"))];
+        decide_child.extend(settings_of(&folder));
         decide_child.extend(tail);
         assert_eq!(child_words(&words(&["plan", "--job", "a-1", "--evidence", "e"]), &job, None), Ok(plan_child));
         let decide = words(&["decide", "--job", "a-1", "--title", "t00-00800", "--evidence", "e"]);
@@ -642,7 +651,8 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         let job = rooted_job(folder.clone(), false, None);
         let decide = words(&["decide", "--job", "a-1", "--title", "t00-00800"]);
-        let plain = vec!["decide".to_string(), "--rec".to_string(), text(folder.join("t00-00800"))];
+        let mut plain = vec!["decide".to_string(), "--rec".to_string(), text(folder.join("t00-00800"))];
+        plain.extend(settings_of(&folder));
         assert_eq!(child_words(&decide, &job, None), Ok(plain.clone()));
         s.write("a-1/menu-map.json", "{");
         assert_eq!(child_words(&decide, &job, None), Ok(plain.clone()), "a map that does not read is not named");
@@ -655,7 +665,9 @@ mod tests {
         kept.extend(words(&["--menu", "other.json"]));
         assert_eq!(child_words(&typed, &job, None), Ok(kept));
         let plan = child_words(&words(&["plan", "--job", "a-1"]), &job, None);
-        assert_eq!(plan, Ok(vec!["plan".to_string(), text(folder)]));
+        let mut plan_child = vec!["plan".to_string(), text(folder.clone())];
+        plan_child.extend(settings_of(&folder));
+        assert_eq!(plan, Ok(plan_child));
     }
 
     /// T42-R20: a job folder's sessions.json goes to the child as `--sessions`, after `--again`, and only when the
@@ -668,12 +680,13 @@ mod tests {
         let folder = s.0.join("a-1");
         let job = rooted_job(folder.clone(), false, None);
         let replay = |sessions: bool| {
-            let mut tail = vec![
+            let mut tail = settings_of(&folder);
+            tail.extend([
                 "--overrides".to_string(),
                 text(folder.join(REVIEW_FILE)),
                 "--again".to_string(),
                 text(folder.join(STATE_FILE)),
-            ];
+            ]);
             if sessions {
                 tail.extend(["--sessions".to_string(), text(folder.join("sessions.json"))]);
             }
@@ -711,6 +724,7 @@ mod tests {
         let decide_head = vec!["decide".to_string(), "--rec".to_string(), text(folder.join("t00-00800"))];
         let child = |head: &[String], answered: bool, planned: bool| {
             let mut child = head.to_vec();
+            child.extend(settings_of(&folder));
             if answered {
                 child.extend(["--overrides".to_string(), text(folder.join(REVIEW_FILE))]);
                 child.extend(["--again".to_string(), text(folder.join(STATE_FILE))]);
@@ -741,12 +755,10 @@ mod tests {
         s.write("a-1/sessions.json", "not json");
         let folder = s.0.join("a-1");
         let job = rooted_job(folder.clone(), false, None);
-        assert_eq!(
-            child_words(&words(&["plan", "--job", "a-1"]), &job, None),
-            Ok(vec!["plan".to_string(), text(folder.clone())])
-        );
-        s.write("a-1/sessions.json", r#"{"format": "lazymkv sessions v1", "sessions": []}"#);
         let mut with = vec!["plan".to_string(), text(folder.clone())];
+        with.extend(settings_of(&folder));
+        assert_eq!(child_words(&words(&["plan", "--job", "a-1"]), &job, None), Ok(with.clone()));
+        s.write("a-1/sessions.json", r#"{"format": "lazymkv sessions v1", "sessions": []}"#);
         with.extend(["--sessions".to_string(), text(folder.join("sessions.json"))]);
         assert_eq!(child_words(&words(&["plan", "--job", "a-1"]), &job, None), Ok(with));
     }
@@ -758,14 +770,12 @@ mod tests {
         s.write(&format!("a-1/{STATE_FILE}"), "{}");
         let folder = s.0.join("a-1");
         let job = rooted_job(folder.clone(), false, None);
-        assert_eq!(
-            child_words(&words(&["plan", "--job", "a-1"]), &job, None),
-            Ok(vec!["plan".to_string(), text(folder.clone())])
-        );
-        assert_eq!(
-            child_words(&words(&["decide", "--job", "a-1", "--title", "t00-00800"]), &job, None),
-            Ok(vec!["decide".to_string(), "--rec".to_string(), text(folder.join("t00-00800"))])
-        );
+        let mut plan = vec!["plan".to_string(), text(folder.clone())];
+        plan.extend(settings_of(&folder));
+        assert_eq!(child_words(&words(&["plan", "--job", "a-1"]), &job, None), Ok(plan));
+        let mut decide = vec!["decide".to_string(), "--rec".to_string(), text(folder.join("t00-00800"))];
+        decide.extend(settings_of(&folder));
+        assert_eq!(child_words(&words(&["decide", "--job", "a-1", "--title", "t00-00800"]), &job, None), Ok(decide));
     }
 
     #[test]
