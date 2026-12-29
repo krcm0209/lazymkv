@@ -148,11 +148,11 @@ impl CheckEnv {
     fn tried_folder(&self, settings: &Settings, own: &[PathBuf], name: &str, root: &str) -> SelfTestCheck {
         let (shares, secrets, folders) = (&self.shares, Arc::clone(&self.secrets), Arc::clone(&self.folders));
         let Some(root) = configured_root(Some(root)) else {
-            let (evidence, down) = (settings.keep_tuning_evidence, &mut Down::new());
+            let (evidence, secrets, down) = (settings.keep_tuning_evidence, secrets.as_ref(), &mut Down::new());
             return match name {
-                "tuning_root" => tuning_root_check(None, evidence, shares, secrets.as_ref(), &folders, down),
-                "tv_root" => tv_root_check(None, shares, secrets.as_ref(), &folders, down),
-                _ => root_check(name, None, false, shares, secrets.as_ref(), &folders, down),
+                "tuning_root" => tuning_root_check(None, evidence, shares, secrets, &folders, down, &self.cancel),
+                "tv_root" => tv_root_check(None, shares, secrets, &folders, down, &self.cancel),
+                _ => root_check(name, None, false, shares, secrets, &folders, down, &self.cancel),
             };
         };
         if let Some(refused) = refused_by_name(self, own, name, root) {
@@ -322,6 +322,7 @@ mod tests {
     use super::*;
     use crate::selftest::tests::fake_env;
     use crate::testkit::ci_factor;
+    use lazymkv_core::ipc::SelfTest;
     use lazymkv_core::testsupport::Scratch;
     use lazymkv_platform::fakes::{FakeShares, StallGate};
     use lazymkv_platform::{Reach, ShareConnector};
@@ -414,6 +415,58 @@ mod tests {
                 let still = fs::read_to_string(&earlier).ok();
                 assert_eq!(still.as_deref(), Some("kept"), "{n} {stopped}: a file was written");
                 assert_eq!(fs::read_dir(&films).unwrap().count(), 1, "{n} {stopped}: a file was left");
+            }
+        }
+    }
+
+    /// The engine's stop during a self-test at whose folder a call hangs: the rows do not wait for it, those that were
+    /// done keep their words, and what comes back late makes nothing.
+    #[test]
+    fn a_stopped_selftest_leaves_a_folder_that_hangs_alone() {
+        for (n, stall) in STALLS.into_iter().enumerate() {
+            for names in [&[][..], &["tv_root", "movies_root"]] {
+                let s = Scratch::new("stopped-selftest");
+                let [work, films, shows] = ["work", "films", "shows"].map(|name| s.0.join(name));
+                fs::create_dir(&films).unwrap();
+                fs::create_dir(&shows).unwrap();
+                let [staging_root, movies_root, tv_root] =
+                    [&work, &films, &shows].map(|folder| Some(folder.display().to_string()));
+                let settings = Settings { staging_root, movies_root, tv_root, ..Settings::default() };
+                let shares = Arc::new(FakeShares::new());
+                let env = env_of(&s, &shares, NEVER);
+                let gate = stall(&shares, films.to_str().unwrap());
+                let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+                let looked = || {
+                    let (env, settings, names) = (env.clone(), settings.clone(), names.clone());
+                    aside(move || env.selftest(&settings, false, &|| {}, &names, &SelfTest::default()).checks)
+                };
+                let said = |rows: &[SelfTestCheck], name: &str| {
+                    rows.iter().find(|row| row.name == name).map(|row| (row.code, row.detail.clone()))
+                };
+                let stopped = |before: &str| {
+                    Some((CheckCode::Cancelled, format!("the self-test was cancelled before {before}")))
+                };
+                let rows = looked();
+                assert!(gate.wait_for_caller(long()), "{n} {names:?}: nothing was asked");
+                env.cancel.cancel();
+                let rows = rows.recv_timeout(long()).expect("the self-test waited for the folder");
+                assert_eq!(said(&rows, "movies_root"), stopped("the folder answered"), "{n} {names:?}");
+                assert_eq!(said(&rows, "tv_root"), stopped("this check ran"), "{n} {names:?}");
+                let done = names.is_empty().then_some(CheckCode::Ok);
+                assert_eq!(said(&rows, "staging_root").map(|(code, _)| code), done, "{n} {names:?}");
+                gate.release();
+                wait_for_the_late_threads(&env);
+                for folder in [&films, &shows] {
+                    assert_eq!(fs::read_dir(folder).unwrap().count(), 0, "{n} {names:?}: {}", folder.display());
+                }
+                assert_eq!(shares.reaches(shows.to_str().unwrap()), 0, "{n} {names:?}: the next row was begun late");
+                // Stopped before it began, it asks no share at all.
+                let asked = shares.reaches(films.to_str().unwrap());
+                let rows = looked().recv_timeout(long()).expect("the self-test did not end");
+                for name in ["movies_root", "tv_root"] {
+                    assert_eq!(said(&rows, name), stopped("this check ran"), "{n} {names:?}");
+                }
+                assert_eq!(shares.reaches(films.to_str().unwrap()), asked, "{n} {names:?}");
             }
         }
     }

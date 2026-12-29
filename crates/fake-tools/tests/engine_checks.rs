@@ -679,6 +679,39 @@ fn a_disc_put_in_right_after_the_start_does_not_wait() {
     assert_eq!(folder_words(&after_the_look(&mut c)), ["ok"; 3]);
 }
 
+/// Whoever asked for the folders: the engine by itself, twice, or somebody with a whole self-test.
+#[test]
+fn a_stop_does_not_wait_for_a_folder_that_hangs() {
+    for asks in ["the first look", "the second look", "a whole self-test"] {
+        let mut gate = None;
+        let h = looked_at(|h| {
+            // With a limit that this test never sees pass, only the stop can end the wait.
+            h.set_share_limit(Duration::from_secs(3600));
+            let movies = &libraries(h)[0];
+            match asks {
+                "the first look" => gate = Some(h.shares().stall(movies)),
+                "the second look" => h.shares().refuse(movies, NoReach::NoAnswer),
+                _ => {}
+            }
+        });
+        let (mut c, _) = opened(&h);
+        let gate = gate.unwrap_or_else(|| {
+            after_the_look(&mut c);
+            let gate = h.shares().stall(&libraries(&h)[0]);
+            if asks == "the second look" {
+                h.fire_timers();
+            } else {
+                c.send("run_selftest", Value::Null);
+            }
+            gate
+        });
+        assert!(gate.wait_for_caller(WAIT * ci_factor()), "{asks}: the engine did not look at the folder");
+        c.send("shutdown", json!({"force": false}));
+        assert!(h.wait_for_exit(WAIT * ci_factor()), "{asks}: the engine waited for the folder");
+        assert_eq!(h.notifications(), [], "{asks}");
+    }
+}
+
 #[test]
 fn an_engine_that_was_never_set_up_checks_nothing() {
     let unset = json!({"staging_root": null, "movies_root": null, "tv_root": null});

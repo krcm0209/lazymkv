@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::panic;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError};
@@ -30,8 +31,8 @@ use lazymkv_core::settings::{configured_root, same_path, version_triple, Setting
 use lazymkv_core::toolver::{self, Standing};
 use lazymkv_platform::shares::{host_of, share_of, share_secret_name, SESSION_ACCESS};
 use lazymkv_platform::{
-    rename_no_replace, write_atomic, Autostart, Host, NoReach, ProcessGuard, Reach, SecretStore, ShareConnector,
-    TaskKind, TaskState,
+    hushed_alike, rename_no_replace, write_atomic, Autostart, Host, NoReach, ProcessGuard, Reach, SecretStore,
+    ShareConnector, TaskKind, TaskState,
 };
 use lazymkv_tools::makemkv::{busy_with, BusyWith, Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT, LISTING_SILENT};
 use lazymkv_tools::{
@@ -61,6 +62,8 @@ const PROBE_FILE: &str = "lazymkv-selftest.probe";
 const PROBE_RENAMED: &str = "lazymkv-selftest.probe.renamed";
 /// The row of the work folder, the only one that warns of little room: a disc is copied there first.
 const WORK_FOLDER: &str = "staging_root";
+/// The rows of the folders, in the order in which they are looked at.
+const FOLDER_ROWS: [&str; 4] = [WORK_FOLDER, "tuning_root", "movies_root", "tv_root"];
 /// The row about the optical drives.
 const DRIVE_ROW: &str = "drive";
 /// The row that says whether Windows starts the engine at sign-in.
@@ -69,7 +72,10 @@ const START_ROW: &str = "start_at_sign_in";
 const CANCELLED_UNRUN: &str = "the self-test was cancelled before this check ran";
 /// The detail of the row `START_ROW` when the check's cancel token was raised while Task Scheduler was asked.
 const CANCELLED_ASKING: &str = "the self-test was cancelled before Task Scheduler answered";
-/// How often a check looks at its cancel token while it waits for Task Scheduler or for a value that is tried.
+/// The detail of a folder's row when the check's cancel token was raised while the folder was looked at.
+const CANCELLED_AT_FOLDER: &str = "the self-test was cancelled before the folder answered";
+/// How often a check looks at its cancel token while it waits for a folder, for Task Scheduler or for a value that is
+/// tried.
 pub(crate) const CANCEL_LOOK: Duration = Duration::from_millis(50);
 /// The detail of a check that has not run since the engine started (S80).
 const NOT_CHECKED: &str = "not checked since the engine started";
@@ -777,7 +783,9 @@ fn until_restart(shares: &dyn ShareConnector, secrets: &dyn SecretStore, root: &
 /// passes the limit counts as a share that did not answer, and then writes nothing more (`bounded_writes`). A folder on
 /// a share is `Missing` only while the share still answers, since Windows says "not found" of a share that has just
 /// gone, too. A root that passed says its free room, and warns of an access that ends with the next restart or, for
-/// the work folder, of little room.
+/// the work folder, of little room. Once `cancel` is raised nobody waits for the row any more, and a call that comes
+/// back after it changes nothing either.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn root_check(
     name: &str,
     root: Option<&str>,
@@ -786,12 +794,14 @@ pub(crate) fn root_check(
     secrets: &dyn SecretStore,
     folders: &Arc<Folders>,
     down: &mut Down,
+    cancel: &CancelToken,
 ) -> SelfTestCheck {
     let Some(root) = root else {
         return check(name, CheckCode::NotSet, format!("{name} is unset"));
     };
     let place = if library { Place::Library } else { Place::Own };
-    folder_check(name, root, place, shares, secrets, folders, down, || false)
+    let cancel = cancel.clone();
+    folder_check(name, root, place, shares, secrets, folders, down, move || cancel.is_cancelled())
 }
 
 /// `root_check` of the folder `root`, with what `place` lets it make. `over` is `in_folder`'s. Def: the desktop app's
@@ -920,9 +930,10 @@ pub(crate) fn tv_root_check(
     secrets: &dyn SecretStore,
     folders: &Arc<Folders>,
     down: &mut Down,
+    cancel: &CancelToken,
 ) -> SelfTestCheck {
     match root {
-        Some(_) => root_check("tv_root", root, true, shares, secrets, folders, down),
+        Some(_) => root_check("tv_root", root, true, shares, secrets, folders, down, cancel),
         None => check_passing("tv_root", CheckCode::NotSet, TV_ROOT_NOT_SET.to_string()),
     }
 }
@@ -940,12 +951,13 @@ pub(crate) fn tuning_root_check(
     secrets: &dyn SecretStore,
     folders: &Arc<Folders>,
     down: &mut Down,
+    cancel: &CancelToken,
 ) -> SelfTestCheck {
     match root {
         None if !evidence => {
             check_passing("tuning_root", CheckCode::NotSet, TUNING_ROOT_NOT_NEEDED.to_string())
         }
-        _ => root_check("tuning_root", root, false, shares, secrets, folders, down),
+        _ => root_check("tuning_root", root, false, shares, secrets, folders, down, cancel),
     }
 }
 
@@ -1251,8 +1263,9 @@ impl CheckEnv {
     /// unasked (the desktop app's engine part, task 3), then the four of agent mode's menu runtime (`menu_checks`,
     /// MR3-R21) and the engine's start at sign-in (`start_row`, EP-R18): the rows of `CHECK_ROWS`. `listed` runs once
     /// the MakeMKV check has ended, so the owner can free the disc-phase token the check holds (Ruling R26.c1). The
-    /// root checks share one `down` map, made here, so a share that did not answer is asked once in this self-test;
-    /// nothing is kept across self-tests or shared with jobs and re-checks (review round 1 of pull request 3, R36).
+    /// root checks share one `down` map, made in `folder_rows`, so a share that did not answer is asked once in this
+    /// self-test; nothing is kept across self-tests or shared with jobs and re-checks (review round 1 of pull
+    /// request 3, R36).
     ///
     /// With `names` only these rows are made, and `listed` runs only when one of them needs the drive listing
     /// (`rows_list_drives`). The others are taken from `last`, the self-test before, and so is `finished_unix`, unless
@@ -1281,23 +1294,7 @@ impl CheckEnv {
         }
         let tools = [Tool::Mkvmerge, Tool::Ffprobe, Tool::Ffmpeg, Tool::Java];
         made.extend(tools.into_iter().filter(|tool| wants(tool.as_str())).map(|tool| self.tool_check(settings, tool)));
-        let (shares, secrets, folders) = (&self.shares, self.secrets.as_ref(), &self.folders);
-        let mut down = Down::new();
-        if wants(WORK_FOLDER) {
-            let staging = settings.staging_root.as_deref();
-            made.push(root_check(WORK_FOLDER, staging, false, shares, secrets, folders, &mut down));
-        }
-        if wants("tuning_root") {
-            let (tuning, evidence) = (settings.tuning_root.as_deref(), settings.keep_tuning_evidence);
-            made.push(tuning_root_check(tuning, evidence, shares, secrets, folders, &mut down));
-        }
-        if wants("movies_root") {
-            let movies = settings.movies_root.as_deref();
-            made.push(root_check("movies_root", movies, true, shares, secrets, folders, &mut down));
-        }
-        if wants("tv_root") {
-            made.push(tv_root_check(settings.tv_root.as_deref(), shares, secrets, folders, &mut down));
-        }
+        made.extend(self.folder_rows(settings, names));
         if wants("tmdb_token") {
             made.push(token_check(self.http.as_ref(), self.secrets.get("tmdb_token").as_deref()));
         }
@@ -1326,30 +1323,91 @@ impl CheckEnv {
         SelfTest { checks, finished_unix: if whole { Some(self.host.now_unix()) } else { last.finished_unix } }
     }
 
-    /// `start_check` on a thread of its own, since the engine's stop waits for this one and Windows' program for the
-    /// tasks may take long: once the check's cancel token is raised, the row is `Cancelled` within `CANCEL_LOOK`. The
-    /// thread that is left then ends with its program or with the look at Task Scheduler, and both only read. Def: the
-    /// desktop app's engine part, task 10. Use: the same.
-    fn start_row(&self) -> SelfTestCheck {
-        if self.cancel.is_cancelled() {
-            return check(START_ROW, CheckCode::Cancelled, CANCELLED_UNRUN.to_string());
+    /// The rows of the folders among `names`, made one after the other with one `down` map, in `until_cancelled`. Once
+    /// the check's cancel token is raised, the row in work and those after it are `Cancelled`, and a row that was done
+    /// keeps its word. The thread that is left then begins no other row, and `root_check` keeps it from any change.
+    /// Def: the desktop app's engine part, task 13. Use: `selftest`.
+    fn folder_rows(&self, settings: &Settings, names: &[String]) -> Vec<SelfTestCheck> {
+        let wanted: Vec<&str> = FOLDER_ROWS.into_iter().filter(|name| has_row(names, name)).collect();
+        let unrun = wanted.iter().map(|name| check(name, CheckCode::Cancelled, CANCELLED_UNRUN.to_string())).collect();
+        if wanted.is_empty() || self.cancel.is_cancelled() {
+            return unrun;
         }
-        let (answer, answered) = channel();
-        let autostart = Arc::clone(&self.autostart);
-        thread::spawn(move || answer.send(start_check(&*autostart)));
-        loop {
-            match answered.recv_timeout(CANCEL_LOOK) {
-                Ok(row) => return row,
-                Err(RecvTimeoutError::Timeout) if self.cancel.is_cancelled() => {
-                    return check(START_ROW, CheckCode::Cancelled, CANCELLED_ASKING.to_string());
+        let rows = Arc::new(Mutex::new(unrun));
+        let (made, settings, cancel) = (Arc::clone(&rows), settings.clone(), self.cancel.clone());
+        let (shares, secrets) = (Arc::clone(&self.shares), Arc::clone(&self.secrets));
+        let folders = Arc::clone(&self.folders);
+        let ended = self.until_cancelled(move || {
+            let (shares, secrets, folders, down) = (&shares, secrets.as_ref(), &folders, &mut Down::new());
+            for (at, name) in wanted.into_iter().enumerate() {
+                if cancel.is_cancelled() {
+                    return;
                 }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    let ended = "the look at Windows' Task Scheduler ended without an answer";
-                    return check(START_ROW, CheckCode::Failed, ended.to_string());
+                lock(&made)[at].detail = CANCELLED_AT_FOLDER.to_string();
+                let row = match name {
+                    "tuning_root" => {
+                        let (tuning, evidence) = (settings.tuning_root.as_deref(), settings.keep_tuning_evidence);
+                        tuning_root_check(tuning, evidence, shares, secrets, folders, down, &cancel)
+                    }
+                    "movies_root" => {
+                        let movies = settings.movies_root.as_deref();
+                        root_check(name, movies, true, shares, secrets, folders, down, &cancel)
+                    }
+                    "tv_root" => tv_root_check(settings.tv_root.as_deref(), shares, secrets, folders, down, &cancel),
+                    _ => {
+                        let staging = settings.staging_root.as_deref();
+                        root_check(WORK_FOLDER, staging, false, shares, secrets, folders, down, &cancel)
+                    }
+                };
+                // The row of a folder that was given up says "no answer", which is not true of the folder.
+                if !cancel.is_cancelled() {
+                    lock(&made)[at] = row;
                 }
             }
+        });
+        if let Some(Err(fault)) = ended {
+            panic::resume_unwind(fault);
         }
+        let made = lock(&rows);
+        made.clone()
+    }
+
+    /// `start_check` in `until_cancelled`, since Windows' program for the tasks may take long. The thread that is left
+    /// then ends with its program or with the look at Task Scheduler, and both only read. Def: the desktop app's engine
+    /// part, task 10. Use: the same.
+    fn start_row(&self) -> SelfTestCheck {
+        let row = |code: CheckCode, detail: &str| check(START_ROW, code, detail.to_string());
+        if self.cancel.is_cancelled() {
+            return row(CheckCode::Cancelled, CANCELLED_UNRUN);
+        }
+        let autostart = Arc::clone(&self.autostart);
+        match self.until_cancelled(move || start_check(&*autostart)) {
+            Some(Ok(row)) => row,
+            Some(Err(_)) => row(CheckCode::Failed, "the look at Windows' Task Scheduler ended without an answer"),
+            None => row(CheckCode::Cancelled, CANCELLED_ASKING),
+        }
+    }
+
+    /// What `work` gives, on a thread of its own, since the engine's stop waits for this one and `work` may hang: None
+    /// within `CANCEL_LOOK` once the check's cancel token is raised. `work` then goes on by itself, so it must change
+    /// nothing. Err is its panic, hushed when this thread is. Def: the desktop app's engine part, task 13. Use:
+    /// `folder_rows`, `start_row`.
+    fn until_cancelled<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<thread::Result<T>> {
+        let (working, ended) = channel::<()>();
+        let worker = thread::spawn(hushed_alike(move || {
+            // Dropped when `work` ends, also by a panic, and that ends the wait below.
+            let _working = working;
+            work()
+        }));
+        while ended.recv_timeout(CANCEL_LOOK) == Err(RecvTimeoutError::Timeout) {
+            if self.cancel.is_cancelled() {
+                return None;
+            }
+        }
+        Some(worker.join())
     }
 
     /// AwaitingTool's re-check (Ruling S81): for a disc-phase return (or an extraction), `makemkvcon` and `mkvmerge`
@@ -1570,7 +1628,8 @@ pub(crate) mod tests {
     /// `root_check` without a stored login.
     fn probed(name: &str, root: Option<&str>, library: bool, shares: &Arc<FakeShares>, down: &mut Down)
         -> SelfTestCheck {
-        root_check(name, root, library, &(Arc::clone(shares) as _), &MemorySecrets::new(), &Arc::default(), down)
+        let (shares, secrets, cancel) = (Arc::clone(shares) as _, MemorySecrets::new(), CancelToken::default());
+        root_check(name, root, library, &shares, &secrets, &Arc::default(), down, &cancel)
     }
 
     #[test]
@@ -1663,7 +1722,8 @@ pub(crate) mod tests {
     #[test]
     fn an_unset_tv_root_passes_and_says_so() {
         let shares: Arc<dyn ShareConnector> = Arc::new(FakeShares::new());
-        let check = tv_root_check(None, &shares, &MemorySecrets::new(), &Arc::default(), &mut Down::new());
+        let (secrets, down, cancel) = (MemorySecrets::new(), &mut Down::new(), CancelToken::default());
+        let check = tv_root_check(None, &shares, &secrets, &Arc::default(), down, &cancel);
         assert_eq!(check, check_passing("tv_root", CheckCode::NotSet, TV_ROOT_NOT_SET.to_string()));
         assert_eq!(TV_ROOT_NOT_SET, "tv_root is not set; a TV disc is held until it is");
     }
@@ -1675,7 +1735,8 @@ pub(crate) mod tests {
         let s = Scratch::new("probe-tv");
         let root = s.0.to_str().unwrap();
         let shares: Arc<dyn ShareConnector> = Arc::new(FakeShares::new());
-        let check = tv_root_check(Some(root), &shares, &MemorySecrets::new(), &Arc::default(), &mut Down::new());
+        let (secrets, down, cancel) = (MemorySecrets::new(), &mut Down::new(), CancelToken::default());
+        let check = tv_root_check(Some(root), &shares, &secrets, &Arc::default(), down, &cancel);
         let partial = s.0.join(".lazymkv-partial");
         assert_eq!(check.name, "tv_root");
         assert!(check.ok, "{}", check.detail);
@@ -1746,7 +1807,8 @@ pub(crate) mod tests {
         let shares = Arc::new(FakeShares::new());
         let row = |root: Option<&str>, evidence: bool| {
             let (secrets, folders) = (MemorySecrets::new(), Arc::default());
-            tuning_root_check(root, evidence, &(Arc::clone(&shares) as _), &secrets, &folders, &mut Down::new())
+            let (shares, down, cancel) = (Arc::clone(&shares) as _, &mut Down::new(), CancelToken::default());
+            tuning_root_check(root, evidence, &shares, &secrets, &folders, down, &cancel)
         };
         let said = "not set, and not needed: no tuning evidence is kept";
         assert_eq!(row(None, false), check_passing("tuning_root", CheckCode::NotSet, said.to_string()));
@@ -1896,7 +1958,8 @@ pub(crate) mod tests {
         }
         let shares: Arc<dyn ShareConnector> = Arc::new(Bounded::new(Arc::clone(&fake) as _, limit));
         let asked = (!matches!(case, Case::Unset)).then_some(root);
-        let row = root_check("staging_root", asked, false, &shares, &secrets, &Arc::default(), &mut Down::new());
+        let (down, cancel) = (&mut Down::new(), CancelToken::default());
+        let row = root_check("staging_root", asked, false, &shares, &secrets, &Arc::default(), down, &cancel);
         drop(hold);
         assert_eq!(row.path.as_deref(), asked, "{case:?}");
         assert_eq!(row.host.as_deref(), asked.map(|_| "homeserver"), "{case:?}");
@@ -1967,7 +2030,8 @@ pub(crate) mod tests {
         }
         let nowhere: Arc<dyn ShareConnector> = Arc::new(Nowhere);
         let (secrets, folders) = (MemorySecrets::new(), Arc::default());
-        let row = root_check("staging_root", Some("Movies"), false, &nowhere, &secrets, &folders, &mut Down::new());
+        let (down, cancel) = (&mut Down::new(), CancelToken::default());
+        let row = root_check("staging_root", Some("Movies"), false, &nowhere, &secrets, &folders, down, &cancel);
         assert_eq!((row.code, row.ok), (CheckCode::NotAPath, false));
         let shares = Arc::new(FakeShares::new());
         shares.set_reach(r"\\homeserver\media", Reach::Unreachable("cable out".to_string()));
@@ -1998,9 +2062,10 @@ pub(crate) mod tests {
             let mut down = Down::new();
             let code = if hangs { CheckCode::NoAnswer } else { CheckCode::LoginRefused };
             let (secrets, folders) = (MemorySecrets::new(), Arc::default());
-            let first = root_check("staging_root", Some(staging), false, &shares, &secrets, &folders, &mut down);
+            let (down, cancel) = (&mut down, CancelToken::default());
+            let first = root_check("staging_root", Some(staging), false, &shares, &secrets, &folders, down, &cancel);
             assert_eq!((first.code, first.ok), (code, false), "{}", first.detail);
-            let second = tv_root_check(Some(movies), &shares, &secrets, &folders, &mut down);
+            let second = tv_root_check(Some(movies), &shares, &secrets, &folders, down, &cancel);
             assert_eq!((second.code, second.host.as_deref()), (code, Some("homeserver")), "{}", second.detail);
             assert!(second.detail.starts_with(&format!("{movies} is unreachable: ")), "{}", second.detail);
             assert_eq!(fake.reaches(movies), 0);
@@ -2047,7 +2112,8 @@ pub(crate) mod tests {
             let gate = fake.stall_listings(root);
             let shares: Arc<dyn ShareConnector> = Arc::new(Bounded::new(Arc::clone(&fake) as _, short_limit()));
             let (secrets, folders) = (MemorySecrets::new(), Arc::default());
-            let row = root_check("a_root", Some(root), library, &shares, &secrets, &folders, &mut Down::new());
+            let (down, cancel) = (&mut Down::new(), CancelToken::default());
+            let row = root_check("a_root", Some(root), library, &shares, &secrets, &folders, down, &cancel);
             assert_eq!(row.code, CheckCode::NoAnswer, "{root}: {}", row.detail);
             gate.release();
             // The thread of the file calls keeps the connector until it ends.
@@ -2178,7 +2244,8 @@ pub(crate) mod tests {
         shares.set_free(root, 1_000);
         let row = |secrets: &MemorySecrets| {
             let (shares, folders) = (Arc::clone(&shares) as _, Arc::default());
-            root_check("staging_root", Some(root), false, &shares, secrets, &folders, &mut Down::new())
+            let (down, cancel) = (&mut Down::new(), CancelToken::default());
+            root_check("staging_root", Some(root), false, &shares, secrets, &folders, down, &cancel)
         };
         let none = MemorySecrets::new();
         assert_eq!((row(&none).code, row(&none).free_bytes), (CheckCode::SessionLogin, Some(1_000)));
@@ -2970,6 +3037,54 @@ pub(crate) mod tests {
         assert_eq!(rows.iter().filter(|other| other.name == row.name).count(), 1);
     }
 
+    /// The folders are looked at on a thread of their own, and a fault there ends the check as it would on the check's
+    /// own thread.
+    #[test]
+    fn a_look_at_a_folder_that_panics_ends_the_check() {
+        let s = Scratch::new("folder-panics");
+        let shares = Arc::new(FakeShares::new());
+        shares.panic_with_what_comes();
+        let env = CheckEnv { shares, ..fake_env(&s.0) };
+        let settings = Settings { movies_root: Some(s.0.display().to_string()), ..Settings::default() };
+        let names = ["movies_root".to_string()];
+        let look = || env.selftest(&settings, false, &|| {}, &names, &SelfTest::default());
+        let fault = panic::catch_unwind(panic::AssertUnwindSafe(look)).expect_err("the check went on");
+        let text = fault.downcast_ref::<String>().expect("a text");
+        assert!(text.starts_with("the fake was made to panic at "), "{text}");
+    }
+
+    /// The folder answers in the moment of the stop. Its row is not "no answer": the engine would call it closed.
+    #[test]
+    fn a_folder_that_answers_at_the_stop_is_not_called_closed() {
+        /// The check is stopped while it asks.
+        struct Stops(CancelToken);
+        impl ShareConnector for Stops {
+            fn reach(&self, _: &str) -> Reach {
+                self.0.cancel();
+                Reach::Reachable
+            }
+            fn free_bytes(&self, _: &str) -> io::Result<u64> {
+                Ok(u64::MAX)
+            }
+            fn volume(&self, _: &str) -> Option<String> {
+                None
+            }
+            fn try_login(&self, _: &str, _: &str, _: &str) -> Result<(), NoReach> {
+                panic!("a login was tried")
+            }
+        }
+        let s = Scratch::new("folder-at-the-stop");
+        let films = s.0.join("films");
+        fs::create_dir(&films).unwrap();
+        let env = fake_env(&s.0);
+        let env = CheckEnv { shares: Arc::new(Stops(env.cancel.clone())), ..env };
+        let settings = Settings { movies_root: Some(films.display().to_string()), ..Settings::default() };
+        let rows = env.selftest(&settings, false, &|| {}, &["movies_root".to_string()], &SelfTest::default()).checks;
+        assert_eq!(rows, [check("movies_root", CheckCode::Cancelled, CANCELLED_AT_FOLDER.to_string())]);
+        assert!(!folder_closed(&rows[0]));
+        assert_eq!(fs::read_dir(&films).unwrap().count(), 0, "something was made after the stop");
+    }
+
     /// EP-R17: MakeMKV's open window and somebody else's use of its command line fail the row, each with its word; the
     /// engine's own use leaves the last word and verdict. A job that waits for the tool goes on in all three, as it did
     /// when all three only said busy.
@@ -3060,8 +3175,8 @@ pub(crate) mod tests {
                 assert_ne!(row.code, CheckCode::Other, "{}: {}", row.name, row.detail);
             }
             let stopped = rows.iter().filter(|row| row.code == CheckCode::Cancelled).map(|row| row.name.as_str());
-            let unrun = ["mkvmerge", "ffprobe", "ffmpeg", "java", "menu_runtime", "menu_launcher", "menu_access",
-                "menu_java", "start_at_sign_in"];
+            let unrun = ["mkvmerge", "ffprobe", "ffmpeg", "java", "staging_root", "tuning_root", "movies_root",
+                "tv_root", "menu_runtime", "menu_launcher", "menu_access", "menu_java", "start_at_sign_in"];
             let stopped: Vec<&str> = stopped.filter(|name| *name != "makemkvcon").collect();
             assert_eq!(stopped, if cancelled { unrun.to_vec() } else { Vec::new() });
         }
