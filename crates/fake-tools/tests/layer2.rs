@@ -30,6 +30,7 @@ use lazymkv_core::tracks::layout::{Layout, OutputTrack};
 use lazymkv_core::verify::VerifyReport;
 use lazymkv_platform::fakes::FakeHost;
 use lazymkv_platform::StdProcessGuard;
+use lazymkv_tools::ffmpeg::{progress_args, progress_fraction, PROGRESS_FILE};
 use lazymkv_tools::{
     exe_name, extract, extract_args, ident, layouts_args, packets, packets_args, probe, proxy_check_args, remux,
     remux_args, run_ffmpeg, streamhash_args, CancelToken, Limits, ToolCtx,
@@ -225,6 +226,15 @@ fn lavfi_mkv(ffmpeg: &Path, dir: &Path, audio: &[(&str, &str)]) -> PathBuf {
     dir.join("raw.mkv")
 }
 
+/// The pass over the three-second file wrote its progress file in `work`: a time in digits, and the whole film done.
+fn assert_progress_reached_the_end(work: &Path) {
+    let text = read(&work.join(PROGRESS_FILE));
+    let timed = text.lines().filter_map(|line| line.strip_prefix("out_time_us="))
+        .any(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()));
+    assert!(timed, "no time in the progress file: {text}");
+    assert_eq!(progress_fraction(&text, 3), Some(1.0), "{text}");
+}
+
 #[test]
 fn real_mkvmerge_keeps_zlib_on_a_pgs_track_and_ffprobe_lists_its_inflated_sizes() {
     let Some(tools) = real_tools(&[MKVMERGE, FFPROBE]) else { return };
@@ -302,10 +312,12 @@ fn real_ffmpeg_step_10a_pass_writes_phase_0s_level_files_over_a_lavfi_file() {
     let proxy: Vec<(i64, &str)> = graph.proxy.iter().map(|t| (t.stream, t.series.as_str())).collect();
     assert_eq!(proxy, [(1, "mix"), (1, "fc"), (2, "mix"), (2, "side")]);
     std::fs::write(work.join("graph.txt"), &graph.text).unwrap();
-    let args = ffmpeg_args(&raw.display().to_string(), &graph, true, Some("audio-proxy.mka.partial"));
+    let pass_args = ffmpeg_args(&raw.display().to_string(), &graph, true, Some("audio-proxy.mka.partial"));
+    let args = [progress_args(), pass_args].concat();
     assert!(args.iter().any(|a| a == "-/filter_complex"), "K11: the pass hands its graph over as -/filter_complex graph.txt");
     let pass = env.run(|ctx| run_ffmpeg(ctx, ffmpeg, &args, &work.join("pass.txt"), Some(&work), CEILING)).unwrap();
     pass.unwrap_or_else(|why| panic!("{why}: {}", read(&work.join("pass.txt.stderr"))));
+    assert_progress_reached_the_end(&work);
     let hashes = parse_streamhash(&read(&work.join("streamhash.txt")), audio.len()).unwrap();
     assert_eq!(hashes.iter().map(|(k, _)| *k).collect::<Vec<_>>(), [0, 1]);
     for s in &graph.series {
@@ -352,10 +364,11 @@ fn real_ffmpeg_streamhash_pass_lists_every_audio_stream() {
     let raw = lavfi_mkv(&source, &scratch.0, &[(SURROUND, "eng"), (STEREO, "spa"), (MONO, "eng")]);
     let work = scratch.0.join("work/levels-j-t00");
     std::fs::create_dir_all(&work).unwrap();
-    let args = streamhash_args(&raw, "streamhash.txt");
+    let args = [progress_args(), streamhash_args(&raw, "streamhash.txt")].concat();
     let out = work.join("streamhash-ffmpeg.txt");
     let run = env.run(|ctx| run_ffmpeg(ctx, ffmpeg, &args, &out, Some(&work), CEILING)).unwrap();
     run.unwrap_or_else(|why| panic!("{why}: {}", read(&work.join("streamhash-ffmpeg.txt.stderr"))));
+    assert_progress_reached_the_end(&work);
     let text = read(&work.join("streamhash.txt"));
     let hashes = parse_streamhash(&text, 3).unwrap();
     assert_eq!(hashes.iter().map(|(k, _)| *k).collect::<Vec<_>>(), [0, 1, 2]);
