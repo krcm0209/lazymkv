@@ -2,17 +2,21 @@
 //! (`keep::passes::proof`) and the one over the recorded ones (`lazymkv-dev`). Each decides a title with everything
 //! that was found and again with only what `keep::passes` calls due. What is kept and what is asked must be equal, and
 //! so must be the names, the flags and the order, but for the price of KO-5 (`Exception`).
+//!
+//! Not compared are the notes, the reason why a track was left out, what became of each word of the menu, how a
+//! subtitle track was decided and its number of lines, the confidence, and the review's own list of the passes that are
+//! `missing`: in a proof what is due is there.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::audio::rule::Verdict;
 use crate::disc::Title;
 use crate::keep::{
-    Answers, DeafSubtitles, FirstSubtitles, FirstTrack, KeepOrLeave, Language, SoundLanguages, SoundTracks, Standing,
-    SubtitleLanguages, TitleFacts,
+    todays_answers, Answers, DeafSubtitles, FirstSubtitles, FirstTrack, KeepOrLeave, Language, SoundLanguages,
+    SoundTracks, Standing, SubtitleLanguages, TitleFacts,
 };
 use crate::lang::{is_english, is_no_language, Wanted};
-use crate::review::Note;
+use crate::review::{Note, ReviewReason};
 use crate::settings::Settings;
 use crate::subtitle::text::{Decision, Role, COMMENTARY_NOTE};
 use crate::tracks::audio::{AudioDecision, AudioFacts, AudioTrack};
@@ -61,7 +65,13 @@ fn combinations<const QUESTIONS: usize>() -> impl Iterator<Item = [bool; QUESTIO
     (0..1_usize << QUESTIONS).map(|case| std::array::from_fn(|at| case >> at & 1 == 1))
 }
 
-/// The 96 answers for the sound that the proofs try, with one answer on what plays first.
+/// The rules from before the choices as answers. Of all that the proofs try, they alone leave simpler copies, music and
+/// picture in picture out.
+fn todays() -> Answers {
+    todays_answers().answers().expect("every question has its answer")
+}
+
+/// The answers for the sound that the proofs try: 96 with one answer on what plays first, and today's.
 pub fn sound_answers(first_language: &Language, first_track: FirstTrack) -> Vec<Answers> {
     let lists = [&["own"][..], &["eng"], &["own", "eng"], &["own", "deu"], &["deu"]].map(list);
     let mut every = Vec::new();
@@ -77,10 +87,11 @@ pub fn sound_answers(first_language: &Language, first_track: FirstTrack) -> Vec<
             ..everything()
         }));
     }
+    every.push(todays());
     every
 }
 
-/// The 96 answers for the subtitles that the proofs try. English ones show by themselves.
+/// The answers for the subtitles that the proofs try: 96, and today's. English ones show by themselves.
 pub fn subtitle_answers() -> Vec<Answers> {
     let named = |codes: &[&str]| SubtitleLanguages::List(languages(codes));
     let mut every = Vec::new();
@@ -97,12 +108,21 @@ pub fn subtitle_answers() -> Vec<Answers> {
             }));
         }
     }
+    every.push(todays());
     every
 }
 
-/// Why a part of the two decisions on a title is not compared: the price of KO-5. Nothing else is left out.
+/// Why a part of the two decisions on a title is not compared: the price of KO-5, or a doubt that the menu alone would
+/// raise about the only sound track or about one that is not in the file. Nothing else is left out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Exception {
+    /// The menu names the only sound track, simpler copies aside. The decision that reads the menu can ask about the
+    /// main track for it, and the other one does not. Nothing else is left out.
+    OnlySoundNamed,
+    /// The menu names a track that MakeMKV removed as empty, and none that is left could be the main track. The
+    /// decision knows nothing of the removal. So the one that reads the menu can ask about a main track that is not in
+    /// the file. Nothing else is left out.
+    RemovedNamed,
     /// Only the set of kept tracks and what is asked are compared.
     MenuNotRead,
     /// The order and the flags are not compared.
@@ -154,6 +174,8 @@ impl Exception {
     /// The ruling that allows it, and when it holds.
     pub fn ruling(self) -> &'static str {
         match self {
+            Exception::OnlySoundNamed => "KP4-R13, the menu names the only sound track, which is no reason for a map",
+            Exception::RemovedNamed => "KP4-E23, the menu names a main track that is not in the file",
             Exception::MenuNotRead => "KP4-R13, the menu names a track while no map is due",
             Exception::LevelsNotMeasured => {
                 "KO-5, the levels say something against an open or kept track that they were not due for"
@@ -176,8 +198,17 @@ impl Exception {
         all: &AudioFacts<'_>,
         few: &AudioFacts<'_>,
     ) -> Vec<Exception> {
+        let sounds = facts.sound.iter().filter(|sound| sound.standing != Standing::Simpler);
+        let is_there = |stream: &u32| facts.sound.iter().any(|sound| sound.stream == *stream);
+        // A main track without a language is none for the table, but it is in the file.
+        let is_main_gone = facts.main.is_none() && facts.sound.iter().all(|sound| sound.language.is_some());
+        let not_read = few.menu.is_empty() && !all.menu.is_empty();
+        let mut named = Vec::new();
+        named.extend((not_read && sounds.count() == 1).then_some(Exception::OnlySoundNamed));
+        let is_gone_named = is_main_gone && !all.menu.keys().all(is_there);
+        named.extend((not_read && is_gone_named).then_some(Exception::RemovedNamed));
         if answers.commentaries != KeepOrLeave::Keep || answers.sound_tracks != SoundTracks::Every {
-            return Vec::new();
+            return named;
         }
         let not_read = all.menu.len() != few.menu.len() && answers.sound_for_blind == KeepOrLeave::Keep;
         let says_something = |stream: u32| {
@@ -191,7 +222,8 @@ impl Exception {
         });
         let not_measured = few.verdicts.is_empty() && measurable.any(|sound| says_something(sound.stream));
         let every = [(not_read, Exception::MenuNotRead), (not_measured, Exception::LevelsNotMeasured)];
-        every.into_iter().filter(|(holds, _)| *holds).map(|(_, exception)| exception).collect()
+        let every = every.into_iter().filter(|(holds, _)| *holds).map(|(_, exception)| exception);
+        named.into_iter().chain(every).collect()
     }
 }
 
@@ -213,7 +245,16 @@ pub fn sound_differs(all: &AudioDecision, few: &AudioDecision, but: &[Exception]
     let is_read = !but.contains(&Exception::MenuNotRead);
     let is_ordered = is_read && !but.contains(&Exception::LevelsNotMeasured);
     let kept = |decision: &AudioDecision| -> BTreeSet<u32> { decision.kept.iter().map(|track| track.stream).collect() };
-    let asked = |decision: &AudioDecision| (decision.reviews.clone(), decision.in_doubt.clone());
+    // The menu can only add its own doubt about the main track, and that is not asked without a map.
+    let is_named = but.contains(&Exception::OnlySoundNamed) || but.contains(&Exception::RemovedNamed);
+    let is_doubted = is_named && all.doubted_by_menu && !few.doubted_by_menu;
+    let asked = |decision: &AudioDecision| {
+        let is_added = |review: &ReviewReason| {
+            is_doubted && decision.doubted_by_menu && *review == ReviewReason::AudioReferenceUnclear
+        };
+        let reviews: Vec<_> = decision.reviews.iter().filter(|review| !is_added(review)).cloned().collect();
+        (reviews, decision.in_doubt.clone())
+    };
     let named = |decision: &AudioDecision| -> BTreeMap<u32, String> {
         decision.kept.iter().map(|track| (track.stream, track.name.clone())).collect()
     };
@@ -227,6 +268,10 @@ pub fn sound_differs(all: &AudioDecision, few: &AudioDecision, but: &[Exception]
     };
     differ("sound: which tracks are kept", true, kept(all), kept(few))
         .or_else(|| differ("sound: what is asked, and of which tracks", true, asked(all), asked(few)))
+        .or_else(|| {
+            let part = "sound: whether the menu alone raises the doubt about the main track";
+            differ(part, !is_doubted, all.doubted_by_menu, few.doubted_by_menu)
+        })
         .or_else(|| differ("sound: the names", is_read, named(all), named(few)))
         .or_else(|| differ("sound: the kinds", is_read, kinds(all), kinds(few)))
         .or_else(|| differ("sound: the order", is_ordered, order(all), order(few)))
@@ -409,6 +454,8 @@ const ENGLISH: &str = "eng";
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tally {
     pub pairs: u64,
+    /// The pairs that are not among them, since both sides read the same facts: there is nothing to compare.
+    pub equal: u64,
     /// How many pairs each exception covers. One pair can be under two.
     pub exceptions: BTreeMap<Exception, u64>,
     /// What the file's counts alone change of the subtitles: in how many pairs, and at which places in the list their
@@ -446,6 +493,7 @@ impl Tally {
     /// The counts of both, whichever comes first.
     pub fn and(mut self, other: Tally) -> Tally {
         self.pairs += other.pairs;
+        self.equal += other.equal;
         for (exception, count) in other.exceptions {
             *self.exceptions.entry(exception).or_default() += count;
         }
@@ -476,7 +524,13 @@ impl Tally {
         let changes: Vec<String> = self.changes.iter().map(of_change).collect();
         let by = if changes.is_empty() { "" } else { "; by the counts: " };
         let changes = format!("{by}{}", changes.join(", "));
-        format!("{} pairs of decisions, {} of them differ{exceptions}{changes}", self.pairs, self.different())
+        format!(
+            "{} pairs of decisions, {} of them differ{exceptions}{changes}; {} more with the same facts on both sides, \
+             nothing to compare",
+            self.pairs,
+            self.different(),
+            self.equal
+        )
     }
 
     /// What differs, a text for each part with its first pair, the lowest place first.

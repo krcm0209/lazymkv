@@ -1,44 +1,51 @@
 //! The proof over recorded titles that a skip is safe (the what-to-keep design, part 10.4). Every recorded title is
 //! decided with everything that was measured of it and again with only what `title_passes` calls due, for each of the
-//! 96 answers for the sound and of the 96 for the subtitles. `testsupport::skips` gives the answers and says what must
-//! be equal. A job's evidence has no level series: there the measures of its decide.json stand in for them. The
-//! recordings are private: no output names a title or a folder, only a title's place in the list.
+//! 97 answers for the sound and of the 97 for the subtitles. `testsupport::skips` gives the answers and says what must
+//! be equal, and what is not compared.
+//!
+//! Only a pair whose two sides read different facts says something, so the others are counted apart. So are those for
+//! which a due pass has no whole result (`Found::apart`): Decide then asks, and no decision of this proof does. How
+//! much the recordings can show is measured too: the same titles again with a pass called not due that is due.
+//!
+//! `levels.rs` reads what the levels found. The recordings are private: no output names a title or a folder, only a
+//! title's place in the list.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex};
 
-use lazymkv_core::audio::levels::{frame_ms_of, parse_levels};
-use lazymkv_core::audio::measures::{Constants, Measures};
-use lazymkv_core::audio::pass::{manifest_text, parse_layouts, pass_streams, LEVEL_PREFIX};
-use lazymkv_core::audio::report::FolderJson;
-use lazymkv_core::audio::rule::{AnalyseFn, Measured, Plain, Verdict, Veto, RULE_VERSION};
+use lazymkv_core::audio::rule::{Verdict, RULE_VERSION};
 use lazymkv_core::codec::Family;
 use lazymkv_core::keep::{todays_answers, Answers, FirstTrack, Language, Sound, TitleFacts};
 use lazymkv_core::lang::wanted_languages;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::menu::FILE_NAME as MENU_MAP;
 use lazymkv_core::plan::{Plan, PlannedRole, PlannedTitle};
-use lazymkv_core::recording::files::{rip_label, FfprobeStreams, MkvTrack, MkvmergeIdent, Selection};
-use lazymkv_core::recording::{read_text, Encoding, Errors};
+use lazymkv_core::recording::files::{rip_label, MkvTrack, MkvmergeIdent, Selection};
 use lazymkv_core::remembered::AudioOverride;
+use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::REVIEW_FILE;
 use lazymkv_core::subtitle::text::Role;
 use lazymkv_core::testsupport::skips::{
     is_elsewhere, sound_answers, sound_differs, subtitle_answers, Change, Difference, Exception, SubtitlePair, Tally,
 };
-use lazymkv_core::tracks::audio::{decide_audio, AudioFacts};
+use lazymkv_core::tracks::audio::{decide_audio, AudioDecision, AudioDrop, AudioFacts};
 use lazymkv_core::tracks::subtitle::{decide_subtitles, SubtitleDecision, SubtitleFacts, FORCED_MAX_EVENTS};
+use lazymkv_core::verify::failure_reviews;
 use serde_json::{json, Value};
 
+use self::levels::{
+    with_copies, without_series, Known, Levels, Source, COPY, COPY_AGAINST, DOCUMENT_NOT_READ, DOCUMENT_NOT_WHOLE,
+    NOT_RECORDED, NO_DOCUMENT, NO_VERDICT, OTHER_RULE, OTHER_VERDICT,
+};
 use super::tests::{digest, english, measured, Rip, FILM, QUIET, TALK};
 use super::*;
-use crate::cmd::decide::{audio_section_by, menu_input, read_menu_pair, read_without_sections, rec_folder};
+use crate::cmd::decide::{menu_input, read_menu_pair, read_without_sections, rec_folder};
 use crate::cmd::plan::{read_sessions, PlanDoc, PlanOptions};
-use crate::evidence::{resolve_recording, skip, Ctx};
+use crate::evidence::{skip, Ctx};
 use crate::testutil::{write, Scratch};
+
+mod levels;
 
 /// Why a title is not compared.
 const NO_SCAN: &str = "no scan.txt lies beside its folder";
@@ -49,26 +56,33 @@ const NO_PLAN_MADE: &str = "no plan can be made for its disc";
 const NOT_KNOWN: &str = "what is known of its tracks does not read";
 const NOT_MEASURED: &str = "a file with what was measured does not read";
 
-/// Why a title that is compared has no results of the levels.
-const NO_DOCUMENT: &str = "no decide.json lies in its folder";
-const DOCUMENT_NOT_READ: &str = "its decide.json does not read";
-const NO_VERDICT: &str = "its decide.json holds no verdict";
-const NO_STREAMS: &str = "nothing lists the file's tracks beside its decide.json";
-const DOCUMENT_NOT_WHOLE: &str = "its decide.json lacks what a verdict was made from";
+/// Why a pair is not compared. Decide asks about a due pass that has no whole result, so what it then keeps is no
+/// outcome of the table.
+const OTHER_MAIN: &str = "since the levels are due, and were recorded against another main track";
+const NOT_IN_DOCUMENT: &str = "for want of a measure in the document";
+const LEVELS_NOT_WHOLE: &str = "since the levels are due, and not recorded in full";
+const CHECKSUMS_NOT_WHOLE: &str = "since the checksums are due, and not recorded in full";
+const SUBTITLES_NOT_WHOLE: &str = "since the subtitles are due, and not recorded in full";
 
-/// What a decide.json says of the levels and a decision of today would not hear.
-const COPY: &str = "a copy is only a duplicate there, and has its twin's verdict today, which keeps it (KP4-E16)";
-const COPY_AGAINST: &str = "a copy is only a duplicate there, and has its twin's verdict today, which is against it \
-                            (KP4-E16)";
-const OTHER_VERDICT: &str = "another verdict or veto stands there than today's rule gives for the same measures";
-const OTHER_RULE: &str = "another version of the rule made it";
-
-/// Why a folder of a document gives no verdicts: another one of the asked tracks would be the first of its language,
-/// and the document has no measure against that one.
-const NOT_RECORDED: &str = "the document does not hold a measure that is asked for";
+/// What was taken away from the side with what is due.
+const VERDICT: &str = "a verdict other than keep";
+const EQUAL_CHECKSUMS: &str = "equal checksums";
+const MENU_WORD: &str = "a word of the menu";
+const TIMES: &str = "the times of subtitles";
+const TEXT: &str = "the text of subtitles";
+/// The rest: what is lacking tells no track from another.
+const NOTHING_SAID: &str = "only verdicts of keep, or checksums of which no two are equal,";
 
 /// The places of titles, by what is said of them.
 type Places = BTreeMap<&'static str, BTreeSet<usize>>;
+
+/// Pairs, and the places of their titles.
+type Pairs = (u64, BTreeSet<usize>);
+
+fn count_pair(pairs: &mut Pairs, at: usize) {
+    pairs.0 += 1;
+    pairs.1.insert(at);
+}
 
 /// One recorded title.
 #[derive(Debug, PartialEq)]
@@ -232,52 +246,25 @@ fn open(place: &Place, scratch: &Path) -> Result<Opened, &'static str> {
     Ok(Opened { rec, inputs, plan, kind })
 }
 
-/// Where the results of a title's levels are from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Source {
-    Series,
-    /// The engine's evidence keeps no series, only what the rule made of them.
-    Document,
-}
-
 /// What the two sides of a sound pair hear of the levels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Hearing {
     Same,
     Fewer,
     Skipped,
-    Partly,
     Without,
-    OtherMain,
-    NotRecorded,
 }
 
 impl Hearing {
-    const ALL: [Hearing; 7] = [
-        Hearing::Same,
-        Hearing::Fewer,
-        Hearing::Skipped,
-        Hearing::Partly,
-        Hearing::Without,
-        Hearing::OtherMain,
-        Hearing::NotRecorded,
-    ];
+    const ALL: [Hearing; 4] = [Hearing::Same, Hearing::Fewer, Hearing::Skipped, Hearing::Without];
 
     fn words(self) -> &'static str {
         match self {
             Hearing::Same => "with the same verdicts on both sides",
             Hearing::Fewer => "with fewer verdicts on the side with what is due",
             Hearing::Skipped => "with verdicts on the side with everything only",
-            Hearing::Partly => "asking for a track that was never measured",
             Hearing::Without => "with no verdict on either side, since they are against another main track and not due",
-            Hearing::OtherMain => "left out, since the verdicts are due and are against another main track",
-            Hearing::NotRecorded => "left out for want of a measure in the document",
         }
-    }
-
-    /// Whether the sound of the pair is compared.
-    fn is_compared(self) -> bool {
-        !matches!(self, Hearing::OtherMain | Hearing::NotRecorded)
     }
 }
 
@@ -285,8 +272,9 @@ impl Hearing {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Heard {
     titles: BTreeSet<usize>,
-    /// Those in which a pair is compared with verdicts.
+    /// Those with a verdict in a pair that is not left out.
     speak: BTreeSet<usize>,
+    /// Those that are not left out.
     pairs: BTreeMap<Hearing, u64>,
 }
 
@@ -300,6 +288,15 @@ impl Heard {
         let silent: BTreeSet<&usize> = self.titles.difference(&self.speak).collect();
         format!("({} where they speak, not in {silent:?}; sound pairs: {})", self.speak.len(), pairs.join(", "))
     }
+}
+
+/// The pairs in which a pass is due and `Fault` took it away: how much a wrong skip of it would show.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct TakenAway {
+    pairs: Pairs,
+    /// Those in which what the pass found decides something.
+    matter: Pairs,
+    differ: Pairs,
 }
 
 /// What the comparison of some titles gave.
@@ -316,9 +313,16 @@ struct Found {
     outdated: Places,
     /// Those that were not compared, by the reason.
     not_compared: Places,
-    /// The places of those whose file does not have the tracks of the listing (KP4-R8). They are compared all the same.
+    /// The places of those whose file does not have the tracks of the listing (KP4-R8).
     other_tracks: BTreeSet<usize>,
-    tally: Tally,
+    /// The pairs that are not compared and in no tally, by the reason.
+    apart: BTreeMap<&'static str, u64>,
+    sound: Tally,
+    subtitles: Tally,
+    /// The compared pairs by what of the facts one side lacks.
+    lacks: BTreeMap<&'static str, Pairs>,
+    /// By the pass, where a fault says that a due one is not.
+    taken_away: BTreeMap<&'static str, TakenAway>,
     /// The titles of each kind: what tells the file of each from others, and whether today's answers call the subtitles
     /// (step 10), the levels and the checksums due.
     due: BTreeMap<Kind, Vec<(String, [bool; 3])>>,
@@ -366,8 +370,72 @@ impl Found {
             }
         }
         self.other_tracks.extend(other.other_tracks);
-        self.tally = self.tally.and(other.tally);
+        for (why, pairs) in other.apart {
+            *self.apart.entry(why).or_default() += pairs;
+        }
+        let add = |own: &mut Pairs, other: Pairs| {
+            own.0 += other.0;
+            own.1.extend(other.1);
+        };
+        for (what, pairs) in other.lacks {
+            add(self.lacks.entry(what).or_default(), pairs);
+        }
+        for (pass, other) in other.taken_away {
+            let own = self.taken_away.entry(pass).or_default();
+            add(&mut own.pairs, other.pairs);
+            add(&mut own.matter, other.matter);
+            add(&mut own.differ, other.differ);
+        }
+        self.sound = self.sound.and(other.sound);
+        self.subtitles = self.subtitles.and(other.subtitles);
         self
+    }
+
+    /// The pairs of the sound and those of the subtitles.
+    fn tally(&self) -> Tally {
+        self.sound.clone().and(self.subtitles.clone())
+    }
+
+    /// Counts a pair in which `pass` was taken away: whether something hangs on what it found, and whether that shows.
+    fn take_away(&mut self, pass: Pass, at: usize, hangs: bool, differs: bool) {
+        let own = self.taken_away.entry(pass.name()).or_default();
+        for (pairs, is_one) in [(&mut own.pairs, true), (&mut own.matter, hangs), (&mut own.differ, differs)] {
+            if is_one {
+                count_pair(pairs, at);
+            }
+        }
+    }
+
+    fn apart(&self, why: &str) -> u64 {
+        self.apart.get(why).copied().unwrap_or(0)
+    }
+
+    /// How many pairs lack this on the side with what is due.
+    fn lack(&self, what: &str) -> u64 {
+        self.lacks.get(what).map_or(0, |(pairs, _)| *pairs)
+    }
+
+    /// Whether the pass that `called_off` took away was missed anywhere, if something hangs on what it found.
+    fn shows_what_matters(&self, pass: Pass) -> bool {
+        self.taken_away.get(pass.name()).is_none_or(|own| own.matter.0 == 0 || own.differ.0 > 0)
+    }
+
+    /// The line on a pass that `called_off` took away.
+    fn shown_by(&self, pass: Pass) -> String {
+        let TakenAway { pairs, matter, differ } = self.taken_away.get(pass.name()).cloned().unwrap_or_default();
+        let shown = |(pairs, titles): Pairs| format!("{pairs} pairs of {} titles", titles.len());
+        let cannot = if differ.0 > 0 {
+            String::new()
+        } else {
+            format!("; the recordings cannot show a wrong skip of the {}", pass.name())
+        };
+        format!(
+            "without the {}: due and recorded in full in {}, decides something in {}, differs in {}{cannot}",
+            pass.name(),
+            shown(pairs),
+            shown(matter),
+            shown(differ)
+        )
     }
 
     /// The titles whose levels are from this source.
@@ -409,9 +477,16 @@ impl Found {
             format!("{}: {}, {}", kind.words(), said(titles, "titles"), said(files, "different files"))
         };
         let due = self.due.keys().map(of_kind).collect::<Vec<_>>().join(", ");
+        let lacks: Vec<String> = self
+            .lacks
+            .iter()
+            .map(|(what, (pairs, titles))| format!("{what} in {pairs} of {} titles", titles.len()))
+            .collect();
+        let apart: Vec<String> = self.apart.iter().map(|(why, pairs)| format!("{pairs} {why}")).collect();
         format!(
             "{} titles compared, of these {checksums} with checksums, {times} with timed subtitles, {text} with their \
-             text and {maps} with a menu map; {}; levels: {} titles with series {}, {} titles with the verdicts of \
+             text and {maps} with a menu map; sound: {}; subtitles: {}; the side with what is due lacks: {}; pairs \
+             left out: {}; levels: {} titles with series {}, {} titles with the verdicts of \
              their decide.json {}, {no_levels} titles with neither: {:?}; of the documents a decision of today would \
              not hear all: {:?}; due by today's answers: {due}; {halved} PGS tracks have half as many lines by their \
              count as by the measure, and {renamed} of them change between (Forced) and (Other); of {elsewhere} kept \
@@ -420,7 +495,10 @@ impl Found {
              the count; titles with other tracks than the listing: {:?}; {} folders with a mkvmerge.json found = {} \
              compared + {} not compared: {:?}",
             self.titles,
-            self.tally.line(),
+            self.sound.line(),
+            self.subtitles.line(),
+            listed(lacks),
+            listed(apart),
             series.titles.len(),
             series.line(),
             documents.titles.len(),
@@ -436,6 +514,10 @@ impl Found {
     }
 }
 
+fn listed(texts: Vec<String>) -> String {
+    if texts.is_empty() { "nothing".to_string() } else { texts.join(", ") }
+}
+
 /// What tells the file of a title from others: the kind, the language and the size of each track.
 fn file_of(ident: &MkvmergeIdent) -> String {
     let track = |track: &MkvTrack| {
@@ -447,10 +529,31 @@ fn file_of(ident: &MkvmergeIdent) -> String {
 /// Changes a table before it is followed, to see that the proof finds a wrong one.
 type Fault = fn(PassesFile) -> PassesFile;
 
-/// Compares every title, spread over the machine's processors. What it gives does not depend on how many there are.
+/// The table as it is.
+fn right(table: PassesFile) -> PassesFile {
+    table
+}
+
+/// A table that is wrong about one pass: it is never due.
+fn called_off(pass: Pass) -> Fault {
+    match pass {
+        Pass::Levels => |table| PassesFile { levels: nothing_due("").levels, ..table },
+        Pass::Checksums => |table| PassesFile { checksums: nothing_due("").checksums, ..table },
+        Pass::Subtitles => |table| PassesFile { subtitles: nothing_due("").subtitles, ..table },
+        Pass::MenuMap => |table| PassesFile { menu_map: nothing_due("").menu_map, ..table },
+    }
+}
+
+/// `prove_with` for one run that shares no measures.
 fn prove(places: &[Place], fault: Fault) -> Found {
+    prove_with(places, fault, &Known::default())
+}
+
+/// Compares every title, spread over the machine's processors. What it gives does not depend on how many there are.
+/// `measures` spares a second run the levels.
+fn prove_with(places: &[Place], fault: Fault, measures: &Known) -> Found {
     let folder = Scratch::new("recorded-titles");
-    let (next, measures) = (AtomicUsize::new(0), Known::default());
+    let next = AtomicUsize::new(0);
     let work = || {
         let mut found = Found::default();
         loop {
@@ -461,11 +564,12 @@ fn prove(places: &[Place], fault: Fault) -> Found {
             let place_in_list = at + 1;
             let settings = folder.0.join(at.to_string());
             std::fs::create_dir_all(&settings).unwrap();
-            let one = compare_title(place_in_list, place, &settings, &measures, fault).unwrap_or_else(|why| Found {
+            let one = compare_title(place_in_list, place, &settings, measures, fault).unwrap_or_else(|why| Found {
                 not_compared: BTreeMap::from([(why, BTreeSet::from([place_in_list]))]),
                 ..Found::default()
             });
-            println!("title {place_in_list} of {}: {} pairs", places.len(), one.tally.pairs);
+            let [sound, subtitles] = [&one.sound, &one.subtitles].map(|tally| tally.pairs);
+            println!("title {place_in_list} of {}: {sound} and {subtitles} pairs", places.len());
             found = found.and(one);
         }
     };
@@ -475,6 +579,10 @@ fn prove(places: &[Place], fault: Fault) -> Found {
         threads.into_iter().fold(Found::default(), |found, thread| found.and(thread.join().unwrap()))
     });
     assert_eq!(found.found(), places.len() as u64, "a title is neither compared nor named as left out");
+    let Tally { pairs, equal, .. } = found.tally();
+    let answers = sound_answers(&Language::Own, FirstTrack::Speakers).len() + subtitle_answers().len();
+    let apart: u64 = found.apart.values().sum();
+    assert_eq!(pairs + equal + apart, answers as u64 * found.titles, "a pair is in no count: {}", found.line());
     found
 }
 
@@ -513,9 +621,45 @@ impl Reads {
 struct Asked {
     answers: Answers,
     facts: TitleFacts,
+    /// The title's own table.
+    right: PassesFile,
+    /// The one that is followed.
     table: PassesFile,
     /// The file's number of the main track.
     main: Option<i64>,
+}
+
+impl Asked {
+    /// Whether the pass is due, and the table that is followed says that it is not.
+    fn is_taken_away(&self, pass: Pass) -> bool {
+        self.right.due(pass) && !self.table.due(pass)
+    }
+}
+
+/// Whether what the levels found decides something of the sound.
+fn hangs_on_the_levels(decision: &AudioDecision) -> bool {
+    let is_doubted = decision.reviews.contains(&ReviewReason::AudioReferenceUnclear) && !decision.doubted_by_menu;
+    is_doubted || !decision.in_doubt.is_empty()
+}
+
+/// Whether two tracks of the sound have the same packets, and one of them is left out for it.
+fn hangs_on_the_checksums(decision: &AudioDecision) -> bool {
+    decision.dropped.iter().any(|(_, why)| matches!(why, AudioDrop::Duplicate { .. }))
+}
+
+/// Whether the times of the subtitles tell two tracks apart, or a doubt is left about them.
+fn hangs_on_the_subtitles(decision: &SubtitleDecision) -> bool {
+    decision.groups.len() > 1 || !decision.in_doubt.is_empty()
+}
+
+/// The due pass of these that has no whole result in `inputs`, the first one, as `Decide` sees it.
+fn not_whole(passes: &[Pass], inputs: &DecideInputs, table: &PassesFile) -> Option<&'static str> {
+    let missing = passes.iter().find(|pass| outcome(**pass, inputs, table) == Outcome::Missing)?;
+    Some(match missing {
+        Pass::Levels => LEVELS_NOT_WHOLE,
+        Pass::Checksums => CHECKSUMS_NOT_WHOLE,
+        Pass::Subtitles | Pass::MenuMap => SUBTITLES_NOT_WHOLE,
+    })
 }
 
 /// Compares one title with every answer. `at` is its place in the list, from 1, and `scratch` an empty folder of its
@@ -535,10 +679,11 @@ fn compare_title(
         known.answers = answers;
         let facts = known.table();
         let main = facts.main.map(|(main, _)| file_track(&known, main));
-        Asked { answers: known.answers.clone(), facts, table: fault(table_of(&known, no_map)), main }
+        let right = table_of(&known, no_map);
+        Asked { answers: known.answers.clone(), facts, table: fault(right.clone()), right, main }
     };
     let todays = asked(plan.settings.answers().map_err(|_| NOT_KNOWN)?);
-    assert!(title_passes(&inputs).is_ok_and(|table| table.map(fault) == Some(todays.table.clone())), "title {at}");
+    assert!(title_passes(&inputs).is_ok_and(|table| table.as_ref() == Some(&todays.right)), "title {at}");
     let sound: Vec<Asked> = sound_answers(&Language::Own, FirstTrack::Speakers).into_iter().map(&mut asked).collect();
     let subtitles: Vec<Asked> = subtitle_answers().into_iter().map(&mut asked).collect();
 
@@ -565,8 +710,10 @@ fn compare_title(
 
     // Each set of results is read once, whatever the number of answers that ask for it.
     let every = sound.iter().chain(&subtitles);
-    let both = |one: &Asked| [everything(one.main), Reads::due(&one.table, no_map)];
-    let reads: BTreeSet<Reads> = every.flat_map(both).chain([everything(None)]).collect();
+    let sides = |one: &Asked| {
+        [everything(one.main), Reads::due(&one.table, no_map), Reads::due(&one.right, no_map)]
+    };
+    let reads: BTreeSet<Reads> = every.flat_map(sides).chain([everything(None)]).collect();
     let text = subtitle_section(&rec, &place.label, place.text.as_deref(), plan.settings.sub_clear_max_bytes);
     let mut measured: BTreeMap<Reads, DecideInputs> = BTreeMap::new();
     for reads in reads {
@@ -601,6 +748,8 @@ fn compare_title(
     };
     if !whole.report.tracks_ok {
         found.other_tracks.insert(at);
+        let held = failure_reviews(&whole.report, !whole.report.ok);
+        assert!(held.contains(&ReviewReason::VerifyFailed), "title {at} is not held for its file (KP4-R8)");
     }
     found.outdated = levels.outdated.iter().map(|why| (*why, BTreeSet::from([at]))).collect();
     match levels.source {
@@ -614,48 +763,102 @@ fn compare_title(
     }
 
     for one in &sound {
-        let Asked { answers, facts, table, main } = one;
-        let sides = [everything(*main), Reads::due(table, no_map)];
+        let Asked { answers, facts, right, main, .. } = one;
+        let sides = sides(one);
         let is_unrecorded = |entry: &AudioEntry| {
             matches!(entry, AudioEntry::Skipped { skipped, .. } if skipped == NOT_RECORDED)
         };
         let is_unrecorded = sides.iter().any(|reads| measured[reads].audio.iter().any(is_unrecorded));
+        let against = main.and_then(|main| recorded.get(&main));
+        let apart = if right.levels.due && against.is_none() && !recorded.is_empty() {
+            Some(OTHER_MAIN)
+        } else if is_unrecorded {
+            Some(NOT_IN_DOCUMENT)
+        } else {
+            not_whole(&[Pass::Levels, Pass::Checksums], &measured[&sides[2]], right)
+        };
+        if let Some(why) = apart {
+            *found.apart.entry(why).or_default() += 1;
+            continue;
+        }
         let [all, few] = [&found_with[&sides[0]], &found_with[&sides[1]]];
         let (all_facts, few_facts) = (all.audio(), few.audio());
         if let Some(heard) = levels.source.ok().and_then(|source| found.levels.get_mut(&source)) {
-            let against = main.and_then(|main| recorded.get(&main));
-            let hearing = match (against, all_facts.verdicts.len(), few_facts.verdicts.len()) {
-                (None, ..) if table.levels.due => Hearing::OtherMain,
-                _ if is_unrecorded => Hearing::NotRecorded,
-                (None, ..) | (_, 0, _) => Hearing::Without,
-                (_, _, 0) if !table.levels.due => Hearing::Skipped,
-                (Some(against), ..) if table.levels.candidates.iter().any(|asked| !against.contains(asked)) => {
-                    Hearing::Partly
-                }
-                (_, all, few) if few < all => Hearing::Fewer,
+            let hearing = match (all_facts.verdicts.len(), few_facts.verdicts.len()) {
+                (0, _) => Hearing::Without,
+                (_, 0) => Hearing::Skipped,
+                (all, few) if few < all => Hearing::Fewer,
                 _ => Hearing::Same,
             };
             *heard.pairs.entry(hearing).or_default() += 1;
-            if !hearing.is_compared() {
-                continue;
-            }
             heard.speak.extend((hearing != Hearing::Without).then_some(at));
         }
+        if all_facts == few_facts {
+            found.sound.equal += 1;
+            for pass in [Pass::Levels, Pass::Checksums].into_iter().filter(|pass| one.is_taken_away(*pass)) {
+                found.take_away(pass, at, false, false);
+            }
+            continue;
+        }
+        let is_against = |(stream, verdict): (&u32, &Verdict)| {
+            *verdict != Verdict::Keep && few_facts.verdicts.get(stream) != Some(verdict)
+        };
+        let lacks = [
+            (VERDICT, all_facts.verdicts.iter().any(is_against)),
+            (EQUAL_CHECKSUMS, few_facts.md5.is_empty() && !alike(&all_facts.md5).is_empty()),
+            (MENU_WORD, all_facts.menu != few_facts.menu),
+        ];
+        if lacks.iter().all(|(_, lacks)| !lacks) {
+            count_pair(found.lacks.entry(NOTHING_SAID).or_default(), at);
+        }
+        for (what, _) in lacks.into_iter().filter(|(_, lacks)| *lacks) {
+            count_pair(found.lacks.entry(what).or_default(), at);
+        }
         let but = Exception::of_sound(facts, answers, &all_facts, &few_facts);
-        found.tally.add(&but);
+        found.sound.add(&but);
         let decided = |facts: &AudioFacts<'_>| decide_audio(&all.title, &all.wanted, facts, answers);
-        if let Some(Difference { part, how }) = sound_differs(&decided(&all_facts), &decided(&few_facts), &but) {
+        let decision = decided(&all_facts);
+        let difference = sound_differs(&decision, &decided(&few_facts), &but);
+        for (pass, hangs) in [
+            (Pass::Levels, hangs_on_the_levels(&decision)),
+            (Pass::Checksums, hangs_on_the_checksums(&decision)),
+        ] {
+            if one.is_taken_away(pass) {
+                found.take_away(pass, at, hangs, difference.is_some());
+            }
+        }
+        if let Some(Difference { part, how }) = difference {
             let text = || format!("title {at}: {how}\n{}\n  {}", sound_text(one, [all, few]), known_of(whole, &but));
-            found.tally.differs(part.to_string(), at, text);
+            found.sound.differs(part.to_string(), at, text);
         }
     }
 
     let halved = halved_tracks(whole);
     let (mut renamed, mut kept): (BTreeSet<u32>, BTreeSet<u32>) = Default::default();
     for one in &subtitles {
-        let Asked { answers, facts, table, .. } = one;
-        let few = &found_with[&Reads::due(table, no_map)];
-        let (all_facts, few_facts) = (whole.subtitles(), few.subtitles());
+        let Asked { answers, facts, right, table, .. } = one;
+        let [_, few, whole_due] = sides(one);
+        if let Some(why) = not_whole(&[Pass::Subtitles], &measured[&whole_due], right) {
+            *found.apart.entry(why).or_default() += 1;
+            continue;
+        }
+        let (all_facts, few_facts) = (whole.subtitles(), found_with[&few].subtitles());
+        if all_facts == few_facts {
+            found.subtitles.equal += 1;
+            if one.is_taken_away(Pass::Subtitles) {
+                found.take_away(Pass::Subtitles, at, false, false);
+            }
+            continue;
+        }
+        for (what, _) in [
+            (TIMES, all_facts.events != few_facts.events),
+            (TEXT, all_facts.text.is_some_and(|text| !text.is_empty()) && all_facts.text != few_facts.text),
+        ]
+        .into_iter()
+        .filter(|(_, lacks)| *lacks)
+        {
+            count_pair(found.lacks.entry(what).or_default(), at);
+        }
         let decided = |facts| decide_subtitles(&whole.title, &whole.wanted, facts, answers, &plan.settings);
         let (all, few) = (decided(&all_facts), decided(&few_facts));
         renamed.extend(halved.iter().filter(|stream| is_renamed(**stream, &all, &few)));
@@ -670,290 +873,18 @@ fn compare_title(
             all: &all,
             few: &few,
         };
-        if let (Some(Difference { part, how }), but) = pair.compare(at, &mut found.tally) {
+        let (difference, but) = pair.compare(at, &mut found.subtitles);
+        if one.is_taken_away(Pass::Subtitles) {
+            found.take_away(Pass::Subtitles, at, hangs_on_the_subtitles(&all), difference.is_some());
+        }
+        if let Some(Difference { part, how }) = difference {
             let text = || format!("title {at}: {how}\n{}\n  {}", subtitle_text(one, whole), known_of(whole, &but));
-            found.tally.differs(part.to_string(), at, text);
+            found.subtitles.differs(part.to_string(), at, text);
         }
     }
     found.elsewhere = counted_elsewhere(whole, &kept);
     found.halved = [halved.len() as u64, renamed.len() as u64];
     Ok(found)
-}
-
-/// What was measured of the pairs of series: a main track, a candidate, and the main track's centre channel. Each
-/// series is given by a hash of its file, so that a rip that was recorded twice is measured once.
-type Known = Mutex<BTreeMap<[Option<u64>; 3], Measured>>;
-
-/// The level folders of a title. Each set of candidates makes the content rule read them again, and a film has long
-/// series. So the rule gets folders in which each series is one level that says which one it is, and `measure` gives
-/// it what the whole series are measured as. The levels of a job without series are such folders too: the measures are
-/// those of its decide.json.
-struct Levels<'a> {
-    /// The recording with the short series.
-    short: Recording,
-    label: String,
-    /// The recorded ones, each after the hash of its file. None for one that the evidence lacks.
-    series: Vec<(u64, Option<Vec<f64>>)>,
-    measures: &'a Known,
-    /// Where the results are from, or why there are none.
-    source: Result<Source, &'static str>,
-    /// What the document says that a decision of today would not hear.
-    outdated: BTreeSet<&'static str>,
-    /// The tracks of a document that knows two of them as the same sound, each with what stands for its checksum.
-    copies: Vec<(Option<i64>, Option<String>)>,
-}
-
-/// `frame_ms_of` reads no more lines than these.
-const FIRST_LINES: usize = 201;
-
-impl Levels<'_> {
-    /// Writes the short series into `scratch`.
-    fn read<'a>(rec: &Recording, label: &str, scratch: &Path, measures: &'a Known) -> Result<Levels<'a>, String> {
-        let short = scratch.join("levels").join(&rec.slug);
-        let short_title = short.join(label);
-        std::fs::create_dir_all(&short_title).unwrap();
-        let mut series = Vec::new();
-        for folder in level_folders(rec, label) {
-            let to = short_title.join(folder.name());
-            std::fs::create_dir_all(&to).unwrap();
-            for file in rec.tree.list(&folder) {
-                let is_series = file.name().starts_with("cand-") || file.name().starts_with("main-");
-                let is_series = is_series && file.name().ends_with(".txt");
-                if !is_series && !["manifest.txt", "streams.json"].contains(&file.name()) {
-                    continue;
-                }
-                let mut text = read_text(&rec.tree, &file, Encoding::Utf8Sig, Errors::Replace)?;
-                if is_series {
-                    let mut hasher = DefaultHasher::new();
-                    hasher.write(text.as_bytes());
-                    let levels = parse_levels(&text)?;
-                    // The first lines say how long a frame is.
-                    let start: String = text.split_inclusive('\n').take(FIRST_LINES).collect();
-                    let frame = frame_ms_of(&start).map(|ms| format!("# frame_ms={ms}\n"));
-                    let level = short_level(series.len(), &levels).map(|level| format!("{level:.3}\n"));
-                    text = frame.unwrap_or_default() + &level.unwrap_or_default();
-                    series.push((hasher.finish(), Some(levels)));
-                }
-                write(&to.join(file.name()), text);
-            }
-        }
-        let mut levels = Levels {
-            short: opened(&short)?,
-            label: label.to_string(),
-            series,
-            measures,
-            source: Ok(Source::Series),
-            outdated: BTreeSet::new(),
-            copies: Vec::new(),
-        };
-        if !levels.section(None).iter().any(|entry| matches!(entry, AudioEntry::Results(_))) {
-            levels.source = levels.read_document(rec, &short).map(|()| Source::Document);
-            if levels.source.is_err() {
-                // Half a document says nothing: its folders go, and what was noted of it.
-                let folders = (0..).map(|at| short_title.join(document_folder(at)));
-                for folder in folders.take_while(|folder| folder.is_dir()) {
-                    std::fs::remove_dir_all(folder).unwrap();
-                }
-                levels.short = opened(&short)?;
-                levels.outdated.clear();
-                levels.copies.clear();
-            }
-        }
-        Ok(levels)
-    }
-
-    /// Takes what the levels found from the title's decide.json: each folder of its `audio` part becomes one with short
-    /// series, whose measures are the recorded ones. So today's rule makes the verdicts, of the asked tracks alone, and
-    /// what the document says otherwise is noted. The file's tracks are those of the level folder's streams.json, or of
-    /// the ffprobe-streams.json that it is a copy of. `short` is the folder of the short recording. Err says why the
-    /// document gives nothing.
-    fn read_document(&mut self, rec: &Recording, short: &Path) -> Result<(), &'static str> {
-        let title = rec.dir.join(&self.label);
-        let path = title.join("decide.json");
-        if !rec.tree.is_file(&path) {
-            return Err(NO_DOCUMENT);
-        }
-        let document: Value = read_json(&rec.tree, &path).map_err(|_| DOCUMENT_NOT_READ)?;
-        let audio: Vec<AudioEntry> =
-            serde_json::from_value(document["audio"].clone()).map_err(|_| DOCUMENT_NOT_READ)?;
-        let judged = audio.into_iter().filter_map(|entry| match entry {
-            AudioEntry::Results(folder) if !folder.candidates.is_empty() => Some(folder),
-            _ => None,
-        });
-        let judged: Vec<FolderJson> = judged.collect();
-        if judged.is_empty() {
-            return Err(NO_VERDICT);
-        }
-        for (at, folder) in judged.iter().enumerate() {
-            let streams = [title.join(&folder.folder).join("streams.json"), title.join("ffprobe-streams.json")];
-            let streams = streams.iter().find(|path| rec.tree.is_file(path)).ok_or(NO_STREAMS)?;
-            let streams = read_text(&rec.tree, streams, Encoding::Utf8Sig, Errors::Strict).map_err(|_| NO_STREAMS)?;
-            self.add_folder(folder, &streams, &short.join(&self.label).join(document_folder(at)))?;
-        }
-        self.short = opened(short).map_err(|_| DOCUMENT_NOT_READ)?;
-
-        // What today's rule makes of all that was measured: as `results` gives it, where a copy is a duplicate, and as
-        // it is given when all of it was asked for.
-        for (at, folder) in judged.iter().enumerate() {
-            let name = document_folder(at);
-            let now = |only: Option<&Only>| {
-                self.section(only).into_iter().find_map(|entry| match entry {
-                    AudioEntry::Results(now) if now.folder == name => Some(now),
-                    _ => None,
-                })
-            };
-            let cands = folder.candidates.iter().filter_map(|one| track_of(&one.stream)).collect();
-            let main = folder.main.get("main").and_then(|text| track_of(text)).ok_or(DOCUMENT_NOT_WHOLE)?;
-            let whole = now(None).ok_or(DOCUMENT_NOT_WHOLE)?;
-            let asked = now(Some(&Only { main, cands, md5: true })).ok_or(DOCUMENT_NOT_WHOLE)?;
-            let verdict_of = |of: &FolderJson, stream: &str| {
-                of.candidates.iter().find(|one| one.stream == stream).map(|one| one.verdict)
-            };
-            let mut said = BTreeSet::new();
-            let is_vetoed = |veto: &Veto| veto.holds == Some(true);
-            said.extend((is_vetoed(&whole.veto) != is_vetoed(&folder.veto)).then_some(OTHER_VERDICT));
-            for one in &folder.candidates {
-                let [whole, asked] = [&whole, &asked].map(|now| verdict_of(now, &one.stream));
-                said.extend(match (one.verdict, asked) {
-                    (verdict, Some(asked)) if verdict == asked => None,
-                    (Verdict::Duplicate, Some(Verdict::Keep)) if one.duplicate_of.is_some() => Some(COPY),
-                    (Verdict::Duplicate, Some(_)) if one.duplicate_of.is_some() => Some(COPY_AGAINST),
-                    (verdict, _) if Some(verdict) == whole => None,
-                    _ => Some(OTHER_VERDICT),
-                });
-            }
-            self.outdated.extend(said);
-        }
-        if document["audio_rule_version"] != json!(RULE_VERSION) {
-            self.outdated.insert(OTHER_RULE);
-        }
-        Ok(())
-    }
-
-    /// Writes one folder of the document to `to`, whose tracks `streams` lists, and notes its measures. Two tracks that
-    /// the document knows as the same sound share one series: a copy has no measure of its own.
-    fn add_folder(&mut self, folder: &FolderJson, streams: &str, to: &Path) -> Result<(), &'static str> {
-        let streams_read: FfprobeStreams = serde_json::from_str(streams).map_err(|_| NO_STREAMS)?;
-        let tracks = pass_streams(&streams_read.streams);
-        let track = |number: i64| tracks.iter().find(|track| track.index == number).cloned().ok_or(NO_STREAMS);
-        let main = folder.main.get("main").and_then(|text| track_of(text)).ok_or(DOCUMENT_NOT_WHOLE)?;
-        // Each candidate with the track that it is the same sound as, itself where it is no copy.
-        let mut sounds = BTreeMap::from([(main, main)]);
-        for one in &folder.candidates {
-            let number = track_of(&one.stream).ok_or(DOCUMENT_NOT_WHOLE)?;
-            let first = one.duplicate_of.as_ref().map_or(Some(number), |first| track_of(first));
-            sounds.insert(number, first.ok_or(DOCUMENT_NOT_WHOLE)?);
-        }
-        let series_of = |number: i64| {
-            let mut hasher = DefaultHasher::new();
-            (to, sounds.get(&number).unwrap_or(&number)).hash(&mut hasher);
-            hasher.finish()
-        };
-
-        let mut measures = self.measures.lock().unwrap();
-        let mut note = |against: i64, number: i64, found: &Measures| {
-            let measured = Measured { measures: found.clone(), key: None };
-            measures.insert([Some(series_of(against)), Some(series_of(number)), None], measured);
-        };
-        for one in &folder.candidates {
-            let number = track_of(&one.stream).ok_or(DOCUMENT_NOT_WHOLE)?;
-            if one.duplicate_of.is_none() {
-                note(main, number, one.measures.as_ref().ok_or(DOCUMENT_NOT_WHOLE)?);
-            }
-            if let Some(peer) = &one.peer {
-                note(track_of(&peer.stream).ok_or(DOCUMENT_NOT_WHOLE)?, number, &peer.measures);
-            }
-        }
-        for number in sounds.keys() {
-            note(*number, *number, &AGAINST_ITSELF);
-        }
-
-        let same: Vec<(i64, String)> =
-            sounds.iter().map(|(number, first)| (*number, format!("the-sound-of-{first}"))).collect();
-        if sounds.iter().any(|(number, first)| number != first) {
-            self.copies.extend(same.iter().map(|(number, sum)| (Some(*number), Some(sum.clone()))));
-        }
-        let mut names = vec![(main, "main-mix.txt".to_string())];
-        let mut candidates = Vec::new();
-        for one in &folder.candidates {
-            let number = track_of(&one.stream).ok_or(DOCUMENT_NOT_WHOLE)?;
-            names.push((number, format!("cand-{number}.txt")));
-            candidates.push(track(number)?);
-        }
-        for (number, name) in names {
-            let level = short_level(self.series.len(), &[0.0]).unwrap_or_default();
-            write(&to.join(name), format!("# frame_ms=20\n{level:.3}\n"));
-            self.series.push((series_of(number), None));
-        }
-        // The centre channel is not needed: no pair is measured any more.
-        let layouts = parse_layouts("NAME DECOMPOSITION\nmono FC\n").unwrap();
-        let manifest = manifest_text("title", 0, 0.0, &track(main)?, &candidates, &layouts, &[], &same);
-        write(&to.join("manifest.txt"), manifest);
-        // The rule judges the place of the main track by this list. Without a word on it in the document it had none.
-        if folder.veto.holds.is_some() {
-            write(&to.join("streams.json"), streams);
-        }
-        Ok(())
-    }
-
-    /// `audio_section` of the title.
-    fn section(&self, only: Option<&Only>) -> Vec<AudioEntry> {
-        audio_section_by(&self.short, &self.label, only, &mut Whole(self))
-    }
-}
-
-/// The name of the folder that stands for the one at `at` in a document.
-fn document_folder(at: usize) -> String {
-    format!("{LEVEL_PREFIX}document-{at}")
-}
-
-/// A recording's folder as it is now: what is written into it later is not seen.
-fn opened(folder: &Path) -> Result<Recording, String> {
-    let shown = folder.display().to_string();
-    resolve_recording(&Ctx::for_test(folder), None, &shown).map_err(|refused| refused.line)
-}
-
-/// What the rule measures of a track against the same sound. A document has none of a copy: there its twin's verdict is
-/// its own.
-static AGAINST_ITSELF: LazyLock<Measures> = LazyLock::new(|| {
-    let consts = Constants::default();
-    Plain { consts: &consts }.measure(&FILM.0, &FILM.0, Some(&FILM.1)).unwrap().measures
-});
-
-/// The level that stands for the series `at`: a silent one where all of it is silent, since the rule leaves out a
-/// silent centre channel. None for an empty series.
-fn short_level(at: usize, levels: &[f64]) -> Option<f64> {
-    assert!(at < 1_000, "too many series");
-    let silent = Constants::default().SILENT_DB;
-    let loudest = levels.iter().copied().reduce(f64::max)?;
-    Some(if loudest <= silent { silent - 1.0 } else { -1.0 } - at as f64 / 1_000.0)
-}
-
-/// Gives the measures of the whole series in the place of the short ones.
-struct Whole<'a>(&'a Levels<'a>);
-
-impl AnalyseFn for Whole<'_> {
-    fn measure(&mut self, main: &[f64], cand: &[f64], dialogue: Option<&[f64]>) -> Result<Measured, String> {
-        let Levels { series, measures, .. } = self.0;
-        let whole = |short: &[f64]| {
-            let level = short.first()?;
-            series.get((level.abs().fract() * 1_000.0).round() as usize)
-        };
-        let asked = [whole(main), whole(cand), dialogue.and_then(whole)];
-        let key = asked.map(|series| series.map(|(hash, _)| *hash));
-        if let Some(measured) = measures.lock().unwrap().get(&key) {
-            return Ok(measured.clone());
-        }
-        if asked.iter().flatten().any(|(_, levels)| levels.is_none()) {
-            return Err(NOT_RECORDED.to_string());
-        }
-        let whole = |series: Option<&(u64, Option<Vec<f64>>)>| series.and_then(|(_, levels)| levels.clone());
-        let [main, cand, centre] = asked.map(|series| whole(series).unwrap_or_default());
-        let centre = dialogue.map(|_| centre.as_slice());
-        let measured = Plain { consts: &Constants::default() }.measure(&main, &cand, centre)?;
-        measures.lock().unwrap().insert(key, measured.clone());
-        Ok(measured)
-    }
 }
 
 /// What a sound pair that differs is about: the answers, the tracks, the table, and what each side heard. No text here
@@ -1086,11 +1017,24 @@ fn recorded_titles_decide_the_same_without_what_is_not_due() {
         skip("no evidence clone, which LAZYMKV_EVIDENCE names");
         return;
     }
-    let places = recorded_titles(&root, folder("LAZYMKV_OCR_TEXT").as_deref());
-    let found = prove(&places, |table| table);
+    prove_all(&recorded_titles(&root, folder("LAZYMKV_OCR_TEXT").as_deref()));
+}
+
+/// Fails where a title is decided otherwise with what is due, and says how much a wrong skip of each pass would show.
+fn prove_all(places: &[Place]) {
+    let measures = Known::default();
+    let found = prove_with(places, right, &measures);
     println!("recorded titles: {}", found.line());
     assert!(found.titles > 0, "no title was compared");
-    assert!(found.tally.differences.is_empty(), "{}\n{}", found.line(), found.tally.failures().join("\n"));
+    let tally = found.tally();
+    assert!(tally.differences.is_empty(), "{}\n{}", found.line(), tally.failures().join("\n"));
+    let shown = MEASURED.map(|pass| (pass, prove_with(places, called_off(pass), &measures)));
+    for (pass, found) in &shown {
+        println!("recorded titles {}", found.shown_by(*pass));
+    }
+    for (pass, found) in &shown {
+        assert!(found.shows_what_matters(*pass), "{}", found.shown_by(*pass));
+    }
 }
 
 /// Three made-up recordings, as `recorded_titles` lists them. The first has a commentary, two subtitle tracks that do
@@ -1126,173 +1070,29 @@ fn made_up() -> ([Rip; 3], Vec<Place>) {
 #[test]
 fn made_up_recordings_are_compared_as_the_recorded_ones_are() {
     let (_rips, places) = made_up();
-    let found = prove(&places, |table| table);
-    assert_eq!(found.tally.failures(), [""; 0], "{}", found.line());
+    let found = prove(&places, right);
+    assert_eq!(found.tally().failures(), [""; 0], "{}", found.line());
     assert_eq!((found.titles, found.with), (3, [3, 1, 1, 0]), "{}", found.line());
     assert_eq!((found.not_compared.len(), found.other_tracks.len()), (0, 0));
     // The third title's levels were recorded against another main track than the asked one.
     let heard = found.heard(Source::Series);
     assert_eq!((&heard.titles, &heard.speak), (&BTreeSet::from([1, 3]), &BTreeSet::from([1])), "{}", found.line());
-    assert!(heard.pairs(Hearing::OtherMain) > 0 && heard.pairs(Hearing::Without) > 0, "{}", found.line());
-    assert_eq!(heard.pairs.values().sum::<u64>(), 2 * 96);
-    assert_eq!(found.tally.pairs + heard.pairs(Hearing::OtherMain), 3 * (96 + 96));
+    assert!(found.apart(OTHER_MAIN) > 0 && heard.pairs(Hearing::Without) > 0, "{}", found.line());
+    // Of the second title nothing says how loud its tracks are.
+    assert!(found.apart(LEVELS_NOT_WHOLE) > 0, "{}", found.line());
+    assert_eq!(heard.pairs.values().sum::<u64>() + found.apart(OTHER_MAIN), 2 * 97);
+    // What was measured and is not due is all that a pair can show.
+    for tally in [&found.sound, &found.subtitles] {
+        assert!(tally.pairs > 0 && tally.equal > 0, "{}", found.line());
+    }
+    for what in [VERDICT, EQUAL_CHECKSUMS, TIMES, TEXT] {
+        assert!(found.lack(what) > 0, "{what}: {}", found.line());
+    }
+    assert_eq!((found.lack(MENU_WORD), &found.taken_away), (0, &BTreeMap::new()), "{}", found.line());
     assert_eq!(found.no_levels, BTreeMap::from([(NO_DOCUMENT, BTreeSet::from([2]))]));
     // The first and the third title have the same tracks.
     assert_eq!(found.due_of(Kind::Movie), [[3, 2, 3, 1], [2, 1, 2, 1]], "{}", found.line());
     assert_eq!((found.halved, found.elsewhere), ([0, 0], [0; 5]));
-}
-
-/// `Levels` gives what the rule makes of the whole series, whichever tracks are asked for.
-#[test]
-fn the_levels_are_measured_once_and_as_they_are() {
-    let rip = Rip::new("recorded-levels", &[("eng", "DTS", 300), ("eng", "DD", 200), ("fra", "DD", 100)], &[], false);
-    let silence = vec![-95.0; FILM.0.len()];
-    rip.levels(1, &[(2, &TALK[0]), (3, &TALK[1])]);
-    rip.levels_against(2, [&FILM.0, &silence], &[(1, &QUIET), (3, &silence)]);
-    let (rec, label) = rec_folder(&Ctx::for_test(rip.root()), "recs/made-up/all-tracks").unwrap();
-    let measures = Known::default();
-    let levels = Levels::read(&rec, &label, rip.root(), &measures).unwrap();
-    // The short series have one frame each. Some measures of silence are no number, which equals nothing.
-    let whole = |mut section: Vec<AudioEntry>| {
-        for entry in &mut section {
-            if let AudioEntry::Results(folder) = entry {
-                folder.frames = 1;
-            }
-        }
-        format!("{section:?}")
-    };
-    let asked = |main, cands: &[i64], md5| Some(Only { main, cands: cands.to_vec(), md5 });
-    for only in [None, asked(1, &[2, 3], true), asked(1, &[3], false), asked(2, &[1, 3], true), asked(3, &[1], true)] {
-        let given = levels.section(only.as_ref());
-        assert_eq!(whole(given), whole(audio_section(&rec, &label, only.as_ref())), "{only:?}");
-    }
-    assert_eq!(levels.section(None).len(), 2);
-    // Two candidates against each of the two main tracks, whatever was asked for.
-    assert_eq!(measures.lock().unwrap().len(), 4);
-}
-
-/// A rip with every shape that the rule can meet: 1 is the film, 2 the film again in French, 3 and 6 French talks over
-/// it, 4 the same sound as 1, and 5 the same as 3. Its level folder lists the file's tracks.
-fn with_copies(tag: &str) -> Rip {
-    let sound =
-        [("eng", "DTS", 900), ("fra", "DD", 800), ("fra", "DD", 700), ("eng", "DTS", 900), ("fra", "DD", 700)];
-    let rip = Rip::new(tag, &[&sound[..], &[("fra", "DD", 600)]].concat(), &[], false);
-    rip.levels(1, &[(2, &QUIET), (3, &TALK[0]), (4, &FILM.0), (5, &TALK[0]), (6, &TALK[1])]);
-    let folder = rip.root().join("recs/made-up/all-tracks/audio-levels-20ms-1-2-3-4-5-6");
-    let twin = |track: usize| [1, 2, 3, 1, 3, 6][track - 1];
-    let manifest = std::fs::read_to_string(folder.join("manifest.txt")).unwrap();
-    let manifest = (1..=6).fold(manifest, |text, track| text.replace(&digest(track), &digest(twin(track))));
-    write(&folder.join("manifest.txt"), manifest);
-    let track = |n: usize| {
-        let language = if [1, 4].contains(&n) { "eng" } else { "fra" };
-        json!({"index": n, "codec_type": "audio", "codec_name": "made-up", "channels": 6,
-               "tags": {"language": language}})
-    };
-    write(&folder.join("streams.json"), json!({"streams": (1..=6).map(track).collect::<Vec<_>>()}).to_string());
-    let sums = (1..=6).map(|track| format!("{},a,MD5={}\n", track - 1, digest(twin(track))));
-    rip.write("streamhash.txt", sums.collect::<String>());
-    rip
-}
-
-/// Makes the rip what the engine's evidence keeps of a job: its level folders have no series, and its decide.json says
-/// what the rule made of them. `change` alters the document.
-fn without_series(rip: &Rip, change: impl FnOnce(&mut Value)) {
-    let (rec, label) = rec_folder(&Ctx::for_test(rip.root()), "recs/made-up/all-tracks").unwrap();
-    let mut document = json!({"audio": audio_section(&rec, &label, None), "audio_rule_version": RULE_VERSION});
-    change(&mut document);
-    rip.write("decide.json", document.to_string());
-    for folder in level_folders(&rec, &label) {
-        let folder = rip.root().join("recs/made-up/all-tracks").join(folder.name());
-        for file in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
-            if file.extension().is_some_and(|kind| kind == "txt") {
-                std::fs::remove_file(file).unwrap();
-            }
-        }
-    }
-}
-
-/// The verdicts of a decide.json are those of the series that it was made from, whichever tracks are asked for: that of
-/// a copy, which has no measure of its own, and that of a commentary in another language, which hangs on the first
-/// asked track of its language.
-#[test]
-fn the_verdicts_of_a_document_are_those_of_its_series() {
-    let rip = with_copies("recorded-document");
-    // A second folder measures against a track that is not the first one of its language: there the veto holds.
-    rip.levels(3, &[(2, &QUIET), (6, &TALK[1])]);
-    let [streams, second] = ["1-2-3-4-5-6", "3-2-6"].map(|name| format!("audio-levels-20ms-{name}/streams.json"));
-    rip.write(&second, std::fs::read(rip.root().join("recs/made-up/all-tracks").join(streams)).unwrap());
-    let (rec, label) = rec_folder(&Ctx::for_test(rip.root()), "recs/made-up/all-tracks").unwrap();
-    let asked = |cands: &[i64], md5| Some(Only { main: 1, cands: cands.to_vec(), md5 });
-    let every = [2, 3, 4, 5, 6];
-    let onlys = [
-        None,
-        asked(&every, true),
-        asked(&every, false),
-        asked(&[3], true),
-        asked(&[5, 4], false),
-        asked(&[3, 5], false),
-        asked(&[2, 5], true),
-        Some(Only { main: 2, cands: vec![3], md5: true }),
-        Some(Only { main: 3, cands: vec![2, 6], md5: true }),
-    ];
-    let heard = |section: Vec<AudioEntry>| -> Vec<Result<(Option<bool>, Vec<(String, Verdict)>), String>> {
-        let of = |entry| match entry {
-            AudioEntry::Results(FolderJson { veto, candidates, .. }) => {
-                Ok((veto.holds, candidates.into_iter().map(|one| (one.stream, one.verdict)).collect()))
-            }
-            AudioEntry::Skipped { skipped, .. } => Err(skipped),
-        };
-        section.into_iter().map(of).collect()
-    };
-    let by_series = onlys.each_ref().map(|only| heard(audio_section(&rec, &label, only.as_ref())));
-    let verdicts = |at: usize| -> Vec<Verdict> {
-        by_series[at][0].as_ref().unwrap().1.iter().map(|(_, verdict)| *verdict).collect()
-    };
-    use Verdict::{CommentaryCrossLanguage as Talk, Duplicate, Keep, NoteCommentary};
-    assert_eq!(verdicts(0), [Keep, Talk, Duplicate, Duplicate, Talk]);
-    assert_eq!(verdicts(1), [Keep, Talk, Keep, Talk, Talk]);
-    let vetoed = ["2", "6"].map(|stream| (stream.to_string(), Verdict::ReferenceUnclear)).to_vec();
-    assert_eq!(by_series[8][1], Ok((Some(true), vetoed)));
-    // Without its checksum the second copy of a talk is measured against the first one.
-    assert_eq!(verdicts(5), [Talk, NoteCommentary]);
-
-    without_series(&rip, |_| ());
-    let (rec, _) = rec_folder(&Ctx::for_test(rip.root()), "recs/made-up/all-tracks").unwrap();
-    let scratch = Scratch::new("recorded-document-levels");
-    let measures = Known::default();
-    let levels = Levels::read(&rec, &label, &scratch.0, &measures).unwrap();
-    assert_eq!(levels.source, Ok(Source::Document));
-    for (only, by_series) in onlys.iter().zip(by_series) {
-        // The two level folders of the recording stay, and have nothing to say.
-        let given: Vec<_> = heard(levels.section(only.as_ref())).into_iter().skip(2).collect();
-        assert_eq!(given, by_series, "{only:?}");
-    }
-    // Without 2 the track 6 would be measured against 3, which the rule never did here.
-    let unknown = heard(levels.section(asked(&[3, 6], true).as_ref()));
-    assert_eq!(unknown[2], Err(NOT_RECORDED.to_string()));
-    assert_eq!(levels.outdated, BTreeSet::from([COPY, COPY_AGAINST]));
-}
-
-/// Where one folder of a document lacks what its verdicts were made from, nothing of the document is read: the title
-/// has no results of the levels, and the last line says so.
-#[test]
-fn a_document_that_is_not_whole_says_nothing() {
-    // The talk in track 3 was measured against track 2 as well, and the second folder measured track 6.
-    let lacks_a_peer: fn(&mut Value) = |document| document["audio"][0]["candidates"][1]["peer"] = Value::Null;
-    let lacks_a_measure: fn(&mut Value) = |document| document["audio"][1]["candidates"][1]["measures"] = Value::Null;
-    for change in [lacks_a_peer, lacks_a_measure] {
-        let rip = with_copies("recorded-half");
-        rip.levels(3, &[(2, &QUIET), (6, &TALK[1])]);
-        without_series(&rip, change);
-        let (rec, label) = rec_folder(&Ctx::for_test(rip.root()), "recs/made-up/all-tracks").unwrap();
-        let scratch = Scratch::new("recorded-half-levels");
-        let measures = Known::default();
-        let levels = Levels::read(&rec, &label, &scratch.0, &measures).unwrap();
-        assert_eq!(levels.source, Err(DOCUMENT_NOT_WHOLE));
-        let said = levels.section(None);
-        assert!(said.iter().all(|entry| matches!(entry, AudioEntry::Skipped { .. })), "{said:?}");
-        assert_eq!((&levels.outdated, &levels.copies), (&BTreeSet::new(), &Vec::new()));
-    }
 }
 
 /// A job without series is compared as it is with them, and a table that is wrong about its levels is found.
@@ -1309,11 +1109,7 @@ fn a_job_without_series_is_compared_by_its_document() {
     let (plan, film) = named(&places[2], "en");
     rips[2].write("../state.json", json!({ "plan": plan }).to_string());
     rips[2].write("../tmdb-record.json", film.to_string());
-    let without_levels: Fault = |mut table| {
-        table.levels.due = false;
-        table
-    };
-    let compared = || [prove(&places, |table| table), prove(&places, without_levels)];
+    let compared = || [prove(&places, right), prove(&places, called_off(Pass::Levels))];
     let by_series = compared();
     rips.iter().for_each(|rip| without_series(rip, |_| ()));
     let by_document = compared();
@@ -1322,18 +1118,25 @@ fn a_job_without_series_is_compared_by_its_document() {
         assert_eq!(document.heard(Source::Document).titles, BTreeSet::from([1, 2, 3]), "{}", document.line());
     }
     let [right, wrong] = by_document;
-    assert_eq!(right.tally.failures(), [""; 0], "{}", right.line());
+    assert_eq!(right.tally().failures(), [""; 0], "{}", right.line());
     let heard = right.heard(Source::Document);
-    assert_eq!((&right.tally, &heard), (&by_series[0].tally, &by_series[0].heard(Source::Series)));
+    // The checksums of the made-up manifests are gone with the series, so more pairs have nothing to compare.
+    let told = |found: &Found| {
+        let Tally { pairs, equal, exceptions, differences, .. } = found.tally();
+        (pairs + equal, exceptions, differences, found.apart.clone(), found.lack(VERDICT))
+    };
+    assert_eq!((told(&right), &heard), (told(&by_series[0]), &by_series[0].heard(Source::Series)));
     assert_eq!(heard.speak, BTreeSet::from([1, 3]), "{}", right.line());
-    for hearing in [Hearing::Same, Hearing::Fewer, Hearing::Skipped, Hearing::Without, Hearing::OtherMain] {
+    for hearing in Hearing::ALL {
         assert!(heard.pairs(hearing) > 0, "{hearing:?} in {}", right.line());
     }
+    assert!(right.apart(OTHER_MAIN) > 0, "{}", right.line());
 
     // The planted fault.
     let part = "sound: what is asked, and of which tracks";
-    assert_eq!(wrong.tally.differences.get(part).map(|(_, first, _)| *first), Some(1), "{}", wrong.line());
-    assert_eq!(wrong.tally, by_series[1].tally);
+    assert_eq!(wrong.tally().differences.get(part).map(|(_, first, _)| *first), Some(1), "{}", wrong.line());
+    assert_eq!(told(&wrong), told(&by_series[1]));
+    assert_eq!(wrong.taken_away, by_series[1].taken_away);
 }
 
 /// The user dropped the track that the rule measured the others of its language against. Without it another one would
@@ -1350,12 +1153,11 @@ fn a_measure_that_a_document_lacks_leaves_its_pair_out() {
     rip.write("../settings.json", "{}");
     rip.write("../state.json", json!({ "plan": plan }).to_string());
     rip.write("../tmdb-record.json", film.to_string());
-    let found = prove(&places, |table| table);
+    let found = prove(&places, right);
     let heard = found.heard(Source::Document);
-    let left_out = heard.pairs(Hearing::NotRecorded);
+    let left_out = found.apart(NOT_IN_DOCUMENT);
     assert!(left_out > 0 && heard.pairs(Hearing::Skipped) > 0, "{}", found.line());
-    assert_eq!(found.tally.pairs + left_out + heard.pairs(Hearing::OtherMain), 96 + 96);
-    assert_eq!(found.tally.failures(), [""; 0]);
+    assert_eq!(found.tally().failures(), [""; 0]);
 }
 
 /// The last line gives the place of a title whose document cannot be true today, or that has no results at all.
@@ -1384,7 +1186,7 @@ fn a_document_that_says_too_little_or_another_thing_is_named() {
     // Its document knows the copies too.
     std::fs::remove_file(rips[7].root().join("recs/made-up/all-tracks/streamhash.txt")).unwrap();
     let places: Vec<Place> = rips.iter().flat_map(|rip| recorded_titles(&rip.root().join("recs"), None)).collect();
-    let found = prove(&places, |table| table);
+    let found = prove(&places, right);
     let named = |of: &[(&'static str, &[usize])]| -> Places {
         of.iter().map(|(why, places)| (*why, places.iter().copied().collect())).collect()
     };
@@ -1392,7 +1194,7 @@ fn a_document_that_says_too_little_or_another_thing_is_named() {
     let heard = found.heard(Source::Document);
     assert_eq!(heard.titles, BTreeSet::from([1, 2, 3, 4, 8, 9]), "{}", found.line());
     // The levels of the third track are asked for, and the ninth document does not have them.
-    assert!(heard.pairs(Hearing::Partly) > 0, "{}", found.line());
+    assert!(found.apart(LEVELS_NOT_WHOLE) > 0, "{}", found.line());
     assert_eq!(found.no_levels, named(&[(NO_VERDICT, &[5]), (DOCUMENT_NOT_READ, &[6]), (DOCUMENT_NOT_WHOLE, &[7])]));
     let outdated = named(&[(OTHER_VERDICT, &[2, 3]), (OTHER_RULE, &[4]), (COPY, &[8]), (COPY_AGAINST, &[8])]);
     assert_eq!(found.outdated, outdated, "{}", found.line());
@@ -1406,33 +1208,90 @@ fn a_document_that_says_too_little_or_another_thing_is_named() {
 #[test]
 fn a_wrong_table_is_found_in_a_recording() {
     let (_rips, places) = made_up();
-    let without_levels: Fault = |mut table| {
-        table.levels.due = false;
-        table
-    };
-    let without_checksums: Fault = |mut table| {
-        table.checksums.due = false;
-        table
-    };
-    let without_subtitles: Fault = |mut table| {
-        table.subtitles.due = false;
-        table
-    };
     let of_sound = "sound: what is asked, and of which tracks";
     let of_twins = "sound: which tracks are kept";
     let of_subtitles = "subtitles: what is asked, and of which tracks";
-    for (fault, part, place) in
-        [(without_levels, of_sound, 1), (without_checksums, of_twins, 2), (without_subtitles, of_subtitles, 1)]
-    {
-        let found = prove(&places, fault);
-        let (_, first, _) = found.tally.differences.get(part).unwrap_or_else(|| panic!("{}", found.line()));
+    for (pass, part, place) in [
+        (Pass::Levels, of_sound, 1),
+        (Pass::Checksums, of_twins, 2),
+        (Pass::Subtitles, of_subtitles, 1),
+    ] {
+        let found = prove(&places, called_off(pass));
+        let tally = found.tally();
+        let (_, first, _) = tally.differences.get(part).unwrap_or_else(|| panic!("{}", found.line()));
         assert_eq!(*first, place, "{part}");
-        let text = found.tally.failures().join("\n");
+        let text = tally.failures().join("\n");
         assert!(text.contains(&format!("title {place}: ")) && text.contains("answers: languages"), "{text}");
         for private in ["made-up", "Made Up", "all-tracks", &digest(1), "recorded-"] {
             assert!(!text.contains(private) && !found.line().contains(private), "{private} in {text}");
         }
+        // Nothing else was taken away, and the line says how much the recordings show.
+        assert_eq!(found.taken_away.keys().copied().collect::<Vec<_>>(), [pass.name()]);
+        let TakenAway { pairs, matter, differ } = &found.taken_away[pass.name()];
+        assert!(pairs.0 >= matter.0 && matter.0 > 0 && differ.0 == found.tally().different(), "{}", found.line());
+        assert!(found.shows_what_matters(pass) && !found.shown_by(pass).contains("cannot show"), "{pass:?}");
     }
+}
+
+/// The run over the recordings, over the made-up ones.
+#[test]
+fn the_whole_run_passes_over_made_up_recordings() {
+    let (_rips, places) = made_up();
+    prove_all(&places);
+}
+
+/// Recordings that hold nothing of a pass cannot show that a table is wrong about it, and the line says so. Where
+/// something hangs on what a pass found and nothing differs without it, the proof fails.
+#[test]
+fn what_the_recordings_cannot_show_is_said() {
+    let (_rips, places) = made_up();
+    // The second title has checksums alone.
+    let found = prove(&places[1..2], called_off(Pass::Subtitles));
+    assert_eq!((found.titles, found.taken_away.len()), (1, 0), "{}", found.line());
+    let line = found.shown_by(Pass::Subtitles);
+    assert!(line.ends_with("; the recordings cannot show a wrong skip of the subtitle timing and reading"), "{line}");
+    assert!(found.shows_what_matters(Pass::Subtitles));
+    let blind = |hangs: bool| {
+        let mut found = Found::default();
+        found.take_away(Pass::Levels, 1, hangs, false);
+        found.shows_what_matters(Pass::Levels)
+    };
+    assert_eq!([false, true].map(blind), [true, false]);
+}
+
+/// A pair for which a due pass has no whole result is in no tally: Decide asks there, and the proof does not.
+#[test]
+fn a_due_pass_that_is_not_recorded_in_full_leaves_its_pair_out() {
+    // Of two candidates one was measured, of two tracks one has a checksum, and no subtitles were timed.
+    let sound = [("eng", "DTS", 300), ("eng", "DD", 200), ("eng", "DD", 100)];
+    let half = Rip::new("recorded-half-levels", &sound, &[], false);
+    half.levels(1, &[(2, &TALK[0])]);
+    let twins = Rip::new("recorded-half-sums", &[("eng", "DTS", 300), ("eng", "DTS", 300)], &[], false);
+    twins.levels(1, &[(2, &FILM.0)]);
+    let manifest = twins.root().join("recs/made-up/all-tracks/audio-levels-20ms-1-2/manifest.txt");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    assert!(text.contains(&digest(2)), "{text}");
+    write(&manifest, text.replace(&digest(2), "-"));
+    let untimed = Rip::new("recorded-untimed", &[("eng", "DTS", 300)], &[600, 800], false);
+    for (rip, why) in [(&half, LEVELS_NOT_WHOLE), (&twins, CHECKSUMS_NOT_WHOLE), (&untimed, SUBTITLES_NOT_WHOLE)] {
+        let found = prove(&recorded_titles(&rip.root().join("recs"), None), right);
+        assert_eq!(found.apart.keys().copied().collect::<Vec<_>>(), [why], "{}", found.line());
+        assert_eq!(found.tally().failures(), [""; 0]);
+        assert!(found.line().contains(&format!("; pairs left out: {} {why}; ", found.apart(why))), "{}", found.line());
+    }
+}
+
+/// KP4-R8: nothing that was measured of a file can be told of the listing's tracks when the two do not match, so both
+/// sides read the same, and the title is held for its file.
+#[test]
+fn a_file_that_does_not_match_the_listing_has_nothing_to_compare() {
+    let ([rip, ..], places) = made_up();
+    let path = rip.root().join("recs/made-up/all-tracks/mkvmerge.json");
+    let ident = std::fs::read_to_string(&path).unwrap().replacen("AC-3", "Opus", 1);
+    write(&path, ident);
+    let found = prove(&places[..1], right);
+    assert_eq!((found.titles, &found.other_tracks), (1, &BTreeSet::from([1])), "{}", found.line());
+    assert_eq!((found.tally().pairs, found.tally().equal, found.apart.len()), (0, 2 * 97, 0), "{}", found.line());
 }
 
 /// The same recordings give the same counts and the same first pair, whichever thread takes which title.
@@ -1447,7 +1306,7 @@ fn the_counts_add_up_in_any_order() {
     let forwards = one(0).and(one(1)).and(one(2));
     assert_eq!(one(2).and(one(0)).and(one(1)), forwards);
     assert_eq!(prove(&places, without_anything), forwards);
-    assert!(forwards.tally.different() > 0);
+    assert!(forwards.tally().different() > 0);
 }
 
 /// A PGS track without packets that clear one has half as many lines by its count as by the measure. So a short one in
@@ -1461,11 +1320,11 @@ fn a_track_without_clear_packets_is_counted() {
     let packets: Vec<_> = (0..200).map(packet).collect();
     rip.write("subs/sub-1.packets.json", json!({ "packets": packets }).to_string());
     let recordings = rip.root().join("recs");
-    let compared = || prove(&recorded_titles(&recordings, None), |table| table);
+    let compared = || prove(&recorded_titles(&recordings, None), right);
     let english = compared();
     assert_eq!((english.titles, english.halved, english.elsewhere), (1, [1, 1], [0; 5]), "{}", english.line());
     // The names of English tracks that were not timed are not compared (KP4-R4).
-    assert_eq!(english.tally.failures(), [""; 0]);
+    assert_eq!(english.tally().failures(), [""; 0]);
 
     let rewrite = |name: &str, german: &dyn Fn(String) -> String| {
         let text = std::fs::read_to_string(recordings.join("made-up/all-tracks").join(name)).unwrap();
@@ -1487,9 +1346,10 @@ fn a_track_without_clear_packets_is_counted() {
     });
     let german = compared();
     assert_eq!((german.titles, german.halved, german.elsewhere), (1, [1, 1], [2, 2, 0, 1, 0]), "{}", german.line());
-    let parts: Vec<&str> = german.tally.differences.keys().map(String::as_str).collect();
+    let parts: Vec<&str> = german.subtitles.differences.keys().map(String::as_str).collect();
     assert_eq!(parts, ["subtitles: which one shows by itself"]);
-    let changes: Vec<_> = german.tally.changes.iter().map(|(change, (_, places))| (*change, places.len())).collect();
+    let changes = german.subtitles.changes.iter();
+    let changes: Vec<_> = changes.map(|(change, (_, places))| (*change, places.len())).collect();
     assert_eq!(changes, [(Change::ForcedByCount, 1), (Change::Default, 1)]);
 }
 
@@ -1582,8 +1442,8 @@ fn every_shape_of_recording_is_found_and_accounted_for() {
     ];
     assert_eq!(folders, expected.map(PathBuf::from));
 
-    let found = prove(&places, |table| table);
-    assert_eq!(found.tally.failures(), [""; 0], "{}", found.line());
+    let found = prove(&places, right);
+    assert_eq!(found.tally().failures(), [""; 0], "{}", found.line());
     let left_out =
         [(JOB_NOT_READ, BTreeSet::from([5])), (NO_SCAN, BTreeSet::from([6, 7])), (NO_SUMMARY, BTreeSet::from([8]))];
     assert_eq!((found.titles, &found.not_compared), (4, &BTreeMap::from(left_out)));
@@ -1636,17 +1496,14 @@ fn a_job_s_menu_map_is_compared_too() {
     rip.write("../state.json", "{}");
     let agent_mode = |command: Value| rip.write("../settings.json", json!({"menu_agent_command": command}).to_string());
     let places = recorded_titles(&rip.root().join("recs"), None);
-    let without_map: Fault = |mut table| {
-        table.menu_map.due = false;
-        table
-    };
+    let without_map = called_off(Pass::MenuMap);
     agent_mode(json!(["agent"]));
-    let found = prove(&places, |table| table);
+    let found = prove(&places, right);
     assert_eq!((found.titles, found.with[3]), (1, 1), "{}", found.line());
-    assert_eq!(found.tally.failures(), [""; 0]);
+    assert_eq!(found.tally().failures(), [""; 0]);
     let wrong = prove(&places, without_map);
-    assert!(wrong.tally.differences.contains_key("sound: which tracks are kept"), "{}", wrong.line());
+    assert!(wrong.tally().differences.contains_key("sound: which tracks are kept"), "{}", wrong.line());
     // With agent mode off no pass makes a map. One that is there is read all the same.
     agent_mode(json!([]));
-    assert_eq!(prove(&places, without_map).tally.different(), 0);
+    assert_eq!(prove(&places, without_map).tally().different(), 0);
 }
