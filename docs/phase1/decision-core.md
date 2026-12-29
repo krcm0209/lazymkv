@@ -345,7 +345,7 @@ owner may still overturn any of them.
   AC-3 stream also accepts mkvmerge's "AC-3 Dolby Surround EX", the name it gives a Dolby Digital EX track (seen on
   five tracks of four rips; the scan calls the stream plain Dolby Digital).
   Since 2026-12-29 the two channel counts of a DTS stream may differ in one way: 6 in the scan and 7 in the file, on a
-  track mkvmerge names "DTS-ES". **The owner has not ruled on this yet.** It was seen on one 4K disc, whose good rip
+  track mkvmerge names "DTS-ES". The owner accepted this rule on 2026-12-29. It was seen on one 4K disc, whose good rip
   failed and was made a second time. MakeMKV counts the 5.1 core. mkvmerge adds the rear centre channel when the core
   carries it as a block of its own, and takes the name from another mark in the header, so other "DTS-ES" tracks of the
   same file are 6 on both sides. Every other difference still fails: another count, a missing count, 7 in the scan and
