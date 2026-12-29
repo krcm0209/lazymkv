@@ -509,6 +509,7 @@ mod tests {
             let session = leave_shut_folders(&work, "j1/a/e001");
             assert_eq!(rebuild_session(&work, &session, None, &[], HELD_LIMIT), Ok(()));
             assert_eq!(names_in(&session), ["log.txt"]);
+            assert!(remove_session(&work, "j1/a/e009", HELD_LIMIT));
         });
     }
 
@@ -526,6 +527,7 @@ mod tests {
             assert!(clear_uncleaned(&work, HELD_LIMIT));
             assert!(!work.join("run/j1/a/e001").exists() && !work.join("run/j1.first/s1").exists());
             assert!(!work.join(UNCLEAN_FILE).exists());
+            assert!(remove_session(&work, "j1/a/e009", HELD_LIMIT));
         });
     }
 
@@ -576,6 +578,7 @@ mod tests {
         as_ordinary_user(|| {
             assert_resists(&work.join("run/j1/a/e009"));
             assert!(remove_session(&work, "j1/a/e001", HELD_LIMIT));
+            assert!(remove_session(&work, "j1/a/e009", HELD_LIMIT));
         });
         assert!(!work.join("run/j1/a/e001").exists());
         assert_eq!(fs::read(outside).unwrap(), b"outside");

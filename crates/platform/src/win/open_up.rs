@@ -218,6 +218,26 @@ mod tests {
         });
     }
 
+    /// Windows takes a dot off the end of a name in an ordinary path, and not in one that starts with `\\?\`. So a
+    /// program can make a folder that an ordinary path does not reach, here beside the one that it does reach.
+    #[test]
+    fn a_folder_below_a_name_that_ends_in_a_dot_opens_up_too() {
+        let scratch = Scratch::new("open-up-dot");
+        let run = scratch.0.join("run");
+        scratch.write("run/e001/dots/f.txt", "left");
+        let session = fs::canonicalize(&run).unwrap().join("e001");
+        let shut = session.join("dots.").join("shut");
+        as_ordinary_user(|| {
+            fs::create_dir_all(&shut).unwrap();
+            fs::write(shut.join("f.txt"), "left").unwrap();
+            resist(&shut, Resists::Listing);
+            fs::read_dir(&shut).map(|_| ()).expect_err("the list keeps the user out");
+            open_up_folders(&run, &["e001"]).unwrap();
+            assert_eq!(fs::read_dir(&shut).map(|entries| entries.count()).ok(), Some(1), "the folder is open");
+            fs::remove_dir_all(&session).unwrap();
+        });
+    }
+
     #[test]
     fn a_folder_without_an_owner_goes_when_it_is_empty_and_else_stays() {
         let scratch = Scratch::new("open-up-ownerless");
@@ -286,6 +306,7 @@ mod tests {
         let before = [&outside, &outside.join("e001"), &outside.join("e001/x.txt")].map(|path| of(path));
         as_ordinary_user(|| {
             resist(&shut, Resists::Listing);
+            fs::read_dir(&shut).map(|_| ()).expect_err("the list keeps the user out");
             open_up_folders(&run, &["e001"]).unwrap();
             assert_eq!(fs::read_dir(&shut).unwrap().count(), 3, "the folder itself is open");
         });

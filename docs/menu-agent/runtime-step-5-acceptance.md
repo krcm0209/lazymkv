@@ -118,7 +118,7 @@ Until such a folder is gone it plays no menu for that user, and its jobs go on w
 
 *Since 2026-12-29 (krcm0209/lazymkv#144)* the runner removes the first kind by itself, whatever is in the folder. The
 second way does not carry over whole: the proof knew the file's name because it had made the file, and the runner cannot
-list such a folder. So it removes one of the second kind only when it is empty. One that holds files stays noted, no
+list such a folder. So it removes one of the second kind only when it is empty. One that holds anything stays noted, no
 menu is played until it is gone, and the command below takes it away. The owner chose that on the same day. It was
 tested on a hosted runner, with a limited copy of the account's rights, and not on the Windows machine.
 

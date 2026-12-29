@@ -60,6 +60,10 @@ As built, three things differ from the text above. None lets the runner do more:
 - A folder of any kind that is no real folder (a link, a junction, another reparse point) is left as it is; the removal
   that follows takes the link itself away.
 
+The review found one limit: a folder below a path longer than Windows' longest (32,767 characters) stays shut, and the
+session stays noted. In the whole-session tests the ordinary removal is not shown to fail first; the tests of the
+rebuild show that for the same lists.
+
 ## Tests, written first
 
 CI's Windows account has raised rights, and there the lists did not hold the launcher up in step 4. So each test runs

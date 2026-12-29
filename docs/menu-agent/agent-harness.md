@@ -502,9 +502,10 @@ so that no later disc meets what was left; every job goes on without a map. Run 
   junctions to a folder outside it: it removed the links and left every file outside as it was.
 - **A folder that resists deletion.** A disc's program can give a folder an access list that keeps you out. lazymkv
   deletes such a folder by itself before the next session, since the folder is yours and an owner may change its list.
-  One kind is left over: a folder that takes the owner's rights away too and holds files. lazymkv cannot see what is in
-  it, so it plays no session until the folder is gone. `menu-remove` does not open folders up: it can stop at either
-  kind. Both kinds were tried on 2026-12-28, and this command took each of them away at the first try.
+  One kind is left over: a folder that takes the owner's rights away too and holds anything. lazymkv cannot see what is
+  in it, so it plays no session until the folder is gone. `menu-remove` does not open folders up, so it can stop at
+  either kind. Both kinds were tried on 2026-12-28, and the `rmdir` command above took each of them away at the first
+  try.
 - **When it is refused** all the same, leave the folder where it is, turn the mode off (point 5) and open an issue on
   the project's page. lazymkv uses the folder for agent mode only.
 - **Once the folder is gone**, run `lazymkvctl menu-remove` again, in an ordinary prompt. It takes away what is left.

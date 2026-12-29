@@ -288,8 +288,9 @@ lazymkv opens the session folder and every folder in it up, once, and tries agai
   because the folder is the user's own.
 - Where the program took the owner's rights away too, the list cannot be changed. Such a folder is deleted by its name,
   which works when it is empty.
-- **One that holds files stays.** It cannot be listed, so nobody but its maker knows which names to delete. The session
-  stays in `uncleaned.txt`, as below.
+- **One that holds anything stays.** It cannot be listed, so nobody but its maker knows which names to delete. The
+  session stays in `uncleaned.txt`, as below. So does one with a folder that keeps the user out below a path of more
+  than 32,767 characters, Windows' longest.
 - No link and no junction is followed, and the list of a file is never changed, since a file can have a second name
   outside the session.
 
