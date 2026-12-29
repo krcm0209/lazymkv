@@ -1,9 +1,9 @@
 //! `lazymkv-dev guards films|episodes|fetch`: what phase 4b's two guards against a wrong filing (design 16.1, PU-1 and
-//! PU-2) would hold over TheDiscDB's data, counted before either rule is built. The rules counted here are candidates
-//! and live in this command only. `films` and `episodes` ask nothing over the network; `fetch` keeps TMDb's episode
-//! lists of the shows the discs name, for `episodes` to read. Every count is a report: no title, path or disc name is
-//! printed without `--list`, and then only TheDiscDB's own folder names and episode numbers. Exit 0; 2 for a usage
-//! error or a folder that cannot be read; 3 when `fetch` stopped.
+//! PU-2) hold over TheDiscDB's data. The rules lazymkv uses are in `lazymkv_core::plan::guards`; the other candidates
+//! counted beside them live in this command only. `films` and `episodes` ask nothing over the network; `fetch` keeps
+//! TMDb's episode lists of the shows the discs name, for `episodes` to read. Every count is a report: no title, path or
+//! disc name is printed without `--list`, and then only TheDiscDB's own folder names and episode numbers. Exit 0; 2 for
+//! a usage error or a folder that cannot be read; 3 when `fetch` stopped.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

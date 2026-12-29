@@ -141,13 +141,16 @@ every name is the listed episode's own; these are the "right discs" below.
 | Rule | Held, of those filed today | Right discs among them | Share of all right discs | Not right, and missed by the name rule |
 |---|---|---|---|---|
 | **Name of another episode** | **96** | **0** | **0.0%** | |
-| Length off by more than 15% | 229 | 85 | 4.3% | 117 |
+| Length off by more than 15% | 227 | 85 | 4.3% | 115 |
 | Length off by more than 25% | 114 | 20 | 1.0% | 68 |
 | Length off by more than 33% | 92 | 12 | 0.6% | 60 |
 | **Length off by more than 50%** | **63** | **6** | **0.3%** | **47** |
 | Length off by more than 75% | 44 | 3 | 0.2% | 36 |
 | Length off by more than 100% | 21 | 0 | 0.0% | 19 |
 | Length of exactly one other episode | 33 | 14 | 0.7% | 13 |
+
+The 15% row first read 229 and 117: since the rule moved to whole numbers (Task 8b), four titles exactly on the band
+count as within it.
 
 Measured beside the disc's other titles, a length rule finds less for the same needless holds (at 50%: 36 in place of 47,
 6 right discs both times).
@@ -178,8 +181,9 @@ No one watched the discs: this rests on TheDiscDB's names, TMDb's names and the 
 With the 6 right discs of the table that makes 15 to 17 needless holds, under 0.9% of the right discs. At 33% it holds 13
 discs more, several of them extended cuts or the halves of a double episode, which are right, so 50% is the better place.
 
-What one test already shows by running (`the_pinned_firefly_disc_would_be_filed_under_the_wrong_numbers_today`): the
-Firefly DVD of the spec's example is filed today with no question and with all three numbers wrong. "Serenity" gets 1
+What one test already shows by running
+(`the_pinned_firefly_disc_would_be_filed_under_the_wrong_numbers_without_the_two_checks`): without the rules of Tasks 7
+and 8b, the Firefly DVD of the spec's example is filed with no question and with all three numbers wrong. "Serenity" gets 1
 in place of 11, "The Train Job" 2 in place of 1, "Bushwhacked" 3 in place of 2.
 
 ---
@@ -488,8 +492,10 @@ pub struct MisnumberedEpisode {
   empty `reviews`.
 - [ ] **Step 3: Implement** `fn episode_misnumbered(planned, role, record, titles_reviewed) -> Option<MisnumberedEpisode>`
   with the same exemptions as `episode_unlisted`; the shared conditions go into one helper that gives the mapped season
-  and its answer. The static sentence is: `"TheDiscDB gives an episode a number that TMDb gives to another episode, while
-  its name is that of a different one. Filed as it stands, a media server would show the wrong episode."`
+  and its answer. The static sentence (`EPISODE_MISNUMBERED` in `crates/core/src/review_doc.rs`) is: `"TheDiscDB's
+  number for an episode does not fit its name: TMDb gives that name to another episode of the season. Filed as it
+  stands, a media server would show the wrong episode."` It replaces a first wording that was not true for a number
+  TMDb does not list.
 - [ ] **Step 4: Run** the crate's tests. Expected: PASS. **Commit** `feat: an episode with another episode's name is held`
 
 ---
@@ -514,8 +520,8 @@ pub struct MisnumberedEpisode {
     as 2: A's line is open and empty, B's stands.
   - `two_titles_that_fit_one_number_are_both_left_open`.
   - `the_sheet_of_another_show_does_not_use_the_fitting_numbers`: `with.identity` is another show.
-  - The point's line: `t00-00801: TheDiscDB says season 1, episode 1, but names it "Serenity", and TMDb gives that name to
-    episode 11.` For two: `episodes 1 and 2 ... to episodes 3 and 4`, in `episode_numbers_text`'s words.
+  - The point's line: `t00-00801 (season 1): TheDiscDB says episode 1, but names it "Serenity", and TMDb gives that name
+    to episode 11.` For two: `episodes 1 and 2 ... to episodes 3 and 4`, in `episode_numbers_text`'s words.
 - [ ] **Step 2: Run them.** `CARGO test -p lazymkv-core --locked --offline -- fitting misnumbered`. Expected: FAIL.
 - [ ] **Step 3: Implement** in `show_block`, before the suggestions: the proposals of all misnumbered titles are taken
   together; a number that a standing line or a second proposal holds is proposed for nobody. The proposals count as taken
@@ -562,7 +568,7 @@ pub fn off_length(season: u32, episodes: &[u32], seconds: Option<u32>, listed: &
     `a_title_with_another_episodes_name_is_held_for_the_name_alone`: the length is compared with a wrong number there, so
     it is not said.
   - On the document: the number stands and `approve` files it as it is. The titles point's line is `t00-00801: this title
-    runs 12 min, and TMDb gives season 1, episode 1 47 min.`
+    runs 12 min, and TMDb gives 47 min for season 1, episode 1.`
 - [ ] **Step 2: Run them.** `CARGO test -p lazymkv-core --locked --offline -- off_length far_off`. Expected: does not
   compile, then empty `reviews`.
 - [ ] **Step 3: Implement.** The static sentence is: `"An episode's running time is far from what TMDb gives for its
