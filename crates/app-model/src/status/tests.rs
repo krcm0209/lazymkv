@@ -1066,6 +1066,45 @@ fn a_disc_that_waits_without_a_job() {
     assert!(entries(&story(Vec::new()).page()).iter().all(|entry| entry.buttons.is_empty()));
 }
 
+/// SP-E52.
+#[test]
+fn two_discs_of_one_show_are_told_apart() {
+    let (first, second) =
+        ("Marmalade Station, season 1, episodes 1 to 4", "Marmalade Station (2019), season 1, episodes 5 to 8");
+    let held = |id: &str, episodes: Option<&str>| JobSummary {
+        episodes: episodes.map(str::to_string),
+        ..job(id, Some(STATION), at(15, 0), State::NeedsReview { held: Held::DispositionGate })
+    };
+    let titles = |story: &Story| -> Vec<String> {
+        entries(&story.page()).iter().map(|entry| entry.title.clone()).collect()
+    };
+    let of_jobs = |jobs: Vec<JobSummary>| titles(&Story::begins(all_well(), jobs));
+    let kettles = job("c", Some(KETTLES), at(16, 0), State::NeedsReview { held: Held::DispositionGate });
+    let (one, two) = (held("a", Some(first)), held("b", Some(second)));
+    assert_eq!(of_jobs(vec![one.clone(), two.clone(), kettles.clone()]), [first, second, KETTLES]);
+    // One alone keeps its short title.
+    assert_eq!(of_jobs(vec![one.clone(), kettles]), [STATION, KETTLES]);
+    // Where the engine names no episodes there is nothing to tell them apart by.
+    assert_eq!(of_jobs(vec![held("a", None), held("b", None)]), [STATION; 2]);
+    assert_eq!(of_jobs(vec![held("a", None), held("b", Some(" "))]), [STATION; 2]);
+    assert_eq!(of_jobs(vec![one.clone(), held("b", None)]), [first, STATION]);
+    assert_eq!(of_jobs(vec![one.clone(), held("b", Some(first))]), [first; 2]);
+    // The page keeps to itself what the engine is not sure of, and so the episodes too.
+    let unsure = |job: &JobSummary| JobSummary { review_reasons: vec![ReviewReason::IdentityUnknown], ..job.clone() };
+    assert_eq!(of_jobs(vec![unsure(&one), unsure(&two)]), ["Your disc"; 2]);
+    // The other one can be a disc without a job, whose own name happens to be the show's.
+    let label = Some(STATION.to_string());
+    let waits = |overview: &mut Overview| {
+        overview.discs_waiting = vec![DiscWaiting { drive: F.into(), label, reason: "It waits.".into() }];
+    };
+    assert_eq!(titles(&Story::begins(all_well(), vec![one.clone()]).then(at(16, 0), waits)), [first, STATION]);
+    // A disc that was copied before is called by the job that copied it.
+    let known = filed("known", STATION, Some(second), at(14, 0));
+    let story = Story::begins(all_well(), vec![known.clone(), one]);
+    let story = story.notice(at(20, 7), E, NotifyEvent::AlreadyRipped, Some(&known), "Said.");
+    assert_eq!(titles(&story), [first, second]);
+}
+
 #[test]
 fn a_disc_behind_another_is_not_nothing() {
     let story = quiet().drive(at(20, 6), E, Disc, None);

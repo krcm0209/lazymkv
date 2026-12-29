@@ -428,10 +428,21 @@ fn label_in<'a>(picture: &'a Picture, id: &str) -> Option<&'a str> {
 /// The title of the disc of `job`. One that lazymkv is not sure of is not shown: the disc's own name stands in its
 /// place, and there is None when that is not known either. Of a filed job it is the title it was filed under.
 fn title_of<'a>(picture: &'a Picture, job: &'a KnownJob) -> Option<&'a str> {
+    let label = || label_in(picture, &job.summary.drive).filter(|_| picture.disc_in(job));
+    own_title(job).or_else(label)
+}
+
+/// The title that the engine gave `job`, None while it is not sure of it.
+fn own_title(job: &KnownJob) -> Option<&str> {
     let filed = matches!(job.summary.state, State::Filed);
     let title = if filed { job.summary.title.as_deref() } else { sure_title(&job.summary) };
-    let label = || label_in(picture, &job.summary.drive).filter(|_| picture.disc_in(job));
-    title.filter(|title| !title.trim().is_empty()).or_else(label)
+    title.filter(|title| !title.trim().is_empty())
+}
+
+/// The show of `job` with the episodes on its disc, None where the page does not show the show's title either.
+fn title_with_episodes(job: &KnownJob) -> Option<&str> {
+    let episodes = job.summary.episodes.as_deref().filter(|episodes| !episodes.trim().is_empty());
+    own_title(job).and(episodes)
 }
 
 /// The same for the disc that `aside` tells of: the title of its job, or what the engine's message says.

@@ -9,21 +9,23 @@ use lazymkv_core::settings::SettingsProblem;
 
 use super::cards::{text, with_a_large_letter};
 use super::sign::waiting_for;
-use super::{was_stopped, waits_for, Body, Card, Entry, PageButton, Press, View};
+use super::{job_of, title_with_episodes, was_stopped, waits_for, Body, Card, Entry, PageButton, Press, View};
 use crate::checks::title_of_problem;
 use crate::picture::{needs_disc, Aside, AsideKind, KnownJob};
 use crate::words;
 
 pub(super) fn card(view: &View) -> Card {
     let picture = view.picture;
-    let jobs = picture.jobs().filter_map(|job| Some((job.summary.created_unix, of_job(view, job)?)));
-    let mut told: Vec<(u64, Entry)> =
-        jobs.chain(picture.aside().iter().map(|aside| (aside.at, of_aside(view, aside)))).collect();
-    told.sort_by_key(|(since, _)| *since);
-    let mut entries: Vec<Entry> = told.into_iter().map(|(_, entry)| entry).collect();
-    entries.extend(view.overview.discs_waiting.iter().map(|disc| of_disc(view, disc)));
-    entries.extend(settings(view));
-    entries.extend(checks(view));
+    let jobs = picture.jobs().filter_map(|job| Some((job.summary.created_unix, of_job(view, job)?, Some(job))));
+    let asides = picture.aside().iter().map(|aside| {
+        let job = aside.job.as_ref().and_then(|id| job_of(picture, id));
+        (aside.at, of_aside(view, aside), job)
+    });
+    let mut told: Vec<(u64, Entry, Option<&KnownJob>)> = jobs.chain(asides).collect();
+    told.sort_by_key(|(since, ..)| *since);
+    let discs = view.overview.discs_waiting.iter().map(|disc| of_disc(view, disc));
+    let without_a_job = discs.chain(settings(view)).chain(checks(view)).map(|entry| (entry, None));
+    let entries = told_apart(told.into_iter().map(|(_, entry, job)| (entry, job)).chain(without_a_job).collect());
     if entries.is_empty() {
         return text("waiting", words::CARD_WAITING, &[words::WAITING_NONE], None);
     }
@@ -32,6 +34,19 @@ pub(super) fn card(view: &View) -> Card {
         view.set_up_open() || !view.overview.discs_waiting.is_empty() || !view.overview.problems.is_empty();
     let below = (held && !all_stopped).then(|| words::WAITING_BELOW.into());
     Card { id: "waiting", heading: words::CARD_WAITING.into(), calls: true, body: Body::Entries { entries, below } }
+}
+
+/// The entries, which come with the job of their disc where the engine told of one. Discs of one show have the same
+/// title, so where several of them wait each is called by its episodes too (SP-E52). Where the engine names none, they
+/// stay equal.
+fn told_apart(told: Vec<(Entry, Option<&KnownJob>)>) -> Vec<Entry> {
+    let titles: Vec<String> = told.iter().map(|(entry, _)| entry.title.clone()).collect();
+    let is_shared = |title: &str| titles.iter().filter(|other| *other == title).count() > 1;
+    let called = |(entry, job): (Entry, Option<&KnownJob>)| {
+        let longer = job.filter(|_| is_shared(&entry.title)).and_then(title_with_episodes);
+        Entry { title: longer.map_or(entry.title, str::to_owned), ..entry }
+    };
+    told.into_iter().map(called).collect()
 }
 
 /// The entry of a job, None for one that needs nobody.
