@@ -277,6 +277,8 @@ When a button could not do its work:
 | Text | Example |
 |---|---|
 | {title}: {state} | The Paper Lighthouse: Copying from the disc |
+| Copied | the name of the row of bulbs; its value is, for example, 62% |
+| {step}, {state} | Copy the movie, Now |
 
 ## The window
 

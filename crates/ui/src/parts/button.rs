@@ -5,8 +5,8 @@ use std::rc::Rc;
 use gpui_kit::base::{Button, TestTextExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AccessibleAction, App, Div, FontWeight, InteractiveElement as _, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, Text, Window, div, relative, transparent_black,
+    AccessibleAction, App, Div, ElementId, FontWeight, InteractiveElement as _, ParentElement as _, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled, Text, Window, div, relative, transparent_black,
 };
 use lazymkv_app_model::colors::{Look, Rgb};
 use lazymkv_app_model::words;
@@ -79,17 +79,46 @@ fn colors(kind: ButtonKind, look: &Look) -> [Colors; 3] {
 /// A button with this label, which is also its name for a screen reader. The button itself is a box that nobody sees:
 /// its edge is the focus ring, and turns visible when the keyboard moves the focus there. The face is inside, so
 /// nothing moves when the ring appears. The box is what takes a click, so the face answers to the mouse on all of it.
-/// Nothing here looks at `disabled`, which the kit's button can be: the face would still answer to the mouse.
+/// It must not be made `disabled`, as the kit's button can be: [`waiting_button`] is the one that takes no press.
 pub fn button(
-    id: &'static str,
+    id: impl Into<ElementId>,
     kind: ButtonKind,
-    label: &str,
+    label: impl Into<SharedString>,
     skin: &Skin,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Button {
-    let label = SharedString::from(label);
+    let on_click = Rc::new(on_click);
+    let on_press = on_click.clone();
+    drawn(id.into(), kind, label.into(), skin, skin.mouse_here)
+        .on_click(move |_, window, cx| on_click(window, cx))
+        // A screen reader's press. GPUI by itself would click at the button's middle, and that goes nowhere while the
+        // button is scrolled out of view. With this listener it does not.
+        .on_a11y_action(AccessibleAction::Click, move |_, window, cx| on_press(window, cx))
+}
+
+/// The button while an answer to its press is awaited. Its label says so. It takes no press and does not answer to the
+/// mouse, and a screen reader is told that it is disabled. With the id and the kind of the [`button`] whose place it
+/// takes it looks like that one, and keeps the focus.
+pub fn waiting_button(
+    id: impl Into<ElementId>,
+    kind: ButtonKind,
+    label: impl Into<SharedString>,
+    skin: &Skin,
+) -> Button {
+    drawn(id.into(), kind, label.into(), skin, false).disabled(true)
+}
+
+/// Buttons beside each other, and below each other where the room ends. Their faces stand on the lines of what is
+/// around them, not the boxes of their focus rings. None is wider than the room, so a long label wraps.
+pub(super) fn button_row(buttons: Vec<Button>) -> Div {
+    let buttons = buttons.into_iter().map(|button| button.min_w_0());
+    div().flex().flex_wrap().gap(rem(4.0)).m(rem(-RING)).children(buttons)
+}
+
+/// A button that does nothing yet. Its face answers to the mouse when `answers`.
+fn drawn(id: ElementId, kind: ButtonKind, label: SharedString, skin: &Skin, answers: bool) -> Button {
     // GPUI's name for the box, by which what is inside knows where the mouse is.
-    let group = SharedString::from(id);
+    let group = SharedString::from(id.to_string());
     let [rest, hover, pressed] = colors(kind, &skin.look);
     let face = div().flex().items_center().justify_center().min_w(rem(44.0)).line_height(relative(1.25));
     let face = match kind {
@@ -117,7 +146,7 @@ pub fn button(
             .font_weight(FontWeight::SEMIBOLD),
     };
     // GPUI remembers only of an element with an id that it is pressed.
-    let face = rest.dress(face.id("face")).when(skin.mouse_here, |face| {
+    let face = rest.dress(face.id("face")).when(answers, |face| {
         face.group_hover(group.clone(), |style| hover.dress(style))
             .group_active(group.clone(), |style| pressed.dress(style))
     });
@@ -134,20 +163,18 @@ pub fn button(
         // not, and in a contrast theme nobody could read them. So the label is there in both colors, one exactly over
         // the other, and which one shows is chosen together with the ground. The other one is clear and not hidden,
         // since a hidden element does not hear of a press, and then neither would show for as long as it lasts.
-        let answers = |label: Stateful<Div>, opacity: f32| {
-            label.when(skin.mouse_here, |label| {
+        let changing = |label: Stateful<Div>, opacity: f32| {
+            label.when(answers, |label| {
                 label
                     .group_hover(group.clone(), |style| style.opacity(opacity))
                     .group_active(group.clone(), |style| style.opacity(opacity))
             })
         };
-        let at_rest = answers(letters(rest.letters).id("at-rest"), 0.0);
-        let on_hover = answers(letters(hover.letters).id("on-hover").absolute().inset_0().opacity(0.0), 1.0);
+        let at_rest = changing(letters(rest.letters).id("at-rest"), 0.0);
+        let on_hover = changing(letters(hover.letters).id("on-hover").absolute().inset_0().opacity(0.0), 1.0);
         face.child(div().relative().min_w_0().child(at_rest).child(on_hover))
     };
     let ring = color(skin.look.palette.ring);
-    let on_click = Rc::new(on_click);
-    let on_press = on_click.clone();
     let button = Button::new(id)
         .group(group)
         .accessibility_label(label)
@@ -156,10 +183,6 @@ pub fn button(
         .border_color(transparent_black())
         .rounded(rem(8.0 + RING))
         .focus_visible(move |style| style.border_color(ring))
-        .on_click(move |_, window, cx| on_click(window, cx))
-        // A screen reader's press. GPUI by itself would click at the button's middle, and that goes nowhere while the
-        // button is scrolled out of view. With this listener it does not.
-        .on_a11y_action(AccessibleAction::Click, move |_, window, cx| on_press(window, cx))
         .child(face);
     match kind {
         // Windows tells a screen reader "selected" only of tabs, lists and trees, so a button needs it in words.
@@ -172,10 +195,67 @@ pub fn button(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
+    use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{IntoElement as _, MouseButton, Role, TestAppContext, VisualTestContext};
     use lazymkv_app_model::colors::{NEON, look};
     use lazymkv_platform::look::SystemColors;
 
     use super::*;
+    use crate::parts::testing::{draw, heard, open, start};
+
+    #[gpui_kit::test]
+    fn a_waiting_button_takes_no_press(cx: &mut TestAppContext) {
+        start(cx);
+        let (presses, waits) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
+        let (counts, waiting) = (presses.clone(), waits.clone());
+        let mut cx = open(cx, (400.0, 200.0), Skin::new(look(None), 100), move |skin| {
+            if waiting.get() {
+                return waiting_button("stop", ButtonKind::Second, words::BUTTON_STOPPING, skin).into_any_element();
+            }
+            let counts = counts.clone();
+            let press = move |_: &mut Window, _: &mut App| counts.set(counts.get() + 1);
+            button("stop", ButtonKind::Second, words::BUTTON_STOP, skin, press).into_any_element()
+        });
+        let shown = |cx: &mut VisualTestContext| -> ElementSnapshot {
+            draw(cx);
+            let mut buttons = cx.update(|window, _| window.find_all_by_role(Role::Button));
+            assert_eq!(buttons.len(), 1);
+            buttons.remove(0)
+        };
+        let press = |cx: &mut VisualTestContext, key: &str| cx.update(|window, cx| window.press(key, cx));
+        // Whether a screen reader can press the button.
+        let can_be_pressed = |cx: &mut VisualTestContext| {
+            let heard = heard(cx);
+            let button = heard.iter().find(|part| part["role"] == "Button").expect("the button");
+            button["on_action"].as_array().is_some_and(|actions| actions.iter().any(|action| action == "Click"))
+        };
+        press(&mut cx, "tab");
+        press(&mut cx, "enter");
+        assert_eq!(presses.get(), 1);
+        assert_eq!(shown(&mut cx).focused(), Some(true));
+        assert!(can_be_pressed(&mut cx));
+
+        waits.set(true);
+        let button = shown(&mut cx);
+        assert_eq!((button.label(), button.disabled()), (Some(words::BUTTON_STOPPING), Some(true)));
+        assert!(!can_be_pressed(&mut cx));
+        press(&mut cx, "enter");
+        press(&mut cx, "space");
+        cx.update(|window, cx| {
+            window.pointer_down(button.bounds().center(), MouseButton::Left, cx);
+            window.pointer_up(button.bounds().center(), MouseButton::Left, cx);
+        });
+        assert_eq!(presses.get(), 1);
+        assert_eq!(shown(&mut cx).focused(), Some(true));
+
+        // The answer came, and the button is again what it was.
+        waits.set(false);
+        assert_eq!(shown(&mut cx).focused(), Some(true));
+        press(&mut cx, "enter");
+        assert_eq!(presses.get(), 2);
+    }
 
     #[test]
     fn the_mouse_changes_the_ground_and_little_else() {

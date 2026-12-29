@@ -90,9 +90,14 @@ pub struct Bulbs {
 }
 
 impl Bulbs {
-    /// How many bulbs are lit in a row of `count`.
+    /// How many bulbs are lit in a row of `count`: the nearest number to the share. But the first one is lit as soon as
+    /// something is copied, and the last one only when all is (SP-E43).
     pub fn lit(&self, count: usize) -> usize {
-        (count * usize::from(self.percent) + 50) / 100
+        match self.percent {
+            0 => 0,
+            100.. => count,
+            percent => ((count * usize::from(percent) + 50) / 100).max(1).min(count.saturating_sub(1)),
+        }
     }
 }
 

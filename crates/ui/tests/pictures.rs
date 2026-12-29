@@ -20,6 +20,7 @@ use gpui_kit::{
     Render, Styled as _, Window, WindowBounds, WindowOptions, WindowingRequest, div, point, px, rems, rgb, size,
 };
 use lazymkv_app_model::colors::{Rgb, look};
+use lazymkv_app_model::status::{Digits, SignText};
 use lazymkv_app_model::words;
 use lazymkv_ui::parts::{ButtonKind, button, sign};
 use lazymkv_ui::{MainPage, Skin, register};
@@ -263,11 +264,14 @@ impl Render for UnlitSign {
         let skin = *cx.global::<Skin>();
         window.set_rem_size(px(16.0 * skin.factor()));
         let Rgb(red, green, blue) = skin.look.palette.black;
+        let (small, title) = (words::SIGN_SMALL.into(), words::SIGN_TITLE.into());
+        let text = SignText { small, title, line: String::new(), lit: false };
+        let digits = Digits { large: String::new(), rows: Vec::new(), lit: false };
         div()
             .size_full()
             .p(rems(1.5))
             .bg(rgb(u32::from_be_bytes([0, red, green, blue])))
-            .child(sign(words::SIGN_SMALL, words::SIGN_TITLE, false, &skin))
+            .child(sign(&text, &digits, None, None, &skin))
     }
 }
 

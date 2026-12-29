@@ -17,7 +17,7 @@ use lazymkv_platform::security::AppNames;
 use lazymkv_platform::{TaskKind, TaskSet, TrayIcon};
 
 use crate::MainPage;
-use crate::parts::{ButtonKind, RING, button, card};
+use crate::parts::{ButtonKind, RING, button, card, paragraph};
 use crate::skin::{Skin, rem};
 
 /// The names that let one trial program run at a time.
@@ -155,7 +155,8 @@ impl Trial {
             wish_button("trial-end", trial::END, Wish::End, skin),
         ];
         let changes = SharedString::from(trial::changes(self.changes));
-        card("trial", 2, trial::HEADING, trial::TITLE, skin)
+        card("trial", 2, trial::HEADING, false, skin)
+            .child(paragraph("paragraph", trial::TITLE))
             // The faces of the buttons stand on the card's lines, not the boxes of their focus rings.
             .child(div().flex().flex_wrap().gap(rem(4.0)).m(rem(-RING)).children(buttons))
             .child(text!(id = "changes", changes.clone()).test_text(changes))

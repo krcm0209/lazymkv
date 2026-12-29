@@ -175,8 +175,9 @@ pub struct Pair {
 
 /// Every pair the app draws: text at 4.5; the frames of pink and of a tube that is off, the edges of a button that the
 /// mouse is on, and the focus ring, at 3. Red is not on the unlit sign, where it reaches only 4.15 in the app's own
-/// colors: the small line of an unlit sign is ink. In a contrast theme no other text stands on teal or gold. The signs
-/// of the window's own buttons are text or dusk on black and text under the mouse, where 3 would do.
+/// colors: the small line of an unlit sign is ink. The letters on the tickets are ink on gold and on teal, but not in a
+/// contrast theme, where a ticket has the colors of the theme's text and window. The signs of the window's own buttons
+/// are text or dusk on black and text under the mouse, where 3 would do.
 pub fn pairs(look: &Look) -> Vec<Pair> {
     let palette = &look.palette;
     macro_rules! pair {
@@ -230,6 +231,9 @@ pub fn pairs(look: &Look) -> Vec<Pair> {
         on_button!(text on close_hover and close_pressed, 4.5),
     ];
     pairs.extend(on_buttons.into_iter().flatten());
+    if look.decorated {
+        pairs.extend([pair!(ink on gold, 4.5), pair!(ink on teal, 4.5)]);
+    }
     pairs
 }
 
@@ -252,6 +256,10 @@ mod tests {
         assert_readable(&look(None), "neon");
         assert!((contrast(NEON.text, NEON.card) - 15.91).abs() < 0.01);
         assert!((contrast(NEON.pink, NEON.card) - 5.95).abs() < 0.01);
+        // The letters on the tickets.
+        let ink: Vec<_> = pairs(&look(None)).into_iter().filter(|pair| pair.front == NEON.ink).collect();
+        assert!(ink.iter().any(|pair| pair.back == NEON.gold && pair.limit == 4.5));
+        assert!(ink.iter().any(|pair| pair.back == NEON.teal && pair.limit == 4.5));
     }
 
     #[test]
@@ -269,9 +277,9 @@ mod tests {
     fn no_pair_is_lost() {
         // Seven text and edge colors and the ring on three grounds, four pairs on the sign and the button at rest, the
         // letters of both kinds of buttons and three edges on the two grounds of a button that the mouse is on, and the
-        // cross on the two grounds of the button that closes the window.
+        // cross on the two grounds of the button that closes the window. Last the letters on both kinds of tickets.
         let pairs = pairs(&look(None));
-        assert_eq!(pairs.len(), 40);
+        assert_eq!(pairs.len(), 42);
         let rings: Vec<_> = pairs.iter().filter(|pair| pair.name.starts_with("ring on ")).collect();
         assert_eq!(rings.iter().map(|pair| pair.back).collect::<Vec<_>>(), [
             NEON.black,

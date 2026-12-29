@@ -449,6 +449,8 @@ fn the_share_is_whole_and_never_ahead_of_the_copy() {
     }
     let lit = |percent: u8| [40, 20, 10].map(|count| Bulbs { percent }.lit(count));
     assert_eq!((lit(0), lit(62), lit(100)), ([0, 0, 0], [25, 12, 6], [40, 20, 10]));
+    // One is lit as soon as something is copied, and one is dark until all is (SP-E43).
+    assert_eq!((lit(1), lit(99)), ([1, 1, 1], [39, 19, 9]));
     // The copy is over, and the drive has not opened yet (SP-E17).
     let copied = in_state(State::RipVerified { after_copy: false }, true, |_| {}).page();
     assert_eq!((copied.bulbs, copied.note), (Some(Bulbs { percent: 100 }), None));

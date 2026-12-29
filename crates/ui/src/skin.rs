@@ -18,11 +18,14 @@ actions!(
     ]
 );
 
-/// The font of all text but the sign's.
+/// The font of all text but the sign's and that of the digits.
 pub(crate) const TEXT_FONT: &str = "Barlow";
 
 /// The font of the sign.
 pub(crate) const SIGN_FONT: &str = "Anton";
+
+/// The font of the digits beside the sign.
+pub(crate) const DIGITS_FONT: &str = "Jersey 10";
 
 /// The app's fonts. Letters they lack, such as Japanese ones, come from Windows' own fonts: DirectWrite finds them as
 /// long as no list of fallbacks is set.

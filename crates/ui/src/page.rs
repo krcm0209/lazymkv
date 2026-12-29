@@ -9,12 +9,13 @@ use gpui_kit::{
     canvas, div, point, px, relative,
 };
 use lazymkv_app_model::pages::Page;
+use lazymkv_app_model::status::{Digits, SignText};
 use lazymkv_app_model::window_buttons::size_at;
 use lazymkv_app_model::words;
 
 #[cfg(feature = "demo")]
 use crate::demo::Trial;
-use crate::parts::{ButtonKind, GLOW_REACH, Picture, RING, bar, button, card, carpet, sign};
+use crate::parts::{ButtonKind, GLOW_REACH, Picture, RING, bar, button, card, carpet, paragraph, sign};
 use crate::skin::{Skin, TEXT_FONT, color, rem};
 
 /// Below this width, in pixels at 100%, the cards stand in one column.
@@ -201,15 +202,20 @@ impl MainPage {
             .pb(rem(30.0));
         match self.page {
             Page::Status => {
-                let today = card("today", 2, words::CARD_HEADING, words::CARD_TEXT, skin);
+                let today = card("today", 2, words::CARD_HEADING, false, skin);
+                let today = today.child(paragraph("paragraph", words::CARD_TEXT));
                 #[cfg(not(feature = "demo"))]
                 let shown = [today];
                 #[cfg(feature = "demo")]
                 let shown = [today, self.trial.card(skin)];
-                main.child(sign(words::SIGN_SMALL, words::SIGN_TITLE, true, skin)).child(cards(one_column, shown))
+                let (small, title) = (words::SIGN_SMALL.into(), words::SIGN_TITLE.into());
+                let text = SignText { small, title, line: String::new(), lit: true };
+                let digits = Digits { large: String::new(), rows: Vec::new(), lit: true };
+                main.child(sign(&text, &digits, None, None, skin)).child(cards(one_column, shown))
             }
             Page::Help => {
-                main.child(cards(one_column, [card("help-text", 1, words::PAGE_HELP, words::HELP_TEXT, skin)]))
+                let help = card("help-text", 1, words::PAGE_HELP, false, skin);
+                main.child(cards(one_column, [help.child(paragraph("paragraph", words::HELP_TEXT))]))
             }
         }
     }

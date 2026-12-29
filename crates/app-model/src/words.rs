@@ -178,6 +178,10 @@ pub const LINE_UPDATED: &str = "Start it again to finish";
 
 /// What a screen reader says once when the state changes (SP-R24). No part of it is seen.
 pub const NEW_STATE: &str = "{title}: {state}";
+/// The name of the row of bulbs for a screen reader. Its value is [`DIGITS_PERCENT`].
+pub const BULBS: &str = "Copied";
+/// A step as a screen reader says it: its name, and the words at the right of its row.
+pub const STEP_NAME: &str = "{step}, {state}";
 
 /// The large digits beside the sign: how much of the disc is copied.
 pub const DIGITS_PERCENT: &str = "{percent}%";
