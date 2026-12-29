@@ -2766,17 +2766,27 @@ fn a_job_waiting_for_a_token_says_so_and_goes_on_once_it_is_set() {
     h.wait("Filed", |h| h.state_of(&id) == "Filed");
 }
 
-/// PU-3: a film held only because no Movies folder is set says so.
+/// PU-3: a film held only because no Movies folder is set says so, and what the message says to do files it: a job
+/// keeps the settings it began with, so only a new job takes the folder.
 #[test]
-fn a_film_with_no_movies_folder_is_held_saying_so() {
+fn a_film_with_no_movies_folder_is_held_and_ripping_it_again_files_it() {
     let h = harness(&[], json!({"movies_root": null}));
     let id = run_to(&h, "NeedsReview");
     h.settle();
     let held = h.notifications().into_iter().find(|n| matches!(n.event, NotifyEvent::NeedsReview { .. }));
     let told = format!(
-        "Synthetic Movie: no folder for films is set, so I could not file it. To see what to do: lazymkvctl review {id}"
+        "Synthetic Movie: no folder for films was set when this disc came in, so I could not file it. Set one, then: \
+         lazymkvctl rip-again {id}, and put the disc in again."
     );
     assert_eq!(held.expect("a held notification").message, told);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("settings_set", json!({"movies_root": h.library().to_str().unwrap()}));
+    assert_eq!(c.ok("rip_again", json!({"job": id})), Value::Null);
+    h.remove("tok0");
+    h.insert("tok0", "movie-direct");
+    let second = id.replace("-1", "-2");
+    h.wait("the second job Filed", |h| h.job_ids().contains(&second) && h.state_of(&second) == "Filed");
 }
 
 #[test]
@@ -2830,7 +2840,8 @@ fn a_tv_disc_identified_through_its_seasons_is_held_with_no_path() {
     let held = h.notifications().into_iter().find(|n| matches!(n.event, NotifyEvent::NeedsReview { .. }));
     let message = held.expect("a held notification").message;
     let told = format!(
-        ": no folder for shows is set, so I could not file it. To see what to do: lazymkvctl review {id}"
+        ": no folder for shows was set when this disc came in, so I could not file it. Set one, then: lazymkvctl \
+         rip-again {id}, and put the disc in again."
     );
     assert!(message.ends_with(&told), "{message}");
 }

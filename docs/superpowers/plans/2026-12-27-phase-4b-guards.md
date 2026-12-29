@@ -687,9 +687,10 @@ disc in drive D"; the region's words end with "Then put the disc in again."; `fi
 on the film's length; a filed job is named by its plan's title also after a doubt the owner approved. After the review
 of the whole branch: a job that may go on while its disc is out says "I can go on. Put the disc in again."; a failed
 step of the disc phase says that `retry` needs the disc in the drive; a hold with no reason and no library folder says
-that no folder for films or shows is set; a wait for a lookup with no working TMDb token says how to set one, and that
-lazymkv goes on within an hour; `path_collision` reads "The place where a file would go is already taken."; a film of
-more than one file names their number and the folder; a read error in a copy says "I try again".
+that no folder for films or shows was set, and to set one and rip the disc again; a wait for a lookup with no working
+TMDb token says how to set one, and that lazymkv goes on within an hour; `path_collision` reads "The place where a file
+would go is already taken."; a film of more than one file names their number and the folder; a read error in a copy says
+"I try again".
 
 - [ ] **Step 1: Write the failing tests**: one test per table that walks every row and compares the whole text;
   `the_first_words_are_the_title_the_discs_name_or_the_drive` with the four cases (a sure identity; an ambiguous one;

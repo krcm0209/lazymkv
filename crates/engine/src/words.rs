@@ -205,7 +205,8 @@ fn filed(record: Option<&JobRecord>) -> String {
 }
 
 /// The first two reasons in the order of the review reasons, how many more there are, and how to answer. With no
-/// reason and no library folder for the job's kind, that the folder is not set.
+/// reason and no library folder for the job's kind, that the folder was not set, and what files the disc: the job keeps
+/// the settings it began with, so no answer in its review does.
 fn needs_review(reasons: &[ReviewReason], about: &About<'_>, id: &str) -> String {
     let reasons = sorted_unique(reasons.to_vec());
     if let (true, Some(kind)) = (reasons.is_empty(), about.no_folder) {
@@ -214,7 +215,8 @@ fn needs_review(reasons: &[ReviewReason], about: &About<'_>, id: &str) -> String
             Kind::Tv => "shows",
         };
         return format!(
-            "no folder for {folder} is set, so I could not file it. To see what to do: lazymkvctl review {id}"
+            "no folder for {folder} was set when this disc came in, so I could not file it. Set one, then: lazymkvctl \
+             rip-again {id}, and put the disc in again."
         );
     }
     let mut said: Vec<String> =
@@ -873,8 +875,8 @@ mod tests {
             assert_eq!(
                 message(&held(&[]), &about),
                 format!(
-                    "Casablanca: no folder for {folder} is set, so I could not file it. To see what to do: lazymkvctl \
-                     review abc-1"
+                    "Casablanca: no folder for {folder} was set when this disc came in, so I could not file it. Set \
+                     one, then: lazymkvctl rip-again abc-1, and put the disc in again."
                 )
             );
             // A hold with a reason says the reason.
