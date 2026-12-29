@@ -33,7 +33,7 @@ pub enum After {
     End(i32),
     /// A crash: start the engine again.
     StartAgain,
-    /// A crash too many: end with this code.
+    /// A crash too many: end with this code, 1 for an end without one.
     GiveUp(i32),
 }
 
@@ -63,7 +63,8 @@ impl Restarts {
     }
 }
 
-/// How the watching ended, with the code of the last end. Def: the installer's watcher, task 1. Use: task 2.
+/// How the watching ended, with the code of the last end, 1 for an end without one. Def: the installer's watcher,
+/// task 1. Use: task 2.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Watched {
     Ended(i32),
@@ -116,6 +117,8 @@ pub fn exit_text(code: Option<i32>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
 
     const MINUTE: u64 = 60;
@@ -129,7 +132,8 @@ mod tests {
         for code in [0, 1, 2] {
             assert_eq!(Restarts::default().after(Some(code), at(5)), After::End(code));
         }
-        // 3 is the engine's own; the others are Windows' for a crash and for a program ended from outside.
+        // 3 is the engine's own, 101 a panic. The negative ones are Windows' for a crash and for a program ended from
+        // outside, and None is a signal outside Windows.
         for code in [Some(3), Some(101), Some(-1), Some(-1_073_741_819), None] {
             assert_eq!(Restarts::default().after(code, at(5)), After::StartAgain, "{code:?}");
         }
@@ -151,6 +155,19 @@ mod tests {
         }
         assert_eq!(restarts.after(Some(-1), at(1)), After::GiveUp(-1), "with the code of the last end");
         assert_eq!(restarts.after(None, at(1)), After::GiveUp(1), "an end without a code");
+    }
+
+    /// The fourth run is long, so its crash is more than ten minutes after the three before it.
+    #[test]
+    fn a_crash_counts_from_the_end_of_its_run() {
+        let clock = Cell::new(Duration::ZERO);
+        let mut runs = [(0, 3), (0, 3), (0, 3), (11, 3), (0, 0)].into_iter();
+        let mut run = |_: Option<String>| {
+            let (minutes, code) = runs.next().expect("no start after the end with 0");
+            clock.set(clock.get() + at(minutes * MINUTE));
+            Ok(Some(code))
+        };
+        assert_eq!(watch(&mut run, &|| clock.get(), &|_| {}).unwrap(), Watched::Ended(0));
     }
 
     #[test]

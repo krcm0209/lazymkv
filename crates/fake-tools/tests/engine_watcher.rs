@@ -76,8 +76,12 @@ fn a_refused_start_is_not_tried_again() {
 fn a_panic_and_an_abort_count_as_crashes() {
     let stand = Stand::new(&["panic", "abort", "0"]);
     assert_eq!(stand.watch(), Watched::Ended(0));
-    assert_eq!(stand.starts().len(), 3);
-    assert!(stand.starts()[1].ends_with("--restarted-after 101"), "{:?}", stand.starts());
+    let starts = stand.starts();
+    assert_eq!(starts.len(), 3);
+    assert_eq!(starts[1], "--watched --restarted-after 101");
+    // An abort is a signal on Unix and one of Windows' own codes there.
+    let aborted = if cfg!(windows) { "--watched --restarted-after 0x" } else { "--watched --restarted-after none" };
+    assert!(starts[2].starts_with(aborted), "{starts:?}");
 }
 
 #[test]
