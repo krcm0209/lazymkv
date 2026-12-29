@@ -709,6 +709,10 @@ pub struct JobSummary {
     /// When the job was filed, in Unix seconds, or None. Def: the desktop app's engine part, task 1. Use: the
     /// desktop app.
     pub filed_unix: Option<u64>,
+    /// What a job that waits, is held or failed needs, in the words of the notification it sent; None in every other
+    /// state. The words are the engine's, so `job_summary` gives None. Always written. Def: the desktop app's engine
+    /// part, task 14. Use: the desktop app.
+    pub sentence: Option<String>,
 }
 
 /// What the plan's notes say of titles: each title it left out (`title_left_out`), and each label that names a cut
@@ -727,8 +731,8 @@ pub(crate) fn notes_on_titles(plan: &Plan) -> Vec<Noted> {
 /// The summary of `record` (design part 9.3). `review_reasons` is `sorted_unique` over the plan's `reviews`, each
 /// title's `rip_reviews` and each title's `decision.reviews`; `class` and `message` are Some only when the state is
 /// `Failed` (Ruling T7-c); `title` is the plan's identity title (Ruling T7-d). `struggling` is false: the record
-/// does not hold the mark (T35-R12). `notes` are the record's, then `notes_on_titles`. Def: T7. Use: T26. Changed:
-/// T35-4; the what-to-keep design's plan 3, Task 7.
+/// does not hold the mark (T35-R12). `sentence` is None: its words are the engine's. `notes` are the record's, then
+/// `notes_on_titles`. Def: T7. Use: T26. Changed: T35-4; the what-to-keep design's plan 3, Task 7.
 pub fn job_summary(record: &JobRecord) -> JobSummary {
     let mut reasons: Vec<ReviewReason> = record.plan.iter().flat_map(|plan| plan.reviews.iter().copied()).collect();
     for title in &record.titles {
@@ -754,6 +758,7 @@ pub fn job_summary(record: &JobRecord) -> JobSummary {
         message,
         struggling: false,
         filed_unix: record.filed_unix,
+        sentence: None,
     }
 }
 
@@ -1425,7 +1430,7 @@ mod tests {
             r#"{"id":"abc-1","state":{"state":"Failed","class":"Unknown","from":{"state":"Scanned"}},"title":null,"#,
             r#""fingerprint":"ABC","drive":"tok0","created_unix":1800000000,"updated_unix":1800000060,"#,
             r#""review_reasons":[],"notes":[],"class":"Unknown","message":"cancelled by the owner","#,
-            r#""struggling":false,"filed_unix":null}"#));
+            r#""struggling":false,"filed_unix":null,"sentence":null}"#));
         let running = job_summary(&record(State::Ripping, Some("ripping t00-00800")));
         assert_eq!((running.class, running.message), (None, None));
     }
@@ -1446,7 +1451,8 @@ mod tests {
             r#"{"id":"abc-1","state":{"state":"Filed"},"title":"Stand-in Show","#,
             r#""episodes":"Stand-in Show (2011), season 1, episodes 1 to 4","#,
             r#""fingerprint":"ABC","drive":"tok0","created_unix":1800000000,"updated_unix":1800000060,"#,
-            r#""review_reasons":[],"notes":[],"class":null,"message":null,"struggling":false,"filed_unix":null}"#));
+            r#""review_reasons":[],"notes":[],"class":null,"message":null,"struggling":false,"filed_unix":null,"#,
+            r#""sentence":null}"#));
         assert_eq!(serde_json::from_str::<JobSummary>(&serde_json::to_string(&summary).unwrap()).unwrap(), summary);
     }
 
@@ -1481,9 +1487,9 @@ mod tests {
             summary.struggling = struggling;
             let value = serde_json::to_value(&summary).unwrap();
             let keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
-            assert_eq!(keys[keys.len() - 2..], ["struggling", "filed_unix"], "{value}");
+            assert_eq!(keys[keys.len() - 3..], ["struggling", "filed_unix", "sentence"], "{value}");
             let text = serde_json::to_string(&summary).unwrap();
-            let end = format!(r#""message":null,"struggling":{struggling},"filed_unix":null}}"#);
+            let end = format!(r#""message":null,"struggling":{struggling},"filed_unix":null,"sentence":null}}"#);
             assert!(text.ends_with(&end), "{text}");
             assert_eq!(serde_json::from_str::<JobSummary>(&text).unwrap(), summary);
         }
@@ -1506,7 +1512,8 @@ mod tests {
         let value = serde_json::to_value(&update).unwrap();
         let keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(keys, ["id", "state", "title", "fingerprint", "drive", "created_unix", "updated_unix",
-            "review_reasons", "notes", "class", "message", "struggling", "filed_unix", "plan", "collisions"]);
+            "review_reasons", "notes", "class", "message", "struggling", "filed_unix", "sentence", "plan",
+            "collisions"]);
         assert_eq!(serde_json::from_value::<JobUpdate>(value).unwrap(), update);
     }
 
@@ -1651,6 +1658,16 @@ mod tests {
         assert_eq!(job_summary(&filed).filed_unix, Some(7));
         let value = serde_json::to_value(job_summary(&record(State::Ripping, None))).unwrap();
         assert_eq!(value.get("filed_unix"), Some(&serde_json::Value::Null));
+    }
+
+    /// The words of the messages are the engine's, so a summary made here has none, whatever the job's state.
+    #[test]
+    fn a_summary_of_core_has_no_sentence_and_one_from_an_older_engine_reads() {
+        let failed = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Scanned) };
+        let summary = job_summary(&record(failed, Some(CANCELLED)));
+        let mut value = serde_json::to_value(&summary).unwrap();
+        assert_eq!(value.as_object_mut().unwrap().remove("sentence"), Some(serde_json::Value::Null));
+        assert_eq!(serde_json::from_value::<JobSummary>(value).unwrap(), summary);
     }
 
     /// The what-to-keep design, part 8. An engine from before it sends neither key.

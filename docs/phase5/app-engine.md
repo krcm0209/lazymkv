@@ -16,7 +16,7 @@ The protocol's version stays 1. Fields were added; none was renamed, moved or ta
 | What | What it holds now |
 |---|---|
 | `snapshot` | as before, and two new keys: `engine` (`version`, `started_unix`) and `drives`, every optical drive with `drive`, `name`, `state` (`empty`, `reading`, `disc`) and `label`. `keep_open` and `discs_waiting` come from the [questions on what to keep](what-to-keep.md) |
-| a job's summary | `filed_unix`, when it was filed, or `null` |
+| a job's summary | `filed_unix`, when it was filed, or `null`. `sentence`, the text of the message about a job that waits, is held or failed; `null` in every other state |
 | `overview` | new: the snapshot without its jobs, so with `keep_open` and `discs_waiting`. It is sent when something in it changed, at most once a second. A new client and a stop do not wait for the second. No second `snapshot` comes on a connection |
 | `notice` | new: the object that the webhooks get, sent to every client for each notification, whatever the settings say |
 | `progress` | `overall`, how far the whole disc is. It is there while a title is ripped or a disc is copied and the sizes are known |
@@ -127,8 +127,8 @@ From the plan:
   while `messages.windows` is on.
 - `lazymkv.exe` goes into the release, `packaging/release/tree.ps1` and `scripts/engine-task.ps1`.
 - The first real start of the app by the engine is looked at on the owner's PC.
-- The plain sentence for a waiting or failed disc and the test message, if the plain words for all messages (PU-3)
-  came late. PU-3 has the words and `test_message` for the webhooks; a test of Windows' own message is still to do.
+- A test of Windows' own message. The plain sentence for a disc that waits, is held or failed is in its job's summary
+  (`sentence`), and `test_message` tests the webhooks.
 
 And what the app has to know:
 

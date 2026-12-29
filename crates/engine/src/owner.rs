@@ -3524,17 +3524,13 @@ impl Owner {
     }
 
     /// The hold after the copy (T36-R24; spec 6.3 step 7): HoldForReview fed to `id` when it is Ejected after its copy,
-    /// with the job summary's review reasons, or `title_ambiguous` when it has none, since a copy job always goes to
-    /// review. A hold whose transition cannot be persisted is kept and fed again (`kept_on_refusal`). Def: phase 3 pull
-    /// request 6, Task 9. Use: `commit`, `restart`.
+    /// with `words::reasons_after_copy`. A hold whose transition cannot be persisted is kept and fed again
+    /// (`kept_on_refusal`). Def: phase 3 pull request 6, Task 9. Use: `commit`, `restart`.
     fn hold_after_copy(&mut self, id: &str) {
         let Some(job) = self.jobs.get(id).filter(|job| job.record.state == State::Ejected { after_copy: true }) else {
             return;
         };
-        let mut reasons = job_summary(&job.record).review_reasons;
-        if reasons.is_empty() {
-            reasons.push(ReviewReason::TitleAmbiguous);
-        }
+        let reasons = words::reasons_after_copy(&job.record);
         self.feed(id, Event::HoldForReview { reasons }, None);
     }
 
@@ -4789,8 +4785,19 @@ impl Owner {
         let held = matches!(record.state, State::NeedsReview { .. }) && !record.collisions.is_empty();
         let collisions = held.then(|| record.collisions.clone());
         let summary = JobSummary { struggling: self.struggling.has(id), ..job_summary(record) };
-        let update = JobUpdate { summary, plan: record.plan.clone(), collisions };
+        let update = JobUpdate { summary: self.with_sentence(summary), plan: record.plan.clone(), collisions };
         clients.broadcast(&push_line(&Push::JobUpdate(update), None));
+    }
+
+    /// `summary` with the `sentence` of its job: the message of the notification that tells of the job's state
+    /// (`words::event_of`), so the two cannot differ. Every summary that goes to a client passes here. Def: the desktop
+    /// app's engine part, task 14. Use: `publish`, the snapshot and `history`.
+    fn with_sentence(&self, summary: JobSummary) -> JobSummary {
+        let sentence = self.jobs.get(&summary.id).and_then(|job| {
+            let event = words::event_of(&job.record.state, &job.record)?;
+            Some(self.job_message(&event, job, &job.record.drive))
+        });
+        JobSummary { sentence, ..summary }
     }
 
     /// `Msg::Struggling` (design part 9.3; T35-R12, T35-E9): the job is marked when the mark comes from its running
@@ -4844,6 +4851,7 @@ impl Owner {
         let overview = self.overview();
         self.tell_overview(&overview);
         let jobs = snapshot_jobs(&self.records(), self.struggling.jobs());
+        let jobs = jobs.into_iter().map(|summary| self.with_sentence(summary)).collect();
         let client = clients.add(writer);
         clients.send(client, push_line(&Push::Snapshot(Snapshot { jobs, overview }), None));
         spawn_reader(client, reader, clients, self.sender.clone());
@@ -4946,6 +4954,7 @@ impl Owner {
                 None => return self.queue_check(client, id, CheckWork::Selftest { names }),
             },
             Request::History { before } => history_page(&self.records(), self.struggling.jobs(), before.as_deref())
+                .map(|page| page.into_iter().map(|summary| self.with_sentence(summary)).collect::<Vec<_>>())
                 .map(|page| serde_json::to_value(page).unwrap_or(Value::Null)),
             Request::Shutdown { force, reason } => return self.shutdown(client, id, force, reason),
             Request::Command { words } => return self.command(client, id, words),

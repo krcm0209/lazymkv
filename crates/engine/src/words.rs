@@ -4,8 +4,8 @@ use std::path::Path;
 
 use lazymkv_clients::{reason_text, PendingReason};
 use lazymkv_core::check_text::check_text;
-use lazymkv_core::ipc::{SelfTestCheck, CANCELLED};
-use lazymkv_core::job::{waiting_return, FailureClass, NotifyEvent, State, WaitReason};
+use lazymkv_core::ipc::{job_summary, SelfTestCheck, CANCELLED};
+use lazymkv_core::job::{wait_reason, waiting_return, FailureClass, Held, NotifyEvent, State, WaitReason};
 use lazymkv_core::lookup::name::disc_name;
 use lazymkv_core::plan::season::episodes_text;
 use lazymkv_core::plan::Kind;
@@ -44,6 +44,40 @@ pub(crate) fn sure_title(record: &JobRecord) -> Option<&str> {
         matches!(reason, ReviewReason::IdentityUnknown | ReviewReason::IdentityAmbiguous)
     };
     plan.identity.title.as_deref().filter(|_| !plan.reviews.iter().any(doubt))
+}
+
+/// The event of the message that tells of `state`, the state of `record`'s job, when the job waits, is held or failed;
+/// None for every other state. A hold's reasons are those of the record as it is now. Def: the desktop app's engine
+/// part, task 14. Use: the sentence in a job's summary.
+pub(crate) fn event_of(state: &State, record: &JobRecord) -> Option<NotifyEvent> {
+    match state {
+        State::Failed { class, .. } => Some(NotifyEvent::Failed { class: *class }),
+        State::NeedsReview { held } => {
+            let reasons = match held {
+                Held::AfterCopy => reasons_after_copy(record),
+                Held::DispositionGate => reasons_at_the_gate(record),
+            };
+            Some(NotifyEvent::NeedsReview { reasons })
+        }
+        _ => wait_reason(state).map(|reason| NotifyEvent::Waiting { reason }),
+    }
+}
+
+/// The reasons of the hold after a copy (T36-R24): the job summary's review reasons, or `title_ambiguous` when it has
+/// none, since a copy job always goes to review.
+pub(crate) fn reasons_after_copy(record: &JobRecord) -> Vec<ReviewReason> {
+    let mut reasons = job_summary(record).review_reasons;
+    if reasons.is_empty() {
+        reasons.push(ReviewReason::TitleAmbiguous);
+    }
+    reasons
+}
+
+/// The reasons of a hold at the disposition gate: those of the titles' decisions, as `job::decision_done` joins them.
+/// A collision found at filing is in its title's decision too.
+fn reasons_at_the_gate(record: &JobRecord) -> Vec<ReviewReason> {
+    let decisions = record.titles.iter().filter_map(|title| title.decision.as_ref());
+    sorted_unique(decisions.flat_map(|decision| decision.reviews.iter().copied()).collect())
 }
 
 /// The message of `lazymkvctl test-message`, which is about no job and no drive.
@@ -377,7 +411,7 @@ mod tests {
     use lazymkv_core::unread::unfinished_text;
     use lazymkv_tools::makemkv::WRONG_REGION;
 
-    use super::{answers_wait, arrival_message, message, About};
+    use super::{answers_wait, arrival_message, event_of, message, About};
     use crate::arrival::{ArrivalFailure, ArrivalFailureKind};
     use crate::selftest::check;
 
@@ -1017,6 +1051,33 @@ mod tests {
                  Details: class {class}"
             )
         );
+    }
+
+    #[test]
+    fn a_job_that_works_or_is_done_has_no_event() {
+        let working = [
+            State::Detected, State::Fingerprinted, State::Scanned, State::Planned { mode: Mode::Direct },
+            State::Ripping, State::Copying, State::RipVerified { after_copy: true },
+            State::Ejected { after_copy: true }, State::Extracting, State::Inspecting,
+            State::Decided { approved: None }, State::Remuxing, State::Verified, State::Filed, State::Discarded,
+        ];
+        for state in working {
+            assert_eq!(event_of(&state, &film_job()), None, "{state:?}");
+        }
+    }
+
+    /// A copy always goes to review, so its hold has a reason also when nothing gave one. At the gate only a title that
+    /// has a decision counts, so not one that an answer left out.
+    #[test]
+    fn a_holds_reasons_depend_on_where_the_job_is_held() {
+        let after_copy = State::NeedsReview { held: Held::AfterCopy };
+        let gate = State::NeedsReview { held: Held::DispositionGate };
+        let mut record = film_job();
+        assert_eq!(event_of(&after_copy, &record), Some(held(&[ReviewReason::TitleAmbiguous])));
+        assert_eq!(event_of(&gate, &record), Some(held(&[])));
+        record.titles = vec![TitleRecord { rip_reviews: vec![ReviewReason::CopyHashErrors], ..title_record(0, None) }];
+        assert_eq!(event_of(&after_copy, &record), Some(held(&[ReviewReason::CopyHashErrors])));
+        assert_eq!(event_of(&gate, &record), Some(held(&[])));
     }
 
     /// The message of `lazymkvctl test-message` is about no job and no drive, so it has no first words.

@@ -9,11 +9,15 @@ use std::process::Command;
 use std::time::Duration;
 
 use common::{Client, WAIT};
-use lazymkv_clients::authentication_url;
+use lazymkv_clients::{authentication_url, record_url};
 use lazymkv_core::check_text::CHECK_ROWS;
+use lazymkv_core::decision::Disposition;
 use lazymkv_core::ipc::{Notification, Reply};
-use lazymkv_core::job::{NotifyEvent, Tool};
-use lazymkv_engine::testkit::{ci_factor, Harness};
+use lazymkv_core::job::{Event, Failure, FailureClass, Held, NotifyEvent, OutputCause, State, Tool};
+use lazymkv_core::plan::Mode;
+use lazymkv_core::review::ReviewReason;
+use lazymkv_engine::testkit::{ci_factor, Harness, StepScript};
+use lazymkv_engine::StepResult;
 use lazymkv_platform::{NoReach, Reach, SecretStore};
 use lazymkv_tools::exe_name;
 use serde_json::{json, Value};
@@ -869,4 +873,165 @@ fn a_client_that_connects_during_the_look_sees_the_rows_come() {
     let push = c.push();
     assert_eq!((push.kind.as_str(), folder_words(&push.payload)), ("selftest_result", ["ok"; 3]));
     c.until_overview(|overview| overview["selftest"] == push.payload);
+}
+
+// ---- The sentence in a job's summary ----
+
+/// The sentence of the job `id` among `jobs`.
+fn sentence_of(jobs: &Value, id: &str) -> Value {
+    let found = jobs.as_array().unwrap().iter().find(|job| job["id"] == json!(id));
+    found.unwrap_or_else(|| panic!("no {id} in {jobs}"))["sentence"].clone()
+}
+
+/// Asserts that the sentence of the job in `update`, the `job_update` of the state it stopped in, is the message of the
+/// last notification the job sent, and that a new client finds it in the snapshot. Returns the notification.
+fn says_its_message(h: &Harness, update: &Value) -> Notification {
+    let id = update["id"].as_str().unwrap();
+    h.settle();
+    let sent = h.notifications().into_iter().rfind(|sent| sent.job_id.as_deref() == Some(id));
+    let sent = sent.unwrap_or_else(|| panic!("{id} sent nothing"));
+    assert_eq!(update["sentence"], json!(sent.message), "job_update: {:?}", sent.event);
+    let jobs = Client::open(h).snapshot()["jobs"].clone();
+    assert_eq!(sentence_of(&jobs, id), json!(sent.message), "snapshot: {:?}", sent.event);
+    sent
+}
+
+/// Each way a job stops, by a scan that fails with each class, and a job that is filed. The jobs get into their states
+/// by themselves; only the steps' results are made up.
+#[test]
+fn the_sentence_of_a_waiting_held_or_failed_job_is_its_messages_text() {
+    let step = |event| StepScript::Result(StepResult { event: Some(event), message: None });
+    let failures = FailureClass::ALL.into_iter().flat_map(|class| {
+        let causes = [OutputCause::ShareUnreachable, OutputCause::OutOfSpace, OutputCause::WriteError];
+        let output: Vec<_> = if class == FailureClass::Output { causes.map(Some).to_vec() } else { vec![None] };
+        output.into_iter().map(move |output| Failure { class, output })
+    });
+    let failures: Vec<Failure> = failures.collect();
+    let failed = |failure: &Failure| {
+        let message = Some(format!("made up for {}", failure.class.as_str()));
+        ("RunScan", StepScript::Result(StepResult { event: Some(Event::ScanFailed { failure: *failure }), message }))
+    };
+    let gate = |disposition, reasons| Event::DecisionDone { disposition, reasons, has_path: true };
+    let mut script: Vec<(&'static str, StepScript)> = failures.iter().map(failed).collect();
+    for decided in [gate(Disposition::NeedsReview, vec![]), gate(Disposition::AutoFile, vec![])] {
+        script.extend([
+            ("RunScan", step(Event::ScanDone)),
+            ("Plan", step(Event::PlanDone { mode: Mode::Direct })),
+            ("CheckSpace", step(Event::SpaceOk)),
+            ("RipTitle", step(Event::TitleRipped)),
+            ("VerifyFile", step(Event::TitleVerified { last: true })),
+            ("Eject", step(Event::Ejected)),
+            ("Probe", step(Event::ProbeDone)),
+            ("ExtractSubtitleEvidence", StepScript::Result(StepResult { event: None, message: None })),
+            ("MakeMenuMap", StepScript::Result(StepResult { event: None, message: None })),
+            ("Decide", step(decided)),
+        ]);
+    }
+    script.extend([
+        ("CheckSpace", step(Event::SpaceOk)),
+        ("Remux", step(Event::RemuxDone)),
+        ("VerifyFile", step(Event::FileVerified)),
+        ("File", step(Event::FileDone)),
+    ]);
+    let h = Harness::new_scripted(script, settings());
+    let (mut c, _) = opened(&h);
+
+    let stops = |state: &str| state.starts_with("Awaiting") || ["Failed", "NeedsReview"].contains(&state);
+    let mut stopped: Vec<(String, Value)> = Vec::new();
+    for at in 0..failures.len() + 2 {
+        h.insert(&format!("tok{at}"), &format!("disc-{at}"));
+        h.deliver();
+        // Every line about the job on its way, to the one of the state it stops in.
+        let (state, update) = loop {
+            let push = c.push();
+            if push.kind != "job_update" {
+                continue;
+            }
+            let state = push.payload["state"]["state"].as_str().unwrap().to_string();
+            if stops(&state) {
+                break (state, push.payload);
+            }
+            assert_eq!(push.payload.get("sentence"), Some(&Value::Null), "{state}");
+            if state == "Filed" {
+                break (state, push.payload);
+            }
+        };
+        if state != "Filed" {
+            says_its_message(&h, &update);
+        }
+        stopped.push((state, update));
+    }
+
+    let mut states: Vec<&str> = stopped.iter().map(|(state, _)| state.as_str()).collect();
+    states.sort();
+    states.dedup();
+    let all = ["AwaitingLookup", "AwaitingMakeMkv", "AwaitingNetwork", "AwaitingShare", "AwaitingSpace", "AwaitingTool",
+        "Failed", "Filed", "NeedsReview"];
+    assert_eq!(states, all, "a state in which a job stops was not reached");
+    // A new client, and one after the engine's next start, read the same of every job. `history` has the finished ones.
+    for restarted in [false, true] {
+        if restarted {
+            h.restart();
+        }
+        let mut c = Client::open(&h);
+        let (snapshot, history) = (c.snapshot(), c.ok("history", json!({})));
+        for (state, update) in &stopped {
+            let id = update["id"].as_str().unwrap();
+            assert_eq!(sentence_of(&snapshot["jobs"], id), update["sentence"], "{state}, restarted: {restarted}");
+            if ["Failed", "Filed"].contains(&state.as_str()) {
+                assert_eq!(sentence_of(&history, id), update["sentence"], "{state}, restarted: {restarted}");
+            }
+        }
+    }
+}
+
+/// A held job's reasons come from its record, which has no list of what the message said: at the gate from the titles'
+/// decisions, after a copy from the plan too. Each job here comes to its hold by itself.
+#[test]
+fn a_held_jobs_sentence_has_the_reasons_of_its_message() {
+    let tool = Path::new(env!("CARGO_BIN_EXE_fake-tool"));
+    let taken = |h: &Harness| {
+        let target = h.library().join(common::FINAL);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, b"already here").unwrap();
+    };
+    let gate = Held::DispositionGate;
+    type Arrange<'a> = &'a dyn Fn(&Harness);
+    let copied = [DISC, "movie-direct-copy-plan", "movie-direct-copy", "movie-direct-copy-hash"];
+    let cases: [(&str, &[&str], Value, Arrange, Held, &[ReviewReason]); 6] = [
+        ("two reasons at the gate", &[DISC, "movie-direct-two-subs"], settings(), &taken, gate,
+            &[ReviewReason::SubtitleAmbiguous, ReviewReason::PathCollision]),
+        ("a film nobody knows", &[DISC, "movie-direct-no-identity"], settings(), &|_| (), gate,
+            &[ReviewReason::IdentityUnknown]),
+        ("half a film", &[DISC, "movie-direct-main-playlist"], settings(), &|h| {
+            h.http().answer(&record_url(common::FILM), 200, &common::film_of(h, 179));
+            common::skip_the_scenarios_film(h);
+        }, gate, &[ReviewReason::FilmTooShort]),
+        ("a file that came at the last moment", &[DISC], settings(), &|h| {
+            let target = h.library().join(common::FINAL);
+            h.on_spawn(&["-J", ".partial"], move || {
+                fs::create_dir_all(target.parent().unwrap()).unwrap();
+                fs::write(&target, b"late").unwrap();
+            });
+        }, gate, &[ReviewReason::PathCollision]),
+        ("after a copy", &copied[..3], common::copy_only(), &|_| (), Held::AfterCopy,
+            &[ReviewReason::MultipleFeatures]),
+        ("after a copy with damage", &copied, common::copy_only(), &|_| (), Held::AfterCopy,
+            &[ReviewReason::MultipleFeatures, ReviewReason::CopyHashErrors]),
+    ];
+    for (name, scenarios, settings, arrange, held, expected) in cases {
+        let h = Harness::new(tool, scenarios, settings);
+        arrange(&h);
+        let (mut c, _) = opened(&h);
+        h.insert("tok0", DISC);
+        h.deliver();
+        let update = c.until_state(None, "NeedsReview");
+        let id = update["id"].as_str().unwrap();
+        assert_eq!(h.record(id).state, State::NeedsReview { held }, "{name}");
+        let sent = says_its_message(&h, &update);
+        assert_eq!(sent.event, NotifyEvent::NeedsReview { reasons: expected.to_vec() }, "{name}");
+        h.restart();
+        let jobs = Client::open(&h).snapshot()["jobs"].clone();
+        assert_eq!(sentence_of(&jobs, id), json!(sent.message), "{name}, after a restart");
+    }
 }

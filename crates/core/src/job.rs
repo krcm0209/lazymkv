@@ -885,8 +885,9 @@ fn direct_line(state: &State, event: &Event) -> Option<(State, Vec<Action>)> {
     Some(next)
 }
 
-/// The `reason` of spec 12's `waiting` notification for a waiting state; None for every other state.
-fn wait_reason(state: &State) -> Option<WaitReason> {
+/// The `reason` of spec 12's `waiting` notification for a waiting state; None for every other state. Use: `entering`,
+/// the engine's sentence in a job's summary.
+pub fn wait_reason(state: &State) -> Option<WaitReason> {
     match state {
         State::AwaitingShare { .. } => Some(WaitReason::Share),
         State::AwaitingSpace { .. } => Some(WaitReason::Space),
