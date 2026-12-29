@@ -19,14 +19,16 @@ use common::{
 };
 use lazymkv_clients::{dischash_url, record_url, season_url, HttpTransport};
 use lazymkv_core::ipc::{Notification, CANCELLED};
-use lazymkv_core::job::{Event, FailureClass, NotifyEvent, State};
+use lazymkv_core::job::{Event, FailureClass, NotifyEvent, State, Tool};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::plan::PlannedRole;
 use lazymkv_core::record::{FiledFile, TitleRecord};
 use lazymkv_core::review::Note;
 use lazymkv_core::review_doc::{answers_of, ReviewDoc};
 use lazymkv_engine::testkit::{ci_factor, Harness};
 use lazymkv_engine::SHARE_CHECK_MINUTES;
 use lazymkv_platform::Reach;
+use lazymkv_tools::exe_name;
 use serde_json::{json, Value};
 
 const DISC: &str = "movie-direct";
@@ -1805,8 +1807,12 @@ const SHORT: &str = "t03-00803";
 
 /// The disc of `tv-direct-unmapped-extra`, whose episodes nobody knows, for a job that keeps extras.
 fn an_unmapped_show() -> Harness {
+    an_unmapped_show_with(json!({"keep": {"extras": "keep"}}))
+}
+
+/// The same disc for a job with `settings`.
+fn an_unmapped_show_with(settings: Value) -> Harness {
     let scenarios = ["movie-direct", "tv-direct-unmapped", "tv-name-show-and-film", "tv-direct-unmapped-extra"];
-    let settings = json!({"keep": {"extras": "keep"}});
     let h = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, settings);
     let answer = |url: String, file: &str| h.http().answer(&url, 200, &fs::read(h.tools().join(file)).unwrap());
     answer(record_url(UNMAPPED_SHOW), "tmdb-tv-answer.json");
@@ -1819,11 +1825,21 @@ fn the_short_one_is_the_first() -> Value {
     json!({"titles": [episodes(0, 1, &[2]), episodes(1, 1, &[3]), not_wanted(2), episodes(3, 1, &[1])]})
 }
 
+/// How often a tool was started on the short title's rip with the argument `option`.
+fn runs_of_the_short_one(h: &Harness, option: &str) -> usize {
+    let names = |args: &[String], text: &str| args.iter().any(|arg| arg.contains(text));
+    let is_run = |args: &[String]| names(args, option) && names(args, "title_t03.mkv");
+    h.spawns().iter().filter(|spawn| is_run(&spawn.args)).count()
+}
+
 /// How often ffprobe read the streams of the short title's rip.
 fn reads_of_the_short_one(h: &Harness) -> usize {
-    let names = |args: &[String], text: &str| args.iter().any(|arg| arg.contains(text));
-    let is_read = |args: &[String]| names(args, "-show_streams") && names(args, "title_t03.mkv");
-    h.spawns().iter().filter(|spawn| is_read(&spawn.args)).count()
+    runs_of_the_short_one(h, "-show_streams")
+}
+
+/// How often ffmpeg measured the short title's rip.
+fn passes_of_the_short_one(h: &Harness) -> usize {
+    runs_of_the_short_one(h, "-/filter_complex")
 }
 
 /// The files in the Shows folder once `the_short_one_is_the_first` is filed.
@@ -1878,6 +1894,78 @@ fn a_share_lost_while_a_named_extra_is_read_reads_it_again() {
     wait_filed(&h, &id);
     h.settle();
     assert_eq!(reads_of_the_short_one(&h), 2);
+    assert_eq!(files_under(&h.shows()), three_episodes());
+}
+
+/// The same for a title that was answered not wanted, and is named an episode once the job is filed (KP6-E19). The
+/// share is lost in its first pass, after ffprobe read it. The next try measures it from the start, since the plan in
+/// the record still does not want it. The job keeps its tuning evidence, so that each title that is read has a pass.
+#[test]
+fn a_share_lost_while_a_title_that_was_not_wanted_is_measured_measures_it_again() {
+    let h = an_unmapped_show_with(json!({"keep": {"extras": "keep"}, "keep_tuning_evidence": true}));
+    let id = held(&h, DISC);
+    h.settle();
+    let titles = [episodes(0, 1, &[2]), episodes(1, 1, &[3]), not_wanted(2), not_wanted(3)];
+    review(&h, &id, "approve", json!({ "titles": titles }));
+    wait_filed(&h, &id);
+    h.settle();
+    let is_unwanted = |h: &Harness| {
+        let plan = h.record(&id).plan.unwrap();
+        plan.titles.iter().any(|title| title.key == SHORT && title.role == PlannedRole::NotWanted)
+    };
+    assert!(is_unwanted(&h) && reads_of_the_short_one(&h) == 0, "{:?}", h.record(&id).plan);
+
+    let staging = h.staging().to_str().unwrap().to_string();
+    let good = fs::read(h.tools().join("ffmpeg.json")).unwrap();
+    change_answer(&h, "ffmpeg.json", &["-/filter_complex"], |pass| pass["exit_code"] = json!(1));
+    let lost = lose_at_spawn(&h, &["-/filter_complex", "title_t03.mkv"]);
+    review(&h, &id, "refinalise", the_short_one_is_the_first());
+    lost.lose(&h, &staging);
+    h.wait("the job waits for the share", |h| logged_state(h, &id) == "AwaitingShare");
+    h.settle();
+    assert!(is_unwanted(&h), "{:?}", h.record(&id).plan);
+    assert!(h.job_dir(&id).join(SHORT).join("ffprobe-streams.json").is_file());
+    assert_eq!((reads_of_the_short_one(&h), passes_of_the_short_one(&h)), (1, 1));
+
+    put(&h.tools().join("ffmpeg.json"), &good);
+    h.shares().set_reach(&staging, Reach::Reachable);
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    wait_filed(&h, &id);
+    h.settle();
+    assert_eq!((reads_of_the_short_one(&h), passes_of_the_short_one(&h)), (2, 2));
+    assert_eq!(files_under(&h.shows()), three_episodes());
+}
+
+/// Without ffprobe the title cannot be read. The job waits for the tool, the plan in the record still calls the title
+/// an extra, and the job goes on once the tool is there.
+#[test]
+fn a_missing_ffprobe_while_a_named_extra_is_read_waits_for_the_tool() {
+    let h = an_unmapped_show();
+    let id = held(&h, DISC);
+    h.settle();
+    let ffprobe = h.tools().join(exe_name(Tool::Ffprobe));
+    let away = ffprobe.with_extension("away");
+    fs::rename(&ffprobe, &away).unwrap();
+    review(&h, &id, "approve", the_short_one_is_the_first());
+    h.wait("the job waits for the tool", |h| logged_state(h, &id) == "AwaitingTool");
+    h.settle();
+    let record = h.record(&id);
+    let decides_again =
+        |state: &State| matches!(state, State::AwaitingTool { return_to } if return_to.as_str() == "Decided");
+    assert!(decides_again(&record.state), "{:?}", record.state);
+    let is_missing = |event: &Event| *event == Event::ToolMissing { tool: Tool::Ffprobe };
+    assert!(h.transitions(&id).iter().any(|line| line.event.as_ref().is_some_and(is_missing)));
+    assert!(record.plan.unwrap().is_extra(SHORT));
+    assert_eq!((reads_of_the_short_one(&h), files_under(&h.shows())), (0, BTreeSet::new()));
+
+    fs::rename(&away, &ffprobe).unwrap();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("retry", json!({"job": id}));
+    drop(c);
+    wait_filed(&h, &id);
+    h.settle();
+    assert_eq!(reads_of_the_short_one(&h), 1);
     assert_eq!(files_under(&h.shows()), three_episodes());
 }
 

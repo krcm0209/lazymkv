@@ -185,11 +185,19 @@ pub struct ReviewDoc {
     /// too, on a film's sheet and on a show's. Left out of the document when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub extras_kept: bool,
-    /// The scan titles that go beside the film as extras and have no line here, by title key: the sheet only counts
-    /// them, and they take no answer (KP6-R12). One that was not copied from the disc is not among them. Left out when
-    /// empty.
+    /// The extras that lazymkv found and that go beside the film without a line here, by title key: the sheet only
+    /// counts them, and they take no answer (KP6-R12, KP6-E18). One that was not copied from the disc is not among
+    /// them. Left out when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub extras: Vec<u32>,
+    pub extras: Vec<CountedExtra>,
+}
+
+/// An extra that a film's sheet only counts (`ReviewDoc.extras`): what an answer for it would name it by. Def:
+/// what-to-keep plan 6, T7.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CountedExtra {
+    pub key: String,
+    pub scan_title: u32,
 }
 
 /// The library's folders for the film or show of a sheet (LF-R6, LF-R14), from what a look at the library gave
@@ -857,6 +865,26 @@ fn sound_in_other_languages(job: &str) -> String {
 /// The refusal of an answer for an extra that has no line on the sheet (what-to-keep plan 6, T7).
 fn extra_takes_no_answer(title: u32) -> String {
     format!("title {title} is an extra and takes no answer here")
+}
+
+/// The entry of `ReviewDoc.extras` for `title`.
+fn counted_extra(title: &TitleRecord) -> CountedExtra {
+    CountedExtra { key: title.key.clone(), scan_title: title.scan_title }
+}
+
+/// The extra that `doc` only counts and that the item ID `id` names by its title key, if any. Use: `no_item`,
+/// `lazymkvctl review`.
+pub fn counted_extra_of<'a>(doc: &'a ReviewDoc, id: &str) -> Option<&'a CountedExtra> {
+    let key = id.split(' ').next();
+    doc.extras.iter().find(|extra| Some(extra.key.as_str()) == key)
+}
+
+/// The refusal of an answer for the item `id`, which `doc` does not have.
+fn no_item(doc: &ReviewDoc, id: &str) -> String {
+    match counted_extra_of(doc, id) {
+        Some(extra) => extra_takes_no_answer(extra.scan_title),
+        None => format!("no item \"{id}\" on this sheet"),
+    }
 }
 
 /// The refusal of a role for an extra that was left out for `why`: it has no file to be the film or an episode. Use:
@@ -1780,11 +1808,18 @@ fn candidates(
 }
 
 /// Whether an extra of a film has its line on the sheet of `plan`, which is a show's with `tv` (KP6-R12). A film's
-/// sheet only counts the extras, so that nothing is asked about them, but for one among `long`, the titles that the
-/// sheet calls long enough to be the film. A disc that was planned as a show may have the film among its extras, so its
-/// film's sheet lists them, as a show's sheet always does. One that was `left_out` can be neither.
+/// sheet only counts the extras, so that nothing is asked about them, but for two: one that the user named themselves,
+/// so that they can take the word back (KP6-E18), and one among `long`, the titles that the sheet calls long enough to
+/// be the film. A disc that was planned as a show may have the film among its extras, so its film's sheet lists them,
+/// as a show's sheet always does. One that was `left_out` can be neither.
 fn lists_extra(plan: &Plan, title: &TitleRecord, tv: bool, long: &[u32]) -> bool {
-    tv || plan.kind == Kind::Tv || (title.left_out.is_none() && long.contains(&title.scan_title))
+    let may_be_the_film = || named_an_extra(plan, title.scan_title) || long.contains(&title.scan_title);
+    tv || plan.kind == Kind::Tv || (title.left_out.is_none() && may_be_the_film())
+}
+
+/// Whether the user's own answers made the scan title `number` the extra that `plan` has (`PlannedTitle.remembered`).
+fn named_an_extra(plan: &Plan, number: u32) -> bool {
+    plan.extras().any(|extra| extra.title == number && extra.remembered)
 }
 
 /// A title's sorted reasons: its rip's and its decision's.
@@ -1927,7 +1962,7 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
     for title in ordered {
         let is_extra = plan.is_extra(&title.key);
         if extras_kept && is_extra && !lists_extra(plan, title, tv, long.as_deref().unwrap_or_default()) {
-            extras.extend(title.left_out.is_none().then_some(title.scan_title));
+            extras.extend(title.left_out.is_none().then(|| counted_extra(title)));
             continue;
         }
         // An extra holds no job, whatever the drive said of it.
@@ -2182,7 +2217,8 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
                 // Nothing is suggested on a point that takes no answer.
                 let asked = !filed && !ids.is_empty() && !only_nowhere;
                 let runtime = review_cuts::film_runtime(inputs.tmdb, film).filter(|_| asked);
-                more.extend(runtime.and_then(|minutes| review_cuts::propose(&mut titles, minutes)));
+                let open = titles.iter_mut().filter(|title| !named_an_extra(plan, title.scan_title));
+                more.extend(runtime.and_then(|minutes| review_cuts::propose(open, minutes)));
                 // PU-1: how short the film is, from its decisions, which all hold the same lengths, in place of the
                 // reason's own sentence. Every title filed as the film is under the mark, so a title of the scan that
                 // is long enough is not filed as the film.
@@ -2428,7 +2464,7 @@ fn after_copy(inputs: &DocInputs<'_>, plan: &Plan, to_keep: &WhatToKeep) -> Resu
         let missing = title.copy_index.is_none();
         let is_extra = plan.is_extra(&title.key);
         if extras_kept && is_extra && !lists_extra(plan, title, tv, &[]) {
-            extras.extend((!missing).then_some(title.scan_title));
+            extras.extend((!missing).then(|| counted_extra(title)));
             continue;
         }
         if !is_extra {
@@ -2589,7 +2625,7 @@ fn cut_word(word: &str) -> Option<&str> {
 
 /// The item `id` of `doc` offering `word`, or the refusal. A title item that offers `cut` offers `cut <name>` with it.
 fn offered<'a>(doc: &'a ReviewDoc, id: &str, word: &str) -> Result<&'a Item, String> {
-    let item = items_of(doc).find(|item| item.id == id).ok_or_else(|| format!("no item \"{id}\" on this sheet"))?;
+    let item = items_of(doc).find(|item| item.id == id).ok_or_else(|| no_item(doc, id))?;
     let given = if item.kind == ItemKind::Title && cut_word(word).is_some() { "cut" } else { word };
     if item.answers.iter().any(|answer| answer == given) {
         Ok(item)
@@ -2681,11 +2717,12 @@ fn standing_role(item: &Item) -> Result<TitleRole, String> {
 /// is kept so that `review_tv::check_episodes` does not take the title as left out (T43-E62); a later pair for the
 /// same item replaces an earlier one. On a sheet with folders `FOLDER_ID` takes a number of `DocFolder.found`, counted
 /// from 1, or `new` into `Overrides.folder` (`folder_answer`).
-/// Err `no item "<id>" on this sheet`, `"<word>" is not an answer for <id> (<the item's words>)`, or the episode or
-/// season answer's refusal. An answer to an item of a grouped track point's first title is first repeated for the
-/// group's other titles (`review_tv::expand_groups`, T43-R19), and everything above runs over the repeated answers.
-/// `Answers.named` holds every ID of the repeated answers with its word, also one equal to the item's `stands`: the
-/// user gave each of these words. For words of which Enter gave some there is `answers_given`.
+/// Err `no item "<id>" on this sheet` (for an extra that the sheet only counts `title <n> is an extra and takes no
+/// answer here`), `"<word>" is not an answer for <id> (<the item's words>)`, or the episode or season answer's refusal.
+/// An answer to an item of a grouped track point's first title is first repeated for the group's other titles
+/// (`review_tv::expand_groups`, T43-R19), and everything above runs over the repeated answers. `Answers.named` holds
+/// every ID of the repeated answers with its word, also one equal to the item's `stands`: the user gave each of these
+/// words. For words of which Enter gave some there is `answers_given`.
 /// Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14, phase 3 pull request 4 Tasks 7, 12, 13. Changed: phase 4 pull
 /// request 3, Tasks 5 and 6, and its final review's correction round.
 pub fn answers_of(doc: &ReviewDoc, words: &[(String, String)]) -> Result<Answers, String> {
@@ -2724,7 +2761,7 @@ pub fn answers_given(
         }
         let found =
             doc.titles.iter().find_map(|title| Some((title, title.items.iter().find(|item| item.id == *id)?)));
-        let (title, item) = found.ok_or_else(|| format!("no item \"{id}\" on this sheet"))?;
+        let (title, item) = found.ok_or_else(|| no_item(doc, id))?;
         if let Some(refused) = not_copied_for(title, word) {
             return Err(refused);
         }
@@ -2931,7 +2968,7 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
     let shown: Vec<(u32, &str)> = title_items.map(|item| (item.title, title_key_of(item))).collect();
     let after_copy = doc.held == HeldAs::AfterCopy;
     for entry in entries {
-        if doc.extras.contains(&entry.title) {
+        if doc.extras.iter().any(|extra| extra.scan_title == entry.title) {
             return Err(extra_takes_no_answer(entry.title));
         }
         if !shown.iter().any(|(number, _)| *number == entry.title) {

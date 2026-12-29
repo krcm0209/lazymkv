@@ -909,9 +909,9 @@ pub const MADE_AGAIN: &str =
 /// kept parts and the usual work go in, making it again from its own result gives the same plan.
 ///
 /// An extra that the answers do not name stays one, with or without title roles, with `fresh`'s kind and name when that
-/// has them (`extra_again`). With the extras kept (`keeps_extras`) a plan in copy mode leaves no other title open
-/// either (`answered_title`). The note about the loops is made anew from `loops`, the fresh plan's (`loops_note`). The
-/// disc's number is `earlier`'s, else `fresh`'s.
+/// has them, else its own (`extra_again`). With the extras kept (`keeps_extras`) a plan in copy mode leaves no other
+/// title open either (`answered_title`). The note about the loops is made anew from `loops`, the fresh plan's
+/// (`loops_note`). The disc's number is `earlier`'s, else `fresh`'s.
 fn made_again(
     fresh: Plan,
     earlier: &Plan,
@@ -932,12 +932,12 @@ fn made_again(
         Some(answers) => {
             let titles = ripped
                 .iter()
-                .map(|ripped| answered_title(ripped, answers, &fresh, settles_open))
+                .map(|ripped| answered_title(ripped, answers, &fresh, same_identity, settles_open))
                 .collect::<Result<Vec<_>, String>>()?;
             (titles, REMEMBERED_CONFIDENCE, Vec::new())
         }
         None => (
-            ripped.into_iter().map(|title| with_its_extra(title, &fresh)).collect(),
+            ripped.into_iter().map(|title| with_its_extra(title, &fresh, same_identity)).collect(),
             earlier.title_confidence,
             earlier.reviews.iter().copied().filter(|reason| !identity_reason(reason)).collect(),
         ),
@@ -1074,14 +1074,17 @@ pub(crate) fn kept_episode(planned: &PlannedTitle, given: &TitleRole) -> Option<
 
 /// The role as an extra of a ripped title in a plan made again: the usual work's (`fresh`), since the first plan may
 /// have been made for another film or before TheDiscDB answered, else the one it had; None when neither is an extra.
-fn extra_again(ripped: &PlannedTitle, fresh: &Plan) -> Option<PlannedRole> {
-    let planned = fresh.extras().find(|planned| planned.title == ripped.title);
-    planned.map(|planned| &planned.role).or(Some(&ripped.role).filter(|role| role.is_extra())).cloned()
+/// With the `same_identity` in both plans a kind or a name that it had is not lost to a usual work that knows neither.
+fn extra_again(ripped: &PlannedTitle, fresh: &Plan, same_identity: bool) -> Option<PlannedRole> {
+    let had = Some(&ripped.role).filter(|role| role.is_extra());
+    let found = fresh.extras().find(|planned| planned.title == ripped.title).map(|planned| &planned.role);
+    let knows_nothing = found == Some(&PlannedRole::Extra { kind: ExtraKind::Other, name: None });
+    if same_identity && knows_nothing { had.or(found) } else { found.or(had) }.cloned()
 }
 
 /// `ripped`, an extra with the role of `extra_again`. Every other title stays as it is.
-fn with_its_extra(ripped: PlannedTitle, fresh: &Plan) -> PlannedTitle {
-    match extra_again(&ripped, fresh).filter(|_| ripped.role.is_extra()) {
+fn with_its_extra(ripped: PlannedTitle, fresh: &Plan, same_identity: bool) -> PlannedTitle {
+    match extra_again(&ripped, fresh, same_identity).filter(|_| ripped.role.is_extra()) {
         Some(role) => PlannedTitle { role, ..ripped },
         None => ripped,
     }
@@ -1091,17 +1094,18 @@ fn with_its_extra(ripped: PlannedTitle, fresh: &Plan) -> PlannedTitle {
 /// they name it as the earlier plan gave it (`kept_episode`), else the role the usual work's assigned titles gave its
 /// scan title. It stays a title of the owner's answers (remembered, not suggested).
 ///
-/// An extra has the kind and the name of the usual work, else those it had, else `Other` and no name. A title that is
-/// not named is an Err, but for an extra, which stays one. With `settles_open` (the extras kept, after a copy of the
-/// disc) any other title that is not named is an extra too when the usual work calls it one, else `NotWanted`: the user
-/// saw the copy's titles and named the ones to file. Neither is a title of the answers.
+/// An extra has the kind and the name of the usual work, else those it had (`extra_again`), else `Other` and no name. A
+/// title that is not named is an Err, but for an extra, which stays one. With `settles_open` (the extras kept, after a
+/// copy of the disc) any other title that is not named is an extra too when the usual work calls it one, else
+/// `NotWanted`: the user saw the copy's titles and named the ones to file. Neither is a title of the answers.
 fn answered_title(
     ripped: &PlannedTitle,
     answers: &Overrides,
     fresh: &Plan,
+    same_identity: bool,
     settles_open: bool,
 ) -> Result<PlannedTitle, String> {
-    let extra = extra_again(ripped, fresh);
+    let extra = extra_again(ripped, fresh, same_identity);
     let Some(given) = answers.title_role(ripped.title) else {
         let role = match extra {
             Some(role) if ripped.role.is_extra() || settles_open => role,

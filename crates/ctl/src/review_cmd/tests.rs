@@ -118,7 +118,8 @@ fn doc_of(points: Vec<Point>, items: Vec<Item>) -> ReviewDoc {
         not_ripped: 0,
         with_choices: false,
         no_library_folder: false,
-        folder: None,        extras_kept: false,
+        folder: None,
+        extras_kept: false,
         extras: Vec::new(),
     }
 }
@@ -3748,6 +3749,51 @@ fn enter_and_x_give_extra() {
     let refused = "\"y\" is not an episode answer. Type a number, 12-13 for two, s2e5 for another season, x for an \
                    extra, or n.\n";
     assert!(out.contains(refused), "{out}");
+}
+
+/// While extras are kept a line without a suggestion names `x` too (KP6-E17), and so does one that wants a number
+/// (PU-15), at the gate and at a copy hold.
+#[test]
+fn a_line_with_no_suggestion_names_x_while_extras_are_kept() {
+    use lazymkv_core::remembered::TitleRole;
+    const NO_SUGGESTION: &str = "This title has no suggestion. Type a number, x for an extra, or n.";
+    let mut unknown = show_doc();
+    let line = unknown.titles[2].episode.as_mut().unwrap();
+    (line.episodes, line.suggested, line.fits, line.file) = (Vec::new(), false, None, None);
+    let of_season_3 = vec![(1, TitleRole::Extra), (2, episodes_of(3, &[14])), (3, episodes_of(3, &[12, 13]))];
+    let of_season_1 = vec![(1, episodes_of(1, &[6])), (2, episodes_of(1, &[5])), (3, TitleRole::Extra)];
+    let cases = [
+        (unknown, 2, "\n\n\n\n\nx\ny\n", of_season_3),
+        (later_disc_doc(), 0, "\n\n\n\nx\n5\n6\ny\n", of_season_1.clone()),
+        (copied(later_disc_doc()), 0, "\n\n\n\nx\n5\n6\n", of_season_1),
+    ];
+    for (doc, at, stdin, roles) in cases {
+        let doc = keeping_extras(doc);
+        let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], stdin, true);
+        assert_eq!((code, err.as_str()), (0, ""), "{out}");
+        let row = review_tv::episode_row(&doc.titles[at], doc.show.as_ref().unwrap());
+        assert!(out.contains(&format!("{row}\n{NO_SUGGESTION}\n{row}\n")), "{out}");
+        assert_eq!(out.matches("This title has no suggestion.").count(), 1, "{out}");
+        assert_eq!(episodes_in(&requests[1]).2, roles);
+    }
+}
+
+/// An answer for an extra that the sheet only counts is refused in the words of the JSON form, on a job with one title
+/// on its sheet and with several. A title key is not what it lacks.
+#[test]
+fn an_answer_for_a_counted_extra_says_that_it_takes_none() {
+    let mut one = subtitles_doc();
+    let mut several = titles_doc(["feature", "cut Extended Cut"]);
+    for doc in [&mut one, &mut several] {
+        doc.extras_kept = true;
+        doc.extras = vec![review_doc::CountedExtra { key: "t02-00804".to_string(), scan_title: 4 }];
+        for answer in ["t02-00804 title=feature", "t02-00804 title=not_wanted", "t02-00804 audio 1=drop"] {
+            let (code, out, err, requests) =
+                review(&["review", JOB, "--answer", answer, "--yes"], doc, vec![], "", false);
+            assert_eq!((code, out.as_str(), requests), (2, "", vec![review_request()]), "{answer}: {err}");
+            assert!(err.contains("title 4 is an extra and takes no answer here\n"), "{answer}: {err}");
+        }
+    }
 }
 
 /// `n` on an extra's line, planned or suggested, is not wanted as on any line.

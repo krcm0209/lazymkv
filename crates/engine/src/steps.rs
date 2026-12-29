@@ -48,6 +48,7 @@ use lazymkv_core::recording::files::{FfprobeStreams, MkvmergeIdent, Selection};
 use lazymkv_core::remembered::{Collision, Remembered};
 use lazymkv_core::review::{sorted_unique, Note, Noted, ReviewReason};
 use lazymkv_core::review_doc::{not_copied, FOLDER_ID};
+use lazymkv_core::review_tv::keeps_extras;
 use lazymkv_core::robot::lines::{Call, LineReader, RunSummary};
 use lazymkv_core::robot::{parse, Scan};
 use lazymkv_core::settings::{configured_root, path_inside, same_path, version_triple};
@@ -3337,8 +3338,8 @@ impl Step<'_> {
     }
 
     /// Probe's runs for `titles`, in their order: `probe` for the titles the passes read, and Decide for one that was
-    /// an extra until an answer (`read_named_extras`). What goes wrong is `failed`, or ToolMissing. Def: what-to-keep
-    /// plan 6, T7.
+    /// no main title until an answer (`read_named_extras`). What goes wrong is `failed`, or ToolMissing. Def:
+    /// what-to-keep plan 6, T7.
     fn probe_titles(&self, titles: &[&PlannedTitle], failed: fn(Failure) -> Event) -> Result<(), StepResult> {
         let ffprobe = self.usable(Tool::Ffprobe)?;
         let staging = [self.job.settings.staging_root.as_deref()];
@@ -3397,8 +3398,8 @@ impl Step<'_> {
     }
 
     /// ExtractSubtitleEvidence's work for `titles` of `plan`, their passes fixed for `decides` (`title_runs`):
-    /// `extract_subtitle_evidence` for the titles the passes read, and Decide for one that was an extra until an answer
-    /// (`read_named_extras`). No other title is measured again. Def: what-to-keep plan 6, T7.
+    /// `extract_subtitle_evidence` for the titles the passes read, and Decide for one that was no main title until an
+    /// answer (`read_named_extras`). No other title is measured again. Def: what-to-keep plan 6, T7.
     fn evidence_of(&self, titles: &[&PlannedTitle], plan: &Plan, decides: &Plan) -> Result<(), StepResult> {
         let failed = |failure| Event::DecisionFailed { failure };
         let (scan, typed) = self.planned_scan().map_err(|error| unknown(failed, error))?;
@@ -3959,18 +3960,21 @@ impl Step<'_> {
         Ok(())
     }
 
-    /// Reads what Probe and ExtractSubtitleEvidence passed over (the what-to-keep design, part 9.5): each main title of
-    /// `plan`, the plan made again or refreshed, that is an extra in the record's plan or has no
-    /// `<key>/ffprobe-streams.json`, as one that was an extra and then not wanted. `staged_state` skips the runs that
-    /// an earlier Decide finished. One that was left out has no file, and the step fails with `not_copied`: the user
-    /// cannot name it a main title, but a plan refreshed with a late lookup can hold it as one. Def: what-to-keep plan
-    /// 6, T7.
+    /// Reads what Probe and ExtractSubtitleEvidence passed over in a job that keeps extras (the what-to-keep design,
+    /// part 9.5; KP6-E19): each main title of `plan`, the plan made again or refreshed, that is no main title in the
+    /// record's plan. That is an extra, or a title that was not wanted, which may have been an extra before. A step
+    /// that ended in the middle of this left the record's plan as it was, so the next one starts here again, and
+    /// `staged_state` skips the runs that are complete. A title that was left out has no file, and the step fails with
+    /// `not_copied`: the user cannot name it a main title, but a plan refreshed with a late lookup can hold it as one.
+    /// Def: what-to-keep plan 6, T7.
     fn read_named_extras(&self, plan: &Plan) -> Result<(), StepResult> {
+        if !keeps_extras(&self.job.settings) {
+            return Ok(());
+        }
         let failed = |failure| Event::DecisionFailed { failure };
-        let before = self.job_plan(failed)?;
-        let was_read = |key: &str| self.job.job_dir.join(key).join("ffprobe-streams.json").is_file();
-        let is_unread = |title: &&PlannedTitle| before.is_extra(&title.key) || !was_read(&title.key);
-        let titles: Vec<&PlannedTitle> = plan.main_titles().filter(is_unread).collect();
+        let before: BTreeSet<&str> = self.job_plan(failed)?.main_titles().map(|title| title.key.as_str()).collect();
+        let titles: Vec<&PlannedTitle> =
+            plan.main_titles().filter(|title| !before.contains(title.key.as_str())).collect();
         if titles.is_empty() {
             return Ok(());
         }
@@ -4021,7 +4025,7 @@ impl Step<'_> {
     /// DecisionFailed { Unknown } otherwise, with `refetch_stale`'s sentences); then the plan made again from the saved
     /// answers when they change it (`planned_again`, T34-R6); the plan refreshed from the saved answers while it is
     /// lookup-pending (R24.2); a plan that wants no title fails with `no title of this job is wanted`; for a plan made
-    /// again or refreshed each title that was an extra before is read (`read_named_extras`), and the plan is posted to
+    /// again or refreshed each title that was no main title is read (`read_named_extras`), and the plan is posted to
     /// the record with no decision for a title it does not want (`post_plan`), persisted with Decide's own transition;
     /// each title not wanted left out (`leave_out_not_wanted`: its decide.json removed and sentence 22 in job.log);
     /// each wanted title's `title_doc`; `same_path_reviews` and `copy_hash_reviews` over the titles' decisions, written
@@ -4085,7 +4089,7 @@ impl Step<'_> {
             return Ok(unknown(failed, NOTHING_WANTED));
         }
         if made_again || refreshed {
-            // Before the plan is posted: a step that ends here leaves the title an extra in the record, so the next
+            // Before the plan is posted: a step that ends here leaves the title what it was in the record, so the next
             // Decide reads it again.
             self.read_named_extras(&plan)?;
             self.post_plan(&plan)?;

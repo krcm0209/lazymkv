@@ -378,7 +378,9 @@ pub fn suggest_titles(
 /// review sheet. Def: what-to-keep plan 6, T7.
 pub fn suggested_as_extras(disc: &Disc, suggestions: &[Suggested], episodes: &[u32]) -> BTreeSet<u32> {
     let kept = suggestions.iter().filter(|one| one.left_out.is_none()).map(|one| one.title);
-    let numbered: Vec<u32> = episodes.iter().copied().chain(kept).collect();
+    // A title held for its number is in both, and `extras::suggested` adds up the lengths.
+    let numbered: BTreeSet<u32> = episodes.iter().copied().chain(kept).collect();
+    let numbered: Vec<u32> = numbered.into_iter().collect();
     let is_open = |one: &&Suggested| one.left_out.is_some_and(|why| why != LeftOut::PlayAll);
     let open: Vec<u32> = suggestions.iter().filter(is_open).map(|one| one.title).collect();
     extras::suggested(disc, &numbered, &open)
@@ -2337,6 +2339,23 @@ mod tests {
         assert!(plan.evidence.iter().any(|line| line == sentence), "{:?}", plan.evidence);
         assert_eq!(serde_json::to_value(LeftOut::PlayAll).unwrap(), json!("play_all"));
         assert_eq!(LeftOut::PlayAll.choice(), Governs::Fact("it repeats them"));
+    }
+
+    /// A title held for its number stands beside the episodes and has a suggestion too. It counts once, or a title of
+    /// twice its length would be the play-all of all episodes.
+    #[test]
+    fn a_title_that_stands_and_is_suggested_too_counts_once() {
+        let attrs = |number: &'static str, length: &'static str| [(8, "4"), (9, length), (24, number), (26, "1")];
+        let (first, second) = (attrs("01", "0:22:00"), attrs("02", "0:44:00"));
+        let streams: &[(u32, &[(u32, &str)])] = &[(0, DVD_VIDEO), (1, ENG_AC3)];
+        let scanned = disc_of(&scan_text(DVD, &[(0, &first, streams), (1, &second, streams)]));
+        let suggestions = [
+            Suggested { title: 0, episodes: vec![11], left_out: None },
+            Suggested { title: 1, episodes: vec![], left_out: Some(LeftOut::Lengths) },
+        ];
+        for standing in [&[][..], &[0]] {
+            assert_eq!(suggested_as_extras(&scanned, &suggestions, standing), BTreeSet::from([1]), "{standing:?}");
+        }
     }
 
     #[test]

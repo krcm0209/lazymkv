@@ -557,6 +557,35 @@ fn a_tv_disc_copied_whole_is_answered_with_its_suggestions_extracted_and_filed()
     assert_eq!((plan.kind, plan.mode), (Kind::Tv, Mode::Copy));
 }
 
+/// A copy job that keeps no extras and whose plan calls a title that was never extracted an episode fails as it did
+/// before extras were kept: Decide finds no folder of the title, and nothing reads the title's rip. A sheet refuses
+/// such an answer, so the saved answers are changed here to make such a plan.
+#[test]
+fn a_never_extracted_title_named_an_episode_fails_as_before() {
+    let h = tv_harness();
+    let id = tv_held(&h);
+    let mut c = client(&h);
+    assert_eq!(approve(&mut c, &id, the_suggestions()), None);
+    filed_as_the_three_episodes(&h, &id);
+    h.stop_at_event(|event| matches!(event, Event::ReFinalise { .. }));
+    c.send("review_action", json!({"job": id, "action": "refinalise", "overrides": the_suggestions()}));
+    h.stopped_at_event("ReFinalise");
+    drop(c);
+    let path = h.job_dir(&id).join("review.json");
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let titles = saved["overrides"]["titles"].as_array_mut().unwrap();
+    let clip = titles.iter_mut().find(|entry| entry["title"] == json!(3)).unwrap();
+    assert_eq!(clip["role"], json!("ignored"));
+    *clip = episode(3, 4);
+    common::put(&path, &serde_json::to_vec(&saved).unwrap());
+    h.restart();
+    assert_eq!(common::refiling_end(&h, &id, 1), "Failed");
+    h.settle();
+    let folder = h.job_dir(&id).join(CLIP_KEYS[0]);
+    let said = format!("--rec {}: no such folder", folder.display());
+    assert_eq!(h.record(&id).message, Some(said));
+}
+
 /// Phase 4 design part 8.2 at a hold after the copy (T44-R18): the sheet asked with the show and season 1 is built
 /// with the stored sessions and the show's record in hand. Another disc holds episodes 1 to 3 of the season, so the
 /// suggestions start at 4 and carry TMDb's names. The job's lookups hold the show's record and season 1, so the sheet

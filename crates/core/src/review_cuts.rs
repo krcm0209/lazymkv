@@ -47,12 +47,13 @@ fn unsettled(title: &mut DocTitle, fits: bool) -> Option<&mut Item> {
 
 /// Fills `proposed` and `tmdb_diff` on the title items of `titles` that have no settled role (T44-R2, R4, R5) and gives
 /// the sentence the titles point adds; None, and nothing filled, with fewer than two such titles. A title with no
-/// length has no difference, and then nothing is proposed. Def: phase 4 pull request 4, Task 1.
-pub(crate) fn propose(titles: &mut [DocTitle], runtime_min: u32) -> Option<String> {
+/// length has no difference, and then nothing is proposed. The caller leaves out an extra that the user named, since
+/// that one is settled however long it is (KP6-E18). Def: phase 4 pull request 4, Task 1.
+pub(crate) fn propose<'a>(titles: impl IntoIterator<Item = &'a mut DocTitle>, runtime_min: u32) -> Option<String> {
     let target = i64::from(runtime_min) * 60;
     let fits = |seconds: u32| within(f64::from(seconds), target as f64, MOVIE_RUNTIME_TOLERANCE);
     let mut open: Vec<(String, Option<u32>, &mut Item)> = titles
-        .iter_mut()
+        .into_iter()
         .filter_map(|title| {
             let (key, seconds) = (title.key.clone(), title.seconds);
             unsettled(title, seconds.is_some_and(fits)).map(|item| (key, seconds, item))

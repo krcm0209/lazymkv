@@ -39,6 +39,8 @@ const EACH_TITLE_AFTER_COPY_WITH_EXTRAS: &str = "Each title:  Enter = as shown, 
      shown   a number, or 12-13 for two   s2e5 for another season   x an extra   n not wanted";
 /// Sentence 11's last form: Enter on a line with no suggestion.
 const NO_SUGGESTION: &str = "This title has no suggestion. Type a number, or n.";
+/// `NO_SUGGESTION` while extras are kept (KP6-E17).
+const NO_SUGGESTION_WITH_EXTRAS: &str = "This title has no suggestion. Type a number, x for an extra, or n.";
 /// The question for the first episode of a later disc with no earlier one known (PU-15).
 const FIRST_EPISODE: &str =
     "First episode on this disc?  Type its number, or Enter to type each title's number yourself.";
@@ -383,7 +385,8 @@ impl Session<'_> {
                     }
                     Shown::Unwritten => return Some(None),
                     Shown::Nothing => {
-                        let _ = writeln!(self.out, "{NO_SUGGESTION}");
+                        let said = if self.doc.extras_kept { NO_SUGGESTION_WITH_EXTRAS } else { NO_SUGGESTION };
+                        let _ = writeln!(self.out, "{said}");
                     }
                 }
                 continue;

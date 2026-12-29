@@ -129,8 +129,8 @@ fn is_long(seconds: u32) -> bool {
     (EPISODE_MIN_S..=EPISODE_MAX_S).contains(&seconds)
 }
 
-/// Whether the job keeps the disc's extras.
-fn keeps_extras(settings: &Settings) -> bool {
+/// Whether the job keeps the disc's extras. Use: the sheets, the engine's Decide.
+pub fn keeps_extras(settings: &Settings) -> bool {
     settings.answers().is_ok_and(|answers| !answers.before_choices && answers.keeps(Key::Extras) == Some(true))
 }
 
@@ -4653,6 +4653,56 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         let again = planned(Some(&answers), Some(&first));
         let episode = |number: u32| suggestion(Some(1), vec![number]);
         assert_eq!(roles(&again), [episode(1), episode(2), an_extra(), an_extra()]);
+    }
+
+    /// An extra keeps the kind and the name it has when the plan made again knows neither, as when TheDiscDB's record
+    /// is not at hand any more. Every title of a show's sheet is sent, so the extra is among the answers. For another
+    /// show it is what the plan made again says.
+    #[test]
+    fn an_extra_keeps_its_kind_and_name_when_the_plan_made_again_knows_neither() {
+        let disc = bluray(&[(0, "0:22:00", 1), (1, "0:22:00", 2), (2, "0:22:00", 3), (3, "0:09:00", 4)]);
+        let database: DiscDbRecord = serde_json::from_value(serde_json::json!({
+            "media": {"title": "Made Up", "type": "Series", "external_ids": {"tmdb": SHOW.to_string()}},
+            "titles": [{"index": 3, "source_file": "00004.mpls", "segment_map": "4", "duration": "0:09:00",
+                "item": {"title": "Making of", "type": "Featurette"}}]
+        }))
+        .unwrap();
+        let given = keeping_extras(season_1());
+        let planned = |database: Option<&DiscDbRecord>, answers: Option<&Overrides>, earlier: Option<&Plan>| {
+            crate::plan::plan(&PlanInputs {
+                disc: &disc,
+                fingerprint: Some(FINGERPRINT),
+                disc_id: None,
+                lookups: LookupInputs { discdb_by_fingerprint: database, ..LookupInputs::default() },
+                remembered: None,
+                overrides: answers,
+                earlier,
+                sessions: &[],
+                library: &LibraryFacts::default(),
+                settings: &given.settings,
+            })
+            .unwrap()
+        };
+        let extra = |name: Option<&str>| PlannedRole::Extra {
+            kind: ExtraKind::Featurette,
+            name: name.map(str::to_string),
+        };
+        let first = planned(Some(&database), None, None);
+        assert_eq!((first.identity.tmdb, &first.titles[3].role), (Some(show_identity()), &extra(Some("Making of"))));
+        let doc = sheet(&held(&disc, first.clone()), &disc, &given);
+        let pairs = [("t00-00001 episode", "1"), ("t01-00002 episode", "2"), ("t02-00003 episode", "3")];
+        let mut answers = answers_of(&doc, &words(&pairs)).unwrap().overrides;
+        (answers.identity, answers.season) = (Some(show_identity()), Some(1));
+        let mut answers = naming_every_title(&doc, answers);
+        assert_eq!(check(&doc, &answers), Ok(()));
+        assert_eq!(answers.titles[3], TitleOverrideEntry { title: 3, role: TitleRole::Extra });
+        for database in [Some(&database), None] {
+            let again = planned(database, Some(&answers), Some(&first));
+            assert_eq!(again.titles[3].role, extra(Some("Making of")), "{}", database.is_some());
+            assert_eq!(planned(database, Some(&answers), Some(&again)).titles, again.titles);
+        }
+        answers.identity = Some(TmdbIdentity { kind: TmdbKind::Tv, id: SHOW + 1 });
+        assert_eq!(planned(None, Some(&answers), Some(&first)).titles[3].role, an_extra());
     }
 
     /// A disc planned as a film that is a show after all: what the plan took for extras may be its episodes, so a title
