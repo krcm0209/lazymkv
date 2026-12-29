@@ -34,8 +34,8 @@ use lazymkv_platform::win::{
     WinDrives, WinEjector, WinHost, WinKeepAwake,
 };
 use lazymkv_platform::{
-    native_guard, AppProgram, Bounded, DriveWatcher, Ejector, Host, Platform, ProcessGuard, SecretStore, APP_PROGRAM,
-    MUTEX_NAME, PIPE_NAME, QUIET_APP, SHARE_CALL_LIMIT,
+    native_guard, write_atomic, AppProgram, Bounded, DriveWatcher, Ejector, Host, Platform, ProcessGuard, SecretStore,
+    APP_PROGRAM, MUTEX_NAME, PIPE_NAME, QUIET_APP, SHARE_CALL_LIMIT,
 };
 
 use crate::{
@@ -292,16 +292,15 @@ fn start_engine(data: PathBuf, no_window: bool, options: NativeOptions) -> Resul
 }
 
 /// Leaves why this start failed in the data folder `data`, which `protect_data_folder` has checked, for a client that
-/// then meets no engine. It is written under another name and renamed, so that a reader never sees half of it. A write
-/// that fails is ignored: the start has failed already, and `run` returns its own text.
+/// then meets no engine. `write_atomic` puts it there, so that a reader never sees half of it. A write that fails is
+/// ignored: the start has failed already, and `run` returns its own text.
 fn leave_reason(data: &Path, text: &str) {
     let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
     let refused = StartRefused { time, version: VERSION.to_string(), message: text.to_string() };
     let Ok(bytes) = serde_json::to_vec(&refused) else {
         return;
     };
-    let unfinished = data.join(format!("{START_REFUSED_FILE}.tmp"));
-    let _ = fs::write(&unfinished, bytes).and_then(|()| fs::rename(&unfinished, data.join(START_REFUSED_FILE)));
+    let _ = write_atomic(&data.join(START_REFUSED_FILE), &bytes);
 }
 
 /// The desktop app this engine starts and keeps open: none without `no_window`, since an engine in a window was started
@@ -448,7 +447,7 @@ mod tests {
     use lazymkv_platform::fakes::{FakeApp, FakeHost, MemorySecrets, RecordingEjector, ScriptedDrives};
     use lazymkv_platform::security::test_name;
     use lazymkv_platform::win::MutexRefusal;
-    use lazymkv_platform::{read_start_refused, DriveEvent, GuardedChild, Spawn};
+    use lazymkv_platform::{read_start_refused, DriveEvent, GuardedChild, Spawn, TEMP_SUFFIX};
 
     use super::*;
     use crate::testkit::{ci_factor, MemorySink};
@@ -651,7 +650,7 @@ mod tests {
         let refused = read_start_refused(&data).expect("the reason");
         assert_eq!((refused.version.as_str(), format!("{}\n", refused.message)), (VERSION, err));
         assert!((before..=unix_now()).contains(&refused.time), "{}", refused.time);
-        assert!(!data.join(format!("{START_REFUSED_FILE}.tmp")).exists());
+        assert!(!data.join(format!("{START_REFUSED_FILE}{TEMP_SUFFIX}")).exists());
     }
 
     #[test]

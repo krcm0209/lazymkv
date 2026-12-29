@@ -629,7 +629,7 @@ pub struct EngineHandle {
 }
 
 impl EngineHandle {
-    /// Writes `line` to engine.log. Def: the desktop app's engine part, task 5. Use: `native::run`.
+    /// Writes `line` to engine.log. Def: the desktop app's engine part, task 5. Use: `native::start_engine`.
     #[cfg(windows)]
     pub(crate) fn log(&self, line: &str) {
         self.store.log(line);

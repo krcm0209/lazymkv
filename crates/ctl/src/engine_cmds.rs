@@ -1371,6 +1371,7 @@ Why lazymkv asked (one disc can have several reasons):
         let scratch = Scratch::new("ctl-pipe-none");
         let connector = PipeConnector::new(&format!(r"\\.\pipe\{}", test_name("ctl-none")));
         let (code, out, err) = call(&["status"], Some(&connector), b"", &scratch.0);
-        assert_eq!((code, out.as_str(), err), (4, "", format!("{NOT_RUNNING}\n")));
+        // The connector reads this machine's own data folder, whose last refusal would be a second line.
+        assert_eq!((code, out.as_str(), err.lines().next()), (4, "", Some(NOT_RUNNING)));
     }
 }
