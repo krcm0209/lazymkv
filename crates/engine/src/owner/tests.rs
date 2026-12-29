@@ -507,6 +507,13 @@ fn posted_edits_and_events_are_taken_once_in_order() {
     assert_eq!(record.message.as_deref(), Some("one then two"));
     let again = outbox.take("a-1");
     assert!(again.edits.is_empty() && again.first.is_empty());
+    // A step posts nothing once it is cancelled.
+    let cancel = CancelToken::default();
+    assert!(outbox.edit_unless(&cancel, "a-1", |record| record.message = None));
+    assert_eq!(outbox.take("a-1").edits.len(), 1);
+    cancel.cancel();
+    assert!(!outbox.edit_unless(&cancel, "a-1", |record| record.message = None));
+    assert!(outbox.take("a-1").edits.is_empty());
 }
 
 #[test]

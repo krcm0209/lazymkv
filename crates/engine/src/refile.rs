@@ -228,6 +228,23 @@ mod tests {
         assert!(matches!(rip_state(&job, &shares, NOW), RipState::Gone { .. }));
     }
 
+    /// The what-to-keep design, part 9.5: the movie is filed again without its extras, so an extra whose rip is gone
+    /// does not make the movie's rip gone.
+    #[test]
+    fn an_extra_whose_rip_is_gone_does_not_stop_the_movie() {
+        let s = Scratch::new("refile-extra");
+        s.write(&format!("staging/{ID}/rip/t00-00800/a.mkv"), "a");
+        let root = s.0.join("staging").display().to_string();
+        let mut filed = record(State::Filed, Some(NOW), &["t00-00800", "t01-00901"]);
+        filed.plan = Some(crate::space::tests::plan_with_an_extra());
+        assert_eq!(rip_state(&context(filed.clone(), Some(root.clone())), &FakeShares::new(), NOW), RipState::Kept);
+        // The movie's own rip is asked for as before.
+        fs::remove_dir_all(s.0.join("staging").join(ID).join("rip").join("t00-00800")).unwrap();
+        s.write(&format!("staging/{ID}/rip/t01-00901/a.mkv"), "a");
+        let gone = rip_state(&context(filed, Some(root)), &FakeShares::new(), NOW);
+        assert!(matches!(gone, RipState::Gone { .. }), "{gone:?}");
+    }
+
     /// A title folder that is there but cannot be listed is not gone: the share did not answer the check, and the
     /// error's text says why (sentence 13), so the owner is not told to rip the disc again.
     #[cfg(unix)]

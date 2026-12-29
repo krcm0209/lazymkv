@@ -62,14 +62,109 @@ pub(crate) fn left_out_line(key: &str, why: &str) -> String {
     format!("{key}: left out: {why}")
 }
 
-/// The edit that leaves out the extras `keys` because of `why`: `left_out` of each and one note for each.
+/// The edit that leaves out the extras `keys` because of `why`: `left_out` of each and one note for each. One that is
+/// left out already keeps its first reason and its one note.
 pub(crate) fn leave_out(keys: Vec<String>, why: &'static str) -> impl FnOnce(&mut JobRecord) + Send + 'static {
     move |record| {
-        for title in record.titles.iter_mut().filter(|title| keys.contains(&title.key)) {
+        let open = |title: &&mut TitleRecord| title.left_out.is_none() && keys.contains(&title.key);
+        for title in record.titles.iter_mut().filter(open) {
             title.left_out = Some(why.to_string());
             let detail = left_out_line(&title.key, why);
             record.notes.push(Noted { note: Note::ExtraLeftOut, stream: None, detail });
         }
         record.notes.sort_by_key(|noted| noted.note);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::space::tests::plan_with_an_extra;
+    use lazymkv_core::job::{State, Tool};
+    use lazymkv_core::profile::JOB_PROFILE_FILE;
+    use lazymkv_core::record::JOB_FORMAT;
+
+    /// The table of what-to-keep plan 6, Task 5, row by row, for a rip and for an extraction.
+    #[test]
+    fn what_goes_wrong_with_an_extra_leaves_it_out_for_the_table_s_reason() {
+        let failure = |class, output| Failure { class, output };
+        let both = |failure: Failure| [Event::TitleRipFailed { failure }, Event::ExtractFailed { failure }];
+        let left_out = |event: &Event| left_out_by(event).map(|leaves| (leaves.why, leaves.later_too));
+        let classes = [
+            (FailureClass::MediaReadError, "it could not be read", false),
+            (FailureClass::DriveIncapable, "reading it failed", false),
+            (FailureClass::Unknown, "reading it failed", false),
+            (FailureClass::Licence, "MakeMKV needs a new key or a new version", true),
+            (FailureClass::NeedsMakeMkvUpdate, "MakeMKV needs a new key or a new version", true),
+            (FailureClass::NeedsNetwork, "MakeMKV needs the network", true),
+        ];
+        for (class, why, later_too) in classes {
+            for event in both(failure(class, None)) {
+                assert_eq!(left_out(&event), Some((why, later_too)), "{event:?}");
+            }
+        }
+        for cause in [OutputCause::OutOfSpace, OutputCause::WriteError] {
+            for event in both(failure(FailureClass::Output, Some(cause))) {
+                assert_eq!(left_out(&event), Some(("its file could not be written", true)), "{event:?}");
+            }
+        }
+        let events = [
+            (Event::TitleUnreadable, "it could not be read", false),
+            (Event::TitleVerifyFailed { second: true, last: false }, "its file failed the check twice", false),
+            (Event::SpaceShort, "there was no room for it", false),
+            (Event::LicenceMessage, "MakeMKV needs a new key or a new version", true),
+            (Event::VersionMessage, "MakeMKV needs a new key or a new version", true),
+            (Event::NetworkNeeded, "MakeMKV needs the network", true),
+        ];
+        for (event, why, later_too) in events {
+            assert_eq!(left_out(&event), Some((why, later_too)), "{event:?}");
+        }
+    }
+
+    /// The table's last row: the job acts as it does for any title. (A cancelled step gives no event at all.)
+    #[test]
+    fn every_other_result_of_an_extra_acts_as_today() {
+        let lost = Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) };
+        let no_cause = Failure { class: FailureClass::Output, output: None };
+        let no_tool = Failure { class: FailureClass::ToolMissing, output: None };
+        let mut events = vec![
+            Event::ShareLost,
+            Event::ToolMissing { tool: Tool::Makemkvcon },
+            Event::TitleVerifyFailed { second: false, last: true },
+            Event::TitleRipped,
+            Event::TitleExtracted,
+            Event::TitleVerified { last: false },
+            Event::MediaRemoved,
+        ];
+        for failure in [lost, no_cause, no_tool] {
+            events.extend([Event::TitleRipFailed { failure }, Event::ExtractFailed { failure }]);
+        }
+        for event in events {
+            assert_eq!(left_out_by(&event), None, "{event:?}");
+        }
+    }
+
+    /// The first reason stays, with its one note.
+    #[test]
+    fn an_extra_is_left_out_once() {
+        let title = |key: &str| TitleRecord {
+            key: key.to_string(), scan_title: 0, rip_index: None, attempts: 0, verified: false, verify_failures: 0,
+            read_errors: vec![], rip_reviews: vec![], decision: None, filed: None, in_library: None,
+            rip_started_ms: None, copy_index: None, read_failures: 0, left_out: None,
+        };
+        let mut record = JobRecord {
+            format: JOB_FORMAT.to_string(), id: "a-1".to_string(), fingerprint: "AAA".to_string(), disc_id: None,
+            drive: "tok0".to_string(), created_unix: 1, updated_unix: 1, state: State::Ripping, message: None,
+            rip_again: false, profile: JOB_PROFILE_FILE.to_string(), plan: Some(plan_with_an_extra()),
+            titles: vec![title("t00-00800"), title("t01-00901")], filed_unix: None, collisions: vec![], notes: vec![],
+            tuning_copy: None, rip_deleted_unix: None, copy_read_failures: 0, titles_read: 0, unread: false,
+        };
+        let keys = || vec!["t01-00901".to_string()];
+        leave_out(keys(), UNREAD)(&mut record);
+        leave_out(keys(), DISC_OUT)(&mut record);
+        assert_eq!(record.titles[1].left_out.as_deref(), Some("it could not be read"));
+        let detail = "t01-00901: left out: it could not be read".to_string();
+        assert_eq!(record.notes, [Noted { note: Note::ExtraLeftOut, stream: None, detail }]);
+        assert_eq!(record.titles[0], title("t00-00800"));
     }
 }

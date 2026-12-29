@@ -888,6 +888,23 @@ impl Outbox {
         lock(&self.0).entry(job.to_string()).or_default().edits.push(Box::new(edit));
     }
 
+    /// `edit` for a step with the token `cancel`: posts nothing and gives false once it is cancelled (R22.11). The
+    /// token is read under the outbox's lock, so after a cancel one `take` has everything the step ever posts.
+    /// Def: what-to-keep plan 6, T5. Use: steps.rs.
+    pub(crate) fn edit_unless(
+        &self,
+        cancel: &CancelToken,
+        job: &str,
+        edit: impl FnOnce(&mut JobRecord) + Send + 'static,
+    ) -> bool {
+        let mut posted = lock(&self.0);
+        if cancel.is_cancelled() {
+            return false;
+        }
+        posted.entry(job.to_string()).or_default().edits.push(Box::new(edit));
+        true
+    }
+
     /// Posts an event fed before the step's result (design part 5.2). Def: T22. Use: T23, T24.
     pub(crate) fn feed_first(&self, job: &str, event: Event) {
         lock(&self.0).entry(job.to_string()).or_default().first.push(event);
@@ -3556,14 +3573,17 @@ impl Owner {
 
     /// The job goes on without its disc when only extras still need it (the what-to-keep design, part 9.5): no job
     /// waits for a disc because of an extra. It acts when `actions`, those of the transition just persisted, tell the
-    /// job to wait for its disc:
+    /// job to wait for its disc, and the disc is out:
     /// - In Ripping, with extras as the only titles still open, those are left out, each with its line in job.log, and
-    ///   TitleVerified { last: true } is fed, whose Eject finds no disc (`Step::eject`).
+    ///   TitleVerified { last: true } is fed, whose Eject finds no disc (`Step::eject`). What the step stopped by the
+    ///   removal had posted is dropped first: its own report comes while the Eject runs, which would take it over
+    ///   (`step_done`). So an extra is left out, and its file deleted, even when its check passed at that moment.
     /// - In RipVerified after a direct rip, with an extra left out, there is nothing more to read, so Ejected is fed.
     ///
     /// Def: what-to-keep plan 6, T5. Use: `commit`, `restart`.
     fn extras_without_disc(&mut self, id: &str, actions: &[Action]) {
-        let Some(job) = self.jobs.get_mut(id).filter(|_| actions.contains(&Action::WaitForDisc)) else {
+        let waits = |job: &&mut Job| job.disc.is_none() && actions.contains(&Action::WaitForDisc);
+        let Some(job) = self.jobs.get_mut(id).filter(waits) else {
             return;
         };
         let record = &job.record;
@@ -3575,6 +3595,7 @@ impl Owner {
                 }
                 let open = open_extras(plan, &record.titles);
                 let lines: Vec<String> = open.iter().map(|key| left_out_line(key, DISC_OUT)).collect();
+                drop(self.parts.outbox.take(id));
                 job.edits.push(Box::new(leave_out(open, DISC_OUT)));
                 for line in lines {
                     self.store.job_log(id, &line);

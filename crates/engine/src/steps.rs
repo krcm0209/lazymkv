@@ -1227,7 +1227,7 @@ impl StepRunner for RealSteps {
         progress: &(dyn Fn(Option<&str>, f64) + Sync),
     ) -> StepResult {
         let limits = self.limits_override.unwrap_or_else(|| Limits::from_settings(&job.settings));
-        let step = Step { steps: self, job, id: &job.record.id, cancel, limits, progress };
+        let step = Step { steps: self, job, action, id: &job.record.id, cancel, limits, progress };
         // PU5-R10: the one place where both steps are called, so no way out of them is missed.
         let resumable = |outcome: Outcome| Ok(kept_resumable(&job.record, outcome.unwrap_or_else(|early| early)));
         let outcome = match (action, &job.record.state) {
@@ -1302,10 +1302,11 @@ pub(crate) fn not_run_line(name: &str, error: &io::Error) -> String {
     format!("ended {name}: {error}")
 }
 
-/// One step of one job: the runner, the job, its cancel token, its limits and the progress callback.
+/// One step of one job: the runner, the job, the action, its cancel token, its limits and the progress callback.
 struct Step<'a> {
     steps: &'a RealSteps,
     job: &'a JobContext,
+    action: &'a Action,
     id: &'a str,
     cancel: CancelToken,
     limits: Limits,
@@ -1439,11 +1440,7 @@ impl Step<'_> {
 
     /// Posts an edit of the job's record, unless the step was cancelled (R22.11). False when cancelled.
     fn post_edit(&self, edit: impl FnOnce(&mut JobRecord) + Send + 'static) -> bool {
-        if self.cancel.is_cancelled() {
-            return false;
-        }
-        self.steps.outbox.edit(self.id, edit);
-        true
+        self.steps.outbox.edit_unless(&self.cancel, self.id, edit)
     }
 
     /// Posts an edit of the title `key`, unless the step was cancelled (R22.11). False when cancelled.
@@ -1482,9 +1479,10 @@ impl Step<'_> {
     /// `outcome` of the rip, the extraction or one of their two checks, turned into TitleVerified when it would stop
     /// the job or try again because of an extra (the what-to-keep design, part 9.5): what `left_out_by` says of the
     /// event is left out, the extra the step worked on and, when the next one would end the same way, all later ones.
-    /// Each gets its line in job.log, after the step's own message, and one posted edit sets `left_out` and adds the
-    /// notes. `last` is true when no title is open any more. Every other outcome is unchanged, and so is every outcome
-    /// of a main title. A refused post is the cancelled result. Def: what-to-keep plan 6, T5. Use: `RealSteps::run`.
+    /// One posted edit sets `left_out` and adds the notes, then each gets its line in job.log, after the step's own
+    /// message. `last` is true when no title is open any more. Every other outcome is unchanged, and so is every
+    /// outcome of a main title. A refused post is the cancelled result, with no line. Def: what-to-keep plan 6, T5.
+    /// Use: `RealSteps::run`.
     fn or_left_out(&self, outcome: Outcome) -> Outcome {
         let result = outcome.unwrap_or_else(|early| early);
         let Some(leaves) = result.event.as_ref().and_then(left_out_by) else {
@@ -1509,26 +1507,29 @@ impl Step<'_> {
         let open = open_extras(&plan, &record.titles);
         let left = if leaves.later_too { open.clone() } else { vec![key.to_string()] };
         let last = open.iter().all(|key| left.contains(key));
-        // The space check and the verification have written their sentences themselves.
-        let written = matches!(result.event, Some(Event::SpaceShort | Event::TitleVerifyFailed { .. }));
+        let lines: Vec<String> = left.iter().map(|key| left_out_line(key, leaves.why)).collect();
+        if !self.post_edit(leave_out(left, leaves.why)) {
+            return Err(cancelled());
+        }
+        // VerifyFile and the space check have written their sentences themselves.
+        let written = *self.action == Action::VerifyFile || result.event == Some(Event::SpaceShort);
         if let Some(message) = result.message.filter(|_| !written) {
             self.log(&format!("{key}: {message}"));
         }
-        for key in &left {
-            self.log(&left_out_line(key, leaves.why));
-        }
-        if !self.post_edit(leave_out(left, leaves.why)) {
-            return Err(cancelled());
+        for line in &lines {
+            self.log(line);
         }
         Ok(event(Event::TitleVerified { last }))
     }
 
     /// The check of the title `key` before its rip or its extraction when `plan` calls it an extra (the what-to-keep
     /// design, part 9.5): the staging root is reached, then asked for the extra's size beside what the movie's remux
-    /// still needs there, when the library is on the same volume (`extra_check`, through `with_room`). Err is the
-    /// step's result: ShareLost, or SpaceShort, which `or_left_out` turns into an extra left out. Ok for a main title,
-    /// whose room the job's own check has asked for. Def: what-to-keep plan 6, T5. Use: `rip_title`, `extract_title`.
-    fn extra_space(&self, plan: Option<&Plan>, key: &str) -> Result<(), StepResult> {
+    /// still needs there, when the library is on the same volume (`extra_check`, through `with_room`). Before it is
+    /// asked, the extra's staging folder `dir` is deleted, so that its first file, which failed its check, does not
+    /// count against it (KP6-E13). Err is the step's result: ShareLost, or SpaceShort, which `or_left_out` turns into
+    /// an extra left out. Ok for a main title, whose room the job's own check has asked for. Def: what-to-keep plan 6,
+    /// T5. Use: `rip_title`, `extract_title`.
+    fn extra_space(&self, plan: Option<&Plan>, key: &str, dir: &Path) -> Result<(), StepResult> {
         let settings = &self.job.settings;
         let (Some(plan), Some(staging)) = (plan, settings.staging_root.as_deref()) else {
             return Ok(());
@@ -1540,6 +1541,8 @@ impl Step<'_> {
         let checked = match shares.reach(staging) {
             Reach::Unreachable(why) => SpaceCheck::lost(unreachable(staging, &why)),
             Reach::Reachable => {
+                // What cannot be deleted here fails the step when it empties the folder itself.
+                let _ = fs::remove_dir_all(dir);
                 let volume = volume_of(shares, staging);
                 let shared = library_root(plan, settings).is_some_and(|library| volume_of(shares, library) == volume);
                 let movie = if shared { planned_remux_promise(plan) } else { 0 };
@@ -2080,12 +2083,11 @@ impl Step<'_> {
     /// to try, before any tool is looked for: DiscUnfinished while a title is not done (PU5-R1), else no event. No
     /// makemkvcon, then no mkvmerge, gives ToolMissing for that tool before any file is touched, so no title is ripped
     /// that VerifyFile could not check (spec 10.2; review round 1, V8). Then an extra gets its own space check
-    /// (`extra_space`). A staging folder that cannot be emptied or made
-    /// gives TitleRipFailed classed by the share check, `staging_write_failure` (review round 1, V5 and RR1-8), with
-    /// `<folder>: <error>`. A rip that ended on read errors is `title_unread`'s, so the job goes on; a rip that failed
-    /// with another class, and any failure of the rescan (PU5-R14), gives TitleRipFailed with its class. A drive the
-    /// rip marks as struggling writes sentence 20 or 21 to job.log and is told to the owner thread, once per kind and
-    /// run (T35-R12).
+    /// (`extra_space`). A staging folder that cannot be emptied or made gives TitleRipFailed classed by the share
+    /// check, `staging_write_failure` (review round 1, V5 and RR1-8), with `<folder>: <error>`. A rip that ended on
+    /// read errors is `title_unread`'s, so the job goes on; a rip that failed with another class, and any failure of
+    /// the rescan (PU5-R14), gives TitleRipFailed with its class. A drive the rip marks as struggling writes sentence
+    /// 20 or 21 to job.log and is told to the owner thread, once per kind and run (T35-R12).
     fn rip_title(&self) -> Outcome {
         let failed = |failure| Event::TitleRipFailed { failure };
         let record = &self.job.record;
@@ -2102,7 +2104,7 @@ impl Step<'_> {
         let rip_dir = self.rip_dir(key).ok_or_else(|| unknown(failed, "staging_root is unset"))?;
         let (_, typed) = self.planned_scan().map_err(|error| unknown(failed, error))?;
         let planned = typed.title(title.scan_title).map_err(|error| unknown(failed, error))?;
-        self.extra_space(record.plan.as_ref(), key)?;
+        self.extra_space(record.plan.as_ref(), key, &rip_dir)?;
         let key_dir = self.job.job_dir.join(key);
         if attempt_left(&key_dir, "rip.txt") {
             self.move_aside(&key_dir).map_err(|error| unknown(failed, error))?;
@@ -2637,7 +2639,7 @@ impl Step<'_> {
         let copy = copy_dir(staging, self.id);
         let dir = staged_dir(staging, self.id, &plan, title);
         let mut source = self.copy_source(index).map_err(|error| unknown(failed, error))?;
-        self.extra_space(Some(&plan), key)?;
+        self.extra_space(Some(&plan), key, &dir)?;
         let key_dir = self.job.job_dir.join(key);
         if attempt_left(&key_dir, EXTRACT_OUTPUT) {
             self.move_aside(&key_dir).map_err(|error| unknown(failed, error))?;
@@ -5190,6 +5192,31 @@ mod tests {
         assert_eq!(fell_back.mode, Mode::Direct);
         assert_eq!(staged_dir("/s", "a-1", &fell_back, &records[0]), under("rip"));
         assert_eq!(staged_dir("/s", "a-1", &fell_back, &unmatched), under("rip"));
+    }
+
+    /// The what-to-keep design, part 9.5: no pass runs for an extra, so the dataset copy takes nothing of one, ripped
+    /// or left out, in a direct job and in a copy job.
+    #[test]
+    fn the_dataset_copy_takes_no_extra() {
+        let mut plan = crate::space::tests::plan_with_an_extra();
+        let mut record = JobRecord {
+            format: "x".to_string(), id: "abc-1".to_string(), fingerprint: "AAA".to_string(), disc_id: None,
+            drive: "d".to_string(), created_unix: 0, updated_unix: 0, state: State::RipVerified { after_copy: false },
+            message: None, rip_again: false, profile: "p".to_string(), plan: None, titles: records_of(&plan),
+            filed_unix: None, collisions: Vec::new(), notes: Vec::new(), tuning_copy: None, rip_deleted_unix: None,
+            copy_read_failures: 0, titles_read: 1, unread: false,
+        };
+        for title in &mut record.titles {
+            (title.rip_index, title.verified) = (Some(title.scan_title), true);
+        }
+        for mode in [Mode::Direct, Mode::Copy] {
+            plan.mode = mode;
+            record.plan = Some(plan.clone());
+            assert_eq!(staged_keys(&record), ["t00-00800"], "{mode:?}");
+            assert!(has_staged_file(Some(&plan), &record.titles[1]), "{mode:?}");
+            let left_out = TitleRecord { left_out: Some("reading it failed".into()), ..record.titles[1].clone() };
+            assert!(!has_staged_file(Some(&plan), &left_out), "{mode:?}");
+        }
     }
 
     /// T36-E25: at the copy's second match only a title not yet extracted takes its new number; a title already

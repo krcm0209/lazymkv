@@ -597,7 +597,7 @@ pub(crate) fn refine_remux_promise(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
@@ -944,7 +944,7 @@ mod tests {
     }
 
     /// `movie_plan` with an extra of its size, `t01-00901`.
-    fn plan_with_an_extra() -> Plan {
+    pub(crate) fn plan_with_an_extra() -> Plan {
         let mut plan = movie_plan();
         let mut extra = plan.titles[0].clone();
         extra.key = "t01-00901".to_string();

@@ -176,6 +176,42 @@ fn a_drive_fault_or_a_second_failed_check_leaves_out_that_extra() {
     let record = h.record(&id);
     assert_eq!(title(&record, EXTRAS[1]).verify_failures, 2);
     assert!(record.titles.iter().all(|title| title.rip_reviews.is_empty()), "{:?}", record.titles);
+    // Its file is gone, and the rips of the others stay.
+    assert_eq!(EXTRAS.map(|key| has_rip(&h, &id, key)), [true, false, true]);
+
+    // The header of title 2's file cannot be read. job.log says so once.
+    let h = keeping_extras();
+    change_answer(&h, "mkvmerge.json", &["-J", "title_t02.mkv"], |ident| ident["exit_code"] = json!(2));
+    let id = run_job(&h, "tok0", DISC);
+    film_is_filed(&h, &id);
+    assert_eq!(left_out(&h, &id), because(&[EXTRAS[1]], "reading it failed"));
+    let log = job_log(&h, &id);
+    let of_it: Vec<&str> = log.lines().filter(|line| line.contains("t02-00902: ")).collect();
+    let [header, out] = of_it.as_slice() else { panic!("{of_it:?}") };
+    assert!(header.contains("t02-00902: the rip's header read failed: "), "{header}");
+    assert!(out.ends_with("t02-00902: left out: reading it failed"), "{out}");
+}
+
+/// An extra's first file, which failed its check, is deleted before the room for its second rip is asked for, so it
+/// does not count against it.
+#[test]
+fn an_extra_s_failed_file_does_not_count_against_its_second_rip() {
+    let h = keeping_extras();
+    change_answer(&h, "mkvmerge.json", &["-J", "title_t01.mkv"], |ident| ident["stdout"] = json!("ident-02.json"));
+    let check = ProbeHold::on(&h, &["-J", "title_t01.mkv"]);
+    h.stop_at_event(|event| *event == Event::TitleVerified { last: true });
+    h.insert("tok0", DISC);
+    h.deliver();
+    assert!(check.wait_reached(), "the first extra was never checked");
+    let id = job_of(&h, DISC);
+    assert!(has_rip(&h, &id, EXTRAS[0]));
+    h.shares().set_free(h.staging().to_str().unwrap(), 0);
+    check.release();
+    h.stopped_at_event("the last TitleVerified");
+    assert_eq!(left_out(&h, &id), because(&EXTRAS, "there was no room for it"));
+    assert_eq!(rips(&h), [FILM, EXTRAS[0]]);
+    // The engine stopped before Probe, which deletes the folders of the extras that are left out.
+    assert!(!has_rip(&h, &id, EXTRAS[0]));
 }
 
 #[test]
@@ -242,6 +278,26 @@ fn a_share_lost_on_an_extra_waits_as_today() {
     assert_eq!(h.state_of(&id), "Filed");
     assert_eq!(rips(&h), [FILM, EXTRAS[0], EXTRAS[0], EXTRAS[1], EXTRAS[2]]);
     assert_eq!(left_out(&h, &id), []);
+
+    // Lost before the extra's rip starts, when its room is asked for.
+    let h = keeping_extras();
+    let staging = h.staging().to_str().unwrap().to_string();
+    let check = ProbeHold::on(&h, &["-J", "title_t00.mkv"]);
+    h.insert("tok0", DISC);
+    h.deliver();
+    assert!(check.wait_reached(), "the film was never checked");
+    h.shares().set_reach(&staging, Reach::Unreachable("gone".to_string()));
+    check.release();
+    let id = job_of(&h, DISC);
+    h.wait("the job waits for the share", |h| logged_state(h, &id) == "AwaitingShare");
+    h.settle();
+    assert_eq!((rips(&h), left_out(&h, &id)), (vec![FILM.to_string()], vec![]));
+    h.shares().set_reach(&staging, Reach::Reachable);
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    wait_filed(&h, &id);
+    h.settle();
+    assert_eq!(rips(&h), [FILM, EXTRAS[0], EXTRAS[1], EXTRAS[2]]);
+    assert_eq!(left_out(&h, &id), []);
 }
 
 /// Review Focus 4: the disc is out while only extras are left, so the film goes on and the job waits for no disc.
@@ -255,13 +311,18 @@ fn a_disc_taken_out_among_the_extras_lets_the_film_go_on() {
     change_answer(&h, "makemkvcon64.json", &needles, |rip| rip["hang_after_line"] = json!(3));
     h.insert("tok0", DISC);
     wait_taken(&h, &answer_number(&h, &needles));
-    h.remove("tok0");
     let id = job_of(&h, DISC);
+    // What the rip has written so far.
+    put(&h.staging().join(&id).join("rip").join(EXTRAS[0]).join("title_t01.mkv"), b"half");
+    h.remove("tok0");
     wait_filed(&h, &id);
     h.settle();
     film_is_filed(&h, &id);
     assert_eq!(rips(&h), [FILM, EXTRAS[0]]);
     assert_eq!(left_out(&h, &id), because(&EXTRAS, why));
+    // Nothing that the stopped rip had posted is in the record, and its file is gone.
+    assert_eq!(title(&h.record(&id), EXTRAS[0]).rip_started_ms, None);
+    assert!(!has_rip(&h, &id, EXTRAS[0]));
     assert_eq!(h.ejector().calls(), Vec::<String>::new());
 
     // While the engine is stopped after the film's rip.
