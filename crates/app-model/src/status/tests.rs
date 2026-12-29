@@ -933,7 +933,7 @@ fn a_press_without_an_answer_shows_on_its_button() {
     let away = Link::NotRunning { stopped: None, task: TaskState::Ready, reason: None };
     let pending = BTreeSet::from([Press::Link(LinkPress::Start)]);
     let starting = status(&away, &Picture::new(), &pending, &SampleClock, NOW);
-    assert_eq!(button(&starting.cards[0]).map(shown), Some(("Starting…", true)));
+    assert_eq!(button(&starting.cards[0]).map(shown), Some(("One moment…", true)));
 }
 
 /// A question before a press names the disc as the page does, and knows a show from a movie (SP-E34).

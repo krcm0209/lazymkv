@@ -250,8 +250,7 @@ Two discs of one show would have the same title here. Then each is called by its
 | Restart when lazymkv is idle | the same, while a disc is in work |
 | Stopping… | you answered Yes after "Stop this copy" |
 | Checking… | "Check again" was pressed |
-| Starting… | "Start lazymkv", "Repair" or "Start again" waits; today the page changes at once, so you do not see it |
-| One moment… | any other button waits for its answer |
+| One moment… | any other button waits for its answer, "Try again" and "Restart lazymkv" among them. "Start lazymkv", "Repair" and "Start again" never show it: the page says at once that lazymkv is starting |
 
 ### Questions after a press on a button
 

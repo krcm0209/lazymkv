@@ -572,13 +572,12 @@ impl Pending<'_> {
             _ if !waits => label,
             Press::Stop(_) => words::BUTTON_STOPPING,
             Press::CheckAgain(_) => words::BUTTON_CHECKING,
-            Press::Link(LinkPress::Start | LinkPress::Repair) => words::BUTTON_STARTING,
             Press::Answer(_)
             | Press::AnswerKeep
             | Press::TryAgain(_)
             | Press::DeleteCopy(_)
             | Press::CopyAgain(_)
-            | Press::Link(LinkPress::TryAgain | LinkPress::Restart) => words::BUTTON_ONE_MOMENT,
+            | Press::Link(_) => words::BUTTON_ONE_MOMENT,
         };
         PageButton { label, press, main, waits }
     }

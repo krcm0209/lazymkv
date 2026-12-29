@@ -1024,7 +1024,8 @@ mod tests {
         assert_eq!(app.on(Event::Tick), []);
     }
 
-    /// The page would else say "Starting…" until the end of the app, or the app would run without its names.
+    /// The page would else say until the end of the app that lazymkv is starting, or the app would run without its
+    /// names.
     #[test]
     fn work_that_never_began_leaves_the_page_with_a_way_on() {
         let without_work = |command| Event::Answered(answer_without_work(command).expect("it has an answer"));

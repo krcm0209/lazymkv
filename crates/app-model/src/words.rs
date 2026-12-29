@@ -360,8 +360,6 @@ pub const BUTTON_RESTART_IDLE: &str = "Restart when lazymkv is idle";
 pub const BUTTON_STOPPING: &str = "Stopping…";
 /// In the place of [`BUTTON_CHECK_AGAIN`].
 pub const BUTTON_CHECKING: &str = "Checking…";
-/// In the place of the buttons that start the engine.
-pub const BUTTON_STARTING: &str = "Starting…";
 /// In the place of every other button.
 pub const BUTTON_ONE_MOMENT: &str = "One moment…";
 
