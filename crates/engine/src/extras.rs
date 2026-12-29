@@ -19,6 +19,7 @@ use lazymkv_core::plan::{Plan, PlannedRole};
 use lazymkv_core::record::{FiledFile, JobRecord, TitleRecord};
 use lazymkv_core::recording::files::{MkvTrack, MkvmergeIdent};
 use lazymkv_core::review::{Note, Noted};
+use lazymkv_core::settings::same_path;
 use lazymkv_core::tracks::layout::Layout;
 use lazymkv_core::unread::is_done;
 use lazymkv_core::verify::{file_duration, file_language, VerifyReport};
@@ -182,7 +183,7 @@ pub(crate) enum Found {
 pub(crate) enum Place {
     /// To this path, which holds nothing or this extra.
     Free(NamedPath),
-    /// Nowhere: another program or another job has put the same extra here.
+    /// Nowhere: this file, which is not the job's own, or no longer as the job left it, is the same extra.
     SameExtra(NamedPath),
     NoneFree,
 }
@@ -221,10 +222,9 @@ pub(crate) fn place_of(
 }
 
 /// Whether the paths `a` and `b` are one on a share that ignores the case of letters, as a Windows share does for
-/// every alphabet; `same_path` does so for the letters of ASCII alone.
+/// every alphabet; `same_path` does so for the letters of ASCII alone, and what it calls the same is the same here.
 pub(crate) fn same_name(a: &str, b: &str) -> bool {
-    let folded = |path: &str| path.replace('\\', "/").to_lowercase();
-    folded(a) == folded(b)
+    same_path(&a.to_lowercase(), &b.to_lowercase())
 }
 
 #[cfg(test)]
@@ -391,6 +391,7 @@ mod tests {
     #[test]
     fn letters_of_another_case_are_the_same_name() {
         assert!(same_name("/library/Extra \u{c9}t\u{e9}.mkv", "\\library/EXTRA \u{e9}t\u{c9}.mkv"));
+        assert!(same_name("//library/Extra \u{c9}.mkv", "/library//Extra \u{e9}.mkv/"), "all that same_path ignores");
         assert!(!same_name("/library/Extra.mkv", "/library/Extra (2).mkv"));
     }
 

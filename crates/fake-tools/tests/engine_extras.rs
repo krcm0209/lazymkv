@@ -5,15 +5,17 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use common::{
     answer_number, change_answer, collision_item, episodes, extracted_keys, files_under, held, held_after_copy,
-    hold_without_watchdogs, job_log, job_of, logged_state, lose_at_spawn, put, refiling_end, remuxes_of, rips, run_job,
-    title, wait_filed, wait_taken, Client, ProbeHold, FINAL, WAIT,
+    hold_without_watchdogs, job_log, job_of, limits, logged_state, lose_at_spawn, put, refiling_end, remuxes_of, rips,
+    run_job, title, wait_filed, wait_taken, Client, ProbeHold, FINAL, WAIT,
 };
 use lazymkv_clients::{dischash_url, record_url, HttpTransport};
 use lazymkv_core::ipc::{Notification, CANCELLED};
@@ -163,6 +165,25 @@ fn the_passes_and_decide_see_the_film_alone() {
         assert!(!h.job_dir(&id).join(key).join("decide.json").exists(), "{key}");
         assert!(title(&record, key).verified && has_rip(&h, &id, key), "{key}");
     }
+}
+
+/// An old decision of an extra that cannot be deleted is one line in job.log. A folder of that name stands for it.
+#[test]
+fn an_extra_s_old_decision_does_not_stop_the_film() {
+    let h = keeping_extras();
+    let probe = ProbeHold::new(&h);
+    h.insert("tok0", DISC);
+    h.deliver();
+    assert!(probe.wait_reached(), "the film was never probed");
+    let id = job_of(&h, DISC);
+    fs::create_dir(h.job_dir(&id).join(EXTRAS[0]).join("decide.json")).unwrap();
+    probe.release();
+    h.wait("the job ends", |h| ["Filed", "Failed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    film_is_filed(&h, &id);
+    let log = job_log(&h, &id);
+    let said = |line: &&str| line.contains("t01-00901: ") && line.contains("decide.json: ");
+    assert_eq!(log.lines().filter(said).count(), 1, "{log}");
 }
 
 /// One try and no eject before its time. The film's count of read titles and the disc's end are as without extras.
@@ -583,6 +604,65 @@ fn about_to_be_placed(h: &Harness, id: &str, key: &str, path: &Path, bytes: &[u8
     put(&h.job_dir(id).join("filing.json"), &serde_json::to_vec(&json!({ key: entry })).unwrap());
 }
 
+/// A job of the disc that is about to be filed, with the engine stopped: the job's ID.
+fn stopped_before_the_filing(h: &Harness) -> String {
+    h.insert("tok0", DISC);
+    h.run_until("Verified");
+    job_of(h, DISC)
+}
+
+/// Sends the job to be filed again with `overrides` and stops the engine where it is about to file.
+fn stopped_before_the_next_filing(h: &Harness, id: &str, overrides: Value) {
+    h.stop_at_event(|event| *event == Event::FileVerified);
+    let mut c = Client::open(h);
+    c.snapshot();
+    c.send("review_action", json!({"job": id, "action": "refinalise", "overrides": overrides}));
+    h.stopped_at_event("FileVerified");
+}
+
+/// A rename into the library that waits until the test lets it go on.
+struct HeldRename {
+    reached: Receiver<()>,
+    go: Sender<()>,
+}
+
+/// Holds each rename to a path that has `name` in it, and then does what `rename` says (`Harness::file_rename_with`).
+fn hold_the_rename(
+    h: &Harness,
+    name: &'static str,
+    rename: impl Fn(&Path) -> Option<io::Result<()>> + Send + Sync + 'static,
+) -> HeldRename {
+    let ((started, reached), (go, gone)) = (channel::<()>(), channel::<()>());
+    let (started, gone) = (Mutex::new(started), Mutex::new(gone));
+    h.file_rename_with(move |from, to| {
+        if !to.to_string_lossy().contains(name) {
+            return None;
+        }
+        let _ = started.lock().unwrap().send(());
+        let _ = gone.lock().unwrap().recv_timeout(WAIT * ci_factor());
+        rename(from)
+    });
+    HeldRename { reached, go }
+}
+
+impl HeldRename {
+    fn wait_reached(&self) {
+        self.reached.recv_timeout(WAIT * ci_factor()).expect("the rename");
+    }
+
+    /// Cancels the job while the rename is held, lets it go on, and waits for the answer to the cancel.
+    fn cancel(self, h: &Harness, id: &str) {
+        let mut c = Client::open(h);
+        c.snapshot();
+        let sent = c.send("cancel", json!({"job": id}));
+        // The answer to a later request shows that the cancel has been taken.
+        c.err("cancel", json!({"job": "no-such-job"}));
+        self.go.send(()).unwrap();
+        c.reply_to(sent);
+        h.settle();
+    }
+}
+
 fn review(h: &Harness, id: &str, action: &str, overrides: Value) {
     let mut c = Client::open(h);
     c.snapshot();
@@ -686,6 +766,8 @@ fn extras_make_no_second_folder_for_a_film_that_was_moved() {
     for (note, key) in notes.iter().zip(EXTRAS) {
         assert!(note.starts_with(&format!("{key}: left out: ")) && note.contains(FOLDER), "{note}");
     }
+    // The folder is looked for before each remux too.
+    assert_eq!(remuxes(&h), [1, 1, 0, 0]);
 }
 
 /// Review Focus 2: a file that is not this extra keeps its name and its bytes, also one that mkvmerge cannot read.
@@ -728,6 +810,8 @@ fn a_name_taken_while_filing_gives_the_next_one() {
         let id = run_job(&h, "tok0", DISC);
         assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
         assert_eq!(remuxes(&h), [1, 1, 1, 1]);
+        let is_look = |args: &[String]| args[0] == "-J" && args[1].ends_with("Teaser.mkv");
+        assert_eq!(h.spawns().iter().filter(|spawn| is_look(&spawn.args)).count(), 1, "one look at each file");
         let [second, third] = ["Trailers/Teaser (2).mkv", "Trailers/Teaser (3).mkv"];
         if times == 1 {
             assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, second, UNNAMED]));
@@ -741,6 +825,87 @@ fn a_name_taken_while_filing_gives_the_next_one() {
         }
         assert_eq!(fs::read(h.library().join(FOLDER).join(TEASER)).unwrap(), THEIRS);
     }
+}
+
+/// KP6-E15: a file that is not read in time could be this extra, so there is no second one beside it.
+#[test]
+fn an_extra_is_left_out_when_a_found_file_is_not_read_in_time() {
+    let h = keeping_extras();
+    h.set_limits(limits(|limits| limits.header = Duration::from_secs(2) * ci_factor()));
+    h.restart();
+    change_answer(&h, "mkvmerge.json", &["-J", "Teaser.mkv"], |ident| ident["hang_after_line"] = json!(0));
+    let theirs = h.library().join(FOLDER).join(TEASER);
+    fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+    fs::write(&theirs, THEIRS).unwrap();
+    let id = run_job(&h, "tok0", DISC);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, UNNAMED]));
+    recorded(&h, &id, FOLDER, [Some(MAKING), None, Some(UNNAMED)]);
+    let [note] = &notes(&h, &id)[..] else { panic!("{:?}", notes(&h, &id)) };
+    assert!(note.starts_with("t02-00902: left out: ") && note.contains("Teaser.mkv"), "{note}");
+    assert!(note.contains("did not finish within"), "{note}");
+}
+
+/// The folder that was made for an extra does not stay behind when its file could not be put there.
+#[test]
+fn a_folder_made_for_an_extra_that_was_not_placed_goes_again() {
+    let h = keeping_extras();
+    let refused = |to: &Path| to.to_string_lossy().contains("Teaser").then(|| Err(io::Error::other("refused")));
+    h.file_rename_with(move |_, to| refused(to));
+    let id = run_job(&h, "tok0", DISC);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, UNNAMED]));
+    assert!(!h.library().join(FOLDER).join("Trailers").exists());
+    let [note] = &notes(&h, &id)[..] else { panic!("{:?}", notes(&h, &id)) };
+    assert!(note.starts_with("t02-00902: left out: ") && note.contains("could not be renamed to"), "{note}");
+}
+
+/// An old partial file takes no room from the new one.
+#[test]
+fn an_old_partial_file_goes_before_the_room_is_asked_for() {
+    let h = keeping_extras();
+    let id = stopped_before_the_filing(&h);
+    let partial = partial_of(&h, &id, EXTRAS[1]);
+    fs::write(&partial, b"half of it").unwrap();
+    // The last thing before it is that a file with the extra's name is read.
+    let theirs = h.library().join(FOLDER).join(TEASER);
+    fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+    fs::write(&theirs, THEIRS).unwrap();
+    let other = |ident: &mut Value| ident["stdout"] = json!("partial-ident-01.json");
+    change_answer(&h, "mkvmerge.json", &["-J", "Teaser.mkv"], other);
+    let found = ProbeHold::on(&h, &["-J", "Teaser.mkv"]);
+    h.restart();
+    assert!(found.wait_reached(), "the file was never read");
+    assert!(partial.exists());
+    let library = h.library().to_str().unwrap().to_string();
+    let (asked, gate) = (h.shares().free_reads(&library), h.shares().stall(&library));
+    found.release();
+    h.wait("the room is asked for", |h| h.shares().free_reads(&library) > asked);
+    assert!(!partial.exists());
+    gate.release();
+    wait_filed(&h, &id);
+    h.settle();
+    film_is_filed(&h, &id);
+}
+
+/// The room of an extra is promised to it only until it is filed. A second job needs all that is free: 4096 bytes for
+/// its film, and a twentieth more.
+#[test]
+fn the_room_of_a_filed_extra_is_free_again() {
+    let h = keeping_extras();
+    let first = run_job(&h, "tok0", DISC);
+    film_is_filed(&h, &first);
+    h.shares().set_free(h.library().to_str().unwrap(), 4301);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("rip_again", json!({"job": first}));
+    h.remove("tok0");
+    h.insert("tok0", DISC);
+    let second = first.replace("-1", "-2");
+    let ended = |h: &Harness| ["AwaitingSpace", "NeedsReview"].contains(&logged_state(h, &second).as_str());
+    h.wait("the second job is held", |h| h.job_ids().contains(&second) && ended(h));
+    h.settle();
+    assert_eq!(h.state_of(&second), "NeedsReview", "{:?}", h.record(&second).message);
 }
 
 /// TheDiscDB's record of the disc, with `name` and `kind` for title 1.
@@ -862,9 +1027,7 @@ fn a_share_lost_among_the_extras_goes_on_later() {
 #[test]
 fn a_stop_after_the_placing_files_no_extra_twice() {
     let h = keeping_extras();
-    h.insert("tok0", DISC);
-    h.run_until("Verified");
-    let id = job_of(&h, DISC);
+    let id = stopped_before_the_filing(&h);
     let placed = h.library().join(FOLDER).join(MAKING);
     about_to_be_placed(&h, &id, EXTRAS[0], &placed, b"placed before the stop");
     h.restart();
@@ -882,9 +1045,7 @@ fn a_stop_after_the_placing_files_no_extra_twice() {
 #[test]
 fn a_stop_in_the_middle_of_the_placing_files_no_extra_twice() {
     let h = keeping_extras();
-    h.insert("tok0", DISC);
-    h.run_until("Verified");
-    let id = job_of(&h, DISC);
+    let id = stopped_before_the_filing(&h);
     let placed = h.library().join(FOLDER).join(MAKING);
     about_to_be_placed(&h, &id, EXTRAS[0], &placed, b"placed before the stop");
     fs::hard_link(&placed, partial_of(&h, &id, EXTRAS[0])).unwrap();
@@ -894,6 +1055,138 @@ fn a_stop_in_the_middle_of_the_placing_files_no_extra_twice() {
     assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, UNNAMED]));
     assert_eq!(fs::read(&placed).unwrap(), b"placed before the stop");
     assert_eq!(remuxes(&h), [1, 0, 1, 1]);
+}
+
+/// The same with a cancel before its turn: its file is in the library, so the record has it.
+#[test]
+fn a_cancel_leaves_out_no_extra_that_was_placed_before_the_stop() {
+    let h = keeping_extras();
+    hold_without_watchdogs(&h);
+    hang_the_first_remux(&h, EXTRAS[0]);
+    let id = stopped_before_the_filing(&h);
+    let placed = h.library().join(FOLDER).join(TEASER);
+    about_to_be_placed(&h, &id, EXTRAS[1], &placed, b"placed before the stop");
+    h.restart();
+    h.wait("the first extra's partial file", |h| partial_of(h, &id, EXTRAS[0]).is_file());
+    let mut c = Client::open(&h);
+    c.snapshot();
+    assert_eq!(c.ok("cancel", json!({"job": id})), Value::Null);
+    h.settle();
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(in_library(&h), beside(FOLDER, &[TEASER]));
+    recorded(&h, &id, FOLDER, [None, Some(TEASER), None]);
+    assert_eq!(notes(&h, &id), [EXTRAS[0], EXTRAS[2]].map(|key| format!("{key}: left out: it was stopped")));
+}
+
+/// Whether the extra was placed before the stop cannot be seen, so it is not filed a second time. A folder that is a
+/// link to itself stands for one that cannot be read.
+#[cfg(unix)]
+#[test]
+fn an_extra_that_may_be_placed_already_is_not_filed_again() {
+    let h = keeping_extras();
+    let id = stopped_before_the_filing(&h);
+    let placed = h.library().join(FOLDER).join(MAKING);
+    about_to_be_placed(&h, &id, EXTRAS[0], &placed, b"placed before the stop");
+    let entry = filing(&h, &id)[EXTRAS[0]].clone();
+    let folder = placed.parent().unwrap();
+    fs::remove_dir_all(folder).unwrap();
+    std::os::unix::fs::symlink(folder, folder).unwrap();
+    h.restart();
+    wait_filed(&h, &id);
+    h.settle();
+    recorded(&h, &id, FOLDER, [None, Some(TEASER), Some(UNNAMED)]);
+    assert_eq!(remuxes(&h), [1, 0, 1, 1]);
+    let [note] = &notes(&h, &id)[..] else { panic!("{:?}", notes(&h, &id)) };
+    assert!(note.starts_with(&format!("t01-00901: left out: {}: ", placed.display())), "{note}");
+    assert_eq!(filing(&h, &id)[EXTRAS[0]], entry);
+    fs::remove_file(folder).unwrap();
+}
+
+/// The film and the extras are filed as without the file, each once.
+#[test]
+fn a_filing_json_that_cannot_be_read_counts_as_absent() {
+    let h = keeping_extras();
+    let id = stopped_before_the_filing(&h);
+    put(&h.job_dir(&id).join("filing.json"), b"{");
+    h.restart();
+    wait_filed(&h, &id);
+    h.settle();
+    film_is_filed(&h, &id);
+    assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, UNNAMED]));
+    recorded(&h, &id, FOLDER, [Some(MAKING), Some(TEASER), Some(UNNAMED)]);
+    assert_eq!((remuxes(&h), notes(&h, &id)), ([1, 1, 1, 1], vec![]));
+    let log = job_log(&h, &id);
+    let said = |line: &&str| line.contains("filing.json: ") && line.ends_with("; it counts as absent");
+    assert_eq!(log.lines().filter(said).count(), 1, "{log}");
+}
+
+/// Without `filing.json` a stop could file an extra twice, so none is filed. A folder of that name keeps it from being
+/// written.
+#[test]
+fn an_extra_is_left_out_when_filing_json_cannot_be_written() {
+    let h = keeping_extras();
+    let id = stopped_before_the_filing(&h);
+    fs::create_dir(h.job_dir(&id).join("filing.json")).unwrap();
+    h.restart();
+    wait_filed(&h, &id);
+    h.settle();
+    assert_eq!(in_library(&h), beside(FOLDER, &[]));
+    assert!(title(&h.record(&id), FILM).filed.is_some());
+    assert_eq!(remuxes(&h), [1, 0, 0, 0]);
+    let said = notes(&h, &id);
+    assert_eq!(said.len(), 3, "{said:?}");
+    for (note, key) in said.iter().zip(EXTRAS) {
+        assert!(note.starts_with(&format!("{key}: left out: ")) && note.contains("filing.json: "), "{note}");
+    }
+
+    // Only while the first extra is about to be placed: the next one's file says nothing of it.
+    let h = keeping_extras();
+    let id = stopped_before_the_filing(&h);
+    let path = h.job_dir(&id).join("filing.json");
+    let (closed, open) = (path.clone(), path);
+    h.on_spawn(&["-J", "t01-00901.mkv.partial"], move || {
+        fs::remove_file(&closed).unwrap();
+        fs::create_dir(&closed).unwrap();
+    });
+    h.on_spawn(&["--gui-mode", "-o", EXTRAS[1]], move || fs::remove_dir(&open).unwrap());
+    h.restart();
+    wait_filed(&h, &id);
+    h.settle();
+    assert_eq!(in_library(&h), beside(FOLDER, &[TEASER, UNNAMED]));
+    let kept: Vec<String> = filing(&h, &id).as_object().unwrap().keys().cloned().collect();
+    assert_eq!(kept, [FILM, EXTRAS[1], EXTRAS[2]]);
+}
+
+/// The rename was done, and the share was gone before it could say so.
+#[test]
+fn a_share_lost_at_the_rename_files_the_extra_once() {
+    let h = keeping_extras();
+    let aside = h.staging().join("renamed.mkv");
+    let to = aside.clone();
+    let rename = hold_the_rename(&h, "Teaser", move |from| {
+        fs::rename(from, &to).unwrap();
+        Some(Err(io::Error::other("the network name is no longer available")))
+    });
+    h.insert("tok0", DISC);
+    h.deliver();
+    rename.wait_reached();
+    let library = h.library().to_str().unwrap().to_string();
+    h.shares().set_reach(&library, Reach::Unreachable("gone".to_string()));
+    rename.go.send(()).unwrap();
+    let id = job_of(&h, DISC);
+    h.wait("the job waits for the share", |h| logged_state(h, &id) == "AwaitingShare");
+    h.settle();
+    assert_eq!(filing(&h, &id)[EXTRAS[1]]["mtime_unix"], json!(0));
+    let placed = h.library().join(FOLDER).join(TEASER);
+    fs::create_dir_all(placed.parent().unwrap()).unwrap();
+    fs::rename(&aside, &placed).unwrap();
+    h.shares().set_reach(&library, Reach::Reachable);
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    wait_filed(&h, &id);
+    h.settle();
+    assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, UNNAMED]));
+    recorded(&h, &id, FOLDER, [Some(MAKING), Some(TEASER), Some(UNNAMED)]);
+    assert_eq!((remuxes(&h), notes(&h, &id)), ([1, 1, 1, 1], vec![]));
 }
 
 /// A program that is gone once the film is filed holds the job for no extra.
@@ -935,30 +1228,47 @@ fn a_cancel_among_the_extras_ends_filed() {
 
     // During the film's own filing it fails the job, as it does without extras.
     let h = keeping_extras();
-    let ((started, reached), (go, gone)) = (channel::<()>(), channel::<()>());
-    let (started, gone) = (Mutex::new(started), Mutex::new(gone));
-    h.file_rename_with(move |_, _| {
-        let _ = started.lock().unwrap().send(());
-        let _ = gone.lock().unwrap().recv_timeout(WAIT * ci_factor());
-        None
-    });
+    let rename = hold_the_rename(&h, "1080p", |_| None);
     h.insert("tok0", DISC);
     h.deliver();
-    reached.recv_timeout(WAIT * ci_factor()).expect("the film's rename");
+    rename.wait_reached();
     let id = job_of(&h, DISC);
-    let mut c = Client::open(&h);
-    c.snapshot();
-    let sent = c.send("cancel", json!({"job": id}));
-    // The answer to a later request shows that the cancel has been taken.
-    c.err("cancel", json!({"job": "no-such-job"}));
-    go.send(()).unwrap();
-    c.reply_to(sent);
-    h.settle();
+    rename.cancel(&h, &id);
     let record = h.record(&id);
     assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Verified) });
     assert_eq!(record.message.as_deref(), Some(CANCELLED));
     assert!(EXTRAS.iter().all(|key| title(&record, key).filed.is_none()));
     assert_eq!(remuxes(&h), [1, 0, 0, 0]);
+}
+
+/// What is in the library is in the record, whenever the cancel comes.
+#[test]
+fn a_cancel_while_an_extra_is_placed_records_it() {
+    let h = keeping_extras();
+    let rename = hold_the_rename(&h, "Teaser", |_| None);
+    h.insert("tok0", DISC);
+    h.deliver();
+    rename.wait_reached();
+    let id = job_of(&h, DISC);
+    rename.cancel(&h, &id);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER]));
+    recorded(&h, &id, FOLDER, [Some(MAKING), Some(TEASER), None]);
+    assert_eq!(notes(&h, &id), ["t03-00903: left out: it was stopped"]);
+
+    // The share goes at the same time, so the new file cannot be read. The film is filed all the same.
+    let h = keeping_extras();
+    let rename = hold_the_rename(&h, "Teaser", |_| Some(Ok(())));
+    h.insert("tok0", DISC);
+    h.deliver();
+    rename.wait_reached();
+    let id = job_of(&h, DISC);
+    h.shares().set_reach(h.library().to_str().unwrap(), Reach::Unreachable("gone".to_string()));
+    rename.cancel(&h, &id);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    recorded(&h, &id, FOLDER, [Some(MAKING), None, None]);
+    assert!(title(&h.record(&id), FILM).filed.is_some());
+    assert_eq!(notes(&h, &id), [EXTRAS[1], EXTRAS[2]].map(|key| format!("{key}: left out: it was stopped")));
 }
 
 /// The end of the engine is no word of the user about the extras.
@@ -1075,6 +1385,149 @@ fn an_old_extra_goes_when_the_library_holds_it_already() {
     assert!(job_log(&h, &id).lines().any(|logged| logged.ends_with(&line)), "{}", job_log(&h, &id));
 }
 
+/// KP6-E14: the library loses no extra because every name for its new file is taken.
+#[test]
+fn an_old_extra_stays_when_every_name_is_taken() {
+    let h = keeping_extras();
+    let id = run_job(&h, "tok0", DISC);
+    let old = title(&h.record(&id), EXTRAS[1]).in_library.clone();
+    // Folders have the names, so that no program is asked about them.
+    let names = h.library().join(ANOTHER_FOLDER).join("Trailers");
+    for copy in 1..=99 {
+        let number = if copy == 1 { String::new() } else { format!(" ({copy})") };
+        fs::create_dir_all(names.join(format!("Extra 02 (3 min){number}.mkv"))).unwrap();
+    }
+    review(&h, &id, "refinalise", another_film(&h));
+    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+    h.settle();
+    let mut files = beside(ANOTHER_FOLDER, &[MAKING_AGAIN, UNNAMED_AGAIN]);
+    files.insert(format!("{FOLDER}/{TEASER}"));
+    assert_eq!(in_library(&h), files);
+    assert_eq!(notes(&h, &id), ["t02-00902: left out: every name for it is taken"]);
+    let record = h.record(&id);
+    let teaser = title(&record, EXTRAS[1]);
+    assert!(old.is_some());
+    assert_eq!((&teaser.filed, &teaser.in_library), (&old, &old));
+}
+
+/// The answer that title 0 is the film, title 1 is `first`, and the two others are extras.
+fn the_film_and(first: &str) -> Value {
+    let role = |title: u32, role: &str| json!({"title": title, "role": role});
+    json!({"titles": [role(0, "feature"), role(1, first), role(2, "extra"), role(3, "extra")]})
+}
+
+/// Changes the paths that the job's record has for the title `key`'s file as `change` says. The engine is stopped.
+fn recorded_as(h: &Harness, id: &str, key: &str, change: impl Fn(&str) -> String) {
+    let path = h.job_dir(id).join("state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let title = state["titles"].as_array_mut().unwrap().iter_mut().find(|title| title["key"] == key).unwrap();
+    for file in ["filed", "in_library"] {
+        title[file]["path"] = json!(change(title[file]["path"].as_str().unwrap()));
+    }
+    put(&path, &serde_json::to_vec(&state).unwrap());
+}
+
+/// The job's file is "\u{c9}.mkv", and its name now is "\u{e9}.mkv". Where the file system ignores the case of letters,
+/// as a Windows share does and most often a Mac, that is the same file: it is not deleted, also when the user has
+/// changed it. Where it does not, the extra gets a file of the new name, and the old one stays.
+#[test]
+fn a_name_in_letters_of_another_case_is_the_extra_s_own_file() {
+    let [old_name, new_name] = ["Trailers/\u{c9}.mkv", "Trailers/\u{e9}.mkv"];
+    for changed in [false, true] {
+        let h = keeping_extras();
+        first_extra_called(&h, "\u{e9}", "Trailer");
+        // The same length as the extra's: what the user has changed is still that extra.
+        header_of(&h, "\u{e9}.mkv", "partial-ident-01.json");
+        let id = run_job(&h, "tok0", DISC);
+        recorded(&h, &id, FOLDER, [Some(new_name), Some(TEASER), Some(UNNAMED)]);
+        stopped_before_the_next_filing(&h, &id, the_film_and("extra"));
+        let [old, new] = [old_name, new_name].map(|name| h.library().join(FOLDER).join(name));
+        fs::rename(&new, new.with_extension("aside")).unwrap();
+        fs::rename(new.with_extension("aside"), &old).unwrap();
+        if changed {
+            fs::write(&old, THEIRS).unwrap();
+        }
+        recorded_as(&h, &id, EXTRAS[0], |path| path.replace('\u{e9}', "\u{c9}"));
+        let before = title(&h.record(&id), EXTRAS[0]).in_library.clone().unwrap();
+        assert!(before.path.ends_with("\u{c9}.mkv"), "{before:?}");
+        let bytes = fs::read(&old).unwrap();
+        let one_name = new.exists();
+        h.restart();
+        assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+        h.settle();
+        assert_eq!(fs::read(&old).unwrap(), bytes);
+        let record = h.record(&id);
+        let now = title(&record, EXTRAS[0]);
+        assert_eq!(now.filed, now.in_library);
+        assert!(record.notes.iter().all(|noted| noted.note == Note::ExtraLeftOut), "{:?}", record.notes);
+        assert!(!job_log(&h, &id).contains("so nothing is deleted"), "{}", job_log(&h, &id));
+        if one_name {
+            assert_eq!(in_library(&h), beside(FOLDER, &[old_name, TEASER, UNNAMED]));
+            assert_eq!(now.in_library, Some(before));
+            assert_eq!(remuxes(&h), [2, 1, 1, 1]);
+            assert_eq!(notes(&h, &id).len(), usize::from(changed), "{:?}", notes(&h, &id));
+        } else {
+            assert_eq!(in_library(&h), beside(FOLDER, &[old_name, new_name, TEASER, UNNAMED]));
+            assert_eq!(now.in_library.as_ref().map(|filed| PathBuf::from(&filed.path)), Some(new));
+            assert_eq!((remuxes(&h), notes(&h, &id)), ([2, 2, 1, 1], vec![]));
+        }
+    }
+}
+
+/// The file has other tags now, for example. It is that extra all the same, and the record still names it.
+#[test]
+fn an_extra_that_the_user_has_changed_is_left_as_it_is() {
+    let h = keeping_extras();
+    let id = run_job(&h, "tok0", DISC);
+    let old = title(&h.record(&id), EXTRAS[1]).in_library.clone();
+    let changed = h.library().join(FOLDER).join(TEASER);
+    fs::write(&changed, THEIRS).unwrap();
+    review(&h, &id, "refinalise", the_film_and("extra"));
+    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+    h.settle();
+    assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, UNNAMED]));
+    assert_eq!(fs::read(&changed).unwrap(), THEIRS);
+    let record = h.record(&id);
+    let teaser = title(&record, EXTRAS[1]);
+    assert_eq!((&teaser.filed, &teaser.in_library), (&old, &old));
+    let [noted] = &record.notes[..] else { panic!("{:?}", record.notes) };
+    assert!(noted.note == Note::ExtraLeftOut && noted.detail.ends_with(THERE), "{noted:?}");
+    assert!(!job_log(&h, &id).contains("so nothing is deleted"), "{}", job_log(&h, &id));
+}
+
+/// An earlier run of the filing has given the second extra the name that the first title's file had, also in letters of
+/// another case. That file is the second extra's now, and what becomes of the first title does not delete it.
+#[test]
+fn no_file_of_another_extra_is_deleted() {
+    for (wanted, in_other_letters) in [(false, false), (true, false), (false, true)] {
+        let h = keeping_extras();
+        if in_other_letters {
+            first_extra_called(&h, "\u{e9}", "Trailer");
+        }
+        let id = run_job(&h, "tok0", DISC);
+        let first = title(&h.record(&id), EXTRAS[0]).in_library.clone().unwrap();
+        let mut second = first.clone();
+        second.path = second.path.replace('\u{e9}', "\u{c9}");
+        assert_eq!(second != first, in_other_letters);
+        let mut answers = the_film_and(if wanted { "extra" } else { "ignored" });
+        if wanted {
+            answers["identity"] = another_film(&h)["identity"].take();
+        }
+        stopped_before_the_next_filing(&h, &id, answers);
+        put(&h.job_dir(&id).join("filing.json"), &serde_json::to_vec(&json!({ EXTRAS[1]: second })).unwrap());
+        h.restart();
+        assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+        h.settle();
+        assert!(Path::new(&first.path).is_file(), "{:?}", in_library(&h));
+        let record = h.record(&id);
+        assert_eq!(title(&record, EXTRAS[1]).in_library.as_ref(), Some(&second));
+        let now = title(&record, EXTRAS[0]).in_library.as_ref().map(|filed| PathBuf::from(&filed.path));
+        assert_eq!(now, wanted.then(|| h.library().join(ANOTHER_FOLDER).join(MAKING_AGAIN)));
+        let line = format!("{} now holds title t02-00902's file, so nothing is deleted", first.path);
+        assert!(job_log(&h, &id).lines().any(|logged| logged.ends_with(&line)), "{}", job_log(&h, &id));
+    }
+}
+
 /// How the reason for an extra that the library has already ends.
 const THERE: &str = " is already there and is the same";
 
@@ -1082,13 +1535,7 @@ const THERE: &str = " is already there and is the same";
 fn an_old_extra_goes_after_a_stop() {
     let h = keeping_extras();
     let id = run_job(&h, "tok0", DISC);
-    let answers = another_film(&h);
-    h.stop_at_event(|event| *event == Event::FileVerified);
-    let mut c = Client::open(&h);
-    c.snapshot();
-    c.send("review_action", json!({"job": id, "action": "refinalise", "overrides": answers}));
-    h.stopped_at_event("FileVerified");
-    drop(c);
+    stopped_before_the_next_filing(&h, &id, another_film(&h));
     assert!(!h.job_dir(&id).join("filing.json").exists(), "the first filing's");
     let placed = h.library().join(ANOTHER_FOLDER).join(TEASER_AGAIN);
     about_to_be_placed(&h, &id, EXTRAS[1], &placed, b"placed before the stop");
@@ -1196,12 +1643,10 @@ fn a_show_s_extras_stand_in_the_show_s_folder() {
     assert!(words.ends_with(&said), "{words}");
 }
 
-/// Title 0 was filed as the first episode and title 4 as an extra, and the user says that it is the other way round.
-/// Title 4 takes the file name of title 0, and what title 0 was filed as is not deleted there.
-#[test]
-fn an_episode_and_an_extra_that_change_places_are_both_there() {
-    let h = a_show_with_extras();
-    let id = run_job(&h, "tok0", DISC);
+/// Files the show's disc, and again after the user says that title 0, filed as the first episode, and title 4, filed as
+/// an extra, are the other way round: the job's ID. `trouble` comes between the two.
+fn an_episode_and_an_extra_change_places(h: &Harness, trouble: impl FnOnce(&Harness)) -> String {
+    let id = run_job(h, "tok0", DISC);
     assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
     // Each remux of the second filing writes its title's key.
     let path = h.tools().join("mkvmerge.json");
@@ -1231,14 +1676,27 @@ fn an_episode_and_an_extra_that_change_places_are_both_there() {
     let extra = |title: u32| json!({"title": title, "role": "extra"});
     let titles = json!([extra(0), episodes(1, 1, &[2, 3]), episodes(2, 1, &[4]), episodes(4, 1, &[1]), extra(5),
                         extra(6)]);
-    review(&h, &id, "refinalise", json!({ "titles": titles }));
-    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+    trouble(h);
+    review(h, &id, "refinalise", json!({ "titles": titles }));
+    assert_eq!(refiling_end(h, &id, 1), "Filed", "{:?}", h.record(&id).message);
     h.settle();
+    id
+}
+
+/// The bytes of `file` in the show's folder, which say what title it was made from.
+fn made_from(h: &Harness, file: &str) -> String {
+    fs::read_to_string(h.shows().join(SHOW).join(file)).unwrap()
+}
+
+/// Title 4 takes the file name of title 0, and what title 0 was filed as is not deleted there.
+#[test]
+fn an_episode_and_an_extra_that_change_places_are_both_there() {
+    let h = a_show_with_extras();
+    let id = an_episode_and_an_extra_change_places(&h, |_| {});
     let now_extra = "Other/Season 01 - First.mkv";
     let files = [FIRST, SECOND_AND_THIRD, FOURTH, now_extra, GAG_REEL, SHOWS_UNNAMED];
     assert_eq!(files_under(&h.shows()), of_the_show(&files), "{}", job_log(&h, &id));
-    let bytes = |file: &str| fs::read_to_string(h.shows().join(SHOW).join(file)).unwrap();
-    assert_eq!((bytes(FIRST), bytes(now_extra)), ("title t03-00810".to_string(), "title t00-00801".to_string()));
+    assert_eq!([FIRST, now_extra].map(|file| made_from(&h, file)), ["title t03-00810", "title t00-00801"]);
     let record = h.record(&id);
     assert!(title(&record, "t00-00801").decision.is_none() && title(&record, "t03-00810").decision.is_some());
     assert!(!h.job_dir(&id).join("t00-00801").join("decide.json").exists());
@@ -1246,4 +1704,22 @@ fn an_episode_and_an_extra_that_change_places_are_both_there() {
         let filed = title(&record, key).in_library.clone().unwrap();
         assert_eq!(PathBuf::from(filed.path), h.shows().join(SHOW).join(file), "{key}");
     }
+}
+
+/// Title 0 is left out as an extra. The file that it was filed as is title 4's now, so the record has none for it.
+#[test]
+fn a_left_out_extra_whose_name_went_to_an_episode_has_no_file() {
+    let h = a_show_with_extras();
+    let id = an_episode_and_an_extra_change_places(&h, |h| {
+        change_answer(h, "mkvmerge.json", &["--gui-mode", "-o", "t00-00801"], |remux| remux["exit_code"] = json!(2));
+    });
+    let files = [FIRST, SECOND_AND_THIRD, FOURTH, GAG_REEL, SHOWS_UNNAMED];
+    assert_eq!(files_under(&h.shows()), of_the_show(&files), "{}", job_log(&h, &id));
+    assert_eq!(made_from(&h, FIRST), "title t03-00810");
+    let [note] = &notes(&h, &id)[..] else { panic!("{:?}", notes(&h, &id)) };
+    assert!(note.starts_with("t00-00801: left out: "), "{note}");
+    let record = h.record(&id);
+    assert_eq!((&title(&record, "t00-00801").filed, &title(&record, "t00-00801").in_library), (&None, &None));
+    let episode = title(&record, "t03-00810").in_library.clone().unwrap();
+    assert_eq!(PathBuf::from(episode.path), h.shows().join(SHOW).join(FIRST));
 }

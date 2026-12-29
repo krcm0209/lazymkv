@@ -4699,7 +4699,8 @@ impl Owner {
         if let Some(cancelled) = worker.as_mut().and_then(|worker| worker.cancelled.take()) {
             let alone = !self.workers.iter().any(|worker| worker.job == id);
             let posted = if alone { self.parts.outbox.take(id) } else { Posted::default() };
-            let persisted = if self.ends_filed(id, &result) {
+            // Without what the step posted the record would not say where the film is.
+            let persisted = if alone && self.ends_filed(id, &result) {
                 self.feed_filed(id, posted)
             } else {
                 self.feed(id, cancelled.event, Some(CANCELLED.to_string())) == Fed::Persisted

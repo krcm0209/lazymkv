@@ -156,7 +156,7 @@ const NO_LONGER_WANTED: &str = "the title is no longer wanted";
 /// The same head for an extra whose earlier file File settles because another file in the library is that extra.
 const HELD_ALREADY: &str = "the library holds it already";
 
-/// The same head for an extra that no name is left for, and why it is left out.
+/// Why an extra is left out when each of its names is taken. Its earlier file stays (KP6-E14).
 const NONE_FREE: &str = "every name for it is taken";
 
 /// Why an extra is left out when each name that was free had a file once the extra was ready, `PLACE_TRIES` times.
@@ -736,18 +736,24 @@ fn half_done(partial: &Path, target: &str, error: &io::Error) -> String {
 }
 
 /// Whether an earlier run, or a rename that gave an error, has put the extra's file at `entry`'s path (KP6-R14): a file
-/// of its size is there, and `partial` is gone or, off Windows, is that same file (`one_file`).
-fn placed_already(partial: &Path, entry: &FiledFile) -> bool {
+/// of its size is there, and `partial` is gone or, off Windows, is that same file (`one_file`). Err: one of the two
+/// cannot be read, so nobody knows; it is `<path>: <error>`.
+fn placed_already(partial: &Path, entry: &FiledFile) -> Result<bool, String> {
+    let found = |path: &Path| match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(shown(path, error)),
+    };
     let target = Path::new(&entry.path);
-    if !fs::symlink_metadata(target).is_ok_and(|meta| meta.is_file() && meta.len() == entry.size) {
-        return false;
+    if !found(target)?.is_some_and(|meta| meta.is_file() && meta.len() == entry.size) {
+        return Ok(false);
     }
-    match fs::symlink_metadata(partial) {
-        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    match found(partial)? {
+        None => Ok(true),
         #[cfg(not(windows))]
-        Ok(_) => one_file(partial, target),
+        Some(_) => Ok(one_file(partial, target)),
         #[cfg(windows)]
-        Ok(_) => false,
+        Some(_) => Ok(false),
     }
 }
 
@@ -1452,24 +1458,33 @@ struct ExtrasWork<'a> {
     unwritten: Option<String>,
     /// Title key and path of each file of this run: the main titles' final paths, and the extras' so far.
     ours: Vec<(String, String)>,
+    /// By path, each foreign file that was read in this filing, so that none is read twice.
+    looks: RefCell<BTreeMap<String, Option<FileLook>>>,
 }
 
 /// Why an extra is not filed.
 enum NotFiled {
     /// It is left out of this filing, and why. A file the job had filed for it earlier stays.
     LeftOut(String),
-    /// It is left out, and the job's earlier file of it is settled too: `settled` heads the job.log line of that, and
-    /// `at` is the path where the library has the same extra.
-    NoPlace { why: String, settled: &'static str, at: Option<String> },
+    /// The step was cancelled: it is left out too, and the owner thread writes its line in job.log.
+    Stopped,
+    /// It is left out because the library has the same extra at `at`. The job's earlier file of it is settled.
+    NoPlace { why: String, at: String },
     /// A root does not answer: the job waits for it, with this message.
     Lost(String),
 }
 
 impl ExtrasWork<'_> {
-    /// The file of the extra `key` is at `path`, and at no other path of this run.
+    /// The file of the extra `key` is at `path`, or about to be, and at no other path of this run.
     fn now_at(&mut self, key: &str, path: &str) {
         self.ours.retain(|(other, _)| other != key);
         self.ours.push((key.to_string(), path.to_string()));
+    }
+
+    /// The extra `key` has no file of this run.
+    fn forget(&mut self, key: &str) {
+        self.ours.retain(|(other, _)| other != key);
+        self.filing.remove(key);
     }
 }
 
@@ -3918,14 +3933,21 @@ impl Step<'_> {
     /// one line written in job.log: sentence 22, `<key>: not wanted; nothing is filed for it and its rip is kept`, or
     /// for a title whose record shows no finished rip or extraction (`attempts` 0) `NEVER_EXTRACTED_LINE` (OR-11). Its
     /// key, its record and its rip, if any, stay. Err is `<path>: <error>` of a decide.json that is there and cannot be
-    /// removed. The decide.json of an extra that was a main title before goes too, with no line. Def: phase 3 pull
-    /// request 4, Task 7. Changed: OR-11; what-to-keep plan 6, T6.
+    /// removed. The decide.json of an extra that was a main title before goes too, with no line; one that cannot be
+    /// removed is one line in job.log, since an extra never holds the movie. Def: phase 3 pull request 4, Task 7.
+    /// Changed: OR-11; what-to-keep plan 6, T6.
     fn leave_out_not_wanted(&self, plan: &Plan) -> Result<(), String> {
         for planned in plan.titles.iter().filter(|title| has_no_decision(&title.role)) {
             let key = planned.key.as_str();
             let path = self.job.job_dir.join(key).join("decide.json");
             match fs::remove_file(&path) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(shown(&path, error)),
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    let sentence = shown(&path, error);
+                    if !planned.role.is_extra() {
+                        return Err(sentence);
+                    }
+                    self.log(&format!("{key}: {sentence}; the old decision was not deleted"));
+                }
                 _ => {}
             }
             if planned.role.is_extra() {
@@ -4667,6 +4689,7 @@ impl Step<'_> {
             mkvmerge: OnceCell::new(),
             unwritten: write_filing(&self.job.job_dir, &filing).err(),
             ours: paths_of(finals, &filing),
+            looks: RefCell::default(),
             filing,
         };
         let show = show_disc(plan, &self.job.record.fingerprint);
@@ -4703,26 +4726,32 @@ impl Step<'_> {
         made: &mut Option<String>,
     ) -> Result<(), NotFiled> {
         let key = extra.key.as_str();
+        let root = work.film.root.as_str();
+        let partial = partial_path(root, self.id, key);
+        let entry = work.filing.get(key).cloned();
         // An earlier run of this filing has placed it. That is so also after a cancel, and no share is asked for it.
-        if let Some(entry) = work.filing.get(key).filter(|entry| entry.mtime_unix > 0) {
+        if let Some(entry) = entry.as_ref().filter(|entry| entry.mtime_unix > 0) {
             self.post_for_extra(filed_as(key, entry.clone()));
             return Ok(());
         }
-        self.not_stopped()?;
-        let root = work.film.root.as_str();
         let roots = [self.job.settings.staging_root.as_deref(), Some(root)];
-        if let Some(lost) = self.lost_root(&roots) {
-            return Err(extra_lost(key, &lost));
+        let ready = self.roots_answer(key, &roots);
+        if matches!(ready, Err(NotFiled::Lost(_))) {
+            return ready;
         }
-        let partial = partial_path(root, self.id, key);
-        if let Some(entry) = work.filing.get(key).cloned() {
-            // An earlier run was about to place it, and has or has not.
-            if placed_already(&partial, &entry) {
-                let placed = NamedPath { root: root.to_string(), components: Vec::new(), path: entry.path };
-                return self.extra_placed(work, key, &placed);
+        if let Some(entry) = entry {
+            // An earlier run was about to place it, and has or has not. A cancel leaves out no extra that was placed.
+            match (placed_already(&partial, &entry), &ready) {
+                (Ok(true), _) => {
+                    let placed = NamedPath { root: root.to_string(), components: Vec::new(), path: entry.path };
+                    return self.extra_placed(work, key, &placed);
+                }
+                (_, Err(_)) => {}
+                (Ok(false), Ok(())) => self.forget_entry(work, key),
+                (Err(message), Ok(())) => return Err(self.extra_failed(key, &roots, message)),
             }
-            self.forget_entry(work, key);
         }
+        ready?;
         if let Some(error) = &work.unwritten {
             return Err(NotFiled::LeftOut(error.clone()));
         }
@@ -4733,23 +4762,21 @@ impl Step<'_> {
                 Place::Free(place) => place,
                 Place::SameExtra(place) => {
                     let why = format!("{} is already there and is the same", place.path);
-                    return Err(NotFiled::NoPlace { why, settled: HELD_ALREADY, at: Some(place.path) });
+                    return Err(NotFiled::NoPlace { why, at: place.path });
                 }
-                Place::NoneFree => {
-                    let why = NONE_FREE.to_string();
-                    return Err(NotFiled::NoPlace { why, settled: NONE_FREE, at: None });
-                }
+                Place::NoneFree => return Err(NotFiled::LeftOut(NONE_FREE.to_string())),
             };
-            let earlier = self.title_record(key).and_then(|title| title.in_library.as_ref());
-            let own = earlier.filter(|own| is_own(Path::new(&place.path), std::slice::from_ref(*own)).unwrap_or(false));
-            if let Some(own) = own {
+            if let Some(own) = self.own_at(key, &place.path) {
                 // Its file is where it belongs, and every remux of an extra gives the same file.
                 self.keep_entry(work, key, own.clone());
                 return Ok(());
             }
             let bytes = match size {
                 Some(bytes) => bytes,
-                None => *size.insert(self.remux_extra(work, extra, &layout, &staged, &partial, &roots)?),
+                None => {
+                    self.film_folder(key, &place, &roots)?;
+                    *size.insert(self.remux_extra(work, extra, &layout, &staged, &partial, &roots)?)
+                }
             };
             let entry = FiledFile { path: place.path.clone(), size: bytes, mtime_unix: 0 };
             if self.place_extra(work, key, &partial, entry, made, &roots)? {
@@ -4789,20 +4816,23 @@ impl Step<'_> {
         let given_away = earlier.is_some_and(|earlier| {
             work.ours.iter().any(|(other, path)| other != key && same_name(path, &earlier.path))
         });
+        let stopped = matches!(not_filed, NotFiled::Stopped);
         let (why, has_file) = match not_filed {
             NotFiled::Lost(message) => return Err(with(Event::ShareLost, message)),
+            NotFiled::Stopped => (STOPPED.to_string(), !given_away),
             NotFiled::LeftOut(why) => (why, !given_away),
-            NotFiled::NoPlace { why, settled, at } => {
-                let mut finals = work.ours.clone();
-                finals.extend(at.map(|at| (key.to_string(), at)));
-                if let Some(sentence) = self.settled_unwanted(key, settled, root, &finals) {
+            NotFiled::NoPlace { why, at } => {
+                // The library's file may be the earlier one itself, which somebody has changed since.
+                let is_its_own = earlier.is_some_and(|earlier| same_name(&at, &earlier.path));
+                let settled = || self.settled_unwanted(key, HELD_ALREADY, root, &work.ours);
+                if let Some(sentence) = (!is_its_own).then(settled).flatten() {
                     self.post_for_extra(add_note(Note::OldFileKept, sentence));
                 }
-                (why, false)
+                (why, is_its_own)
             }
         };
         let line = left_out_line(key, &why);
-        if why != STOPPED {
+        if !stopped {
             self.log(&line);
         }
         let key = key.to_string();
@@ -4819,18 +4849,45 @@ impl Step<'_> {
     /// The extra is left out once the step was cancelled.
     fn not_stopped(&self) -> Result<(), NotFiled> {
         if self.cancel.is_cancelled() {
-            return Err(NotFiled::LeftOut(STOPPED.to_string()));
+            return Err(NotFiled::Stopped);
         }
         Ok(())
     }
 
-    /// A failure with `message` while the extra `key` was being filed: a cancel comes first, since it is what ends a
-    /// running tool, then a root of `roots` that does not answer now. Otherwise the extra is left out because of it.
+    /// Whether the extra `key` can go on: Err is a cancel, else a root of `roots` that does not answer now. A cancel
+    /// comes first, also one that came while the roots were asked: the film is filed, and the job waits for nothing.
+    fn roots_answer(&self, key: &str, roots: &[Option<&str>]) -> Result<(), NotFiled> {
+        self.not_stopped()?;
+        let Some(lost) = self.lost_root(roots) else {
+            return Ok(());
+        };
+        self.not_stopped()?;
+        Err(extra_lost(key, &lost))
+    }
+
+    /// A failure with `message` while the extra `key` was being filed. A cancel is what ends a running tool, and a root
+    /// that is gone what fails a read (`roots_answer`). Otherwise the extra is left out because of it.
     fn extra_failed(&self, key: &str, roots: &[Option<&str>], message: String) -> NotFiled {
-        if let Err(stopped) = self.not_stopped() {
-            return stopped;
+        self.roots_answer(key, roots).err().unwrap_or(NotFiled::LeftOut(message))
+    }
+
+    /// The film's folder, in which the folder of `place` stands or will be made, must be there: looked for before the
+    /// remux, which would be for nothing. `place_extra` looks again.
+    fn film_folder(&self, key: &str, place: &NamedPath, roots: &[Option<&str>]) -> Result<(), NotFiled> {
+        match Path::new(&place.path).parent().and_then(Path::parent) {
+            Some(folder) if !folder.is_dir() => {
+                Err(self.extra_failed(key, roots, format!("the folder {} is not there", folder.display())))
+            }
+            _ => Ok(()),
         }
-        self.lost_root(roots).map_or(NotFiled::LeftOut(message), |lost| extra_lost(key, &lost))
+    }
+
+    /// The job's own unchanged file of the title `key`, when it is what stands at `path`. The record may have its name
+    /// in letters of another case (`same_name`), so it is read by the path that the record has.
+    fn own_at(&self, key: &str, path: &str) -> Option<&FiledFile> {
+        let own = self.title_record(key)?.in_library.as_ref().filter(|own| same_name(&own.path, path))?;
+        let is_there = fs::symlink_metadata(path).is_ok();
+        (is_there && is_own(Path::new(&own.path), std::slice::from_ref(own)).unwrap_or(false)).then_some(own)
     }
 
     /// mkvmerge for the extras, looked for once in a filing. Without one an extra is left out and the film stays filed.
@@ -4882,7 +4939,8 @@ impl Step<'_> {
     }
 
     /// What stands at `place` for the extra `key`. The header of a foreign file is kept as `<key>/found-mkvmerge.json`.
-    /// Err is a cancel, a root that does not answer, or no mkvmerge.
+    /// Err is a cancel, a root that does not answer, no mkvmerge, or a file that was not read to its end (KP6-E15): it
+    /// could be this extra, and a second one beside it is worse than none.
     fn found_at(
         &self,
         work: &ExtrasWork<'_>,
@@ -4897,7 +4955,7 @@ impl Step<'_> {
         let target = Path::new(path);
         // What cannot be read is a foreign file, unless a root is gone.
         let unread = |message: String| match self.extra_failed(key, roots, message) {
-            NotFiled::LeftOut(why) if why != STOPPED => Ok(Found::Foreign(None)),
+            NotFiled::LeftOut(_) => Ok(Found::Foreign(None)),
             ended => Err(ended),
         };
         let meta = match fs::symlink_metadata(target) {
@@ -4906,26 +4964,41 @@ impl Step<'_> {
             Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
                 return Ok(Found::Nothing);
             }
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                return Err(self.extra_failed(key, roots, format!("{path}: {error}")));
+            }
             Err(error) => return unread(format!("{path}: {error}")),
         };
-        let recorded = |title: &&TitleRecord| title.in_library.as_ref().is_some_and(|own| same_name(&own.path, path));
-        let (own, others): (Vec<_>, Vec<_>) =
-            self.job.record.titles.iter().filter(recorded).partition(|title| title.key == key);
-        let own: Vec<FiledFile> = own.into_iter().filter_map(|title| title.in_library.clone()).collect();
-        if is_own(target, &own).unwrap_or(false) {
+        if self.own_at(key, path).is_some() {
             return Ok(Found::ThisExtra);
         }
-        if !others.is_empty() {
+        let recorded = |title: &TitleRecord| title.in_library.as_ref().is_some_and(|own| same_name(&own.path, path));
+        if self.job.record.titles.iter().any(|title| title.key != key && recorded(title)) {
             return Ok(Found::OtherOfThisJob);
         }
         if !meta.is_file() {
             return Ok(Found::Foreign(None));
         }
-        let mkvmerge = self.mkvmerge_for_extras(work)?;
-        match self.run_ident(key, FOUND_IDENT, &mkvmerge, target) {
-            Ok(header) => Ok(Found::Foreign(Some(FileLook::of(&header)))),
-            Err(message) => unread(message),
+        if let Some(look) = work.looks.borrow().get(path) {
+            return Ok(Found::Foreign(look.clone()));
         }
+        let mkvmerge = self.mkvmerge_for_extras(work)?;
+        let found = match self.run_ident(key, FOUND_IDENT, &mkvmerge, target) {
+            Ok(header) => Found::Foreign(Some(FileLook::of(&header))),
+            // mkvmerge has ended by itself, so the file is one that it cannot read.
+            Err(message) if self.ended_by_itself(key, FOUND_IDENT) => unread(message)?,
+            Err(message) => return Err(self.extra_failed(key, roots, format!("{path}: {message}"))),
+        };
+        if let Found::Foreign(look) = &found {
+            work.looks.borrow_mut().insert(path.to_string(), look.clone());
+        }
+        Ok(found)
+    }
+
+    /// Whether the run whose output is `<key>/<name>` has an exit code: one that was killed at its limit, or that did
+    /// not start, has none.
+    fn ended_by_itself(&self, key: &str, name: &str) -> bool {
+        exit_file(&self.job.job_dir.join(key).join(name)).is_some_and(|(code, _)| code.is_some())
     }
 
     /// The extra remuxed into its partial file, once the library has room for it, and the new file checked
@@ -4946,6 +5019,11 @@ impl Step<'_> {
             false => failed(error.message),
         })?;
         let bytes = fs::metadata(&raw).map_err(|error| failed(shown(&raw, error)))?.len();
+        // The partial file of an earlier run goes first: its room is the new one's.
+        match fs::remove_file(partial) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(failed(shown(partial, error))),
+            _ => {}
+        }
         self.room_for_extra(work, key, bytes, roots)?;
         let mkvmerge = self.mkvmerge_for_extras(work)?;
         if let Some(folder) = partial.parent() {
@@ -4953,10 +5031,6 @@ impl Step<'_> {
                 Err(error) if !folder.is_dir() => return Err(failed(shown(folder, error))),
                 _ => {}
             }
-        }
-        match fs::remove_file(partial) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(failed(shown(partial, error))),
-            _ => {}
         }
         let args = remux_args(partial, layout, staged, &raw).map_err(NotFiled::LeftOut)?;
         self.run_remux(key, &mkvmerge, &args).map_err(failed)?;
@@ -5000,8 +5074,8 @@ impl Step<'_> {
 
     /// The partial file of the extra `key` renamed to `entry`'s path, whose folder is made with `create_dir`: when the
     /// film's folder is gone, no second one is made (KP6-R8). `entry` goes into `filing.json` first (KP6-R14), and out
-    /// again when nothing was placed. No file is ever replaced: Ok(false) is a file that has come to that path
-    /// meanwhile.
+    /// again when nothing was placed; it stays while nobody knows. No file is ever replaced: Ok(false) is a file that
+    /// has come to that path meanwhile.
     fn place_extra(
         &self,
         work: &mut ExtrasWork<'_>,
@@ -5011,8 +5085,12 @@ impl Step<'_> {
         made: &mut Option<String>,
         roots: &[Option<&str>],
     ) -> Result<bool, NotFiled> {
+        work.now_at(key, &entry.path);
         work.filing.insert(key.to_string(), entry.clone());
-        write_filing(&self.job.job_dir, &work.filing).map_err(NotFiled::LeftOut)?;
+        if let Err(error) = write_filing(&self.job.job_dir, &work.filing) {
+            work.forget(key);
+            return Err(NotFiled::LeftOut(error));
+        }
         let target = Path::new(&entry.path);
         let folder = target.parent().unwrap_or(target);
         let ready = match fs::create_dir(folder) {
@@ -5035,12 +5113,15 @@ impl Step<'_> {
                 self.forget_entry(work, key);
                 Ok(false)
             }
-            Err(NotPlaced::Failed(_) | NotPlaced::ReplaceFailed(_)) if placed_already(partial, &entry) => Ok(true),
             Err(NotPlaced::Failed(error) | NotPlaced::ReplaceFailed(error)) => {
+                let placed = placed_already(partial, &entry);
+                if placed == Ok(true) {
+                    return Ok(true);
+                }
                 let message = format!("{} could not be renamed to {}: {error}", partial.display(), entry.path);
                 let ended = self.extra_failed(key, roots, message);
                 // While a root is gone nobody knows what the rename did: the entry says where the next run looks.
-                if !matches!(ended, NotFiled::Lost(_)) {
+                if placed.is_ok() && !matches!(ended, NotFiled::Lost(_)) {
                     self.forget_entry(work, key);
                 }
                 Err(ended)
@@ -5051,10 +5132,8 @@ impl Step<'_> {
     /// The extra `key` is in the library at `place`: that is recorded, also after a cancel, and its earlier file goes
     /// (`settled_earlier`, KP6-R9). When its new file cannot be read, its entry in `filing.json` stays as it is.
     fn extra_placed(&self, work: &mut ExtrasWork<'_>, key: &str, place: &NamedPath) -> Result<(), NotFiled> {
-        let filed = filed_now(&place.path).map_err(|message| {
-            let lost = self.lost_root(&[Some(place.root.as_str())]);
-            lost.map_or(NotFiled::LeftOut(message), |lost| extra_lost(key, &lost))
-        })?;
+        let root = Some(place.root.as_str());
+        let filed = filed_now(&place.path).map_err(|message| self.extra_failed(key, &[root], message))?;
         let earlier = self.title_record(key).and_then(|title| title.in_library.as_ref());
         work.now_at(key, &filed.path);
         if let Some(sentence) = self.settled_earlier(key, earlier, place, &work.ours) {
@@ -5074,8 +5153,7 @@ impl Step<'_> {
 
     /// The extra `key` was not placed where its entry in `filing.json` says: the entry goes.
     fn forget_entry(&self, work: &mut ExtrasWork<'_>, key: &str) {
-        work.ours.retain(|(other, _)| other != key);
-        work.filing.remove(key);
+        work.forget(key);
         self.write_entries(work, key);
     }
 
@@ -5369,8 +5447,19 @@ impl Step<'_> {
         }
     }
 
+    /// The title that has its file of this run, one of `finals`, at the path of the title `key`'s file `earlier`, when
+    /// one of the two titles is an extra: their paths are one also in letters of another case (`same_name`), as on a
+    /// share, so `earlier` is no file to delete.
+    fn an_extra_s_now(&self, key: &str, earlier: &FiledFile, finals: &[(String, String)]) -> Option<String> {
+        let is_there = |(other, path): &&(String, String)| {
+            other != key && (self.is_extra(key) || self.is_extra(other)) && same_name(path, &earlier.path)
+        };
+        finals.iter().find(is_there).map(|(other, _)| other.clone())
+    }
+
     /// `settle_earlier` without its note: what is done and written in job.log. Some is the sentence of a file that was
-    /// left. Use: `settle_earlier`, `extra_placed`.
+    /// left. An extra's earlier path that is `filed` in letters of another case is the same path too. Use:
+    /// `settle_earlier`, `extra_placed`.
     fn settled_earlier(
         &self,
         key: &str,
@@ -5378,12 +5467,17 @@ impl Step<'_> {
         filed: &NamedPath,
         finals: &[(String, String)],
     ) -> Option<String> {
-        let earlier = earlier.filter(|earlier| !same_path(&earlier.path, &filed.path))?;
+        let is_same = if self.is_extra(key) { same_name } else { same_path };
+        let earlier = earlier.filter(|earlier| !is_same(&earlier.path, &filed.path))?;
         let root = self.root_holding(&earlier.path, &filed.root);
-        let settled = settle_unless_filed_there(earlier, finals, |earlier| match self.steps.shares.reach(root) {
+        let settle = |earlier: &FiledFile| match self.steps.shares.reach(root) {
             Reach::Unreachable(why) => Earlier::Kept(library_unanswered(root, &why)),
             Reach::Reachable => settle_earlier(earlier, &filed.path),
-        });
+        };
+        let settled = match self.an_extra_s_now(key, earlier, finals) {
+            Some(other) => Err(other),
+            None => settle_unless_filed_there(earlier, finals, settle),
+        };
         let old = &earlier.path;
         let settled = match settled {
             Ok(settled) => settled,
@@ -5461,10 +5555,14 @@ impl Step<'_> {
         let title = self.job.record.titles.iter().find(|title| title.key == key);
         if let Some(earlier) = title.and_then(|title| title.in_library.as_ref()) {
             let root = self.root_holding(&earlier.path, job_root);
-            let settled = settle_unless_filed_there(earlier, finals, |earlier| match self.steps.shares.reach(root) {
+            let settle = |earlier: &FiledFile| match self.steps.shares.reach(root) {
                 Reach::Unreachable(why) => Earlier::Kept(library_unanswered(root, &why)),
                 Reach::Reachable => settle_unwanted(earlier),
-            });
+            };
+            let settled = match self.an_extra_s_now(key, earlier, finals) {
+                Some(other) => Err(other),
+                None => settle_unless_filed_there(earlier, finals, settle),
+            };
             let old = &earlier.path;
             match settled {
                 Err(other) => self.log(&filed_there_line(key, old, &other)),
