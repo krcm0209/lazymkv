@@ -118,7 +118,7 @@ pub enum Outcome<T> {
 
 /// Sends the request and keeps the answer, whatever its status. A request with no recorded answer reads as unreachable,
 /// because `PendingReason` has no recorded-only variant and design part 8.3 makes every missing answer pending (S65).
-fn fetch(t: &dyn HttpTransport, url: &str, headers: &[(&str, &str)]) -> Result<Fetched, PendingReason> {
+pub(crate) fn fetch(t: &dyn HttpTransport, url: &str, headers: &[(&str, &str)]) -> Result<Fetched, PendingReason> {
     match t.get(url, headers) {
         Ok(response) => Ok(Fetched { url: url.to_string(), status: response.status, body: response.body }),
         Err(TransportError::Timeout) => Err(PendingReason::Timeout),

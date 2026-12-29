@@ -1,4 +1,4 @@
-//! lazymkv-clients: TheDiscDB and TMDb (The Movie Database) behind an HTTP transport trait, with a transport that replays recorded answers (design parts 4.1, 8.1). Two test doubles, `RecordedTransport` and `OfflineTransport`, stand in for the live transport.
+//! lazymkv-clients: TheDiscDB, TMDb (The Movie Database) and GitHub's list of lazymkv's releases behind an HTTP transport trait, with a transport that replays recorded answers (design parts 4.1, 8.1). Two test doubles, `RecordedTransport` and `OfflineTransport`, stand in for the live transport.
 
 pub mod chain;
 pub mod live;
@@ -6,6 +6,7 @@ pub mod lookups;
 mod merge;
 pub mod recorded;
 pub mod refetch;
+pub mod releases;
 pub mod saved;
 pub mod transport;
 
@@ -23,6 +24,7 @@ pub use refetch::{
     refetch_record, refetch_search, refetch_seasons, stale_copies, status_record, RecordRefetch, Seasons,
     SeasonsFetched, StaleCopy,
 };
+pub use releases::{latest_release, LATEST_RELEASE_URL};
 pub use saved::{json_file, shape_of, slim_record, slim_search, slim_tmdb, splice_season, status_text, SavedFile};
 pub use transport::{
     user_agent, webhook_target, HttpTransport, OfflineTransport, Response, TransportError, WebhookTarget, OFFLINE,
