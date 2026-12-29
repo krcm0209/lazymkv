@@ -9,7 +9,7 @@ code as it is today.
 |---|---|---|---|
 | [TheDiscDB](#thediscdb) | Two codes worked out from the disc | A new job for a disc | There is no switch today |
 | [TMDb](#tmdb) | Your TMDb token, the disc's name, what you type in a review | A new job, a review, a self-test | Remove the token; new discs are then ripped but not filed |
-| [Your webhook](#your-webhook) | A short message about each job, with the film's title, and at times a file's full path | Only if you set one | Remove the webhook |
+| [Your webhook](#your-webhook) | A short message about each job, with the film's title or the disc's name, and at times a file's full path | Only if you set one | Remove the webhook |
 | [Your network share](#your-own-storage) | The films, the rips and what was read from their subtitles; more with tuning evidence on | Only if you choose a share | Choose a local folder |
 | [MakeMKV's own servers](#makemkv) | What MakeMKV sends is not known to us | When MakeMKV runs | In MakeMKV's preferences |
 | [Your AI agent's service](#agent-mode) | Pictures and text from the disc's menu | Only in agent mode, which is off | Leave it off |
@@ -76,15 +76,15 @@ complete example (the film is made up):
   "fingerprint": "3F9A61C20B7D4E58A1C6D2E9F0B47A13",
   "title": "Film",
   "drive": "D:",
-  "message": "filed at \\\\nas\\media\\Movies\\Film (2019) {tmdb-12345}\\Film (2019) {tmdb-12345} - 2160p.mkv",
+  "message": "Film: it is in the library. The file is \\\\nas\\media\\Movies\\Film (2019) {tmdb-12345}\\Film (2019) {tmdb-12345} - 2160p.mkv",
   "time": 1767225600
 }
 ```
 
-As the example shows, **the message can hold a full path,** with the name of your server and your folders. For a show it
-names the show, the season, the episodes and the show's folder. A message about a problem can hold a path too, or a line
-that a tool printed, or the web address of a search with the disc's name in it. Some messages have one more field, with
-the reason.
+As the example shows, **the message can hold a full path,** with the name of your server and your folders. For a show
+it names the show, the season, the episodes and the show's folder. When the title is not sure, a message begins with
+the disc's own name where it has one. A message about a problem can hold a path too, or a line that a tool printed, or
+the web address of a search with the disc's name in it. Some messages have one more field, with the reason.
 
 **Why:** so that you hear about a disc without looking at the PC.
 

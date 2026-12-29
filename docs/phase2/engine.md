@@ -796,7 +796,7 @@ Pull request 6's plan recorded the planner's rulings T6-R1 to T6-R18, and its ex
 - R24.6. The reasons of `waiting_message` are `no tmdb_token is set` (NoToken), `TMDb refused the token (HTTP 401)` (TokenRefused), `no answer within 10 s` (Timeout), the error text (Unreachable), `HTTP <n>` (Status) and the parser's sentence (Unparsed). A round that leaves a lookup `Unparsed` also writes the `job.log` line `lookup <word>: <the parser's sentence>` (design part 8.3).
 
 **Task 26** (the IPC server and the self-test)
-- Notifier (spec 12): a `failed` notification whose class is `MediaReadError` gets `"; try the other drive"` appended to the message Task 22 builds.
+- Notifier (spec 12): a `failed` notification whose class is `MediaReadError` gets `"; try the other drive"` appended to the message Task 22 builds. (The text of that time; today's messages are in `crates/engine/src/words.rs`.)
 
 **Task 28** (`lazymkvctl`'s engine commands)
 - T28-a. `status`, `settings get`, `history` and `selftest` print their JSON value with `dumps(&value, Style::INDENT1_ASCII)` and a newline. Every other `ok` prints nothing. Why: `lazymkvctl` then has one JSON style, the one `plan` and `decide` print.

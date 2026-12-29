@@ -679,6 +679,12 @@ or "There are N more questions." when more are left, then "Answer with: lazymkvc
 | `read_errors` | The drive could not read parts of the disc. |
 | none (a low confidence alone; today the message ends after the colon) | I am not sure enough to file this by myself. |
 
+Changed after these tables were made (`crates/engine/src/words.rs` has the texts as built): the wait with the reason
+`answers` has words of its own; the share's row says "I cannot reach the network share or write to it"; "and this disc
+is not filed" is left out for a job that has a filed title; a held or filed disc named by its drive is "The disc that
+was in drive D"; the region's words end with "Then put the disc in again."; `film_too_short` gives the sheet's own line
+on the film's length; a filed job is named by its plan's title also after a doubt the owner approved.
+
 - [ ] **Step 1: Write the failing tests**: one test per table that walks every row and compares the whole text;
   `the_first_words_are_the_title_the_discs_name_or_the_drive` with the four cases (a sure identity; an ambiguous one;
   no plan; the generic name `LOGICAL_VOLUME_ID`, Review Focus 5); `three_reasons_say_two_and_count_the_rest`;
