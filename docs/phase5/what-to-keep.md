@@ -433,7 +433,7 @@ only one commentary in five.
 
 ### Rulings
 
-The owner approved KP4-R1 to R13 with the plan. KP4-E1 to E26 were made while it was built, and the owner has not ruled
+The owner approved KP4-R1 to R13 with the plan. KP4-E1 to E28 were made while it was built, and the owner has not ruled
 on them one by one.
 
 | Ruling | What was decided, and why | If it is wrong |
@@ -468,6 +468,8 @@ on them one by one.
 | KP4-E24 | No agent run starts while the movie's name is owed, since the name can change which passes are due. | A job in agent mode waits longer for its map. |
 | KP4-E25 | In other languages than English a name or a flag may differ from what a full measure would give, since only the file's counts name these tracks (KP4-R5). | A short track shows by itself, or does not. See "Known limits". |
 | KP4-E26 | With every kind of subtitles kept, another English track may be the default than after a full measure (KO-5). | Another English track plays first. |
+| KP4-E27 | The phone message has a sentence of its own when a question was raised only because a pass is missing. | A sentence. |
+| KP4-E28 | A simpler copy that MakeMKV marks as made by itself, but not as the simpler one, gets no menu map. Nobody has seen such a track. | A simpler copy that the menu calls a commentary is kept. |
 
 KP4-R11 said what to do if the trial's answer was no, and falls away. KP4-E1, E3 and E7 were about the work (which
 copies the trial used, a folder's name, one field for a reason's wording). KP4-E6 was withdrawn.
@@ -475,28 +477,58 @@ copies the trial used, a folder's name, one field for a reason's wording). KP4-E
 ### The proof
 
 Each case is decided twice: with all that the passes can find, and with only what the due ones find. The kept tracks,
-their order, names, kinds and flags, and the questions must be the same.
+their order, names, kinds and flags, and the questions must be the same. Notes and the reasons for leaving a track out
+are not compared. A case where both sides read the same facts shows nothing and is counted apart.
 
-- **Made-up titles, in CI** (`keep/passes/proof.rs`): 8,000 seeded sound titles, 249,824 counted sound cases and 17,280
-  subtitle cases. None differs. Twelve faults put into the table on purpose, one at a time, were all found.
-- **The owner's recordings, on the Mac** (`cmd/passes/recorded.rs` in `lazymkv-dev`, 2026-12-29): 53 titles, among them
-  13 movies and 35 episodes, with 96 answers for the sound and 96 for the subtitles: 10,160 cases. None differs.
-  - Another 9 recordings have no scan of the disc beside them and cannot be decided. The test names what it leaves out.
-  - Eight titles have the level series. Of 37 the recordings hold only the measures in `decide.json`, from which the
-    verdicts are made again. Eight have neither. No recording has the text read from its subtitles, so what the text
-    says is proved on made-up titles only.
-  - By today's rules as answers the subtitle reading is due for 7 of the 13 movies and for no episode, the levels for 9
-    movies and 18 episodes, the checksums for 2 movies and 13 episodes.
+- **Made-up titles, in CI** (`keep/passes/proof.rs`): 292,628 cases whose two sides read different facts, and none
+  differs. Another 28,994 have a menu map that was made for another title. Of these only the set of kept tracks and the
+  questions are compared, and none differs. With one pass at a time called needless, some of these titles come out
+  otherwise for each pass. Twelve faults were also put into the table and a rule by hand, one at a time, and all were
+  found.
+- **The owner's recordings, on the Mac** (`cmd/passes/recorded.rs` in `lazymkv-dev`, 2026-12-29): 53 titles, which are
+  33 different files: 11 movies, 17 episodes and 5 titles that the plan leaves out. Some rips were recorded twice or
+  more.
 
-Five differences are allowed, each by its ruling, only with the answers it is about, and counted:
+| | The two sides read different facts | Differ | The same facts on both sides | Left out: due, but not recorded in full |
+|---|---|---|---|---|
+| Sound | 4,415 | 0 | 105 | 621 |
+| Subtitles | 674, of 12 titles | 0 | 4,467 | 0 |
+
+Different facts need not matter: in 998 of the 4,415 at most, what was left away told tracks apart, such as a verdict
+other than `keep`. How strong the proof is shows when one pass is never run at all:
+
+| Never run | Cases where it is due | Come out otherwise | Recorded titles among them |
+|---|---|---|---|
+| Sound levels | 1,478 | 199 | 8 |
+| Sound checksums | 1,034 | 273 | 13 |
+| Subtitle timing | 490 | 271 | 4 |
+
+"Otherwise" is another set of tracks, a question, a name, a flag or an order. That a table which is wrong only in part
+would be caught by the recordings does not follow; the made-up titles are for that.
+
+What they cannot show:
+
+- No recording has the text read from its subtitles, and only 12 titles have their times. That the reading can be left
+  out rests on made-up titles.
+- One has a menu map, and no case leaves out a word of it. That a map can be left out rests on made-up titles too.
+- For 37 titles only the measures in `decide.json` are recorded. The verdicts are made again from these, and the
+  measures are taken as right. Tracks that were never measured, such as most dubs, say nothing.
+- 9 recordings have no scan of the disc beside them and cannot be decided. The test names what it leaves out.
+
+By today's rules as answers the subtitle reading is due for 7 of the 13 recorded movies and for none of the 35 episodes,
+the levels for 9 and 18, and the checksums for 2 and 13. The design counted 3 movies for the checksums; the third is one
+of the nine without a scan.
+
+These differences are allowed, each by its ruling, only with the answers it is about, and counted:
 
 | Ruling | What may differ | Recorded cases |
 |---|---|---|
-| KP4-R13 | The menu names a track while no map is due. Only the set of kept tracks and the questions are compared. | 0 |
-| KP4-R4, E26 | Two or more English subtitle tracks while every kind is kept. The same; another one can come first. | 21 |
-| KO-5 | The levels say something against an open or kept track that they were not due for. The order and the names of the kept tracks are not compared. | 136 |
+| KP4-R13 | The menu names a track while no map is due. Only the set of kept tracks and the questions are compared. Where it names a title's only sound track, the question about the main track may differ too: without a map such a title is filed without being asked about. | 0 |
+| KP4-R4, E26 | Two or more English subtitle tracks while every kind is kept. Only the set of kept tracks and the questions are compared, so another one can come first and be the default. | 21 |
+| KO-5 | The levels say something against an open or kept track that they were not due for. The order of the kept tracks may differ, and so which one plays first. | 136 |
 | KP4-E10 | A subtitle track without a language beside others while every language is kept. The question about its language is not asked. | 0 |
 | KP4-R5, E25 | The names, kinds and flags of kept subtitle tracks in another language than English. A default that moves is a failure all the same. | 0 |
+| KP4-E23 | MakeMKV removed the main sound track and the menu names it. The question about the main track may differ. | 0 |
 
 ### Known limits
 
@@ -515,7 +547,9 @@ Five differences are allowed, each by its ruling, only with the answers it is ab
     for the full one, or be the default when its language comes first.
   - Neither happens in the recordings: all 440 subtitle tracks have a count, and none in another language lies in the
     range where half a count matters. The 50 that were also measured have the same name and flags by both.
-- A sound track that MakeMKV removed and that the answers keep fails the job at the remux, as before (KP4-E23).
+- A sound track that MakeMKV removed and that the answers keep fails the job at the remux, as before (KP4-E23). Where
+  the removed one is not the main track, the table can take another main track of the same language than the decision,
+  and lazymkv then asks without need. Nobody has seen a removed sound track.
 - On a file that does not match the disc's listing, the sheet can say "two full tracks that do not match" beside
   `verify_failed`, though nobody compared them. It did so before.
 - A job that waits for a tool goes on only when `mkvmerge`, `ffprobe` and `ffmpeg` are all found, also when its passes
@@ -530,9 +564,11 @@ Five differences are allowed, each by its ruling, only with the answers it is ab
   table.
 - A replay without the agent setting is made as with agent mode off when the name came late or an answer in review
   changed the table. A problem report leaves that setting out.
-- A map put into the job folder by hand after such a note does not remove the note. A `settings.json` of a job changed
-  by hand can disagree with its `passes.json`.
-- Where the menu calls two alike tracks by different words, the question says that it "names one of them".
+- A job's own `settings.json` changed by hand can disagree with its `passes.json`.
+- A sound pass that fails each time stops the job with an error, now also with the evidence off, since the levels need
+  the sound decoded. Asking about the tracks instead, as for a pass that did not run, is later work.
+- When the movie's record from TMDb goes stale during a job and the new one has another original language, what is due
+  then is asked about and not measured.
 - Levels that a later name made needless are called "ran for the tuning evidence only, not read", also with the evidence
   off.
 - When a title is measured again, an older `subs` folder stays in the job folder. A decision reads it only when the pass

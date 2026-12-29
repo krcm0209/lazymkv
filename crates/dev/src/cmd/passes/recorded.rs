@@ -397,7 +397,8 @@ impl Found {
         self.sound.clone().and(self.subtitles.clone())
     }
 
-    /// Counts a pair in which `pass` was taken away: whether something hangs on what it found, and whether that shows.
+    /// Counts a pair in which `pass` was taken away: whether what it found says something by itself (`says`), and
+    /// whether the decision differs without it.
     fn take_away(&mut self, pass: Pass, at: usize, speaks: bool, differs: bool) {
         let own = self.taken_away.entry(pass.name()).or_default();
         for (pairs, is_one) in [(&mut own.pairs, true), (&mut own.speak, speaks), (&mut own.differ, differs)] {

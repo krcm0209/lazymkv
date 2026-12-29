@@ -467,7 +467,7 @@ Each line changes the part it names. The rulings are in `docs/phase5/what-to-kee
 - 2026-12-28, 10.3: the decision document has five words for a pass and not two: "ran", "skipped: nothing it finds can change what is kept", "due, but not measured: asked about instead", "due, but not measured: your answers settle it", and "ran for the tuning evidence only, not read".
 - 2026-12-28, 10.3: a menu map is made only right after the rip, and not while the film's name is owed (KP4-E24). When an answer in review makes one due later, a note says that there is none.
 - 2026-12-28, 10.3 and KC-26: the trial was made on the compact copies of four films. Ten dubs against the film's own track and eight pairs of dubs were all kept as they are, so the second row of 10.1 stays. Of five commentaries measured against a dub only one was certain, and the other four got a note (KP4-E2).
-- 2026-12-28, 10.4: the second proof is made over made-up titles in CI, and over the recordings on the Mac, where they are. Four cases are compared in part or left out, each by its ruling.
+- 2026-12-28, 10.4: the second proof is made over made-up titles in CI, and over the recordings on the Mac, where they are. Six kinds of difference are allowed, each by its ruling and only with the answers it is about.
 
 ## 11. Saying when (PU-8)
 

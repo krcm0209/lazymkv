@@ -165,6 +165,7 @@ There are two forms:
   - every name that is on the disc, its fingerprint and its disc ID;
   - what MakeMKV said about the disc, and what TheDiscDB answered;
   - TMDb's number for the film or show, and nothing else of TMDb's;
+  - how big each sound and subtitle track is, and which of lazymkv's measurements were needed and why;
   - what lazymkv decided and why, and your answers in a review;
   - how long after the start each step came;
   - for a TV show, which episodes of each season your other discs of that show gave, and which seasons are complete,
