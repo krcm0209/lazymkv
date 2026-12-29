@@ -246,6 +246,8 @@ fn the_next_job_begins_with_its_new_time() {
     let h = started(script, &[State::Inspecting, EJECTED]);
     h.wait("Decide", |h| called(h, "Decide"));
     let mut peer = Peer::open(&h);
+    // Until the snapshot is there the owner has no client to tell.
+    peer.shown("b-1");
     drop(decide);
     let seen = peer.updates("b-1", is_in("Inspecting"));
     assert_eq!(seen.iter().map(|update| times(update).1).collect::<Vec<_>>(), [Some(START + REMUX)]);
@@ -406,6 +408,8 @@ fn the_menu_step_says_its_limit_every_time() {
     let h = started(script, &[State::Inspecting]);
     h.wait("the passes", |h| called(h, "ExtractSubtitleEvidence"));
     let mut peer = Peer::open(&h);
+    // Until the snapshot is there the owner has no client to tell.
+    peer.shown("a-1");
     step.report(1.0);
     peer.progress(|_| true);
     drop(step);
@@ -460,6 +464,8 @@ fn another_number_of_places_moves_the_times() {
     ]);
     h.wait("both remuxes", |h| h.steps().calls().iter().filter(|call| *call == "Remux").count() == 2);
     let mut peer = Peer::open(&h);
+    // Until the snapshot is there the owner has no client to tell.
+    peer.shown("c-1");
     let mut library = || times(&peer.updates("c-1", |_| true)[0]).1;
     // The second job has a pass before its remux, so the first one leaves its place sooner.
     h.pace_news("b-1", 0, News::Began(work(PaceKind::Levels)));

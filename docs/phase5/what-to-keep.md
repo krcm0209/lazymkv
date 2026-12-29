@@ -712,11 +712,13 @@ on them.
 
 - The first movie has a disc time after two minutes and a twentieth of the rip. It has no library time until its last
   piece, the final file, has a speed of its own, since nothing was measured yet. A first disc with several titles to rip
-  has a disc time only when the first of them is out.
+  has a disc time only when the first of them is ripped.
 - After a restart of the engine in the file phase, and after a wait or a Retry there, passes that are done already count
   again until the step has gone past them. The time is too late for that long.
 - A job whose whole disc was copied counts all its likely titles after the approval, until it begins to take the chosen
   ones out of the copy. Its library time, and that of the jobs behind it, can be too late for that long.
+- A job whose disc was put in again still says "put it in again" until the disc is read. That takes some seconds, and at
+  most about two minutes. It also says so while a problem in the settings keeps discs from starting.
 - A stop of the engine can lose the speed of a piece that ended in the same moment.
 - A job that is tried again and waits for the drive shows no time until it goes on.
 - When a movie is known at the plan but its record from TMDb comes only after the disc is out, what is due is guessed
