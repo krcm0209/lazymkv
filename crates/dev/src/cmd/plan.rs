@@ -2286,7 +2286,8 @@ mod tests {
         );
         let settings = keys(&value["settings"]);
         assert_eq!(settings, keys(&serde_json::to_value(Settings::default()).unwrap()));
-        assert_eq!((settings.first().map(String::as_str), settings.last().map(String::as_str)), (Some("staging_root"), Some("tool_paths")));
+        let ends = (settings.first().map(String::as_str), settings.last().map(String::as_str));
+        assert_eq!(ends, (Some("staging_root"), Some("messages")));
         assert_eq!(keys(&value["settings_problems"][0]), ["key", "problem"]);
         // Absent values are written as null, never left out.
         assert_eq!(value["inputs"]["tmdb_search"], serde_json::Value::Null);

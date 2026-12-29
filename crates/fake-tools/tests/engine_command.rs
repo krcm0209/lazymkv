@@ -711,6 +711,54 @@ fn a_shutdown_kills_the_running_command_and_answers_it_stopping() {
         Reply::Error { message, .. } => assert_eq!(message, STOPPING),
         other => panic!("the command was answered {other:?}"),
     }
+    assert_eq!(a.next_stopping(), json!({"reason": "stop"}), "a client closed before the others hears it too");
+    let (last, news) = a.to_the_end();
+    assert!(last.is_none() && news.iter().all(|envelope| envelope.kind != "stopping"), "once: {news:?}");
+}
+
+/// The second change is still due when the engine stops, and the command's client is closed before the others: it gets
+/// the last state first all the same, then `stopping`.
+#[test]
+fn a_running_commands_client_gets_the_last_state_before_the_last_word() {
+    let (h, id) = filed();
+    let mut a = client(&h);
+    let command = a.send("command", json!({"words": ["plan", "--job", id, "--relay-hang"]}));
+    assert_eq!(a.output(), pair("stdout", "relay hang line"));
+    let mut b = client(&h);
+    b.ok("settings_set", json!({"minlength_s": 200}));
+    b.ok("settings_set", json!({"minlength_s": 201}));
+    assert_eq!(b.ok("shutdown", json!({"force": false})), Value::Null);
+    a.reply_to(command);
+    let (last, news) = a.to_the_end();
+    assert_eq!(last.map(|envelope| envelope.kind).as_deref(), Some("stopping"), "{news:?}");
+    let before = &news[news.len() - 2];
+    let seen = (before.kind.as_str(), &before.payload["settings"]["minlength_s"]);
+    assert_eq!(seen, ("overview", &json!(201)), "{news:?}");
+}
+
+/// The same for a forced shutdown, which waits for the rip it cancels: the command's client is closed at once, and
+/// gets the last state first.
+#[test]
+fn a_running_commands_client_gets_the_last_state_before_a_forced_shutdowns_last_word() {
+    let h = stand_in(&["movie-direct", "command-relay", "movie-direct-hang"]);
+    h.insert("tok0", "movie-direct");
+    h.wait("the rip to start", |h| {
+        h.job_ids().first().is_some_and(|id| h.job_dir(id).join("t00-00800").join("rip.txt").is_file())
+    });
+    let id = h.job_ids().pop().expect("the ripping job");
+    let mut a = client(&h);
+    let command = a.send("command", json!({"words": ["plan", "--job", id, "--relay-hang"]}));
+    assert_eq!(a.output(), pair("stdout", "relay hang line"));
+    let mut b = client(&h);
+    b.ok("settings_set", json!({"minlength_s": 200}));
+    b.ok("settings_set", json!({"minlength_s": 201}));
+    assert_eq!(b.ok("shutdown", json!({"force": true})), Value::Null);
+    a.reply_to(command);
+    let (last, news) = a.to_the_end();
+    assert_eq!(last.map(|envelope| envelope.kind).as_deref(), Some("stopping"), "{news:?}");
+    let before = &news[news.len() - 2];
+    let seen = (before.kind.as_str(), &before.payload["settings"]["minlength_s"]);
+    assert_eq!(seen, ("overview", &json!(201)), "{news:?}");
 }
 
 #[test]

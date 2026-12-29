@@ -6,8 +6,9 @@
 # then, exits 64 and prints one line that starts "SBRUN rc=64 cause=refused reason=usage" on standard output and
 # nothing on standard error. A line that holds left_out= is a test build's, which leaves one protection out, and fails
 # the run; the line is printed (MR4-R11). The script then runs bin\lazymkvctl.exe status once and goes on only when it
-# answers that no engine is running (exit 4 with that message), since an engine already running would answer this
-# script's status and selftest and be stopped by its stop, then starts bin\lazymkv-engine.exe --data <Data> hidden
+# answers that no engine is running (exit 4 with that message as its first line; a second line may follow, saying why
+# an earlier start on this machine was refused), since an engine already running would answer this script's status and
+# selftest and be stopped by its stop, then starts bin\lazymkv-engine.exe --data <Data> hidden
 # with its standard error to a file, waits up to 60 s for bin\lazymkvctl.exe status to answer, runs bin\lazymkvctl.exe
 # selftest and reads its JSON (JavaScript Object Notation). mkvmerge, ffprobe and ffmpeg must each be ok, found in
 # resources, at the expected version; MakeMKV is not required, so the self-test as a whole need not pass. Four rows are
@@ -257,7 +258,7 @@ try {
     # connection, or one only an elevated client may reach), is a failure with its code.
     $before = Invoke-Program $ctl 'status' 15
     if ($before.Code -eq 0) { throw 'an engine is already running on this machine; stop it first' }
-    if ($before.Code -ne 4 -or $before.Err.Trim() -ne 'lazymkvctl: no engine is running') {
+    if ($before.Code -ne 4 -or ($before.Err.Trim() -split '\r?\n')[0] -ne 'lazymkvctl: no engine is running') {
         throw "lazymkvctl status before the start exited $($before.Code): $($before.Err.Trim())"
     }
     Write-Line 'no engine is running before the start'
