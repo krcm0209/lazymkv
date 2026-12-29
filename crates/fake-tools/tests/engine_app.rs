@@ -356,6 +356,38 @@ fn a_stop_while_a_forced_shutdown_waits_keeps_its_reason() {
     assert_eq!(news.iter().filter(|envelope| envelope.kind == "stopping").count(), 1, "{news:?}");
 }
 
+/// The app takes the end of a connection without `stopping` for a crash, and then starts the engine's task. The step
+/// goes on after its cancel, so the forced shutdown still waits for it when the new client comes.
+#[test]
+fn a_client_that_connects_during_a_forced_shutdown_hears_why_and_nothing_else() {
+    let slow = StepResult { event: None, message: None };
+    let h = scripted(vec![("RunScan", StepScript::After(Duration::from_secs(3) * ci_factor(), slow))]);
+    let (mut c, _) = opened(&h);
+    h.insert("tok0", DISC_A);
+    h.wait("the scan runs", |h| h.steps().calls() == ["RunScan"]);
+    c.send("shutdown", json!({"force": true, "reason": "update"}));
+    // A request is refused only while the forced shutdown waits.
+    assert_eq!(c.err("history", json!({})), STOPPING);
+    let lines = Client::open(&h).whole_connection();
+    assert_eq!(lines, [("stopping".to_string(), json!({"reason": "update"}))]);
+    assert_eq!(c.err("history", json!({})), STOPPING, "the shutdown still waited");
+}
+
+/// The clients there were have heard why already, and the engine only waits for a start of the app to end.
+#[test]
+fn a_client_that_connects_at_the_very_end_of_a_stop_hears_why_too() {
+    let h = scripted(vec![]);
+    let app = h.use_app(QUICK);
+    app.start_takes(LONG_START * ci_factor());
+    h.restart();
+    h.wait("the start is under way", |_| app.starts() == 1);
+    let (mut c, _) = opened(&h);
+    assert_eq!(c.ok("shutdown", json!({"force": false, "reason": "update"})), Value::Null);
+    let mut late = Client::open(&h);
+    assert!(!app.runs(), "the client came while the start lasted");
+    assert_eq!(late.whole_connection(), [("stopping".to_string(), json!({"reason": "update"}))]);
+}
+
 // ---- Notices and the message channels ----
 
 const HA_URL: &str = "http://ha.local:8123/api/webhook/hook-sentinel-7f3a";
@@ -571,6 +603,7 @@ const NOT_THE_APP: &str = "ui_quit is for the desktop app, after its hello";
 const STARTED: &str = "the desktop app was started";
 const SAID_HELLO: &str = "the desktop app said hello (0.0.0)";
 const GAVE_UP: &str = "the desktop app did not stay open; no more tries until the engine's next start";
+const SILENT: &str = "the desktop app runs, but it has not reported to the engine";
 /// A start that is still under way when a test has done what it does meanwhile; times `ci_factor`.
 const LONG_START: Duration = Duration::from_secs(3);
 /// Short waits, so that a test sees many looks. The three more starts in ten minutes are the real ones.
@@ -585,8 +618,19 @@ fn hello_as(client: &str) -> Value {
     json!({"client": client, "version": "0.0.0"})
 }
 
-/// What engine.log says of the desktop app, without the times.
+/// What engine.log says of the desktop app, without the times. `SILENT` is left out: with the `QUICK` looks it comes
+/// wherever a slow PC takes a moment to say hello. `silent_lines` counts it.
 fn app_lines(h: &Harness) -> Vec<String> {
+    let mut lines = all_app_lines(h);
+    lines.retain(|said| said != SILENT);
+    lines
+}
+
+fn silent_lines(h: &Harness) -> usize {
+    all_app_lines(h).iter().filter(|said| *said == SILENT).count()
+}
+
+fn all_app_lines(h: &Harness) -> Vec<String> {
     let said = |line: &str| line.split_once(' ').map(|(_, said)| said.to_string());
     h.engine_log().lines().filter_map(said).filter(|said| said.starts_with("the desktop app ")).collect()
 }
@@ -636,9 +680,10 @@ fn the_engine_starts_the_app_and_starts_it_again_after_a_crash() {
     app.set_runs(false);
     drop(client);
     h.wait("the app is started again", |h| app_lines(h) == [STARTED, SAID_HELLO, STARTED]);
-    // This one runs and says no hello, so the engine looks again and again, and starts none beside it.
+    // This one runs and says no hello, so the engine looks again and again. It says so once, and starts none beside it.
+    h.wait("the log names the app that says nothing", |h| silent_lines(h) == 1);
     std::thread::sleep(QUICK.look * 5);
-    assert_eq!(app.starts(), 2);
+    assert_eq!((silent_lines(&h), app.starts()), (1, 2));
 }
 
 #[test]
@@ -676,6 +721,19 @@ fn a_start_that_fails_is_one_line_in_the_log_for_each_try_and_no_disc_waits() {
     assert_eq!((failed, count(GAVE_UP), lines.len(), app.starts()), (4, 1, 5, 4), "{lines:?}");
 }
 
+/// Each start works, and each app ends at once, before its hello.
+#[test]
+fn an_app_that_ends_at_once_is_started_four_times_and_no_more() {
+    let h = scripted(vec![]);
+    let app = h.use_app(QUICK);
+    app.comes_up(false);
+    h.restart();
+    h.wait("the engine gives up", |h| app_lines(h).last().is_some_and(|said| said == GAVE_UP));
+    std::thread::sleep(QUICK.look * 5);
+    assert_eq!(app_lines(&h), [STARTED, STARTED, STARTED, STARTED, GAVE_UP]);
+    assert_eq!((app.starts(), silent_lines(&h)), (4, 0));
+}
+
 /// A virus scan can hold up a start for longer than the ten seconds between two looks.
 #[test]
 fn a_start_that_lasts_gets_no_second_one_beside_it() {
@@ -688,6 +746,10 @@ fn a_start_that_lasts_gets_no_second_one_beside_it() {
     let (mut c, _) = opened(&h);
     c.ok("history", json!({}));
     assert!(!app.runs(), "the engine answered only once the start was over");
+    // Several looks find the start under way, which is no app that says nothing.
+    std::thread::sleep(QUICK.look * 5);
+    assert_eq!(silent_lines(&h), 0);
+    assert!(!app.runs(), "the start was over before the looks");
     h.wait("the app runs", |_| app.runs());
     assert_eq!(app.starts(), 1);
 }

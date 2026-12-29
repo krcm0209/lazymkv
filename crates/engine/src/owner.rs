@@ -139,6 +139,10 @@ pub(crate) const KILLED_HOLDER: &str = "the killed MakeMKV step";
 /// The line of engine.log after the last try to keep the desktop app open. Def: the desktop app's engine part, task 5.
 const APP_GIVEN_UP: &str = "the desktop app did not stay open; no more tries until the engine's next start";
 
+/// The line of engine.log for an app that two looks in a row found and that has not said hello. Without it such an app
+/// would leave no trace. Def: the desktop app's engine part, the final fixes.
+const APP_SILENT: &str = "the desktop app runs, but it has not reported to the engine";
+
 /// How much of the version the app's `hello` gives goes into engine.log. Def: the desktop app's engine part, task 6.
 const HELLO_VERSION_CHARS: usize = 40;
 
@@ -1832,9 +1836,9 @@ struct Owner {
     threads: Vec<JoinHandle<()>>,
     awake_held: bool,
     stopping: bool,
-    /// Whether the clients have been told `stopping` (`say_stopping_and_close`). Def: the desktop app's engine part,
-    /// task 3.
-    said_stopping: bool,
+    /// The reason the clients have been told with `stopping` (`say_stopping_and_close`); None before that. Def: the
+    /// desktop app's engine part, task 3.
+    said_stopping: Option<StopReason>,
     /// At most one progress push a second per job (design part 9.2).
     gate: ProgressGate,
     /// The jobs whose running step's drive is struggling (T35-R12): set by `Msg::Struggling`, cleared when that step
@@ -2046,7 +2050,7 @@ impl Owner {
             threads: Vec::new(),
             awake_held: false,
             stopping: false,
-            said_stopping: false,
+            said_stopping: None,
             gate: ProgressGate::new(),
             struggling: Struggling::default(),
             wait_checks: WaitChecks::default(),
@@ -2347,8 +2351,10 @@ impl Owner {
         let Some((app, _)) = &self.parts.app else {
             return;
         };
-        let starting = self.app_start.as_ref().is_some_and(|start| !start.is_finished());
-        match self.keeper.look(starting || app.runs(), now) {
+        if self.app_start.as_ref().is_some_and(|start| !start.is_finished()) {
+            return self.keeper.starting(now);
+        }
+        match self.keeper.look(app.runs(), now) {
             Some(AppStep::Start) => {
                 let (app, store) = (Arc::clone(app), Arc::clone(&self.store));
                 // The thread writes its line itself: a stop may no longer read messages, but it joins the thread.
@@ -2358,6 +2364,7 @@ impl Owner {
                 }));
             }
             Some(AppStep::GiveUp) => self.store.log(APP_GIVEN_UP),
+            Some(AppStep::Silent) => self.store.log(APP_SILENT),
             None => {}
         }
     }
@@ -2457,11 +2464,11 @@ impl Owner {
 
     /// One message while a forced shutdown waits for its steps (design part 3.8, PF-29): a step's end is fed, with
     /// only its notifications performed, progress still goes out, and nothing new starts: drive events, arrivals,
-    /// timers and lookup rounds are dropped, a new client is turned away and every request is refused. The shutdown
-    /// stopped and answered a running command already (`stop_command`), so its end is dropped; a client that leaves
-    /// still kills a command it runs (Ruling T3-22-c). A cleanup pass's end is handled as outside one, so `busy` never
-    /// stays set, and a new pass is not started (design part 5.9); a copy's end and a refresh's end likewise, and no
-    /// copy or refresh starts (design part 7.5).
+    /// timers and lookup rounds are dropped, a new client is told `stopping` with the shutdown's reason and closed
+    /// (`turn_away`), and every request is refused. The shutdown stopped and answered a running command already
+    /// (`stop_command`), so its end is dropped; a client that leaves still kills a command it runs (Ruling T3-22-c). A
+    /// cleanup pass's end is handled as outside one, so `busy` never stays set, and a new pass is not started (design
+    /// part 5.9); a copy's end and a refresh's end likewise, and no copy or refresh starts (design part 7.5).
     fn quiet_message(&mut self, message: Msg) {
         match message {
             Msg::StepDone { job, generation, result } => self.on_step_done(&job, generation, result),
@@ -2482,7 +2489,10 @@ impl Owner {
                 }
             }
             Msg::CheckListed => self.release_check_token(),
-            Msg::Connect(stream) => drop(stream),
+            Msg::Connect(stream) => {
+                let reason = self.quiet.as_ref().map(|quiet| quiet.reason).unwrap_or_default();
+                self.turn_away(stream, reason);
+            }
             Msg::Log(line) => self.store.log(&line),
             Msg::Gone { client } => self.kill_command_of(client),
             Msg::CommandDone { .. } | Msg::CommandRefetched { .. } => {}
@@ -2873,10 +2883,12 @@ impl Owner {
     /// drops their results and waits for every step, recording, eject and check the owner started (design part 3.5),
     /// and for a start of the desktop app, writing the engine.log lines that come while a step or an eject still runs,
     /// then releases KeepAwake and closes every client. An overview that is still owed goes out first, and `stopping`
-    /// last, unless `close_and_stop` sent both.
+    /// last, unless `close_and_stop` sent both. A client that connects while all this lasts is told `stopping` too
+    /// (`turn_away`); one that comes after the last look at `inbox` is not.
     fn shut_down(&mut self, inbox: &Receiver<Msg>) {
-        // A stop while a forced shutdown waits keeps that shutdown's reason.
-        let reason = self.quiet.as_ref().map_or(StopReason::Stop, |quiet| quiet.reason);
+        // The reason the clients were told stays, and a stop while a forced shutdown waits keeps that shutdown's.
+        let waiting = self.quiet.as_ref().map(|quiet| quiet.reason);
+        let reason = self.said_stopping.or(waiting).unwrap_or_default();
         self.push_overview();
         self.stop_command(NO_CLIENT, reason);
         self.drive_stop.store(true, Ordering::SeqCst);
@@ -2899,6 +2911,7 @@ impl Owner {
                 Ok(Msg::RoomAsk { reply, .. }) => {
                     let _ = reply.send(None);
                 }
+                Ok(Msg::Connect(stream)) => self.turn_away(stream, reason),
                 Ok(_) => {}
                 Err(_) => break,
             }
@@ -2914,6 +2927,12 @@ impl Owner {
             self.awake_held = false;
         }
         self.say_stopping_and_close(reason);
+        // The threads joined above can take long, and nobody read the inbox meanwhile.
+        for message in inbox.try_iter() {
+            if let Msg::Connect(stream) = message {
+                self.turn_away(stream, reason);
+            }
+        }
         // No step runs any more, and a lookup round's late end goes nowhere: a stopped engine is not busy (R24.c1).
         self.parts.busy.store(false, Ordering::SeqCst);
     }
@@ -6088,11 +6107,21 @@ impl Owner {
     /// its connection ends, said once however many ways the stop goes through. Def: the desktop app's engine part,
     /// task 3.
     fn say_stopping_and_close(&mut self, reason: StopReason) {
-        if std::mem::replace(&mut self.said_stopping, true) {
+        if self.said_stopping.replace(reason).is_some() {
             self.parts.clients.close_all();
         } else {
             self.parts.clients.close_all_after(&stopping_line(reason));
         }
+    }
+
+    /// The answer to a client that connects while the engine stops: one line, `stopping` with `reason`, and the end of
+    /// the connection. Without the line the desktop app would take the stop for a crash and start the engine again. Its
+    /// requests are not read. The client's own thread writes the line, so a client that never reads holds the stop no
+    /// longer than `CLIENT_DRAIN`. A stream closes only when both its halves are gone, and that thread drops the writer
+    /// after the line, so dropping the reader here loses nothing. Def: the desktop app's engine part, the final fixes.
+    fn turn_away(&self, stream: IpcStream, reason: StopReason) {
+        let client = self.parts.clients.add(stream.writer);
+        self.parts.clients.close_after(client, stopping_line(reason));
     }
 
     /// A stop of the running command (Ruling T3-22-d): its child is killed, its `command` gets ipc_server's

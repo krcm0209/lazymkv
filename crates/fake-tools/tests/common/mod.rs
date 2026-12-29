@@ -189,6 +189,24 @@ impl Client {
         (last, self.news.drain(..).collect())
     }
 
+    /// All that a client which has read nothing yet gets until the engine closes the connection: the type and the
+    /// payload of each line.
+    pub fn whole_connection(&mut self) -> Vec<(String, Value)> {
+        let wait = WAIT * ci_factor();
+        let deadline = Instant::now() + wait;
+        let mut lines = Vec::new();
+        loop {
+            match self.lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(line) => {
+                    let line: Value = serde_json::from_str(&line).unwrap();
+                    lines.push((line["type"].as_str().unwrap().to_string(), line["payload"].clone()));
+                }
+                Err(RecvTimeoutError::Disconnected) => return lines,
+                Err(RecvTimeoutError::Timeout) => panic!("the connection did not end within {wait:?}: {lines:?}"),
+            }
+        }
+    }
+
     /// The payload of the first `overview` push that is `done`; the ones before it are dropped. A panic names the
     /// timeout, over all of them, with the last one read, or the closed connection.
     pub fn until_overview(&mut self, done: impl Fn(&Value) -> bool) -> Value {

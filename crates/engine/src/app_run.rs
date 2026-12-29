@@ -35,6 +35,8 @@ pub(crate) enum AppStep {
     Start,
     /// Say in the log that the app is not started any more.
     GiveUp,
+    /// Say in the log that an app runs that has not said hello. Asked for once.
+    Silent,
 }
 
 /// Keeps the desktop app open. An app is a client that said `hello` as the app, and the end of its connection is its
@@ -55,6 +57,10 @@ pub(crate) struct AppKeeper {
     closed: bool,
     /// `GiveUp` was said. This stays until the engine's next start, as the log says.
     given_up: bool,
+    /// The last look found an app that runs and has not said hello.
+    silent: bool,
+    /// `Silent` was said, which is once in the engine's run.
+    said_silent: bool,
 }
 
 impl AppKeeper {
@@ -68,6 +74,8 @@ impl AppKeeper {
             more: Vec::new(),
             closed: false,
             given_up: false,
+            silent: false,
+            said_silent: false,
         }
     }
 
@@ -77,11 +85,16 @@ impl AppKeeper {
     }
 
     /// What to do at a look that is due, when an app `runs` that has not said hello, or none does. The next look is
-    /// later than `now`, whatever comes of this one.
+    /// later than `now`, whatever comes of this one. The second look in a row that finds such an app says so, once.
     pub(crate) fn look(&mut self, runs: bool, now: Instant) -> Option<AppStep> {
         self.due = Some(now + self.times.look);
+        let again = std::mem::replace(&mut self.silent, runs);
         if runs {
-            return None;
+            if !again || self.said_silent {
+                return None;
+            }
+            self.said_silent = true;
+            return Some(AppStep::Silent);
         }
         if self.had_one {
             self.more.retain(|start| now.saturating_duration_since(*start) < self.times.window);
@@ -96,12 +109,20 @@ impl AppKeeper {
         Some(AppStep::Start)
     }
 
+    /// In place of `look`, when a start of the app is still under way: only the next look is set. An app that is not
+    /// there yet can say nothing.
+    pub(crate) fn starting(&mut self, now: Instant) {
+        self.due = Some(now + self.times.look);
+        self.silent = false;
+    }
+
     /// `client` says that it is the app. A second hello of the same client changes nothing.
     pub(crate) fn hello(&mut self, client: u64) {
         if self.apps.insert(client) {
             self.due = None;
             self.had_one = true;
             self.closed = false;
+            self.silent = false;
         }
     }
 
@@ -171,9 +192,46 @@ mod tests {
         let mut keeper = AppKeeper::new(AppTimes::default(), at(0));
         assert_eq!(keeper.look(true, at(0)), None);
         assert_eq!(keeper.due(), Some(at(10)));
-        assert_eq!(keeper.look(true, at(10)), None, "still no hello: look again, start nothing");
+        assert_eq!(keeper.look(true, at(10)), Some(AppStep::Silent), "still no hello: say so, start nothing");
         assert_eq!(keeper.due(), Some(at(20)));
         assert_eq!(keeper.look(false, at(20)), Some(AppStep::Start), "the old one ended meanwhile");
+    }
+
+    #[test]
+    fn an_app_that_says_no_hello_is_named_once() {
+        let mut keeper = AppKeeper::new(AppTimes::default(), at(0));
+        assert_eq!(keeper.look(false, at(0)), Some(AppStep::Start));
+        assert_eq!(keeper.look(true, at(10)), None, "it may still say hello");
+        assert_eq!(keeper.look(true, at(20)), Some(AppStep::Silent));
+        assert_eq!(keeper.look(true, at(30)), None, "it was said");
+        assert_eq!(keeper.due(), Some(at(40)), "the looks go on");
+        assert_eq!(keeper.look(false, at(40)), Some(AppStep::Start));
+        assert_eq!(keeper.look(true, at(50)), None);
+        assert_eq!(keeper.look(true, at(60)), None, "once in the engine's run, also for the next app");
+    }
+
+    /// Two looks in a row have to find an app. A hello, or no app, between them starts the count anew.
+    #[test]
+    fn an_app_that_says_hello_in_time_is_not_named() {
+        let mut keeper = AppKeeper::new(AppTimes::default(), at(0));
+        assert_eq!(keeper.look(true, at(0)), None);
+        keeper.hello(1);
+        keeper.gone(1, at(5));
+        assert_eq!(keeper.look(true, at(7)), None, "the first look after the hello");
+        assert_eq!(keeper.look(false, at(17)), Some(AppStep::Start));
+        assert_eq!(keeper.look(true, at(27)), None, "the first look after the start");
+        assert_eq!(keeper.look(true, at(37)), Some(AppStep::Silent));
+    }
+
+    #[test]
+    fn a_start_under_way_is_no_app_that_says_nothing() {
+        let mut keeper = AppKeeper::new(AppTimes::default(), at(0));
+        assert_eq!(keeper.look(false, at(0)), Some(AppStep::Start));
+        keeper.starting(at(10));
+        assert_eq!(keeper.due(), Some(at(20)));
+        keeper.starting(at(20));
+        assert_eq!(keeper.look(true, at(30)), None, "the first look that finds the app");
+        assert_eq!(keeper.look(true, at(40)), Some(AppStep::Silent));
     }
 
     #[test]

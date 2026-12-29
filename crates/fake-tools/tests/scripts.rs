@@ -569,11 +569,12 @@ fn the_task_scripts_data_check_refuses_what_the_task_line_would_split_or_misplac
 }
 
 /// Review round 1 of pull request 3 (V15): when lazymkvctl status never answered, the text follows the task's state
-/// and last result: a running engine sends the reader to engine.log, an exit with 1 or 2 to the printed command, since
-/// a start-up refusal reaches only the task's console window, Task Scheduler's own codes (0x0004xxxx, 0x8004xxxx,
-/// 0x8007xxxx) to the owner's logon, and any other result, the engine's own exit code, to engine.log and the printed
-/// command (the round's final review (W11)). The results are given in decimal, since PowerShell reads 0xC0000005 as a
-/// negative Int32 and Task Scheduler's LastTaskResult is unsigned.
+/// and last result: a running engine sends the reader to engine.log, an exit with 1 or 2 to `start-refused.json`, which
+/// holds a start-up refusal once the data folder was checked, and to the printed command, since an earlier refusal
+/// reaches only the task's console window, Task Scheduler's own codes (0x0004xxxx, 0x8004xxxx, 0x8007xxxx) to the
+/// owner's logon, and any other result, the engine's own exit code, to engine.log and the printed command (the round's
+/// final review (W11)). The results are given in decimal, since PowerShell reads 0xC0000005 as a negative Int32 and
+/// Task Scheduler's LastTaskResult is unsigned.
 #[cfg(windows)]
 #[test]
 fn the_task_scripts_no_answer_text_follows_the_tasks_state_and_result() {

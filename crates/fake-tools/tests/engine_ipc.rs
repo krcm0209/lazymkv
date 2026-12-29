@@ -3538,6 +3538,19 @@ fn a_shutdown_without_force_is_accepted_while_only_a_pulled_discs_killed_step_ru
     assert_waits_for_its_disc(&h, &id);
 }
 
+/// The clients there were have heard why already, and the engine waits for the killed rip. A client that comes then has
+/// to hear the same reason, or the desktop app takes the stop for a crash.
+#[test]
+fn a_client_that_connects_while_a_stop_waits_for_a_killed_step_hears_why() {
+    let (h, mut c, id) = pulled_mid_rip();
+    assert_eq!(c.ok("shutdown", json!({"force": false, "reason": "update"})), Value::Null);
+    let lines = Client::open(&h).whole_connection();
+    assert_eq!(lines, [("stopping".to_string(), json!({"reason": "update"}))]);
+    assert!(!h.wait_for_exit(Duration::ZERO), "the engine still waited for the killed rip");
+    h.restart();
+    assert_waits_for_its_disc(&h, &id);
+}
+
 /// Review round 1 (V4): after a forced shutdown beside a pulled disc's killed step, the disc inserted again resumes its
 /// own job with MediaArrived instead of starting a new job.
 #[test]
