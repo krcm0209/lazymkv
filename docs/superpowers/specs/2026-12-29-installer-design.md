@@ -1,7 +1,7 @@
 # The Windows installer and the protections of PU-10
 
 Date: 2026-12-29.
-Status: a proposal. The owner has not approved it yet. The open questions are in part 14 (IO-1 to IO-8), the designer's own calls in part 15 (IC-1 to IC-25). A fresh reviewer checked it against the code and the documents on 2026-12-29, and the findings are worked in.
+Status: the owner accepted the recommended answers to IO-1 to IO-7 on 2026-12-29 ("Accept the first 7"). IO-8 is open, with a new recommendation. The designer's own calls are in part 15 (IC-1 to IC-25). A fresh reviewer checked it against the code and the documents on 2026-12-29, and the findings are worked in.
 
 "The spec" is `docs/superpowers/specs/2026-10-04-lazymkv-design.md`. "The app design" is `docs/superpowers/specs/2026-12-27-tray-app-design.md`. This document works out the last piece of phase 5a before the test with a stranger: the installer (P24) and the protections of PU-10.
 
@@ -310,7 +310,7 @@ Points 5 and 7 need three more calls of Task Scheduler's interface, for which `p
 ### 6.6 The notice about a new version
 
 - **What it asks.** Once a day the engine asks GitHub for `api.github.com/repos/krcm0209/lazymkv/releases/latest`. It sends its name and version, as with every request, and nothing else. GitHub refuses a request without a name. It also sees the internet address.
-- **What it reads.** Only the version number, which must be digits and dots. The address that the app opens is fixed in the program and never comes from the answer.
+- **What it reads.** Only the version number, which must be digits and dots. The program's own number may have an ending such as `-rc.1`, and then counts as older than the same number without one. The address that the app opens is fixed in the program and never comes from the answer.
 - **When.** Not before the set-up is finished (`setup_done`). So nobody's PC asks before they could read the page about it. Then a few minutes after a start, if the last time is a day ago. `version-check.json` holds the time, the newest version seen, and the one that was told.
 - **What it says.** One message for each new version, the event `new_version`, to all channels, and kept for the app as in 6.2 if it is closed: "lazymkv 0.2.0 is out. You have 0.1.0. You can download it from the lazymkv page on GitHub. Nothing is installed by itself." The page Help shows a line with a link for as long as it is so (app design 12), and `lazymkvctl status` holds it.
 - **No answer** is nothing: no message, one line in the log.
@@ -408,7 +408,9 @@ The removal with "Yes" is tried in CI only, so that the owner's records are at n
 
 A PC that never had lazymkv, a person who never saw it, one disc, and only the README. If lazymkv holds the disc with a question, the person answers it in the app. Nobody helps. Where they stop, words change.
 
-- **How they get the file.** Not on a stick: Windows then shows none of its warnings, and the test would leave out its hardest part. The owner sends a link to a file store of their own, and the person downloads it with a browser. So nothing has to be public yet (P28). The README is public already. Its own link to the download leads nowhere before the release, so the owner's link takes its place.
+- **How they get the file (IO-8).** From a pre-release on GitHub, such as `v0.1.0-rc.1`, downloaded with a browser. Not on a stick: Windows then shows none of its warnings, and the test would leave out its hardest part. A draft release does not work, since only people who may write to the repository see it. The person gets the address of the pre-release's page, because the README's link leads to the latest full release only.
+- **What that asks for.** The owner's word, since it is the first public release of any kind (P28). A version number of its own, raised by a pull request as for any release. The version notice must count `0.1.0-rc.1` as older than `0.1.0`, so that the tester hears of the real release.
+- **The licences come first.** Whoever gets the program must be able to get its sources, a single tester too, by whatever way the file reaches them. So `mkvmerge.exe` has to be out of the package, or its libraries' sources attached, before this test and not only before the release.
 - **Before it** the owner asks one question: is Smart App Control on? If it is, the test has its first result, and IO-5 is asked again.
 - **At the end** the person removes lazymkv again.
 
@@ -427,9 +429,9 @@ Each gets its plan after this design is approved. None starts before that.
 
 **Beside the app.** Before the release come the app's status page, set-up, review page and Help, then the installer, then the stranger. Pull requests 1 to 4 can be built while the app's pages are. The proof (6) is best done when all pages are in, so that it is done once.
 
-**One thing must be known early.** The app's pull request with the status page would build the app's own restart of a dead engine (app design 7.3). If the owner takes the watcher (IO-3), it is left out there, or pull request 2 takes it out again.
+**One thing must be known early.** The app's pull request with the status page would build the app's own restart of a dead engine (app design 7.3). The owner took the watcher (IO-3), so it is left out there, or pull request 2 takes it out again.
 
-Then the test with a stranger, which waits for 6 and for all four of the app's pages. Then release 0.1, which also waits for `mkvmerge.exe` to be out of the package (or for its sources to be attached) and for the owner's word.
+Then the test with a stranger, which waits for 6, for all four of the app's pages, for `mkvmerge.exe` to be out of the package (or for its libraries' sources to be attached), and for the owner's word on how the file is given (IO-8). Then release 0.1, on the owner's word.
 
 ## 11. If something goes wrong
 
@@ -468,6 +470,8 @@ Each is changed by the pull request that builds it, not by this one.
 
 ## 14. The owner's questions
 
+The owner accepted the recommended answers to IO-1 to IO-7 on 2026-12-29.
+
 - **IO-1. The tool.** Inno Setup, WiX, or another? *Recommended: Inno Setup 7.1.1. It works with the account that lazymkv needs and removes only what it installed. It costs nothing for a project that earns nothing.*
 - **IO-2. An update while a disc is in work.** Should the engine finish its step and then stop, or should Setup only say "try again later"? *Recommended: finish the step. It costs a new state in the engine. "Later" costs nothing, but a user with a pile of discs may never find the moment.*
 - **IO-3. A dead engine with the icon closed.** A small watcher that starts it again, or only the app, as today's design has it? *Recommended: the watcher. It costs a second small process.*
@@ -475,7 +479,7 @@ Each is changed by the pull request that builds it, not by this one.
 - **IO-5. Signing release 0.1.** *Recommended: no, as P15 says, and ask again after the stranger's test. A signature costs about 10 USD a month and shows your legal name, city and state in every copy. Without one, somebody with Smart App Control on may not be able to use lazymkv.*
 - **IO-6. The daily look for a new version.** On from the start, or only when the user turns it on? *Recommended: on, but only after the set-up is finished, with a switch in Help. Off by default would leave most users on a version with a known fault.*
 - **IO-7. The proof on a PC.** May the installation, the update and the removal be tried on your mini PC? *Recommended: yes. Nothing else has the drive, MakeMKV and an older installation. Each step there is still asked by name.*
-- **IO-8. The stranger's test.** Do you send the person a private download link? *Recommended: yes. From a USB stick Windows would show none of its warnings, and they are the hardest part. The person for TO-1 is still to be named.*
+- **IO-8. The stranger's test.** Does the person get the file from a pre-release on GitHub, or by a private link from the owner? *Recommended: a pre-release (9.3). It is the way every later user takes. The cost is that it is public: anybody can find it, and P28 needs the owner's word before it. The first draft recommended the private link for that reason alone. The person for TO-1 is still to be named.*
 
 ## 15. The designer's calls, for the owner to check
 
