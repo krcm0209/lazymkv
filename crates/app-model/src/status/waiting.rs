@@ -5,6 +5,7 @@
 use lazymkv_core::check_text::check_text;
 use lazymkv_core::ipc::{DiscWaiting, JobSummary, SelfTestCheck};
 use lazymkv_core::job::{reduce, wait_reason, Event, FailureClass, State};
+use lazymkv_core::settings::SettingsProblem;
 
 use super::cards::{text, with_a_large_letter};
 use super::sign::waiting_for;
@@ -125,9 +126,17 @@ fn of_disc(view: &View, disc: &DiscWaiting) -> Entry {
 
 /// The settings that are wrong. They have no button until the app has a page for them.
 fn settings(view: &View) -> Vec<Entry> {
-    let problems = view.overview.problems.iter().enumerate();
-    let problems = problems.filter_map(|(at, problem)| Some((at, as_a_sentence(&problem.problem)?)));
-    problems.map(|(at, said)| entry(format!("setting {at}"), words::A_SETTING, said, Vec::new())).collect()
+    let problems = &view.overview.problems;
+    let entry_of = |(at, problem): (usize, &SettingsProblem)| {
+        let said = as_a_sentence(&problem.problem)?;
+        // Only what else is wrong with the same setting gets a number.
+        let key = match problems[..at].iter().filter(|other| other.key == problem.key).count() {
+            0 => format!("setting {}", problem.key),
+            before => format!("setting {} {}", problem.key, before + 1),
+        };
+        Some(entry(key, words::A_SETTING, said, Vec::new()))
+    };
+    problems.iter().enumerate().filter_map(entry_of).collect()
 }
 
 /// `text` with a large first letter. The engine writes a reason as the end of a longer sentence. Its own name and that

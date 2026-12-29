@@ -48,14 +48,6 @@ pub const NO_LOG_FOLDER: &str = "Windows does not say where the log's folder bel
 /// The name the app holds to run once is held by another program.
 pub const NAME_TAKEN: &str = "Another program uses lazymkv's name. Restart the PC and start lazymkv again.";
 
-/// The small line on the status page's sign.
-pub const SIGN_SMALL: &str = "Coming soon";
-/// The large line on the status page's sign.
-pub const SIGN_TITLE: &str = "What your discs are doing";
-/// The heading of the status page's card.
-pub const CARD_HEADING: &str = "What works today";
-/// The text of the status page's card.
-pub const CARD_TEXT: &str = "The icon beside the clock. The rest comes with the next version.";
 /// The text of the Help page.
 pub const HELP_TEXT: &str = "Help comes with a later version.";
 /// The tasks that start lazymkv with Windows were not made.
@@ -182,6 +174,9 @@ pub const NEW_STATE: &str = "{title}: {state}";
 pub const BULBS: &str = "Copied";
 /// A step as a screen reader says it: its name, and the words at the right of its row.
 pub const STEP_NAME: &str = "{step}, {state}";
+/// The name of a button of something that waits for the user, for a screen reader: what is on the button, and the title
+/// of what it is about. Several buttons can have the same on them.
+pub const BUTTON_NAME: &str = "{button}, {title}";
 
 /// The large digits beside the sign: how much of the disc is copied.
 pub const DIGITS_PERCENT: &str = "{percent}%";
@@ -451,6 +446,7 @@ pub mod trial {
     /// Its buttons.
     pub const SEND_MESSAGE: &str = "Send a test message";
     pub const NEXT_ICON: &str = "Next icon";
+    pub const NEXT_STATE: &str = "Next state";
     pub const OPEN_PAGE: &str = "Open a web page";
     pub const CHANGE: &str = "Change every second";
     pub const END: &str = "End this app";
@@ -458,11 +454,6 @@ pub mod trial {
     pub const MESSAGE: &str = "This is a test message.";
     /// The web page that it opens.
     pub const PAGE: &str = "https://github.com/krcm0209/lazymkv";
-
-    /// The line that changes every second.
-    pub fn changes(count: u32) -> String {
-        format!("Changes so far: {count}")
-    }
 }
 
 #[cfg(test)]

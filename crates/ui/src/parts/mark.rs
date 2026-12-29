@@ -2,7 +2,7 @@
 
 use gpui_kit::{
     Bounds, Canvas, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, StrokeOptions, Styled as _, Window, canvas,
-    fill, point, size, transparent_black,
+    fill, point, px, size, transparent_black,
 };
 use lazymkv_app_model::colors::Rgb;
 
@@ -19,6 +19,12 @@ pub(super) enum Mark {
     Play,
     /// An empty circle.
     Circle,
+    /// A short line.
+    Dash,
+    /// A triangle with an exclamation mark in it.
+    Warning,
+    /// The sign on a button that switches something on and off.
+    Power,
 }
 
 /// This picture, `side` pixels wide and high at 100%. `line` is how wide its lines are, in units of its place.
@@ -33,37 +39,62 @@ fn paint(mark: Mark, line: f32, ink: Rgb, bounds: Bounds<Pixels>, window: &mut W
     let ink = color(ink);
     let unit = bounds.size.width / PLACE;
     let place = |(x, y): (f32, f32)| point(bounds.left() + unit * x, bounds.top() + unit * y);
-    let through = |mut path: PathBuilder, places: [(f32, f32); 3], closed: bool| {
-        path.move_to(place(places[0]));
-        path.line_to(place(places[1]));
-        path.line_to(place(places[2]));
-        if closed {
-            path.close();
+    let along = |path: &mut PathBuilder, places: &[(f32, f32)]| {
+        for (at, &next) in places.iter().enumerate() {
+            if at == 0 { path.move_to(place(next)) } else { path.line_to(place(next)) }
         }
-        // Only a path without a size or with a number that is none is an error.
-        path.build().ok()
     };
+    let (line_cap, line_join) = (LineCap::Round, LineJoin::Round);
+    let style = StrokeOptions { line_width: f32::from(unit * line), line_cap, line_join, ..Default::default() };
+    let mut pen = PathBuilder::default().with_style(PathStyle::Stroke(style));
     let path = match mark {
         Mark::Check => {
-            let line_width = f32::from(unit * line);
-            let (line_cap, line_join) = (LineCap::Round, LineJoin::Round);
-            let style = StrokeOptions { line_width, line_cap, line_join, ..Default::default() };
-            let pen = PathBuilder::default().with_style(PathStyle::Stroke(style));
-            through(pen, [(4.0, 12.5), (9.2, 17.7), (20.0, 7.0)], false)
+            along(&mut pen, &[(4.0, 12.5), (9.2, 17.7), (20.0, 7.0)]);
+            Some(pen)
         }
-        Mark::Play => through(PathBuilder::fill(), [(9.6, 8.2), (9.6, 15.8), (15.6, 12.0)], true),
+        Mark::Play => {
+            let mut triangle = PathBuilder::fill();
+            along(&mut triangle, &[(9.6, 8.2), (9.6, 15.8), (15.6, 12.0)]);
+            triangle.close();
+            Some(triangle)
+        }
         Mark::Circle => None,
+        Mark::Dash => {
+            along(&mut pen, &[(6.0, 12.0), (18.0, 12.0)]);
+            Some(pen)
+        }
+        Mark::Warning => {
+            along(&mut pen, &[(12.0, 3.2), (22.0, 20.5), (2.0, 20.5)]);
+            pen.close();
+            along(&mut pen, &[(12.0, 10.0), (12.0, 14.6)]);
+            Some(pen)
+        }
+        Mark::Power => {
+            along(&mut pen, &[(12.0, 3.0), (12.0, 11.0)]);
+            pen.move_to(place((6.6, 6.6)));
+            // The long way round, below the line.
+            pen.arc_to(point(unit * 8.0, unit * 8.0), px(0.0), true, false, place((17.4, 6.6)));
+            Some(pen)
+        }
     };
-    if let Some(path) = path {
+    // Only a path without a size or with a number that is none is an error.
+    if let Some(path) = path.and_then(|path| path.build().ok()) {
         window.paint_path(path, ink);
     }
-    if mark != Mark::Check {
-        // The line's middle is 8.4 from the center.
-        let radius = 8.4 + line / 2.0;
-        let corner = place((PLACE / 2.0 - radius, PLACE / 2.0 - radius));
+    // A circle whose outer edge is this far from its middle.
+    let circle = |middle: (f32, f32), radius: f32| {
         let side = unit * (2.0 * radius);
-        let circle = Bounds { origin: corner, size: size(side, side) };
-        let ring = fill(circle, transparent_black()).corner_radii(side / 2.0).border_widths(unit * line);
-        window.paint_quad(ring.border_color(ink));
+        let bounds = Bounds { origin: place((middle.0 - radius, middle.1 - radius)), size: size(side, side) };
+        fill(bounds, transparent_black()).corner_radii(side / 2.0)
+    };
+    match mark {
+        // The line's middle is 8.4 from the center.
+        Mark::Play | Mark::Circle => {
+            let ring = circle((PLACE / 2.0, PLACE / 2.0), 8.4 + line / 2.0).border_widths(unit * line);
+            window.paint_quad(ring.border_color(ink));
+        }
+        // The dot below the exclamation mark's line.
+        Mark::Warning => window.paint_quad(circle((12.0, 17.65), line / 2.0).background(ink)),
+        Mark::Check | Mark::Dash | Mark::Power => {}
     }
 }

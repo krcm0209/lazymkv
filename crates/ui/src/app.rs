@@ -17,6 +17,7 @@ use gpui_kit::{AnyWindowHandle, App, AsyncApp, GraphicalEnvironment, QuitMode, T
 use lazymkv_app_model::colors::look;
 use lazymkv_app_model::log::{AppLog, crash, window_failed};
 use lazymkv_app_model::shell::{Command, Event, Shell};
+use lazymkv_app_model::status::Press;
 use lazymkv_app_model::{kept, words};
 use lazymkv_platform::win::{self, AppInstance, InstanceRefusal, TextSizeWatch, WinHost, WinTray};
 use lazymkv_platform::{Host as _, Tray as _, TrayEvent, TrayIcon, TrayIcons, TrayMessage, TrayView, TrayWords, within};
@@ -53,6 +54,8 @@ enum Happened {
     Closed,
     /// What the user did with a message box.
     Answered(Event),
+    /// A press on a button of the status page.
+    Pressed(Press),
     /// Time to look whether the taskbar has the icon by now.
     #[cfg(feature = "demo")]
     LookForIcon,
@@ -309,6 +312,8 @@ impl Running {
                 Event::WindowClosed
             }
             Happened::Answered(event) => event,
+            // The page shows no button yet that asks for something: it is not connected to the engine (SP-E48).
+            Happened::Pressed(_press) => return true,
             #[cfg(feature = "demo")]
             Happened::LookForIcon => {
                 self.look_for_icon(cx);
@@ -361,7 +366,7 @@ impl Running {
             .then(|| cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect())));
         let sender = self.sender.clone();
         cx.spawn(async move |cx| {
-            let opened = opened(graphics, cx).await.map_err(|error| format!("{error:#}"));
+            let opened = opened(graphics, sender.clone(), cx).await.map_err(|error| format!("{error:#}"));
             put(&sender, Happened::Opened(opened));
         })
         .detach();
@@ -380,12 +385,17 @@ impl Running {
     }
 }
 
-/// The window, once the graphics that were asked for are there.
-async fn opened(graphics: Option<Task<gpui_kit::Result<()>>>, cx: &mut AsyncApp) -> gpui_kit::Result<AnyWindowHandle> {
+/// The window, once the graphics that were asked for are there. What is pressed in it goes to `sender`.
+async fn opened(
+    graphics: Option<Task<gpui_kit::Result<()>>>,
+    sender: Sender<Happened>,
+    cx: &mut AsyncApp,
+) -> gpui_kit::Result<AnyWindowHandle> {
     if let Some(graphics) = graphics {
         graphics.await?;
     }
-    let (window, _) = cx.update(crate::open_window).await?;
+    let pressed = move |press| put(&sender, Happened::Pressed(press));
+    let (window, _) = cx.update(|cx| crate::open_window(build::first_status(), pressed, cx)).await?;
     Ok(window)
 }
 

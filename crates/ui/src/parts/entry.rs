@@ -3,19 +3,17 @@
 use gpui_kit::base::{Button, TestTextExt as _};
 use gpui_kit::{
     Div, FocusHandle, FontWeight, InteractiveElement as _, ParentElement as _, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Text, div, text, transparent_black,
+    StatefulInteractiveElement as _, Styled as _, Text, div, text,
 };
 use lazymkv_app_model::status::Entry;
 
-use super::button::{RING, button_row};
+use super::button::button_row;
+use super::focused::can_have_focus;
 use crate::skin::{Skin, color, rem};
 
 /// An entry of the card "Waiting for you": what it is about, what there is to say, and its buttons, which the page
-/// makes. The page can give it the focus, to show the user what a message was about. Then it has the focus ring. The
-/// Tab key does not stop here and goes on to the buttons.
+/// makes. The page can give it the focus.
 pub fn entry(entry: &Entry, buttons: Vec<Button>, focus: &FocusHandle, skin: &Skin) -> Stateful<Div> {
-    let palette = &skin.look.palette;
-    let ring = color(palette.ring);
     let title = SharedString::from(&entry.title);
     let said = SharedString::from(&entry.said);
     let heading = div()
@@ -28,25 +26,15 @@ pub fn entry(entry: &Entry, buttons: Vec<Button>, focus: &FocusHandle, skin: &Sk
     let details = entry.details.as_ref().map(|details| {
         let details = SharedString::from(details);
         let shown = text!(id = "details", details.clone()).test_text(details);
-        div().text_size(rem(17.0)).text_color(color(palette.dusk)).child(shown)
+        div().text_size(rem(17.0)).text_color(color(skin.look.palette.dusk)).child(shown)
     });
-    div()
+    let group = div()
         .id(SharedString::from(&entry.key))
         .role(Role::Group)
         .aria_label(title)
         // A message leads the user here, and a screen reader then says why, not only which disc it is.
-        .aria_description(said.clone())
-        .track_focus(focus)
-        // Only the page gives it the focus. GPUI would do so at a press of any mouse button on its text, too.
-        .on_any_mouse_down(|_, window, _| window.prevent_default())
-        // As with a button, the ring is there all the time and only turns visible, so nothing moves. It shows after a
-        // click on a message too, so it cannot wait for a key as a button's does.
-        .m(rem(-RING))
-        .p(rem(RING / 2.0))
-        .border(rem(RING / 2.0))
-        .border_color(transparent_black())
-        .rounded(rem(8.0))
-        .focus(move |style| style.border_color(ring))
+        .aria_description(said.clone());
+    can_have_focus(group, focus, 2.0, skin)
         .flex()
         .flex_col()
         .gap(rem(14.0))

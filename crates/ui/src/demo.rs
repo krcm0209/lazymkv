@@ -1,24 +1,23 @@
 //! The trial program's own parts: the feature `demo`, never in a release. The names it goes by in place of the
 //! release's (`release.rs`, which is not built into it), the file it writes down what happened in, and a card with
-//! buttons for what the wiring can do and no page asks for yet.
+//! buttons for what the wiring can do and no page asks for yet, and for the made-up states of the status page.
 
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui_kit::base::{Button, TestTextExt as _};
-use gpui_kit::{
-    App, Context, Div, Global, ParentElement as _, SharedString, Stateful, Styled as _, Task, WeakEntity, Window, div,
-    text,
-};
+use gpui_kit::base::Button;
+use gpui_kit::{App, Context, Div, Global, ParentElement as _, Stateful, Task, WeakEntity, Window};
+use lazymkv_app_model::samples::{copying_at, samples};
+use lazymkv_app_model::status::Status;
 use lazymkv_app_model::words::trial;
 use lazymkv_platform::security::AppNames;
 use lazymkv_platform::{TaskKind, TaskSet, TrayIcon};
 
 use crate::MainPage;
-use crate::parts::{ButtonKind, RING, button, card, paragraph};
-use crate::skin::{Skin, rem};
+use crate::parts::{ButtonKind, button, button_row, card, paragraph};
+use crate::skin::Skin;
 
 /// The names that let one trial program run at a time.
 pub fn names() -> AppNames {
@@ -109,73 +108,84 @@ pub struct Wishes(pub Box<dyn Fn(Wish)>);
 
 impl Global for Wishes {}
 
-/// The card's state: how often its line has changed, and whether it goes on.
+/// What the window shows first: the first of the made-up states. The trial never looks for an engine.
+pub fn first_status() -> Status {
+    let (_, status) = samples().remove(0);
+    status
+}
+
+/// What the card's buttons know of the status page.
 pub(crate) struct Trial {
     page: WeakEntity<MainPage>,
-    changes: u32,
-    /// Changes the line once a second for as long as it is kept.
-    changing: Option<Task<()>>,
+    /// Which made-up state "Next state" shows.
+    next: usize,
+    /// How much of the made-up disc is copied, in percent.
+    percent: u8,
+    /// Counts that up once a second for as long as it is kept.
+    counting: Option<Task<()>>,
 }
 
 impl Trial {
     pub(crate) fn new(page: WeakEntity<MainPage>) -> Trial {
-        Trial { page, changes: 0, changing: None }
+        Trial { page, next: 1, percent: 0, counting: None }
     }
 
-    /// Starts the changes, or stops them.
-    fn switch(&mut self, cx: &Context<MainPage>) {
-        self.changing = match self.changing.take() {
-            Some(_) => None,
-            None => Some(cx.spawn(async move |page, cx| {
-                loop {
-                    cx.background_executor().timer(Duration::from_secs(1)).await;
-                    let changed = page.update(cx, |page, cx| {
-                        page.trial.changes += 1;
-                        cx.notify();
-                    });
-                    if changed.is_err() {
-                        return; // the page is gone
-                    }
-                }
-            })),
-        };
-    }
-
-    /// The card: the made-up title, the five buttons and the line that can change.
+    /// The card: the made-up title and the six buttons.
     pub(crate) fn card(&self, skin: &Skin) -> Stateful<Div> {
-        let page = self.page.clone();
-        let buttons = [
+        let on_page = |change: fn(&mut MainPage, &mut Context<MainPage>)| {
+            let page = self.page.clone();
+            move |_: &mut Window, cx: &mut App| {
+                // An error means that the page is gone, and its button with it.
+                let _ = page.update(cx, change);
+            }
+        };
+        let buttons = vec![
             wish_button("trial-message", trial::SEND_MESSAGE, Wish::Message, skin),
             wish_button("trial-icon", trial::NEXT_ICON, Wish::NextIcon, skin),
+            button("trial-state", ButtonKind::Second, trial::NEXT_STATE, skin, on_page(show_next)),
+            button("trial-change", ButtonKind::Second, trial::CHANGE, skin, on_page(count)),
             wish_button("trial-page", trial::OPEN_PAGE, Wish::WebPage, skin),
-            trial_button("trial-change", trial::CHANGE, skin, move |_, cx| {
-                // An error means that the page is gone, and its button with it.
-                let _ = page.update(cx, |page, cx| page.trial.switch(cx));
-            }),
             wish_button("trial-end", trial::END, Wish::End, skin),
         ];
-        let changes = SharedString::from(trial::changes(self.changes));
         card("trial", 2, trial::HEADING, false, skin)
             .child(paragraph("paragraph", trial::TITLE))
-            // The faces of the buttons stand on the card's lines, not the boxes of their focus rings.
-            .child(div().flex().flex_wrap().gap(rem(4.0)).m(rem(-RING)).children(buttons))
-            .child(text!(id = "changes", changes.clone()).test_text(changes))
+            .child(button_row(buttons))
     }
 }
 
-/// A button of the card. In a narrow window it is no wider than the card, and its label wraps.
-fn trial_button(
-    id: &'static str,
-    label: &str,
-    skin: &Skin,
-    on_click: impl Fn(&mut Window, &mut App) + 'static,
-) -> Button {
-    button(id, ButtonKind::Second, label, skin, on_click).min_w_0()
+/// Shows the next made-up state, and after the last one the first. A disc that is counted up stops there.
+fn show_next(page: &mut MainPage, cx: &mut Context<MainPage>) {
+    let mut samples = samples();
+    let at = page.trial.next % samples.len();
+    page.trial.next = at + 1;
+    page.trial.counting = None;
+    let (_, status) = samples.swap_remove(at);
+    page.show_status(status, cx);
+}
+
+/// Shows a disc whose copy goes on by a percent every second, and begins again after the last one. Another press
+/// stops it.
+fn count(page: &mut MainPage, cx: &mut Context<MainPage>) {
+    page.trial.counting = match page.trial.counting.take() {
+        Some(_) => None,
+        None => Some(cx.spawn(async move |page, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let counted = page.update(cx, |page, cx| {
+                    page.show_status(copying_at(page.trial.percent), cx);
+                    page.trial.percent = (page.trial.percent + 1) % 101;
+                });
+                if counted.is_err() {
+                    return; // the page is gone
+                }
+            }
+        })),
+    };
 }
 
 /// A button that asks the app for `wish`.
-fn wish_button(id: &'static str, label: &str, wish: Wish, skin: &Skin) -> Button {
-    trial_button(id, label, skin, move |_, cx| {
+fn wish_button(id: &'static str, label: &'static str, wish: Wish, skin: &Skin) -> Button {
+    button(id, ButtonKind::Second, label, skin, move |_, cx| {
         if let Some(Wishes(hear)) = cx.try_global::<Wishes>() {
             hear(wish);
         }

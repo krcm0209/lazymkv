@@ -110,7 +110,7 @@ pub fn waiting_button(
 
 /// Buttons beside each other, and below each other where the room ends. Their faces stand on the lines of what is
 /// around them, not the boxes of their focus rings. None is wider than the room, so a long label wraps.
-pub(super) fn button_row(buttons: Vec<Button>) -> Div {
+pub(crate) fn button_row(buttons: Vec<Button>) -> Div {
     let buttons = buttons.into_iter().map(|button| button.min_w_0());
     div().flex().flex_wrap().gap(rem(4.0)).m(rem(-RING)).children(buttons)
 }

@@ -279,6 +279,7 @@ When a button could not do its work:
 | {title}: {state} | The Paper Lighthouse: Copying from the disc |
 | Copied | the name of the row of bulbs; its value is, for example, 62% |
 | {step}, {state} | Copy the movie, Now |
+| {button}, {title} | Try again, Seven Quiet Kettles |
 
 ## The window
 
@@ -323,17 +324,6 @@ When a button could not do its work:
 | lazymkv could not turn off its start with Windows. | when lazymkv is removed |
 | The lazymkv app runs on Windows only. | it was built for another system |
 
-## These go before the release
-
-The status page still shows them. They go as soon as the page above is drawn.
-
-| Text | Where |
-|---|---|
-| Coming soon | the sign, small line |
-| What your discs are doing | the sign, title |
-| What works today | the heading of a card |
-| The icon beside the clock. The rest comes with the next version. | its text |
-
 ## Only in the trial program
 
 These are never in a release.
@@ -344,6 +334,7 @@ These are never in a release.
 | Синий чайник на Луне・月の青いやかん | a made-up title, to try letters of other languages |
 | Send a test message | a button |
 | Next icon | a button |
+| Next state | a button |
 | Open a web page | a button |
 | Change every second | a button |
 | End this app | a button |

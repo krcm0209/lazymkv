@@ -3,12 +3,13 @@
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Bounds, Canvas, Div, FontWeight, InteractiveElement as _, ParentElement as _, SharedString, Stateful, Styled as _,
-    canvas, div, fill, point, px, size, text,
+    Bounds, Canvas, Div, FocusHandle, FontWeight, InteractiveElement as _, ParentElement as _, Role, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, canvas, div, fill, point, px, size, text,
 };
 use lazymkv_app_model::colors::{Look, Rgb};
 use lazymkv_app_model::status::Ticket;
 
+use super::focused::can_have_focus;
 use super::mark::{Mark, mark};
 use crate::skin::{Skin, color, rem};
 
@@ -17,13 +18,21 @@ use crate::skin::{Skin, color, rem};
 const HOLE: f32 = 16.0;
 const TORN_AT: f32 = 70.0;
 
+/// How round its corners are, in pixels at 100%.
+const CORNER: f32 = 6.0;
+
 /// The ticket: gold for a movie and teal for episodes. Its words say which it is, too. In a contrast theme it is a
-/// frame in the color of the text on the window's own ground.
-pub fn ticket(ticket: &Ticket, skin: &Skin) -> Stateful<Div> {
+/// frame in the color of the text on the window's own ground. The page can give it the focus.
+pub fn ticket(ticket: &Ticket, focus: &FocusHandle, skin: &Skin) -> Stateful<Div> {
     let (ground, ink) = colors(ticket.show, &skin.look);
     let card = color(skin.look.palette.card);
     let title = SharedString::from(&ticket.title);
     let line = SharedString::from(&ticket.line);
+    let group = div()
+        .id(SharedString::from(&ticket.key))
+        .role(Role::Group)
+        .aria_label(title.clone())
+        .aria_description(line.clone());
     let words = div()
         .flex_1()
         .min_w_0()
@@ -41,8 +50,7 @@ pub fn ticket(ticket: &Ticket, skin: &Skin) -> Stateful<Div> {
         );
     // One at the upper edge and one at the lower, each with its half beyond the ticket, where it is not seen.
     let hole = || div().absolute().left(rem(TORN_AT - HOLE / 2.0)).w(rem(HOLE)).h(rem(HOLE)).rounded_full().bg(card);
-    div()
-        .id(SharedString::from(&ticket.key))
+    let stub = div()
         .relative()
         .flex()
         .items_center()
@@ -52,7 +60,7 @@ pub fn ticket(ticket: &Ticket, skin: &Skin) -> Stateful<Div> {
         .pr(rem(16.0))
         .py(rem(10.0))
         .gap(rem(38.0))
-        .rounded(rem(6.0))
+        .rounded(rem(CORNER))
         .bg(color(ground))
         .text_color(color(ink))
         .child(mark(Mark::Check, 30.0, 3.0, ink))
@@ -61,7 +69,8 @@ pub fn ticket(ticket: &Ticket, skin: &Skin) -> Stateful<Div> {
         .when(skin.look.decorated, |ticket| {
             ticket.child(hole().top(rem(-HOLE / 2.0))).child(hole().bottom(rem(-HOLE / 2.0)))
         })
-        .when(!skin.look.decorated, |ticket| ticket.border(rem(2.0)).border_color(color(ink)))
+        .when(!skin.look.decorated, |ticket| ticket.border(rem(2.0)).border_color(color(ink)));
+    can_have_focus(group, focus, CORNER, skin).child(stub)
 }
 
 /// The color of a ticket's ground, and that of all that is on it.

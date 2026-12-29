@@ -14,14 +14,19 @@ const TILE: (f32, f32) = (420.0, 112.0);
 /// The least height of the strip, in pixels at 100%. With less room there is none.
 const LEAST: f32 = 40.0;
 
+/// How much of the carpet is seen while the sign is not lit.
+const FAINT: f32 = 0.3;
+
 /// The carpet, as wide as the page and at the bottom of it, on the page's own ground. It is the last child of the
 /// page's column and gets the room that the rest leaves in the window, which is none when the page is longer than that.
-/// So it never makes the page scroll: with too little room the strip is lower and its drawing smaller, not cut.
-pub fn carpet(picture: &Picture) -> ContainerQuery {
+/// So it never makes the page scroll: with too little room the strip is lower and its drawing smaller, not cut. It is
+/// faint unless `lit`.
+pub fn carpet(picture: &Picture, lit: bool) -> ContainerQuery {
     let picture = picture.clone();
     let room = container_query(move |room, window, _| {
         let pixels = |length: f32| rem(length).to_pixels(window.rem_size());
         let strip = (room.height >= pixels(LEAST)).then(|| tiles(picture).h(room.height.min(pixels(TILE.1))));
+        let strip = strip.map(|strip| if lit { strip } else { strip.opacity(FAINT) });
         div().size_full().flex().flex_col().justify_end().children(strip)
     });
     room.h_auto().flex_grow_1()

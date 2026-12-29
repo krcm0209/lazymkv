@@ -12,6 +12,7 @@ use lazymkv_platform::TaskState;
 
 use super::*;
 use crate::asks::{Asks, Do};
+use crate::focus::{places, Place};
 use crate::incoming::Times;
 use crate::pipe::Ids;
 use crate::samples::{
@@ -1007,6 +1008,25 @@ fn the_page_offers_only_the_buttons_it_has() {
     }
 }
 
+/// The app takes a press only when the page offers it, so a button that is not offered would do nothing.
+#[test]
+fn every_button_of_every_sample_is_offered() {
+    let mut presses = BTreeSet::new();
+    for (name, page) in samples() {
+        for place in places(&page) {
+            if let Place::Button(_, press) = place {
+                assert!(page.offers(&press), "{name}: {press:?}");
+                presses.insert(press);
+            }
+        }
+    }
+    // Of every kind of card that has buttons.
+    for press in [Press::Stop("lighthouse".into()), Press::CheckAgain(None), Press::AnswerKeep] {
+        assert!(presses.contains(&press), "{press:?}");
+    }
+    assert!(presses.iter().any(|press| matches!(press, Press::Link(_))));
+}
+
 #[test]
 fn a_disc_that_waits_without_a_job() {
     let waiting = |drive: &str, label: Option<&str>, reason: &str| DiscWaiting {
@@ -1035,8 +1055,14 @@ fn a_disc_that_waits_without_a_job() {
         ("A setting".into(), "No folder is set".into(), vec![]),
         ("A setting".into(), "staging_root is not set.".into(), vec![]),
     ]);
-    let keys: BTreeSet<&str> = entries(&page).iter().map(|entry| entry.key.as_str()).collect();
-    assert_eq!(keys.len(), 4);
+    let keys = |status: &Status| entries(status).iter().map(|entry| entry.key.clone()).collect::<Vec<_>>();
+    assert_eq!(keys(&page), ["waiting E:", "waiting F:", "setting a", "setting b"]);
+    // A setting keeps its key when one before it is put right. Two problems of one setting are told apart.
+    let later = story(Vec::new()).then(at(20, 8), |overview| {
+        overview.discs_waiting = Vec::new();
+        overview.problems = vec![wrong("b", "staging_root is not set."), wrong("b", "it is no folder.")];
+    });
+    assert_eq!(keys(&later.page()), ["setting b", "setting b 2"]);
     assert!(entries(&story(Vec::new()).page()).iter().all(|entry| entry.buttons.is_empty()));
 }
 

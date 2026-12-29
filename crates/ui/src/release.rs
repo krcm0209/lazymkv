@@ -1,8 +1,14 @@
 //! The names the release goes by. A trial program has its own in their place (`demo.rs`), and this file is not built
 //! into it, so that it can never touch what belongs to the release.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use lazymkv_app_model::link::Link;
+use lazymkv_app_model::picture::Picture;
+use lazymkv_app_model::status::{Status, status};
+use lazymkv_app_model::times::Clock;
 use lazymkv_platform::TaskSet;
 use lazymkv_platform::security::AppNames;
 use lazymkv_platform::win;
@@ -34,6 +40,29 @@ pub fn take_probe(arguments: Vec<String>, _data: Option<&Path>) -> (Probe, Vec<S
     (Probe, arguments)
 }
 
+/// What the window shows first: that the app looks for the engine.
+pub fn first_status() -> Status {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
+    status(&Link::Looking, &Picture::new(), &BTreeSet::new(), &WindowsClock, now)
+}
+
+/// Times as Windows writes them for the user.
+struct WindowsClock;
+
+impl Clock for WindowsClock {
+    fn time(&self, unix: u64) -> String {
+        win::clock_time(unix)
+    }
+
+    fn date(&self, unix: u64) -> String {
+        win::short_date(unix)
+    }
+
+    fn day(&self, unix: u64) -> String {
+        win::short_date(unix)
+    }
+}
+
 /// In the trial program a file that gets a line for each thing that happened; here nothing is written.
 #[derive(Clone, Debug, Default)]
 pub struct Probe;
@@ -58,6 +87,13 @@ mod tests {
         let own = data_folder(Path::new("lazymkv.exe")).expect("the app's folder is beside it");
         assert_ne!(own, engines);
         assert_eq!((own.parent(), own.file_name()), (engines.parent(), Some(OsStr::new("lazymkv-app"))));
+    }
+
+    #[test]
+    fn the_window_first_says_that_it_looks_for_the_engine() {
+        let first = first_status();
+        assert_eq!((first.sign.title.as_str(), first.sign.line.as_str()), (words::NAME, words::LINE_LOOKING));
+        assert!(!first.sign.lit && first.cards.is_empty());
     }
 
     #[test]

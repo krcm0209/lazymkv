@@ -301,6 +301,11 @@ fn other_version(idle: bool, asked: bool, hopeless: bool) -> Link {
     Link::OtherVersion { idle, asked, hopeless }
 }
 
+/// The page while the disc is copied and `percent` of it is done.
+pub fn copying_at(percent: u8) -> Status {
+    copied_to(f64::from(percent) / 100.0, EXPECTED).page()
+}
+
 /// Every state of the page under a short name. `copying` and `copying_goes_on` differ in the percentage only.
 pub fn samples() -> Vec<(&'static str, Status)> {
     let mut samples = in_the_drive();
@@ -483,6 +488,18 @@ mod tests {
         let samples = samples();
         let names: BTreeSet<&str> = samples.iter().map(|(name, _)| *name).collect();
         assert_eq!(names.len(), samples.len());
+    }
+
+    #[test]
+    fn a_copy_can_be_at_every_percentage() {
+        for percent in 0..=100 {
+            let page = copying_at(percent);
+            assert_eq!(page.bulbs.map(|bulbs| bulbs.percent), Some(percent));
+            assert_eq!(page.digits.large, format!("{percent}%"));
+        }
+        let samples = samples();
+        assert!(samples.contains(&("copying", copying_at(62))));
+        assert!(samples.contains(&("copying_goes_on", copying_at(63))));
     }
 
     #[test]

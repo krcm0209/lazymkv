@@ -1,9 +1,21 @@
-//! What the parts of the status page work out from the room they get: how large the letters on the sign are, how many
-//! bulbs stand in a row, and where the scrollbar's thumb is.
+//! What the page and its parts work out from the room they get: what stands beside each other, how large the letters on
+//! the sign are, how many bulbs stand in a row, where the scrollbar's thumb is, and how far the page goes to show
+//! something.
 
 /// From this width of the window on, in pixels at 100%, the digits stand beside the sign's letters, and there are the
 /// most bulbs. Below it the digits stand under the letters.
 const DIGITS_BESIDE: f32 = 980.0;
+
+/// Below this width, in pixels at 100%, the cards stand in one column.
+const CARDS_BESIDE: f32 = 980.0;
+
+/// Below this width, in pixels at 100%, the pages' buttons are no longer in the bar but in a row of their own below it.
+/// When later pages make the bar's row longer, this may grow, but not above 960: a window on one half of a screen that
+/// is 1920 wide keeps all of it in the bar (Ruling SH-E44).
+const PAGES_IN_BAR: f32 = 640.0;
+
+/// Below this width, in pixels at 100%, only the sign says whether lazymkv runs.
+const RUNNING_IN_BAR: f32 = 760.0;
 
 /// Below this width, in pixels at 100%, there are the fewest bulbs.
 const FEWEST_BULBS: f32 = 640.0;
@@ -11,6 +23,29 @@ const FEWEST_BULBS: f32 = 640.0;
 /// Whether the digits stand beside the sign's letters in a window this wide, in pixels at 100%.
 pub fn digits_beside(width: f32) -> bool {
     width >= DIGITS_BESIDE
+}
+
+/// Whether the cards stand beside each other in a window this wide, in pixels at 100%.
+pub fn cards_beside(width: f32) -> bool {
+    width >= CARDS_BESIDE
+}
+
+/// Whether the bar has room for the pages' buttons in a window this wide, in pixels at 100%.
+pub fn pages_in_bar(width: f32) -> bool {
+    width >= PAGES_IN_BAR
+}
+
+/// Whether the bar says that lazymkv runs in a window this wide, in pixels at 100%.
+pub fn running_in_bar(width: f32) -> bool {
+    width >= RUNNING_IN_BAR
+}
+
+/// How far the page must go up so that something on it is seen, below zero for down. `part` and `view` are where that
+/// and what the window shows of the page begin and end, all in one unit. The page goes no further than it has to. Of
+/// something that is higher than the window the beginning is seen.
+pub fn into_view(part: (f32, f32), view: (f32, f32)) -> f32 {
+    let higher = part.1 - part.0 > view.1 - view.0;
+    if higher || part.0 < view.0 { part.0 - view.0 } else { (part.1 - view.1).max(0.0) }
 }
 
 /// How many bulbs stand in a row in a window this wide, in pixels at 100% (SP-R15).
@@ -121,6 +156,35 @@ mod tests {
     fn the_digits_and_the_bulbs_go_by_the_windows_width() {
         let found = [1280.0, 980.0, 979.0, 640.0, 639.0, 320.0].map(|width| (digits_beside(width), bulbs(width)));
         assert_eq!(found, [(true, 40), (true, 40), (false, 20), (false, 20), (false, 10), (false, 10)]);
+    }
+
+    #[test]
+    fn a_narrow_window_has_one_column_and_a_row_for_the_pages() {
+        let widths = [1280.0, 980.0, 979.0, 760.0, 759.0, 640.0, 639.0, 320.0];
+        assert_eq!(widths.map(cards_beside), [true, true, false, false, false, false, false, false]);
+        assert_eq!(widths.map(running_in_bar), [true, true, true, true, false, false, false, false]);
+        assert_eq!(widths.map(pages_in_bar), [true, true, true, true, true, true, false, false]);
+    }
+
+    #[test]
+    fn the_page_goes_only_as_far_as_it_must_to_show_something() {
+        let view = (100.0, 500.0);
+        for (part, expected) in [
+            ((100.0, 150.0), 0.0),
+            ((450.0, 500.0), 0.0),
+            ((100.0, 500.0), 0.0),
+            // Partly or wholly below what is seen, then above it.
+            ((480.0, 530.0), 30.0),
+            ((900.0, 950.0), 450.0),
+            ((80.0, 130.0), -20.0),
+            ((-300.0, -250.0), -400.0),
+            // Higher than what is seen: its beginning.
+            ((100.0, 700.0), 0.0),
+            ((300.0, 900.0), 200.0),
+            ((-300.0, 300.0), -400.0),
+        ] {
+            assert_eq!(into_view(part, view), expected, "{part:?}");
+        }
     }
 
     /// How many lines a text takes in a room this wide, set word by word in letters that are half as wide as high. A

@@ -49,11 +49,8 @@ impl Status {
     pub fn offers(&self, press: &Press) -> bool {
         let of_press = |button: &PageButton| button.press == *press;
         self.cards.iter().any(|card| match &card.body {
-            Body::Text { button, .. } | Body::Steps { button, .. } | Body::Checks { button, .. } => {
-                button.iter().any(of_press)
-            }
             Body::Entries { entries, .. } => entries.iter().flat_map(|entry| &entry.buttons).any(of_press),
-            Body::Tickets(_) => false,
+            body => body.button().is_some_and(of_press),
         })
     }
 }
@@ -174,6 +171,16 @@ pub enum Body {
     },
     /// What was filed. Never empty.
     Tickets(Vec<Ticket>),
+}
+
+impl Body {
+    /// The card's own button. Those of its entries are not among it.
+    pub fn button(&self) -> Option<&PageButton> {
+        match self {
+            Body::Text { button, .. } | Body::Steps { button, .. } | Body::Checks { button, .. } => button.as_ref(),
+            Body::Entries { .. } | Body::Tickets(_) => None,
+        }
+    }
 }
 
 /// A step of a disc.
