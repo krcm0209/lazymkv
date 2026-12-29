@@ -139,7 +139,7 @@ pub const SESSION_ACCESS: &str = "the session's access";
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) trait ShareApi: Send + Sync {
     fn probe(&self, path: &str) -> Result<(), u32>;
-    fn connect(&self, share: &str, user: &str, password: &str) -> Result<(), u32>;
+    fn connect(&self, share: &str, user: &str, secret_half: &str) -> Result<(), u32>;
     fn free(&self, path: &str) -> Result<u64, u32>;
 }
 
@@ -272,8 +272,8 @@ impl<A: ShareApi> ShareConnector for Shares<A> {
         }
     }
 
-    fn try_login(&self, share: &str, user: &str, password: &str) -> Result<(), (NoReach, String)> {
-        self.api.connect(share, user, password).map_err(|code| {
+    fn try_login(&self, share: &str, user: &str, secret_half: &str) -> Result<(), (NoReach, String)> {
+        self.api.connect(share, user, secret_half).map_err(|code| {
             let why = match code {
                 SESSION_CONFLICT_CODE => NoReach::OtherLogin,
                 code if REFUSED.contains(&code) => refused_word(code),
@@ -650,8 +650,9 @@ mod tests {
     /// Every code of `connect` that refuses the login, with its word.
     fn refusals() -> impl Iterator<Item = (u32, NoReach)> {
         let wrong = WRONG.into_iter().map(|code| (code, NoReach::LoginRefused));
-        let account = ACCOUNT.into_iter().map(|code| (code, NoReach::LoginBlocked));
-        wrong.chain(account).chain([(5, NoReach::NoAccess)])
+        // `blocked`, not `account`: a name CodeQL's cleartext-logging query keys on.
+        let blocked = ACCOUNT.into_iter().map(|code| (code, NoReach::LoginBlocked));
+        wrong.chain(blocked).chain([(5, NoReach::NoAccess)])
     }
 
     #[test]

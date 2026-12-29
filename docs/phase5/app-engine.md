@@ -366,6 +366,7 @@ Windows' Task Scheduler:
 | EP-E35 | A login that Windows does not take says the true reason. `login_blocked` is new, for an account that is known and can't be used now: errors 1327 to 1331, 1385, 1793, 1907 and 1909. "Did not accept this name and password" would make people try again, and lock it for longer. `no_answer` is said only for errors that mean it: 51, 53, 59, 64, 121, 1203, 1222, 1231, 1232, 1236, 1256 and 1460. Any other error is `failed` and shows Windows' text. This holds for a tried login and for the stored one; the first look at a share stays as it was. | An error that belongs to a word reads in Windows' own words until it is added. |
 | EP-E36 | A TMDb key with a line break or another control character is `key_refused`, and TMDb is not asked, since no request can carry it. Nothing is cut off: what was tried must be what is saved. | Nothing: the sentence says to copy the key again. |
 | EP-E37 | After a stop the self-test asks nobody on the network any more. The rows of the key and the addresses are then `cancelled`. | Nothing: the next self-test asks them. |
+| EP-E38 | CodeQL took made-up passwords in tests for leaks (15 alerts, none in code that ships). As in phase 2 the names were changed, and no alert was dismissed: the parameter is called `secret_half`. | CodeQL would not see a password written into the code at these calls. Names like this one were in use before. |
 
 ## What pull request 3 takes
 

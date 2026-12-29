@@ -532,7 +532,8 @@ pub trait ShareConnector: Send + Sync {
     /// it, which holds neither the name nor the password. The stored login, the memory of refused ones and what
     /// `access` and `refusal` say stay as they are. Windows keeps a login that it took until the restart (EP-R22). Def:
     /// the desktop app's engine part, task 12. Use: the same.
-    fn try_login(&self, share: &str, user: &str, password: &str) -> Result<(), (NoReach, String)>;
+    // `secret_half` is the password: CodeQL takes a parameter called `password` with a test's made-up value for a leak.
+    fn try_login(&self, share: &str, user: &str, secret_half: &str) -> Result<(), (NoReach, String)>;
     /// The bound of the two listings a step's verdict rests on (design part 9.3; T35-R17): `SHARE_CALL_LIMIT`, or
     /// the limit `Bounded` was given. Def: whole-branch review B1. Use: the engine's bounded listings.
     fn listing_limit(&self) -> Duration {

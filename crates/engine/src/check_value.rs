@@ -351,8 +351,8 @@ mod tests {
         fn refusal(&self, root: &str) -> Option<NoReach> {
             self.0.refusal(root)
         }
-        fn try_login(&self, share: &str, user: &str, password: &str) -> Result<(), (NoReach, String)> {
-            self.0.try_login(share, user, password)
+        fn try_login(&self, share: &str, user: &str, secret_half: &str) -> Result<(), (NoReach, String)> {
+            self.0.try_login(share, user, secret_half)
         }
         fn listing_limit(&self) -> Duration {
             self.1

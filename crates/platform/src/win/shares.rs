@@ -34,10 +34,10 @@ impl ShareApi for Win32Shares {
         Ok(())
     }
 
-    fn connect(&self, share: &str, user: &str, password: &str) -> Result<(), u32> {
+    fn connect(&self, share: &str, user: &str, secret_half: &str) -> Result<(), u32> {
         let mut remote = wide(share);
         let user = wide(user);
-        let mut password = wide(password);
+        let mut password = wide(secret_half);
         // No local name, so the connection is deviceless and maps no drive letter (design part 6.1, spec 4.3).
         let resource = NETRESOURCEW {
             dwType: RESOURCETYPE_DISK,

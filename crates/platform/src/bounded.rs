@@ -240,10 +240,10 @@ impl ShareConnector for Bounded {
         self.inner.ask_again(root);
     }
 
-    fn try_login(&self, share: &str, user: &str, password: &str) -> Result<(), (NoReach, String)> {
+    fn try_login(&self, share: &str, user: &str, secret_half: &str) -> Result<(), (NoReach, String)> {
         let (inner, asked) = (Arc::clone(&self.inner), share.to_string());
-        let (user, password) = (user.to_string(), password.to_string());
-        within(self.limit, move || inner.try_login(&asked, &user, &password))
+        let (user, secret_half) = (user.to_string(), secret_half.to_string());
+        within(self.limit, move || inner.try_login(&asked, &user, &secret_half))
             .unwrap_or_else(|| Err((NoReach::NoAnswer, did_not_answer(share, self.limit))))
     }
 

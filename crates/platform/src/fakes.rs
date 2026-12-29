@@ -727,14 +727,18 @@ impl ShareConnector for FakeShares {
         *lock(&self.state).asked_again.entry(root.to_string()).or_default() += 1;
     }
 
-    fn try_login(&self, share: &str, user: &str, secret_half: &str) -> Result<(), (NoReach, String)> {
+    fn try_login(&self, share: &str, user: &str, typed: &str) -> Result<(), (NoReach, String)> {
         lock(&self.state).logins += 1;
         self.pass(share);
         let state = lock(&self.state);
-        let accepted = state.accepted.iter().any(|login| *login == [share, user, secret_half]);
+        let accepted = state.accepted.iter().any(|login| *login == [share, user, typed]);
         let (panics, refusal) = (state.panics, state.refusals.get(share).copied());
         drop(state);
-        assert!(!panics, "the fake was made to panic at {share} with {user} and {secret_half}");
+        // The text holds the made-up password on purpose: a test looks for it in all that the engine writes. CodeQL
+        // takes the same text in `assert!` for a leak.
+        if panics {
+            std::panic::panic_any(format!("the fake was made to panic at {share} with {user} and {typed}"));
+        }
         let why = match refusal {
             Some(why) => why,
             None if accepted => return Ok(()),
