@@ -137,6 +137,9 @@ pub(crate) const KILLED_HOLDER: &str = "the killed MakeMKV step";
 /// The line of engine.log after the last try to keep the desktop app open. Def: the desktop app's engine part, task 5.
 const APP_GIVEN_UP: &str = "the desktop app did not stay open; no more tries until the engine's next start";
 
+/// How much of the version the app's `hello` gives goes into engine.log. Def: the desktop app's engine part, task 6.
+const HELLO_VERSION_CHARS: usize = 40;
+
 /// The line of `stopping` with `reason`.
 fn stopping_line(reason: StopReason) -> String {
     push_line(&Push::Stopping(Stopping { reason }), None)
@@ -719,14 +722,15 @@ impl EngineHandle {
     /// `stop` closes the transport, which ends its waiting `accept` (engine.md:581 (a); Ruling W10), so no client
     /// connects while the engine stops; then the drive thread, so every drive event it handed over is handled before
     /// the owner stops; then the cleanup's schedule thread (design part 5.9), so it sends no more; the owner then waits
-    /// for every step, recording, eject, check and cleanup pass it started, closes every client, and the notifier
-    /// delivers what was raised, waited for at most `NOTIFY_DRAIN_S` (spec 12: a restart loses a notification still
-    /// being retried). Last, `stop` waits at most `CLIENT_DRAIN` for the closed clients' writers to write what was
-    /// queued, such as `shutdown`'s `ok` (design parts 3.8, 9.4), and without a bound for the thread that opens the
-    /// menu runtime's folder to the container (MR3-R10), since a process that ends while Windows hands the entry on
-    /// would leave files without it that no later look finds; it writes `engine stopped`, then waits at most
-    /// CONSOLE_DRAIN for the console mirror (review round 1 of pull request 3, V5). An arrival still waiting for its
-    /// volume is not waited for: it only reads, and its late result goes nowhere. The relay's refetch thread is not
+    /// for every step, recording, eject, check and cleanup pass it started, and without a bound for a start of the
+    /// desktop app that is under way, so that none comes after `stop` has returned, closes every client, and the
+    /// notifier delivers what was raised, waited for at most `NOTIFY_DRAIN_S` (spec 12: a restart loses a
+    /// notification still being retried). Last, `stop` waits at most `CLIENT_DRAIN` for the closed clients' writers to
+    /// write what was queued, such as `shutdown`'s `ok` (design parts 3.8, 9.4), and without a bound for the thread
+    /// that opens the menu runtime's folder to the container (MR3-R10), since a process that ends while Windows hands
+    /// the entry on would leave files without it that no later look finds; it writes `engine stopped`, then waits at
+    /// most CONSOLE_DRAIN for the console mirror (review round 1 of pull request 3, V5). An arrival still waiting for
+    /// its volume is not waited for: it only reads, and its late result goes nowhere. The relay's refetch thread is not
     /// waited for either (PR #15 review round 1, R1), nor a `review` worker, which only reads (phase 3 design, part
     /// 6.2). A step, recording or eject that panics still reports (R22.11), so stop never waits on one. A panic at that
     /// access entry is a line of the engine's log, as an eject's is, and no `Err` here. A notifier still retrying when
@@ -2344,13 +2348,11 @@ impl Owner {
         let starting = self.app_start.as_ref().is_some_and(|start| !start.is_finished());
         match self.keeper.look(starting || app.runs(), now) {
             Some(AppStep::Start) => {
-                let (app, owner) = (Arc::clone(app), self.sender.clone());
-                self.app_start = Some(thread::spawn(move || {
-                    let line = match app.start() {
-                        Ok(()) => "the desktop app was started".to_string(),
-                        Err(error) => format!("the desktop app could not be started: {error}"),
-                    };
-                    let _ = owner.send(Msg::Log(line));
+                let (app, store) = (Arc::clone(app), Arc::clone(&self.store));
+                // The thread writes its line itself: a stop may no longer read messages, but it joins the thread.
+                self.app_start = Some(thread::spawn(move || match app.start() {
+                    Ok(()) => store.log("the desktop app was started"),
+                    Err(error) => store.log(&format!("the desktop app could not be started: {error}")),
                 }));
             }
             Some(AppStep::GiveUp) => self.store.log(APP_GIVEN_UP),
@@ -4491,6 +4493,8 @@ impl Owner {
     fn hello(&mut self, client: u64, kind: ClientKind, version: &str) -> Value {
         if kind == ClientKind::App && !self.keeper.is_app(client) {
             self.keeper.hello(client);
+            // The version is the client's own word: it stays on its line of the log, and short.
+            let version: String = version.chars().filter(|c| !c.is_control()).take(HELLO_VERSION_CHARS).collect();
             self.store.log(&format!("the desktop app said hello ({version})"));
         }
         serde_json::to_value(self.engine_info()).unwrap_or(Value::Null)

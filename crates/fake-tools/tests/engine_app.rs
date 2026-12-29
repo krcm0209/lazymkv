@@ -571,6 +571,8 @@ const NOT_THE_APP: &str = "ui_quit is for the desktop app, after its hello";
 const STARTED: &str = "the desktop app was started";
 const SAID_HELLO: &str = "the desktop app said hello (0.0.0)";
 const GAVE_UP: &str = "the desktop app did not stay open; no more tries until the engine's next start";
+/// A start that is still under way when a test has done what it does meanwhile; times `ci_factor`.
+const LONG_START: Duration = Duration::from_secs(3);
 /// Short waits, so that a test sees many looks. The three more starts in ten minutes are the real ones.
 const QUICK: AppTimes = AppTimes {
     look: Duration::from_millis(200),
@@ -679,10 +681,40 @@ fn a_start_that_fails_is_one_line_in_the_log_for_each_try_and_no_disc_waits() {
 fn a_start_that_lasts_gets_no_second_one_beside_it() {
     let h = scripted(vec![]);
     let app = h.use_app(QUICK);
-    app.start_takes(QUICK.look * 5);
+    app.start_takes(LONG_START * ci_factor());
     h.restart();
+    h.wait("the start is under way", |_| app.starts() == 1);
+    // The start has a thread of its own, so the engine answers while it lasts.
+    let (mut c, _) = opened(&h);
+    c.ok("history", json!({}));
+    assert!(!app.runs(), "the engine answered only once the start was over");
     h.wait("the app runs", |_| app.runs());
     assert_eq!(app.starts(), 1);
+}
+
+/// The stop waits for the start, and the start's own thread writes its line, so no stop loses it.
+#[test]
+fn a_stop_while_a_start_lasts_leaves_its_line_in_the_log() {
+    let h = scripted(vec![]);
+    let app = h.use_app(QUICK);
+    app.start_takes(LONG_START * ci_factor());
+    h.restart();
+    h.wait("the start is under way", |_| app.starts() == 1);
+    let (mut c, _) = opened(&h);
+    assert_eq!(c.ok("shutdown", json!({"force": false})), Value::Null);
+    assert!(!app.runs(), "the stop came while the start lasted");
+    assert!(h.wait_for_exit(WAIT * ci_factor()), "the engine did not stop");
+    assert_eq!(app_lines(&h), [STARTED]);
+}
+
+/// The version is the client's own word, so it can neither add a line to the log nor fill it.
+#[test]
+fn a_hellos_version_is_logged_without_control_characters_and_cut() {
+    let h = scripted(vec![]);
+    let (mut c, _) = opened(&h);
+    let version = format!("1.\r\n\u{1b}2{}", "x".repeat(50));
+    c.ok("hello", json!({"client": "app", "version": version}));
+    assert_eq!(app_lines(&h), [format!("the desktop app said hello (1.2{})", "x".repeat(37))]);
 }
 
 #[test]

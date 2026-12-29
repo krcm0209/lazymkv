@@ -847,6 +847,13 @@ mod tests {
     use crate::settings::{Settings, SettingsProblem};
 
     #[test]
+    fn a_refused_start_has_three_keys() {
+        let refused = StartRefused { time: 1_767_225_600, version: "0.1.0".to_string(), message: "no".to_string() };
+        let text = r#"{"time":1767225600,"version":"0.1.0","message":"no"}"#;
+        assert_eq!(serde_json::to_string(&refused).unwrap(), text);
+    }
+
+    #[test]
     fn a_refused_start_is_read_back_as_one_line_without_control_characters() {
         let bytes = br#"{"time":1,"version":"0.1.0\n","message":"first\r\nsecond\u001b[31m\ttext\u009b"}"#;
         let read = StartRefused::read(bytes).expect("a refused start");
