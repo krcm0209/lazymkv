@@ -2642,6 +2642,25 @@ pub(crate) mod tests {
         assert_eq!((row.name.as_str(), row.code), ("start_at_sign_in", CheckCode::Cancelled), "{}", row.detail);
     }
 
+    /// A fault in the look at the task fails its row alone, and the self-test comes to its end.
+    #[test]
+    fn a_look_at_the_task_that_panics_fails_only_its_row() {
+        struct Broken;
+        impl Autostart for Broken {
+            fn install(&self) -> Result<(), String> { panic!("the self-test installs a task") }
+            fn remove(&self) -> Result<(), String> { panic!("the self-test removes a task") }
+            fn run(&self, _: TaskKind) -> Result<(), RunError> { panic!("the self-test starts a task") }
+            fn state(&self, _: TaskKind) -> Result<TaskState, String> { panic!("a made-up fault") }
+        }
+        let s = Scratch::new("start-row-panics");
+        let env = CheckEnv { autostart: Arc::new(Broken), ..fake_env(&s.0) };
+        let rows = env.selftest(&Settings::default(), false, &|| {}).checks;
+        let row = rows.last().expect("a row");
+        assert_eq!((row.name.as_str(), row.code, row.ok), ("start_at_sign_in", CheckCode::Failed, false));
+        assert_eq!(row.detail, "the look at Windows' Task Scheduler ended without an answer");
+        assert_eq!(rows.iter().filter(|other| other.name == row.name).count(), 1);
+    }
+
     /// EP-R17: MakeMKV's open window and somebody else's use of its command line fail the row, each with its word; the
     /// engine's own use leaves the last word and verdict. A job that waits for the tool goes on in all three, as it did
     /// when all three only said busy.
