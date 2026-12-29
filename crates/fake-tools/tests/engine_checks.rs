@@ -342,8 +342,10 @@ fn each_folder_that_will_not_do_has_its_word() {
         (NoReach::NoShare, "missing"),
         (NoReach::AsksLogin, "asks_login"),
         (NoReach::LoginRefused, "login_refused"),
+        (NoReach::LoginBlocked, "login_blocked"),
         (NoReach::OtherLogin, "other_login"),
         (NoReach::NoAccess, "no_access"),
+        (NoReach::Other, "failed"),
     ] {
         h.shares().refuse(&root, why);
         let answer = tried(&mut c, "movies_root", &root);
@@ -390,6 +392,21 @@ fn a_key_an_address_and_a_login_are_tried() {
         let answer = tried(&mut c, LOGIN, value);
         assert_eq!((&answer["code"], &answer["host"]), (&json!(code), &json!("homeserver")), "{answer}");
         assert_eq!(h.shares().logins(), logins, "{code}");
+    }
+    // A login that did not get in has the reason in one word, and Windows' own text for it.
+    for (why, code, detail) in [
+        (NoReach::NoAnswer, "no_answer", format!("{SHARE} does not answer")),
+        (NoReach::NoShare, "missing", format!("nothing is shared as {SHARE}")),
+        (NoReach::LoginRefused, "login_refused", format!("{SHARE} refused this login")),
+        (NoReach::LoginBlocked, "login_blocked", format!("{SHARE} refused this login")),
+        (NoReach::OtherLogin, "other_login", format!("this session reaches the server of {SHARE} as another user")),
+        (NoReach::NoAccess, "no_access", format!("{SHARE} does not let this account in")),
+        (NoReach::Other, "failed", format!("{SHARE}: Windows could not use this login")),
+    ] {
+        h.shares().refuse(SHARE, why);
+        let answer = tried(&mut c, LOGIN, NAME_AND_HALF);
+        assert_eq!((&answer["code"], &answer["ok"]), (&json!(code), &json!(false)), "{answer}");
+        assert_eq!(answer["detail"], json!(format!("{detail}: the fake refused it: {why:?}")), "{code}");
     }
     // Nothing of it is stored, and the folder of the share was not asked for.
     assert_eq!(h.secrets().get("tmdb_token"), stored);

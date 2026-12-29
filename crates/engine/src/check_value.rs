@@ -215,15 +215,18 @@ impl CheckEnv {
             let (user, password) = share_credential(login.as_str()).unwrap_or_default();
             match shares.try_login(&share, user, password) {
                 Ok(()) => row(CheckCode::Ok, format!("{share} accepts this login")),
-                Err(why) => {
-                    let detail = match why {
+                Err((why, text)) => {
+                    let said = match why {
                         NoReach::NoAnswer => format!("{share} does not answer"),
                         NoReach::NoShare => format!("nothing is shared as {share}"),
-                        NoReach::AsksLogin | NoReach::LoginRefused => format!("{share} refused this login"),
+                        NoReach::AsksLogin | NoReach::LoginRefused | NoReach::LoginBlocked => {
+                            format!("{share} refused this login")
+                        }
                         NoReach::OtherLogin => format!("this session reaches the server of {share} as another user"),
                         NoReach::NoAccess => format!("{share} does not let this account in"),
+                        NoReach::Other => format!("{share}: Windows could not use this login"),
                     };
-                    row(no_reach_word(why), detail)
+                    row(no_reach_word(why), format!("{said}: {text}"))
                 }
             }
         })
@@ -348,7 +351,7 @@ mod tests {
         fn refusal(&self, root: &str) -> Option<NoReach> {
             self.0.refusal(root)
         }
-        fn try_login(&self, share: &str, user: &str, password: &str) -> Result<(), NoReach> {
+        fn try_login(&self, share: &str, user: &str, password: &str) -> Result<(), (NoReach, String)> {
             self.0.try_login(share, user, password)
         }
         fn listing_limit(&self) -> Duration {

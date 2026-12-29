@@ -100,8 +100,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// that call's answer, up to the limit, and starts none. The panic of a call is a panic of each caller that waits for
 /// it, at once and with `CALL_PANICKED`. `volume`, `access` and `ask_again` go straight through, since none does any
 /// input or output. `refusal` belongs to the last answer a caller of `reach` got: the inner connector's reason, or
-/// `NoReach::NoAnswer` past the limit (the desktop app's engine part, task 9). `try_login` has the same limit and is
-/// always a call of its own, since each login is another one (task 12). Def: T35-6. Use: T35-6.
+/// `NoReach::NoAnswer` past the limit (the desktop app's engine part, task 9). `try_login` has the same limit, with
+/// sentence 17 as its text past it, and is always a call of its own, since each login is another one (task 12). Def:
+/// T35-6. Use: T35-6.
 pub struct Bounded {
     inner: Arc<dyn ShareConnector>,
     limit: Duration,
@@ -239,10 +240,11 @@ impl ShareConnector for Bounded {
         self.inner.ask_again(root);
     }
 
-    fn try_login(&self, share: &str, user: &str, password: &str) -> Result<(), NoReach> {
-        let (inner, share) = (Arc::clone(&self.inner), share.to_string());
+    fn try_login(&self, share: &str, user: &str, password: &str) -> Result<(), (NoReach, String)> {
+        let (inner, asked) = (Arc::clone(&self.inner), share.to_string());
         let (user, password) = (user.to_string(), password.to_string());
-        within(self.limit, move || inner.try_login(&share, &user, &password)).unwrap_or(Err(NoReach::NoAnswer))
+        within(self.limit, move || inner.try_login(&asked, &user, &password))
+            .unwrap_or_else(|| Err((NoReach::NoAnswer, did_not_answer(share, self.limit))))
     }
 
     fn listing_limit(&self) -> Duration {
@@ -425,7 +427,7 @@ mod tests {
         shares.same_volume("/s", "/s/other");
         assert_eq!(bounded.refusal("/s"), None);
         for why in [NoReach::NoAnswer, NoReach::NoShare, NoReach::AsksLogin, NoReach::LoginRefused,
-            NoReach::OtherLogin, NoReach::NoAccess] {
+            NoReach::LoginBlocked, NoReach::OtherLogin, NoReach::NoAccess, NoReach::Other] {
             shares.refuse("/s", why);
             assert!(matches!(bounded.reach("/s"), Reach::Unreachable(_)), "{why:?}");
             assert_eq!([bounded.refusal("/s"), bounded.refusal("/s/other")], [Some(why); 2]);
@@ -512,16 +514,18 @@ mod tests {
         }
     }
 
-    /// A tried login has the inner connector's word, and past the limit none. `refusal` is not about it.
+    /// A tried login has the inner connector's word and text, and past the limit those of `Bounded`. `refusal` is not
+    /// about it.
     #[test]
     fn a_login_is_tried_within_the_limit() {
         let shares = Arc::new(FakeShares::new());
         let bounded = Arc::new(bounded_for_ci(&shares));
         shares.accept_login("/s", "someone", "right");
         assert_eq!(bounded.try_login("/s", "someone", "right"), Ok(()));
-        assert_eq!(bounded.try_login("/s", "someone", "wrong"), Err(NoReach::LoginRefused));
+        let refused = |why: NoReach| Err((why, format!("the fake refused it: {why:?}")));
+        assert_eq!(bounded.try_login("/s", "someone", "wrong"), refused(NoReach::LoginRefused));
         shares.refuse("/s", NoReach::OtherLogin);
-        assert_eq!(bounded.try_login("/s", "someone", "right"), Err(NoReach::OtherLogin));
+        assert_eq!(bounded.try_login("/s", "someone", "right"), refused(NoReach::OtherLogin));
         assert_eq!(shares.logins(), 3);
         let gate = shares.stall("/s");
         let (sent, got) = channel();
@@ -529,7 +533,8 @@ mod tests {
         std::thread::spawn(move || sent.send(asking.try_login("/s", "someone", "right")));
         let answer = got.recv_timeout(Duration::from_secs(5) * ci_factor());
         gate.release();
-        assert_eq!(answer, Ok(Err(NoReach::NoAnswer)), "no answer came at the limit");
+        let late = did_not_answer("/s", bounded.listing_limit());
+        assert_eq!(answer, Ok(Err((NoReach::NoAnswer, late))), "no answer came at the limit");
         assert_eq!(bounded.refusal("/s"), None);
     }
 
@@ -557,7 +562,7 @@ mod tests {
             fn volume(&self, _: &str) -> Option<String> {
                 None
             }
-            fn try_login(&self, _: &str, _: &str, _: &str) -> Result<(), NoReach> {
+            fn try_login(&self, _: &str, _: &str, _: &str) -> Result<(), (NoReach, String)> {
                 self.heard();
                 Ok(())
             }

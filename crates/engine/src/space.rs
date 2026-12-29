@@ -955,7 +955,7 @@ mod tests {
         fn volume(&self, root: &str) -> Option<String> {
             Some(root.to_string())
         }
-        fn try_login(&self, share: &str, _: &str, _: &str) -> Result<(), NoReach> {
+        fn try_login(&self, share: &str, _: &str, _: &str) -> Result<(), (NoReach, String)> {
             panic!("a login was tried at {share}")
         }
     }

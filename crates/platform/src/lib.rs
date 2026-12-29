@@ -487,12 +487,17 @@ pub enum NoReach {
     NoShare,
     /// The share asks for a login, and lazymkv can read none for it.
     AsksLogin,
-    /// Windows refused lazymkv's stored login.
+    /// Windows refused lazymkv's stored login: its name or its password.
     LoginRefused,
+    /// The computer knows the login's name, and its account may not be used now: it is locked, switched off or expired,
+    /// or it needs a new password.
+    LoginBlocked,
     /// Windows is already connected to the computer under another name.
     OtherLogin,
     /// The login was taken, and the share still does not let it in.
     NoAccess,
+    /// Windows could not use the login for another reason, which only its own text says.
+    Other,
 }
 
 /// Reaches the network shares the staging and library folders live on (spec 4.3, design part 4.2). Roots are the
@@ -519,13 +524,15 @@ pub trait ShareConnector: Send + Sync {
         None
     }
     /// Lets the next `reach` of the share holding `root` try the stored credential again where Windows refused the
-    /// account access: someone may have let the account in since. A name or a password that Windows refused is not
-    /// tried again. It asks no share. Def: the desktop app's engine part, task 9. Use: the self-test's folder rows.
+    /// account access or the account may not be used: someone may have put that right since. A name or a password that
+    /// Windows refused is not tried again. It asks no share. Def: the desktop app's engine part, task 9. Use: the
+    /// self-test's folder rows.
     fn ask_again(&self, _root: &str) {}
-    /// One try of a login that is stored nowhere, at `share`, `\\server\share`. Err: why not. The stored login, the
-    /// memory of refused ones and what `access` and `refusal` say stay as they are. Windows keeps a login that it took
-    /// until the restart (EP-R22). Def: the desktop app's engine part, task 12. Use: the same.
-    fn try_login(&self, share: &str, user: &str, password: &str) -> Result<(), NoReach>;
+    /// One try of a login that is stored nowhere, at `share`, `\\server\share`. Err: why not, and the system's text for
+    /// it, which holds neither the name nor the password. The stored login, the memory of refused ones and what
+    /// `access` and `refusal` say stay as they are. Windows keeps a login that it took until the restart (EP-R22). Def:
+    /// the desktop app's engine part, task 12. Use: the same.
+    fn try_login(&self, share: &str, user: &str, password: &str) -> Result<(), (NoReach, String)>;
     /// The bound of the two listings a step's verdict rests on (design part 9.3; T35-R17): `SHARE_CALL_LIMIT`, or
     /// the limit `Bounded` was given. Def: whole-branch review B1. Use: the engine's bounded listings.
     fn listing_limit(&self) -> Duration {

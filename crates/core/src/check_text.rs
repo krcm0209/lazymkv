@@ -69,6 +69,9 @@ pub enum CheckCode {
     AsksLogin,
     /// The share did not accept the login.
     LoginRefused,
+    /// The computer knows the login's name, and its account may not be used now: it is locked, switched off or expired,
+    /// or it needs a new password.
+    LoginBlocked,
     /// Windows is connected to that computer under another name.
     OtherLogin,
     /// The folder opens, but only until the next restart: not with lazymkv's own login.
@@ -107,7 +110,7 @@ pub enum CheckCode {
 
 impl CheckCode {
     /// Every word, in the order of the enum.
-    pub const ALL: [CheckCode; 33] = [
+    pub const ALL: [CheckCode; 34] = [
         CheckCode::Ok,
         CheckCode::NotChecked,
         CheckCode::Cancelled,
@@ -125,6 +128,7 @@ impl CheckCode {
         CheckCode::NoAnswer,
         CheckCode::AsksLogin,
         CheckCode::LoginRefused,
+        CheckCode::LoginBlocked,
         CheckCode::OtherLogin,
         CheckCode::SessionLogin,
         CheckCode::NoAccess,
@@ -282,6 +286,11 @@ fn folder_text(check: &SelfTestCheck) -> Option<String> {
         },
         CheckCode::AsksLogin => said("This folder asks for a name and a password."),
         CheckCode::LoginRefused => Some(format!("{} did not accept this name and password.", host?)),
+        CheckCode::LoginBlocked => Some(format!(
+            "{} knows this name, but its account can't be used now. It may be locked, switched off, or in need of a \
+             new password. Look at it on that computer, then check again.",
+            host?
+        )),
         CheckCode::OtherLogin => Some(format!(
             "Windows is already connected to {} under another name. Restart the PC, then enter the name and \
              password here.",
@@ -337,6 +346,7 @@ fn login_text(check: &SelfTestCheck) -> Option<String> {
     match check.code {
         CheckCode::Ok => Some(format!("{host} accepts this name and password.")),
         CheckCode::LoginRefused
+        | CheckCode::LoginBlocked
         | CheckCode::OtherLogin
         | CheckCode::NoAnswer
         | CheckCode::Missing
@@ -458,6 +468,9 @@ mod tests {
         (REACHED, CheckCode::NoAnswer, "The computer homeserver does not answer. Is it switched on?"),
         (FOLDERS, CheckCode::AsksLogin, "This folder asks for a name and a password."),
         (REACHED, CheckCode::LoginRefused, "homeserver did not accept this name and password."),
+        (REACHED, CheckCode::LoginBlocked,
+            "homeserver knows this name, but its account can't be used now. It may be locked, switched off, or in need \
+             of a new password. Look at it on that computer, then check again."),
         (REACHED, CheckCode::OtherLogin,
             "Windows is already connected to homeserver under another name. Restart the PC, then enter the name and \
              password here."),
@@ -552,22 +565,23 @@ mod tests {
             CheckCode::NoAnswer => 14,
             CheckCode::AsksLogin => 15,
             CheckCode::LoginRefused => 16,
-            CheckCode::OtherLogin => 17,
-            CheckCode::SessionLogin => 18,
-            CheckCode::NoAccess => 19,
-            CheckCode::NoWrite => 20,
-            CheckCode::LittleRoom => 21,
-            CheckCode::InsideLazymkv => 22,
-            CheckCode::Overlaps => 23,
-            CheckCode::KeyRefused => 24,
-            CheckCode::ShortKey => 25,
-            CheckCode::NotAnAddress => 26,
-            CheckCode::NoDrive => 27,
-            CheckCode::DriveUnseen => 28,
-            CheckCode::NoTask => 29,
-            CheckCode::TaskOff => 30,
-            CheckCode::Failed => 31,
-            CheckCode::Other => 32,
+            CheckCode::LoginBlocked => 17,
+            CheckCode::OtherLogin => 18,
+            CheckCode::SessionLogin => 19,
+            CheckCode::NoAccess => 20,
+            CheckCode::NoWrite => 21,
+            CheckCode::LittleRoom => 22,
+            CheckCode::InsideLazymkv => 23,
+            CheckCode::Overlaps => 24,
+            CheckCode::KeyRefused => 25,
+            CheckCode::ShortKey => 26,
+            CheckCode::NotAnAddress => 27,
+            CheckCode::NoDrive => 28,
+            CheckCode::DriveUnseen => 29,
+            CheckCode::NoTask => 30,
+            CheckCode::TaskOff => 31,
+            CheckCode::Failed => 32,
+            CheckCode::Other => 33,
         }
     }
 
@@ -715,9 +729,9 @@ mod tests {
     fn each_word_is_written_as_the_design_names_it() {
         let words = ["ok", "not_checked", "cancelled", "not_found", "not_run", "below_minimum", "makemkv_open",
             "makemkv_busy", "licence_refused", "not_set", "switched_off", "mode_off", "missing", "not_a_path",
-            "no_answer", "asks_login", "login_refused", "other_login", "session_login", "no_access", "no_write",
-            "little_room", "inside_lazymkv", "overlaps", "key_refused", "short_key", "not_an_address", "no_drive",
-            "drive_unseen", "no_task", "task_off", "failed", "other"];
+            "no_answer", "asks_login", "login_refused", "login_blocked", "other_login", "session_login", "no_access",
+            "no_write", "little_room", "inside_lazymkv", "overlaps", "key_refused", "short_key", "not_an_address",
+            "no_drive", "drive_unseen", "no_task", "task_off", "failed", "other"];
         assert_eq!(json!(CheckCode::ALL.as_slice()), json!(words.as_slice()));
         assert_eq!(serde_json::from_value::<Vec<CheckCode>>(json!(words.as_slice())).unwrap(), CheckCode::ALL);
         assert_eq!(CheckCode::default(), CheckCode::Other);

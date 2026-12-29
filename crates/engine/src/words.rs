@@ -1200,6 +1200,9 @@ mod tests {
             // No login helps here.
             (CheckCode::OtherLogin,
                 "Windows is already connected to homeserver under another name. Restart the ripping PC.".to_string()),
+            (CheckCode::LoginBlocked,
+                "homeserver knows this name, but its account can't be used now. It may be locked, switched off, or in \
+                 need of a new password. Look at it on that computer, then check again.".to_string()),
         ] {
             let row = closed_row(0, r"\\homeserver\media\Movies", code);
             assert_eq!(closed(&[row.clone()]), format!("lazymkv can't use the folder for movies. {said}"));

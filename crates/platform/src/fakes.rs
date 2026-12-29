@@ -569,8 +569,9 @@ impl FakeShares {
     }
 
     /// Makes `try_login` take this login at `share`; it refuses every other one with `LoginRefused`. A share that
-    /// `refuse` was told of answers a login with that reason, and one that is stalled holds it. Def: the desktop app's
-    /// engine part, task 12. Use: the same.
+    /// `refuse` was told of answers a login with that reason, and one that is stalled holds it. The text beside the
+    /// reason is `the fake refused it: ` and the reason's name. Def: the desktop app's engine part, task 12. Use: the
+    /// same.
     pub fn accept_login(&self, share: &str, user: &str, secret_half: &str) {
         lock(&self.state).accepted.push([share, user, secret_half].map(str::to_string));
     }
@@ -726,7 +727,7 @@ impl ShareConnector for FakeShares {
         *lock(&self.state).asked_again.entry(root.to_string()).or_default() += 1;
     }
 
-    fn try_login(&self, share: &str, user: &str, secret_half: &str) -> Result<(), NoReach> {
+    fn try_login(&self, share: &str, user: &str, secret_half: &str) -> Result<(), (NoReach, String)> {
         lock(&self.state).logins += 1;
         self.pass(share);
         let state = lock(&self.state);
@@ -734,11 +735,12 @@ impl ShareConnector for FakeShares {
         let (panics, refusal) = (state.panics, state.refusals.get(share).copied());
         drop(state);
         assert!(!panics, "the fake was made to panic at {share} with {user} and {secret_half}");
-        match refusal {
-            Some(why) => Err(why),
-            None if accepted => Ok(()),
-            None => Err(NoReach::LoginRefused),
-        }
+        let why = match refusal {
+            Some(why) => why,
+            None if accepted => return Ok(()),
+            None => NoReach::LoginRefused,
+        };
+        Err((why, format!("the fake refused it: {why:?}")))
     }
 
     fn before_listing(&self, dir: &Path) {

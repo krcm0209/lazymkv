@@ -340,6 +340,7 @@ pub(crate) fn folder_closed(row: &SelfTestCheck) -> bool {
         | CheckCode::NoAnswer
         | CheckCode::AsksLogin
         | CheckCode::LoginRefused
+        | CheckCode::LoginBlocked
         | CheckCode::OtherLogin
         | CheckCode::NoAccess
         | CheckCode::NoWrite
@@ -749,8 +750,10 @@ pub(crate) fn no_reach_word(why: NoReach) -> CheckCode {
         NoReach::NoShare => CheckCode::Missing,
         NoReach::AsksLogin => CheckCode::AsksLogin,
         NoReach::LoginRefused => CheckCode::LoginRefused,
+        NoReach::LoginBlocked => CheckCode::LoginBlocked,
         NoReach::OtherLogin => CheckCode::OtherLogin,
         NoReach::NoAccess => CheckCode::NoAccess,
+        NoReach::Other => CheckCode::Failed,
     }
 }
 
@@ -1976,6 +1979,7 @@ pub(crate) mod tests {
         for (case, code, ok) in [
             (Case::Refused(NoReach::AsksLogin), CheckCode::AsksLogin, false),
             (Case::Refused(NoReach::LoginRefused), CheckCode::LoginRefused, false),
+            (Case::Refused(NoReach::LoginBlocked), CheckCode::LoginBlocked, false),
             (Case::Refused(NoReach::OtherLogin), CheckCode::OtherLogin, false),
             (Case::Refused(NoReach::NoAnswer), CheckCode::NoAnswer, false),
             (Case::Refused(NoReach::NoShare), CheckCode::Missing, false),
@@ -2027,7 +2031,7 @@ pub(crate) mod tests {
             fn volume(&self, _: &str) -> Option<String> {
                 None
             }
-            fn try_login(&self, _: &str, _: &str, _: &str) -> Result<(), NoReach> {
+            fn try_login(&self, _: &str, _: &str, _: &str) -> Result<(), (NoReach, String)> {
                 panic!("a login was tried")
             }
         }
@@ -2041,6 +2045,11 @@ pub(crate) mod tests {
         let row = probed("movies_root", Some(r"\\homeserver\media"), true, &shares, &mut Down::new());
         assert_eq!((row.code, row.ok), (CheckCode::Failed, false));
         assert_eq!(check_text(&row), r"\\homeserver\media is unreachable: cable out");
+        // A reason that only the system's own text says.
+        shares.refuse(r"\\homeserver\media", NoReach::Other);
+        let row = probed("movies_root", Some(r"\\homeserver\media"), true, &shares, &mut Down::new());
+        assert_eq!((row.code, row.ok), (CheckCode::Failed, false));
+        assert_eq!(check_text(&row), row.detail);
     }
 
     /// The second folder of a share that did not answer has the first one's word, also when the first hung at the
@@ -3075,7 +3084,7 @@ pub(crate) mod tests {
             fn volume(&self, _: &str) -> Option<String> {
                 None
             }
-            fn try_login(&self, _: &str, _: &str, _: &str) -> Result<(), NoReach> {
+            fn try_login(&self, _: &str, _: &str, _: &str) -> Result<(), (NoReach, String)> {
                 panic!("a login was tried")
             }
         }
