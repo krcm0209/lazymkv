@@ -95,7 +95,7 @@ fn look() -> Result<(), String> {
 }
 
 /// Windows' folder of system programs, as Windows itself names it and not the environment.
-fn system_folder() -> Result<PathBuf, String> {
+pub(super) fn system_folder() -> Result<PathBuf, String> {
     let folder = windows_folder().ok_or("the Windows folder is not known")?;
     Ok(PathBuf::from(OsString::from_wide(&folder)).join("System32"))
 }

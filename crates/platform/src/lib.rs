@@ -73,6 +73,11 @@ pub use tasks::{RunError, TaskKind, TaskSet, TaskSpec, TaskState};
 pub mod cmdline;
 pub use cmdline::{windows_command_line, windows_env_block};
 
+/// The command line that opens lazymkvctl in a console window of its own (SP-R22), compiled and tested on every
+/// system. `win::open_in_console` starts it. Def: the desktop app's status page, task 1.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod console;
+
 mod plain;
 pub use plain::{is_plain_single, read_plain, PLAIN_MORE_THAN_ONE_LINK, PLAIN_NOT_A_PLAIN_FILE, PLAIN_TOO_LARGE};
 
@@ -631,8 +636,9 @@ pub trait Autostart {
     fn install(&self) -> Result<(), String>;
     /// Removes the tasks, which needs raised rights. Ok also when they are not there.
     fn remove(&self) -> Result<(), String>;
-    /// Starts the task `kind` now. The app's any program of the user may start; the engine's needs raised rights, and
-    /// `Failed` comes without them. Ok says that the start was accepted, not that the program runs.
+    /// Starts the task `kind` now; for the engine's, the older task that the set replaces when its own is not there.
+    /// The app's any program of the user may start; the engine's needs raised rights, and `Failed` comes without them.
+    /// Ok says that the start was accepted, not that the program runs.
     fn run(&self, kind: TaskKind) -> Result<(), RunError>;
     /// Whether the task `kind` is there and switched on; for the engine's, the older task that the set replaces counts
     /// too. It changes nothing. It may take as long as a few runs of a program, so no thread that must answer calls it.

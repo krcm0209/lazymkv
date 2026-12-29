@@ -13,8 +13,13 @@
 //! It also hides the process's console window, which `lazymkv-engine --no-window` does first so that no window on the
 //! desktop can be closed to stop it (OR-10), and turns the console's echo of typed input off and on, which
 //! `lazymkvctl share-login` does around the password (OR-3).
+//!
+//! And it opens a console window with lazymkvctl in it, for the desktop app (SP-R22).
 
 use std::io;
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -22,6 +27,10 @@ use std::time::Duration;
 
 use windows_sys::core::BOOL;
 use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT, CTRL_C_EVENT};
+use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
+
+use super::tasks::system_folder;
+use crate::console::console_line;
 
 /// The handler `routine` calls; None until `on_console_stop` sets one.
 static HANDLER: Mutex<Option<Box<dyn Fn() + Send + Sync>>> = Mutex::new(None);
@@ -157,6 +166,23 @@ pub fn set_input_echo(on: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Starts `lazymkvctl.exe` of `folder` with `words` in a console window of its own that waits for a key at its end
+/// (SP-R22), and does not wait for it. `cmd.exe` is the one of Windows' system folder, and runs no AutoRun command
+/// (`/d`). A word that `console_line` refuses is `InvalidInput`, and nothing is started then.
+/// Def: the desktop app's status page, task 1.
+pub fn open_in_console(folder: &Path, words: &[&str]) -> io::Result<()> {
+    let line = console_line(words)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a word is not plain letters, digits and -"))?;
+    let cmd = system_folder().map_err(io::Error::other)?.join("cmd.exe");
+    // Not `arg`, whose quoting is not the one `cmd.exe` reads. It takes away the outer quotes and runs the rest.
+    Command::new(cmd)
+        .raw_arg(format!("/d /c \"{line}\""))
+        .creation_flags(CREATE_NEW_CONSOLE)
+        .current_dir(folder)
+        .spawn()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +191,12 @@ mod tests {
     use windows_sys::Win32::System::Console::{
         CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT, CTRL_C_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT,
     };
+
+    #[test]
+    fn a_refused_word_opens_no_window() {
+        let error = open_in_console(Path::new(r"C:\"), &["review", "a&b"]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
 
     /// Review round 1 of pull request 3 (V4): a logoff and a shutdown (5 and 6) are declined like codes 3 and 4, so
     /// Windows' default handler ends the process (design part 3.8).

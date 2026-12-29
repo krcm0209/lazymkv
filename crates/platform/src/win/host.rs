@@ -158,21 +158,35 @@ impl Host for WinHost {
 /// The local time's offset from UTC (Coordinated Universal Time) in minutes at `unix_ms`, under the time zone's rule
 /// for that instant (design part 4.6); None when the instant is beyond `FILETIME` or a call fails.
 fn offset_minutes(unix_ms: u64) -> Option<i32> {
-    let ticks = unix_ms.checked_add(FILETIME_EPOCH_MS)?.checked_mul(TICKS_PER_MS)?;
+    let local = local_system_time(unix_ms)?;
+    let mut local_file = FILETIME::default();
+    // SAFETY: the call reads and writes live locals of the types it declares.
+    if unsafe { SystemTimeToFileTime(&local, &mut local_file) } == 0 {
+        return None;
+    }
+    let ticks = utc_ticks(unix_ms)?;
+    let local_ticks = (u64::from(local_file.dwHighDateTime) << 32) | u64::from(local_file.dwLowDateTime);
+    i32::try_from((i128::from(local_ticks) - i128::from(ticks)) / TICKS_PER_MINUTE).ok()
+}
+
+/// `unix_ms` as `FILETIME` ticks; None beyond what they hold.
+fn utc_ticks(unix_ms: u64) -> Option<u64> {
+    unix_ms.checked_add(FILETIME_EPOCH_MS)?.checked_mul(TICKS_PER_MS)
+}
+
+/// The local date and time at `unix_ms`, under the time zone's rule for that instant; None as for `offset_minutes`.
+/// Def: the desktop app's status page, task 1, out of `offset_minutes`. Use: the same and `win::clock`.
+pub(super) fn local_system_time(unix_ms: u64) -> Option<SYSTEMTIME> {
+    let ticks = utc_ticks(unix_ms)?;
     let utc_file = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
-    let (mut utc, mut local, mut local_file) = (SYSTEMTIME::default(), SYSTEMTIME::default(), FILETIME::default());
+    let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
     // SAFETY: each call reads and writes live locals of the types it declares; the null zone pointer selects the
     // current time zone.
     let converted = unsafe {
         FileTimeToSystemTime(&utc_file, &mut utc) != 0
             && SystemTimeToTzSpecificLocalTime(null(), &utc, &mut local) != 0
-            && SystemTimeToFileTime(&local, &mut local_file) != 0
     };
-    if !converted {
-        return None;
-    }
-    let local_ticks = (u64::from(local_file.dwHighDateTime) << 32) | u64::from(local_file.dwLowDateTime);
-    i32::try_from((i128::from(local_ticks) - i128::from(ticks)) / TICKS_PER_MINUTE).ok()
+    converted.then_some(local)
 }
 
 /// MakeMKV's registration key, `app_Key` under `HKCU\Software\MakeMKV` (design part 7.2), or None when it is unset,

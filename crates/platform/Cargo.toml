@@ -16,6 +16,7 @@ lazymkv-core = { path = "../core" }
 # Every Win32 call of platform::win (design parts 4.2, 4.3); the features are the API areas design part 4.3 names.
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_WNet",
     "Win32_Security",
