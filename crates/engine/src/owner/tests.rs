@@ -142,6 +142,42 @@ fn a_second_drives_disc_queues_and_starts_at_the_first_jobs_ejected() {
     assert!(!keeps_token(&State::AwaitingSpace { return_to: Box::new(State::Planned { mode: Mode::Direct }) }, &[]));
 }
 
+/// WR-R14: while the token is paused no job gets it and its queue gives nothing, but the job that has it keeps it, and
+/// a MakeMKV check may take it.
+#[test]
+fn a_paused_token_goes_to_a_check_and_to_no_job() {
+    let mut token = DiscToken::default();
+    assert!(token.take("a-1"));
+    token.wait(Waiting::Arrival(arrival("tok1", "B")));
+    token.pause(true);
+    assert!(token.take("a-1"), "its holder has it still");
+    assert!(token.after("a-1", &State::Ripping, &[Action::VerifyFile]).is_none());
+    let done = [Action::Notify { event: NotifyEvent::DiscDone }];
+    assert!(token.after("a-1", &State::Ejected { after_copy: false }, &done).is_none());
+    assert_eq!(token.holder(), None, "its holder gave it back");
+    assert!(!token.take("a-1"));
+    assert!(token.take(CHECK_HOLDER));
+    assert!(token.after(CHECK_HOLDER, &State::Discarded, &[]).is_none());
+    assert_eq!(token.holder(), None);
+    token.pause(false);
+    assert!(matches!(token.next_free(), Some(Waiting::Arrival(found)) if found.drive == "tok1"));
+    assert!(token.take("a-1"));
+}
+
+/// WR-R18: a stop keeps what waits for the token, but no arrival, since the disc is found in its drive again.
+#[test]
+fn the_tokens_queue_gives_its_events_and_keeps_its_arrivals() {
+    let mut token = DiscToken::default();
+    assert!(token.take("a-1"));
+    token.wait(Waiting::Return("c-1".to_string(), Event::NetworkRetry));
+    token.wait(Waiting::Arrival(arrival("tok1", "B")));
+    token.wait(Waiting::Retry("b-1".to_string()));
+    let events = [("c-1".to_string(), Event::NetworkRetry), ("b-1".to_string(), Event::Retry)];
+    assert_eq!(token.take_events(), events);
+    assert_eq!(token.take_events(), []);
+    assert!(token.queued_arrival("tok1"));
+}
+
 /// T36-R16, T36-R23: an extraction runs `makemkvcon`, so a job in Extracting keeps the disc phase's token through its
 /// steps, and a disc that arrives meanwhile waits in the queue. The job gives the token up when it waits, and the
 /// arrival is taken then; it gives it up as well when it leaves Extracting for the file phase or fails.

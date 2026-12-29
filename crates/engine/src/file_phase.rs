@@ -127,6 +127,11 @@ impl SlotQueue {
         }
     }
 
+    /// The jobs that wait for a place, oldest first. Def and use: the installer's watcher, task 5.
+    pub(crate) fn queued(&self) -> impl Iterator<Item = &str> {
+        self.queue.iter().map(String::as_str)
+    }
+
     /// Moves `job` from the queue into a place (design part 5.7). Def: T24. Use: T24, T26.
     pub(crate) fn grant(&mut self, job: &str) {
         self.queue.retain(|queued| queued != job);
@@ -1389,8 +1394,10 @@ mod tests {
         slots.join("b-1");
         slots.join("a-1");
         slots.join("b-1");
+        assert!(slots.queued().eq(["b-1", "a-1"]));
         assert_eq!(slots.next(), Some("b-1".to_string()));
         slots.grant("b-1");
+        assert!(slots.queued().eq(["a-1"]), "its holder waits no more");
         assert_eq!(slots.next(), None);
         assert!(!slots.after("b-1", &State::Remuxing));
         assert!(slots.after("b-1", &State::Filed));

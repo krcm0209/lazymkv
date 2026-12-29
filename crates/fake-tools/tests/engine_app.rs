@@ -313,7 +313,7 @@ fn a_stop_says_why() {
         h.insert("tok0", DISC_A);
         h.wait("the scan runs", |h| h.steps().calls() == ["RunScan"]);
     }
-    let ways: [(&str, &str, fn(&Harness, &mut Client)); 6] = [
+    let ways: [(&str, &str, fn(&Harness, &mut Client)); 7] = [
         ("shutdown for an update", "update", |_, c| ok(c, json!({"force": false, "reason": "update"}))),
         ("shutdown with no reason", "stop", |_, c| ok(c, json!({"force": false}))),
         ("force while a step runs", "stop", |h, c| {
@@ -326,6 +326,10 @@ fn a_stop_says_why() {
         }),
         ("the shutdown handle", "stop", |h, _| h.shutdown_handle().shutdown(false)),
         ("the end of the program", "stop", |h, _| h.restart()),
+        ("a part that fails", "restart", |h, _| {
+            h.fail_drives();
+            let _ = h.ended();
+        }),
     ];
     for (way, reason, stop) in ways {
         let h = scripted(vec![("RunScan", StepScript::Hang)]);
@@ -336,6 +340,78 @@ fn a_stop_says_why() {
         assert_eq!((last.kind.as_str(), &last.payload), ("stopping", &json!({"reason": reason})), "{way}");
         assert_eq!(news.iter().filter(|envelope| envelope.kind == "stopping").count(), 1, "{way}: {news:?}");
     }
+}
+
+/// WR-R8: without its drives' thread the engine would run on and see no disc.
+#[test]
+fn a_part_that_fails_ends_the_engine_unasked() {
+    let h = scripted(vec![]);
+    h.fail_drives();
+    let (asked, stopped) = h.ended();
+    assert!(!asked);
+    assert_eq!(stopped, Err("lazymkv-engine: an engine thread panicked".to_string()));
+    assert!(h.engine_log().contains("the drives' thread failed, so the engine ends"), "{}", h.engine_log());
+}
+
+#[test]
+fn a_stop_that_was_asked_for_is_known_as_one() {
+    let h = scripted(vec![]);
+    let (mut c, _) = opened(&h);
+    c.ok("shutdown", json!({"force": false}));
+    assert_eq!(h.ended(), (true, Ok(())));
+}
+
+/// Else the watcher would start an engine again that somebody stopped. The step goes on after its cancel, so the forced
+/// shutdown still waits for it when the thread fails.
+#[test]
+fn a_part_that_fails_during_an_asked_stop_leaves_it_one() {
+    let slow = StepResult { event: None, message: None };
+    let h = scripted(vec![("RunScan", StepScript::After(Duration::from_secs(3) * ci_factor(), slow))]);
+    let (mut c, _) = opened(&h);
+    h.insert("tok0", DISC_A);
+    h.wait("the scan runs", |h| h.steps().calls() == ["RunScan"]);
+    c.send("shutdown", json!({"force": true}));
+    // A request is refused only while the forced shutdown waits.
+    assert_eq!(c.err("history", json!({})), STOPPING);
+    h.fail_drives();
+    h.wait("the line of the failure", |h| {
+        h.engine_log().contains("the drives' thread failed while the engine stops")
+    });
+    assert_eq!(c.err("history", json!({})), STOPPING, "the shutdown still waited");
+    let (asked, stopped) = h.ended();
+    assert!(asked && stopped.is_err(), "{asked}, {stopped:?}");
+    let (last, news) = c.to_the_end();
+    let last = last.unwrap_or_else(|| panic!("the last line is no push of the news: {news:?}"));
+    assert_eq!((last.kind.as_str(), &last.payload), ("stopping", &json!({"reason": "stop"})));
+}
+
+/// The drives' thread fails, and the clients' thread after it, while `h`'s engine has yet to wait for something.
+fn both_failures_are_logged(h: &Harness) {
+    h.fail_drives();
+    h.wait("the first failure", |h| h.engine_log().contains("the drives' thread failed, so the engine ends"));
+    h.clients_failed();
+    let _ = h.ended();
+    assert!(h.engine_log().contains("the clients' thread failed while the engine stops"), "{}", h.engine_log());
+}
+
+#[test]
+fn a_part_that_fails_while_the_last_step_ends_is_logged() {
+    let slow = StepResult { event: None, message: None };
+    let h = scripted(vec![("RunScan", StepScript::After(Duration::from_secs(3) * ci_factor(), slow))]);
+    h.insert("tok0", DISC_A);
+    h.wait("the scan runs", |h| h.steps().calls() == ["RunScan"]);
+    both_failures_are_logged(&h);
+}
+
+/// No step runs, so nobody reads the messages while the engine waits for a start of the app.
+#[test]
+fn a_part_that_fails_at_the_very_end_of_a_stop_is_logged() {
+    let h = scripted(vec![]);
+    let app = h.use_app(QUICK);
+    app.start_takes(LONG_START * ci_factor());
+    h.restart();
+    h.wait("the start is under way", |_| app.starts() == 1);
+    both_failures_are_logged(&h);
 }
 
 /// The step goes on after its cancel, so the forced shutdown still waits for it when the program stops the engine.
@@ -469,6 +545,83 @@ fn the_message_of_a_waiting_disc_goes_to_the_clients_and_to_the_channels_that_ar
     h.deliver();
     h.restart();
     assert_eq!(posted(&h), [(HOOK_URL.to_string(), notice)]);
+}
+
+// ---- The message after a crash (the installer's watcher, task 3) ----
+
+const RESTARTED: &str = "lazymkv stopped by itself and was started again. A disc in work repeats the step it was at. \
+                         If this happens often, please report it.";
+
+#[test]
+fn an_engine_that_crashed_tells_the_app_once_it_says_hello() {
+    let h = scripted(vec![]);
+    h.restarted_after("0xC0000005");
+    h.restart();
+    let line = "the engine before this one ended by itself with the code 0xC0000005";
+    assert!(h.engine_log().contains(line), "{}", h.engine_log());
+
+    // Another client gets nothing, and does not use the message up.
+    let (mut other, _) = opened(&h);
+    other.ok("hello", hello_as("else"));
+    let (mut app, _) = opened(&h);
+    app.ok("hello", hello_as("app"));
+    let notice = app.next_notice();
+    assert_eq!(notice["event"], "engine_restarted");
+    assert_eq!(notice["message"], RESTARTED);
+    for key in ["job_id", "fingerprint", "title", "drive"] {
+        assert_eq!(notice[key], Value::Null, "{key}");
+    }
+    // Once: not to a second hello, not to the next app, and not after the next start.
+    app.ok("hello", hello_as("app"));
+    let (mut next, _) = opened(&h);
+    next.ok("hello", hello_as("app"));
+    h.restart();
+    let (mut later, _) = opened(&h);
+    later.ok("hello", hello_as("app"));
+    h.restart();
+    for client in [&mut other, &mut app, &mut next, &mut later] {
+        let (_, news) = client.to_the_end();
+        assert!(news.iter().all(|envelope| envelope.kind != "notice"), "{news:?}");
+    }
+}
+
+/// `Client`'s reads set a notice aside until it is asked for, so the order is read from the lines themselves.
+#[test]
+fn the_message_of_a_crash_comes_after_the_ok_of_hello() {
+    let h = scripted(vec![]);
+    h.restarted_after("3");
+    h.restart();
+    let mut app = Client::open(&h);
+    app.send("hello", hello_as("app"));
+    let mut kinds: Vec<String> = Vec::new();
+    while !kinds.iter().any(|kind| kind == "notice") {
+        let line = app.lines.recv_timeout(WAIT * ci_factor()).expect("a line from the engine");
+        let line: Value = serde_json::from_str(&line).unwrap();
+        kinds.extend(line["type"].as_str().filter(|kind| ["ok", "notice"].contains(kind)).map(str::to_string));
+    }
+    assert_eq!(kinds, ["ok", "notice"]);
+}
+
+#[test]
+fn the_message_of_a_crash_goes_to_the_webhooks_that_are_on_with_no_client() {
+    let (h, _) = with_webhooks();
+    h.restarted_after("3");
+    h.restart();
+    // A stop waits for the notifier, so no request can still come.
+    h.restart();
+    let both = posted(&h);
+    assert_eq!(both.iter().map(|(url, _)| url.as_str()).collect::<Vec<_>>(), [HA_URL, HOOK_URL]);
+    for (_, body) in &both {
+        assert_eq!((&body["event"], &body["message"]), (&json!("engine_restarted"), &json!(RESTARTED)));
+    }
+    let (mut c, _) = opened(&h);
+    c.ok("settings_set", json!({"messages": {"webhook": false}}));
+    h.restarted_after("3");
+    h.restart();
+    h.restart();
+    let after: Vec<(String, Value)> = posted(&h).split_off(2);
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_eq!((after[0].0.as_str(), &after[0].1["event"]), (HA_URL, &json!("engine_restarted")));
 }
 
 /// Its row passes and says so, and nobody is asked, also for an address that would not pass.

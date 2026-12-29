@@ -217,8 +217,10 @@ written only when the job's turn at the file-phase slot comes: the labels are ap
 review is recorded in `review.json` with the action `refinalise`, and `ReFinalise` is delivered right after. Decide then
 runs with every answer in `review.json`, so a second fix-after keeps the first one's answers (Z5).
 
-- A restart, or a forced shutdown, before the turn comes loses the queue and the answers. The job stays filed, its file
-  is untouched, and nothing is saved that the filed file does not have. The owner types the change again.
+- A crash, a sign-out or restart of Windows, or a forced stop while a step runs, before the turn comes loses the queue
+  and the answers. The job stays filed, its file is untouched, and nothing is saved that the filed file does not have.
+  The owner types the change again. (Amended 2026-12-29: any other stop now saves the answers and keeps the filing again
+  for the next start, `docs/phase5/stopping-and-coming-back.md`.)
 - If the answers cannot be written at the turn, `job.log` gets `refinalise: <error>; the job stays as it is filed`, the
   slot goes to the next job, and the job stays filed. The owner was already told "Accepted".
 - A job queued to file again is left out of cleanup passes, so its rip is not deleted under it (T33-R15).
@@ -339,7 +341,8 @@ or withdraws another, it is marked.
 - **T33-R15 (a queued re-filing), amended by T33-E19.** A job queued to file again is left out of cleanup passes. A
   restart before the slot is granted loses the queue: the job stays filed and its file is untouched. The plan said the
   saved answers then apply with the next re-filing; since T33-E19 nothing is saved before the grant, so a restart loses
-  the answers too.
+  the answers too. (Amended 2026-12-29: only after a crash, a sign-out or restart of Windows, or a forced
+  stop while a step runs, see `docs/phase5/stopping-and-coming-back.md`.)
 - **T33-R16 (two titles held at filing).** No stand-in job files two titles before pull request 4. Ruling T32-E23's case
   is pinned here by unit tests on the library read and by the one-title whole jobs, which run the same code. Its own
   whole-job test is written with pull request 4.
@@ -433,6 +436,8 @@ or withdraws another, it is marked.
   small, can be undone, and removes a hidden effect. If wrong: after a restart during the wait for the slot the owner
   types the change again (under T33-R15 they also had to type at least one answer again), and if the save fails at the
   grant, the owner was already told "Accepted" and the job stays filed with a `job.log` line.
+  (Amended 2026-12-29: a stop now saves them too and keeps the filing again, so only a crash, a sign-out or restart
+  of Windows, or a forced stop while a step runs loses them: WR-R18, `docs/phase5/stopping-and-coming-back.md`.)
 - **T33-E20 (an earlier file that is gone), amends T33-E4.** An earlier file that is gone when the title is filed at
   another path gives no `old_file_kept` note. File writes one `job.log` line, `<key>: the job's earlier file <old path>
   is no longer there; the title is now filed as <new path>`. Why: a file that is not there is not kept, and after a
@@ -518,7 +523,8 @@ in `crates/fake-tools/tests/engine_refile.rs`. A collision at a copy-labelled pa
 
 1. **Ruling T33-E19 amends T33-R15, which the owner approved with the plan.** The plan saved a fix-after's answers when
    the engine accepted it. Now they are saved only when the job's turn to file comes, so a restart in the wait loses
-   them and the owner types the change again. The reviewer advised asking the owner first.
+   them and the owner types the change again. The reviewer advised asking the owner first. (Since 2026-12-29 a stop
+   keeps them, unless it is forced while a step runs; a crash, a sign-out and a restart of Windows still lose them.)
 2. **One network download (T33-E5).** The first build fetched the project's two pinned OCR model files from its pinned
    public URL. Nothing private was sent, and no later build downloaded.
 3. **Sentences chosen by the builders, not by the owner:**
