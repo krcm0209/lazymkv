@@ -281,7 +281,8 @@ pub struct PlanInputs<'a> {
 /// play-all title, and rule 3 runs directly, as TheDiscDB's movie kind would make it anyway; every play-all group of
 /// any parts is left out of the episode-length groups, 8.5 "play all titles are dropped", OR15; on a DVD rule 3.1's
 /// play-all is one by length, and those are left out of 8.2's test and the episodes' running times; the rule drops no
-/// title, though one longer than an episode can be is no candidate of a TV plan, PU-16; when TheDiscDB does not state
+/// title, though one longer than an episode can be is no candidate of a TV plan no database maps (TheDiscDB's map can
+/// hold a longer one), PU-16; when TheDiscDB does not state
 /// the kind and rule 3 plans exactly one feature that is one of those play-all titles, the plan is held at 0.60 with
 /// title_ambiguous and an evidence sentence for review, 8.3 rule 3.5 under ruling G1); identify (8.1) over
 /// `inputs.lookups` with `remembered` set to `inputs.remembered.map(|r| r.tmdb)` and `reviewed` to

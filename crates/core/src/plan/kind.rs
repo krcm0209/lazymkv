@@ -205,9 +205,9 @@ pub const PLAY_ALL_SLACK_S: u32 = 3;
 
 /// The first titles of a DVD's play-alls by length (PU-16): a group as long, within PLAY_ALL_SLACK_S, as two or more
 /// other groups that follow one another in title order, only the episode-length ones counted, the longest of them at
-/// most TV_SPREAD_PERCENT longer than the shortest. Found again without the ones found until none is; the ones found
-/// still count as parts of a longer one. Empty when `dvd` is false. `groups` are taken in title order, as `groups`
-/// gives them.
+/// most TV_SPREAD_PERCENT longer than the shortest. A first pass looks at all of them, and there a play-all still
+/// counts as a part of a longer one; then it is looked for again without the ones found, until none is. Empty when
+/// `dvd` is false. `groups` are taken in title order, as `groups` gives them.
 pub fn play_all_by_length(groups: &[Group], dvd: bool) -> Vec<u32> {
     if !dvd {
         return Vec::new();
@@ -226,7 +226,7 @@ pub fn play_all_by_length(groups: &[Group], dvd: bool) -> Vec<u32> {
 
 /// `groups` without a DVD's play-alls by length (PU-16), for the kind and the episodes' running times. Every group when
 /// `dvd` is false. The rule drops no title from the plan; one longer than an episode can be is no candidate of a TV
-/// plan, whatever the rule says.
+/// plan no database maps, whatever the rule says (TheDiscDB's map can hold a longer title).
 pub(crate) fn without_play_all_by_length(groups: &[Group], dvd: bool) -> Vec<Group> {
     let found = play_all_by_length(groups, dvd);
     let stays = |group: &&Group| !group.titles.first().is_some_and(|title| found.contains(title));

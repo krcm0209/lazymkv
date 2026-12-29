@@ -17,7 +17,8 @@ use lazymkv_clients::{dischash_url, record_url, season_url, TransportError};
 use lazymkv_core::job::Event;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::plan::tv::SeasonSession;
-use lazymkv_core::plan::PlannedRole;
+use lazymkv_core::lookup::Kind;
+use lazymkv_core::plan::{KindSource, PlannedRole};
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{FirstEpisode, PointKind, ReviewDoc};
 use lazymkv_engine::testkit::Harness;
@@ -2185,6 +2186,8 @@ fn a_dvd_with_a_play_all_files_four_episodes_with_enter() {
     let id = play_all_held(&h);
     let (row, _) = rows_of(&h, &id);
     assert_eq!(row["review_reasons"], json!(["tv_unmapped"]), "{row}");
+    let plan = h.record(&id).plan.expect("a plan");
+    assert_eq!((plan.kind, plan.kind_source), (Kind::Tv, KindSource::Structure));
     let mut c = client(&h);
     let doc = sheet(&mut c, &id, json!({"identity": SHOW, "season": 1}));
     let line = doc.titles.iter().find(|title| title.key == "t00-title01").and_then(|title| title.episode.clone());
