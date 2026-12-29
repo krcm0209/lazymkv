@@ -77,7 +77,7 @@ pub struct ProbeSummary {
 }
 
 /// mkvmerge -J output, the parts read. Py: compare_tracks.file_rows/checks, exp11, levels_args.
-#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 pub struct MkvmergeIdent {
     #[serde(default)]
     pub tracks: Vec<MkvTrack>,
@@ -88,7 +88,7 @@ pub struct MkvmergeIdent {
 }
 
 /// One track of mkvmerge -J.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 pub struct MkvTrack {
     pub id: i64,
     #[serde(rename = "type")]
@@ -101,21 +101,21 @@ pub struct MkvTrack {
 }
 
 /// One chapter edition of mkvmerge -J.
-#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 pub struct MkvChapters {
     #[serde(default)]
     pub num_entries: i64,
 }
 
 /// mkvmerge -J's container.
-#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 pub struct MkvContainer {
     #[serde(default)]
     pub properties: MkvContainerProperties,
 }
 
 /// duration in nanoseconds (0 when absent, as `.get("duration", 0)`).
-#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 pub struct MkvContainerProperties {
     #[serde(default)]
     pub duration: i64,

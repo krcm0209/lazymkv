@@ -1,9 +1,14 @@
 //! The six readers (port spec 3.4): their registration, and their output on the evidence clone (corpus/owner) against
 //! the Python's, byte for byte by SHA-1. Every comparison whose input is absent or changed is skipped with its
-//! reason; without the clone every evidence test skips.
+//! reason; without the clone every evidence test skips. And the clone's rips that hold both programs' answers:
+//! `ffprobe`'s, read by `recording::header`, says the same as `mkvmerge`'s.
 
+use lazymkv_core::recording::files::MkvmergeIdent;
+use lazymkv_core::recording::header::file_header;
+use lazymkv_core::recording::{PathKey, Tree};
 use lazymkv_core::testsupport::sha1_hex;
-use lazymkv_dev::evidence::{repo_root, skip, Ctx};
+use lazymkv_dev::evidence::{repo_root, resolve_evidence, skip, Ctx, DiskTree};
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 /// One run of a reader as the Python made it: the arguments (from the repository root), the inputs (paths below
@@ -233,4 +238,77 @@ fn ocr_compare_reads_a_reading_the_same_as_itself() {
             assert!(!out.contains(piece), "ocr-compare printed a line of subtitle text");
         }
     }
+}
+
+/// The properties of a track that `mkvmerge` writes, `ffprobe`'s answer does not give in its form, and lazymkv reads
+/// nowhere.
+const UNREAD: &str = "audio_bits_per_sample audio_sampling_frequency codec_id codec_private_data codec_private_length \
+    content_encoding_algorithms default_duration display_dimensions display_unit enabled_track encoding language_ietf \
+    minimum_timestamp num_index_entries number packetizer pixel_dimensions text_subtitles uid";
+
+/// `mkvmerge`'s names that `ffprobe` does not tell apart, each with the one it gives (FM-R3).
+const LOST_NAMES: [(&str, &str); 2] = [("AC-3 Dolby Surround EX", "AC-3"), ("DTS-ES", "DTS")];
+
+/// The folders below `dir` that hold both `mkvmerge.json` and `ffprobe-streams.json`, in the tree's order.
+fn folders_with_both(tree: &DiskTree, dir: &PathKey, found: &mut Vec<PathKey>) {
+    if ["mkvmerge.json", "ffprobe-streams.json"].iter().all(|name| tree.is_file(&dir.join(name))) {
+        found.push(dir.clone());
+    }
+    for path in tree.list(dir).iter().filter(|path| tree.is_dir(path)) {
+        folders_with_both(tree, path, found);
+    }
+}
+
+/// Every recorded rip with both programs' answers: `ffprobe`'s gives the tracks and the length that `mkvmerge`'s gave.
+/// A failure names the folder by its place in the list, never by its name. Def: FM-2. Use: FM-2.
+#[test]
+fn recorded_headers_agree() {
+    let root = match resolve_evidence(&Ctx::from_process(), None) {
+        Ok(root) => root,
+        Err(_) => {
+            skip("no evidence clone: neither LAZYMKV_EVIDENCE nor corpus/owner names one");
+            return;
+        }
+    };
+    let tree = DiskTree::open(&root, "evidence").unwrap();
+    let mut folders = Vec::new();
+    folders_with_both(&tree, &PathKey::root(), &mut folders);
+    let (mut tracks, mut lost) = (0, 0);
+    for (place, folder) in folders.iter().enumerate() {
+        let json_in = |name: &str| -> Value {
+            let bytes = tree.read(&folder.join(name)).ok();
+            let value = bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok());
+            value.unwrap_or_else(|| panic!("folder {place}: {name} cannot be read"))
+        };
+        let old: MkvmergeIdent = serde_json::from_value(json_in("mkvmerge.json"))
+            .unwrap_or_else(|_| panic!("folder {place}: mkvmerge.json is no header"));
+        // Probe does not ask for the chapters, and `file_header` refuses an answer without them.
+        let mut answer = json_in("ffprobe-streams.json");
+        answer["chapters"] = json!([]);
+        let new = file_header(answer.to_string().as_bytes()).unwrap_or_else(|error| panic!("folder {place}: {error}"));
+
+        assert_eq!(new.tracks.len(), old.tracks.len(), "folder {place}: the number of tracks");
+        for (new, old) in new.tracks.iter().zip(&old.tracks) {
+            let at = format!("folder {place}, track {}", old.id);
+            assert_eq!((new.id, &new.r#type), (old.id, &old.r#type), "{at}");
+            if LOST_NAMES.contains(&(old.codec.as_str(), new.codec.as_str())) {
+                lost += 1;
+            } else {
+                assert_eq!(new.codec, old.codec, "{at}");
+            }
+            for (key, value) in &new.properties {
+                // `mkvmerge` leaves out a mark that the file does not hold, and lazymkv reads that as false.
+                let absent = key.starts_with("flag_").then_some(&Value::Bool(false));
+                assert!(old.properties.get(key).or(absent) == Some(value), "{at}: {key} differs");
+            }
+            for key in old.properties.keys().filter(|key| !new.properties.contains_key(*key)) {
+                assert!(UNREAD.split_whitespace().any(|unread| unread == key), "{at}: {key} is lost");
+            }
+            tracks += 1;
+        }
+        let apart = new.container.properties.duration - old.container.properties.duration;
+        assert!(apart.abs() <= 2_000_000, "folder {place}: the lengths are {apart} ns apart");
+    }
+    println!("recorded_headers_agree: {} pairs, {tracks} tracks, {lost} codec names of FM-R3", folders.len());
+    assert!(folders.len() >= 50, "only {} folders hold both answers", folders.len());
 }
