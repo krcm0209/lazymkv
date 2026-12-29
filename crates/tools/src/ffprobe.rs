@@ -51,9 +51,10 @@ pub fn header_args(file: &Path) -> Vec<String> {
 }
 
 /// The header of `file` with `ffprobe`, in the shape `mkvmerge -J` gave (FM-R1), under `limits.header`, below normal
-/// priority, recorded into `out`. Exit code 0 parses the standard output, unless the read stopped early, which gives
-/// the sentence of `not_read_to_its_end`: the answer may then lack chapters or tags (FM-R9). A cancel, the time limit
-/// or any other exit code gives the `Err` text, as with `probe`. Def: FM-3. Use: FM-11 to FM-13.
+/// priority, recorded into `out`. Exit code 0 parses the standard output, unless `not_read_to_its_end` has a sentence:
+/// the answer may then lack chapters or tags (FM-R9). It has none for a read error other than EIO, of which `ffprobe`
+/// says nothing. A cancel, the time limit or any other exit code gives the `Err` text, as with `probe`. Def: FM-3.
+/// Use: FM-11 to FM-13.
 pub fn header(ctx: &ToolCtx, program: &Path, file: &Path, out: &Path) -> io::Result<Result<MkvmergeIdent, String>> {
     let label = "ffprobe";
     let run = match run_header(ctx, program, &header_args(file), out, label)? {
@@ -85,10 +86,12 @@ pub fn packets_args(stream: i64, evidence: &Path) -> Vec<String> {
 /// The packet listing of `args`, below normal priority, killed once `ceiling` has passed since its start (T35-R11;
 /// design part 5.3's 120 s covers only the header calls `mkvmerge -J` and `ffprobe -show_streams`), recorded into
 /// `out`, which is the listing `subs\sub-<n>.packets.json` names, read later by `core::verify::read_packets_file`.
-/// Exit code 0 gives `Ok`, unless the read stopped early: then the listing holds only a part of the packets, and the
-/// text is the sentence of `not_read_to_its_end` for the file, the last of `args` (FM-R9). A cancel gives `CANCELLED`,
-/// the ceiling `ffmpeg::ceiling_passed` (sentence 12), and any other exit code `ffprobe exited with code <c>`, as phase
-/// 0's `probe-title.ps1` refuses any exit but 0 (design part 5.7 step 10). Def: T5-13, T35-8, FM-3. Use: T5-14, T5-24.
+/// Exit code 0 gives `Ok`, unless `not_read_to_its_end` has a sentence for the file, the last of `args`: the listing
+/// then holds only a part of the packets, or may (FM-R9). `Ok` does not say that the listing is whole, since `ffprobe`
+/// stops without a word at a read error other than EIO: the caller counts the packets (FM-12). A cancel gives
+/// `CANCELLED`, the ceiling `ffmpeg::ceiling_passed` (sentence 12), and any other exit code `ffprobe exited with code
+/// <c>`, as phase 0's `probe-title.ps1` refuses any exit but 0 (design part 5.7 step 10). Def: T5-13, T35-8, FM-3.
+/// Use: T5-14, T5-24.
 pub fn packets(
     ctx: &ToolCtx,
     program: &Path,

@@ -409,7 +409,38 @@ fn lines_that_do_not_move_end_the_run() {
     }
 }
 
-/// FM-R9: `ffprobe` and `ffmpeg` end with 0 after a read that stopped half-way, and only say so. The lines are theirs.
+/// Each line that moves puts the end off: twenty lines that all move, 250 ms apart, take longer in all than `no_line`,
+/// and each gap is a twelfth of it.
+#[test]
+fn lines_that_move_keep_the_run_going_past_no_line() {
+    let scratch = Scratch::new("moving");
+    let mut env = Env::new();
+    env.limits.no_line = Duration::from_secs(3);
+    env.watchdog();
+    let pauses: Vec<String> = (1..20).map(|line| format!(r#"{{"after_line":{line},"ms":250}}"#)).collect();
+    let scenario = format!(
+        r#"{{"responses":[{{"args_contain":["film.mkv"],"stdout":"lines.txt","pauses":[{}]}}]}}"#,
+        pauses.join(",")
+    );
+    let lines: String = (1..=20).map(|size| format!("{size}\n")).collect();
+    let program = stand_in(&scratch, "ffmpeg", &scenario, &[("lines.txt", lines.as_bytes())]);
+    let out = scratch.0.join("job/copy.txt");
+    let mut largest = 0;
+    let started = Instant::now();
+    let ended = env.run(|ctx| {
+        run_while_moving(ctx, &program, &["film.mkv".to_string()], &out, Keep::All, &mut |line| {
+            let size: u32 = line.parse().unwrap();
+            let moved = size > largest;
+            largest = size;
+            moved
+        })
+    });
+    assert!(matches!(&ended, Ok(Moving::Ended(run)) if run.exit_code == Some(0) && run.lines == 20), "{ended:?}");
+    assert!(started.elapsed() > Duration::from_millis(4500), "the run was no longer than no_line");
+}
+
+/// FM-R9: `ffprobe` and `ffmpeg` end with 0 after a read that stopped half-way; these are the texts by which it shows,
+/// where they write one. The lines are theirs.
 #[test]
 fn a_read_cut_short_is_seen() {
     let scratch = Scratch::new("cut-short");

@@ -151,11 +151,13 @@ pub(crate) fn mark_and_text(line: &str) -> (Option<&str>, &str) {
 }
 
 /// What `<out>.stderr` says of a read that stopped early, the first of `CUT_SHORT` in it; None when it holds none of
-/// them. `ffprobe` and `ffmpeg` end with exit code 0 after such a read, so only this tells it from a whole one (FM-R9).
+/// them (FM-R9). `ffprobe` and `ffmpeg` end with exit code 0 after such a read. `ffmpeg` writes one of the texts for
+/// every read error; `ffprobe` writes `Read error` for one kind only, EIO, and stops without a word for every other. So
+/// None for a run of `ffprobe` does not say that the file was read whole: its listing has to be counted too.
+///
 /// Only errors are searched: lines marked `[error]`, `[fatal]` or `[panic]`, and lines without a mark, as `ffprobe -v
 /// error` writes them. At `level+verbose` FFmpeg also prints the names of tracks and chapters, marked `[info]`.
-/// An `<out>.stderr` that is missing or cannot be read is no proof of a whole read, so it gives `NO_RECORD`, never
-/// None. Def: FM-3. Use: FM-3.
+/// An `<out>.stderr` that is missing or cannot be read gives `NO_RECORD`, never None. Def: FM-3. Use: FM-3.
 pub fn cut_short(out: &Path) -> Option<&'static str> {
     let Ok(errors) = File::open(with_suffix(out, ".stderr")) else { return Some(NO_RECORD) };
     let mut errors = BufReader::new(errors);
@@ -178,17 +180,24 @@ pub fn cut_short(out: &Path) -> Option<&'static str> {
     }
 }
 
-/// The sentence for a run of `program` that ended with exit code 0 but did not read `file` to its end, by `cut_short`:
-/// `<program> could not read <file name> to its end (<text>)`. None when it did. Def: FM-3. Use: FM-3, FM-4, FM-5.
+/// The sentence for a run of `program` that ended with exit code 0 and of which `cut_short` says something:
+/// `<program> could not read <file name> to its end (<text>)`, and for `NO_RECORD`, where that is not known, `it is not
+/// known whether <program> read <file name> to its end (<text>)`. None when `cut_short` gives None, which for `ffprobe`
+/// does not say that `file` was read whole. Def: FM-3. Use: FM-3, FM-4, FM-5.
 pub(crate) fn not_read_to_its_end(program: &str, file: &Path, out: &Path) -> Option<String> {
     let text = cut_short(out)?;
     let name = file.file_name().unwrap_or_default().to_string_lossy();
-    Some(format!("{program} could not read {name} to its end ({text})"))
+    Some(if text == NO_RECORD {
+        format!("it is not known whether {program} read {name} to its end ({text})")
+    } else {
+        format!("{program} could not read {name} to its end ({text})")
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::temp_dir;
 
     #[test]
     fn a_line_is_split_into_its_mark_and_its_text() {
@@ -210,5 +219,18 @@ mod tests {
         ] {
             assert_eq!(mark_and_text(line), (mark, text), "{line}");
         }
+    }
+
+    #[test]
+    fn the_sentence_says_no_more_than_is_known() {
+        let out = temp_dir("not-read").join("copy.txt");
+        let sentence = || not_read_to_its_end("ffprobe", &Path::new("staging").join("film.mkv"), &out);
+        let unknown = "it is not known whether ffprobe read film.mkv to its end (the record of its errors cannot be \
+            read)";
+        assert_eq!(sentence().as_deref(), Some(unknown));
+        std::fs::write(with_suffix(&out, ".stderr"), "[matroska,webm @ 0x77c3038000] Read error\n").unwrap();
+        assert_eq!(sentence().as_deref(), Some("ffprobe could not read film.mkv to its end (Read error)"));
+        std::fs::write(with_suffix(&out, ".stderr"), "").unwrap();
+        assert_eq!(sentence(), None);
     }
 }
