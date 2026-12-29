@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use lazymkv_core::ipc::{StartRefused, START_REFUSED_FILE};
 use lazymkv_core::job::Tool;
 
 /// The in-memory fakes of every platform trait, for the tests of the crates above this one and for this crate's own
@@ -548,10 +549,31 @@ pub enum ConnectError {
     NoTransport,
 }
 
+/// The most of `START_REFUSED_FILE` that is read: far more than any refusal, which is one sentence.
+const START_REFUSED_MOST: u64 = 64 * 1024;
+
+/// Why the last start was refused, from `START_REFUSED_FILE` in the data folder `data`. None when there is no file,
+/// it cannot be read, it is larger than `START_REFUSED_MOST`, or `StartRefused::read` takes it for something else.
+/// Def: the desktop app's engine part, task 6. Use: the same, `win::PipeConnector`.
+pub fn read_start_refused(data: &Path) -> Option<StartRefused> {
+    let file = std::fs::File::open(data.join(START_REFUSED_FILE)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(START_REFUSED_MOST + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > START_REFUSED_MOST {
+        return None;
+    }
+    StartRefused::read(&bytes)
+}
+
 /// The client's end of the pipe (spec 4.3, design part 4.2). Def: T8. Use: T28.
 pub trait IpcConnector {
     /// Opens a connection to the engine.
     fn connect(&self) -> Result<IpcStream, ConnectError>;
+    /// Why the last start of the engine behind this pipe was refused, for a client that no engine answers; None when
+    /// none is known. Its texts hold no control character. Def: the desktop app's engine part, task 6. Use: the same.
+    fn last_refusal(&self) -> Option<StartRefused> {
+        None
+    }
 }
 
 /// The tasks that start the engine at sign-in and the desktop app with raised rights (spec 4.3, design part 4.2; the
@@ -757,6 +779,25 @@ mod tests {
 
     use super::*;
     use lazymkv_core::testsupport::Scratch;
+
+    #[test]
+    fn a_refused_start_is_read_from_the_data_folder_and_anything_else_gives_none() {
+        let scratch = Scratch::new("refused-read");
+        let file = scratch.0.join("start-refused.json");
+        assert_eq!(read_start_refused(&scratch.0), None, "no file");
+        fs::write(&file, "half of a li").unwrap();
+        assert_eq!(read_start_refused(&scratch.0), None, "not JSON");
+        let text = r#"{"time":7,"version":"0.1.0","message":"no\nway"}"#;
+        fs::write(&file, text).unwrap();
+        let read = StartRefused { time: 7, version: "0.1.0".to_string(), message: "no way".to_string() };
+        assert_eq!(read_start_refused(&scratch.0), Some(read));
+        // Still JSON with the three keys, and far longer than any refusal.
+        fs::write(&file, format!("{text}{}", " ".repeat(100_000))).unwrap();
+        assert_eq!(read_start_refused(&scratch.0), None, "very large");
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert_eq!(read_start_refused(&scratch.0), None, "a folder");
+    }
 
     #[test]
     fn make_sparse_file_sets_the_length_and_refuses_an_existing_file() {

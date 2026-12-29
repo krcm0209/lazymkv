@@ -42,7 +42,7 @@ impl Failure {
 
 impl Peer {
     /// Connects; Err is the message of exit 4 when there is no engine to reach.
-    pub(super) fn connect(connector: Option<&dyn lazymkv_platform::IpcConnector>) -> Result<Peer, &'static str> {
+    pub(super) fn connect(connector: Option<&dyn lazymkv_platform::IpcConnector>) -> Result<Peer, String> {
         let IpcStream { reader, writer } = open(connector)?;
         Ok(Peer { reader, writer, next_id: 1 })
     }

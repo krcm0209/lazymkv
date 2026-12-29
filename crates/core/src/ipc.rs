@@ -33,7 +33,7 @@ pub const CANCELLED: &str = "cancelled by the owner";
 /// The names `secret_set` takes besides a share's (design part 9.4). Def: T7. Use: T26.
 pub const SECRET_NAMES: [&str; 3] = ["tmdb_token", "ha_webhook_url", "webhook_url"];
 /// The file in the data folder that says why an engine did not start (a `StartRefused`). Def: the desktop app's
-/// engine part, task 1. Use: the desktop app's engine part, task 4.
+/// engine part, task 1. Use: the desktop app's engine part, task 6.
 pub const START_REFUSED_FILE: &str = "start-refused.json";
 
 /// The two secrets that hold a webhook URL, in the order the notifier delivers and the self-test checks them (design
@@ -734,7 +734,7 @@ pub struct Stopping {
 }
 
 /// Why an engine did not start, as `START_REFUSED_FILE` holds it. Def: the desktop app's engine part, task 1. Use:
-/// the desktop app's engine part, task 4.
+/// the desktop app's engine part, task 6.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StartRefused {
     /// When the start was refused, in Unix seconds.
@@ -743,6 +743,17 @@ pub struct StartRefused {
     pub version: String,
     /// The refusal's text.
     pub message: String,
+}
+
+impl StartRefused {
+    /// `bytes` as `START_REFUSED_FILE` holds them, or None when they are not that. The two texts come from a file, so
+    /// each control character becomes a space, and they are safe to show on one line. Def: the desktop app's engine
+    /// part, task 6. Use: the same, `platform::read_start_refused`.
+    pub fn read(bytes: &[u8]) -> Option<StartRefused> {
+        let one_line = |text: String| text.replace(char::is_control, " ");
+        let StartRefused { time, version, message } = serde_json::from_slice(bytes).ok()?;
+        Some(StartRefused { time, version: one_line(version), message: one_line(message) })
+    }
 }
 
 /// Whether a secret is set, and for a webhook URL its host, never the secret itself (design parts 9.3, 9.4).
@@ -834,6 +845,17 @@ mod tests {
     use crate::record::{JobRecord, TitleRecord, JOB_FORMAT};
     use crate::review::ReviewReason;
     use crate::settings::{Settings, SettingsProblem};
+
+    #[test]
+    fn a_refused_start_is_read_back_as_one_line_without_control_characters() {
+        let bytes = br#"{"time":1,"version":"0.1.0\n","message":"first\r\nsecond\u001b[31m\ttext\u009b"}"#;
+        let read = StartRefused::read(bytes).expect("a refused start");
+        let seen = (read.time, read.version.as_str(), read.message.as_str());
+        assert_eq!(seen, (1, "0.1.0 ", "first  second [31m text "));
+        for other in [&b""[..], b"not json", b"[]", br#"{"time":1,"version":"0.1.0"}"#] {
+            assert_eq!(StartRefused::read(other), None);
+        }
+    }
 
     #[test]
     fn the_webhook_secrets_are_secret_names_in_channel_order() {

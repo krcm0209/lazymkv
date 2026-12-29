@@ -5,7 +5,9 @@
 
 use std::io::{BufRead, Read, Write};
 
-use lazymkv_core::ipc::{read_reply, Envelope, OutputStream, Reply, MAX_LINE_BYTES, PROTOCOL_VERSION};
+use lazymkv_core::ipc::{
+    read_reply, Envelope, OutputStream, Reply, StartRefused, MAX_LINE_BYTES, PROTOCOL_VERSION,
+};
 use lazymkv_core::lookup::stale::civil_date;
 use lazymkv_core::review_doc::day_month;
 use lazymkv_core::score::{Row, Score};
@@ -311,15 +313,30 @@ fn stdin_value(stdin: &mut dyn Read) -> Result<String, String> {
     Ok(value.to_string())
 }
 
-/// The connection to the engine, or the message of exit 4 when there is none.
-pub(crate) fn open(connector: Option<&dyn IpcConnector>) -> Result<IpcStream, &'static str> {
+/// The connection to the engine, or the message of exit 4 when there is none. When no engine runs and the last start
+/// left its reason, a second line of the message gives it.
+pub(crate) fn open(connector: Option<&dyn IpcConnector>) -> Result<IpcStream, String> {
     let connector = connector.ok_or(NO_TRANSPORT)?;
     connector.connect().map_err(|error| match error {
-        ConnectError::NotRunning => NOT_RUNNING,
-        ConnectError::Refused => REFUSED,
-        ConnectError::NotElevated => NOT_ELEVATED,
-        ConnectError::NoTransport => NO_TRANSPORT,
+        ConnectError::NotRunning => match connector.last_refusal() {
+            Some(refused) => format!("{NOT_RUNNING}\n{}", refusal_line(&refused)),
+            None => NOT_RUNNING.to_string(),
+        },
+        ConnectError::Refused => REFUSED.to_string(),
+        ConnectError::NotElevated => NOT_ELEVATED.to_string(),
+        ConnectError::NoTransport => NO_TRANSPORT.to_string(),
     })
+}
+
+/// When the last start was refused, by which version and why. The time is shown in UTC, to the minute.
+fn refusal_line(refused: &StartRefused) -> String {
+    let StartRefused { time, version, message } = refused;
+    let (year, month, day) = civil_date(*time);
+    let (hour, minute) = (time / 3600 % 24, time / 60 % 60);
+    format!(
+        "The last start was refused ({year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC, lazymkv {version}): \
+         {message}"
+    )
 }
 
 /// Opens one connection, sends the exchange's request with id 1 (T28-c), then reads the engine's lines until the
@@ -532,14 +549,14 @@ pub(crate) fn print_json(out: &mut dyn Write, value: &Value) {
 mod tests {
     use super::{Answer, Exchange, REQUEST_TOO_LONG};
     use crate::{run, Env, NOT_ELEVATED, NOT_RUNNING, NO_TRANSPORT, REFUSED};
-    use lazymkv_core::ipc::{push_line, reply_error, reply_ok, OutputStream, Push, MAX_LINE_BYTES};
+    use lazymkv_core::ipc::{push_line, reply_error, reply_ok, OutputStream, Push, StartRefused, MAX_LINE_BYTES};
     use lazymkv_core::review::ReviewReason;
     use lazymkv_core::score::{Row, Score};
     use lazymkv_core::settings::SettingsProblem;
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
     use lazymkv_dev::evidence::Ctx;
     use lazymkv_platform::fakes::{MemoryConnector, MemoryIpc};
-    use lazymkv_platform::{ConnectError, IpcConnector, IpcTransport};
+    use lazymkv_platform::{ConnectError, IpcConnector, IpcStream, IpcTransport};
     use serde_json::{json, Value};
     use std::io::{BufRead, Write};
     use std::path::Path;
@@ -831,6 +848,45 @@ Why lazymkv asked (one disc can have several reasons):
             let (code, out, err) = call(&["status"], Some(&connector), b"", &scratch.0);
             assert_eq!((code, out.as_str(), err), (4, "", format!("{message}\n")));
         }
+    }
+
+    /// A pipe with no engine behind it, whose data folder holds what an engine left there, or nothing.
+    struct Down(Option<StartRefused>);
+
+    impl IpcConnector for Down {
+        fn connect(&self) -> Result<IpcStream, ConnectError> {
+            Err(ConnectError::NotRunning)
+        }
+
+        fn last_refusal(&self) -> Option<StartRefused> {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn a_command_without_an_engine_says_why_the_last_start_was_refused() {
+        let scratch = Scratch::new("ctl-refused");
+        let refused = StartRefused {
+            time: 1_767_225_600,
+            version: "0.1.0".to_string(),
+            message: "the drive watcher could not start".to_string(),
+        };
+        let why = "The last start was refused (2026-01-01 00:00 UTC, lazymkv 0.1.0): the drive watcher could not start";
+        // The engine commands, the relay and the two that hold a conversation all connect.
+        let discard: &[&str] = &["discard", "a-1", "--yes"];
+        for argv in [&["status"][..], &["stop"], &["plan", "--job", "a-1"], &["review", "a-1"], discard] {
+            let (code, out, err) = call(argv, Some(&Down(Some(refused.clone()))), b"", &scratch.0);
+            assert_eq!((code, out.as_str(), err), (4, "", format!("{NOT_RUNNING}\n{why}\n")), "{argv:?}");
+            let (code, out, err) = call(argv, Some(&Down(None)), b"", &scratch.0);
+            assert_eq!((code, out.as_str(), err), (4, "", format!("{NOT_RUNNING}\n")), "{argv:?}");
+        }
+        // The hours and minutes, and a time no clock shows.
+        let late = StartRefused { time: 1_767_225_600 + 23 * 3600 + 59 * 60 + 59, ..refused.clone() };
+        let (_, _, err) = call(&["status"], Some(&Down(Some(late))), b"", &scratch.0);
+        assert!(err.contains("(2026-01-01 23:59 UTC, "), "{err}");
+        let endless = Down(Some(StartRefused { time: u64::MAX, ..refused }));
+        let (code, _, _) = call(&["status"], Some(&endless), b"", &scratch.0);
+        assert_eq!(code, 4);
     }
 
     #[test]
