@@ -1,5 +1,8 @@
 //! lazymkv-engine: the job-owner loop over core::job::reduce, the job store, the IPC (inter-process communication) server and the self-test (design parts 4.1, 4.4, 7.3).
 
+/// When the engine starts the desktop app, and when it stops trying (its design, part 7.1). Def: the desktop app's
+/// engine part, task 5.
+mod app_run;
 mod arrival;
 mod cleanup;
 /// The `discard_preview` request's worker, which counts a job's staging folder off the owner thread (phase 3 design,
@@ -60,6 +63,7 @@ use std::time::Duration;
 use lazymkv_dev::Args;
 use lazymkv_tools::Limits;
 
+pub use app_run::AppTimes;
 pub use menu_map::{AgentSeam, RuntimeAccess, LAUNCHER_NAME, MENU_PROFILE, MENU_WORK_DIR};
 pub use notify::{NotifySink, WebhookSink, ATTEMPT_WAITS_S, NOTIFY_DRAIN_S};
 pub use owner::{start, EngineHandle, JobContext, Services, ShutdownHandle, StepResult, StepRunner};

@@ -22,6 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW
 
 use pipe::{manual_event, wait_any};
 
+mod app;
 mod awake;
 mod client;
 mod console;
@@ -48,6 +49,7 @@ mod tray;
 mod user_start;
 mod window;
 
+pub use app::DesktopApp;
 pub use awake::WinKeepAwake;
 pub use client::PipeConnector;
 pub use console::{hide_console_window, on_console_stop, set_input_echo};

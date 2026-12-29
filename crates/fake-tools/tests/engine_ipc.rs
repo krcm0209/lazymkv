@@ -2954,11 +2954,11 @@ fn no_subtitle_line_reaches_a_log_or_a_push() {
 }
 
 #[test]
-fn ui_quit_is_refused_naming_phase_5() {
+fn ui_quit_is_refused_to_a_client_that_is_not_the_app() {
     let h = scripted(vec![]);
     let mut c = Client::open(&h);
     c.snapshot();
-    assert_eq!(c.err("ui_quit", Value::Null), "ui_quit waits for phase 5's user interface (R-A8)");
+    assert_eq!(c.err("ui_quit", Value::Null), "ui_quit is for the desktop app, after its hello");
 }
 
 // ---- Self-test (design parts 3.7, 9.4) ----
@@ -3657,6 +3657,19 @@ fn a_shutdown_without_force_is_accepted_while_only_a_pulled_discs_killed_step_ru
     assert_eq!(c.ok("shutdown", json!({"force": false})), Value::Null);
     assert_eq!(c.line(), None);
     h.restart(); // the old engine has waited for the killed rip and dropped its result
+    assert_waits_for_its_disc(&h, &id);
+}
+
+/// The clients there were have heard why already, and the engine waits for the killed rip. A client that comes then has
+/// to hear the same reason, or the desktop app takes the stop for a crash.
+#[test]
+fn a_client_that_connects_while_a_stop_waits_for_a_killed_step_hears_why() {
+    let (h, mut c, id) = pulled_mid_rip();
+    assert_eq!(c.ok("shutdown", json!({"force": false, "reason": "update"})), Value::Null);
+    let lines = Client::open(&h).whole_connection();
+    assert_eq!(lines, [("stopping".to_string(), json!({"reason": "update"}))]);
+    assert!(!h.wait_for_exit(Duration::ZERO), "the engine still waited for the killed rip");
+    h.restart();
     assert_waits_for_its_disc(&h, &id);
 }
 

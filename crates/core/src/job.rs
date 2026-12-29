@@ -245,14 +245,15 @@ pub enum State {
     /// 10.1 main line: the decision is made, or is being made again after approval or re-finalise (6.4 steps 11 and 12).
     /// `approved` holds the review reasons the owner approved when entered by approval at the disposition gate (the
     /// reasons shown there) or by re-finalise (the filed decision's reasons; 8.8: the owner approved), in both cases
-    /// without film_too_short when the job's saved answers name another film than its plan (PU-1), and is None when
-    /// entered from Inspecting with an AutoFile decision; an unapproved job whose decision, made again, needs review goes
-    /// to the disposition gate (6.4 step 12). An approved job goes on whatever confidences its decision made again carries
-    /// and whatever review reasons the owner approved (spec 11 Approve: continue with the reviewed decisions), but a
-    /// reason the owner did not approve (one the decision made again with the overrides raised first, such as
-    /// original_language_missing after Set identity; 6.4 step 12, 8.6 "The review reasons above hold the job
-    /// regardless"), `path_collision` (spec 7: a file the job did not create is never overwritten) and a decision with no
-    /// final path (`has_path` false, Open point 38) hold the job at the disposition gate again (Open point 39).
+    /// without film_too_short and episode_length_off when the job's saved answers name another film or show than its
+    /// plan (PU-1, PU-2), and is None when entered from Inspecting with an AutoFile decision; an unapproved job whose
+    /// decision, made again, needs review goes to the disposition gate (6.4 step 12). An approved job goes on whatever
+    /// confidences its decision made again carries and whatever review reasons the owner approved (spec 11 Approve:
+    /// continue with the reviewed decisions), but a reason the owner did not approve (one the decision made again with
+    /// the overrides raised first, such as original_language_missing after Set identity; 6.4 step 12, 8.6 "The review
+    /// reasons above hold the job regardless"), `path_collision` (spec 7: a file the job did not create is never
+    /// overwritten) and a decision with no final path (`has_path` false, Open point 38) hold the job at the disposition
+    /// gate again (Open point 39).
     Decided { approved: Option<Vec<ReviewReason>> },
     /// 10.1 main line: the partial final file is written and verified (6.4 steps 13 and 14).
     Remuxing,
@@ -563,9 +564,10 @@ pub enum Event {
     ToolFound { tool: Tool },
     /// Spec 11 Approve, with the owner's review decisions and the review reasons shown at the gate when the owner
     /// approved (`approved_reasons`: the held decision's reasons, which the decision made again may carry without
-    /// holding the job; 6.4 step 12; without film_too_short when the job's saved answers name another film than its
-    /// plan, PU-1). Phase 2 delivers it only once spec 6's file-phase slot is free for this job, as FilePhaseSlot is
-    /// for a Direct job in Ejected; the job holds the slot until it reaches Filed, NeedsReview, Failed or Discarded.
+    /// holding the job; 6.4 step 12; without film_too_short and episode_length_off when the job's saved answers name
+    /// another film or show than its plan, PU-1 and PU-2). Phase 2 delivers it only once spec 6's file-phase slot is
+    /// free for this job, as FilePhaseSlot is for a Direct job in Ejected; the job holds the slot until it reaches
+    /// Filed, NeedsReview, Failed or Discarded.
     ReviewApproved { overrides: Overrides, approved_reasons: Vec<ReviewReason> },
     /// Spec 11 Discard: accepted from NeedsReview, from Failed of every class and from every waiting state (spec 11's
     /// Discard deletes the job's staging data, 4.5 `discard`, and spec 7 never deletes a held or failed job's data
@@ -578,10 +580,11 @@ pub enum Event {
     /// Spec 11 Rip again: arm a new job for a disc that was already ripped.
     RipAgain,
     /// Spec 11 Re-finalise, from history, with the review reasons of the decision the job was filed with
-    /// (`approved_reasons`, the engine's job record; without film_too_short when the answers name another film than the
-    /// job's plan, PU-1): filing approved them, and a reason the decision made again raises beyond them holds the job
-    /// (6.4 step 12). Phase 2 delivers it only once spec 6's file-phase slot is free for this job, as FilePhaseSlot is
-    /// for a Direct job in Ejected; the job holds the slot until it reaches Filed, NeedsReview, Failed or Discarded.
+    /// (`approved_reasons`, the engine's job record; without film_too_short and episode_length_off when the answers
+    /// name another film or show than the job's plan, PU-1 and PU-2): filing approved them, and a reason the decision
+    /// made again raises beyond them holds the job (6.4 step 12). Phase 2 delivers it only once spec 6's file-phase
+    /// slot is free for this job, as FilePhaseSlot is for a Direct job in Ejected; the job holds the slot until it
+    /// reaches Filed, NeedsReview, Failed or Discarded.
     ReFinalise { approved_reasons: Vec<ReviewReason> },
     /// The engine started again; `disc_present` says whether the job's disc is in a drive.
     EngineRestart { disc_present: bool },
@@ -966,9 +969,9 @@ fn copy_line(state: &State, event: &Event) -> Option<(State, Vec<Action>)> {
 /// spec 10.1); a file collision found at filing (`FileCollided`, in Verified) holds the job at the disposition gate,
 /// deleting the partial file and notifying with the job's reasons (6.4 step 14; phase 3 design, parts 6.7 and 6.8,
 /// spec 10.1. Def: P3-T3. Use: P3-T10, P3-T11); Re-finalise takes a filed job back to a Decided that approves the
-/// filed decision's reasons (without film_too_short when the answers name another film, PU-1); Rip again arms a new job
-/// for a filed, held or file-phase job, one that failed in its file phase, or a waiting job returning to a file-phase
-/// state (6.1 step 2 counts each as past the disc phase), and leaves its state.
+/// filed decision's reasons (without film_too_short and episode_length_off when the answers name another film or show,
+/// PU-1 and PU-2); Rip again arms a new job for a filed, held or file-phase job, one that failed in its file phase, or
+/// a waiting job returning to a file-phase state (6.1 step 2 counts each as past the disc phase), and leaves its state.
 fn review_line(state: &State, event: &Event) -> Option<(State, Vec<Action>)> {
     let next = match (state, event) {
         (State::NeedsReview { held: Held::DispositionGate }, Event::ReviewApproved { approved_reasons, .. }) => {

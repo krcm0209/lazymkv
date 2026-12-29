@@ -15,6 +15,7 @@ only the engine itself needs Windows, a drive and MakeMKV.
 - [Bundled tools and their pins](#bundled-tools-and-their-pins)
 - [Where the design is written down](#where-the-design-is-written-down)
 - [Pull requests](#pull-requests)
+- [Releases](#releases)
 
 ## Ways to help
 
@@ -162,27 +163,29 @@ defaults would rewrite, so do not run `cargo fmt` over files you touch. Match th
 
 ## What CI checks
 
-Every pull request runs `.github/workflows/ci.yml`:
+Every pull request runs `.github/workflows/ci.yml`. [docs/ci.md](docs/ci.md) says when a job is left out, and why:
 
 | Job | What it does |
 |---|---|
-| `test` | Builds and tests the workspace on Linux, macOS and Windows with `--locked`, with real mkvmerge and FFmpeg installed for the second layer. Linux also builds the OCR worker, runs the `ocr-trial` tests and checks that the OCR engine is linked into `lazymkv-ocr` only. |
-| `guard` | Fails if anything under `corpus/owner/` is tracked or if any file holds something shaped like a TMDb token. |
+| `models` | Decides in which jobs the change is tested, and fetches the two OCR model files once and caches them for the other jobs. |
+| `test` | Builds and tests the workspace on Linux and Windows with `--locked`, and on macOS once the change is on `main`, with real mkvmerge and FFmpeg installed for the second layer. Linux also builds the OCR worker, runs the `ocr-trial` tests and checks that the OCR engine is linked into `lazymkv-ocr` only. On Windows the tests are in two jobs. |
+| `programs` | Builds the workspace on Windows as a developer does, and keeps agent mode's programs as an artifact. |
+| `guard` | Fails if anything under `corpus/owner/` is tracked, if any file holds something shaped like a TMDb token, if a path rule no longer fits the repository, or if `Cargo.toml` names a release version that `CHANGELOG.md` has no text for. |
 | `notices` | Regenerates the third-party licence notices with `cargo about` and fails if they differ from `crates/ctl/crate-notices.txt`, or for the desktop app's crates from `crates/ui/crate-notices.txt`. |
-| `models` | Fetches the two OCR model files once and caches them for the other jobs. |
 
 A pull request that changes something the desktop app is built from also runs `.github/workflows/app.yml`. Those are
 `crates/ui`, `crates/app-model`, `crates/core`, `crates/platform`, the root `Cargo.toml`, the toolchain pin and
-`.cargo`. So does a change of the workflow itself or of `.github/scripts/app-start.ps1`, which starts the app there:
+`.cargo`. So does a change of the workflow itself or of the two scripts in `.github/scripts` it uses:
 
 | Job | What it does |
 |---|---|
 | `app` | On Windows only: tests the app, builds it and the trial program, keeps both and pictures of the pages as artifacts, and really starts the trial program. |
 
 A pull request that touches `crates/`, `packaging/`, the manifests or the toolchain pin also runs the Release dry run,
-which builds FFmpeg and the menu runtime twice each and requires the two builds to be identical, assembles the zip, and
-starts the launcher and the engine from it on a Windows runner. `crates/ui` and `crates/app-model` do not count here:
-the release holds nothing of the desktop app yet.
+which assembles the zip and starts the launcher and the engine from it on a Windows runner. FFmpeg and the menu runtime
+are built twice each, and the two builds must be identical; a pull request that does not change what they are built
+from takes `main`'s finished build. `crates/ui` and `crates/app-model` do not count here: the release holds nothing of
+the desktop app yet.
 
 Four things that catch people out:
 
@@ -319,6 +322,22 @@ and its part 16.1 holds the plan updates cited as `PU` numbers.
   small change of that kind.
 - **Leave `Cargo.lock` alone** unless the change is a dependency update, and then make that the whole pull request.
   Several crates are pinned exactly on purpose (`ocrs`, `rten`, `windows-sys`); the comments in `Cargo.toml` say why.
+- **Leave `CHANGELOG.md` alone.** It is written once for each [release](#releases), so that pull requests do not
+  conflict there.
 - **Run the checks** in [Test data](#test-data-and-what-never-goes-in-this-repository) before you push.
 
 lazymkv is MIT-licensed, and contributions are accepted under the same licence.
+
+## Releases
+
+Only the maintainer makes a release:
+
+1. **A pull request raises the version** in the root `Cargo.toml` and in both lock files, and gives `CHANGELOG.md` a
+   section for it. The heading is the version alone, such as `## 0.1.0`. The section says what is new for somebody who
+   uses lazymkv, without phase names or ruling IDs. Links have their full address, and each paragraph or list entry is
+   one line, since the text is also shown on the release's page, which keeps line breaks.
+2. **A tag `v<version>`** on the merged commit starts the Release workflow. It builds everything again and makes a
+   draft release with that section as its text. It makes none, and says why, while something a release needs is
+   missing, such as a [bundled tool's](#bundled-tools-and-their-pins) check on a real machine or the sources of the
+   libraries inside `mkvmerge.exe`.
+3. **The maintainer reads the draft and publishes it.** Nothing is published by itself.

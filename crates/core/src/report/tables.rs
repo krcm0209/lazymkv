@@ -283,6 +283,10 @@ macro_rules! decision {
             // `keep::Pass`: `levels`, `checksums` or `subtitles`.
             "/missing/*/pass" => Word,
             "/missing/*/streams/*" => Number,
+            // The numbers TMDb gives a name, and TMDb's minutes, without which the two do not read (PU-2). A replay
+            // makes them again.
+            "/misnumbered" => Out,
+            "/off_length" => Out,
             "/confidences/identity" => Number,
             "/confidences/title" => Number,
             "/confidences/track" => Number,
@@ -579,6 +583,10 @@ const SETTINGS: &[Row] = &[
     ("/menu_agent_command", Out),
     ("/menu_agent_env", Out),
     ("/tool_paths", Out),
+    // Which channels get messages, on or off. The addresses are secrets, which no file of a job holds.
+    ("/messages/windows", Word),
+    ("/messages/home_assistant", Word),
+    ("/messages/webhook", Word),
 ];
 
 /// `cmd::decide::EngineDecideDoc` of `lazymkv-dev`, but for its decision and the groups of rows above.

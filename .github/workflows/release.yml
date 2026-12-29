@@ -3,15 +3,15 @@ name: Release
 # Builds lazymkv's Windows release as a dry run, and from a v<version> tag on, a draft release (design parts 11.4 and
 # 11.5, P24, P28; notes D1 and calls 6 to 8, 13 and 14; Rulings T6-R6 and T6-R9 to T6-R11).
 #
-# The ffmpeg job calls ffmpeg.yml for a fresh, twice-built minimal FFmpeg and its Windows smoke run; its artifact
+# The ffmpeg job calls ffmpeg.yml for a twice-built minimal FFmpeg and its Windows smoke run; its artifact
 # ffmpeg-windows-x64 feeds the package job. The menu-runtime job calls menu-runtime.yml for a twice-built menu
 # runtime; its artifact menu-runtime-windows-x64 feeds the package job too. menu-launch.yml is not called: it calls the
 # same workflow, and one run cannot upload the same artifact name twice (MR4-R6). The package job follows design part
 # 11.5's steps on windows-latest: it first builds the menu launcher, alone, with packaging/menu-launch/build.sh
 # (MR4-R4); step 1 then builds lazymkv-engine, lazymkv-ocr, lazymkvctl and the menu tool's two programs (lazymkv-menu
 # and lazymkv-menu-run) with --locked --release, with the OCR (optical character recognition) model cache restored as
-# in ffmpeg.yml; bash steps then run the release gate's self-test, check that the inputs' digest computed here equals
-# each artifact's inputs-sha256.txt (T6-R6), and run step 3: FFmpeg's two programs and the menu runtime's three files
+# in ffmpeg.yml; bash steps then check that the inputs' digest computed here equals each artifact's
+# inputs-sha256.txt (T6-R6), and run step 3: FFmpeg's two programs and the menu runtime's three files
 # must have the SHA-256 (Secure Hash Algorithm 256) values the manifest records, and each of the three parts (the
 # FFmpeg build, the menu runtime, the launcher) that is not verified on the target machine is written as a warning.
 # packaging/release/assemble.ps1 runs steps 2 and 4 to 6 and writes the zip and the assets;
@@ -25,8 +25,9 @@ name: Release
 # contents: write; GH_TOKEN is set on its last step only, and its checkout keeps no credentials. It runs gate.sh
 # publish first, which refuses unless the tag is v<workspace version>, the version is not 0.0.0, the FFmpeg build, the
 # menu runtime and the launcher are all verified (T6-R11, MR4-R2) and the sources of the libraries inside mkvmerge.exe
-# are listed, and only then creates a draft release, which only the owner can publish (D1). The workspace version stays
-# 0.0.0 in phase 2, so the job refuses every tag until the first real version (call 7).
+# are listed, and only then creates a draft release, which only the owner can publish (D1). The draft's text is the
+# version's section of CHANGELOG.md, taken out by packaging/release/notes.sh; without one there is no draft. The
+# workspace version stays 0.0.0 in phase 2, so the job refuses every tag until the first real version (call 7).
 #
 # It runs on a pull request that changes packaging/, the crates, the workspace manifests and lock, the toolchain pin,
 # .cargo/, the licence, this workflow or one of the two it calls, by hand, and for a v* tag (T6-R10, widened by the
@@ -66,6 +67,20 @@ jobs:
   menu-runtime:
     name: menu runtime
     uses: ./.github/workflows/menu-runtime.yml
+
+  # The gate's scripts judge the parts on Windows in the package job, so their self-test runs on Windows as well as in
+  # the two jobs above. It takes over four minutes there, nearly as long as the release build, so it has a runner of
+  # its own. The publish job waits for it too.
+  gate-selftest:
+    name: the release gate's self-test (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The release gate's self-test
+        shell: bash
+        run: bash packaging/release/gate-selftest.sh
 
   package:
     name: package (Windows, dry run)
@@ -141,10 +156,6 @@ jobs:
         with:
           name: menu-runtime-windows-x64
           path: ${{ runner.temp }}/menu-runtime-windows-x64
-
-      - name: The release gate's self-test
-        shell: bash
-        run: bash packaging/release/gate-selftest.sh
 
       # T6-R6: the digest of each artifact's inputs, computed on Windows, must equal the one its Linux build wrote, so
       # the gate below judges the artifact against this checkout's inputs. FFmpeg's inputs are the manifest's and
@@ -249,7 +260,7 @@ jobs:
     # the checkout does not keep the token in .git/config.
     name: publish (draft release)
     runs-on: ubuntu-24.04
-    needs: package
+    needs: [package, gate-selftest]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
@@ -278,6 +289,11 @@ jobs:
           fi
           (cd "$RUNNER_TEMP/release" && sha256sum --check --strict SHA256SUMS)
           bash packaging/release/gate.sh publish "$GITHUB_REF" "$versions"
+          notes="$RUNNER_TEMP/release-notes.md"
+          bash packaging/release/notes.sh CHANGELOG.md "$versions" > "$notes"
+          # P15: a release is unsigned.
+          printf '\n%s\n' "The programs in this release are not signed, so Windows may warn you before it runs them." \
+            >> "$notes"
           echo "version=$versions" >> "$GITHUB_OUTPUT"
 
       - name: Create the draft release
@@ -289,4 +305,4 @@ jobs:
         run: |
           set -euo pipefail
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "lazymkv $VERSION" \
-            --notes "This release is unsigned (P15)." "$RUNNER_TEMP"/release/*
+            --notes-file "$RUNNER_TEMP/release-notes.md" "$RUNNER_TEMP"/release/*

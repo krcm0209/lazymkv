@@ -1195,6 +1195,8 @@ pub(super) mod tests {
             "unlisted": { "season": 1, "episodes": [9], "listed": 71 },
             "short": { "seconds": 7200, "runtime_min": 7913 },
             "missing": [{ "pass": "levels", "streams": [1, 2] }],
+            "misnumbered": { "season": 1, "episodes": [9], "name": "Zqtmdb Episode", "fitting": [7914] },
+            "off_length": { "season": 1, "episodes": [9], "seconds": 7200, "listed_min": 7915 },
             "confidences": { "identity": 0.99, "title": 0.9, "track": 0.8 },
             "reviews": ["path_collision"], "notes": noted("kept beside 'Zqtmdb Title (1913)'"),
             "read_errors": read_errors(), "disposition": "needs_review",
@@ -1947,12 +1949,14 @@ pub(super) mod tests {
         assert_eq!(state["plan"]["session"].get("episode_count"), None);
         assert_eq!(state["plan"]["evidence"]["sentences"], json!([REFRESHED_IDENTITY]));
         assert_eq!(state["titles"][0]["decision"]["unlisted"], json!({ "season": 1, "episodes": [9] }));
-        assert_eq!(state["titles"][0]["decision"].get("short"), None);
+        for key in ["short", "misnumbered", "off_length"] {
+            assert_eq!(state["titles"][0]["decision"].get(key), None, "{key}");
+        }
         assert_eq!(decide["subtitles"].get("orig_lang"), None);
         let role = json!({ "role": "keep", "review": "subtitle_ambiguous" });
         assert_eq!(decide["subtitles"]["streams"][0]["decide"], role);
         for text in [state.to_string(), decide.to_string()] {
-            for planted in ["Zqtmdb", "qz", "1913", "77", ":71", "7913"] {
+            for planted in ["Zqtmdb", "qz", "1913", "77", ":71", "7913", "7914", "7915"] {
                 assert!(!text.contains(planted), "{planted}: {text}");
             }
         }

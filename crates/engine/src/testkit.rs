@@ -43,11 +43,12 @@ use lazymkv_core::lookup::discdb::parse_dischash;
 use lazymkv_core::lookup::name::disc_name;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::record::{JobRecord, Transition, TuningCopy};
+use lazymkv_core::settings::Messages;
 use lazymkv_core::snapshot::{disc_meta, unit_key_file};
 use lazymkv_core::testsupport::{default_profile_xml, ustar_build};
 use lazymkv_platform::fakes::{
-    CountingKeepAwake, DriveScript, FakeHost, FakeShares, MemoryConnector, MemoryIpc, MemorySecrets, RecordingEjector,
-    ScriptedDrives,
+    CountingKeepAwake, DriveScript, FakeApp, FakeHost, FakeShares, MemoryConnector, MemoryIpc, MemorySecrets,
+    RecordingEjector, ScriptedDrives,
 };
 use lazymkv_platform::{
     native_guard, rename_no_replace, rename_replacing, Bounded, DriveEvent, DriveWatcher, GuardedChild, Platform,
@@ -82,8 +83,8 @@ use crate::steps::RoundWait;
 use crate::store::{PersistFault, PersistFaults};
 use crate::tuning::CopyFn;
 use crate::{
-    AgentSeam, EngineConfig, JobContext, NotifySink, RuntimeAccess, Services, ShutdownHandle, StepResult, StepRunner,
-    Timers, WebhookSink,
+    AgentSeam, AppTimes, EngineConfig, JobContext, NotifySink, RuntimeAccess, Services, ShutdownHandle, StepResult,
+    StepRunner, Timers, WebhookSink,
 };
 
 /// A rename `Harness::file_rename_with` or `Harness::file_replace_with` armed: Some is the rename's result, None leaves
@@ -108,9 +109,9 @@ const SETTLE_CAP: Duration = Duration::from_secs(10);
 /// How long a scan waits in `TestGuard` for the recorded lookups' files (R23.2), counted in looks `POLL` apart
 /// (`looked_for`) and not by the clock, so that a runner that stands still does not use it up. It is not scaled by
 /// `ci_factor` (Ruling R29.c2b): the recorder starts its time-limit clock before the spawn, so this wait counts against
-/// the scan limit, and a scan whose lookups never answer, as a second synthetic disc's do, waits for all of it. Slow
-/// lookups do not use it up either: RunScan has waited for their round's end before (`TestHooks::round_wait`, Ruling
-/// R29.c2c). Only a native harness, which takes no hooks, has this wait alone.
+/// the scan limit. A scan that RunScan held until its lookup round had ended (`TestHooks::round_wait`, Ruling R29.c2c)
+/// has none of it: nothing the round left unanswered, as a second synthetic disc's lookups are, comes afterwards. A
+/// later scan of the job has it, and a native harness, which takes no hooks, has this wait alone.
 const LOOKUP_WAIT_CAP: Duration = Duration::from_secs(5);
 
 /// What the harness's waiting bounds are multiplied by: 4 when the `CI` environment variable is set, as GitHub Actions
@@ -220,7 +221,7 @@ impl MemorySink {
 }
 
 impl NotifySink for MemorySink {
-    fn deliver(&mut self, notification: &Notification) -> Result<(), String> {
+    fn deliver(&mut self, notification: &Notification, _: &Messages) -> Result<(), String> {
         lock(&self.list).push(notification.clone());
         Ok(())
     }
@@ -328,7 +329,13 @@ pub enum StepScript {
     /// Sleeps for the duration, then returns the result whether or not the step was cancelled: a CheckSpace or Eject
     /// that `cancel` does not stop (design parts 3.8, 9.4; Task 26).
     After(Duration, StepResult),
+    /// Reports its progress every 10 ms until the duration has passed or its cancel token is raised, then returns the
+    /// result: a rip's stream of messages to the owner thread. Def: the desktop app's engine part, task 2.
+    Reporting(Duration, StepResult),
 }
+
+/// How often a `StepScript::Reporting` step reports.
+const REPORT_EVERY: Duration = Duration::from_millis(10);
 
 /// One call of a scripted step (R22.2): the action's tag, state.json's state at the call and the number of
 /// transitions.jsonl lines then. Def: T22. Use: T22.
@@ -377,7 +384,7 @@ impl StepRunner for ScriptedSteps {
         job: &JobContext,
         action: &Action,
         cancel: CancelToken,
-        _progress: &(dyn Fn(Option<&str>, f64) + Sync),
+        progress: &(dyn Fn(Option<&str>, f64) + Sync),
     ) -> StepResult {
         let tag = action_tag(action);
         let state = read_record(&job.job_dir).map(|record| record.state.as_str().to_string()).unwrap_or_default();
@@ -401,6 +408,14 @@ impl StepRunner for ScriptedSteps {
             Some(StepScript::Panic(text)) => panic!("{text}"),
             Some(StepScript::After(pause, result)) => {
                 thread::sleep(pause);
+                result
+            }
+            Some(StepScript::Reporting(lasting, result)) => {
+                let start = Instant::now();
+                while start.elapsed() < lasting && !cancel.is_cancelled() {
+                    progress(None, (start.elapsed().as_secs_f64() / lasting.as_secs_f64()).min(1.0));
+                    thread::sleep(REPORT_EVERY);
+                }
                 result
             }
             None if NO_EVENT_ACTIONS.contains(&tag.as_str()) => StepResult { event: None, message: None },
@@ -558,6 +573,8 @@ pub struct Harness {
     /// The seam MakeMenuMap uses in every engine the next `start` makes (`set_agent_seam`); None leaves the native
     /// seam, whose programs the harness does not give, so with the mode off nothing of the step shows.
     agent_seam: Mutex<Option<AgentSeam>>,
+    /// The desktop app every engine gets from the next `start` on, with its times; None until `use_app`.
+    app: Mutex<Option<(FakeApp, AppTimes)>>,
     /// The native run's thread, which returns `run_with`'s exit code (`new_native`); None for every other harness and
     /// once `native_exit`, `stop` or the drop took it.
     #[cfg(windows)]
@@ -679,7 +696,7 @@ impl Harness {
             defaults["tv_root"] = Value::String(folders.shows.display().to_string());
         }
         let lookups_wait = Arc::new(AtomicBool::new(true));
-        let waited = WaitedUrls { scenario: urls, discs: BTreeMap::new(), records: BTreeSet::new() };
+        let waited = WaitedUrls { scenario: urls, ..WaitedUrls::default() };
         let lookup_urls: SharedUrls = Arc::new(Mutex::new(waited));
         let spawn_hooks = SpawnHooks::default();
         let spawns = Arc::new(Mutex::new(Vec::new()));
@@ -741,6 +758,7 @@ impl Harness {
             notify,
             timers: Arc::clone(&self.timers) as _,
             steps: self.scripted.then(|| Arc::clone(&self.steps) as _),
+            app: lock(&self.app).clone().map(|(app, times)| (Arc::new(app) as _, times)),
         };
         let config = EngineConfig {
             data: self.data.clone(),
@@ -804,9 +822,10 @@ impl Harness {
         // `TestGuard` run out before the round ends, so a scan waits for the round itself to end. No tool's limit runs
         // yet, so the cap is the harness's longest; a test in `wait` gives up sooner on a round that stands still.
         let waits = Arc::clone(&self.lookups_wait);
-        let round_wait: RoundWait = Arc::new(move |end: &Receiver<()>| {
-            if waits.load(Ordering::SeqCst) {
-                let _ = end.recv_timeout(RUN_UNTIL_CAP * ci_factor());
+        let urls = Arc::clone(&self.lookup_urls);
+        let round_wait: RoundWait = Arc::new(move |folder: &Path, end: &Receiver<()>| {
+            if waits.load(Ordering::SeqCst) && end.recv_timeout(RUN_UNTIL_CAP * ci_factor()).is_ok() {
+                lock(&urls).ended.insert(folder.to_path_buf());
             }
         });
         let hooks = TestHooks {
@@ -1496,6 +1515,15 @@ impl Harness {
         *lock(&self.agent_seam) = Some(seam);
     }
 
+    /// From the next `start`, an engine that starts the desktop app and keeps it open with `times`: the app is the fake
+    /// returned here, which does not run yet, so a test calls this and then `restart()`. Without it an engine starts
+    /// none. Def: the desktop app's engine part, task 5.
+    pub fn use_app(&self, times: AppTimes) -> FakeApp {
+        let app = FakeApp::new();
+        *lock(&self.app) = Some((app.clone(), times));
+        app
+    }
+
     /// Makes the next `start` wrap the fake shares in `Bounded::new(.., limit)`, as the native engine wraps its
     /// connector with `SHARE_CALL_LIMIT`, so a test calls it and then `restart()` before it inserts a disc. A test
     /// gives a short limit, never the real 30 s. `shares` still gives the fake (T35-R16). Def: T35-6. Use: T35-6.
@@ -1530,12 +1558,16 @@ impl Harness {
     /// it sees the state could otherwise find no timer and leave the job waiting for good (Ruling R29.c2a). Panics
     /// when no timer becomes pending within 10 s, 40 s under CI (`ci_factor`). Def: T22. Use: T22 to T29.
     pub fn fire_timers(&self) {
+        self.fire_timers_within(WAIT_CAP * ci_factor());
+    }
+
+    /// `fire_timers` with its own time limit.
+    pub(crate) fn fire_timers_within(&self, cap: Duration) {
         self.deliver();
-        let cap = WAIT_CAP * ci_factor();
         let deadline = Instant::now() + cap;
         while self.timers.pending().is_empty() {
             if Instant::now() >= deadline {
-                panic!("fire_timers: no timer became pending within {} s", cap.as_secs());
+                panic!("fire_timers: no timer became pending within {cap:?}");
             }
             thread::sleep(POLL);
         }
@@ -1659,18 +1691,45 @@ impl Harness {
     /// waits until no other is alive.
     /// Def: T3-23; T4-17. Use: T3-23, T4-17.
     pub fn new_native(fake_tool: &Path, scenarios: &[&str], settings: Value, pipe: &str) -> Harness {
-        Harness::native_with(fake_tool, scenarios, settings, pipe, false)
+        Harness::native_with(fake_tool, scenarios, settings, pipe, |_, _| {})
     }
 
     /// `new_native`, except that `NativeOptions.notify` is None, so the binary builds its own `WebhookSink` over the
     /// harness's `MemorySecrets` and recorded transport (design part 8.6; W26 replaced); its waits are real, so a test
     /// answers the webhook 2xx. Def: T4-17. Use: T4-17.
     pub fn new_native_with_webhook_sink(fake_tool: &Path, scenarios: &[&str], settings: Value, pipe: &str) -> Harness {
-        Harness::native_with(fake_tool, scenarios, settings, pipe, true)
+        Harness::native_with(fake_tool, scenarios, settings, pipe, |_, options| options.notify = None)
     }
 
-    /// `new_native`'s body; `webhook_sink` leaves `NativeOptions.notify` None (`new_native_with_webhook_sink`).
-    fn native_with(fake_tool: &Path, scenarios: &[&str], settings: Value, pipe: &str, webhook_sink: bool) -> Harness {
+    /// `new_native` with a fake desktop app, returned beside it, as `NativeOptions.app`. With `background` the engine
+    /// gets `--no-window` too, which hides no window here. Def: the desktop app's engine part, task 5.
+    pub fn new_native_with_app(
+        fake_tool: &Path,
+        scenarios: &[&str],
+        settings: Value,
+        pipe: &str,
+        background: bool,
+    ) -> (Harness, FakeApp) {
+        let app = FakeApp::new();
+        let given = app.clone();
+        let harness = Harness::native_with(fake_tool, scenarios, settings, pipe, move |args, options| {
+            options.app = Some(Arc::new(given));
+            options.hide_window = Some(Box::new(|| {}));
+            if background {
+                args.push("--no-window".to_string());
+            }
+        });
+        (harness, app)
+    }
+
+    /// `new_native`'s body; `change` may change the arguments and the options before the start.
+    fn native_with(
+        fake_tool: &Path,
+        scenarios: &[&str],
+        settings: Value,
+        pipe: &str,
+        change: impl FnOnce(&mut Vec<String>, &mut NativeOptions),
+    ) -> Harness {
         let slot = NativeSlot::take();
         let mut harness = Harness::prepared(fake_tool, scenarios, settings, false);
         harness.native_slot = Some(slot);
@@ -1691,7 +1750,7 @@ impl Harness {
             *lock(&kept) = Some(handler);
             Ok(())
         };
-        let options = NativeOptions {
+        let mut options = NativeOptions {
             mutex,
             pipe: pipe.to_string(),
             drives: Some(Box::new(drives)),
@@ -1699,16 +1758,17 @@ impl Harness {
             processes: Some(Arc::clone(&harness.processes)),
             secrets: Some(Arc::clone(&harness.secrets) as _),
             http: Some(Arc::clone(&harness.http) as _),
-            notify: (!webhook_sink)
-                .then(|| Box::new(MemorySink { list: Arc::clone(&harness.sent) }) as Box<dyn NotifySink>),
+            notify: Some(Box::new(MemorySink { list: Arc::clone(&harness.sent) })),
             console: Some(Box::new(harness.console_buffer())),
             console_stop: Some(Box::new(console_stop)),
             token: None,
             program_data_var: None,
             cleanup_minutes: None,
             hide_window: None,
+            app: None,
         };
-        let args = vec!["--data".to_string(), harness.data.display().to_string()];
+        let mut args = vec!["--data".to_string(), harness.data.display().to_string()];
+        change(&mut args, &mut options);
         let stderr = Arc::new(Mutex::new(Vec::new()));
         let mut err = ConsoleBuffer { buffer: Arc::clone(&stderr), hold: ConsoleHold::default() };
         let run = thread::spawn(move || run_with(&args, &mut err, options));
@@ -2012,6 +2072,7 @@ impl Folders {
             rename_fault: Arc::default(),
             replace_fault: Arc::default(),
             agent_seam: Mutex::default(),
+            app: Mutex::default(),
             #[cfg(windows)]
             native: Mutex::default(),
             #[cfg(windows)]
@@ -2069,21 +2130,21 @@ impl Runner {
 }
 
 /// Ruling R23.2: stand-in runs are faster than the recorded lookups' file writes. Before it spawns a scan (arguments
-/// holding `info` and a `--profile=` argument), this guard waits, at most 5 s, until `<the profile's
-/// folder>/lookup-status.txt` holds a status line of each kind the merged `http.json` asks for and no line ends in
-/// `000` (Ruling T4-R1). Each `url` of its `answers` is read after the same variable substitution
-/// `RecordedTransport::from_file` applies; every distinct URL under `DISCDB` or `TMDB` then needs a line of its kind:
-/// a dischash URL a `dischash` line, a discid URL a `discid` line, a record URL (`/3/movie/<id>` or `/3/tv/<id>` with
-/// `append_to_response=external_ids`) its `tmdb <kind>/<id>` line, a season URL (`/3/tv/<id>/season/<n>`) its
-/// `season-<n>` line, and the search family (URLs under `/3/search/`, and any URL that still starts with `{` after
-/// the substitution, which is a search URL) at least as many lines whose key is `search`, `search-tagged` or
-/// `search-entry` as there are distinct search URLs. A URL under neither root (a webhook) needs no line, nor does a
-/// URL of none of those kinds. The engine's planning still never waits, and the whole-job tests are deterministic. It
-/// relies on `run_round` applying each outcome to the book before it saves the status file. Before any spawn it runs
-/// the first `on_spawn` action not yet run whose needles the arguments hold (Task 24). Every spawn then goes to
-/// `native_guard()` through `retry_busy` (Ruling R29.c4): the Job Object runner on Windows, so every Windows whole fake
-/// job runs it (Ruling W7), and `StdProcessGuard` elsewhere. Before all of that it keeps a copy of the spawn for
-/// `Harness::spawns` (Task T3-22).
+/// holding `info` and a `--profile=` argument), this guard waits, at most 5 s and not at all for a scan whose lookup
+/// round has ended already (`WaitedUrls::ended`), until `<the profile's folder>/lookup-status.txt` holds a status line
+/// of each kind the merged `http.json` asks for and no line ends in `000` (Ruling T4-R1). Each `url` of its `answers`
+/// is read after the same variable substitution `RecordedTransport::from_file` applies; every distinct URL under
+/// `DISCDB` or `TMDB` then needs a line of its kind: a dischash URL a `dischash` line, a discid URL a `discid` line, a
+/// record URL (`/3/movie/<id>` or `/3/tv/<id>` with `append_to_response=external_ids`) its `tmdb <kind>/<id>` line, a
+/// season URL (`/3/tv/<id>/season/<n>`) its `season-<n>` line, and the search family (URLs under `/3/search/`, and any
+/// URL that still starts with `{` after the substitution, which is a search URL) at least as many lines whose key is
+/// `search`, `search-tagged` or `search-entry` as there are distinct search URLs. A URL under neither root (a webhook)
+/// needs no line, nor does a URL of none of those kinds. The engine's planning still never waits, and the whole-job
+/// tests are deterministic. It relies on `run_round` applying each outcome to the book before it saves the status file.
+/// Before any spawn it runs the first `on_spawn` action not yet run whose needles the arguments hold (Task 24). Every
+/// spawn then goes to `native_guard()` through `retry_busy` (Ruling R29.c4): the Job Object runner on Windows, so every
+/// Windows whole fake job runs it (Ruling W7), and `StdProcessGuard` elsewhere. Before all of that it keeps a copy of
+/// the spawn for `Harness::spawns` (Task T3-22).
 struct TestGuard {
     /// `scan_waits_for_lookups`.
     wait: Arc<AtomicBool>,
@@ -2114,9 +2175,13 @@ impl ProcessGuard for TestGuard {
         let profile = spawn.args.iter().find_map(|arg| arg.strip_prefix("--profile="));
         let folder = profile.and_then(|profile| Path::new(profile).parent());
         if let (true, Some(folder)) = (scan && self.wait.load(Ordering::SeqCst), folder) {
-            let urls = lock(&self.urls).of_job(folder);
+            let (urls, ended) = {
+                let mut urls = lock(&self.urls);
+                (urls.of_job(folder), urls.ended.remove(folder))
+            };
+            let cap = if ended { Duration::ZERO } else { LOOKUP_WAIT_CAP };
             let status = folder.join("lookup-status.txt");
-            if !looked_for(LOOKUP_WAIT_CAP, || thread::sleep(POLL), || urls.is_empty() || answered(&status, &urls)) {
+            if !looked_for(cap, || thread::sleep(POLL), || urls.is_empty() || answered(&status, &urls)) {
                 // Shown only when the test fails. The disc may now be planned as one no lookup knows.
                 eprintln!("the scan for {} went on without the answers to its lookups", folder.display());
             }
@@ -2178,6 +2243,9 @@ struct WaitedUrls {
     /// The status keys of the records `Harness::answer_record` answered (`tmdb <kind>/<id>`) and of the seasons
     /// `Harness::answer_season` did (`season-<n>`), which every scan waits for as well.
     records: BTreeSet<String>,
+    /// The folder of each job whose next scan RunScan held until its lookup round had ended, so that scan's lookups
+    /// have all the answers they will get. The scan takes its folder out, so a later one waits for a later round.
+    ended: BTreeSet<PathBuf>,
 }
 
 /// The `WaitedUrls` the harness and its `TestGuard` share.
@@ -2442,6 +2510,7 @@ mod tests {
             scenario: lookups(&["dischash"]),
             discs: BTreeMap::from([("AB12".to_string(), lookups(&["dischash", "discid"]))]),
             records: BTreeSet::from(["tmdb movie/900209".to_string()]),
+            ended: BTreeSet::new(),
         };
         let scratch = Scratch::new("guard-record");
         let status = scratch.0.join("lookup-status.txt");

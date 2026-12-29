@@ -1,5 +1,7 @@
 use crate::{run, Env};
-use lazymkv_core::ipc::{parse_request, push_line, reply_error, reply_ok, Push, Request, SelfTest, Snapshot};
+use lazymkv_core::ipc::{
+    parse_request, push_line, reply_error, reply_ok, EngineInfo, Overview, Push, Request, SelfTest, Snapshot,
+};
 use lazymkv_core::keep::{questions, say_back, todays_answers, Keep, Key, INTRO};
 use lazymkv_core::settings::{ChangeRefused, Settings, SettingsProblem};
 use lazymkv_core::testsupport::Scratch;
@@ -52,15 +54,17 @@ fn settings_with(keep: Keep) -> Settings {
 /// The payload of the snapshot an engine with `settings` sends.
 fn snapshot_of(settings: Settings, problems: Vec<SettingsProblem>) -> Value {
     let keep_open = settings.keep.clone().unwrap_or_default().open();
-    let snapshot = Snapshot {
-        jobs: Vec::new(),
+    let overview = Overview {
         settings,
         problems,
         secrets: BTreeMap::new(),
         selftest: SelfTest::default(),
         keep_open,
         discs_waiting: Vec::new(),
+        engine: EngineInfo::default(),
+        drives: Vec::new(),
     };
+    let snapshot = Snapshot { jobs: Vec::new(), overview };
     let line: Value = serde_json::from_str(&push_line(&Push::Snapshot(snapshot), None)).unwrap();
     line["payload"].clone()
 }
@@ -765,7 +769,7 @@ fn an_engine_from_before_the_questions_is_said_to_be_older() {
     let before =
         Settings { prefer_most_channels: channels, original_language_first: original, ..Settings::default() };
     let mut snapshot = snapshot_of(before, Vec::new());
-    for key in ["keep_open", "discs_waiting"] {
+    for key in ["keep_open", "discs_waiting", "engine", "drives"] {
         snapshot.as_object_mut().unwrap().remove(key);
     }
     for argv in FORMS {
