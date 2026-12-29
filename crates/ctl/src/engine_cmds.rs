@@ -150,7 +150,8 @@ enum Answer {
     /// The reply's `result` (history, T28-a); exit 0.
     Result,
     /// The last `selftest_result` push's payload, exit 0; without one NO_SELFTEST, exit 1 (T28-i). With `names` only
-    /// these rows of it, also from an engine that checks them all; with `plain` a sentence for each row (EP-R25).
+    /// these rows of it, also from an engine that checks them all, and one stderr line for each that the engine did not
+    /// send; with `plain` a sentence for each row (EP-R25).
     Selftest { names: Vec<String>, plain: bool },
     /// The relayed command's `exit_code`; an `error` reply exits 2 instead of 1 (RP24).
     ExitCode,
@@ -462,6 +463,12 @@ fn answered(answer: &Answer, result: Value, selftest: Option<Value>, out: &mut d
             Some(mut payload) => {
                 if let Some(rows) = payload.get_mut("checks").and_then(Value::as_array_mut) {
                     rows.retain(|row| names.is_empty() || names.iter().any(|name| row["name"] == name.as_str()));
+                    for (at, name) in names.iter().enumerate() {
+                        let sent = rows.iter().any(|row| row["name"] == name.as_str());
+                        if !sent && !names[..at].contains(name) {
+                            let _ = writeln!(err, "lazymkvctl: the engine sent no row \"{name}\"");
+                        }
+                    }
                 }
                 if *plain {
                     return selftest_text(payload, out, err);
@@ -1085,8 +1092,11 @@ Why lazymkv asked (one disc can have several reasons):
             let server = peer(ipc, vec![SNAPSHOT.to_string()], Some(answer));
             let (code, out, err) = call(&argv, Some(&connector), b"", &scratch.0);
             let request = request_of(&finish(server, connector));
+            // The peer's self-test has no rows, so each one that is named is told on standard error.
+            let named = payload["names"].as_array().into_iter().flatten();
+            let told: String = named.map(|name| format!("lazymkvctl: the engine sent no row {name}\n")).collect();
             assert_eq!(request, json!({"v": 1, "type": kind, "id": 1, "payload": payload}), "{argv:?}");
-            assert_eq!((code, out.as_str(), err.as_str()), (0, printed, ""), "{argv:?}");
+            assert_eq!((code, out.as_str(), err), (0, printed, told), "{argv:?}");
         }
     }
 
@@ -1099,8 +1109,12 @@ Why lazymkv asked (one disc can have several reasons):
         };
         let rows = [row("tmdb_token", "ok", "TMDb answered 200 to the token"),
             row("ffmpeg", "not_found", "ffmpeg was not found"), row("moon_phase", "eclipse", "the moon is gone")];
-        let push = json!({"v": 1, "type": "selftest_result", "id": null,
-                          "payload": {"checks": rows, "finished_unix": 1_792_800_000}});
+        selftest_of(argv, json!({"checks": rows, "finished_unix": 1_792_800_000}))
+    }
+
+    /// Runs `lazymkvctl <argv>` against a peer whose self-test is `payload`.
+    fn selftest_of(argv: &[&str], payload: Value) -> (i32, String, String) {
+        let push = json!({"v": 1, "type": "selftest_result", "id": null, "payload": payload});
         let scratch = Scratch::new("ctl-selftest");
         let (ipc, connector) = MemoryIpc::new();
         let answer = vec![push.to_string(), reply_ok(Some(1), Value::Null)];
@@ -1136,6 +1150,26 @@ Why lazymkv asked (one disc can have several reasons):
         };
         assert_eq!(names(&["selftest"]), ["tmdb_token", "ffmpeg", "moon_phase"]);
         assert_eq!(names(&["selftest", "ffmpeg"]), ["ffmpeg"]);
+    }
+
+    /// An older engine may not know a row that is asked for. The rows it has are printed, and the exit code stays 0.
+    #[test]
+    fn selftest_names_each_row_that_the_engine_did_not_send() {
+        let missing = "lazymkvctl: the engine sent no row \"moon\"\nlazymkvctl: the engine sent no row \"sun\"\n";
+        let argv = ["selftest", "--plain", "moon", "tmdb_token", "sun", "moon"];
+        assert_eq!(selftested(&argv), (0, "tmdb_token: TMDb accepts this key.\n".to_string(), missing.to_string()));
+        let (code, out, err) = selftested(&["selftest", "moon", "sun"]);
+        assert_eq!((code, err.as_str()), (0, missing));
+        assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["checks"], json!([]));
+    }
+
+    #[test]
+    fn selftest_plain_refuses_an_answer_that_is_no_selftest() {
+        for payload in [Value::Null, json!({"checks": 3}), json!({"checks": [{"name": "ffmpeg"}]})] {
+            let printed = selftest_of(&["selftest", "--plain"], payload.clone());
+            let refused = "lazymkvctl: the engine's reply is not a self-test result\n";
+            assert_eq!(printed, (4, String::new(), refused.to_string()), "{payload}");
+        }
     }
 
     #[test]

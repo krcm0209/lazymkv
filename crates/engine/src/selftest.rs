@@ -1074,7 +1074,8 @@ impl CheckEnv {
     /// With `names` only these rows are made, and `listed` runs only when one of them needs the drive listing
     /// (`rows_list_drives`). The others are taken from `last`, the self-test before, and so is `finished_unix`, unless
     /// all rows were asked for and the check was not cancelled (EP-R19; the desktop app's engine part, task 11). The
-    /// four of agent mode are made together, since each needs the hashes of the runtime's files. Def: T26. Use: T26.
+    /// four of agent mode are made together by `menu_checks`, which finds the runtime once for all four. Def: T26.
+    /// Use: T26.
     pub(crate) fn selftest(
         &self,
         settings: &Settings,
@@ -1123,7 +1124,7 @@ impl CheckEnv {
             });
         }
         if MENU_CHECKS.into_iter().any(wants) {
-            // They hash the runtime's files, and the engine's stop waits for this thread.
+            // One of them hashes the runtime's files, and the engine's stop waits for this thread.
             let four = if self.cancel.is_cancelled() {
                 MENU_CHECKS.map(|name| check(name, CheckCode::Cancelled, CANCELLED_UNRUN.to_string()))
             } else {

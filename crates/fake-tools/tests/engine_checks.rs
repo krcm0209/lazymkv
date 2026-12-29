@@ -139,6 +139,27 @@ fn two_named_folders_of_a_share_that_does_not_answer_ask_it_once() {
     assert_eq!(rows, CHECK_ROWS);
 }
 
+/// A check that waited in the queue starts from the rows as they are when it runs, not as they were when it was asked.
+#[test]
+fn a_check_that_waited_keeps_the_rows_of_the_one_before() {
+    let h = Harness::new_scripted(vec![], settings());
+    h.http().answer(&authentication_url(), 200, b"{}");
+    let gate = h.shares().stall(&h.library().display().to_string());
+    let (mut c, _) = opened(&h);
+    let folder = c.send("run_selftest", json!({"names": ["movies_root"]}));
+    let key = c.send("run_selftest", json!({"names": ["tmdb_token"]}));
+    assert!(gate.wait_for_caller(WAIT * ci_factor()), "the check did not ask for the folder");
+    // The owner thread answers in order, so the second check is in the queue when this answer comes.
+    c.ok("history", json!({}));
+    gate.release();
+    let mut answer = |id| {
+        let Reply::Ok { result, .. } = c.reply_to(id).1 else { panic!("the check was refused") };
+        (word(&result, "movies_root").to_string(), word(&result, "tmdb_token").to_string())
+    };
+    assert_eq!(answer(folder), ("ok".to_string(), "not_checked".to_string()));
+    assert_eq!(answer(key), ("ok".to_string(), "ok".to_string()));
+}
+
 // ---- MakeMKV's listing and the disc-phase token ----
 
 /// `drive` needs MakeMKV's listing, which is observed as every one is, and `makemkvcon` runs it too; each changes its
