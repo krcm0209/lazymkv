@@ -10,8 +10,8 @@ name: Release
 # 11.5's steps on windows-latest: it first builds the menu launcher, alone, with packaging/menu-launch/build.sh
 # (MR4-R4); step 1 then builds lazymkv-engine, lazymkv-ocr, lazymkvctl and the menu tool's two programs (lazymkv-menu
 # and lazymkv-menu-run) with --locked --release, with the OCR (optical character recognition) model cache restored as
-# in ffmpeg.yml; bash steps then run the release gate's self-test, check that the inputs' digest computed here equals
-# each artifact's inputs-sha256.txt (T6-R6), and run step 3: FFmpeg's two programs and the menu runtime's three files
+# in ffmpeg.yml; bash steps then check that the inputs' digest computed here equals each artifact's
+# inputs-sha256.txt (T6-R6), and run step 3: FFmpeg's two programs and the menu runtime's three files
 # must have the SHA-256 (Secure Hash Algorithm 256) values the manifest records, and each of the three parts (the
 # FFmpeg build, the menu runtime, the launcher) that is not verified on the target machine is written as a warning.
 # packaging/release/assemble.ps1 runs steps 2 and 4 to 6 and writes the zip and the assets;
@@ -67,6 +67,20 @@ jobs:
   menu-runtime:
     name: menu runtime
     uses: ./.github/workflows/menu-runtime.yml
+
+  # The gate's scripts judge the parts on Windows in the package job, so their self-test runs on Windows as well as in
+  # the two jobs above. It takes over four minutes there, nearly as long as the release build, and gains nothing on
+  # one runner with it, so it has a runner of its own. The publish job waits for it too.
+  gate-selftest:
+    name: the release gate's self-test (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The release gate's self-test
+        shell: bash
+        run: bash packaging/release/gate-selftest.sh
 
   package:
     name: package (Windows, dry run)
@@ -128,22 +142,8 @@ jobs:
             Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # Release step 1 (design part 11.5): the first Windows build of lazymkv-ocr in CI (call 6).
-      # The release gate's self-test takes about as long as this build on Windows, over four minutes, and mostly waits
-      # for the small programs it starts, so it runs beside it. Its own step below shows what it printed and fails when
-      # it failed. It reads packaging/ and writes only into a temporary folder.
-      - name: Build the five release programs, with the gate's self-test beside it
-        shell: bash
-        run: |
-          set -euo pipefail
-          kept="$(cygpath -u "$RUNNER_TEMP")/gate-selftest"
-          mkdir "$kept"
-          (
-            status=0
-            bash packaging/release/gate-selftest.sh > "$kept/log.txt" 2>&1 || status=$?
-            echo "$status" > "$kept/status.txt"
-          ) &
-          cargo build --locked --release -p lazymkv-engine -p lazymkv-ocr -p lazymkv-ctl -p lazymkv-tools
-          wait
+      - name: Build the five release programs
+        run: cargo build --locked --release -p lazymkv-engine -p lazymkv-ocr -p lazymkv-ctl -p lazymkv-tools
 
       - name: Download the minimal FFmpeg
         uses: actions/download-artifact@v4
@@ -156,13 +156,6 @@ jobs:
         with:
           name: menu-runtime-windows-x64
           path: ${{ runner.temp }}/menu-runtime-windows-x64
-
-      - name: The release gate's self-test
-        shell: bash
-        run: |
-          kept="$(cygpath -u "$RUNNER_TEMP")/gate-selftest"
-          cat "$kept/log.txt"
-          exit "$(cat "$kept/status.txt")"
 
       # T6-R6: the digest of each artifact's inputs, computed on Windows, must equal the one its Linux build wrote, so
       # the gate below judges the artifact against this checkout's inputs. FFmpeg's inputs are the manifest's and
@@ -267,7 +260,7 @@ jobs:
     # the checkout does not keep the token in .git/config.
     name: publish (draft release)
     runs-on: ubuntu-24.04
-    needs: package
+    needs: [package, gate-selftest]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write

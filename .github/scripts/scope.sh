@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
-# Says which systems ci.yml tests a change on, and holds the tests to it. docs/ci.md explains the rules.
+# Says in which jobs ci.yml tests a change, and holds the tests to it. docs/ci.md explains the rules.
 #
 # Usage, from the root of a checkout:
-#   bash .github/scripts/scope.sh systems <event>    prints the systems as a JSON (JavaScript Object Notation) list
+#   bash .github/scripts/scope.sh legs <event>       prints the test jobs as a JSON (JavaScript Object Notation) list
 #   bash .github/scripts/scope.sh prune              deletes the files that no test reads
 #   bash .github/scripts/scope.sh only <workflow>    deletes every file outside the workflow's pull request paths
 #   bash .github/scripts/scope.sh selftest           checks the rules against this checkout
 #
 # A path that no rule names is tested on every system a pull request has, so a new file or crate needs no change here.
-# The rules cannot go wrong unseen: each test job runs prune before it builds, so a test that begins to read a file of
-# the kind "unread" fails on the pull request that adds it. app.yml's job runs only, which does the same for its paths.
+# Each test job runs prune before it builds, so a test that begins to need a file of the kind "unread" fails on the pull
+# request that adds it. app.yml's job runs only, which does the same for its paths. The kind "text" has no such check.
 set -euo pipefail
+
+# The test jobs: the runner's system and, on Windows, which part of the tests it takes (ci.yml's test job).
+linux='{"os":"ubuntu-24.04"}'
+windows='{"os":"windows-latest","part":"engine"},{"os":"windows-latest","part":"rest"}'
+macos='{"os":"macos-latest"}'
 
 # The documents a test reads as text. The answer does not depend on the system, so Linux alone is enough.
 text_documents=(docs/superpowers/specs/2026-10-04-lazymkv-design.md docs/phase1/rust-port-tests.md)
@@ -31,25 +36,25 @@ set_kind() {
   esac
 }
 
-# Prints the systems for the paths on standard input, each ended by a NUL.
-systems_of() {
-  local path systems='[]'
+# Prints the test jobs for the paths on standard input, each ended by a NUL.
+legs_of() {
+  local path legs='[]'
   while IFS= read -r -d '' path; do
     set_kind "$path"
     case "$kind" in
-      code) systems='["ubuntu-24.04","windows-latest"]'; break ;;
-      text) systems='["ubuntu-24.04"]' ;;
+      code) legs="[$linux,$windows]"; break ;;
+      text) legs="[$linux]" ;;
     esac
   done
-  printf '%s\n' "$systems"
+  printf '%s\n' "$legs"
 }
 
 # A pull request is checked out as its merge into the base branch, so what it changes is the difference to the first
 # parent. A run on main, or one started by hand, tests everything.
-systems() {
+legs() {
   local changed
   if [ "$1" != pull_request ]; then
-    printf '%s\n' '["ubuntu-24.04","macos-latest","windows-latest"]'
+    printf '%s\n' "[$linux,$macos,$windows]"
     return
   fi
   git rev-parse --verify --quiet 'HEAD^2' >/dev/null || { echo "scope: HEAD is not a merge" >&2; exit 1; }
@@ -57,7 +62,7 @@ systems() {
   git diff --name-only --no-renames -z 'HEAD^1' HEAD > "$changed"
   echo "scope: the change's files:" >&2
   tr '\0' '\n' < "$changed" >&2
-  systems_of < "$changed"
+  legs_of < "$changed"
   rm "$changed"
 }
 
@@ -119,19 +124,19 @@ crates_of() {
 selftest() {
   local failed=0 cases=0 want got path name app app_push manifest
   fail() { echo "scope self-test: $1" >&2; failed=1; }
-  # The systems of a change of the paths $2 and on must be $1.
+  # The test jobs of a change of the paths $2 and on must be $1.
   expect() {
     want="$1"; shift
-    got="$(printf '%s\0' "$@" | systems_of)"
+    got="$(printf '%s\0' "$@" | legs_of)"
     cases=$((cases + 1))
     [ "$got" = "$want" ] || fail "$* gives $got, not $want"
   }
-  local none='[]' linux='["ubuntu-24.04"]' both='["ubuntu-24.04","windows-latest"]'
+  local none='[]' text="[$linux]" both="[$linux,$windows]"
   # Each rule: a change it must let through untested, and a near one it must not.
   expect "$none" docs/ci.md
   expect "$none" docs/superpowers/specs/2026-12-15-phase-4-design.md docs/images/a.svg README.md
-  expect "$linux" docs/superpowers/specs/2026-10-04-lazymkv-design.md
-  expect "$linux" docs/ci.md docs/phase1/rust-port-tests.md README.md
+  expect "$text" docs/superpowers/specs/2026-10-04-lazymkv-design.md
+  expect "$text" docs/ci.md docs/phase1/rust-port-tests.md README.md
   expect "$none" experiments/ocrs-trial/Cargo.toml
   expect "$none" CONTRIBUTING.md corpus/README.md .github/dependabot.yml
   expect "$both" crates/ui/README.md
@@ -148,8 +153,8 @@ selftest() {
   expect "$both" .github/workflows/new.yml
   expect "$both" new-file.txt
   expect "$both" 'corpus/a name with spaces'
-  got="$(systems push)$(systems workflow_dispatch)"
-  want='["ubuntu-24.04","macos-latest","windows-latest"]'
+  got="$(legs push)$(legs workflow_dispatch)"
+  want="[$linux,$macos,$windows]"
   [ "$got" = "$want$want" ] || fail "main and a run by hand give $got"
 
   # A renamed document would leave its rule behind.
@@ -183,9 +188,9 @@ selftest() {
 }
 
 case "$#:${1:-}" in
-  2:systems) systems "$2" ;;
+  2:legs) legs "$2" ;;
   1:prune) prune ;;
   2:only) only "$2" ;;
   1:selftest) selftest ;;
-  *) echo "usage: bash .github/scripts/scope.sh systems <event> | prune | only <workflow> | selftest" >&2; exit 2 ;;
+  *) echo "usage: bash .github/scripts/scope.sh legs <event> | prune | only <workflow> | selftest" >&2; exit 2 ;;
 esac

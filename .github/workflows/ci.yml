@@ -21,7 +21,7 @@ name: CI
 # layer 2 tests (crates/fake-tools/tests/layer2.rs) fail here, instead of skipping, when a program is missing or
 # older than 7.0, and the ffprobe size cross-check fails when ffprobe is missing (T5-R49, call 24).
 #
-# The OCR (optical character recognition) models: the scope job restores them from the cache keyed by their
+# The OCR (optical character recognition) models: the models job restores them from the cache keyed by their
 # SHA-256 pins, and on a miss downloads them once through lazymkv-ocr-models' build script; the other jobs only
 # restore that cache (calls 2 and 3). lazymkv-ocr (rten and ocrs) builds, and its worker runs over a made-up
 # Matroska file, on ubuntu only, with the ocr-trial feature's build and test: the run's one rten build (F1, call 23;
@@ -52,8 +52,8 @@ env:
   OCRS_RECOGNITION_SHA256: 86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5
 
 jobs:
-  scope:
-    # First, which systems the change needs. Then the OCR models for lazymkv-ocr-models' build script (design part
+  models:
+    # First, which systems the change is tested on. Then the OCR models for lazymkv-ocr-models' build script (design part
     # 10.11, calls 2 and 3): restored from the cache keyed by their SHA-256 pins, and on a miss downloaded once by the
     # build script and saved, so a run downloads at most once and the other jobs only restore. Both are in one job,
     # since every other job would wait for each of them.
@@ -61,7 +61,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
-      systems: ${{ steps.scope.outputs.systems }}
+      legs: ${{ steps.scope.outputs.legs }}
     steps:
       # A pull request is checked out as its merge into the base branch, and scope.sh compares that with its first
       # parent, so the parents are fetched too.
@@ -74,9 +74,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          systems="$(bash .github/scripts/scope.sh systems "$GITHUB_EVENT_NAME")"
-          echo "systems: $systems"
-          echo "systems=$systems" >> "$GITHUB_OUTPUT"
+          legs="$(bash .github/scripts/scope.sh legs "$GITHUB_EVENT_NAME")"
+          echo "legs: $legs"
+          echo "legs=$legs" >> "$GITHUB_OUTPUT"
 
       - name: Restore the OCR models
         id: models
@@ -120,12 +120,12 @@ jobs:
           enableCrossOsArchive: true
 
   test:
-    name: test (${{ matrix.os }})
+    name: test (${{ matrix.os }}${{ matrix.part && format(', {0}', matrix.part) }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    needs: scope
-    if: needs.scope.outputs.systems != '[]'
-    env:
+    needs: models
+    if: needs.models.outputs.legs != '[]'
+    env: &models-folder
       LAZYMKV_OCRS_MODELS: ${{ github.workspace }}/.ocrs-models
     strategy:
       fail-fast: false
@@ -133,8 +133,8 @@ jobs:
         # ubuntu-24.04, not ubuntu-latest: by 2026-11-16 ubuntu-latest had moved to 26.04 (resolute), whose apt has no
         # MKVToolNix 82.0-1build2 (T5-R28's pin is noble's package), so the Linux leg stays on the release the pin was
         # made for, as ffmpeg.yml's build job does; a newer release goes to the owner with a new pin (P33).
-        # scope.sh names the systems: ubuntu-24.04, windows-latest and, on main and by hand, macos-latest.
-        os: ${{ fromJSON(needs.scope.outputs.systems) }}
+        # scope.sh names the legs: ubuntu-24.04, windows-latest in two parts and, on main and by hand, macos-latest.
+        include: ${{ fromJSON(needs.models.outputs.legs) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -144,7 +144,8 @@ jobs:
         shell: bash
         run: bash .github/scripts/scope.sh prune
 
-      - name: Restore the OCR models
+      - &restore-models
+        name: Restore the OCR models
         uses: actions/cache/restore@v4
         with:
           path: .ocrs-models
@@ -259,29 +260,37 @@ jobs:
           "LAZYMKV_TEST_FFMPEG=$ffmpeg" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # The runner's own temporary folder is on drive C:, which the tests kept busy while drive D:, with the checkout,
-      # was idle.
+      # was idle. The new folder gets the rights a user's own temporary folder has: full control for SYSTEM, for
+      # Administrators and for the user by name. Without the last, a program that is not raised cannot write the tests'
+      # files, and a_fresh_temp_folder_is_user_writable fails.
       - name: Put the tests' temporary folders on the checkout's drive (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $folder = Join-Path $env:RUNNER_TEMP 't'
           New-Item -ItemType Directory -Path $folder | Out-Null
+          & icacls $folder /inheritance:r /grant '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' `
+            "${env:USERNAME}:(OI)(CI)F"
+          if ($LASTEXITCODE -ne 0) { throw "icacls exited $LASTEXITCODE" }
+          & icacls $env:TEMP $folder
           "TEMP=$folder", "TMP=$folder" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # lazymkv-ocr (rten and ocrs) builds and runs in the test on ubuntu only; macOS and Windows build and test the rest
-      # of the workspace (notes call 23, F1). On Windows the steps that run tests keep the default shell: a program
-      # started from Git Bash makes files that belong to the user and not to Administrators, and 11 tests fail for it.
+      # of the workspace (notes call 23, F1). On Windows the programs job makes that build, and the steps that run tests
+      # keep the default shell: a program started from Git Bash makes files that belong to the user and not to
+      # Administrators, and 11 tests fail for it. --no-fail-fast, so that one run shows every test that fails.
       - name: Build
         if: runner.os == 'Linux'
         run: cargo --config .github/cargo-ci.toml build --workspace --locked
 
       - name: Build (without lazymkv-ocr)
-        if: runner.os != 'Linux'
+        if: runner.os == 'macOS'
         run: cargo --config .github/cargo-ci.toml build --workspace --exclude lazymkv-ocr --locked
 
       - name: Test
         if: runner.os == 'Linux'
-        run: cargo --config .github/cargo-ci.toml test --workspace --locked
+        run: cargo --config .github/cargo-ci.toml test --workspace --locked --no-fail-fast
 
       # A2 and Ruling T5-R27: the ocr-trial feature links lazymkv-ocr, which only ubuntu builds (call 23), so its one
       # build and test run here, on this job's rten build (T5-R52).
@@ -294,8 +303,25 @@ jobs:
         run: cargo --config .github/cargo-ci.toml test -p lazymkv-dev --features ocr-trial --locked ocr_trial
 
       - name: Test (without lazymkv-ocr)
-        if: runner.os != 'Linux'
-        run: cargo --config .github/cargo-ci.toml test --workspace --exclude lazymkv-ocr --locked
+        if: runner.os == 'macOS'
+        run: cargo --config .github/cargo-ci.toml test --workspace --exclude lazymkv-ocr --locked --no-fail-fast
+
+      # Windows takes twice as long as Linux, so its tests are in two jobs that run beside each other. The test files
+      # whose names begin with an e, the engine's among them, take as long as everything else together. The two patterns
+      # leave no name out, and the second job also takes what is not in a test file: unit tests, examples, doc tests.
+      - name: Test the files whose names begin with an e (Windows)
+        if: matrix.part == 'engine'
+        run: cargo --config .github/cargo-ci.toml test --workspace --exclude lazymkv-ocr --locked --no-fail-fast --test 'e*'
+
+      - name: Test everything else (Windows)
+        if: matrix.part == 'rest'
+        run: >-
+          cargo --config .github/cargo-ci.toml test --workspace --exclude lazymkv-ocr --locked --no-fail-fast
+          --lib --bins --examples --test '[!e]*'
+
+      - name: Test the examples in the documentation (Windows)
+        if: matrix.part == 'rest'
+        run: cargo --config .github/cargo-ci.toml test --workspace --exclude lazymkv-ocr --locked --no-fail-fast --doc
 
       # Only lazymkv-ocr links rten: lazymkvctl carries the model bytes alone, the engine starts the worker process, and
       # lazymkv-dev links it only with --features ocr-trial (notes A2, E3, call 23; K1). cargo tree either reports that
@@ -325,20 +351,13 @@ jobs:
     name: menu programs (windows)
     runs-on: windows-latest
     timeout-minutes: 30
-    needs: scope
-    if: contains(needs.scope.outputs.systems, 'windows-latest')
-    env:
-      LAZYMKV_OCRS_MODELS: ${{ github.workspace }}/.ocrs-models
+    needs: models
+    if: contains(needs.models.outputs.legs, 'windows-latest')
+    env: *models-folder
     steps:
       - uses: actions/checkout@v4
 
-      - name: Restore the OCR models
-        uses: actions/cache/restore@v4
-        with:
-          path: .ocrs-models
-          key: ocrs-models-${{ env.OCRS_DETECTION_SHA256 }}-${{ env.OCRS_RECOGNITION_SHA256 }}
-          enableCrossOsArchive: true
-          fail-on-cache-miss: true
+      - *restore-models
 
       - name: Install the pinned toolchain
         run: |
@@ -408,8 +427,8 @@ jobs:
     name: crate notices
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: scope
-    if: needs.scope.outputs.systems != '[]'
+    needs: models
+    if: needs.models.outputs.legs != '[]'
     env:
       CARGO_ABOUT_VERSION: 0.9.2
     steps:
