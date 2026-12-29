@@ -74,6 +74,10 @@ pub struct Palette {
     pub close_hover: Rgb,
     /// The ground of that button while it is pressed.
     pub close_pressed: Rgb,
+    /// The letters of a button that cannot be pressed. It has no ground of its own.
+    pub disabled: Rgb,
+    /// The edge of that button.
+    pub disabled_edge: Rgb,
 }
 
 /// The app's own colors.
@@ -101,6 +105,8 @@ pub const NEON: Palette = Palette {
     pressed: Rgb(0x24, 0x1E, 0x36),
     close_hover: Rgb(0xB3, 0x12, 0x2E),
     close_pressed: Rgb(0x8A, 0x0E, 0x24),
+    disabled: Rgb(0xC9, 0xBF, 0xD6),
+    disabled_edge: Rgb(0x8A, 0x7F, 0x9C),
 };
 
 /// How the app looks now.
@@ -132,6 +138,7 @@ pub fn look(contrast_theme: Option<&SystemColors>) -> Look {
     let hot_light = rgb(theme.hot_light);
     let highlight = rgb(theme.highlight);
     let highlight_text = rgb(theme.highlight_text);
+    let gray_text = rgb(theme.gray_text);
     let palette = Palette {
         black: window,
         card: window,
@@ -156,6 +163,8 @@ pub fn look(contrast_theme: Option<&SystemColors>) -> Look {
         pressed: highlight,
         close_hover: highlight,
         close_pressed: highlight,
+        disabled: gray_text,
+        disabled_edge: gray_text,
     };
     Look { palette, decorated: false }
 }
@@ -177,7 +186,8 @@ pub struct Pair {
 /// mouse is on, and the focus ring, at 3. Red is not on the unlit sign, where it reaches only 4.15 in the app's own
 /// colors: the small line of an unlit sign is ink. The letters on the tickets are ink on gold and on teal, but not in a
 /// contrast theme, where a ticket has the colors of the theme's text and window. The signs of the window's own buttons
-/// are text or dusk on black and text under the mouse, where 3 would do.
+/// are text or dusk on black and text under the mouse, where 3 would do. A button that cannot be pressed is only on
+/// cards, and is not here in a contrast theme: WCAG asks nothing of it, and the gray is the theme's own.
 pub fn pairs(look: &Look) -> Vec<Pair> {
     let palette = &look.palette;
     macro_rules! pair {
@@ -233,6 +243,7 @@ pub fn pairs(look: &Look) -> Vec<Pair> {
     pairs.extend(on_buttons.into_iter().flatten());
     if look.decorated {
         pairs.extend([pair!(ink on gold, 4.5), pair!(ink on teal, 4.5)]);
+        pairs.extend([pair!(disabled on card, 4.5), pair!(disabled_edge on card, 3.0)]);
     }
     pairs
 }
@@ -277,9 +288,10 @@ mod tests {
     fn no_pair_is_lost() {
         // Seven text and edge colors and the ring on three grounds, four pairs on the sign and the button at rest, the
         // letters of both kinds of buttons and three edges on the two grounds of a button that the mouse is on, and the
-        // cross on the two grounds of the button that closes the window. Last the letters on both kinds of tickets.
+        // cross on the two grounds of the button that closes the window. Last the letters on both kinds of tickets,
+        // and the letters and the edge of a button that cannot be pressed on a card.
         let pairs = pairs(&look(None));
-        assert_eq!(pairs.len(), 42);
+        assert_eq!(pairs.len(), 44);
         let rings: Vec<_> = pairs.iter().filter(|pair| pair.name.starts_with("ring on ")).collect();
         assert_eq!(rings.iter().map(|pair| pair.back).collect::<Vec<_>>(), [
             NEON.black,
@@ -288,6 +300,15 @@ mod tests {
         ]);
         assert!(rings.iter().all(|pair| pair.front == NEON.ring && pair.limit == 3.0));
         assert_eq!(NEON.ring, Rgb(0xFF, 0xF3, 0xD6));
+    }
+
+    /// SP-E53.
+    #[test]
+    fn a_button_that_cannot_be_pressed_has_quiet_colors() {
+        assert_eq!((NEON.disabled, NEON.disabled_edge), (NEON.dusk, NEON.tube_off));
+        let pairs = pairs(&look(None)).into_iter().filter(|pair| pair.name.starts_with("disabled"));
+        let on_card: Vec<_> = pairs.map(|pair| (pair.front, pair.back, pair.limit)).collect();
+        assert_eq!(on_card, [(NEON.dusk, NEON.card, 4.5), (NEON.tube_off, NEON.card, 3.0)]);
     }
 
     #[test]
@@ -328,6 +349,8 @@ mod tests {
             pressed: grey(4),
             close_hover: grey(4),
             close_pressed: grey(4),
+            disabled: grey(6),
+            disabled_edge: grey(6),
         };
         let look = look(Some(&theme));
         assert_eq!(look, Look { palette: expected, decorated: false });

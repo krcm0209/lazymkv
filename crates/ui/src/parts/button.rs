@@ -89,23 +89,28 @@ pub fn button(
 ) -> Button {
     let on_click = Rc::new(on_click);
     let on_press = on_click.clone();
-    drawn(id.into(), kind, label.into(), skin, skin.mouse_here)
+    drawn(id.into(), kind, label.into(), skin, colors(kind, &skin.look), skin.mouse_here)
         .on_click(move |_, window, cx| on_click(window, cx))
         // A screen reader's press. GPUI by itself would click at the button's middle, and that goes nowhere while the
         // button is scrolled out of view. With this listener it does not.
         .on_a11y_action(AccessibleAction::Click, move |_, window, cx| on_press(window, cx))
 }
 
-/// The button while an answer to its press is awaited. Its label says so. It takes no press and does not answer to the
-/// mouse, and a screen reader is told that it is disabled. With the id and the kind of the [`button`] whose place it
-/// takes it looks like that one, and keeps the focus.
+/// The colors of a face that cannot be pressed, the same for each kind of button (SP-E53).
+fn colors_waiting(look: &Look) -> Colors {
+    Colors { letters: look.palette.disabled, edge: Some(look.palette.disabled_edge), ground: None }
+}
+
+/// The button while an answer to its press is awaited. It takes no press and does not answer to the mouse, it looks
+/// like one that cannot be pressed, and a screen reader is told that it is disabled. With the id of the [`button`]
+/// whose place it takes it keeps the focus, and with its kind it has the same size, so nothing moves.
 pub fn waiting_button(
     id: impl Into<ElementId>,
     kind: ButtonKind,
     label: impl Into<SharedString>,
     skin: &Skin,
 ) -> Button {
-    drawn(id.into(), kind, label.into(), skin, false).disabled(true)
+    drawn(id.into(), kind, label.into(), skin, [colors_waiting(&skin.look); 3], false).disabled(true)
 }
 
 /// Buttons beside each other, and below each other where the room ends. Their faces stand on the lines of what is
@@ -115,11 +120,18 @@ pub(crate) fn button_row(buttons: Vec<Button>) -> Div {
     div().flex().flex_wrap().gap(rem(4.0)).m(rem(-RING)).children(buttons)
 }
 
-/// A button that does nothing yet. Its face answers to the mouse when `answers`.
-fn drawn(id: ElementId, kind: ButtonKind, label: SharedString, skin: &Skin, answers: bool) -> Button {
+/// A button that does nothing yet, with the colors of its face at rest, under the mouse and pressed. The face answers
+/// to the mouse when `answers`.
+fn drawn(
+    id: ElementId,
+    kind: ButtonKind,
+    label: SharedString,
+    skin: &Skin,
+    [rest, hover, pressed]: [Colors; 3],
+    answers: bool,
+) -> Button {
     // GPUI's name for the box, by which what is inside knows where the mouse is.
     let group = SharedString::from(id.to_string());
-    let [rest, hover, pressed] = colors(kind, &skin.look);
     let face = div().flex().items_center().justify_center().min_w(rem(44.0)).line_height(relative(1.25));
     let face = match kind {
         ButtonKind::Main | ButtonKind::Second => face
@@ -198,12 +210,26 @@ mod tests {
     use std::cell::Cell;
 
     use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
-    use gpui_kit::{IntoElement as _, MouseButton, Role, TestAppContext, VisualTestContext};
+    use gpui_kit::{Background, IntoElement as _, MouseButton, Role, TestAppContext, VisualTestContext};
     use lazymkv_app_model::colors::{NEON, look};
     use lazymkv_platform::look::SystemColors;
 
     use super::*;
     use crate::parts::testing::{draw, heard, open, start};
+
+    /// Eight made-up colors, all different, so that a wrong one shows.
+    fn contrast_theme() -> Look {
+        look(Some(&SystemColors {
+            window: (1, 1, 1),
+            window_text: (2, 2, 2),
+            hot_light: (3, 3, 3),
+            highlight: (4, 4, 4),
+            highlight_text: (5, 5, 5),
+            gray_text: (6, 6, 6),
+            button_face: (7, 7, 7),
+            button_text: (8, 8, 8),
+        }))
+    }
 
     #[gpui_kit::test]
     fn a_waiting_button_takes_no_press(cx: &mut TestAppContext) {
@@ -257,6 +283,45 @@ mod tests {
         assert_eq!(presses.get(), 2);
     }
 
+    /// SP-E53.
+    #[test]
+    fn a_waiting_button_has_quiet_letters_and_no_ground() {
+        let quiet = Colors { letters: NEON.dusk, edge: Some(NEON.tube_off), ground: None };
+        assert_eq!(colors_waiting(&look(None)), quiet);
+        let gray = Rgb(6, 6, 6);
+        assert_eq!(colors_waiting(&contrast_theme()), Colors { letters: gray, edge: Some(gray), ground: None });
+    }
+
+    /// "Restart when lazymkv is idle" stays the same words while it waits.
+    #[gpui_kit::test]
+    fn a_button_that_begins_to_wait_changes_its_ground_and_not_its_place(cx: &mut TestAppContext) {
+        start(cx);
+        let waits = Rc::new(Cell::new(false));
+        let waiting = waits.clone();
+        let mut cx = open(cx, (600.0, 200.0), Skin::new(look(None), 100), move |skin| {
+            let (kind, label) = (ButtonKind::Main, words::BUTTON_RESTART_IDLE);
+            let button = if waiting.get() {
+                waiting_button("restart", kind, label, skin)
+            } else {
+                button("restart", kind, label, skin, |_, _| ())
+            };
+            // Away from the window's corner, where the mouse is.
+            div().p(rem(20.0)).child(button).into_any_element()
+        });
+        let gold = Background::from(color(NEON.button));
+        let mut shown = |waiting: bool| {
+            waits.set(waiting);
+            draw(&mut cx);
+            cx.update(|window, _| {
+                let button = window.find_all_by_role(Role::Button).remove(0);
+                (button.bounds(), window.painted_quads().iter().any(|quad| quad.background == gold))
+            })
+        };
+        let (place, is_gold) = shown(false);
+        assert!(is_gold);
+        assert_eq!(shown(true), (place, false));
+    }
+
     #[test]
     fn the_mouse_changes_the_ground_and_little_else() {
         let look = look(None);
@@ -279,17 +344,7 @@ mod tests {
 
     #[test]
     fn in_a_contrast_theme_the_mouse_gives_every_button_the_themes_highlight() {
-        // Eight made-up colors, all different, so that a wrong one shows.
-        let look = look(Some(&SystemColors {
-            window: (1, 1, 1),
-            window_text: (2, 2, 2),
-            hot_light: (3, 3, 3),
-            highlight: (4, 4, 4),
-            highlight_text: (5, 5, 5),
-            gray_text: (6, 6, 6),
-            button_face: (7, 7, 7),
-            button_text: (8, 8, 8),
-        }));
+        let look = contrast_theme();
         let (highlight, letters) = (Rgb(4, 4, 4), Rgb(5, 5, 5));
         for kind in [
             ButtonKind::Main,
