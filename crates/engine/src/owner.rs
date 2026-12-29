@@ -886,8 +886,8 @@ impl EngineHandle {
 
 /// Asks the owner for a shutdown as a `shutdown` request with no client does (design part 3.8: Ctrl+C in a console
 /// run is a forced shutdown). It sends `Msg::Request` with `client: NO_CLIENT`, `id: None` and
-/// `request: Request::Shutdown { force, .. }` with the reason `stop`, so the reply goes nowhere; a send to an owner
-/// that has stopped does nothing. Def: T3-10. Use: T3-10, T3-23.
+/// `request: Request::Shutdown { force, .. }` with the reason `stop` and no wait, so the reply goes nowhere; a send to
+/// an owner that has stopped does nothing. Def: T3-10. Use: T3-10, T3-23.
 #[derive(Clone)]
 pub struct ShutdownHandle {
     /// The owner thread's channel.
@@ -897,7 +897,7 @@ pub struct ShutdownHandle {
 impl ShutdownHandle {
     /// See the struct. Def: T3-10. Use: T3-10, T3-23.
     pub fn shutdown(&self, force: bool) {
-        let request = Request::Shutdown { force, reason: StopReason::Stop };
+        let request = Request::Shutdown { force, wait: false, reason: StopReason::Stop };
         let _ = self.sender.send(Msg::Request { client: NO_CLIENT, id: None, request });
     }
 }
@@ -945,6 +945,8 @@ pub(crate) struct DiscToken {
     holder: Option<String>,
     /// What waits for the token, in the order it came.
     queue: VecDeque<Waiting>,
+    /// Whether no job gets the token (`pause`).
+    paused: bool,
 }
 
 /// What waits for the disc-phase token, in one queue (design part 5.4, way (d)). Def: T22. Use: T22, T25, T26.
@@ -965,11 +967,20 @@ impl DiscToken {
         self.holder.as_deref()
     }
 
-    /// Takes the token for `job`: true when it was free, or is already held by `job` (design part 5.4). Def: T22.
-    /// Use: T22, T25, T26.
+    /// While `paused`, a job that has no token gets none, and the queue gives nothing: a new disc waits as it does
+    /// behind another disc. A job that has the token keeps it and gives it back as ever, and a MakeMKV check may still
+    /// take it (`CHECK_HOLDER`), since `lazymkvctl selftest` is to answer as usual (WR-R14). Def and use: the
+    /// installer's watcher, task 4.
+    pub(crate) fn pause(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
+    /// Takes the token for `job`: true when it was free, or is already held by `job` (design part 5.4); a free one is
+    /// not given while `pause` says so. Def: T22. Use: T22, T25, T26.
     pub(crate) fn take(&mut self, job: &str) -> bool {
         match &self.holder {
             Some(holder) => holder == job,
+            None if self.paused && job != CHECK_HOLDER => false,
             None => {
                 self.holder = Some(job.to_string());
                 true
@@ -1030,9 +1041,9 @@ impl DiscToken {
         self.next_free()
     }
 
-    /// The next in the queue while the token is free, else None.
+    /// The next in the queue while the token is free and not paused, else None.
     fn next_free(&mut self) -> Option<Waiting> {
-        if self.holder.is_none() {
+        if self.holder.is_none() && !self.paused {
             self.queue.pop_front()
         } else {
             None
@@ -1685,7 +1696,8 @@ struct Parts {
     /// (`EngineHandle::busy`, Ruling R24.c1).
     busy: Arc<AtomicBool>,
     /// Whether a stop that somebody asked for was taken (WR-R7), set by `Owner::shutdown` and read through
-    /// `EngineHandle::stop_asked`. Def: the installer's watcher, task 2. Use: the same.
+    /// `EngineHandle::stop_asked`. A stop that waits counts from its first asker on, until it is taken back
+    /// (`Owner::askers_gone`). Def: the installer's watcher, task 2. Use: the same, task 4.
     asked: Arc<AtomicBool>,
     /// What the self-test and the re-checks run with, the last scan's Java use and the MakeMKV state among it (design
     /// part 9.4).
@@ -2045,11 +2057,44 @@ enum CheckWork {
     Folders { second: bool },
 }
 
-/// A forced shutdown waiting for its steps to end (design part 3.8, S83): the `shutdown` request to answer, why, and
-/// the jobs whose step it cancelled, each with that step's main action tag.
-struct Quiet {
+/// A `shutdown` request that gets its `ok` when the engine stops, and why it asked. Def and use: the installer's
+/// watcher, task 4.
+struct Asker {
     client: u64,
     id: Option<u64>,
+    reason: StopReason,
+}
+
+/// A stop that waits for the running steps to end (WR-R12 to WR-R17). Meanwhile no step starts, but for those that
+/// belong to the step before them (`ends_a_step`), and all else goes on. Def and use: the installer's watcher, task 4.
+struct Leaving {
+    /// Who asked and is still there, in their order (`Owner::askers_gone`): the engine stops for the first one.
+    askers: Vec<Asker>,
+    /// The step each job would run now, by job, for when the stop is taken back. A stop needs none of it: the
+    /// transition that gave it is saved, and a restart finds the same step from the saved state (WR-R13).
+    held: BTreeMap<String, HeldStep>,
+}
+
+/// The actions `Owner::hand` did not start, and the job's generation then: a disc that leaves changes it, and they are
+/// not started any more. Def and use: the installer's watcher, task 4.
+struct HeldStep {
+    generation: u64,
+    actions: Vec<Action>,
+}
+
+/// Whether `actions` belong to the step before them, so that they run although a stop waits (WR-R12): a restart would
+/// make a title or a film again that was made and not checked, would copy a disc again that could not be read and is
+/// still in, and would leave the partial file of a film that was not filed. Def and use: the installer's watcher, task
+/// 4.
+fn ends_a_step(actions: &[Action]) -> bool {
+    actions.iter().all(|action| matches!(action, Action::VerifyFile | Action::Eject | Action::DeletePartialFile))
+}
+
+/// A forced shutdown waiting for its steps to end (design part 3.8, S83): the `shutdown` requests to answer, those of a
+/// waiting stop it took over among them (WR-R16), why, and the jobs whose step it cancelled, each with that step's main
+/// action tag.
+struct Quiet {
+    askers: Vec<Asker>,
     /// Why the engine stops, for `stopping`. Def: the desktop app's engine part, task 3.
     reason: StopReason,
     cancelled: Vec<(String, String)>,
@@ -2182,6 +2227,9 @@ struct Owner {
     rescans: BTreeSet<(String, u64)>,
     /// A forced shutdown waiting for its steps (design part 3.8).
     quiet: Option<Quiet>,
+    /// A stop that waits for the running steps; never beside `quiet`, which takes it over. Def and use: the
+    /// installer's watcher, task 4.
+    leaving: Option<Leaving>,
     /// The jobs that keep their persisted state with no step because a transition and then its failure could not be
     /// persisted (review round 1, V1, RR1-1): each left its file-phase place, so the restart sequence seeds none of
     /// them as a holder. A later persisted transition of the job takes it out.
@@ -2383,6 +2431,7 @@ impl Owner {
             retry_rounds: BTreeSet::new(),
             rescans: BTreeSet::new(),
             quiet: None,
+            leaving: None,
             kept: BTreeSet::new(),
             refeed: BTreeMap::new(),
             refeed_armed: BTreeSet::new(),
@@ -2606,7 +2655,9 @@ impl Owner {
     /// time (`next_due`) runs when that time comes with no message, and after the first message that ends past it, so a
     /// stream of messages never holds it up (EP-R3). Where the configuration says so, the first look at the folders
     /// begins before the first message (EP-R24). A part that failed also ends the loop, and the clients then hear that
-    /// the engine starts again (WR-R8). An engine that follows one that ended by itself says so before the first
+    /// the engine starts again (WR-R8), or why a stop that waits was asked for. Such a stop ends the loop after the
+    /// message with which the last running step ended (`steps_ended`), or is taken back after the one with which its
+    /// last asker went (`askers_gone`). An engine that follows one that ended by itself says so before the first
     /// message, so before any client is let in (WR-R10).
     fn run(mut self, inbox: Receiver<Msg>) {
         let mut reason = StopReason::Stop;
@@ -2652,6 +2703,8 @@ impl Owner {
             if self.quiet.is_some() && self.workers.is_empty() {
                 self.finish_shutdown();
             }
+            self.askers_gone();
+            self.steps_ended();
             self.makemkv_changed();
             if self.parts.env.makemkv.take_named() {
                 self.mark_overview();
@@ -3250,13 +3303,17 @@ impl Owner {
     /// then releases KeepAwake and closes every client. An overview that is still owed goes out first, and `stopping`
     /// last, unless `close_and_stop` sent both. A client that connects while all this lasts is told `stopping` too
     /// (`turn_away`), and a part that fails gets its line (`failed_while_stopping`), but not after the last look at
-    /// `inbox`. `reason` is what the clients are told when no `shutdown` gave one.
+    /// `inbox`. `reason` is what the clients are told when no `shutdown` gave one. A stop that still waits for the
+    /// running steps is carried out by it: its askers get their `ok`, and the first one's reason is told.
     fn shut_down(&mut self, inbox: &Receiver<Msg>, reason: StopReason) {
-        // The reason the clients were told stays, and a stop while a forced shutdown waits keeps that shutdown's.
-        let waiting = self.quiet.as_ref().map(|quiet| quiet.reason);
+        let askers = self.leaving.take().map(|leaving| leaving.askers).unwrap_or_default();
+        // The reason the clients were told stays, and a stop while another shutdown waits keeps that shutdown's.
+        let waiting = self.quiet.as_ref().map(|quiet| quiet.reason).or(askers.first().map(|asker| asker.reason));
         let reason = self.said_stopping.or(waiting).unwrap_or(reason);
         self.push_overview();
-        self.stop_command(NO_CLIENT, reason);
+        // Before the next line, which closes the client of a running command, and that can be one of them.
+        self.answer(&askers);
+        self.stop_command(&[], reason);
         self.drive_stop.store(true, Ordering::SeqCst);
         for worker in &self.workers {
             worker.cancel.cancel();
@@ -3749,7 +3806,8 @@ impl Owner {
     /// engine.log line and gives the token back; a new job is then removed (S29), and an existing one goes to
     /// `unpersisted`. A persisted transition takes the job's kept event out of `refeed`, unless it leaves the state as
     /// it was and runs only ArmRipAgain or a RecordNote (review round 1 of pull request 3, V7): a `rip_again` on an
-    /// Ejected job whose FilePhaseSlot or LookupPending is kept leaves that event to its timer.
+    /// Ejected job whose FilePhaseSlot or LookupPending is kept leaves that event to its timer. In the same way it
+    /// takes out the step that a waiting stop holds back for the job (`Leaving::held`), since the job has moved on.
     fn persist_transition(
         &mut self,
         id: &str,
@@ -3854,6 +3912,9 @@ impl Owner {
                 .all(|action| matches!(action, Action::ArmRipAgain | Action::RecordNote { .. }));
         if !record_only {
             self.refeed.remove(id);
+            if let Some(leaving) = &mut self.leaving {
+                leaving.held.remove(id);
+            }
         }
         lock(&self.shown).insert(id.to_string(), record.clone());
         if let Some(job) = self.jobs.get_mut(id) {
@@ -3881,7 +3942,7 @@ impl Owner {
     /// A transition of the existing job `id` that could not be persisted, so none of its actions ran and the job holds
     /// its persisted state with no step (design parts 5.2, 7.3; review round 1, V1). Nothing is done during a forced
     /// shutdown or a stop (PF-29), nor while a step of the job's current generation runs, which a posted event handed
-    /// out and which reports for itself (Task 22's escalated minor).
+    /// out and which reports for itself (Task 22's escalated minor), or is held back by a waiting stop (`holds_step`).
     /// - A transition not into Failed: when the job's state has a failure row (`failure_event` with no tag), it is fed
     ///   with the message `the <event> transition into <state> could not be persisted: <error>` and persisted as usual,
     ///   so the job fails as Unknown, releases its promises, the token and its file-phase place, is notified, and can
@@ -3908,7 +3969,8 @@ impl Owner {
             return;
         };
         let generation = job.generation;
-        if self.workers.iter().any(|worker| worker.job == id && worker.generation == generation) {
+        if self.workers.iter().any(|worker| worker.job == id && worker.generation == generation) || self.holds_step(id)
+        {
             return;
         }
         let state = job.record.state.clone();
@@ -3985,13 +4047,14 @@ impl Owner {
     /// that is no longer an Ejected job, or whose waiting event its state no
     /// longer takes, leaves the queue. A head that waits with ReFinalise has its answers saved first (`save_refile`,
     /// ruling T33-E19); when they cannot be saved, nothing is fed, it leaves the queue, stays Filed and job.log says
-    /// `refinalise: <error>; the job stays as it is filed`. Nothing is granted during a forced shutdown (PF-29). A
+    /// `refinalise: <error>; the job stays as it is filed`. Nothing is granted during a forced shutdown (PF-29), nor
+    /// while a stop waits for the running steps (WR-R12); `askers_gone` grants again when that stop is taken back. A
     /// grant whose transition could not be persisted is undone (review round 1, V1): a Retry or approval leaves the
     /// queue, with the job.log line `<event> was not delivered: its transition could not be persisted`, so a later
     /// `retry` or approval queues it again; a FilePhaseSlot goes to the back of the queue and is tried again at the
     /// next grant. A head already tried in this pass ends it, so a refused grant is never tried in a loop.
     fn grant_next(&mut self) {
-        if self.quiet.is_some() {
+        if self.quiet.is_some() || self.leaving.is_some() {
             return;
         }
         let mut tried = BTreeSet::new();
@@ -4334,7 +4397,8 @@ impl Owner {
 
     /// A new job's recording (design part 5.4 step 3), counted as the job's running step. The recording thread gets the
     /// job's settings, the worker's cancel token, the store and the outbox, so it keeps the menu files as the
-    /// Fingerprint step does (plan: agent mode step 3, KF-10, KF-14).
+    /// Fingerprint step does (plan: agent mode step 3, KF-10, KF-14). It is never held back as `hand` holds a step
+    /// back: while a stop waits, no new job is made, since none gets the disc phase's token (`DiscToken::pause`).
     fn start_recording(&mut self, id: &str, arrival: Arrival, job_dir: PathBuf) {
         let generation = self.jobs.get(id).map_or(0, |job| job.generation);
         let cancel = CancelToken::default();
@@ -4358,8 +4422,16 @@ impl Owner {
     /// list, else the last result (design part 5.2; PF-6: an ExtractSubtitleEvidence that feeds an event, step 10's
     /// failure or ToolMissing, ends its unit before Decide runs, T5-14). Each action's progress goes to the owner with
     /// its tag (S7). Handing Eject marks the job's drive as ejecting. First every pending dataset copy is retried
-    /// (`start_copies`, design part 7.5: "before another step").
+    /// (`start_copies`, design part 7.5: "before another step"). While a stop waits for the running steps, nothing of
+    /// this is done: the actions are kept for the job (`Leaving::held`), unless they belong to the step before them
+    /// (`ends_a_step`, WR-R12).
     fn hand(&mut self, id: &str, actions: Vec<Action>) {
+        if let (Some(leaving), Some(job)) = (&mut self.leaving, self.jobs.get(id)) {
+            if !ends_a_step(&actions) {
+                leaving.held.insert(id.to_string(), HeldStep { generation: job.generation, actions });
+                return;
+            }
+        }
         // Design part 7.5: a pending dataset copy is retried before another step, any job's step.
         self.start_copies();
         let (Some(job), Some(context)) = (self.jobs.get(id), self.context(id)) else {
@@ -4745,9 +4817,10 @@ impl Owner {
     /// dropped, so a panic's failure carries none; an edit found after an event that was not rejected is not the
     /// step's, but `start_or_wait`'s for a job that now waits (PU5-R5), and stays. A result with no event, from an
     /// action other than those that report none, writes `<tag> returned no event` to job.log, followed by `: <message>`
-    /// when it has one; then, unless another step of the job's current generation runs (one a posted event handed out;
-    /// a stale step does not count), a step that panicked fails its job (`panic_failure`, design part 5.2) and any
-    /// other gives the token back, since no step of the job runs any more (L2).
+    /// when it has one; then, unless another step of the job's current generation runs or is held back (`holds_step`),
+    /// one a posted event handed out (a stale step does not count), a step that panicked fails its job
+    /// (`panic_failure`, design part 5.2) and any other gives the token back, since no step of the job runs any more
+    /// (L2).
     fn step_done(&mut self, id: &str, generation: u64, result: StepResult) {
         self.log_panic(id, &result);
         let mut worker = self.finish_worker(id, generation);
@@ -4805,7 +4878,9 @@ impl Owner {
                 };
                 self.store.job_log(id, &line);
                 // This result's generation is the job's current one (the stale branch returned above).
-                if self.workers.iter().any(|worker| worker.job == id && worker.generation == generation) {
+                if self.workers.iter().any(|worker| worker.job == id && worker.generation == generation)
+                    || self.holds_step(id)
+                {
                     // A posted event handed the job a new step, which holds what the job holds and reports for itself.
                     return;
                 }
@@ -5228,7 +5303,9 @@ impl Owner {
             Request::History { before } => history_page(&self.records(), self.struggling.jobs(), before.as_deref())
                 .map(|page| page.into_iter().map(|summary| self.with_sentence(summary)).collect::<Vec<_>>())
                 .map(|page| serde_json::to_value(page).unwrap_or(Value::Null)),
-            Request::Shutdown { force, reason } => return self.shutdown(client, id, force, reason),
+            Request::Shutdown { force, wait, reason } => {
+                return self.shutdown(Asker { client, id, reason }, force, wait);
+            }
             Request::Command { words } => return self.command(client, id, words),
             // T36-R16: an approval that waits for the token with its place in the slot is being answered too.
             Request::ReviewAction { job, .. } if self.answering.contains_key(&job) || self.placed.contains(&job) => {
@@ -6849,14 +6926,15 @@ impl Owner {
 
     /// `shutdown` (design part 3.8, S83). With no step running it replies `ok`, stops a running command
     /// (`stop_command`, Ruling T3-22-d, after the `ok` as Ruling PF3-S21-22-4 says), closes every client and stops.
-    /// With a step running and no `force`, it is refused naming the jobs, and a running command goes on. With `force`,
-    /// a running command is stopped first, each running step is cancelled as `cancel` does, but a CheckSpace or Eject
-    /// is let finish, and a running check is cancelled; the owner then waits for every step (`quiet_message`) and ends
-    /// in `finish_shutdown`. A pulled disc's killed step is not a running step (M3, `is_running_step`; review round 1,
-    /// V4, RR1-10): it is neither counted nor cancelled, so its job keeps waiting for its disc, and the owner still
-    /// waits for it and drops its result (`step_done`, `shut_down`). A stop that is taken is noted as asked for
-    /// (WR-R7).
-    fn shutdown(&mut self, client: u64, id: Option<u64>, force: bool, reason: StopReason) {
+    /// With a step running and no `force`, it is refused naming the jobs, and a running command goes on; with `wait` it
+    /// is not refused, but waits for the running steps (`wait_to_stop`, WR-R16). With `force`, a running command is
+    /// stopped first, each running step is cancelled as `cancel` does, but a CheckSpace or Eject is let finish, and a
+    /// running check is cancelled; the owner then waits for every step (`quiet_message`) and ends in `finish_shutdown`.
+    /// It takes over a stop that waits: that one's askers get their `ok` with its own, and what was held back is not
+    /// started. A pulled disc's killed step is not a running step (M3, `is_running_step`; review round 1, V4, RR1-10):
+    /// it is neither counted nor cancelled, so its job keeps waiting for its disc, and the owner still waits for it and
+    /// drops its result (`step_done`, `shut_down`). A stop that is taken is noted as asked for (WR-R7).
+    fn shutdown(&mut self, asker: Asker, force: bool, wait: bool) {
         // Read before the loop below bumps the generations, which would make a second worker of a job look stale.
         let running_step: Vec<bool> = self.workers.iter().map(|worker| self.is_running_step(worker)).collect();
         let mut running: Vec<String> = self
@@ -6869,15 +6947,20 @@ impl Owner {
         running.sort();
         running.dedup();
         if !running.is_empty() && !force {
-            return self.reply(client, id, Err(steps_running(&running)));
+            if wait {
+                return self.wait_to_stop(asker, &running);
+            }
+            return self.reply(asker.client, asker.id, Err(steps_running(&running)));
         }
         self.parts.asked.store(true, Ordering::SeqCst);
+        let reason = asker.reason;
+        let mut askers = self.leaving.take().map(|leaving| leaving.askers).unwrap_or_default();
+        askers.push(asker);
         if running.is_empty() {
-            self.reply(client, id, Ok(Value::Null));
-            return self.close_and_stop(client, reason);
+            return self.close_and_stop(&askers, reason);
         }
         self.push_overview();
-        self.stop_command(client, reason);
+        self.stop_command(&askers, reason);
         if let Some(cancel) = &self.check_cancel {
             cancel.cancel();
         }
@@ -6901,7 +6984,79 @@ impl Owner {
             self.unmark(job);
         }
         self.drop_queued_refiles();
-        self.quiet = Some(Quiet { client, id, reason, cancelled });
+        self.quiet = Some(Quiet { askers, reason, cancelled });
+    }
+
+    /// `asker` waits until the steps of the jobs `running` have ended (WR-R12 to WR-R16). The first one begins the
+    /// wait: from here on `hand` starts a step only when it belongs to the one before it, no job gets the disc phase's
+    /// token and none the file phase's slot, and the stop counts as asked for (WR-R7). `steps_ended` ends the wait,
+    /// `askers_gone` takes it back. Def and use: the installer's watcher, task 4.
+    fn wait_to_stop(&mut self, asker: Asker, running: &[String]) {
+        if let Some(leaving) = &mut self.leaving {
+            return leaving.askers.push(asker);
+        }
+        self.leaving = Some(Leaving { askers: vec![asker], held: BTreeMap::new() });
+        self.token.pause(true);
+        self.parts.asked.store(true, Ordering::SeqCst);
+        self.store.log(&format!("a stop waits for the running steps of {}", running.join(", ")));
+    }
+
+    /// Carries a waiting stop out once no step runs any more, for the first of its askers. A step that a pulled disc
+    /// left behind is no running step, as for any other `shutdown`; `shut_down` waits for it. Def: the installer's
+    /// watcher, task 4. Use: `run`, after each message.
+    fn steps_ended(&mut self) {
+        if self.stopping || self.workers.iter().any(|worker| self.is_running_step(worker)) {
+            return;
+        }
+        let Some(Leaving { askers, .. }) = self.leaving.take() else {
+            return;
+        };
+        let reason = askers.first().map(|asker| asker.reason).unwrap_or_default();
+        self.close_and_stop(&askers, reason);
+    }
+
+    /// Takes a waiting stop back once none of its askers is connected any more (WR-R16): those that went, and those the
+    /// engine closed because they did not read their lines (WR-R17), of which no `Msg::Gone` tells (`Clients::has`).
+    /// Each step held back is started, unless its job has moved on (`persist_transition` took it out) or its disc has
+    /// left (its generation is another); then what waits for the token is routed and the file phase's slot is granted.
+    /// Def: the installer's watcher, task 4. Use: `run`, after each message, before `steps_ended`, so that the engine
+    /// stops for nobody who is gone.
+    fn askers_gone(&mut self) {
+        let Some(leaving) = self.leaving.as_mut().filter(|_| !self.stopping) else {
+            return;
+        };
+        leaving.askers.retain(|asker| self.parts.clients.has(asker.client));
+        if !leaving.askers.is_empty() {
+            return;
+        }
+        let held = self.leaving.take().map(|leaving| leaving.held).unwrap_or_default();
+        self.store.log("the stop was taken back: nobody waits for it any more");
+        self.parts.asked.store(false, Ordering::SeqCst);
+        self.token.pause(false);
+        for (id, HeldStep { generation, actions }) in held {
+            if self.jobs.get(&id).is_some_and(|job| job.generation == generation) {
+                self.hand(&id, actions);
+            }
+        }
+        let next = self.token.next_free();
+        self.route_queue(next);
+        if !self.stopping {
+            self.grant_next();
+        }
+    }
+
+    /// Whether a waiting stop holds a step of `id` back that is still to run. The job then has all that a job with a
+    /// running step has, its token or its place in the slot among it. Def and use: the installer's watcher, task 4.
+    fn holds_step(&self, id: &str) -> bool {
+        let held = self.leaving.as_ref().and_then(|leaving| leaving.held.get(id));
+        held.is_some_and(|held| self.jobs.get(id).is_some_and(|job| job.generation == held.generation))
+    }
+
+    /// Each of `askers` gets its `ok`: the engine stops. Def and use: the installer's watcher, task 4.
+    fn answer(&self, askers: &[Asker]) {
+        for asker in askers {
+            self.reply(asker.client, asker.id, Ok(Value::Null));
+        }
     }
 
     /// Whether `worker` is its job's running step as `cancel` counts it (M3; review round 1, V4): the worker of the
@@ -6913,7 +7068,7 @@ impl Owner {
 
     /// The end of a forced shutdown, once no step runs (S83, narrowed at the final review): the partial files of each
     /// cancelled job are deleted, but not those of a job whose cancelled step was File, whose partial files are the
-    /// verified remuxes its Retry renames (design part 3.8: what stays is for Retry); then the `shutdown` gets its
+    /// verified remuxes its Retry renames (design part 3.8: what stays is for Retry); then each `shutdown` gets its
     /// `ok`, every client is closed and the owner stops.
     fn finish_shutdown(&mut self) {
         let Some(quiet) = self.quiet.take() else {
@@ -6924,17 +7079,17 @@ impl Owner {
                 self.delete_partials(job);
             }
         }
-        self.reply(quiet.client, quiet.id, Ok(Value::Null));
-        self.close_and_stop(NO_CLIENT, quiet.reason);
+        self.close_and_stop(&quiet.askers, quiet.reason);
     }
 
-    /// Stops a running command that `shutdown` has not stopped (`stop_command`, which gets `asker`), refuses every
-    /// queued check, closes every client after what is queued for it, an overview that is still owed and then
-    /// `stopping` among it, and stops the owner (design part 3.8). The overview goes first: `stop_command` closes the
-    /// command's client.
-    fn close_and_stop(&mut self, asker: u64, reason: StopReason) {
+    /// The end of every stop that a `shutdown` asked for: gives each of `askers` its `ok`, stops a running command that
+    /// `shutdown` has not stopped (`stop_command`, which gets `askers`), refuses every queued check, closes every
+    /// client after what is queued for it, an overview that is still owed and then `stopping` among it, and stops the
+    /// owner (design part 3.8). The overview goes first: `stop_command` closes the command's client.
+    fn close_and_stop(&mut self, askers: &[Asker], reason: StopReason) {
+        self.answer(askers);
         self.push_overview();
-        self.stop_command(asker, reason);
+        self.stop_command(askers, reason);
         for PendingCheck { client, id, .. } in std::mem::take(&mut self.checks) {
             self.reply(client, id, Err(STOPPING.to_string()));
         }
@@ -6966,17 +7121,17 @@ impl Owner {
 
     /// A stop of the running command (Ruling T3-22-d): its child is killed, its `command` gets ipc_server's
     /// `STOPPING`, and its client is told `stopping` with `reason`, since `say_stopping_and_close` comes too late for
-    /// it, and closed, so a relay thread waiting on a client that never reads cannot hold the stop. The client of the
-    /// `shutdown` being answered, `asker`, is not closed here, since that would lose the `shutdown`'s `ok`;
-    /// `close_and_stop` closes it after that `ok` (Ruling PF3-S21-22-4). `NO_CLIENT` closes the command's client
-    /// whoever it is. Nothing when no command runs.
-    fn stop_command(&mut self, asker: u64, reason: StopReason) {
+    /// it, and closed, so a relay thread waiting on a client that never reads cannot hold the stop. A client of the
+    /// `shutdown`s being answered, `askers`, is not closed here, since that would lose the `shutdown`'s `ok`;
+    /// `close_and_stop` closes it after that `ok` (Ruling PF3-S21-22-4). With no `askers` the command's client is
+    /// closed whoever it is. Nothing when no command runs.
+    fn stop_command(&mut self, askers: &[Asker], reason: StopReason) {
         let Some(command) = self.command.take() else {
             return;
         };
         self.kill_command(&command);
         self.reply(command.client, command.id, Err(STOPPING.to_string()));
-        if command.client != asker {
+        if askers.iter().all(|asker| asker.client != command.client) {
             self.parts.clients.close_after(command.client, stopping_line(reason));
         }
     }

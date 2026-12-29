@@ -447,6 +447,13 @@ impl Clients {
         lock(&self.queues).len()
     }
 
+    /// Whether `client` is still connected. One that was dropped because it takes no lines is not, although the owner
+    /// gets its `Msg::Gone` only when it lets go of the connection itself. Def and use: the installer's watcher, task
+    /// 4.
+    pub(crate) fn has(&self, client: u64) -> bool {
+        lock(&self.queues).contains_key(&client)
+    }
+
     /// Closes `client`: its thread writes what is queued, then ends and drops its writer, which ends the connection
     /// (design part 9.1). Def: T26. Use: T26.
     pub(crate) fn close(&self, client: u64) {
