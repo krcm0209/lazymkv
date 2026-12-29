@@ -459,6 +459,25 @@ pub fn add_folder_entry(folder: &Path, sid: &str) -> io::Result<()> {
     }
 }
 
+/// Opens up the folder `names`, one name for each folder below `base`, and every folder below it, so that this user can
+/// remove them: each gets a list with every right for this user alone. A folder whose list this user may not change is
+/// removed instead, by its name, which works when it is empty; else it stays as it is. `base` is the caller's own
+/// folder and is not changed. Nothing is reached through a link or a junction, neither one below `base` on the way nor
+/// one below the folder, and no file's list is changed, since a file can have a second name somewhere else. An error
+/// when the folder itself is none, or lies behind a link. What stays shut below it is no error: the removal that
+/// follows says so. Elsewhere than Windows an error of kind `Unsupported`.
+pub fn open_up_folders(base: &Path, names: &[&str]) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        win::open_up_folders(base, names)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (base, names);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
 /// Keeps the machine from sleeping while a job runs (spec 4.3, design part 4.2). Calls nest: the machine may sleep
 /// again once every `acquire` has had its `release`. Def: T8. Use: T22.
 pub trait KeepAwake: Send + Sync {

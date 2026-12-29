@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use common::menu::{profile, runtime, runtime_v2, runtime_with, MenuRoot, DRIVER_NAME_V2, MENU_SCRIPT};
 use lazymkv_core::menu::log::{effect_of, parse};
+#[cfg(windows)]
+use lazymkv_platform::win::resist::{as_ordinary_user, resist, Resists};
 use lazymkv_platform::{native_guard, GuardedChild, KillHandle, ProcessGuard, Spawn};
 use lazymkv_tools::menu_build::SCRIPT_MAX_BYTES;
 use lazymkv_tools::menu_run::launch::Cause;
@@ -829,6 +831,88 @@ fn an_unremovable_session_stops_the_next_launch() {
     assert!(!m.session_dir("job/explorer-1/e002").exists());
     the_next_runs(&m);
     assert!(!m.session_dir(SESSION).exists());
+}
+
+/// The system's process guard for a thread that has a user's ordinary rights: the start is made on a thread of its own,
+/// so with the process's rights, which it needs. As the child ends, it leaves a folder at the path given, with one file
+/// and the list that `Resists` says.
+#[cfg(windows)]
+struct Leaving(Arc<dyn ProcessGuard>, Option<(PathBuf, Resists)>);
+
+#[cfg(windows)]
+impl ProcessGuard for Leaving {
+    fn spawn(&self, spawn: &Spawn) -> io::Result<Box<dyn GuardedChild>> {
+        let child = std::thread::scope(|scope| scope.spawn(|| self.0.spawn(spawn)).join().unwrap())?;
+        Ok(Box::new(LeavingChild(child, self.1.clone())))
+    }
+}
+
+/// A child of `Leaving`.
+#[cfg(windows)]
+struct LeavingChild(Box<dyn GuardedChild>, Option<(PathBuf, Resists)>);
+
+#[cfg(windows)]
+impl GuardedChild for LeavingChild {
+    fn take_stdout(&mut self) -> Box<dyn Read + Send> {
+        self.0.take_stdout()
+    }
+
+    fn take_stderr(&mut self) -> Box<dyn Read + Send> {
+        self.0.take_stderr()
+    }
+
+    fn killer(&self) -> KillHandle {
+        self.0.killer()
+    }
+
+    fn wait(&mut self) -> io::Result<Option<i32>> {
+        let waited = self.0.wait();
+        if let Some((folder, resists)) = self.1.take() {
+            fs::create_dir(&folder)?;
+            fs::write(folder.join("left"), "left")?;
+            resist(&folder, resists);
+        }
+        waited
+    }
+}
+
+/// One session of `MENU_SCRIPT` on `d01`, run with a user's ordinary rights. With `resists` its program leaves the
+/// folder `shut` with that list and one file.
+#[cfg(windows)]
+fn play_ordinary(m: &MenuRoot, session: &str, resists: Option<Resists>) -> Result<SessionEnd, SessionRefused> {
+    let guard = Leaving(native_guard(), resists.map(|resists| (m.session_dir(session).join("shut"), resists)));
+    let profile = profile();
+    let req = request("d01", session, MENU_SCRIPT, &profile);
+    as_ordinary_user(|| run_session_with(&m.rt, &guard, &|| false, &req, &V2_WAITS))
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_that_denies_the_user_does_not_stop_the_next_launch() {
+    let m = runtime_v2("session-v2-shut");
+    m.add_disc("d01", None);
+    let end = play_ordinary(&m, SESSION, Some(Resists::Listing)).unwrap();
+    assert!(end.ran);
+    assert!(!end.uncleaned, "the folder is gone");
+    assert_eq!(end.folder, m.session_dir(SESSION));
+    assert_eq!(files_in(&end.folder), REBUILT);
+    assert!(play_ordinary(&m, "job/explorer-1/e002", None).unwrap().ran);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_full_folder_without_an_owner_stops_the_next_launch() {
+    let m = runtime_v2("session-v2-ownerless");
+    m.add_disc("d01", None);
+    let end = play_ordinary(&m, SESSION, Some(Resists::ListingOwnerless)).unwrap();
+    assert!(end.ran && end.uncleaned);
+    assert_eq!(fs::read_to_string(m.root().join("uncleaned.txt")).unwrap(), format!("{SESSION}\n"));
+    assert_eq!(play_ordinary(&m, "job/explorer-1/e002", None), Err(SessionRefused::Unclean));
+    assert_eq!(launches(&m), 1);
+    // Emptied by hand, it goes by itself.
+    fs::remove_file(m.session_dir(SESSION).join("shut/left")).unwrap();
+    assert!(play_ordinary(&m, "job/explorer-1/e002", None).unwrap().ran);
+    assert!(!m.session_dir(SESSION).exists() && !m.root().join("uncleaned.txt").exists());
 }
 
 #[test]

@@ -451,9 +451,123 @@ mod tests {
     }
 
 
+    /// The session `names` of `work`, in whose folder a disc's program left three folders, one in the other, that keep
+    /// the user out, each with a file that does so too. Called with a user's ordinary rights.
+    #[cfg(windows)]
+    fn leave_shut_folders(work: &Path, names: &str) -> PathBuf {
+        let session = work.join(SESSIONS_DIR).join(names);
+        let mut folder = session.join("state");
+        let mut made = Vec::new();
+        for (name, resists) in
+            [("first", Resists::Listing), ("second", Resists::Everything), ("third", Resists::Listing)]
+        {
+            folder.push(name);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("left"), "left").unwrap();
+            resist(&folder.join("left"), Resists::Everything);
+            made.push((folder.clone(), resists));
+        }
+        fs::write(session.join("log.txt"), "log").unwrap();
+        for (folder, resists) in made.iter().rev() {
+            resist(folder, *resists);
+        }
+        session
+    }
+
+    /// Asserts that the ordinary removal of `folder` fails with "access denied", so that the test's other removals
+    /// meet a folder that does resist.
+    #[cfg(windows)]
+    fn assert_resists(folder: &Path) {
+        assert_eq!(fs::remove_dir_all(folder).unwrap_err().raw_os_error(), Some(5), "the ordinary removal");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn folders_that_deny_the_user_do_not_stop_a_rebuild() {
+        let scratch = Scratch::new("rebuild-shut");
+        let work = scratch.0.join("work");
+        as_ordinary_user(|| {
+            assert_resists(&leave_shut_folders(&work, "j1/a/e009"));
+            let session = leave_shut_folders(&work, "j1/a/e001");
+            assert_eq!(rebuild_session(&work, &session, None, &[], HELD_LIMIT), Ok(()));
+            assert_eq!(names_in(&session), ["log.txt"]);
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn folders_that_deny_the_user_do_not_stop_the_clearing() {
+        let scratch = Scratch::new("rebuild-shut-clear");
+        let work = scratch.0.join("work");
+        as_ordinary_user(|| {
+            assert_resists(&leave_shut_folders(&work, "j1/a/e009"));
+            for names in ["j1/a/e001", "j1.first/s1"] {
+                leave_shut_folders(&work, names);
+                note_uncleaned(&work, names).unwrap();
+            }
+            assert!(clear_uncleaned(&work, HELD_LIMIT));
+            assert!(!work.join("run/j1/a/e001").exists() && !work.join("run/j1.first/s1").exists());
+            assert!(!work.join(UNCLEAN_FILE).exists());
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_empty_folder_without_an_owner_is_removed_and_a_full_one_stays_noted() {
+        let scratch = Scratch::new("rebuild-ownerless");
+        let work = scratch.0.join("work");
+        let session = work.join("run/j1/a/e001");
+        as_ordinary_user(|| {
+            for resists in [Resists::ListingOwnerless, Resists::EverythingOwnerless] {
+                for names in ["e001", "e009"] {
+                    let shut = work.join("run/j1/a").join(names).join("shut");
+                    fs::create_dir_all(&shut).unwrap();
+                    resist(&shut, resists);
+                }
+                assert_resists(&work.join("run/j1/a/e009"));
+                note_uncleaned(&work, "j1/a/e001").unwrap();
+                assert!(clear_uncleaned(&work, HELD_LIMIT), "{resists:?}");
+                assert!(!session.exists() && !work.join(UNCLEAN_FILE).exists(), "{resists:?}");
+                // What such a folder holds cannot be listed, so nobody but its maker knows what to delete.
+                scratch.write("work/run/j1/a/e001/shut/left", "left");
+                resist(&session.join("shut"), resists);
+                note_uncleaned(&work, "j1/a/e001").unwrap();
+                assert!(!clear_uncleaned(&work, Duration::from_millis(300)), "{resists:?}");
+                assert_eq!(fs::read_to_string(work.join(UNCLEAN_FILE)).unwrap(), "j1/a/e001\n", "{resists:?}");
+                fs::remove_file(session.join("shut/left")).unwrap();
+                assert!(clear_uncleaned(&work, HELD_LIMIT), "{resists:?}: the emptied folder goes");
+                assert!(remove_session(&work, "j1/a/e009", HELD_LIMIT), "{resists:?}");
+            }
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_in_a_folder_that_denies_the_user_is_removed_and_not_followed() {
+        let scratch = Scratch::new("rebuild-shut-junction");
+        let work = scratch.0.join("work");
+        let outside = scratch.write_path("outside/deep/x.txt", "outside");
+        for names in ["e001", "e009"] {
+            let shut = work.join("run/j1/a").join(names).join("shut");
+            fs::create_dir_all(&shut).unwrap();
+            let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(shut.join("link"))
+                .arg(scratch.0.join("outside")).output().unwrap();
+            assert!(made.status.success(), "mklink /J failed");
+            resist(&shut, Resists::Listing);
+        }
+        as_ordinary_user(|| {
+            assert_resists(&work.join("run/j1/a/e009"));
+            assert!(remove_session(&work, "j1/a/e001", HELD_LIMIT));
+        });
+        assert!(!work.join("run/j1/a/e001").exists());
+        assert_eq!(fs::read(outside).unwrap(), b"outside");
+    }
+
     use super::*;
     use crate::testutil::{link_dir, link_file};
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
+    #[cfg(windows)]
+    use lazymkv_platform::win::resist::{as_ordinary_user, resist, Resists};
 
     fn names_in(dir: &Path) -> Vec<String> {
         let entries = fs::read_dir(dir).unwrap();
