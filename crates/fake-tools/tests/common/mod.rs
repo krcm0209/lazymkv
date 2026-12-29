@@ -632,12 +632,32 @@ pub fn hanging(h: &Harness, needle: &str, lines: u64) -> String {
     answers.to_string()
 }
 
+/// The harness's own limits with `change` made. Moved here from engine_failures.rs, with `floor`, by Task 5 of the
+/// unreadable-title plan, whose own tests need both.
+pub fn limits(change: impl FnOnce(&mut Limits)) -> Limits {
+    let mut limits = patient_limits();
+    change(&mut limits);
+    limits
+}
+
+/// The floor of a limit a healthy run must stay under in a whole-job test (T35-E5).
+pub fn floor() -> Duration {
+    Duration::from_secs(2) * ci_factor()
+}
+
 /// The harness's limits, but long enough that a run a test holds on purpose is never ended by a watchdog before the
 /// test stops the engine; set and started by a restart before any disc goes in. Moved here from engine_disc_phase.rs
 /// by Task 10 of phase 3's pull request 6, which holds an extraction.
 pub fn hold_without_watchdogs(h: &Harness) {
     let held = Duration::from_secs(600);
-    h.set_limits(Limits { scan: held, exit_wait: held, stall: held, no_line: held, ..patient_limits() });
+    h.set_limits(Limits {
+        scan: held,
+        exit_wait: held,
+        stall: held,
+        no_line: held,
+        read_errors: held,
+        ..patient_limits()
+    });
     h.restart();
 }
 

@@ -67,12 +67,23 @@ pub fn plan_seasons(plan: &Plan) -> Vec<u32> {
 }
 
 /// Phase 4 design Z4-24 (T42-R18, sentence 3): the show and the episodes the plan's wanted titles name, as the
-/// `episodes` key of `status` and `history` and the `filed` notification word them: `Stand-in Show (2011), season
-/// 1, episodes 1 to 4`. Seasons are in order and joined by `; `; season 0 reads `specials`; without a year the
-/// brackets go, and without the show's title the sentence starts at the season. None for a film plan or when no
-/// wanted episode title that is not suggested has both a season and a number (T42-E20). Pure. Def: phase 4 pull
-/// request 2, Task 10. Use: `job_summary`, the engine's `filed` message.
+/// `episodes` key of `status` and `history` words them: `Stand-in Show (2011), season 1, episodes 1 to 4`. The episodes
+/// are `episodes_text`'s; without a year the brackets go, and without the show's title the sentence starts at the
+/// season. None where `episodes_text` is. Pure. Def: phase 4 pull request 2, Task 10. Use: `job_summary`.
 pub fn episodes_sentence(plan: &Plan) -> Option<String> {
+    let seasons = episodes_text(plan)?;
+    Some(match (&plan.identity.title, plan.identity.year) {
+        (Some(title), Some(year)) => format!("{title} ({year}), {seasons}"),
+        (Some(title), None) => format!("{title}, {seasons}"),
+        (None, _) => seasons,
+    })
+}
+
+/// The episodes of `episodes_sentence`, without the show: `season 1, episodes 1 to 4`. Seasons are in order and joined
+/// by `; `; season 0 reads `specials`. None for a film plan or when no wanted episode title that is not suggested has
+/// both a season and a number (T42-E20). Pure. Def: phase 4b, Task 10. Use: `episodes_sentence`, the engine's `filed`
+/// message.
+pub fn episodes_text(plan: &Plan) -> Option<String> {
     let seasons: Vec<String> = plan_seasons(plan)
         .into_iter()
         .filter_map(|season| {
@@ -84,15 +95,7 @@ pub fn episodes_sentence(plan: &Plan) -> Option<String> {
             Some(if season == 0 { format!("specials, {numbers}") } else { format!("season {season}, {numbers}") })
         })
         .collect();
-    if seasons.is_empty() {
-        return None;
-    }
-    let seasons = seasons.join("; ");
-    Some(match (&plan.identity.title, plan.identity.year) {
-        (Some(title), Some(year)) => format!("{title} ({year}), {seasons}"),
-        (Some(title), None) => format!("{title}, {seasons}"),
-        (None, _) => seasons,
-    })
+    (!seasons.is_empty()).then(|| seasons.join("; "))
 }
 
 /// Episode numbers in sentence 3's words: `episode 4`, `episodes 1 to 4`, `episodes 1 to 3 and 5`, `episodes 1, 3
@@ -431,6 +434,8 @@ pub(crate) mod tests {
     fn two_seasons_in_order() {
         let found = sentence(&[(2, &[1]), (1, &[21]), (1, &[22])]);
         assert_eq!(found.as_deref(), Some("Stand-in Show (2011), season 1, episodes 21 to 22; season 2, episode 1"));
+        let plan = named(Some("Stand-in Show"), Some(2011), &[(2, &[1]), (1, &[21]), (1, &[22])]);
+        assert_eq!(episodes_text(&plan).as_deref(), Some("season 1, episodes 21 to 22; season 2, episode 1"));
     }
 
     #[test]

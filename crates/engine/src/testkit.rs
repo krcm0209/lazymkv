@@ -109,9 +109,9 @@ const SETTLE_CAP: Duration = Duration::from_secs(10);
 /// How long a scan waits in `TestGuard` for the recorded lookups' files (R23.2), counted in looks `POLL` apart
 /// (`looked_for`) and not by the clock, so that a runner that stands still does not use it up. It is not scaled by
 /// `ci_factor` (Ruling R29.c2b): the recorder starts its time-limit clock before the spawn, so this wait counts against
-/// the scan limit, and a scan whose lookups never answer, as a second synthetic disc's do, waits for all of it. Slow
-/// lookups do not use it up either: RunScan has waited for their round's end before (`TestHooks::round_wait`, Ruling
-/// R29.c2c). Only a native harness, which takes no hooks, has this wait alone.
+/// the scan limit. A scan that RunScan held until its lookup round had ended (`TestHooks::round_wait`, Ruling R29.c2c)
+/// has none of it: nothing the round left unanswered, as a second synthetic disc's lookups are, comes afterwards. A
+/// later scan of the job has it, and a native harness, which takes no hooks, has this wait alone.
 const LOOKUP_WAIT_CAP: Duration = Duration::from_secs(5);
 
 /// What the harness's waiting bounds are multiplied by: 4 when the `CI` environment variable is set, as GitHub Actions
@@ -698,7 +698,7 @@ impl Harness {
             defaults["tv_root"] = Value::String(folders.shows.display().to_string());
         }
         let lookups_wait = Arc::new(AtomicBool::new(true));
-        let waited = WaitedUrls { scenario: urls, discs: BTreeMap::new(), records: BTreeSet::new() };
+        let waited = WaitedUrls { scenario: urls, ..WaitedUrls::default() };
         let lookup_urls: SharedUrls = Arc::new(Mutex::new(waited));
         let spawn_hooks = SpawnHooks::default();
         let spawns = Arc::new(Mutex::new(Vec::new()));
@@ -825,9 +825,10 @@ impl Harness {
         // `TestGuard` run out before the round ends, so a scan waits for the round itself to end. No tool's limit runs
         // yet, so the cap is the harness's longest; a test in `wait` gives up sooner on a round that stands still.
         let waits = Arc::clone(&self.lookups_wait);
-        let round_wait: RoundWait = Arc::new(move |end: &Receiver<()>| {
-            if waits.load(Ordering::SeqCst) {
-                let _ = end.recv_timeout(RUN_UNTIL_CAP * ci_factor());
+        let urls = Arc::clone(&self.lookup_urls);
+        let round_wait: RoundWait = Arc::new(move |folder: &Path, end: &Receiver<()>| {
+            if waits.load(Ordering::SeqCst) && end.recv_timeout(RUN_UNTIL_CAP * ci_factor()).is_ok() {
+                lock(&urls).ended.insert(folder.to_path_buf());
             }
         });
         let hooks = TestHooks {
@@ -1566,12 +1567,16 @@ impl Harness {
     /// it sees the state could otherwise find no timer and leave the job waiting for good (Ruling R29.c2a). Panics
     /// when no timer becomes pending within 10 s, 40 s under CI (`ci_factor`). Def: T22. Use: T22 to T29.
     pub fn fire_timers(&self) {
+        self.fire_timers_within(WAIT_CAP * ci_factor());
+    }
+
+    /// `fire_timers` with its own time limit.
+    pub(crate) fn fire_timers_within(&self, cap: Duration) {
         self.deliver();
-        let cap = WAIT_CAP * ci_factor();
         let deadline = Instant::now() + cap;
         while self.timers.pending().is_empty() {
             if Instant::now() >= deadline {
-                panic!("fire_timers: no timer became pending within {} s", cap.as_secs());
+                panic!("fire_timers: no timer became pending within {cap:?}");
             }
             thread::sleep(POLL);
         }
@@ -1901,6 +1906,7 @@ pub fn patient_limits() -> Limits {
         stall: patient,
         no_line: patient,
         read_error_rate: 20,
+        read_errors: patient,
     }
 }
 
@@ -2137,21 +2143,21 @@ impl Runner {
 }
 
 /// Ruling R23.2: stand-in runs are faster than the recorded lookups' file writes. Before it spawns a scan (arguments
-/// holding `info` and a `--profile=` argument), this guard waits, at most 5 s, until `<the profile's
-/// folder>/lookup-status.txt` holds a status line of each kind the merged `http.json` asks for and no line ends in
-/// `000` (Ruling T4-R1). Each `url` of its `answers` is read after the same variable substitution
-/// `RecordedTransport::from_file` applies; every distinct URL under `DISCDB` or `TMDB` then needs a line of its kind:
-/// a dischash URL a `dischash` line, a discid URL a `discid` line, a record URL (`/3/movie/<id>` or `/3/tv/<id>` with
-/// `append_to_response=external_ids`) its `tmdb <kind>/<id>` line, a season URL (`/3/tv/<id>/season/<n>`) its
-/// `season-<n>` line, and the search family (URLs under `/3/search/`, and any URL that still starts with `{` after
-/// the substitution, which is a search URL) at least as many lines whose key is `search`, `search-tagged` or
-/// `search-entry` as there are distinct search URLs. A URL under neither root (a webhook) needs no line, nor does a
-/// URL of none of those kinds. The engine's planning still never waits, and the whole-job tests are deterministic. It
-/// relies on `run_round` applying each outcome to the book before it saves the status file. Before any spawn it runs
-/// the first `on_spawn` action not yet run whose needles the arguments hold (Task 24). Every spawn then goes to
-/// `native_guard()` through `retry_busy` (Ruling R29.c4): the Job Object runner on Windows, so every Windows whole fake
-/// job runs it (Ruling W7), and `StdProcessGuard` elsewhere. Before all of that it keeps a copy of the spawn for
-/// `Harness::spawns` (Task T3-22).
+/// holding `info` and a `--profile=` argument), this guard waits, at most 5 s and not at all for a scan whose lookup
+/// round has ended already (`WaitedUrls::ended`), until `<the profile's folder>/lookup-status.txt` holds a status line
+/// of each kind the merged `http.json` asks for and no line ends in `000` (Ruling T4-R1). Each `url` of its `answers`
+/// is read after the same variable substitution `RecordedTransport::from_file` applies; every distinct URL under
+/// `DISCDB` or `TMDB` then needs a line of its kind: a dischash URL a `dischash` line, a discid URL a `discid` line, a
+/// record URL (`/3/movie/<id>` or `/3/tv/<id>` with `append_to_response=external_ids`) its `tmdb <kind>/<id>` line, a
+/// season URL (`/3/tv/<id>/season/<n>`) its `season-<n>` line, and the search family (URLs under `/3/search/`, and any
+/// URL that still starts with `{` after the substitution, which is a search URL) at least as many lines whose key is
+/// `search`, `search-tagged` or `search-entry` as there are distinct search URLs. A URL under neither root (a webhook)
+/// needs no line, nor does a URL of none of those kinds. The engine's planning still never waits, and the whole-job
+/// tests are deterministic. It relies on `run_round` applying each outcome to the book before it saves the status file.
+/// Before any spawn it runs the first `on_spawn` action not yet run whose needles the arguments hold (Task 24). Every
+/// spawn then goes to `native_guard()` through `retry_busy` (Ruling R29.c4): the Job Object runner on Windows, so every
+/// Windows whole fake job runs it (Ruling W7), and `StdProcessGuard` elsewhere. Before all of that it keeps a copy of
+/// the spawn for `Harness::spawns` (Task T3-22).
 struct TestGuard {
     /// `scan_waits_for_lookups`.
     wait: Arc<AtomicBool>,
@@ -2182,9 +2188,13 @@ impl ProcessGuard for TestGuard {
         let profile = spawn.args.iter().find_map(|arg| arg.strip_prefix("--profile="));
         let folder = profile.and_then(|profile| Path::new(profile).parent());
         if let (true, Some(folder)) = (scan && self.wait.load(Ordering::SeqCst), folder) {
-            let urls = lock(&self.urls).of_job(folder);
+            let (urls, ended) = {
+                let mut urls = lock(&self.urls);
+                (urls.of_job(folder), urls.ended.remove(folder))
+            };
+            let cap = if ended { Duration::ZERO } else { LOOKUP_WAIT_CAP };
             let status = folder.join("lookup-status.txt");
-            if !looked_for(LOOKUP_WAIT_CAP, || thread::sleep(POLL), || urls.is_empty() || answered(&status, &urls)) {
+            if !looked_for(cap, || thread::sleep(POLL), || urls.is_empty() || answered(&status, &urls)) {
                 // Shown only when the test fails. The disc may now be planned as one no lookup knows.
                 eprintln!("the scan for {} went on without the answers to its lookups", folder.display());
             }
@@ -2246,6 +2256,9 @@ struct WaitedUrls {
     /// The status keys of the records `Harness::answer_record` answered (`tmdb <kind>/<id>`) and of the seasons
     /// `Harness::answer_season` did (`season-<n>`), which every scan waits for as well.
     records: BTreeSet<String>,
+    /// The folder of each job whose next scan RunScan held until its lookup round had ended, so that scan's lookups
+    /// have all the answers they will get. The scan takes its folder out, so a later one waits for a later round.
+    ended: BTreeSet<PathBuf>,
 }
 
 /// The `WaitedUrls` the harness and its `TestGuard` share.
@@ -2510,6 +2523,7 @@ mod tests {
             scenario: lookups(&["dischash"]),
             discs: BTreeMap::from([("AB12".to_string(), lookups(&["dischash", "discid"]))]),
             records: BTreeSet::from(["tmdb movie/900209".to_string()]),
+            ended: BTreeSet::new(),
         };
         let scratch = Scratch::new("guard-record");
         let status = scratch.0.join("lookup-status.txt");

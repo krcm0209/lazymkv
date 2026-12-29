@@ -171,6 +171,8 @@ fn seed(h: &Harness, n: u64, state: State) -> String {
         plan: None, titles: vec![], filed_unix: None, collisions: vec![], notes: vec![], tuning_copy: None,
         rip_deleted_unix: None,
         copy_read_failures: 0,
+        titles_read: 0,
+        unread: false,
     };
     let dir = h.data().join("jobs").join(&id);
     fs::create_dir_all(&dir).unwrap();
@@ -2239,6 +2241,20 @@ fn held_half_film() -> (Harness, Client, String) {
     (h, c, id)
 }
 
+/// The hold's message says how much of the film the disc holds, as the sheet does, from the job folder's scan.
+#[test]
+fn a_held_half_films_message_says_how_much_of_the_film_the_disc_holds() {
+    let (h, _c, id) = held_half_film();
+    h.settle();
+    let held = h.notifications().into_iter().filter(|sent| matches!(sent.event, NotifyEvent::NeedsReview { .. }));
+    let held: Vec<String> = held.map(|sent| sent.message).collect();
+    let told = format!(
+        "Synthetic Movie: This disc holds 1 h 59 min of a film that runs 2 h 59 min. It may be one of two discs. \
+         Answer with: lazymkvctl review {id}"
+    );
+    assert_eq!(held, [told]);
+}
+
 /// PU-1: the length of a film the owner names in review is checked too. The job is held once more, and a plain
 /// approval then files it.
 #[test]
@@ -3539,6 +3555,75 @@ fn stop_returns_within_the_drain_bound_while_a_webhook_hangs() {
     assert!(took < Duration::from_secs(NOTIFY_DRAIN_S + 10), "{took:?}");
 }
 
+// ---- test_message ----
+
+const HOOK_URL: &str = "http://hooks.local/api/webhook/hook-sentinel-1c4b";
+
+/// `test_message` (PU-3) sends one message of event `test`, of no job, to each set channel, and answers what each did:
+/// delivered, not set, or failed with a reason. No part of a URL is in the reply or in engine.log.
+#[test]
+fn test_message_sends_one_message_and_says_what_each_channel_did() {
+    let h = stand_in(&[DISC_A], settings());
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let not_set = |name: &str| json!({"name": name, "result": "not_set"});
+    assert_eq!(c.ok("test_message", Value::Null),
+        json!({"channels": [not_set("ha_webhook_url"), not_set("webhook_url")]}));
+    assert!(h.http().posts().is_empty());
+
+    h.secrets().set("ha_webhook_url", HA_URL).unwrap();
+    h.http().answer(HA_URL, 200, b"");
+    let delivered = json!({"name": "ha_webhook_url", "result": "delivered"});
+    assert_eq!(c.ok("test_message", Value::Null), json!({"channels": [delivered, not_set("webhook_url")]}));
+    let posts = h.http().posts();
+    assert_eq!(posts.iter().map(|(url, _, _)| url.as_str()).collect::<Vec<_>>(), [HA_URL]);
+    let mut body: Value = serde_json::from_slice(&posts[0].2).unwrap();
+    assert!(body.as_object_mut().unwrap().remove("time").is_some_and(|time| time.is_u64()));
+    assert_eq!(body, json!({"event": "test", "job_id": null, "fingerprint": null, "title": null, "drive": null,
+        "message": "This is a test message from lazymkv. If you can read it, messages reach you here."}));
+    assert!(!h.engine_log().contains("was not delivered"), "{}", h.engine_log());
+
+    h.secrets().set("webhook_url", HOOK_URL).unwrap();
+    h.http().answer(HOOK_URL, 404, b"");
+    let reply = c.ok("test_message", Value::Null);
+    assert_eq!(reply, json!({"channels": [delivered,
+        {"name": "webhook_url", "result": "failed", "reason": "webhook_url: HTTP 404 after 3 attempts"}]}));
+    h.wait("the refusal's line", |h| h.engine_log().contains(
+        "notification test for no job was not delivered: webhook_url: HTTP 404 after 3 attempts"));
+    for needle in ["hook-sentinel", "/api/webhook", "hooks.local", "ha.local"] {
+        assert!(!reply.to_string().contains(needle), "{reply}");
+        assert!(!h.engine_log().contains(needle), "{}", h.engine_log());
+    }
+}
+
+/// The message is sent on a thread of its own: the engine answers other requests while a webhook hangs, and a stop does
+/// not wait for it.
+#[test]
+fn test_message_neither_blocks_the_engine_nor_its_stop() {
+    let h = stand_in(&[DISC_A], settings());
+    h.secrets().set("ha_webhook_url", HA_URL).unwrap();
+    h.http().answer(HA_URL, 200, b"");
+    let gate = h.http().gate(HA_URL);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let test = c.send("test_message", Value::Null);
+    h.wait("a held POST", |h| !h.http().posts().is_empty());
+    // `history` is answered while the POST hangs: its reply comes first.
+    assert_eq!(c.ok("history", json!({})), json!([]));
+    gate.open();
+    let (_, reply) = c.reply_to(test);
+    assert!(matches!(reply, Reply::Ok { .. }), "{reply:?}");
+
+    let gate = h.http().gate(HA_URL);
+    c.send("test_message", Value::Null);
+    h.wait("a second held POST", |h| h.http().posts().len() == 2);
+    let started = Instant::now();
+    h.restart();
+    let took = started.elapsed();
+    gate.open();
+    assert!(took < Duration::from_secs(NOTIFY_DRAIN_S + 10), "{took:?}");
+}
+
 // ---- Shutdown, progress, command and notifications ----
 
 #[test]
@@ -3853,7 +3938,12 @@ fn a_media_read_error_failure_message_says_try_the_other_drive() {
     h.wait("the failed notification", failed_sent);
     let failed = h.notifications().pop().unwrap();
     assert_eq!(failed.event, NotifyEvent::Failed { class: FailureClass::MediaReadError });
-    assert!(failed.message.ends_with("; try the other drive"), "{}", failed.message);
+    // The scripted steps make no plan, so the message names the disc by its own name.
+    assert_eq!(
+        failed.message,
+        "The disc \"MOVIE-DIRECT\": the drive could not read the whole disc. Clean the disc and put it in again, \
+         and I go on where I stopped. If that does not help, try the other drive."
+    );
 }
 
 // ---- Share work off the owner thread and the share checks (engine.md:584 to :590; Rulings W15, W21) ----

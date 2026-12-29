@@ -6,7 +6,8 @@
 use std::io::{BufRead, Read, Write};
 
 use lazymkv_core::ipc::{
-    read_reply, Envelope, OutputStream, Reply, StartRefused, MAX_LINE_BYTES, PROTOCOL_VERSION,
+    read_reply, ChannelResult, Delivery, Envelope, OutputStream, Reply, StartRefused, MAX_LINE_BYTES,
+    PROTOCOL_VERSION,
 };
 use lazymkv_core::lookup::stale::civil_date;
 use lazymkv_core::review_doc::day_month;
@@ -22,7 +23,7 @@ use crate::{argument_error, relayed_paths, retune_spec, Env, NOT_ELEVATED, NOT_R
 
 /// Design part 9.6's engine commands as (name, synopsis after "usage: lazymkvctl "), in its table order.
 /// Def: T28. Use: T28.
-pub(crate) const ENGINE_COMMANDS: [(&str, &str); 16] = [
+pub(crate) const ENGINE_COMMANDS: [(&str, &str); 17] = [
     ("status", "status"), ("watch", "watch"), ("history", "history [--before JOB]"),
     ("settings", "settings get | settings set FILE"), ("secret", "secret set NAME | secret unset NAME"),
     ("selftest", "selftest"),
@@ -33,6 +34,7 @@ pub(crate) const ENGINE_COMMANDS: [(&str, &str); 16] = [
     ("sessions", "sessions | sessions close ID | sessions forget ID"),
     ("score", "score | score --json"),
     ("keep", "keep [--json] | keep ask [--all] | keep set \"KEY=VALUE\" ... (\"KEY=\" opens the question again)"),
+    ("test-message", "test-message"),
 ];
 
 /// The argument error of a request whose line, newline excluded, is longer than MAX_LINE_BYTES (engine.md "Pull
@@ -49,9 +51,12 @@ const NO_EXIT_CODE: &str = "lazymkvctl: the engine's reply has no exit_code";
 const BAD_OUTPUT: &str = "lazymkvctl: the engine's command_output has no stream and line";
 /// The message of exit 4 when `score`'s `ok` carries no counts.
 const NO_SCORE: &str = "lazymkvctl: the engine's reply is not a score";
+/// The message of exit 4 when `test-message`'s `ok` carries no channels.
+const NO_CHANNELS: &str = "lazymkvctl: the engine's reply names no channels";
 
 /// Runs one engine command of design part 9.6; argv[0] is an ENGINE_COMMANDS name. Exits 0 on `ok`, 1 on `error`,
-/// 2 on an argument error, 4 when no engine answered (T28-d). Def: T28. Use: T28.
+/// 2 on an argument error, 4 when no engine answered (T28-d); `test-message` also exits 1 when its message did not
+/// arrive (`sent`). Def: T28. Use: T28.
 pub(crate) fn run(argv: &[String], env: Env) -> i32 {
     let name = argv[0].as_str();
     match exchange_of(name, &argv[1..], env.ctx, &mut *env.stdin).and_then(within_line_limit) {
@@ -147,6 +152,8 @@ enum Answer {
     ExitCode,
     /// The reply's `result` in words (`score_text`); exit 0, or NO_SCORE and exit 4.
     Score,
+    /// The reply's `channels`, one line each (`sent`); exit 0 or 1, or NO_CHANNELS and exit 4.
+    TestMessage,
 }
 
 /// The checked exchange of engine command `name` over `words` (design part 9.6's table). Every check, the settings
@@ -206,6 +213,10 @@ fn exchange_of(name: &str, words: &[String], ctx: &Ctx, stdin: &mut dyn Read) ->
             let answer = if args.switch("--json") { Answer::Result } else { Answer::Score };
             nothing_left(args)?;
             Ok(Exchange::ask("score", Value::Null, answer))
+        }
+        "test-message" => {
+            nothing_left(Args::new(words, &[]))?;
+            Ok(Exchange::ask("test_message", Value::Null, Answer::TestMessage))
         }
         _ => Err(format!("{name} is not an engine command")),
     }
@@ -467,7 +478,46 @@ fn answered(answer: &Answer, result: Value, selftest: Option<Value>, out: &mut d
                 4
             }
         },
+        Answer::TestMessage => match result.get("channels").cloned().map(serde_json::from_value::<Vec<ChannelResult>>) {
+            Some(Ok(channels)) => sent(&channels, out),
+            _ => {
+                let _ = writeln!(err, "{NO_CHANNELS}");
+                4
+            }
+        },
     }
+}
+
+/// `test-message` in words (PU-3): one line per channel, how to switch on one that is off, and with none set how to set
+/// one. Exit 0 when the message arrived at one channel at least and at every one that is set and on, else 1.
+fn sent(channels: &[ChannelResult], out: &mut dyn Write) -> i32 {
+    let (mut delivered, mut failed) = (0, 0);
+    for channel in channels {
+        let (name, switch) = match channel.name.as_str() {
+            "ha_webhook_url" => ("Home Assistant", "home_assistant"),
+            "webhook_url" => ("webhook", "webhook"),
+            other => (other, other),
+        };
+        let line = match &channel.result {
+            Delivery::Delivered => {
+                delivered += 1;
+                format!("{name}: delivered.")
+            }
+            Delivery::NotSet => format!("{name}: not set up."),
+            Delivery::Off => {
+                format!("{name}: switched off. To switch it on, set messages.{switch} to true in the settings.")
+            }
+            Delivery::Failed { reason } => {
+                failed += 1;
+                format!("{name}: not delivered. Details: {reason}")
+            }
+        };
+        let _ = writeln!(out, "{line}");
+    }
+    if channels.iter().all(|channel| channel.result == Delivery::NotSet) {
+        let _ = writeln!(out, "To set one up: lazymkvctl secret set ha_webhook_url");
+    }
+    i32::from(delivered == 0 || failed > 0)
 }
 
 /// `score` in words (PU-7, design 16.1): the filed discs by row, why lazymkv asked, the discs not filed and those left

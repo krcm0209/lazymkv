@@ -177,9 +177,9 @@ pub enum Request {
         job: String,
         /// Whether the document lists every item, not only those awaiting an answer (phase 3 design, part 11).
         all: bool,
-        /// The identity and the season to build the sheet for, from the optional payload keys `identity` and
-        /// `season` (phase 4 design, part 8.2, Z4-31); each absent stands as the job has it. Def: phase 4 pull
-        /// request 3, Task 7.
+        /// The identity, the season and the disc's first episode to build the sheet for, from the optional payload
+        /// keys `identity`, `season` (phase 4 design, part 8.2, Z4-31) and `first` (PU-15); each absent stands as the
+        /// job has it. Def: phase 4 pull request 3, Task 7.
         with: ReviewWith,
     },
     /// `discard_preview`: asks how much data a discard would delete (phase 3 design, part 11). Def: P3-T6. Use:
@@ -218,6 +218,9 @@ pub enum Request {
         /// The client's version.
         version: String,
     },
+    /// `test_message`: sends one test message to each webhook that is set and switched on, and answers what each
+    /// channel did (PU-3, design 16.1).
+    TestMessage,
 }
 
 /// Why a `shutdown` stops the engine, so that the app knows a stop on purpose from a crash. Def: the desktop app's
@@ -322,7 +325,7 @@ struct ReviewPayload {
 }
 
 /// The payload of `review`: `all` is optional and reads as false (phase 3 design, part 11); `identity` and `season`
-/// are optional (phase 4 design, part 8.2).
+/// are optional (phase 4 design, part 8.2), and so is `first`, a number from 1 (PU-15).
 #[derive(serde::Deserialize)]
 struct ReviewDocPayload {
     job: String,
@@ -376,6 +379,7 @@ pub fn parse_request(line: &str) -> Result<(Option<u64>, Request), String> {
         "ui_quit" => Request::UiQuit,
         "sessions" => Request::Sessions,
         "score" => Request::Score,
+        "test_message" => Request::TestMessage,
         "settings_set" | "secret_set" | "secret_unset" | "retry" | "cancel" | "discard" | "rip_again" | "history"
         | "shutdown" | "command" | "review_action" | "review" | "discard_preview" | "identity_search"
         | "session_action" | "hello" => {
@@ -428,6 +432,9 @@ fn decode_request(kind: &str, payload: Value) -> Result<Request, String> {
         }
         "review" => {
             let ReviewDocPayload { job, all, with } = decode(kind, payload)?;
+            if with.first == Some(0) {
+                return Err("a first episode is a number from 1".to_string());
+            }
             Request::Review { job, all, with }
         }
         "discard_preview" => Request::DiscardPreview { job: decode::<JobPayload>(kind, payload)?.job },
@@ -900,6 +907,33 @@ pub struct Notification {
     pub time: u64,
 }
 
+/// What one channel did with a notification: one row of `test_message`'s answer, `{"channels": [..]}` (PU-3).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ChannelResult {
+    /// The channel's secret, one of `WEBHOOK_SECRETS`.
+    pub name: String,
+    /// The outcome, its `result` tag and fields written beside `name`.
+    #[serde(flatten)]
+    pub result: Delivery,
+}
+
+/// Whether a notification arrived at one channel.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", tag = "result")]
+pub enum Delivery {
+    /// A 2xx answered.
+    Delivered,
+    /// The channel's URL is not set, so nothing was sent.
+    NotSet,
+    /// The setting `messages` has the channel switched off, so nothing was sent.
+    Off,
+    /// No attempt was answered with a 2xx.
+    Failed {
+        /// Why, naming the channel and never its URL.
+        reason: String,
+    },
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -936,6 +970,23 @@ mod tests {
         assert!(WEBHOOK_SECRETS.iter().all(|name| SECRET_NAMES.contains(name) && is_secret_name(name)));
     }
 
+    /// `test_message`'s answer: each channel's name and result, and the reason only of one that failed.
+    #[test]
+    fn a_channels_result_is_written_beside_its_name() {
+        let cases = [
+            (Delivery::Delivered, json!({"name": "webhook_url", "result": "delivered"})),
+            (Delivery::NotSet, json!({"name": "webhook_url", "result": "not_set"})),
+            (Delivery::Off, json!({"name": "webhook_url", "result": "off"})),
+            (Delivery::Failed { reason: "why".to_string() },
+                json!({"name": "webhook_url", "result": "failed", "reason": "why"})),
+        ];
+        for (result, written) in cases {
+            let channel = ChannelResult { name: "webhook_url".to_string(), result };
+            assert_eq!(serde_json::to_value(&channel).unwrap(), written);
+            assert_eq!(serde_json::from_value::<ChannelResult>(written).unwrap(), channel);
+        }
+    }
+
     fn record(state: State, message: Option<&str>) -> JobRecord {
         JobRecord {
             format: JOB_FORMAT.to_string(),
@@ -957,6 +1008,8 @@ mod tests {
             tuning_copy: None,
             rip_deleted_unix: None,
             copy_read_failures: 0,
+            titles_read: 0,
+            unread: false,
         }
     }
 
@@ -964,7 +1017,7 @@ mod tests {
         TitleRecord { key: key.to_string(), scan_title: 0, rip_index: Some(0), attempts: 2, verified: true,
             verify_failures: 0, read_errors: vec![], rip_reviews, decision: None, filed: None,
             in_library: None, rip_started_ms: None,
-            copy_index: None }
+            copy_index: None, read_failures: 0 }
     }
 
     /// The error reply `parse_request` refused `line` with, read back.
@@ -1108,6 +1161,7 @@ mod tests {
             (r#"{"v":1,"type":"session_action","id":2,"payload":{"id":"900201-s01","action":"close"}}"#,
                 Request::SessionAction { id: "900201-s01".to_string(), action: "close".to_string() }),
             (r#"{"v":1,"type":"ui_quit","id":2,"payload":null}"#, Request::UiQuit),
+            (r#"{"v":1,"type":"test_message","id":2,"payload":null}"#, Request::TestMessage),
         ];
         for (line, expected) in cases {
             assert_eq!(parse_request(line), Ok((Some(2), expected)), "{line}");
@@ -1122,13 +1176,27 @@ mod tests {
         let line =
             r#"{"v":1,"type":"review","id":2,"payload":{"job":"j","identity":{"kind":"tv","id":900401},"season":3}}"#;
         let show = TmdbIdentity { kind: TmdbKind::Tv, id: 900401 };
-        let with = ReviewWith { identity: Some(show), season: Some(3) };
+        let with = ReviewWith { identity: Some(show), season: Some(3), ..ReviewWith::default() };
         assert_eq!(parse_request(line), Ok((Some(2), Request::Review { job: "j".to_string(), all: false, with })));
         let line = r#"{"v":1,"type":"review","id":2,"payload":{"job":"j"}}"#;
         let with = ReviewWith::default();
         assert_eq!(parse_request(line), Ok((Some(2), Request::Review { job: "j".to_string(), all: false, with })));
         let line = r#"{"v":1,"type":"review","id":2,"payload":{"job":"j","identity":"x"}}"#;
         let refused = parse_request(line).unwrap_err();
+        assert!(refused.contains("the review payload does not fit: "), "{refused}");
+    }
+
+    /// PU-15: `review` takes an optional first episode of the disc, a number from 1.
+    #[test]
+    fn review_takes_a_first_episode() {
+        let line = |first: &str| format!(r#"{{"v":1,"type":"review","id":2,"payload":{{"job":"j","first":{first}}}}}"#);
+        let review = |with: ReviewWith| Ok((Some(2), Request::Review { job: "j".to_string(), all: false, with }));
+        let given = ReviewWith { first: Some(9), ..ReviewWith::default() };
+        assert_eq!(parse_request(&line("9")), review(given));
+        assert_eq!(parse_request(&line("null")), review(ReviewWith::default()));
+        let refused = parse_request(&line("0"));
+        assert_eq!(refused, Err(reply_error(Some(2), "a first episode is a number from 1", &[])));
+        let refused = parse_request(&line("-1")).unwrap_err();
         assert!(refused.contains("the review payload does not fit: "), "{refused}");
     }
 

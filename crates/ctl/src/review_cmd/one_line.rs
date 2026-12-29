@@ -22,7 +22,7 @@ impl Session<'_> {
         let identity = identity.or(self.built.identity);
         let asked_again = self.needs_sheet_again(identity, season);
         if asked_again {
-            if let Err(code) = self.sheet_again(identity, season) {
+            if let Err(code) = self.sheet_again(identity, season, None) {
                 return code;
             }
             if !options.yes {

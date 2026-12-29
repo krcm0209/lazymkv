@@ -176,8 +176,9 @@ pub enum ScanOutcome {
 /// parts 5.3, 5.4 step 4). A scan that prints no line for `limits.no_line` before its final message is killed and
 /// fails as `Unknown` with `SCAN_SILENT` (T35-R9, T35-E5). Every call writes `out` from the start (S58). A message the
 /// table of message classes names gives `Failed` with its class and text (T35-R4), `MSG:1009` gives
-/// `ProfileRejected`, and a scan without `MSG:5011` and a `TCOUNT` line fails whatever its exit code. A copy is
-/// scanned by the same rules (T36-R12). Def: T13; T36-5 adds `source`. Use: T23.
+/// `ProfileRejected`, and a scan without `MSG:5011` and a `TCOUNT` line fails whatever its exit code; after
+/// `MSG:3032` that failure's message starts with `WRONG_REGION`. A copy is scanned by the same rules (T36-R12). Def:
+/// T13; T36-5 adds `source`. Use: T23.
 pub fn scan(
     ctx: &ToolCtx,
     program: &Path,
@@ -198,20 +199,31 @@ pub fn scan(
         // T35-R7: a scan the exit wait killed stays `Unknown`; it wrote nothing to staging.
         Kill::ExitWait => failed(UNKNOWN, EXIT_WAIT_PASSED),
         Kill::Cancel => failed(UNKNOWN, CANCELLED),
-        // Only a rip is killed for silence or a lost share.
-        Kill::None | Kill::LineKill | Kill::Silence | Kill::ShareLost => {
-            if let Some((class, message)) = &summary.classed {
-                failed(Failure { class: *class, output: None }, &message.text)
-            } else if let Some(text) = &summary.profile_rejected {
-                ScanOutcome::ProfileRejected { text: text.clone() }
-            } else if !summary.scan_complete {
-                let code = exit_text(&run, kill);
-                failed(UNKNOWN, &format!("the scan ended without MSG:5011 and a TCOUNT line (exit code {code})"))
-            } else {
-                ScanOutcome::Done { text: String::from_utf8_lossy(&run.stdout).into_owned(), summary }
-            }
+        // Only a rip and a copy are killed for silence, a lost share or read errors.
+        Kill::None | Kill::LineKill | Kill::Silence | Kill::ShareLost | Kill::ReadErrors => {
+            scan_outcome(&run, summary, kill)
         }
     })
+}
+
+/// The verdict of a scan that ended and that no kill decided, in `scan`'s order: a message the table names, a rejected
+/// profile, then whether the scan is complete. `MSG:3032` decides nothing: it only explains a scan that is not.
+fn scan_outcome(run: &RunResult, summary: RunSummary, kill: Kill) -> ScanOutcome {
+    let failed = |failure, message: String| ScanOutcome::Failed { failure, message };
+    if let Some((class, message)) = &summary.classed {
+        failed(Failure { class: *class, output: None }, message.text.clone())
+    } else if let Some(text) = &summary.profile_rejected {
+        ScanOutcome::ProfileRejected { text: text.clone() }
+    } else if !summary.scan_complete {
+        let code = exit_text(run, kill);
+        let mut message = format!("the scan ended without MSG:5011 and a TCOUNT line (exit code {code})");
+        if summary.region_mismatch {
+            message = format!("{WRONG_REGION}: {message}");
+        }
+        failed(UNKNOWN, message)
+    } else {
+        ScanOutcome::Done { text: String::from_utf8_lossy(&run.stdout).into_owned(), summary }
+    }
 }
 
 /// `classify_title_failure`'s first two arguments, read when a rip has failed (design part 5.6 step 6) and when a
@@ -360,11 +372,11 @@ pub struct CopyRun {
 
 /// Runs and records the whole-disc copy of drive `drive` into the empty folder `dir`, recorded into `out` (spec 6.3,
 /// design part 10 of phase 3). It runs as a rip does: no limit of its own, the exit wait after its final message
-/// (`MSG:5069`, `MSG:5070` or `MSG:5079`), and the rip's watchdogs through `watch` (spec 10.4; T35-R6 to T35-R8).
-/// The verdict, in this order: a complete copy killed by the exit wait gives `Copied` (T36-E24); any other kill is
-/// classed as a rip's is, with `COPY_SHARE_LOST` for a lost share; a licence message gives `Licence`; another message
-/// the table names gives its class; a complete copy gives `Copied`; a `MSG:5069` fails with sentence 2, and with no
-/// final message with sentence 1. Those two are classed as a failed rip is, with the staging share asked first
+/// (`MSG:5069`, `MSG:5070` or `MSG:5079`), and the rip's watchdogs through `watch` (spec 10.4; T35-R6 to T35-R8,
+/// PU5-R13). The verdict, in this order: a complete copy killed by the exit wait gives `Copied` (T36-E24); any other
+/// kill is classed as a rip's is, with `COPY_SHARE_LOST` for a lost share; a licence message gives `Licence`; another
+/// message the table names gives its class; a complete copy gives `Copied`; a `MSG:5069` fails with sentence 2, and
+/// with no final message with sentence 1. Those two are classed as a failed rip is, with the staging share asked first
 /// (spec 10.2, T36-E24): a lost share, no space, a write error, then `MediaReadError` when the copy read a read error,
 /// else `Unknown`. `Err` comes only from a run that could not be started or recorded, never from S55's refusal, which
 /// is `Failed`. Def: T36-5. Use: T36-7.
@@ -409,6 +421,7 @@ fn copy_outcome(
             return failed(failure, COPY_SHARE_LOST.to_string());
         }
         Kill::Silence => return did_not_exit(RIP_SILENT.to_string()),
+        Kill::ReadErrors => return did_not_exit(READ_ERRORS_PAST_LIMIT.to_string()),
         // A copy that printed its done line and then did not exit is finished, as `copy_is_complete` reads the
         // same output (T36-E24).
         Kill::ExitWait if summary.copy_complete() => {
@@ -450,7 +463,8 @@ fn copy_failed_text(stdout: &[u8]) -> Option<String> {
 /// a message of another class the table names (T35-R4), a rejected profile, then the summary and the title folder.
 /// A rip ended for a lost share fails as `Output` with `ShareUnreachable` and `RIP_SHARE_LOST`, and asks the share no
 /// more (T35-R6). A rip killed for silence or by the exit wait is classed by `staging` with "read errors" true, with
-/// `RIP_SILENT` or `EXIT_WAIT_PASSED` and `: process did not exit` (T35-R7). Whatever `staging` classes carries
+/// `RIP_SILENT` or `EXIT_WAIT_PASSED` and `: process did not exit` (T35-R7). A rip killed for read errors without
+/// progress is classed in the same way, with `READ_ERRORS_PAST_LIMIT` (PU5-R13). Whatever `staging` classes carries
 /// `; <sentence 13>` after its message while the share does not answer (`StagingHealth::classed`, OR-5).
 ///
 /// A title folder that cannot be listed is a failed title, classed with `staging` like any other (spec 10.2: the
@@ -495,6 +509,7 @@ fn rip_outcome_listing(
             return RipOutcome::Failed { failure, message: RIP_SHARE_LOST.to_string() };
         }
         Kill::Silence => return did_not_exit(RIP_SILENT.to_string()),
+        Kill::ReadErrors => return did_not_exit(READ_ERRORS_PAST_LIMIT.to_string()),
         Kill::ExitWait => return did_not_exit(format!("{EXIT_WAIT_PASSED}{DID_NOT_EXIT}")),
         // A rip has no limit and no no-line rule of its own.
         Kill::None | Kill::Limit | Kill::NoLine | Kill::LineKill => {}
@@ -635,6 +650,10 @@ fn replace_bytes(data: &[u8], key: &[u8], with: &[u8]) -> Vec<u8> {
 /// The class every failure of the drivers has unless the summary says otherwise.
 const UNKNOWN: Failure = Failure { class: FailureClass::Unknown, output: None };
 
+/// How the message of a failed scan starts when MakeMKV had said `MSG:3032`; the engine's words know the case by this
+/// start.
+pub const WRONG_REGION: &str = "MakeMKV says the drive's region does not match the disc's (3032)";
+
 /// The message of a scan killed past `limits.scan`, which the engine retries once after a fresh drive listing (RP-5,
 /// design part 5.3). Def: T13. Use: T13, T23.
 pub const SCAN_PAST_LIMIT: &str = "the scan did not finish within scan_timeout_min and was killed";
@@ -654,6 +673,11 @@ const DID_NOT_EXIT: &str = ": process did not exit";
 /// The message of a rip killed for printing no line for `limits.exit_wait` before its final message (sentence 6,
 /// T35-R7). Def: T35-7. Use: T35-7.
 pub const RIP_SILENT: &str = "makemkvcon printed no line for exit_wait_min and was killed: process did not exit";
+
+/// The message of a rip or a copy killed because it printed a read error and no `PRGV` moved for `limits.read_errors`
+/// (sentence 5 of the unreadable-title plan, PU5-R13). Def: PU5-R13. Use: PU5-R13.
+pub const READ_ERRORS_PAST_LIMIT: &str =
+    "makemkvcon printed read errors with no progress for read_error_limit_min and was killed";
 
 /// The message of a rip ended because it made no progress for `limits.stall` and the staging share did not answer
 /// (sentence 8, T35-R6). Def: T35-7. Use: T35-7.
@@ -711,6 +735,9 @@ pub enum Kill {
     NoLine,
     /// A rip or a copy made no progress for `limits.stall` and its staging share did not answer (T35-R6).
     ShareLost,
+    /// A rip or a copy printed a read error and no `PRGV` moved for `limits.read_errors`, before its final message
+    /// (PU5-R13).
+    ReadErrors,
 }
 
 /// Which MakeMKV kept a call from running (EP-R17). Def: the desktop app's engine part, task 9. Use: the self-test.
@@ -839,20 +866,22 @@ impl ReadErrorRate {
 /// come, and kills once `limits.exit_wait` has passed since the final message (S57). A final message ends the limit,
 /// so a call that printed it and then hangs is the exit wait's, never reported as past its limit (ruling at the final
 /// review). The result's `cancelled` reflects only `ctx.cancel`, and its `timed_out` is true after the limit's or the
-/// exit wait's kill. After any kill it sleeps `limits.after_kill` (S56). It sleeps too when the recorder gives `Err`,
-/// because the recorder kills the tool on its error paths without saying so.
+/// exit wait's kill, or a watchdog's (below). After any kill it sleeps `limits.after_kill` (S56). It sleeps too when
+/// the recorder gives `Err`, because the recorder kills the tool on its error paths without saying so.
 ///
-/// The watchdogs, before the final message only (T35-R5 to T35-R9). The watcher thread of `run_watched` decides them
-/// every `WATCH_EVERY`, by `Instant`s taken from `started`; the line callback restarts their counts. Every line of
-/// standard output restarts the silence count, a `MSG:2003` line included (Z14). With `watch` None, as a scan and a
-/// listing pass, `limits.no_line` without a line kills the run as `Kill::NoLine`. With `watch`, as a rip and a copy
-/// pass: `limits.exit_wait` without a line kills it as `Kill::Silence`; each time `limits.stall` passes since the
-/// start or the last moved `PRGV`, `watch.staging` is asked on the watcher thread, and a share that does not answer
-/// kills the run as `Kill::ShareLost`, unless progress moved while it was asked, while a healthy one gives
-/// `watch.struggling(NoProgress)` and starts the count again. A cancel raised during that check wins once the share
-/// has answered. In the line callback, more than
-/// `limits.read_error_rate` read errors within 60 s give `watch.struggling(ReadErrors)`, once per run. These kills
-/// also set `timed_out`.
+/// The watchdogs, before the final message only (T35-R5 to T35-R9, PU5-R13). The watcher thread of `run_watched`
+/// decides them every `WATCH_EVERY`, by `Instant`s taken from `started`; the line callback restarts their counts.
+/// Every line of standard output restarts the silence count, a `MSG:2003` line included (Z14). With `watch` None, as a
+/// scan and a listing pass, `limits.no_line` without a line kills the run as `Kill::NoLine`. With `watch`, as a rip and
+/// a copy pass: `limits.exit_wait` without a line kills it as `Kill::Silence`. A run that keeps printing read errors is
+/// not silent, and this is what ends it: when a `MSG:2003` came since the last moved `PRGV`, and no `PRGV` has moved
+/// for `limits.read_errors` (counted from the start when none ever moved), the run is killed as `Kill::ReadErrors`
+/// (PU5-R13). The share is not asked before that kill, and the stall check does not start this count again. Each time
+/// `limits.stall` passes since the start or the last moved `PRGV`, `watch.staging` is asked on the watcher thread, and
+/// a share that does not answer kills the run as `Kill::ShareLost`, unless progress moved while it was asked, while a
+/// healthy one gives `watch.struggling(NoProgress)` and starts the count again. A cancel raised during that check wins
+/// once the share has answered. In the line callback, more than `limits.read_error_rate` read errors within 60 s give
+/// `watch.struggling(ReadErrors)`, once per run. These kills also set `timed_out`.
 fn run_makemkv(
     ctx: &ToolCtx,
     program: &Path,
@@ -876,12 +905,18 @@ fn run_makemkv(
     // The last line of standard output and the last progress, in milliseconds since `started`.
     let last_line = AtomicU64::new(0);
     let last_progress = AtomicU64::new(0);
+    // PU5-R13's own clock, the last moved `PRGV` alone (the stall check restarts `last_progress`), and whether a read
+    // error came since that move.
+    let last_moved = AtomicU64::new(0);
+    let erring = AtomicBool::new(false);
     let mut read_errors = ReadErrorRate::new(ctx.limits.read_error_rate);
     let mut read_errors_marked = false;
     let cancel = ctx.cancel.clone();
     let (exit_wait, stall, no_line) = (ctx.limits.exit_wait, ctx.limits.stall, ctx.limits.no_line);
     let (final_ref, reason_ref) = (&final_at, &reason);
     let (line_ref, progress_ref) = (&last_line, &last_progress);
+    let (moved_ref, erring_ref) = (&last_moved, &erring);
+    let read_limit = ctx.limits.read_errors;
     // How long since a clock's last mark.
     let quiet = move |clock: &AtomicU64| {
         started.elapsed().saturating_sub(Duration::from_millis(clock.load(Ordering::SeqCst)))
@@ -902,6 +937,9 @@ fn run_makemkv(
         };
         if quiet(line_ref) >= exit_wait {
             return Some(Kill::Silence);
+        }
+        if erring_ref.load(Ordering::SeqCst) && quiet(moved_ref) >= read_limit {
+            return Some(Kill::ReadErrors);
         }
         if quiet(progress_ref) < stall {
             return None;
@@ -944,7 +982,10 @@ fn run_makemkv(
                 match event {
                     LineEvent::Progress { fraction, moved } => {
                         if moved {
-                            last_progress.store(ms_since(started), Ordering::SeqCst);
+                            let now = ms_since(started);
+                            last_progress.store(now, Ordering::SeqCst);
+                            last_moved.store(now, Ordering::SeqCst);
+                            erring.store(false, Ordering::SeqCst);
                         }
                         (ctx.on_progress)(fraction);
                     }
@@ -953,6 +994,7 @@ fn run_makemkv(
                         action = LineAction::Kill;
                     }
                     LineEvent::ReadError => {
+                        erring.store(true, Ordering::SeqCst);
                         let over = read_errors.over(Instant::now());
                         if let Some(watch) = watch.filter(|_| over && !read_errors_marked && final_at.get().is_none()) {
                             read_errors_marked = true;
@@ -982,7 +1024,10 @@ fn run_makemkv(
         Kill::None
     };
     run.cancelled = ctx.cancel.is_cancelled();
-    run.timed_out = matches!(kill, Kill::Limit | Kill::ExitWait | Kill::Silence | Kill::NoLine | Kill::ShareLost);
+    run.timed_out = matches!(
+        kill,
+        Kill::Limit | Kill::ExitWait | Kill::Silence | Kill::NoLine | Kill::ShareLost | Kill::ReadErrors
+    );
     if kill != Kill::None {
         std::thread::sleep(ctx.limits.after_kill);
     }
@@ -1429,6 +1474,41 @@ mod tests {
             other => panic!("expected Failed, got {other:?}"),
         }
         assert_eq!(calls.get(), 1);
+    }
+
+    /// The verdict of a scan that ended by itself with exit code 0 and printed one `MSG` line for each of `codes`, then
+    /// `after`.
+    fn scan_of(codes: &[u32], after: &[&str]) -> ScanOutcome {
+        let mut reader = LineReader::new(Call::Scan);
+        for code in codes {
+            reader.feed(&format!("MSG:{code},0,0,\"message {code}\",\"message {code}\""));
+        }
+        for line in after {
+            reader.feed(line);
+        }
+        scan_outcome(&exited_run(), reader.finish(), Kill::None)
+    }
+
+    /// MakeMKV prints 3032 also for discs it then reads: a scan that completes is done.
+    #[test]
+    fn a_scan_with_3032_that_completes_is_done() {
+        let ended = scan_of(&[3032, 5011], &["TCOUNT:1"]);
+        assert!(matches!(&ended, ScanOutcome::Done { summary, .. } if summary.region_mismatch), "{ended:?}");
+    }
+
+    #[test]
+    fn a_scan_with_3032_that_ends_early_names_the_region() {
+        let message = format!("{WRONG_REGION}: the scan ended without MSG:5011 and a TCOUNT line (exit code 0)");
+        assert_eq!(scan_of(&[3032], &[]), ScanOutcome::Failed { failure: UNKNOWN, message });
+    }
+
+    #[test]
+    fn a_licence_message_beside_3032_stays_the_cause() {
+        let failure = Failure { class: FailureClass::Licence, output: None };
+        for codes in [[3032, 5021], [5021, 3032]] {
+            let message = "message 5021".to_string();
+            assert_eq!(scan_of(&codes, &[]), ScanOutcome::Failed { failure, message }, "{codes:?}");
+        }
     }
 
     /// The staging share of the OR-5 tests: not answering, with sentence 13 for the root `S`.

@@ -23,14 +23,19 @@ name: Menu runtime
 # prints one line, then prints its usage line and ends with status 64. No Java is started and no disc's code is read;
 # CI plays no menu (RD-17). The run shows that the program starts on Windows at all, with the runner's C runtime.
 #
-# It runs on a push to a branch that changes the manifest, packaging/menu-runtime, the release gate, its self-test and
-# fixtures, or this file (the workflow is part of what builds and checks the bytes), by hand, and when another workflow
-# calls it (workflow_call). The push trigger names branches because GitHub does not apply a path filter to a tag push,
-# so without them every tag would also start a standalone run (the review of pull request #21 (X4)).
+# A pull request or a branch that changes none of the build's inputs takes main's finished build of them from the cache
+# in place of building twice; its files are held to SHA256SUMS and to the manifest all the same, and the smoke job runs
+# as ever. A run for a tag always builds, so what is released never comes from a cache (docs/ci.md).
+#
+# It runs on a push to main that changes the manifest, packaging/menu-runtime, the release gate, its self-test and
+# fixtures, or this file (the workflow is part of what builds and checks the bytes), which saves the build for the runs
+# after it; by hand; and when another workflow calls it (workflow_call): release.yml does so for a pull request that
+# changes one of these files. The push trigger names a branch because GitHub does not apply a path filter to a tag
+# push, so without it every tag would also start a standalone run (the review of pull request #21 (X4)).
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
     paths: ['packaging/tools.json', 'packaging/menu-runtime/**', 'packaging/release/gate.sh',
             'packaging/release/gate-selftest.sh', 'packaging/release/fixtures/**', '.github/workflows/menu-runtime.yml']
   workflow_dispatch:
@@ -64,15 +69,47 @@ jobs:
           fi
           JAVA_HOME="$JAVA_HOME_17_X64" bash packaging/menu-runtime/selftest.sh
 
+      # The key holds everything the kept files are made and checked by. Only main saves under it (the last step but
+      # one), so a pull request cannot change what another run restores. A run for a tag, on main or started by hand
+      # restores nothing and builds from the sources.
+      - name: The build's key
+        id: key
+        env:
+          FILES: ${{ hashFiles('packaging/menu-runtime/**', '.github/workflows/menu-runtime.yml') }}
+        run: |
+          set -euo pipefail
+          digest="$(bash packaging/menu-runtime/inputs-digest.sh)"
+          echo "key=menu-runtime-windows-x64-$digest-$FILES" >> "$GITHUB_OUTPUT"
+
+      - name: Restore main's build of the same inputs
+        id: finished
+        if: >-
+          github.event_name != 'workflow_dispatch' && github.ref != 'refs/heads/main' &&
+          !startsWith(github.ref, 'refs/tags/')
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/out1
+          key: ${{ steps.key.outputs.key }}
+
+      - name: The restored files are whole
+        if: steps.finished.outputs.cache-hit == 'true'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/out1"
+          sha256sum --check --strict SHA256SUMS
+
       - name: First build
+        if: steps.finished.outputs.cache-hit != 'true'
         run: bash packaging/menu-runtime/build.sh "$RUNNER_TEMP/out1"
 
       - name: Second build, from clean
+        if: steps.finished.outputs.cache-hit != 'true'
         run: bash packaging/menu-runtime/build.sh "$RUNNER_TEMP/out2"
 
       # K4: the two builds of the same inputs must give the same bytes, every file of them, or nothing is kept. Every
       # difference is named before the step fails, so one run shows all of them.
       - name: The two builds are byte-identical
+        if: steps.finished.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           out1="$RUNNER_TEMP/out1"
@@ -150,6 +187,7 @@ jobs:
           echo "::endgroup::"
 
       - name: Write SHA256SUMS
+        if: steps.finished.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/out1"
@@ -160,6 +198,13 @@ jobs:
           done < "$RUNNER_TEMP/out1-files.txt"
           mv "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS
           cat SHA256SUMS
+
+      - name: Save the build
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/out1
+          key: ${{ steps.key.outputs.key }}
 
       - name: Upload the first build
         uses: actions/upload-artifact@v4

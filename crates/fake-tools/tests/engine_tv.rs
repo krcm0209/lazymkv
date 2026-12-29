@@ -140,7 +140,7 @@ fn the_filed_notification_and_history_name_the_show_and_the_episodes() {
     assert_eq!(
         filed[0].message,
         format!(
-            "filed Stand-in Show (2011), season 1, episodes 1 to 4 as 3 files under {}",
+            "Stand-in Show: season 1, episodes 1 to 4 are in the library, 3 files under {}",
             show_folder.display()
         )
     );
