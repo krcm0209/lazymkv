@@ -170,6 +170,8 @@ struct Switches {
     task_off: bool,
     /// Whether each trigger is off.
     triggers_off: Vec<bool>,
+    /// Whether one of these switches has a value that is neither on nor off.
+    odd: bool,
     /// Whether the text is one task from its beginning to its end.
     whole: bool,
 }
@@ -200,12 +202,8 @@ impl Switches {
                 if open.pop() != Some(name) {
                     return Switches { whole: false, ..found };
                 }
-                if name == "Enabled" && matches!(text.trim(), "false" | "0") {
-                    if matches!(open[..], ["Settings"] | ["Task", "Settings"]) {
-                        found.task_off = true;
-                    } else if let (true, Some(off)) = (is_trigger(&open), found.triggers_off.last_mut()) {
-                        *off = true;
-                    }
+                if name == "Enabled" {
+                    found.switch(&open, &text);
                 }
                 found.whole = open.is_empty() && name == "Task";
             } else {
@@ -215,12 +213,27 @@ impl Switches {
                 if is_trigger(&open) {
                     found.triggers_off.push(false);
                 }
-                if inside.ends_with('/') {
-                    open.pop();
+                if inside.ends_with('/') && open.pop() == Some("Enabled") {
+                    found.switch(&open, "");
                 }
             }
         }
         found
+    }
+
+    /// Takes the value of an `Enabled` directly in the innermost of the elements `open`, if that is one of the two
+    /// places that count.
+    fn switch(&mut self, open: &[&str], value: &str) {
+        let off = match open {
+            ["Settings"] | ["Task", "Settings"] => Some(&mut self.task_off),
+            _ if is_trigger(open) => self.triggers_off.last_mut(),
+            _ => None,
+        };
+        match (off, value.trim()) {
+            (None, _) | (_, "true" | "1") => {}
+            (Some(off), "false" | "0") => *off = true,
+            _ => self.odd = true,
+        }
     }
 
     /// Whether the task or each of its triggers is switched off. A task without a trigger is not.
@@ -281,7 +294,8 @@ fn is_known(call: Call, task: &str) -> Result<bool, String> {
     }
 }
 
-/// What the XML of the task `task` says of its switches. Err when it does not come, is too long or is not whole.
+/// What the XML of the task `task` says of its switches. Err when it does not come, is too long or is not whole, or
+/// when a switch has a value that is neither on nor off.
 fn xml_of(call: Call, task: &str) -> Result<Switches, String> {
     let ended = call(&["/Query", "/TN", task, "/XML"])?;
     if ended.code != Some(0) {
@@ -291,10 +305,12 @@ fn xml_of(call: Call, task: &str) -> Result<Switches, String> {
         return Err(format!("its XML is longer than {MOST_XML} bytes"));
     }
     let switches = Switches::of(&letters(&ended.output));
-    if switches.whole {
-        Ok(switches)
-    } else {
+    if !switches.whole {
         Err("its XML is not whole".into())
+    } else if switches.odd {
+        Err("a switch in its XML is neither on nor off".into())
+    } else {
+        Ok(switches)
     }
 }
 
@@ -1033,6 +1049,25 @@ mod tests {
         long.push(b' ');
         let error = state(&holding(&BOTH, &long), TaskKind::Engine).unwrap_err();
         assert_eq!(error, r"the task lazymkv\engine could not be read: its XML is longer than 65536 bytes");
+    }
+
+    /// Neither the task's switch nor a trigger's counts as on when it says something else.
+    #[test]
+    fn a_switch_that_is_neither_on_nor_off_is_a_failure() {
+        let engine = |from: &str, to: &str| {
+            state(&holding(&BOTH, changed(TaskKind::Engine, from, to).as_bytes()), TaskKind::Engine)
+        };
+        let error = r"the task lazymkv\engine could not be read: a switch in its XML is neither on nor off";
+        for odd in ["<Enabled>maybe</Enabled>", "<Enabled>False</Enabled>", "<Enabled></Enabled>", "<Enabled />",
+            "<Enabled><![CDATA[false]]></Enabled>"] {
+            assert_eq!(engine("<Settings>", &format!("<Settings>{odd}")), Err(error.to_string()), "{odd}");
+            assert_eq!(engine(TRIGGER_ON, &format!("<LogonTrigger>{odd}")), Err(error.to_string()), "{odd}");
+            let elsewhere = format!("<Settings><IdleSettings>{odd}</IdleSettings>");
+            assert_eq!(engine("<Settings>", &elsewhere), Ok(TaskState::Ready), "{elsewhere}");
+        }
+        for on in ["true", "1", " true "] {
+            assert_eq!(engine("<Settings>", &format!("<Settings><Enabled>{on}</Enabled>")), Ok(TaskState::Ready));
+        }
     }
 
     /// schtasks.exe ends with 1 when it knows no such task, and may do so too when Task Scheduler does not answer. So a
