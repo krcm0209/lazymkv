@@ -656,6 +656,55 @@ fn without_the_own_language_the_reference_is_the_first_chosen_one() {
     assert_eq!(reference_with(&["own"]), None);
 }
 
+/// KP4-R2: nobody knows the film's own language, and the answers name other languages only.
+#[test]
+fn an_unknown_own_language_leaves_the_first_track_not_named_to_measure_against() {
+    let german = |answers: &mut Answers| answers.sound_languages = list(&["deu"]);
+    let title = title_of(&[video(), dd("eng", "6", "640 Kb/s"), dd("deu", "6", "640 Kb/s")]);
+    let left_out = no_commentaries(german);
+    assert_eq!(reference(&title, &wanted_languages(None), &AudioFacts::default(), &left_out), Some(1));
+    // A dub is filed unasked, and a lone commentary is not.
+    let suspected = Verdict::CommentaryCrossLanguage;
+    for (verdict, answers, reviews) in [
+        (Verdict::Keep, &left_out, vec![]),
+        (Verdict::Keep, &chosen(german), vec![]),
+        (suspected, &left_out, vec![ReviewReason::NoWantedAudio, ReviewReason::CommentaryDetected]),
+        (suspected, &chosen(german), vec![ReviewReason::NoWantedAudio]),
+        (Verdict::ReferenceUnclear, &chosen(german), vec![ReviewReason::AudioReferenceUnclear]),
+    ] {
+        let decision = decide_chosen(&title, None, &measured(&[(2, verdict)], 1), answers);
+        assert_eq!((decision.reference, order_of(&decision)), (Some(1), vec![2]));
+        assert_eq!(decision.reviews, reviews, "{verdict:?}");
+    }
+    // The first one on the disc and not the best one; never a marked one, one without a language or a dropped one. The
+    // user's "keep" does not move it.
+    let title = title_of(&[
+        video(),
+        dd("deu", "6", "640 Kb/s"),
+        flagged("1"),
+        dd("", "6", "640 Kb/s"),
+        dd("fra", "2", "192 Kb/s"),
+        truehd("eng", "8"),
+    ]);
+    let reference_with = |languages: SoundLanguages, word: Option<(u32, AudioOverride)>| {
+        let answers = chosen(|answers| answers.sound_languages = languages);
+        let reviewed: BTreeMap<u32, AudioOverride> = word.into_iter().collect();
+        let facts = AudioFacts { reviewed: Some(&reviewed), ..AudioFacts::default() };
+        let decision = decide_chosen(&title, None, &facts, &answers);
+        assert_eq!(reference(&title, &wanted_languages(None), &facts, &answers), decision.reference);
+        decision.reference
+    };
+    let kept = AudioOverride::Keep { order: None, default: false };
+    assert_eq!(reference_with(list(&["deu"]), None), Some(4));
+    assert_eq!(reference_with(list(&["deu"]), Some((4, kept))), Some(4));
+    assert_eq!(reference_with(list(&["deu"]), Some((4, AudioOverride::Drop))), Some(5));
+    // Without such a track the first chosen one, as with a list that names the film's own language, or every one.
+    assert_eq!(reference_with(list(&["deu", "fra", "eng"]), None), Some(1));
+    assert_eq!(reference_with(list(&["own", "deu"]), None), Some(1));
+    assert_eq!(reference_with(SoundLanguages::Every, None), Some(1));
+    assert_eq!(reference_with(list(&["own"]), None), None);
+}
+
 #[test]
 fn one_for_each_language_keeps_the_one_that_plays_first() {
     let first = chosen(|answers| answers.sound_tracks = SoundTracks::First);
@@ -1099,10 +1148,22 @@ fn a_track_the_user_kept_is_not_asked_about_again() {
     let decision = decide_chosen(&title, Some("en"), &facts, &answers);
     assert_eq!(order_of(&decision), vec![1, 2, 3]);
     assert_eq!(decision.reviews, Vec::new());
-    // A doubt about the reference is another question, which the word on stream 3 does not answer.
-    let unclear = AudioFacts { verdicts: BTreeMap::from([(3, Verdict::ReferenceUnclear)]), ..facts };
-    let decision = decide_chosen(&title, Some("en"), &unclear, &answers);
-    assert_eq!(decision.reviews, vec![ReviewReason::AudioReferenceUnclear]);
+    // Nor for a doubt about the reference, whose causes count beside a verdict on another track alone.
+    for (verdict, against, veto_holds) in
+        [(Verdict::ReferenceUnclear, 1, false), (Verdict::ReferenceUnclear, 1, true), (Verdict::Keep, 2, false)]
+    {
+        let on = |streams: &[u32]| AudioFacts {
+            verdicts: streams.iter().map(|stream| (*stream, verdict)).collect(),
+            verdict_reference: Some(against),
+            veto_holds,
+            ..facts.clone()
+        };
+        let decision = decide_chosen(&title, Some("en"), &on(&[3]), &answers);
+        assert_eq!(decision.reviews, Vec::new(), "{verdict:?} {against} {veto_holds}");
+        let both = on(&[2, 3]);
+        let decision = decide_chosen(&title, Some("en"), &both, &answers);
+        assert_eq!(decision.reviews, vec![ReviewReason::AudioReferenceUnclear], "{both:?}");
+    }
     // The only track has no language, on the disc or once the French one is left out.
     let own = no_commentaries(|answers| answers.sound_languages = list(&["own"]));
     let nameless = || dd("", "6", "640 Kb/s");
