@@ -209,24 +209,10 @@ pub const PLAY_ALL_SLACK_S: u32 = 3;
 /// still count as parts of a longer one. Empty when `dvd` is false. `groups` are taken in title order, as `groups`
 /// gives them.
 pub fn play_all_by_length(groups: &[Group], dvd: bool) -> Vec<u32> {
-    play_all_by_length_of(&groups.iter().collect::<Vec<&Group>>(), dvd)
-}
-
-/// `groups` without a DVD's play-alls by length (PU-16), for the kind and the episodes' running times. Every group when
-/// `dvd` is false. The rule drops no title from the plan; one longer than an episode can be is no candidate of a TV
-/// plan, whatever the rule says.
-pub(crate) fn without_play_all_by_length(groups: &[Group], dvd: bool) -> Vec<Group> {
-    let found = play_all_by_length(groups, dvd);
-    let stays = |group: &&Group| !group.titles.first().is_some_and(|title| found.contains(title));
-    groups.iter().filter(stays).cloned().collect()
-}
-
-/// `play_all_by_length` over borrowed groups, taken in the order given.
-pub(crate) fn play_all_by_length_of(groups: &[&Group], dvd: bool) -> Vec<u32> {
     if !dvd {
         return Vec::new();
     }
-    let all: Vec<&Group> = groups.iter().copied().filter(|group| !group.titles.is_empty()).collect();
+    let all: Vec<&Group> = groups.iter().filter(|group| !group.titles.is_empty()).collect();
     // By place in `all`. A first pass over all of them, then one at a time over those not found.
     let (mut found, mut rest): (Vec<usize>, Vec<usize>) = (0..all.len()).partition(|&at| is_sum_of_a_run(&all, at));
     loop {
@@ -236,6 +222,15 @@ pub(crate) fn play_all_by_length_of(groups: &[&Group], dvd: bool) -> Vec<u32> {
     }
     found.sort_unstable();
     found.into_iter().map(|at| all[at].titles[0]).collect()
+}
+
+/// `groups` without a DVD's play-alls by length (PU-16), for the kind and the episodes' running times. Every group when
+/// `dvd` is false. The rule drops no title from the plan; one longer than an episode can be is no candidate of a TV
+/// plan, whatever the rule says.
+pub(crate) fn without_play_all_by_length(groups: &[Group], dvd: bool) -> Vec<Group> {
+    let found = play_all_by_length(groups, dvd);
+    let stays = |group: &&Group| !group.titles.first().is_some_and(|title| found.contains(title));
+    groups.iter().filter(stays).cloned().collect()
 }
 
 /// Whether the group at `whole` is as long, within PLAY_ALL_SLACK_S, as two or more others in a row of about one

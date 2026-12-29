@@ -12,7 +12,9 @@ use crate::lookup::tmdb::{TmdbEpisode, TmdbIdentity, TmdbKind, Work};
 use crate::lookup::{IdentityStep, Kind};
 use crate::naming::tv_path;
 use crate::plan::season::episode_numbers_text;
-use crate::plan::kind::{candidate_filter, groups, is_episode_length, Group, EPISODE_MAX_S, EPISODE_MIN_S};
+use crate::plan::kind::{
+    candidate_filter, groups, is_episode_length, play_all_by_length, Group, EPISODE_MAX_S, EPISODE_MIN_S,
+};
 use crate::plan::tv::{self, Found, SeasonSession, SuggestOrder};
 use crate::plan::{Plan, PlannedRole, PlannedTitle};
 use crate::record::TitleRecord;
@@ -311,10 +313,10 @@ fn settle_first(block: &mut DocShow, lines: &BTreeMap<String, EpisodeLine>) {
 }
 
 /// The suggestions for the scan titles `numbers` (design part 8.3): their groups (`kind::groups`) of episode length in
-/// the order of `block`, from its start, skipping the episodes `taken` holds, through `tv::suggest_titles` with its
-/// play-all rule on a DVD (PU-16), the picture rule of the disc's format (`tv::leave_out`, LO-R6) and TMDb's
-/// `episodes` for the running-time rule. When
-/// `block` asks for the first episode they have no numbers (PU-15).
+/// the order of `block`, from its start, skipping the episodes `taken` holds, through `tv::suggest_titles` with a DVD's
+/// play-alls by length among all candidates of the scan (PU-16: a part that was not ripped, or whose number stands,
+/// counts too), the picture rule of the disc's format (`tv::leave_out`, LO-R6) and TMDb's `episodes` for the
+/// running-time rule. When `block` asks for the first episode they have no numbers (PU-15).
 fn suggestions(
     inputs: &DocInputs<'_>,
     block: &DocShow,
@@ -327,11 +329,13 @@ fn suggestions(
     let lengthy: Vec<&Group> = found.iter().filter(|group| is_episode_length(group)).collect();
     let ordered = tv::in_order(&lengthy, inputs.disc, block.order);
     let rule = tv::leave_out(tv::disc_format(inputs.disc));
+    let scanned = groups(inputs.disc, &candidate_filter(inputs.disc, inputs.settings));
+    let play_alls = play_all_by_length(&scanned, inputs.disc.is_dvd);
     let start = match block.first {
         Some(FirstEpisode::Ask(_)) => None,
         Some(FirstEpisode::Given) | None => Some(block.start),
     };
-    tv::suggest_titles(&ordered, inputs.disc, rule, episodes, start, Some(taken))
+    tv::suggest_titles(&ordered, inputs.disc, rule, &play_alls, episodes, start, Some(taken))
 }
 
 /// The episodes taken before any line of the sheet stands: the session's, else none of the sheet's show.
@@ -2627,6 +2631,51 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
             ),
             "{text}"
         );
+    }
+
+    /// A made-up DVD of titles 0 to 4: title 0 lasts `long`, each of the four others `part`.
+    fn play_all_dvd(long: &str, part: &str) -> Disc {
+        let disc = bluray(&[(0, long, 1), (1, part, 2), (2, part, 3), (3, part, 4), (4, part, 5)]);
+        Disc { is_dvd: true, ..disc }
+    }
+
+    /// The sheet, built for the show's season 1, of `play_all_dvd`'s disc planned as a film with title 0 alone ripped.
+    fn play_all_filed_as_a_film(long: &str, part: &str) -> ReviewDoc {
+        let disc = play_all_dvd(long, part);
+        let feature = PlannedRole::Feature { edition: None, theatrical: true };
+        let record = held(&disc, plan(&disc, Kind::Movie, &[(0, feature, false)], None));
+        let with = ReviewWith { identity: Some(show_identity()), season: Some(1), ..ReviewWith::default() };
+        sheet(&record, &disc, &Given { with, tmdb: Some(show_record(1)), ..Given::default() })
+    }
+
+    /// PU-16: the parts of a play-all count though they were not ripped.
+    #[test]
+    fn a_dvds_play_all_ripped_alone_is_suggested_as_not_wanted() {
+        let doc = play_all_filed_as_a_film("1:28:00", "0:22:00");
+        assert!(doc.tv);
+        let line = doc.titles[0].episode.clone().unwrap();
+        assert_eq!((line.left_out, line.episodes), (Some(tv::LeftOut::PlayAll), vec![]));
+        assert_eq!(doc.not_ripped, 4);
+    }
+
+    /// PU-16: the parts of a play-all count though their numbers stand.
+    #[test]
+    fn a_dvds_play_all_beside_numbers_that_stand_is_suggested_as_not_wanted() {
+        let disc = play_all_dvd("1:28:00", "0:22:00");
+        let mut ripped = vec![(0, suggestion(Some(1), vec![5]), true)];
+        ripped.extend((1..=4).map(|number| (number, suggestion(Some(1), vec![number]), false)));
+        let record = held(&disc, plan(&disc, Kind::Tv, &ripped, Some("MADE_UP_S1_D1")));
+        let doc = sheet(&record, &disc, &Given { tmdb: Some(show_record(1)), ..Given::default() });
+        assert_eq!(lines(&doc), vec![vec![], vec![1], vec![2], vec![3], vec![4]]);
+        let line = doc.titles[0].episode.clone().unwrap();
+        assert_eq!(line.left_out, Some(tv::LeftOut::PlayAll));
+    }
+
+    /// PU-16: a play-all longer than an episode can be has an empty line, and no reason.
+    #[test]
+    fn a_dvds_play_all_over_two_hours_ripped_as_a_film_has_an_empty_line() {
+        let line = play_all_filed_as_a_film("2:56:00", "0:44:00").titles[0].episode.clone().unwrap();
+        assert_eq!((line.episodes, line.suggested, line.left_out), (vec![], false, None));
     }
 
     #[test]
