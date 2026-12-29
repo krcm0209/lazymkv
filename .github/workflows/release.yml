@@ -69,8 +69,8 @@ jobs:
     uses: ./.github/workflows/menu-runtime.yml
 
   # The gate's scripts judge the parts on Windows in the package job, so their self-test runs on Windows as well as in
-  # the two jobs above. It takes over four minutes there, nearly as long as the release build, and gains nothing on
-  # one runner with it, so it has a runner of its own. The publish job waits for it too.
+  # the two jobs above. It takes over four minutes there, nearly as long as the release build, so it has a runner of
+  # its own. The publish job waits for it too.
   gate-selftest:
     name: the release gate's self-test (Windows)
     runs-on: windows-latest

@@ -96,8 +96,8 @@ GitHub keeps 10 GB for the repository, drops the oldest first, and drops what no
 - **Skipping CodeQL for documents.** The pull request would stay blocked.
 - **Caching compiled crates for the tests.** The crates.io crates compile in under a minute.
 - **More test threads.** Eight in place of four saved 90 seconds, and some of the engine's tests depend on time.
-- **The release gate's self-test beside the release build, on one runner.** Both slowed down, and the job saved little.
-  The self-test has a job of its own.
+- **The release gate's self-test beside the release build, on one runner.** The self-test took nearly twice as long
+  there, and the job saved 80 seconds. It has a job of its own.
 - **Excluding folders from the virus scanner, or a developer drive.** The scanner is already off on these runners, and
   the drive saved less than a minute.
 - **Not testing `main` when the pull request tested the same files.** That was so for about half of the merges, and it

@@ -200,7 +200,7 @@ jobs:
           cat SHA256SUMS
 
       - name: Save the build
-        if: github.ref == 'refs/heads/main' || github.head_ref == 'claude/ci-speed-7b9a9a'
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/out1

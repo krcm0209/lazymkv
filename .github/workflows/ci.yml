@@ -273,7 +273,7 @@ jobs:
           & icacls $folder /inheritance:r /grant '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' `
             "${env:USERNAME}:(OI)(CI)F"
           if ($LASTEXITCODE -ne 0) { throw "icacls exited $LASTEXITCODE" }
-          & icacls $env:TEMP $folder
+          & icacls $folder
           "TEMP=$folder", "TMP=$folder" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # lazymkv-ocr (rten and ocrs) builds and runs in the test on ubuntu only; macOS and Windows build and test the rest
@@ -456,7 +456,7 @@ jobs:
         run: cargo install cargo-about --version "=$CARGO_ABOUT_VERSION" --locked --features cli
 
       - name: Save cargo-about
-        if: steps.about.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.head_ref == 'claude/ci-speed-7b9a9a')
+        if: steps.about.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
         with:
           path: ~/.cargo/bin/cargo-about
