@@ -427,9 +427,10 @@ pub fn harness(evidence: &dyn Tree, text: Option<&dyn Tree>, row14: &Row14, sett
 /// 8.2's decision (`plan::kind::disc_kind`) over the typed scan, which takes TheDiscDB's kind from the recorded answer
 /// (thediscdb-hash.json, else the first record of thediscdb-discid.json that has titles; an answer that does not
 /// parse or is no hit gives none) and otherwise decides by structure (three or more episode-length groups within 15%
-/// of each other, or a season marker in the scan's volume label; a movie by default); Unknown only when the scan cannot
-/// be read either. Recordings of discs TheDiscDB does not know have no tmdb.json, and 8.2 still knows their kind, so
-/// their titles count towards row 14's "1 feature film and 1 TV episode". Def: Spec 17 row 14 (a), 8.2; T4-16 makes it
+/// of each other, a DVD's play-alls by length not counted, or a season marker in the scan's volume label; a movie by
+/// default); Unknown only when the scan cannot be read either. Recordings of discs TheDiscDB does not know have no
+/// tmdb.json, and 8.2 still knows their kind, so their titles count towards row 14's "1 feature film and 1 TV episode".
+/// Def: Spec 17 row 14 (a), 8.2; T4-16 makes it
 /// public. Use: T4-16.
 pub fn media(evidence: &dyn Tree, dir: &PathKey, typed: Option<&Disc>, settings: &Settings) -> (Media, &'static str) {
     let path = dir.join("tmdb.json");
@@ -446,7 +447,7 @@ pub fn media(evidence: &dyn Tree, dir: &PathKey, typed: Option<&Disc>, settings:
     let record = recorded_discdb(evidence, dir);
     let name = disc_name(None, typed.volume_label.as_deref());
     let groups = groups(typed, &candidate_filter(typed, settings));
-    let (kind, source) = disc_kind(None, record.as_ref(), None, &groups, name.as_ref());
+    let (kind, source) = disc_kind(None, record.as_ref(), None, &groups, typed.is_dvd, name.as_ref());
     let media = match kind {
         Kind::Movie => Media::Film,
         Kind::Tv => Media::Tv,
