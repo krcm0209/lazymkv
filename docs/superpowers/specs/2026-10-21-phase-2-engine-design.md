@@ -372,7 +372,7 @@ A `CheckSpace` that finds a root unreachable feeds `ShareLost`, so the job waits
 ### 5.3 Rules every tool run follows
 
 - **One `makemkvcon` at a time.** Before each start the engine checks, with `platform`'s process snapshot, that no earlier `makemkvcon` is alive and that the MakeMKV GUI is not running (spec 10.4) [PIPE-3]. If either check fails, the step fails as `Unknown`, and the message names the process found.
-- **Flags fixed per job.** A job keeps the settings it started with [ENG-19], `minlength_s`, `cache_mb` and the job profile among them, so a disc's flags never change mid-job (spec 9.2).
+- **Flags fixed per job.** A job keeps the settings it started with [ENG-19], `minlength_s`, `cache_mb` and the job profile among them, so a disc's flags never change mid-job (spec 9.2). One exception came later: a held job without a library folder takes it at its approval (spec 4.5).
 - **Debug logging.** While `keep_tuning_evidence` is on, every `makemkvcon` call adds `--debug`, and part 7.2 keeps MakeMKV's log with the registration key removed [PIPE-9]. No setting is added.
 - **Reading `makemkvcon` output.** A pure line reducer in `core` reads the output one line at a time [PIPE-10]. It is told which call it reads: the drive listing; a scan; or a rip, with the planned title's index and either its source file or, on a DVD, its DVD title number. It reports the version (`MSG:1005`); a rejected profile (`1009`); Java in use (`3344`); the titles added (`3307`, `3308` or `3028`) and the index guard's verdict at the saving message (`5015`, else `5014`); progress (`PRGV`); read errors (`2003`) and write errors (`2019`); the licence messages of spec 9.4; forced-track removals (`4047`); each title's result (`5003`, `5004` and `5037`, `5005` and `5036`); and scan completion (`5011` followed by a `TCOUNT` line). `tools` only feeds lines, kills and lists folders. The reducer is tested on the recordings on CI's three systems. The whole-text parser `core::robot::parse` still reads the finished scan for the planner.
 - **Phase 0's conventions** [PIPE-14]. `MSG:5010` on the drive listing is ignored, because that call normally ends with it. After any kill the engine waits 10 s before the next `makemkvcon` call. `mkvmerge -J` passes on exit 0, or on exit 1 with its warnings logged. Tool output is decoded as UTF-8 with invalid bytes replaced. Phase 0's probe script also accepted exit 1 from the subtitle extraction and the remux; the engine does the same, and the verification of the output decides.
@@ -616,7 +616,7 @@ The job folder `%ProgramData%\lazymkv\jobs\<job id>\` is a recording in phase 0'
 | `tmdb-search.json` | The TMDb search results the plan was given, with J8's two queries merged in spec 8.1's order [ENG-9], slimmed to the fields `core` reads, in `/search/multi`'s shape, with `fetched_at`; never a full answer (P29); deleted by the cleanup after six months and fetched again when next needed (part 8.4, R-B4) |
 | `tmdb-record.json` | The TMDb record the plan used, in phase 0's `tmdb.json` shape with the fields the plan uses that phase 0's file lacks, `kind` (new in phase 2: `movie` or `tv`), the runtime and, for a TV record, its seasons and episodes, and with `fetched_at`; never a full answer (P29); deleted by the cleanup after six months and fetched again when next needed (part 8.4, R-B4) |
 | `remembered.json` | A copy of the remembered decision the job applied; absent when there was none |
-| `settings.json` | The settings the job started with and keeps [ENG-19], in phase 1's settings-file shape |
+| `settings.json` | The settings the job started with and keeps [ENG-19], in phase 1's settings-file shape; written once more only when an approval takes a missing library folder (spec 4.5) |
 | `drive-list.txt` | The `info disc:9999` drive listing of this insertion's first call (part 5.4) |
 | `rescan-<n>.txt` | A scan run again by the index guard, numbered from 2; `scan.txt` stays the plan's scan |
 | `state.json`, `transitions.jsonl` | The job's state and its history (part 7.3) |
@@ -796,7 +796,7 @@ The field names below are the interface; the plan's second pull request fixes th
 | `settings_set` | request | an object naming only the keys it changes, in `settings.json`'s shape |
 | `secret_set` | request | `name`, `value` |
 | `retry`, `cancel`, `discard`, `rip_again` | request | `job` |
-| `run_selftest` | request | none |
+| `run_selftest` | request | none; since phase 5a `names`, the rows to check (spec 4.5) |
 | `history` | request | `before` (a job ID, optional); `ok`'s `result` is a list of at most 50 summaries |
 | `shutdown` | request | `force` (true or false) |
 | `command` | request | `words`, the argument words; `ok`'s `result` is `{ exit_code }` |
@@ -856,7 +856,7 @@ The same dropping rule covers the kill on a removed disc, where the engine feeds
 
 **`rip_again`.** Names a job past its disc phase and delivers RipAgain; the next insertion of that disc starts a new job.
 
-**`run_selftest`.** Runs every check of spec 13's self-test that needs no disc; Java use comes from the last scan, and a `makemkvcon` already running makes the MakeMKV check report its last result, marked busy (part 3.7). The engine pushes `selftest_result` to every client, then replies. When a result changed, it also delivers ToolFound or MakeMkvChanged (part 3.7).
+**`run_selftest`.** Runs every check of spec 13's self-test that needs no disc; Java use comes from the last scan, and a `makemkvcon` already running makes the MakeMKV check report its last result, marked busy (part 3.7). The engine pushes `selftest_result` to every client, then replies. When a result changed, it also delivers ToolFound or MakeMkvChanged (part 3.7). Since 2026-12-29 (phase 5a, `docs/phase5/app-engine.md`) the request can name the rows to check, and the MakeMKV check fails while the `makemkvcon` that runs, or MakeMKV's window, is not the engine's own; it is still marked busy.
 
 **`shutdown`** follows part 3.8, and the engine sends its `ok` before it exits. **`command`** follows part 9.5.
 

@@ -8,6 +8,7 @@
 //! answers on what to keep are one group of them, `keep` (the what-to-keep design, part 6).
 
 use crate::keep::{Answers, Keep, SET};
+use crate::lookup::Kind;
 use serde_json::{Map, Value};
 
 /// The edition layout of spec 8.9's table (setting `edition_style`, spec 14). The serde and `as_str` spelling is the
@@ -457,6 +458,30 @@ fn problem(key: &str, text: impl Into<String>) -> SettingsProblem {
 }
 
 impl Settings {
+    /// The library folder titles of `kind` are filed under (`movies_root`, `tv_root`); None when it is not set
+    /// (`configured_root`).
+    pub fn library_root(&self, kind: Kind) -> Option<&str> {
+        let root = match kind {
+            Kind::Movie => &self.movies_root,
+            Kind::Tv => &self.tv_root,
+        };
+        configured_root(root.as_deref())
+    }
+
+    /// The one exception to a job keeping the settings it began with (spec 4.5): these settings with the library folder
+    /// for `kind` that `now` has, when they have none of their own; nothing else of `now` is taken. None when they have
+    /// one, which stays whatever `now` says, or when `now` has none either.
+    pub fn with_missing_folder(&self, kind: Kind, now: &Settings) -> Option<Settings> {
+        if self.library_root(kind).is_some() {
+            return None;
+        }
+        let folder = Some(now.library_root(kind)?.to_string());
+        Some(match kind {
+            Kind::Movie => Settings { movies_root: folder, ..self.clone() },
+            Kind::Tv => Settings { tv_root: folder, ..self.clone() },
+        })
+    }
+
     /// Every problem, in key order (spec 14's table order, which is the struct's): staging_root inside movies_root or
     /// tv_root, or equal to one (one problem per root, by `path_inside`); movies_root and tv_root, when set, blank
     /// (`configured_root`) or not absolute (`is_absolute_root`): a final path is never built under either (8.9);
@@ -1195,6 +1220,29 @@ mod tests {
         assert_eq!(configured_root(Some("/srv/media/Movies")), Some("/srv/media/Movies"));
         // An unset root is no problem here: the decision builds no path under it and holds the job (8.8).
         assert_eq!(Settings { movies_root: None, tv_root: None, ..valid() }.validate(), Vec::new());
+    }
+
+    /// Spec 4.5: a job takes the one library folder it has none of, and nothing else of the settings of the moment.
+    #[test]
+    fn a_missing_library_folder_is_the_one_thing_taken_from_the_settings_of_the_moment() {
+        let now = Settings {
+            movies_root: root("/films"),
+            tv_root: root("/shows"),
+            staging_root: root("/elsewhere"),
+            retention_days: 21,
+            ..Settings::default()
+        };
+        let own = Settings { staging_root: root("/staging"), ..Settings::default() };
+        let film = Settings { movies_root: root("/films"), ..own.clone() };
+        assert_eq!(own.with_missing_folder(Kind::Movie, &now), Some(film.clone()));
+        assert_eq!(own.with_missing_folder(Kind::Tv, &now), Some(Settings { tv_root: root("/shows"), ..own.clone() }));
+        // A blank one is one not set.
+        let blank = Settings { movies_root: root(" / "), ..own.clone() };
+        assert_eq!(blank.with_missing_folder(Kind::Movie, &now), Some(film.clone()));
+        assert_eq!(own.with_missing_folder(Kind::Movie, &blank), None);
+        // One of its own stays.
+        let moved = Settings { movies_root: root("/other films"), ..now };
+        assert_eq!(film.with_missing_folder(Kind::Movie, &moved), None);
     }
 
     #[test]

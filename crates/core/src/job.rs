@@ -433,6 +433,10 @@ pub enum NotifyEvent {
     Failed { class: FailureClass },
     /// The disc should be removed by hand.
     EjectFailed,
+    /// After a start of the engine, folders of the settings did not open or took no file, twice in a row; no job sends
+    /// it. `folders` holds their settings, in the order of the message: `movies_root`, `tv_root`, `staging_root`. Def:
+    /// the desktop app's engine part, task 13. Use: the same.
+    FoldersClosed { folders: Vec<String> },
     /// The owner asked for a test message (`lazymkvctl test-message`); no job sends it.
     Test,
 }
@@ -449,6 +453,7 @@ impl NotifyEvent {
             NotifyEvent::Resumed => "resumed",
             NotifyEvent::Failed { .. } => "failed",
             NotifyEvent::EjectFailed => "eject_failed",
+            NotifyEvent::FoldersClosed { .. } => "folders_closed",
             NotifyEvent::Test => "test",
         }
     }
@@ -880,8 +885,9 @@ fn direct_line(state: &State, event: &Event) -> Option<(State, Vec<Action>)> {
     Some(next)
 }
 
-/// The `reason` of spec 12's `waiting` notification for a waiting state; None for every other state.
-fn wait_reason(state: &State) -> Option<WaitReason> {
+/// The `reason` of spec 12's `waiting` notification for a waiting state; None for every other state. Use: `entering`,
+/// the engine's sentence in a job's summary.
+pub fn wait_reason(state: &State) -> Option<WaitReason> {
     match state {
         State::AwaitingShare { .. } => Some(WaitReason::Share),
         State::AwaitingSpace { .. } => Some(WaitReason::Space),

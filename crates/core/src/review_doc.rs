@@ -160,6 +160,11 @@ pub struct ReviewDoc {
     /// is saved as before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub with_choices: bool,
+    /// Whether a held job files nothing because no library folder for the sheet's kind is set
+    /// (`review_tv::no_library_folder`; design 4.5, and part 8.6 of phase 4's). False at a hold after the copy, whose
+    /// sheet says nothing of it. Left out of the document when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_library_folder: bool,
 }
 
 /// Whether `n` is 0, so that a count of nothing is left out of the JSON.
@@ -381,10 +386,6 @@ pub struct DocShow {
     pub play_from: Option<String>,
     /// What `naming::tv_path` needs for the show (T43-R21); None with no Shows folder or no show.
     pub naming: Option<DocNaming>,
-    /// Whether no Shows folder is set (`settings::configured_root` of `tv_root`), so nothing can be filed (sentence 28,
-    /// design part 8.6). Left out of the document when false. Def: phase 4 pull request 3, Task 7.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub no_shows_folder: bool,
 }
 
 /// The first episode of a disc whose sheet asks for it or was told it (PU-15).
@@ -1660,18 +1661,19 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// `review_tv::sheet_kind`'s (T43-R6). A film's sheet's titles point holds each title's item in plan order; a show's
 /// holds each title's episode item in the order of its line, with `review_tv::show_block`'s show block and lines (phase
 /// 4 design, parts 8.1 and 8.3). The titles point is shown when a reason raises it, with `all`, or on a held job when a
-/// title waits for an answer that nothing stands for (`review_tv::waits_for_an_answer`) or, on a show's sheet, when no
-/// Shows folder is set (sentence 28; design part 8.6); shown for that alone, it takes no answer. A title that is not
-/// wanted has only its title item. When the decisions of two titles hold one path, the path is the titles point's
-/// (T34-R9): path_collision is one of its reasons, its sentence ends with sentence 2, and the path gives no collision
-/// item or point. A held title whose decision holds episode_unlisted adds sentence 2 of T42-R2 to the titles point's
-/// sentence, one held for episode_misnumbered its own line (PU-2, `review_tv::misnumbered`) and one held for
-/// episode_length_off its own (PU-2). A misnumbered title does not take its decision's path, so it has no collision
-/// item or point, no `final_path` and no part in a shared path. A film's sheet of a TV plan whose scan lists a
-/// film-length title that was not ripped adds sentence 16; a show's sheet adds sentences 15 and 28
-/// (`review_tv::episodes_more`). Err is `nothing_to_review`'s refusal first, and Err for a title or stream the scan
-/// lacks. A title whose final path is in `nothing_at` (and holds no file) has its collision
-/// point without an item and says nothing is there (phase 3 design, part 6.7). A job held after its copy gets
+/// title waits for an answer that nothing stands for (`review_tv::waits_for_an_answer`) or when no library folder for
+/// the sheet's kind is set (`review_tv::no_library_folder`; sentence 28 and design part 8.6 for a show, spec 11 for
+/// both); shown for that alone, it takes no answer. A title that is not wanted has only its title item. When the
+/// decisions of two titles hold one path, the path is the titles point's (T34-R9): path_collision is one of its
+/// reasons, its sentence ends with sentence 2, and the path gives no collision item or point. A held title whose
+/// decision holds episode_unlisted adds sentence 2 of T42-R2 to the titles point's sentence, one held for
+/// episode_misnumbered its own line (PU-2, `review_tv::misnumbered`) and one held for episode_length_off its own
+/// (PU-2). A misnumbered title does not take its decision's path, so it has no collision item or point, no `final_path`
+/// and no part in a shared path. A film's sheet of a TV plan whose scan lists a film-length title that was not ripped
+/// adds sentence 16; a show's sheet adds sentences 15 and 28 (`review_tv::episodes_more`). Err is `nothing_to_review`'s
+/// refusal first, and Err for a title or stream the scan lacks. A title whose final path is in `nothing_at` (and holds
+/// no file) has its collision point without an item and says nothing is there (phase 3 design, part 6.7). A job held
+/// after its copy gets
 /// `after_copy`'s document. The identity's list on a filed job's sheet has no session default (Z4-7). On a held film's
 /// sheet whose titles point takes answers, `inputs.tmdb`'s running time, when it is the sheet's film's, gives each
 /// unsettled title its difference and maybe a proposal, and the point its sentence (`review_cuts::propose`; phase 4
@@ -1908,8 +1910,10 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
     let titles_raised = sorted_unique(titles_raised);
     ask_about_titles(&mut titles, &titles_raised, inputs.settings);
     let waiting = !filed && titles.iter().flat_map(|title| &title.items).any(review_tv::waits_for_an_answer);
-    // A held show with no Shows folder says why nothing was filed, even when no reason is raised (design part 8.6).
-    let nowhere = tv && !filed && review_tv::no_shows_folder(inputs.settings);
+    // A held job with no library folder says why nothing was filed, even when no reason is raised (design part 8.6).
+    let kind = if tv { Kind::Tv } else { Kind::Movie };
+    let no_folder = review_tv::no_library_folder(kind, inputs.settings).filter(|_| !filed);
+    let nowhere = no_folder.is_some();
     // Open only for that, the point takes no answer, with `all` too: setting the folder is not done on the sheet.
     let only_nowhere = nowhere && titles_raised.is_empty() && !waiting;
     if !titles_raised.is_empty() || every || waiting || nowhere {
@@ -1962,7 +1966,7 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
                         _ => capitalised(sentence(*reason)),
                     });
                 let mut all: Vec<String> = said.chain(more).collect();
-                all.extend(review_tv::episodes_more(plan, not_ripped, inputs.settings));
+                all.extend(review_tv::episodes_more(plan, not_ripped, no_folder));
                 review_tv::episodes_sentence(&titles, &all)
             }
             false => {
@@ -1971,7 +1975,9 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
                 }
                 // Phase 4 design, part 9 (T44-R1, T44-R3): a held film's unsettled titles against TMDb's running time.
                 let film = inputs.with.identity.or(plan.identity.tmdb);
-                let runtime = review_cuts::film_runtime(inputs.tmdb, film).filter(|_| !filed && !ids.is_empty());
+                // Nothing is suggested on a point that takes no answer.
+                let asked = !filed && !ids.is_empty() && !only_nowhere;
+                let runtime = review_cuts::film_runtime(inputs.tmdb, film).filter(|_| asked);
                 more.extend(runtime.and_then(|minutes| review_cuts::propose(&mut titles, minutes)));
                 // PU-1: how short the film is, from its decisions, which all hold the same lengths, in place of the
                 // reason's own sentence. Every title filed as the film is under the mark, so a title of the scan that
@@ -1997,6 +2003,7 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
                     }
                     more.insert(0, line);
                 }
+                more.extend(no_folder.map(str::to_string));
                 point_sentence(PointKind::Titles, &said, &more)
             }
         };
@@ -2028,6 +2035,7 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
         show,
         not_ripped,
         with_choices: to_keep.given(),
+        no_library_folder: nowhere,
     })
 }
 
@@ -2224,6 +2232,7 @@ fn after_copy(inputs: &DocInputs<'_>, plan: &Plan, to_keep: &WhatToKeep) -> Resu
         show,
         not_ripped: 0,
         with_choices: to_keep.given(),
+        no_library_folder: false,
     })
 }
 
@@ -3121,17 +3130,16 @@ pub fn render(doc: &ReviewDoc) -> String {
     let open = |later: bool| {
         let waits = |point: &Point| matches!(point.kind, PointKind::Titles | PointKind::Identity) && !point.answerable;
         // A hold after the copy's titles point is open whatever its reasons: nothing is extracted until it is answered.
-        // So is a held titles point with a title that waits for an answer nothing stands for, a held show's episodes
-        // point when nothing can be filed for want of a Shows folder (design part 8.6), and the identity point of a
-        // sheet whose film is too long for the disc (PU-1).
+        // So is a held titles point with a title that waits for an answer nothing stands for, or when nothing can be
+        // filed for want of a library folder (design part 8.6), and the identity point of a sheet whose film is too
+        // long for the disc (PU-1).
         let is_open = |point: &Point| {
             let waits_for =
                 |id: &String| items_of(doc).any(|item| &item.id == id && review_tv::waits_for_an_answer(item));
             let waiting = || doc.held != HeldAs::Filed && point.items.iter().any(waits_for);
-            let no_folder = || doc.held != HeldAs::Filed && doc.show.as_ref().is_some_and(|show| show.no_shows_folder);
             !point.reasons.is_empty()
                 || (doc.held == HeldAs::AfterCopy && point.kind == PointKind::Titles)
-                || (point.kind == PointKind::Titles && (waiting() || no_folder()))
+                || (point.kind == PointKind::Titles && (waiting() || doc.no_library_folder))
                 || (point.kind == PointKind::Identity && doc.identity.short.is_some())
         };
         doc.points.iter().filter(|point| is_open(point) && waits(point) == later).count()
@@ -3586,11 +3594,13 @@ mod tests {
         record.titles[0].decision.as_mut().unwrap()
     }
 
-    /// The document of `record` with no staged file, no subtitle lines and the given collisions.
-    /// Settings with a Shows folder, so a show's sheet names its files.
-    fn shows_folder() -> Settings {
-        Settings { tv_root: Some("T:/Shows".to_string()), ..Settings::default() }
+    /// Settings with both library folders, so that no sheet says one is missing and a show's names its files.
+    fn library_folders() -> Settings {
+        let folder = |path: &str| Some(path.to_string());
+        Settings { movies_root: folder("M:/Movies"), tv_root: folder("T:/Shows"), ..Settings::default() }
     }
+
+    /// The document of `record` with no staged file, no subtitle lines and the given collisions.
 
     fn doc_with(record: &JobRecord, disc: &Disc, all: bool, collisions: &BTreeMap<String, String>) -> Result<ReviewDoc, String> {
         let staged = BTreeMap::from([(KEY.to_string(), "S:/staging/job-1/title_t00.mkv".to_string())]);
@@ -3612,7 +3622,7 @@ mod tests {
             tmdb_missing: None,
             sessions: &[],
             session_order: &[],
-            settings: &shows_folder(),
+            settings: &library_folders(),
         })
     }
 
@@ -3635,7 +3645,7 @@ mod tests {
             tmdb_missing: None,
             sessions: &[],
             session_order: &[],
-            settings: &Settings::default(),
+            settings: &library_folders(),
         })
         .unwrap()
     }
@@ -4142,7 +4152,7 @@ mod tests {
             tmdb_missing: None,
             sessions: &[],
             session_order: &[],
-            settings: &Settings::default(),
+            settings: &library_folders(),
         })
         .unwrap()
     }
@@ -4217,7 +4227,7 @@ mod tests {
             tmdb_missing: None,
             sessions: &[],
             session_order: &[],
-            settings: &Settings::default(),
+            settings: &library_folders(),
         })
         .unwrap();
         assert_eq!(doc.points[0].sentence, format!("Nothing is at {dotted} now. {NOTHING_AT_PATH}"));
@@ -4280,6 +4290,99 @@ mod tests {
         assert_eq!((titles.kind, titles.title_key.as_deref(), titles.answerable), (PointKind::Titles, None, true));
         assert_eq!(titles.reasons, vec![ReviewReason::TvUnmapped]);
         assert_eq!(titles.items, vec!["t00-00801 episode".to_string()]);
+    }
+
+    /// The document of `record` with no Movies folder in the job's settings.
+    fn doc_without_a_folder(record: &JobRecord, disc: &Disc, all: bool) -> ReviewDoc {
+        let none = BTreeMap::new();
+        build(&DocInputs {
+            record,
+            disc,
+            staged: &none,
+            lines: &BTreeMap::new(),
+            unread: &BTreeMap::new(),
+            collisions: &none,
+            nothing_at: &BTreeSet::new(),
+            all,
+            rip: RipCheck::Kept,
+            search: None,
+            with: ReviewWith::default(),
+            tmdb: None,
+            tmdb_missing: None,
+            sessions: &[],
+            session_order: &[],
+            settings: &Settings { movies_root: None, ..library_folders() },
+        })
+        .unwrap()
+    }
+
+    /// The film of `record` held for `reviews` with no path, as it is with no Movies folder.
+    fn unfiled(disc: &Disc, reviews: &[ReviewReason]) -> JobRecord {
+        let mut held = record(disc);
+        let decision = decided(&mut held);
+        (decision.reviews, decision.path) = (reviews.to_vec(), None);
+        held
+    }
+
+    /// A film held only for want of a Movies folder says so on its titles point, as a show does on its episodes point.
+    /// Setting the folder is no answer on the sheet, so the point takes none, with `all` too, and the head line counts
+    /// it as open.
+    #[test]
+    fn a_held_film_with_no_movies_folder_says_so_on_its_titles_point() {
+        let disc = film_disc();
+        let held = unfiled(&disc, &[]);
+        for all in [false, true] {
+            let doc = doc_without_a_folder(&held, &disc, all);
+            assert!(doc.no_library_folder);
+            let point = doc.points.iter().find(|point| point.kind == PointKind::Titles).expect("the titles point");
+            assert_eq!(
+                point.sentence,
+                "Titles: nothing was filed: no Movies folder is set. Set movies_root, then answer this review."
+            );
+            assert!(point.reasons.is_empty() && !point.answerable, "{point:?}");
+            let text = render(&doc);
+            assert!(text.lines().next().unwrap().ends_with("One point is open and cannot be answered yet."), "{text}");
+        }
+        // With the folder set nothing is said and nothing is open.
+        let doc = sheet(&held, &disc, false);
+        assert!(!doc.no_library_folder && doc.points.is_empty(), "{:?}", doc.points);
+        assert!(render(&doc).lines().next().unwrap().ends_with("Nothing is open."));
+        // The key is left out of a document that does not say it.
+        assert!(serde_json::to_value(&doc).unwrap().get("no_library_folder").is_none());
+    }
+
+    /// The missing folder stands beside what the owner can answer: a track's point is answered as ever, and a titles
+    /// point with a reason of its own takes its answers and says the folder after the reason.
+    #[test]
+    fn a_missing_movies_folder_stands_beside_the_open_questions() {
+        let disc = film_disc();
+        let doc = doc_without_a_folder(&unfiled(&disc, &[ReviewReason::CommentaryDetected]), &disc, false);
+        let points: Vec<(PointKind, bool)> = doc.points.iter().map(|point| (point.kind, point.answerable)).collect();
+        assert_eq!(points, [(PointKind::Titles, false), (PointKind::Audio, true)]);
+        let head = render(&doc).lines().next().unwrap().to_string();
+        assert!(head.ends_with("One point needs your answer. One more cannot be answered yet."), "{head}");
+        let mut held = unfiled(&disc, &[ReviewReason::TitleAmbiguous]);
+        held.plan.as_mut().unwrap().reviews = vec![ReviewReason::TitleAmbiguous];
+        let doc = doc_without_a_folder(&held, &disc, false);
+        let point = doc.points.iter().find(|point| point.kind == PointKind::Titles).expect("the titles point");
+        assert!(point.answerable, "{point:?}");
+        let said = "Nothing was filed: no Movies folder is set. Set movies_root, then answer this review.";
+        assert!(point.sentence.ends_with(said) && !point.sentence.contains("Titles: nothing"), "{}", point.sentence);
+        let head = render(&doc).lines().next().unwrap().to_string();
+        assert!(head.ends_with("One point needs your answer."), "{head}");
+    }
+
+    /// A filed film's sheet says nothing of a folder.
+    #[test]
+    fn a_filed_film_says_nothing_of_a_missing_folder() {
+        let disc = film_disc();
+        let mut filed = record(&disc);
+        (filed.state, filed.filed_unix) = (State::Filed, Some(1_800_001_000));
+        for all in [false, true] {
+            let doc = doc_without_a_folder(&filed, &disc, all);
+            assert!(!doc.no_library_folder);
+            assert!(!render(&doc).contains("Movies folder"));
+        }
     }
 
     #[test]
@@ -4568,7 +4671,7 @@ mod tests {
             tmdb_missing: None,
             sessions: &[],
             session_order: &[],
-            settings: &Settings { keep: Some(crate::keep::todays_answers()), ..shows_folder() },
+            settings: &Settings { keep: Some(crate::keep::todays_answers()), ..library_folders() },
         })
         .unwrap()
     }
@@ -5000,7 +5103,7 @@ mod tests {
             tmdb_missing: None,
             sessions: &[],
             session_order: &[],
-            settings: &Settings::default(),
+            settings: &library_folders(),
         })
         .unwrap()
     }
@@ -5266,7 +5369,7 @@ Held since 15 Jan. A TV disc that TheDiscDB does not know. One point needs your 
             tmdb_missing: None,
             sessions: &[],
             session_order: &[],
-            settings: &shows_folder(),
+            settings: &library_folders(),
         })
         .unwrap()
     }
@@ -6438,7 +6541,7 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
             tmdb_missing: None,
             sessions: &[],
             session_order: &[],
-            settings: &shows_folder(),
+            settings: &library_folders(),
         })
         .unwrap()
     }

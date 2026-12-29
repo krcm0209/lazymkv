@@ -31,11 +31,11 @@ use lazymkv_platform::security::{AppNames, TokenFacts};
 use lazymkv_platform::win::{
     fail_critical_errors, hide_console_window, on_console_stop, own_token, program_data, protect_data_folder,
     set_windows_folder_variables, share_connector, CredentialStore, DesktopApp, EngineMutex, MutexRefusal, PipeServer,
-    WinDrives, WinEjector, WinHost, WinKeepAwake,
+    SchTasks, WinDrives, WinEjector, WinHost, WinKeepAwake,
 };
 use lazymkv_platform::{
     native_guard, write_atomic, AppProgram, Bounded, DriveWatcher, Ejector, Host, Platform, ProcessGuard, SecretStore,
-    APP_PROGRAM, MUTEX_NAME, PIPE_NAME, QUIET_APP, SHARE_CALL_LIMIT,
+    TaskSet, APP_PROGRAM, MUTEX_NAME, PIPE_NAME, QUIET_APP, SHARE_CALL_LIMIT,
 };
 
 use crate::{
@@ -260,6 +260,7 @@ fn start_engine(data: PathBuf, no_window: bool, options: NativeOptions) -> Resul
         shares,
         secrets,
         ipc: Arc::new(ipc),
+        autostart: Arc::new(scheduler(Arc::clone(&host))),
         host,
     };
     let app = app.map(|app| (app, AppTimes::default()));
@@ -282,6 +283,7 @@ fn start_engine(data: PathBuf, no_window: bool, options: NativeOptions) -> Resul
         menu: beside(|paths| &paths.menu),
         menu_launch: beside(|paths| &paths.menu_launch),
         menu_runtime: beside(|paths| &paths.menu_runtime),
+        folders_at_start: true,
     };
     let engine = start(config, services).map_err(|error| could_not_start(&error))?;
     if let Some(line) = no_app {
@@ -289,6 +291,19 @@ fn start_engine(data: PathBuf, no_window: bool, options: NativeOptions) -> Resul
     }
     *lock(&slot) = Some(engine.shutdown_handle());
     Ok(engine)
+}
+
+/// Windows' Task Scheduler, as the desktop app asks it (`start.rs` there). The engine makes, starts and removes no
+/// task: it only asks how the released app's stand, which needs no more than their names. Def: the desktop app's engine
+/// part, task 10. Use: the same.
+fn scheduler(host: Arc<dyn Host>) -> SchTasks {
+    let program = std::env::current_exe().unwrap_or_default();
+    SchTasks {
+        set: TaskSet::release(),
+        programs: program.parent().map(Path::to_path_buf).unwrap_or_default(),
+        app_arguments: "--elevated".to_string(),
+        host,
+    }
 }
 
 /// Leaves why this start failed in the data folder `data`, which `protect_data_folder` has checked, for a client that
