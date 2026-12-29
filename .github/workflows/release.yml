@@ -3,7 +3,7 @@ name: Release
 # Builds lazymkv's Windows release as a dry run, and from a v<version> tag on, a draft release (design parts 11.4 and
 # 11.5, P24, P28; notes D1 and calls 6 to 8, 13 and 14; Rulings T6-R6 and T6-R9 to T6-R11).
 #
-# The ffmpeg job calls ffmpeg.yml for a fresh, twice-built minimal FFmpeg and its Windows smoke run; its artifact
+# The ffmpeg job calls ffmpeg.yml for a twice-built minimal FFmpeg and its Windows smoke run; its artifact
 # ffmpeg-windows-x64 feeds the package job. The menu-runtime job calls menu-runtime.yml for a twice-built menu
 # runtime; its artifact menu-runtime-windows-x64 feeds the package job too. menu-launch.yml is not called: it calls the
 # same workflow, and one run cannot upload the same artifact name twice (MR4-R6). The package job follows design part
@@ -127,8 +127,22 @@ jobs:
             Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # Release step 1 (design part 11.5): the first Windows build of lazymkv-ocr in CI (call 6).
-      - name: Build the five release programs
-        run: cargo build --locked --release -p lazymkv-engine -p lazymkv-ocr -p lazymkv-ctl -p lazymkv-tools
+      # The release gate's self-test takes about as long as this build on Windows, over four minutes, and mostly waits
+      # for the small programs it starts, so it runs beside it. Its own step below shows what it printed and fails when
+      # it failed. It reads packaging/ and writes only into a temporary folder.
+      - name: Build the five release programs, with the gate's self-test beside it
+        shell: bash
+        run: |
+          set -euo pipefail
+          kept="$(cygpath -u "$RUNNER_TEMP")/gate-selftest"
+          mkdir "$kept"
+          (
+            status=0
+            bash packaging/release/gate-selftest.sh > "$kept/log.txt" 2>&1 || status=$?
+            echo "$status" > "$kept/status.txt"
+          ) &
+          cargo build --locked --release -p lazymkv-engine -p lazymkv-ocr -p lazymkv-ctl -p lazymkv-tools
+          wait
 
       - name: Download the minimal FFmpeg
         uses: actions/download-artifact@v4
@@ -144,7 +158,10 @@ jobs:
 
       - name: The release gate's self-test
         shell: bash
-        run: bash packaging/release/gate-selftest.sh
+        run: |
+          kept="$(cygpath -u "$RUNNER_TEMP")/gate-selftest"
+          cat "$kept/log.txt"
+          exit "$(cat "$kept/status.txt")"
 
       # T6-R6: the digest of each artifact's inputs, computed on Windows, must equal the one its Linux build wrote, so
       # the gate below judges the artifact against this checkout's inputs. FFmpeg's inputs are the manifest's and

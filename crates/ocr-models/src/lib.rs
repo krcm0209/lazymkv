@@ -157,10 +157,10 @@ mod tests {
         assert!(ci.contains(&format!("OCRS_DETECTION_SHA256: {DETECTION_SHA256}")), "the detection pin");
         assert!(ci.contains(&format!("OCRS_RECOGNITION_SHA256: {RECOGNITION_SHA256}")), "the recognition pin");
         let key = "key: ocrs-models-${{ env.OCRS_DETECTION_SHA256 }}-${{ env.OCRS_RECOGNITION_SHA256 }}";
-        assert_eq!(ci.matches(key).count(), 3, "the models job's restore and save, the test job's restore");
-        assert_eq!(ci.matches("path: .ocrs-models").count(), 3);
-        assert_eq!(ci.matches("enableCrossOsArchive: true").count(), 3);
-        assert_eq!(ci.matches("fail-on-cache-miss: true").count(), 1, "the test job never downloads");
-        assert_eq!(ci.matches("LAZYMKV_OCRS_MODELS: ${{ github.workspace }}/.ocrs-models").count(), 1);
+        assert_eq!(ci.matches(key).count(), 4, "the scope job's restore and save, two restores in the jobs after it");
+        assert_eq!(ci.matches("path: .ocrs-models").count(), 4);
+        assert_eq!(ci.matches("enableCrossOsArchive: true").count(), 4);
+        assert_eq!(ci.matches("fail-on-cache-miss: true").count(), 2, "the test and programs jobs never download");
+        assert_eq!(ci.matches("LAZYMKV_OCRS_MODELS: ${{ github.workspace }}/.ocrs-models").count(), 2);
     }
 }

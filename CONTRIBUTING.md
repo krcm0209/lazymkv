@@ -162,27 +162,29 @@ defaults would rewrite, so do not run `cargo fmt` over files you touch. Match th
 
 ## What CI checks
 
-Every pull request runs `.github/workflows/ci.yml`:
+Every pull request runs `.github/workflows/ci.yml`. [docs/ci.md](docs/ci.md) says when a job is left out, and why:
 
 | Job | What it does |
 |---|---|
-| `test` | Builds and tests the workspace on Linux, macOS and Windows with `--locked`, with real mkvmerge and FFmpeg installed for the second layer. Linux also builds the OCR worker, runs the `ocr-trial` tests and checks that the OCR engine is linked into `lazymkv-ocr` only. |
-| `guard` | Fails if anything under `corpus/owner/` is tracked or if any file holds something shaped like a TMDb token. |
+| `scope` | Decides which systems the change is tested on, and fetches the two OCR model files once for the other jobs. |
+| `test` | Builds and tests the workspace on Linux and Windows with `--locked`, and on macOS once the change is on `main`, with real mkvmerge and FFmpeg installed for the second layer. Linux also builds the OCR worker, runs the `ocr-trial` tests and checks that the OCR engine is linked into `lazymkv-ocr` only. |
+| `programs` | Builds the Windows programs of agent mode and keeps them as an artifact. |
+| `guard` | Fails if anything under `corpus/owner/` is tracked, if any file holds something shaped like a TMDb token, or if a path rule no longer fits the repository. |
 | `notices` | Regenerates the third-party licence notices with `cargo about` and fails if they differ from `crates/ctl/crate-notices.txt`, or for the desktop app's crates from `crates/ui/crate-notices.txt`. |
-| `models` | Fetches the two OCR model files once and caches them for the other jobs. |
 
 A pull request that changes something the desktop app is built from also runs `.github/workflows/app.yml`. Those are
 `crates/ui`, `crates/app-model`, `crates/core`, `crates/platform`, the root `Cargo.toml`, the toolchain pin and
-`.cargo`. So does a change of the workflow itself or of `.github/scripts/app-start.ps1`, which starts the app there:
+`.cargo`. So does a change of the workflow itself or of the two scripts in `.github/scripts` it uses:
 
 | Job | What it does |
 |---|---|
 | `app` | On Windows only: tests the app, builds it and the trial program, keeps both and pictures of the pages as artifacts, and really starts the trial program. |
 
 A pull request that touches `crates/`, `packaging/`, the manifests or the toolchain pin also runs the Release dry run,
-which builds FFmpeg and the menu runtime twice each and requires the two builds to be identical, assembles the zip, and
-starts the launcher and the engine from it on a Windows runner. `crates/ui` and `crates/app-model` do not count here:
-the release holds nothing of the desktop app yet.
+which assembles the zip and starts the launcher and the engine from it on a Windows runner. FFmpeg and the menu runtime
+are built twice each, and the two builds must be identical; a pull request that does not change what they are built
+from takes `main`'s finished build. `crates/ui` and `crates/app-model` do not count here: the release holds nothing of
+the desktop app yet.
 
 Four things that catch people out:
 
