@@ -57,7 +57,7 @@ pub enum TaskState {
     /// The task is there and does not start by itself: it or each of its triggers is switched off, or it is the
     /// engine's and has no trigger.
     Off,
-    /// Task Scheduler has no such task.
+    /// Task Scheduler answered, and schtasks.exe did not find the task.
     Missing,
 }
 
@@ -146,9 +146,9 @@ impl TaskSet {
     }
 
     /// How the task `kind` stands: the set's own or, for the engine's, else the earlier one. The one that is there is
-    /// then read, since only its XML says whether it is switched off. Err when that is not known: only a lookup that
-    /// ended as it does for a name that Task Scheduler does not know says that a task is missing.
-    pub(crate) fn state(&self, kind: TaskKind, call: Call) -> Result<TaskState, String> {
+    /// then read, since only its XML says whether it is switched off. Err when that is not known: a task that no lookup
+    /// found is missing only when `look` then says that Task Scheduler answers.
+    pub(crate) fn state(&self, kind: TaskKind, call: Call, look: Look) -> Result<TaskState, String> {
         let earlier = self.earlier.clone().filter(|_| kind == TaskKind::Engine);
         for task in std::iter::once(self.task(kind)).chain(earlier) {
             if is_known(call, &task)? {
@@ -157,7 +157,8 @@ impl TaskSet {
                 return Ok(if xml.off() || never { TaskState::Off } else { TaskState::Ready });
             }
         }
-        Ok(TaskState::Missing)
+        let unknown = |error| format!("it is not known whether the task {} is there: {error}", self.task(kind));
+        look().map(|()| TaskState::Missing).map_err(unknown)
     }
 }
 
@@ -258,14 +259,18 @@ type Register<'a> = &'a dyn Fn(&str, &str, &str) -> Result<(), String>;
 /// One run of schtasks.exe with these arguments. Err when it could not be started or did not end by itself.
 type Call<'a> = &'a dyn Fn(&[&str]) -> Result<Ended, String>;
 
+/// Asks Task Scheduler itself for an answer, without schtasks.exe. Err when none came, with the step that failed.
+type Look<'a> = &'a dyn Fn() -> Result<(), String>;
+
 /// Whether Task Scheduler has the task `task`. schtasks.exe tells by its exit code alone, which does not say why.
 fn is_there(call: Call, task: &str) -> Result<bool, String> {
     let ended = call(&["/Query", "/TN", task]).map_err(|error| format!("the task {task} was not looked up: {error}"))?;
     Ok(ended.code == Some(0))
 }
 
-/// As `is_there`, but strict: schtasks.exe ends with 1 when it does not know the task, and any other end than 0 is an
-/// error.
+/// As `is_there`, but strict: any end other than 0 and 1 is an error. schtasks.exe ends with 1 when it does not know
+/// the task, and may do so too when Task Scheduler does not answer, so false alone does not say that the task is
+/// missing.
 fn is_known(call: Call, task: &str) -> Result<bool, String> {
     let what = format!("the task {task} was not looked up");
     let ended = call(&["/Query", "/TN", task]).map_err(|error| format!("{what}: {error}"))?;
@@ -652,6 +657,8 @@ mod tests {
         code: Option<Option<i32>>,
         /// The answer to the question for a task's XML.
         xml: Vec<u8>,
+        /// Why the look at Task Scheduler itself fails, None when it answers.
+        unanswered: Option<&'static str>,
     }
 
     impl Scheduler {
@@ -707,6 +714,12 @@ mod tests {
                 };
             let (code, said) = if done { (0, "SUCCESS") } else { (1, "ERROR: no") };
             Ok(Ended { code: Some(code), said: said.into(), output: Vec::new() })
+        }
+
+        /// Task Scheduler's own answer, which says nothing of a task.
+        fn look(&self) -> Result<(), String> {
+            self.calls.borrow_mut().push("look".into());
+            self.unanswered.map_or(Ok(()), |error| Err(error.to_string()))
         }
 
         fn tasks(&self) -> Vec<String> {
@@ -935,7 +948,7 @@ mod tests {
 
     /// `kind` as `scheduler` has it.
     fn state(scheduler: &Scheduler, kind: TaskKind) -> Result<TaskState, String> {
-        TaskSet::release().state(kind, &|arguments| scheduler.call(arguments))
+        TaskSet::release().state(kind, &|arguments| scheduler.call(arguments), &|| scheduler.look())
     }
 
     /// A scheduler with `tasks`, each of which has the XML `xml`.
@@ -960,7 +973,7 @@ mod tests {
 
         let none = Scheduler::default();
         assert_eq!(state(&none, TaskKind::Engine), Ok(TaskState::Missing));
-        assert_eq!(calls(&none), [own, earlier]);
+        assert_eq!(calls(&none), [own, earlier, "look"], "one look, and only after both names");
     }
 
     /// The app's task has no trigger, since it starts only when asked. The engine's would never start by itself so.
@@ -1022,7 +1035,8 @@ mod tests {
         assert_eq!(error, r"the task lazymkv\engine could not be read: its XML is longer than 65536 bytes");
     }
 
-    /// schtasks.exe ends with 1 when it knows no such task. Nothing else says that a task is missing.
+    /// schtasks.exe ends with 1 when it knows no such task, and may do so too when Task Scheduler does not answer. So a
+    /// task is missing only when Task Scheduler itself answered after that.
     #[test]
     fn an_error_is_never_a_missing_task() {
         let silent = Scheduler { silent: true, ..Scheduler::with(&BOTH) };
@@ -1040,9 +1054,26 @@ mod tests {
             assert_eq!(error, expected);
         }
 
+        for (kind, name) in [(TaskKind::Engine, "engine"), (TaskKind::App, "app")] {
+            let away = Scheduler { code: Some(Some(1)), unanswered: Some("Connect failed"), ..Scheduler::default() };
+            let expected = format!(r"it is not known whether the task lazymkv\{name} is there: Connect failed");
+            assert_eq!(state(&away, kind), Err(expected));
+        }
+
         let unreadable = Scheduler::with(&BOTH).refusing(&[r"/Query /TN lazymkv\engine /XML"]);
         let error = state(&unreadable, TaskKind::Engine).unwrap_err();
         assert_eq!(error, r"the task lazymkv\engine could not be read: schtasks.exe ended with code 1: ERROR: no");
+    }
+
+    /// schtasks.exe did find it, so Task Scheduler answers.
+    #[test]
+    fn task_scheduler_itself_is_not_asked_about_a_task_that_was_found() {
+        let engine = task_xml(&TaskSpec { kind: TaskKind::Engine, ..any() });
+        for name in [BOTH[1], EARLIER] {
+            let found = Scheduler { unanswered: Some("Connect failed"), ..holding(&[name], engine.as_bytes()) };
+            assert_eq!(state(&found, TaskKind::Engine), Ok(TaskState::Ready), "{name}");
+            assert!(!found.calls.borrow().contains(&"look".to_string()), "{name}");
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! The desktop app's tasks on Windows (its design, part 7.1): `SchTasks` checks the programs, registers the tasks
 //! through Task Scheduler's own interface (`task_service`), and looks them up, reads, starts and removes them with
-//! Windows' schtasks.exe. The steps and their order are in `crate::tasks`.
+//! Windows' schtasks.exe. When that finds no task, the interface says whether Task Scheduler answers at all. The steps
+//! and their order are in `crate::tasks`.
 
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
@@ -9,12 +10,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::folder::windows_folder;
-use super::task_service::register_task;
+use super::task_service::{reach, register_task};
 use super::{own_token, JobProcessGuard};
 use crate::tasks::{answer_within, refuse_changeable, run_to_end, Ended};
-use crate::{Autostart, Host, RunError, Spawn, TaskKind, TaskSet, TaskSpec, TaskState};
+use crate::{did_not_answer, within, Autostart, Host, RunError, Spawn, TaskKind, TaskSet, TaskSpec, TaskState};
 
-/// How long one registration may take, and one run of schtasks.exe.
+/// How long one registration may take, one look at Task Scheduler itself, and one run of schtasks.exe.
 const LIMIT: Duration = Duration::from_secs(30);
 
 /// The tasks of `set` in Windows' Task Scheduler, for the user who runs this. `install` and `remove` need raised
@@ -61,7 +62,7 @@ impl Autostart for SchTasks {
     }
 
     fn state(&self, kind: TaskKind) -> Result<TaskState, String> {
-        self.set.state(kind, &schtasks)
+        self.set.state(kind, &schtasks, &look)
     }
 }
 
@@ -86,6 +87,11 @@ impl SchTasks {
 fn register(task: &str, xml: &str, sddl: &str) -> Result<(), String> {
     let (task, xml, sddl) = (task.to_string(), xml.to_string(), sddl.to_string());
     answer_within(LIMIT, move || register_task(&task, &xml, &sddl))
+}
+
+/// Whether Task Scheduler itself answers, asked as `register` does it. Err names the step that failed, or the limit.
+fn look() -> Result<(), String> {
+    within(LIMIT, reach).unwrap_or_else(|| Err(did_not_answer("Task Scheduler", LIMIT)))
 }
 
 /// Windows' folder of system programs, as Windows itself names it and not the environment.
@@ -463,7 +469,7 @@ pub(crate) mod tests {
         assert_eq!(trial.tasks.state(TaskKind::App), Ok(TaskState::Missing), "it starts no app");
     }
 
-    /// Neither the tasks nor their folder in Task Scheduler are there.
+    /// Neither the tasks nor their folder in Task Scheduler are there, and Task Scheduler itself says that it answers.
     #[test]
     fn no_task_is_missing() {
         let scratch = Scratch::new("tasks-none");
