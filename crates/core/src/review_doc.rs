@@ -103,14 +103,18 @@ pub enum ItemKind {
     Episode,
 }
 
-/// The identity and the season a sheet is built for when the owner gives them before the sheet is asked for again
-/// (design part 8.2, Z4-31); each None stands as the job has it. Def: phase 4 pull request 3, Task 4. Use: Tasks 7, 10.
+/// The identity, the season and the disc's first episode a sheet is built for when the owner gives them before the
+/// sheet is asked for again (design part 8.2, Z4-31; PU-15); each None stands as the job has it. Def: phase 4 pull
+/// request 3, Task 4. Use: Tasks 7, 10.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReviewWith {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<TmdbIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub season: Option<u32>,
+    /// The disc's first episode, from 1: the suggestions start there (PU-15).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<u32>,
 }
 
 /// A job's review document (phase 3 design, part 6.2). Field order is the JSON's key order. Def: P3-T4. Use: P3-T5,
@@ -364,9 +368,14 @@ pub struct DocShow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tmdb_missing: Option<String>,
     pub order: SuggestOrder,
-    /// The first episode a suggestion in the disc's order may take: the session's next free episode, or 1.
+    /// The first episode a suggestion in the disc's order may take: the one given with the request, else the session's
+    /// next free episode, else 1. Beside `FirstEpisode::Ask` it is 1 and no suggestion uses it.
     pub start: u32,
-    /// The highest episode another disc holds in the session, None when no earlier disc is known.
+    /// Whether the first episode is asked for or was given (PU-15); None on any other sheet, and left out of the
+    /// document then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<FirstEpisode>,
+    /// The highest episode another disc holds in the session, None when no other disc's episode is known.
     pub after: Option<u32>,
     /// The folder of the ripped files, to play a title from (sentence 9); None with no staged file.
     pub play_from: Option<String>,
@@ -376,6 +385,16 @@ pub struct DocShow {
     /// design part 8.6). Left out of the document when false. Def: phase 4 pull request 3, Task 7.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_shows_folder: bool,
+}
+
+/// The first episode of a disc whose sheet asks for it or was told it (PU-15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FirstEpisode {
+    /// The sheet asks for it; the number is the disc's, from its name.
+    Ask(u32),
+    /// The owner gave it with the request, and `DocShow.start` holds it.
+    Given,
 }
 
 /// Where the season of a show's sheet came from (sentence 6). Def: phase 4 pull request 3, Task 4.
@@ -425,7 +444,8 @@ pub struct EpisodeLine {
     /// What stands, else the sheet's suggestion; empty when there is neither.
     pub episodes: Vec<u32>,
     /// Whether `episodes` is the sheet's suggestion, made when the sheet was built (Z4-3): in the disc's order, or the
-    /// numbers the episode's name fits (PU-2).
+    /// numbers the episode's name fits (PU-2). With no `episodes` and no `left_out`, a number is wanted here: the
+    /// disc's first episode is not known (PU-15).
     pub suggested: bool,
     /// Whether the title's length fits TMDb's running times of `episodes` (Z4-5); None when one is not known.
     pub fits: Option<bool>,
@@ -1850,7 +1870,10 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
     if !titles_raised.is_empty() || every || waiting || nowhere {
         // A film's title items in plan order; a show's episode items in the order of their lines.
         let ids: Vec<String> = match tv {
-            true => review_tv::line_order(&titles).iter().map(|title| format!("{} episode", title.key)).collect(),
+            true => {
+                let ordered = review_tv::item_order(&titles, show.as_ref(), inputs.disc);
+                ordered.iter().map(|title| format!("{} episode", title.key)).collect()
+            }
             false => plan
                 .titles
                 .iter()
@@ -2113,7 +2136,8 @@ fn after_copy(inputs: &DocInputs<'_>, plan: &Plan, to_keep: &WhatToKeep) -> Resu
         // A show's episode items in the order of their lines; the reasons' sentences but tv_unmapped's, which the
         // head line says, after sentence 5.
         true => {
-            let ids = review_tv::line_order(&titles).iter().map(|title| format!("{} episode", title.key)).collect();
+            let ordered = review_tv::item_order(&titles, show.as_ref(), inputs.disc);
+            let ids = ordered.iter().map(|title| format!("{} episode", title.key)).collect();
             let said = titles_raised
                 .iter()
                 .filter(|reason| **reason != ReviewReason::TvUnmapped)
@@ -3497,6 +3521,7 @@ mod tests {
                 in_library: None,
                 rip_started_ms: None,
                 copy_index: None,
+                read_failures: 0,
             }],
             filed_unix: None,
             collisions: vec![],
@@ -3504,6 +3529,8 @@ mod tests {
             tuning_copy: None,
             rip_deleted_unix: None,
             copy_read_failures: 0,
+            titles_read: 0,
+            unread: false,
         }
     }
 
@@ -6176,7 +6203,7 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
     fn an_episodes_length_is_not_said_for_another_show_or_a_filed_job() {
         let disc = disc_of_length("0:12:00");
         let held = length_off_tv(&disc);
-        let other = ReviewWith { identity: Some(TmdbIdentity { kind: TmdbKind::Tv, id: 2 }), season: None };
+        let other = ReviewWith { identity: Some(TmdbIdentity { kind: TmdbKind::Tv, id: 2 }), ..ReviewWith::default() };
         let mut filed = held.clone();
         (filed.state, filed.filed_unix) = (State::Filed, Some(filed.updated_unix));
         let sheets = [built_for(&held, &disc, other, None), built_for(&filed, &disc, ReviewWith::default(), None)];
@@ -6491,7 +6518,8 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
             assert_eq!(render(&doc), render(&today), "{record:?}");
         }
         // The sheet built for another film does not take the plan's film's record.
-        let other = ReviewWith { identity: Some(TmdbIdentity { kind: TmdbKind::Movie, id: 2 }), season: None };
+        let other = TmdbIdentity { kind: TmdbKind::Movie, id: 2 };
+        let other = ReviewWith { identity: Some(other), ..ReviewWith::default() };
         let doc = built_for(&held, &disc, other.clone(), Some(&film_of(119)));
         assert_eq!(proposals(&doc), vec![(None, None); 2]);
         // But it takes its own.
@@ -6525,7 +6553,8 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
         plan.kind = Kind::Tv;
         plan.identity.tmdb = Some(TmdbIdentity { kind: TmdbKind::Tv, id: 900002 });
         plan.reviews = vec![ReviewReason::TvUnmapped];
-        let film = ReviewWith { identity: Some(TmdbIdentity { kind: TmdbKind::Movie, id: 1 }), season: None };
+        let film = TmdbIdentity { kind: TmdbKind::Movie, id: 1 };
+        let film = ReviewWith { identity: Some(film), ..ReviewWith::default() };
         let doc = built_for(&held, &disc, film, Some(&film_of(119)));
         assert!(!doc.tv);
         let wanted = vec![
@@ -6612,6 +6641,31 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         assert_eq!(proposals(&read), vec![(None, None); 2]);
     }
 
+    /// PU-15: a show block and a request without `first` read as ones with None and are written as before, and each
+    /// value of `first` is written by its word and reads back.
+    #[test]
+    fn a_document_without_first_reads_as_none_and_is_written_as_before() {
+        let saved = concat!(
+            r#"{"season":3,"season_from":"name","listed":[],"order":"source","start":1,"after":null,"#,
+            r#""play_from":null,"naming":null}"#
+        );
+        let block: DocShow = serde_json::from_str(saved).unwrap();
+        assert_eq!(block.first, None);
+        assert_eq!(serde_json::to_string(&block).unwrap(), saved);
+        let words = [(FirstEpisode::Ask(3), r#""first":{"ask":3}"#), (FirstEpisode::Given, r#""first":"given""#)];
+        for (first, written) in words {
+            let block = DocShow { first: Some(first), ..block.clone() };
+            let text = serde_json::to_string(&block).unwrap();
+            assert!(text.contains(written), "{text}");
+            assert_eq!(serde_json::from_str::<DocShow>(&text).unwrap(), block);
+        }
+        let with: ReviewWith = serde_json::from_str(r#"{"season":3}"#).unwrap();
+        assert_eq!(with, ReviewWith { season: Some(3), ..ReviewWith::default() });
+        assert_eq!(serde_json::to_string(&with).unwrap(), r#"{"season":3}"#);
+        let with = ReviewWith { first: Some(9), ..ReviewWith::default() };
+        assert_eq!(serde_json::to_string(&with).unwrap(), r#"{"first":9}"#);
+    }
+
     // ---- How short a film is (phase 4b, PU-1) ----
 
     /// 1 h 46 min of a film TMDb says runs 2 h 59 min.
@@ -6638,7 +6692,7 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
     }
 
     fn named(id: i64) -> ReviewWith {
-        ReviewWith { identity: Some(TmdbIdentity { kind: TmdbKind::Movie, id }), season: None }
+        ReviewWith { identity: Some(TmdbIdentity { kind: TmdbKind::Movie, id }), ..ReviewWith::default() }
     }
 
     fn identity_point(doc: &ReviewDoc) -> &Point {
@@ -6952,6 +7006,7 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
                 verified: false,
                 decision: None,
                 copy_index: Some(at as u32),
+                read_failures: 0,
                 ..first.clone()
             })
             .collect();

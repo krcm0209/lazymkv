@@ -691,6 +691,7 @@ that no folder for films or shows was set, and to set one and rip the disc again
 TMDb token says how to set one, and that lazymkv goes on within an hour; `path_collision` reads "The place where a file
 would go is already taken."; a film of more than one file names their number and the folder; a read error in a copy says
 "I try again". `test-message` (Task 12) leaves out a channel that the setting `messages` has switched off and says so.
+`eject_failed` for a disc that could not be read (PU-5) says "the drive did not let the disc go. Take it out by hand."
 
 - [ ] **Step 1: Write the failing tests**: one test per table that walks every row and compares the whole text;
   `the_first_words_are_the_title_the_discs_name_or_the_drive` with the four cases (a sure identity; an ambiguous one;

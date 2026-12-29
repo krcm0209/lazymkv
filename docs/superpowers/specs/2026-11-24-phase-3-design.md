@@ -353,6 +353,10 @@ roots, an extraction by the staging root (T35-R10). "Drive struggling" is kept i
 the record; it is set at a step's first mark with a line in `job.log`, and a restart starts with no job marked
 (T35-R12). `stall_timeout_s`, `exit_wait_min` and `scan_timeout_min` of 0 are settings problems (T35-R13).
 
+Amended by PU-5 (2026-12-28, `docs/phase5/unreadable-title.md`): a rip or a copy that prints read errors and makes no progress for
+`read_error_limit_min` (15) is killed; a silent or unreadable title is put off while the other titles are ripped, and
+the disc is then ejected.
+
 ### 9.3 Share loss in any step
 
 Phase 2 classes only a rip by the share check; a share lost during Decide, Remux, the file verification or File fails the job as `Unknown` (V7). In phase 3 every step that finds a root it needs unreachable, before it starts or as the cause of a tool's failure, feeds `ShareLost` or a failure of class `Output`, and the job waits in AwaitingShare. The reducer already takes both in every working state.
@@ -584,7 +588,7 @@ The owner ruled on every open point of the run on 2026-12-14 (OR-1 to OR-14 of t
 - **Z11.** The review offers "a named cut" in phase 3, since `core` files it already.
 - **Z12.** A TV disc below the threshold is ripped title by title and held until phase 4, with only discard offered.
 - **Z13.** `DriveIncapable`, `NeedsNetwork` and `NeedsMakeMkvUpdate` stay `Unknown` until a message is captured.
-- **Z14.** A rip or copy that prints no line of any kind for `exit_wait_min` is killed and failed as `MediaReadError`, with the share healthy. A run that keeps printing read errors is never killed by lazymkv. Spec 10.4 can also be read as never killing a silent run.
+- **Z14.** A rip or copy that prints no line of any kind for `exit_wait_min` is killed and failed as `MediaReadError`, with the share healthy. A run that keeps printing read errors is never killed by lazymkv. Spec 10.4 can also be read as never killing a silent run. Amended 2026-12-28 by PU-5 (`docs/phase5/unreadable-title.md`, PU5-R13): a run that keeps printing read errors is killed once it has made no progress for `read_error_limit_min` (15).
 - **Z15.** "Drive struggling" is shown in `status` and sends no notification.
 - **Z16.** A share call is bounded at 30 s, and the waiting states are checked every 60 s, 10 minutes and hour as part 9.4 lists.
   Settled by pull request 5 (2026-12-08, `docs/phase3/failures.md`): built so. A job that returns and waits again at

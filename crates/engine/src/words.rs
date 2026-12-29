@@ -66,6 +66,10 @@ pub(crate) fn message(event: &NotifyEvent, about: &About<'_>) -> String {
         }
         NotifyEvent::Resumed => "I am going on again.".to_string(),
         NotifyEvent::Failed { class } => failed(*class, record, id),
+        // A disc that could not be read comes out too, and it is not done.
+        NotifyEvent::EjectFailed if record.is_some_and(|record| matches!(record.state, State::Failed { .. })) => {
+            "the drive did not let the disc go. Take it out by hand.".to_string()
+        }
         NotifyEvent::EjectFailed => {
             "I am done with the disc, but the drive did not let it go. Take it out by hand.".to_string()
         }
@@ -328,6 +332,7 @@ mod tests {
     use lazymkv_core::review::ReviewReason;
     use lazymkv_core::robot::parse;
     use lazymkv_core::settings::Settings;
+    use lazymkv_core::unread::unfinished_text;
     use lazymkv_tools::makemkv::WRONG_REGION;
 
     use super::{answers_wait, arrival_message, message, About};
@@ -353,6 +358,7 @@ mod tests {
             drive: "D:".to_string(), created_unix: 1, updated_unix: 1, state: State::Filed, message: None,
             rip_again: false, profile: "job.mmcp.xml".to_string(), plan: Some(plan), titles: vec![], filed_unix: None,
             collisions: vec![], notes: vec![], tuning_copy: None, rip_deleted_unix: None, copy_read_failures: 0,
+            titles_read: 0, unread: false,
         }
     }
 
@@ -361,7 +367,7 @@ mod tests {
             key: format!("t{at:02}-0080{at}"), scan_title: at as u32, rip_index: Some(0), attempts: 1, verified: true,
             verify_failures: 0, read_errors: vec![], rip_reviews: vec![], decision: None,
             filed: filed.map(|path| FiledFile { path: path.to_string(), size: 1, mtime_unix: 1 }), in_library: None,
-            rip_started_ms: None, copy_index: None,
+            rip_started_ms: None, copy_index: None, read_failures: 0,
         }
     }
 
@@ -862,6 +868,34 @@ mod tests {
                     "Casablanca: the drive could not read the whole disc. Clean the disc and put it in again, and \
                      {then}. If that does not help, try the other drive."
                 )
+            );
+        }
+    }
+
+    /// PU5-R11: a disc that came out with a title unread. The details are the record's message, which names the title
+    /// and what is kept. When the drive did not let the disc go, `eject_failed` does not say that the disc is done.
+    #[test]
+    fn a_disc_with_an_unread_title_names_it_and_is_not_said_to_be_done() {
+        let mut record = show_job(1, &[&[1], &[2, 3], &[4]], &["", "", ""]);
+        record.titles[0].verified = false;
+        record.titles[0].read_failures = 2;
+        let class = FailureClass::MediaReadError;
+        for ejected in [true, false] {
+            let details = unfinished_text(&record, ejected).unwrap();
+            assert!(details.starts_with("title 0 (season 1 episode 1, "), "{details}");
+            assert!(details.contains(" could not be read; 2 of 3 titles are kept; the disc "), "{details}");
+            let from = Box::new(State::Ripping);
+            let job = with_state(with_message(record.clone(), &details), State::Failed { class, from });
+            assert_eq!(
+                told(failed(class), &job),
+                format!(
+                    "The Office: the drive could not read the whole disc. Clean the disc and put it in again, and I go \
+                     on where I stopped. If that does not help, try the other drive. Details: {details}"
+                )
+            );
+            assert_eq!(
+                told(NotifyEvent::EjectFailed, &job),
+                "The Office: the drive did not let the disc go. Take it out by hand."
             );
         }
     }

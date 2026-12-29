@@ -111,7 +111,7 @@ mod tests {
     fn limits(exit_wait: Duration) -> Limits {
         Limits { header: Duration::from_secs(120), scan: Duration::from_secs(60), exit_wait,
             after_kill: Duration::from_secs(10), stall: Duration::from_secs(300), no_line: Duration::from_secs(300),
-            read_error_rate: 20 }
+            read_error_rate: 20, read_errors: Duration::from_secs(900) }
     }
 
     #[test]

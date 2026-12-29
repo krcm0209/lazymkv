@@ -621,6 +621,7 @@ mod tests {
             drive: "tok0".to_string(), created_unix: 1, updated_unix: 1, state, message: None, rip_again: false,
             profile: "job.mmcp.xml".to_string(), plan: Some(plan), titles: Vec::<TitleRecord>::new(), filed_unix: None,
             collisions: vec![], notes: vec![], tuning_copy: None, rip_deleted_unix: None, copy_read_failures: 0,
+            titles_read: 0, unread: false,
         }
     }
 
@@ -702,6 +703,7 @@ mod tests {
             key: plan.titles[at].key.clone(), scan_title: plan.titles[at].title, rip_index: None, attempts: 0,
             verified: false, verify_failures: 0, read_errors: Vec::new(), rip_reviews: Vec::new(), decision: None,
             filed: None, in_library: None, rip_started_ms: None, copy_index: Some(plan.titles[at].title),
+            read_failures: 0,
         };
         let records = vec![record(0), record(1)];
         (plan, records)
@@ -1030,6 +1032,8 @@ mod tests {
             titles: Vec::<TitleRecord>::new(), filed_unix: None, collisions: vec![], notes: vec![], tuning_copy: None,
             rip_deleted_unix: None,
             copy_read_failures: 0,
+            titles_read: 0,
+            unread: false,
         };
         let shares = FakeShares::new();
         for staged in [false, true] {

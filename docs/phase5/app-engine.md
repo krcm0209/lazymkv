@@ -139,6 +139,8 @@ And what the app has to know:
   does not find it.
 - After the engine gave up starting the app, that holds until the engine's next start.
 - `overall` can fall back or be missing within one disc. It falls when a title is ripped again, by that title's share.
+  It also falls when a title cannot be read and the next one starts, and it ends short of 1 while a title is unread
+  (PU-5, [One unreadable title](unreadable-title.md)).
   A whole-disc copy that cannot be used is followed by a rip that starts near 0, and taking titles out of a good copy
   has no `overall`.
 - For a disc that waits and is already in the drive when the engine starts, the message goes out before the engine
