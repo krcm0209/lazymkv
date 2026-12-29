@@ -58,7 +58,7 @@ pub use record::{
     run_kept, run_recorded, run_recorded_in, tee_lines, with_suffix, CancelToken, Clock, Keep, LineAction, Limits,
     RealClock, RunResult, ToolCtx,
 };
-pub use run::{cut_short, run_while_moving, Moving};
+pub use run::{cut_short, mark_and_text, run_while_moving, Moving};
 pub use snapshot::{list_files, snapshot};
 pub use track_copy::{copied_bytes, copy_final, copy_subtitles, evidence_args, final_args, COPY_STALLED};
 pub use worker_limit::{read_frames, run_worker_limited, WORKER_MEMORY_LIMIT};

@@ -149,7 +149,7 @@ impl Host for ClockHost {
 }
 
 /// The system's host: `WinHost` on Windows, `ClockHost` elsewhere.
-fn system_host() -> Box<dyn Host> {
+pub(super) fn system_host() -> Box<dyn Host> {
     #[cfg(windows)]
     {
         Box::new(lazymkv_platform::win::WinHost::new())

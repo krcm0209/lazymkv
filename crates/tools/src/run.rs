@@ -135,8 +135,8 @@ const LEVELS: [&str; 9] = ["quiet", "panic", "fatal", "error", "warning", "info"
 /// `[in#0/matroska,webm @ 0x77] [error] Read error` is `error` and `Read error`. The parts that wrote the line come
 /// first, each with its address, which has no `0x` on Windows. Only a mark right behind them is one, so a mark within
 /// a track's name is text. A program run without `level+` marks no line: None, and the text behind the parts.
-/// Def: FM-3. Use: FM-3, FM-4, FM-5.
-pub(crate) fn mark_and_text(line: &str) -> (Option<&str>, &str) {
+/// Def: FM-3. Use: FM-3, FM-4, FM-5, FM-7.
+pub fn mark_and_text(line: &str) -> (Option<&str>, &str) {
     let mut text = line;
     while let Some((bracket, rest)) = text.strip_prefix('[').and_then(|text| text.split_once("] ")) {
         if LEVELS.contains(&bracket) {

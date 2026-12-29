@@ -172,6 +172,13 @@ pub struct PieceListing {
     first: Option<i64>,
 }
 
+impl PieceListing {
+    /// How many packets of the track `stream` were listed; 0 for one that was not asked for. Def: FM-7. Use: FM-7.
+    pub fn packets(&self, stream: u32) -> usize {
+        self.tracks.get(&stream).map_or(0, Vec::len)
+    }
+}
+
 /// A listing while `ffprobe` prints it. Only the packets asked for are kept, never a line.
 struct Reading {
     /// The file's name, for the sentences.
@@ -680,6 +687,14 @@ mod tests {
         let turned = finished.replacen("2,0,0,32,5,K__,murmur3:b\n2,32,32,32,5,K__,murmur3:e\n",
             "2,32,32,32,5,K__,murmur3:e\n2,0,0,32,5,K__,murmur3:b\n", 1);
         assert_eq!(differences(&turned), ["track 3 (audio): the packets at 0:00:00 differ"]);
+    }
+
+    #[test]
+    fn the_packets_of_each_track_are_counted() {
+        let list = listing("0,0,N/A,41,9,K__,murmur3:a\n1,0,0,32,5,K__,murmur3:b\n0,42,N/A,41,9,___,murmur3:d\n",
+            Piece::Whole).unwrap();
+        // Track 2 was asked for and has none, track 9 was not asked for.
+        assert_eq!([0, 1, 2, 9].map(|stream| list.packets(stream)), [2, 1, 0, 0]);
     }
 
     /// The first sentence: another hash, size or mark, a packet that is not there, and one too many.
