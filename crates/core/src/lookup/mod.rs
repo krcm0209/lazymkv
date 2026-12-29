@@ -103,9 +103,10 @@ pub enum IdentityStep {
     /// 0.84 with identity_ambiguous when tmdb_only_autofile is off; 8.1 row 4 as amended by the owner's ruling A2 of
     /// 2026-11-23, pull request 7's notes).
     TmdbOne,
-    /// Step 5: TMDb search with several plausible results that row 4 does not cover, or a failed or impossible runtime
-    /// check (0.50, identity_ambiguous; 8.1 row 5 as amended by the owner's ruling A2 of 2026-11-23, pull request 7's
-    /// notes).
+    /// Step 5: TMDb search with several plausible results that row 4 does not cover, a failed or impossible runtime
+    /// check, or a result that only the name without its edition and part marks finds (0.50, identity_ambiguous; 8.1
+    /// row 5 as amended by the owner's ruling A2 of 2026-11-23, pull request 7's notes, and on 2026-12-29,
+    /// `found_by_name`).
     TmdbSeveral,
     /// Step 6: nothing (0, identity_unknown).
     Nothing,
@@ -420,8 +421,9 @@ pub enum KindMatch {
 /// candidate group) is within 3% of the record's running time (`movie_runtime_ok`), a show when `tv_runtime_ok` passes
 /// over `episode_seconds` (the episode-length groups that are no play-all) against the record's episode running times
 /// for the season in the disc's name, or the whole show's when it has none. `No` otherwise, also when a TheDiscDB
-/// record is in hand. It writes no other evidence: the plan names the source in its kind sentence. Not called with an
-/// owner's kind. Pure. Def: phase 4 pull request 4. Use: `plan::plan`.
+/// record is in hand or only the name without its edition and part marks finds the result (`found_by_name`). It writes
+/// no other evidence: the plan names the source in its kind sentence. Not called with an owner's kind. Pure. Def:
+/// phase 4 pull request 4. Use: `plan::plan`.
 pub fn kind_match(
     inputs: &LookupInputs<'_>,
     group_seconds: &[u32],
@@ -506,8 +508,9 @@ pub struct Identity {
 /// neither a TMDb ID nor a title falls through to the disc name's search. In the disc name's search, preferring the
 /// structural kind picks the result shown (`tmdb`, and the runtime check run on it); several plausible results stay
 /// step 5 (8.1 row 5) unless that result is the only one of its kind and its runtime check passes (ruling A2: step 4,
-/// with one more evidence sentence), and `plausible` lists them all. Reads only `settings.tmdb_only_autofile`. Def: T4.
-/// Use: T7.
+/// with one more evidence sentence), and `plausible` lists them all. When no result matches the name, one that matches
+/// it without its edition and part marks is step 5, whatever its runtime check gives (`found_by_name`). Reads only
+/// `settings.tmdb_only_autofile`. Def: T4. Use: T7.
 pub fn identify(
     inputs: &LookupInputs<'_>,
     kind: Kind,
@@ -552,7 +555,7 @@ pub fn identify(
 /// same rule `identify` applies, so the fetched record and the plan's identity agree except as said below: the owner's
 /// reviewed identity, else the remembered one; else the TheDiscDB match's TMDb ID (`discdb_match`); else, for a match
 /// without a TMDb ID but with a title, the one result `search_by_entry` keeps after preferring the entry's kind and
-/// year, read over `inputs.search`; else, for a non-generic disc name, the one result `plausible_by_name` leaves, or,
+/// year, read over `inputs.search`; else, for a non-generic disc name, the one result `found_by_name` leaves, or,
 /// of several plausible results, the one show (`TmdbKind::Tv`) when `kind` is TV and every other is a film (T42-R14,
 /// design part 7.4), else the one film (`TmdbKind::Movie`) when every other is TV (the owner's ruling A2 of
 /// 2026-11-23, pull request 7's notes). None for any other several plausible results, when no search answer is in
@@ -580,7 +583,7 @@ pub fn record_to_fetch(inputs: &LookupInputs<'_>, kind: Option<Kind>) -> Option<
     }
     let disc_name = inputs.name.filter(|disc_name| !disc_name.generic)?;
     let search = inputs.search?;
-    let plausible = plausible_by_name(search, disc_name, &mut evidence);
+    let (plausible, _) = found_by_name(search, disc_name, &mut evidence);
     if let [(identity, _)] = plausible.as_slice() {
         return Some(*identity);
     }
@@ -760,16 +763,16 @@ fn plausible_for<'a>(
         .collect()
 }
 
-/// The evidence sentence naming the plausible results `found` of `search`; `tagged` is the name with its tags kept
-/// when it decided which results are plausible (ruling H1).
+/// The evidence sentence naming the plausible results `found` of `search`; `form` says by which form of the name when
+/// it was not the cleaned name: the one with its tags kept (ruling H1) or without its marks (`found_by_name`).
 fn plausible_sentence(
     found: &[(tmdb::TmdbIdentity, &tmdb::TmdbSearchResult)],
     search: &tmdb::TmdbSearch,
-    tagged: Option<&str>,
+    form: Option<(&str, &str)>,
 ) -> String {
     let mut sentence = format!("{} of {} search results are plausible", found.len(), search.results.len());
-    if let Some(tagged) = tagged {
-        sentence.push_str(&format!(" by the name with its tags kept, '{tagged}'"));
+    if let Some((form, name)) = form {
+        sentence.push_str(&format!(" by the name {form}, '{name}'"));
     }
     if !found.is_empty() {
         sentence.push_str(": ");
@@ -802,11 +805,52 @@ fn plausible_by_name<'a>(
     if disc_name.has_tagged_form() {
         let found = plausible_for(search, &disc_name.tagged);
         if !found.is_empty() {
-            evidence.push(plausible_sentence(&found, search, Some(&disc_name.tagged)));
+            evidence.push(plausible_sentence(&found, search, Some(("with its tags kept", &disc_name.tagged))));
             return found;
         }
     }
     plausible_results(search, &disc_name.cleaned, evidence)
+}
+
+/// The results the disc's own name finds, and whether only its forms without the marks found them (finding H1 of phase
+/// 4b, the owner's yes of 2026-12-29): `plausible_by_name`'s, else, when that finds none and the name ends in a mark
+/// for the part or a bracketed one for the edition, those plausible for the first form without them that has any
+/// (`without_marks`). The same answer is read again and nothing more is asked of TMDb. A part mark stays when a result
+/// is itself called a part of the shorter name (`names_a_part`): `Example Film Part 3` is then TMDb's
+/// `Example Film Part III` and not `Example Film`. What only the shorter name finds is never sure, since another film
+/// can have that name and the same length: `search_by_name` holds it at step 5 and `kind_match` does not read it.
+/// Writes `plausible_by_name`'s sentence and, for a name that ends in a mark, one more.
+fn found_by_name<'a>(
+    search: &'a tmdb::TmdbSearch,
+    disc_name: &name::DiscName,
+    evidence: &mut Vec<String>,
+) -> (Vec<(tmdb::TmdbIdentity, &'a tmdb::TmdbSearchResult)>, bool) {
+    let found = plausible_by_name(search, disc_name, evidence);
+    if !found.is_empty() {
+        return (found, false);
+    }
+    let Some(short) = name::without_marks(disc_name) else { return (found, false) };
+    let lists_a_part = |form: &&String| search.results.iter().any(|result| name::names_a_part(result, form));
+    if let Some(form) = short.forms.iter().filter(|_| short.part).find(lists_a_part) {
+        evidence.push(format!("the part mark stays: the search lists a part of '{form}', so it may be the title's"));
+        return (found, false);
+    }
+    let by_form = short.forms.iter().map(|form| (form, plausible_for(search, form)));
+    let Some((form, found)) = by_form.reduce(|kept, next| if kept.1.is_empty() { next } else { kept }) else {
+        return (found, false);
+    };
+    evidence.push(plausible_sentence(&found, search, Some(("without its edition and part marks", form))));
+    let shortened = !found.is_empty();
+    (found, shortened)
+}
+
+/// The results of `search` that only the disc's name without its edition and part marks finds (`found_by_name`), in the
+/// search's order; empty when the whole name finds one, or nothing does. The shorter name may have found the wrong
+/// film, so the review sheet lists the other results after them. Pure. Def: finding H1 of phase 4b. Use:
+/// `review_doc::candidates`.
+pub fn only_without_marks(search: &tmdb::TmdbSearch, disc_name: &name::DiscName) -> Vec<tmdb::TmdbIdentity> {
+    let (found, shortened) = found_by_name(search, disc_name, &mut Vec::new());
+    found.into_iter().filter(|_| shortened).map(|(identity, _)| identity).collect()
 }
 
 /// Several plausible results narrowed to those of `kind`, then to those of `year`, each only when some but not all
@@ -893,7 +937,8 @@ fn search_by_entry<'a>(
 /// that preferring the structural kind left it and every other is of the other kind (8.1 row 4; the owner's ruling A2
 /// of 2026-11-23, pull request 7's notes, which adds one evidence sentence). Any other several plausible results stay
 /// step 5 (row 5), with the one result of the structural kind shown when there is one. A result matching the name
-/// with its tags kept is the only plausible one (`plausible_by_name`, ruling H1).
+/// with its tags kept is the only plausible one (`plausible_by_name`, ruling H1). What only the name without its
+/// edition and part marks finds is step 5 too, also when the runtime check passes (`found_by_name`).
 fn search_by_name<'a>(
     inputs: &LookupInputs<'a>,
     kind: Kind,
@@ -912,7 +957,7 @@ fn search_by_name<'a>(
         evidence.push("no TMDb search answer is in hand".to_string());
         return IdentityFound::at(IdentityStep::Nothing);
     };
-    let found = plausible_by_name(search, disc_name, evidence);
+    let (found, shortened) = found_by_name(search, disc_name, evidence);
     let several = found.len() > 1;
     let every_plausible: Vec<tmdb::TmdbIdentity> = found.iter().map(|(identity, _)| *identity).collect();
     let picked = prefer_results(found, Some(kind), None, evidence);
@@ -923,6 +968,10 @@ fn search_by_name<'a>(
             // Ruling A2: several plausible results reach step 4 only when the picked one is the only one of its kind.
             let only_of_its_kind = every_plausible.iter().filter(|other| other.kind == identity.kind).count() == 1;
             let step = match (runtime_check, several, only_of_its_kind) {
+                _ if shortened => {
+                    evidence.push("found only without those marks: step 5, so the owner confirms it (8.1)".to_string());
+                    IdentityStep::TmdbSeveral
+                }
                 (Some(true), false, _) => IdentityStep::TmdbOne,
                 (Some(true), true, true) => {
                     evidence.push(format!(
