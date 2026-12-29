@@ -19,6 +19,9 @@ What a user needs to know is in [What leaves your PC](../privacy.md#a-problem-re
 | `lazymkv-dev report open FILE --out DIR` | `crates/dev/src/cmd/report.rs` | Turns a full report back into a job's folder |
 | `lazymkv-dev report replay FILE` | the same | Plans and decides the job again with today's rules, and compares |
 
+Since pull request 4 of what to keep, the full form also holds each track's bytes and frames, which the rules now read,
+and each title's `passes.json`. The small form holds neither.
+
 The table of files in the plan is the table as built, with these differences: `<t>/rip-stopped-<n>.txt` and
 `<t>/extract-stopped-<n>.txt` (a run that the engine stopped) go in like `rip.txt`, and of a failed remux only
 mkvmerge's errors, warnings and progress go in. When a stand-in job writes a new file or a new field, a test fails until
@@ -100,6 +103,9 @@ not ruled on them yet.
   or a dropped commentary. So can a whole-disc copy that fell back to a direct rip, and a single theatrical cut whose
   library folder held an edition.
 - It is the same only while TMDb still says the same.
+- A report leaves out whether agent mode was on. A replay takes it from the job's `passes.json`. Where a later answer or
+  a late name made the menu map due after that file was written, the replay reads agent mode as off (what to keep,
+  pull request 4).
 - A value that does not fit its row on both sides is neither compared nor counted.
 
 ## Later work

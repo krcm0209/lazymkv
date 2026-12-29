@@ -10,11 +10,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::menu::{runtime as menu_runtime, runtime_v2, MenuRoot};
-use common::Client;
+use common::{masked, skip_the_scenarios_film, without_folder, Client, FILM};
+use lazymkv_clients::{record_url, HttpTransport};
 use lazymkv_core::ipc::Reply;
 use lazymkv_core::job::Event;
 use lazymkv_core::menu::answer::ANSWER_FORM;
 use lazymkv_core::menu::{FILE_NAME, FIXTURE};
+use lazymkv_core::record::Transition;
 use lazymkv_core::review::Note;
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_engine::testkit::{ci_factor, EntryThere, Harness};
@@ -64,18 +66,9 @@ fn run(h: &Harness, map: Option<Box<dyn Fn(&str) -> String + Send + Sync>>) -> S
     id
 }
 
-/// `text` with the folder `root` written as `<harness>`, in each form decide.json writes a folder of Windows: with
-/// JSON's doubled backslashes, with forward slashes, and as `Path::display` gives it.
-fn masked(text: &str, root: &str) -> String {
-    text.replace(&root.replace('\\', "\\\\"), "<harness>")
-        .replace(&root.replace('\\', "/"), "<harness>")
-        .replace(root, "<harness>")
-}
-
-/// decide.json with the harness's own folder (which differs from one harness to the next) written as `<harness>`.
+/// decide.json without the harness's own folder.
 fn decide_text(h: &Harness, id: &str) -> String {
-    let text = fs::read_to_string(h.job_dir(id).join(KEY).join("decide.json")).unwrap();
-    masked(&text, &h.data().parent().unwrap().display().to_string())
+    masked(h, &fs::read_to_string(h.job_dir(id).join(KEY).join("decide.json")).unwrap())
 }
 
 /// decide.json writes a Windows folder with forward slashes in one place and as JSON's doubled backslashes in
@@ -84,9 +77,9 @@ fn decide_text(h: &Harness, id: &str) -> String {
 fn a_folder_is_masked_in_each_form_decide_json_writes() {
     let text = r#"{"a": "C:/Users/x/engine-harness-1-2/data", "b": "C:\\Users\\x\\engine-harness-1-2\\data"}"#;
     let root = r"C:\Users\x\engine-harness-1-2";
-    assert_eq!(masked(text, root), r#"{"a": "<harness>/data", "b": "<harness>\\data"}"#);
+    assert_eq!(without_folder(text, root), r#"{"a": "<harness>/data", "b": "<harness>\\data"}"#);
     let text = r#"{"a": "/tmp/engine-harness-1-2/data"}"#;
-    assert_eq!(masked(text, "/tmp/engine-harness-1-2"), r#"{"a": "<harness>/data"}"#);
+    assert_eq!(without_folder(text, "/tmp/engine-harness-1-2"), r#"{"a": "<harness>/data"}"#);
 }
 
 fn decision_of(text: &str) -> Value {
@@ -112,7 +105,7 @@ fn a_job_with_a_map_decides_with_it() {
     assert!(at("\"menu\"") < at("\"audio_rule_version\""));
     assert!(at("\"menu\"") < at("\"lazymkv_version\""));
     assert!(!has_note(&h, &id));
-    assert!(!job_log(&h, &id).contains("menu map:"));
+    assert_eq!(step_lines(&h, &id), Vec::<String>::new());
 }
 
 #[test]
@@ -165,7 +158,7 @@ fn a_map_that_does_not_read_decides_as_today() {
     let noted: Vec<_> = record.notes.iter().filter(|noted| noted.note == Note::MenuMapNotUsed).collect();
     assert_eq!(noted.len(), 1, "{:?}", record.notes);
     assert_eq!(noted[0].detail, "the job's menu map does not read");
-    assert!(!job_log(&without, &plain).contains("menu map:"));
+    assert_eq!(step_lines(&without, &plain), Vec::<String>::new());
 }
 
 // ---- The whole job with agent mode on the stand-ins (the engine step, Task 9) ----
@@ -185,6 +178,9 @@ const JAVA_FILES: [(&str, &[u8]); 5] = [
     ("BDMV/CLIPINF/00001.clpi", b"HDMV0200"),
     ("CERTIFICATE/id.bdmv", b"BDID0200"),
 ];
+/// The disc of these jobs: movie-direct's with a second sound track, so that the menu has a track to name and a map of
+/// it can change what is kept.
+const DISC: [&str; 2] = ["movie-direct", "movie-direct-two-audio"];
 const EXE: &str = std::env::consts::EXE_SUFFIX;
 /// The step's mark in the job folder.
 const MARK_FILE: &str = "menu-agent.json";
@@ -192,6 +188,11 @@ const MARK_FILE: &str = "menu-agent.json";
 const STARTED: &str = "menu map: the agent run started (it can take up to 3 hours)";
 /// The start of a line of an end that made no map.
 const NOT_MADE: &str = "menu map: not made: ";
+/// The step's line when no map is needed.
+const NOT_NEEDED: &str = "menu map: not made: nothing in the disc's menu can change what you keep";
+/// Decide's line when an answer has changed that.
+const NEEDED_LATE: &str =
+    "menu map: not made: the disc's menu can now change what you keep, but its map is made only right after the rip";
 /// The step's line, after a restart, for a job whose runner was stopped while its explorer ran: the runner's end
 /// record, read back once.
 const STOPPED_IN_EXPLORE: &str = "menu map: not made: explore: cancelled";
@@ -414,10 +415,16 @@ impl Agent {
 /// `on`, and whose disc holds the Java files. For a release's runtime no setting names a Java, in place of the
 /// harness's stand-in, so that the engine looks for one itself.
 fn harness_with(a: &Agent, scenarios: &[&str], on: bool) -> Harness {
+    harness_keeping(a, scenarios, on, json!({}))
+}
+
+/// `harness_with` with these answers in the place of the harness's own.
+fn harness_keeping(a: &Agent, scenarios: &[&str], on: bool, keep: Value) -> Harness {
     let mut settings = if on { a.settings() } else { json!({}) };
     if a.release.is_some() {
         settings["tool_paths"]["java"] = Value::Null;
     }
+    settings["keep"] = keep;
     let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), scenarios, settings);
     h.set_agent_seam(a.seam());
     h.restart();
@@ -493,13 +500,318 @@ fn step_lines(h: &Harness, id: &str) -> Vec<String> {
 }
 
 fn notes_of(h: &Harness, id: &str) -> Vec<String> {
-    h.record(id).notes.iter().filter(|noted| noted.note == Note::MenuMapNotUsed).map(|n| n.detail.clone()).collect()
+    details(h, id, Note::MenuMapNotUsed)
+}
+
+/// The details of the job's notes of this kind.
+fn details(h: &Harness, id: &str, note: Note) -> Vec<String> {
+    h.record(id).notes.iter().filter(|noted| noted.note == note).map(|noted| noted.detail.clone()).collect()
+}
+
+/// Every kind and every language kept.
+fn everything() -> Value {
+    json!({
+        "sound_languages": "every", "commentaries": "keep", "sound_for_blind": "keep", "music_only": "keep",
+        "picture_in_picture": "keep", "simpler_copy": "keep", "same_track_twice": "keep", "subtitle_languages": "every",
+        "special_subtitles": "keep", "further_subtitles": "keep",
+    })
+}
+
+/// The languages of the job plan's profile, for the menu, the sound and the subtitles, once the runner is started.
+fn player_languages(h: &Harness, id: &str) -> [String; 3] {
+    let plan: Value = serde_json::from_slice(&fs::read(h.job_dir(id).join(PLAN_FILE)).unwrap()).unwrap();
+    ["menu_lang", "audio_lang", "pg_lang"].map(|name| plan["profile"][name].as_str().unwrap().to_string())
+}
+
+/// Waits until the job `id` is decided, whatever it decides.
+fn wait_decided(h: &Harness, id: &str) {
+    wait_decisions(h, id, 1);
+}
+
+/// The same for the decision with this number.
+fn wait_decisions(h: &Harness, id: &str, count: usize) {
+    let decided = |h: &Harness| {
+        let is_one = |line: &Transition| matches!(line.event, Some(Event::DecisionDone { .. }));
+        h.transitions(id).iter().filter(|line| is_one(line)).count()
+    };
+    wait_long(h, "DecisionDone", |h| h.job_ids().iter().any(|known| known == id) && decided(h) >= count);
+}
+
+/// Agent mode costs money each time it starts, so a map that can change nothing is not made (KP4-R9).
+#[test]
+fn a_map_that_can_change_nothing_starts_no_agent() {
+    // Every kind and track kept; then the harness's own answers over a title with one sound track (KP4-R13).
+    for (tag, scenarios, keep) in [("none-kept", &DISC[..], everything()), ("none-one", &DISC[..1], json!({}))] {
+        let a = agent(tag);
+        let h = harness_keeping(&a, scenarios, true, keep);
+        let id = run_to_filed(&h);
+        assert_eq!(step_lines(&h, &id), [NOT_NEEDED], "{tag}");
+        assert_eq!(details(&h, &id, Note::MenuMapNotNeeded), [NOT_NEEDED], "{tag}");
+        assert!(notes_of(&h, &id).is_empty(), "{tag}");
+        for name in [MARK_FILE, PLAN_FILE, FILE_NAME] {
+            assert!(!h.job_dir(&id).join(name).exists(), "{tag}: {name}");
+        }
+        assert!(!a.home.exists(), "{tag}");
+        let job = Client::open(&h).snapshot()["jobs"][0].clone();
+        assert_eq!(job["id"], id.as_str());
+        let notes = job["notes"].as_array().unwrap().iter();
+        let shown: Vec<&Value> = notes.filter(|noted| noted["note"] == "menu_map_not_needed").collect();
+        assert_eq!(shown.len(), 1, "{tag}: {job}");
+        assert_eq!(shown[0]["detail"], NOT_NEEDED);
+    }
+}
+
+/// The second title of `one_and_two_tracks`.
+const OTHER: &str = "t01-00801";
+
+/// The answers that make title 0 the film, and title 1 this.
+fn with_the_other(other: Value) -> Value {
+    json!({"titles": [{"title": 0, "role": "feature"}, other]})
+}
+
+fn longer_cut() -> Value {
+    json!({"title": 1, "role": "cut", "edition": "Longer Cut"})
+}
+
+fn not_wanted() -> Value {
+    json!({"title": 1, "role": "ignored"})
+}
+
+/// A disc with two titles, KEY with one sound track and `OTHER` with two, both ripped, and `overrides` as the job's
+/// answers before anything is decided. The job's ID.
+fn one_and_two_tracks(a: &Agent, overrides: Value) -> (Harness, String) {
+    let h = harness_with(a, &[DISC[0], DISC[1], "movie-direct-rivals"], true);
+    let recorded = |scenario: &str, name: &str| {
+        let scenarios = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios");
+        fs::read_to_string(scenarios.join(scenario).join(name)).unwrap()
+    };
+    let edited = |name: &str, change: &dyn Fn(String) -> String| {
+        let path = h.tools().join(name);
+        fs::write(&path, change(fs::read_to_string(&path).unwrap())).unwrap();
+    };
+    let second = recorded(DISC[1], "scan.txt");
+    let track: Vec<String> = second
+        .lines()
+        .filter(|line| line.starts_with("SINFO:0,2,"))
+        .map(|line| line.replacen("SINFO:0,", "SINFO:1,", 1))
+        .collect();
+    edited("scan.txt", &|scan| format!("{}\n{}\n", scan.trim_end(), track.join("\n")));
+    for name in ["ident-raw.json", "ffprobe-streams.json"] {
+        fs::write(h.tools().join(format!("one-{name}")), recorded(DISC[0], name)).unwrap();
+    }
+    // What is filed is title 0 alone.
+    fs::write(h.tools().join("partial-ident.json"), recorded(DISC[0], "partial-ident.json")).unwrap();
+    let ident = r#"{"args_contain":["-J","title_t00.mkv"],"stdout":""#;
+    edited("mkvmerge.json", &|text| text.replacen(&format!("{ident}ident"), &format!("{ident}one-ident"), 1));
+    let probe = r#"{"args_contain":["-show_streams","title_t00.mkv"],"stdout":"one-ffprobe-streams.json"},"#;
+    edited("ffprobe.json", &|text| text.replacen(r#"{"responses":["#, &format!(r#"{{"responses":[{probe}"#), 1));
+
+    let id = job_id(&h);
+    give_the_made_up_menu(&h, &id);
+    h.insert("tok0", "movie-direct");
+    h.run_until("Ejected");
+    let answers = json!({"format": "lazymkv review v1", "overrides": overrides, "reviews": []});
+    fs::write(h.job_dir(&id).join("review.json"), answers.to_string()).unwrap();
+    h.restart();
+    (h, id)
+}
+
+/// Two cuts of the film: the first has one sound track, the second one has two.
+#[test]
+fn one_title_that_needs_it_is_enough() {
+    let a = agent("one-title");
+    let (h, id) = one_and_two_tracks(&a, with_the_other(longer_cut()));
+    wait_decided(&h, &id);
+    let due = [KEY, OTHER].map(|key| {
+        let passes = fs::read(h.job_dir(&id).join(key).join("passes.json")).unwrap();
+        serde_json::from_slice::<Value>(&passes).unwrap()["menu_map"]["due"].clone()
+    });
+    assert_eq!(due, [json!(false), json!(true)]);
+    assert_eq!(step_lines(&h, &id)[0], STARTED);
+    assert_eq!(a.starts(&id), 2);
+    assert!(details(&h, &id, Note::MenuMapNotNeeded).is_empty());
+}
+
+/// An answer after the first decision runs Decide alone, so no map is made for it, and the job says so in place of what
+/// is no longer true. It holds nothing: the titles are asked about for what was not measured.
+#[test]
+fn an_answer_that_makes_the_map_due_replaces_the_note() {
+    let a = agent("late-need");
+    let (h, id) = one_and_two_tracks(&a, with_the_other(not_wanted()));
+    wait_filed(&h, &id, "Filed");
+    let said = |h: &Harness| (details(h, &id, Note::MenuMapNotNeeded), notes_of(h, &id));
+    let line = |line: &str| vec![line.to_string()];
+    assert_eq!(said(&h), (line(NOT_NEEDED), vec![]));
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let answer = |action: &str, other: Value| {
+        json!({"job": id, "action": action, "overrides": with_the_other(other)})
+    };
+    c.ok("review_action", answer("refinalise", longer_cut()));
+    wait_decisions(&h, &id, 2);
+    assert_eq!(said(&h), (vec![], line(NEEDED_LATE)));
+    assert_eq!(step_lines(&h, &id), [NOT_NEEDED, NEEDED_LATE]);
+    // The answer taken back: what the job said first is true again.
+    c.ok("review_action", answer("approve", not_wanted()));
+    wait_decisions(&h, &id, 3);
+    assert_eq!(said(&h), (line(NOT_NEEDED), vec![]));
+    assert_eq!(step_lines(&h, &id), [NOT_NEEDED, NEEDED_LATE, NOT_NEEDED]);
+    // With a map in the job folder, put there by hand, only that one is spoken of: first one of another disc, then the
+    // right one.
+    let put = |disc_id: &str| fs::write(h.job_dir(&id).join(FILE_NAME), map_for(disc_id)).unwrap();
+    let is_filed = |h: &Harness| h.state_of(&id) == "Filed";
+    wait_long(&h, "Filed", is_filed);
+    c.ok("review_action", answer("refinalise", longer_cut()));
+    wait_decisions(&h, &id, 4);
+    assert_eq!(said(&h), (vec![], line(NEEDED_LATE)));
+    put("0123456789ABCDEF0123456789ABCDEF01234567");
+    c.ok("review_action", answer("approve", not_wanted()));
+    wait_decisions(&h, &id, 5);
+    assert_eq!(said(&h), (vec![], line("the job's menu map is for another disc")));
+    wait_long(&h, "Filed", is_filed);
+    put(&disc_id_of(&h.job_dir(&id)));
+    c.ok("review_action", answer("refinalise", longer_cut()));
+    wait_decisions(&h, &id, 6);
+    assert_eq!(said(&h), (vec![], vec![]));
+    assert_eq!(a.starts(&id), 0);
+    assert!(!h.job_dir(&id).join(MARK_FILE).exists());
+}
+
+/// The mark says that a run was started, which has cost its price: what it left is taken, although no map is due.
+#[test]
+fn a_run_that_was_started_is_still_brought_in() {
+    let a = agent("started-before");
+    let h = harness_keeping(&a, &DISC, true, everything());
+    let id = job_id(&h);
+    let dir = h.job_dir(&id);
+    h.on_spawn(&["mkv", "disc:0", KEY], move || {
+        let mark = json!({"form": "lazymkv menu agent step v1", "state": "started", "outcome": null, "line": STARTED,
+                          "started": 1, "ended": null});
+        fs::write(dir.join(MARK_FILE), mark.to_string()).unwrap();
+        fs::write(dir.join(FILE_NAME), map_for(&disc_id_of(&dir))).unwrap();
+    });
+    h.insert("tok0", "movie-direct");
+    wait_filed(&h, &id, "Filed");
+    assert_eq!(step_lines(&h, &id), ["menu map: made (found after the engine stopped)"]);
+    let mark: Value = serde_json::from_slice(&fs::read(h.job_dir(&id).join(MARK_FILE)).unwrap()).unwrap();
+    assert_eq!((&mark["state"], &mark["outcome"]), (&json!("ended"), &json!("map")));
+    let doc: Value = serde_json::from_str(&decide_text(&h, &id)).unwrap();
+    assert!(doc["menu"].is_object(), "{doc}");
+    assert_eq!((a.starts(&id), notes_of(&h, &id).len()), (0, 0));
+    assert!(details(&h, &id, Note::MenuMapNotNeeded).is_empty());
+}
+
+/// One sound track, so that no map would be due by the answers. A job without them makes it as it did, and its player
+/// has three times English for a French film too.
+#[test]
+fn a_job_from_before_the_update_makes_its_map_as_before() {
+    let a = agent("before-the-update");
+    let h = harness_with(&a, &DISC[..1], true);
+    a_french_film(&h);
+    let id = start_job(&h);
+    h.run_until("Ejected");
+    let path = h.job_dir(&id).join("settings.json");
+    let mut own: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(own.as_object_mut().unwrap().remove("keep").is_some());
+    fs::write(&path, own.to_string()).unwrap();
+    h.restart();
+    wait_decided(&h, &id);
+    assert_eq!(step_lines(&h, &id)[0], STARTED);
+    assert_eq!(player_languages(&h, &id), ["eng"; 3]);
+    assert_eq!(a.starts(&id), 2);
+    assert!(details(&h, &id, Note::MenuMapNotNeeded).is_empty());
+}
+
+/// The what-to-keep design, part 9.2: the menu itself stays an English one, whose labels the rules read.
+#[test]
+fn the_player_gets_the_first_languages_and_an_english_menu() {
+    for (first, expected) in [("none", ["eng", "fra", "eng"]), ("deu", ["eng", "fra", "deu"])] {
+        let a = agent(&format!("languages-{first}"));
+        let keep = json!({"first_language": "own", "first_subtitles": first, "subtitle_languages": "every"});
+        let h = harness_keeping(&a, &DISC, true, keep);
+        a_french_film(&h);
+        let id = start_job(&h);
+        wait_decided(&h, &id);
+        assert_eq!(player_languages(&h, &id), expected, "{first}");
+    }
+}
+
+/// TMDb's record of the film with this original language.
+fn film_in(h: &Harness, language: &str) -> Vec<u8> {
+    let film = fs::read(h.tools().join("tmdb-movie-answer.json")).unwrap();
+    let mut film: Value = serde_json::from_slice(&film).unwrap();
+    film["original_language"] = json!(language);
+    film.to_string().into_bytes()
+}
+
+/// TMDb says from the start that the film is French.
+fn a_french_film(h: &Harness) {
+    h.http().answer(&record_url(FILM), 200, &film_in(h, "fr"));
+    skip_the_scenarios_film(h);
+}
+
+/// Makes the job's copy of TMDb's record stale just before its first Probe, so that the film's name is owed from then
+/// on until TMDb is asked again.
+fn owe_the_name(h: &Harness, id: &str) {
+    let path = h.job_dir(id).join("tmdb-record.json");
+    h.on_spawn(&["-show_streams"], move || {
+        let mut copy: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        copy["fetched_at"] = json!("2026-01-01");
+        fs::write(&path, copy.to_string()).unwrap();
+    });
+}
+
+/// KP4-E24: a run before the name would be in English, and a job has only one. The job waits for the name first, as its
+/// Decide would, and the map is made after it.
+#[test]
+fn no_agent_starts_while_the_name_is_owed() {
+    let a = agent("name-owed");
+    let own = json!({"sound_languages": ["own"], "first_language": "own"});
+    let h = harness_keeping(&a, &[DISC[0], "movie-direct-three-audio"], true, own);
+    let id = start_job(&h);
+    owe_the_name(&h, &id);
+    let is_waiting = |h: &Harness| h.transitions(&id).iter().any(|line| line.new.as_str() == "AwaitingLookup");
+    wait_long(&h, "AwaitingLookup", |h| h.job_ids().contains(&id) && is_waiting(h));
+    assert_eq!((a.starts(&id), step_lines(&h, &id)), (0, vec![]));
+    assert!(!h.job_dir(&id).join(MARK_FILE).exists());
+    h.http().answer(&record_url(FILM), 200, &film_in(&h, "fr"));
+    h.fire_timers();
+    wait_decided(&h, &id);
+    assert_eq!(a.starts(&id), 2);
+    assert_eq!(player_languages(&h, &id), ["eng", "fra", "eng"]);
+    let lines = step_lines(&h, &id);
+    assert_eq!((lines.len(), lines[0].as_str()), (2, STARTED), "{lines:?}");
+}
+
+/// The same where TMDb answers at once, just before the map: what it says counts, not the tables from before it. The
+/// menu can change what is kept only where the movie's own language is left out.
+#[test]
+fn a_name_that_comes_just_before_the_map_counts() {
+    let mut keep = everything();
+    keep["sound_languages"] = json!(["eng"]);
+    for (before, now, starts) in [("en", "fr", 2), ("fr", "en", 0)] {
+        let a = agent(&format!("name-now-{now}"));
+        let h = harness_keeping(&a, &[DISC[0], "movie-direct-three-audio"], true, keep.clone());
+        for language in [before, now] {
+            h.http().answer(&record_url(FILM), 200, &film_in(&h, language));
+        }
+        // The scenario's own two answers: the film without a language, and a time-out.
+        let taken = [(); 2].map(|()| h.http().get(&record_url(FILM), &[]).is_ok());
+        assert_eq!(taken, [true, false]);
+        let id = start_job(&h);
+        owe_the_name(&h, &id);
+        wait_decided(&h, &id);
+        assert!(job_log(&h, &id).contains("the TMDb copy tmdb-record.json was fetched again"));
+        let lines = step_lines(&h, &id);
+        let first = if starts > 0 { STARTED } else { NOT_NEEDED };
+        assert_eq!((a.starts(&id), lines[0].as_str()), (starts, first), "{now}: {lines:?}");
+    }
 }
 
 #[test]
 fn a_job_with_the_mode_on_files_with_its_map() {
     let a = agent("whole-job-map");
-    let h = harness_with(&a, &["movie-direct"], true);
+    let h = harness_with(&a, &DISC, true);
     let id = run_to_filed(&h);
     let lines = step_lines(&h, &id);
     assert_eq!(lines.len(), 2, "{lines:?}");
@@ -520,11 +832,11 @@ fn a_job_with_the_mode_on_files_with_its_map() {
 #[test]
 fn the_mode_off_is_todays_job() {
     let a = agent("whole-job-off");
-    let h = harness_with(&a, &["movie-direct"], false);
+    let h = harness_with(&a, &DISC, false);
     let id = job_id(&h);
     h.insert("tok0", "movie-direct");
     wait_filed(&h, &id, "Filed");
-    assert!(!job_log(&h, &id).contains("menu map:"));
+    assert_eq!(step_lines(&h, &id), Vec::<String>::new());
     let dir = h.job_dir(&id);
     for name in [MARK_FILE, FILE_NAME, "menu-files", PLAN_FILE] {
         assert!(!dir.join(name).exists(), "{name}");
@@ -552,7 +864,7 @@ fn with_mode_settings_off(text: &str) -> Value {
 #[test]
 fn a_failed_agent_changes_nothing_but_the_line_and_the_note() {
     let off = agent("whole-job-failed-off");
-    let without = harness_with(&off, &["movie-direct"], false);
+    let without = harness_with(&off, &DISC, false);
     let plain = job_id(&without);
     without.insert("tok0", "movie-direct");
     wait_filed(&without, &plain, "Filed with the mode off");
@@ -560,7 +872,7 @@ fn a_failed_agent_changes_nothing_but_the_line_and_the_note() {
     let mut explorer = explorer_plan();
     explorer["fault"] = json!("no-answer");
     a.plan("explorer", &explorer);
-    let h = harness_with(&a, &["movie-direct"], true);
+    let h = harness_with(&a, &DISC, true);
     let id = run_to_filed(&h);
     let plain_doc: Value = serde_json::from_str(&decide_text(&without, &plain)).unwrap();
     assert_eq!(with_mode_settings_off(&decide_text(&h, &id)), plain_doc);
@@ -584,7 +896,7 @@ fn a_failed_agent_changes_nothing_but_the_line_and_the_note() {
 fn an_engine_stopped_in_a_run_goes_on_without_a_second_start() {
     let a = agent("whole-job-stopped");
     a.plan("explorer", &json!({"fault": "hang"}));
-    let h = harness_with(&a, &["movie-direct"], true);
+    let h = harness_with(&a, &DISC, true);
     let id = start_job(&h);
     wait_long(&h, "the agent's start", |_| a.starts(&id) == 1);
     let asked = Instant::now();
@@ -608,7 +920,7 @@ fn an_engine_stopped_in_a_run_goes_on_without_a_second_start() {
 #[test]
 fn a_replay_reads_the_jobs_map() {
     let a = agent("whole-job-replay");
-    let h = harness_with(&a, &["movie-direct", "command-relay"], true);
+    let h = harness_with(&a, &[DISC[0], DISC[1], "command-relay"], true);
     let id = run_to_filed(&h);
     h.restart();
     let mut c = Client::open(&h);
@@ -634,7 +946,7 @@ fn a_replay_reads_the_jobs_map() {
 #[test]
 fn a_restart_after_the_map_keeps_the_map() {
     let a = agent("whole-job-restart");
-    let h = harness_with(&a, &["movie-direct"], true);
+    let h = harness_with(&a, &DISC, true);
     let id = start_job(&h);
     h.run_until("Decided");
     let first = decide_text(&h, &id);
@@ -653,7 +965,7 @@ fn a_restart_after_the_map_keeps_the_map() {
 fn a_cancelled_job_posts_no_note() {
     let a = agent("whole-job-cancelled");
     a.plan("explorer", &json!({"fault": "hang"}));
-    let h = harness_with(&a, &["movie-direct"], true);
+    let h = harness_with(&a, &DISC, true);
     let id = start_job(&h);
     wait_long(&h, "the agent's start", |_| a.starts(&id) == 1);
     let mut c = Client::open(&h);
@@ -698,7 +1010,7 @@ fn assert_no_map(h: &Harness, id: &str, lines: &[&str]) {
 #[test]
 fn a_job_with_nothing_set_but_the_command_files_with_its_map() {
     let a = agent_v2("v2-map");
-    let h = harness_with(&a, &["movie-direct"], true);
+    let h = harness_with(&a, &DISC, true);
     let id = run_to_filed(&h);
     let lines = step_lines(&h, &id);
     assert_eq!(lines.len(), 2, "{lines:?}");
@@ -744,13 +1056,13 @@ fn a_job_with_nothing_set_but_the_command_files_with_its_map() {
 #[test]
 fn no_java_8_gives_its_line_and_the_job_goes_on() {
     let off = agent_v2("v2-java-off");
-    let without = harness_with(&off, &["movie-direct"], false);
+    let without = harness_with(&off, &DISC, false);
     let plain = job_id(&without);
     without.insert("tok0", "movie-direct");
     wait_filed(&without, &plain, "Filed with the mode off");
     let mut a = agent_v2("v2-java");
     a.release.as_mut().unwrap().java = None;
-    let h = harness_with(&a, &["movie-direct"], true);
+    let h = harness_with(&a, &DISC, true);
     let id = run_to_filed(&h);
     assert_no_map(&h, &id, &["menu map: not made: no Java 8 was found: no Java was found"]);
     let plain_doc: Value = serde_json::from_str(&decide_text(&without, &plain)).unwrap();
@@ -762,7 +1074,7 @@ fn a_refused_profile_gives_its_line() {
     let a = agent_v2("v2-profile");
     fs::create_dir(a.m.root()).unwrap();
     fs::write(a.m.root().join("fake-launch.json"), json!({"setup": "fail"}).to_string()).unwrap();
-    let h = harness_with(&a, &["movie-direct"], true);
+    let h = harness_with(&a, &DISC, true);
     let id = run_to_filed(&h);
     let line = "menu map: not made: set-up: the container profile could not be made \
                 (call=CreateAppContainerProfile error=5)";
@@ -772,7 +1084,7 @@ fn a_refused_profile_gives_its_line() {
 #[test]
 fn a_first_session_the_launcher_fails_names_its_cause() {
     let a = agent_v2("v2-first");
-    let h = harness_with(&a, &["movie-direct"], true);
+    let h = harness_with(&a, &DISC, true);
     let id = job_id(&h);
     let mut menu: Value = serde_json::from_str(&made_up_menu()).unwrap();
     menu["fault"] = json!("late-setup");
@@ -788,7 +1100,7 @@ fn a_first_session_the_launcher_fails_names_its_cause() {
 fn a_tree_without_a_runtime_says_none_was_found() {
     let a = agent_v2("v2-none");
     fs::remove_dir_all(a.m.scratch.0.join("rel").join("menu-runtime")).unwrap();
-    let h = harness_with(&a, &["movie-direct"], true);
+    let h = harness_with(&a, &DISC, true);
     let id = run_to_filed(&h);
     assert_no_map(&h, &id, &["menu map: not made: no menu runtime was found"]);
 }

@@ -1059,6 +1059,7 @@ fn title_decision(disposition: Disposition, reviews: Vec<ReviewReason>, path: bo
             menu: Vec::new(),
             in_doubt: Vec::new(),
             remembered_by: Vec::new(),
+            doubted_by_menu: false,
         },
         subtitles: SubtitleDecision {
             kept: Vec::new(),
@@ -1090,6 +1091,7 @@ fn title_decision(disposition: Disposition, reviews: Vec<ReviewReason>, path: bo
         misnumbered: None,
         off_length: None,
         short: None,
+        missing: Vec::new(),
         confidences: Confidences { identity: 0.95, title: 0.98, track: 0.95 },
         reviews,
         notes: Vec::new(),

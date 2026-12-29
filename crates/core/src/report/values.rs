@@ -551,7 +551,7 @@ pub(super) mod tests {
     use crate::audio::report::FolderJson;
     use crate::decision::FileDecision;
     use crate::job::{new_job, reduce, Action, Event, FailureClass, OutputCause, State, Tool};
-    use crate::keep::todays_answers;
+    use crate::keep::{todays_answers, PassesFile};
     use crate::lookup::discdb::{parse_discid, parse_dischash};
     use crate::plan::movie::{edition_of, is_theatrical, Suffix};
     use crate::plan::tv::{assign, SeasonSession};
@@ -1112,7 +1112,7 @@ pub(super) mod tests {
             }
             assert_eq!(TABLES.iter().filter(|other| other.file == table.file).count(), 1, "{}", table.file);
         }
-        assert_eq!(TABLES.len(), 17);
+        assert_eq!(TABLES.len(), 18);
     }
 
     // ------------------------------------------------------------------ the made-up files, each with every field
@@ -1159,7 +1159,7 @@ pub(super) mod tests {
                 "reference": 1, "verdict_reference": 1, "notes": noted("stream 3 (\"Zq label\") was dropped"),
                 "reviews": ["commentary_detected"], "confidence": 0.95, "description_alignment": "without_derived",
                 "menu": [{ "stream": 6, "role": "commentary", "choices": ["Zqchoice"], "outcome": "dropped" }],
-                "in_doubt": [1], "remembered_by": [[1, "user"], [2, "rules"]],
+                "in_doubt": [1], "remembered_by": [[1, "user"], [2, "rules"]], "doubted_by_menu": true,
             },
             "subtitles": {
                 "kept": [{
@@ -1194,6 +1194,10 @@ pub(super) mod tests {
             "copy": 2,
             "unlisted": { "season": 1, "episodes": [9], "listed": 71 },
             "short": { "seconds": 7200, "runtime_min": 7913 },
+            "missing": [
+                { "pass": "levels", "streams": [1, 2] },
+                { "pass": "checksums", "streams": [1, 2], "for_menu": true, "both_named": true },
+            ],
             "misnumbered": { "season": 1, "episodes": [9], "name": "Zqtmdb Episode", "fitting": [7914] },
             "off_length": { "season": 1, "episodes": [9], "seconds": 7200, "listed_min": 7915 },
             "confidences": { "identity": 0.99, "title": 0.9, "track": 0.8 },
@@ -1482,6 +1486,11 @@ pub(super) mod tests {
                 "decision": decision(),
             },
             "menu": { "Zq": "Zq label" }, "audio_rule_version": 7, "lazymkv_version": "0.1.0",
+            "passes": {
+                "levels": "due, but not measured: asked about instead",
+                "checksums": "ran for the tuning evidence only, not read",
+                "subtitles": "due, but not measured: your answers settle it",
+            },
         })
     }
 
@@ -1497,6 +1506,7 @@ pub(super) mod tests {
                     "language": "eng", "audio_channels": 8, "track_name": "Zq's Surround 7.1",
                     "flag_hearing_impaired": false, "flag_original": true,
                     "flag_commentary": true, "flag_visual_impaired": false,
+                    "tag_number_of_bytes": "2100000000", "tag_number_of_frames": "223437",
                 } },
             ],
             "chapters": [{ "num_entries": 20 }], "container": { "properties": { "duration": 7_200_500_000_000_i64 } },
@@ -1530,6 +1540,19 @@ pub(super) mod tests {
             "profile": "job.mmcp.xml",
             "bytes": 40_000_000_000_i64, "started": "2026-12-27T10:00:00+01:00", "elapsed_s": 1800.5, "exit_code": 0,
             "files": ["Zqtmdb Title.mkv"], "dest": "D:\\Zq\\staging\\x", "cache_mb": 1024, "rip_index": 1,
+        })
+    }
+
+    fn passes_file() -> Value {
+        let entry = |due: bool| json!({ "due": due, "why": "nothing it finds can change what is kept" });
+        json!({
+            "form": "lazymkv passes v1", "evidence": true,
+            "levels": { "due": true, "why": "a commentary may be among them", "main": 1, "candidates": [2, 3] },
+            "checksums": {
+                "due": true, "why": "two tracks have the same format and size, and the menu can name one of them",
+                "only_for_menu": true,
+            },
+            "subtitles": entry(false), "menu_map": entry(true),
         })
     }
 
@@ -1568,6 +1591,7 @@ pub(super) mod tests {
             ("rip-summary.json", rip_summary()),
             ("mkvmerge.json", mkvmerge()),
             ("ffprobe-streams.json", ffprobe()),
+            ("passes.json", passes_file()),
             ("decide.json", decide()),
             ("subs/index.json", subs_index()),
             ("subs-ocr/summary.json", ocr_summary()),
@@ -1623,6 +1647,9 @@ pub(super) mod tests {
         assert_eq!((meta.volume_label.as_deref(), meta.captured_unix), (Some("ZQ_FILM"), Some(3.0)));
         let summary: Summary = serde_json::from_value(cleaned("rip-summary.json", &rip_summary()).0).unwrap();
         assert_eq!((summary.ok, summary.label.as_deref()), (Some(true), Some("t00-00800")));
+        // A replay reads by it what was measured, so nothing of it is changed.
+        let _: PassesFile = still_reads("passes.json", &passes_file(), "");
+        assert_eq!(cleaned("passes.json", &passes_file()), (passes_file(), Cuts::default()));
         let _: Vec<SubsIndexEntry> = serde_json::from_value(cleaned("subs/index.json", &subs_index()).0).unwrap();
         let ident: MkvmergeIdent = serde_json::from_value(cleaned("mkvmerge.json", &mkvmerge()).0).unwrap();
         assert_eq!((ident.tracks.len(), ident.chapters[0].num_entries), (2, 20));
@@ -1733,8 +1760,7 @@ pub(super) mod tests {
             json!({ "measures": error, "reverse": error, "swapped": error, "peer": { "measures": error } });
         let skipped = json!({ "skipped": "not here" });
         let tags = json!({
-            "tag_duration": "", "tag_number_of_bytes": "", "tag_number_of_frames": "", "tag_source_id": "",
-            "tag__statistics_tags": "", "tag__statistics_writing_app": "",
+            "tag_duration": "", "tag_source_id": "", "tag__statistics_tags": "", "tag__statistics_writing_app": "",
         });
         files.extend([
             (
@@ -2110,6 +2136,7 @@ pub(super) mod tests {
             "tag__statistics_writing_date_utc": "",
         });
         assert_eq!(out["tracks"][0]["properties"], video);
+        // The sound track keeps its counts, which a replay reads.
         assert_eq!(out["tracks"][1]["properties"], mkvmerge()["tracks"][1]["properties"]);
         assert_eq!((out.get("file_name"), cuts.unknown), (None, 0));
     }

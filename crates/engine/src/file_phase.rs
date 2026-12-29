@@ -14,7 +14,10 @@ use lazymkv_clients::{
     ChainInputs, HttpTransport, Lookup, LookupBook, LookupState, PendingReason, RecordRefetch, SavedFile, Seasons,
     SeasonsFetched, StaleCopy,
 };
+use lazymkv_core::decision::wanted_of;
 use lazymkv_core::job::State;
+use lazymkv_core::keep::PassesFile;
+use lazymkv_core::lang::Wanted;
 use lazymkv_core::lookup::{search_queries, LookupInputs};
 use lazymkv_core::lookup::tmdb::TmdbRecord;
 use lazymkv_core::menu::FILE_NAME as MENU_MAP_FILE;
@@ -31,9 +34,11 @@ use lazymkv_core::record::{FiledFile, JobRecord};
 use lazymkv_core::settings::{path_inside, same_path, EditionStyle, Settings};
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_dev::cmd::decide::{
-    audio_section, menu_input, read_decide_inputs, read_level_md5, read_menu_pair, read_subs, read_unread, rec_folder,
-    replay_answers, replay_remembered, subtitle_section, DecideInputs, FileFacts, MenuInput, PlanEntry, RipLogText,
+    menu_input, no_text_entry, read_level_md5, read_menu_pair, read_subs, read_unread, read_without_sections,
+    rec_folder, record_for_naming, replay_answers, replay_remembered, DecideInputs, FileFacts, MenuInput, PlanEntry,
+    RipLogText,
 };
+use lazymkv_dev::cmd::passes::{read_passes, read_sections};
 use lazymkv_dev::cmd::plan::{plan_doc, read_sessions, replay_overrides, PlanOptions, PlanSource};
 use lazymkv_dev::evidence::{resolve_recording, Ctx};
 use lazymkv_platform::{write_atomic, ShareConnector};
@@ -352,15 +357,16 @@ pub(crate) fn planned_again(ctx: &Ctx, job_dir: &Path) -> Result<Option<Plan>, S
 /// The engine's DecideInputs for one title (K5, R-B1, design part 5.7 step 11.3), built from what it measured and read
 /// as `read_decide_inputs` reads the same files: the rip label `<job dir>/<key>` through `rec_folder`, the planned scan
 /// title with `Selection::All` (the one value both the inputs and `reconcile` take), scan.txt, the title's
-/// mkvmerge.json and rip log, `reconcile`, the audio section and packet MD5 values that `audio_section` and
-/// `read_level_md5` read from the label folder step 10a wrote (design part 5.7 step 11.3), the subtitles section of the staged OCR text
-/// (`staged_text`, none when step 10 did not run) at the job's `sub_clear_max_bytes`, the subtitle index, packet lists
-/// and unread streams of the job folder, the plan section of `plan_doc` over the job folder with its `.plan` replaced
+/// mkvmerge.json and rip log, `reconcile`, the packet MD5 values that `read_level_md5` reads from the label folder step
+/// 10a wrote (design part 5.7 step 11.3), the subtitle index, packet lists and unread streams of the job folder, the
+/// title's passes.json (`read_passes`), the plan section of `plan_doc` over the job folder with its `.plan` replaced
 /// by `plan`, the plan the job decides with (RP-4), the answers of `replay_answers` with the same replay files, the
 /// remembered decision of `replay_remembered` over the job's own remembered.json (the copy the plan applied, never the
 /// data folder's file, which can change after Plan: R-B1, the PR #6 review's V14), the owner's answers of
 /// `replay_overrides` over the job's review.json (phase 3 design, part 6.4: the file the relay hands `--overrides`, so
-/// the two documents of R-B1 read it one way), the probe the engine ran, and `library`. Err is the sentence of a file
+/// the two documents of R-B1 read it one way), the probe the engine ran, and `library`. Last, `read_sections` makes the
+/// table of the passes for that plan, and by it the audio section and the subtitles section, over the staged OCR text
+/// (`staged_text`, none when step 10 did not run) at the job's `sub_clear_max_bytes`. Err is the sentence of a file
 /// that could not be read (a review.json the strict reader refuses included), or reconcile's. Def: T24, T5-15, T5-17,
 /// P3-T7. Use: T24, T25, T5-15, T5-17, P3-T8.
 pub(crate) fn engine_decide_inputs(
@@ -408,8 +414,7 @@ pub(crate) fn engine_decide_inputs(
         packets,
         unread: read_unread(tree, &label_dir),
     };
-    let subtitles = subtitle_section(&rec, &label, staged_text(job, key).as_deref(), job.settings.sub_clear_max_bytes);
-    Ok(DecideInputs {
+    let mut inputs = DecideInputs {
         slug: job.record.id.clone(),
         label: key.to_string(),
         title: i64::from(title),
@@ -418,8 +423,8 @@ pub(crate) fn engine_decide_inputs(
         ident,
         rip_log,
         reconcile: report,
-        audio: audio_section(&rec, &label),
-        subtitles,
+        audio: Vec::new(),
+        subtitles: no_text_entry(),
         plan: plan_entry,
         answers,
         remembered,
@@ -427,17 +432,21 @@ pub(crate) fn engine_decide_inputs(
         library,
         overrides,
         menu: None,
+        measured: read_passes(tree, &label_dir),
+        now: None,
         folder: None,
-    })
+    };
+    read_sections(&mut inputs, &rec, staged_text(job, key).as_deref(), job.settings.sub_clear_max_bytes);
+    Ok(inputs)
 }
 
 /// The DecideInputs of a title whose probe the engine no longer holds, as after a restart (design part 5.10, PF-27):
-/// `read_decide_inputs` over the rip label `<job dir>/<key>` with no OCR text, `Selection::All` and the replay files of
+/// `read_without_sections` over the rip label `<job dir>/<key>` with `Selection::All` and the replay files of
 /// `engine_decide_inputs`, its plan section's `.plan` replaced by `plan` when the section has results (RP-4); the
 /// readers' `replay_remembered` reads the same remembered.json, and their `replay_overrides` the same review.json
-/// (phase 3 design, part 6.5: after a restart the answers are read back with the rest). (changed) `text` is the
-/// staged OCR text and `clear_max` the job's `sub_clear_max_bytes`: the subtitles section is `subtitle_section(&rec,
-/// &label, text, clear_max)`. Err is the readers' refusal line. Def: T24, T5-15. Use: T24, T25, T5-15, P3-T8.
+/// (phase 3 design, part 6.5: after a restart the answers are read back with the rest). Then `read_sections`, which
+/// needs the plan that the job decides with: `text` is the staged OCR text and `clear_max` the job's
+/// `sub_clear_max_bytes`. Err is the readers' refusal line. Def: T24, T5-15. Use: T24, T25, T5-15, P3-T8.
 pub(crate) fn read_back_inputs(
     ctx: &Ctx,
     job_dir: &Path,
@@ -449,12 +458,27 @@ pub(crate) fn read_back_inputs(
     let (rec, label) = rec_folder(ctx, &job_dir.join(key).display().to_string()).map_err(|refused| refused.line)?;
     let options = replay_options(job_dir);
     let mut inputs =
-        read_decide_inputs(ctx, &rec, &label, None, Some(Selection::All), &options).map_err(|refused| refused.line)?;
+        read_without_sections(ctx, &rec, &label, Some(Selection::All), &options).map_err(|refused| refused.line)?;
     if let PlanEntry::Results(found) = &mut inputs.plan {
         found.plan = plan.clone();
     }
-    inputs.subtitles = subtitle_section(&rec, &label, text, clear_max);
+    read_sections(&mut inputs, &rec, text, clear_max);
     Ok(inputs)
+}
+
+/// The passes.json of the title `key` in a job folder (`read_passes`): None where there is none.
+pub(crate) fn job_passes(ctx: &Ctx, job_dir: &Path, key: &str) -> Result<Option<PassesFile>, String> {
+    let (rec, label) = rec_folder(ctx, &job_dir.join(key).display().to_string()).map_err(|refused| refused.line)?;
+    read_passes(&rec.tree, &rec.dir.join(&label))
+}
+
+/// The languages of the work that the title `key` of `plan` is filed under, as `decide_doc` reads them (`wanted_of`):
+/// from the record in the job folder that names the file, else the plan's.
+pub(crate) fn job_work(ctx: &Ctx, job_dir: &Path, plan: &Plan, key: &str) -> Wanted {
+    let folder = rec_folder(ctx, &job_dir.join(key).display().to_string()).ok();
+    let answers = folder.and_then(|(rec, _)| replay_answers(ctx, &rec, &replay_options(job_dir)).ok());
+    let record = record_for_naming(plan.identity.tmdb, answers.and_then(|answers| answers.recorded));
+    wanted_of(plan, record.as_ref())
 }
 
 /// The menu input of a job folder: None when the folder has no `menu-map.json`; Err with one line for each problem

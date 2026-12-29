@@ -501,6 +501,7 @@ SINFO:0,3,6,0,"PGS"
             menu: Vec::new(),
             in_doubt: Vec::new(),
             remembered_by: Vec::new(),
+            doubted_by_menu: false,
         };
         let subtitles = SubtitleDecision {
             kept: vec![kept_subtitle(2), kept_subtitle(3)],
@@ -538,6 +539,7 @@ SINFO:0,3,6,0,"PGS"
             misnumbered: None,
             off_length: None,
             short: None,
+            missing: Vec::new(),
             confidences: Confidences { identity: 0.90, title: 0.98, track: 0.60 },
             reviews: vec![ReviewReason::SubtitleAmbiguous],
             notes: vec![],
