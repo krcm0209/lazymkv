@@ -28,6 +28,8 @@ pub(crate) struct About<'a> {
     /// For a hold with `film_too_short`: the sheet's line on the film's length (`review_cuts::held_short_line`); None
     /// when it could not be made.
     pub short_film: Option<&'a str>,
+    /// For a hold with `folder_found`: the job's folder.json says that a library folder that was picked is gone.
+    pub folder_gone: bool,
     /// The job's disc is in no drive.
     pub disc_out: bool,
     /// The library folder a job held at the disposition gate has none of; None for a job that has it.
@@ -367,7 +369,7 @@ fn needs_review(reasons: &[ReviewReason], about: &About<'_>, id: &str) -> String
         };
     }
     let mut said: Vec<String> =
-        reasons.iter().take(2).map(|reason| reason_words(*reason, about.short_film).to_string()).collect();
+        reasons.iter().take(2).map(|reason| reason_words(*reason, about).to_string()).collect();
     if reasons.is_empty() {
         said.push("I am not sure enough to file this by myself.".to_string());
     }
@@ -384,13 +386,17 @@ fn needs_review(reasons: &[ReviewReason], about: &About<'_>, id: &str) -> String
     said.join(" ")
 }
 
-/// The sentence of a review reason; `short_film` is `About::short_film`.
-fn reason_words(reason: ReviewReason, short_film: Option<&str>) -> &str {
+/// The sentence of a review reason, with what `about` has for it (`short_film`, `folder_gone`).
+fn reason_words<'a>(reason: ReviewReason, about: &About<'a>) -> &'a str {
     match reason {
         ReviewReason::IdentityUnknown => "I could not tell which film or show this is.",
         ReviewReason::IdentityAmbiguous => "I am not sure which film or show this is.",
+        ReviewReason::FolderFound if about.folder_gone => {
+            "The folder this belongs in is not in your library any more."
+        }
+        ReviewReason::FolderFound => "Your library already has a folder that looks like this one.",
         ReviewReason::TitleAmbiguous => "I could not tell which title on the disc is the film.",
-        ReviewReason::FilmTooShort => short_film.unwrap_or("The disc holds far less of the film than it should."),
+        ReviewReason::FilmTooShort => about.short_film.unwrap_or("The disc holds far less of the film than it should."),
         ReviewReason::MultipleFeatures => "More than one title on the disc could be the film.",
         ReviewReason::UnnamedCut => "The disc holds another cut of the film, and I need its name.",
         ReviewReason::TvUnmapped => "I need to know which season and episodes these are.",
@@ -775,6 +781,7 @@ mod tests {
         let rows = [
             (R::IdentityUnknown, "I could not tell which film or show this is."),
             (R::IdentityAmbiguous, "I am not sure which film or show this is."),
+            (R::FolderFound, "Your library already has a folder that looks like this one."),
             (R::TitleAmbiguous, "I could not tell which title on the disc is the film."),
             (R::FilmTooShort, "The disc holds far less of the film than it should."),
             (R::MultipleFeatures, "More than one title on the disc could be the film."),
@@ -810,6 +817,21 @@ mod tests {
             message(&held(&[ReviewReason::FilmTooShort]), &about),
             format!("Casablanca: {line} Answer with: lazymkvctl review abc-1")
         );
+    }
+
+    /// LF-R6: that the library already has a folder is not what holds a job whose own folder is gone, whether other
+    /// folders look like the work or not.
+    #[test]
+    fn a_library_folder_that_is_gone_is_said_to_be_gone() {
+        let record = film_job();
+        let folder = |folder_gone| {
+            message(&held(&[ReviewReason::FolderFound]), &About { folder_gone, ..in_d(&record) })
+        };
+        let answer = "Answer with: lazymkvctl review abc-1";
+        let gone = "The folder this belongs in is not in your library any more.";
+        assert_eq!(folder(true), format!("Casablanca: {gone} {answer}"));
+        let there = "Your library already has a folder that looks like this one.";
+        assert_eq!(folder(false), format!("Casablanca: {there} {answer}"));
     }
 
     #[test]

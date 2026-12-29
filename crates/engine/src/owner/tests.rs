@@ -3,6 +3,7 @@
 use super::*;
 use crate::testkit::{Harness, StepScript};
 use crate::StepResult;
+use lazymkv_core::folders::FolderAnswer;
 use lazymkv_core::job::{Action, Event, Failure, FailureClass, NotifyEvent, State, WaitReason};
 use lazymkv_core::plan::Mode;
 use serde_json::json;
@@ -402,6 +403,22 @@ fn a_volume_that_never_appears_fails_after_drive_ready_timeout_s() {
     );
     assert_eq!(std::fs::read_dir(h.data().join("jobs")).map(|d| d.count()).unwrap_or(0), 0);
     assert!(h.ejector().calls().is_empty());
+}
+
+/// A hold's message says that a library folder is gone only when the job's folder.json says so. One that is not there
+/// or does not read says nothing, so the message is the one for a folder that was found.
+#[test]
+fn a_folder_json_that_does_not_read_names_no_folder_as_gone() {
+    use lazymkv_core::testsupport::Scratch;
+    let s = Scratch::new("picked-folder-gone");
+    let asked = json!({"format": "lazymkv folder v1", "identity": {"kind": "movie", "id": 900001}, "open": true});
+    let mut gone = asked.clone();
+    gone["gone"] = json!("Synthetic Movie (2001)");
+    assert!(!picked_folder_gone(&s.0), "no folder.json");
+    for (text, expected) in [(asked.to_string(), false), (gone.to_string(), true), ("{".to_string(), false)] {
+        std::fs::write(s.0.join("folder.json"), &text).unwrap();
+        assert_eq!(picked_folder_gone(&s.0), expected, "{text}");
+    }
 }
 
 /// KP3-R15: a job whose own settings.json is gone or does not read has the installation's answers; one that reads has
@@ -1007,6 +1024,7 @@ fn held_for_a_commentary(id: &str, settings: &Settings) -> (lazymkv_core::record
         read_errors: vec![],
         overrides: None,
         remembered_differs: false,
+        folder: None,
         settings,
     });
     let decision = decision.unwrap();
@@ -1031,6 +1049,55 @@ fn held_for_a_commentary(id: &str, settings: &Settings) -> (lazymkv_core::record
     }];
     record.plan = Some(planned);
     (record, scan)
+}
+
+/// The library folders plan, Task 4: the word that a request names for the folder is read against the list of the job's
+/// folder.json. A request that names another film was answered on a sheet whose list the owner does not have, since it
+/// reads no share: there only the word's shape is checked.
+#[test]
+fn a_folder_that_a_request_names_is_checked_against_the_list_or_for_its_shape() {
+    use lazymkv_core::keep::todays_answers;
+    use lazymkv_core::testsupport::Scratch;
+    let settings = Settings { keep: Some(todays_answers()), ..Settings::default() };
+    let (mut record, scan) = held_for_a_commentary("a-1", &settings);
+    let film = |id| TmdbIdentity { kind: TmdbKind::Movie, id };
+    let identity = &mut record.plan.as_mut().unwrap().identity;
+    (identity.tmdb, identity.title) = (Some(film(900001)), Some("Synthetic Movie".to_string()));
+    let job = Scratch::new("named-folder");
+    fs::write(job.0.join("scan.txt"), scan).unwrap();
+    let folder = json!({"format": "lazymkv folder v1", "identity": film(900001), "using": null,
+                        "found": [{"name": "Synthetic Movie (2001)"}], "open": true});
+    fs::write(job.0.join("folder.json"), folder.to_string()).unwrap();
+    let taken = |identity: Option<TmdbIdentity>, word: &str| {
+        let facts = DocFacts {
+            settings: settings.clone(),
+            with: ReviewWith { identity, ..ReviewWith::default() },
+            tmdb: None,
+            sessions: Vec::new(),
+            session_order: Vec::new(),
+        };
+        let doc = local_doc(&record, &job.0, &facts).unwrap();
+        let another = identity.map(|identity| ("identity".to_string(), format!("movie {}", identity.id)));
+        let named = BTreeMap::from_iter(another.into_iter().chain([("folder".to_string(), word.to_string())]));
+        let kept = asked_and_named(&doc, &settings, named.clone())?.1;
+        assert_eq!(kept, named, "the words are kept as they were given");
+        Ok(())
+    };
+    let no_answer = |word: &str| {
+        Err(format!("\"{word}\" is not an answer for folder (a number from the list, or new)"))
+    };
+    for identity in [None, Some(film(900001))] {
+        assert_eq!((taken(identity, "1"), taken(identity, "new")), (Ok(()), Ok(())));
+        assert_eq!(taken(identity, "yes"), no_answer("yes"));
+        let refused = "there is no folder 2 on this sheet: answer with 1 or new".to_string();
+        assert_eq!(taken(identity, "2"), Err(refused));
+    }
+    for word in ["1", "2", "new"] {
+        assert_eq!(taken(Some(film(900002)), word), Ok(()), "{word}");
+    }
+    for word in ["0", "yes"] {
+        assert_eq!(taken(Some(film(900002)), word), no_answer(word));
+    }
 }
 
 /// Writes the folder of `held_for_a_commentary`'s job, whose own settings.json is `own`: a job of the next restart.
@@ -1357,6 +1424,129 @@ fn a_rooms_hold_keeps_its_two_facts_apart() {
     assert_eq!(hold.floor, Some(6));
     hold.done("d-1", RoomEnd::NoGain { free: 9 });
     assert_eq!(hold.floor, Some(9));
+}
+
+/// LF-R13: which jobs a filing decides again, all in one. `busy` keeps the slot until every answer waits for it: that
+/// of the job that is filed, then `granted`'s and `queued`'s own. `picked` and `new` were answered before and asked
+/// again since.
+#[test]
+fn a_filing_frees_the_jobs_that_wait_for_the_folder_alone() {
+    let found = vec![ReviewReason::FolderFound];
+    let decided = |disposition, reasons: &Vec<ReviewReason>| {
+        ok(Event::DecisionDone { disposition, reasons: reasons.clone(), has_path: true })
+    };
+    let held_again = || decided(Disposition::NeedsReview, &found);
+    let h = Harness::new_scripted(
+        vec![
+            ("Decide", StepScript::Hang),
+            ("Decide", decided(Disposition::AutoFile, &vec![])),
+            ("CheckSpace", ok(Event::SpaceOk)),
+            ("Remux", ok(Event::RemuxDone)),
+            ("VerifyFile", ok(Event::FileVerified)),
+            ("File", ok(Event::FileDone)),
+            ("Decide", held_again()),
+            ("Decide", held_again()),
+            ("Decide", held_again()),
+        ],
+        json!({}),
+    );
+    let own: serde_json::Value =
+        serde_json::from_slice(&fs::read(h.data().join("settings.json")).unwrap()).unwrap();
+    // The folder is asked about for `film`, with `also` as a second reason and `sure` as the confidence in the title.
+    let write = |id: &str, film: i64, also: Option<ReviewReason>, sure: f64, own: &serde_json::Value| {
+        write_held_for_a_commentary(&h, id, own);
+        let mut record = h.record(id);
+        let plan = record.plan.as_mut().unwrap();
+        plan.identity.tmdb = Some(TmdbIdentity { kind: TmdbKind::Movie, id: film });
+        plan.reviews.clear();
+        let decision = record.titles[0].decision.as_mut().unwrap();
+        decision.reviews = found.iter().copied().chain(also).collect();
+        decision.confidences = lazymkv_core::decision::Confidences { identity: 1.0, title: sure, track: 1.0 };
+        fs::write(h.job_dir(id).join("state.json"), serde_json::to_string(&record).unwrap()).unwrap();
+    };
+    for id in ["busy-1", "filed-1", "granted-1", "queued-1", "waits-1", "unread-1", "picked-1", "new-1"] {
+        write(id, 900001, None, 1.0, &own);
+    }
+    for (id, folder) in [("picked-1", json!({"use": "Renamed Since"})), ("new-1", json!("new"))] {
+        let review = json!({"format": "lazymkv review v1", "overrides": {"folder": folder}, "reviews": []});
+        fs::write(h.job_dir(id).join("review.json"), review.to_string()).unwrap();
+    }
+    write("doubt-1", 900001, Some(ReviewReason::CommentaryDetected), 1.0, &own);
+    write("unsure-1", 900001, None, 0.5, &own);
+    write("another-1", 900002, None, 1.0, &own);
+    let mut elsewhere = own.clone();
+    elsewhere["movies_root"] = json!(h.library().parent().unwrap().join("Old Movies"));
+    write("elsewhere-1", 900001, None, 1.0, &elsewhere);
+    fs::write(h.job_dir("unread-1").join("review.json"), "{").unwrap();
+    let entry = json!({"kind": "movie", "tmdb_id": 900001, "title": "Synthetic Movie", "root": own["movies_root"],
+                       "folder": null, "how": "answer", "job": "earlier-1", "time_unix": 1});
+    let entries = json!({"format": "lazymkv folders v1", "folders": [entry]});
+    fs::write(h.data().join("folders.json"), entries.to_string()).unwrap();
+    h.restart();
+
+    for id in ["busy-1", "filed-1", "granted-1", "queued-1"] {
+        let answer = json!({"job": id, "action": "approve", "overrides": {"folder": "new"}});
+        let taken = request(&h, "review_action", answer);
+        assert_eq!(taken["type"], "ok", "{id}: {taken}");
+    }
+    assert_eq!(request(&h, "cancel", json!({"job": "busy-1"}))["type"], "ok");
+    let decisions = |id: &str| {
+        h.transitions(id).iter().filter(|line| matches!(line.event, Some(Event::DecisionDone { .. }))).count()
+    };
+    h.wait("the last of the three decided again", |_| decisions("waits-1") == 1);
+    h.settle();
+
+    let known_now = |id: &str| {
+        let log = fs::read_to_string(h.job_dir(id).join("job.log")).unwrap_or_default();
+        log.matches("library folder: the folder of this film or show is known now, so the job is decided again").count()
+    };
+    let approvals = |id: &str| -> Vec<(Option<FolderAnswer>, Vec<ReviewReason>)> {
+        let events = h.transitions(id).into_iter().filter_map(|line| line.event);
+        let approval = |event| match event {
+            Event::ReviewApproved { overrides, approved_reasons } => Some((overrides.folder, approved_reasons)),
+            _ => None,
+        };
+        events.filter_map(approval).collect()
+    };
+    assert_eq!(h.record("filed-1").state, State::Filed);
+    for id in ["granted-1", "queued-1"] {
+        assert_eq!((approvals(id), known_now(id)), (vec![(Some(FolderAnswer::New), found.clone())], 0), "{id}");
+    }
+    assert_eq!((approvals("waits-1"), known_now("waits-1")), (vec![(None, vec![])], 1));
+    for id in ["doubt-1", "unsure-1", "another-1", "elsewhere-1", "unread-1", "picked-1", "new-1"] {
+        assert_eq!((approvals(id), known_now(id), decisions(id)), (vec![], 0, 0), "{id}");
+    }
+    let said = h.engine_log();
+    let unread = format!("unread-1: {}: ", h.job_dir("unread-1").join("review.json").display());
+    assert_eq!(said.matches(&unread).count(), 1, "{said}");
+}
+
+/// LF-R13: a folders.json that does not read frees no job, and the engine's log says so once for the filing.
+#[test]
+fn a_folders_json_that_does_not_read_frees_no_job() {
+    let filing = vec![("File", ok(Event::FileDone))];
+    let h = Harness::new_scripted(filing, json!({}));
+    let own: serde_json::Value =
+        serde_json::from_slice(&fs::read(h.data().join("settings.json")).unwrap()).unwrap();
+    for (id, state) in [("filed-1", State::Verified), ("waits-1", State::NeedsReview { held: Held::DispositionGate })] {
+        write_held_for_a_commentary(&h, id, &own);
+        let mut record = h.record(id);
+        let plan = record.plan.as_mut().unwrap();
+        plan.identity.tmdb = Some(TmdbIdentity { kind: TmdbKind::Movie, id: 900001 });
+        plan.reviews.clear();
+        let decision = record.titles[0].decision.as_mut().unwrap();
+        decision.reviews = vec![ReviewReason::FolderFound];
+        decision.confidences = lazymkv_core::decision::Confidences { identity: 1.0, title: 1.0, track: 1.0 };
+        record.state = state;
+        fs::write(h.job_dir(id).join("state.json"), serde_json::to_string(&record).unwrap()).unwrap();
+    }
+    let path = h.data().join("folders.json");
+    fs::write(&path, "{").unwrap();
+    h.restart();
+    h.wait("the job filed", |h| h.record("filed-1").state == State::Filed);
+    h.settle();
+    assert_eq!(h.transitions("waits-1").len(), 0);
+    assert_eq!(h.engine_log().matches(&format!("folders: {}: ", path.display())).count(), 1, "{}", h.engine_log());
 }
 
 /// A job as the owner holds it, with a record in `state` and `rip_deleted_unix` as given.

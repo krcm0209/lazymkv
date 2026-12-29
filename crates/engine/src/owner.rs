@@ -22,6 +22,7 @@ use lazymkv_clients::{
     reason_text, webhook_target, HttpTransport, Lookup, LookupBook, LookupState, PendingReason, Seasons,
 };
 use lazymkv_core::check_text::CHECK_ROWS;
+use lazymkv_core::decision::{disposition, Disposition, FileDecision};
 use lazymkv_core::disc::{disc, Disc};
 use lazymkv_core::ipc::{
     is_checked_value, is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, ChannelResult,
@@ -53,7 +54,8 @@ use lazymkv_core::settings::{configured_root, ChangeRefused, Messages, Settings,
 use lazymkv_core::snapshot::DiscMeta;
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_core::unread::start_count_again;
-use lazymkv_dev::cmd::sheet::{job_record, job_search};
+use lazymkv_dev::cmd::sheet::{job_record, job_search, job_work_folder};
+use lazymkv_dev::evidence::Ctx;
 use lazymkv_platform::{
     AppProgram, DriveEvent, DriveWatcher, Ejector, Host, IpcStream, IpcTransport, KeepAwake, Platform, Reach,
     SecretStore, ShareConnector, Spawn,
@@ -72,8 +74,8 @@ use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PA
 use crate::identity::{spawn_fetch, spawn_search, take_record, Fetched};
 use crate::ipc_server::{
     already_answered, already_refiling, cancel_event, cancel_not_persisted, discard_not_persisted, discard_running,
-    failure_event, history_page, main_tag, no_discard, no_identity_to_remember, no_job, no_retry, no_rip_again,
-    no_running_step, no_session, not_a_checked_value,
+    failure_event, folder_action_unknown, folder_rows, history_page, main_tag, no_discard, no_folder,
+    no_identity_to_remember, no_job, no_retry, no_rip_again, no_running_step, no_session, not_a_checked_value,
     not_a_review_action, not_a_secret, not_cancellable, not_filed, not_held, not_held_to_remember, nothing_to_refile,
     reviews_busy, rip_deleted, rip_deleted_early, rip_missing, rip_unchecked, secret_states, session_action_unknown,
     session_rows, settings_refused, snapshot_jobs, spawn_reader, spawn_serve, staging_unset, steps_running,
@@ -1190,9 +1192,11 @@ fn has_answers_on_what_to_keep(settings: &Settings) -> bool {
 /// What a review of `doc` records beside its answers (the what-to-keep design, plan 3, KP3-R9): the IDs that the sheet
 /// asked about (`review_doc::asked_items`), and `named` as the request gave it. `answers_of` reads `named` against the
 /// sheet and its refusal is the Err; the overrides it gives are not used, since a group's answer is repeated there also
-/// for a title that Enter answered. `named` says who decided, not what (KP3-E12): a word in it that contradicts the
-/// request's answers changes nothing, and of the words only "default" is read later (`decision::Made`). Both are empty
-/// for a job whose own settings have no answers on what to keep.
+/// for a title that Enter answered. The owner has no folder list for a film or show that is not the job's own, since it
+/// reads no share: the word for the folder is then checked for its shape alone (`review_doc::check_folder_word`), and
+/// Decide looks whether the folder that the answers name is there. `named` says who decided, not what (KP3-E12): a
+/// word in it that contradicts the request's answers changes nothing, and of the words only "default" is read later
+/// (`decision::Made`). Both are empty for a job whose own settings have no answers on what to keep.
 fn asked_and_named(
     doc: &ReviewDoc,
     settings: &Settings,
@@ -1201,8 +1205,11 @@ fn asked_and_named(
     if !has_answers_on_what_to_keep(settings) {
         return Ok(Default::default());
     }
-    let words: Vec<(String, String)> = named.clone().into_iter().collect();
-    review_doc::answers_of(doc, &words)?;
+    let mut words = named.clone();
+    if doc.folder.is_none() {
+        words.remove(review_doc::FOLDER_ID).map_or(Ok(()), |word| review_doc::check_folder_word(&word))?;
+    }
+    review_doc::answers_of(doc, &Vec::from_iter(words))?;
     Ok((review_doc::asked_items(doc).into_iter().collect(), named))
 }
 
@@ -1265,8 +1272,15 @@ fn short_film_line(record: &JobRecord, settings: &Settings, job_dir: &Path) -> O
     Some(review_cuts::held_short_line(record.plan.as_ref()?, &scanned, settings, short))
 }
 
-/// The job's review document from local files only: the record and the job folder's `scan.txt` (`job_scan`) and saved
-/// search (`job_search`; T34-R12), with `facts`, and no staged paths,
+/// Whether the job's folder.json says that a library folder that was picked for its film or show is gone; not when it
+/// does not read (`job_work_folder`).
+fn picked_folder_gone(job_dir: &Path) -> bool {
+    job_work_folder(&Ctx::from_process(), job_dir).is_some_and(|folder| folder.gone.is_some())
+}
+
+/// The job's review document from local files only: the record and the job folder's `scan.txt` (`job_scan`), saved
+/// search (`job_search`; T34-R12) and folder.json (`job_work_folder`, which says nothing on a document for another film
+/// or show than the job's own), with `facts`, and no staged paths,
 /// subtitle lines, unread reasons, colliding files or empty paths, since the owner thread never reads a share; a
 /// collision item needs only the decision's path and its `path_collision` reason. It is the document to check answers
 /// against (`review_doc::build_to_check`), since the request does not say whether the sheet was asked for with `--all`.
@@ -1278,6 +1292,7 @@ fn local_doc(record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<Rev
     let (lines, unread) = (BTreeMap::new(), BTreeMap::new());
     let nothing_at = BTreeSet::new();
     let search = job_search(job_dir);
+    let folder = job_work_folder(&Ctx::from_process(), job_dir);
     let inputs = DocInputs {
         record,
         disc: &scanned,
@@ -1292,6 +1307,7 @@ fn local_doc(record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<Rev
         with: facts.with.clone(),
         tmdb: facts.tmdb.as_ref(),
         tmdb_missing: None,
+        folder: folder.as_ref(),
         sessions: &facts.sessions,
         session_order: &facts.session_order,
         settings: &facts.settings,
@@ -1326,6 +1342,21 @@ fn approved_with(planned: Option<TmdbIdentity>, answers: &Overrides, shown: &[Re
 fn files_as(record: &JobRecord, identity: Option<TmdbIdentity>) -> Option<Kind> {
     let with = ReviewWith { identity, ..ReviewWith::default() };
     record.plan.as_ref().map(|plan| review_tv::sheet_kind(plan, &with))
+}
+
+/// What job.log says of a job that is decided again since the folder of its film or show is known (LF-R13).
+const FOLDER_KNOWN: &str =
+    "library folder: the folder of this film or show is known now, so the job is decided again";
+
+/// Whether `job` is held after its decisions for the library folder and for nothing else (LF-R13): that is its one
+/// review reason, and without it every title would have been filed (`decision::disposition`). A reason that the user
+/// approved while the folder was open is still in the decisions, so such a job waits for its own answer.
+fn waits_for_the_folder_alone(job: &Job) -> bool {
+    let is_held = matches!(job.record.state, State::NeedsReview { held: Held::DispositionGate });
+    let mut decisions = job.record.titles.iter().filter_map(|title| title.decision.as_ref());
+    let would_file =
+        |decision: &FileDecision| disposition(&decision.confidences, &[], &job.settings) == Disposition::AutoFile;
+    is_held && job_summary(&job.record).review_reasons == [ReviewReason::FolderFound] && decisions.all(would_file)
 }
 
 /// The film or show the job's plan names, as `approved_with` takes it. Def: phase 4b, Task 5.
@@ -3528,7 +3559,63 @@ impl Owner {
         if transition.new == copied && transition.old.as_ref() != Some(&copied) {
             self.hold_after_copy(id);
         }
+        if transition.new == State::Filed && transition.old.as_ref() != Some(&State::Filed) {
+            self.free_the_waiting_for_a_folder(id);
+        }
         true
+    }
+
+    /// LF-R13: once `filed` is filed, the other jobs of its film or show that wait only for the answer about the
+    /// library folder are decided again when folders.json has that answer, whichever job wrote it. Each gets an
+    /// approval through the slot's queue, with the answers of its own review.json and no approved reason, so whatever
+    /// is left holds it again, a folder that is gone among it. Nobody reviewed the job, so review.json gets no line,
+    /// and job.log says why it goes on. A job that waits for the slot already has its own answer, and so has one whose
+    /// review.json names a folder or `new`: that answer counts before folders.json, whose entry can then not settle
+    /// the job's question, so the job would be held and announced once more. It waits for its own next answer. This
+    /// runs once for each filing, so a job that is held again waits for the next one. A folders.json or review.json
+    /// that does not read is one engine.log line and frees nothing. Use: `commit`.
+    fn free_the_waiting_for_a_folder(&mut self, filed: &str) {
+        let Some(work) = self.jobs.get(filed).and_then(|job| planned_film(&job.record)) else { return };
+        let waits = |id: &String, job: &Job| id != filed && planned_film(&job.record) == Some(work);
+        let waiting: Vec<String> = self
+            .jobs
+            .iter()
+            .filter(|(id, job)| waits(id, job) && waits_for_the_folder_alone(job))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if waiting.is_empty() {
+            return;
+        }
+        let entry = match self.store.folders() {
+            Ok(file) => file.folders.into_iter().find(|entry| entry.work() == work),
+            Err(error) => return self.store.log(&format!("folders: {error}")),
+        };
+        let Some(entry) = entry else { return };
+        for id in waiting {
+            // An approval fed for the job before can have run others, up to a stop of the engine.
+            let Some(job) = self.jobs.get(&id).filter(|job| !self.stopping && waits_for_the_folder_alone(job)) else {
+                continue;
+            };
+            let answered = self.slot_events.contains_key(&id)
+                || self.placed.contains(&id)
+                || self.answering.contains_key(&id);
+            // Decide goes by the job's own settings.
+            if answered || !entry.counts(&job.settings) {
+                continue;
+            }
+            let overrides = match review_store::saved(&self.store.job_dir(&id)) {
+                Ok(overrides) => overrides,
+                Err(error) => {
+                    self.store.log(&format!("{id}: {error}"));
+                    continue;
+                }
+            };
+            if overrides.folder.is_some() {
+                continue;
+            }
+            self.store.job_log(&id, FOLDER_KNOWN);
+            self.wait_for_slot(&id, Event::ReviewApproved { overrides, approved_reasons: Vec::new() });
+        }
     }
 
     /// The hold after the copy (T36-R24; spec 6.3 step 7): HoldForReview fed to `id` when it is Ejected after its copy,
@@ -4057,7 +4144,8 @@ impl Owner {
         });
     }
 
-    /// The words of a job's notification about the disc in `drive`, with what they need from the job folder's local
+    /// The words of a job's notification about the disc in `drive`, with what they need from the job folder: for a
+    /// `folder_found` hold, from its folder.json, whether a library folder that was picked is gone, and from its local
     /// files: the disc's own name when the plan gives no sure title, and the line on the film's length for a
     /// `film_too_short` hold. And from the job: whether its disc is in no drive, and, at the disposition gate, whether
     /// its settings have no library folder for its kind and the engine's have one by now.
@@ -4066,6 +4154,9 @@ impl Owner {
         let job_dir = self.store.job_dir(&record.id);
         let unsure = words::sure_title(record).is_none();
         let name = unsure.then(|| chain_inputs(&job_dir).ok()?.name).flatten();
+        let folder_gone = matches!(event, NotifyEvent::NeedsReview { reasons }
+            if reasons.contains(&ReviewReason::FolderFound))
+            && picked_folder_gone(&job_dir);
         let too_short = matches!(event, NotifyEvent::NeedsReview { reasons }
             if reasons.contains(&ReviewReason::FilmTooShort));
         let short_film = too_short.then(|| short_film_line(record, &job.settings, &job_dir)).flatten();
@@ -4078,6 +4169,7 @@ impl Owner {
             disc_name: name.as_ref().map(|name| name.raw.as_str()),
             drive: Some(drive),
             short_film: short_film.as_deref(),
+            folder_gone,
             disc_out: job.disc.is_none(),
             no_folder,
             folders: &[],
@@ -4214,11 +4306,12 @@ impl Owner {
     /// `review` (phase 3 design, parts 6.2, 11; phase 4 design, part 8.2): `no_job` for a job the owner does not hold;
     /// otherwise the job's document is built by `spawn_review` on a thread of its own, since its reads touch shares the
     /// owner thread never reads and it may ask TMDb, kept in `reviews`, which a stop does not wait for. The worker is
-    /// given the identity and season the sheet is built for (`with`, Z4-31), the stored season sessions and show order
-    /// read here from the engine's own data folder (a folder that cannot be read gives none), and the record the job's
-    /// last sheet fetched (`sheet_records`). Its answer, serialised there, comes back as `Msg::ReviewBuilt` and goes to
-    /// `client` only (a client that has gone gets nothing). A job with nothing to review gets `review_doc::build`'s
-    /// refusal. Def: P3-T9. Use: P3-T13, P3-T14, P3-T16. Changed: phase 4 pull request 3, Task 7.
+    /// given the identity and season the sheet is built for (`with`, Z4-31), the stored season sessions, show order and
+    /// remembered folders read here from the engine's own data folder (one that cannot be read gives none), and the
+    /// record the job's last sheet fetched (`sheet_records`). Its answer, serialised there, comes back as
+    /// `Msg::ReviewBuilt` and goes to `client` only (a client that has gone gets nothing). A job with nothing to
+    /// review gets `review_doc::build`'s refusal. Def: P3-T9. Use: P3-T13, P3-T14, P3-T16. Changed: phase 4 pull
+    /// request 3, Task 7.
     fn review(&mut self, client: u64, id: Option<u64>, job_id: &str, all: bool, with: ReviewWith) {
         let Some(mut context) = self.context(job_id) else {
             return self.reply(client, id, Err(no_job(job_id)));
@@ -4241,6 +4334,8 @@ impl Owner {
             all,
             sessions: self.store.sessions().sessions,
             session_order: self.store.session_order(),
+            folders: self.store.folders().map(|file| file.folders).unwrap_or_default(),
+            now: self.store.settings().0,
             held: self.sheet_records.get(job_id).cloned(),
             http: Arc::clone(&self.parts.http),
             token: self.parts.secrets.get("tmdb_token"),
@@ -4838,9 +4933,10 @@ impl Owner {
 
     /// `summary` with the `sentence` of its job: the message of the notification that tells of the job's state
     /// (`words::event_of`), made by the same function from the record as it is now. So it can differ from the message
-    /// that was sent in two cases (S84): a file that was there already at filing, and a lookup that is still pending an
-    /// hour later for another reason. Every summary that goes to a client passes here. Def: the desktop app's engine
-    /// part, task 14. Use: `publish`, the snapshot and `history`.
+    /// that was sent in three cases (S84): a file that was there already, or a library folder that was gone, at filing;
+    /// a lookup that is still pending an hour later for another reason; and a library folder that was set after the
+    /// message. Every summary that goes to a client passes here. Def: the desktop app's engine part, task 14. Use:
+    /// `publish`, the snapshot and `history`.
     fn with_sentence(&self, summary: JobSummary) -> JobSummary {
         let sentence = self.jobs.get(&summary.id).and_then(|job| {
             let event = words::event_of(&job.record.state, &job.record)?;
@@ -5024,6 +5120,8 @@ impl Owner {
             Request::Sessions => self.sessions(),
             Request::Score => return self.score(client, id),
             Request::SessionAction { id: session, action } => self.session_action(&session, &action),
+            Request::Folders => self.folders(),
+            Request::FolderAction { id: entry, action } => self.folder_action(&entry, &action),
             Request::UiQuit => self.ui_quit(client),
             Request::Hello { client: kind, version } => Ok(self.hello(client, kind, &version)),
             Request::TestMessage => return self.test_message(client, id),
@@ -5721,6 +5819,35 @@ impl Owner {
                 }
             },
             other => Err(session_action_unknown(other)),
+        }
+    }
+
+    /// `folders` (LF-R14): `folder_rows` of folders.json under the current settings. The data folder is local, so it is
+    /// read here. Err is the file's path and what is wrong with it.
+    fn folders(&self) -> Result<Value, String> {
+        Ok(folder_rows(&self.store.folders()?.folders, &self.store.settings().0))
+    }
+
+    /// `folder_action` (LF-R14). An action other than `forget` is refused before the ID is looked at. `forget` removes
+    /// the entry with this ID, also one that `folders` leaves out, and touches no file in the library and no job. No
+    /// path is built from the request's text, so an ID of any other form is one that no entry has.
+    fn folder_action(&mut self, id: &str, action: &str) -> Result<Value, String> {
+        if action != "forget" {
+            return Err(folder_action_unknown(action));
+        }
+        let mut forgotten = false;
+        let written = self.store.update_folders(|entries| {
+            let before = entries.len();
+            entries.retain(|entry| entry.id() != id);
+            forgotten = entries.len() < before;
+        });
+        match written {
+            Ok(()) if forgotten => Ok(Value::Null),
+            Ok(()) => Err(no_folder(id)),
+            Err(error) => {
+                self.store.log(&format!("folders: {error}"));
+                Err(error.to_string())
+            }
         }
     }
 

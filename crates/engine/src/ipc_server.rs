@@ -20,12 +20,12 @@ use lazymkv_core::job::{reduce, Event, Failure, FailureClass, State};
 use lazymkv_core::lookup::stale::civil_date;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::record::JobRecord;
-use lazymkv_core::settings::SettingsProblem;
+use lazymkv_core::settings::{Settings, SettingsProblem};
 use lazymkv_platform::{IpcTransport, SecretStore};
 use serde_json::{json, Value};
 
 use crate::owner::{Msg, NO_EVENT_ACTIONS};
-use crate::store::StoredSessions;
+use crate::store::{StoredFolder, StoredSessions};
 
 /// One client's queue length; a full queue drops the client (design part 4.4, S52). Def: T26. Use: T26.
 pub(crate) const CLIENT_QUEUE: usize = 256;
@@ -78,6 +78,16 @@ pub(crate) fn no_session(id: &str) -> String {
 /// Sentence 9: a `session_action` whose action is neither `close` nor `forget`. Def: phase 4 pull request 2, Task 9.
 pub(crate) fn session_action_unknown(action: &str) -> String {
     format!("session_action takes close or forget, not {action}")
+}
+
+/// Sentence 7 of the library folders plan: a `folder_action` of an ID that no entry has, whatever its text (LF-R14).
+pub(crate) fn no_folder(id: &str) -> String {
+    format!("no folder is remembered as {id}")
+}
+
+/// A `folder_action` whose action is not `forget`, in sentence 9's pattern (LF-R14).
+pub(crate) fn folder_action_unknown(action: &str) -> String {
+    format!("folder_action takes forget, not {action}")
 }
 
 /// A `cancel` of a job with no running step names its state (Ruling S76). Def: T26. Use: T26.
@@ -601,6 +611,17 @@ pub(crate) fn session_rows(stored: &StoredSessions, jobs: &[JobRecord]) -> Value
     unreadable.sort();
     rows.extend(unreadable.into_iter().map(|(id, error)| json!({"id": id, "error": error})));
     Value::Array(rows)
+}
+
+/// The `folders` answer (LF-R14): one row for each entry that counts under `settings`, by title, then ID. A row's keys
+/// are `id`, `kind`, `title` and `folder`, which is null for the namer's own.
+pub(crate) fn folder_rows(entries: &[StoredFolder], settings: &Settings) -> Value {
+    let mut counting: Vec<&StoredFolder> = entries.iter().filter(|entry| entry.counts(settings)).collect();
+    counting.sort_by_key(|entry| (entry.title.as_str(), entry.id()));
+    let row = |entry: &StoredFolder| {
+        json!({"id": entry.id(), "kind": entry.kind, "title": entry.title, "folder": entry.folder})
+    };
+    counting.into_iter().map(row).collect()
 }
 
 /// The snapshot's jobs: every unfinished job by (created_unix, id), then the 50 most recently finished by
@@ -1142,6 +1163,39 @@ mod tests {
         assert_eq!(rows.as_array().unwrap().len(), 3);
         assert_eq!(rows[1], json!({"id": "900101-s01", "error": "bad: another show"}));
         assert_eq!(rows[2], json!({"id": "900300-s01", "error": "bad: not JSON"}));
+    }
+
+    /// LF-R14: the four keys of a row in this order, by title and then ID as text, and only of the current roots.
+    #[test]
+    fn a_folder_row_says_where_the_next_disc_goes() {
+        use lazymkv_core::folders::FolderHow;
+        let entry = |kind, tmdb_id, title: &str, root: &str, folder: Option<&str>| StoredFolder {
+            kind,
+            tmdb_id,
+            title: title.to_string(),
+            root: root.to_string(),
+            folder: folder.map(str::to_string),
+            how: FolderHow::Answer,
+            job: "abc-1".to_string(),
+            time_unix: 7,
+        };
+        let (movies, shows) = ("/srv/media/Movies", "/srv/media/Shows");
+        let settings = Settings { movies_root: Some(movies.to_string()), tv_root: None, ..Settings::default() };
+        let entries = [
+            entry(TmdbKind::Movie, 900002, "Beta", movies, Some("Beta by Hand")),
+            entry(TmdbKind::Tv, 900001, "Alpha", shows, None),
+            entry(TmdbKind::Movie, 900001, "Beta", "/srv/media/movies/", None),
+            entry(TmdbKind::Movie, 900003, "Alpha", "/srv/old", None),
+        ];
+        assert_eq!(
+            serde_json::to_string(&folder_rows(&entries, &settings)).unwrap(),
+            concat!(
+                r#"[{"id":"movie-900001","kind":"movie","title":"Beta","folder":null},"#,
+                r#"{"id":"movie-900002","kind":"movie","title":"Beta","folder":"Beta by Hand"}]"#
+            ),
+            "a show does not count without a root for shows"
+        );
+        assert_eq!(folder_rows(&entries, &Settings::default()), json!([]));
     }
 
     #[test]

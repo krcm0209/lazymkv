@@ -180,6 +180,7 @@ impl Movie {
             read_errors: Vec::new(),
             overrides: Some(answers),
             remembered_differs: false,
+            folder: None,
             settings: &settings,
         })
         .unwrap();
@@ -252,6 +253,7 @@ fn made(
         with: ReviewWith::default(),
         tmdb: None,
         tmdb_missing: None,
+        folder: None,
         sessions: &[],
         session_order: &[],
         settings: &settings_of(keep),
@@ -1188,6 +1190,7 @@ impl TwoVersions {
             read_errors: Vec::new(),
             overrides: answers,
             remembered_differs: false,
+            folder: None,
             settings: &self.settings,
         })
         .unwrap();
@@ -1216,6 +1219,7 @@ impl TwoVersions {
             with,
             tmdb: Some(film),
             tmdb_missing: None,
+            folder: None,
             sessions: &[],
             session_order: &[],
             settings: &self.settings,
