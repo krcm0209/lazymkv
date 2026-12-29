@@ -633,27 +633,28 @@ fn a_track_that_the_user_settled_is_not_in_doubt() {
     }
 }
 
-/// The user decided on both tracks of a pair in between. The third track of their group is in no doubt.
 /// KP4-R7: what the pass of the subtitles did not find is not asked about where the user has settled the tracks.
 #[test]
 fn the_user_s_words_settle_the_tracks_that_the_pass_would_judge() {
     let title = bluray(&[VIDEO, ENGLISH, NAMELESS, GERMAN, ENGLISH]);
     let answers = everything();
-    let settled = |words: &[u32], facts: SubtitleFacts<'_>| {
+    let open = |words: &[u32], facts: SubtitleFacts<'_>| {
         let keep = SubtitleOverride::Keep { role: SubtitleRole::Regular };
         let reviewed: BTreeMap<u32, SubtitleOverride> = words.iter().map(|stream| (*stream, keep.clone())).collect();
-        settled_by_words(&title, &SubtitleFacts { reviewed: Some(&reviewed), ..facts }, &answers)
+        unsettled(&title, &SubtitleFacts { reviewed: Some(&reviewed), ..facts }, &answers)
     };
-    assert!(!settled(&[], SubtitleFacts::default()));
-    assert!(!settled(&[1, 2], SubtitleFacts::default()));
-    assert!(settled(&[1, 2, 4], SubtitleFacts::default()));
-    assert!(settled(&[1, 2], SubtitleFacts { removed: BTreeSet::from([4]), ..SubtitleFacts::default() }));
+    assert_eq!(open(&[], SubtitleFacts::default()), [1, 2, 4]);
+    assert_eq!(open(&[1, 2], SubtitleFacts::default()), [4]);
+    assert_eq!(open(&[1, 2, 4], SubtitleFacts::default()), [0; 0]);
+    let without = SubtitleFacts { removed: BTreeSet::from([4]), ..SubtitleFacts::default() };
+    assert_eq!(open(&[1, 2], without), [0; 0]);
     // An earlier rip's file settles them as long as this job's review says nothing (KP3-E23).
     let by_file = SubtitleFacts { settled: true, ..SubtitleFacts::default() };
-    assert!(settled(&[], by_file.clone()));
-    assert!(!settled(&[1], by_file));
+    assert_eq!(open(&[], by_file.clone()), [0; 0]);
+    assert_eq!(open(&[1], by_file), [2, 4]);
 }
 
+/// The user decided on both tracks of a pair in between. The third track of their group is in no doubt.
 #[test]
 fn a_settled_pair_is_not_asked_about_for_the_rest_of_its_group() {
     let three = bluray(&[VIDEO, ENGLISH, ENGLISH, ENGLISH]);

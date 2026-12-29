@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::disc::{Disc, Title};
-use crate::keep::{Answers, Keep, Pass};
+use crate::keep::{Answers, Keep, MissingPass, Pass};
 use crate::lang::{wanted_languages, Wanted};
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
 use crate::lookup::REMEMBERED_CONFIDENCE;
@@ -141,9 +141,9 @@ pub struct DecisionInputs<'a> {
     /// `remembered_streams_differ`, so the title is held whatever its confidences are.
     pub remembered_differs: bool,
     /// The measuring passes that were due for the title and have no result, as far as that leaves something to ask
-    /// (`keep::leaves_a_question`). Each raises a review reason and the note pass_missing (KP4-R7). Empty in the rules
-    /// from before the choices. The what-to-keep design, part 10.
-    pub missing: Vec<Pass>,
+    /// (`keep::asked_about`). Each raises a review reason and the note pass_missing (KP4-R7). Empty in the rules from
+    /// before the choices. The what-to-keep design, part 10.
+    pub missing: Vec<MissingPass>,
     /// Spec 14; `decide` reads auto_threshold, movies_root and tv_root, and hands the rest to the rules it calls.
     pub settings: &'a Settings,
 }
@@ -180,6 +180,10 @@ pub struct FileDecision {
     /// no key is written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub short: Option<ShortFilm>,
+    /// The due passes without a result that the title is held for (KP4-R7), each with the tracks it asks about: what
+    /// the sheet says then is not that lazymkv found a doubt (KP4-E18). Empty otherwise, and then no key is written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<MissingPass>,
     pub confidences: Confidences,
     /// Sorted and unique (`review::sorted_unique`).
     pub reviews: Vec<ReviewReason>,
@@ -378,12 +382,16 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
     if !inputs.read_errors.is_empty() {
         reasons.push(ReviewReason::ReadErrors);
     }
-    let missing: Vec<(ReviewReason, Noted)> = inputs.missing.iter().filter_map(|pass| missing_pass(*pass)).collect();
-    reasons.extend(missing.iter().map(|(reason, _)| *reason));
+    let missing: Vec<MissingPass> =
+        inputs.missing.iter().filter(|missing| missing_pass(missing.pass).is_some()).cloned().collect();
+    let unknown: Vec<(ReviewReason, &str)> = missing.iter().filter_map(|missing| missing_pass(missing.pass)).collect();
+    reasons.extend(unknown.iter().map(|(reason, _)| *reason));
     let reviews = sorted_unique(reasons);
 
     let mut notes: Vec<Noted> = plan.notes.iter().chain(&audio.notes).chain(&subtitles.notes).cloned().collect();
-    notes.extend(missing.into_iter().map(|(_, note)| note));
+    let pass_missing =
+        |detail: &str| Noted { note: Note::PassMissing, stream: None, detail: detail.to_string() };
+    notes.extend(unknown.iter().map(|(_, detail)| pass_missing(detail)));
     notes.extend(path_notes);
 
     // 8.8's disposition; a job with no final path cannot be filed (Open point 38).
@@ -399,6 +407,7 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
         copy,
         unlisted,
         short,
+        missing,
         confidences,
         reviews,
         notes,
@@ -416,25 +425,24 @@ pub fn wanted_of(plan: &Plan, record: Option<&TmdbRecord>) -> Wanted {
     }
 }
 
-/// What a due pass without a result raises (KP4-R7): the review reason of its tracks and the note that says what nobody
-/// knows. None for the menu map: one that is not made holds no job (KP4-R9).
-fn missing_pass(pass: Pass) -> Option<(ReviewReason, Noted)> {
-    let (reason, detail) = match pass {
-        Pass::Levels => (
+/// What a due pass without a result raises (KP4-R7): the review reason of its tracks and what nobody knows, as the note
+/// and the sheet (KP4-E18) say it. None for the menu map: one that is not made holds no job (KP4-R9).
+pub(crate) fn missing_pass(pass: Pass) -> Option<(ReviewReason, &'static str)> {
+    match pass {
+        Pass::Levels => Some((
             ReviewReason::AudioReferenceUnclear,
             "the sound levels were not measured for these tracks, so a commentary could pass for the movie's sound",
-        ),
-        Pass::Checksums => (
+        )),
+        Pass::Checksums => Some((
             ReviewReason::AudioReferenceUnclear,
             "the sound tracks were not compared, so one of them could be there twice",
-        ),
-        Pass::Subtitles => (
+        )),
+        Pass::Subtitles => Some((
             ReviewReason::SubtitleAmbiguous,
             "the subtitles were not timed and read, so only their number of lines says what they are",
-        ),
-        Pass::MenuMap => return None,
-    };
-    Some((reason, Noted { note: Note::PassMissing, stream: None, detail: detail.to_string() }))
+        )),
+        Pass::MenuMap => None,
+    }
 }
 
 /// The job-level step after every title of one job is decided (6.4 step 11, before the disposition gate of 6.4 step
@@ -1486,12 +1494,14 @@ mod tests {
         let record = film_record(12345, "Film", 2010, Some("tt0012345"));
         let library = LibraryFacts::default();
         let settings = settings();
+        let without = |pass: Pass| MissingPass { pass, streams: vec![1, 2] };
         let decided = |missing: &[Pass]| {
-            let missing = missing.to_vec();
+            let missing = missing.iter().map(|pass| without(*pass)).collect();
             decide(&DecisionInputs { missing, ..inputs(&plan, &disc, 0, Some(&record), &library, &settings) }).unwrap()
         };
         let nothing_missing = decided(&[]);
         assert_eq!(nothing_missing.disposition, Disposition::AutoFile);
+        assert_eq!(serde_json::to_value(&nothing_missing).unwrap().get("missing"), None);
         let levels = "the sound levels were not measured for these tracks, so a commentary could pass for the movie's \
                       sound";
         let checksums = "the sound tracks were not compared, so one of them could be there twice";
@@ -1506,6 +1516,7 @@ mod tests {
             let decision = decided(&[pass]);
             assert_eq!(decision.reviews, [reason], "{pass:?}");
             assert_eq!(decision.notes, [note(detail)], "{pass:?}");
+            assert_eq!(decision.missing, [without(pass)], "{pass:?}");
             assert_eq!(decision.disposition, Disposition::NeedsReview, "{pass:?}");
             assert_eq!((&decision.audio, &decision.subtitles), (&nothing_missing.audio, &nothing_missing.subtitles));
             assert_eq!((&decision.layout, &decision.path), (&nothing_missing.layout, &nothing_missing.path));

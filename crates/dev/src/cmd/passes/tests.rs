@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use lazymkv_core::audio::rule::Verdict;
 use lazymkv_core::decision::FileDecision;
-use lazymkv_core::keep::{todays_answers, Key, PassesFile, PASSES_FILE};
+use lazymkv_core::keep::{todays_answers, Key, MissingPass, PassesFile, PASSES_FILE};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::remembered::{AudioOverride, AudioTrackOverride, Overrides, SubtitleOverride, SubtitleTrackOverride};
 use lazymkv_core::review::{Note, ReviewReason};
@@ -25,6 +25,7 @@ use crate::testutil::{write, Scratch};
 const RAN: &str = "ran";
 const SKIPPED: &str = "skipped: nothing it finds can change what is kept";
 const MISSING: &str = "due, but not measured: asked about instead";
+const SETTLED: &str = "due, but not measured: your answers settle it";
 const FOR_THE_EVIDENCE: &str = "ran for the tuning evidence only, not read";
 const NOT_MEASURED: &str =
     "the sound levels were not measured for these tracks, so a commentary could pass for the movie's sound";
@@ -141,8 +142,13 @@ impl Rip {
         write(&self.root().join(REVIEW_FILE), review.to_string());
     }
 
-    /// The level folder of `main` against these tracks.
+    /// The level folder of the film's sound, `main`, against these tracks.
     fn levels(&self, main: usize, candidates: &[(usize, &[f64])]) {
+        self.levels_against(main, [&FILM.0, &FILM.1], candidates);
+    }
+
+    /// The same where `main` has these levels, those of its mix and of its centre channel.
+    fn levels_against(&self, main: usize, [mix, centre]: [&[f64]; 2], candidates: &[(usize, &[f64])]) {
         let numbers: Vec<String> = candidates.iter().map(|(track, _)| track.to_string()).collect();
         let folder = format!("audio-levels-20ms-{main}-{}", numbers.join("-"));
         let line = |role: &str, track: usize| {
@@ -158,8 +164,8 @@ impl Rip {
             "# lazymkv audio-levels v2 (experiment 13)\nfile=x.mkv bytes=1 seconds=1 frame_ms=20 band_hz=300-3400\n",
         );
         manifest.push_str(&line("main", main));
-        self.write(&format!("{folder}/main-mix.txt"), level_file_text(&FILM.0));
-        self.write(&format!("{folder}/main-fc.txt"), level_file_text(&FILM.1));
+        self.write(&format!("{folder}/main-mix.txt"), level_file_text(mix));
+        self.write(&format!("{folder}/main-fc.txt"), level_file_text(centre));
         for (track, levels) in candidates {
             manifest.push_str(&line("cand", *track));
             self.write(&format!("{folder}/cand-{track}.txt"), level_file_text(levels));
@@ -210,6 +216,13 @@ impl Rip {
 
     fn doc(&self) -> DecideDoc {
         decide_doc(&self.inputs())
+    }
+
+    /// The document that a problem report with this one gives again.
+    fn replay(&self, recorded: &Value) -> DecideDoc {
+        let ctx = Ctx::for_test(self.root());
+        let rec = resolve_recording(&ctx, None, "recs/made-up").unwrap();
+        decide_doc(&recorded_decide_inputs(&ctx, &rec, "all-tracks", recorded, &self.options()).unwrap())
     }
 
     fn reviews(&self) -> Vec<ReviewReason> {
@@ -403,7 +416,9 @@ fn a_due_pass_without_a_result_is_asked_about() {
     let word = |stream, role| SubtitleTrackOverride { title: 0, stream, action: SubtitleOverride::Keep { role } };
     let subtitles = vec![word(4, SubtitleRole::Regular), word(5, SubtitleRole::Sdh)];
     rip.reviewed(Overrides { subtitles, ..Overrides::default() });
-    assert_eq!((words(&rip.doc())[2], rip.reviews()), (MISSING, vec![]));
+    let doc = rip.doc();
+    assert_eq!((words(&doc)[2], rip.reviews()), (SETTLED, vec![]));
+    assert_eq!(doc.subtitles, SubtitleEntry::Skipped { skipped: SETTLED.to_string() });
     rip.named("en", &[]);
     rip.timed(&[600, 800]);
     assert_eq!(rip.reviews(), []);
@@ -444,7 +459,50 @@ fn a_sound_track_without_a_checksum_is_asked_about() {
     assert_eq!((words(&doc)[1], rip.reviews()), (MISSING, vec![ReviewReason::AudioReferenceUnclear]));
     assert_eq!(decision(&doc).facts.md5_streams, Vec::<u32>::new());
     rip.named("en", &[(3, KEEP)]);
-    assert_eq!(rip.reviews(), []);
+    assert_eq!((words(&rip.doc())[1], rip.reviews()), (SETTLED, vec![]));
+}
+
+/// KP4-E17: the user's "keep" for one track says nothing of the first one, which could be a commentary on it.
+#[test]
+fn a_main_track_without_a_word_is_asked_about() {
+    let rip = Rip::new("passes-main", &[("eng", "DTS", 300), ("eng", "DD", 200)], &[], false);
+    rip.answers(&everything_but(&[(Key::Commentaries, "leave_out")]));
+    rip.named("en", &[(2, KEEP)]);
+    rip.levels_against(1, [&TALK[0], &TALK[0]], &[(2, &FILM.0)]);
+    let doc = rip.doc();
+    assert_eq!(verdicts(&doc), [("2", Verdict::ReferenceUnclear)]);
+    assert_eq!((words(&doc)[0], rip.reviews()), (RAN, vec![ReviewReason::AudioReferenceUnclear]));
+    assert_eq!(decision(&doc).decision.missing, []);
+    rip.remove("audio-levels-20ms-1-2");
+    let doc = rip.doc();
+    assert_eq!((words(&doc)[0], rip.reviews()), (MISSING, vec![ReviewReason::AudioReferenceUnclear]));
+    assert_eq!(decision(&doc).decision.missing, [MissingPass { pass: Pass::Levels, streams: vec![1] }]);
+    rip.named("en", &[(1, KEEP), (2, KEEP)]);
+    let doc = rip.doc();
+    assert_eq!((words(&doc)[0], rip.reviews()), (SETTLED, vec![]));
+    assert_eq!(decision(&doc).decision.missing, []);
+}
+
+/// A level folder that does not read says why, beside what that means for the pass.
+#[test]
+fn a_level_folder_that_does_not_read_keeps_its_error() {
+    let rip = english("passes-unread");
+    rip.named("en", &[]);
+    measured(&rip, &QUIET);
+    rip.write("audio-levels-20ms-1-2-3/cand-3.txt", "nothing");
+    // The rules from before the choices give the error alone.
+    let [AudioEntry::Skipped { skipped: error, .. }] = &rip.doc().audio[..] else {
+        panic!("the folder was read");
+    };
+    assert!(error.contains("cand-3.txt"), "{error}");
+    rip.answers(&[]);
+    let folder = "audio-levels-20ms-1-2-3".to_string();
+    let skipped = |words: &str| [AudioEntry::Skipped { folder: folder.clone(), skipped: words.to_string() }];
+    let doc = rip.doc();
+    assert_eq!((words(&doc)[0], &doc.audio[..]), (MISSING, &skipped(&format!("{MISSING} ({error})"))[..]));
+    // Where nothing is read, nothing goes wrong.
+    rip.answers(&EVERYTHING);
+    assert_eq!(rip.doc().audio, skipped(FOR_THE_EVIDENCE));
 }
 
 /// Only German sound is chosen, and the film turns out to be a Spanish one.
@@ -470,7 +528,7 @@ fn a_film_named_in_review_is_measured_or_asked_about() {
     rip.named("es", &[]);
     assert_eq!((words(&rip.doc())[0], rip.reviews()), (MISSING, vec![ReviewReason::AudioReferenceUnclear]));
     rip.named("es", &[(1, KEEP)]);
-    assert_eq!(rip.reviews(), []);
+    assert_eq!((words(&rip.doc())[0], rip.reviews()), (SETTLED, vec![]));
 }
 
 #[test]
@@ -552,13 +610,39 @@ fn a_replay_says_the_same_of_the_passes() {
         let doc = rip.doc();
         let recorded = serde_json::to_value(&doc).unwrap();
         rip.remove("audio-levels-20ms-1-2-3");
-        let ctx = Ctx::for_test(rip.root());
-        let rec = resolve_recording(&ctx, None, "recs/made-up").unwrap();
-        let inputs = recorded_decide_inputs(&ctx, &rec, "all-tracks", &recorded, &rip.options()).unwrap();
         // As JSON, since a measure without a value is equal to no other.
-        assert_eq!(serde_json::to_value(decide_doc(&inputs)).unwrap(), recorded);
+        assert_eq!(serde_json::to_value(rip.replay(&recorded)).unwrap(), recorded);
         measured(&rip, &TALK[0]);
     }
+}
+
+/// The replay reads of the recorded sections what it would read of the files: the results of the passes that are due.
+#[test]
+fn a_replay_reads_the_results_of_due_passes_alone() {
+    let rip = english("passes-replay-due");
+    rip.named("en", &[]);
+    measured(&rip, &TALK[0]);
+    // Recorded with all that was measured, and with a reading of the subtitles.
+    let mut recorded = serde_json::to_value(rip.doc()).unwrap();
+    recorded["subtitles"] = json!({"reading": "made-up", "exit_code": 0, "orig_lang": null, "streams": [],
+                                   "pairs": [], "text_sha1": {}});
+    assert_eq!(serde_json::to_value(rip.replay(&recorded)).unwrap()["subtitles"], recorded["subtitles"]);
+
+    rip.answers(&EVERYTHING);
+    let doc = rip.replay(&recorded);
+    let folder = "audio-levels-20ms-1-2-3".to_string();
+    assert_eq!(doc.audio, [AudioEntry::Skipped { folder, skipped: FOR_THE_EVIDENCE.to_string() }]);
+    assert_eq!(doc.subtitles, SubtitleEntry::Skipped { skipped: FOR_THE_EVIDENCE.to_string() });
+    assert_eq!((words(&doc)[0], &doc.reviews), (FOR_THE_EVIDENCE, &vec![]));
+    assert_eq!(decision(&doc).facts.verdict_streams, Vec::<u32>::new());
+    assert_eq!(decision(&doc).decision.reviews, []);
+
+    // The user has settled the second track, so the levels are due for the third alone.
+    rip.answers(&everything_but(&[(Key::Commentaries, "leave_out")]));
+    rip.named("en", &[(2, AudioOverride::Commentary)]);
+    let doc = rip.replay(&recorded);
+    assert_eq!((words(&doc)[0], verdicts(&doc)), (RAN, vec![("3", Verdict::Keep)]));
+    assert_eq!((&doc.reviews, &decision(&doc).decision.reviews), (&vec![], &vec![]));
 }
 
 #[test]

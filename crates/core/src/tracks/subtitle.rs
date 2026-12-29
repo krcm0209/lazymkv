@@ -417,7 +417,7 @@ fn only_group(groups: &[Vec<u32>], holds: impl Fn(u32) -> bool) -> Option<usize>
 
 pub(crate) use roles::{language_of, place_of};
 pub use roles::{
-    confidence, decide_subtitles, settled_by_words, text_disagreements, unread_detail, SubtitleCase, SubtitleDecision,
+    confidence, decide_subtitles, text_disagreements, unread_detail, unsettled, SubtitleCase, SubtitleDecision,
     SubtitleTrack, SUBTITLE_ALIGNMENT_CONFIDENCE, SUBTITLE_AMBIGUOUS_CONFIDENCE, SUBTITLE_FLAGS_CONFIDENCE,
     SUBTITLE_ONE_FULL_CONFIDENCE,
 };
@@ -436,7 +436,7 @@ mod roles {
     use std::collections::{BTreeMap, BTreeSet};
 
     use crate::codec::Family;
-    use crate::disc::{Flags, StreamKind, Title};
+    use crate::disc::{Flags, Stream, StreamKind, Title};
     use crate::keep::{Answers, DeafSubtitles, Key, Languages, SubtitleLanguages};
     use crate::lang::{is_no_language, Wanted};
     use crate::lookup::{DescriptionKind, REMEMBERED_CONFIDENCE};
@@ -1893,19 +1893,20 @@ mod roles {
         facts.settled && facts.reviewed.is_none_or(BTreeMap::is_empty)
     }
 
-    /// Whether the user has settled every track that the pass of the subtitles would judge, those in English or
-    /// without a language that are in the file: with a word on each, or with the file of an earlier rip. Then it asks
-    /// nothing that the pass has no result (KP4-R7; `keep::leaves_a_question`).
-    pub fn settled_by_words(title: &Title, facts: &SubtitleFacts<'_>, answers: &Answers) -> bool {
+    /// The tracks that the pass of the subtitles would judge and that the user has not settled, in scan order: those in
+    /// English or without a language that are in the file and have no word. None where the file of an earlier rip
+    /// settles them. They are asked about when the pass was due and has no result (KP4-R7; `keep::MissingPass`).
+    pub fn unsettled(title: &Title, facts: &SubtitleFacts<'_>, answers: &Answers) -> Vec<u32> {
+        if settled_by_file(facts) {
+            return Vec::new();
+        }
         let words = overrides_of(title, facts, answers);
-        settled_by_file(facts)
-            || title
-                .streams_of(StreamKind::Subtitles)
-                .iter()
-                .filter(|stream| {
-                    english_or_none(stream.language.as_deref()) && !facts.removed.contains(&stream.number)
-                })
-                .all(|stream| words.contains_key(&stream.number))
+        let is_open = |stream: &&Stream| {
+            english_or_none(stream.language.as_deref())
+                && !facts.removed.contains(&stream.number)
+                && !words.contains_key(&stream.number)
+        };
+        title.streams_of(StreamKind::Subtitles).into_iter().filter(is_open).map(|stream| stream.number).collect()
     }
 
     /// The marks of the remembered entries that count, by stream (`SubtitleDecision.remembered_by`).

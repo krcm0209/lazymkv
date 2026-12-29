@@ -6,11 +6,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::decision::{FileDecision, UnlistedEpisode};
+use crate::decision::{missing_pass, FileDecision, UnlistedEpisode};
 use crate::disc::{Disc, Stream, Title};
 use crate::ipc::{job_summary, notes_on_titles};
 use crate::job::{Held, State};
-use crate::keep::{self, Key, Languages, SubtitleLanguages};
+use crate::keep::{self, Key, Languages, MissingPass, SubtitleLanguages};
 use crate::lang::{is_english, is_no_language, language_name};
 use crate::lookup::name::{evenly_equal, DiscName};
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord, TmdbSearch, TmdbSearchResult};
@@ -788,7 +788,7 @@ fn raises(reason: ReviewReason, kind: PointKind, has_items: bool) -> bool {
 /// is kept as given, so a title key stays in lower case (T42-R2's sentence 2). A titles point's path_collision is said
 /// by `more` (sentence 2 of T34-R9), not by its own sentence.
 fn point_sentence(kind: PointKind, reasons: &[ReviewReason], more: &[String]) -> String {
-    point_sentence_with(kind, reasons, more, sentence)
+    point_sentence_with(kind, reasons, more, |reason| sentence(reason).to_string())
 }
 
 /// `point_sentence` with `say` in place of `sentence` for each reason.
@@ -796,7 +796,7 @@ fn point_sentence_with(
     kind: PointKind,
     reasons: &[ReviewReason],
     more: &[String],
-    say: impl Fn(ReviewReason) -> &'static str,
+    say: impl Fn(ReviewReason) -> String,
 ) -> String {
     let label = match kind {
         PointKind::Identity => "Which film",
@@ -809,7 +809,7 @@ fn point_sentence_with(
     let said = reasons
         .iter()
         .filter(|reason| !(kind == PointKind::Titles && **reason == ReviewReason::PathCollision))
-        .map(|reason| (say(*reason).to_string(), true));
+        .map(|reason| (say(*reason), true));
     let mut parts: Vec<String> = Vec::new();
     for (at, (text, reason)) in said.chain(more.iter().map(|text| (text.clone(), false))).enumerate() {
         parts.push(match (at, reason) {
@@ -1360,18 +1360,44 @@ fn collision_item(inputs: &DocInputs<'_>, key: &str, title: u32, path: &str, cop
 }
 
 /// Of a title's tracks, the ones that `raised`, the reasons of its audio or its subtitles point, are about (KP3-R13):
-/// what the decision has in doubt for commentary_detected or subtitle_ambiguous. The other reasons of these points
-/// are about the title as a whole.
+/// what the decision has in doubt for commentary_detected or subtitle_ambiguous, and what a measuring pass without a
+/// result leaves to the user (KP4-E18). Else these reasons are about the title as a whole.
 fn tracks_asked_about(raised: &[ReviewReason], decision: Option<&FileDecision>) -> Vec<u32> {
+    let Some(decision) = decision else {
+        return Vec::new();
+    };
     let mut streams = Vec::new();
     for reason in raised {
-        match (reason, decision) {
-            (ReviewReason::CommentaryDetected, Some(decision)) => streams.extend(&decision.audio.in_doubt),
-            (ReviewReason::SubtitleAmbiguous, Some(decision)) => streams.extend(&decision.subtitles.in_doubt),
+        match reason {
+            ReviewReason::CommentaryDetected => streams.extend(&decision.audio.in_doubt),
+            ReviewReason::SubtitleAmbiguous => streams.extend(&decision.subtitles.in_doubt),
             _ => {}
         }
+        streams.extend(missing_for(*reason, decision).into_iter().flat_map(|(missing, _)| &missing.streams));
     }
     streams
+}
+
+/// The measuring passes without a result that raised `reason`, each with what nobody knows (`decision::missing_pass`).
+fn missing_for(reason: ReviewReason, decision: &FileDecision) -> Vec<(&MissingPass, &'static str)> {
+    let all = decision.missing.iter().filter_map(|missing| Some((missing, missing_pass(missing.pass)?)));
+    all.filter(|(_, (raised, _))| *raised == reason).map(|(missing, (_, unknown))| (missing, unknown)).collect()
+}
+
+/// The sentences of `reason` on a track point (KP4-E18): its own, which says what lazymkv found, and then one for each
+/// pass without a result that raised it, which says what nobody measured. Its own is left out where only such passes
+/// raised it. Without the pass of the subtitles no track was timed or read, so a doubt that the rules have then is
+/// that same one, and nobody found that two tracks do not match.
+fn track_sentences(reason: ReviewReason, decision: &FileDecision) -> String {
+    let missing = missing_for(reason, decision).into_iter();
+    let unknown: Vec<String> = missing.map(|(_, unknown)| format!("{}.", capitalised(unknown))).collect();
+    let is_found = match reason {
+        ReviewReason::AudioReferenceUnclear => decision.audio.reviews.contains(&reason),
+        ReviewReason::SubtitleAmbiguous => false,
+        _ => true,
+    };
+    let own = (is_found || unknown.is_empty()).then(|| sentence(reason).to_string());
+    own.into_iter().chain(unknown).collect::<Vec<String>>().join(" ")
 }
 
 /// Marks every title and episode item of a titles point as asked about, when one of `raised` is a reason of the point
@@ -1570,11 +1596,11 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// counts them. A sheet built for another film or show than the job's own leaves that reason out. When that sheet's
 /// film is too long for the ripped titles of a held job, no film-length title was left unripped and no title of the
 /// scan is long enough for it, `DocIdentity.short` is set and the identity point, then always shown, says so. In doubt
-/// (`Item.in_doubt`) are the items that a reason of their point is about: a track the decision has in doubt
-/// (`tracks_asked_about`), and the titles of a titles point that a reason raised (`ask_about_titles`). For a job with
-/// the answers on what to keep `all` also lists the sound tracks left out for their language (KP3-E24). Def: P3-T4.
-/// Use: P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7 and 11; pull request 4, Task 1; phase
-/// 4b, PU-1.
+/// (`Item.in_doubt`) are the items that a reason of their point is about: a track the decision has in doubt or a pass
+/// without a result was due for (`tracks_asked_about`), and the titles of a titles point that a reason raised
+/// (`ask_about_titles`). For a job with the answers on what to keep `all` also lists the sound tracks left out for
+/// their language (KP3-E24). Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7
+/// and 11; pull request 4, Task 1; phase 4b, PU-1.
 pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     document(inputs, inputs.all)
 }
@@ -1685,7 +1711,7 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
                 .filter(|reason| !filed && raises(*reason, kind, !ids.is_empty()) && !shared_collision(*reason))
                 .collect();
             let doubted = tracks_asked_about(&raised, title.decision.as_ref());
-            for item in items.iter_mut().filter(|item| Some(item.kind) == item_kind(kind)) {
+            for item in items.iter_mut().filter(|item| ids.contains(&item.id)) {
                 item.in_doubt = item.stream.is_some_and(|stream| doubted.contains(&stream));
             }
             let shown_anyway = every && matches!(kind, PointKind::Audio | PointKind::Subtitles) && !ids.is_empty();
@@ -1695,8 +1721,11 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
             let sentence = match (&nothing_at, kind) {
                 (Some(path), PointKind::Collision) => format!("Nothing is at {path} now. {NOTHING_AT_PATH}"),
                 _ => point_sentence_with(kind, &raised, &[], |reason| match (reason, &title.decision) {
-                    (ReviewReason::NoWantedAudio, Some(decision)) => to_keep.missing_sound(&decision.audio, scanned),
-                    _ => sentence(reason),
+                    (ReviewReason::NoWantedAudio, Some(decision)) => {
+                        to_keep.missing_sound(&decision.audio, scanned).to_string()
+                    }
+                    (_, Some(decision)) => track_sentences(reason, decision),
+                    (_, None) => sentence(reason).to_string(),
                 }),
             };
             points.push(Point {
@@ -3307,6 +3336,7 @@ mod tests {
             copy: None,
             unlisted: None,
             short: None,
+            missing: Vec::new(),
             confidences: Confidences { identity: 0.90, title: 0.98, track: 0.60 },
             reviews: vec![ReviewReason::SubtitleAmbiguous],
             notes: vec![commentary],

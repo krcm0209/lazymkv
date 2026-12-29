@@ -5,7 +5,7 @@ use super::*;
 use crate::audio::rule::Verdict;
 use crate::decision::{decide, remember, DecisionInputs, Made};
 use crate::job::{decision_done, reduce, Event};
-use crate::keep::{todays_answers, Cuts, Keep, Key};
+use crate::keep::{todays_answers, Cuts, Keep, Key, MissingPass, Pass};
 use crate::lookup::discdb::{DiscDbRecord, DiscDbTitle};
 use crate::lookup::LookupInputs;
 use crate::menu::AudioRole;
@@ -101,6 +101,10 @@ struct Movie {
     md5: BTreeMap<u32, String>,
     discdb: Option<DiscDbTitle>,
     text: Option<BTreeMap<u32, Decision>>,
+    /// The lines that the file counts of its subtitle streams.
+    counts: BTreeMap<u32, Option<usize>>,
+    /// The passes that were due and have no result, with the tracks they leave to the user.
+    missing: Vec<MissingPass>,
 }
 
 impl Movie {
@@ -123,7 +127,8 @@ impl Movie {
         plan.titles[0].key = MOVIE.to_string();
         plan.wanted = wanted_languages(Some(original));
         let (events, menu, heard) = (BTreeMap::new(), BTreeMap::new(), (BTreeMap::new(), None));
-        Movie { disc, plan, events, menu, heard, md5: BTreeMap::new(), discdb: None, text: None }
+        let (md5, counts) = (BTreeMap::new(), BTreeMap::new());
+        Movie { disc, plan, events, menu, heard, md5, discdb: None, text: None, counts, missing: Vec::new() }
     }
 
     /// An English movie with one sound track and, from stream 2 on, English subtitle tracks with these lines.
@@ -169,6 +174,7 @@ impl Movie {
             },
             subtitles: SubtitleFacts {
                 events: self.events.clone(),
+                counts: self.counts.clone(),
                 discdb: self.discdb.as_ref(),
                 text: self.text.as_ref(),
                 remembered: remembered.map(|title| title.subtitles.as_slice()),
@@ -180,7 +186,7 @@ impl Movie {
             read_errors: Vec::new(),
             overrides: Some(answers),
             remembered_differs: false,
-            missing: Vec::new(),
+            missing: self.missing.clone(),
             settings: &settings,
         })
         .unwrap();
@@ -794,6 +800,146 @@ fn the_document_the_engine_checks_asks_what_the_sheet_asks() {
     let sound = engines.points.iter().filter(|point| point.kind == PointKind::Audio);
     assert_eq!(sound.map(|point| (point.group.len(), point.items.len())).collect::<Vec<_>>(), [(2, 1)]);
     assert_eq!(engines.points, short_sheet_of(&show, &disc, Some(&keep)).points);
+}
+
+const NOT_MEASURED: &str =
+    "the sound levels were not measured for these tracks, so a commentary could pass for the movie's sound.";
+const NOT_COMPARED: &str = "the sound tracks were not compared, so one of them could be there twice.";
+const NOT_TIMED: &str = "the subtitles were not timed and read, so only their number of lines says what they are.";
+
+/// Two English sound tracks, 1 and 2, a French one, 3, and two English subtitle tracks, 4 and 5. These passes were due
+/// and have no result. Without the one of the subtitles only the file's counts say how many lines those have.
+fn without(missing: &[(Pass, &[u32])]) -> Movie {
+    let mut movie = Movie::of("en", &[ENG_TRUEHD_ATMOS, ENG_AC3_2CH, FRA_AC3_6CH, ENG_PGS, ENG_PGS]);
+    if missing.iter().any(|(pass, _)| *pass == Pass::Subtitles) {
+        movie.counts = BTreeMap::from([(4, Some(1000)), (5, Some(1200))]);
+    } else {
+        movie.events = BTreeMap::from([(4, dialogue()), (5, for_the_deaf())]);
+    }
+    movie.missing =
+        missing.iter().map(|(pass, streams)| MissingPass { pass: *pass, streams: streams.to_vec() }).collect();
+    movie
+}
+
+/// KP4-E18: a question that only a missing pass raised is asked in its words, since nobody found what the sentence of
+/// the reason says. It is about the tracks that the pass was due for.
+#[test]
+fn a_missing_pass_says_that_nobody_measured() {
+    let keep = todays_answers();
+    let nothing_missing = without(&[]);
+    assert_eq!(short_sheet_of(&nothing_missing.first(&keep), &nothing_missing.disc, Some(&keep)).points, []);
+    let (sound, subtitles) = (vec![sound_id(1), sound_id(2)], vec![sub_id(4), sub_id(5)]);
+    let both_said = format!("Audio: {NOT_MEASURED} {}", capitalised(NOT_COMPARED));
+    for (missing, kind, reason, sentence, asked) in [
+        // The French track is not on the sheet, so nobody was asked about it.
+        (
+            &[(Pass::Levels, &[1, 2, 3][..])][..],
+            PointKind::Audio,
+            ReviewReason::AudioReferenceUnclear,
+            format!("Audio: {NOT_MEASURED}"),
+            &sound,
+        ),
+        (
+            &[(Pass::Checksums, &[1, 2])],
+            PointKind::Audio,
+            ReviewReason::AudioReferenceUnclear,
+            format!("Audio: {NOT_COMPARED}"),
+            &sound,
+        ),
+        (
+            &[(Pass::Levels, &[1]), (Pass::Checksums, &[2])],
+            PointKind::Audio,
+            ReviewReason::AudioReferenceUnclear,
+            both_said.clone(),
+            &sound,
+        ),
+        (
+            &[(Pass::Subtitles, &[4, 5])],
+            PointKind::Subtitles,
+            ReviewReason::SubtitleAmbiguous,
+            format!("Subtitles: {NOT_TIMED}"),
+            &subtitles,
+        ),
+    ] {
+        let movie = without(missing);
+        let held = movie.first(&keep);
+        for doc in [checked_doc_of(&held, &movie.disc, Some(&keep)), short_sheet_of(&held, &movie.disc, Some(&keep))] {
+            let [point] = &doc.points[..] else { panic!("{:?}", doc.points) };
+            assert_eq!((point.kind, &point.reasons[..], &point.sentence), (kind, &[reason][..], &sentence));
+            assert_eq!(asked_items(&doc), asked.iter().cloned().collect());
+            assert!(render(&doc).contains(&format!("1. {}\n", sentence.replace(". ", ".\n   "))), "{}", render(&doc));
+        }
+        // An approval settles these tracks for the next rip.
+        let doc = checked_doc_of(&held, &movie.disc, Some(&keep));
+        let file = movie.file(&held, &keep, &Overrides::default(), asked, &answered(&doc, &[]));
+        let title = &file.titles[0];
+        let marks = title.audio.iter().map(|entry| entry.by).chain(title.subtitles.iter().map(|entry| entry.by));
+        assert_eq!(marks.filter(|by| *by == Some(By::User)).count(), asked.len(), "{:?}", doc.points);
+    }
+}
+
+/// KP4-E18: where something else raised the reason too, both are said, and so is any other reason of the point.
+#[test]
+fn a_missing_pass_stands_beside_another_cause() {
+    let keep = todays_answers();
+    let point_of = |movie: &Movie, kind: PointKind| {
+        let doc = short_sheet_of(&movie.first(&keep), &movie.disc, Some(&keep));
+        let asked: Vec<String> = asked_items(&doc).into_iter().collect();
+        let point = doc.points.iter().find(|point| point.kind == kind).unwrap();
+        (point.reasons.clone(), point.sentence.clone(), asked)
+    };
+    let sound = vec![sound_id(1), sound_id(2)];
+    let unclear = lower_first(AUDIO_REFERENCE_UNCLEAR);
+    let reference = || vec![ReviewReason::AudioReferenceUnclear];
+    // The menu calls the main track a commentary.
+    let movie = without(&[(Pass::Levels, &[1, 2])]).calls(1, AudioRole::Commentary);
+    let expected = format!("Audio: {unclear} {}", capitalised(NOT_MEASURED));
+    assert_eq!(point_of(&movie, PointKind::Audio), (reference(), expected, sound.clone()));
+    // The levels say that the main track could be one.
+    let mut movie = without(&[(Pass::Checksums, &[1, 2])]);
+    movie.heard = (BTreeMap::from([(2, Verdict::ReferenceUnclear)]), Some(1));
+    let expected = format!("Audio: {unclear} {}", capitalised(NOT_COMPARED));
+    assert_eq!(point_of(&movie, PointKind::Audio), (reference(), expected, sound.clone()));
+    // Another reason of the point is not one of this question.
+    let movie = without(&[(Pass::Checksums, &[1])]).talks_over(1, 2);
+    let expected = format!("Audio: {NOT_COMPARED} {}", capitalised(COMMENTARY_DETECTED));
+    let reasons = vec![ReviewReason::AudioReferenceUnclear, ReviewReason::CommentaryDetected];
+    assert_eq!(point_of(&movie, PointKind::Audio), (reasons, expected, sound));
+    // Without the times the rules have a doubt of their own about the two tracks. It is the same one, and nobody found
+    // that they do not match. An earlier rip with other tracks is another cause.
+    let movie = without(&[(Pass::Subtitles, &[4, 5])]);
+    let mut held = movie.first(&keep);
+    let decision = held.titles[0].decision.as_mut().unwrap();
+    assert_eq!(decision.subtitles.reviews, [ReviewReason::SubtitleAmbiguous]);
+    decision.reviews.push(ReviewReason::RememberedStreamsDiffer);
+    let doc = short_sheet_of(&held, &movie.disc, Some(&keep));
+    let point = doc.points.iter().find(|point| point.kind == PointKind::Subtitles).unwrap();
+    assert_eq!(point.sentence, format!("Subtitles: {NOT_TIMED} {}", capitalised(REMEMBERED_STREAMS_DIFFER)));
+    assert_eq!(asked_items(&doc), BTreeSet::from([sub_id(4), sub_id(5)]));
+}
+
+/// KP4-E18: titles of a show are one point only when the same is said of them.
+#[test]
+fn a_missing_pass_and_a_measured_doubt_are_two_points() {
+    let keep = todays_answers();
+    let disc = rival_disc();
+    let mut show = a_show(&disc);
+    for title in &mut show.titles {
+        let decision = title.decision.as_mut().unwrap();
+        decision.reviews = vec![ReviewReason::AudioReferenceUnclear];
+        decision.missing = vec![MissingPass { pass: Pass::Levels, streams: vec![1, 8] }];
+    }
+    let sound = |show: &JobRecord| {
+        let points = short_sheet_of(show, &disc, Some(&keep)).points;
+        let sound = points.into_iter().filter(|point| point.kind == PointKind::Audio);
+        sound.map(|point| point.sentence).collect::<Vec<_>>()
+    };
+    let both = "Audio, episodes 1 to 2 (2 titles with the same tracks)";
+    assert_eq!(sound(&show), [format!("{both}: {NOT_MEASURED}")]);
+    let measured = show.titles[1].decision.as_mut().unwrap();
+    (measured.missing, measured.audio.reviews) = (vec![], vec![ReviewReason::AudioReferenceUnclear]);
+    let unclear = lower_first(AUDIO_REFERENCE_UNCLEAR);
+    assert_eq!(sound(&show), [format!("Audio: {NOT_MEASURED}"), format!("Audio: {unclear}")]);
 }
 
 /// KP3-R11: what the rules left out at the last rip is not called the user's answer.

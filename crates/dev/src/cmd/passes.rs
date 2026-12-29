@@ -8,11 +8,10 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use lazymkv_core::audio::report::FolderJson;
 use lazymkv_core::audio::rule::Only;
-use lazymkv_core::keep::{leaves_a_question, Entry, LevelsEntry, Pass, PassesFile, PASSES_FILE, PASSES_FORM};
+use lazymkv_core::keep::{asked_about, Entry, LevelsEntry, MissingPass, Pass, PassesFile, PASSES_FILE, PASSES_FORM};
 use lazymkv_core::recording::{read_json, PathKey, Tree};
-use lazymkv_core::tracks::subtitle::settled_by_words;
+use lazymkv_core::tracks::subtitle::unsettled;
 
 use crate::cmd::decide::{
     audio_section, gathered, level_folders, no_text_entry, subtitle_section, undecided, AudioEntry, DecideInputs,
@@ -43,7 +42,7 @@ impl PassWords {
     /// None in the rules from before the choices, and for a title that has no table (`title_passes`).
     pub(crate) fn of(inputs: &DecideInputs) -> Option<PassWords> {
         let now = inputs.now.as_ref()?;
-        let words = |pass| outcome(pass, inputs, now).words().to_string();
+        let words = |pass| words_on(pass, inputs, now).to_string();
         Some(PassWords {
             levels: words(Pass::Levels),
             checksums: words(Pass::Checksums),
@@ -73,6 +72,15 @@ impl Outcome {
             Outcome::Missing => "due, but not measured: asked about instead",
             Outcome::ForEvidence => "ran for the tuning evidence only, not read",
         }
+    }
+}
+
+/// The words on a pass. A missing one that leaves nothing to ask is not asked about: the user's words on the tracks
+/// settle it.
+fn words_on(pass: Pass, inputs: &DecideInputs, now: &PassesFile) -> &'static str {
+    match outcome(pass, inputs, now) {
+        Outcome::Missing if leaves_nothing_to_ask(pass, inputs) => "due, but not measured: your answers settle it",
+        outcome => outcome.words(),
     }
 }
 
@@ -112,11 +120,15 @@ fn answers_all(entry: &AudioEntry, asked: &LevelsEntry) -> bool {
     let AudioEntry::Results(folder) = entry else {
         return false;
     };
-    let track = |text: &str| text.trim().parse::<i64>().ok();
-    let measured: Vec<i64> = folder.candidates.iter().filter_map(|candidate| track(&candidate.stream)).collect();
+    let measured: Vec<i64> = folder.candidates.iter().filter_map(|candidate| track_of(&candidate.stream)).collect();
     asked.main.is_some()
-        && folder.main.get("main").and_then(|text| track(text)) == asked.main
+        && folder.main.get("main").and_then(|text| track_of(text)) == asked.main
         && asked.candidates.iter().all(|candidate| measured.contains(candidate))
+}
+
+/// The file's track number that a level folder gives as `text`.
+fn track_of(text: &str) -> Option<i64> {
+    text.trim().parse().ok()
 }
 
 fn every_sound_track_has_a_checksum(inputs: &DecideInputs) -> bool {
@@ -158,12 +170,7 @@ pub fn title_passes(inputs: &DecideInputs) -> Result<Option<PassesFile>, String>
     if plan.settings.answers()?.before_choices {
         return Ok(None);
     }
-    let unmeasured = DecideInputs {
-        audio: Vec::new(),
-        subtitles: no_text_entry(),
-        now: Some(nothing_due("")),
-        ..inputs.clone()
-    };
+    let unmeasured = as_unmeasured(inputs);
     let found = gathered(&unmeasured, plan, &undecided(&unmeasured))?;
     let track = |stream: u32| {
         let pair = found.report.pairs.iter().find(|(each, _)| *each == stream);
@@ -175,6 +182,26 @@ pub fn title_passes(inputs: &DecideInputs) -> Result<Option<PassesFile>, String>
     } else {
         Ok(Some(PassesFile { menu_map: passes.menu_map, ..nothing_due(OTHER_TRACKS) }))
     }
+}
+
+/// `inputs` without anything that was measured. No pass is due in them, so no result is read.
+fn as_unmeasured(inputs: &DecideInputs) -> DecideInputs {
+    DecideInputs {
+        audio: Vec::new(),
+        subtitles: no_text_entry(),
+        now: Some(nothing_due("")),
+        ..inputs.clone()
+    }
+}
+
+/// Whether a due pass without a result has no track left that the user is asked about. What was measured says nothing
+/// of that, so it is not looked at. False where the title's facts do not read: the decision then stops.
+fn leaves_nothing_to_ask(pass: Pass, inputs: &DecideInputs) -> bool {
+    let PlanEntry::Results(plan) = &inputs.plan else {
+        return false;
+    };
+    let unmeasured = as_unmeasured(inputs);
+    gathered(&unmeasured, plan, &undecided(&unmeasured)).is_ok_and(|found| open_tracks(pass, &found).is_empty())
 }
 
 /// A table in which nothing is due.
@@ -217,17 +244,22 @@ pub(crate) fn read_facts(inputs: &DecideInputs) -> FileFacts {
 }
 
 /// The due passes that have no result, as far as that leaves the user something to say (KP4-R7).
-pub(crate) fn missing(inputs: &DecideInputs, found: &Gathered<'_>) -> Vec<Pass> {
+pub(crate) fn missing(inputs: &DecideInputs, found: &Gathered<'_>) -> Vec<MissingPass> {
     let Some(now) = &inputs.now else {
         return Vec::new();
     };
-    let table = found.table();
-    let is_asked = |pass: &Pass| {
-        outcome(*pass, inputs, now) == Outcome::Missing
-            && leaves_a_question(*pass, &found.answers, &table)
-            && (*pass != Pass::Subtitles || !settled_by_words(&found.title, &found.subtitles(), &found.answers))
-    };
-    MEASURED.into_iter().filter(is_asked).collect()
+    let is_missing = |pass: &Pass| outcome(*pass, inputs, now) == Outcome::Missing;
+    let without = |pass: Pass| MissingPass { pass, streams: open_tracks(pass, found) };
+    let missing = MEASURED.into_iter().filter(is_missing).map(without);
+    missing.filter(|missing| !missing.streams.is_empty()).collect()
+}
+
+/// The scan streams that a due pass without a result leaves to the user.
+fn open_tracks(pass: Pass, found: &Gathered<'_>) -> Vec<u32> {
+    match pass {
+        Pass::Subtitles => unsettled(&found.title, &found.subtitles(), &found.answers),
+        _ => asked_about(pass, &found.answers, &found.table()),
+    }
 }
 
 /// Fills what follows from the plan of `inputs`: the table `now`, then the `audio` and `subtitles` sections, which read
@@ -253,19 +285,45 @@ pub fn read_sections(inputs: &mut DecideInputs, rec: &Recording, text: Option<&P
         Some(asked) => audio_section(rec, &label, Some(asked)),
         None => level_folders(rec, &label).iter().map(|folder| skipped(folder.name(), "")).collect(),
     };
-    let levels = outcome(Pass::Levels, inputs, &now);
-    for entry in &mut inputs.audio {
-        let is_unread = levels != Outcome::Ran;
-        let is_partial = matches!(entry, AudioEntry::Results(_)) && !answers_all(entry, &now.levels);
-        if is_unread || is_partial {
-            let (AudioEntry::Results(FolderJson { folder, .. }) | AudioEntry::Skipped { folder, .. }) = &*entry;
-            *entry = skipped(folder, if is_unread { levels.words() } else { NOT_ALL_ASKED });
+    if outcome(Pass::Levels, inputs, &now) != Outcome::Ran {
+        let words = words_on(Pass::Levels, inputs, &now);
+        for entry in &mut inputs.audio {
+            // A folder that does not read keeps its own error.
+            if let AudioEntry::Skipped { skipped, .. } = entry {
+                *skipped = if skipped.is_empty() { words.to_string() } else { format!("{words} ({skipped})") };
+            }
         }
     }
     inputs.subtitles = match outcome(Pass::Subtitles, inputs, &now) {
         Outcome::Ran => subtitle_section(rec, &label, text, clear_max),
-        other => SubtitleEntry::Skipped { skipped: other.words().to_string() },
+        _ => SubtitleEntry::Skipped { skipped: words_on(Pass::Subtitles, inputs, &now).to_string() },
     };
+    leave_out_unread(inputs, &now);
+}
+
+/// Leaves the results that the decision does not read out of the `audio` and `subtitles` sections, and says there why.
+/// What a section says of a folder that gave no result stays.
+pub(crate) fn leave_out_unread(inputs: &mut DecideInputs, now: &PassesFile) {
+    let unread = |pass| (outcome(pass, inputs, now) != Outcome::Ran).then(|| words_on(pass, inputs, now));
+    let [levels, subtitles] = [Pass::Levels, Pass::Subtitles].map(unread);
+    for entry in &mut inputs.audio {
+        let why = levels.or_else(|| (!answers_all(entry, &now.levels)).then_some(NOT_ALL_ASKED));
+        let AudioEntry::Results(folder) = entry else {
+            continue;
+        };
+        match why {
+            Some(why) => {
+                *entry = AudioEntry::Skipped { folder: folder.folder.clone(), skipped: why.to_string() };
+            }
+            // A verdict on a track that is not in question any more could raise a question.
+            None => folder.candidates.retain(|candidate| {
+                track_of(&candidate.stream).is_some_and(|track| now.levels.candidates.contains(&track))
+            }),
+        }
+    }
+    if let (Some(why), SubtitleEntry::Results(_)) = (subtitles, &inputs.subtitles) {
+        inputs.subtitles = SubtitleEntry::Skipped { skipped: why.to_string() };
+    }
 }
 
 #[cfg(test)]

@@ -1194,6 +1194,7 @@ pub(super) mod tests {
             "copy": 2,
             "unlisted": { "season": 1, "episodes": [9], "listed": 71 },
             "short": { "seconds": 7200, "runtime_min": 7913 },
+            "missing": [{ "pass": "levels", "streams": [1, 2] }],
             "confidences": { "identity": 0.99, "title": 0.9, "track": 0.8 },
             "reviews": ["path_collision"], "notes": noted("kept beside 'Zqtmdb Title (1913)'"),
             "read_errors": read_errors(), "disposition": "needs_review",
@@ -1479,6 +1480,11 @@ pub(super) mod tests {
                 "decision": decision(),
             },
             "menu": { "Zq": "Zq label" }, "audio_rule_version": 7, "lazymkv_version": "0.1.0",
+            "passes": {
+                "levels": "due, but not measured: asked about instead",
+                "checksums": "ran for the tuning evidence only, not read",
+                "subtitles": "due, but not measured: your answers settle it",
+            },
         })
     }
 

@@ -1895,9 +1895,17 @@ fn overrides_of(title: &Title, facts: &AudioFacts<'_>) -> BTreeMap<u32, (AudioOv
     overrides
 }
 
-/// The user's word on each of the title's audio streams that has one, of this job's review before an earlier rip's.
-pub(crate) fn words_of(title: &Title, facts: &AudioFacts<'_>) -> BTreeMap<u32, AudioOverride> {
-    overrides_of(title, facts).into_iter().map(|(stream, (word, _))| (stream, word)).collect()
+/// The word on each of the title's audio streams that has one, of this job's review before an earlier rip's, with
+/// whether it is the user's own. An earlier rip's is not where the rules made its entry (KP4-E19). An entry without a
+/// mark does not say who made it, but the rules never wrote "commentary" (KP3-R11).
+pub(crate) fn words_of(title: &Title, facts: &AudioFacts<'_>) -> BTreeMap<u32, (AudioOverride, bool)> {
+    let marks = audio_marks(facts.remembered.unwrap_or_default(), &title.streams);
+    let by_user = |stream: u32, word: &AudioOverride, source: Source| {
+        source == Source::Reviewed
+            || marks.get(&stream).map_or(*word == AudioOverride::Commentary, |by| *by == By::User)
+    };
+    let words = overrides_of(title, facts).into_iter();
+    words.map(|(stream, (word, source))| (stream, (word.clone(), by_user(stream, &word, source)))).collect()
 }
 
 /// The marks of the remembered entries that count, by stream (`AudioDecision.remembered_by`).

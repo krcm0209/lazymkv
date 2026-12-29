@@ -4,8 +4,8 @@
 //! runs. So a track that the user kept is measured like an open one, and the checksums are also due where a copy would
 //! be measured against its twin, or where the menu could name a track with the main one's packets. `proof` tries this
 //! on made-up titles. `PassesFile` is the table for one title as its folder keeps it, so that a decision knows what was
-//! measured, and `leaves_a_question` says when a missing result is asked about. The rulings KP4-R1 to KP4-R13 are plan
-//! 4's.
+//! measured, and `asked_about` says which tracks the user is asked about when a result is missing (`MissingPass`). The
+//! rulings KP4-R1 to KP4-R13 are plan 4's.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,7 +23,8 @@ use crate::tracks::subtitle::step10_runs;
 use crate::tracks::Counts;
 
 /// A measuring pass, a row of the design's part 10.1.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Pass {
     /// How loud each sound track is: it tells a commentary from the film's sound.
     Levels,
@@ -55,6 +56,14 @@ impl Pass {
 pub struct Due {
     pub due: bool,
     pub why: &'static str,
+}
+
+/// A pass that was due for a title and has no result, as far as that leaves something to ask (KP4-R7).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MissingPass {
+    pub pass: Pass,
+    /// The scan streams that the user is asked about for it: those it was due for and that have no word of theirs.
+    pub streams: Vec<u32>,
 }
 
 /// The file in a title's folder that says which passes it needed when it was measured.
@@ -182,7 +191,8 @@ pub struct Sound {
     /// The scan stream.
     pub stream: u32,
     pub standing: Standing,
-    /// Whether the user gave it a word: "keep", "commentary" or "drop".
+    /// Whether the user gave it a word, "keep", "commentary" or "drop", in this job's review or for an earlier rip.
+    /// What lazymkv's rules wrote down for that one is no word of the user's (KP4-E19).
     pub answered: bool,
     /// As `lang::norm_lang` gives it; None for a track without a language.
     pub language: Option<String>,
@@ -244,8 +254,8 @@ impl TitleFacts {
             let word = words.get(&stream.number);
             Sound {
                 stream: stream.number,
-                standing: standing_of(stream, word, &decision),
-                answered: word.is_some(),
+                standing: standing_of(stream, word.map(|(word, _)| word), &decision),
+                answered: word.is_some_and(|(_, by_user)| *by_user),
                 language: language_of(stream).map(|code| norm_lang(Some(code))),
                 judged: language_of(stream)
                     .is_some_and(|code| own_unknown || group_of(Some(code), work, &chosen) != LangGroup::NoLanguage),
@@ -420,31 +430,56 @@ fn measures_two_alike(answers: &Answers, facts: &TitleFacts) -> bool {
     })
 }
 
-/// Whether a due pass that has no result leaves something to ask the user (KP4-R7): as long as one of the tracks that
-/// it is about has no word of theirs. For the subtitles, `tracks::subtitle::settled_by_words` knows the words. A menu
-/// map that is not made asks nothing (KP4-R9).
-pub fn leaves_a_question(pass: Pass, answers: &Answers, facts: &TitleFacts) -> bool {
-    let sound = &facts.sound;
+/// The tracks that a due sound pass without a result leaves to the user, in scan order (KP4-R7): of those it is about,
+/// the ones without a word of theirs (KP3-R13). Where there are none, nothing is left to ask. For the subtitles
+/// `tracks::subtitle::unsettled` says it. A menu map that is not made asks nothing (KP4-R9). The levels tell two tracks
+/// apart, so a word on one of them leaves the other in question, the main one too, unless its language is left out
+/// (KP4-E17).
+pub fn asked_about(pass: Pass, answers: &Answers, facts: &TitleFacts) -> Vec<u32> {
+    let sound: Vec<&Sound> = facts.sound.iter().collect();
     let measured = level_streams(answers, facts);
-    let is_open =
-        |sound: &Sound| !sound.answered && measured.as_ref().is_some_and(|(_, asked)| asked.contains(&sound.stream));
+    let is_candidate = |sound: &Sound| measured.as_ref().is_some_and(|(_, asked)| asked.contains(&sound.stream));
+    let is_main = |sound: &Sound| facts.main.is_some_and(|(main, _)| main == sound.stream);
+    let mut open = BTreeSet::new();
     match pass {
-        Pass::Levels => sound.iter().any(is_open),
-        Pass::Checksums => {
-            // Of two copies the later one is left out.
-            let has_open_copy = left_out(answers, Key::SameTrackTwice)
-                && sound.iter().enumerate().any(|(at, later)| {
-                    let earlier = &sound[..at];
-                    !later.answered
-                        && facts.would_be_kept(later)
-                        && earlier.iter().any(|earlier| facts.would_be_kept(earlier) && alike(earlier, later))
-                });
-            let measures_a_twin = measures_two_alike(answers, facts) && sound.iter().any(is_open);
-            has_open_copy || measures_a_twin || (why_menu(answers, facts).is_some() && facts.has_one_like_the_main())
+        Pass::Levels => {
+            let main_stays = facts.main.is_some_and(|(_, is)| is != MainIs::LeftOut);
+            let is_asked =
+                |sound: &Sound| is_candidate(sound) || (is_main(sound) && main_stays && measured.is_some());
+            open.extend(sound.iter().filter(|sound| !sound.answered && is_asked(sound)).map(|sound| sound.stream));
         }
-        Pass::Subtitles => true,
-        Pass::MenuMap => false,
+        Pass::Checksums => {
+            if left_out(answers, Key::SameTrackTwice) {
+                // Of two copies the later one is left out.
+                let kept: Vec<&Sound> = sound.iter().copied().filter(|sound| facts.would_be_kept(sound)).collect();
+                open.extend(open_twins(&kept, |_, later| !later.answered));
+            }
+            if sound.iter().any(|sound| !sound.answered && is_candidate(sound)) {
+                let compared: Vec<&Sound> =
+                    sound.iter().copied().filter(|sound| is_main(sound) || is_candidate(sound)).collect();
+                open.extend(open_twins(&compared, |_, _| true));
+            }
+            if why_menu(answers, facts).is_some() {
+                let could_be_named =
+                    |one: &Sound, other: &Sound| (is_main(one) && !other.answered) || (is_main(other) && !one.answered);
+                open.extend(open_twins(&sound, could_be_named));
+            }
+        }
+        Pass::Subtitles | Pass::MenuMap => {}
     }
+    sound.iter().map(|sound| sound.stream).filter(|stream| open.contains(stream)).collect()
+}
+
+/// Of each two tracks of `sound`, an earlier and a later one, that are `alike` and that `asks` is true for, the ones
+/// without a word of the user.
+fn open_twins(sound: &[&Sound], asks: impl Fn(&Sound, &Sound) -> bool) -> Vec<u32> {
+    let mut open = Vec::new();
+    for (at, later) in sound.iter().enumerate() {
+        for earlier in sound[..at].iter().filter(|earlier| alike(earlier, later) && asks(earlier, later)) {
+            open.extend([earlier, later].into_iter().filter(|each| !each.answered).map(|each| each.stream));
+        }
+    }
+    open
 }
 
 /// One row of the table: `why` the pass is due, if it is; else whether that is for the answers or for the title.
@@ -503,7 +538,8 @@ fn why_menu(answers: &Answers, facts: &TitleFacts) -> Option<&'static str> {
         return None;
     }
     let nameless = facts.sound.iter().any(|sound| sound.standing == Standing::NoLanguage);
-    let mut kept_by_word = facts.sound.iter().filter(|sound| sound.answered && facts.would_be_kept(sound));
+    let has_a_word = |sound: &Sound| sound.answered || sound.standing == Standing::Kept;
+    let mut kept_by_word = facts.sound.iter().filter(|sound| has_a_word(sound) && facts.would_be_kept(sound));
     let doubts_the_kept = match facts.main {
         Some((_, MainIs::LeftOut)) => true,
         // A track without a language can stand for the film's own sound (KP1-R8), unless the menu names it.
@@ -540,7 +576,7 @@ mod tests {
     };
     use crate::lang::wanted_languages;
     use crate::recording::files::MkvTrack;
-    use crate::remembered::AudioOverride;
+    use crate::remembered::{signature, AudioOverride, AudioOverrideEntry, By};
     use crate::review::ReviewReason;
     use crate::robot::parse;
     use crate::settings::Settings;
@@ -1215,7 +1251,7 @@ mod tests {
             let due = passes(answers, &facts);
             let asks = |pass: Pass| {
                 let due = due.iter().any(|(each, due)| *each == pass && due.due);
-                due.then(|| leaves_a_question(pass, answers, &facts))
+                due.then(|| !asked_about(pass, answers, &facts).is_empty())
             };
             [Pass::Levels, Pass::Checksums].map(asks)
         };
@@ -1223,12 +1259,84 @@ mod tests {
         // The second and the third are alike, so one could be measured against its twin.
         assert_eq!(asks(&commentaries, &[]), [Some(true), Some(true)]);
         assert_eq!(asks(&commentaries, &[(2, KEEP)]), [Some(true), Some(true)]);
-        assert_eq!(asks(&commentaries, &[(2, KEEP), (3, KEEP)]), [Some(false), Some(false)]);
+        // Then the first one alone has none. A commentary on it would be filed as the movie's sound (KP4-E17).
+        assert_eq!(asks(&commentaries, &[(2, KEEP), (3, KEEP)]), [Some(true), Some(false)]);
+        assert_eq!(asks(&commentaries, &[(1, KEEP), (2, KEEP), (3, KEEP)]), [Some(false), Some(false)]);
         // Of two copies the later one is left out, unless the user kept it.
         let copies = Answers { same_track_twice: KeepOrLeave::LeaveOut, ..everything() };
         assert_eq!(asks(&copies, &[]), [None, Some(true)]);
         assert_eq!(asks(&copies, &[(2, KEEP)]), [None, Some(true)]);
         assert_eq!(asks(&copies, &[(3, KEEP)]), [None, Some(false)]);
+    }
+
+    /// KP4-E18: the question that a missing pass leaves is about the tracks that it was due for, less those that have a
+    /// word of the user.
+    #[test]
+    fn a_missing_pass_is_about_the_tracks_that_nobody_settled() {
+        let about = |pass: Pass, answers: &Answers, title: &Title, original: &str, words: &[u32]| {
+            let reviewed: BTreeMap<u32, AudioOverride> = words.iter().map(|stream| (*stream, KEEP)).collect();
+            let audio = AudioFacts { reviewed: Some(&reviewed), ..AudioFacts::default() };
+            let work = wanted_languages(Some(original));
+            let facts = TitleFacts::read(title, &work, &audio, &BTreeSet::new(), &FileTracks::new(), answers);
+            asked_about(pass, answers, &facts)
+        };
+        let two_alike = title_of(&[("eng", "DTS", "0"), ("eng", "DD", "0"), ("eng", "DD", "0")]);
+        let commentaries = Answers { commentaries: KeepOrLeave::LeaveOut, ..everything() };
+        for (words, levels, checksums) in [
+            (&[][..], &[1, 2, 3][..], &[2, 3][..]),
+            (&[1], &[2, 3], &[2, 3]),
+            (&[2], &[1, 3], &[3]),
+            (&[2, 3], &[1], &[]),
+            (&[1, 2, 3], &[], &[]),
+        ] {
+            assert_eq!(about(Pass::Levels, &commentaries, &two_alike, "en", words), levels, "{words:?}");
+            assert_eq!(about(Pass::Checksums, &commentaries, &two_alike, "en", words), checksums, "{words:?}");
+        }
+        let copies = Answers { same_track_twice: KeepOrLeave::LeaveOut, ..everything() };
+        for (words, checksums) in [(&[][..], &[2, 3][..]), (&[2], &[3]), (&[3], &[])] {
+            assert_eq!(about(Pass::Checksums, &copies, &two_alike, "en", words), checksums, "{words:?}");
+        }
+        // The menu can name the main track by its twin.
+        let twin_of_the_main = title_of(&[("eng", "DTS", "0"), ("eng", "DTS", "0"), ("eng", "DD", "0")]);
+        let for_blind = Answers { sound_for_blind: KeepOrLeave::LeaveOut, ..everything() };
+        for (words, checksums) in [(&[][..], &[1, 2][..]), (&[1], &[2]), (&[2], &[])] {
+            assert_eq!(about(Pass::Checksums, &for_blind, &twin_of_the_main, "en", words), checksums, "{words:?}");
+        }
+        // The main track is left out for its language, whatever it is.
+        let foreign = title_of(&[("spa", "DTS", "0"), ("deu", "DD", "0")]);
+        let german = sound_in(SoundLanguages::List(languages(&["deu"])));
+        assert_eq!(about(Pass::Levels, &german, &foreign, "es", &[]), [2]);
+        assert_eq!(about(Pass::Levels, &german, &foreign, "es", &[2]), [0; 0]);
+        assert_eq!(about(Pass::Subtitles, &commentaries, &two_alike, "en", &[]), [0; 0]);
+        assert_eq!(about(Pass::MenuMap, &commentaries, &two_alike, "en", &[]), [0; 0]);
+    }
+
+    /// KP4-E19: what lazymkv's rules wrote down on an earlier rip is decided anew, so it settles nothing.
+    #[test]
+    fn only_the_user_s_own_word_settles_a_track() {
+        let title = title_of(&[("eng", "DTS", "0"), ("eng", "DD", "0")]);
+        let answers = Answers { commentaries: KeepOrLeave::LeaveOut, ..everything() };
+        let read = |by: Option<By>, action: AudioOverride, said_now: &[u32]| {
+            let entry = |stream: usize| {
+                let signature = signature(&title.streams, stream);
+                AudioOverrideEntry { signature, action: action.clone(), by }
+            };
+            let remembered = [1, 2].map(entry);
+            let reviewed: BTreeMap<u32, AudioOverride> = said_now.iter().map(|stream| (*stream, KEEP)).collect();
+            let audio =
+                AudioFacts { remembered: Some(&remembered), reviewed: Some(&reviewed), ..AudioFacts::default() };
+            let work = wanted_languages(Some("en"));
+            let facts = TitleFacts::read(&title, &work, &audio, &BTreeSet::new(), &FileTracks::new(), &answers);
+            let answered: Vec<bool> = facts.sound.iter().map(|sound| sound.answered).collect();
+            (standings(&facts), answered, asked_about(Pass::Levels, &answers, &facts))
+        };
+        let kept = vec![Standing::Kept; 2];
+        assert_eq!(read(Some(By::User), KEEP, &[]), (kept.clone(), vec![true, true], vec![]));
+        assert_eq!(read(Some(By::Rules), KEEP, &[]), (kept.clone(), vec![false, false], vec![1, 2]));
+        assert_eq!(read(Some(By::Rules), KEEP, &[1]), (kept.clone(), vec![true, false], vec![2]));
+        // An older file does not say whose "keep" it is. The rules never wrote "commentary" (KP3-R11).
+        assert_eq!(read(None, KEEP, &[]), (kept, vec![false, false], vec![1, 2]));
+        assert_eq!(read(None, AudioOverride::Commentary, &[]).1, [true, true]);
     }
 
     #[test]

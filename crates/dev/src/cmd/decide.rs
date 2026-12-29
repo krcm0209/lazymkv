@@ -92,7 +92,9 @@ use lazymkv_core::verify::{
 };
 
 use crate::cmd::menu::{disc_id_of, read_map, read_off, read_playlists};
-use crate::cmd::passes::{missing, read_facts, read_passes, read_sections, title_passes, PassWords};
+use crate::cmd::passes::{
+    leave_out_unread, missing, read_facts, read_passes, read_sections, title_passes, PassWords,
+};
 use crate::cmd::plan::{
     option_text, parse_record, plan_doc, recorded_answers, replay_overrides, PlanDoc, PlanOptions, PlanSource,
     RecordedAnswers,
@@ -530,7 +532,8 @@ pub fn read_without_sections(
 /// decide's inputs for the replay of a problem report (PU-11, PR-R9): `read_decide_inputs` over the opened report, with
 /// `Selection::All` as the engine decides, and with the `audio` and `subtitles` parts of `recorded`, the title's own
 /// decide.json, in the place of the sections: a report has neither the sound's levels nor the subtitles' text. So
-/// `decide_doc` over them proves the rules and not the measuring. A part that does not read is
+/// `decide_doc` over them proves the rules and not the measuring. Of the two parts only the results of the passes that
+/// are due now are read (`passes::leave_out_unread`), as they are of a title's files. A part that does not read is
 /// Refused { code: 2, line: "<label>/decide.json: /<part>: <error>" }.
 pub fn recorded_decide_inputs(
     ctx: &Ctx,
@@ -549,7 +552,11 @@ pub fn recorded_decide_inputs(
     let inputs = read_without_sections(ctx, rec, label, Some(Selection::All), options)?;
     // As in `read_sections`: an Err stops the decision too.
     let now = title_passes(&inputs).unwrap_or_default();
-    Ok(DecideInputs { audio, subtitles, now, ..inputs })
+    let mut inputs = DecideInputs { audio, subtitles, now, ..inputs };
+    if let Some(now) = inputs.now.clone() {
+        leave_out_unread(&mut inputs, &now);
+    }
+    Ok(inputs)
 }
 
 /// The answers decide's decision reads (S49): `recorded_answers(rec)`, its Refused.line held back as the Err, with

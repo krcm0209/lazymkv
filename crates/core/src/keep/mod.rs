@@ -12,7 +12,7 @@ mod titles;
 
 pub use languages::{own_language, Languages};
 pub use passes::{
-    counted_events, leaves_a_question, level_streams, passes, Due, Entry, FileTracks, LevelsEntry, MainIs, Pass,
+    asked_about, counted_events, level_streams, passes, Due, Entry, FileTracks, LevelsEntry, MainIs, MissingPass, Pass,
     PassesFile, Sound, Standing, TitleFacts, PASSES_FILE, PASSES_FORM,
 };
 pub use questions::{questions, Offer, Page, Question, INTRO, NOT_YET, SET};

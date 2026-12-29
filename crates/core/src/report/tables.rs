@@ -280,6 +280,9 @@ macro_rules! decision {
             "/unlisted/listed" => Out,
             // TMDb's running time is in it, and a `ShortFilm` does not read without that. A replay makes it again.
             "/short" => Out,
+            // `keep::Pass`: `levels`, `checksums` or `subtitles`.
+            "/missing/*/pass" => Word,
+            "/missing/*/streams/*" => Number,
             "/confidences/identity" => Number,
             "/confidences/title" => Number,
             "/confidences/track" => Number,
@@ -745,6 +748,10 @@ const DECIDE: &[Row] = &[
     ("/decision/facts/menu_streams/*", Number),
     ("/audio_rule_version", Number),
     ("/lazymkv_version", Word),
+    // `cmd::passes::PassWords`: one of its fixed sentences for each pass.
+    ("/passes/levels", Rule),
+    ("/passes/checksums", Rule),
+    ("/passes/subtitles", Rule),
 ];
 
 /// `recording::files::MkvmergeIdent`: only what lazymkv reads. Of a tag it reads the name alone, so MakeMKV's
