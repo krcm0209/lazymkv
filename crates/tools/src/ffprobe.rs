@@ -12,7 +12,7 @@ use lazymkv_core::recording::header::file_header;
 
 use crate::ffmpeg::ceiling_passed;
 use crate::record::{LineAction, ToolCtx};
-use crate::run::{code_text, cut_short, run_header, run_paused};
+use crate::run::{code_text, not_read_to_its_end, run_header, run_paused};
 
 /// `["-v","error","-show_streams","-show_format","-of","json",<raw>]` (design part 5.7 step 9). Def: T14. Use: T14,
 /// T24.
@@ -51,17 +51,21 @@ pub fn header_args(file: &Path) -> Vec<String> {
 }
 
 /// The header of `file` with `ffprobe`, in the shape `mkvmerge -J` gave (FM-R1), under `limits.header`, below normal
-/// priority, recorded into `out`. Exit code 0 parses the standard output; a cancel, the time limit or any other exit
-/// code gives the `Err` text, as with `probe`. Def: FM-3. Use: FM-11 to FM-13.
+/// priority, recorded into `out`. Exit code 0 parses the standard output, unless the read stopped early, which gives
+/// the sentence of `not_read_to_its_end`: the answer may then lack chapters or tags (FM-R9). A cancel, the time limit
+/// or any other exit code gives the `Err` text, as with `probe`. Def: FM-3. Use: FM-11 to FM-13.
 pub fn header(ctx: &ToolCtx, program: &Path, file: &Path, out: &Path) -> io::Result<Result<MkvmergeIdent, String>> {
     let label = "ffprobe";
     let run = match run_header(ctx, program, &header_args(file), out, label)? {
         Ok(run) => run,
         Err(message) => return Ok(Err(message)),
     };
-    Ok(match run.exit_code {
-        Some(0) => file_header(&run.stdout).map_err(|error| format!("{}: {error}", out.display())),
-        code => Err(format!("{label} exited with code {}", code_text(code))),
+    Ok(if run.exit_code != Some(0) {
+        Err(format!("{label} exited with code {}", code_text(run.exit_code)))
+    } else if let Some(message) = not_read_to_its_end(label, file, out) {
+        Err(message)
+    } else {
+        file_header(&run.stdout).map_err(|error| format!("{}: {error}", out.display()))
     })
 }
 
@@ -81,11 +85,10 @@ pub fn packets_args(stream: i64, evidence: &Path) -> Vec<String> {
 /// The packet listing of `args`, below normal priority, killed once `ceiling` has passed since its start (T35-R11;
 /// design part 5.3's 120 s covers only the header calls `mkvmerge -J` and `ffprobe -show_streams`), recorded into
 /// `out`, which is the listing `subs\sub-<n>.packets.json` names, read later by `core::verify::read_packets_file`.
-/// Exit code 0 gives `Ok`, unless `cut_short` finds that the read stopped early: then the listing holds only a part of
-/// the packets, and the text is `ffprobe could not read <file name> to its end (<what it says>)`, of the last of
-/// `args` (FM-R9). A cancel gives `CANCELLED`, the ceiling `ffmpeg::ceiling_passed` (sentence 12), and any other exit
-/// code `ffprobe exited with code <c>`, as phase 0's `probe-title.ps1` refuses any exit but 0 (design part 5.7 step
-/// 10). Def: T5-13, T35-8, FM-3. Use: T5-14, T5-24.
+/// Exit code 0 gives `Ok`, unless the read stopped early: then the listing holds only a part of the packets, and the
+/// text is the sentence of `not_read_to_its_end` for the file, the last of `args` (FM-R9). A cancel gives `CANCELLED`,
+/// the ceiling `ffmpeg::ceiling_passed` (sentence 12), and any other exit code `ffprobe exited with code <c>`, as phase
+/// 0's `probe-title.ps1` refuses any exit but 0 (design part 5.7 step 10). Def: T5-13, T35-8, FM-3. Use: T5-14, T5-24.
 pub fn packets(
     ctx: &ToolCtx,
     program: &Path,
@@ -100,11 +103,9 @@ pub fn packets(
         Err(ceiling_passed(program, ceiling))
     } else if run.exit_code != Some(0) {
         Err(format!("ffprobe exited with code {}", code_text(run.exit_code)))
-    } else if let Some(text) = cut_short(out) {
-        let file = args.last().and_then(|file| Path::new(file).file_name()).unwrap_or_default();
-        Err(format!("ffprobe could not read {} to its end ({text})", file.to_string_lossy()))
     } else {
-        Ok(())
+        let file = args.last().map_or(Path::new(""), Path::new);
+        not_read_to_its_end("ffprobe", file, out).map_or(Ok(()), Err)
     })
 }
 

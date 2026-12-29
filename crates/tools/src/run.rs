@@ -128,10 +128,34 @@ const CUT_SHORT: [&str; 3] = ["Read error", "Error during demuxing", "File ended
 /// What `cut_short` gives when the errors of the run are not there to be read.
 const NO_RECORD: &str = "the record of its errors cannot be read";
 
+/// The level marks of FFmpeg's programs, all that `-loglevel` knows.
+const LEVELS: [&str; 9] = ["quiet", "panic", "fatal", "error", "warning", "info", "verbose", "debug", "trace"];
+
+/// A line that a program of FFmpeg's wrote to standard error, as its level mark and the text behind it:
+/// `[in#0/matroska,webm @ 0x77] [error] Read error` is `error` and `Read error`. The parts that wrote the line come
+/// first, each with its address, which has no `0x` on Windows. Only a mark right behind them is one, so a mark within
+/// a track's name is text. A program run without `level+` marks no line: None, and the text behind the parts.
+/// Def: FM-3. Use: FM-3, FM-4.
+pub(crate) fn mark_and_text(line: &str) -> (Option<&str>, &str) {
+    let mut text = line;
+    while let Some((bracket, rest)) = text.strip_prefix('[').and_then(|text| text.split_once("] ")) {
+        if LEVELS.contains(&bracket) {
+            return (Some(bracket), rest);
+        }
+        if !bracket.contains(" @ ") {
+            break;
+        }
+        text = rest;
+    }
+    (None, text)
+}
+
 /// What `<out>.stderr` says of a read that stopped early, the first of `CUT_SHORT` in it; None when it holds none of
 /// them. `ffprobe` and `ffmpeg` end with exit code 0 after such a read, so only this tells it from a whole one (FM-R9).
+/// Only errors are searched: lines marked `[error]`, `[fatal]` or `[panic]`, and lines without a mark, as `ffprobe -v
+/// error` writes them. At `level+verbose` FFmpeg also prints the names of tracks and chapters, marked `[info]`.
 /// An `<out>.stderr` that is missing or cannot be read is no proof of a whole read, so it gives `NO_RECORD`, never
-/// None. Def: FM-3. Use: FM-3, FM-4, FM-5.
+/// None. Def: FM-3. Use: FM-3.
 pub fn cut_short(out: &Path) -> Option<&'static str> {
     let Ok(errors) = File::open(with_suffix(out, ".stderr")) else { return Some(NO_RECORD) };
     let mut errors = BufReader::new(errors);
@@ -143,9 +167,48 @@ pub fn cut_short(out: &Path) -> Option<&'static str> {
             Ok(_) => {}
             Err(_) => return Some(NO_RECORD),
         }
-        let text = String::from_utf8_lossy(&line);
+        let line = String::from_utf8_lossy(&line);
+        let (mark, text) = mark_and_text(&line);
+        if !matches!(mark, None | Some("error" | "fatal" | "panic")) {
+            continue;
+        }
         if let Some(seen) = CUT_SHORT.into_iter().find(|seen| text.contains(seen)) {
             return Some(seen);
+        }
+    }
+}
+
+/// The sentence for a run of `program` that ended with exit code 0 but did not read `file` to its end, by `cut_short`:
+/// `<program> could not read <file name> to its end (<text>)`. None when it did. Def: FM-3. Use: FM-3, FM-4, FM-5.
+pub(crate) fn not_read_to_its_end(program: &str, file: &Path, out: &Path) -> Option<String> {
+    let text = cut_short(out)?;
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    Some(format!("{program} could not read {name} to its end ({text})"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_is_split_into_its_mark_and_its_text() {
+        for (line, mark, text) in [
+            ("[info]   Metadata:", Some("info"), "  Metadata:"),
+            ("[in#0/matroska,webm @ 0x7715014000] [error] Read error", Some("error"), "Read error"),
+            ("[in#0/matroska,webm @ 0000020c3f0a5b40] [warning] odd", Some("warning"), "odd"),
+            ("[vist#0:0/h264 @ 0x7715014000] [dec:h264 @ 0x7715014a00] [fatal] odd", Some("fatal"), "odd"),
+            ("[info]     title           : [error] odd", Some("info"), "    title           : [error] odd"),
+            ("[verbose] [error] odd", Some("verbose"), "[error] odd"),
+            // Without `level+` no line has a mark; what stands in the text is not one.
+            ("[matroska,webm @ 0x77c3038000] Read error", None, "Read error"),
+            ("Read error", None, "Read error"),
+            ("odd [error] odd", None, "odd [error] odd"),
+            ("[made up] [error] odd", None, "[made up] [error] odd"),
+            ("[verbose] ", Some("verbose"), ""),
+            ("[", None, "["),
+            ("", None, ""),
+        ] {
+            assert_eq!(mark_and_text(line), (mark, text), "{line}");
         }
     }
 }

@@ -438,6 +438,44 @@ fn a_read_cut_short_is_seen() {
     assert_eq!(cut_short(&out), Some("the record of its errors cannot be read"));
 }
 
+/// FM-R9: with `-loglevel level+verbose` FFmpeg marks each line with its level, after the parts that wrote it, and it
+/// prints the names of tracks and chapters at `[info]`. Only an error counts, and the first mark of a line is its own.
+/// The form of the lines is that of ffmpeg 8.1.2; on Windows the parts' addresses have no `0x`.
+#[test]
+fn only_lines_of_errors_say_that_a_read_was_cut_short() {
+    let scratch = Scratch::new("cut-short-marks");
+    let out = scratch.0.join("copy.txt");
+    for (line, seen) in [
+        ("[in#0/matroska,webm @ 0x7715014000] [error] File ended prematurely", Some("File ended prematurely")),
+        ("[in#0/matroska,webm @ 0000020c3f0a5b40] [error] Read error", Some("Read error")),
+        ("[vist#0:0/h264 @ 0x7715014000] [dec:h264 @ 0x7715014a00] [fatal] Read error", Some("Read error")),
+        ("[panic] Read error", Some("Read error")),
+        ("[matroska,webm @ 0x77c3038000] Read error", Some("Read error")),
+        ("Read error", Some("Read error")),
+        ("[in#0/matroska,webm @ 0x7715014000] [warning] Read error", None),
+        ("[in#0/matroska,webm @ 0000020c3f0a5b40] [verbose] Read error", None),
+        ("[info]       title           : Read error", None),
+        ("[info]       title           : [error] Read error", None),
+        ("[in#0/matroska,webm @ 0x7715014000] [info] [error] Read error", None),
+    ] {
+        let text = format!("[info] Input #0, matroska,webm, from 'film.mkv':\r\n{line}\r\n[info] Stream mapping:\r\n");
+        fs::write(with_suffix(&out, ".stderr"), text).unwrap();
+        assert_eq!(cut_short(&out), seen, "{line}");
+    }
+}
+
+#[test]
+fn a_header_read_cut_short_is_an_error() {
+    let scratch = Scratch::new("header-cut");
+    let env = Env::new();
+    let program = stand_in(&scratch, "ffprobe", r#"{"responses":[
+        {"args_contain":["-show_entries","film.mkv"],"stdout":"header.json","stderr":"cut.txt"}]}"#,
+        &[("header.json", HEADER.as_bytes()), ("cut.txt", b"[matroska,webm @ 0x78b9018000] Read error\n")]);
+    let out = scratch.0.join("job/t00-00800/header.json");
+    let read = env.run(|ctx| header(ctx, &program, &scratch.0.join("staging/film.mkv"), &out)).unwrap();
+    assert_eq!(read, Err("ffprobe could not read film.mkv to its end (Read error)".to_string()));
+}
+
 #[test]
 fn subtitle_packets_cut_short_are_an_error() {
     let scratch = Scratch::new("packets-cut");
