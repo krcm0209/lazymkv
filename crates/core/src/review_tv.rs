@@ -870,9 +870,9 @@ pub(crate) fn show_rows(out: &mut String, indent: &str, doc: &ReviewDoc, show: &
         .iter()
         .filter_map(|id| doc.titles.iter().find(|title| title.items.iter().any(|item| &item.id == id)))
         .collect();
-    // Whether each title is suggested as not wanted (LO-R7).
-    let reasons: Vec<bool> =
-        titles.iter().map(|title| title.episode.as_ref().is_some_and(|line| line.left_out.is_some())).collect();
+    // Why each title is suggested as not wanted (LO-R7), if it is.
+    let reasons: Vec<Option<tv::LeftOut>> =
+        titles.iter().map(|title| title.episode.as_ref().and_then(|line| line.left_out)).collect();
     // A plan TheDiscDB maps suggests no title in the disc's order, so the suggestions there are the fitting numbers.
     let in_order = !point.reasons.contains(&ReviewReason::EpisodeMisnumbered);
     let asked = match show.first {
@@ -922,12 +922,20 @@ pub(crate) fn show_rows(out: &mut String, indent: &str, doc: &ReviewDoc, show: &
             };
             out.push_str(&format!("{indent}{start}\n"));
         }
-        let count = match reasons.iter().filter(|reason| **reason).count() {
+        // A DVD's play-all (PU-16) repeats other titles, so it is counted apart from the special features.
+        let play_alls = reasons.iter().filter(|reason| **reason == Some(tv::LeftOut::PlayAll)).count();
+        let specials = reasons.iter().flatten().count() - play_alls;
+        let special = match specials {
             0 => None,
             1 => Some("1 title looks like a special feature and is suggested as not wanted.".to_string()),
             n => Some(format!("{n} titles look like special features and are suggested as not wanted.")),
         };
-        if let Some(count) = count {
+        let play_all = match play_alls {
+            0 => None,
+            1 => Some("1 title looks like a play-all of other titles and is suggested as not wanted.".to_string()),
+            n => Some(format!("{n} titles look like play-alls of other titles and are suggested as not wanted.")),
+        };
+        for count in [special, play_all].into_iter().flatten() {
             out.push_str(&format!("{indent}{count}\n"));
         }
     }
@@ -950,7 +958,7 @@ pub(crate) fn show_rows(out: &mut String, indent: &str, doc: &ReviewDoc, show: &
     // reason of a title left out stands in the names column but does not widen it: it ends its row.
     let widths: Vec<usize> = (0..4)
         .map(|column| {
-            let shown = rows.iter().zip(&reasons).filter(|(_, reason)| column != 3 || !**reason);
+            let shown = rows.iter().zip(&reasons).filter(|(_, reason)| column != 3 || reason.is_none());
             shown.map(|(row, _)| row[column].chars().count()).max().unwrap_or(0)
         })
         .collect();
@@ -2033,6 +2041,13 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         (disc, record, Given { tmdb: Some(tmdb), ..Given::default() })
     }
 
+    /// `held_pictured`'s job on a made-up DVD, with the show's season as `show_record` has it: episodes of 22 minutes.
+    fn held_dvd(looks: &[Look]) -> (Disc, JobRecord, Given) {
+        let (mut disc, record, given) = held_pictured(looks);
+        disc.is_dvd = true;
+        (disc, record, Given { tmdb: Some(show_record(1)), ..given })
+    }
+
     /// The episodes point of a sheet's text: from its `Episodes:` line to the blank line before `Files as:`.
     fn episodes_point(text: &str) -> &str {
         let from = text.find("Episodes: ").expect("an episodes point");
@@ -2096,6 +2111,51 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         assert!(!point.contains("1 title looks like"), "{point}");
         let rows = |word: &str| point.lines().filter(|line| line.contains(word)).count();
         assert_eq!(rows("not wanted?   smaller picture than the other titles"), 2, "{point}");
+    }
+
+    /// PU-16: a DVD's play-all is counted in a sentence of its own, after the special features', which keeps its words.
+    #[test]
+    fn the_sheet_counts_a_play_all_apart_from_special_features() {
+        // Title 1 plays titles 2 and 3 together. With title 0 left out, they fit episodes 1 and 2 by running time.
+        let looks = [
+            (0, "0:35:00", 1, VIDEO, "1000000000"),
+            (1, "1:28:00", 2, VIDEO, "2000000000"),
+            (2, "0:44:00", 3, VIDEO, "1000000000"),
+            (3, "0:44:00", 4, VIDEO, "1000000000"),
+        ];
+        let (disc, record, mut given) = held_dvd(&looks);
+        let episodes = &mut given.tmdb.as_mut().unwrap().seasons[0].episodes;
+        for (episode, minutes) in episodes.iter_mut().zip([44, 44, 35]) {
+            episode.runtime = Some(minutes);
+        }
+        let doc = sheet(&record, &disc, &given);
+        let text = render(&doc);
+        let point = episodes_point(&text);
+        let count = "   1 title looks like a special feature and is suggested as not wanted.\n   \
+                     1 title looks like a play-all of other titles and is suggested as not wanted.\n   To check one";
+        assert!(point.contains(count), "{point}");
+        let play_all = doc.titles.iter().find(|title| title.scan_title == 1).unwrap();
+        let row = episode_row(play_all, doc.show.as_ref().unwrap());
+        assert_eq!(row, "title 1   1:28:00   not wanted?   a play-all: as long as other titles in a row");
+    }
+
+    /// Two play-alls read the plural, and no sentence calls them special features.
+    #[test]
+    fn two_play_alls_are_counted_in_the_plural() {
+        let looks = [
+            (0, "1:28:00", 1, VIDEO, "4000000000"),
+            (1, "0:44:00", 2, VIDEO, "2000000000"),
+            (2, "0:22:00", 3, VIDEO, "1000000000"),
+            (3, "0:22:00", 4, VIDEO, "1000000000"),
+            (4, "0:22:00", 5, VIDEO, "1000000000"),
+            (5, "0:22:00", 6, VIDEO, "1000000000"),
+        ];
+        let (disc, record, given) = held_dvd(&looks);
+        let text = render(&sheet(&record, &disc, &given));
+        let point = episodes_point(&text);
+        let count = "   2 titles look like play-alls of other titles and are suggested as not wanted.\n   To check one";
+        assert!(point.contains(count), "{point}");
+        assert!(!point.contains("special feature"), "{point}");
     }
 
     /// The reason `rate`: a Blu-ray whose title has far less data per minute than the others.
