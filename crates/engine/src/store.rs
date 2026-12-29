@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 use lazymkv_core::folders::FolderHow;
 use lazymkv_core::job::{Event, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::new_version::VersionCheck;
 use lazymkv_core::pace::Pace;
 use lazymkv_core::plan::tv::SeasonSession;
 use lazymkv_core::record::{
@@ -35,6 +36,8 @@ pub(crate) const TRANSITIONS_FILE: &str = "transitions.jsonl";
 pub(crate) const DRIVES_FILE: &str = "drives.json";
 /// The speeds the engine measured, for the expected times.
 const PACE_FILE: &str = "pace.json";
+/// When GitHub was asked for a new version, and what the user was told of (the installer's design, part 6.6).
+const VERSION_CHECK_FILE: &str = "version-check.json";
 /// The library folder of each film and show that has been filed (LF-R12).
 pub(crate) const FOLDERS_FILE: &str = "folders.json";
 /// The answers that waited for their turn when the engine stopped (WR-R18), and its format.
@@ -421,6 +424,23 @@ impl Store {
         let _writing = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         fs::create_dir_all(&self.data)?;
         write_atomic(&self.data.join(PACE_FILE), &pretty(pace)?)
+    }
+
+    /// `<data>/version-check.json`. An Err is "<path>: <reason>". An absent file is that of an engine that never asked.
+    pub(crate) fn version_check(&self) -> Result<VersionCheck, String> {
+        let path = self.data.join(VERSION_CHECK_FILE);
+        match read_existing(&path) {
+            Ok(Some(bytes)) => VersionCheck::read(&bytes).map_err(|error| at(&path, error)),
+            Ok(None) => Ok(VersionCheck::default()),
+            Err(error) => Err(at(&path, error)),
+        }
+    }
+
+    /// Replaces `<data>/version-check.json`, whatever it held, as `write_pace` does its file (VN-R5).
+    pub(crate) fn write_version_check(&self, check: &VersionCheck) -> io::Result<()> {
+        let _writing = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        fs::create_dir_all(&self.data)?;
+        write_atomic(&self.data.join(VERSION_CHECK_FILE), &pretty(check)?)
     }
 
     /// `<data>/folders.json` through `check_format(FOLDERS_FORMAT)` (LF-R12). An Err is "<path>: <reason>". An absent
@@ -1456,6 +1476,26 @@ mod tests {
         }
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("{\n  \"format\": \"lazymkv pace v1\",\n") && text.ends_with("}\n"), "{text}");
+    }
+
+    /// Nothing in it is worth more than one request, so a file that does not read is replaced too.
+    #[test]
+    fn version_check_json_is_replaced_whatever_it_held() {
+        let tmp = Temp::new("version-check");
+        let store = store_in(&tmp.0);
+        assert_eq!(store.version_check(), Ok(VersionCheck::default()));
+        let path = tmp.0.join("version-check.json");
+        for held in ["{", r#"{"format":"lazymkv version check v2","asked_unix":1,"newest":null,"told":null}"#] {
+            fs::write(&path, held).unwrap();
+            let error = store.version_check().unwrap_err();
+            assert!(error.starts_with(&format!("{}: ", path.display())), "{error}");
+            let check = VersionCheck { asked_unix: 7, newest: Some("0.2.0".to_string()), ..VersionCheck::default() };
+            store.write_version_check(&check).unwrap();
+            assert_eq!(store.version_check(), Ok(check));
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("{\n  \"format\": \"lazymkv version check v1\",\n"), "{text}");
+        assert!(text.ends_with("}\n"), "{text}");
     }
 
     #[test]

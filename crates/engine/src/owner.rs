@@ -19,7 +19,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use lazymkv_clients::{
-    reason_text, webhook_target, HttpTransport, Lookup, LookupBook, LookupState, PendingReason, Seasons,
+    latest_release, reason_text, webhook_target, HttpTransport, Lookup, LookupBook, LookupState, PendingReason, Seasons,
 };
 use lazymkv_core::check_text::CHECK_ROWS;
 use lazymkv_core::decision::{disposition, Disposition, FileDecision};
@@ -36,6 +36,7 @@ use lazymkv_core::job::{
 };
 use lazymkv_core::keep::Key;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
+use lazymkv_core::new_version::{OwnVersion, VersionCheck};
 use lazymkv_core::pace::{estimate, moved, sentence, stage, Expected, JobLine, Pace, Stage, When};
 use lazymkv_core::plan::season::{episode_numbers_text, plan_seasons, sessions_in_force};
 use lazymkv_core::plan::tv::{self, SeasonSession};
@@ -117,7 +118,7 @@ use crate::tuning::{
 use crate::words;
 use crate::{
     EngineConfig, SECOND_LOOK_MINUTES, SHARE_CHECK_MINUTES, SPACE_CHECK_MINUTES, TOOL_CHECK_MINUTES,
-    WAIT_CHECK_MOST_MINUTES,
+    VERSION_FIRST_LOOK_MINUTES, VERSION_LOOK_MINUTES, WAIT_CHECK_MOST_MINUTES,
 };
 
 /// How long the drive thread waits for each drive event before it looks at its stop flag again.
@@ -441,6 +442,12 @@ pub(crate) enum Msg {
     /// The second look at the folders that were closed at the first one after the start is due (EP-R24). Def: the
     /// desktop app's engine part, task 13. Use: the same.
     FoldersAgain,
+    /// The next look whether GitHub is to be asked for a new version is due (VN-R1). Def: the notice about new
+    /// versions, task 3. Use: the same.
+    VersionLook,
+    /// GitHub's answer to the question for the newest release: its version, or why there is none. Def: the notice about
+    /// new versions, task 3. Use: the same.
+    VersionAnswer(Result<String, String>),
 }
 
 /// How a self-test, a re-check, a look at the folders or the check of a value ended (design part 9.4, S81). Def: T26.
@@ -624,6 +631,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         ctl: config.ctl.clone(),
         folders_at_start: config.folders_at_start,
         restarted: config.restarted_after.is_some(),
+        own_version: config.own_version.as_deref().and_then(OwnVersion::read),
         app,
         started_unix,
     };
@@ -1760,6 +1768,9 @@ struct Parts {
     /// Whether this engine follows one that ended by itself (`EngineConfig.restarted_after`). Def: the installer's
     /// watcher, task 3. Use: the same.
     restarted: bool,
+    /// The version that a new release is compared with (`EngineConfig.own_version`); None when it is no release's. Def:
+    /// the notice about new versions, task 3. Use: the same.
+    own_version: Option<OwnVersion>,
     /// When the engine started, by the host's clock, which the overview shows (the desktop app's engine part, task 2).
     started_unix: u64,
 }
@@ -2365,6 +2376,9 @@ struct Owner {
     /// The messages kept until the desktop app says `hello`, in their order (WR-R10, WR-R11), in memory only. Def: the
     /// installer's watcher, task 3. Use: the same.
     for_app: Vec<Notification>,
+    /// What version-check.json holds, as far as it could be written; left as it is while `Parts::own_version` is None.
+    /// Def: the notice about new versions, task 3. Use: the same.
+    version_check: VersionCheck,
 }
 
 impl Owner {
@@ -2447,6 +2461,11 @@ impl Owner {
             Pace::default()
         });
         let paces = Paces::new(speeds, Watch::new(parts.env.agent.clone(), Arc::clone(&parts.host)));
+        let read = parts.own_version.as_ref().map_or_else(|| Ok(VersionCheck::default()), |_| store.version_check());
+        let version_check = read.unwrap_or_else(|error| {
+            store.log(&format!("version-check.json is dropped, so GitHub is asked anew: {error}"));
+            VersionCheck::default()
+        });
         let times = parts.app.as_ref().map(|(_, times)| *times).unwrap_or_default();
         let mut owner = Owner {
             store,
@@ -2516,6 +2535,7 @@ impl Owner {
             app_start: None,
             closed_folders: Vec::new(),
             for_app: Vec::new(),
+            version_check,
         };
         owner.restart(present);
         owner
@@ -2813,6 +2833,7 @@ impl Owner {
                 time: self.parts.host.now_unix(),
             });
         }
+        self.start_version_look(VERSION_FIRST_LOOK_MINUTES);
         self.makemkv_changed();
         if self.parts.folders_at_start && !self.stopping {
             self.queue_check(NO_CLIENT, None, CheckWork::Folders { second: false });
@@ -3005,6 +3026,8 @@ impl Owner {
             Msg::DiscardCleaned { job } => self.cleaned.note(job),
             Msg::TestMessageSent { client, id, answer } => self.reply(client, id, answer),
             Msg::FoldersAgain => self.queue_check(NO_CLIENT, None, CheckWork::Folders { second: true }),
+            Msg::VersionLook => self.look_for_version(),
+            Msg::VersionAnswer(answer) => self.on_version_answer(answer),
         }
     }
 
@@ -3093,6 +3116,8 @@ impl Owner {
             | Msg::TuningCopy
             | Msg::Refresh { .. }
             | Msg::FoldersAgain
+            | Msg::VersionLook
+            | Msg::VersionAnswer(_)
             | Msg::Stop => {}
         }
     }
@@ -4519,9 +4544,8 @@ impl Owner {
     }
 
     /// Hands a notification to the notifier thread at once and keeps it for the desktop app (`send_kept`), and sends it
-    /// to no client now (WR-R10, WR-R11). An app that is already connected therefore does not get it: whoever uses this
-    /// for `new_version` (the installer's pull request 3), which can come while one is, must send it there too. Def and
-    /// use: the installer's watcher, task 3.
+    /// to no client now (WR-R10, WR-R11). An app that is already connected therefore does not get it. Def: the
+    /// installer's watcher, task 3. Use: the same; the notice about new versions, task 3.
     fn send_and_keep(&mut self, notification: Notification) {
         let _ = self.notifications.send(notification.clone());
         self.for_app.push(notification);
@@ -4536,6 +4560,83 @@ impl Owner {
         for notification in std::mem::take(&mut self.for_app) {
             self.parts.clients.send(client, push_line(&Push::Notice(notification), None));
         }
+    }
+
+    /// Starts the timer of the next look for a new version; none in an engine whose own version is no release's. Def:
+    /// the notice about new versions, task 3. Use: the same.
+    fn start_version_look(&self, minutes: u32) {
+        if self.parts.own_version.is_none() {
+            return;
+        }
+        let sender = self.sender.clone();
+        self.parts.timers.start(
+            minutes,
+            Box::new(move || {
+                let _ = sender.send(Msg::VersionLook);
+            }),
+        );
+    }
+
+    /// Whether the user wants to hear of new versions, and has finished the set-up, before which nothing is asked. A
+    /// settings.json that does not read has no finished set-up (KP3-R16), so what it says of the switch is not
+    /// overruled (VN-R6).
+    fn wants_versions(&self) -> bool {
+        let (settings, _) = self.store.settings();
+        settings.version_check && settings.setup_done == Some(true)
+    }
+
+    /// `Msg::VersionLook`: asks GitHub for the newest release when the last time is a day ago. The time is written
+    /// before, whatever will come of it, so that nothing makes this engine or the next one ask more often; when it
+    /// can't be written, nothing is asked (VN-R2, VN-R3). The question has a thread of its own, which nobody waits
+    /// for: an answer that comes after the engine's end goes nowhere. Def: the notice about new versions, task 3.
+    fn look_for_version(&mut self) {
+        self.start_version_look(VERSION_LOOK_MINUTES);
+        let now = self.parts.host.now_unix();
+        if !self.version_check.due(now) || !self.wants_versions() {
+            return;
+        }
+        self.version_check.asked_unix = now;
+        if let Err(error) = self.store.write_version_check(&self.version_check) {
+            let line = format!("version-check.json could not be written, so GitHub is not asked: {error}");
+            return self.store.log(&line);
+        }
+        let (http, sender) = (Arc::clone(&self.parts.http), self.sender.clone());
+        thread::spawn(move || {
+            let answer = latest_release(http.as_ref()).map_err(|reason| reason_text(&reason));
+            let _ = sender.send(Msg::VersionAnswer(answer));
+        });
+    }
+
+    /// `Msg::VersionAnswer`: notes the version, and tells of one that is newer than this engine and was not told
+    /// before. The desktop app gets the message now when it is connected, else once it says hello, and then only the
+    /// one about the newest version (VN-R13). An answer that comes after the user switched the notice off is dropped.
+    /// Def: the notice about new versions, task 3.
+    fn on_version_answer(&mut self, answer: Result<String, String>) {
+        let Some(own) = self.parts.own_version.as_ref().filter(|_| self.wants_versions()) else {
+            return;
+        };
+        let version = match answer {
+            Ok(version) => version,
+            Err(reason) => return self.store.log(&format!("GitHub gave no version number: {reason}")),
+        };
+        let tell = self.version_check.answered(&version, own);
+        let message = words::new_version(&version, own.text());
+        if let Err(error) = self.store.write_version_check(&self.version_check) {
+            self.store.log(&format!("version-check.json could not be written: {error}"));
+        }
+        self.mark_overview();
+        if !tell {
+            return;
+        }
+        let event = NotifyEvent::NewVersion { version };
+        let time = self.parts.host.now_unix();
+        let notification =
+            Notification { event, job_id: None, fingerprint: None, title: None, drive: None, message, time };
+        if self.keeper.has_app() {
+            return self.send(notification);
+        }
+        self.for_app.retain(|kept| !matches!(kept.event, NotifyEvent::NewVersion { .. }));
+        self.send_and_keep(notification);
     }
 
     /// StartTimer (design part 5.2): the timer sends `Msg::Timer` for the job. A refeed timer is `start_refeed`'s.
@@ -5565,8 +5666,8 @@ impl Owner {
 
     /// What a snapshot holds beside its jobs (design part 9.2, S77): the settings in force, their problems
     /// (`Store::settings`) and the unset `staging_root`'s, the secrets' states, the last self-test, the open questions
-    /// on what to keep and the discs that wait, the engine's version and start, and the drives. Def: T26, as the
-    /// snapshot's; the desktop app's engine part, task 2.
+    /// on what to keep and the discs that wait, the engine's version and start, the drives, and the newest version of
+    /// lazymkv while the user wants to hear of it. Def: T26, as the snapshot's; the desktop app's engine part, task 2.
     fn overview(&self) -> Overview {
         let (settings, mut problems) = self.store.settings();
         if settings.staging_root.is_none() {
@@ -5575,7 +5676,9 @@ impl Owner {
         let secrets = secret_states(self.parts.secrets.as_ref(), &self.share_secrets);
         let (keep_open, discs_waiting) = (open_questions(&settings), self.discs_waiting());
         let (selftest, engine, drives) = (self.selftest.clone(), self.engine_info(), self.drive_summaries());
-        Overview { settings, problems, secrets, selftest, keep_open, discs_waiting, engine, drives }
+        let own = self.parts.own_version.as_ref().filter(|_| settings.version_check);
+        let new_version = own.and_then(|own| self.version_check.out(own)).map(str::to_string);
+        Overview { settings, problems, secrets, selftest, keep_open, discs_waiting, engine, drives, new_version }
     }
 
     /// The engine's version and start, for the overview and the answer to `hello`.

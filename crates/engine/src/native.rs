@@ -369,6 +369,7 @@ fn start_engine(
         menu_runtime: beside(|paths| &paths.menu_runtime),
         folders_at_start: true,
         restarted_after,
+        own_version: Some(lazymkv_core::VERSION.to_string()),
     };
     let engine = start(config, services).map_err(|error| could_not_start(&error))?;
     if let Some(line) = no_app {

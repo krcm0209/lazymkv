@@ -343,6 +343,11 @@ fn every_notification_event_has_its_name_and_fields() {
         ),
         (NotifyEvent::Test, "test", r#"{"event":"test"}"#),
         (NotifyEvent::EngineRestarted, "engine_restarted", r#"{"event":"engine_restarted"}"#),
+        (
+            NotifyEvent::NewVersion { version: "0.2.0".to_string() },
+            "new_version",
+            r#"{"event":"new_version","version":"0.2.0"}"#,
+        ),
     ];
     for (event, name, written) in cases {
         assert_eq!(event.as_str(), name);

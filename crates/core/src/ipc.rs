@@ -846,6 +846,10 @@ pub struct Overview {
     /// The optical drives; empty from an engine that does not say.
     #[serde(default)]
     pub drives: Vec<DriveSummary>,
+    /// The newest version of lazymkv, when it is newer than the engine. None when there is none or none is known, while
+    /// `version_check` is off, and from an engine that does not say. Def: the notice about new versions, task 3.
+    #[serde(default)]
+    pub new_version: Option<String>,
 }
 
 /// The engine that answers. Def: the desktop app's engine part, task 1. Use: the desktop app's engine part, task 2.
@@ -1619,6 +1623,7 @@ mod tests {
                 drive("D:", Some("Made-up Drive"), DriveState::Disc, Some("MADE_UP_FILM")),
                 drive("E:", None, DriveState::Empty, None),
             ],
+            new_version: Some("0.2.0".to_string()),
         }
     }
 
@@ -1637,19 +1642,19 @@ mod tests {
         let Ok(Reply::Push(envelope)) = read_reply(&line) else { panic!("not a push: {line}") };
         let keys: Vec<&str> = envelope.payload.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(keys, ["jobs", "settings", "problems", "secrets", "selftest", "keep_open", "discs_waiting", "engine",
-            "drives"]);
+            "drives", "new_version"]);
     }
 
     #[test]
     fn a_snapshot_of_an_older_engine_reads_with_no_version() {
         let mut old = serde_json::to_value(Snapshot { jobs: vec![], overview: overview() }).unwrap();
-        for key in ["keep_open", "discs_waiting", "engine", "drives"] {
+        for key in ["keep_open", "discs_waiting", "engine", "drives", "new_version"] {
             old.as_object_mut().unwrap().remove(key);
         }
-        let Overview { keep_open, discs_waiting, engine, drives, .. } =
+        let Overview { keep_open, discs_waiting, engine, drives, new_version, .. } =
             serde_json::from_value::<Snapshot>(old).unwrap().overview;
         assert_eq!((keep_open, discs_waiting), (vec![], vec![]));
-        assert_eq!((engine, drives), (EngineInfo::default(), vec![]));
+        assert_eq!((engine, drives, new_version), (EngineInfo::default(), vec![], None));
     }
 
     #[test]
@@ -1790,6 +1795,7 @@ mod tests {
         value["discs_waiting"] = json!([]);
         value["engine"] = json!(EngineInfo::default());
         value["drives"] = json!([]);
+        value["new_version"] = json!(null);
         value["selftest"]["finished_unix"] = json!(null);
         assert_eq!(serde_json::to_value(&older).unwrap(), value);
         value["keep_open"] = json!(Key::ALL.map(Key::as_str));
