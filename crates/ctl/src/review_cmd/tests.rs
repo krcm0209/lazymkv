@@ -2789,7 +2789,12 @@ fn not_yet_on_a_shows_sheet_sends_nothing() {
 
 /// `show_doc` with two subtitle tracks per title that read alike on every title, as one grouped point (T43-R19).
 fn grouped_doc() -> ReviewDoc {
-    let mut doc = show_doc();
+    grouped(show_doc(), [0, 1, 2])
+}
+
+/// `doc` with those tracks as one grouped point, its titles in `order` (places in `doc.titles`), the first of them
+/// the group's first.
+fn grouped(mut doc: ReviewDoc, order: [usize; 3]) -> ReviewDoc {
     for (title, line) in doc.titles.iter_mut().zip(["one", "two", "three"]) {
         for stream in [4, 5] {
             let id = format!("{} sub {stream}", title.key);
@@ -2798,7 +2803,8 @@ fn grouped_doc() -> ReviewDoc {
             title.items.push(lines(track, &[format!("Made-up line {line} {stream}").as_str()]));
         }
     }
-    let (key, tracks) = (doc.titles[0].key.clone(), doc.titles[0].items[1..].to_vec());
+    let first = &doc.titles[order[0]];
+    let (key, tracks) = (first.key.clone(), first.items[1..].to_vec());
     doc.points.push(Point {
         kind: PointKind::Subtitles,
         reasons: vec![ReviewReason::SubtitleAmbiguous],
@@ -2808,7 +2814,7 @@ fn grouped_doc() -> ReviewDoc {
             .to_string(),
         answerable: true,
         items: tracks.iter().map(|track| track.id.clone()).collect(),
-        group: doc.titles.iter().map(|title| title.key.clone()).collect(),
+        group: order.iter().map(|at| doc.titles[*at].key.clone()).collect(),
     });
     doc
 }
@@ -3676,8 +3682,9 @@ fn a_wrong_first_episode_is_asked_again() {
     assert_eq!(out.matches(NOT_A_FIRST).count(), 2, "{out}");
     assert_eq!(requests[1]["payload"]["first"], json!(9));
 
-    let (_, out, _, requests) = review(&["review", JOB], &doc, Vec::new(), "\n\n", true);
-    assert!(out.contains(FIRST_QUESTION), "{out}");
+    let (code, out, _, requests) = review(&["review", JOB], &doc, Vec::new(), "\n\n", true);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.ends_with(&format!("{FIRST_QUESTION}\nNothing was changed.\n")), "{out}");
     assert_eq!(kinds(&requests), ["review"], "{out}");
 }
 
@@ -3739,4 +3746,73 @@ fn a_sheet_with_an_earlier_disc_known_asks_no_first_episode() {
     assert_eq!((code, err.as_str()), (0, ""), "{out}");
     assert!(!out.contains("First episode on this disc?"), "{out}");
     assert_eq!(kinds(&requests), ["review", "review_action"]);
+}
+
+/// A group's answer after a first episode is given: the line printed gives it for every title, since that line's sheet
+/// lists the group by scan title and so starts it with another one. Run there, it sends the same request.
+#[test]
+fn a_groups_answer_after_a_first_episode_is_printed_for_every_title() {
+    let asks = grouped(later_disc_doc(), [2, 1, 0]);
+    let given = grouped(given_first_doc(9), [0, 1, 2]);
+    let sdh = SubtitleOverride::Keep { role: SubtitleRole::Sdh };
+    let then = vec![Say::Ok(value_of(&given)), Say::Ok(Value::Null)];
+    let stdin = "\n\n9\n\n\n\ns\n\ny\n";
+    let (code, out, err, guided) = review(&["review", JOB], &asks, then, stdin, true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(subtitles_in(&guided[2]), vec![(1, 4, sdh.clone()), (2, 4, sdh.clone()), (3, 4, sdh)]);
+    let line = printed_line(&out);
+    let words = shell_words(&line);
+    let argv: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    let (code, again, err, requests) = review(&argv, &asks, vec![Say::Ok(Value::Null)], "", false);
+    assert_eq!((code, err.as_str()), (0, ""), "{again}");
+    // The guided run asked one sheet more, so the two requests differ in their IDs alone.
+    assert_eq!(but_for_named(&requests[1])["payload"], but_for_named(&guided[2])["payload"], "{line}");
+}
+
+/// An episodes point that takes no answers is asked no first episode.
+#[test]
+fn a_first_episode_is_not_asked_of_a_point_that_takes_no_answers() {
+    let mut doc = later_disc_doc();
+    doc.points[1].answerable = false;
+    let (code, out, err, requests) = review(&["review", JOB], &doc, Vec::new(), "\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.contains(FILE_IT_NOW_LINE) && !out.contains(FIRST_QUESTION), "{out}");
+    assert_eq!(kinds(&requests), ["review"]);
+}
+
+/// At a hold after the copy a number asks the sheet again with it, and then the lines.
+#[test]
+fn a_first_episode_at_a_copy_hold_asks_the_sheet_again() {
+    use lazymkv_core::remembered::TitleRole;
+    let doc = copied(later_disc_doc());
+    let then = vec![Say::Ok(value_of(&copied(given_first_doc(9)))), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "\n\n9\n\n\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(kinds(&requests), ["review", "review", "review_action"]);
+    assert_eq!(requests[1]["payload"]["first"], json!(9));
+    let roles = vec![(1, TitleRole::Ignored), (2, episodes_of(1, &[10])), (3, episodes_of(1, &[9]))];
+    assert_eq!(episodes_in(&requests[2]).2, roles);
+}
+
+/// A refusal of the sheet asked with a first episode is printed, ends with exit 1, and approves nothing.
+#[test]
+fn a_refused_first_episode_exits_1_and_approves_nothing() {
+    let then = vec![Say::Error("made-up refusal")];
+    let (code, out, err, requests) = review(&["review", JOB], &later_disc_doc(), then, "\n\n9\n", true);
+    assert_eq!((code, kinds(&requests)), (1, vec!["review", "review"]), "{out}");
+    assert_eq!(err, "lazymkvctl: made-up refusal\n");
+}
+
+/// Another show picked, then a first episode: the request with the first episode names the picked show.
+#[test]
+fn a_first_episode_after_another_show_is_asked_for_that_show() {
+    let doc = later_disc_doc();
+    let given = given_first_doc(9);
+    let then = vec![Say::Ok(value_of(&doc)), Say::Ok(value_of(&given)), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "2\n\n9\n\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let identity = json!({"kind": "tv", "id": 900402});
+    let asked = json!({"job": JOB, "all": false, "identity": identity, "season": 1, "first": 9});
+    assert_eq!(requests[2]["payload"], asked);
+    assert_eq!(episodes_in(&requests[3]), (Some(OTHER_SHOW), Some(1), from_first(9)));
 }

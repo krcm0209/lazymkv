@@ -8,7 +8,7 @@
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::remembered::{TitleOverrideEntry, TitleRole};
 use lazymkv_core::review_doc::{
-    self, DocShow, DocTitle, EpisodeLine, FirstEpisode, HeldAs, Item, ItemKind, Point, PointKind, IDENTITY_ID,
+    self, DocShow, DocTitle, FirstEpisode, HeldAs, Item, ItemKind, Point, PointKind, IDENTITY_ID,
     SEASON_ID,
 };
 use lazymkv_core::review_tv;
@@ -202,12 +202,13 @@ impl Session<'_> {
         Ok(())
     }
 
-    /// The guided questions of a show's sheet after its two steps: each title's episode line, then the track points
-    /// (a group once, or each title by itself after `e`), then each title's file and the unlisted episodes, then the
-    /// last question. `y` sends the identity and the season the owner answered in this run (T43-E47), every title's
-    /// line once the episodes point was asked (T43-R11), and the track answers; a filed job whose answers change
-    /// nothing sends nothing (T33-R13). `asked_again` says the sheet was asked for another show or season, which is a
-    /// change. A show held after its copy asks no track and no last question (`guided_copied_show`, T44-R21).
+    /// The guided questions of a show's sheet after its steps (`settle_the_sheet`): each title's episode line, then the
+    /// track points (a group once, or each title by itself after `e`), then each title's file and the unlisted
+    /// episodes, then the last question. `y` sends the identity and the season the owner answered in this run
+    /// (T43-E47), every title's line once the episodes point was asked (T43-R11), and the track answers; a filed job
+    /// whose answers change nothing sends nothing (T33-R13). `asked_again` says the sheet was asked for another show or
+    /// season or with a first episode, which is a change. A show held after its copy asks no track and no last
+    /// question (`guided_copied_show`, T44-R21).
     pub(super) fn guided_show(mut self, asked_again: bool) -> i32 {
         let Some(episodes) = self.ask_episodes() else { return self.nothing_changed() };
         if self.after_copy() {
@@ -410,9 +411,11 @@ impl Session<'_> {
     /// A grouped point (sentence 19), headed by its sentence: the items of its first wanted title, the first with
     /// `review_doc::group_question`. A changed answer is the group's: given for the group's first title, which
     /// `review_tv::expand_groups` repeats; when that title was answered not wanted, written out for each wanted title
-    /// of the group, so that the not-wanted one gets none. `e` at the first question asks each title by itself instead
-    /// (`ask_each_title`). A typed word that is what stands goes into `confirmed` in the same way. None when the input
-    /// ended.
+    /// of the group, so that the not-wanted one gets none. It is written out in the same way on a sheet built with a
+    /// first episode (PU-15): the printed line sends no `first`, so its sheet has no numbers, lists the titles by scan
+    /// title and can start the group with another one, whose answer alone is repeated. `e` at the first question asks
+    /// each title by itself instead (`ask_each_title`). A typed word that is what stands goes into `confirmed` in the
+    /// same way. None when the input ended.
     fn ask_group(&mut self, point: &Point, not_wanted: &[String]) -> Option<Vec<(String, String)>> {
         let _ = writeln!(self.out, "{}", point.sentence);
         let wanted: Vec<String> = point.group.iter().filter(|key| !not_wanted.contains(key)).cloned().collect();
@@ -420,7 +423,8 @@ impl Session<'_> {
         // The asked title's items, each with the group's first title's item at its position.
         let pairs = review_tv::group_items(&self.doc, point, &asked);
         let theirs: Vec<String> = pairs.iter().map(|(_, id)| id.clone()).collect();
-        let first_wanted = point.group.first() == Some(&asked);
+        let given_first = self.doc.show.as_ref().is_some_and(|show| show.first == Some(FirstEpisode::Given));
+        let for_the_group = point.group.first() == Some(&asked) && !given_first;
         let mut words = Vec::new();
         for (at, item) in self.items_of(&asked, &theirs).into_iter().enumerate() {
             let line = if at == 0 { review_doc::group_question(&item) } else { review_doc::question(&item) };
@@ -431,7 +435,7 @@ impl Session<'_> {
                 Asked::Ended => return None,
             };
             let given = if self.stands(&item, &word) { &mut self.confirmed } else { &mut words };
-            if first_wanted {
+            if for_the_group {
                 given.push((item.id.clone(), word));
                 continue;
             }
@@ -574,8 +578,7 @@ enum Shown {
 /// answers do not name is not wanted there (T44-R19).
 fn as_shown(title: &DocTitle, item: &Item, show: &DocShow, after_copy: bool) -> Shown {
     let numbers = title.episode.as_ref().map(|line| line.episodes.as_slice()).unwrap_or_default();
-    let wants_a_number = |line: &EpisodeLine| line.suggested && line.episodes.is_empty() && line.left_out.is_none();
-    if title.episode.as_ref().is_some_and(wants_a_number) {
+    if title.episode.as_ref().is_some_and(review_tv::wants_a_number) {
         return Shown::Nothing;
     }
     if numbers.is_empty() {

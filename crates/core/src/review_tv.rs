@@ -296,8 +296,9 @@ fn block_of(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, Vec<TmdbEpisode>, 
     (block, episodes, session)
 }
 
-/// Whether `line` wants a number the sheet cannot suggest, since the disc's first episode is not known (PU-15).
-fn wants_a_number(line: &EpisodeLine) -> bool {
+/// Whether `line` wants a number the sheet cannot suggest, since the disc's first episode is not known (PU-15). Def:
+/// PU-15. Use: `settle_first`, `numbers_words`, `item_order`, ctl's `as_shown`.
+pub fn wants_a_number(line: &EpisodeLine) -> bool {
     line.suggested && line.episodes.is_empty() && line.left_out.is_none()
 }
 
