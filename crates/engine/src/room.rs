@@ -12,9 +12,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lazymkv_core::job::Event;
+use lazymkv_core::record::job_id_shaped;
 use lazymkv_core::settings::configured_root;
 
-use crate::cleanup::{delete_rip_but_replaced, job_id_shaped};
+use crate::cleanup::delete_rip_but_replaced;
 use crate::owner::Msg;
 use crate::space::SpaceCheck;
 
