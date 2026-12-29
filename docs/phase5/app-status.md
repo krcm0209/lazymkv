@@ -79,8 +79,8 @@ neither clippy nor rustfmt.
 The code changed after that, last with `07b2851e`. No run of it in CI had been seen when this was written.
 
 The pictures show every made-up state, some also at 320 pixels, at 200% text and in a contrast theme. They were looked
-through at `b2e5b3ec`, from which SP-E53 to E55 came. At `d808139b` the final review looked at all states, and
-the session that built the page at four of them.
+through at `b2e5b3ec`, from which SP-E53 to E55 came. At `d808139b` all states were looked at again, by the
+final review and by the session that built the page, and nothing was wrong with a drawing.
 
 The design has drawings of three states only: a disc that is copied, no disc, and lazymkv that does not run. The page
 matches those but for two things. The title in the card "The disc in the drive" is not bold, and the bar has no "Set-up"
@@ -301,4 +301,14 @@ keep in the app, and a button for a wrong setting.
 - A title with hyphens, or in Thai, can get smaller letters on the sign than it needs.
 - Whoever used the mouse on "Status" and then scrolled jumps to the top when a zoom makes the bar one row or two.
 - A refusal can show the engine's text with a job's number or a command (SP-E37).
+- When two messages of the engine come at almost the same moment, a screen reader may get only the second. A new problem
+  that a check finds is then in its entry, and only "Last check: Problem" is said. The fix is to compare with the page
+  that was drawn last.
+- With two drives, a disc that waits for something else, such as free space, and is put in again while the other disc is
+  copied reads "Next: ..." as well.
+- With two drives, a disc whose questions were answered and that then waits behind another one has no "Next: ...".
+- A failed disc that is to be tried again keeps "lazymkv tries this one again ..." until the app connects anew, if the
+  engine can't write that disc's record when its turn comes.
+- A disc that is put in while lazymkv still reads from the whole copy of the one before reads "Nothing happens with this
+  disc right now" until its turn.
 - Closing the icon within a second of "Restart lazymkv" can leave the new app without the engine watching it.

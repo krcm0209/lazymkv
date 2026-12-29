@@ -281,8 +281,8 @@ When a button could not do its work:
 
 ### For a screen reader only
 
-A screen reader says the first of these by itself, once each time: when the sign has a new title or line, when a disc or
-a question comes to wait for you, and when a check that you asked for has ended. It never says the percentage by itself.
+A screen reader says the first of these by itself, once each time: when the sign has a new title or line, when something
+new comes to wait for you, and when a check that you asked for has ended. It never says the percentage by itself.
 
 | Text | Example |
 |---|---|
