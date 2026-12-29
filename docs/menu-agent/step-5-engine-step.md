@@ -829,7 +829,9 @@ owner's to answer.
 
 ## What no step holds yet
 
-- **The release's runtime**, its design and its licences.
+- *Note of 2026-12-28:* the first item here was "The release's runtime, its design and its licences". It is done: the
+  release package carries the runtime, and a job of the package's engine has made a map with it
+  (`docs/menu-agent/runtime-step-5-acceptance.md`).
 - **A user's own languages, region and country** for the player's profile (SC-10).
 - **The owner's rulings still open from the earlier steps** (T5-3 first), which this pull request does not need.
 - **A measurement of menu sessions while a rip runs at the same time.** The first time both can happen is the proof on
