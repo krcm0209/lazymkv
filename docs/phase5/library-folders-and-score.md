@@ -53,8 +53,9 @@ A film's files are named after the folder they go in, as Jellyfin and Plex want 
 (2001)/Synthetic Movie (2001) - 2160p.mkv`. A show's episodes keep lazymkv's names and go into the season folder that is
 there (`Season 1` for `Season 01`), else into a new one. No folder that is there is ever renamed or moved.
 
-When the folder that a disc belongs in is not there any more, lazymkv asks again and never makes it itself. Give the
-folder its name back and approve the job without an answer, and it is used again.
+When a folder that you picked, or that lazymkv found or remembers, is not there any more, lazymkv asks again and never
+makes it itself. Give the folder its name back and approve the job without an answer, and it is used again. A folder
+that lazymkv made with its own name can be made again.
 
 ## What it remembers
 
@@ -113,11 +114,15 @@ Other limits:
 - A file you named by hand for the same film or episode is not noticed. The new file is filed beside it.
 - A library that never lists its folders within 30 seconds keeps the job waiting for the share. Making the film's own
   folder by hand ends that.
-- A share that drops while the names are being read, and a folder renamed only in upper and lower case, are not noticed.
+- A folder renamed only in upper and lower case is not noticed.
+- When the share drops for just the moment in which lazymkv checks, at filing, that a picked folder is there, the job is
+  held as if the folder were gone. Approving it as it stands files it.
 - A disc that had to be copied whole can ask twice in a row: first for its titles, then for the folder.
-- A show's folder can be renamed while one of its jobs has filed some episodes and not all. The job then asks again.
-  With the answer `new`, the episodes that were filed before stay in the renamed folder too.
-- A season folder that is renamed while its episodes are being made is made again under its old name.
+- A show's folder can be renamed while one of its jobs has filed some episodes and not all. When you picked that folder,
+  or lazymkv found or remembers it, the job asks again; with the answer `new`, the episodes that were filed before stay
+  in the renamed folder too. When lazymkv made the folder itself, or when a season folder was renamed, the job fails
+  until the old name is back or the disc is ripped again.
+- A season folder that is renamed while its first episodes are being made is made again under its old name.
 - When lazymkv is updated while a disc waits for its folder, and another disc's filing sends it on, a title that the new
   version is less sure of is filed without a question.
 - With `jellyfin10_compat` on and no TMDb record in hand, a sheet can leave out a file's path.
@@ -125,6 +130,10 @@ Other limits:
   shorter than the one that is made.
 - A folder's number in the one-line form is that of the sheet as it is now. A number read on an earlier sheet can mean
   another folder. The folder's name is printed with it, and without `--yes` nothing is sent.
+- When the list holds the folder that lazymkv would make itself, and you pick it by its number, you are not asked about
+  a file that is in the way there. The job is then held once more, for that file.
+- The sheet of a filed job can say "approve the job without answering this" about a folder that is gone. A filed job
+  cannot be approved: press Enter at the question and answer the last one with `y`.
 - In a job that was held at filing because its folder was gone, a replay shows the question while the recorded decision
   does not, until the job is decided again.
 - A waiting disc can stay held although its folder is known by then: after a stop of the engine at that moment, or with

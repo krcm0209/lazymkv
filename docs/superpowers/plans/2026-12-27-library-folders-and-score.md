@@ -184,7 +184,8 @@ Filing into an existing folder:
   `folder_found` as a collision at filing holds it (`FileCollided`, the partial file deleted), and `folder.json` says
   the folder is gone, with its question open. An open `folder.json` that File meets is such a hold that a crash or a
   stop cut short, so File holds the job again; one that does not read fails File. A title that is in no place any more,
-  because its folder was renamed after it was filed and the job was cut short, asks for the folder in the same way.
+  because its picked folder was renamed after it was filed and the job was cut short, asks for the folder in the same
+  way.
 - **LF-R12. Remembered per work, not per disc.** `<data>/folders.json` holds one entry per kind and TMDb ID: its root,
   the folder or none for `new`, the title, how it was found (`id` or `answer`), the job that wrote it and when. It
   counts only while its root is the current one. It is written once every title is filed, beside the remembered
@@ -571,7 +572,8 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
 **Interfaces:**
 - Consumes: Tasks 2 and 3.
 - Produces: `pub const FOLDER_ID: &str = "folder"`; `ReviewDoc.folder: Option<DocFolder>`, `DocFolder { found:
-  Vec<FoundFolder>, using: Option<String>, new: String }`; `DocInputs.folder: Option<&WorkFolder>`;
+  Vec<FoundFolder>, gone: Option<String>, using: Option<String>, new: String, another: bool }`;
+  `DocInputs.folder: Option<&WorkFolder>`;
   `review_doc::folder_question(doc: &ReviewDoc) -> String`; `answers_of` takes `folder` with a number or `new`.
 
 - [x] **Step 1: Failing tests.** `review_doc.rs`: a job held for `folder_found` has one job-level point after the
@@ -721,7 +723,7 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
 - Create: `docs/phase5/library-folders-and-score.md`
 - Modify: `docs/superpowers/specs/2026-10-04-lazymkv-design.md`, `README.md` (one line for each part)
 
-- [ ] **Step 1: The design.** Section 7, "Overwriting", in place of "The library is read only at the paths the namer
+- [x] **Step 1: The design.** Section 7, "Overwriting", in place of "The library is read only at the paths the namer
   builds: the final path, and one listing of the film's folder (LIB-7).":
 
   > The library is read at the paths the namer builds: the final path, and one listing of the film's folder (LIB-7).
@@ -735,8 +737,8 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
   `docs/privacy.md`, "What is in your library": lazymkv now also reads the names of the folders in your Movies or Shows
   folder, keeps the list of the ones that look like the film or show on this PC, and no report holds it. The folder
   that is used is in the file's path, which a message to the webhook and the tuning copy can hold.
-- [ ] **Step 2: The whole-branch review** (opus, split by the two parts) and one fix wave with the crates' tests.
-- [ ] **Step 3: The notes:** how each part looks, with the stand-in sheets and a made-up score; the rulings LF-R0 to
+- [x] **Step 2: The whole-branch review** (opus, split by the two parts) and one fix wave with the crates' tests.
+- [x] **Step 3: The notes:** how each part looks, with the stand-in sheets and a made-up score; the rulings LF-R0 to
   R23 and those of the build, each with its cost if wrong; the known limits: a title in another language than TMDb's
   title and original title, a film one level deeper, a loose file in the root, a cut's own folder, a hand-named copy
   of the same film or episode in the folder, a root that never lists within 30 s, a folder that is not matched and so
