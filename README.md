@@ -43,7 +43,7 @@ as you would want to watch it.
 
 <p align="center">
   <img src="docs/images/what-is-kept.svg" width="880"
-       alt="What ends up in the file will be your choice, coming soon: everything on the disc, which is every version of the film, every sound track, all subtitles and all extras; or what you choose by languages, sound tracks, commentary, subtitles, versions and extras. You answer once, for every disc.">
+       alt="What ends up in the file is your choice: everything on the disc, which is every version of the film, every sound track, all subtitles and all extras; or what you choose by languages, sound tracks, commentary, subtitles, versions and extras. Extras are coming soon. You answer once, for every disc.">
 </p>
 
 **You choose.** Before your first rip lazymkv asks what you want to keep, in plain words and without steering you to an
