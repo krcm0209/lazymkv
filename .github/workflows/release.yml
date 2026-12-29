@@ -25,8 +25,9 @@ name: Release
 # contents: write; GH_TOKEN is set on its last step only, and its checkout keeps no credentials. It runs gate.sh
 # publish first, which refuses unless the tag is v<workspace version>, the version is not 0.0.0, the FFmpeg build, the
 # menu runtime and the launcher are all verified (T6-R11, MR4-R2) and the sources of the libraries inside mkvmerge.exe
-# are listed, and only then creates a draft release, which only the owner can publish (D1). The workspace version stays
-# 0.0.0 in phase 2, so the job refuses every tag until the first real version (call 7).
+# are listed, and only then creates a draft release, which only the owner can publish (D1). The draft's text is the
+# version's section of CHANGELOG.md, taken out by packaging/release/notes.sh; without one there is no draft. The
+# workspace version stays 0.0.0 in phase 2, so the job refuses every tag until the first real version (call 7).
 #
 # It runs on a pull request that changes packaging/, the crates, the workspace manifests and lock, the toolchain pin,
 # .cargo/, the licence, this workflow or one of the two it calls, by hand, and for a v* tag (T6-R10, widened by the
@@ -278,6 +279,11 @@ jobs:
           fi
           (cd "$RUNNER_TEMP/release" && sha256sum --check --strict SHA256SUMS)
           bash packaging/release/gate.sh publish "$GITHUB_REF" "$versions"
+          notes="$RUNNER_TEMP/release-notes.md"
+          bash packaging/release/notes.sh CHANGELOG.md "$versions" > "$notes"
+          # P15: a release is unsigned.
+          printf '\n%s\n' "The programs in this release are not signed, so Windows may warn you before it runs them." \
+            >> "$notes"
           echo "version=$versions" >> "$GITHUB_OUTPUT"
 
       - name: Create the draft release
@@ -289,4 +295,4 @@ jobs:
         run: |
           set -euo pipefail
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "lazymkv $VERSION" \
-            --notes "This release is unsigned (P15)." "$RUNNER_TEMP"/release/*
+            --notes-file "$RUNNER_TEMP/release-notes.md" "$RUNNER_TEMP"/release/*
