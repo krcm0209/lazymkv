@@ -890,3 +890,34 @@ fn the_second_disc_answered_with_enter_files_and_closes_the_session() {
     assert_eq!(numbers, (1..=8).collect::<Vec<u64>>(), "{stored}");
     assert_eq!(stored["closed"], json!(true), "{stored}");
 }
+
+/// PU-15 over the test pipe: the season's second disc is put in first. `1` is typed at the season, since none is known,
+/// then `4` at the first episode, which asks the sheet again with it; then Enter at each of the four lines and `y`. The
+/// disc's titles are filed from episode 4 on.
+#[test]
+fn a_second_disc_put_in_first_is_asked_for_its_first_episode() {
+    let all = ["movie-direct", "tv-mapped-season", "tv-mapped-season-d2", "tv-unknown-season", "tv-unknown-season-d2"];
+    let harness = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &all, json!({}));
+    let record = fs::read(harness.tools().join("tmdb-tv-answer.json")).unwrap();
+    let season = fs::read(harness.tools().join("tmdb-season-answer.json")).unwrap();
+    harness.http().answer(&lazymkv_clients::record_url(STAND_IN_SHOW), 200, &record);
+    harness.http().answer(&lazymkv_clients::season_url(STAND_IN_SHOW.id, 1), 200, &season);
+    let search = fs::read_to_string(harness.tools().join("tmdb-search-show.json")).unwrap();
+    harness.miss_disc("stand-in_show_d2", &search);
+    common::answer_film_result(&harness);
+    harness.insert("tok1", "stand-in_show_d2");
+    let id = format!("{}-1", harness.fingerprint("stand-in_show_d2").to_ascii_lowercase());
+    harness.wait("the job is held", |h| h.state_of(&id) == "NeedsReview");
+    harness.settle();
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str()], b"1\n4\n\n\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.contains("The disc's name says disc 2, and no earlier disc of this season is known."), "{out}");
+    assert!(out.contains("First episode on this disc?  Type its number, or Enter"), "{out}");
+    assert!(out.contains("and start at episode 4, the first on this disc as you said."), "{out}");
+    assert!(out.ends_with("Accepted. The job is queued to file; watch it with: lazymkvctl watch\n"), "{out}");
+    filed(&harness, &id);
+    let named = |code: &str| format!("{STAND_IN_FOLDER}/Stand-in Show (2011) - {code}.mkv");
+    let wanted =
+        [named("S01E04 - Fourth"), named("S01E05-E06"), named("S01E07 - Seventh"), named("S01E08 - Eighth")];
+    assert_eq!(files_below(&harness.shows()), wanted);
+}

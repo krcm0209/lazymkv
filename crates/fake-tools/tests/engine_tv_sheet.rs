@@ -18,7 +18,7 @@ use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::plan::tv::SeasonSession;
 use lazymkv_core::plan::PlannedRole;
 use lazymkv_core::review::ReviewReason;
-use lazymkv_core::review_doc::{PointKind, ReviewDoc};
+use lazymkv_core::review_doc::{FirstEpisode, PointKind, ReviewDoc};
 use lazymkv_engine::testkit::Harness;
 use serde_json::{json, Value};
 
@@ -1554,9 +1554,10 @@ fn the_next_discs_sheet_starts_at_the_next_episode() {
     assert_eq!(doc.identity.default, Some(0));
 }
 
-/// Review Focus 1: both discs are ripped and held before either is reviewed. Each sheet, asked for the show and season
-/// 1, suggests 1, 2-3, 4 and 5. The first disc is approved with 1, 2-3 and 4, its fourth title not wanted; the second
-/// disc's sheet, asked again, starts after the episodes that approval gave: 5, 6-7, 8 and 9.
+/// Review Focus 1: both discs are ripped and held before either is reviewed. Asked for the show and season 1, the first
+/// disc's sheet suggests 1, 2-3, 4 and 5, and the second's gives no number (PU-15). The first disc is approved with 1,
+/// 2-3 and 4, its fourth title not wanted; the second disc's sheet, asked again, starts after the episodes that
+/// approval gave: 5, 6-7, 8 and 9.
 #[test]
 fn two_unknown_discs_ripped_before_either_is_reviewed_get_numbers_that_follow() {
     let h = two_discs(&[], json!({}));
@@ -1575,7 +1576,7 @@ fn two_unknown_discs_ripped_before_either_is_reviewed_get_numbers_that_follow() 
     let with = json!({"identity": SHOW, "season": 1});
     let from_one = [(0, vec![1]), (1, vec![2, 3]), (2, vec![4]), (4, vec![5])];
     assert_eq!(numbers_on(&sheet(&mut c, &first, with.clone())), from_one);
-    assert_eq!(numbers_on(&sheet(&mut c, &second, with.clone())), from_one);
+    assert_eq!(numbers_on(&sheet(&mut c, &second, with.clone())), without_numbers());
     approve_and_file(&h, &mut c, &first, json!({"identity": SHOW, "titles": every_title()}));
     let doc = sheet(&mut c, &second, with);
     assert_eq!(doc.show.as_ref().map(|show| (show.after, show.start)), Some((Some(4), 5)));
@@ -1747,6 +1748,172 @@ fn an_answered_tv_job_runs_with_no_unrecorded_url() {
     season.extend(second_files());
     assert_eq!(files_under(&h.shows()), season);
     assert_eq!(h.http().unrecorded(), Vec::<String>::new());
+}
+
+// PU-15: whole jobs with a later disc put in first.
+
+/// Whether the sheet asks for the first episode, where its numbers start and the last one another disc holds.
+fn first_of(doc: &ReviewDoc) -> (Option<FirstEpisode>, u32, Option<u32>) {
+    let show = doc.show.as_ref().expect("a show block");
+    (show.first, show.start, show.after)
+}
+
+/// The second disc's lines with no episode number, and its lines when its numbers start at 4.
+fn without_numbers() -> [(u32, Vec<u32>); 4] {
+    [(0, vec![]), (1, vec![]), (2, vec![]), (4, vec![])]
+}
+
+fn from_four() -> [(u32, Vec<u32>); 4] {
+    [(0, vec![4]), (1, vec![5, 6]), (2, vec![7]), (4, vec![8])]
+}
+
+/// The second disc's four titles filed with the numbers of `from_four`.
+fn answered_from_four() -> Value {
+    json!([episodes(0, 1, &[4]), episodes(1, 1, &[5, 6]), episodes(2, 1, &[7]), episodes(4, 1, &[8])])
+}
+
+/// The files of `answered_from_four`.
+fn files_from_four() -> BTreeSet<String> {
+    [
+        episode_file("S01E04", Some("Fourth")),
+        episode_file("S01E05-E06", None),
+        episode_file("S01E07", Some("Seventh")),
+        episode_file("S01E08", Some("Eighth")),
+    ]
+    .into()
+}
+
+/// PU-15: the season's second disc goes in alone. Its job is held for `tv_unmapped` with no episode number in its plan.
+/// Its sheet asks for the first episode, before the season is known and once it is given. Asked again with `first: 4`
+/// its lines start at 4, the approval with those answers files them as such, and the stored session holds them.
+#[test]
+fn a_second_disc_put_in_first_is_filed_from_the_episode_the_owner_names() {
+    let h = two_discs(&[], json!({}));
+    answer_film_result(&h);
+    let id = second_ended(&h);
+    let summary = lazymkv_core::ipc::job_summary(&h.record(&id));
+    assert_eq!((h.state_of(&id), summary.review_reasons), ("NeedsReview".into(), vec![ReviewReason::TvUnmapped]));
+    let plan = h.record(&id).plan.expect("a plan");
+    let planned: Vec<Vec<u32>> =
+        plan.titles.iter().filter_map(|title| match &title.role {
+            PlannedRole::Episode(episode) => Some(episode.episodes.clone()),
+            _ => None,
+        }).collect();
+    assert_eq!(planned, vec![Vec::<u32>::new(); 4]);
+    let mut c = client(&h);
+    let doc = sheet(&mut c, &id, json!({}));
+    assert_eq!(doc.show.as_ref().and_then(|show| show.season), None);
+    assert_eq!(first_of(&doc), (Some(FirstEpisode::Ask(2)), 1, None));
+    assert_eq!(numbers_on(&doc), without_numbers());
+    let season = json!({"identity": SHOW, "season": 1});
+    let doc = sheet(&mut c, &id, season.clone());
+    assert_eq!(first_of(&doc), (Some(FirstEpisode::Ask(2)), 1, None));
+    assert_eq!(numbers_on(&doc), without_numbers());
+    let doc = sheet(&mut c, &id, json!({"identity": SHOW, "season": 1, "first": 4}));
+    assert_eq!(first_of(&doc), (Some(FirstEpisode::Given), 4, None));
+    assert_eq!(numbers_on(&doc), from_four());
+    let overrides = json!({"identity": SHOW, "season": 1, "titles": answered_from_four()});
+    approve_and_file(&h, &mut c, &id, overrides);
+    assert_eq!(files_under(&h.shows()), files_from_four());
+    let session = stored_session(&h, SHOW.id, 1);
+    assert_eq!(entries_of(&session, &h.fingerprint(SECOND)), [(4, 0), (5, 1), (6, 1), (7, 2), (8, 4)]);
+}
+
+/// PU-15: with the first episode not known the sheet has no number to take, and an approval that names no title is
+/// refused, with no answers at all and with the show and the season only, and so is one that names one title of four.
+/// Nothing is saved or filed and the job stays held.
+#[test]
+fn approve_is_refused_while_the_first_episode_is_not_known() {
+    let h = two_discs(&[], json!({}));
+    answer_film_result(&h);
+    let id = second_ended(&h);
+    let (before, transitions) = (folder_bytes(&h, &id), h.transitions(&id).len());
+    let mut c = client(&h);
+    // Asked for the season, no line has a number that Enter or an approval could take.
+    assert_eq!(numbers_on(&sheet(&mut c, &id, json!({"identity": SHOW, "season": 1}))), without_numbers());
+    let none = format!("job {id} has titles with no episode number yet. Answer them with: lazymkvctl review {id}");
+    for overrides in [json!({}), json!({"identity": SHOW, "season": 1})] {
+        assert_eq!(approve(&mut c, &id, overrides.clone()), Some(none.clone()), "{overrides}");
+    }
+    // One title answered: no other takes a number by itself.
+    let one = json!({"identity": SHOW, "season": 1, "titles": [episodes(0, 1, &[4])]});
+    let other = format!("job {id}: title 1 has no episode. Give every title an episode number, or mark it not wanted.");
+    assert_eq!(approve(&mut c, &id, one), Some(other));
+    h.settle();
+    assert_eq!(h.state_of(&id), "NeedsReview");
+    assert_eq!((folder_bytes(&h, &id), h.transitions(&id).len()), (before, transitions));
+    assert!(files_under(&h.shows()).is_empty(), "{:?}", files_under(&h.shows()));
+}
+
+/// PU-15, Review Focus 2: both discs are ripped and held before either is reviewed. The second disc's sheet asks for
+/// its first episode until the first disc is answered. Asked again, it asks nothing and goes on after episode 4.
+#[test]
+fn the_second_disc_asks_nothing_once_the_first_is_answered() {
+    let h = two_discs(&[], json!({}));
+    answer_film_result(&h);
+    h.insert("tok0", DISC);
+    h.insert("tok1", SECOND);
+    let first = format!("{}-1", h.fingerprint(DISC).to_ascii_lowercase());
+    let second = format!("{}-1", h.fingerprint(SECOND).to_ascii_lowercase());
+    ended_once(&h, &first);
+    ended_once(&h, &second);
+    let mut c = client(&h);
+    let season = json!({"identity": SHOW, "season": 1});
+    assert_eq!(first_of(&sheet(&mut c, &first, season.clone())).0, None);
+    assert_eq!(first_of(&sheet(&mut c, &second, season.clone())).0, Some(FirstEpisode::Ask(2)));
+    approve_and_file(&h, &mut c, &first, json!({"identity": SHOW, "titles": every_title()}));
+    for with in [season, json!({})] {
+        let doc = sheet(&mut c, &second, with);
+        assert_eq!(first_of(&doc), (None, 5, Some(4)));
+        assert_eq!(numbers_on(&doc), [(0, vec![5]), (1, vec![6, 7]), (2, vec![8]), (4, vec![9])]);
+    }
+}
+
+/// PU-15, the other order: the second disc is put in first and filed from episode 4 on. The first disc's sheet then
+/// asks nothing: it starts at 1, the first episode no other disc holds, and skips the second disc's.
+#[test]
+fn the_first_disc_after_a_second_disc_starts_at_episode_1() {
+    let h = two_discs(&[], json!({}));
+    answer_film_result(&h);
+    let second = second_ended(&h);
+    let mut c = client(&h);
+    let overrides = json!({"identity": SHOW, "season": 1, "titles": answered_from_four()});
+    approve_and_file(&h, &mut c, &second, overrides);
+    let first = held(&h);
+    let doc = sheet(&mut c, &first, json!({}));
+    assert_eq!(first_of(&doc), (None, 1, Some(8)));
+    assert_eq!(numbers_on(&doc), [(0, vec![1]), (1, vec![2, 3]), (2, vec![9]), (4, vec![10])]);
+    let text = lazymkv_core::review_doc::render(&doc);
+    assert!(text.contains("and start at episode 1, the first one that no other disc holds.\n"), "{text}");
+    assert!(!text.contains("First episode on this disc?"), "{text}");
+}
+
+/// PU-15: a stored season 1 holds another disc's episodes 5 and 6 and not episode 1, so the second disc is asked all
+/// the same. A first episode given that is taken is said to be taken. TMDb lists 8 episodes, so past them no title is
+/// known to hold two.
+#[test]
+fn a_later_disc_is_asked_when_no_known_disc_holds_episode_1() {
+    let h = two_discs(&[], json!({}));
+    answer_film_result(&h);
+    let mut earlier = SeasonSession::new(SHOW.id, 1, Some(8));
+    lazymkv_core::plan::tv::assign(&mut earlier, ANOTHER_DISC, &[(5, 0), (6, 1)]);
+    let mut stored = serde_json::to_value(&earlier).unwrap();
+    stored.as_object_mut().unwrap().insert("format".to_string(), json!("lazymkv session v1"));
+    fs::create_dir_all(h.data().join("sessions")).unwrap();
+    fs::write(h.data().join("sessions").join(format!("{}-s01.json", SHOW.id)), stored.to_string()).unwrap();
+    let id = second_ended(&h);
+    let mut c = client(&h);
+    let doc = sheet(&mut c, &id, json!({}));
+    assert_eq!(doc.show.as_ref().and_then(|show| show.season), Some(1));
+    assert_eq!(first_of(&doc), (Some(FirstEpisode::Ask(2)), 1, Some(6)));
+    assert_eq!(numbers_on(&doc), without_numbers());
+    let text = lazymkv_core::review_doc::render(&doc);
+    let unknown = "and no disc with episode 1 is known. The last episode taken by another disc is 6.";
+    assert!(text.contains(unknown), "{text}");
+    let doc = sheet(&mut c, &id, json!({"first": 5}));
+    assert_eq!(numbers_on(&doc), [(0, vec![7]), (1, vec![8]), (2, vec![9]), (4, vec![10])]);
+    let text = lazymkv_core::review_doc::render(&doc);
+    assert!(text.contains("and start at episode 7: episode 5, the first you said, is taken."), "{text}");
 }
 
 /// Design part 8.2 (Z4-7): the session's default is a default on a held sheet. The second disc is filed first, as
