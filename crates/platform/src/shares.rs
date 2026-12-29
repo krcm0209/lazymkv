@@ -132,7 +132,8 @@ pub(crate) trait ShareApi: Send + Sync {
 
 /// The `ShareConnector` of design part 6.1 over a `ShareApi` (P7, S11, V15; Ruling W14): the session's access first,
 /// lazymkv's stored credential second, a refused credential not tried again until its value changes (Review Focus 5),
-/// and texts that hold no user name or password. Def: T3-14. Use: T3-14.
+/// except that after `NO_RIGHTS` a check may have it tried once more (`ask_again`), and texts that hold no user name or
+/// password. Def: T3-14. Use: T3-14.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct Shares<A: ShareApi> {
     /// The Windows calls.

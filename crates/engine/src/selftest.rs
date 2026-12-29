@@ -493,12 +493,13 @@ fn still_wanted(given_up: &dyn Fn() -> bool) -> Result<(), (CheckCode, String)> 
 
 /// The write, rename and delete probe of spec 7 in `dir`: `lazymkv-selftest.probe` written, renamed with
 /// `rename_no_replace` and deleted; Err is the word and the sentence of the step that failed. Once `given_up` it writes
-/// and renames nothing more, and removes what it wrote.
+/// and renames nothing more, and removes nothing but what it wrote itself.
 fn probe(dir: &Path, given_up: &dyn Fn() -> bool) -> Result<(), (CheckCode, String)> {
     let at = |path: &Path, error: io::Error| (no_write(&error), format!("{}: {error}", path.display()));
     let (probe, renamed) = (dir.join(PROBE_FILE), dir.join(PROBE_RENAMED));
-    let _ = fs::remove_file(&renamed);
     still_wanted(given_up)?;
+    // An earlier check may have been unable to remove it.
+    let _ = fs::remove_file(&renamed);
     fs::write(&probe, b"lazymkv self-test\n").map_err(|error| at(&probe, error))?;
     let moved = still_wanted(given_up)
         .and_then(|()| rename_no_replace(&probe, &renamed).map_err(|error| at(&renamed, error)));
@@ -1749,6 +1750,18 @@ pub(crate) mod tests {
                 assert_eq!(left, 0, "{library} {steps}: the probe's file is still there");
             }
         }
+    }
+
+    /// Given up before the probe, a check also leaves a file there that an earlier one could not remove.
+    #[test]
+    fn a_check_that_is_given_up_removes_nothing_either() {
+        let s = Scratch::new("given-up-earlier-file");
+        let earlier = s.0.join(PROBE_RENAMED);
+        fs::write(&earlier, "of an earlier check").unwrap();
+        assert!(probe(&s.0, &|| true).is_err());
+        assert!(earlier.is_file(), "the earlier check's file was removed");
+        assert_eq!(probe(&s.0, &|| false), Ok(()));
+        assert!(fs::read_dir(&s.0).unwrap().next().is_none(), "a whole probe leaves nothing");
     }
 
     /// Windows says "not found" of a share that has just gone, too. So a folder on a share is called missing only when
