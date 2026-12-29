@@ -1,7 +1,7 @@
 # The Windows installer and the protections of PU-10
 
 Date: 2026-12-29.
-Status: the owner accepted the recommended answers to IO-1 to IO-7 on 2026-12-29 ("Accept the first 7"). IO-8 is open, with a new recommendation. The designer's own calls are in part 15 (IC-1 to IC-25). A fresh reviewer checked it against the code and the documents on 2026-12-29, and the findings are worked in.
+Status: approved by the owner on 2026-12-29, with the recommended answer to each of the eight questions in part 14 ("Accept the first 7", then "Yes, a pre-release"). The designer's own calls are in part 15 (IC-1 to IC-25). A fresh reviewer checked it against the code and the documents on 2026-12-29, and the findings are worked in.
 
 "The spec" is `docs/superpowers/specs/2026-10-04-lazymkv-design.md`. "The app design" is `docs/superpowers/specs/2026-12-27-tray-app-design.md`. This document works out the last piece of phase 5a before the test with a stranger: the installer (P24) and the protections of PU-10.
 
@@ -409,7 +409,7 @@ The removal with "Yes" is tried in CI only, so that the owner's records are at n
 A PC that never had lazymkv, a person who never saw it, one disc, and only the README. If lazymkv holds the disc with a question, the person answers it in the app. Nobody helps. Where they stop, words change.
 
 - **How they get the file (IO-8).** From a pre-release on GitHub, such as `v0.1.0-rc.1`, downloaded with a browser. Not on a stick: Windows then shows none of its warnings, and the test would leave out its hardest part. A draft release does not work, since only people who may write to the repository see it. The person gets the address of the pre-release's page, because the README's link leads to the latest full release only.
-- **What that asks for.** The owner's word, since it is the first public release of any kind (P28). A version number of its own, raised by a pull request as for any release. The version notice must count `0.1.0-rc.1` as older than `0.1.0`, so that the tester hears of the real release.
+- **What that asks for.** The owner chose this way (IO-8). Publishing it still needs the owner's word at that time, since it is the first public release of any kind (P28). A version number of its own, raised by a pull request as for any release. The version notice must count `0.1.0-rc.1` as older than `0.1.0`, so that the tester hears of the real release.
 - **The licences come first.** Whoever gets the program must be able to get its sources, a single tester too, by whatever way the file reaches them. So `mkvmerge.exe` has to be out of the package, or its libraries' sources attached, before this test and not only before the release.
 - **Before it** the owner asks one question: is Smart App Control on? If it is, the test has its first result, and IO-5 is asked again.
 - **At the end** the person removes lazymkv again.
@@ -431,7 +431,7 @@ Each gets its plan after this design is approved. None starts before that.
 
 **One thing must be known early.** The app's pull request with the status page would build the app's own restart of a dead engine (app design 7.3). The owner took the watcher (IO-3), so it is left out there, or pull request 2 takes it out again.
 
-Then the test with a stranger, which waits for 6, for all four of the app's pages, for `mkvmerge.exe` to be out of the package (or for its libraries' sources to be attached), and for the owner's word on how the file is given (IO-8). Then release 0.1, on the owner's word.
+Then the test with a stranger, which waits for 6, for all four of the app's pages, for `mkvmerge.exe` to be out of the package (or for its libraries' sources to be attached), and for the owner's word to publish the pre-release (9.3). Then release 0.1, on the owner's word.
 
 ## 11. If something goes wrong
 
@@ -470,7 +470,7 @@ Each is changed by the pull request that builds it, not by this one.
 
 ## 14. The owner's questions
 
-The owner accepted the recommended answers to IO-1 to IO-7 on 2026-12-29.
+The owner accepted all eight recommended answers on 2026-12-29.
 
 - **IO-1. The tool.** Inno Setup, WiX, or another? *Recommended: Inno Setup 7.1.1. It works with the account that lazymkv needs and removes only what it installed. It costs nothing for a project that earns nothing.*
 - **IO-2. An update while a disc is in work.** Should the engine finish its step and then stop, or should Setup only say "try again later"? *Recommended: finish the step. It costs a new state in the engine. "Later" costs nothing, but a user with a pile of discs may never find the moment.*
