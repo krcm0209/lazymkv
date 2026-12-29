@@ -9,7 +9,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use lazymkv_core::audio::rule::Only;
-use lazymkv_core::keep::{asked_about, Entry, LevelsEntry, MissingPass, Pass, PassesFile, PASSES_FILE, PASSES_FORM};
+use lazymkv_core::keep::{
+    asked_about, ChecksumsEntry, Entry, LevelsEntry, MissingPass, Pass, PassesFile, PASSES_FILE, PASSES_FORM,
+};
 use lazymkv_core::recording::{read_json, PathKey, Tree};
 use lazymkv_core::settings::Settings;
 use lazymkv_core::tracks::subtitle::unsettled;
@@ -77,11 +79,16 @@ impl Outcome {
 }
 
 /// The words on a pass. A missing one that leaves nothing to ask is not asked about: the user's words on the tracks
-/// settle it.
+/// settle it, or it was due for the menu, which names none of the tracks (KP4-E21).
 fn words_on(pass: Pass, inputs: &DecideInputs, now: &PassesFile) -> &'static str {
-    match outcome(pass, inputs, now) {
-        Outcome::Missing if leaves_nothing_to_ask(pass, inputs) => "due, but not measured: your answers settle it",
-        outcome => outcome.words(),
+    let outcome = outcome(pass, inputs, now);
+    if outcome != Outcome::Missing {
+        return outcome.words();
+    }
+    match without_a_question(pass, inputs) {
+        Some(NoQuestion::Settled) => "due, but not measured: your answers settle it",
+        Some(NoQuestion::NotNamed) => Outcome::Skipped.words(),
+        None => outcome.words(),
     }
 }
 
@@ -163,7 +170,8 @@ pub fn read_passes(tree: &dyn Tree, label_dir: &PathKey) -> Result<Option<Passes
 /// The table for the title and the plan of `inputs`, in the file's own track numbers. Nothing that was measured is
 /// looked at. None in the rules from before the choices. Err where there is no plan, where a question on what to keep
 /// is open, or with what stops the decision too. A track that the file lacks has the number -1, which no result has.
-/// With agent mode off no menu map is made (`makes_no_map`), so nothing is due for the menu alone.
+/// With agent mode off no menu map is made (`makes_no_map`), so neither that one nor anything for the menu alone is
+/// due.
 pub fn title_passes(inputs: &DecideInputs) -> Result<Option<PassesFile>, String> {
     let plan = match &inputs.plan {
         PlanEntry::Results(plan) => plan,
@@ -188,7 +196,7 @@ pub fn title_passes(inputs: &DecideInputs) -> Result<Option<PassesFile>, String>
 }
 
 /// Whether agent mode is off for the title's job, which keeps the settings that it began with. A problem report leaves
-/// the setting out. There a `passes.json` with checksums for the menu says that it was on.
+/// the setting out. There a `passes.json` with something due for the menu says that it was on.
 fn makes_no_map(inputs: &DecideInputs, settings: &Settings) -> bool {
     let waited = matches!(&inputs.measured, Ok(Some(measured)) if measured.waits_for_menu());
     settings.menu_agent_command.is_off() && !waited
@@ -204,23 +212,40 @@ fn as_unmeasured(inputs: &DecideInputs) -> DecideInputs {
     }
 }
 
-/// Whether a due pass without a result has no track left that the user is asked about. What was measured says nothing
-/// of that, so it is not looked at. False where the title's facts do not read: the decision then stops.
-fn leaves_nothing_to_ask(pass: Pass, inputs: &DecideInputs) -> bool {
+/// Why a due pass without a result asks nothing.
+enum NoQuestion {
+    /// The user has said what becomes of its tracks.
+    Settled,
+    /// Only the menu's word on one of its tracks could raise a question, and the menu names none of them.
+    NotNamed,
+}
+
+/// Why a due pass without a result has no track left that the user is asked about. What was measured says nothing of
+/// that, so it is not looked at. None where there is one, and where the title's facts do not read: the decision then
+/// stops.
+fn without_a_question(pass: Pass, inputs: &DecideInputs) -> Option<NoQuestion> {
     let PlanEntry::Results(plan) = &inputs.plan else {
-        return false;
+        return None;
     };
     let unmeasured = as_unmeasured(inputs);
-    gathered(&unmeasured, plan, &undecided(&unmeasured)).is_ok_and(|found| open_tracks(pass, &found).is_empty())
+    let found = gathered(&unmeasured, plan, &undecided(&unmeasured)).ok()?;
+    if !asked(pass, &found).streams.is_empty() {
+        return None;
+    }
+    let table = found.table();
+    let every_track = table.sound.iter().map(|sound| sound.stream).collect();
+    let is_settled = asked_about(pass, &found.answers, &table, &every_track).streams.is_empty();
+    Some(if is_settled { NoQuestion::Settled } else { NoQuestion::NotNamed })
 }
 
 /// A table in which nothing is due.
-fn nothing_due(why: &str) -> PassesFile {
+pub fn nothing_due(why: &str) -> PassesFile {
     let entry = || Entry { due: false, why: why.to_string() };
     PassesFile {
         form: PASSES_FORM.to_string(),
+        evidence: false,
         levels: LevelsEntry { due: false, why: why.to_string(), main: None, candidates: Vec::new() },
-        checksums: entry(),
+        checksums: ChecksumsEntry { due: false, why: why.to_string(), only_for_menu: false },
         subtitles: entry(),
         menu_map: entry(),
     }
@@ -259,16 +284,18 @@ pub(crate) fn missing(inputs: &DecideInputs, found: &Gathered<'_>) -> Vec<Missin
         return Vec::new();
     };
     let is_missing = |pass: &Pass| outcome(*pass, inputs, now) == Outcome::Missing;
-    let without = |pass: Pass| MissingPass { pass, streams: open_tracks(pass, found) };
-    let missing = MEASURED.into_iter().filter(is_missing).map(without);
+    let missing = MEASURED.into_iter().filter(is_missing).map(|pass| asked(pass, found));
     missing.filter(|missing| !missing.streams.is_empty()).collect()
 }
 
-/// The scan streams that a due pass without a result leaves to the user.
-fn open_tracks(pass: Pass, found: &Gathered<'_>) -> Vec<u32> {
+/// What a due pass without a result leaves to the user.
+fn asked(pass: Pass, found: &Gathered<'_>) -> MissingPass {
     match pass {
-        Pass::Subtitles => unsettled(&found.title, &found.subtitles(), &found.answers),
-        _ => asked_about(pass, &found.answers, &found.table()),
+        Pass::Subtitles => {
+            let streams = unsettled(&found.title, &found.subtitles(), &found.answers);
+            MissingPass { pass, streams, for_menu: false }
+        }
+        _ => asked_about(pass, &found.answers, &found.table(), &found.named_by_the_menu()),
     }
 }
 

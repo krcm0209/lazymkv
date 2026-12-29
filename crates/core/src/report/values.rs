@@ -1194,7 +1194,9 @@ pub(super) mod tests {
             "copy": 2,
             "unlisted": { "season": 1, "episodes": [9], "listed": 71 },
             "short": { "seconds": 7200, "runtime_min": 7913 },
-            "missing": [{ "pass": "levels", "streams": [1, 2] }],
+            "missing": [
+                { "pass": "levels", "streams": [1, 2] }, { "pass": "checksums", "streams": [1, 2], "for_menu": true },
+            ],
             "misnumbered": { "season": 1, "episodes": [9], "name": "Zqtmdb Episode", "fitting": [7914] },
             "off_length": { "season": 1, "episodes": [9], "seconds": 7200, "listed_min": 7915 },
             "confidences": { "identity": 0.99, "title": 0.9, "track": 0.8 },
@@ -1541,9 +1543,13 @@ pub(super) mod tests {
     fn passes_file() -> Value {
         let entry = |due: bool| json!({ "due": due, "why": "nothing it finds can change what is kept" });
         json!({
-            "form": "lazymkv passes v1",
+            "form": "lazymkv passes v1", "evidence": true,
             "levels": { "due": true, "why": "a commentary may be among them", "main": 1, "candidates": [2, 3] },
-            "checksums": entry(false), "subtitles": entry(false), "menu_map": entry(false),
+            "checksums": {
+                "due": true, "why": "two tracks have the same format and size, and the menu can name one of them",
+                "only_for_menu": true,
+            },
+            "subtitles": entry(false), "menu_map": entry(true),
         })
     }
 

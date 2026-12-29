@@ -14,7 +14,10 @@ use lazymkv_clients::{
     ChainInputs, HttpTransport, Lookup, LookupBook, LookupState, PendingReason, RecordRefetch, SavedFile, Seasons,
     SeasonsFetched, StaleCopy,
 };
+use lazymkv_core::decision::wanted_of;
 use lazymkv_core::job::State;
+use lazymkv_core::keep::PassesFile;
+use lazymkv_core::lang::Wanted;
 use lazymkv_core::lookup::{search_queries, LookupInputs};
 use lazymkv_core::lookup::tmdb::TmdbRecord;
 use lazymkv_core::menu::FILE_NAME as MENU_MAP_FILE;
@@ -32,7 +35,8 @@ use lazymkv_core::settings::{path_inside, same_path, EditionStyle, Settings};
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_dev::cmd::decide::{
     menu_input, no_text_entry, read_level_md5, read_menu_pair, read_subs, read_unread, read_without_sections,
-    rec_folder, replay_answers, replay_remembered, DecideInputs, FileFacts, MenuInput, PlanEntry, RipLogText,
+    rec_folder, record_for_naming, replay_answers, replay_remembered, DecideInputs, FileFacts, MenuInput, PlanEntry,
+    RipLogText,
 };
 use lazymkv_dev::cmd::passes::{read_passes, read_sections};
 use lazymkv_dev::cmd::plan::{plan_doc, read_sessions, replay_overrides, PlanOptions, PlanSource};
@@ -459,6 +463,21 @@ pub(crate) fn read_back_inputs(
     }
     read_sections(&mut inputs, &rec, text, clear_max);
     Ok(inputs)
+}
+
+/// The passes.json of the title `key` in a job folder (`read_passes`): None where there is none.
+pub(crate) fn job_passes(ctx: &Ctx, job_dir: &Path, key: &str) -> Result<Option<PassesFile>, String> {
+    let (rec, label) = rec_folder(ctx, &job_dir.join(key).display().to_string()).map_err(|refused| refused.line)?;
+    read_passes(&rec.tree, &rec.dir.join(&label))
+}
+
+/// The languages of the work that the title `key` of `plan` is filed under, as `decide_doc` reads them (`wanted_of`):
+/// from the record in the job folder that names the file, else the plan's.
+pub(crate) fn job_work(ctx: &Ctx, job_dir: &Path, plan: &Plan, key: &str) -> Wanted {
+    let folder = rec_folder(ctx, &job_dir.join(key).display().to_string()).ok();
+    let answers = folder.and_then(|(rec, _)| replay_answers(ctx, &rec, &replay_options(job_dir)).ok());
+    let record = record_for_naming(plan.identity.tmdb, answers.and_then(|answers| answers.recorded));
+    wanted_of(plan, record.as_ref())
 }
 
 /// The menu input of a job folder: None when the folder has no `menu-map.json`; Err with one line for each problem

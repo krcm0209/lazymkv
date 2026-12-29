@@ -10,7 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    own_language, Answers, DeafSubtitles, Key, Language, Languages, SoundLanguages, SoundTracks, SubtitleLanguages,
+    own_language, Answers, DeafSubtitles, FirstSubtitles, Key, Language, Languages, SoundLanguages, SoundTracks,
+    SubtitleLanguages,
 };
 use crate::codec::{Codec, Family};
 use crate::disc::{Flags, Stream, StreamKind, Title};
@@ -64,6 +65,10 @@ pub struct MissingPass {
     pub pass: Pass,
     /// The scan streams that the user is asked about for it: those it was due for and that have no word of theirs.
     pub streams: Vec<u32>,
+    /// Whether checksums are asked about only because the disc's menu names one of two tracks that look the same, which
+    /// has a sentence of its own (KP4-E21). Left out when not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub for_menu: bool,
 }
 
 /// The file in a title's folder that says which passes it needed when it was measured.
@@ -72,11 +77,11 @@ pub const PASSES_FILE: &str = "passes.json";
 /// The first key of that file, `form`: its name and version.
 pub const PASSES_FORM: &str = "lazymkv passes v1";
 
-/// Why the checksums are due where nothing but the menu could use them.
-const FOR_THE_MENU: &str = "two tracks have the same format and size, and the menu can name one of them";
-
 /// Why the checksums are not due where nothing but the menu could use them and no map of it is made.
 const NO_MENU: &str = "only the menu could name one of two tracks that look the same, and no menu map is made";
+
+/// Why the menu map is not due in a job that has agent mode off.
+const AGENT_MODE_OFF: &str = "agent mode is off, so no menu map is made";
 
 /// What `passes.json` says of one pass.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -100,6 +105,18 @@ pub struct LevelsEntry {
     pub candidates: Vec<i64>,
 }
 
+/// What `passes.json` says of the sound checksums.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChecksumsEntry {
+    pub due: bool,
+    pub why: String,
+    /// Whether they are due for nothing but the menu, which is so only in a job that has agent mode on. Left out when
+    /// not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_for_menu: bool,
+}
+
 /// The table for one title as `passes.json` holds it (KP4-R7): the one it was measured by, or the one that a decision
 /// makes again. The what-to-keep design, part 10.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -107,8 +124,12 @@ pub struct LevelsEntry {
 pub struct PassesFile {
     /// `PASSES_FORM`.
     pub form: String,
+    /// Whether the passes of the tuning evidence were fixed for the title too, whatever is due (the setting
+    /// `keep_tuning_evidence` at that time), so that a restart expects their files. Left out when not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub evidence: bool,
     pub levels: LevelsEntry,
-    pub checksums: Entry,
+    pub checksums: ChecksumsEntry,
     pub subtitles: Entry,
     pub menu_map: Entry,
 }
@@ -120,29 +141,37 @@ impl PassesFile {
             let Due { due, why } = due(pass, answers, facts);
             Entry { due, why: why.to_string() }
         };
-        let Entry { due, why } = entry(Pass::Levels);
+        let [levels, checksums, subtitles, menu_map] = Pass::ALL.map(entry);
         let (main, candidates) = level_streams(answers, facts).unzip();
         let candidates = candidates.unwrap_or_default().into_iter().map(track).collect();
         PassesFile {
             form: PASSES_FORM.to_string(),
-            levels: LevelsEntry { due, why, main: main.map(track), candidates },
-            checksums: entry(Pass::Checksums),
-            subtitles: entry(Pass::Subtitles),
-            menu_map: entry(Pass::MenuMap),
+            evidence: false,
+            levels: LevelsEntry { due: levels.due, why: levels.why, main: main.map(track), candidates },
+            checksums: ChecksumsEntry {
+                due: checksums.due,
+                why: checksums.why,
+                only_for_menu: compared_for(answers, facts) == Some(ComparedFor::Menu),
+            },
+            subtitles,
+            menu_map,
         }
     }
 
-    /// This table for a job that gets no menu map: checksums that only the menu could use are not due.
+    /// This table for a job that has agent mode off and gets no menu map: neither that one is due, nor are checksums
+    /// that only the menu could use.
     pub fn without_menu(self) -> PassesFile {
-        if !self.waits_for_menu() {
-            return self;
+        let mut passes = self;
+        passes.menu_map = Entry { due: false, why: AGENT_MODE_OFF.to_string() };
+        if passes.checksums.only_for_menu {
+            passes.checksums = ChecksumsEntry { due: false, why: NO_MENU.to_string(), only_for_menu: false };
         }
-        PassesFile { checksums: Entry { due: false, why: NO_MENU.to_string() }, ..self }
+        passes
     }
 
-    /// Whether the checksums are due for nothing but the menu, which is so only in a job that has agent mode on.
+    /// Whether something in it is due for the menu, which is so only in a job that has agent mode on.
     pub fn waits_for_menu(&self) -> bool {
-        self.checksums.why == FOR_THE_MENU
+        self.menu_map.due || self.checksums.only_for_menu
     }
 
     pub fn due(&self, pass: Pass) -> bool {
@@ -236,7 +265,7 @@ pub struct Sound {
 /// What the table reads of a title.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TitleFacts {
-    /// Every sound track, in scan order.
+    /// Every sound track that the file has, in scan order.
     pub sound: Vec<Sound>,
     /// The main track with what its language is; None where no track in a language could be it.
     pub main: Option<(u32, MainIs)>,
@@ -292,12 +321,16 @@ impl TitleFacts {
                 counts,
             }
         };
-        let streams = title.streams_of(StreamKind::Audio);
+        let mut streams = title.streams_of(StreamKind::Audio);
+        streams.retain(|stream| !removed.contains(&stream.number));
         let sound: Vec<Sound> = streams.iter().map(|stream| sound_of(stream)).collect();
         // The decision's own reference, so that the two never differ. A list with the film's own language can have none
-        // while nobody knows that: the first open track then stands in for it (KP4-R2).
-        let main = reference(title, work, audio, answers).or_else(|| {
-            let open = sound.iter().find(|sound| own_unknown && sound.standing == Standing::Open);
+        // while nobody knows that: the first open track then stands in for it (KP4-R2). It also does where MakeMKV
+        // removed the reference. The decision then sees another main track than its own, and asks.
+        let reference = reference(title, work, audio, answers);
+        let is_gone = reference.is_some_and(|main| removed.contains(&main));
+        let main = reference.filter(|_| !is_gone).or_else(|| {
+            let open = sound.iter().find(|sound| (own_unknown || is_gone) && sound.standing == Standing::Open);
             open.map(|sound| sound.stream)
         });
         let main = main.and_then(|main| {
@@ -459,17 +492,19 @@ fn measures_two_alike(answers: &Answers, facts: &TitleFacts) -> bool {
     })
 }
 
-/// The tracks that a due sound pass without a result leaves to the user, in scan order (KP4-R7): of those it is about,
+/// What a due sound pass without a result leaves to the user (KP4-R7): the tracks in scan order, of those it is about
 /// the ones without a word of theirs (KP3-R13). Where there are none, nothing is left to ask. For the subtitles
 /// `tracks::subtitle::unsettled` says it. A menu map that is not made asks nothing (KP4-R9). The levels tell two tracks
 /// apart, so a word on one of them leaves the other in question, the main one too, unless its language is left out
-/// (KP4-E17).
-pub fn asked_about(pass: Pass, answers: &Answers, facts: &TitleFacts) -> Vec<u32> {
+/// (KP4-E17). `named` are the tracks that the menu map calls something: without its word on one of two tracks that look
+/// the same, nobody needs to know whether they are (KP4-E21).
+pub fn asked_about(pass: Pass, answers: &Answers, facts: &TitleFacts, named: &BTreeSet<u32>) -> MissingPass {
     let sound: Vec<&Sound> = facts.sound.iter().collect();
     let measured = level_streams(answers, facts);
     let is_candidate = |sound: &Sound| measured.as_ref().is_some_and(|(_, asked)| asked.contains(&sound.stream));
     let is_main = |sound: &Sound| facts.main.is_some_and(|(main, _)| main == sound.stream);
     let mut open = BTreeSet::new();
+    let mut for_menu = false;
     match pass {
         Pass::Levels => {
             let main_stays = facts.main.is_some_and(|(_, is)| is != MainIs::LeftOut);
@@ -489,14 +524,20 @@ pub fn asked_about(pass: Pass, answers: &Answers, facts: &TitleFacts) -> Vec<u32
                 open.extend(open_twins(&compared, |_, _| true));
             }
             if why_menu(answers, facts).is_some() {
-                let could_be_named =
-                    |one: &Sound, other: &Sound| (is_main(one) && !other.answered) || (is_main(other) && !one.answered);
-                open.extend(open_twins(&sound, could_be_named));
+                let is_named = |sound: &Sound| named.contains(&sound.stream);
+                let could_be_both = |one: &Sound, other: &Sound| {
+                    (is_named(one) || is_named(other))
+                        && ((is_main(one) && !other.answered) || (is_main(other) && !one.answered))
+                };
+                let twins = open_twins(&sound, could_be_both);
+                for_menu = open.is_empty() && !twins.is_empty();
+                open.extend(twins);
             }
         }
         Pass::Subtitles | Pass::MenuMap => {}
     }
-    sound.iter().map(|sound| sound.stream).filter(|stream| open.contains(stream)).collect()
+    let streams = sound.iter().map(|sound| sound.stream).filter(|stream| open.contains(stream)).collect();
+    MissingPass { pass, streams, for_menu }
 }
 
 /// Of each two tracks of `sound`, an earlier and a later one, that are `alike` and that `asks` is true for, the ones
@@ -516,18 +557,14 @@ fn due(pass: Pass, answers: &Answers, facts: &TitleFacts) -> Due {
     let (matters, why) = match pass {
         Pass::Levels => (levels_matter(answers), why_levels(answers, facts)),
         Pass::Checksums => {
-            let matters = left_out(answers, Key::SameTrackTwice);
-            // The menu's reason stands last, so that it says "only for the menu".
-            let why = if matters && facts.has_two_alike() {
-                Some("two tracks have the same format and size, and a second copy would be left out")
-            } else if measures_two_alike(answers, facts) {
-                Some("two tracks have the same format and size, and a copy must not be measured against its twin")
-            } else if why_menu(answers, facts).is_some() && facts.has_one_like_the_main() {
-                Some(FOR_THE_MENU)
-            } else {
-                None
-            };
-            (matters, why)
+            let why = compared_for(answers, facts).map(|compared| match compared {
+                ComparedFor::Copies => "two tracks have the same format and size, and a second copy would be left out",
+                ComparedFor::Levels => {
+                    "two tracks have the same format and size, and a copy must not be measured against its twin"
+                }
+                ComparedFor::Menu => "two tracks have the same format and size, and the menu can name one of them",
+            });
+            (left_out(answers, Key::SameTrackTwice), why)
         }
         Pass::Subtitles => {
             let matters = facts.english && subtitles_matter(answers);
@@ -547,6 +584,45 @@ fn due(pass: Pass, answers: &Answers, facts: &TitleFacts) -> Due {
         None if matters => Due { due: false, why: "this title has no tracks it could tell apart" },
         None => Due { due: false, why: "the answers treat all it could tell apart alike" },
     }
+}
+
+/// What the checksums are due for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ComparedFor {
+    /// A second copy would be left out.
+    Copies,
+    /// A copy would be measured against its twin.
+    Levels,
+    /// The menu can name one of two that look the same.
+    Menu,
+}
+
+/// The first of them that holds, so `Menu` says that nothing else needs the checksums.
+fn compared_for(answers: &Answers, facts: &TitleFacts) -> Option<ComparedFor> {
+    if left_out(answers, Key::SameTrackTwice) && facts.has_two_alike() {
+        Some(ComparedFor::Copies)
+    } else if measures_two_alike(answers, facts) {
+        Some(ComparedFor::Levels)
+    } else {
+        let is_for_menu = why_menu(answers, facts).is_some() && facts.has_one_like_the_main();
+        is_for_menu.then_some(ComparedFor::Menu)
+    }
+}
+
+/// The languages that the player of the disc's menu gets, for the sound and for the subtitles (the what-to-keep
+/// design, part 9.2): `first_language` and `first_subtitles` as three-letter codes, spelled as `norm_lang` does.
+/// English stands in for "none", and for the film's own language while nobody knows that.
+pub fn menu_languages(answers: &Answers, work: &Wanted) -> (String, String) {
+    let code = |language: &Language| match language {
+        Language::Own => own_language(work).and_then(|codes| codes.first().cloned()),
+        Language::Code(code) => Some(code.clone()),
+    };
+    let player = |language: Option<&Language>| norm_lang(Some(&language.and_then(code).unwrap_or("eng".to_string())));
+    let subtitles = match &answers.first_subtitles {
+        FirstSubtitles::None => None,
+        FirstSubtitles::Language(language) => Some(language),
+    };
+    (player(Some(&answers.first_language)), player(subtitles))
 }
 
 fn why_levels(answers: &Answers, facts: &TitleFacts) -> Option<&'static str> {
@@ -1140,6 +1216,27 @@ mod tests {
         assert_eq!(facts.sound[4], nameless);
     }
 
+    /// A track that MakeMKV removed is not in the file, so no pass can be asked for it.
+    #[test]
+    fn a_removed_sound_track_is_no_track_of_the_table() {
+        let first = Answers { sound_tracks: SoundTracks::First, ..everything() };
+        let read = |tracks: &[Track], removed: u32| {
+            let (work, audio) = (wanted_languages(Some("en")), AudioFacts::default());
+            let removed = BTreeSet::from([removed]);
+            TitleFacts::read(&title_of(tracks), &work, &audio, &removed, &FileTracks::new(), &first)
+        };
+        let [dts, dolby, german] = [("eng", "DTS", "0"), ("eng", "DD", "0"), ("deu", "DD", "0")];
+        let facts = read(&[dts, dolby], 2);
+        assert_eq!(facts.sound.iter().map(|sound| sound.stream).collect::<Vec<u32>>(), [1]);
+        assert_eq!((facts.main, level_streams(&first, &facts)), (Some((1, MainIs::Own)), None));
+        assert!(passes(&first, &facts).iter().all(|(_, due)| !due.due));
+        assert_eq!(level_streams(&first, &read(&[dts, dolby, dolby], 3)), Some((1, vec![2])));
+        // Where it was the main track, the first open one that is left stands in for it.
+        assert_eq!(level_streams(&first, &read(&[dts, dolby, dolby], 1)), Some((2, vec![3])));
+        assert_eq!(read(&[dts, german], 1).main, Some((2, MainIs::Other)));
+        assert_eq!(read(&[dts], 1).main, None);
+    }
+
     #[test]
     fn a_track_the_user_kept_is_measured_marked_or_not() {
         let work = wanted_languages(Some("es"));
@@ -1207,7 +1304,8 @@ mod tests {
         let levels =
             LevelsEntry { due: true, why: "a reason".to_string(), main: Some(main), candidates: candidates.to_vec() };
         let [checksums, subtitles, menu_map] = rest.map(entry);
-        PassesFile { form: PASSES_FORM.to_string(), levels, checksums, subtitles, menu_map }
+        let checksums = ChecksumsEntry { due: checksums.due, why: checksums.why, only_for_menu: false };
+        PassesFile { form: PASSES_FORM.to_string(), evidence: false, levels, checksums, subtitles, menu_map }
     }
 
     fn without_levels(rest: [bool; 3]) -> PassesFile {
@@ -1235,8 +1333,10 @@ mod tests {
                 assert_eq!(older.covers_pass(each, &measured(1, &[3], rest)), each != pass, "{pass:?} {each:?}");
             }
         }
-        // The menu map is not made for one title, and no measure of this one stands for it.
+        // The menu map is not made for one title, and no measure of this one stands for it. Nor does the evidence,
+        // which no decision reads.
         assert!(older.covers(&measured(1, &[3], [false, false, true])));
+        assert!(older.covers(&PassesFile { evidence: true, ..older.clone() }));
     }
 
     #[test]
@@ -1263,6 +1363,11 @@ mod tests {
             more.pointer_mut(at).unwrap()["more"] = json!(1);
             assert!(serde_json::from_value::<PassesFile>(more).is_err(), "{at}");
         }
+        let staged = PassesFile { evidence: true, ..file.clone() };
+        let mut with_evidence = written.clone();
+        with_evidence["evidence"] = json!(true);
+        assert_eq!(serde_json::to_value(&staged).unwrap(), with_evidence);
+        assert_eq!(serde_json::from_value::<PassesFile>(with_evidence).unwrap(), staged);
 
         let kept = everything();
         let file = PassesFile::of(&kept, &facts_of(&title, Some("en"), &None, &kept), &|stream| i64::from(stream));
@@ -1279,20 +1384,31 @@ mod tests {
             PassesFile::of(&answers, &facts, &|stream| i64::from(stream))
         };
         let for_the_menu = table(Answers { sound_for_blind: KeepOrLeave::LeaveOut, ..everything() });
-        assert!(for_the_menu.checksums.due && for_the_menu.waits_for_menu(), "{for_the_menu:?}");
+        let why = "two tracks have the same format and size, and the menu can name one of them";
+        let written = json!({"due": true, "why": why, "only_for_menu": true});
+        assert_eq!(serde_json::to_value(&for_the_menu.checksums).unwrap(), written);
+        assert!(for_the_menu.menu_map.due && for_the_menu.waits_for_menu(), "{for_the_menu:?}");
+        // The file says it by a field of its own, whatever its sentence is.
+        let mut reworded = for_the_menu.clone();
+        reworded.checksums.why = "made up".to_string();
+        reworded.menu_map.due = false;
+        assert!(reworded.waits_for_menu());
+        let mut without = for_the_menu.clone().without_menu();
         let why = "only the menu could name one of two tracks that look the same, and no menu map is made";
-        let without = for_the_menu.clone().without_menu();
-        assert_eq!(without.checksums, Entry { due: false, why: why.to_string() });
+        assert_eq!(serde_json::to_value(&without.checksums).unwrap(), json!({"due": false, "why": why}));
         assert!(!without.waits_for_menu());
-        assert_eq!(PassesFile { checksums: for_the_menu.checksums.clone(), ..without }, for_the_menu);
+        let off = Entry { due: false, why: "agent mode is off, so no menu map is made".to_string() };
+        assert_eq!(without.menu_map, off);
+        (without.checksums, without.menu_map) = (for_the_menu.checksums.clone(), for_the_menu.menu_map.clone());
+        assert_eq!(without, for_the_menu);
         // Another reason holds without a map.
         for answers in [
             Answers { same_track_twice: KeepOrLeave::LeaveOut, sound_for_blind: KeepOrLeave::LeaveOut, ..everything() },
             Answers { commentaries: KeepOrLeave::LeaveOut, ..everything() },
         ] {
             let table = table(answers);
-            assert!(table.checksums.due && !table.waits_for_menu(), "{table:?}");
-            assert_eq!(table.clone().without_menu(), table);
+            assert!(table.checksums.due && !table.checksums.only_for_menu, "{table:?}");
+            assert_eq!(table.clone().without_menu(), PassesFile { menu_map: off.clone(), ..table });
         }
     }
 
@@ -1308,7 +1424,7 @@ mod tests {
             let due = passes(answers, &facts);
             let asks = |pass: Pass| {
                 let due = due.iter().any(|(each, due)| *each == pass && due.due);
-                due.then(|| !asked_about(pass, answers, &facts).is_empty())
+                due.then(|| !asked_about(pass, answers, &facts, &BTreeSet::new()).streams.is_empty())
             };
             [Pass::Levels, Pass::Checksums].map(asks)
         };
@@ -1330,12 +1446,19 @@ mod tests {
     /// word of the user.
     #[test]
     fn a_missing_pass_is_about_the_tracks_that_nobody_settled() {
-        let about = |pass: Pass, answers: &Answers, title: &Title, original: &str, words: &[u32]| {
+        let named = |pass: Pass, answers: &Answers, title: &Title, original: &str, words: &[u32], named: &[u32]| {
             let reviewed: BTreeMap<u32, AudioOverride> = words.iter().map(|stream| (*stream, KEEP)).collect();
             let audio = AudioFacts { reviewed: Some(&reviewed), ..AudioFacts::default() };
             let work = wanted_languages(Some(original));
             let facts = TitleFacts::read(title, &work, &audio, &BTreeSet::new(), &FileTracks::new(), answers);
-            asked_about(pass, answers, &facts)
+            let asked = asked_about(pass, answers, &facts, &named.iter().copied().collect());
+            assert_eq!(asked.pass, pass);
+            (asked.streams, asked.for_menu)
+        };
+        let about = |pass: Pass, answers: &Answers, title: &Title, original: &str, words: &[u32]| {
+            let (streams, for_menu) = named(pass, answers, title, original, words, &[]);
+            assert!(!for_menu, "{pass:?} {words:?}");
+            streams
         };
         let two_alike = title_of(&[("eng", "DTS", "0"), ("eng", "DD", "0"), ("eng", "DD", "0")]);
         let commentaries = Answers { commentaries: KeepOrLeave::LeaveOut, ..everything() };
@@ -1353,12 +1476,22 @@ mod tests {
         for (words, checksums) in [(&[][..], &[2, 3][..]), (&[2], &[3]), (&[3], &[])] {
             assert_eq!(about(Pass::Checksums, &copies, &two_alike, "en", words), checksums, "{words:?}");
         }
-        // The menu can name the main track by its twin.
+        // The menu can name the main track by its twin. Where it names neither, nothing is asked (KP4-E21).
         let twin_of_the_main = title_of(&[("eng", "DTS", "0"), ("eng", "DTS", "0"), ("eng", "DD", "0")]);
         let for_blind = Answers { sound_for_blind: KeepOrLeave::LeaveOut, ..everything() };
         for (words, checksums) in [(&[][..], &[1, 2][..]), (&[1], &[2]), (&[2], &[])] {
-            assert_eq!(about(Pass::Checksums, &for_blind, &twin_of_the_main, "en", words), checksums, "{words:?}");
+            for twin in [1, 2] {
+                let asked = named(Pass::Checksums, &for_blind, &twin_of_the_main, "en", words, &[twin]);
+                assert_eq!(asked, (checksums.to_vec(), !checksums.is_empty()), "{words:?} {twin}");
+            }
+            for others in [&[][..], &[3]] {
+                let asked = named(Pass::Checksums, &for_blind, &twin_of_the_main, "en", words, others);
+                assert_eq!(asked, (vec![], false), "{words:?} {others:?}");
+            }
         }
+        // Where the copies are asked about anyway, that question stands alone.
+        let both = Answers { sound_for_blind: KeepOrLeave::LeaveOut, ..copies.clone() };
+        assert_eq!(named(Pass::Checksums, &both, &twin_of_the_main, "en", &[], &[2]), (vec![1, 2], false));
         // The main track is left out for its language, whatever it is.
         let foreign = title_of(&[("spa", "DTS", "0"), ("deu", "DD", "0")]);
         let german = sound_in(SoundLanguages::List(languages(&["deu"])));
@@ -1385,7 +1518,7 @@ mod tests {
             let work = wanted_languages(Some("en"));
             let facts = TitleFacts::read(&title, &work, &audio, &BTreeSet::new(), &FileTracks::new(), &answers);
             let answered: Vec<bool> = facts.sound.iter().map(|sound| sound.answered).collect();
-            (standings(&facts), answered, asked_about(Pass::Levels, &answers, &facts))
+            (standings(&facts), answered, asked_about(Pass::Levels, &answers, &facts, &BTreeSet::new()).streams)
         };
         let kept = vec![Standing::Kept; 2];
         assert_eq!(read(Some(By::User), KEEP, &[]), (kept.clone(), vec![true, true], vec![]));
@@ -1394,6 +1527,26 @@ mod tests {
         // An older file does not say whose "keep" it is. The rules never wrote "commentary" (KP3-R11).
         assert_eq!(read(None, KEEP, &[]), (kept, vec![false, false], vec![1, 2]));
         assert_eq!(read(None, AudioOverride::Commentary, &[]).1, [true, true]);
+    }
+
+    #[test]
+    fn the_player_s_languages_follow_the_first_ones() {
+        let own = || Language::Own;
+        let code = |code: &str| Language::Code(code.to_string());
+        let first = |language: Language| FirstSubtitles::Language(language);
+        for (sound, subtitles, original, expected) in [
+            (own(), FirstSubtitles::None, Some("fr"), ("fra", "eng")),
+            (own(), first(own()), Some("fr"), ("fra", "fra")),
+            (code("deu"), first(code("fre")), Some("fr"), ("deu", "fra")),
+            (own(), first(own()), Some("en"), ("eng", "eng")),
+            // Nobody knows the film's own language, or it has none.
+            (own(), first(own()), None, ("eng", "eng")),
+            (own(), first(code("spa")), Some("xx"), ("eng", "spa")),
+        ] {
+            let answers = Answers { first_language: sound, first_subtitles: subtitles, ..everything() };
+            let found = menu_languages(&answers, &wanted_languages(original));
+            assert_eq!((found.0.as_str(), found.1.as_str()), expected, "{answers:?} {original:?}");
+        }
     }
 
     #[test]

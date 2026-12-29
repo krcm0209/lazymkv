@@ -1231,7 +1231,11 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /decision/decision/subtitles/set_aside/*/1 /passes/levels /passes/checksums /passes/subtitles",
     ),
     ("passes.json", Pass::Rule, "/levels/why /checksums/why /subtitles/why /menu_map/why"),
-    ("passes.json", Pass::Word, "/form /levels/due /checksums/due /subtitles/due /menu_map/due"),
+    (
+        "passes.json",
+        Pass::Word,
+        "/form /evidence /levels/due /checksums/due /checksums/only_for_menu /subtitles/due /menu_map/due",
+    ),
     (
         "state.json",
         Pass::Word,
@@ -1269,7 +1273,7 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /titles/*/decision/audio/kept/*/file_codec/display /titles/*/decision/audio/kept/*/file_codec/object \
          /titles/*/decision/audio/kept/*/file_codec/lossless /titles/*/decision/audio/notes/*/note \
          /titles/*/decision/subtitles/notes/*/note /titles/*/decision/notes/*/note \
-         /titles/*/decision/missing/*/pass /plan/identity/step \
+         /titles/*/decision/missing/*/pass /titles/*/decision/missing/*/for_menu /plan/identity/step \
          /plan/identity/tmdb/kind /plan/identity/review /plan/identity/plausible/*/kind /plan/identity/runtime_check \
          /plan/identity/lookup_pending /plan/kind /plan/kind_source /plan/titles/*/key /plan/titles/*/role/role \
          /plan/titles/*/role/theatrical /plan/titles/*/source_file /plan/titles/*/suggested /plan/titles/*/remembered \
@@ -1414,7 +1418,7 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /decision/decision/audio/kept/*/file_codec/family /decision/decision/audio/kept/*/file_codec/display \
          /decision/decision/audio/kept/*/file_codec/object /decision/decision/audio/kept/*/file_codec/lossless \
          /decision/decision/audio/notes/*/note /decision/decision/subtitles/notes/*/note \
-         /decision/decision/notes/*/note /decision/decision/missing/*/pass",
+         /decision/decision/notes/*/note /decision/decision/missing/*/pass /decision/decision/missing/*/for_menu",
     ),
     ("subs/index.json", Pass::Word, "/*/language /*/codec /*/forced /*/default"),
     ("subs-ocr/summary.json", Pass::Word, "/streams/*/codec /streams/*/read"),

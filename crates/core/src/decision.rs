@@ -421,8 +421,8 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
         reasons.push(ReviewReason::ReadErrors);
     }
     let missing: Vec<MissingPass> =
-        inputs.missing.iter().filter(|missing| missing_pass(missing.pass).is_some()).cloned().collect();
-    let unknown: Vec<(ReviewReason, &str)> = missing.iter().filter_map(|missing| missing_pass(missing.pass)).collect();
+        inputs.missing.iter().filter(|missing| missing_pass(missing).is_some()).cloned().collect();
+    let unknown: Vec<(ReviewReason, &str)> = missing.iter().filter_map(missing_pass).collect();
     reasons.extend(unknown.iter().map(|(reason, _)| *reason));
     let reviews = sorted_unique(reasons);
 
@@ -467,11 +467,16 @@ pub fn wanted_of(plan: &Plan, record: Option<&TmdbRecord>) -> Wanted {
 
 /// What a due pass without a result raises (KP4-R7): the review reason of its tracks and what nobody knows, as the note
 /// and the sheet (KP4-E18) say it. None for the menu map: one that is not made holds no job (KP4-R9).
-pub(crate) fn missing_pass(pass: Pass) -> Option<(ReviewReason, &'static str)> {
-    match pass {
+pub(crate) fn missing_pass(missing: &MissingPass) -> Option<(ReviewReason, &'static str)> {
+    match missing.pass {
         Pass::Levels => Some((
             ReviewReason::AudioReferenceUnclear,
             "the sound levels were not measured for these tracks, so a commentary could pass for the movie's sound",
+        )),
+        Pass::Checksums if missing.for_menu => Some((
+            ReviewReason::AudioReferenceUnclear,
+            "two sound tracks look the same and the disc's menu names one of them, but they were not compared, so its \
+             word could be about both",
         )),
         Pass::Checksums => Some((
             ReviewReason::AudioReferenceUnclear,
@@ -1580,11 +1585,11 @@ mod tests {
         let record = film_record(12345, "Film", 2010, Some("tt0012345"));
         let library = LibraryFacts::default();
         let settings = settings();
-        let without = |pass: Pass| MissingPass { pass, streams: vec![1, 2] };
-        let decided = |missing: &[Pass]| {
-            let missing = missing.iter().map(|pass| without(*pass)).collect();
+        let without = |pass: Pass| MissingPass { pass, streams: vec![1, 2], for_menu: false };
+        let decided_without = |missing: Vec<MissingPass>| {
             decide(&DecisionInputs { missing, ..inputs(&plan, &disc, 0, Some(&record), &library, &settings) }).unwrap()
         };
+        let decided = |missing: &[Pass]| decided_without(missing.iter().map(|pass| without(*pass)).collect());
         let nothing_missing = decided(&[]);
         assert_eq!(nothing_missing.disposition, Disposition::AutoFile);
         assert_eq!(serde_json::to_value(&nothing_missing).unwrap().get("missing"), None);
@@ -1610,6 +1615,16 @@ mod tests {
         let all = decided(&cases.map(|(pass, _, _)| pass));
         assert_eq!(all.reviews, [ReviewReason::AudioReferenceUnclear, ReviewReason::SubtitleAmbiguous]);
         assert_eq!(all.notes, cases.map(|(_, _, detail)| note(detail)));
+        // KP4-E21: checksums that only the menu's word on one of two tracks asks for say so, in the document too.
+        let for_menu = MissingPass { for_menu: true, ..without(Pass::Checksums) };
+        let decision = decided_without(vec![for_menu.clone()]);
+        let detail = "two sound tracks look the same and the disc's menu names one of them, but they were not \
+                      compared, so its word could be about both";
+        assert_eq!(decision.reviews, [ReviewReason::AudioReferenceUnclear]);
+        assert_eq!(decision.notes, [note(detail)]);
+        let written = |missing: &MissingPass| serde_json::to_value(missing).unwrap();
+        assert_eq!(written(&decision.missing[0]), json!({"pass": "checksums", "streams": [1, 2], "for_menu": true}));
+        assert_eq!(written(&without(Pass::Checksums)), json!({"pass": "checksums", "streams": [1, 2]}));
         // KP4-R9: a menu map that is not made holds no job.
         assert_eq!(decided(&[Pass::MenuMap]), nothing_missing);
     }

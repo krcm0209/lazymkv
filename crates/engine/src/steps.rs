@@ -26,7 +26,7 @@ use lazymkv_core::decision::{
 use lazymkv_core::disc::{disc, equal_titles, match_in_copy, same_scan_title, Disc, Title, TitleSource};
 use lazymkv_core::ipc::{job_summary, OutputStream, CANCELLED};
 use lazymkv_core::job::{decision_done, Action, Event, Failure, FailureClass, OutputCause, State, Tool};
-use lazymkv_core::keep::{PassesFile, PASSES_FILE};
+use lazymkv_core::keep::{menu_languages, Pass, PassesFile, PASSES_FILE};
 use lazymkv_core::lookup::tmdb::TmdbKind;
 use lazymkv_core::menu::{identity, DiscId, Identity};
 use lazymkv_core::naming::NamedPath;
@@ -54,7 +54,7 @@ use lazymkv_core::verify::{
     failure_reviews, removed_scan_streams, rip_title, selected_streams, verify_final, verify_rip, VerifyReport,
 };
 use lazymkv_dev::cmd::decide::{decide_doc, DecideDoc, DecideInputs, DecisionEntry, EngineDecideDoc};
-use lazymkv_dev::cmd::passes::title_passes;
+use lazymkv_dev::cmd::passes::{nothing_due, title_passes};
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_dev::pyjson::{dumps, Style};
 use lazymkv_platform::{
@@ -71,13 +71,13 @@ use serde_json::{json, Value};
 
 use crate::arrival::{chain_inputs, round_inputs};
 use crate::file_phase::{
-    engine_decide_inputs, is_own, job_menu, library_facts, library_unread, lookup_word, move_aside, own_files,
-    partial_path, place_with, planned_again, put_back_landing, put_back_with, read_back_inputs, refetch_stale,
-    refreshed_plan, remove_emptied, replaced_dir, settle_earlier, settle_unless_filed_there, settle_unwanted,
-    staged_text, Earlier, NotPlaced, OwedCheck, Placed, Refetched, RenameFn,
+    engine_decide_inputs, is_own, job_menu, job_passes, job_work, library_facts, library_unread, lookup_word,
+    move_aside, own_files, partial_path, place_with, planned_again, put_back_landing, put_back_with, read_back_inputs,
+    refetch_stale, refreshed_plan, remove_emptied, replaced_dir, settle_earlier, settle_unless_filed_there,
+    settle_unwanted, staged_text, Earlier, NotPlaced, OwedCheck, Placed, Refetched, RenameFn,
 };
 use crate::menu_keep::{apply_note, hand_over, keep_for_job, NoteChange};
-use crate::menu_map::{disc_id_of, make_for_job, AgentSeam};
+use crate::menu_map::{disc_id_of, make_for_job, AgentSeam, MapWanted};
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
 use crate::passes::{self, Runs};
 use crate::restart::READ_BACK_LINE;
@@ -327,6 +327,13 @@ pub(crate) fn staged_dir_of(staging: &str, id: &str, plan: Option<&Plan>, title:
 fn staged_titles(plan: &Plan) -> impl Iterator<Item = &PlannedTitle> {
     let copy = plan.mode == Mode::Copy;
     plan.titles.iter().filter(move |title| !copy || title.role != PlannedRole::NotWanted)
+}
+
+/// Whether the staged title `planned` gets decided: its role in `decides`, the plan that Decide would use, or its own
+/// where that plan has no such title.
+fn gets_decided(decides: &Plan, planned: &PlannedTitle) -> bool {
+    let title = decides.titles.iter().find(|title| title.key == planned.key);
+    title.unwrap_or(planned).role != PlannedRole::NotWanted
 }
 
 /// Whether `title` has a staged file: false only for a title `plan`, in copy mode, does not want and that was never
@@ -3064,29 +3071,37 @@ impl Step<'_> {
         let label_dir = self.job.job_dir.join(key);
         let today = self.needs_step10(scan, typed, planned).map_err(|error| unknown(failed, error))?;
         let probe = probed(&label_dir).map_err(|error| self.unit_end(error))?;
-        let plan = if decides.titles.iter().any(|title| title.key == key) { decides } else { plan };
-        let passes = self.fix_passes(plan, key, &probe, staging)?;
         let evidence = self.job.settings.keep_tuning_evidence; // the job's own settings (R5-code-33)
+        let passes = if self.job.settings.answers().is_ok_and(|answers| answers.before_choices) {
+            None
+        } else if gets_decided(decides, planned) {
+            let plan = if decides.titles.iter().any(|title| title.key == key) { decides } else { plan };
+            self.fix_passes(plan, key, &probe, staging, evidence)?
+        } else {
+            // Nobody decides it, so nothing of it is needed, and it has no table that could stop the job.
+            Some(PassesFile { evidence, ..nothing_due("the title is not wanted") })
+        };
+        let evidence = passes.as_ref().map_or(evidence, |passes| passes.evidence);
         let runs = passes::runs(passes.as_ref(), evidence, has_audio(&probe), today);
         let state = staged_state(&tuning_dir(staging, self.id, key), &label_dir, &runs);
         Ok(TitleRuns { planned, raw, runs, state })
     }
 
     /// Fixes the passes of the title `key` in its passes.json before anything of it is measured, and says each of them
-    /// in job.log (the what-to-keep design, part 10; KP4-R7). The table is made for what is known now. When the file
-    /// there covers it, that one stays, with what was measured by it, and only its menu map is written anew. Otherwise
-    /// the title is measured again: what is left of the earlier measure is deleted, and then the new table is written.
-    /// None in a job from before the choices, which gets no file. The table's error is the one that Decide would give.
+    /// in job.log (the what-to-keep design, part 10; KP4-R7). The table is made for what is known now, and `evidence`
+    /// says whether the tuning evidence is measured too. When the file there covers the table, that one stays, with
+    /// what was measured by it, and only its menu map is written anew. Otherwise the title is measured again, which
+    /// job.log says with the first pass that asks for more: what is left of the earlier measure is deleted, and then
+    /// the new table is written. None in a job from before the choices, which gets no file. The table's error is the
+    /// one that Decide would give.
     fn fix_passes(
         &self,
         plan: &Plan,
         key: &str,
         probe: &FfprobeStreams,
         staging: &str,
+        evidence: bool,
     ) -> Result<Option<PassesFile>, StepResult> {
-        if self.job.settings.answers().is_ok_and(|answers| answers.before_choices) {
-            return Ok(None);
-        }
         let failed = |failure| Event::DecisionFailed { failure };
         let stopped = |error: String| self.share_or_unknown(failed, &[Some(staging)], error);
         let inputs = engine_decide_inputs(&Ctx::from_process(), self.job, plan, key, probe, LibraryFacts::default());
@@ -3100,11 +3115,20 @@ impl Step<'_> {
                 (PassesFile { menu_map: now.menu_map, ..measured }, written)
             }
             measured => {
-                if let Err(reason) = measured {
-                    self.log(&format!("{key}: passes.json does not read, so this title is measured again: {reason}"));
+                match measured {
+                    Ok(Some(measured)) => {
+                        let asks_more = |pass: &Pass| !measured.covers_pass(*pass, &now);
+                        if let Some(pass) = Pass::ALL.into_iter().find(asks_more) {
+                            self.log(&format!("{key}: measured again: {}: {}", pass.name(), now.why(pass)));
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(reason) => self.log(&format!(
+                        "{key}: passes.json does not read, so this title is measured again: {reason}"
+                    )),
                 }
                 self.clear_measured(staging, key)?;
-                (now, false)
+                (PassesFile { evidence, ..now }, false)
             }
         };
         if !written {
@@ -3141,19 +3165,54 @@ impl Step<'_> {
     }
 
     /// MakeMenuMap (agent mode's engine step, SC-6 to SC-8): has the disc's menu map made, after
-    /// ExtractSubtitleEvidence and before Decide, through `menu_map::make_for_job` with this step's job.log, and posts
-    /// the change of the note `menu_map_not_used` unless the step was cancelled. It never fails and never holds the
-    /// job: it always returns no event.
+    /// ExtractSubtitleEvidence and before Decide, through `menu_map::make_for_job` with this step's job.log, when one
+    /// of the job's titles needs it (`map_wanted`), and posts the changes of the notes `menu_map_not_used` and
+    /// `menu_map_not_needed` unless the step was cancelled. It never fails and never holds the job: it always returns
+    /// no event.
     fn make_menu_map(&self) -> Outcome {
         let (steps, job) = (self.steps, self.job);
+        let wanted = if job.settings.menu_agent_command.is_off() { None } else { self.map_wanted() };
         let mut log = |line: &str| self.log(line);
         let host = steps.host.as_ref();
-        let change =
-            make_for_job(&steps.agent, host, &job.job_dir, &job.record, &job.settings, &self.cancel, &mut log);
-        if change != NoteChange::Leave {
-            self.post_edit(move |record| apply_note(record, Note::MenuMapNotUsed, change));
+        let (record, settings) = (&job.record, &job.settings);
+        let notes = make_for_job(
+            &steps.agent,
+            host,
+            &job.job_dir,
+            record,
+            settings,
+            wanted.as_ref(),
+            &self.cancel,
+            &mut log,
+        );
+        for (note, change) in [(Note::MenuMapNotUsed, notes.not_used), (Note::MenuMapNotNeeded, notes.not_needed)] {
+            if change != NoteChange::Leave {
+                self.post_edit(move |record| apply_note(record, note, change));
+            }
         }
         Ok(StepResult { event: None, message: None })
+    }
+
+    /// What the player of the disc's menu needs to know, when the passes.json of one of the titles that get decided
+    /// says that the menu can change what is kept of it (the what-to-keep design, part 10; KP4-R9). None when that is
+    /// so of no title. A title whose file is not there or does not read could need the map. A job from before the
+    /// choices makes its map as it did, with an English player.
+    fn map_wanted(&self) -> Option<MapWanted> {
+        let english = || MapWanted { audio_lang: "eng".to_string(), pg_lang: "eng".to_string() };
+        let answers = self.job.settings.answers().ok().filter(|answers| !answers.before_choices);
+        let (Some(answers), Some(plan)) = (answers, &self.job.record.plan) else {
+            return Some(english());
+        };
+        let (ctx, job_dir) = (Ctx::from_process(), &self.job.job_dir);
+        let decides = self.plan_to_decide_with(plan);
+        let needs_it = |planned: &&PlannedTitle| {
+            let passes = job_passes(&ctx, job_dir, &planned.key).ok().flatten();
+            passes.is_none_or(|passes| passes.menu_map.due)
+        };
+        let mut decided = staged_titles(plan).filter(|planned| gets_decided(&decides, planned));
+        let planned = decided.find(needs_it)?;
+        let (audio_lang, pg_lang) = menu_languages(&answers, &job_work(&ctx, job_dir, &decides, &planned.key));
+        Some(MapWanted { audio_lang, pg_lang })
     }
 
     /// Whether step 10 runs for the planned title (design part 5.7 step 10): `step10_runs` over the scan title narrowed

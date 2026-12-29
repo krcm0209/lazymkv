@@ -12,8 +12,8 @@ mod titles;
 
 pub use languages::{own_language, Languages};
 pub use passes::{
-    asked_about, counted_events, level_streams, passes, Due, Entry, FileTracks, LevelsEntry, MainIs, MissingPass, Pass,
-    PassesFile, Sound, Standing, TitleFacts, PASSES_FILE, PASSES_FORM,
+    asked_about, counted_events, level_streams, menu_languages, passes, ChecksumsEntry, Due, Entry, FileTracks,
+    LevelsEntry, MainIs, MissingPass, Pass, PassesFile, Sound, Standing, TitleFacts, PASSES_FILE, PASSES_FORM,
 };
 pub use questions::{questions, Offer, Page, Question, INTRO, NOT_YET, SET};
 pub use say_back::say_back;

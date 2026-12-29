@@ -283,6 +283,7 @@ macro_rules! decision {
             // `keep::Pass`: `levels`, `checksums` or `subtitles`.
             "/missing/*/pass" => Word,
             "/missing/*/streams/*" => Number,
+            "/missing/*/for_menu" => Word,
             // The numbers TMDb gives a name, and TMDb's minutes, without which the two do not read (PU-2). A replay
             // makes them again.
             "/misnumbered" => Out,
@@ -889,12 +890,14 @@ pub const TABLES: &[Table] = &[
         file: "passes.json",
         rows: &[
             ("/form", Word),
+            ("/evidence", Word),
             ("/levels/due", Word),
             ("/levels/why", Rule),
             ("/levels/main", Number),
             ("/levels/candidates/*", Number),
             ("/checksums/due", Word),
             ("/checksums/why", Rule),
+            ("/checksums/only_for_menu", Word),
             ("/subtitles/due", Word),
             ("/subtitles/why", Rule),
             ("/menu_map/due", Word),

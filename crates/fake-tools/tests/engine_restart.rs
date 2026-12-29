@@ -1813,10 +1813,12 @@ fn a_restart_after_the_gate_and_before_the_space_check_still_writes_the_session(
 
 const LEVELS_ALONE: &str = "audio-levels-20ms-1-2";
 
-/// A job whose levels alone were measured, with the evidence off. It waits for TMDb, with its return to Inspecting.
-fn measured_and_waiting() -> (Harness, String) {
+/// A job whose levels were measured, alone or with the `evidence`. It waits for TMDb, with its return to Inspecting.
+fn measured_and_waiting(evidence: bool) -> (Harness, String) {
     let scenarios = [DISC, "movie-direct-two-audio", "movie-direct-two-subs-lookup-late"];
-    let h = harness(&scenarios, settings());
+    let mut settings = settings();
+    settings["keep_tuning_evidence"] = json!(evidence);
+    let h = harness(&scenarios, settings);
     let id = format!("{}-1", h.fingerprint(DISC).to_ascii_lowercase());
     let record = h.job_dir(&id).join("tmdb-record.json");
     h.on_spawn(&["-show_streams"], move || {
@@ -1827,7 +1829,7 @@ fn measured_and_waiting() -> (Harness, String) {
     h.insert("tok0", DISC);
     h.run_until("AwaitingLookup");
     assert!(h.job_dir(&id).join(KEY).join(LEVELS_ALONE).join("manifest.txt").is_file());
-    assert!(!h.staging().join(&id).join("tuning").exists(), "nothing is staged");
+    assert_eq!(h.staging().join(&id).join("tuning").exists(), evidence, "only the evidence is staged");
     (h, id)
 }
 
@@ -1843,19 +1845,32 @@ fn log_once_decided(h: &Harness, id: &str) -> String {
     fs::read_to_string(h.job_dir(id).join("job.log")).unwrap()
 }
 
+/// Whether the evidence is measured too is fixed with the passes, so what the job's own setting says later changes
+/// nothing of a title that was measured.
 #[test]
 fn a_restart_follows_passes_json_not_the_setting() {
-    let (h, id) = measured_and_waiting();
-    h.restart();
-    h.fire_timers();
-    let log = log_once_decided(&h, &id);
-    assert_eq!(level_runs(&h), 1, "the levels are not measured again");
-    assert_eq!(log.matches("t00-00800: the passes do not run again: what they found is there").count(), 1);
+    for (evidence, line) in [
+        (false, "t00-00800: the passes do not run again: what they found is there"),
+        (true, "t00-00800: steps 10 and 10a skipped: the staged tuning folder is complete"),
+    ] {
+        let (h, id) = measured_and_waiting(evidence);
+        let path = h.job_dir(&id).join("settings.json");
+        let mut own: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(own["keep_tuning_evidence"], json!(evidence));
+        own["keep_tuning_evidence"] = json!(!evidence);
+        fs::write(&path, own.to_string()).unwrap();
+        h.restart();
+        h.fire_timers();
+        let log = log_once_decided(&h, &id);
+        assert_eq!(level_runs(&h), 1, "the levels are not measured again: {evidence}\n{log}");
+        assert_eq!(log.matches(line).count(), 1, "{evidence}\n{log}");
+        assert_eq!(h.staging().join(&id).join("tuning").exists(), evidence);
+    }
 }
 
 #[test]
 fn a_stop_in_the_level_pass_measures_again() {
-    let (h, id) = measured_and_waiting();
+    let (h, id) = measured_and_waiting(false);
     let folder = h.job_dir(&id).join(KEY).join(LEVELS_ALONE);
     fs::remove_file(folder.join("manifest.txt")).unwrap();
     fs::write(folder.join("leftover.txt"), "x").unwrap();

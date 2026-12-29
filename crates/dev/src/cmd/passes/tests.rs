@@ -7,6 +7,7 @@ use lazymkv_core::audio::rule::Verdict;
 use lazymkv_core::decision::FileDecision;
 use lazymkv_core::keep::{todays_answers, Key, MissingPass, PassesFile, PASSES_FILE};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::menu::{self, MadeUpItem};
 use lazymkv_core::remembered::{AudioOverride, AudioTrackOverride, Overrides, SubtitleOverride, SubtitleTrackOverride};
 use lazymkv_core::review::{Note, ReviewReason};
 use lazymkv_core::review_doc::{REVIEW_FILE, REVIEW_FORMAT};
@@ -16,7 +17,8 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::cmd::decide::{
-    decide_doc, gathered, read_decide_inputs, recorded_decide_inputs, undecided, DecideDoc, DecisionDoc, DecisionEntry,
+    decide_doc, gathered, menu_input, read_decide_inputs, recorded_decide_inputs, undecided, DecideDoc, DecisionDoc,
+    DecisionEntry,
 };
 use crate::cmd::plan::PlanOptions;
 use crate::evidence::{resolve_recording, Ctx};
@@ -30,6 +32,8 @@ const FOR_THE_EVIDENCE: &str = "ran for the tuning evidence only, not read";
 const NOT_MEASURED: &str =
     "the sound levels were not measured for these tracks, so a commentary could pass for the movie's sound";
 const NOT_COMPARED: &str = "the sound tracks were not compared, so one of them could be there twice";
+const NOT_COMPARED_FOR_THE_MENU: &str = "two sound tracks look the same and the disc's menu names one of them, but \
+     they were not compared, so its word could be about both";
 const NOT_TIMED: &str = "the subtitles were not timed and read, so only their number of lines says what they are";
 
 /// A film's levels, its mix and its centre channel.
@@ -121,6 +125,15 @@ impl Rip {
             keep.set(key, Some(value)).unwrap();
         }
         write(&self.root().join("settings.json"), json!({ "keep": keep }).to_string());
+    }
+
+    /// The answers of `answers` in a job that has agent mode on.
+    fn answers_in_agent_mode(&self, changes: &[(Key, &str)]) {
+        self.answers(changes);
+        let path = self.root().join("settings.json");
+        let mut settings: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        settings["menu_agent_command"] = json!(["agent"]);
+        write(&path, settings.to_string());
     }
 
     /// The user names the film, whose original language is `language`, and says these words on its tracks, given by the
@@ -216,6 +229,23 @@ impl Rip {
 
     fn doc(&self) -> DecideDoc {
         decide_doc(&self.inputs())
+    }
+
+    /// The document of a rip with two DTS tracks whose disc has a menu map: the menu calls the second one `label`.
+    fn doc_with_map(&self, label: &str) -> DecideDoc {
+        let mut map: Value = serde_json::from_str(menu::FIXTURE).unwrap();
+        map["choices"][1]["label"] = json!(label);
+        self.write("../meta.json", json!({"disc_id": map["disc"]["disc_id_sha1"]}).to_string());
+        let audio = vec![(0x1100, 0x82, "eng"), (0x1101, 0x82, "eng")];
+        let item = MadeUpItem { clip: "00055", in_time: 0, out_time: 135_000_000, audio, subtitles: vec![] };
+        let playlists = self.root().join("recs/made-up/nav/BDMV/PLAYLIST");
+        std::fs::create_dir_all(&playlists).unwrap();
+        write(&playlists.join("00800.mpls"), menu::made_up_playlist(&[item]));
+        let ctx = Ctx::for_test(self.root());
+        let rec = resolve_recording(&ctx, None, "recs/made-up").unwrap();
+        let inputs = self.inputs();
+        let menu = menu_input(&rec, menu::read(&map.to_string()).unwrap(), menu::OffDecisions::default(), &inputs);
+        decide_doc(&DecideInputs { menu: Some(menu), ..inputs })
     }
 
     /// The document that a problem report with this one gives again.
@@ -476,7 +506,8 @@ fn a_main_track_without_a_word_is_asked_about() {
     rip.remove("audio-levels-20ms-1-2");
     let doc = rip.doc();
     assert_eq!((words(&doc)[0], rip.reviews()), (MISSING, vec![ReviewReason::AudioReferenceUnclear]));
-    assert_eq!(decision(&doc).decision.missing, [MissingPass { pass: Pass::Levels, streams: vec![1] }]);
+    let levels = MissingPass { pass: Pass::Levels, streams: vec![1], for_menu: false };
+    assert_eq!(decision(&doc).decision.missing, [levels]);
     rip.named("en", &[(1, KEEP), (2, KEEP)]);
     let doc = rip.doc();
     assert_eq!((words(&doc)[0], rip.reviews()), (SETTLED, vec![]));
@@ -565,28 +596,66 @@ fn checksums_for_the_menu_alone_need_agent_mode() {
     rip.answers(&answers);
     let why = "only the menu could name one of two tracks that look the same, and no menu map is made";
     assert_eq!((table().checksums.due, table().checksums.why.as_str()), (false, why));
+    let off = Entry { due: false, why: "agent mode is off, so no menu map is made".to_string() };
+    assert_eq!(table().menu_map, off);
     assert_eq!((words(&rip.doc())[1], rip.reviews()), (SKIPPED, vec![]));
 
-    let settings = rip.root().join("settings.json");
-    let mut on: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
-    on["menu_agent_command"] = json!(["agent"]);
-    write(&settings, on.to_string());
+    rip.answers_in_agent_mode(&answers);
     let waits = "two tracks have the same format and size, and the menu can name one of them";
     assert_eq!((table().checksums.due, table().checksums.why.as_str()), (true, waits));
-    rip.fix_passes();
+    assert!(table().menu_map.due);
+    let fixed = rip.fix_passes();
     rip.checksums();
     let recorded = serde_json::to_value(rip.doc()).unwrap();
     assert_eq!(recorded["passes"]["checksums"], json!(RAN));
     rip.answers(&answers);
-    assert!(table().checksums.due);
+    // The file says so by a field of its own, not by its sentence.
+    let mut reworded = fixed.clone();
+    reworded.checksums.why = "made up".to_string();
+    rip.write(PASSES_FILE, serde_json::to_string(&reworded).unwrap());
+    assert_eq!(table(), fixed);
     assert_eq!(serde_json::to_value(rip.replay(&recorded)).unwrap()["passes"], recorded["passes"]);
+}
+
+/// KP4-E21: checksums that only the menu could use are asked about where a map of it names one of the two tracks that
+/// look the same, and nowhere else.
+#[test]
+fn checksums_for_the_menu_are_asked_about_where_it_names_a_track() {
+    let rip = Rip::new("passes-menu-names", &[("eng", "DTS", 300), ("eng", "DTS", 300)], &[], false);
+    rip.named("en", &[]);
+    rip.answers_in_agent_mode(&everything_but(&[(Key::SoundForBlind, "leave_out")]));
+    assert!(rip.fix_passes().checksums.only_for_menu);
+    for doc in [rip.doc(), rip.doc_with_map("English 5.1")] {
+        assert_eq!((words(&doc)[1], &decision(&doc).decision.missing), (SKIPPED, &vec![]));
+        assert_eq!(decision(&doc).decision.reviews, []);
+    }
+    let doc = rip.doc_with_map("Audio Description");
+    let asked = MissingPass { pass: Pass::Checksums, streams: vec![1, 2], for_menu: true };
+    assert_eq!((words(&doc)[1], &decision(&doc).decision.missing), (MISSING, &vec![asked]));
+    assert_eq!(decision(&doc).decision.reviews, [ReviewReason::AudioReferenceUnclear]);
+    assert_eq!(unknown(&decision(&doc).decision), [NOT_COMPARED_FOR_THE_MENU]);
+    // Once the user has kept the second track, the menu's word on it changes nothing. The checksums answer it too.
+    rip.named("en", &[(2, KEEP)]);
+    let doc = rip.doc_with_map("Audio Description");
+    assert_eq!((words(&doc)[1], &decision(&doc).decision.missing), (SKIPPED, &vec![]));
+    rip.named("en", &[]);
+    rip.checksums();
+    let doc = rip.doc_with_map("Audio Description");
+    assert_eq!((words(&doc)[1], &decision(&doc).decision.missing), (RAN, &vec![]));
+    assert_eq!(decision(&doc).decision.reviews, []);
+    // Without agent mode they are not due, so a map that is there asks nothing either.
+    rip.remove("streamhash.txt");
+    rip.remove(PASSES_FILE);
+    rip.answers(&everything_but(&[(Key::SoundForBlind, "leave_out")]));
+    let doc = rip.doc_with_map("Audio Description");
+    assert_eq!((words(&doc)[1], &decision(&doc).decision.missing), (SKIPPED, &vec![]));
 }
 
 /// KP4-R8.
 #[test]
 fn a_file_that_does_not_match_the_listing_measures_nothing() {
     let rip = english("passes-other-file");
-    rip.answers(&[]);
+    rip.answers_in_agent_mode(&[]);
     rip.named("en", &[]);
     let path = rip.root().join("recs/made-up/all-tracks/mkvmerge.json");
     let ident = std::fs::read_to_string(&path).unwrap().replacen("AC-3", "Opus", 1);
@@ -595,7 +664,8 @@ fn a_file_that_does_not_match_the_listing_measures_nothing() {
     let why = "the file's tracks do not match the disc's listing";
     let levels = LevelsEntry { due: false, why: why.to_string(), main: None, candidates: vec![] };
     let not_due = Entry { due: false, why: why.to_string() };
-    assert_eq!((&passes.levels, &passes.checksums, &passes.subtitles), (&levels, &not_due, &not_due));
+    let checksums = ChecksumsEntry { due: false, why: why.to_string(), only_for_menu: false };
+    assert_eq!((&passes.levels, &passes.checksums, &passes.subtitles), (&levels, &checksums, &not_due));
     assert!(passes.menu_map.due);
     let doc = rip.doc();
     assert_eq!(words(&doc), [SKIPPED; 3]);
@@ -681,8 +751,9 @@ fn the_facts_of_a_pass_that_is_not_due_are_left_out() {
     let entry = |due| Entry { due, why: "a reason".to_string() };
     let read = |checksums, subtitles| {
         let levels = LevelsEntry { due: true, why: "a reason".to_string(), main: Some(1), candidates: vec![2] };
-        let [checksums, subtitles, menu_map] = [checksums, subtitles, true].map(entry);
-        let now = PassesFile { form: "made-up".to_string(), levels, checksums, subtitles, menu_map };
+        let checksums = ChecksumsEntry { due: checksums, why: "a reason".to_string(), only_for_menu: false };
+        let [subtitles, menu_map] = [subtitles, true].map(entry);
+        let now = PassesFile { levels, checksums, subtitles, menu_map, ..nothing_due("") };
         let facts = due_facts(facts.clone(), Some(&now));
         let there = |index: &Option<Vec<_>>| index.is_some();
         (!facts.level_md5.unwrap().is_empty(), facts.subs_index.as_ref().is_ok_and(there), facts.packets.len())

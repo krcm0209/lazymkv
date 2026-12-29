@@ -10,7 +10,7 @@ use crate::decision::{missing_pass, FileDecision, MisnumberedEpisode, UnlistedEp
 use crate::disc::{Disc, Stream, Title};
 use crate::ipc::{job_summary, notes_on_titles};
 use crate::job::{Held, State};
-use crate::keep::{self, Key, Languages, MissingPass, SubtitleLanguages};
+use crate::keep::{self, Key, Languages, MissingPass, Pass, SubtitleLanguages};
 use crate::lang::{is_english, is_no_language, language_name};
 use crate::lookup::name::{evenly_equal, DiscName};
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord, TmdbSearch, TmdbSearchResult};
@@ -647,6 +647,14 @@ const MENU_SAYS_FOR_BLIND: &str = "the disc's menu calls the only sound in your 
      so it may not be the movie's own sound.";
 const AUDIO_REFERENCE_UNCLEAR: &str = "the track that sounds most like the film is not the first track of its language. \
      lazymkv cannot be sure which one is the film's own soundtrack.";
+/// The same where nobody measured the sound levels and the disc's menu raised the reason: what the menu says of the
+/// main track (`menu_on_the_main_track`; KP4-E20).
+const MENU_SAYS_MAIN_COMMENTARY: &str = "the disc's menu calls the main sound track a commentary, so it may not be \
+     the movie's own sound.";
+const MENU_SAYS_MAIN_FOR_BLIND: &str = "the disc's menu calls the main sound track a track for blind viewers, so it \
+     may not be the movie's own sound.";
+const MENU_LEAVES_ANOTHER_MAIN: &str = "without the tracks that the disc's menu calls a commentary or a track for \
+     blind viewers, another track would be the main one.";
 const COMMENTARY_DETECTED: &str = "one track sounds like people talking over the film, as a commentary does. lazymkv \
      does not drop a track on that alone.";
 const SUBTITLE_AMBIGUOUS: &str =
@@ -1426,24 +1434,39 @@ fn tracks_asked_about(raised: &[ReviewReason], decision: Option<&FileDecision>) 
 
 /// The measuring passes without a result that raised `reason`, each with what nobody knows (`decision::missing_pass`).
 fn missing_for(reason: ReviewReason, decision: &FileDecision) -> Vec<(&MissingPass, &'static str)> {
-    let all = decision.missing.iter().filter_map(|missing| Some((missing, missing_pass(missing.pass)?)));
+    let all = decision.missing.iter().filter_map(|missing| Some((missing, missing_pass(missing)?)));
     all.filter(|(_, (raised, _))| *raised == reason).map(|(missing, (_, unknown))| (missing, unknown)).collect()
 }
 
 /// The sentences of `reason` on a track point (KP4-E18): its own, which says what lazymkv found, and then one for each
 /// pass without a result that raised it, which says what nobody measured. Its own is left out where only such passes
 /// raised it. Without the pass of the subtitles no track was timed or read, so a doubt that the rules have then is
-/// that same one, and nobody found that two tracks do not match.
+/// that same one, and nobody found that two tracks do not match. Without the levels nobody knows which track sounds
+/// most like the film, so the doubt that is left is the menu's (KP4-E20).
 fn track_sentences(reason: ReviewReason, decision: &FileDecision) -> String {
-    let missing = missing_for(reason, decision).into_iter();
-    let unknown: Vec<String> = missing.map(|(_, unknown)| format!("{}.", capitalised(unknown))).collect();
+    let missing = missing_for(reason, decision);
+    let not_measured = missing.iter().any(|(missing, _)| missing.pass == Pass::Levels);
+    let found = menu_on_the_main_track(&decision.audio).filter(|_| not_measured).unwrap_or_else(|| sentence(reason));
+    let unknown: Vec<String> =
+        missing.into_iter().map(|(_, unknown)| format!("{}.", capitalised(unknown))).collect();
     let is_found = match reason {
         ReviewReason::AudioReferenceUnclear => decision.audio.reviews.contains(&reason),
         ReviewReason::SubtitleAmbiguous => false,
         _ => true,
     };
-    let own = (is_found || unknown.is_empty()).then(|| sentence(reason).to_string());
+    let own = (is_found || unknown.is_empty()).then(|| found.to_string());
     own.into_iter().chain(unknown).collect::<Vec<String>>().join(" ")
+}
+
+/// What the disc's menu says of the main track where it raised audio_reference_unclear; None where it did not.
+fn menu_on_the_main_track(audio: &AudioDecision) -> Option<&'static str> {
+    let named = audio.menu.iter().find(|applied| applied.outcome == MenuOutcome::Reference);
+    let says = named.map(|applied| match applied.role {
+        AudioRole::AudioDescription => MENU_SAYS_MAIN_FOR_BLIND,
+        _ => MENU_SAYS_MAIN_COMMENTARY,
+    });
+    let moves = || audio.menu.iter().any(|applied| applied.outcome == MenuOutcome::ReferenceWouldChange);
+    says.or_else(|| moves().then_some(MENU_LEAVES_ANOTHER_MAIN))
 }
 
 /// Marks every title and episode item of a titles point as asked about, when one of `raised` is a reason of the point

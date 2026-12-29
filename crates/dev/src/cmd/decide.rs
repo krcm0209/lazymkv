@@ -1149,6 +1149,11 @@ impl Gathered<'_> {
         }
     }
 
+    /// The sound tracks that the disc's menu calls a commentary or a track for blind viewers.
+    pub fn named_by_the_menu(&self) -> BTreeSet<u32> {
+        self.menu.keys().copied().collect()
+    }
+
     /// What the table of the passes reads of the title.
     pub fn table(&self) -> TitleFacts {
         TitleFacts::read(&self.title, &self.wanted, &self.audio(), &self.removed, &self.file, &self.answers)
@@ -1335,7 +1340,7 @@ fn remembered_overrides(
 /// Spec 8.9 "Title and year always come from the same TMDb record as the ID": the record names the file only when it
 /// is the record of the plan's identity; a record of another identity, or one without an identity in hand, names
 /// nothing, so the decision is made without a path (`decision::decide` refuses a record of another identity).
-fn record_for_naming(identity: Option<TmdbIdentity>, record: Option<TmdbRecord>) -> Option<TmdbRecord> {
+pub fn record_for_naming(identity: Option<TmdbIdentity>, record: Option<TmdbRecord>) -> Option<TmdbRecord> {
     record.filter(|found| identity == Some(found.identity))
 }
 

@@ -1,7 +1,7 @@
 //! What the measuring step runs for one title (the what-to-keep design, part 10; KP4-R6 to KP4-R8). `passes.json` in
-//! the title's folder says which passes the title needed when it was measured. `runs` makes of it, and of the setting
-//! `keep_tuning_evidence`, what steps 10 and 10a do. A job from before the choices has no such file and is measured as
-//! it was then.
+//! the title's folder says which passes the title needed when it was measured, and whether the tuning evidence was
+//! wanted too. `runs` makes of it what steps 10 and 10a do. A job from before the choices has no such file and is
+//! measured as it was then.
 
 use lazymkv_core::job::Tool;
 use lazymkv_core::keep::{Pass, PassesFile};
@@ -32,7 +32,8 @@ pub(crate) struct Runs {
     pub audio: AudioRun,
 }
 
-/// `passes`: the title's passes.json; None in a job from before the choices. `evidence`: `keep_tuning_evidence`.
+/// `passes`: the title's passes.json; None in a job from before the choices. `evidence`: its own word on the tuning
+/// evidence, or the setting `keep_tuning_evidence` where there is none.
 /// `today`: whether step 10 runs by `needs_step10`. `audio`: whether the title has a sound track.
 pub(crate) fn runs(passes: Option<&PassesFile>, evidence: bool, audio: bool, today: bool) -> Runs {
     let asked = passes.filter(|passes| passes.levels.due).and_then(|passes| {
@@ -101,7 +102,7 @@ pub(crate) fn lines(key: &str, passes: &PassesFile) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use lazymkv_core::keep::{Entry, LevelsEntry, PASSES_FORM};
+    use lazymkv_core::keep::{ChecksumsEntry, Entry, LevelsEntry, PASSES_FORM};
 
     use super::*;
 
@@ -111,8 +112,9 @@ mod tests {
         let candidates = if levels { vec![2, 3] } else { Vec::new() };
         PassesFile {
             form: PASSES_FORM.to_string(),
+            evidence: false,
             levels: LevelsEntry { due: levels, why: "made up".to_string(), main: levels.then_some(1), candidates },
-            checksums: entry(checksums),
+            checksums: ChecksumsEntry { due: checksums, why: "made up".to_string(), only_for_menu: false },
             subtitles: entry(subtitles),
             menu_map: entry(true),
         }

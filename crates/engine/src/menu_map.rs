@@ -10,6 +10,10 @@
 //! off, when the job kept no menu files (SC-9) and when a cancel ends the step. A job whose mark says a run was started
 //! and not ended keeps a map that was made all the same. The step never fails and never holds a job, and it always
 //! returns: every end goes on to Decide.
+//!
+//! A run costs money or plan usage, so none is started for a job in which nothing in the disc's menu can change what
+//! is kept (the what-to-keep design, part 10; KP4-R9). That gate stands after the mark's, so what an earlier run left
+//! is still taken. Its line is the note `menu_map_not_needed`.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -72,6 +76,8 @@ const HOME_TAKEN: &str = "the user's folder already holds a run for this job";
 const WAITING_LINE: &str = "menu map: waiting for another job's agent run";
 /// The line of a runner that did not end within `KILL_WAIT_SECONDS` of being ended.
 const NOT_ENDED_LINE: &str = "menu map: the run could not be ended";
+/// A job that needs no map (KP4-R9).
+const NOTHING_TO_CHANGE: &str = "nothing in the disc's menu can change what you keep";
 /// A job without a `menu-files` folder (SC-9).
 const NO_MENU_FILES: &str = "the job kept no menu files";
 /// A job without a disc ID.
@@ -288,25 +294,57 @@ fn write_mark(job_dir: &Path, mark: &Mark) -> io::Result<()> {
     write_atomic(&job_dir.join(MARK_FILE), &mark.to_json())
 }
 
-/// SC-10's profile: region `A`, country `us`, `eng` for the menu, audio and subtitles.
-fn profile() -> Profile {
-    let eng = || "eng".to_string();
-    Profile { region: "A".to_string(), country: "us".to_string(), menu_lang: eng(), audio_lang: eng(), pg_lang: eng() }
+/// The languages that the player gets for a map that is needed, as three-letter codes (the what-to-keep design, part
+/// 9.2; `keep::menu_languages`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MapWanted {
+    pub audio_lang: String,
+    pub pg_lang: String,
 }
 
-/// The whole step for one job (SC-6 to SC-9). Calls `log` for each `job.log` line and gives the note's change.
+/// What becomes of the step's two notes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct MapNotes {
+    /// `menu_map_not_used`: a map was needed and is not there.
+    pub not_used: NoteChange,
+    /// `menu_map_not_needed`.
+    pub not_needed: NoteChange,
+}
+
+impl MapNotes {
+    fn unchanged() -> MapNotes {
+        MapNotes { not_used: NoteChange::Leave, not_needed: NoteChange::Leave }
+    }
+}
+
+/// SC-10's profile: region `A`, country `us`, and `eng` for the menu, since the rules read English labels. The sound
+/// and the subtitles are in the languages that the user has first.
+fn profile(wanted: &MapWanted) -> Profile {
+    Profile {
+        region: "A".to_string(),
+        country: "us".to_string(),
+        menu_lang: "eng".to_string(),
+        audio_lang: wanted.audio_lang.clone(),
+        pg_lang: wanted.pg_lang.clone(),
+    }
+}
+
+/// The whole step for one job (SC-6 to SC-9). Without `wanted` nothing in the menu can change what is kept, and no run
+/// is started (KP4-R9). Calls `log` for each `job.log` line and gives the notes' changes.
+#[allow(clippy::too_many_arguments)]
 pub fn make_for_job(
     seam: &AgentSeam,
     host: &dyn Host,
     job_dir: &Path,
     record: &JobRecord,
     settings: &Settings,
+    wanted: Option<&MapWanted>,
     cancel: &CancelToken,
     log: &mut dyn FnMut(&str),
-) -> NoteChange {
+) -> MapNotes {
     let secs = Duration::from_secs;
     let waits = Waits { runner: secs(RUNNER_SECONDS), stop: secs(STOP_WAIT_SECONDS), kill: secs(KILL_WAIT_SECONDS) };
-    make_with(seam, host, job_dir, record, settings, cancel, log, waits)
+    make_with(seam, host, job_dir, record, settings, wanted, cancel, log, waits)
 }
 
 /// `make_for_job` with the runner's time `runner_limit` and the wait after a stop `stop_wait` given, for tests;
@@ -319,13 +357,14 @@ pub fn make_for_job_within(
     job_dir: &Path,
     record: &JobRecord,
     settings: &Settings,
+    wanted: Option<&MapWanted>,
     cancel: &CancelToken,
     log: &mut dyn FnMut(&str),
     runner_limit: Duration,
     stop_wait: Duration,
-) -> NoteChange {
+) -> MapNotes {
     let waits = Waits { runner: runner_limit, stop: stop_wait, kill: stop_wait };
-    make_with(seam, host, job_dir, record, settings, cancel, log, waits)
+    make_with(seam, host, job_dir, record, settings, wanted, cancel, log, waits)
 }
 
 /// The step's three waits (SC-15): the runner's time, the wait after a stop is asked and the wait after the runner
@@ -347,7 +386,7 @@ pub(crate) fn disc_id_of(record: &JobRecord) -> Option<&str> {
     record.disc_id.as_deref().map(str::trim).filter(|id| !id.is_empty())
 }
 
-/// The whole step with `waits`.
+/// The whole step with `waits`: the mode, the mark, whether a map is needed, then the run.
 #[allow(clippy::too_many_arguments)]
 fn make_with(
     seam: &AgentSeam,
@@ -355,22 +394,48 @@ fn make_with(
     job_dir: &Path,
     record: &JobRecord,
     settings: &Settings,
+    wanted: Option<&MapWanted>,
     cancel: &CancelToken,
     log: &mut dyn FnMut(&str),
     waits: Waits,
-) -> NoteChange {
+) -> MapNotes {
     if settings.menu_agent_command.is_off() {
-        return NoteChange::Leave;
+        return MapNotes::unchanged();
     }
     // SC-6: a job with a mark never starts a runner again. A mark that does not read is taken as a started one.
     if fs::symlink_metadata(job_dir.join(MARK_FILE)).is_ok() {
         let earlier = read_mark(job_dir);
         if earlier.as_ref().is_some_and(|mark| mark.state == MarkState::Ended) {
-            return NoteChange::Leave;
+            return MapNotes::unchanged();
         }
         let started = earlier.map_or_else(|| host.now_unix(), |mark| mark.started);
-        return after_a_stop(seam, host, job_dir, record, started, log);
+        let not_used = after_a_stop(seam, host, job_dir, record, started, log);
+        return MapNotes { not_used, not_needed: NoteChange::Remove };
     }
+    let Some(wanted) = wanted else {
+        let not_needed = said(log, not_made(NOTHING_TO_CHANGE));
+        return MapNotes { not_used: NoteChange::Remove, not_needed };
+    };
+    let not_used = run_for(seam, host, job_dir, record, settings, wanted, cancel, log, waits);
+    if cancel.is_cancelled() && not_used == NoteChange::Leave {
+        return MapNotes::unchanged();
+    }
+    MapNotes { not_used, not_needed: NoteChange::Remove }
+}
+
+/// The gates of a job that needs a map, and its run. Gives the change of the note `menu_map_not_used`.
+#[allow(clippy::too_many_arguments)]
+fn run_for(
+    seam: &AgentSeam,
+    host: &dyn Host,
+    job_dir: &Path,
+    record: &JobRecord,
+    settings: &Settings,
+    wanted: &MapWanted,
+    cancel: &CancelToken,
+    log: &mut dyn FnMut(&str),
+    waits: Waits,
+) -> NoteChange {
     if !job_dir.join(MENU_FILES_DIR).is_dir() {
         log(&not_made(NO_MENU_FILES));
         return NoteChange::Leave;
@@ -448,7 +513,7 @@ fn make_with(
         menu,
         worker,
         keep_days: settings.retention_days,
-        profile: profile(),
+        profile: profile(wanted),
         launcher: places.as_ref().map(|places| path_text(&places.launcher)),
         java_home: places.as_ref().map(|places| path_text(&places.java_home)),
         menu_work: places.as_ref().and_then(|places| places.menu_work.as_deref()).map(path_text),
@@ -937,7 +1002,13 @@ mod tests {
         case.job_dir = case.scratch.0.join("jobs").join(job);
     }
 
-    /// The step on `case` with `cancel` and the waits `limit` and `stop_wait`: the note's change and the lines.
+    /// A map that is needed, for a player in English.
+    fn english() -> MapWanted {
+        MapWanted { audio_lang: "eng".to_string(), pg_lang: "eng".to_string() }
+    }
+
+    /// The step on `case` with `cancel` and the waits `limit` and `stop_wait`: the change of the note
+    /// `menu_map_not_used` and the lines.
     fn step_within(
         case: &Case,
         cancel: &CancelToken,
@@ -946,19 +1017,30 @@ mod tests {
     ) -> (NoteChange, Vec<String>) {
         let mut lines = Vec::new();
         let mut log = |line: &str| lines.push(line.to_string());
-        let (seam, host, settings) = (&case.seam, &case.host, &case.settings);
-        let change =
-            make_for_job_within(seam, host, &case.job_dir, &case.record, settings, cancel, &mut log, limit, stop_wait);
-        (change, lines)
+        let (seam, host, settings, record) = (&case.seam, &case.host, &case.settings, &case.record);
+        let wanted = Some(&english());
+        let notes = make_for_job_within(
+            seam, host, &case.job_dir, record, settings, wanted, cancel, &mut log, limit, stop_wait,
+        );
+        let not_needed = if cancel.is_cancelled() { NoteChange::Leave } else { NoteChange::Remove };
+        assert_eq!(notes.not_needed, not_needed);
+        (notes.not_used, lines)
     }
 
-    /// The step on `case` with the real waits and no cancel.
-    fn step(case: &Case) -> (NoteChange, Vec<String>) {
+    /// The step on `case` with the real waits and no cancel, and with or without a need of a map.
+    fn step_for(case: &Case, wanted: Option<&MapWanted>) -> (MapNotes, Vec<String>) {
         let mut lines = Vec::new();
         let mut log = |line: &str| lines.push(line.to_string());
-        let (seam, host, settings) = (&case.seam, &case.host, &case.settings);
-        let change = make_for_job(seam, host, &case.job_dir, &case.record, settings, &CancelToken::default(), &mut log);
-        (change, lines)
+        let (seam, host, settings, record) = (&case.seam, &case.host, &case.settings, &case.record);
+        let cancel = CancelToken::default();
+        let notes = make_for_job(seam, host, &case.job_dir, record, settings, wanted, &cancel, &mut log);
+        (notes, lines)
+    }
+
+    /// The step on `case` that needs a map: the change of the note `menu_map_not_used` and the lines.
+    fn step(case: &Case) -> (NoteChange, Vec<String>) {
+        let (notes, lines) = step_for(case, Some(&english()));
+        (notes.not_used, lines)
     }
 
     fn set(line: &str) -> NoteChange {
@@ -1014,6 +1096,47 @@ mod tests {
         assert_eq!(after, before);
         assert_eq!(case.starter.calls(), 0);
         assert!(!case.home.exists());
+    }
+
+    /// KP4-R9: no run is started, and what a started one left is still taken.
+    #[test]
+    fn a_map_that_is_not_needed_starts_nothing() {
+        let fit = || Some(leaves(end_of(true, "finish", "done"), Some(map_of(DISC))));
+        let line = "menu map: not made: nothing in the disc's menu can change what you keep";
+        let mut unneeded = case("menu-map-unneeded", fit());
+        let said = MapNotes { not_used: NoteChange::Remove, not_needed: set(line) };
+        assert_eq!(step_for(&unneeded, None), (said, vec![line.to_string()]));
+        assert!(no_mark(&unneeded) && !unneeded.home.exists());
+        assert_eq!(unneeded.starter.calls(), 0);
+        unneeded.settings.menu_agent_command = AgentCommandSetting::default();
+        assert_eq!(step_for(&unneeded, None), (MapNotes::unchanged(), Vec::new()));
+
+        let started = case("menu-map-unneeded-started", fit());
+        let mark = |state, outcome, ended| Mark { state, outcome, line: STARTED.to_string(), started: 5, ended };
+        write_mark(&started.job_dir, &mark(MarkState::Started, None, None)).unwrap();
+        fs::write(started.job_dir.join(FILE_NAME), map_of(DISC)).unwrap();
+        let taken = MapNotes { not_used: NoteChange::Remove, not_needed: NoteChange::Remove };
+        assert_eq!(step_for(&started, None), (taken, vec![FOUND.to_string()]));
+        // The mark is an ended one now.
+        assert_eq!(step_for(&started, None), (MapNotes::unchanged(), Vec::new()));
+        assert_eq!(started.starter.calls(), 0);
+
+        // A map that is needed takes the note of an earlier time away, whatever comes of it.
+        let needed = case("menu-map-needed-later", None);
+        fs::remove_dir_all(needed.job_dir.join(MENU_FILES_DIR)).unwrap();
+        let (notes, _) = step_for(&needed, Some(&english()));
+        assert_eq!(notes, MapNotes { not_used: NoteChange::Leave, not_needed: NoteChange::Remove });
+    }
+
+    #[test]
+    fn the_player_gets_the_languages_of_the_map_that_is_wanted() {
+        let case = case("menu-map-languages", Some(leaves(end_of(true, "finish", "done"), Some(map_of(DISC)))));
+        let wanted = MapWanted { audio_lang: "fra".to_string(), pg_lang: "deu".to_string() };
+        assert_eq!(step_for(&case, Some(&wanted)).0.not_used, NoteChange::Remove);
+        let profile = read_plan(&case.job_dir.join(PLAN_FILE)).unwrap().profile;
+        assert_eq!((profile.region.as_str(), profile.country.as_str()), ("A", "us"));
+        let languages = [profile.menu_lang.as_str(), &profile.audio_lang, &profile.pg_lang];
+        assert_eq!(languages, ["eng", "fra", "deu"]);
     }
 
     #[test]
@@ -1238,7 +1361,8 @@ mod tests {
             }
         };
         let (seam, host, settings) = (&case.seam, &case.host, &case.settings);
-        make_for_job(seam, host, &case.job_dir, &case.record, settings, &CancelToken::default(), &mut log);
+        let (cancel, wanted) = (CancelToken::default(), Some(&english()));
+        make_for_job(seam, host, &case.job_dir, &case.record, settings, wanted, &cancel, &mut log);
         assert!(held.is_none(), "the job never waited for the lock");
         if !linked {
             return;
@@ -1518,8 +1642,9 @@ mod tests {
             let host = FakeHost::new("2026-12-16", 1_800_000_000);
             let mut lines = Vec::new();
             let mut log = |line: &str| lines.push(line.to_string());
-            let change = make_for_job(&seam, &host, &job_dir, &record, &settings, &token, &mut log);
-            sender.send((change, lines)).unwrap();
+            let wanted = Some(&english());
+            let notes = make_for_job(&seam, &host, &job_dir, &record, &settings, wanted, &token, &mut log);
+            sender.send((notes, lines)).unwrap();
         });
         thread::sleep(Duration::from_millis(300));
         assert!(answers.try_recv().is_err(), "the job waits for the lock");
@@ -1527,7 +1652,7 @@ mod tests {
         let answer = answers.recv_timeout(Duration::from_secs(3)).expect("the job answers the cancel within 3 s");
         waiting.join().unwrap();
         drop(held);
-        assert_eq!(answer, (NoteChange::Leave, vec!["menu map: waiting for another job's agent run".to_string()]));
+        assert_eq!(answer, (MapNotes::unchanged(), vec!["menu map: waiting for another job's agent run".to_string()]));
         assert!(no_mark(&case));
         assert_eq!(case.starter.calls(), 0);
     }
