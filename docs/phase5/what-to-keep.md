@@ -291,6 +291,7 @@ them yet.
 | KP3-E34 | A second approval of a job that waits for its turn is judged together with the first one. Two approvals could else file a movie without sound. | An approval is refused that would have been taken. |
 | KP3-E35 | A version of the movie that the user's answer leaves out counts when lazymkv checks whether a movie is far too short (`film_too_short`, phase 4b). Else someone who wants the cinema version is asked about the longer one they left out. | A movie that is too short is filed where a longer version was left out on purpose. |
 | KP3-E36 | The sheet says "Approving files it as it stands." only where the approval would be taken. A title without any sound is refused (KP3-E24). | A sentence is missing. |
+| KP3-E37 | The full problem report (PU-11) holds the answers on what to keep, who made each remembered decision, and which tracks a question was about, so that a replay decides by the same answers. It also holds the user's word for each track or title they named in a review. A name typed for a version of a movie becomes `Typed name 1` there too. All else is one of lazymkv's own words, a language code or a number. The small form says only that the questions were answered. | A report shows the languages someone chose. |
 
 KP3-E1, E2, E7 and E26 were about how the work was done (a function built one task earlier, the test harness, one task
 checked by a script in place of a reviewer, one test value) and leave nothing to rule on. KP3-E20 was replaced by E24.

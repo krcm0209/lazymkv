@@ -53,6 +53,7 @@ pub const COMMANDS: &[(&str, Command, &str)] = &[
     ("episode-replay", cmd::episode_replay::run as Command, "<dir>"),
     ("guards", cmd::guards::run as Command, cmd::guards::SYNOPSIS),
     ("play-count", cmd::play_count::run as Command, "--maps DIR [--maps DIR ...] --scans DIR [--scans DIR ...]"),
+    ("report", cmd::report::run as Command, cmd::report::SYNOPSIS),
     #[cfg(feature = "ocr-trial")]
     ("ocr-trial", cmd::ocr_trial::run as Command, cmd::ocr_trial::SYNOPSIS),
 ];

@@ -374,8 +374,8 @@ mod tests {
     fn census_is_reached_through_its_row_of_the_command_table() {
         let row = crate::COMMANDS.iter().find(|(name, _, _)| *name == "census").map(|(_, _, synopsis)| *synopsis);
         assert_eq!(row, Some("[--evidence DIR]"));
-        // The rows after census are menu, compare-job, sheet, episode-order, episode-replay, guards and play-count, the
-        // last default rows (ocr-trial's, behind its feature, comes after).
+        // The rows after census are menu, compare-job, sheet, episode-order, episode-replay, guards, play-count and
+        // report, the last default rows (ocr-trial's, behind its feature, comes after).
         let at = crate::COMMANDS.iter().position(|(name, _, _)| *name == "census").unwrap();
         assert_eq!(crate::COMMANDS.get(at + 1).map(|(name, _, _)| *name), Some("menu"));
         assert_eq!(crate::COMMANDS.get(at + 2).map(|(name, _, _)| *name), Some("compare-job"));
@@ -384,7 +384,8 @@ mod tests {
         assert_eq!(crate::COMMANDS.get(at + 5).map(|(name, _, _)| *name), Some("episode-replay"));
         assert_eq!(crate::COMMANDS.get(at + 6).map(|(name, _, _)| *name), Some("guards"));
         assert_eq!(crate::COMMANDS.get(at + 7).map(|(name, _, _)| *name), Some("play-count"));
-        assert_eq!(crate::COMMANDS.len(), at + 8 + usize::from(cfg!(feature = "ocr-trial")));
+        assert_eq!(crate::COMMANDS.get(at + 8).map(|(name, _, _)| *name), Some("report"));
+        assert_eq!(crate::COMMANDS.len(), at + 9 + usize::from(cfg!(feature = "ocr-trial")));
         let tmp = Scratch::new("census-dispatch");
         public_recordings(&tmp);
         let argv: Vec<String> = ["census", "--evidence", &tmp.0.to_string_lossy()].iter().map(|w| w.to_string()).collect();

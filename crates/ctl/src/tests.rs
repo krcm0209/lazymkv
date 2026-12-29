@@ -408,7 +408,7 @@ fn help_lists_licenses_and_export_models_among_the_commands_run_here() {
     let help = String::from_utf8(out).unwrap();
     assert_eq!(code, 0);
     assert!(help.contains("\ncommands run here (design parts 9.5, 9.6):\n  plan "), "{help}");
-    assert!(help.contains("\n  licenses [--models]\n  export-models DIR\n  share-login SHARE\n  menu-remove      remove agent mode's container profile and its work folder (run without administrator rights)\n\ncommands sent to the engine (design part 9.6):\n"), "{help}");
+    assert!(help.contains("\n  licenses [--models]\n  export-models DIR\n  share-login SHARE\n  menu-remove      remove agent mode's container profile and its work folder (run without administrator rights)\n  report JOB [--small] [--to FILE] [--data DIR]      write a file about one job, to attach to a bug report\n\ncommands sent to the engine (design part 9.6):\n"), "{help}");
 }
 
 #[test]
@@ -420,11 +420,13 @@ fn licenses_and_export_models_need_no_engine() {
     assert_eq!((code, String::from_utf8(err).unwrap()), (0, String::new()));
     assert_eq!(String::from_utf8(out).unwrap(), licenses_text(Some(&exe)).unwrap());
     assert_eq!(ctl(&ctx, &["export-models", "out"]).0, 0, "no connector, and still not exit 4");
-    assert_eq!(OWN_COMMANDS, ["licenses", "export-models", "share-login", "menu-remove"]);
+    assert_eq!(OWN_COMMANDS, ["licenses", "export-models", "share-login", "menu-remove", "report"]);
     for name in OWN_COMMANDS {
         assert!(!LOCAL_COMMANDS.contains(&name), "{name}");
         assert!(!engine_cmds::ENGINE_COMMANDS.iter().any(|(command, _)| *command == name), "{name}");
-        assert!(!lazymkv_dev::COMMANDS.iter().any(|(command, _, _)| *command == name), "{name}");
+        // lazymkv-dev's `report` opens and replays the file that lazymkvctl's `report` writes (PU-11).
+        let also_dev = lazymkv_dev::COMMANDS.iter().any(|(command, _, _)| *command == name);
+        assert_eq!(also_dev, name == "report", "{name}");
     }
 }
 
@@ -499,4 +501,575 @@ fn every_sha256_of_the_manifest_is_64_lower_case_hex_digits_or_null() {
     check_sha256_keys(&manifest, &mut Vec::new(), &mut seen);
     // The FFmpeg and zlib sources, the two built programs, the two MKVToolNix archives and the two models.
     assert!(seen >= 8, "only {seen} SHA-256 keys were found in packaging/tools.json");
+}
+
+// ---------------------------------------------------------------------- report (PU-11)
+
+const JOB: &str = "1f0c22aa9b3e4c5d8e7f6a5b4c3d2e1f-1";
+
+/// The sentence for a job that is not there.
+const NO_JOB: &str = "There is no job 1f0c22aa9b3e4c5d8e7f6a5b4c3d2e1f-1 here. lazymkvctl status lists the jobs, and \
+                      lazymkvctl history the older ones. A disc that lazymkv could not read at all gets no job, and so \
+                      no report.\n";
+
+const NOTHING_SENT: &str = "Nothing was sent. Open the file and read it before you give it to anyone.";
+
+/// A made-up job in `data/jobs/JOB`: a disc called EXAMPLE_FILM, one path and one unknown value to take out, and one
+/// file that stays out. `files` are written over these, or beside them.
+fn report_job(s: &Scratch, files: &[(&str, &str)]) {
+    let state = json!({
+        "format": "lazymkv job v1", "id": JOB, "fingerprint": "1f0c22aa9b3e4c5d8e7f6a5b4c3d2e1f",
+        "created_unix": 1_800_000_000, "updated_unix": 1_800_000_060,
+        "state": { "state": "Failed", "class": "Unknown", "from": { "state": "Fingerprinted" } },
+        "message": "the drive stopped", "titles": [], "drive": "tok0", "disc_id": null, "rip_again": false,
+        "profile": "job.mmcp.xml", "plan": null, "filed_unix": null, "collisions": [], "notes": []
+    })
+    .to_string();
+    let scan = "CINFO:32,0,\"EXAMPLE_FILM\"\nCINFO:49,0,\"C:\\\\Zq\\\\x\"\nCINFO:23,0,\"Zqdate\"\n";
+    let mut all = vec![
+        ("state.json", state.as_str()),
+        ("meta.json", r#"{ "volume_label": "EXAMPLE_FILM" }"#),
+        ("scan.txt", scan),
+        ("job.log", "Zqlog"),
+    ];
+    all.extend_from_slice(files);
+    // The last one of a name is written, so a test's own file wins.
+    for (name, text) in all {
+        s.write(&format!("data/jobs/{JOB}/{name}"), text);
+    }
+}
+
+/// `lazymkvctl report` over `ctx`, its output as text: (exit code, stdout, stderr).
+fn report(ctx: &Ctx, words: &[&str]) -> (i32, String, String) {
+    let (code, out, err) = ctl(ctx, &[&["report"][..], words].concat());
+    (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+}
+
+/// `report JOB` over the made-up data folder, with more words.
+fn report_of_job(ctx: &Ctx, more: &[&str]) -> (i32, String, String) {
+    report(ctx, &[&[JOB, "--data", "data"][..], more].concat())
+}
+
+fn read_text(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+fn kilobytes(path: &Path) -> u64 {
+    std::fs::metadata(path).unwrap().len().div_ceil(1024)
+}
+
+/// The names of the text files that lie in the working folder.
+fn reports_in(s: &Scratch) -> Vec<String> {
+    let entries = std::fs::read_dir(&s.0).unwrap().map(|entry| entry.unwrap().file_name());
+    let mut names: Vec<String> = entries.map(|name| name.to_string_lossy().into_owned()).collect();
+    names.retain(|name| name.ends_with(".txt"));
+    names.sort();
+    names
+}
+
+#[test]
+fn report_writes_the_file_and_says_what_is_in_it() {
+    let s = Scratch::new("ctl-report");
+    report_job(&s, &[]);
+    let ctx = Ctx::for_test(&s.0);
+    let (code, out, err) = report_of_job(&ctx, &[]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    let file = s.0.join("lazymkv-report-1f0c22aa-1.txt");
+    let said = [
+        format!("Wrote {} ({} KB).", file.display(), kilobytes(&file)),
+        "It is about the disc \"EXAMPLE_FILM\". If that name says something you do not want to share, use --small."
+            .to_string(),
+        "Taken out: 1 path or address, 1 value that lazymkv does not know. Left out: 1 file.".to_string(),
+        NOTHING_SENT.to_string(),
+    ];
+    assert_eq!(out, said.join("\n") + "\n");
+    let text = read_text(&file);
+    assert!(text.starts_with("lazymkv report v1 (full)\n"), "{text}");
+    assert!(text.contains("===== scan.txt =====\n") && !text.contains("Zqlog"), "{text}");
+
+    // What the command wrote is what lazymkv-dev opens.
+    let (code, _, err) = dev(&ctx, &["report", "open", "lazymkv-report-1f0c22aa-1.txt", "--out", "opened"]);
+    assert_eq!((code, String::from_utf8(err).unwrap().as_str()), (0, ""));
+    assert!(s.0.join("opened").join(JOB).join("scan.txt").is_file());
+}
+
+#[test]
+fn report_counts_what_was_taken_out_in_the_plural_and_says_when_nothing_was() {
+    let s = Scratch::new("ctl-report-plural");
+    let scan = "CINFO:2,0,\"C:\\\\Zq\"\nCINFO:49,0,\"C:\\\\Zq\"\nCINFO:23,0,\"a\"\nCINFO:23,0,\"b\"\n";
+    report_job(&s, &[("scan.txt", scan)]);
+    let ctx = Ctx::for_test(&s.0);
+    let (code, out, _) = report_of_job(&ctx, &[]);
+    assert_eq!(code, 0);
+    let line = "Taken out: 2 paths and addresses, 2 values that lazymkv does not know. Left out: 1 file.";
+    assert!(out.contains(&format!("\n{line}\n")), "{out}");
+
+    report_job(&s, &[("scan.txt", "CINFO:32,0,\"EXAMPLE_FILM\"\n")]);
+    std::fs::remove_file(s.0.join("data/jobs").join(JOB).join("job.log")).unwrap();
+    let (code, out, _) = report_of_job(&ctx, &[]);
+    assert_eq!(code, 0);
+    assert!(out.contains("\nTaken out: nothing. Left out: no files.\n"), "{out}");
+}
+
+/// The count of names holds TMDb's titles too, and the count of paths holds addresses: the screen says so, in the
+/// words of the file itself.
+#[test]
+fn report_names_what_it_counts_as_the_file_itself_does() {
+    let s = Scratch::new("ctl-report-counts");
+    let state = |message: &str| {
+        json!({ "created_unix": 1_800_000_000, "state": { "state": "Detected" }, "message": message }).to_string()
+    };
+    let ctx = Ctx::for_test(&s.0);
+    for (message, taken) in [
+        (
+            "no file for Zqtmdb Glass Night at http://zq.example/x",
+            "1 path or address, 1 name of this PC or title from TMDb",
+        ),
+        (
+            "no file for Zqtmdb Glass Night or Zqtmdb Paper Boat",
+            "2 names of this PC and titles from TMDb",
+        ),
+    ] {
+        let titles = r#"{ "title": "Zqtmdb Glass Night", "original_title": "Zqtmdb Paper Boat" }"#;
+        let scan = "CINFO:32,0,\"EXAMPLE_FILM\"\n";
+        report_job(&s, &[("state.json", &state(message)), ("tmdb.json", titles), ("scan.txt", scan)]);
+        let (code, out, _) = report_of_job(&ctx, &["--to", &format!("{}.txt", taken.len())]);
+        assert_eq!(code, 0);
+        assert!(out.contains(&format!("\nTaken out: {taken}. Left out: 2 files.\n")), "{out}");
+        let text = read_text(&s.0.join(format!("{}.txt", taken.len())));
+        assert!(taken.split(", ").all(|count| text.contains(count)), "{text}");
+    }
+}
+
+#[test]
+fn the_small_report_names_no_disc_on_the_screen_or_in_its_file_name() {
+    let s = Scratch::new("ctl-report-small");
+    report_job(&s, &[]);
+    let ctx = Ctx::for_test(&s.0);
+    let (code, out, err) = report_of_job(&ctx, &["--small"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    let file = s.0.join("lazymkv-report-small.txt");
+    let said = [
+        format!("Wrote {} ({} KB).", file.display(), kilobytes(&file)),
+        "It does not say which disc it is.".to_string(),
+        NOTHING_SENT.to_string(),
+    ];
+    assert_eq!(out, said.join("\n") + "\n");
+    let text = read_text(&file);
+    assert!(text.starts_with("lazymkv report v1 (small)\n"), "{text}");
+    for private in ["EXAMPLE_FILM", JOB, "1f0c22aa"] {
+        assert!(!text.contains(private), "{private}: {text}");
+    }
+    assert_eq!(reports_in(&s), ["lazymkv-report-small.txt"]);
+}
+
+#[test]
+fn the_small_report_says_when_a_part_could_not_be_read() {
+    let s = Scratch::new("ctl-report-small-wrong");
+    report_job(&s, &[("meta.json", "{ \"volume_label\": \"EXAM")]);
+    let (code, out, _) = report_of_job(&Ctx::for_test(&s.0), &["--small"]);
+    assert_eq!(code, 0);
+    let file = s.0.join("lazymkv-report-small.txt");
+    let said = [
+        format!("Wrote {} ({} KB).", file.display(), kilobytes(&file)),
+        "It does not say which disc it is.".to_string(),
+        "The first part of the file names what was left out because something was wrong.".to_string(),
+        NOTHING_SENT.to_string(),
+    ];
+    assert_eq!(out, said.join("\n") + "\n");
+}
+
+#[test]
+fn report_never_writes_over_a_file() {
+    let s = Scratch::new("ctl-report-taken");
+    report_job(&s, &[]);
+    let ctx = Ctx::for_test(&s.0);
+    s.write("lazymkv-report-1f0c22aa-1.txt", "mine");
+    for name in ["lazymkv-report-1f0c22aa-1 (2).txt", "lazymkv-report-1f0c22aa-1 (3).txt"] {
+        let (code, out, _) = report_of_job(&ctx, &[]);
+        assert_eq!(code, 0);
+        assert!(out.starts_with(&format!("Wrote {} (", s.0.join(name).display())), "{out}");
+        assert!(read_text(&s.0.join(name)).starts_with("lazymkv report v1"));
+    }
+    s.write("lazymkv-report-small.txt", "mine");
+    let (code, out, _) = report_of_job(&ctx, &["--small"]);
+    assert_eq!(code, 0);
+    assert!(out.starts_with(&format!("Wrote {} (", s.0.join("lazymkv-report-small (2).txt").display())), "{out}");
+
+    // `--to`, before the other words, names a file that must not be there yet.
+    let words = ["--to", "asked.txt", "--small", "--data", "data", JOB];
+    let (code, out, _) = report(&ctx, &words);
+    assert_eq!(code, 0);
+    assert!(out.starts_with(&format!("Wrote {} (", s.0.join("asked.txt").display())), "{out}");
+    let before = read_text(&s.0.join("asked.txt"));
+    let (code, out, err) = report_of_job(&ctx, &["--to", "asked.txt"]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert_eq!(err, "lazymkvctl report: error: asked.txt is there already, and lazymkv writes over no file\n");
+    assert_eq!(read_text(&s.0.join("asked.txt")), before);
+    assert_eq!(read_text(&s.0.join("lazymkv-report-1f0c22aa-1.txt")), "mine");
+}
+
+/// The current folder of an ordinary PowerShell can be one that it cannot write to, such as lazymkv's own.
+#[test]
+fn a_default_file_that_cannot_be_made_says_to_name_another_place() {
+    let s = Scratch::new("ctl-report-unmade");
+    report_job(&s, &[]);
+    let ctx = Ctx::for_test(&s.0.join("nowhere"));
+    let data = s.0.join("data").display().to_string();
+    for (more, name) in [
+        (&[][..], "lazymkv-report-1f0c22aa-1.txt"),
+        (&["--small"][..], "lazymkv-report-small.txt"),
+    ] {
+        let (code, out, err) = report(&ctx, &[&[JOB, "--data", &data][..], more].concat());
+        assert_eq!((code, out.as_str()), (1, ""), "{err}");
+        let start = format!("lazymkvctl report: error: could not write {}: ", s.0.join("nowhere").join(name).display());
+        assert!(err.starts_with(&start) && err.ends_with(". Name another place with --to FILE.\n"), "{err}");
+    }
+    // The place that `--to` names is the person's own, so it gets no such advice.
+    let (code, _, err) = report(&ctx, &[JOB, "--data", &data, "--to", "x.txt"]);
+    assert_eq!(code, 1);
+    assert!(err.starts_with("lazymkvctl report: error: could not write ") && !err.contains("--to FILE"), "{err}");
+}
+
+#[test]
+fn finish_removes_the_file_when_it_is_told_that_the_writing_failed() {
+    let s = Scratch::new("ctl-report-half");
+    s.write("half.txt", "a piece");
+    let file = s.0.join("half.txt");
+    let message = crate::report::finish(&file, Err(std::io::Error::other("the disk is full"))).unwrap_err();
+    let expected = format!("could not write {}: the disk is full. What was written of it is removed.", file.display());
+    assert_eq!(message, expected);
+    assert!(!file.exists());
+}
+
+/// The finished text is looked through once more; a hit there gives no report, and so no file.
+#[test]
+fn report_writes_no_file_when_the_finished_text_still_holds_something_private() {
+    let s = Scratch::new("ctl-report-held");
+    report_job(&s, &[]);
+    let mut ctx = Ctx::for_test(&s.0);
+    // The report's first line holds these two words, and no part of it is to blame.
+    ctx.env.insert("USERNAME".to_string(), "lazymkv report".to_string());
+    let (code, out, err) = report_of_job(&ctx, &[]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert!(err.starts_with("lazymkvctl report: error: No report was made: "), "{err}");
+    assert_eq!(reports_in(&s), Vec::<String>::new());
+}
+
+/// A connection to the engine that no test may open.
+struct NoEngine;
+
+impl IpcConnector for NoEngine {
+    fn connect(&self) -> Result<lazymkv_platform::IpcStream, lazymkv_platform::ConnectError> {
+        panic!("report talks to no engine")
+    }
+}
+
+#[test]
+fn report_needs_no_engine() {
+    let s = Scratch::new("ctl-report-alone");
+    report_job(&s, &[]);
+    let ctx = Ctx::for_test(&s.0);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut stdin: &[u8] = b"";
+    let env = Env {
+        ctx: &ctx, connector: Some(&NoEngine), stdin: &mut stdin, out: &mut out, err: &mut err, interactive: true,
+    };
+    assert_eq!(run(&words(&["report", JOB, "--data", "data"]), env), 0);
+    assert!(err.is_empty());
+}
+
+#[test]
+fn a_job_that_is_not_there_and_a_word_that_is_no_job_id() {
+    let s = Scratch::new("ctl-report-none");
+    let ctx = Ctx::for_test(&s.0);
+    s.write("data/settings.json", "{}");
+    assert_eq!(report(&ctx, &[JOB, "--data", "data"]), (1, String::new(), NO_JOB.to_string()));
+    for word in [r"..\x", "../x", "1f0c22aa", "1F0C22AA9B3E4C5D8E7F6A5B4C3D2E1F-1"] {
+        let message = format!(
+            "lazymkvctl report: error: argument JOB: {word} is not a job ID; lazymkvctl status lists the jobs, and \
+             lazymkvctl history the older ones\n"
+        );
+        assert_eq!(report(&ctx, &[word, "--data", "data"]), (2, String::new(), message), "{word}");
+    }
+    // A folder that cannot be read is not the same as a job that is not there.
+    let (code, _, err) = report(&ctx, &[JOB, "--data", "nowhere"]);
+    assert_eq!(code, 1);
+    let start = format!("lazymkvctl report: error: could not read the data folder {}: ", s.0.join("nowhere").display());
+    assert!(err.starts_with(&start) && err.len() > start.len() + 1, "{err}");
+    s.write(&format!("data/jobs/{JOB}"), "a file");
+    let (code, _, err) = report(&ctx, &[JOB, "--data", "data"]);
+    assert_eq!(code, 1);
+    assert!(err.ends_with(" is not a plain folder, so lazymkv does not read it\n"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_job_s_folder_that_cannot_be_read_is_said_in_the_system_s_words() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let s = Scratch::new("ctl-report-denied");
+    report_job(&s, &[]);
+    let folder = s.0.join("data").join("jobs").join(JOB);
+    let closed = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    closed(0o000);
+    let ran = report_of_job(&Ctx::for_test(&s.0), &[]);
+    let refused = std::fs::read_dir(&folder).err();
+    closed(0o755);
+    // A test that runs as root can read every folder.
+    if let Some(error) = refused {
+        let message = format!("lazymkvctl report: error: could not read {}: {error}\n", folder.display());
+        assert_eq!(ran, (1, String::new(), message));
+    }
+}
+
+#[test]
+fn a_wrong_argument_of_report_exits_2_with_a_sentence() {
+    let s = Scratch::new("ctl-report-words");
+    let ctx = Ctx::for_test(&s.0);
+    for (argv, message) in [
+        (&[][..], "the following arguments are required: JOB"),
+        (&["--small"][..], "the following arguments are required: JOB"),
+        (&[JOB, "--full"][..], "unrecognized arguments: --full"),
+        (&[JOB, "more"][..], "unrecognized arguments: more"),
+        (&[JOB, "--to"][..], "argument --to: expected one argument"),
+        (&[JOB, "--data", "--small"][..], "argument --data: expected one argument"),
+    ] {
+        let expected = format!("lazymkvctl report: error: {message}\n");
+        assert_eq!(report(&ctx, argv), (2, String::new(), expected), "{argv:?}");
+    }
+    assert!(String::from_utf8(ctl(&ctx, &["--help"]).1).unwrap().contains("report JOB [--small]"));
+}
+
+#[cfg(not(windows))]
+#[test]
+fn only_windows_has_a_data_folder_of_its_own() {
+    let s = Scratch::new("ctl-report-data");
+    let ctx = Ctx::for_test(&s.0);
+    let message = "lazymkvctl report: error: argument --data is needed: there is no default data folder here\n";
+    assert_eq!(report(&ctx, &[JOB]), (2, String::new(), message.to_string()));
+}
+
+#[test]
+fn every_file_of_the_job_is_read_by_its_name_with_forward_slashes() {
+    let s = Scratch::new("ctl-report-names");
+    report_job(&s, &[("t00-00800/rip.txt", "TCOUNT:1\n"), ("t00-00800/subs/index.json", "[]"), ("tmdb.json", "{}")]);
+    let folder = s.0.join("data").join("jobs").join(JOB);
+    let files = crate::report::job_files(&folder, &|path| std::fs::read(path), &|| ()).unwrap();
+    let names: Vec<&str> = files.files.iter().map(|(name, _)| name.as_str()).collect();
+    let expected = [
+        "job.log", "meta.json", "scan.txt", "state.json", "t00-00800/rip.txt", "t00-00800/subs/index.json", "tmdb.json",
+    ];
+    assert_eq!(names, expected);
+    assert_eq!(files.unreadable, Vec::<String>::new());
+    let ctx = Ctx::for_test(&s.0);
+    assert_eq!(report_of_job(&ctx, &[]).0, 0);
+    assert!(read_text(&s.0.join("lazymkv-report-1f0c22aa-1.txt")).contains("===== t00-00800/rip.txt =====\n"));
+}
+
+#[test]
+fn a_file_that_changes_or_disappears_while_it_is_read_is_named() {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::io::{Error, ErrorKind};
+
+    let s = Scratch::new("ctl-report-changes");
+    report_job(&s, &[("gone.txt", "x"), ("refused.txt", "x")]);
+    let folder = s.0.join("data").join("jobs").join(JOB);
+    let tries: RefCell<BTreeMap<String, u32>> = RefCell::default();
+    let read = |path: &Path| {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let tried = {
+            let mut tries = tries.borrow_mut();
+            let tried = tries.entry(name.clone()).or_default();
+            *tried += 1;
+            *tried
+        };
+        match name.as_str() {
+            "gone.txt" => Err(Error::from(ErrorKind::NotFound)),
+            "refused.txt" => Err(Error::from(ErrorKind::InvalidInput)),
+            // Held by the engine for a moment.
+            "meta.json" if tried == 1 => Err(Error::from_raw_os_error(32)),
+            _ => std::fs::read(path),
+        }
+    };
+    let files = crate::report::job_files(&folder, &read, &|| ()).unwrap();
+    assert_eq!(files.unreadable, ["gone.txt", "refused.txt"]);
+    assert!(files.files.iter().any(|(name, _)| name == "meta.json"));
+    let tries = tries.into_inner();
+    assert_eq!((tries["meta.json"], tries["gone.txt"], tries["refused.txt"], tries["scan.txt"]), (2, 2, 1, 1));
+
+    // A file that is half written is left out and named; so is one above 32 MB.
+    report_job(&s, &[("meta.json", "{ \"volume_label\": \"EXAM")]);
+    let large = std::fs::File::create(folder.join("backup.txt")).unwrap();
+    large.set_len(32 * 1024 * 1024 + 1).unwrap();
+    let ctx = Ctx::for_test(&s.0);
+    let (code, out, _) = report_of_job(&ctx, &[]);
+    assert_eq!(code, 0);
+    let wrong = "The first part of the file names what was left out because something was wrong.";
+    assert!(out.contains(&format!(" Left out: 5 files.\n{wrong}\n{NOTHING_SENT}\n")), "{out}");
+    let text = read_text(&s.0.join("lazymkv-report-1f0c22aa-1.txt"));
+    assert!(text.contains("- meta.json was left out: it is not whole JSON.\n"), "{text}");
+    assert!(text.contains("- backup.txt was left out: it could not be read.\n"), "{text}");
+}
+
+/// A job that is running can hold many files at once, so all of them wait for one pause and not each for its own.
+#[test]
+fn the_files_that_could_not_be_read_are_tried_again_after_one_pause() {
+    use std::cell::RefCell;
+
+    let s = Scratch::new("ctl-report-pause");
+    report_job(&s, &[]);
+    let folder = s.0.join("data").join("jobs").join(JOB);
+    let done: RefCell<Vec<String>> = RefCell::default();
+    let read = |path: &Path| {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let held = !done.borrow().contains(&"pause".to_string()) && matches!(name.as_str(), "meta.json" | "scan.txt");
+        done.borrow_mut().push(name);
+        if held {
+            return Err(std::io::Error::from_raw_os_error(32));
+        }
+        std::fs::read(path)
+    };
+    let files = crate::report::job_files(&folder, &read, &|| done.borrow_mut().push("pause".to_string())).unwrap();
+    assert_eq!(files.unreadable, Vec::<String>::new());
+    let names: Vec<&str> = files.files.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["job.log", "meta.json", "scan.txt", "state.json"]);
+    // Which file a folder gives first is the system's own choice.
+    let mut done = done.into_inner();
+    let pause = done.iter().position(|step| step == "pause").unwrap();
+    let mut again = done.split_off(pause);
+    again[1..].sort();
+    assert_eq!((done.len(), again), (4, ["pause", "meta.json", "scan.txt"].map(str::to_string).to_vec()));
+    // With nothing to try again there is no pause.
+    let pauses = RefCell::new(0);
+    crate::report::job_files(&folder, &|path| std::fs::read(path), &|| *pauses.borrow_mut() += 1).unwrap();
+    assert_eq!(pauses.into_inner(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_folder_is_not_followed() {
+    use std::os::unix::fs::symlink;
+
+    let s = Scratch::new("ctl-report-link");
+    report_job(&s, &[]);
+    s.write("outside/rip.txt", "CINFO:2,0,\"Zqoutside\"\n");
+    let folder = s.0.join("data").join("jobs").join(JOB);
+    symlink(s.0.join("outside"), folder.join("t00-00800")).unwrap();
+    symlink(s.0.join("outside").join("rip.txt"), folder.join("backup.txt")).unwrap();
+    let files = crate::report::job_files(&folder, &|path| std::fs::read(path), &|| ()).unwrap();
+    assert_eq!(files.unreadable, ["backup.txt", "t00-00800"]);
+    assert!(files.files.iter().all(|(_, bytes)| !String::from_utf8_lossy(bytes).contains("Zqoutside")));
+    let ctx = Ctx::for_test(&s.0);
+    let (code, out, _) = report_of_job(&ctx, &[]);
+    assert_eq!(code, 0);
+    let wrong = "The first part of the file names what was left out because something was wrong.";
+    assert!(out.contains(&format!(" Left out: 3 files.\n{wrong}\n")), "{out}");
+    // The linked folder has a name that no row knows, so it is told without it; the linked file is told by its row.
+    let unnamed = "- 1 file or folder with a name that lazymkv does not know could not be read.\n";
+    let text = read_text(&s.0.join("lazymkv-report-1f0c22aa-1.txt"));
+    assert!(!text.contains("Zqoutside") && !text.contains("t00-00800"), "{text}");
+    assert!(text.contains(unnamed) && text.contains("- backup.txt was left out: it could not be read.\n"), "{text}");
+    assert!(!text.contains("with a name that lazymkv does not know\n"), "{text}");
+    let (code, out, _) = report_of_job(&ctx, &["--small"]);
+    assert_eq!(code, 0);
+    assert!(out.contains(&format!("\nIt does not say which disc it is.\n{wrong}\n{NOTHING_SENT}\n")), "{out}");
+    // The small form says no number (PR-R12).
+    let unnamed = "- A file or folder with a name that lazymkv does not know could not be read.\n";
+    assert!(read_text(&s.0.join("lazymkv-report-small.txt")).contains(unnamed));
+
+    // A job's folder that is itself a link is not entered either.
+    std::fs::rename(&folder, s.0.join("elsewhere")).unwrap();
+    symlink(s.0.join("elsewhere"), &folder).unwrap();
+    let (code, out, err) = report_of_job(&ctx, &[]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert!(err.ends_with(" is not a plain folder, so lazymkv does not read it\n"), "{err}");
+}
+
+#[test]
+fn the_private_names_come_from_the_environment() {
+    let s = Scratch::new("ctl-report-env");
+    let scan = "MSG:1005,0,1,\"Zqperson started\",\"%1 started\",\"Zqperson\"\n";
+    report_job(&s, &[("scan.txt", scan)]);
+    let mut ctx = Ctx::for_test(&s.0);
+    assert_eq!(report_of_job(&ctx, &["--to", "without.txt"]).0, 0);
+    assert!(read_text(&s.0.join("without.txt")).contains("Zqperson"));
+    // Windows does not mind the case of a variable's name.
+    ctx.env.insert("UserName".to_string(), "Zqperson".to_string());
+    assert_eq!(report_of_job(&ctx, &["--to", "with.txt"]).0, 0);
+    let text = read_text(&s.0.join("with.txt"));
+    assert!(!text.contains("Zqperson"), "{text}");
+    assert!(text.contains("- scan.txt was left out: "), "{text}");
+}
+
+#[test]
+fn what_is_private_about_this_pc_is_what_the_environment_and_the_data_folder_say() {
+    let env = [
+        ("Username", "Zqperson"), ("USERDOMAIN", "ZQDOMAIN"), ("ComputerName", "ZQPC-7"), ("COMPUTERNAME", ""),
+        ("UserProfile", r"C:\Users\Zqprofile\"), ("USER", "zqunix"), ("HOME", "/home/zqhome"), ("PATH", "/zqpath"),
+    ];
+    let env = env.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
+    let data = Path::new("zqdata");
+    let pc = crate::report::this_pc(&env, data);
+    assert_eq!(pc.user_names, ["Zqperson", "zqunix", "Zqprofile", "zqhome"]);
+    assert_eq!(pc.computer_names, ["ZQPC-7", "ZQDOMAIN"]);
+    assert_eq!(pc.folders, [r"C:\Users\Zqprofile\", "/home/zqhome", "zqdata"]);
+    let root = [("HOME".to_string(), "/".to_string())].into_iter().collect();
+    assert_eq!(crate::report::this_pc(&root, data).user_names, Vec::<String>::new());
+}
+
+/// The screen is a terminal: what a disc says must not move its cursor, colour it or turn a line around.
+#[test]
+fn a_disc_s_name_cannot_write_to_the_terminal() {
+    let s = Scratch::new("ctl-report-terminal");
+    let scan = "CINFO:32,0,\"Zq\u{1b}[31mred\tFilm\u{202e}\u{61c}\"\n";
+    report_job(&s, &[("scan.txt", scan), ("meta.json", "{}")]);
+    let ctx = Ctx::for_test(&s.0);
+    let (code, out, _) = report_of_job(&ctx, &[]);
+    assert_eq!(code, 0);
+    assert!(out.contains("\nIt is about the disc \"Zq [31mred Film\". If that name says "), "{out:?}");
+    assert!(out.chars().all(|c| c == '\n' || !(c.is_control() || c == '\u{202e}' || c == '\u{61c}')), "{out:?}");
+}
+
+#[test]
+fn report_shows_five_names_of_the_disc_and_counts_the_rest() {
+    let s = Scratch::new("ctl-report-many");
+    let long = "Zqlong ".repeat(10);
+    let mut scan = format!("CINFO:32,0,\"EXAMPLE_FILM\"\nTINFO:0,2,0,\"{long}\"\n");
+    for (title, name) in ["Zqtwo", "Zqthree", "Zqfour", "Zqfive"].into_iter().enumerate() {
+        scan.push_str(&format!("TINFO:{},2,0,\"{name}\"\n", title + 1));
+    }
+    report_job(&s, &[("scan.txt", &scan)]);
+    let ctx = Ctx::for_test(&s.0);
+    let (code, out, _) = report_of_job(&ctx, &[]);
+    assert_eq!(code, 0);
+    let cut: String = long.chars().take(60).collect();
+    let names = format!("\"EXAMPLE_FILM\", \"{cut}...\", \"Zqtwo\", \"Zqthree\", \"Zqfour\" and 1 more");
+    let line = format!("It is about the disc {names}. If one of those names says something you do not want to share, ");
+    assert!(out.contains(&format!("\n{line}use --small.\n")), "{out}");
+
+    // With no name at all the line still says what the file shows.
+    report_job(&s, &[("scan.txt", "TCOUNT:0\n"), ("meta.json", "{}")]);
+    let (code, out, _) = report_of_job(&ctx, &[]);
+    assert_eq!(code, 0);
+    let line = "The file shows which disc it is. If you do not want to share that, use --small.";
+    assert!(out.contains(&format!("\n{line}\n")), "{out}");
+}
+
+#[test]
+fn a_name_of_this_pc_among_the_disc_s_names_is_said_and_nothing_otherwise() {
+    let s = Scratch::new("ctl-report-mine");
+    report_job(&s, &[("meta.json", r#"{ "volume_label": "ZQPERSON_PARTY" }"#), ("scan.txt", "TCOUNT:0\n")]);
+    let mut ctx = Ctx::for_test(&s.0);
+    // A hint of a name is enough for the sentence, so it says no more than that.
+    let advice = "One of the disc's names in the file may hold a name of this PC or its user. A report made with \
+                  --small holds none of them.";
+    let (code, out, _) = report_of_job(&ctx, &[]);
+    assert_eq!(code, 0);
+    assert!(!out.contains("holds"), "{out}");
+    ctx.env.insert("USERNAME".to_string(), "Zqperson".to_string());
+    let (code, out, _) = report_of_job(&ctx, &[]);
+    assert_eq!(code, 0);
+    assert!(out.contains(&format!("use --small.\n{advice}\nTaken out: ")), "{out}");
 }

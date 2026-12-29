@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, TryLockError};
 use lazymkv_clients::LookupBook;
 use lazymkv_core::job::State;
 use lazymkv_core::lookup::stale::{add_months, fetched_at, is_stale, TMDB_COPIES};
-use lazymkv_core::record::{JobRecord, TuningCopy};
+use lazymkv_core::record::{job_id_shaped, JobRecord, TuningCopy};
 use lazymkv_core::settings::configured_root;
 use lazymkv_platform::{Reach, ShareConnector};
 
@@ -53,19 +53,6 @@ pub(crate) struct CleanupJob {
     pub(crate) retention_days: u32,
     /// The job's lookup book; a pass skips the job while another holder has it locked.
     pub(crate) lookups: Arc<Mutex<LookupBook>>,
-}
-
-/// Whether `id` is shaped like a job ID (K3; design part 5.9): 32 lower-case hexadecimal digits, a dash, and a decimal
-/// number of 1 or more without a leading zero. A pass leaves any other name alone. Def: T4-11. Use: T4-11.
-pub(crate) fn job_id_shaped(id: &str) -> bool {
-    let Some((fingerprint, number)) = id.split_once('-') else {
-        return false;
-    };
-    fingerprint.len() == 32
-        && fingerprint.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        && !number.is_empty()
-        && number.bytes().all(|byte| byte.is_ascii_digit())
-        && !number.starts_with('0')
 }
 
 /// Whether the staging folder of `job` is due for deletion at `now_unix` (design part 5.9, S40; C2): the job is Filed
@@ -1349,24 +1336,6 @@ mod tests {
         let lines = pass(&folders, vec![job(1, State::Filed, Some(NOW - 7 * DAY - 1))], &FakeShares::new(), TODAY, NOW);
         assert!(!folders.0.join("staging").join(&id).exists());
         assert_eq!(lines, [format!("cleanup: {id}: deleted its staging folder")]);
-    }
-
-    #[test]
-    fn job_id_shaped_takes_only_a_fingerprint_and_a_number() {
-        assert!(job_id_shaped(&id(1)));
-        assert!(job_id_shaped(&format!("{:032x}-12", 7)));
-        for refused in [
-            "..".to_string(),
-            "abc-1".to_string(),
-            // An upper-case hex digit is not a job ID (id(1) holds no hex letter, so it is upper-cased from 0xab).
-            id(0xab).to_ascii_uppercase(),
-            format!("{:032x}-0", 1),
-            format!("{:032x}-01", 1),
-            format!("{:032x}", 1),
-            format!("{:031x}-1", 1),
-        ] {
-            assert!(!job_id_shaped(&refused), "{refused}");
-        }
     }
 
     #[test]
