@@ -123,3 +123,46 @@ of them away at the first try. No other command was needed, so none was tried.
 
 After the fetch the proof's work folders were removed, and `lazymkvctl menu-remove` took away the container's profile,
 the menu work folder and the lock file. The installed engine ran on throughout and was not touched.
+
+## The engine from the package
+
+**One disc went through the whole of lazymkv from Program Files, and it passed: 19 checks of 19** (2026-12-28 and 29,
+UTC). It was `d08` once more, in the drive, with the stand-in agent, so nothing was paid.
+
+**The change of engines.** The settings, the remembered shows, the sessions and the 22 jobs' records were copied into a
+closed folder first, 34 files, each equal by hash. The installed engine was stopped with `lazymkvctl stop` and its task
+disabled. A one-off task without a trigger started `lazymkv-engine.exe --no-window` from the extracted package. No
+engine ran for 5.4 seconds; the 22 records and all 31 settings were unchanged.
+
+**The self-test,** 16 rows each time:
+
+| When | What it said |
+|---|---|
+| Agent mode off | all pass; the four rows of the menu begin with `agent mode is off; ` |
+| Just switched on | `menu_access` alone fails, with `missing` |
+| After a restart of the engine | all pass; the container's one entry stands on the package's `menu-runtime` |
+
+The rows name the launcher and the runtime of the package under Program Files, and Temurin 8, though no setting names
+any of them: `tool_paths.menu_runtime` and `tool_paths.java` were empty throughout.
+
+**The disc.** The job took 1 hour 38 minutes: 52 minutes for the rip, 45 for the subtitle evidence, the menu map and the
+decision. Agent mode went off again seven seconds after the job was there, as soon as the job had settings of its own.
+The job went on with the agent, and no other job began.
+
+- **The menu run:** `menu map: made in 1733 s`. The end record says `ok` at `finish`, and the mark says ended with a
+  map.
+- **The sessions:** 46, each with its script, its log and the launcher's line. All ended with `cause=exit` and joined
+  the sign-in's window station, with 345 MiB at most. The explorer had 30, Play's check 1, the checker 3 and the
+  replays 12.
+- **The map:** equal to step 3's map of this disc in every place outside `made` and the job's name. `made` names
+  libbluray 1.5.0, Java 1.8.0_514 and this driver's hash.
+- **The decision:** the title has the map's roles, matched by the disc's ID. It equals the one of step 3's job but for
+  paths, names and the commands' places. The job is held for `path_collision` alone, as expected: the film lies in the
+  test library already.
+- **What the run made:** the container's profile, the menu work folder and the lock file were not there before it. They
+  are there after it, and the work folder is the user's own.
+- **What it left:** no program, disc tree, session folder, `kept`, `uncleaned.txt` or stop file.
+- **The other jobs:** 21 records unchanged. In one the entries of a tuning copy that was still owed changed, and nothing
+  else.
+
+All 638 files of the job, the run, the work folder and the engine's log were fetched and are equal on both ends.
