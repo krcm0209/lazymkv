@@ -209,12 +209,16 @@ pub enum Note {
     /// would have told is not known. The detail is the sentence that says what. It names no stream, and it goes with a
     /// review reason.
     PassMissing,
+    /// The what-to-keep design, part 9.5 (KP6-R1): with the extras kept, the titles that are none because they have no
+    /// sound or repeat one clip. The detail is the sentence that names them all. It names no stream and never holds a
+    /// job.
+    ExtraLeftOut,
 }
 
 impl Note {
     /// Every note, in the order of the enum. Spec 8.6, 8.7, 8.9, 7, 8.3 rule 1 (OR5, OR16), design part 10.8, engine
-    /// menu maps design part 12, the what-to-keep design parts 9.4 and 10.
-    pub const ALL: [Note; 21] = [
+    /// menu maps design part 12, the what-to-keep design parts 9.4, 9.5 and 10.
+    pub const ALL: [Note; 22] = [
         Note::PossibleCommentary,
         Note::PossibleAudioDescription,
         Note::LosslessOriginalAvailable,
@@ -236,6 +240,7 @@ impl Note {
         Note::MenuMapNotNeeded,
         Note::TitleLeftOut,
         Note::PassMissing,
+        Note::ExtraLeftOut,
     ];
 
     /// The snake_case spelling, the same string serde writes. Spec 8.6, 8.7, 8.9, 7.
@@ -262,6 +267,7 @@ impl Note {
             Note::MenuMapNotNeeded => "menu_map_not_needed",
             Note::TitleLeftOut => "title_left_out",
             Note::PassMissing => "pass_missing",
+            Note::ExtraLeftOut => "extra_left_out",
         }
     }
 }
@@ -381,6 +387,7 @@ mod tests {
         note_menu_map_not_needed_round_trips: Note::MenuMapNotNeeded => "menu_map_not_needed",
         note_title_left_out_round_trips: Note::TitleLeftOut => "title_left_out",
         note_pass_missing_round_trips: Note::PassMissing => "pass_missing",
+        note_extra_left_out_round_trips: Note::ExtraLeftOut => "extra_left_out",
     });
 
     #[test]
@@ -470,6 +477,7 @@ mod tests {
                 "menu_map_not_needed",
                 "title_left_out",
                 "pass_missing",
+                "extra_left_out",
             ]
         );
         assert!(Note::ALL.windows(2).all(|pair| pair[0] < pair[1]), "ALL is in the enum's order");

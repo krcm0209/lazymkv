@@ -38,6 +38,9 @@ pub enum TitleRole {
     Episodes { season: u32, episodes: Vec<u32> },
     /// Not filed.
     Ignored,
+    /// An extra (the what-to-keep design, part 9.5): `plan::PlannedRole::Extra` has its kind and its name. An answer of
+    /// the user for one job, never remembered. Def: what-to-keep plan 6, T3.
+    Extra,
 }
 
 /// One title of a remembered decision (spec 5: "for each title its source file, segment map, duration, role, and its
@@ -449,14 +452,15 @@ impl RememberedTitle {
 impl Remembered {
     /// Whether a job under `now` reads the file whole: always in the rules from before the choices, else when `now` are
     /// the answers the file was made under, those of today's rules for a file without a group. Where the first language
-    /// stands in its list is no difference (`Answers::in_the_rules_order`, KP3-E31).
+    /// stands in its list is no difference (`Answers::in_the_rules_order`, KP3-E31), and neither is the answer about
+    /// the extras: a file never holds one (KP6-R10), and its titles are the same under both answers (KP6-E9).
     fn is_whole(&self, now: &Answers) -> bool {
         let then = match &self.keep {
             Some(keep) => keep.answers().ok(),
             None => Some(Answers::before_choices(&Settings::default())),
         };
         let same = |then: Answers| {
-            let then = Answers { before_choices: false, ..then };
+            let then = Answers { before_choices: false, extras: now.extras, ..then };
             then.in_the_rules_order() == now.clone().in_the_rules_order()
         };
         now.before_choices || then.is_some_and(same)
@@ -1236,6 +1240,33 @@ mod tests {
         assert!(open.answers().is_err());
         assert!(read_whole(&today, &today));
         assert!(!read_whole(&open, &today));
+    }
+
+    /// KP6-E9: a file never holds an extra, so an answer about them makes no file another answer's.
+    #[test]
+    fn an_answer_about_extras_leaves_a_file_whole() {
+        let with = |changes: &[(Key, &str)]| {
+            let mut keep = crate::keep::todays_answers();
+            for (key, value) in changes {
+                keep.set(*key, Some(value)).unwrap();
+            }
+            keep
+        };
+        let (left_out, kept) = (with(&[(Key::Extras, "leave_out")]), with(&[(Key::Extras, "keep")]));
+        assert_ne!(left_out.answers().unwrap(), kept.answers().unwrap());
+        assert!(read_whole(&left_out, &kept) && read_whole(&kept, &left_out));
+        // Any other changed answer counts, also beside this one.
+        for key in [Key::Commentaries, Key::SimplerCopy] {
+            let changed = |extras: &str| {
+                let now = match crate::keep::todays_answers().answers().unwrap().keeps(key) {
+                    Some(true) => "leave_out",
+                    _ => "keep",
+                };
+                with(&[(Key::Extras, extras), (key, now)])
+            };
+            assert!(!read_whole(&left_out, &changed("keep")), "{key:?}");
+            assert!(!read_whole(&left_out, &changed("leave_out")), "{key:?}");
+        }
     }
 
     /// An answer that `scope: everything` hides holds nothing, so a change of it changes nothing.

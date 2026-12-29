@@ -103,7 +103,7 @@ pub fn film_disc(
     let items: BTreeSet<&str> =
         record.main_movies().iter().filter_map(|title| title.item.as_ref()).map(|item| item.title.trim()).collect();
     let mut named = Vec::new();
-    for title in plan.wanted_titles() {
+    for title in plan.main_titles() {
         if let PlannedRole::Feature { edition: Some(edition), .. } = &title.role {
             if rule == Some(TitleRule::Database) && items.iter().any(|item| item.contains(edition.as_str())) {
                 named.push(letters_and_digits(edition));
@@ -112,7 +112,7 @@ pub fn film_disc(
     }
     Ok(FilmDisc {
         rule,
-        planned_seconds: plan.wanted_titles().map(|title| title.seconds).collect(),
+        planned_seconds: plan.main_titles().map(|title| title.seconds).collect(),
         runtime_min: tmdb.as_ref().and_then(|record| record.runtime),
         files_today: asks_nothing(&plan),
         named_cuts: named.len(),

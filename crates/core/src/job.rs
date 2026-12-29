@@ -439,6 +439,9 @@ pub enum NotifyEvent {
     FoldersClosed { folders: Vec<String> },
     /// The owner asked for a test message (`lazymkvctl test-message`); no job sends it.
     Test,
+    /// An update added a question on what to keep, or `everything` holds more than before (`keep::News`); no job sends
+    /// it. Def: what-to-keep plan 6, Task 8.
+    NewQuestion,
     /// The engine before this one ended by itself and the watcher started this one; no job sends it. Def: the
     /// installer's watcher, task 3. Use: the same.
     EngineRestarted,
@@ -458,6 +461,7 @@ impl NotifyEvent {
             NotifyEvent::EjectFailed => "eject_failed",
             NotifyEvent::FoldersClosed { .. } => "folders_closed",
             NotifyEvent::Test => "test",
+            NotifyEvent::NewQuestion => "new_question",
             NotifyEvent::EngineRestarted => "engine_restarted",
         }
     }

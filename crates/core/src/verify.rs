@@ -355,12 +355,12 @@ fn rip_differences(want: &ExpectedTrack, track: &MkvTrack) -> Compared {
 }
 
 /// The track's `language` property through `norm_lang` ("und" when absent or not text).
-fn file_language(track: &MkvTrack) -> String {
+pub fn file_language(track: &MkvTrack) -> String {
     norm_lang(track.properties.get("language").and_then(Value::as_str))
 }
 
 /// `ident.container.properties.duration` (nanoseconds) in seconds.
-fn file_duration(ident: &MkvmergeIdent) -> f64 {
+pub fn file_duration(ident: &MkvmergeIdent) -> f64 {
     ident.container.properties.duration as f64 / 1e9
 }
 

@@ -73,6 +73,7 @@ Everything here can be seen in `lazymkvctl`. A client that ignores the new keys 
 | `make_folder` | `path`. It makes one folder, only if the one above it is there. One that is there already is fine | `ok` with the row `folder`, only to the client that asked | only a payload that does not fit: what is in the way of the folder is in the row |
 | `secret_stored` | `name` of a secret that another program has stored itself, as the helper with ordinary rights will | `ok`; the next `overview` lists the secret as set | `moon is not a secret name (design part 9.4)`; `nothing is stored under the name tmdb_token`; for a webhook `webhook_url is stored, but the value must be an http or https URL with a host` |
 | `folders_closed` | – | a new event for the webhooks and `notice`, with `folders`, such as `["movies_root", "tv_root"]`, and the message. `job_id`, `fingerprint`, `title` and `drive` are `null` | – |
+| `new_question` | nothing | added 2026-12-29 (what to keep's pull request 6): an event for the webhooks and `notice` with the news on a question of a newer lazymkv, sent once. `job_id`, `fingerprint`, `title` and `drive` are `null`. `snapshot` and `overview` carry the same text as `keep_news` while it is news | nothing |
 | `engine_restarted` | – | added 2026-12-29: an event for the webhooks and `notice`, after the engine ended by itself and was started again, with the message. `job_id`, `fingerprint`, `title` and `drive` are `null`. The `notice` is kept until the app's first `hello` ([notes](stopping-and-coming-back.md)) | – |
 
 ### The rows and their words

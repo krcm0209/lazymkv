@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::disc::{Disc, StreamKind, Title};
-use crate::keep::{Answers, Cuts, KeepOrLeave, Languages};
+use crate::keep::{Answers, Cuts, KeepOrLeave, Key, Languages};
 use crate::lang::{is_english, language_name, Wanted, ISO639};
 use crate::lookup::discdb::DiscDbRecord;
 use crate::lookup::within;
@@ -1230,7 +1230,7 @@ pub fn by_structure_as_movie(disc: &Disc, groups: &[Group], settings: &Settings,
         evidence,
     };
     if !answers.before_choices {
-        judge_shorter(disc, groups, &rivals, &below, settings, answers.cuts, &mut found);
+        judge_shorter(disc, groups, &rivals, &below, settings, answers, &mut found);
     }
     found
 }
@@ -1275,7 +1275,7 @@ pub fn shorter(group: &Group, longest: &Group, dvd: bool) -> Shorter {
 }
 
 /// Whether `group` plays nothing but one stretch of `whole`, a longer title.
-fn is_a_stretch_of(group: &Group, whole: &Group) -> bool {
+pub(super) fn is_a_stretch_of(group: &Group, whole: &Group) -> bool {
     let length = group.segments.len();
     length > 0 && length < whole.segments.len() && whole.segments.windows(length).any(|part| part == group.segments)
 }
@@ -1290,18 +1290,21 @@ fn plays_episodes_in_a_row(whole: &Group, groups: &[Group], dvd: bool) -> bool {
 
 /// The kept groups `below` the rival band, each held against the longest feature (the what-to-keep design, part 9.6).
 /// The versions go to `add_versions`. A part of the film is left out with a note, and where every version is wanted so
-/// is a title that counts as an extra, but not on a DVD, where nothing can be told. Where rule 3.1 reads the longest
-/// title as episodes in a row and is not asked, since someone calls the disc a film, a title that plays one stretch of
-/// it is a piece of it and no version, so a disc of episodes does not become a film with many versions.
+/// is a title that counts as an extra, but not on a DVD, where nothing can be told. With the extras kept the evidence
+/// says only that such a title is no version: whether it is an extra is decided later (`extras::select`). Where rule
+/// 3.1 reads the longest title as episodes in a row and is not asked, since someone calls the disc a film, a title that
+/// plays one stretch of it is a piece of it and no version, so a disc of episodes does not become a film with many
+/// versions.
 fn judge_shorter(
     disc: &Disc,
     groups: &[Group],
     rivals: &[&Group],
     below: &[&Group],
     settings: &Settings,
-    cuts: Cuts,
+    answers: &Answers,
     found: &mut MoviePlan,
 ) {
+    let cuts = answers.cuts;
     let Some(at) = longest_feature(found) else { return };
     let (longest, film) = (rivals[at], found.features[at].title);
     let in_a_row = plays_episodes_in_a_row(longest, groups, disc.is_dvd);
@@ -1320,11 +1323,17 @@ fn judge_shorter(
             Shorter::PartOfTheFilm => {
                 format!("title {title} is one clip of title {film}, so it is no version of its own")
             }
-            Shorter::Other if cuts == Cuts::Every && !disc.is_dvd => format!(
-                "title {title} is {} minutes long but shares too few clips with title {film} to be a version, so it \
-                 counts as an extra",
-                group.seconds / 60
-            ),
+            Shorter::Other if cuts == Cuts::Every && !disc.is_dvd => {
+                let few = format!(
+                    "title {title} is {} minutes long but shares too few clips with title {film}",
+                    group.seconds / 60
+                );
+                if answers.keeps(Key::Extras) == Some(true) {
+                    found.evidence.push(format!("{few}, so it is no version of the movie"));
+                    continue;
+                }
+                format!("{few} to be a version, so it counts as an extra")
+            }
             Shorter::Other => continue,
         };
         found.notes.push(title_left_out(detail));

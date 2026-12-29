@@ -179,6 +179,9 @@ pub struct TitleWork {
     pub out: bool,
     /// Whether the title goes into the library.
     pub wanted: bool,
+    /// Whether the title is an extra, which is filed by itself after the movie (KP6-E24): it has a rip, an extraction
+    /// and a final file, no pass and no share in the menu map.
+    pub extra: bool,
     /// The passes that run over the title's file: any of `Subtitles`, `Reading`, `Levels` and `Checksums`.
     pub passes: Vec<PaceKind>,
 }
@@ -283,7 +286,8 @@ pub fn to_come(state: &State, work: &JobWork) -> Option<ToCome> {
             (None, Some(extracts.chain(work.file_pieces()).collect()))
         }
         State::Decided { .. } | State::Remuxing => (None, Some(work.remuxes().collect())),
-        State::Verified => (None, Some(Vec::new())),
+        // The filing step is next or runs. What is left are the final files of the extras (KP6-E24).
+        State::Verified => (None, Some(work.wanted().filter(|title| title.extra).map(TitleWork::remux).collect())),
         State::Detected
         | State::Fingerprinted
         | State::Scanned
@@ -307,6 +311,11 @@ impl TitleWork {
         let size = if kind == PaceKind::Reading { None } else { self.size };
         Work { kind, title: Some(self.key.clone()), size }
     }
+
+    /// The final file of this title.
+    fn remux(&self) -> Work {
+        self.piece(PaceKind::Remux)
+    }
 }
 
 impl JobWork {
@@ -315,7 +324,7 @@ impl JobWork {
     }
 
     fn remuxes(&self) -> impl Iterator<Item = Work> + '_ {
-        self.wanted().map(|title| title.piece(PaceKind::Remux))
+        self.wanted().map(TitleWork::remux)
     }
 
     /// The pieces of the file phase: the passes of each title that is there (of a disc copy only the wanted ones are),

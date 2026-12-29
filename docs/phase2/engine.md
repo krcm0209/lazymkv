@@ -376,7 +376,10 @@ strings are exact: `lazymkv job v1` for a job's `state.json` (`JobRecord`), `laz
 (`v1.<minor>`) and refuses anything else, naming both strings. Each `transitions.jsonl` line (`Transition`) has the
 keys `time_unix`, `event`, `old`, `new` and `actions`, with `event` and `old` null on a job's first line.
 `drives.json` holds `drives`, an object keyed by drive ID whose values carry the drive's last `fingerprint` and whether
-its arrival was `handled` (L1a, S3), and `drive_incapable`, the DriveIncapable failures seen so far.
+its arrival was `handled` (L1a, S3), and `drive_incapable`, the DriveIncapable failures seen so far. Since 2026-12-29
+(what to keep's pull request 6) it can hold `told_questions`, the set of questions on what to keep whose news the engine
+has sent, left out until then. The same change adds two files to a job folder: `filing.json`, what a filing has put into
+the library by title key, and `<title key>/found-mkvmerge.json`, `mkvmerge -J` of a file that was in the library.
 
 `core::pace` (`crates/core/src/pace.rs`, since 2026-12-29) holds `pace.json` in the data folder, format `lazymkv pace
 v1`: `samples`, the times of the newest ten pieces of each kind of work, from which the expected times are made. A file
@@ -394,7 +397,8 @@ the events are `disc_done`, `already_ripped`, `filed`, `needs_review`, `waiting`
 `test` (`lazymkvctl test-message`), `folders_closed` and, since 2026-12-29, `engine_restarted` (the engine ended by
 itself and was started again). `folders_closed` says that lazymkv could not use folders of the settings
 after a start of the engine; its field `folders` holds their settings, such as `["movies_root", "tv_root"]`, and
-`job_id`, `fingerprint`, `title` and `drive` are null (S80, 2026-12-29).
+`job_id`, `fingerprint`, `title` and `drive` are null (S80, 2026-12-29). Since the same day `new_question` is an event
+too: the news on a question of a newer lazymkv, sent once, with the same four fields null.
 
 Since 2026-12-29 a job summary of `snapshot` and `job_update` can end with `expected_disc_out_unix`,
 `expected_in_library_unix` and `expected`. Each is left out when it is not known, and `history` never has them. A
