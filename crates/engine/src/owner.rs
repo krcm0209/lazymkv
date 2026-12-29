@@ -435,9 +435,9 @@ pub(crate) enum CheckOutcome {
     /// A waiting job's timed check, which answers no client (T35-R18), with the event its cleared condition gives, or
     /// the text of the panic that ended it. Def: T35-11. Use: T35-11.
     Timed { job: String, event: Result<Option<Event>, String> },
-    /// A look at the folders `names` after the start, which answers no client (`CheckWork::Folders`). Def: the desktop
-    /// app's engine part, task 13. Use: the same.
-    Folders { second: bool, names: Vec<String>, selftest: SelfTest },
+    /// A look at `folders` (`set_folders`) after the start, which answers no client (`CheckWork::Folders`). Def: the
+    /// desktop app's engine part, task 13. Use: the same.
+    Folders { second: bool, folders: Vec<(String, String)>, selftest: SelfTest },
     /// The row of a value that was tried or of a folder that was made, or the fixed text of a check that panicked. Def:
     /// the desktop app's engine part, task 12. Use: the same.
     Tried(Result<SelfTestCheck, String>),
@@ -6311,18 +6311,19 @@ impl Owner {
             }
             CheckWork::Folders { second } => {
                 let (settings, last) = (self.store.settings().0, self.selftest.clone());
-                let mut names = set_folders(&settings);
+                let mut folders = set_folders(&settings);
                 if second {
                     let closed = std::mem::take(&mut self.closed_folders);
-                    names.retain(|name| closed.contains(name));
+                    folders.retain(|(name, _)| closed.contains(name));
                 }
+                let names: Vec<String> = folders.iter().map(|(name, _)| name.clone()).collect();
                 // A self-test of no named row would be one of all.
                 if names.is_empty() {
                     return self.start_check();
                 }
                 Box::new(move || {
                     let selftest = env.selftest(&settings, busy, &|| (), &names, &last);
-                    CheckOutcome::Folders { second, names, selftest }
+                    CheckOutcome::Folders { second, folders, selftest }
                 })
             }
         };
@@ -6388,9 +6389,9 @@ impl Owner {
                 let answer = answer.map(|row| serde_json::to_value(row).unwrap_or(Value::Null));
                 self.reply(client, id, answer);
             }
-            CheckOutcome::Folders { second, names, selftest } => {
+            CheckOutcome::Folders { second, folders, selftest } => {
                 self.keep_selftest(&selftest);
-                self.folders_looked_at(second, &names);
+                self.folders_looked_at(second, folders);
             }
             CheckOutcome::Panicked(text) => {
                 self.store.log(&format!("a check panicked: {text}"));
@@ -6409,13 +6410,18 @@ impl Owner {
         self.mark_overview();
     }
 
-    /// A look at the folders `names` after the start ended, and its rows are in the last self-test (EP-R24). When one
-    /// of them is closed, the first look has a second one follow after `SECOND_LOOK_MINUTES`, and the second sends the
-    /// one message about all that are closed still. There is no third. Def: the desktop app's engine part, task 13.
-    /// Use: the same.
-    fn folders_looked_at(&mut self, second: bool, names: &[String]) {
-        let row = |name: &String| self.selftest.checks.iter().find(|row| row.name == *name);
-        let rows: Vec<SelfTestCheck> = names.iter().filter_map(row).filter(|row| folder_closed(row)).cloned().collect();
+    /// A look at `folders` after the start ended, and its rows are in the last self-test (EP-R24). When one of them is
+    /// closed, the first look has a second one follow after `SECOND_LOOK_MINUTES`, and the second sends the one message
+    /// about all that are closed still, without one that was changed meanwhile. There is no third. Def: the desktop
+    /// app's engine part, task 13. Use: the same.
+    fn folders_looked_at(&mut self, second: bool, mut folders: Vec<(String, String)>) {
+        if second {
+            let set = set_folders(&self.store.settings().0);
+            folders.retain(|folder| set.contains(folder));
+        }
+        let row = |(name, _): &(String, String)| self.selftest.checks.iter().find(|row| row.name == *name);
+        let rows: Vec<SelfTestCheck> =
+            folders.iter().filter_map(row).filter(|row| folder_closed(row)).cloned().collect();
         if rows.is_empty() {
             return;
         }

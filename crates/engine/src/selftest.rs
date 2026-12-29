@@ -305,13 +305,15 @@ pub(crate) fn rows_list_drives(names: &[String]) -> bool {
     [Tool::Makemkvcon.as_str(), DRIVE_ROW].into_iter().any(|row| has_row(names, row))
 }
 
-/// The rows of the three folders the engine looks at after a start (EP-R24), those that are set, in the order in which
-/// a message names them. Def: the desktop app's engine part, task 13. Use: the same.
-pub(crate) fn set_folders(settings: &Settings) -> Vec<String> {
+/// The three folders the engine looks at after a start (EP-R24), those that are set, each as its row and the folder, in
+/// the order in which a message names them. Def: the desktop app's engine part, task 13. Use: the same.
+pub(crate) fn set_folders(settings: &Settings) -> Vec<(String, String)> {
     let folders =
         [("movies_root", &settings.movies_root), ("tv_root", &settings.tv_root), (WORK_FOLDER, &settings.staging_root)];
-    let set = folders.into_iter().filter(|(_, root)| configured_root(root.as_deref()).is_some());
-    set.map(|(name, _)| name.to_string()).collect()
+    let set = |(name, root): (&str, &Option<String>)| {
+        configured_root(root.as_deref()).map(|root| (name.to_string(), root.to_string()))
+    };
+    folders.into_iter().filter_map(set).collect()
 }
 
 /// Whether the row of a folder says that the folder does not open or that nothing can be saved in it. A check that did
@@ -1354,10 +1356,11 @@ impl CheckEnv {
                         root_check(name, movies, true, shares, secrets, folders, down, &cancel)
                     }
                     "tv_root" => tv_root_check(settings.tv_root.as_deref(), shares, secrets, folders, down, &cancel),
-                    _ => {
+                    WORK_FOLDER => {
                         let staging = settings.staging_root.as_deref();
-                        root_check(WORK_FOLDER, staging, false, shares, secrets, folders, down, &cancel)
+                        root_check(name, staging, false, shares, secrets, folders, down, &cancel)
                     }
+                    other => unreachable!("no folder has the row {other}"),
                 };
                 // The row of a folder that was given up says "no answer", which is not true of the folder.
                 if !cancel.is_cancelled() {
@@ -2387,10 +2390,13 @@ pub(crate) mod tests {
             tuning_root: Some("/tuning".to_string()),
             ..Settings::default()
         };
-        let all = set_folders(&settings("/movies", Some("/shows"), "/work"));
-        assert_eq!(all, ["movies_root", "tv_root", "staging_root"]);
-        assert_eq!(set_folders(&settings("  ", None, "/work")), ["staging_root"]);
-        assert_eq!(set_folders(&Settings::default()), [""; 0]);
+        let set = |settings: &Settings| -> Vec<String> {
+            set_folders(settings).into_iter().map(|(name, root)| format!("{name} {root}")).collect()
+        };
+        let all = set(&settings("/movies", Some("/shows"), "/work"));
+        assert_eq!(all, ["movies_root /movies", "tv_root /shows", "staging_root /work"]);
+        assert_eq!(set(&settings("  ", None, "/work")), ["staging_root /work"]);
+        assert_eq!(set(&Settings::default()), [""; 0]);
     }
 
     #[test]

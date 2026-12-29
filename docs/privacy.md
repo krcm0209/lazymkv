@@ -87,7 +87,8 @@ As the example shows, **the message can hold a full path,** with the name of you
 it names the show, the season, the episodes and the show's folder. When the title is not sure, a message begins with
 the disc's own name where it has one. A message about a problem can hold a path too, or a line that a tool printed, or
 the web address of a search with the disc's name in it. A message about folders that lazymkv cannot use can name the
-computer that holds them. Some messages have one more field, with the reason or with the settings of those folders.
+computer that holds them. Some messages have one more field, with the reason or with the names of those settings, such
+as `movies_root`.
 
 **Why:** so that you hear about a disc, or about a folder that lazymkv cannot use, without looking at the PC.
 

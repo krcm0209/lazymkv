@@ -12,7 +12,7 @@ use common::{Client, WAIT};
 use lazymkv_clients::authentication_url;
 use lazymkv_core::check_text::CHECK_ROWS;
 use lazymkv_core::ipc::{Notification, Reply};
-use lazymkv_core::job::Tool;
+use lazymkv_core::job::{NotifyEvent, Tool};
 use lazymkv_engine::testkit::{ci_factor, Harness};
 use lazymkv_platform::{NoReach, Reach, SecretStore};
 use lazymkv_tools::exe_name;
@@ -771,6 +771,89 @@ fn a_folder_that_was_changed_between_the_looks_is_judged_anew() {
         assert_eq!((folder_words(&selftest), word(&selftest, "tmdb_token")), (words, "not_checked"), "{movies:?}");
         assert_eq!(h.timers().pending(), [0; 0]);
         assert_eq!(all_sent(&h, &mut c), [], "{movies:?}");
+    }
+}
+
+/// The second look is about the folders of its own time, and so is its message: a folder that is changed while the look
+/// is at it is not named, and one that is closed still is.
+#[test]
+fn a_folder_that_was_changed_during_the_second_look_is_not_called_closed() {
+    for closed_still in [&[][..], &["tv_root"]] {
+        let h = looked_at(|h| libraries(h).iter().for_each(|root| h.shares().refuse(root, NoReach::AsksLogin)));
+        let (mut c, _) = opened(&h);
+        after_the_look(&mut c);
+        let [movies, shows] = libraries(&h);
+        if closed_still.is_empty() {
+            h.shares().set_reach(&shows, Reach::Reachable);
+        }
+        let gate = h.shares().stall(&movies);
+        h.fire_timers();
+        assert!(gate.wait_for_caller(WAIT * ci_factor()), "the second look did not come to the folder");
+        let other = beside(&h, "other movies");
+        fs::create_dir(&other).unwrap();
+        c.ok("settings_set", json!({"movies_root": other.display().to_string()}));
+        gate.release();
+        assert_eq!(word(&after_the_look(&mut c), "movies_root"), "asks_login", "the look was at the old folder");
+        assert_eq!(h.timers().pending(), [0; 0]);
+        let named: Vec<NotifyEvent> = all_sent(&h, &mut c).into_iter().map(|sent| sent.event).collect();
+        let folders: Vec<String> = closed_still.iter().map(|name| name.to_string()).collect();
+        let expected: Vec<NotifyEvent> =
+            if folders.is_empty() { vec![] } else { vec![NotifyEvent::FoldersClosed { folders }] };
+        assert_eq!(named, expected);
+    }
+}
+
+/// A forced stop that waits for a step (`quiet_message`): the look that it ends is no reason for a message or for
+/// another look, although a folder was found closed before the stop. A second look that comes due then never begins.
+#[test]
+fn a_forced_stop_ends_the_looks_without_a_message() {
+    for looks in ["the first look runs", "the second look runs", "the second look is due"] {
+        let mut look = None;
+        let h = looked_at(|h| {
+            let [movies, shows] = libraries(h);
+            h.shares().refuse(&movies, NoReach::NoAnswer);
+            if looks == "the first look runs" {
+                look = Some(h.shares().stall(&shows));
+            } else {
+                h.shares().refuse(&shows, NoReach::NoAnswer);
+            }
+        });
+        let (mut c, _) = opened(&h);
+        let [movies, shows] = libraries(&h);
+        if looks != "the first look runs" {
+            after_the_look(&mut c);
+        }
+        if looks == "the second look runs" {
+            look = Some(h.shares().stall(&shows));
+            h.fire_timers();
+        }
+        // The folder for movies comes before the one for TV shows, so its row is done.
+        if let Some(look) = &look {
+            assert!(look.wait_for_caller(WAIT * ci_factor()), "{looks}: the look did not come to the folder");
+        }
+        // A step that no stop cancels: the space check of a disc, held at the work folder.
+        h.shares().set_reach(&movies, Reach::Reachable);
+        let step = h.shares().stall(&h.staging().display().to_string());
+        h.insert("tok0", DISC);
+        h.deliver();
+        c.until_state(None, "Planned");
+        assert!(step.wait_for_caller(WAIT * ci_factor()), "{looks}: the space check did not begin");
+        let stop = c.send("shutdown", json!({"force": true}));
+        // The engine takes one message after the other, so it waits for the step when this answer comes.
+        assert_eq!(c.err("history", json!({})), "the engine is stopping (design part 3.8)", "{looks}");
+        let asked = h.shares().reaches(&shows);
+        if look.is_some() {
+            // Time for the end of the look to come while the engine still waits.
+            h.settle();
+        } else {
+            h.fire_timers();
+        }
+        step.release();
+        assert!(matches!(c.reply_to(stop).1, Reply::Ok { .. }), "{looks}: the stop was refused");
+        assert!(h.wait_for_exit(WAIT * ci_factor()), "{looks}: the engine did not stop");
+        assert_eq!(h.notifications(), [], "{looks}");
+        assert_eq!(h.timers().pending(), [0; 0], "{looks}: another look is due");
+        assert_eq!(h.shares().reaches(&shows), asked, "{looks}: another look was made");
     }
 }
 
