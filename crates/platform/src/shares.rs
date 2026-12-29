@@ -100,9 +100,13 @@ const SESSION_CONFLICT_CODE: u32 = 1219;
 /// accepts; none of the five W10 adds is a wrong-password code, so no lockout path is added. After the first probe: the
 /// session holds no credential the server accepts, so the stored credential is tried. From `connect`: Windows refused
 /// the stored credential, so it is remembered and not tried again until its value changes, and a wrong password cannot
-/// lock the owner's account (Review Focus 5). After the probe that follows a connection: the share refused access again
-/// (R2). Any other error is the share not answering.
-const REFUSED: [u32; 13] = [5, 86, 1272, 1326, 1327, 1328, 1329, 1330, 1331, 1385, 1793, 1907, 1909];
+/// lock the owner's account (Review Focus 5); `NO_RIGHTS` alone is also tried again after `ask_again`. After the probe
+/// that follows a connection: the share refused access again (R2). Any other error is the share not answering.
+const REFUSED: [u32; 13] = [NO_RIGHTS, 86, 1272, 1326, 1327, 1328, 1329, 1330, 1331, 1385, 1793, 1907, 1909];
+
+/// ERROR_ACCESS_DENIED: from `connect` it says that the account may not use the share, not that its name or password
+/// is wrong. Def: the desktop app's engine part, task 9.
+const NO_RIGHTS: u32 = 5;
 
 /// ERROR_BAD_NET_NAME: the computer answered, and it shares nothing under this name.
 const NO_SUCH_SHARE: u32 = 67;
@@ -179,7 +183,7 @@ impl<A: ShareApi> Shares<A> {
         let remembered =
             lock(&self.refused).get(&target.key).filter(|(refused, _)| *refused == hash).map(|&(_, code)| code);
         if let Some(code) = remembered {
-            return Err((NoReach::LoginRefused, refused_text(share, first, code)));
+            return Err((refused_word(code), refused_text(share, first, code)));
         }
         match self.api.connect(share, user, password) {
             Err(SESSION_CONFLICT_CODE) => Err((
@@ -191,7 +195,7 @@ impl<A: ShareApi> Shares<A> {
             )),
             Err(code) if REFUSED.contains(&code) => {
                 lock(&self.refused).insert(target.key.clone(), (hash, code));
-                Err((NoReach::LoginRefused, refused_text(share, first, code)))
+                Err((refused_word(code), refused_text(share, first, code)))
             }
             // The server did not answer the connection, so nothing is remembered and the next reach tries again.
             Err(code) => Err(no_answer(share, code)),
@@ -245,6 +249,14 @@ impl<A: ShareApi> ShareConnector for Shares<A> {
         let key = volume_key(root)?;
         lock(&self.last).get(&key).copied()?.err()
     }
+
+    fn ask_again(&self, root: &str) {
+        let Some(key) = volume_key(root) else { return };
+        let mut refused = lock(&self.refused);
+        if refused.get(&key).is_some_and(|&(_, code)| code == NO_RIGHTS) {
+            refused.remove(&key);
+        }
+    }
 }
 
 /// Where `reach` and `free_bytes` look for a root (Ruling W14): `path` is the share root `\\server\share\` or the
@@ -289,6 +301,11 @@ fn neither(root: &str) -> String {
 fn no_answer(place: &str, code: u32) -> (NoReach, String) {
     let why = if code == NO_SUCH_SHARE { NoReach::NoShare } else { NoReach::NoAnswer };
     (why, format!("{place} does not answer: {}", os_error(code)))
+}
+
+/// The reason in one word when `connect` refused the stored credential with `code`.
+fn refused_word(code: u32) -> NoReach {
+    if code == NO_RIGHTS { NoReach::NoAccess } else { NoReach::LoginRefused }
 }
 
 /// The text of a stored credential Windows refused with `code`, after the session's access was refused with `first`.
@@ -600,6 +617,41 @@ mod tests {
             secrets.set(NAME, "user-sentinel-7c1e\npass-sentinel-4b9d-new").unwrap();
             shares.reach(ROOT);
             assert_eq!(connects(&api).len(), 2, "{code}");
+        }
+    }
+
+    /// With 5 the computer took the login, and the account has no rights on the share: no wrong password. It is not
+    /// tried again by itself either, and once more when a check asks.
+    #[test]
+    fn a_login_without_rights_is_no_access_and_is_tried_again_when_asked() {
+        let (api, secrets) = (api(&[Err(5)], Err(5)), counted(&[(NAME, CREDENTIAL)]));
+        let shares = connector(&api, &secrets);
+        let text = refused_text(r"\\nas\media", 5, 5);
+        let reached = |connected: usize, when: &str| {
+            assert_eq!(shares.reach(ROOT), Reach::Unreachable(text.clone()), "{when}");
+            assert_eq!((shares.refusal(ROOT), connects(&api).len()), (Some(NoReach::NoAccess), connected), "{when}");
+        };
+        reached(1, "the first time");
+        reached(1, "from memory");
+        shares.ask_again(r"\\nas\music");
+        reached(1, "another share was meant");
+        shares.ask_again(r"\\NAS\Media\other");
+        assert_eq!(connects(&api).len(), 1, "ask_again asks no share");
+        reached(2, "asked again");
+        reached(2, "from memory again");
+    }
+
+    /// A wrong password that is tried again and again can lock the account, so a check does not try it either.
+    #[test]
+    fn a_refused_login_is_not_tried_again_when_asked() {
+        for code in REFUSED.into_iter().filter(|code| *code != NO_RIGHTS) {
+            let (api, secrets) = (api(&[Err(5)], Err(code)), counted(&[(NAME, CREDENTIAL)]));
+            let shares = connector(&api, &secrets);
+            for _ in 0..2 {
+                shares.reach(ROOT);
+                assert_eq!((shares.refusal(ROOT), connects(&api).len()), (Some(NoReach::LoginRefused), 1), "{code}");
+                shares.ask_again(ROOT);
+            }
         }
     }
 

@@ -406,22 +406,27 @@ struct SharesState {
     /// The `reach` calls of each root, counted at entry, before a stall. Def: PR #14 review round 1 (R33).
     /// Use: PR #14 review round 1 (R33, R34, R11).
     reaches: BTreeMap<String, usize>,
+    /// The `ask_again` calls of each root.
+    asked_again: BTreeMap<String, usize>,
     /// The `free_bytes` calls of each root, counted at entry, before a stall. Def: PR #14 review round 1 (R33).
     /// Use: PR #14 review round 1 (R33, R34, R11).
     free_reads: BTreeMap<String, usize>,
     /// Per root, `set_reach_after`'s countdown: how many more `reach` calls answer as before, and the answer that
     /// takes over after them. Def: PR #14 review round 1 (R28). Use: PR #14 review round 1 (R28).
-    reach_after: BTreeMap<String, (usize, Reach)>,
+    reach_after: BTreeMap<String, (usize, Reach, Option<NoReach>)>,
     /// Per root, `set_free_after`'s countdown: how many more `free_bytes` calls answer as before, and the free bytes
     /// that take over after them. Def: T35-5. Use: T35-5.
     free_after: BTreeMap<String, (usize, u64)>,
 }
 
 impl SharesState {
-    /// `reach(root)` answers `reach` from now on, with no reason of an earlier `refuse`.
-    fn answer(&mut self, root: &str, reach: Reach) {
+    /// `reach(root)` answers `reach` from now on, for the reason `why` and for no earlier one.
+    fn answer(&mut self, root: &str, reach: Reach, why: Option<NoReach>) {
         self.reach.insert(root.to_string(), reach);
-        self.refusals.remove(root);
+        match why {
+            Some(why) => self.refusals.insert(root.to_string(), why),
+            None => self.refusals.remove(root),
+        };
     }
 }
 
@@ -462,15 +467,13 @@ impl FakeShares {
     /// T8-a).
     /// Def: T8. Use: T22 to T29.
     pub fn set_reach(&self, root: &str, reach: Reach) {
-        lock(&self.state).answer(root, reach);
+        lock(&self.state).answer(root, reach, None);
     }
 
     /// Makes `root` unreachable for the reason `why`, which `refusal(root)` then gives. A later `set_reach` of `root`
     /// ends both. Def: the desktop app's engine part, task 9. Use: the same.
     pub fn refuse(&self, root: &str, why: NoReach) {
-        let mut state = lock(&self.state);
-        state.answer(root, Reach::Unreachable(format!("{root} was refused: {why:?}")));
-        state.refusals.insert(root.to_string(), why);
+        lock(&self.state).answer(root, refused(root, why), Some(why));
     }
 
     /// Gives `b` the volume `a` has at the time of the call, so `volume(b)` then returns what `volume(a)` returned
@@ -529,7 +532,18 @@ impl FakeShares {
     /// on. A later `set_reach_after` of the same root replaces the countdown. Def: PR #14 review round 1 (R28).
     /// Use: PR #14 review round 1 (R28).
     pub fn set_reach_after(&self, root: &str, calls: usize, reach: Reach) {
-        lock(&self.state).reach_after.insert(root.to_string(), (calls, reach));
+        lock(&self.state).reach_after.insert(root.to_string(), (calls, reach, None));
+    }
+
+    /// `set_reach_after` with what `refuse(root, why)` sets: the share answers `calls` more times, and is then gone.
+    /// Def: the desktop app's engine part, task 9. Use: the same.
+    pub fn refuse_after(&self, root: &str, calls: usize, why: NoReach) {
+        lock(&self.state).reach_after.insert(root.to_string(), (calls, refused(root, why), Some(why)));
+    }
+
+    /// How many times `ask_again(root)` was called. Def: the desktop app's engine part, task 9. Use: the same.
+    pub fn asked_again(&self, root: &str) -> usize {
+        lock(&self.state).asked_again.get(root).copied().unwrap_or(0)
     }
 
     /// Lets the next `reads` calls of `free_bytes(root)` answer as before; every later one answers `bytes`, as if
@@ -544,6 +558,11 @@ impl FakeShares {
         let gate = lock(&self.state).stalls.get(root).cloned();
         wait_open(gate);
     }
+}
+
+/// What `reach` answers for a root that is refused for the reason `why`.
+fn refused(root: &str, why: NoReach) -> Reach {
+    Reach::Unreachable(format!("{root} was refused: {why:?}"))
 }
 
 /// Waits while `gate` is closed, counted as one of its waiting calls; returns at once with no gate.
@@ -605,10 +624,10 @@ impl ShareConnector for FakeShares {
         let mut state = lock(&self.state);
         // `set_reach_after`'s countdown: answer as before while calls are left, then take the new answer for good.
         match state.reach_after.remove(root) {
-            Some((left, reach)) if left > 0 => {
-                state.reach_after.insert(root.to_string(), (left - 1, reach));
+            Some((left, reach, why)) if left > 0 => {
+                state.reach_after.insert(root.to_string(), (left - 1, reach, why));
             }
-            Some((_, reach)) => state.answer(root, reach),
+            Some((_, reach, why)) => state.answer(root, reach, why),
             None => {}
         }
         state.reach.get(root).cloned().unwrap_or(Reach::Reachable)
@@ -653,6 +672,10 @@ impl ShareConnector for FakeShares {
 
     fn refusal(&self, root: &str) -> Option<NoReach> {
         lock(&self.state).refusals.get(root).copied()
+    }
+
+    fn ask_again(&self, root: &str) {
+        *lock(&self.state).asked_again.entry(root.to_string()).or_default() += 1;
     }
 
     fn before_listing(&self, dir: &Path) {
@@ -1252,6 +1275,13 @@ mod tests {
         shares.refuse("/s", NoReach::NoShare);
         shares.set_reach_after("/s", 0, Reach::Reachable);
         assert_eq!((shares.reach("/s"), shares.refusal("/s")), (Reach::Reachable, None));
+        // A share that goes away has its reason only from then on.
+        shares.refuse_after("/s", 1, NoReach::NoAnswer);
+        assert_eq!((shares.reach("/s"), shares.refusal("/s")), (Reach::Reachable, None));
+        assert!(matches!(shares.reach("/s"), Reach::Unreachable(_)));
+        assert_eq!(shares.refusal("/s"), Some(NoReach::NoAnswer));
+        shares.ask_again("/s");
+        assert_eq!((shares.asked_again("/s"), shares.asked_again("/m")), (1, 0));
     }
 
     #[test]

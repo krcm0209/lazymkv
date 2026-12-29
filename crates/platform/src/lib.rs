@@ -513,14 +513,18 @@ pub trait ShareConnector: Send + Sync {
     fn refusal(&self, _root: &str) -> Option<NoReach> {
         None
     }
+    /// Lets the next `reach` of the share holding `root` try the stored credential again where Windows refused the
+    /// account access: someone may have let the account in since. A name or a password that Windows refused is not
+    /// tried again. It asks no share. Def: the desktop app's engine part, task 9. Use: the self-test's folder rows.
+    fn ask_again(&self, _root: &str) {}
     /// The bound of the two listings a step's verdict rests on (design part 9.3; T35-R17): `SHARE_CALL_LIMIT`, or
     /// the limit `Bounded` was given. Def: whole-branch review B1. Use: the engine's bounded listings.
     fn listing_limit(&self) -> Duration {
         SHARE_CALL_LIMIT
     }
-    /// Called on a bounded listing's own thread just before it lists `dir`. It does nothing here; a fake share may
-    /// hold the listing there, as a share that does not answer would. Def: whole-branch review B1. Use: the engine's
-    /// bounded listings.
+    /// Called on the own thread of bounded file calls just before their first one: a listing of `dir`, or the writes of
+    /// a check in it. It does nothing here; a fake share may hold the calls there, as a share that does not answer
+    /// would. Def: whole-branch review B1. Use: the engine's bounded listings, the self-test's folder rows.
     fn before_listing(&self, _dir: &Path) {}
 }
 

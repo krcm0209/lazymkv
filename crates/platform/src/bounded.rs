@@ -90,9 +90,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// A share connector whose `reach` and `free_bytes` answer within a limit (design part 9.3; T35-R16). Each call runs
 /// on a thread of its own. No answer within the limit is `Reach::Unreachable` with sentence 17, or an `io::Error` of
 /// kind `TimedOut` with the same text. While a call of one root and kind has not returned, another caller of it waits
-/// for that call's answer, up to the limit, and starts none. `volume` and `access` go straight through, since neither
-/// does any input or output. `refusal` belongs to the last answer a caller of `reach` got: the inner connector's
-/// reason, or `NoReach::NoAnswer` past the limit (the desktop app's engine part, task 9). Def: T35-6. Use: T35-6.
+/// for that call's answer, up to the limit, and starts none. `volume`, `access` and `ask_again` go straight through,
+/// since none does any input or output. `refusal` belongs to the last answer a caller of `reach` got: the inner
+/// connector's reason, or `NoReach::NoAnswer` past the limit (the desktop app's engine part, task 9). Def: T35-6.
+/// Use: T35-6.
 pub struct Bounded {
     inner: Arc<dyn ShareConnector>,
     limit: Duration,
@@ -233,6 +234,10 @@ impl ShareConnector for Bounded {
         lock(&self.refusals).get(&volume).copied()
     }
 
+    fn ask_again(&self, root: &str) {
+        self.inner.ask_again(root);
+    }
+
     fn listing_limit(&self) -> Duration {
         self.limit
     }
@@ -254,6 +259,11 @@ mod tests {
 
     fn bounded(shares: &Arc<FakeShares>) -> Bounded {
         Bounded::new(Arc::clone(shares) as _, LIMIT)
+    }
+
+    /// `bounded` with a limit that a call which answers keeps on a slow runner too, for tests that name no limit.
+    fn bounded_for_ci(shares: &Arc<FakeShares>) -> Bounded {
+        Bounded::new(Arc::clone(shares) as _, LIMIT * ci_factor())
     }
 
     #[test]
@@ -368,6 +378,22 @@ mod tests {
         assert_eq!(caller.join().unwrap(), Reach::Unreachable("/s did not answer within 0.2 s".into()));
     }
 
+    /// The inner connector is asked again while a call of the same root still hangs.
+    #[test]
+    fn asking_again_goes_to_the_inner_connector_and_never_waits() {
+        let shares = Arc::new(FakeShares::new());
+        let wait = Duration::from_secs(5) * ci_factor();
+        let bounded = Arc::new(Bounded::new(Arc::clone(&shares) as _, wait * 2));
+        let gate = shares.stall("/s");
+        let stalled = Arc::clone(&bounded);
+        let caller = std::thread::spawn(move || stalled.reach("/s"));
+        assert!(gate.wait_for_caller(wait));
+        bounded.ask_again("/s");
+        assert_eq!((shares.asked_again("/s"), shares.reaches("/s")), (1, 1));
+        gate.release();
+        assert_eq!(caller.join().unwrap(), Reach::Reachable);
+    }
+
     #[test]
     fn volume_and_access_never_wait() {
         let shares = Arc::new(FakeShares::new());
@@ -387,7 +413,7 @@ mod tests {
     #[test]
     fn the_inner_connectors_reason_is_passed_through() {
         let shares = Arc::new(FakeShares::new());
-        let bounded = bounded(&shares);
+        let bounded = bounded_for_ci(&shares);
         shares.same_volume("/s", "/s/other");
         assert_eq!(bounded.refusal("/s"), None);
         for why in [NoReach::NoAnswer, NoReach::NoShare, NoReach::AsksLogin, NoReach::LoginRefused,
@@ -412,7 +438,7 @@ mod tests {
     fn a_call_past_its_limit_is_no_answer_and_refusal_never_waits() {
         let shares = Arc::new(FakeShares::new());
         shares.refuse("/s", NoReach::LoginRefused);
-        let bounded = Arc::new(bounded(&shares));
+        let bounded = Arc::new(bounded_for_ci(&shares));
         bounded.reach("/s");
         let gate = shares.stall("/s");
         let stalled = Arc::clone(&bounded);

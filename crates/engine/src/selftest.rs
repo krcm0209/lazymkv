@@ -582,9 +582,13 @@ pub(crate) fn root_check(
     };
     let volume = shares.volume(root);
     let known = volume.as_ref().and_then(|key| down.get(key)).cloned();
-    let refused = known.or_else(|| match shares.reach(root) {
-        Reach::Reachable => None,
-        Reach::Unreachable(why) => Some((why, shares.refusal(root))),
+    let refused = known.or_else(|| {
+        // Someone may have let the account in since the last check, whose sentence asked for it.
+        shares.ask_again(root);
+        match shares.reach(root) {
+            Reach::Reachable => None,
+            Reach::Unreachable(why) => Some((why, shares.refusal(root))),
+        }
     });
     if let Some((why, reason)) = refused {
         let code = match reason {
@@ -1632,12 +1636,31 @@ pub(crate) mod tests {
             assert_eq!((second.code, second.host.as_deref()), (code, Some("homeserver")), "{}", second.detail);
             assert!(second.detail.starts_with(&format!("{movies} is unreachable: ")), "{}", second.detail);
             assert_eq!(fake.reaches(movies), 0);
+            assert_eq!([fake.asked_again(staging), fake.asked_again(movies)], [1, 0], "a login is tried once more");
             assert!(fs::read_dir(movies).unwrap().next().is_none(), "something was made in it");
             if hangs {
                 assert_eq!(first.detail, lazymkv_platform::did_not_answer(staging, limit));
             }
             drop(hold);
         }
+    }
+
+    /// The sentence of a login without rights says "let your account in. Then check again", so a check must have the
+    /// login tried again, and before it asks the share.
+    #[test]
+    fn a_check_has_the_login_tried_again_before_it_asks_the_share() {
+        let fake = Arc::new(FakeShares::new());
+        fake.refuse(SHARE, NoReach::NoAccess);
+        let gate = fake.stall(SHARE);
+        let row = std::thread::scope(|scope| {
+            let check = scope.spawn(|| probed("movies_root", Some(SHARE), true, &fake, &mut Down::new()));
+            let asked = gate.wait_for_caller(Duration::from_secs(5) * crate::testkit::ci_factor());
+            let before = fake.asked_again(SHARE);
+            gate.release();
+            assert_eq!((asked, before), (true, 1));
+            check.join().unwrap()
+        });
+        assert_eq!((row.code, fake.asked_again(SHARE)), (CheckCode::NoAccess, 1));
     }
 
     /// Several words at once: a failure goes before a warning, and the login before the room.
