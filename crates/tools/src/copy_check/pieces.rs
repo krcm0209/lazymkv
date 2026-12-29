@@ -32,23 +32,31 @@ pub enum Piece {
     Start,
     /// The minute around the middle, compared but for 10 seconds at each edge.
     Middle,
-    /// The last minute, compared but for its first 10 seconds.
+    /// The last minute of the pictures and all that comes after them, compared but for its first 10 seconds.
     End,
 }
 
-/// The pieces that are compared of a film of `seconds`, the rip's length. Def: FM-5. Use: FM-5, FM-6, FM-13.
+/// The pieces that are compared of a film of `seconds`. Here and in the functions below that is the length of the rip's
+/// pictures in whole seconds, for the finished file too: MakeMKV's own number for the video track, and the length of
+/// the file only where that is missing, since sound or subtitles may make the file longer. Each piece has to hold
+/// pictures, so the pictures say where the last one lies. Sound and subtitles that run on after the last picture are
+/// still read and compared, since `End` has no end. Def: FM-5. Use: FM-5, FM-6, FM-13.
 pub fn pieces(seconds: u64) -> &'static [Piece] {
     if seconds < SHORT_FILM { &[Piece::Whole] } else { &[Piece::Start, Piece::Middle, Piece::End] }
 }
 
 impl Piece {
     /// What `ffprobe` is told to read of a film of `seconds`. It jumps to a picture to start from at or before the
-    /// place asked for.
+    /// place asked for, which may be long before it. So the end of `Middle` is a fixed one: `%+60` would count it from
+    /// where the jump landed, and the read could end within the part that is compared.
     fn interval(self, seconds: u64) -> Option<String> {
         match self {
             Piece::Whole => None,
             Piece::Start => Some("%+60".to_string()),
-            Piece::Middle => Some(format!("{}%+60", (seconds / 2).saturating_sub(30))),
+            Piece::Middle => {
+                let middle = seconds / 2;
+                Some(format!("{}%{}", middle.saturating_sub(30), middle.saturating_add(30)))
+            }
             Piece::End => Some(format!("{}%", seconds.saturating_sub(60))),
         }
     }
@@ -118,7 +126,7 @@ impl Part {
 
 /// The arguments of a piece's listing: `-v error -fflags +noparse [-read_intervals <interval>] -show_entries
 /// packet=stream_index,pts,dts,duration,size,flags,data_hash -show_data_hash murmur3 -of csv=p=0 -- <file>`. `seconds`
-/// is the rip's length for both files, so that both are read at one place. Def: FM-5. Use: FM-5, FM-10.
+/// is the same for both files, see `pieces`, so that both are read at one place. Def: FM-5. Use: FM-5, FM-10.
 pub fn piece_args(file: &Path, piece: Piece, seconds: u64) -> Vec<String> {
     let mut args: Vec<String> = ["-v", "error", "-fflags", "+noparse"].into_iter().map(String::from).collect();
     if let Some(interval) = piece.interval(seconds) {
@@ -257,8 +265,8 @@ impl Reading {
     }
 }
 
-/// Lists `piece` of `file` with `ffprobe`, below normal priority and with no time limit; `seconds` is the rip's length.
-/// Of `streams`, the tracks that are kept, the first is the video track; every other one may be empty. Of the run only
+/// Lists `piece` of `file` with `ffprobe`, below normal priority and with no time limit; `seconds` as in `pieces`. Of
+/// `streams`, the tracks that are kept, the first is the video track; every other one may be empty. Of the run only
 /// `<out>.stderr` and `<out>.exit.json` are stored (FM-R20). `Err` holds, in this order: `CANCELLED`; `ffprobe printed
 /// no packet for stall_timeout_s and was killed`; `ffprobe exited with code <c>`; the sentence of `not_read_to_its_end`
 /// (FM-R9); the number of the first line that does not read, never its text, or that of a picture without any time
@@ -296,8 +304,8 @@ pub fn read_piece(
 /// differs (FM-R18, FM-R19): `track 3 (audio): the packets at 0:59:12 differ` when its checksum, size or mark is
 /// another, or when either file has a packet there that the other has not; `… the times differ from 0:59:12 on` when
 /// only the time is another, or is missing in the finished file; and for subtitles `… the lengths differ from … on`.
-/// `rip` and `finished` are the listings of `piece` in the two files, `seconds` is the rip's length. A track that one
-/// of them was not asked for gives `… its packets were not read`. Def: FM-5. Use: FM-5, FM-6, FM-13.
+/// `rip` and `finished` are the listings of `piece` in the two files, `seconds` is as in `pieces`. A track that one of
+/// them was not asked for gives `… its packets were not read`. Def: FM-5. Use: FM-5, FM-6, FM-13.
 pub fn piece_differences(
     pairs: &[TrackPair],
     piece: Piece,
@@ -441,22 +449,25 @@ mod tests {
         TrackPair { rip: 3, finished: 3, kind: StreamKind::Subtitles },
     ];
 
-    /// What `ffprobe` prints of `film` for `piece`: a jump lands on the last picture to start from that is at least
-    /// `early` ms before the place asked for, and the read ends a minute after that picture.
+    /// What `ffprobe` prints of `film` for the interval of `piece`. A jump lands on the last picture to start from that
+    /// is at least `early` ms before the place asked for. The read ends at the first packet of any track that is not
+    /// before the interval's end, and `+` counts that end from the first packet that was read.
     fn printed(film: &[Made], piece: Piece, early: i64) -> String {
-        let at = |time: i64| {
-            let lands = |packet: &Made| packet.stream == 0 && packet.key && packet.pts.is_some_and(|pts| pts <= time);
-            film.iter().rposition(lands).unwrap()
+        let interval = piece.interval(SECONDS).unwrap_or_else(|| "%".to_string());
+        let (start, end) = interval.split_once('%').unwrap();
+        let ms = |seconds: &str| seconds.parse::<i64>().unwrap() * 1000;
+        let lands = |packet: &Made| {
+            packet.stream == 0 && packet.key && packet.pts.is_some_and(|pts| pts <= ms(start) - early)
         };
-        let from = match piece {
-            Piece::Whole | Piece::Start => 0,
-            Piece::Middle => at(120_000 - early),
-            Piece::End => at(240_000 - early),
-        };
+        let from = if start.is_empty() { 0 } else { film.iter().rposition(lands).unwrap() };
         let film = &film[from..];
-        let until = film.iter().find_map(|packet| packet.pts).unwrap() + 60_000;
-        let ends = |packet: &Made| packet.pts.is_some_and(|pts| pts >= until);
-        let to = if matches!(piece, Piece::Whole | Piece::End) { None } else { film.iter().position(ends) };
+        let first = film.iter().find_map(|packet| packet.pts).unwrap();
+        let until = match end.strip_prefix('+') {
+            Some(after) => first + ms(after),
+            None if end.is_empty() => i64::MAX,
+            None => ms(end),
+        };
+        let to = film.iter().position(|packet| packet.pts.is_some_and(|pts| pts >= until));
         lines(&film[..to.unwrap_or(film.len())])
     }
 
@@ -513,11 +524,11 @@ mod tests {
         for (piece, seconds, interval) in [
             (Piece::Whole, 7201, None),
             (Piece::Start, 7201, Some("%+60")),
-            (Piece::Middle, 7201, Some("3570%+60")),
+            (Piece::Middle, 7201, Some("3570%3630")),
             (Piece::End, 7201, Some("7141%")),
-            (Piece::Middle, 240, Some("90%+60")),
+            (Piece::Middle, 240, Some("90%150")),
             // No film has these lengths with these pieces, and none makes a panic.
-            (Piece::Middle, 0, Some("0%+60")),
+            (Piece::Middle, 0, Some("0%30")),
             (Piece::End, 0, Some("0%")),
         ] {
             let mut expected = vec!["-v", "error", "-fflags", "+noparse"];
@@ -527,8 +538,8 @@ mod tests {
         }
     }
 
-    /// FM-R18: the jump into the finished file lands 0.4 s earlier, so its list starts and ends earlier. The sound
-    /// tracks are stored in another place between the pictures.
+    /// FM-R18: the jump into the finished file lands 0.4 s earlier, so its list starts earlier, and it may end earlier.
+    /// The sound tracks are stored in another place between the pictures.
     #[test]
     fn the_edges_of_a_piece_are_not_compared() {
         let (rip, finished) = (rip(), copy(&rip()));
@@ -538,7 +549,11 @@ mod tests {
         let (of_rip, of_finished) =
             (printed(&rip, Piece::Middle, 0), printed(&finished, Piece::Middle, 400));
         assert!(of_rip.starts_with("0,120000,") && of_finished.contains("0,119600,"), "both start at one place");
-        assert!(of_rip.contains("\n0,179900,") && !of_finished.contains("\n0,179900,"), "both end at one place");
+        let earlier = &of_finished[..of_finished.find("\n0,179600,").unwrap() + 1];
+        assert!(of_rip.contains("\n0,179900,") && !earlier.contains("\n0,179900,"), "both end at one place");
+        let list = |printed: &str| listing(printed, Piece::Middle).unwrap();
+        let said = piece_differences(&PAIRS, Piece::Middle, SECONDS, &list(&of_rip), &list(earlier));
+        assert_eq!(said, Vec::<String>::new());
         // What differs out there is not seen, and the counts of the whole file are there for it.
         for (piece, time) in [(Piece::Start, 50_100), (Piece::Middle, 129_900), (Piece::Middle, 170_100),
             (Piece::End, 249_900)] {
@@ -548,6 +563,38 @@ mod tests {
             };
             assert_eq!(after(piece, change), Vec::<String>::new(), "{piece:?} {time}");
         }
+    }
+
+    /// Where the places to start from are far apart, a jump lands long before the one asked for. The end of the piece
+    /// is fixed, so the part that is compared is still read whole, in the rip as in the finished file.
+    #[test]
+    fn a_jump_that_lands_long_before_refuses_no_good_film() {
+        let (rip, finished) = (rip(), copy(&rip()));
+        for piece in [Piece::Middle, Piece::End] {
+            for (of_rip, of_finished) in [(12_000, 0), (0, 12_000), (12_000, 30_000)] {
+                let list = |film: &[Made], early: i64| listing(&printed(film, piece, early), piece).unwrap();
+                let (rip, finished) = (list(&rip, of_rip), list(&finished, of_finished));
+                let said = piece_differences(&PAIRS, piece, SECONDS, &rip, &finished);
+                assert_eq!(said, Vec::<String>::new(), "{piece:?} {of_rip} {of_finished}");
+            }
+        }
+    }
+
+    /// The length is that of the pictures. `End` has no end, so sound that runs on after them is read and compared.
+    #[test]
+    fn sound_after_the_last_picture_is_compared() {
+        let mut rip = rip();
+        for time in (SECONDS as i64 * 1000..330_000).step_by(100) {
+            let at = place(&rip, 1, time - 100);
+            rip.push(Made { pts: Some(time), hash: format!("murmur3:1-{time}"), ..rip[at].clone() });
+        }
+        let mut finished = copy(&rip);
+        assert_eq!(differences(&rip, &finished, Piece::End), Vec::<String>::new());
+        let at = place(&finished, 2, 320_000);
+        finished[at].size += 1;
+        assert_eq!(differences(&rip, &finished, Piece::End), ["track 3 (audio): the packets at 0:05:20 differ"]);
+        finished.truncate(at);
+        assert_eq!(differences(&rip, &finished, Piece::End), ["track 3 (audio): the packets at 0:05:20 differ"]);
     }
 
     /// Each track is compared by itself, so its packets may stand elsewhere between those of the others.
