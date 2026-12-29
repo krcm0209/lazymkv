@@ -991,6 +991,9 @@ mod roles {
             confidence: SUBTITLE_ALIGNMENT_CONFIDENCE,
             notes: vec![],
             reviews: vec![],
+            in_doubt: Vec::new(),
+            remembered_by: Vec::new(),
+            called_commentary: Vec::new(),
         }
     }
 
@@ -1162,6 +1165,9 @@ mod roles {
                 confidence: 0.85,
                 notes: vec![],
                 reviews: vec![],
+                in_doubt: Vec::new(),
+                remembered_by: Vec::new(),
+                called_commentary: Vec::new(),
             }
         );
     }
@@ -1188,6 +1194,9 @@ mod roles {
                 confidence: 0.85,
                 notes: vec![],
                 reviews: vec![],
+                in_doubt: Vec::new(),
+                remembered_by: Vec::new(),
+                called_commentary: Vec::new(),
             }
         );
         let regular = &decision.kept[0];
@@ -1236,6 +1245,9 @@ mod roles {
                 confidence: 0.95,
                 notes: vec![],
                 reviews: vec![],
+                in_doubt: Vec::new(),
+                remembered_by: Vec::new(),
+                called_commentary: Vec::new(),
             }
         );
         // Without the record the count decides: stream 3 has more events.
@@ -1284,6 +1296,9 @@ mod roles {
                 confidence: 0.95,
                 notes: vec![],
                 reviews: vec![],
+                in_doubt: Vec::new(),
+                remembered_by: Vec::new(),
+                called_commentary: Vec::new(),
             }
         );
         let sdh = &decision.kept[0];
@@ -1338,6 +1353,9 @@ mod roles {
                 confidence: 0.90,
                 notes: vec![],
                 reviews: vec![],
+                in_doubt: Vec::new(),
+                remembered_by: Vec::new(),
+                called_commentary: Vec::new(),
             }
         );
     }
@@ -1370,6 +1388,9 @@ mod roles {
                 confidence: 0.90,
                 notes: vec![],
                 reviews: vec![],
+                in_doubt: Vec::new(),
+                remembered_by: Vec::new(),
+                called_commentary: Vec::new(),
             }
         );
         assert_eq!(decision.kept[0].name, "English");
@@ -1403,6 +1424,9 @@ mod roles {
                 confidence: 0.90,
                 notes: vec![],
                 reviews: vec![],
+                in_doubt: Vec::new(),
+                remembered_by: Vec::new(),
+                called_commentary: Vec::new(),
             }
         );
     }
@@ -1456,6 +1480,9 @@ mod roles {
                 confidence: 0.90,
                 notes: vec![],
                 reviews: vec![],
+                in_doubt: Vec::new(),
+                remembered_by: Vec::new(),
+                called_commentary: Vec::new(),
             }
         );
         let captions = &decision.kept[1];
@@ -1933,6 +1960,9 @@ mod roles {
                 confidence: 0.85,
                 notes: vec![],
                 reviews: vec![],
+                in_doubt: Vec::new(),
+                remembered_by: Vec::new(),
+                called_commentary: Vec::new(),
             }
         );
     }
@@ -2230,7 +2260,11 @@ mod roles {
         let title = bluray(&[VIDEO, ENG_PGS, ENG_PGS, SPA_PGS]);
         let events = vec![(1, regular_events()), (2, sdh_events())];
         // One entry: the second English PGS stream (stream 2) is dropped. Stream 1 has no entry.
-        let drop_second = vec![SubtitleOverrideEntry { signature: signature(&title.streams, 2), action: SubtitleOverride::Drop }];
+        let drop_second = vec![SubtitleOverrideEntry {
+            signature: signature(&title.streams, 2),
+            action: SubtitleOverride::Drop,
+            by: None,
+        }];
         let evidence = SubtitleFacts { remembered: Some(drop_second.as_slice()), ..facts(events.clone()) };
         let decision = decide(&title, &evidence, &Settings::default());
         assert_eq!(decision.kept, vec![track(1, SubtitleRole::Regular, Some(1000), "alignment")]);
@@ -2242,8 +2276,9 @@ mod roles {
             SubtitleOverrideEntry {
                 signature: signature(&title.streams, 1),
                 action: SubtitleOverride::Keep { role: SubtitleRole::Sdh },
+                by: None,
             },
-            SubtitleOverrideEntry { signature: signature(&title.streams, 2), action: SubtitleOverride::Drop },
+            SubtitleOverrideEntry { signature: signature(&title.streams, 2), action: SubtitleOverride::Drop, by: None },
         ];
         let evidence = SubtitleFacts { remembered: Some(both.as_slice()), ..facts(events) };
         let decision = decide(&title, &evidence, &Settings::default());
@@ -2256,7 +2291,11 @@ mod roles {
     fn review_overrides_win_over_remembered_ones_and_ignore_other_streams() {
         let title = bluray(&[VIDEO, ENG_PGS, ENG_PGS_FORCED_ONLY, ENG_PGS, SPA_PGS]);
         let remembered =
-            vec![SubtitleOverrideEntry { signature: signature(&title.streams, 1), action: SubtitleOverride::Drop }];
+            vec![SubtitleOverrideEntry {
+                signature: signature(&title.streams, 1),
+                action: SubtitleOverride::Drop,
+                by: None,
+            }];
         let reviewed = BTreeMap::from([
             // Stream 0 is the video stream: not a subtitle stream, so ignored.
             (0, SubtitleOverride::Drop),
@@ -2344,6 +2383,7 @@ mod roles {
         let remembered = [SubtitleOverrideEntry {
             signature: signature(&title.streams, 1),
             action: SubtitleOverride::Keep { role: SubtitleRole::Regular },
+            by: None,
         }];
         let evidence = SubtitleFacts {
             text: Some(&text),

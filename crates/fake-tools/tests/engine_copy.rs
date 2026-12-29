@@ -154,6 +154,37 @@ fn a_film_forced_into_copy_mode_is_copied_held_extracted_and_filed() {
     h.wait("filed sent", |h| h.notifications().iter().any(|sent| sent.event == NotifyEvent::Filed));
 }
 
+/// KP3-R9 at the hold after the copy: the approval records the title items that the sheet asked about and the ones the
+/// user named, and the disc's remembered file says that the user chose the titles. A name that is no item's is refused
+/// and nothing is written.
+#[test]
+fn an_approval_after_the_copy_records_what_was_asked_and_named() {
+    let h = copy_harness(None);
+    let id = held_after_copy(&h, "movie-direct");
+    let mut c = client(&h);
+    let doc = document(&mut c, &id);
+    let asked: Vec<&str> = doc.titles.iter().flat_map(|title| &title.items).map(|item| item.id.as_str()).collect();
+    assert_eq!(asked, ["t00-00800 title", "t01-00801 title"]);
+    let film = json!({"titles": [{"title": 0, "role": "feature"}]});
+    let approval = |named: serde_json::Value| {
+        json!({"job": id, "action": "approve", "overrides": film.clone(), "named": named})
+    };
+    let review = h.job_dir(&id).join("review.json");
+    let wrong = approval(json!({"t07-00807 title": "feature"}));
+    assert_eq!(c.err("review_action", wrong), "no item \"t07-00807 title\" on this sheet");
+    assert!(!review.exists());
+    let named = json!({"t00-00800 title": "feature"});
+    c.ok("review_action", approval(named.clone()));
+    let written: serde_json::Value = serde_json::from_slice(&fs::read(&review).unwrap()).unwrap();
+    let reviews = written["reviews"].as_array().unwrap();
+    assert_eq!(reviews.len(), 1, "{written}");
+    assert_eq!((&reviews[0]["asked"], &reviews[0]["named"]), (&json!(asked), &named), "{written}");
+    wait_filed(&h, &id);
+    let remembered = h.data().join("remembered").join(format!("{}.json", h.fingerprint("movie-direct")));
+    let remembered: serde_json::Value = serde_json::from_slice(&fs::read(remembered).unwrap()).unwrap();
+    assert_eq!(remembered["by"], json!("user"), "{remembered}");
+}
+
 /// OR-11 of 2026-12-14 (AC-9 of phase 3's acceptance): the title the owner's answer leaves out is never extracted,
 /// so Decide's job.log line for it says so, and not that its rip is kept.
 #[test]

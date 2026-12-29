@@ -68,7 +68,7 @@ fn status_prints_the_snapshot() {
     assert_eq!((code, err.as_str()), (0, ""));
     let snapshot = json_of(&out);
     let keys: Vec<&str> = snapshot.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["jobs", "settings", "problems", "secrets", "selftest"]);
+    assert_eq!(keys, ["jobs", "settings", "problems", "secrets", "selftest", "keep_open", "discs_waiting"]);
     assert_eq!(snapshot["jobs"][0]["id"], id.as_str());
     assert_eq!(snapshot["jobs"][0]["state"], json!({"state": "Filed"}));
     assert!(snapshot["selftest"]["checks"].is_array());
@@ -324,7 +324,8 @@ fn discard_over_the_test_pipe_frees_a_failed_job() {
 
 /// `lazymkvctl review JOB --answer ID=drop --yes` on a filed job over the test pipe: the item's id is taken from
 /// `review --json`'s document of the filed job, lazymkvctl sends `refinalise`, and the job is filed again with one of
-/// its two subtitle tracks, at the same path.
+/// its two subtitle tracks, at the same path. The re-filing is recorded with what the user named, beside the approval,
+/// which left both tracks as they stood and was asked about them (KP3-R9).
 #[test]
 fn review_over_the_test_pipe_files_a_filed_job_again() {
     let harness = engine_over(&["movie-direct", "movie-direct-two-subs"]);
@@ -345,7 +346,11 @@ fn review_over_the_test_pipe_files_a_filed_job_again() {
     let review = json_of(&fs::read_to_string(harness.job_dir(&id).join("review.json")).unwrap());
     let title = harness.record(&id).titles[0].scan_title;
     assert_eq!(review["overrides"]["subtitles"], json!([{"title": title, "stream": dropped, "action": "drop"}]));
-    assert_eq!(review["reviews"][0]["action"], json!("refinalise"));
+    let reviews = review["reviews"].as_array().unwrap();
+    assert_eq!(reviews.iter().map(|each| &each["action"]).collect::<Vec<_>>(), ["approve", "refinalise"], "{review}");
+    assert_eq!((reviews[0]["asked"].as_array().map(Vec::len), reviews[0].get("named")), (Some(2), None), "{review}");
+    let named = json!({subtitle_item_id(&doc, dropped): "drop"});
+    assert_eq!((reviews[1].get("asked"), &reviews[1]["named"]), (None, &named), "{review}");
     assert_eq!(harness.record(&id).titles[0].decision.as_ref().unwrap().subtitles.kept.len(), 1);
     let kept = remux_subtitle_tracks(&harness);
     assert_eq!(kept.len(), 2, "{kept:?}");

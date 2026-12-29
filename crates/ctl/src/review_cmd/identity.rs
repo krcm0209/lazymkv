@@ -3,9 +3,10 @@ use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{self, IdentityCandidate, PointKind, IDENTITY_ID};
 use serde_json::json;
 
+use crate::peer::{Failure, UNREADABLE_REPLY};
+
 use super::one_line::titled;
-use super::peer::Failure;
-use super::{Session, NOT_A_CHOICE, NUMBER_NAME, UNREADABLE_REPLY};
+use super::{Session, NOT_A_CHOICE, NUMBER_NAME};
 
 /// The most rows of a search that are printed, and that a number can pick (T34-R13).
 const SEARCH_ROWS: usize = 10;
@@ -49,7 +50,10 @@ impl Session<'_> {
             let Some(typed) = self.read_line() else { return Identified::Ended };
             if typed.is_empty() {
                 return match default.and_then(|at| listed.get(at)) {
-                    Some(found) => picked(found),
+                    Some(found) => {
+                        self.by_enter.insert(IDENTITY_ID.to_string());
+                        picked(found)
+                    }
                     None => Identified::Enter,
                 };
             }

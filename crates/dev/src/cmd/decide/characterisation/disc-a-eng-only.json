@@ -144,8 +144,6 @@
    "direct_candidates_max": 4,
    "feature_min_minutes": 45,
    "tmdb_only_autofile": true,
-   "prefer_most_channels": true,
-   "original_language_first": true,
    "subs_tolerance_ms": 300,
    "subs_same_min": 0.7,
    "subs_diff_max": 0.3,
@@ -153,7 +151,7 @@
    "edition_style": "jellyfin",
    "jellyfin10_compat": false,
    "retention_days": 7,
-   "keep_tuning_evidence": true,
+   "keep_tuning_evidence": false,
    "tuning_root": null,
    "file_phase_concurrency": 1,
    "drive_settle_s": 10,
@@ -174,12 +172,7 @@
     "menu_runtime": null
    }
   },
-  "settings_problems": [
-   {
-    "key": "tuning_root",
-    "problem": "tuning_root is not set: it is required while keep_tuning_evidence is on (spec 7, 14)"
-   }
-  ],
+  "settings_problems": [],
   "plan": {
    "identity": {
     "step": "nothing",

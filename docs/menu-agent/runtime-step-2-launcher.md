@@ -482,7 +482,8 @@ Then each table ran twice, once with nothing held and once with `--station held`
 
 **What the workflow allows.** Something on a hosted runner once held the station's name for a moment. So a run with
 nothing held is given no `--station`; the last step asks for at least one made station, at most three joined ones and
-none unsaid (MR2-E75). None was joined in this run (0).
+none unsaid (MR2-E75). None was joined in this run (0). *The number three was replaced on 2026-12-28: "After the merge:
+the rule for joined launches", below.*
 
 [l4]: https://github.com/krcm0209/lazymkv/actions/runs/51358781162
 [l5]: https://github.com/krcm0209/lazymkv/actions/runs/51435136081
@@ -1293,7 +1294,8 @@ the decision "Change the launcher inside PR 81" and a yes to each push, download
   station. Cost: one more place that the launcher touches; a machine where that folder cannot be opened starts
   nothing. Its deletion at each release is **replaced by MR2-E77.**
 - **MR2-E75 (a CI run with nothing held allows up to three joined launches).** Why: a hosted runner once had the name
-  held for a moment. Cost: up to three pass with a notice only; the number is a judgment.
+  held for a moment. Cost: up to three pass with a notice only; the number is a judgment. **Amended on 2026-12-28** on
+  the owner's word ("After the merge: the rule for joined launches").
 - **MR2-E76 (the user's lock folder is opened as Windows names it),** a link followed and the spelling not compared.
   Why: the folder is the user's own, and the rule would stop every launch for a user whose profile is reached through
   a link. Cost: a redirected folder is trusted as the place of the lock.
@@ -1355,6 +1357,35 @@ published on 2026-11-30, neither yanked, both MIT OR Apache-2.0 as before. The o
   No line of the launcher's code changed; the list of the digest's inputs did ("The two digests", above), and then the
   build script, which is one of them. A build with this digest has not run on the Windows machine either. That proof is
   the start of step 5.
+
+## After the merge: the rule for joined launches (2026-12-28)
+
+The tables' job failed once with no failed row ([run 52406914844][j1], attempt 1): with nothing held, 75 launches of the
+containment table made their station and 26 joined one, where the last step allowed three (MR2-E75). The job's kept
+files and those of the three runs with one joined launch were read.
+
+- **The 26 were launches 54 to 79 of 101, in one unbroken block.** The 22 after them made their own again, and the held
+  run right after found the name free (`hold=new`). So the holder ended by itself. Every launch said `left=0`.
+- **In the three other runs it was launch 41, 49 and 50,** a different one each time. 22 more runs since 2026-12-25 had
+  none.
+- **How long the name was held** is worked out from the rows' known waits, since `raw.txt` holds no times: about 10 to
+  30 s for the block, and the single ones fit that too. They fell in rows that wait; the block fell where launches
+  follow each other within a fraction of a second. So the number of joined launches says mostly where in the table the
+  name was held.
+- **The likely holder** is a process that Windows started in the runner's sign-in. By Microsoft's page "Process
+  Connection to a Window Station", a process in a noninteractive sign-in that inherits no station is put on the one
+  named after the sign-in, which is made when it is not there. **Which program it was is not known.** The block began
+  right after `broker.shell`, which asks the shell to start programs, so a helper started for that row is not excluded
+  there; it does not explain the other three, which came before that row.
+
+**The owner's answer of 2026-12-28 was "Change the rule".** More than three joined launches now fail only when the held
+run of the same table, which starts right after, did not find the name free. The step also lists the launches that
+joined. At least one made station and none unsaid are asked as before. Cost: a station that the launcher leaves behind
+and that ends before the table does gives a notice only. The launcher and its inputs' digest did not change. The step's
+script was run on the Mac over the four runs' kept files and over altered copies: it passes the four, and fails when the
+name is still taken, when the held run left no table, when no launch made a station and when one is unsaid.
+
+[j1]: https://github.com/krcm0209/lazymkv/actions/runs/52406914844
 
 ## The teardown (S9)
 

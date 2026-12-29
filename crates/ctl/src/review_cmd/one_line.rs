@@ -44,7 +44,7 @@ impl Session<'_> {
             Err(message) => return argument_error(self.err, "review", &message),
         };
         if !options.yes {
-            match one_line(&self.job, &words) {
+            match one_line(&self.job_again(), &words) {
                 Some(line) => {
                     let _ = writeln!(self.out, "Nothing was sent. To send these answers, add --yes:");
                     let _ = writeln!(self.out, "{line}");
@@ -186,8 +186,9 @@ pub(super) fn titled(found: &IdentityCandidate) -> String {
     }
 }
 
-/// The command line that gives `words` in one go: `lazymkvctl review JOB --answer "ID=WORD" ... --yes`. None when an
-/// answer holds a character that is not plain, which a shell may change inside double quotes (ruling T34-E28).
+/// The command line that gives `words` in one go: `lazymkvctl review JOB --answer "ID=WORD" ... --yes`, where `job` is
+/// `Session::job_again`'s. None when an answer holds a character that is not plain, which a shell may change inside
+/// double quotes (ruling T34-E28).
 pub(super) fn one_line(job: &str, words: &[(String, String)]) -> Option<String> {
     let plain = |text: &str| text.chars().all(|c| c.is_alphanumeric() || " .,-_()+=".contains(c));
     if !words.iter().all(|(id, word)| plain(id) && plain(word)) {
@@ -198,7 +199,7 @@ pub(super) fn one_line(job: &str, words: &[(String, String)]) -> Option<String> 
 }
 
 /// The payload of the `review_action` of `action` (`approve`, or `refinalise` for a filed job) with `answers`: with no
-/// answers and no labels it carries neither key.
+/// answers, no labels or nothing that the user named it does not carry that key.
 pub(super) fn approval(job: &str, answers: &Answers, action: &str) -> Value {
     let mut payload = json!({"job": job, "action": action});
     if !answers.overrides.is_empty() {
@@ -206,6 +207,9 @@ pub(super) fn approval(job: &str, answers: &Answers, action: &str) -> Value {
     }
     if !answers.labels.is_empty() {
         payload["labels"] = serde_json::to_value(&answers.labels).expect("labels serialise");
+    }
+    if !answers.named.is_empty() {
+        payload["named"] = json!(answers.named);
     }
     payload
 }

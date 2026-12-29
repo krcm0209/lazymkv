@@ -371,17 +371,20 @@ pub enum WaitReason {
     Lookup,
     /// AwaitingTool: a required program is missing.
     Tool,
+    /// No state of a job has it: a new disc waits for the answers on what to keep (the what-to-keep design, part 8).
+    Answers,
 }
 
 impl WaitReason {
     /// Every reason, in spec 12's order.
-    pub const ALL: [WaitReason; 6] = [
+    pub const ALL: [WaitReason; 7] = [
         WaitReason::Share,
         WaitReason::Space,
         WaitReason::Makemkv,
         WaitReason::Network,
         WaitReason::Lookup,
         WaitReason::Tool,
+        WaitReason::Answers,
     ];
 
     /// Spec 12's spelling.
@@ -393,6 +396,7 @@ impl WaitReason {
             WaitReason::Network => "network",
             WaitReason::Lookup => "lookup",
             WaitReason::Tool => "tool",
+            WaitReason::Answers => "answers",
         }
     }
 }

@@ -422,7 +422,7 @@ fn lacks(job: &Job) -> Lacks {
     let other_discs = state["plan"]["session"]["discs"].as_array().is_some_and(|discs| discs.len() > 1);
     let searched = answered_lines(status).any(|line| line.starts_with("search"));
     for (needed, name, without) in [
-        (true, SETTINGS, "the replay takes lazymkv's defaults"),
+        (true, SETTINGS, "the replay takes lazymkv's defaults, in which no question on what to keep is answered"),
         (answered_for, REVIEW, "the answers of the review are missing"),
         (remembers, REMEMBERED, "what was remembered of this disc is missing"),
         (other_discs, SESSIONS, "the other discs of the season are missing"),
