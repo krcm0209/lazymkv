@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** written on 2026-12-29, waits for the owner's approval. Nothing is built.
+**Status:** approved by the owner on 2026-12-29 ("Yes, build it"), with the draft pull request. Built in one session, with one review of the whole branch at the end.
 
 **Goal:** Once a day the engine asks GitHub for the number of the newest release, and says once for each new version that it is out. It can be switched off, and nothing is ever installed by it.
 
