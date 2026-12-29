@@ -70,9 +70,9 @@ mod tests {
     #[gpui_kit::test]
     fn a_long_clock_has_smaller_digits_and_stays_in_the_box(cx: &mut TestAppContext) {
         start(cx);
-        // The text's height: one line of 124 px letters, one of 60 px, and two of the smallest, which are 42 px. A line
-        // is 0.8 as high as its letters.
-        for (large, height) in [("62%", 99.0), ("8:40 PM", 48.0), ("8:40 in the evening", 67.0)] {
+        // The text's height: one line of 124 px letters, one of 60 px, and three of the smallest, which are 42 px. A
+        // line is 0.8 as high as its letters.
+        for (large, height) in [("62%", 99.0), ("8:40 PM", 48.0), ("8:40 in the evening", 100.5)] {
             let mut cx = open(cx, (320.0, 400.0), Skin::new(look(None), 100), move |skin| {
                 let rows = vec![("Ready at", "8:40 in the evening".to_owned())];
                 digits(&Digits { large: large.to_owned(), rows, lit: true }, skin).into_any_element()

@@ -2,8 +2,8 @@
 
 use gpui_kit::base::{Button, TestTextExt as _};
 use gpui_kit::{
-    Div, FocusHandle, FontWeight, InteractiveElement as _, MouseButton, ParentElement as _, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Text, div, text, transparent_black,
+    Div, FocusHandle, FontWeight, InteractiveElement as _, ParentElement as _, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Text, div, text, transparent_black,
 };
 use lazymkv_app_model::status::Entry;
 
@@ -34,9 +34,11 @@ pub fn entry(entry: &Entry, buttons: Vec<Button>, focus: &FocusHandle, skin: &Sk
         .id(SharedString::from(&entry.key))
         .role(Role::Group)
         .aria_label(title)
+        // A message leads the user here, and a screen reader then says why, not only which disc it is.
+        .aria_description(said.clone())
         .track_focus(focus)
-        // Only the page gives it the focus. GPUI would do so at a press of the mouse on its text, too.
-        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        // Only the page gives it the focus. GPUI would do so at a press of any mouse button on its text, too.
+        .on_any_mouse_down(|_, window, _| window.prevent_default())
         // As with a button, the ring is there all the time and only turns visible, so nothing moves. It shows after a
         // click on a message too, so it cannot wait for a key as a button's does.
         .m(rem(-RING))
@@ -56,7 +58,7 @@ pub fn entry(entry: &Entry, buttons: Vec<Button>, focus: &FocusHandle, skin: &Sk
 #[cfg(test)]
 mod tests {
     use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
-    use gpui_kit::{IntoElement as _, TestAppContext, VisualTestContext, point, px};
+    use gpui_kit::{IntoElement as _, MouseButton, TestAppContext, VisualTestContext, point, px};
     use lazymkv_app_model::colors::{Rgb, look};
     use lazymkv_app_model::words;
 
@@ -94,13 +96,15 @@ mod tests {
                 (focus.is_focused(window), window.painted_quads().iter().any(|quad| quad.border_color == ring))
             })
         };
-        // A press on its title does nothing.
-        cx.update(|window, cx| {
-            let title = point(px(20.0), px(12.0));
-            window.pointer_down(title, MouseButton::Left, cx);
-            window.pointer_up(title, MouseButton::Left, cx);
-        });
-        assert_eq!(entry_has(&mut cx), (false, false));
+        // A press on its title does nothing, whichever button it is.
+        for pressed in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+            cx.update(|window, cx| {
+                let title = point(px(20.0), px(12.0));
+                window.pointer_down(title, pressed, cx);
+                window.pointer_up(title, pressed, cx);
+            });
+            assert_eq!(entry_has(&mut cx), (false, false), "{pressed:?}");
+        }
         // The page's doing, and the mouse was what the user used last.
         cx.update(|window, cx| focus.focus(window, cx));
         assert_eq!(entry_has(&mut cx), (true, true));
@@ -108,9 +112,10 @@ mod tests {
             cx.update(|window, cx| window.press("tab", cx));
             assert!(is_focused(&mut cx, label), "{label}");
         }
-        // A screen reader says what the entry is about when the focus comes to it.
+        // A screen reader says what the entry is about when the focus comes to it, and why it is there.
         let heard = heard(&mut cx);
         let group = heard.iter().find(|part| part["role"] == "Group" && part["label"] == "The Paper Lighthouse");
-        assert!(group.is_some(), "{heard:?}");
+        let group = group.unwrap_or_else(|| panic!("no group in {heard:?}"));
+        assert_eq!(group["description"], words::DISC_FIRST);
     }
 }
