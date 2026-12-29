@@ -844,8 +844,9 @@ In the order of the ledger, with the task that made each. T43-E55 to T43-E63 wer
   `answers_of`, an episode answer equal to what stands is kept as an explicit answer when a season answer is given and
   the title's season differs from it. Enter on such a line, or its own words typed, keeps the title where it stands, and
   a title truly left out is still refused. With it, two minors: a test pins that a suggestion with no season gets
-  sentence 20, and the new arm of item F (T43-E58) applies only for a held job (`unmapped_and_held`), so `refinalise` of
-  a filed job whose plan lists `tv_unmapped` and whose scan is gone says `nothing_to_refile` as before. Why: the fault
+  sentence 20, and the new arm of item F (T43-E58) applies only for a held job (`unmapped_and_held`; since phase 4b
+  `held_for_its_numbers`, which also covers a job held for `episode_misnumbered`), so `refinalise` of a filed job whose
+  plan lists `tv_unmapped` and whose scan is gone says `nothing_to_refile` as before. Why: the fault
   was made by this wave's own ruling T43-E56, it blocked a real flow, and parking it would have shipped a regression
   knowingly. If wrong: one more round than the method's cap, and the same reviewer read that diff alone.
 - **T43-E63 (the re-review's out-of-scope observation, left as it is).** `standing()` does not look at the sheet's

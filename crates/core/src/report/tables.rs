@@ -280,6 +280,10 @@ macro_rules! decision {
             "/unlisted/listed" => Out,
             // TMDb's running time is in it, and a `ShortFilm` does not read without that. A replay makes it again.
             "/short" => Out,
+            // The numbers TMDb gives a name, and TMDb's minutes, without which the two do not read (PU-2). A replay
+            // makes them again.
+            "/misnumbered" => Out,
+            "/off_length" => Out,
             "/confidences/identity" => Number,
             "/confidences/title" => Number,
             "/confidences/track" => Number,
