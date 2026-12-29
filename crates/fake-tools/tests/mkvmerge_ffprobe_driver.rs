@@ -53,11 +53,12 @@ impl Env {
         }
     }
 
-    /// Cancels after 30 s, so that a broken kill fails the test instead of hanging it (as `makemkv_driver`'s does).
+    /// Cancels after 30 s times `ci_factor`, so that a broken kill fails the test instead of hanging it (as
+    /// `makemkv_driver`'s does).
     fn watchdog(&self) {
         let cancel = self.cancel.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(30));
+            std::thread::sleep(Duration::from_secs(30) * ci_factor());
             cancel.cancel();
         });
     }
@@ -410,19 +411,21 @@ fn lines_that_do_not_move_end_the_run() {
 }
 
 /// Each line that moves puts the end off: twenty lines that all move, 250 ms apart, take longer in all than `no_line`,
-/// and each gap is a twelfth of it.
+/// and each gap is a twelfth of it. The limit and the number of lines grow together with `ci_factor`, so that a gap is
+/// then a smaller part still.
 #[test]
 fn lines_that_move_keep_the_run_going_past_no_line() {
     let scratch = Scratch::new("moving");
     let mut env = Env::new();
-    env.limits.no_line = Duration::from_secs(3);
+    let (no_line, count) = (Duration::from_secs(3) * ci_factor(), 20 * ci_factor());
+    env.limits.no_line = no_line;
     env.watchdog();
-    let pauses: Vec<String> = (1..20).map(|line| format!(r#"{{"after_line":{line},"ms":250}}"#)).collect();
+    let pauses: Vec<String> = (1..count).map(|line| format!(r#"{{"after_line":{line},"ms":250}}"#)).collect();
     let scenario = format!(
         r#"{{"responses":[{{"args_contain":["film.mkv"],"stdout":"lines.txt","pauses":[{}]}}]}}"#,
         pauses.join(",")
     );
-    let lines: String = (1..=20).map(|size| format!("{size}\n")).collect();
+    let lines: String = (1..=count).map(|size| format!("{size}\n")).collect();
     let program = stand_in(&scratch, "ffmpeg", &scenario, &[("lines.txt", lines.as_bytes())]);
     let out = scratch.0.join("job/copy.txt");
     let mut largest = 0;
@@ -435,8 +438,9 @@ fn lines_that_move_keep_the_run_going_past_no_line() {
             moved
         })
     });
-    assert!(matches!(&ended, Ok(Moving::Ended(run)) if run.exit_code == Some(0) && run.lines == 20), "{ended:?}");
-    assert!(started.elapsed() > Duration::from_millis(4500), "the run was no longer than no_line");
+    let all = |lines| lines == u64::from(count);
+    assert!(matches!(&ended, Ok(Moving::Ended(run)) if run.exit_code == Some(0) && all(run.lines)), "{ended:?}");
+    assert!(started.elapsed() > no_line * 3 / 2, "the run was no longer than no_line");
 }
 
 /// FM-R9: `ffprobe` and `ffmpeg` end with 0 after a read that stopped half-way; these are the texts by which it shows,

@@ -499,21 +499,28 @@ fn a_piece_that_was_not_read_says_so() {
     }
 }
 
-/// A listing has no time limit, but one that prints no packet for `stall_timeout_s` is killed. Side data is none.
+/// A listing has no time limit, but one that prints no packet for `stall_timeout_s` is killed. Side data is none. The
+/// limit and the lines of side data grow together with `ci_factor`, so those take over nine times the limit.
 #[test]
 fn a_listing_that_stands_still_is_killed() {
-    let side_data = format!("{PACKETS}{}", "Skip Samples,0,312,0,0\n".repeat(100));
-    let pauses: Vec<String> = (6..100).map(|line| format!(r#"{{"after_line":{line},"ms":100}}"#)).collect();
-    let slow = format!(r#""stdout":"packets.csv","hang_after_line":105,"pauses":[{}]"#, pauses.join(","));
+    let (limit, lines) = (Duration::from_secs(1) * ci_factor(), 100 * ci_factor() as usize);
+    let side_data = format!("{PACKETS}{}", "Skip Samples,0,312,0,0\n".repeat(lines));
+    let pauses: Vec<String> = (6..lines).map(|line| format!(r#"{{"after_line":{line},"ms":100}}"#)).collect();
+    let slow = format!(
+        r#""stdout":"packets.csv","hang_after_line":{},"pauses":[{}]"#,
+        PACKETS.lines().count() + lines,
+        pauses.join(",")
+    );
     for answer in [r#""stdout":"packets.csv","hang_after_line":2"#, slow.as_str()] {
         let mut listing = Listing::new("piece-still", answer, &[("packets.csv", side_data.as_bytes())]);
-        listing.limits.no_line = Duration::from_secs(1);
-        // Cancels after 30 s, so that a broken kill fails the test instead of hanging it.
-        listing.cancel_after(Duration::from_secs(30));
+        listing.limits.no_line = limit;
+        // Cancels in the end, so that a broken kill fails the test instead of hanging it.
+        listing.cancel_after(limit * 30);
         let started = Instant::now();
         assert_eq!(listing.run().unwrap_err(), "ffprobe printed no packet for stall_timeout_s and was killed");
-        assert!(started.elapsed() >= Duration::from_millis(1300), "the driver returned before limits.after_kill (S56)");
-        assert!(started.elapsed() < Duration::from_secs(9), "the side data kept the run going");
+        let took = started.elapsed();
+        assert!(took >= limit + Duration::from_millis(300), "the driver returned before limits.after_kill (S56)");
+        assert!(took < limit * 9, "the side data kept the run going");
         assert!(!listing.cancel.is_cancelled(), "the stall rule killed the run, not the test's cancel");
     }
 }

@@ -28,7 +28,7 @@ const EDGE: i64 = 500;
 pub enum Piece {
     /// The whole of a short film.
     Whole,
-    /// The first minute, compared up to its 50th second.
+    /// The first minute, compared up to its 50th second. It is counted from the film's first packet.
     Start,
     /// The minute around the middle, compared but for 10 seconds at each edge.
     Middle,
@@ -61,13 +61,14 @@ impl Piece {
         }
     }
 
-    /// The part of the piece that is compared.
-    fn part(self, seconds: u64) -> Part {
+    /// The part of the piece that is compared. `first` is the time of the first packet that `ffprobe` listed: it counts
+    /// the minute of `Start` from there.
+    fn part(self, seconds: u64, first: Option<i64>) -> Part {
         let ms = |seconds: u64| Some(i64::try_from(seconds.saturating_mul(1000)).unwrap_or(i64::MAX));
         let middle = seconds / 2;
         let (from, to) = match self {
             Piece::Whole => (None, None),
-            Piece::Start => (None, ms(50)),
+            Piece::Start => (None, Some(first.unwrap_or(0).saturating_add(50_000))),
             Piece::Middle => (ms(middle.saturating_sub(20)), ms(middle.saturating_add(20))),
             Piece::End => (ms(seconds.saturating_sub(50)), None),
         };
@@ -165,7 +166,11 @@ impl Packet {
 /// What `ffprobe` listed of a piece: the packets of each track that was asked for, by its number, in the file's order.
 /// Def: FM-5. Use: FM-5, FM-6, FM-13.
 #[derive(Clone, Debug)]
-pub struct PieceListing(BTreeMap<u32, Vec<Packet>>);
+pub struct PieceListing {
+    tracks: BTreeMap<u32, Vec<Packet>>,
+    /// The time of the first packet of all that has one, also of a track that was not asked for.
+    first: Option<i64>,
+}
 
 /// A listing while `ffprobe` prints it. Only the packets asked for are kept, never a line.
 struct Reading {
@@ -173,6 +178,8 @@ struct Reading {
     file: String,
     video: Option<u32>,
     listing: PieceListing,
+    /// The latest time of all packets, also of a track that was not asked for: how far the file was read.
+    last: Option<i64>,
     lines: u64,
     /// The sentence about the first line that does not read.
     fault: Option<String>,
@@ -184,7 +191,11 @@ impl Reading {
         Reading {
             file: file.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             video: streams.first().copied(),
-            listing: PieceListing(streams.iter().map(|stream| (*stream, Vec::new())).collect()),
+            listing: PieceListing {
+                tracks: streams.iter().map(|stream| (*stream, Vec::new())).collect(),
+                first: None,
+            },
+            last: None,
             lines: 0,
             fault: None,
         }
@@ -196,7 +207,9 @@ impl Reading {
         self.lines += 1;
         match self.packet(line) {
             Ok(Some((stream, packet))) => {
-                if let Some(packets) = self.listing.0.get_mut(&stream) {
+                self.listing.first = self.listing.first.or(packet.time);
+                self.last = self.last.max(packet.time);
+                if let Some(packets) = self.listing.tracks.get_mut(&stream) {
                     packets.push(packet);
                 }
                 true
@@ -238,25 +251,23 @@ impl Reading {
         Ok(Some((stream, Packet { time, length, size, starts, hash })))
     }
 
-    /// The listing of a run that ended as if all were well. `Err` when a line does not read, and when the pictures do
-    /// not reach over the whole part that is compared: `ffprobe` can stop in the middle of a file without a word
-    /// (FM-R9), and a jump can land too late.
+    /// The listing of a run that ended as if all were well. `Err` when a line does not read, when there is no picture
+    /// at all or none before the part that is compared, since a jump can land too late, and when the read stopped
+    /// before that part's end, or at the film's end before its start: `ffprobe` can stop in the middle of a file
+    /// without a word (FM-R9). A packet of any track shows how far it read, since one picture may stand still for
+    /// longer than the edge of a piece.
     fn end(self, piece: Piece, seconds: u64) -> Result<PieceListing, String> {
         if let Some(fault) = self.fault {
             return Err(fault);
         }
-        let (part, place, file) = (piece.part(seconds), piece.place(), self.file);
-        let pictures = self.video.and_then(|video| self.listing.0.get(&video)).into_iter().flatten();
-        let times = || pictures.clone().filter_map(|picture| picture.time);
-        let none = if piece == Piece::Whole { "holds no picture" } else { "holds no picture in the piece" };
-        let (Some(first), Some(last)) = (times().min(), times().max()) else {
+        let (part, place, file) = (piece.part(seconds, self.listing.first), piece.place(), self.file);
+        let pictures = self.video.and_then(|video| self.listing.tracks.get(&video)).into_iter().flatten();
+        let Some(first) = pictures.filter_map(|picture| picture.time).min() else {
+            let none = if piece == Piece::Whole { "holds no picture" } else { "holds no picture in the piece" };
             return Err(format!("{file} {none}{place}"));
         };
-        if part.to.is_some_and(|to| last < to) {
+        if part.to.or(part.from).is_some_and(|wanted| self.last < Some(wanted)) {
             Err(format!("{file} was not read to the end of the piece{place}"))
-        } else if part.from.is_some_and(|from| last < from) {
-            // Only at the film's end: how far the pictures should reach there is not known, but not less than this.
-            Err(format!("{file} {none}{place}"))
         } else if part.from.is_some_and(|from| from < first) {
             Err(format!("{file} holds no picture before the part to compare{place}"))
         } else {
@@ -270,8 +281,8 @@ impl Reading {
 /// `<out>.stderr` and `<out>.exit.json` are stored (FM-R20). `Err` holds, in this order: `CANCELLED`; `ffprobe printed
 /// no packet for stall_timeout_s and was killed`; `ffprobe exited with code <c>`; the sentence of `not_read_to_its_end`
 /// (FM-R9); the number of the first line that does not read, never its text, or that of a picture without any time
-/// (FM-R19); and that the pictures do not reach over the whole part that is compared. Def: FM-5. Use: FM-5, FM-6,
-/// FM-13.
+/// (FM-R19); and that there is no picture, that the read stopped before the end of the part that is compared, or that
+/// it began after its start. Def: FM-5. Use: FM-5, FM-6, FM-13.
 pub fn read_piece(
     ctx: &ToolCtx,
     ffprobe: &Path,
@@ -313,9 +324,9 @@ pub fn piece_differences(
     rip: &PieceListing,
     finished: &PieceListing,
 ) -> Vec<String> {
-    let part = piece.part(seconds);
+    let part = piece.part(seconds, rip.first);
     let difference = |pair: &TrackPair| {
-        let said = match (rip.0.get(&pair.rip), finished.0.get(&pair.finished)) {
+        let said = match (rip.tracks.get(&pair.rip), finished.tracks.get(&pair.finished)) {
             (Some(rip), Some(finished)) => track_difference(rip, finished, part, pair.kind == StreamKind::Subtitles)?,
             _ => "its packets were not read".to_string(),
         };
@@ -578,6 +589,64 @@ mod tests {
                 assert_eq!(said, Vec::<String>::new(), "{piece:?} {of_rip} {of_finished}");
             }
         }
+    }
+
+    /// One picture may stand still for longer than the edge of a piece, as in a film's credits. The sound beside it
+    /// shows how far the file was read.
+    #[test]
+    fn a_long_still_refuses_no_good_film() {
+        let stands_still = |time: i64| {
+            (41_200..65_200).contains(&time) || (161_200..185_200).contains(&time) || time > 244_000
+        };
+        let mut rip = rip();
+        let moving = rip.clone();
+        rip.retain(|packet| packet.stream != 0 || !stands_still(packet.pts.unwrap()));
+        for (piece, end, place, clock) in [
+            (Piece::Start, 50_000, "at its start", "0:00:41"),
+            (Piece::Middle, 170_000, "in its middle", "0:02:41"),
+            (Piece::End, 250_000, "at its end", "0:04:10"),
+        ] {
+            assert_eq!(differences(&rip, &copy(&rip), piece), Vec::<String>::new(), "{piece:?}");
+            // A read that stops before that is seen by the sound too.
+            let mut short = rip.clone();
+            short.retain(|packet| packet.pts < Some(end));
+            let said = listing(&printed(&short, piece, 0), piece).unwrap_err();
+            assert_eq!(said, format!("film.mkv was not read to the end of the piece {place}"));
+            // Pictures that only one of the two files has there are a difference.
+            let picture = [format!("track 1 (video): the packets at {clock} differ")];
+            assert_eq!(differences(&moving, &copy(&rip), piece), picture, "{piece:?}: missing in the file");
+            assert_eq!(differences(&rip, &copy(&moving), piece), picture, "{piece:?}: missing in the rip");
+        }
+    }
+
+    /// The first piece begins with the film's first packet, whatever its time is: `%+60` counts from there too.
+    #[test]
+    fn a_film_that_begins_late_is_compared_from_its_first_packet() {
+        let late = |by: i64| {
+            let mut film = rip();
+            film.iter_mut().for_each(|packet| packet.pts = packet.pts.map(|pts| pts + by));
+            film
+        };
+        let rip = late(60_000);
+        assert_eq!(differences(&rip, &copy(&rip), Piece::Start), Vec::<String>::new());
+        for (time, seen) in [(60_000, Some("0:01:00")), (110_000, Some("0:01:50")), (110_100, None)] {
+            let mut finished = copy(&rip);
+            let at = place(&finished, 1, time);
+            finished[at].hash = "murmur3:other".to_string();
+            let said: Vec<String> =
+                seen.iter().map(|clock| format!("track 2 (audio): the packets at {clock} differ")).collect();
+            assert_eq!(differences(&rip, &finished, Piece::Start), said, "{time}");
+        }
+        let mut short = rip.clone();
+        short.retain(|packet| packet.pts < Some(110_000));
+        let said = listing(&printed(&short, Piece::Start, 0), Piece::Start).unwrap_err();
+        assert_eq!(said, "film.mkv was not read to the end of the piece at its start");
+        // A track of the rip that is not kept begins 20 seconds before the others, so the read of the rip ends 20
+        // seconds before that of the finished file, and both reached far enough.
+        let kept = late(20_000);
+        let dropped = |time: i64| Made { stream: 4, pts: Some(time), ..kept[1].clone() };
+        let rip: Vec<Made> = (0..20_000).step_by(100).map(dropped).chain(kept.iter().cloned()).collect();
+        assert_eq!(differences(&rip, &copy(&kept), Piece::Start), Vec::<String>::new());
     }
 
     /// The length is that of the pictures. `End` has no end, so sound that runs on after them is read and compared.
@@ -878,8 +947,7 @@ mod tests {
             (Piece::End, all, None),
             (Piece::End, (250_000, i64::MAX), None),
             (Piece::End, (250_001, i64::MAX), Some("holds no picture before the part to compare at its end")),
-            // It stopped before the part that is compared, of which it then holds nothing.
-            (Piece::End, (0, 249_999), Some("holds no picture in the piece at its end")),
+            (Piece::End, (0, 249_999), Some("was not read to the end of the piece at its end")),
         ] {
             let said = said.map_or(Ok(()), |said| Err(format!("film.mkv {said}")));
             assert_eq!(cut(piece, from, to), said, "{piece:?} {from} {to}");
