@@ -3,6 +3,7 @@
 //! colors, its size, the buttons of its window, its pages, its words and what it keeps for its next run (design parts
 //! 5, 6, 7).
 
+pub mod checks;
 pub mod colors;
 pub mod incoming;
 pub mod kept;
@@ -14,5 +15,7 @@ pub mod pipe;
 pub mod scale;
 pub mod shell;
 pub mod start;
+pub mod steps;
+pub mod times;
 pub mod window_buttons;
 pub mod words;

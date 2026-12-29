@@ -66,6 +66,30 @@ pub const TASKS_NOT_REMOVED: &str = "lazymkv could not turn off its start with W
 /// The browser cannot be opened; the address follows it.
 pub const LINK_NOT_OPENED: &str = "lazymkv could not open your browser. This is the address:";
 
+/// The lines of the last check.
+pub const GROUP_MAKEMKV: &str = "MakeMKV";
+pub const GROUP_FOLDERS: &str = "Folders";
+pub const GROUP_MOVIE_NAMES: &str = "Movie names";
+pub const GROUP_MESSAGES: &str = "Messages";
+pub const GROUP_PARTS: &str = "Parts of lazymkv";
+
+/// How long something still takes; `{minutes}` is a multiple of five.
+pub const IN_ABOUT_MINUTES: &str = "in about {minutes} minutes";
+/// In its place when less than five minutes are left.
+pub const IN_A_FEW_MINUTES: &str = "in a few minutes";
+
+/// A size, as `850 GB`.
+pub const GIGABYTES: &str = "{size} GB";
+/// A size from 1,000 GB on, as `3.1 TB`.
+pub const TERABYTES: &str = "{size} TB";
+/// In the place of a size below one.
+pub const UNDER_A_GIGABYTE: &str = "less than 1 GB";
+
+/// `sentence` with `value` in the place that it names `{place}` (SP-E6).
+pub fn filled(sentence: &str, place: &str, value: &str) -> String {
+    sentence.replace(&format!("{{{place}}}"), value)
+}
+
 /// A sentence, and below it a detail that is not the app's own: Windows' reason, or an address.
 pub fn with_detail(sentence: &str, detail: &str) -> String {
     format!("{sentence}\n\n{detail}")
