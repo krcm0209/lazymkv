@@ -584,3 +584,151 @@ These differences are allowed, each by its ruling, only with the answers it is a
   text for screen readers and the line "Extras and 3D are not copied yet" go with it.
 - The match by sound (PU-18) needs the levels of a held `tv_unmapped` job, whatever the answers are. That row is not in
   the table yet.
+
+## Pull request 5: expected times
+
+Branch `claude/expected-times-7b5922`; the plan is `docs/superpowers/plans/2026-12-27-keep-5-expected-times.md`. The
+owner approved it on 2026-12-27 with both recommended answers: the sentence is a key in each job's data, and the first
+movie shows the time of its own rip.
+
+A *piece* is one run of one program for one title (a disc copy: for the disc). The *file phase* is the work after the
+disc is out. A *place* is one of the `file_phase_concurrency` jobs that can be in the file phase at a time.
+
+### What it changes
+
+- **Two times for each job:** when its disc is expected out, and when its movie is expected in the library. They are in
+  the summary of a job in `lazymkvctl status` and `watch`, and so in every message a client gets of a job that is not
+  over.
+- **lazymkv measures itself.** Nine kinds of work are timed: the rip, the disc copy, a title taken out of a copy, the
+  subtitle tracks taken out, the reading of picture subtitles, the sound levels, the sound checksums, the menu map and
+  the final file. Only a piece that ended well counts. The newest ten of each kind are kept in `pace.json`; for the rip
+  and the disc copy it is ten for each drive and kind of disc.
+- **The estimate** is the rest of the running piece at its own speed, then each piece to come at the median of its kind,
+  scaled to the title's size, then the jobs ahead in the file phase. A pass that will not run is not counted (pull
+  request 4's table says which).
+- **The long steps say how far they are.** Before, the hour after the eject showed nothing. The step that measures
+  subtitles and sound now sends `progress` for each of its pieces, and the menu step says that it runs and its time
+  limit.
+- **Nothing that is ripped, kept, asked or filed changes.**
+
+The keys of a summary, after `sentence`. Each is left out where it does not apply:
+
+| Key | What it holds |
+|---|---|
+| `expected_disc_out_unix` | When the disc is out, in Unix seconds, to the second. Left out when it is out already or not known |
+| `expected_in_library_unix` | When the movie is in the library. Left out when a question comes first or it is not known |
+| `expected` | Both in words, the times to the nearest five minutes, or why there is no time. Left out for a job that is over, and so in `history` |
+
+`progress` has two more keys, also left out where they do not apply. `part` names the piece of the measuring step
+(`subtitles`, `reading`, `levels` or `checksums`), and `fraction` is then that piece's. `limit_s` is the menu step's
+time limit, 14400 seconds, beside a `fraction` of 0.
+
+### What a user reads
+
+| When | `expected` |
+|---|---|
+| Both times are known | "Disc out at about 21:40. In the library at about 22:50, if nothing has to be asked." |
+| Only the disc's | "Disc out at about 21:40. No estimate yet for the library." |
+| A job ahead waits | "Disc out at about 21:40. No time yet for the library: a job ahead of this one waits." |
+| The whole disc is copied | "Disc out at about 21:40. Then lazymkv needs your answers." |
+| The disc is out | "In the library at about 22:50, if nothing has to be asked." |
+| The disc is out and a job ahead waits | "No time yet: a job ahead of this one waits." |
+| The disc was copied and is out | "lazymkv needs your answers next." |
+| Nothing is known yet | "No estimate yet." |
+| The job waits | "No time while it waits for " and one of: "a share that does not answer.", "free space.", "MakeMKV: its licence or its version.", "the internet: the disc needs a key.", "an answer about its title.", "a program that is missing.", "your answers.", "the disc in the drive.", "its disc: put it in again." |
+
+A time a day or more ahead has its date: "21:40 on 2026-10-24".
+
+### `pace.json`
+
+It lies in the data folder. It holds speeds only: no title, no job and no folder. A drive is named by the ID that
+`drives.json` has for it. A made-up one, after the first movie:
+
+```json
+{
+  "format": "lazymkv pace v1",
+  "samples": [
+    {
+      "kind": "rip",
+      "drive": "made-up-drive-1",
+      "disc": "blu_ray",
+      "size": 32212254720,
+      "ms": 1810000
+    },
+    {
+      "kind": "levels",
+      "size": 32212254720,
+      "ms": 640000
+    },
+    {
+      "kind": "remux",
+      "size": 32212254720,
+      "ms": 420000
+    }
+  ]
+}
+```
+
+`size` is the title's bytes as the disc's listing gives them, also for the passes over its file; the disc's bytes for a
+copy, and the events for a reading (one is one subtitle on the screen). A menu map has none. The oldest sample goes
+first. A file that does not read, also one of a newer version, is dropped with one line in `engine.log`
+(`pace.json is dropped, so the expected times begin anew: ...`) and replaced after the next piece.
+
+It is not in the backup before an update (`small-protections.md`) and not in a problem report, which reads one job's
+folder. The three keys are in no file.
+
+### Rulings
+
+The owner approved KP5-R1 to R13 with the plan. KP5-E1 to E11 were made while it was built, and the owner has not ruled
+on them.
+
+| Ruling | What was decided, and why | If it is wrong |
+|---|---|---|
+| KP5-R1 | The engine writes the sentence. `lazymkvctl` has no clock, and the engine has one and the local time. | A client on another PC would read the engine's local time. There is none. |
+| KP5-R2 | A waiting job's `expected` names the kind of wait. | Two sentences about one wait. |
+| KP5-R3 | The nine kinds above are measured, by the program's own running time, and only when it ended well. Steps of seconds are not counted, and before the plan there is no estimate. | The times are some seconds early. |
+| KP5-R4 | The size is the title's size on the disc for every kind that reads the title, since it is known from the plan to the end. | A movie with many tracks left out is in the library sooner than said. |
+| KP5-R5 | The middle speed is the median. Until a reading's events are counted, the median of the plain times counts. | A time. |
+| KP5-R6 | A fraction that falls starts the count anew, and a piece's own speed counts only after two minutes and a twentieth of its work. MakeMKV counts to the end several times while it opens a disc. | A disc that opens for longer shows a time that is far too early until the next fall. |
+| KP5-R7 | First come, first served in the file phase, and a job keeps its place while it waits. A job whose disc is in joins the end of the line. | With more than one place, a second menu map's time is early by the rest of the first. |
+| KP5-R8 | A job that copies the whole disc has a disc time only, since it always asks after the copy. A disc in a second drive has no job yet, and so no times. | A time is missing. |
+| KP5-R9 | No timer. The times are worked out when something happens, and a client is told when one became known or unknown, or moved by five minutes or more. | A client that hears no news shows an old time. |
+| KP5-R10 | `ffmpeg` writes its progress into a file, `progress.txt` in the pass's own work folder, because lazymkv's own `ffmpeg` can write to files only. | No progress in a release. See "Not tested". |
+| KP5-R11 | The keys `part` and `limit_s`, as above. The menu step's one line goes out at any time. | A client shows no limit. |
+| KP5-R12 | A `pace.json` that does not read is dropped and earned again. | The speeds of ten movies. |
+| KP5-R13 | A clock set back starts the running piece's count anew. A jump forward counts as work. | That one piece's time is late. |
+| KP5-E1 | The three keys of a summary go after `sentence`, the two of `progress` after `overall`. | None. |
+| KP5-E2 | A waiting job keeps the short `expected` beside `sentence`, the exact text, which came to main after the plan. | Two sentences about one wait. |
+| KP5-E3 | A job whose own disc was taken out has a wait of its own: "its disc: put it in again." The plan did not name it. | A sentence. |
+| KP5-E4, E9 | A title that could not be read and will be tried again counts whole. One that was given up is not counted for the disc, the job shows no library time, and it takes no place in the line, since it fails once the disc is out. | A job behind it shows a time that is a little early. |
+| KP5-E5 | A problem report gets no row for `pace.json`. | A wrong time has to be explained from the owner's words. |
+| KP5-E6 | The passes to come are looked up again after each piece, since the measuring step writes `passes.json` just before its first run. | A few small reads. |
+| KP5-E7, E8 | About the tests only: the tuning evidence is on where the plan counted the sound levels, and the whole job's list of files in the data folder has `pace.json`. | None. |
+| KP5-E10 | Whether a menu map can be made is asked on the engine's main thread, once for each plan of a job. It looks for the menu runtime and Java, and starts nothing. | With a runtime on a share that hangs, the engine waits for the share. |
+| KP5-E11 | `pace.json` is not in the backup before an update. It is no record, and it stays in the data folder anyway. | One line in `backup.rs`. |
+
+### Known limits
+
+- The first movie has no library time until it is there: nothing was measured yet. It has a disc time after two minutes
+  and a twentieth of the rip.
+- After a restart of the engine in the file phase, passes that are done already count again until the step has gone past
+  them. The time is too late for that long.
+- A stop of the engine can lose the speed of a piece that ended in the same moment.
+- A job that is tried again and waits for the drive shows no time until it goes on.
+- When a movie is known at the plan but its record from TMDb comes only after the disc is out, what is due is guessed
+  without the movie's own language until the measuring step starts. The time can be too late for that long. What is
+  measured does not change.
+
+### Not tested
+
+- Nothing ran on a real disc. The times of a first and a second movie on the owner's PC are still to be seen.
+- `ffmpeg`'s progress was tried with a full `ffmpeg` 8.1.2 on the Mac. lazymkv's own `ffmpeg` runs the same test in
+  `.github/workflows/ffmpeg.yml`, which has to be started by hand.
+- That Windows lets the engine read `progress.txt` and the reader's output while they are written is not shown before
+  CI. If it does not, no progress is shown, and the piece still leaves its speed.
+
+### For the owner to check
+
+1. The sentences in "What a user reads".
+2. After the next two movies: whether the second one's times were right to about ten minutes. `lazymkvctl status` shows
+   them as `expected`.
