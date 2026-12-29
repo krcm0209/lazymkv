@@ -252,11 +252,61 @@ fn two_titles(mode: Mode, out: bool, menu: bool) -> JobWork {
         size: Some(size),
         out,
         wanted,
+        extra: false,
         passes,
     };
     let film = title("film", 900, true, vec![Subtitles, Reading, Levels]);
     let extra = title("extra", 100, false, vec![Checksums]);
     JobWork { mode, disc_bytes: Some(5000), titles: vec![film, extra], menu }
+}
+
+/// A movie with its subtitle tracks, then an extra that is kept and one that is not.
+fn movie_and_extras(out: bool) -> Vec<TitleWork> {
+    let title = |key: &str, size: u64, wanted: bool, extra: bool, passes: Vec<PaceKind>| TitleWork {
+        key: key.to_string(),
+        size: Some(size),
+        out,
+        wanted,
+        extra,
+        passes,
+    };
+    vec![
+        title("movie", 900, true, false, vec![PaceKind::Subtitles]),
+        title("kept", 100, true, true, Vec::new()),
+        title("dropped", 50, false, true, Vec::new()),
+    ]
+}
+
+#[test]
+fn the_final_files_of_the_extras_are_to_come_while_the_movie_is_filed() {
+    let library = |titles: Vec<TitleWork>| {
+        let work = JobWork { mode: Mode::Direct, disc_bytes: None, titles, menu: true };
+        to_come(&State::Verified, &work).unwrap().library
+    };
+    let kept = Work { kind: PaceKind::Remux, title: Some("kept".to_string()), size: Some(100) };
+    assert_eq!(library(movie_and_extras(true)), Some(vec![kept]));
+    assert_eq!(library(movie_and_extras(true)[..1].to_vec()), Some(Vec::new()));
+}
+
+#[test]
+fn an_extra_has_a_rip_and_a_final_file_and_no_pass() {
+    use PaceKind::{Extract, MenuMap, Remux, Rip, Subtitles};
+    let movie = |kind: PaceKind| Work { kind, title: Some("movie".to_string()), size: Some(900) };
+    let kept = |kind: PaceKind| Work { kind, title: Some("kept".to_string()), size: Some(100) };
+    let mut titles = movie_and_extras(false);
+    titles.pop();
+    let work = JobWork { mode: Mode::Direct, disc_bytes: None, titles, menu: true };
+    let file = vec![movie(Subtitles), work_of_the_disc(MenuMap), movie(Remux), kept(Remux)];
+    let ripping = ToCome { disc: Some(vec![movie(Rip), kept(Rip)]), library: Some(file.clone()) };
+    assert_eq!(to_come(&State::Ripping, &work), Some(ripping));
+    let extracted = [movie(Extract), kept(Extract)].into_iter().chain(file).collect();
+    let extracting = ToCome { disc: None, library: Some(extracted) };
+    assert_eq!(to_come(&State::Extracting, &JobWork { mode: Mode::Copy, ..work }), Some(extracting));
+}
+
+/// Work on the whole disc, which has no size of its own.
+fn work_of_the_disc(kind: PaceKind) -> Work {
+    work(kind, None)
 }
 
 #[test]

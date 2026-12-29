@@ -746,28 +746,30 @@ pub struct JobSummary {
     pub expected: Option<String>,
 }
 
-/// What the plan's notes say of titles: each title it left out (`title_left_out`), and each label that names a cut
-/// TheDiscDB does not list (`unlisted_label_cut`; the what-to-keep design, plan 3, Task 7). Where a review or a
-/// remembered file assigned the titles, the plan's own choice is not said. Use: `job_summary`, `review_doc::build`.
+/// What the plan's notes say of titles: each title it left out (`title_left_out`), each label that names a cut
+/// TheDiscDB does not list (`unlisted_label_cut`; the what-to-keep design, plan 3, Task 7), and the titles that are no
+/// extras since they are a loop (`extra_left_out`; plan 6, Task 3). Where a review or a remembered file assigned the
+/// titles, the plan's own choice is not said. Use: `job_summary`, `review_doc::build`.
 pub(crate) fn notes_on_titles(plan: &Plan) -> Vec<Noted> {
     let assigned = plan.titles.iter().any(|title| title.remembered);
     let said = |noted: &&Noted| match noted.note {
         Note::TitleLeftOut => !assigned,
-        Note::UnlistedLabelCut => true,
+        Note::UnlistedLabelCut | Note::ExtraLeftOut => true,
         _ => false,
     };
     plan.notes.iter().filter(said).cloned().collect()
 }
 
 /// The summary of `record` (design part 9.3). `review_reasons` is `sorted_unique` over the plan's `reviews`, each
-/// title's `rip_reviews` and each title's `decision.reviews`; `class` and `message` are Some only when the state is
-/// `Failed` (Ruling T7-c); `title` is the plan's identity title (Ruling T7-d). `struggling` is false: the record
-/// does not hold the mark (T35-R12). `sentence` is None: its words are the engine's. So are the three expected keys,
-/// which take the measured speeds and a clock. `notes` are the record's, then `notes_on_titles`. Def: T7. Use: T26.
-/// Changed: T35-4; the what-to-keep design's plan 3, Task 7.
+/// title's `rip_reviews` and each title's `decision.reviews`, but not an extra's, which never holds a job; `class` and
+/// `message` are Some only when the state is `Failed` (Ruling T7-c); `title` is the plan's identity title (Ruling
+/// T7-d). `struggling` is false: the record does not hold the mark (T35-R12). `sentence` is None: its words are the
+/// engine's. So are the three expected keys, which take the measured speeds and a clock. `notes` are the record's,
+/// then `notes_on_titles`. Def: T7. Use: T26. Changed: T35-4; the what-to-keep design's plan 3, Task 7.
 pub fn job_summary(record: &JobRecord) -> JobSummary {
     let mut reasons: Vec<ReviewReason> = record.plan.iter().flat_map(|plan| plan.reviews.iter().copied()).collect();
-    for title in &record.titles {
+    let is_extra = |key: &str| record.plan.as_ref().is_some_and(|plan| plan.is_extra(key));
+    for title in record.titles.iter().filter(|title| !is_extra(&title.key)) {
         reasons.extend(title.rip_reviews.iter().copied());
         reasons.extend(title.decision.iter().flat_map(|decision| decision.reviews.iter().copied()));
     }
@@ -837,6 +839,10 @@ pub struct Overview {
     /// The questions on what to keep that are open (`Keep::open`; the what-to-keep design, part 8).
     #[serde(default)]
     pub keep_open: Vec<Key>,
+    /// What an update changed about what is kept (`keep::News::text`), for as long as it holds; not written otherwise.
+    /// Def: what-to-keep plan 6, Task 8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_news: Option<String>,
     /// The discs that wait in a drive without a job, by drive (the what-to-keep design, part 8).
     #[serde(default)]
     pub discs_waiting: Vec<DiscWaiting>,
@@ -1082,6 +1088,8 @@ mod tests {
 
     use super::*;
     use crate::job::{FailureClass, NotifyEvent, State, WaitReason};
+    use crate::plan::extras::ExtraKind;
+    use crate::plan::{season, PlannedRole};
     use crate::record::{JobRecord, TitleRecord, JOB_FORMAT};
     use crate::review::ReviewReason;
     use crate::settings::{Settings, SettingsProblem};
@@ -1157,7 +1165,7 @@ mod tests {
         TitleRecord { key: key.to_string(), scan_title: 0, rip_index: Some(0), attempts: 2, verified: true,
             verify_failures: 0, read_errors: vec![], rip_reviews, decision: None, filed: None,
             in_library: None, rip_started_ms: None,
-            copy_index: None, read_failures: 0 }
+            copy_index: None, read_failures: 0, left_out: None }
     }
 
     /// The error reply `parse_request` refused `line` with, read back.
@@ -1591,6 +1599,34 @@ mod tests {
         assert_eq!(job_summary(&rec).review_reasons, vec![ReviewReason::VerifyFailed, ReviewReason::ReadErrors]);
     }
 
+    /// An extra never holds a job (the what-to-keep design, part 9.5).
+    #[test]
+    fn an_extra_gives_the_job_no_reason() {
+        let mut plan = season::tests::named(Some("Stand-in Show"), Some(2011), &[(1, &[1]), (1, &[2])]);
+        plan.titles[0].key = "t00-00800".to_string();
+        plan.titles[1].key = "t01-00801".to_string();
+        let mut rec = record(State::Ripping, None);
+        rec.titles = vec![
+            title("t00-00800", vec![ReviewReason::ReadErrors]),
+            title("t01-00801", vec![ReviewReason::VerifyFailed]),
+        ];
+        rec.plan = Some(plan.clone());
+        assert_eq!(job_summary(&rec).review_reasons, vec![ReviewReason::VerifyFailed, ReviewReason::ReadErrors]);
+        plan.titles[1].role = PlannedRole::Extra { kind: ExtraKind::Other, name: None };
+        rec.plan = Some(plan);
+        assert_eq!(job_summary(&rec).review_reasons, vec![ReviewReason::ReadErrors]);
+    }
+
+    /// The note about the loops is a fact of the disc, so it is said also where a review assigned the titles.
+    #[test]
+    fn the_note_of_the_loops_is_said_beside_assigned_titles() {
+        let mut plan = season::tests::named(Some("Stand-in Show"), Some(2011), &[(1, &[1])]);
+        plan.titles[0].remembered = true;
+        let noted = |note| Noted { note, stream: None, detail: "why".to_string() };
+        plan.notes = vec![noted(Note::TitleLeftOut), noted(Note::ExtraLeftOut)];
+        assert_eq!(notes_on_titles(&plan), vec![noted(Note::ExtraLeftOut)]);
+    }
+
     #[test]
     fn a_job_update_flattens_its_summary_beside_plan_and_collisions() {
         let update = JobUpdate { summary: job_summary(&record(State::Verified, None)), plan: None,
@@ -1617,6 +1653,7 @@ mod tests {
             secrets: BTreeMap::from([("tmdb_token".to_string(), SecretState { set: false, host: None })]),
             selftest: SelfTest::default(),
             keep_open: vec![Key::Cuts],
+            keep_news: Some("what is new".to_string()),
             discs_waiting: vec![DiscWaiting { drive: "D:".to_string(), label: None, reason: "why".to_string() }],
             engine: EngineInfo { version: "0.1.0".to_string(), started_unix: 1_800_000_000 },
             drives: vec![
@@ -1641,19 +1678,22 @@ mod tests {
         let line = push_line(&Push::Snapshot(Snapshot { jobs: vec![], overview: overview() }), None);
         let Ok(Reply::Push(envelope)) = read_reply(&line) else { panic!("not a push: {line}") };
         let keys: Vec<&str> = envelope.payload.as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(keys, ["jobs", "settings", "problems", "secrets", "selftest", "keep_open", "discs_waiting", "engine",
-            "drives", "new_version"]);
+        assert_eq!(keys, ["jobs", "settings", "problems", "secrets", "selftest", "keep_open", "keep_news",
+            "discs_waiting", "engine", "drives", "new_version"]);
+        // Without news there is no key.
+        let without = serde_json::to_value(Overview { keep_news: None, ..overview() }).unwrap();
+        assert_eq!(without.get("keep_news"), None);
     }
 
     #[test]
     fn a_snapshot_of_an_older_engine_reads_with_no_version() {
         let mut old = serde_json::to_value(Snapshot { jobs: vec![], overview: overview() }).unwrap();
-        for key in ["keep_open", "discs_waiting", "engine", "drives", "new_version"] {
+        for key in ["keep_open", "keep_news", "discs_waiting", "engine", "drives", "new_version"] {
             old.as_object_mut().unwrap().remove(key);
         }
-        let Overview { keep_open, discs_waiting, engine, drives, new_version, .. } =
+        let Overview { keep_open, keep_news, discs_waiting, engine, drives, new_version, .. } =
             serde_json::from_value::<Snapshot>(old).unwrap().overview;
-        assert_eq!((keep_open, discs_waiting), (vec![], vec![]));
+        assert_eq!((keep_open, keep_news, discs_waiting), (vec![], None, vec![]));
         assert_eq!((engine, drives, new_version), (EngineInfo::default(), vec![], None));
     }
 

@@ -622,6 +622,20 @@ pub(crate) fn discdb_identity(inputs: &LookupInputs<'_>) -> Option<tmdb::TmdbIde
     discdb_match(inputs, &mut Vec::new())?.1.tmdb_identity()
 }
 
+/// Whether the entry of TheDiscDB for the disc is of the film or show `given`: it names it by TMDb's ID, or it has no
+/// TMDb ID and its title is that of TMDb's record of `given` (`name::fold_name`, KP6-E22). False without an entry, and
+/// for one without an ID while that record is not in hand. Pure. Def: what-to-keep plan 6. Use: the plan, for the names
+/// of extras only; a map's episode names go by `discdb_identity`.
+pub(crate) fn discdb_entry_is_of(inputs: &LookupInputs<'_>, given: tmdb::TmdbIdentity) -> bool {
+    let Some((_, entry)) = discdb_match(inputs, &mut Vec::new()) else { return false };
+    if let Some(named) = entry.tmdb_identity() {
+        return named == given;
+    }
+    let title = entry.title_and_year().map(|(title, _)| name::fold_name(&title)).filter(|title| !title.is_empty());
+    let in_hand = inputs.record.filter(|record| record.identity == given);
+    title.is_some() && title == in_hand.map(|record| name::fold_name(&record.title))
+}
+
 /// The queries of a search page (design part 8.2 items 2 and 3, 8.4; J8, S47): the entry title alone when
 /// `entry_search_title` names one (Ruling T4-R5); else, for a disc name that is not generic, its cleaned name, then its
 /// tagged name when the two differ once folded (`name::fold_name`); else none. Pure. Def: T4-8. Use: T4-9.

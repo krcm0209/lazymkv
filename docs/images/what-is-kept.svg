@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 648" width="880" role="img" aria-labelledby="title desc">
   <title id="title">What ends up in the file</title>
-  <desc id="desc">A snack bar in a movie theater, with a sign that says your choice. Two boards hang over the counter. One says everything: every version of the film, every sound track, all subtitles and all extras. The other says I choose, with a ticket for each thing to choose: languages, sound tracks, commentary, subtitles, versions and extras. On both boards a small ticket at the extras says coming soon. On the counter it says: you answer once, for every disc.</desc>
+  <desc id="desc">A snack bar in a movie theater, with a sign that says your choice. Two boards hang over the counter. One says everything: every version of the film, every sound track, all subtitles and all extras. The other says I choose, with a ticket for each thing to choose: languages, sound tracks, commentary, subtitles, versions and extras. On the counter it says: you answer once, for every disc.</desc>
   <defs>
     <clipPath id="edge"><rect x="1" y="1" width="878" height="646" rx="14"/></clipPath>
     <pattern id="carpet" width="420" height="112" patternUnits="userSpaceOnUse" patternTransform="translate(0 592) scale(.5)">
@@ -53,7 +53,6 @@
     <path id="s123" d="M78 0V1760H428V1131H594V1760H944V0H594V798H428V0Z"/>
     <path id="s135" d="M62 0V1760H402V0Z"/>
     <path id="s169" d="M78 0V1760H430V300H792V0Z"/>
-    <path id="s185" d="M78 0V1760H614L762 687L909 1760H1450V0H1128V1268L926 0H610L396 1268V0Z"/>
     <path id="s190" d="M78 0V1760H440L602 917V1760H942V0H598L422 880V0Z"/>
     <path id="s204" d="M498 -16Q287 -16 175.5 111.5Q64 239 64 480V1316Q64 1542 174.5 1659Q285 1776 498 1776Q711 1776 821.5 1659Q932 1542 932 1316V480Q932 239 820.5 111.5Q709 -16 498 -16ZM501 308Q581 308 581 463V1322Q581 1452 503 1452Q415 1452 415 1319V461Q415 379 435 343.5Q455 308 501 308Z"/>
     <path id="s248" d="M78 0V1760H543Q689 1760 774.5 1695Q860 1630 897 1510Q934 1390 934 1224Q934 1064 903 945.5Q872 827 792.5 762Q713 697 567 697H424V0ZM424 1013H444Q542 1013 564 1068Q586 1123 586 1230Q586 1330 564.5 1384.5Q543 1439 463 1439H424Z"/>
@@ -124,16 +123,6 @@
   <!-- The sign over them -->
   <rect x="324" y="168" width="232" height="56" rx="6" fill="#FFF3D6"/>
   <g aria-label="YOUR CHOICE" fill="#15101C" transform="translate(355.19 209) scale(0.016602 -0.016602)"><use href="#s346" x="0"/><use href="#s204" x="975"/><use href="#s296" x="2032"/><use href="#s255" x="3064"/><use href="#s47" x="4643"/><use href="#s123" x="5675"/><use href="#s204" x="6759"/><use href="#s135" x="7816"/><use href="#s47" x="8341"/><use href="#s72" x="9374"/></g>
-
-  <!-- Extras come later -->
-  <g transform="translate(300 417) rotate(4)"><path fill="#FFC53D" d="M-59 -15H59V15H-59z" stroke="#0E0B12" stroke-width="3"/>
-  <path d="M-51 -10v20M51 -10v20" fill="none" stroke="#15101C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="1 4.5"/>
-  <g aria-label="COMING SOON" fill="#15101C" transform="translate(-43.86 6.5) scale(0.0078125 -0.0078125)"><use href="#s47" x="0"/><use href="#s204" x="1052"/><use href="#s185" x="2130"/><use href="#s135" x="3740"/><use href="#s190" x="4286"/><use href="#s110" x="5388"/><use href="#s267" x="7025"/><use href="#s204" x="8052"/><use href="#s204" x="9130"/><use href="#s190" x="10208"/></g>
-  </g>
-  <g transform="translate(752 446) rotate(4)"><path fill="#FFC53D" d="M-59 -15H59V15H-59z" stroke="#0E0B12" stroke-width="3"/>
-  <path d="M-51 -10v20M51 -10v20" fill="none" stroke="#15101C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="1 4.5"/>
-  <g aria-label="COMING SOON" fill="#15101C" transform="translate(-43.86 6.5) scale(0.0078125 -0.0078125)"><use href="#s47" x="0"/><use href="#s204" x="1052"/><use href="#s185" x="2130"/><use href="#s135" x="3740"/><use href="#s190" x="4286"/><use href="#s110" x="5388"/><use href="#s267" x="7025"/><use href="#s204" x="8052"/><use href="#s204" x="9130"/><use href="#s190" x="10208"/></g>
-  </g>
 
   <!-- The counter -->
   <g transform="translate(112 486) scale(1.2)"><circle cx="-9" cy="-3" r="6" fill="#FFF3D6"/><circle cx="9" cy="-3" r="6" fill="#FFF3D6"/><circle cx="0" cy="-5" r="7" fill="#FFF3D6"/><circle cx="-5" cy="-9" r="5.5" fill="#FFC53D"/><circle cx="6" cy="-10" r="5.5" fill="#FFF3D6"/><path fill="#FFF3D6" d="M-14 0h28l-4 27h-20z"/><path fill="#D7263D" d="M-14 0h6l1.6 27h-3.600zM-3 0h6l-.8 27h-4.400zM8 0h6l-4 27h-3.600z"/></g><g transform="translate(158 494) scale(0.9)"><circle cx="-9" cy="-3" r="6" fill="#FFF3D6"/><circle cx="9" cy="-3" r="6" fill="#FFF3D6"/><circle cx="0" cy="-5" r="7" fill="#FFF3D6"/><circle cx="-5" cy="-9" r="5.5" fill="#FFC53D"/><circle cx="6" cy="-10" r="5.5" fill="#FFF3D6"/><path fill="#FFF3D6" d="M-14 0h28l-4 27h-20z"/><path fill="#D7263D" d="M-14 0h6l1.6 27h-3.600zM-3 0h6l-.8 27h-4.400zM8 0h6l-4 27h-3.600z"/></g><path fill="#3BE3D0" d="M193 478h30l-4 40h-22z"/><rect x="190" y="472" width="36" height="8" rx="3" fill="#F7F1E6"/><path d="M208 471l3 -10h8" fill="none" stroke="#FF5A78" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path fill="#9A7BFF" d="M661 478h30l-4 40h-22z"/><rect x="658" y="472" width="36" height="8" rx="3" fill="#F7F1E6"/><path d="M676 471l3 -10h8" fill="none" stroke="#FF5A78" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><g transform="translate(726 494) scale(0.9)"><circle cx="-9" cy="-3" r="6" fill="#FFF3D6"/><circle cx="9" cy="-3" r="6" fill="#FFF3D6"/><circle cx="0" cy="-5" r="7" fill="#FFF3D6"/><circle cx="-5" cy="-9" r="5.5" fill="#FFC53D"/><circle cx="6" cy="-10" r="5.5" fill="#FFF3D6"/><path fill="#FFF3D6" d="M-14 0h28l-4 27h-20z"/><path fill="#D7263D" d="M-14 0h6l1.6 27h-3.600zM-3 0h6l-.8 27h-4.400zM8 0h6l-4 27h-3.600z"/></g><g transform="translate(772 486) scale(1.2)"><circle cx="-9" cy="-3" r="6" fill="#FFF3D6"/><circle cx="9" cy="-3" r="6" fill="#FFF3D6"/><circle cx="0" cy="-5" r="7" fill="#FFF3D6"/><circle cx="-5" cy="-9" r="5.5" fill="#FFC53D"/><circle cx="6" cy="-10" r="5.5" fill="#FFF3D6"/><path fill="#FFF3D6" d="M-14 0h28l-4 27h-20z"/><path fill="#D7263D" d="M-14 0h6l1.6 27h-3.600zM-3 0h6l-.8 27h-4.400zM8 0h6l-4 27h-3.600z"/></g>

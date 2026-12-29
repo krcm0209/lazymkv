@@ -11,11 +11,11 @@ pub const INTRO: [&str; 3] = [
     "lazymkv starts no new disc until every question is answered.",
 ];
 
-/// The keys whose question has no text yet, since lazymkv cannot keep these things (KO-6, KO-7).
-pub const NOT_YET: [Key; 2] = [Key::Extras, Key::Picture3d];
+/// The key whose question has no text yet, since lazymkv cannot keep the 3D picture (KO-7).
+pub const NOT_YET: [Key; 1] = [Key::Picture3d];
 
 /// The version of this set of questions. `Keep::asked` holds it once every question was answered.
-pub const SET: u32 = 1;
+pub const SET: u32 = 2;
 
 /// The pages, in the order they are asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,22 +116,22 @@ const fn answer(value: &'static str, label: &'static str, gives: &'static str) -
     Offer::Answer { value, label, gives }
 }
 
-static QUESTIONS: [Question; 18] = [
+static QUESTIONS: [Question; 19] = [
     Question {
         key: Key::Scope,
         page: Page::First,
         text: "Should lazymkv keep everything that is on a disc, or do you want to choose?",
         detail: Some(
             "Everything makes larger files and takes longer. With Everything up to 3 more questions follow, with I \
-             choose up to 17, a few at a time.",
+             choose up to 18, a few at a time.",
         ),
         several: false,
         offers: &[
             answer(
                 "everything",
                 "Everything.",
-                "You get every version of the movie that lazymkv finds, every sound track and all subtitles. Extras \
-                 and the 3D picture are not kept yet.",
+                "You get every version of the movie that lazymkv finds, every sound track, all subtitles and all \
+                 extras. Only clips under two minutes are left out. The 3D picture is not kept yet.",
             ),
             answer("choose", "I choose.", "You get what you pick in the next questions, and the rest is left out."),
         ],
@@ -381,16 +381,17 @@ static QUESTIONS: [Question; 18] = [
     Question {
         key: Key::FirstTrack,
         page: Page::PlaysFirst,
-        text: "Sometimes one track is for more speakers, and another is stored more exactly. Which one should play \
-               first?",
+        text: "One language can have two tracks: one for more speakers, and one that is less compressed. Which one \
+               should play first?",
         detail: Some(
-            "It plays when you start the movie. The other one is in the file too, or left out if you chose one track \
-             for each language.",
+            "For example, an old movie can have its original stereo sound in full quality, and a newer surround \
+             version that is compressed. The one you choose plays when you start the movie. The other one is in the \
+             file too, or left out if you chose one track for each language.",
         ),
         several: false,
         offers: &[
-            answer("speakers", "The one for more speakers.", "Unless it is stored very roughly."),
-            answer("quality", "The one stored more exactly.", ""),
+            answer("speakers", "The one for more speakers.", "Unless it is very heavily compressed."),
+            answer("quality", "The less compressed one.", "Also when it is for fewer speakers."),
         ],
         since: 1,
         before: None,
@@ -427,6 +428,24 @@ static QUESTIONS: [Question; 18] = [
         since: 1,
         before: None,
     },
+    Question {
+        key: Key::Extras,
+        page: Page::RestOfDisc,
+        text: "Many discs have extras: making-of movies, trailers, deleted scenes. What should happen to them?",
+        detail: None,
+        several: false,
+        offers: &[
+            answer(
+                "keep",
+                "Keep them.",
+                "You get each as a file of its own beside the movie. Copying the disc takes longer. Clips under two \
+                 minutes are left out.",
+            ),
+            answer("leave_out", "Leave them out.", "You get the movie without them. Copying the disc is quicker."),
+        ],
+        since: 2,
+        before: Some("leave_out"),
+    },
 ];
 
 #[cfg(test)]
@@ -452,7 +471,7 @@ mod tests {
                 Key::Scope, Key::SoundLanguages, Key::SoundTracks, Key::Commentaries, Key::SoundForBlind,
                 Key::MusicOnly, Key::PictureInPicture, Key::SimplerCopy, Key::SameTrackTwice, Key::SubtitleLanguages,
                 Key::SubtitlesForDeaf, Key::ForeignParts, Key::SpecialSubtitles, Key::FurtherSubtitles,
-                Key::FirstLanguage, Key::FirstTrack, Key::FirstSubtitles, Key::Cuts,
+                Key::FirstLanguage, Key::FirstTrack, Key::FirstSubtitles, Key::Cuts, Key::Extras,
             ]
         );
         for key in Key::ALL {
@@ -498,7 +517,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 9);
+        assert_eq!(seen, 10);
     }
 
     /// KP3-E30.
@@ -546,23 +565,84 @@ mod tests {
         assert_eq!((Page::Sound.lines(0), &Page::Subtitles.lines(0)[0]), (vec![soon.to_string()], &soon.to_string()));
     }
 
-    /// KP3-E32: what holds for some discs only is said so. A roughly stored track is not played first for its many
-    /// speakers, and a track that nobody is sure about stays, or the job waits for an answer.
+    /// KP3-E32: what holds for some discs only is said so. A very heavily compressed track is not played first for its
+    /// many speakers, and a track that nobody is sure about stays, or the job waits for an answer.
     #[test]
     fn an_answer_says_where_the_rules_do_otherwise() {
         let question = |key| questions().iter().find(|question| question.key == key).unwrap();
         assert_eq!(
             answers(question(Key::FirstTrack)),
             [
-                ("speakers", "The one for more speakers.", "Unless it is stored very roughly."),
-                ("quality", "The one stored more exactly.", ""),
+                ("speakers", "The one for more speakers.", "Unless it is very heavily compressed."),
+                ("quality", "The less compressed one.", "Also when it is for fewer speakers."),
             ]
         );
+        let first_track = question(Key::FirstTrack);
+        assert_eq!(
+            first_track.text,
+            "One language can have two tracks: one for more speakers, and one that is less compressed. Which one \
+             should play first?"
+        );
+        assert_eq!(
+            first_track.detail,
+            Some(
+                "For example, an old movie can have its original stereo sound in full quality, and a newer surround \
+                 version that is compressed. The one you choose plays when you start the movie. The other one is in \
+                 the file too, or left out if you chose one track for each language."
+            )
+        );
+        // Only the words changed, so an answer that is stored stays.
+        assert_eq!(first_track.since, 1);
         for key in [Key::Commentaries, Key::SoundForBlind, Key::MusicOnly] {
             let left_out = "The file is without it. Where lazymkv is not sure what a track is, the track stays in or \
                             lazymkv asks you.";
             assert_eq!(answers(question(key))[1], ("leave_out", "Leave it out.", left_out));
         }
+    }
+
+    /// The what-to-keep design, parts 7 and 9.5.
+    #[test]
+    fn the_question_on_extras_is_asked() {
+        let mut keep = Keep::default();
+        keep.set(Key::Scope, Some("choose")).unwrap();
+        assert!(keep.shown().contains(&Key::Extras) && keep.open().contains(&Key::Extras));
+        let rest: Vec<&Question> = questions().iter().filter(|one| one.page == Page::RestOfDisc).collect();
+        let keys: Vec<Key> = rest.iter().map(|question| question.key).collect();
+        assert_eq!(keys, [Key::Cuts, Key::Extras]);
+        let extras = *questions().last().unwrap();
+        assert_eq!((extras.key, extras.since, extras.before), (Key::Extras, 2, Some("leave_out")));
+        assert_eq!((extras.several, extras.detail), (false, None));
+        assert_eq!(
+            extras.text,
+            "Many discs have extras: making-of movies, trailers, deleted scenes. What should happen to them?"
+        );
+        assert_eq!(
+            answers(&extras),
+            [
+                (
+                    "keep",
+                    "Keep them.",
+                    "You get each as a file of its own beside the movie. Copying the disc takes longer. Clips under \
+                     two minutes are left out."
+                ),
+                ("leave_out", "Leave them out.", "You get the movie without them. Copying the disc is quicker."),
+            ]
+        );
+        keep.set(Key::Scope, Some("everything")).unwrap();
+        assert!(!keep.shown().contains(&Key::Extras) && !keep.open().contains(&Key::Extras));
+    }
+
+    #[test]
+    fn everything_promises_extras_and_not_3d() {
+        assert_eq!(
+            answers(&questions()[0])[0],
+            (
+                "everything",
+                "Everything.",
+                "You get every version of the movie that lazymkv finds, every sound track, all subtitles and all \
+                 extras. Only clips under two minutes are left out. The 3D picture is not kept yet."
+            )
+        );
     }
 
     #[test]

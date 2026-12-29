@@ -7,6 +7,7 @@
 //! `write_bytes_needed` are section 7's space checks. Used by the decision (Task 13) and by `lazymkv-dev plan` and
 //! `decide` (Tasks 15 and 16).
 
+pub mod extras;
 pub mod guards;
 pub mod kind;
 pub mod movie;
@@ -19,16 +20,17 @@ pub use kind::{Group, KindSource};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::disc::{Disc, Title};
-use crate::keep::{own_language, Answers, Languages};
+use crate::keep::{own_language, Answers, Key, Languages};
 use crate::lang::{wanted_languages, Wanted};
 use crate::lookup::discdb::{match_titles, DiscDbRecord};
 use crate::lookup::name::DiscName;
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
 use crate::lookup::{
-    discdb_identity, identify, kind_match, record_to_fetch, Identity, IdentityStep, KindMatch, LookupInputs,
-    RuntimeFacts, REMEMBERED_CONFIDENCE,
+    discdb_entry_is_of, discdb_identity, identify, kind_match, record_to_fetch, Identity, IdentityStep, KindMatch,
+    LookupInputs, RuntimeFacts, REMEMBERED_CONFIDENCE,
 };
 pub use crate::lookup::{KindMatchRecord, KIND_LOOKUP_PENDING};
+use crate::plan::extras::{ExtraKind, Settled};
 use crate::plan::movie::{is_theatrical, Feature, LibraryFacts, MoviePlan, StructureOutcome, TitleRule};
 use crate::plan::tv::{Episode, EpisodeTitle, Found, SeasonSession, TvPlan};
 use crate::remembered::{Overrides, Remembered, TitleRole};
@@ -113,7 +115,7 @@ fn file_stem(source_file: &str) -> &str {
 
 /// A planned title's role (the planner's view; remembered::TitleRole is the stored one): a feature or cut with the edition
 /// name 8.4 files it under (None for a lone theatrical cut) and the planner's theatrical flag, or an episode assignment
-/// (8.5). Spec 6.1 step 5. Def: T7. Use: T11, T13, T15.
+/// (8.5), or an extra. Spec 6.1 step 5. Def: T7. Use: T11, T13, T15.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case", tag = "role")]
 pub enum PlannedRole {
@@ -128,6 +130,21 @@ pub enum PlannedRole {
     /// decision, no remux and no path. Only a plan made again (`PlanInputs.earlier`) gives it. Def: phase 3 pull
     /// request 4.
     NotWanted,
+    /// An extra (the what-to-keep design, part 9.5): `kind` says its folder, `name` is TheDiscDB's name for it, for a
+    /// film or show that TheDiscDB names. It is no main title, gets no decision and never holds the job. Def:
+    /// what-to-keep plan 6, T3.
+    Extra {
+        kind: ExtraKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+}
+
+impl PlannedRole {
+    /// Whether the title is an extra. Def: what-to-keep plan 6, T3.
+    pub fn is_extra(&self) -> bool {
+        matches!(self, PlannedRole::Extra { .. })
+    }
 }
 
 /// One title of the plan, in plan order (spec 5's title key carries the position). Spec 6.1 step 5. Def: T7.
@@ -236,6 +253,11 @@ pub struct Plan {
     /// before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub versions_left_out: Vec<(u32, Option<u32>)>,
+    /// The disc's number in its set, for the names of extras that have none of their own: TheDiscDB's
+    /// (`DiscDbRecord::disc_number`), else the one in the disc's name. Only with the extras kept, so every other plan
+    /// reads and writes as before. A plan made again keeps the earlier plan's. Def: what-to-keep plan 6, T3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc_number: Option<i64>,
     /// `wanted_languages` of the identity's original language (R4, 8.6 "Languages").
     pub wanted: Wanted,
     pub session: Option<SeasonSession>,
@@ -243,9 +265,27 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// Every title whose role is not `PlannedRole::NotWanted`, in plan order (T34-R5). Def: phase 3 pull request 4.
+    /// Every title whose role is not `PlannedRole::NotWanted`, in plan order (T34-R5), the extras among them. Def:
+    /// phase 3 pull request 4.
     pub fn wanted_titles(&self) -> impl Iterator<Item = &PlannedTitle> {
         self.titles.iter().filter(|title| title.role != PlannedRole::NotWanted)
+    }
+
+    /// The titles that are filed as the film or the show, in plan order: `wanted_titles` without the extras. Def:
+    /// what-to-keep plan 6, T3.
+    pub fn main_titles(&self) -> impl Iterator<Item = &PlannedTitle> {
+        self.wanted_titles().filter(|title| !title.role.is_extra())
+    }
+
+    /// The extras, in plan order. Def: what-to-keep plan 6, T3.
+    pub fn extras(&self) -> impl Iterator<Item = &PlannedTitle> {
+        self.titles.iter().filter(|title| title.role.is_extra())
+    }
+
+    /// Whether the title with this key is an extra; false for a key that the plan does not hold. Def: what-to-keep plan
+    /// 6, T3.
+    pub fn is_extra(&self, key: &str) -> bool {
+        self.extras().any(|title| title.key == key)
     }
 }
 
@@ -333,11 +373,15 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
 /// pass runs also when the film's own language, once it is known, changes those; rule 3 looks for shorter versions of
 /// the film; then, before rule 4, `movie::settle_versions` leaves only the version that the answers ask for (part 9.6),
 /// `movie::take_variants` takes the variant of each cut that they ask for, and `movie::variant_notes` names what they
-/// leave out. The checks of the running time, 8.1's and rule 4, count a version that is left out too (KP2-R7). Def:
-/// what-to-keep plan 2, T6 and T7. Use: `plan`.
-fn plan_with(inputs: &PlanInputs<'_>, answers: &Answers) -> Result<Plan, String> {
+/// leave out. The checks of the running time, 8.1's and rule 4, count a version that is left out too (KP2-R7). With the
+/// extras kept (part 9.5) they come after every other title, so the mode, the candidate set and the keys of the others
+/// are what they are without them, and a note names the titles that are none because they are a loop. A title that the
+/// owner's Assign titles calls an extra is one whatever the answers are; a plan without a main title has none (KP6-R3).
+/// Def: what-to-keep plan 2, T6 and T7. Use: `plan`, and the tests of `keep::titles`.
+pub(crate) fn plan_with(inputs: &PlanInputs<'_>, answers: &Answers) -> Result<Plan, String> {
     let disc = inputs.disc;
     let settings = inputs.settings;
+    let keeps_extras = answers.keeps(Key::Extras) == Some(true);
     if disc.titles.is_empty() {
         return Err(NO_TITLE.to_string());
     }
@@ -524,9 +568,11 @@ fn plan_with(inputs: &PlanInputs<'_>, answers: &Answers) -> Result<Plan, String>
 
     // 8.9 (F16): the map's episode names are for the show TheDiscDB names only. Under another identity the owner gave,
     // in review or remembered, each episode keeps its season and numbers and no name, as in a plan made again
-    // (`unnamed`).
+    // (`unnamed`). An extra keeps its kind and no name too, but an entry without a TMDb ID is asked for its title
+    // (KP6-E22).
     let given = lookups.reviewed.or(lookups.remembered);
-    if let (true, Some(found)) = (given.is_some() && given != discdb_identity(&lookups), mapped_tv.as_mut()) {
+    let another_identity = given.is_some() && given != discdb_identity(&lookups);
+    if let (true, Some(found)) = (another_identity, mapped_tv.as_mut()) {
         for item in &mut found.episodes {
             item.episode.name = None;
         }
@@ -575,7 +621,7 @@ fn plan_with(inputs: &PlanInputs<'_>, answers: &Answers) -> Result<Plan, String>
             let unknown = tv::first_unknown(disc_number, found);
             sentences.extend(unknown.map(|disc_number| first_episode_asked(disc_number, season, found)));
             let start = Some(start).filter(|_| unknown.is_none());
-            Planned::Tv(tv::unmapped(&episode_groups, disc, order, season, start, episodes, found))
+            Planned::Tv(tv::unmapped(&episode_groups, disc, order, season, start, episodes, found, keeps_extras))
         }
     };
     if let Planned::Tv(found) = &mut planned {
@@ -684,6 +730,23 @@ fn plan_with(inputs: &PlanInputs<'_>, answers: &Answers) -> Result<Plan, String>
             titles = planned_titles(disc, movie_entries(found, inputs.library, true));
         }
     }
+    // The what-to-keep design, part 9.5: the extras come last, after the mode and the widening.
+    let mut found = extras::Selected::default();
+    if !titles.is_empty() {
+        let roles = assigned.as_ref();
+        if keeps_extras {
+            found = kept_extras(inputs, discdb, &titles, &planned, roles, &versions_left_out);
+        }
+        if given.is_some_and(|given| !discdb_entry_is_of(&lookups, given)) {
+            found.extras.iter_mut().for_each(|extra| extra.name = None);
+        }
+        add_titles(disc, &mut titles, extra_entries(found.extras, roles));
+    }
+    sentences.extend(found.evidence);
+    notes.extend(loops_note(&found.loops, &titles));
+    let in_the_name = || name.and_then(|name| name.disc).map(i64::from);
+    let of_the_set = || discdb.and_then(DiscDbRecord::disc_number).filter(|number| *number > 0).or_else(in_the_name);
+    let disc_number = keeps_extras.then(of_the_set).flatten();
     let identity_confidence = identity.confidence;
     let labels = label_evidence(disc);
     let planned = Plan {
@@ -697,6 +760,7 @@ fn plan_with(inputs: &PlanInputs<'_>, answers: &Answers) -> Result<Plan, String>
         reviews,
         notes,
         versions_left_out,
+        disc_number,
         wanted,
         session,
         evidence: PlanEvidence {
@@ -714,9 +778,77 @@ fn plan_with(inputs: &PlanInputs<'_>, answers: &Answers) -> Result<Plan, String>
         },
     };
     match inputs.earlier {
-        Some(earlier) => made_again(planned, earlier, inputs.overrides),
+        Some(earlier) => made_again(planned, earlier, inputs.overrides, keeps_extras, &found.loops),
         None => Ok(planned),
     }
+}
+
+/// `extras::select` for a plan with the extras kept (the what-to-keep design, part 9.5), beside `titles`, those that
+/// the plan has. `roles` are the assigned titles and `versions_left_out` the film's versions that the answers leave
+/// out. A title that the user calls an extra is not among the loops.
+fn kept_extras(
+    inputs: &PlanInputs<'_>,
+    record: Option<&DiscDbRecord>,
+    titles: &[PlannedTitle],
+    planned: &Planned,
+    roles: Option<&BTreeMap<u32, TitleRole>>,
+    versions_left_out: &[(u32, Option<u32>)],
+) -> extras::Selected {
+    // KP6-R12: a show's suggestion that the other episodes fit without is neither filed nor an extra. The review asks
+    // for it. Assigned titles say it themselves.
+    let suggestions: BTreeSet<u32> = match (roles, planned) {
+        (None, Planned::Tv(found)) => {
+            found.episodes.iter().filter(|item| item.left_out).map(|item| item.title).collect()
+        }
+        _ => BTreeSet::new(),
+    };
+    let is_filed = |planned: &&PlannedTitle| !suggestions.contains(&planned.title);
+    let is_episode = |planned: &&PlannedTitle| matches!(planned.role, PlannedRole::Episode(_));
+    let filed: Vec<u32> = titles.iter().filter(is_filed).map(|planned| planned.title).collect();
+    let numbered: Vec<u32> = titles.iter().filter(is_filed).filter(is_episode).map(|planned| planned.title).collect();
+    let says = |role: TitleRole| -> BTreeSet<u32> {
+        roles.into_iter().flatten().filter(|(_, given)| **given == role).map(|(number, _)| *number).collect()
+    };
+    let by_the_user = says(TitleRole::Extra);
+    let mut passed = says(TitleRole::Ignored);
+    passed.extend(versions_left_out.iter().map(|(number, _)| *number));
+    passed.extend(suggestions);
+    passed.retain(|number| !by_the_user.contains(number));
+    let settled = Settled { titles: &filed, numbered: &numbered, passed: &passed };
+    let mut found = extras::select(inputs.disc, record, &settled, inputs.settings.minlength_s);
+    found.loops.retain(|number| !by_the_user.contains(number));
+    found
+}
+
+/// The entries of the extras that the rule found, in their order, then of the others that the assigned titles call an
+/// extra: of no known kind, without a name.
+fn extra_entries(found: Vec<extras::Extra>, roles: Option<&BTreeMap<u32, TitleRole>>) -> Vec<Entry> {
+    let entry = |title, kind, name, remembered| Entry {
+        title,
+        role: PlannedRole::Extra { kind, name },
+        suggested: false,
+        remembered,
+    };
+    let mut entries: Vec<Entry> =
+        found.into_iter().map(|extra| entry(extra.title, extra.kind, extra.name, false)).collect();
+    for (&title, _) in roles.into_iter().flatten().filter(|(_, role)| matches!(role, TitleRole::Extra)) {
+        match entries.iter_mut().find(|entry| entry.title == title) {
+            Some(entry) => entry.remembered = true,
+            None => entries.push(entry(title, ExtraKind::Other, None, true)),
+        }
+    }
+    entries
+}
+
+/// The note that names the titles that are no extras because they are a loop (`extras::Selected.loops`), without those
+/// of the plan's `titles` that are wanted or that the user has answered about. Use: `plan_with`, `made_again`.
+fn loops_note(loops: &[u32], titles: &[PlannedTitle]) -> Option<Noted> {
+    let is_settled = |number: &u32| {
+        let of_the_plan = titles.iter().find(|planned| planned.title == *number);
+        of_the_plan.is_some_and(|planned| planned.remembered || planned.role != PlannedRole::NotWanted)
+    };
+    let loops: Vec<u32> = loops.iter().copied().filter(|number| !is_settled(number)).collect();
+    extras::loops_words(&loops).map(|detail| Noted { note: Note::ExtraLeftOut, stream: None, detail })
 }
 
 /// The evidence sentence of a film only the kind's TMDb match made a film, on a disc that structure, the name or rule
@@ -776,7 +908,18 @@ pub const MADE_AGAIN: &str =
 /// (`unnamed`). The kind (T43-R16) is `answered_kind`'s, with source `Owner`, else `earlier`'s with its source. The
 /// season session is `fresh`'s when the answers hold an identity or a season, else `earlier`'s. Since only `earlier`'s
 /// kept parts and the usual work go in, making it again from its own result gives the same plan.
-fn made_again(fresh: Plan, earlier: &Plan, answers: Option<&Overrides>) -> Result<Plan, String> {
+///
+/// An extra that the answers do not name stays one, with or without title roles, with `fresh`'s kind and name when that
+/// has them, else its own (`extra_again`). With the extras kept (`keeps_extras`) a plan in copy mode leaves no other
+/// title open either (`answered_title`). The note about the loops is made anew from `loops`, the fresh plan's
+/// (`loops_note`). The disc's number is `earlier`'s, else `fresh`'s.
+fn made_again(
+    fresh: Plan,
+    earlier: &Plan,
+    answers: Option<&Overrides>,
+    keeps_extras: bool,
+    loops: &[u32],
+) -> Result<Plan, String> {
     let identity_reason = |reason: &ReviewReason| {
         matches!(reason, ReviewReason::IdentityUnknown | ReviewReason::IdentityAmbiguous)
     };
@@ -785,16 +928,17 @@ fn made_again(fresh: Plan, earlier: &Plan, answers: Option<&Overrides>) -> Resul
         true => earlier.titles.clone(),
         false => earlier.titles.iter().map(unnamed).collect(),
     };
+    let settles_open = keeps_extras && earlier.mode == Mode::Copy;
     let (mut titles, title_confidence, title_reviews) = match answers.filter(|answers| !answers.titles.is_empty()) {
         Some(answers) => {
             let titles = ripped
                 .iter()
-                .map(|ripped| answered_title(ripped, answers, &fresh))
+                .map(|ripped| answered_title(ripped, answers, &fresh, same_identity, settles_open))
                 .collect::<Result<Vec<_>, String>>()?;
             (titles, REMEMBERED_CONFIDENCE, Vec::new())
         }
         None => (
-            ripped,
+            ripped.into_iter().map(|title| with_its_extra(title, &fresh, same_identity)).collect(),
             earlier.title_confidence,
             earlier.reviews.iter().copied().filter(|reason| !identity_reason(reason)).collect(),
         ),
@@ -818,6 +962,9 @@ fn made_again(fresh: Plan, earlier: &Plan, answers: Option<&Overrides>) -> Resul
     };
     let identity_reviews = fresh.reviews.iter().copied().filter(|reason| identity_reason(reason));
     let reviews = sorted_unique(identity_reviews.chain(title_reviews).collect());
+    let mut notes = earlier.notes.clone();
+    notes.retain(|noted| noted.note != Note::ExtraLeftOut);
+    notes.extend(loops_note(loops, &titles));
     let mut evidence = fresh.evidence;
     evidence.sentences.push(MADE_AGAIN.to_string());
     Ok(Plan {
@@ -829,20 +976,21 @@ fn made_again(fresh: Plan, earlier: &Plan, answers: Option<&Overrides>) -> Resul
         identity_confidence: fresh.identity_confidence,
         title_confidence,
         reviews,
-        notes: earlier.notes.clone(),
+        notes,
         versions_left_out: earlier.versions_left_out.clone(),
+        disc_number: earlier.disc_number.or(fresh.disc_number),
         wanted: fresh.wanted,
         session,
         evidence,
     })
 }
 
-/// T43-R16, the kind the owner's answers give a plan made again: TV when every title role but `Ignored` is
-/// `Episodes`, a film when every one is `Feature` or `Cut`, and the kind of the identity answer when they give no such
-/// role; None when they mix the two or give neither, and the earlier plan's kind stays.
+/// T43-R16, the kind the owner's answers give a plan made again: TV when every title role but `Ignored` and `Extra`
+/// is `Episodes`, a film when every one is `Feature` or `Cut`, and the kind of the identity answer when they give no
+/// such role; None when they mix the two or give neither, and the earlier plan's kind stays.
 fn answered_kind(answers: &Overrides) -> Option<Kind> {
-    let roles: Vec<&TitleRole> =
-        answers.titles.iter().map(|entry| &entry.role).filter(|role| !matches!(role, TitleRole::Ignored)).collect();
+    let says_a_kind = |role: &&TitleRole| !matches!(role, TitleRole::Ignored | TitleRole::Extra);
+    let roles: Vec<&TitleRole> = answers.titles.iter().map(|entry| &entry.role).filter(says_a_kind).collect();
     if roles.is_empty() {
         return answers.identity.map(|tmdb| Kind::from(tmdb.kind));
     }
@@ -856,14 +1004,18 @@ fn answered_kind(answers: &Overrides) -> Option<Kind> {
 }
 
 /// Ruling T36-R15, the fallback of a plan in copy mode: the plan with mode Direct and its first `max` titles (the
-/// setting `direct_candidates_max`), each with its key, and nothing else changed. None when `max` is 0 or the plan
-/// has no title: there is nothing to fall back to. Def: phase 3 pull request 6. Use: the engine's copy step.
+/// setting `direct_candidates_max`), each with its key, and nothing else changed. The extras stay too, and none of them
+/// counts. None when `max` is 0 or the plan has no title but extras: there is nothing to fall back to. Def: phase 3
+/// pull request 6. Use: the engine's copy step.
 pub fn fallen_back(plan: &Plan, max: u32) -> Option<Plan> {
-    if max == 0 || plan.titles.is_empty() {
+    let count = usize::try_from(max).unwrap_or(usize::MAX);
+    let kept: BTreeSet<&str> =
+        plan.titles.iter().filter(|title| !title.role.is_extra()).take(count).map(|title| title.key.as_str()).collect();
+    if kept.is_empty() {
         return None;
     }
-    let count = usize::try_from(max).unwrap_or(usize::MAX).min(plan.titles.len());
-    Some(Plan { mode: Mode::Direct, titles: plan.titles[..count].to_vec(), ..plan.clone() })
+    let stays = |title: &&PlannedTitle| title.role.is_extra() || kept.contains(title.key.as_str());
+    Some(Plan { mode: Mode::Direct, titles: plan.titles.iter().filter(stays).cloned().collect(), ..plan.clone() })
 }
 
 /// Ruling T36-R8, what the hold after the copy offers: the plan's titles. A plan with none gets one title per number
@@ -893,11 +1045,14 @@ pub fn offering(plan: &Plan, disc: &Disc, numbers: &[u32], dvd: bool) -> Plan {
 }
 
 /// A ripped title as another identity's plan takes it (design 8.9): an episode keeps its season and numbers and loses
-/// its name, which is the earlier show's. Def: phase 4 pull request 5. Use: `made_again`.
+/// its name, which is the earlier show's. An extra keeps its kind and loses its name. Def: phase 4 pull request 5. Use:
+/// `made_again`.
 fn unnamed(ripped: &PlannedTitle) -> PlannedTitle {
     let mut title = ripped.clone();
-    if let PlannedRole::Episode(episode) = &mut title.role {
-        episode.name = None;
+    match &mut title.role {
+        PlannedRole::Episode(episode) => episode.name = None,
+        PlannedRole::Extra { name, .. } => *name = None,
+        PlannedRole::Feature { .. } | PlannedRole::NotWanted => {}
     }
     title
 }
@@ -918,15 +1073,84 @@ pub(crate) fn kept_episode(planned: &PlannedTitle, given: &TitleRole) -> Option<
         .then(|| Episode { season: Some(*season), ..episode.clone() })
 }
 
+/// The role as an extra of a ripped title in a plan made again: the usual work's (`fresh`), since the first plan may
+/// have been made for another film or before TheDiscDB answered, else the one it had; None when neither is an extra.
+/// With the `same_identity` in both plans it keeps the name it had where the usual work has none, and the kind where
+/// the usual work knows no better than `Other`.
+fn extra_again(ripped: &PlannedTitle, fresh: &Plan, same_identity: bool) -> Option<PlannedRole> {
+    let had = Some(&ripped.role).filter(|role| role.is_extra());
+    let found = fresh.extras().find(|planned| planned.title == ripped.title).map(|planned| &planned.role);
+    match (had, found) {
+        (Some(PlannedRole::Extra { kind: its_kind, name }), Some(PlannedRole::Extra { kind, name: None }))
+            if same_identity =>
+        {
+            Some(PlannedRole::Extra { kind: better_kind(*kind, *its_kind), name: name.clone() })
+        }
+        _ => found.or(had).cloned(),
+    }
+}
+
+/// `kind`, but for `Other`, which says that nothing is known: then the kind it `had`.
+fn better_kind(kind: ExtraKind, had: ExtraKind) -> ExtraKind {
+    if kind == ExtraKind::Other { had } else { kind }
+}
+
+/// The titles of `plan` with a kind and a name for each extra that has no name, where TheDiscDB's entry in `lookups`
+/// describes it (KP6-E22): what a plan made with the entry says of it. The name is taken only from an entry of the
+/// film or show in hand, as there. Every other title stays, and so does an extra with a name.
+fn extras_named_late(plan: &Plan, lookups: &LookupInputs<'_>, disc: &Disc) -> Vec<PlannedTitle> {
+    let mut titles = plan.titles.clone();
+    let Some(entry) = lookups.discdb_by_fingerprint.or(lookups.discdb_by_disc_id) else { return titles };
+    let given = lookups.reviewed.or(lookups.remembered);
+    let is_of_it = given.is_none_or(|given| discdb_entry_is_of(lookups, given));
+    let filed: Vec<u32> = plan.main_titles().map(|title| title.title).collect();
+    let described = extras::described(disc, entry, &filed);
+    for title in &mut titles {
+        let Some(found) = described.get(&title.title) else { continue };
+        if let PlannedRole::Extra { kind, name: name @ None } = &mut title.role {
+            *kind = better_kind(found.kind, *kind);
+            *name = found.name.clone().filter(|_| is_of_it);
+        }
+    }
+    titles
+}
+
+/// `ripped`, an extra with the role of `extra_again`. Every other title stays as it is.
+fn with_its_extra(ripped: PlannedTitle, fresh: &Plan, same_identity: bool) -> PlannedTitle {
+    match extra_again(&ripped, fresh, same_identity).filter(|_| ripped.role.is_extra()) {
+        Some(role) => PlannedTitle { role, ..ripped },
+        None => ripped,
+    }
+}
+
 /// A ripped title under the owner's title roles (T34-R6): `NotWanted` when they ignore it, the episode it keeps when
 /// they name it as the earlier plan gave it (`kept_episode`), else the role the usual work's assigned titles gave its
 /// scan title. It stays a title of the owner's answers (remembered, not suggested).
-fn answered_title(ripped: &PlannedTitle, answers: &Overrides, fresh: &Plan) -> Result<PlannedTitle, String> {
-    let given = answers.title_role(ripped.title).ok_or_else(|| {
-        format!("the owner's Assign titles does not name title {} ({})", ripped.title, ripped.key)
-    })?;
+///
+/// An extra has the kind and the name of the usual work, else those it had (`extra_again`), else `Other` and no name. A
+/// title that is not named is an Err, but for an extra, which stays one. With `settles_open` (the extras kept, after a
+/// copy of the disc) any other title that is not named is an extra too when the usual work calls it one, else
+/// `NotWanted`: the user saw the copy's titles and named the ones to file. Neither is a title of the answers.
+fn answered_title(
+    ripped: &PlannedTitle,
+    answers: &Overrides,
+    fresh: &Plan,
+    same_identity: bool,
+    settles_open: bool,
+) -> Result<PlannedTitle, String> {
+    let extra = extra_again(ripped, fresh, same_identity);
+    let Some(given) = answers.title_role(ripped.title) else {
+        let role = match extra {
+            Some(role) if ripped.role.is_extra() || settles_open => role,
+            None if settles_open => PlannedRole::NotWanted,
+            _ => return Err(format!("the owner's Assign titles does not name title {} ({})", ripped.title, ripped.key)),
+        };
+        let remembered = ripped.remembered && ripped.role.is_extra();
+        return Ok(PlannedTitle { role, suggested: false, remembered, ..ripped.clone() });
+    };
     let role = match (given, kept_episode(ripped, given)) {
         (TitleRole::Ignored, _) => PlannedRole::NotWanted,
+        (TitleRole::Extra, _) => extra.unwrap_or(PlannedRole::Extra { kind: ExtraKind::Other, name: None }),
         (_, Some(kept)) => PlannedRole::Episode(kept),
         _ => fresh
             .titles
@@ -964,14 +1188,16 @@ pub const REFRESHED_IDENTITY: &str = "the identity was made again with the answe
 /// over `lookups` with the plan's kind and the runtime facts the plan identified with (`PlanEvidence.runtime`); a
 /// Remembered or Reviewed identity stays (the plan's identity is passed as `remembered` or `reviewed` when `lookups`
 /// gives none). The ripped titles (their keys and roles), the title confidence, the mode, the notes, the versions left
-/// out and the season session are kept: the disc is gone, so the titles cannot change. Refreshed: the identity and
-/// identity confidence; the identity's review reasons (the plan's identity_unknown and identity_ambiguous give way to
-/// the new identity's, and to the kind contradiction's identity_ambiguous when a search identity is of the other kind
-/// than the plan's; the titles being kept, it adds no title_ambiguous); the wanted languages (`wanted_languages` of the
-/// new identity's original language); and the evidence (a sentence naming the new step, then the kind contradiction's).
-/// Pure: phase 2 runs it for `job::Action::RefreshIdentity`, persists the refreshed plan and passes it to the next
-/// Decide (`decision::DecisionInputs.plan`). Spec 8.1, 10.1. Def: PR #3 review (F6). Use: phase 2.
-pub fn refresh_identity(plan: &Plan, lookups: &LookupInputs<'_>, settings: &Settings) -> Plan {
+/// out and the season session are kept: the disc is gone, so the titles cannot change. Only an extra without a name
+/// takes its kind and its name from the answer, read against `scan`, the disc's (`extras_named_late`); None leaves it
+/// as it is. Refreshed: the identity and identity confidence; the identity's review reasons (the plan's
+/// identity_unknown and identity_ambiguous give way to the new identity's, and to the kind contradiction's
+/// identity_ambiguous when a search identity is of the other kind than the plan's; the titles being kept, it adds no
+/// title_ambiguous); the wanted languages (`wanted_languages` of the new identity's original language); and the
+/// evidence (a sentence naming the new step, then the kind contradiction's). Pure: phase 2 runs it for
+/// `job::Action::RefreshIdentity`, persists the refreshed plan and passes it to the next Decide
+/// (`decision::DecisionInputs.plan`). Spec 8.1, 10.1. Def: PR #3 review (F6). Use: phase 2.
+pub fn refresh_identity(plan: &Plan, lookups: &LookupInputs<'_>, settings: &Settings, scan: Option<&Disc>) -> Plan {
     let mut lookups = lookups.clone();
     match plan.identity.step {
         IdentityStep::Remembered => lookups.remembered = lookups.remembered.or(plan.identity.tmdb),
@@ -996,10 +1222,12 @@ pub fn refresh_identity(plan: &Plan, lookups: &LookupInputs<'_>, settings: &Sett
             .chain(kind_review)
             .collect(),
     );
+    let titles = scan.map_or_else(|| plan.titles.clone(), |disc| extras_named_late(plan, &lookups, disc));
     Plan {
         wanted: wanted_languages(identity.original_language.as_deref()),
         identity_confidence: identity.confidence,
         identity,
+        titles,
         reviews,
         evidence: PlanEvidence { sentences, ..plan.evidence.clone() },
         ..plan.clone()
@@ -1047,8 +1275,9 @@ fn assigned_roles(
     }
     // Spec 5 "A remembered decision sets the confidence it covers to 1.00": one that does not match every title it keeps
     // does not cover this scan (taken whole it would leave the unmatched titles out of a Direct job, 8.8 "Limits of D1").
-    let kept = remembered.titles.iter().filter(|title| !matches!(title.role, TitleRole::Ignored)).count();
-    let matched = roles.values().filter(|role| !matches!(role, TitleRole::Ignored)).count();
+    let is_filed = |role: &TitleRole| !matches!(role, TitleRole::Ignored | TitleRole::Extra);
+    let kept = remembered.titles.iter().filter(|title| is_filed(&title.role)).count();
+    let matched = roles.values().filter(|role| is_filed(role)).count();
     if matched < kept {
         sentences.push(format!(
             "the remembered decision matches only {matched} of its {kept} titles: the titles are planned"
@@ -1064,10 +1293,10 @@ fn assigned_roles(
 
 /// Spec 11's Assign titles as a feature for 8.4's `edition_names`: `Feature` is the theatrical or main cut (no edition),
 /// `Cut { edition }` a feature with the owner's name, theatrical when `movie::is_theatrical` says the name names the
-/// theatrical cut (Task 5's one test of "theatrical"); None for episodes and Ignored. The one copy of this mapping: the
-/// re-plan's `assigned_entries` and the decision (`decision::decide` and its `job_features`) both call it, so a job
-/// approved at the disposition gate is filed as a re-plan would plan it (Open point 32). Spec 11, 8.4. Def: T13.
-/// Use: T13 (`decision::decide`, `job_features`, and Task 7's `assigned_entries` as Task 13 rewrites it).
+/// theatrical cut (Task 5's one test of "theatrical"); None for episodes, Ignored and Extra. The one copy of this
+/// mapping: the re-plan's `assigned_entries` and the decision (`decision::decide` and its `job_features`) both call it,
+/// so a job approved at the disposition gate is filed as a re-plan would plan it (Open point 32). Spec 11, 8.4. Def:
+/// T13. Use: T13 (`decision::decide`, `job_features`, and Task 7's `assigned_entries` as Task 13 rewrites it).
 pub(crate) fn assigned_feature(number: u32, role: &TitleRole) -> Option<Feature> {
     match role {
         TitleRole::Feature => Some(Feature {
@@ -1084,14 +1313,14 @@ pub(crate) fn assigned_feature(number: u32, role: &TitleRole) -> Option<Feature>
             siblings: Vec::new(),
             unpicked: Vec::new(),
         }),
-        TitleRole::Episodes { .. } | TitleRole::Ignored => None,
+        TitleRole::Episodes { .. } | TitleRole::Ignored | TitleRole::Extra => None,
     }
 }
 
 /// The assigned titles as plan entries and the kind they make: features and cuts in title order with 8.4's edition names
 /// (a Cut keeps the owner's name; a Feature is the theatrical or main cut), then episodes by (season, first episode); an
-/// Ignored title or a title the scan lacks is left out. Only episodes make the disc TV, only features a movie; a mix, or
-/// nothing, keeps `planned_kind`.
+/// Ignored title or a title the scan lacks is left out, and so is an extra, which `plan_with` adds after them. Only
+/// episodes make the disc TV, only features a movie; a mix, or nothing, keeps `planned_kind`.
 fn assigned_entries(
     roles: &BTreeMap<u32, TitleRole>,
     disc: &Disc,
@@ -1113,6 +1342,7 @@ fn assigned_entries(
                 Episode { season: Some(*season), episodes: numbers.clone(), name: None },
             )),
             TitleRole::Ignored => sentences.push(format!("title {number} is ignored")),
+            TitleRole::Extra => sentences.push(format!("title {number} is an extra")),
         }
     }
     let kind = match (features.is_empty(), episodes.is_empty()) {
@@ -1209,6 +1439,12 @@ fn episode_order(title: u32, episode: &Episode) -> (bool, u32, u32, u32) {
 /// The planned titles with their keys (spec 5: the key's NN is the position in the plan) and the scan's facts.
 fn planned_titles(disc: &Disc, entries: Vec<Entry>) -> Vec<PlannedTitle> {
     let mut titles = Vec::with_capacity(entries.len());
+    add_titles(disc, &mut titles, entries);
+    titles
+}
+
+/// Adds `entries` after the titles that are there, as `planned_titles` makes them.
+fn add_titles(disc: &Disc, titles: &mut Vec<PlannedTitle>, entries: Vec<Entry>) {
     for entry in entries {
         if let Some(title) = disc.titles.get(&entry.title) {
             titles.push(PlannedTitle {
@@ -1223,7 +1459,6 @@ fn planned_titles(disc: &Disc, entries: Vec<Entry>) -> Vec<PlannedTitle> {
             });
         }
     }
-    titles
 }
 
 /// Spec 8.5 "A disc joins a session when its identity is confirmed": the show's session for the season of the first
@@ -1244,7 +1479,7 @@ fn join_session(
         .iter()
         .filter_map(|planned| match &planned.role {
             PlannedRole::Episode(episode) => Some((planned.title, episode)),
-            PlannedRole::Feature { .. } | PlannedRole::NotWanted => None,
+            PlannedRole::Feature { .. } | PlannedRole::NotWanted | PlannedRole::Extra { .. } => None,
         })
         .collect();
     let season = episodes.iter().find_map(|(_, episode)| episode.season)?;
@@ -1399,12 +1634,14 @@ pub const COPY_SPACE_MARGIN: f64 = 0.02;
 pub const WRITE_SPACE_MARGIN: f64 = 0.05;
 
 /// Bytes needed on staging for the plan's mode: Direct, the sum of `PlannedTitle.size` (a title without a size counts 0)
-/// times 1.05; Copy, `disc_size` times 1.02; rounded up. When staging and a library share a volume the engine adds the
-/// needs (spec 7); that is phase 2's. Def: T7. Use: phase 2.
+/// times 1.05, without the extras, which are ripped one at a time after the others; Copy, `disc_size` times 1.02;
+/// rounded up. When staging and a library share a volume the engine adds the needs (spec 7); that is phase 2's. Def:
+/// T7. Use: phase 2.
 pub fn staging_bytes_needed(plan: &Plan, disc_size: u64) -> u64 {
     match plan.mode {
         Mode::Direct => {
-            let planned = plan.titles.iter().map(|title| title.size.unwrap_or(0)).fold(0u64, u64::saturating_add);
+            let main = plan.titles.iter().filter(|title| !title.role.is_extra());
+            let planned = main.map(|title| title.size.unwrap_or(0)).fold(0u64, u64::saturating_add);
             with_margin(planned, DIRECT_SPACE_MARGIN)
         }
         Mode::Copy => with_margin(disc_size, COPY_SPACE_MARGIN),
@@ -2723,7 +2960,8 @@ mod tests {
         planned.sort();
         let groups = kind::groups(&disc, &kind::candidate_filter(&disc, &settings));
         let order = tv::suggest_order(tv::disc_format(&disc));
-        let mut expected: Vec<(u32, Vec<u32>)> = tv::unmapped(&groups, &disc, order, Some(2), Some(1), None, None)
+        let found = tv::unmapped(&groups, &disc, order, Some(2), Some(1), None, None, false);
+        let mut expected: Vec<(u32, Vec<u32>)> = found
             .episodes
             .into_iter()
             .map(|item| (item.title, item.episode.episodes))
@@ -3518,7 +3756,7 @@ mod tests {
             record: Some(&tmdb),
             ..LookupInputs::default()
         };
-        let refreshed = refresh_identity(&plan, &answered, &settings);
+        let refreshed = refresh_identity(&plan, &answered, &settings, None);
         assert_eq!((refreshed.identity.step, refreshed.identity.tmdb), (IdentityStep::DiscdbOne, Some(movie_id(77))));
         assert_eq!((refreshed.identity_confidence, refreshed.identity.lookup_pending), (0.95, false));
         assert_eq!(refreshed.reviews, Vec::<ReviewReason>::new());
@@ -3568,7 +3806,7 @@ mod tests {
         planned_inputs.remembered = Some(&remembered);
         let plan = run(&planned_inputs);
         assert_eq!((plan.identity.step, plan.identity_confidence), (IdentityStep::Remembered, 1.0));
-        let refreshed = refresh_identity(&plan, &LookupInputs::default(), &settings);
+        let refreshed = refresh_identity(&plan, &LookupInputs::default(), &settings, None);
         assert_eq!((refreshed.identity.step, refreshed.identity.tmdb), (IdentityStep::Remembered, Some(movie_id(6537))));
         assert_eq!(refreshed.identity_confidence, 1.0);
         assert_eq!(refreshed.titles, plan.titles);
@@ -5657,7 +5895,7 @@ mod tests {
         // The refresh with the record in hand keeps the kind, the source and the mark.
         let settings = Settings::default();
         let answered = searched(name.as_ref(), &search, Some(&record));
-        let refreshed = refresh_identity(&plans[0], &answered, &settings);
+        let refreshed = refresh_identity(&plans[0], &answered, &settings, None);
         assert_eq!((refreshed.kind, refreshed.kind_source), (Kind::Tv, KindSource::Structure));
         assert!(refreshed.evidence.kind_lookup_pending);
         assert!(!refreshed.evidence.kind_match_fit);
@@ -5906,13 +6144,13 @@ mod tests {
         let pending = LookupInputs { name: name.as_ref(), tmdb_pending: true, ..LookupInputs::default() };
         let before = plan_under(&disc, &cinema, pending, None, None);
         assert_eq!(before.identity.tmdb, None);
-        let refreshed = refresh_identity(&before, &known(), &cinema);
+        let refreshed = refresh_identity(&before, &known(), &cinema, None);
         assert_eq!(refreshed.identity.tmdb, Some(record.identity));
         assert_eq!(short(&refreshed, None), (vec![1], None));
         // The engine starts again and reads the plan from the job's file.
         let read: Plan = serde_json::from_str(&serde_json::to_string(&before).unwrap()).unwrap();
         assert_eq!(read, before);
-        assert_eq!(short(&refresh_identity(&read, &known(), &cinema), None), (vec![1], None));
+        assert_eq!(short(&refresh_identity(&read, &known(), &cinema, None), None), (vec![1], None));
         // The plan is made again after the rip, and again from its own result (T34-R6).
         let nothing = Overrides::default();
         let mut earlier = before;
@@ -6124,5 +6362,886 @@ mod tests {
         assert_eq!(write_bytes_needed(100), 105);
         assert_eq!(write_bytes_needed(101), 107);
         assert_eq!(write_bytes_needed(u64::MAX), u64::MAX);
+    }
+
+    // What-to-keep plan 6: the extras in the plan (the what-to-keep design, part 9.5).
+
+    use crate::lookup::discdb::ItemType;
+    use crate::plan::extras::ExtraKind;
+
+    /// The settings of a job whose answers are today's rules, but for this one about extras.
+    fn answered_extras(extras: KeepOrLeave) -> Settings {
+        Settings { keep: Some(Keep { extras: Some(extras), ..todays_answers() }), ..Settings::default() }
+    }
+
+    fn keeping_extras() -> Settings {
+        answered_extras(KeepOrLeave::Keep)
+    }
+
+    fn extra(kind: ExtraKind, name: Option<&str>) -> PlannedRole {
+        PlannedRole::Extra { kind, name: name.map(str::to_string) }
+    }
+
+    /// An extra that TheDiscDB does not describe.
+    fn nameless() -> PlannedRole {
+        extra(ExtraKind::Other, None)
+    }
+
+    /// The plan's titles in order, each with its role.
+    fn roles_of(plan: &Plan) -> Vec<(u32, PlannedRole)> {
+        plan.titles.iter().map(|title| (title.title, title.role.clone())).collect()
+    }
+
+    fn keys_of(plan: &Plan) -> Vec<&str> {
+        plan.titles.iter().map(|title| title.key.as_str()).collect()
+    }
+
+    /// A film of 100 minutes, title 1, and two extras, titles 2 and 3. Title 5 has no sound, title 9 repeats one clip.
+    fn film_with_extras() -> Disc {
+        made_disc(
+            false,
+            "MADE_UP_FILM",
+            &[
+                made(1, "1:40:00", "16", "00001.mpls", "1", "30000000000", "", ENG),
+                made(2, "0:10:00", "4", "00002.mpls", "2", "1000000000", "", ENG),
+                made(3, "0:02:30", "1", "00003.mpls", "3", "200000000", "", ENG),
+                made(5, "0:05:00", "1", "00005.mpls", "5", "100000000", "", &[]),
+                made(9, "0:04:00", "2", "00009.mpls", "9,9", "100000000", "", ENG),
+            ],
+        )
+    }
+
+    /// TheDiscDB's record of `film_with_extras`: disc 2 of the film with TMDb's ID 501, with a name for both extras.
+    fn extras_database() -> DiscDbRecord {
+        let title = |index: u32, length: &str, name: &str, item_type: &str| {
+            json!({"index": index, "source_file": format!("{index:05}.mpls"), "segment_map": index.to_string(),
+                "duration": length, "item": {"title": name, "type": item_type}})
+        };
+        serde_json::from_value(json!({
+            "media": {"title": "Made Up Film", "type": "Movie", "external_ids": {"tmdb": "501"}},
+            "disc": {"index": 2},
+            "titles": [
+                title(1, "1:40:00", "Made Up Film", "MainMovie"),
+                title(2, "0:10:00", "Making the Film", "Featurette"),
+                title(3, "0:02:30", "Teaser", "Trailer")
+            ]
+        }))
+        .unwrap()
+    }
+
+    /// The lookups of a disc that TheDiscDB knows by its fingerprint.
+    fn known(record: &DiscDbRecord) -> LookupInputs<'_> {
+        LookupInputs { discdb_by_fingerprint: Some(record), ..LookupInputs::default() }
+    }
+
+    /// Five rival titles of 130 minutes, 1 to 5, and four extras of ten minutes, 6 to 9: a film in copy mode.
+    fn five_cuts_with_extras() -> Disc {
+        let playlists: Vec<String> = (1..=9).map(|number| format!("{number:05}.mpls")).collect();
+        let segments: Vec<String> = (1..=9).map(|number| number.to_string()).collect();
+        let titles: Vec<Made<'_>> = (0..9)
+            .map(|at| {
+                let (length, chapters, size) = match at < 5 {
+                    true => ("2:10:00", "20", "40000000000"),
+                    false => ("0:10:00", "4", "1000000000"),
+                };
+                made(at as u32 + 1, length, chapters, &playlists[at], &segments[at], size, "", ENG)
+            })
+            .collect();
+        made_disc(false, "FIVE_CUTS", &titles)
+    }
+
+    #[test]
+    fn extras_come_last_and_change_neither_mode_nor_candidates() {
+        let disc = film_with_extras();
+        let made_with = |settings: &Settings| plan_under(&disc, settings, LookupInputs::default(), None, None);
+        let (kept, left_out) = (made_with(&keeping_extras()), made_with(&answered_extras(KeepOrLeave::LeaveOut)));
+        let film = planned("t00-00001", 1, feature(None), 6000, 30_000_000_000, Some("00001.mpls"));
+        assert_eq!(left_out.titles, vec![film.clone()]);
+        assert_eq!(
+            kept.titles,
+            vec![
+                film,
+                planned("t01-00002", 2, nameless(), 600, 1_000_000_000, Some("00002.mpls")),
+                planned("t02-00003", 3, nameless(), 150, 200_000_000, Some("00003.mpls")),
+            ]
+        );
+        assert_eq!((kept.mode, kept.title_confidence), (Mode::Direct, 0.85));
+        assert_eq!((left_out.mode, left_out.title_confidence), (Mode::Direct, 0.85));
+        assert_eq!(kept.reviews, left_out.reviews);
+        // The mode's sentence counts the candidates.
+        assert!(kept.evidence.sentences.contains(left_out.evidence.sentences.last().unwrap()));
+
+        let numbers = |titles: &mut dyn Iterator<Item = &PlannedTitle>| titles.map(|one| one.title).collect::<Vec<_>>();
+        assert_eq!(numbers(&mut kept.main_titles()), vec![1]);
+        assert_eq!(numbers(&mut kept.extras()), vec![2, 3]);
+        assert_eq!(numbers(&mut kept.wanted_titles()), vec![1, 2, 3]);
+
+        // The film needs its own room. A title that is not wanted is ripped, so it counts.
+        assert_eq!(staging_bytes_needed(&kept, 0), staging_bytes_needed(&left_out, 0));
+        let mut not_wanted = left_out.clone();
+        not_wanted.titles[0].role = PlannedRole::NotWanted;
+        assert_eq!(staging_bytes_needed(&not_wanted, 0), staging_bytes_needed(&left_out, 0));
+        assert_eq!(numbers(&mut not_wanted.main_titles()), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn an_extra_is_written_with_its_kind_and_the_name_it_has() {
+        let teaser = json!({"role": "extra", "kind": "trailer", "name": "Teaser"});
+        for (role, written) in [
+            (extra(ExtraKind::Trailer, Some("Teaser")), teaser),
+            (extra(ExtraKind::DeletedScene, None), json!({"role": "extra", "kind": "deleted_scene"})),
+        ] {
+            assert_eq!(serde_json::to_value(&role).unwrap(), written);
+            assert_eq!(serde_json::from_value::<PlannedRole>(written).unwrap(), role);
+        }
+        let record = extras_database();
+        let plan = plan_under(&film_with_extras(), &keeping_extras(), known(&record), None, None);
+        let value = serde_json::to_value(&plan).unwrap();
+        assert_eq!(serde_json::from_value::<Plan>(value).unwrap(), plan);
+    }
+
+    #[test]
+    fn candidates_come_before_extras_when_the_film_is_not_settled() {
+        const FRA: &[&[(u32, &str)]] = &[FRA_AC3];
+        let disc = made_disc(
+            false,
+            "THREE_RIVALS",
+            &[
+                made(1, "1:40:00", "16", "00001.mpls", "1", "30000000000", "", ENG),
+                made(2, "0:10:00", "4", "00002.mpls", "2", "1000000000", "", ENG),
+                made(3, "1:40:00", "16", "00003.mpls", "1", "31000000000", "", SPA),
+                made(4, "0:05:00", "2", "00004.mpls", "4", "500000000", "", ENG),
+                made(5, "1:40:00", "16", "00005.mpls", "1", "32000000000", "", FRA),
+            ],
+        );
+        // Three candidates are within the limit, five titles would not be.
+        let settings = Settings { direct_candidates_max: 3, ..keeping_extras() };
+        let plan = plan_under(&disc, &settings, LookupInputs::default(), None, None);
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
+        let film = || feature(None);
+        assert_eq!(roles_of(&plan), vec![(1, film()), (3, film()), (5, film()), (2, nameless()), (4, nameless())]);
+        assert_eq!(keys_of(&plan), vec!["t00-00001", "t01-00003", "t02-00005", "t03-00002", "t04-00004"]);
+    }
+
+    #[test]
+    fn a_disc_without_a_film_has_no_extras() {
+        // Its many chapters make title 1 a menu loop for the film's rules. The rule of the extras does not ask that.
+        let disc = made_disc(
+            false,
+            "SHORT_REELS",
+            &[
+                made(1, "0:10:00", "40", "00001.mpls", "1", "1000000000", "", ENG),
+                made(2, "0:05:00", "1", "00002.mpls", "2", "100000000", "", &[]),
+            ],
+        );
+        let extra_of_the_user = title_roles(&[(1, TitleRole::Extra)]);
+        for answers in [None, Some(&extra_of_the_user)] {
+            let plan = plan_under(&disc, &keeping_extras(), LookupInputs::default(), answers, None);
+            assert_eq!(plan.titles, vec![], "{answers:?}");
+            assert!(!plan.notes.iter().any(|noted| noted.note == Note::ExtraLeftOut), "{:?}", plan.notes);
+        }
+    }
+
+    #[test]
+    fn extras_left_out_change_no_plan() {
+        let (record, search, show) = (extras_database(), show_search(), show_record(1));
+        let discs = [film_with_extras(), five_cuts_with_extras(), orphanage(), episodes_disc("SHOW_S1_D2", true)];
+        for disc in &discs {
+            let name = disc_name(None, disc.volume_label.as_deref());
+            let lookups = [
+                LookupInputs { name: name.as_ref(), ..LookupInputs::default() },
+                LookupInputs { name: name.as_ref(), ..known(&record) },
+                searched(name.as_ref(), &search, Some(&show)),
+            ];
+            for given in lookups {
+                let written = |settings: &Settings| {
+                    serde_json::to_string_pretty(&plan_under(disc, settings, given.clone(), None, None)).unwrap()
+                };
+                let without_an_answer = Settings { keep: Some(todays_answers()), ..Settings::default() };
+                let left_out = written(&answered_extras(KeepOrLeave::LeaveOut));
+                assert_eq!(written(&without_an_answer), left_out);
+                for text in [left_out, written(&Settings::default())] {
+                    assert!(!text.contains("extra") && !text.contains("disc_number"), "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn loops_are_named_in_one_note() {
+        let said = |disc: &Disc, settings: &Settings, answers: Option<&Overrides>| -> Vec<String> {
+            let plan = plan_under(disc, settings, LookupInputs::default(), answers, None);
+            let loops = plan.notes.into_iter().filter(|noted| noted.note == Note::ExtraLeftOut);
+            loops.map(|noted| noted.detail).collect()
+        };
+        let mut disc = film_with_extras();
+        let both = "titles 5 and 9 are no extras: no sound, or one clip repeated";
+        assert_eq!(said(&disc, &keeping_extras(), None), vec![both]);
+        assert_eq!(said(&disc, &answered_extras(KeepOrLeave::LeaveOut), None), Vec::<String>::new());
+        // The user's own word for title 9 counts.
+        let answers = title_roles(&[(1, TitleRole::Feature), (9, TitleRole::Extra)]);
+        let one = "title 5 is no extra: no sound, or one clip repeated";
+        assert_eq!(said(&disc, &keeping_extras(), Some(&answers)), vec![one]);
+        disc.titles.remove(&9);
+        assert_eq!(said(&disc, &keeping_extras(), None), vec![one]);
+        disc.titles.remove(&5);
+        assert_eq!(said(&disc, &keeping_extras(), None), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_long_title_that_counts_as_an_extra_is_not_said_to_be_left_out() {
+        let disc = made_disc(
+            false,
+            "MADE_UP_FILM",
+            &[
+                made(1, "1:40:00", "16", "00001.mpls", "1,2,3,4", "30000000000", "", ENG),
+                made(2, "1:20:00", "12", "00002.mpls", "9", "20000000000", "", ENG),
+            ],
+        );
+        let left_out = "title 2 is 80 minutes long but shares too few clips with title 1 to be a version, so it \
+                        counts as an extra";
+        // Whether it is an extra is not decided there.
+        let no_version = "title 2 is 80 minutes long but shares too few clips with title 1, so it is no version of the \
+                          movie";
+        for (extras, titles) in [(KeepOrLeave::LeaveOut, 1), (KeepOrLeave::Keep, 2)] {
+            let plan = plan_under(&disc, &answered_extras(extras), LookupInputs::default(), None, None);
+            assert_eq!(plan.titles.len(), titles, "{extras:?}");
+            let kept = extras == KeepOrLeave::Keep;
+            let of_titles = plan.notes.iter().filter(|one| one.note == Note::TitleLeftOut);
+            let notes: Vec<&str> = of_titles.map(|one| one.detail.as_str()).collect();
+            assert_eq!(notes, if kept { vec![] } else { vec![left_out] });
+            let sentences = &plan.evidence.sentences;
+            assert_eq!(sentences.iter().any(|sentence| sentence == no_version), kept, "{sentences:?}");
+            assert!(!sentences.iter().any(|sentence| sentence.contains("counts as an extra")), "{sentences:?}");
+        }
+    }
+
+    #[test]
+    fn what_repeats_the_film_is_said_in_the_evidence() {
+        let disc = made_disc(
+            false,
+            "MADE_UP_FILM",
+            &[
+                made(1, "1:40:00", "16", "00001.mpls", "1,2,3,4", "30000000000", "", ENG),
+                made(2, "0:20:00", "4", "00002.mpls", "2", "5000000000", "", ENG),
+            ],
+        );
+        let plan = plan_under(&disc, &keeping_extras(), LookupInputs::default(), None, None);
+        assert_eq!(roles_of(&plan), vec![(1, feature(None))]);
+        let why = "title 2 is no extra: it is a part of what is filed";
+        assert!(plan.evidence.sentences.iter().any(|sentence| sentence == why), "{:?}", plan.evidence.sentences);
+    }
+
+    #[test]
+    fn a_version_that_an_answer_leaves_out_is_no_extra() {
+        let disc = made_disc(
+            false,
+            "MADE_UP_FILM",
+            &[
+                made(1, "2:10:00", "16", "00001.mpls", "1,2,3,4", "31000000000", "", ENG),
+                made(2, "1:40:00", "16", "00002.mpls", "1,2,9", "30000000000", "", ENG),
+                made(3, "0:10:00", "4", "00003.mpls", "20", "1000000000", "", ENG),
+            ],
+        );
+        let keep = Keep { cuts: Some(Cuts::Longest), ..keeping_extras().keep.unwrap() };
+        let settings = Settings { keep: Some(keep), ..Settings::default() };
+        let plan = plan_under(&disc, &settings, LookupInputs::default(), None, None);
+        assert_eq!(plan.versions_left_out, vec![(2, Some(6000))]);
+        assert_eq!(roles_of(&plan), vec![(1, feature(None)), (3, nameless())]);
+    }
+
+    #[test]
+    fn a_fallback_from_the_copy_keeps_the_extras() {
+        let disc = five_cuts_with_extras();
+        let copy = plan_under(&disc, &keeping_extras(), LookupInputs::default(), None, None);
+        assert_eq!((copy.mode, copy.titles.len()), (Mode::Copy, 9));
+        let fallen = fallen_back(&copy, 2).expect("the plan has a film");
+        assert_eq!(keys_of(&fallen), ["t00-00001", "t01-00002", "t05-00006", "t06-00007", "t07-00008", "t08-00009"]);
+        let titles = [&copy.titles[..2], &copy.titles[5..]].concat();
+        assert_eq!(fallen, Plan { mode: Mode::Direct, titles, ..copy.clone() });
+        assert_eq!(fallen_back(&copy, 5).map(|plan| plan.titles), Some(copy.titles.clone()));
+        assert_eq!(fallen_back(&copy, 0), None);
+        // Extras alone are nothing to fall back to.
+        let extras_alone = Plan { titles: copy.titles[5..].to_vec(), ..copy };
+        assert_eq!(fallen_back(&extras_alone, 2), None);
+    }
+
+    /// A DVD of a show: title 6 plays the episodes, titles 8 to 10, in a row, title 7 runs 24 minutes, title 11 ten.
+    fn show_on_a_dvd() -> Disc {
+        let rows = [(6, "1:46:20"), (7, "0:24:00"), (8, "0:42:00"), (9, "0:33:20"), (10, "0:31:00"), (11, "0:10:00")];
+        let numbers: Vec<String> = rows.iter().map(|(number, _)| format!("{number:02}")).collect();
+        let attrs: Vec<[(u32, &str); 4]> = rows
+            .iter()
+            .zip(&numbers)
+            .map(|((_, length), number)| [(8, "4"), (9, *length), (24, number.as_str()), (26, "1")])
+            .collect();
+        let streams: &[(u32, &[(u32, &str)])] = &[(0, DVD_VIDEO), (1, ENG_AC3)];
+        let titles: Vec<(u32, &[(u32, &str)], &[(u32, &[(u32, &str)])])> =
+            rows.iter().zip(&attrs).map(|((number, _), attrs)| (*number, attrs.as_slice(), streams)).collect();
+        disc_of(&scan_text(DVD, &titles))
+    }
+
+    #[test]
+    fn a_show_s_repeat_is_still_suggested_as_not_wanted() {
+        let disc = show_on_a_dvd();
+        let minutes = [42, 33, 31, 34, 37, 31];
+        let episodes: Vec<(u32, &str, Option<u32>)> =
+            (1..).zip(minutes).map(|(number, minutes)| (number, "", Some(minutes))).collect();
+        let show = tmdb_tv_json(99, "Show", "2010-01-01", "en", &[(1, episodes.as_slice())]);
+        let record = parse_tv(&show, "tv.json").unwrap();
+        let answers = Overrides { identity: Some(show_id(99)), season: Some(1), ..Overrides::default() };
+        let without = "the other titles fit TMDb's running times without it";
+        for (extras, word) in [(KeepOrLeave::Keep, "an extra"), (KeepOrLeave::LeaveOut, "not wanted")] {
+            let lookups = LookupInputs { record: Some(&record), ..LookupInputs::default() };
+            let plan = plan_under(&disc, &answered_extras(extras), lookups, Some(&answers), None);
+            let sentences = &plan.evidence.sentences;
+            for said in [
+                format!("title 6 suggested as not wanted: {without}"),
+                format!("title 7 suggested as {word}: {without}"),
+            ] {
+                assert!(sentences.contains(&said), "{said}: {sentences:?}");
+            }
+            // Both stay episodes without a number, so the sheet asks for them.
+            let main: BTreeMap<u32, PlannedRole> =
+                plan.main_titles().map(|title| (title.title, title.role.clone())).collect();
+            let expected: [(u32, &[u32]); 5] = [(6, &[]), (7, &[]), (8, &[1]), (9, &[2]), (10, &[3])];
+            assert_eq!(main, expected.map(|(title, numbers)| (title, episode(Some(1), numbers, None))).into());
+            let extras_planned: Vec<u32> = plan.extras().map(|title| title.title).collect();
+            assert_eq!(extras_planned, if extras == KeepOrLeave::Keep { vec![11] } else { vec![] });
+        }
+    }
+
+    #[test]
+    fn episodes_without_a_number_are_no_extras() {
+        // PU-15: nobody knows the first episode of disc 2, so no title has a number.
+        let disc = made_disc(
+            false,
+            "MADE_UP_S1_D2",
+            &[
+                made(1, "0:44:00", "5", "00001.mpls", "1", "8000000000", "", ENG),
+                made(2, "0:44:10", "5", "00002.mpls", "2", "8000000000", "", ENG),
+                made(3, "0:44:20", "5", "00003.mpls", "3", "8000000000", "", ENG),
+                made(4, "0:10:00", "4", "00004.mpls", "4", "1000000000", "", ENG),
+            ],
+        );
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let lookups = LookupInputs { name: name.as_ref(), ..LookupInputs::default() };
+        let plan = plan_under(&disc, &keeping_extras(), lookups, None, None);
+        let numberless = || episode(Some(1), &[], None);
+        assert_eq!(roles_of(&plan), vec![(1, numberless()), (2, numberless()), (3, numberless()), (4, nameless())]);
+    }
+
+    #[test]
+    fn the_disc_s_number_stands_in_the_plan_only_with_extras() {
+        let disc = film_with_extras();
+        let name = disc_name(None, Some("MADE_UP_S1_D4"));
+        assert_eq!(name.as_ref().and_then(|name| name.disc), Some(4));
+        let database = extras_database();
+        let numbered = |index: Option<i64>| {
+            let mut record = database.clone();
+            record.disc.as_mut().unwrap().index = index;
+            record
+        };
+        let number_of = |settings: &Settings, record: Option<&DiscDbRecord>, name: Option<&DiscName>| {
+            let lookups = LookupInputs { name, discdb_by_fingerprint: record, ..LookupInputs::default() };
+            let plan = plan_under(&disc, settings, lookups, None, None);
+            let written = serde_json::to_value(&plan).unwrap();
+            assert_eq!(written.get("disc_number").and_then(serde_json::Value::as_i64), plan.disc_number);
+            assert_eq!(written.get("disc_number").is_some(), plan.disc_number.is_some());
+            plan.disc_number
+        };
+        let keep = keeping_extras();
+        assert_eq!(number_of(&keep, Some(&numbered(Some(2))), name.as_ref()), Some(2));
+        assert_eq!(number_of(&keep, Some(&numbered(Some(0))), name.as_ref()), Some(4));
+        assert_eq!(number_of(&keep, Some(&numbered(None)), None), None);
+        assert_eq!(number_of(&keep, None, name.as_ref()), Some(4));
+        let leave_out = answered_extras(KeepOrLeave::LeaveOut);
+        assert_eq!(number_of(&leave_out, Some(&numbered(Some(2))), name.as_ref()), None);
+    }
+
+    #[test]
+    fn extras_keep_their_kind_and_lose_their_name_under_another_film() {
+        // As the map's episode names, TheDiscDB's names are for the film that it names (F16).
+        let (disc, settings, record) = (film_with_extras(), keeping_extras(), extras_database());
+        let film = || (1, feature(None));
+        let named = vec![
+            film(),
+            (2, extra(ExtraKind::Featurette, Some("Making the Film"))),
+            (3, extra(ExtraKind::Trailer, Some("Teaser"))),
+        ];
+        let nameless = vec![film(), (2, extra(ExtraKind::Featurette, None)), (3, extra(ExtraKind::Trailer, None))];
+        let first = plan_under(&disc, &settings, known(&record), None, None);
+        assert_eq!(roles_of(&first), named);
+        for (id, expected) in [(501, &named), (777, &nameless)] {
+            let answers = Overrides { identity: Some(movie_id(id)), ..Overrides::default() };
+            for earlier in [None, Some(&first)] {
+                let plan = plan_under(&disc, &settings, known(&record), Some(&answers), earlier);
+                assert_eq!(&roles_of(&plan), expected, "{id}");
+            }
+        }
+    }
+
+    /// `extras_database` as an entry without TMDb's ID, whose third title is an extra of no kind that has a
+    /// folder of its own.
+    fn entry_without_an_id() -> DiscDbRecord {
+        let mut record = extras_database();
+        record.media.as_mut().unwrap().external_ids.tmdb = None;
+        record.titles[2].item.as_mut().unwrap().item_type = ItemType::Extra;
+        record
+    }
+
+    /// The titles of `film_with_extras` as `entry_without_an_id` names them, or without the names.
+    fn entry_roles(named: bool) -> Vec<(u32, PlannedRole)> {
+        let name = |name: &'static str| Some(name).filter(|_| named);
+        vec![
+            (1, feature(None)),
+            (2, extra(ExtraKind::Featurette, name("Making the Film"))),
+            (3, extra(ExtraKind::Other, name("Teaser"))),
+        ]
+    }
+
+    /// TMDb's record of the film `id` with this title.
+    fn film_called(id: i64, title: &str) -> TmdbRecord {
+        parse_movie(&tmdb_movie_json(id, title, title, "2001-02-03", "en", Some(100)), "movie.json").unwrap()
+    }
+
+    /// KP6-E22: an entry of TheDiscDB without a TMDb ID is of the film in hand when it has that film's title, whatever
+    /// its letters and marks.
+    #[test]
+    fn an_entry_without_a_tmdb_id_names_the_extras_of_the_film_with_its_title() {
+        let (disc, settings, record) = (film_with_extras(), keeping_extras(), entry_without_an_id());
+        let first = plan_under(&disc, &settings, known(&record), None, None);
+        assert_eq!(roles_of(&first), entry_roles(true));
+        let (own, other) = (film_called(501, "MADE UP: Film"), film_called(777, "Another Film"));
+        for (film, is_named) in [(&own, true), (&other, false)] {
+            let lookups = || LookupInputs { record: Some(film), ..known(&record) };
+            let answers = Overrides { identity: Some(film.identity), ..Overrides::default() };
+            for earlier in [None, Some(&first)] {
+                let plan = plan_under(&disc, &settings, lookups(), Some(&answers), earlier);
+                assert_eq!(roles_of(&plan), entry_roles(is_named), "{}", film.title);
+            }
+        }
+        // While TMDb's record is not there nobody can tell, so no name is taken.
+        let answers = Overrides { identity: Some(movie_id(501)), ..Overrides::default() };
+        let plan = plan_under(&disc, &settings, known(&record), Some(&answers), None);
+        assert_eq!(roles_of(&plan), entry_roles(false));
+    }
+
+    /// A review that says the film again takes no name away, whatever the kind of the extra: the names in hand are of
+    /// this film.
+    #[test]
+    fn an_extra_keeps_its_name_while_the_film_stays_the_same() {
+        let (disc, settings, record) = (film_with_extras(), keeping_extras(), entry_without_an_id());
+        let answers = Overrides { identity: Some(movie_id(501)), ..Overrides::default() };
+        let film = film_called(501, "Made Up Film");
+        let lookups = LookupInputs { record: Some(&film), ..known(&record) };
+        let first = plan_under(&disc, &settings, lookups, Some(&answers), None);
+        assert_eq!(roles_of(&first), entry_roles(true));
+        // TMDb's record is gone from the job, so the plan made afresh has the kinds and no names.
+        let again = plan_under(&disc, &settings, known(&record), Some(&answers), Some(&first));
+        assert_eq!(again.identity.tmdb, first.identity.tmdb);
+        assert_eq!(roles_of(&again), entry_roles(true));
+        let another = Overrides { identity: Some(movie_id(777)), ..Overrides::default() };
+        let plan = plan_under(&disc, &settings, known(&record), Some(&another), Some(&first));
+        assert_eq!(roles_of(&plan), entry_roles(false));
+    }
+
+    /// KP6-E22: a plan made before TheDiscDB answered has extras without a name. The answer that the job waited for
+    /// names them, as in a plan made with it, and changes no title.
+    #[test]
+    fn a_late_answer_names_the_extras_that_have_no_name() {
+        let (disc, settings, record) = (film_with_extras(), keeping_extras(), extras_database());
+        let whole = plan_under(&disc, &settings, known(&record), None, None);
+        let early = plan_under(&disc, &settings, LookupInputs::default(), None, None);
+        assert_eq!(roles_of(&early), vec![(1, feature(None)), (2, nameless()), (3, nameless())]);
+        let late = refresh_identity(&early, &known(&record), &settings, Some(&disc));
+        assert_eq!(late.titles, whole.titles);
+        // Without the scan the names stay away, and nothing else differs.
+        let unread = refresh_identity(&early, &known(&record), &settings, None);
+        assert_eq!(unread, Plan { titles: early.titles.clone(), ..late.clone() });
+        // Once named, a second look changes nothing, and neither does one with no answer.
+        assert_eq!(refresh_identity(&late, &known(&record), &settings, Some(&disc)).titles, late.titles);
+        assert_eq!(refresh_identity(&late, &LookupInputs::default(), &settings, Some(&disc)).titles, late.titles);
+        // A job without extras comes out as it did.
+        let leave_out = answered_extras(KeepOrLeave::LeaveOut);
+        let early = plan_under(&disc, &leave_out, LookupInputs::default(), None, None);
+        let with = |scan| refresh_identity(&early, &known(&record), &leave_out, scan);
+        assert_eq!(with(Some(&disc)), with(None));
+        assert_eq!(with(Some(&disc)).titles, early.titles);
+    }
+
+    /// The names of a late answer are for the film that it names, by TMDb's ID or by the title (KP6-E22). Which titles
+    /// are extras never changes, also when the answer calls one the film.
+    #[test]
+    fn a_late_answer_for_another_film_names_no_extra() {
+        let (disc, settings) = (film_with_extras(), keeping_extras());
+        let (with_id, without) = (extras_database(), entry_without_an_id());
+        let (own, other) = (film_called(501, "Made Up Film"), film_called(777, "Another Film"));
+        for (record, film, is_named) in
+            [(&with_id, &own, true), (&with_id, &other, false), (&without, &own, true), (&without, &other, false)]
+        {
+            let answers = Overrides { identity: Some(film.identity), ..Overrides::default() };
+            let pending = LookupInputs { record: Some(film), ..LookupInputs::default() };
+            let early = plan_under(&disc, &settings, pending, Some(&answers), None);
+            assert_eq!(roles_of(&early)[1..], [(2, nameless()), (3, nameless())]);
+            assert_eq!(early.identity.step, IdentityStep::Reviewed);
+            let answered = LookupInputs { record: Some(film), ..known(record) };
+            let late = refresh_identity(&early, &answered, &settings, Some(&disc));
+            let has_name = |planned: &PlannedTitle| matches!(&planned.role, PlannedRole::Extra { name: Some(_), .. });
+            assert_eq!(late.extras().map(has_name).collect::<Vec<_>>(), [is_named; 2], "{}", film.title);
+            let whole = plan_under(&disc, &settings, answered, Some(&answers), None);
+            assert_eq!(roles_of(&late), roles_of(&whole), "{}", film.title);
+        }
+        // The user called title 2 an extra, and the answer calls it a film of its own.
+        let mut calls_it_a_film = extras_database();
+        calls_it_a_film.titles[1].item.as_mut().unwrap().item_type = ItemType::MainMovie;
+        let early = plan_under(&disc, &settings, LookupInputs::default(), None, None);
+        let late = refresh_identity(&early, &known(&calls_it_a_film), &settings, Some(&disc));
+        assert_eq!(roles_of(&late)[1], (2, extra(ExtraKind::Other, Some("Making the Film"))));
+        assert_eq!(late.main_titles().map(|title| title.title).collect::<Vec<_>>(), [1]);
+    }
+
+    /// Two titles that play the same parts are one extra. The plan took the first, and the answer names the second.
+    #[test]
+    fn a_late_answer_names_an_extra_by_its_other_title() {
+        let settings = keeping_extras();
+        let disc = made_disc(
+            false,
+            "MADE_UP_FILM",
+            &[
+                made(1, "1:40:00", "16", "00001.mpls", "1", "30000000000", "", ENG),
+                made(2, "0:10:00", "4", "00002.mpls", "2", "1000000000", "", ENG),
+                made(4, "0:10:00", "4", "00004.mpls", "2", "1000000000", "", ENG),
+            ],
+        );
+        let mut record = extras_database();
+        record.titles.truncate(2);
+        record.titles[1].source_file = Some("00004.mpls".to_string());
+        let early = plan_under(&disc, &settings, LookupInputs::default(), None, None);
+        assert_eq!(roles_of(&early), vec![(1, feature(None)), (2, nameless())]);
+        let late = refresh_identity(&early, &known(&record), &settings, Some(&disc));
+        let named = extra(ExtraKind::Featurette, Some("Making the Film"));
+        assert_eq!(roles_of(&late), vec![(1, feature(None)), (2, named)]);
+    }
+
+    #[test]
+    fn an_extra_the_answers_do_not_name_stays_one() {
+        let (disc, settings, record) = (film_with_extras(), keeping_extras(), extras_database());
+        let mut first = plan_under(&disc, &settings, known(&record), None, None);
+        // Title 2 was planned before TheDiscDB answered. The rule calls title 5 no extra, but an earlier answer did.
+        first.titles[1].role = nameless();
+        let word = extra(ExtraKind::Trailer, Some("Silent Teaser"));
+        first.titles.push(planned("t03-00005", 5, word.clone(), 300, 100_000_000, Some("00005.mpls")));
+        let answers = title_roles(&[(1, TitleRole::Feature)]);
+        let again = plan_under(&disc, &settings, known(&record), Some(&answers), Some(&first));
+        assert_eq!(ripped_facts(&again), ripped_facts(&first));
+        let expected = vec![
+            (1, feature(None)),
+            (2, extra(ExtraKind::Featurette, Some("Making the Film"))),
+            (3, extra(ExtraKind::Trailer, Some("Teaser"))),
+            (5, word),
+        ];
+        assert_eq!(roles_of(&again), expected);
+        // Only the title that an answer names is the user's.
+        assert_eq!(again.titles.iter().map(|title| title.remembered).collect::<Vec<_>>(), [true, false, false, false]);
+        assert_eq!((again.title_confidence, again.disc_number), (1.00, Some(2)));
+        let twice = plan_under(&disc, &settings, known(&record), Some(&answers), Some(&again));
+        assert_eq!(twice, again);
+    }
+
+    #[test]
+    fn a_title_left_open_after_a_copy_becomes_an_extra_by_the_rule() {
+        let (disc, settings) = (film_with_extras(), keeping_extras());
+        let first = plan_under(&disc, &settings, LookupInputs::default(), None, None);
+        let offered = offering(&Plan { mode: Mode::Copy, titles: vec![], ..first }, &disc, &[1, 2, 3, 5, 9], false);
+        assert!(offered.titles.iter().all(|title| title.role == PlannedRole::NotWanted));
+        let film = title_roles(&[(1, TitleRole::Feature)]);
+        let answered = |disc: &Disc, earlier: &Plan, answers: &Overrides| {
+            let again = plan_under(disc, &settings, LookupInputs::default(), Some(answers), Some(earlier));
+            assert_eq!(ripped_facts(&again), ripped_facts(earlier));
+            let twice = plan_under(disc, &settings, LookupInputs::default(), Some(answers), Some(&again));
+            assert_eq!(twice, again);
+            roles_of(&again)
+        };
+        let not_wanted = || PlannedRole::NotWanted;
+        assert_eq!(
+            answered(&disc, &offered, &film),
+            vec![(1, feature(None)), (2, nameless()), (3, nameless()), (5, not_wanted()), (9, not_wanted())]
+        );
+
+        // A copy of a film offers its candidates as the film. One that is not named is an extra too.
+        let disc = five_cuts_with_extras();
+        let copy = plan_under(&disc, &settings, LookupInputs::default(), None, None);
+        let roles = answered(&disc, &copy, &title_roles(&[(2, TitleRole::Feature)]));
+        let expected: Vec<(u32, PlannedRole)> =
+            (1..=9).map(|title| (title, if title == 2 { feature(None) } else { nameless() })).collect();
+        assert_eq!(roles, expected);
+
+        // One that only repeats the film is none.
+        let disc = three_rivals_without_a_pick();
+        let two = Settings { direct_candidates_max: 2, ..keeping_extras() };
+        let copy = plan_under(&disc, &two, LookupInputs::default(), None, None);
+        assert_eq!((copy.mode, copy.titles.len()), (Mode::Copy, 3));
+        assert_eq!(answered(&disc, &copy, &film), vec![(1, feature(None)), (2, not_wanted()), (3, not_wanted())]);
+    }
+
+    #[test]
+    fn the_word_extra_makes_one_and_says_nothing_about_film_or_show() {
+        let (settings, record) = (keeping_extras(), extras_database());
+        // The kind and the name are the rule's.
+        let disc = film_with_extras();
+        let first = plan_under(&disc, &settings, known(&record), None, None);
+        let answers = title_roles(&[(1, TitleRole::Feature), (2, TitleRole::Extra), (5, TitleRole::Extra)]);
+        let expected = vec![
+            (1, feature(None)),
+            (2, extra(ExtraKind::Featurette, Some("Making the Film"))),
+            (3, extra(ExtraKind::Trailer, Some("Teaser"))),
+        ];
+        let again = plan_under(&disc, &settings, known(&record), Some(&answers), Some(&first));
+        assert_eq!(roles_of(&again), expected);
+        // Without an earlier plan title 5, which the rule passes over, is there too.
+        let anew = plan_under(&disc, &settings, known(&record), Some(&answers), None);
+        assert_eq!(roles_of(&anew), [expected, vec![(5, nameless())]].concat());
+        let said = "title 5 is an extra";
+        assert!(anew.evidence.sentences.iter().any(|sentence| sentence == said), "{:?}", anew.evidence.sentences);
+
+        // Title 2 is another cut of title 1, so the rule calls it no extra.
+        let disc = two_rival_cuts();
+        let first = plan_under(&disc, &settings, LookupInputs::default(), None, None);
+        let answers = title_roles(&[(1, TitleRole::Feature), (2, TitleRole::Extra)]);
+        for earlier in [None, Some(&first)] {
+            let plan = plan_under(&disc, &settings, LookupInputs::default(), Some(&answers), earlier);
+            assert_eq!(roles_of(&plan), vec![(1, feature(None)), (2, nameless())]);
+            assert_eq!((plan.kind, plan.title_confidence), (Kind::Movie, 1.00));
+        }
+
+        let word = (2, TitleRole::Extra);
+        let episodes = (3, TitleRole::Episodes { season: 1, episodes: vec![1] });
+        assert_eq!(answered_kind(&title_roles(&[word.clone()])), None);
+        assert_eq!(answered_kind(&title_roles(&[word.clone(), episodes])), Some(Kind::Tv));
+        assert_eq!(answered_kind(&title_roles(&[word, (1, TitleRole::Feature)])), Some(Kind::Movie));
+        let entry = TitleOverrideEntry { title: 2, role: TitleRole::Extra };
+        assert_eq!(serde_json::to_value(&entry).unwrap(), json!({"title": 2, "role": "extra"}));
+        assert_eq!(serde_json::from_value::<TitleOverrideEntry>(json!({"title": 2, "role": "extra"})).unwrap(), entry);
+    }
+
+    #[test]
+    fn an_ignored_title_is_never_an_extra() {
+        let (disc, settings) = (film_with_extras(), keeping_extras());
+        let answers = title_roles(&[(1, TitleRole::Feature), (2, TitleRole::Ignored), (5, TitleRole::Ignored)]);
+        let anew = plan_under(&disc, &settings, LookupInputs::default(), Some(&answers), None);
+        assert_eq!(roles_of(&anew), vec![(1, feature(None)), (3, nameless())]);
+        let first = plan_under(&disc, &settings, LookupInputs::default(), None, None);
+        let again = plan_under(&disc, &settings, LookupInputs::default(), Some(&answers), Some(&first));
+        assert_eq!(roles_of(&again), vec![(1, feature(None)), (2, PlannedRole::NotWanted), (3, nameless())]);
+    }
+
+    #[test]
+    fn a_title_not_named_is_an_error_while_extras_are_left_out() {
+        let (disc, library) = (two_rival_cuts(), LibraryFacts::default());
+        let answers = title_roles(&[(1, TitleRole::Feature)]);
+        // With the extras kept too, when the titles were ripped one by one: each was on the sheet.
+        for (extras, mode) in [
+            (KeepOrLeave::LeaveOut, Mode::Direct),
+            (KeepOrLeave::LeaveOut, Mode::Copy),
+            (KeepOrLeave::Keep, Mode::Direct),
+        ] {
+            let settings = answered_extras(extras);
+            let first = Plan { mode, ..plan_under(&disc, &settings, LookupInputs::default(), None, None) };
+            let again = PlanInputs {
+                overrides: Some(&answers),
+                earlier: Some(&first),
+                ..inputs(&disc, LookupInputs::default(), &settings, &library)
+            };
+            let refused = "the owner's Assign titles does not name title 2 (t01-00002)";
+            assert_eq!(plan(&again), Err(refused.to_string()), "{extras:?} {mode:?}");
+        }
+    }
+
+    #[test]
+    fn the_extras_get_their_names_back_with_the_right_film() {
+        let (disc, settings, record) = (film_with_extras(), keeping_extras(), extras_database());
+        let answered = |id: i64, earlier: &Plan| {
+            let answers = Overrides { identity: Some(movie_id(id)), ..Overrides::default() };
+            plan_under(&disc, &settings, known(&record), Some(&answers), Some(earlier))
+        };
+        let first = plan_under(&disc, &settings, known(&record), None, None);
+        let wrong = answered(777, &first);
+        let nameless_ones = [extra(ExtraKind::Featurette, None), extra(ExtraKind::Trailer, None)];
+        assert_eq!(wrong.extras().map(|title| title.role.clone()).collect::<Vec<_>>(), nameless_ones);
+        let right = answered(501, &wrong);
+        assert_eq!(right.titles, first.titles);
+        assert_eq!(answered(501, &right), right);
+        // TheDiscDB answered only after the first plan.
+        let before = plan_under(&disc, &settings, LookupInputs::default(), None, None);
+        assert_eq!(roles_of(&before), vec![(1, feature(None)), (2, nameless()), (3, nameless())]);
+        assert_eq!(answered(501, &before).titles, first.titles);
+    }
+
+    #[test]
+    fn the_note_of_the_loops_follows_a_plan_made_again() {
+        let (disc, settings) = (film_with_extras(), keeping_extras());
+        let again = |earlier: &Plan, answers: &Overrides| {
+            let plan = plan_under(&disc, &settings, LookupInputs::default(), Some(answers), Some(earlier));
+            assert_eq!(plan_under(&disc, &settings, LookupInputs::default(), Some(answers), Some(&plan)), plan);
+            plan
+        };
+        let said = |plan: &Plan| -> Vec<String> {
+            let loops = plan.notes.iter().filter(|noted| noted.note == Note::ExtraLeftOut);
+            loops.map(|noted| noted.detail.clone()).collect()
+        };
+        let both = "titles 5 and 9 are no extras: no sound, or one clip repeated";
+        let one = "title 9 is no extra: no sound, or one clip repeated";
+        // A copy whose first plan had no title has no note yet.
+        let first = plan_under(&disc, &settings, LookupInputs::default(), None, None);
+        let no_title = Plan { mode: Mode::Copy, titles: vec![], notes: vec![], ..first.clone() };
+        let offered = offering(&no_title, &disc, &[1, 2, 3, 5, 9], false);
+        let film = title_roles(&[(1, TitleRole::Feature)]);
+        assert_eq!(said(&again(&offered, &film)), vec![both]);
+        // The user calls title 5 an extra. A later answer that names no title changes nothing about it.
+        let with_an_extra = title_roles(&[(1, TitleRole::Feature), (5, TitleRole::Extra)]);
+        let named = again(&offered, &with_an_extra);
+        assert_eq!(said(&named), vec![one]);
+        let identity = Overrides { identity: Some(movie_id(501)), ..Overrides::default() };
+        assert_eq!(said(&again(&named, &identity)), vec![one]);
+        // The first plan's own note goes, and its other notes stay.
+        let other = Noted { note: Note::TitleLeftOut, stream: None, detail: "why".to_string() };
+        let mut noted = offering(&Plan { mode: Mode::Copy, titles: vec![], ..first }, &disc, &[1, 2, 3, 5, 9], false);
+        noted.notes.push(other.clone());
+        assert_eq!(said(&noted), vec![both]);
+        let named = again(&noted, &with_an_extra);
+        assert_eq!(said(&named), vec![one]);
+        assert!(named.notes.contains(&other), "{:?}", named.notes);
+    }
+
+    #[test]
+    fn a_second_rip_of_a_film_finds_its_extras_again() {
+        use crate::decision::{remember, Made};
+        use crate::remembered::By;
+        let (disc, record) = (film_with_extras(), extras_database());
+        // The file was made while the extras were left out. It never holds one, so it is whole all the same.
+        for extras in [KeepOrLeave::Keep, KeepOrLeave::LeaveOut] {
+            let earlier = answered_extras(extras);
+            let first = plan_under(&disc, &earlier, known(&record), None, None);
+            let made = Made { keep: earlier.keep.as_ref(), ..Made::default() };
+            let file = remember("FP", &disc, &first, &[], &Overrides::default(), &made).unwrap();
+            assert_eq!((file.by, file.titles.len()), (Some(By::Rules), 1), "{extras:?}");
+
+            let (settings, library) = (keeping_extras(), LibraryFacts::default());
+            let mut second = inputs(&disc, known(&record), &settings, &library);
+            second.remembered = Some(&file);
+            let plan = run(&second);
+            assert_eq!(plan.identity.step, IdentityStep::Remembered);
+            let expected = vec![
+                (1, feature(None)),
+                (2, extra(ExtraKind::Featurette, Some("Making the Film"))),
+                (3, extra(ExtraKind::Trailer, Some("Teaser"))),
+            ];
+            assert_eq!(roles_of(&plan), expected, "{extras:?}");
+            assert_eq!(plan.titles.iter().map(|title| title.remembered).collect::<Vec<_>>(), [true, false, false]);
+            assert!(plan.notes.iter().any(|noted| noted.note == Note::ExtraLeftOut), "{:?}", plan.notes);
+        }
+    }
+
+    /// The same when TheDiscDB's entry has no TMDb ID (KP6-E22): the same extra has the same name, so it is filed once.
+    #[test]
+    fn a_second_rip_finds_the_names_of_an_entry_without_a_tmdb_id_again() {
+        use crate::decision::{remember, Made};
+        let (disc, record, settings) = (film_with_extras(), entry_without_an_id(), keeping_extras());
+        let film = film_called(501, "Made Up Film");
+        let page = search_json(&[("movie", 501, "Made Up Film", "Made Up Film", "2001-02-03")]);
+        let search = parse_search(&page, "search").unwrap();
+        let lookups = || LookupInputs { search: Some(&search), record: Some(&film), ..known(&record) };
+        let first = plan_under(&disc, &settings, lookups(), None, None);
+        assert_eq!((first.identity.tmdb, roles_of(&first)), (Some(movie_id(501)), entry_roles(true)));
+        let made = Made { keep: settings.keep.as_ref(), ..Made::default() };
+        let file = remember("FP", &disc, &first, &[], &Overrides::default(), &made).unwrap();
+        let library = LibraryFacts::default();
+        let mut second = inputs(&disc, lookups(), &settings, &library);
+        second.remembered = Some(&file);
+        let plan = run(&second);
+        assert_eq!(plan.identity.step, IdentityStep::Remembered);
+        assert_eq!(roles_of(&plan), entry_roles(true));
+    }
+
+    #[test]
+    fn a_second_rip_of_a_show_finds_its_extras_again() {
+        let disc = made_disc(
+            false,
+            "MADE_UP_S1_D1",
+            &[
+                made(1, "0:44:00", "5", "00001.mpls", "1", "8000000000", "", ENG),
+                made(2, "0:44:10", "5", "00002.mpls", "2", "8000000000", "", ENG),
+                made(3, "0:44:20", "5", "00003.mpls", "3", "8000000000", "", ENG),
+                made(4, "0:10:00", "4", "00004.mpls", "4", "1000000000", "", ENG),
+                made(5, "2:12:30", "15", "00005.mpls", "1,2,3", "24000000000", "", ENG),
+            ],
+        );
+        let of_episode = |number: u32, seconds: u32| {
+            let role = TitleRole::Episodes { season: 1, episodes: vec![number] };
+            remembered_title(&format!("{number:05}.mpls"), &number.to_string(), seconds, role)
+        };
+        let titles = vec![of_episode(1, 2640), of_episode(2, 2650), of_episode(3, 2660)];
+        let file = Remembered { tmdb: show_id(99), ..remembered_film(titles) };
+        let (settings, library) = (keeping_extras(), LibraryFacts::default());
+        let mut second = inputs(&disc, LookupInputs::default(), &settings, &library);
+        second.remembered = Some(&file);
+        let plan = run(&second);
+        let of = |number: u32| (number, episode(Some(1), &[number], None));
+        assert_eq!(roles_of(&plan), vec![of(1), of(2), of(3), (4, nameless())]);
+        assert_eq!(plan.titles.iter().map(|title| title.remembered).collect::<Vec<_>>(), [true, true, true, false]);
+        let why = "title 5 is no extra: it is a play-all";
+        assert!(plan.evidence.sentences.iter().any(|sentence| sentence == why), "{:?}", plan.evidence.sentences);
+    }
+
+    #[test]
+    fn episodes_that_a_review_assigned_tell_the_play_all_from_the_extras() {
+        // On a DVD the length of all episodes together tells it, so the assigned ones must count as numbered.
+        let disc = show_on_a_dvd();
+        let of = |number: u32| TitleRole::Episodes { season: 1, episodes: vec![number] };
+        let answers = title_roles(&[(8, of(1)), (9, of(2)), (10, of(3))]);
+        let plan = plan_under(&disc, &keeping_extras(), LookupInputs::default(), Some(&answers), None);
+        let planned = |title: u32, number: u32| (title, episode(Some(1), &[number], None));
+        let expected = vec![planned(8, 1), planned(9, 2), planned(10, 3), (7, nameless()), (11, nameless())];
+        assert_eq!(roles_of(&plan), expected);
+        let why = "title 6 is no extra: it plays all episodes";
+        assert!(plan.evidence.sentences.iter().any(|sentence| sentence == why), "{:?}", plan.evidence.sentences);
+    }
+
+    #[test]
+    fn a_title_with_a_smaller_picture_is_suggested_as_an_extra() {
+        let rows = [(1, "0:35:00", "720x480"), (2, "0:42:00", "1920x1080"), (3, "0:42:10", "1920x1080")];
+        let rows = [rows.as_slice(), &[(4, "0:42:20", "1920x1080"), (5, "0:10:00", "720x480")]].concat();
+        let files: Vec<(String, String)> =
+            rows.iter().map(|(number, _, _)| (format!("{number:05}.mpls"), number.to_string())).collect();
+        let attrs: Vec<[(u32, &str); 5]> = rows
+            .iter()
+            .zip(&files)
+            .map(|((_, length, _), (file, map))| {
+                [(8, "4"), (9, *length), (11, "8000000000"), (16, file.as_str()), (26, map.as_str())]
+            })
+            .collect();
+        let videos: Vec<[(u32, &str); 2]> = rows.iter().map(|(_, _, size)| [(1, "Video"), (19, *size)]).collect();
+        let streams: Vec<[(u32, &[(u32, &str)]); 2]> =
+            videos.iter().map(|video| [(0, video.as_slice()), (1, ENG_AC3)]).collect();
+        let titles: Vec<(u32, &[(u32, &str)], &[(u32, &[(u32, &str)])])> = rows
+            .iter()
+            .zip(attrs.iter().zip(&streams))
+            .map(|((number, _, _), (attrs, streams))| (*number, attrs.as_slice(), streams.as_slice()))
+            .collect();
+        let disc = disc_of(&scan_text(&[(1, "Blu-ray disc")], &titles));
+        let answers = Overrides { identity: Some(show_id(99)), season: Some(1), ..Overrides::default() };
+        for (extras, word) in [(KeepOrLeave::Keep, "an extra"), (KeepOrLeave::LeaveOut, "not wanted")] {
+            let plan = plan_under(&disc, &answered_extras(extras), LookupInputs::default(), Some(&answers), None);
+            let said = format!("title 1 suggested as {word}: smaller picture than the other titles");
+            assert!(plan.evidence.sentences.contains(&said), "{said}: {:?}", plan.evidence.sentences);
+            // The review asks for it, so it is no extra yet.
+            let main: BTreeMap<u32, PlannedRole> =
+                plan.main_titles().map(|title| (title.title, title.role.clone())).collect();
+            let expected: [(u32, &[u32]); 4] = [(1, &[]), (2, &[1]), (3, &[2]), (4, &[3])];
+            assert_eq!(main, expected.map(|(title, numbers)| (title, episode(Some(1), numbers, None))).into());
+            let extras_planned: Vec<u32> = plan.extras().map(|title| title.title).collect();
+            assert_eq!(extras_planned, if extras == KeepOrLeave::Keep { vec![5] } else { vec![] });
+        }
     }
 }

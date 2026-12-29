@@ -46,7 +46,7 @@ as you would want to watch it.
 
 <p align="center">
   <img src="docs/images/what-is-kept.svg" width="880"
-       alt="What ends up in the file is your choice: everything on the disc, which is every version of the film, every sound track, all subtitles and all extras; or what you choose by languages, sound tracks, commentary, subtitles, versions and extras. Extras are coming soon. You answer once, for every disc.">
+       alt="What ends up in the file is your choice: everything on the disc, which is every version of the film, every sound track, all subtitles and all extras; or what you choose by languages, sound tracks, commentary, subtitles, versions and extras. You answer once, for every disc.">
 </p>
 
 **You choose.** Before your first rip lazymkv asks what you want to keep, in plain words and without steering you to an
@@ -62,9 +62,10 @@ and you can change your mind at any time.
 - **Subtitles.** Which languages; the ordinary ones, those for the deaf and hard of hearing, or both; and whether you
   want the ones that appear only when somebody speaks another language.
 - **Versions.** Every version of the film on the disc, the longest, or the cinema version.
+- **Extras.** Making-of movies, trailers and deleted scenes, each as a file of its own beside the film, or none.
 - **Chapters** are kept.
 
-Extras and 3D are not copied yet.
+3D is not copied yet.
 
 ## When lazymkv is not sure
 

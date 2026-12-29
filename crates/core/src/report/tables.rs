@@ -404,6 +404,7 @@ const JOB: &[Row] = &[
     ("/titles/*/rip_started_ms", Time),
     ("/titles/*/copy_index", Number),
     ("/titles/*/read_failures", Number),
+    ("/titles/*/left_out", Sentence),
     ("/filed_unix", Time),
     // Paths in the library.
     ("/collisions", Blank),
@@ -440,8 +441,9 @@ const PLAN: &[Row] = &[
     ("/plan/titles/*/role/theatrical", Word),
     ("/plan/titles/*/role/season", Number),
     ("/plan/titles/*/role/episodes/*", Number),
-    // TMDb's name of the episode.
+    // TMDb's name of the episode, or TheDiscDB's of the extra.
     ("/plan/titles/*/role/name", Out),
+    ("/plan/titles/*/role/kind", Word),
     ("/plan/titles/*/seconds", Number),
     ("/plan/titles/*/size", Number),
     ("/plan/titles/*/source_file", Word),
@@ -454,6 +456,7 @@ const PLAN: &[Row] = &[
     // A title's number and its seconds.
     ("/plan/versions_left_out/*/0", Number),
     ("/plan/versions_left_out/*/1", Number),
+    ("/plan/disc_number", Number),
     // TMDb's original language. The reader needs the last two, so the second is empty and the last always `false`.
     ("/plan/wanted/original_two_letter", Out),
     ("/plan/wanted/original", Blank),

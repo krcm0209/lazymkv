@@ -417,8 +417,9 @@ impl DiscFacts {
         Some(DiscFacts { scan, typed, format, bytes, is_ready: OnceCell::new(), listed: Listed::new(), passes: None })
     }
 
-    /// The job's work in `state`, in which a title that was given up is read no more. None when its passes are not
-    /// known.
+    /// The job's work in `state`, in which a title that was given up is read no more, and of an extra that is left out
+    /// nothing is to come (KP6-E24). A job with a title given up reads no extra either, since `next_title` takes one
+    /// only when every main title is done. None when its passes are not known.
     fn work(
         &mut self,
         agent: &AgentSeam,
@@ -433,15 +434,18 @@ impl DiscFacts {
             self.passes = Some(self.read_passes(agent, host, job_dir, record, plan, settings));
         }
         let passes = self.passes.as_ref()?.as_ref().ok()?;
+        let title_of = |key: &str| record.titles.iter().find(|title| title.key == key);
         let is_out = |key: &str| {
-            let title = record.titles.iter().find(|title| title.key == key);
-            title.is_some_and(|title| is_done(title) || (reads_titles(state) && is_given_up(record, title)))
+            title_of(key).is_some_and(|title| is_done(title) || (reads_titles(state) && is_given_up(record, title)))
         };
+        let is_left_out = |key: &str| title_of(key).is_some_and(|title| title.left_out.is_some());
+        let lost = is_lost(record, state);
         let titles = plan.titles.iter().map(|planned| TitleWork {
             key: planned.key.clone(),
             size: planned.size,
-            out: is_out(&planned.key),
-            wanted: planned.role != PlannedRole::NotWanted,
+            out: is_out(&planned.key) || (lost && planned.role.is_extra()),
+            wanted: planned.role != PlannedRole::NotWanted && !is_left_out(&planned.key),
+            extra: planned.role.is_extra(),
             passes: passes.titles.get(&planned.key).cloned().unwrap_or_default(),
         });
         Some(JobWork { mode: plan.mode, disc_bytes: self.bytes, titles: titles.collect(), menu: passes.menu })

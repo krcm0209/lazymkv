@@ -49,7 +49,46 @@ pub struct Keep {
     pub asked: Option<u32>,
 }
 
+/// What a user is told after an update that added a question (the what-to-keep design, part 9.7; KO-4): once as a
+/// notification, and by `lazymkvctl keep` and the snapshot for as long as it holds. It never makes a disc wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum News {
+    /// The question on extras is new to a user who had answered everything: they are left out as before.
+    Extras,
+    /// The user keeps everything, which holds the extras from now on.
+    ExtrasByEverything,
+}
+
+impl News {
+    /// What the user is told.
+    pub fn text(self) -> &'static str {
+        match self {
+            News::Extras => {
+                "lazymkv can now keep the extras of a disc: making-of movies, trailers, deleted scenes. Until you say \
+                 what you want, they are left out as before. Answer with lazymkvctl keep ask."
+            }
+            News::ExtrasByEverything => {
+                "lazymkv can now keep the extras of a disc. You chose to keep everything, so it keeps them from now \
+                 on, each as a file of its own. Copying a disc takes longer."
+            }
+        }
+    }
+}
+
 impl Keep {
+    /// What the question on extras changed for a user who had answered every question before it, None when there is
+    /// nothing to tell.
+    pub fn news(&self) -> Option<News> {
+        let extras = questions().iter().find(|question| question.key == Key::Extras)?;
+        if self.asked.is_none_or(|asked| asked >= extras.since) {
+            return None;
+        }
+        if self.everything() {
+            return Some(News::ExtrasByEverything);
+        }
+        self.unasked().contains(&Key::Extras).then_some(News::Extras)
+    }
+
     /// The questions that are shown, answered or not, in the order of `Key` (the end of the design's part 7).
     pub fn shown(&self) -> Vec<Key> {
         Key::ALL.into_iter().filter(|key| self.is_shown(*key)).collect()
@@ -185,8 +224,8 @@ impl Keep {
             Key::Scope | Key::FirstTrack => true,
             Key::FirstLanguage => self.only_sound_language().is_none(),
             Key::FirstSubtitles => self.everything() || !self.no_subtitles(),
-            // lazymkv cannot keep them yet (KO-6, KO-7).
-            Key::Extras | Key::Picture3d => false,
+            // lazymkv cannot keep it yet (KO-7).
+            Key::Picture3d => false,
             _ if self.everything() => false,
             Key::SimplerCopy | Key::SameTrackTwice => self.sound_tracks != Some(SoundTracks::First),
             Key::SubtitlesForDeaf | Key::ForeignParts | Key::SpecialSubtitles | Key::FurtherSubtitles => {
@@ -199,7 +238,8 @@ impl Keep {
             | Key::MusicOnly
             | Key::PictureInPicture
             | Key::SubtitleLanguages
-            | Key::Cuts => true,
+            | Key::Cuts
+            | Key::Extras => true,
         }
     }
 
@@ -257,7 +297,7 @@ impl Keep {
             special_subtitles: self.given(Key::SpecialSubtitles, &self.special_subtitles, hidden)?,
             further_subtitles: self.given(Key::FurtherSubtitles, &self.further_subtitles, hidden)?,
             cuts: self.given(Key::Cuts, &self.cuts, Cuts::Every)?,
-            extras: self.given(Key::Extras, &self.extras, KeepOrLeave::LeaveOut)?,
+            extras: self.given(Key::Extras, &self.extras, hidden)?,
             picture_3d: self.given(Key::Picture3d, &self.picture_3d, KeepOrLeave::LeaveOut)?,
             before_choices: false,
         })
@@ -580,6 +620,7 @@ mod tests {
             special_subtitles: KeepOrLeave::Keep,
             further_subtitles: KeepOrLeave::Keep,
             cuts: Cuts::Every,
+            extras: KeepOrLeave::Keep,
             ..today.clone()
         };
         assert_eq!(todays_with(&everything).answers().unwrap(), every_kind);
@@ -620,7 +661,7 @@ mod tests {
         let hidden = [
             Key::FirstSubtitles, Key::SubtitlesForDeaf, Key::ForeignParts, Key::SpecialSubtitles, Key::FurtherSubtitles,
         ];
-        let others: Vec<Key> = Key::ALL[..18].iter().copied().filter(|key| !hidden.contains(key)).collect();
+        let others: Vec<Key> = Key::ALL[..19].iter().copied().filter(|key| !hidden.contains(key)).collect();
         assert_eq!(none.shown(), others);
         let mut without = none.clone();
         for key in hidden {
@@ -629,21 +670,89 @@ mod tests {
         assert_eq!((without.shown(), without.open()), (others, vec![]));
         assert_eq!(without.answers().unwrap(), expected);
 
+        // The 3D picture is not asked about yet, so an answer to it counts for nothing.
         let not_yet = todays_with(&[(Key::Extras, Some("keep")), (Key::Picture3d, Some("keep"))]);
-        assert_eq!(not_yet.answers().unwrap(), today);
+        assert_eq!(not_yet.answers().unwrap(), Answers { extras: KeepOrLeave::Keep, ..today });
+        // Everything keeps the extras, whatever is stored under the hidden key.
+        let mut everything = todays_with(&everything);
+        everything.set(Key::Extras, Some("leave_out")).unwrap();
+        assert_eq!(everything.answers().unwrap(), every_kind);
+        assert!(!everything.shown().contains(&Key::Extras));
+    }
+
+    /// The design's part 9.7 and KO-4: the table of what an installation from before the question on extras gets.
+    #[test]
+    fn an_update_asks_nothing_and_changes_nothing() {
+        let from = |asked, scope, extras: Option<&str>| {
+            let mut keep = Keep { asked, ..todays_answers() };
+            keep.set(Key::Scope, Some(scope)).unwrap();
+            keep.set(Key::Extras, extras).unwrap();
+            keep
+        };
+        let kept = |keep: &Keep| keep.answers().map(|answers| answers.extras);
+        let none: Vec<Key> = Vec::new();
+
+        // Never asked and choosing: it is open, so discs wait.
+        let new = from(None, "choose", None);
+        assert_eq!((new.open(), new.unasked(), new.news()), (vec![Key::Extras], none.clone(), None));
+        assert_eq!(new.answers(), Err(vec![Key::Extras]));
+
+        // Asked before the question was there and choosing: nothing is open, and the extras stay out.
+        let before = from(Some(1), "choose", None);
+        assert_eq!((before.open(), before.unasked()), (none.clone(), vec![Key::Extras]));
+        assert_eq!((kept(&before), before.news()), (Ok(KeepOrLeave::LeaveOut), Some(News::Extras)));
+        let todays = todays_answers().answers().unwrap();
+        assert_eq!(before.answers(), Ok(todays), "nothing else changes");
+
+        // The same with everything: it is answered already, whatever is stored, and the user is told.
+        for extras in [None, Some("keep"), Some("leave_out")] {
+            let everything = from(Some(1), "everything", extras);
+            assert_eq!((everything.open(), everything.unasked()), (none.clone(), none.clone()), "{extras:?}");
+            assert_eq!(kept(&everything), Ok(KeepOrLeave::Keep), "{extras:?}");
+            assert_eq!(everything.news(), Some(News::ExtrasByEverything), "{extras:?}");
+        }
+
+        // An answer counts, and there is nothing to tell.
+        for asked in [Some(1), Some(2)] {
+            for (word, answer) in [("keep", KeepOrLeave::Keep), ("leave_out", KeepOrLeave::LeaveOut)] {
+                let answered = from(asked, "choose", Some(word));
+                assert_eq!((answered.open(), answered.unasked(), answered.news()), (none.clone(), none.clone(), None));
+                assert_eq!(kept(&answered), Ok(answer), "{asked:?} {word}");
+            }
+        }
+
+        // Everything, chosen by a new installation or since the question is there, has nothing to tell either.
+        for asked in [None, Some(2)] {
+            for extras in [None, Some("leave_out")] {
+                let everything = from(asked, "everything", extras);
+                assert_eq!((everything.open(), everything.unasked()), (none.clone(), none.clone()));
+                assert_eq!((kept(&everything), everything.news()), (Ok(KeepOrLeave::Keep), None), "{asked:?}");
+            }
+        }
+
+        assert_eq!(
+            News::Extras.text(),
+            "lazymkv can now keep the extras of a disc: making-of movies, trailers, deleted scenes. Until you say what \
+             you want, they are left out as before. Answer with lazymkvctl keep ask."
+        );
+        assert_eq!(
+            News::ExtrasByEverything.text(),
+            "lazymkv can now keep the extras of a disc. You chose to keep everything, so it keeps them from now on, \
+             each as a file of its own. Copying a disc takes longer."
+        );
     }
 
     #[test]
     fn open_questions_are_those_shown_and_not_answered() {
         let fresh = Keep::default();
-        assert_eq!(fresh.open(), Key::ALL[..18]);
+        assert_eq!(fresh.open(), Key::ALL[..19]);
         assert_eq!(fresh.shown(), fresh.open());
         assert_eq!(fresh.answers(), Err(fresh.open()));
         let everything = Keep { scope: Some(Scope::Everything), ..Keep::default() };
         assert_eq!(everything.open(), [Key::FirstLanguage, Key::FirstTrack, Key::FirstSubtitles]);
         assert_eq!(everything.shown(), [Key::Scope, Key::FirstLanguage, Key::FirstTrack, Key::FirstSubtitles]);
         assert_eq!(todays_answers().open(), []);
-        assert_eq!(todays_answers().shown(), Key::ALL[..18]);
+        assert_eq!(todays_answers().shown(), Key::ALL[..19]);
         for key in todays_answers().shown() {
             assert_eq!(todays_with(&[(key, None)]).answers(), Err(vec![key]));
         }
@@ -682,7 +791,7 @@ mod tests {
         assert_eq!((other.open_in(&set), other.unasked_in(&set)), (vec![Key::Commentaries], vec![Key::Cuts]));
         assert_eq!(other.answers_in(&set), Err(vec![Key::Commentaries]));
         assert_eq!((todays_answers().unasked_in(&set), todays_answers().answers_in(&set)), (vec![], Ok(today)));
-        // Every question of today's set came with the first one.
+        // In today's set the question on versions came with the first one.
         assert_eq!((earlier.open(), earlier.unasked()), (vec![Key::Cuts], vec![]));
     }
 

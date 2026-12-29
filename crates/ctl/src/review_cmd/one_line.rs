@@ -128,7 +128,8 @@ impl Session<'_> {
 
     /// The `--answer` words refused before anything is sent: a second answer for one item (its full and its short id
     /// count as one), in core's words for an item named twice; and, on a job with several titles, an id without its
-    /// title key, with core's refusal and how to give the key.
+    /// title key, with core's refusal and how to give the key. An id with the key of an extra that the sheet only
+    /// counts has its key, so core's refusal stands alone.
     fn refuse_given(&self, words: &[(String, String)]) -> Result<(), String> {
         let ids: Vec<&String> = self.doc.titles.iter().flat_map(|title| &title.items).map(|item| &item.id).collect();
         let mut seen: Vec<&str> = Vec::new();
@@ -142,7 +143,8 @@ impl Session<'_> {
             if [IDENTITY_ID, SEASON_ID, FOLDER_ID].contains(&id.as_str()) {
                 continue;
             }
-            let keyed = self.doc.titles.iter().any(|title| id.starts_with(&format!("{} ", title.key)));
+            let keyed = self.doc.titles.iter().any(|title| id.starts_with(&format!("{} ", title.key)))
+                || review_doc::counted_extra_of(&self.doc, id).is_some();
             if self.doc.titles.len() > 1 && !keyed && !ids.contains(&id) {
                 let refusal = match review_doc::answers_of(&self.doc, &[(id.clone(), word.clone())]) {
                     Err(refusal) => refusal,

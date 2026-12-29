@@ -89,8 +89,9 @@ lazymkv does not ask.
 
 If you give lazymkv a webhook address, such as Home Assistant's, it sends a short message there when something happens
 to a disc: ripped, already ripped, filed, held for you, waiting, going on again, failed, or not ejected. It also sends
-one when it cannot use one of your folders after a start, when it stopped by itself and was started again, and when a
-new version of lazymkv is out. This is a complete example (the film is made up):
+one when it cannot use one of your folders after a start, when it stopped by itself and was started again, when a new
+version of lazymkv is out, and when an update brought something new on what is kept. This is a complete example (the
+film is made up):
 
 ```json
 {
@@ -108,9 +109,9 @@ As the example shows, **the message can hold a full path,** with the name of you
 it names the show, the season, the episodes and the show's folder. When the title is not sure, a message begins with
 the disc's own name where it has one. A message about a problem can hold a path too, or a line that a tool printed, or
 the web address of a search with the disc's name in it. A message about folders that lazymkv cannot use can name the
-computer that holds them and the share. The messages about a restart and about a new version name no disc and no path.
-Some messages have one more field, with the reason, with the names of those settings, such as `movies_root`, or with the
-number of the new version.
+computer that holds them and the share. The messages about a restart, a new version and what is kept name no disc and
+no path. Some messages have one more field, with the reason, with the names of those settings, such as `movies_root`, or
+with the number of the new version.
 
 **Why:** so that you hear about a disc, about a folder that lazymkv cannot use, or about lazymkv itself without looking
 at the PC.
@@ -135,7 +136,7 @@ What goes there:
 
 - **`staging_root`:** the rips and whole-disc copies in progress, with the subtitle tracks, pictures of the subtitles
   and the text read from them. They stay until the rip is deleted.
-- **`movies_root` and `tv_root`:** the finished films and episodes.
+- **`movies_root` and `tv_root`:** the finished films and episodes, and a disc's extras if you keep them.
 - **`tuning_root`,** with `keep_tuning_evidence` on: small copies of each audio track, the subtitle tracks, pictures of
   the subtitles, the text read from them, and a copy of nearly all that lazymkv keeps about the job, such as its logs,
   MakeMKV's logs, the disc's file list, the websites' answers and your review answers. The setting is off unless you

@@ -393,7 +393,8 @@ impl Store {
         match read_checked(&self.data.join(DRIVES_FILE), DRIVES_FORMAT)? {
             Some((drives, _)) => Ok(drives),
             None => {
-                Ok(DrivesFile { format: DRIVES_FORMAT.to_string(), drives: BTreeMap::new(), drive_incapable: vec![] })
+                let format = DRIVES_FORMAT.to_string();
+                Ok(DrivesFile { format, drives: BTreeMap::new(), drive_incapable: vec![], told_questions: None })
             }
         }
     }
@@ -1262,7 +1263,8 @@ mod tests {
     }
 
     fn empty_drives() -> DrivesFile {
-        DrivesFile { format: DRIVES_FORMAT.to_string(), drives: BTreeMap::new(), drive_incapable: Vec::new() }
+        let format = DRIVES_FORMAT.to_string();
+        DrivesFile { format, drives: BTreeMap::new(), drive_incapable: Vec::new(), told_questions: None }
     }
 
     #[test]
@@ -1356,7 +1358,7 @@ mod tests {
         let title = |key: &str| TitleRecord {
             key: key.to_string(), scan_title: 0, rip_index: None, attempts: 0, verified: false, verify_failures: 0,
             read_errors: Vec::new(), rip_reviews: Vec::new(), decision: None, filed: None,
-            in_library: None, rip_started_ms: None, copy_index: None, read_failures: 0,
+            in_library: None, rip_started_ms: None, copy_index: None, read_failures: 0, left_out: None,
         };
         let noted = |note: Note| Noted { note, stream: None, detail: "d".to_string() };
         let mut sorted = record(State::Detected, 7);
