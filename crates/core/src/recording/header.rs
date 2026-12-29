@@ -3,7 +3,7 @@
 //! stream:stream_tags:stream_disposition:format:chapter -of json <file>`.
 
 use super::files::{MkvChapters, MkvContainer, MkvContainerProperties, MkvTrack, MkvmergeIdent};
-use super::Ordered;
+use super::{decode_text, Encoding, Errors, Ordered};
 use crate::lang::bibliographic;
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value};
@@ -70,14 +70,17 @@ pub fn file_header(header: &[u8]) -> Result<MkvmergeIdent, String> {
 }
 
 /// The rip's header in a title's folder: `HEADER` when it is there, else `OLD_HEADER` (FM-R4). `read` gives a file of
-/// that folder by its name, None when it is not there; None when neither is. The error of a file that cannot be
-/// understood begins with its name. Def: FM-2. Use: FM-2, FM-9.
+/// that folder by its name, None when it is not there; None when neither is. A byte-order mark is allowed, as in
+/// `read_json`. The error of a file that cannot be understood begins with its name. Def: FM-2. Use: FM-2, FM-9.
 pub fn header_in(read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<Result<MkvmergeIdent, String>> {
+    let text = |bytes: Vec<u8>| decode_text(&bytes, Encoding::Utf8Sig, Errors::Strict);
     if let Some(bytes) = read(HEADER) {
-        return Some(file_header(&bytes).map_err(|error| format!("{HEADER}: {error}")));
+        let header = text(bytes).and_then(|text| file_header(text.as_bytes()));
+        return Some(header.map_err(|error| format!("{HEADER}: {error}")));
     }
-    let bytes = read(OLD_HEADER)?;
-    Some(serde_json::from_slice(&bytes).map_err(|error| format!("{OLD_HEADER}: {error}")))
+    let header = text(read(OLD_HEADER)?);
+    let header = header.and_then(|text| serde_json::from_str(&text).map_err(|error| error.to_string()));
+    Some(header.map_err(|error| format!("{OLD_HEADER}: {error}")))
 }
 
 /// A length in seconds as whole nanoseconds.
@@ -113,10 +116,14 @@ fn track(stream: &Stream) -> Option<MkvTrack> {
         properties.insert("audio_channels".to_string(), Value::from(channels));
     }
     for (name, value) in stream.tags.iter().filter(|(name, _)| !matches!(*name, "language" | "title")) {
-        // `ffprobe` puts a tag's language behind its name, and MakeMKV writes its statistics tags as English.
+        // `ffprobe` puts a tag's language behind its name, and MakeMKV writes its statistics tags as English. Where a
+        // track has both `NAME` and `NAME-eng`, MakeMKV's own wins, in either order: its numbers are read (FM-5).
         let name = name.to_lowercase();
-        let name = name.strip_suffix("-eng").unwrap_or(&name);
-        properties.insert(format!("tag_{name}"), Value::from(value.as_str()));
+        let english = name.strip_suffix("-eng");
+        let property = format!("tag_{}", english.unwrap_or(&name));
+        if english.is_some() || !properties.contains_key(&property) {
+            properties.insert(property, Value::from(value.as_str()));
+        }
     }
     Some(MkvTrack {
         id: stream.index,
@@ -126,9 +133,10 @@ fn track(stream: &Stream) -> Option<MkvTrack> {
     })
 }
 
-/// `mkvmerge`'s name of a codec (`codec::mkvmerge_names` has them all) from `ffprobe`'s `codec_name` and `profile`; a
-/// codec that is not in this table keeps `ffprobe`'s name. Two names are not told apart: "AC-3 Dolby Surround EX" is
-/// "AC-3" here, and a "DTS-ES" may be "DTS" (FM-R3).
+/// `mkvmerge`'s name of a codec from `ffprobe`'s `codec_name` and `profile`: the names of `codec::mkvmerge_names`, and
+/// those of the other text subtitles, by which `align::is_text` tells text from pictures. A codec that is not in this
+/// table keeps `ffprobe`'s name. Two names are not told apart: "AC-3 Dolby Surround EX" is "AC-3" here, and a "DTS-ES"
+/// may be "DTS" (FM-R3).
 fn codec_name<'a>(name: &'a str, profile: &str) -> &'a str {
     match name {
         "hevc" => "HEVC/H.265/MPEG-H",
@@ -152,6 +160,9 @@ fn codec_name<'a>(name: &'a str, profile: &str) -> &'a str {
         "hdmv_pgs_subtitle" => "HDMV PGS",
         "dvd_subtitle" => "VobSub",
         "subrip" => "SubRip/SRT",
+        "hdmv_text_subtitle" => "HDMV TextST",
+        "ass" | "ssa" => "SubStationAlpha",
+        "webvtt" => "WebVTT",
         _ if name.starts_with("pcm_") => "PCM",
         _ => name,
     }
@@ -161,6 +172,7 @@ fn codec_name<'a>(name: &'a str, profile: &str) -> &'a str {
 mod tests {
     use super::*;
     use crate::codec::{mkvmerge_names, Codec, Family};
+    use crate::subtitle::align::is_text;
     use serde_json::{json, Value};
 
     /// A made-up answer of `ffprobe` for a film with a picture, a sound track in French and a forced subtitle track,
@@ -208,6 +220,15 @@ mod tests {
     /// `ffprobe`'s answer for one stream, without a chapter.
     fn answer(stream: Value) -> Vec<u8> {
         json!({"streams": [stream], "chapters": [], "format": {"duration": "1.000000"}}).to_string().into_bytes()
+    }
+
+    /// The name that a stream of this codec and profile gets.
+    fn converted(codec_name: &str, profile: Option<&str>) -> String {
+        let mut stream = json!({"index": 0, "codec_type": "audio", "codec_name": codec_name});
+        if let Some(profile) = profile {
+            stream["profile"] = json!(profile);
+        }
+        file_header(&answer(stream)).unwrap().tracks[0].codec.clone()
     }
 
     #[test]
@@ -276,17 +297,46 @@ mod tests {
             ("dvd_subtitle", None, Family::VobSub, "VobSub"),
             ("subrip", None, Family::ClosedCaptions, "SubRip/SRT"),
         ] {
-            let mut stream = json!({"index": 0, "codec_type": "audio", "codec_name": codec_name});
-            if let Some(profile) = profile {
-                stream["profile"] = json!(profile);
-            }
-            assert_eq!(file_header(&answer(stream)).unwrap().tracks[0].codec, name, "{codec_name} {profile:?}");
+            assert_eq!(converted(codec_name, profile), name, "{codec_name} {profile:?}");
             // The checks of a rip and of a finished file accept the name for its codec.
             let codec = Codec { family, display: String::new(), object: None, lossless: false };
             assert!(mkvmerge_names(&codec).contains(&name), "{codec_name} {profile:?}");
         }
-        let other = json!({"index": 0, "codec_type": "audio", "codec_name": "made_up", "profile": "DTS-ES"});
-        assert_eq!(file_header(&answer(other)).unwrap().tracks[0].codec, "made_up");
+        // The codec table has no family for these, so the checks do not compare them; `is_text` knows their names.
+        for (codec_name, name) in [
+            ("hdmv_text_subtitle", "HDMV TextST"),
+            ("ass", "SubStationAlpha"),
+            ("ssa", "SubStationAlpha"),
+            ("webvtt", "WebVTT"),
+        ] {
+            assert_eq!(converted(codec_name, None), name, "{codec_name}");
+        }
+        assert_eq!(converted("made_up", Some("DTS-ES")), "made_up");
+    }
+
+    #[test]
+    fn text_subtitles_are_text_and_pictures_are_not() {
+        for codec_name in ["subrip", "hdmv_text_subtitle", "ass", "ssa", "webvtt"] {
+            let name = converted(codec_name, None);
+            assert!(is_text(Some(&name)), "{codec_name} is {name}");
+        }
+        for (codec_name, name) in [("hdmv_pgs_subtitle", "HDMV PGS"), ("dvd_subtitle", "VobSub")] {
+            assert_eq!(converted(codec_name, None), name);
+            assert!(!is_text(Some(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn makemkvs_own_tag_wins_over_one_of_the_same_name() {
+        for tags in [
+            r#"{"BPS": "1", "BPS-eng": "2", "DURATION": "3"}"#,
+            r#"{"DURATION": "3", "BPS-eng": "2", "BPS": "1"}"#,
+        ] {
+            let tags: Value = serde_json::from_str(tags).unwrap();
+            let header = file_header(&answer(json!({"index": 0, "codec_type": "video", "tags": tags}))).unwrap();
+            let property = |name: &str| header.tracks[0].properties.get(name).and_then(Value::as_str);
+            assert_eq!((property("tag_bps"), property("tag_duration")), (Some("2"), Some("3")), "{tags}");
+        }
     }
 
     #[test]
@@ -340,5 +390,16 @@ mod tests {
         );
         let cut = codec_in(&[(OLD_HEADER, b"{")]).unwrap().unwrap_err();
         assert!(cut.starts_with("mkvmerge.json: "), "{cut}");
+    }
+
+    #[test]
+    fn a_byte_order_mark_before_either_header_is_dropped() {
+        let new = answer(json!({"index": 0, "codec_type": "video", "codec_name": "vc1"}));
+        let old = br#"{"tracks": [{"id": 0, "type": "video", "codec": "MPEG-1/2"}]}"#.to_vec();
+        for (file, bytes, codec) in [(HEADER, new, "VC-1"), (OLD_HEADER, old, "MPEG-1/2")] {
+            let marked = [b"\xef\xbb\xbf".to_vec(), bytes].concat();
+            let header = header_in(&|name| (name == file).then(|| marked.clone())).unwrap();
+            assert_eq!(header.map(|header| header.tracks[0].codec.clone()), Ok(codec.to_string()), "{file}");
+        }
     }
 }
