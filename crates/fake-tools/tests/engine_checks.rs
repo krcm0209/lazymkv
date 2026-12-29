@@ -401,6 +401,9 @@ fn a_key_an_address_and_a_login_are_tried() {
 #[ignore = "a_tried_value_is_nowhere starts it"]
 fn tries_a_value_that_nobody_may_see() {
     let h = Harness::new_scripted(vec![], settings());
+    // The shares have a limit around every call, as in the real engine, which this test never sees pass.
+    h.set_share_limit(Duration::from_secs(3600));
+    h.restart();
     let (mut other, (mut c, _)) = (Client::open(&h), opened(&h));
     let folder = beside(&h, SENTINEL).display().to_string();
     let address = format!("http://{SENTINEL}:8123/{SENTINEL}");

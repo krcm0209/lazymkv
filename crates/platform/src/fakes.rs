@@ -437,7 +437,7 @@ struct SharesState {
     accepted: Vec<[String; 3]>,
     /// The `try_login` calls, counted at entry, before a stall.
     logins: usize,
-    /// Whether `reach` and `try_login` panic with what they were given.
+    /// Whether `reach`, `free_bytes` and `try_login` panic with what they were given.
     panics: bool,
 }
 
@@ -580,8 +580,8 @@ impl FakeShares {
         lock(&self.state).logins
     }
 
-    /// Makes every later `reach` and `try_login` panic, with all that it was given in the panic's text. Def: the
-    /// desktop app's engine part, task 12. Use: the same.
+    /// Makes every later `reach`, `free_bytes` and `try_login` panic, with all that it was given in the panic's text.
+    /// Def: the desktop app's engine part, task 12. Use: the same.
     pub fn panic_with_what_comes(&self) {
         lock(&self.state).panics = true;
     }
@@ -597,6 +597,12 @@ impl FakeShares {
     fn pass(&self, root: &str) {
         let gate = lock(&self.state).stalls.get(root).cloned();
         wait_open(gate);
+    }
+
+    /// Panics with `root` when `panic_with_what_comes` was called.
+    fn may_panic(&self, root: &str) {
+        let panics = lock(&self.state).panics;
+        assert!(!panics, "the fake was made to panic at {root}");
     }
 }
 
@@ -661,8 +667,7 @@ impl ShareConnector for FakeShares {
     fn reach(&self, root: &str) -> Reach {
         *lock(&self.state).reaches.entry(root.to_string()).or_default() += 1;
         self.pass(root);
-        let panics = lock(&self.state).panics;
-        assert!(!panics, "the fake was made to panic at {root}");
+        self.may_panic(root);
         let mut state = lock(&self.state);
         // `set_reach_after`'s countdown: answer as before while calls are left, then take the new answer for good.
         match state.reach_after.remove(root) {
@@ -678,6 +683,7 @@ impl ShareConnector for FakeShares {
     fn free_bytes(&self, root: &str) -> io::Result<u64> {
         *lock(&self.state).free_reads.entry(root.to_string()).or_default() += 1;
         self.pass(root);
+        self.may_panic(root);
         let mut state = lock(&self.state);
         // `set_free_after`'s countdown: answer as before while reads are left, then take the new free bytes for good.
         match state.free_after.remove(root) {
