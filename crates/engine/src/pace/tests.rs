@@ -618,10 +618,10 @@ fn a_job_of_which_a_title_was_given_up_has_no_library_time() {
 }
 
 /// KP5-E3: a job in its disc phase waits for its own disc while that is out of the drive. One that stands in line for
-/// the drive waits for the disc that is in it, until it goes on.
+/// the drive waits for the disc that is in it, until it goes on (KP5-E12: also when its own disc is back).
 #[test]
 fn a_job_without_its_disc_waits_for_it() {
-    let (disc_in, placed) = (true, true);
+    let (disc_in, placed, back) = (true, true, true);
     let waits = |wait| Some(Stage::Waits(wait));
     let share = State::AwaitingShare { return_to: Box::new(State::Inspecting) };
     let back_to_the_disc = State::AwaitingSpace { return_to: Box::new(State::Ripping) };
@@ -633,6 +633,9 @@ fn a_job_without_its_disc_waits_for_it() {
         (State::Scanned, false, false, waits(Wait::OwnDisc)),
         (State::Copying, false, false, waits(Wait::OwnDisc)),
         (State::RipVerified { after_copy: false }, false, false, waits(Wait::OwnDisc)),
+        // Its disc was put in again, and is read when the drive is free.
+        (State::Ripping, false, back, waits(Wait::Disc)),
+        (State::Scanned, false, back, waits(Wait::Disc)),
         // The file phase needs no disc.
         (State::Ejected { after_copy: false }, false, false, Some(Stage::File)),
         (State::Inspecting, false, false, Some(Stage::File)),

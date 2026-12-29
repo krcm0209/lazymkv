@@ -1005,6 +1005,14 @@ impl DiscToken {
         });
     }
 
+    /// The arrivals that wait in the queue. Use: `Owner::disc_in_line`.
+    fn arrivals(&self) -> impl Iterator<Item = &Arrival> {
+        self.queue.iter().filter_map(|waiting| match waiting {
+            Waiting::Arrival(arrival) => Some(arrival),
+            Waiting::Retry(_) | Waiting::Return(..) => None,
+        })
+    }
+
     /// Whether a Retry or return of `job` waits in the queue (design part 5.4). Def: T26. Use: T26.
     pub(crate) fn queued_job(&self, job: &str) -> bool {
         self.queue.iter().any(|waiting| match waiting {
@@ -3285,11 +3293,19 @@ impl Owner {
         (slot.state, slot.label) = (DriveState::Reading, None);
         let number = slot.number;
         self.mark_overview();
-        self.token.remove_drive(&drive);
+        self.drop_queued(&drive);
         let (settings, _) = self.store.settings();
         let settle = Duration::from_secs(u64::from(settings.drive_settle_s));
         let ready = Duration::from_secs(u64::from(settings.drive_ready_timeout_s));
         spawn_arrival(drive, root, number, settle, ready, Arc::clone(&self.parts.host), self.sender.clone());
+    }
+
+    /// Takes the arrival of a disc that is not in `drive` any more out of the token's queue. Its job then waits for its
+    /// disc again, which no transition says.
+    fn drop_queued(&mut self, drive: &str) {
+        if self.token.remove_drive(drive) {
+            self.paces.due = true;
+        }
     }
 
     /// Notes in its drive that the walk `outcome` has ended, with the label it read. The walk of a disc that is gone,
@@ -3377,6 +3393,8 @@ impl Owner {
         }
         // The disc can also come from the token's queue, long after its walk.
         self.mark_overview();
+        // It can wait in that queue from now on, or not any more, and no transition says so.
+        self.paces.due = true;
     }
 
     /// The settings gate, then `job_lookup` over the jobs of the fingerprint; a disc that would start a new job asks
@@ -3398,13 +3416,7 @@ impl Owner {
             return Some(self.no_job_starts(&drive, problem));
         }
         let fingerprint = arrival.meta.fingerprint.clone().unwrap_or_default();
-        let earlier: Vec<(String, State, bool)> = self
-            .jobs
-            .values()
-            .filter(|job| job.record.fingerprint == fingerprint)
-            .map(|job| (job.record.id.clone(), job.record.state.clone(), job.record.rip_again))
-            .collect();
-        match job_lookup(&earlier) {
+        match self.job_of_disc(&fingerprint) {
             JobLookup::AlreadyRipped(id) => self.already_ripped(&id, &drive, fingerprint),
             JobLookup::Resume(id) if self.jobs.get(&id).is_some_and(|job| job.record.state.is_waiting()) => {
                 // A waiting job is fed nothing: the reducer takes MediaArrived in no waiting state. Its disc is noted,
@@ -3449,6 +3461,17 @@ impl Owner {
             }
         }
         None
+    }
+
+    /// `job_lookup` over the jobs of the disc with `fingerprint`.
+    fn job_of_disc(&self, fingerprint: &str) -> JobLookup {
+        let earlier: Vec<(String, State, bool)> = self
+            .jobs
+            .values()
+            .filter(|job| job.record.fingerprint == fingerprint)
+            .map(|job| (job.record.id.clone(), job.record.state.clone(), job.record.rip_again))
+            .collect();
+        job_lookup(&earlier)
     }
 
     /// The engine.log line `<drive>: no job starts: the settings have a problem: <key>: <problem>` (design part 9.4),
@@ -4799,7 +4822,7 @@ impl Owner {
         slot.told = false;
         let ejecting = slot.ejecting;
         self.mark_overview();
-        self.token.remove_drive(drive);
+        self.drop_queued(drive);
         self.record_drive(drive, None, false);
         let holder = self.token.holder().map(str::to_string);
         let held: Vec<String> = self
@@ -5032,7 +5055,8 @@ impl Owner {
             let state = answered.map_or_else(|| record.state.clone(), |(state, _)| state);
             let ejects = |worker: &Worker| worker.job == *id && worker.eject_drive.is_some();
             let disc_in = job.disc.is_some() || self.workers.iter().any(ejects);
-            let waits = match stage_of(&state, disc_in, self.placed.contains(id)) {
+            let in_line = self.placed.contains(id) || self.disc_in_line(record);
+            let waits = match stage_of(&state, disc_in, in_line) {
                 None => continue,
                 Some(stage) => matches!(stage, Stage::Waits(_)).then_some(stage),
             };
@@ -5055,6 +5079,18 @@ impl Owner {
             say_lost(&mut expected, id);
         }
         expected
+    }
+
+    /// Whether the disc of a job in its disc phase was put in again and waits in the token's queue, with an arrival
+    /// that will resume the job when its turn comes: the disc is still in its drive (`route_queue`), and no newer job
+    /// of the disc takes it (`start_or_wait`).
+    fn disc_in_line(&self, record: &JobRecord) -> bool {
+        let is_its = |arrival: &Arrival| {
+            arrival.meta.fingerprint.as_deref().unwrap_or_default() == record.fingerprint
+        };
+        record.state.is_disc_phase()
+            && self.token.arrivals().any(|arrival| is_its(arrival) && self.is_current(arrival))
+            && self.job_of_disc(&record.fingerprint) == JobLookup::Resume(record.id.clone())
     }
 
     /// `expected` for the snapshot of a client that is new. What it shows is kept as sent only of a job of which
@@ -5573,6 +5609,8 @@ impl Owner {
                 Err(error) => reply_error(id, &format!("settings.json could not be written: {error}"), &[]),
                 Ok(()) => {
                     self.slots.set_capacity(settings.file_phase_concurrency as usize);
+                    // Nobody may go on by it, but it moves the times of the jobs in line.
+                    self.paces.due = true;
                     let result = serde_json::to_value(&settings).unwrap_or(Value::Null);
                     self.parts.clients.send(client, reply_ok(id, result));
                     for slot in self.drives.values_mut() {

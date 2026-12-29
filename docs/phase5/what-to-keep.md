@@ -679,7 +679,7 @@ folder. The three keys are in no file.
 
 ### Rulings
 
-The owner approved KP5-R1 to R13 with the plan. KP5-E1 to E11 were made while it was built, and the owner has not ruled
+The owner approved KP5-R1 to R13 with the plan. KP5-E1 to E12 were made while it was built, and the owner has not ruled
 on them.
 
 | Ruling | What was decided, and why | If it is wrong |
@@ -706,13 +706,17 @@ on them.
 | KP5-E7, E8 | About the tests only: the tuning evidence is on where the plan counted the sound levels, and the whole job's list of files in the data folder has `pace.json`. | None. |
 | KP5-E10 | Whether a menu map can be made is asked on the engine's main thread, once for each plan of a job. It looks for the menu runtime and Java, and starts nothing. | With a runtime on a share that hangs, the engine waits for the share. |
 | KP5-E11 | `pace.json` is not in the backup before an update. It is no record, and it stays in the data folder anyway. | One line in `backup.rs`. |
+| KP5-E12 | A job whose disc was put in again while another job uses the drives waits for "the disc in the drive." It is not told to put its disc in once more. | A sentence. |
 
 ### Known limits
 
-- The first movie has no library time until it is there: nothing was measured yet. It has a disc time after two minutes
-  and a twentieth of the rip.
-- After a restart of the engine in the file phase, passes that are done already count again until the step has gone past
-  them. The time is too late for that long.
+- The first movie has a disc time after two minutes and a twentieth of the rip. It has no library time until its last
+  piece, the final file, has a speed of its own, since nothing was measured yet. A first disc with several titles to rip
+  has a disc time only when the first of them is out.
+- After a restart of the engine in the file phase, and after a wait or a Retry there, passes that are done already count
+  again until the step has gone past them. The time is too late for that long.
+- A job whose whole disc was copied counts all its likely titles after the approval, until it begins to take the chosen
+  ones out of the copy. Its library time, and that of the jobs behind it, can be too late for that long.
 - A stop of the engine can lose the speed of a piece that ended in the same moment.
 - A job that is tried again and waits for the drive shows no time until it goes on.
 - When a movie is known at the plan but its record from TMDb comes only after the disc is out, what is due is guessed

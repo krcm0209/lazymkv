@@ -190,6 +190,7 @@ fn a_restart_leaves_no_sample_and_begins_the_piece_again() {
     began(&h, &id, RIP, 1);
     clock_at(&h, 600);
     h.restart();
+    // An engine that stops writes nothing more. `a_job_whose_disc_was_taken_out_waits_for_it` has the cancelled rip.
     assert!(!h.data().join("pace.json").exists());
     assert_eq!(times(&began(&h, &id, RIP, 2)), (None, None, NONE_YET));
     clock_at(&h, 720);

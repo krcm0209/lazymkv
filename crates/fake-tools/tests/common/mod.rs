@@ -110,20 +110,25 @@ impl Client {
     /// The next line that is no push of `NEWS`, or None once the engine closed the connection. The news before it goes
     /// to `news`.
     pub fn line(&mut self) -> Option<String> {
-        if let Some(line) = self.passed.pop_front() {
-            return Some(line);
-        }
         // 20 s, 80 s under CI (Ruling R29.c2).
         let wait = WAIT * ci_factor();
-        let deadline = Instant::now() + wait;
+        match self.line_by(Instant::now() + wait) {
+            Ok(line) => Some(line),
+            Err(RecvTimeoutError::Disconnected) => None,
+            Err(RecvTimeoutError::Timeout) => panic!("no line from the engine within {wait:?}"),
+        }
+    }
+
+    /// `line` for a line that comes until `deadline`.
+    fn line_by(&mut self, deadline: Instant) -> Result<String, RecvTimeoutError> {
+        if let Some(line) = self.passed.pop_front() {
+            return Ok(line);
+        }
         loop {
-            match self.lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(line) => match news_in(&line) {
-                    Some(envelope) => self.news.push_back(envelope),
-                    None => return Some(line),
-                },
-                Err(RecvTimeoutError::Disconnected) => return None,
-                Err(RecvTimeoutError::Timeout) => panic!("no line from the engine within {wait:?}"),
+            let line = self.lines.recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+            match news_in(&line) {
+                Some(envelope) => self.news.push_back(envelope),
+                None => return Ok(line),
             }
         }
     }
@@ -297,6 +302,15 @@ impl Client {
         }
     }
 
+    /// `push` for a push that comes until `deadline`.
+    fn push_by(&mut self, deadline: Instant) -> Result<Envelope, RecvTimeoutError> {
+        if let Some(envelope) = self.pushes.pop_front() { return Ok(envelope); }
+        match read_reply(self.line_by(deadline)?.trim_end()).unwrap() {
+            Reply::Push(envelope) => Ok(envelope),
+            other => panic!("expected a push, got {other:?}"),
+        }
+    }
+
     pub fn snapshot(&mut self) -> Value {
         let envelope = self.push();
         assert_eq!(envelope.kind, "snapshot");
@@ -314,17 +328,24 @@ impl Client {
         }
     }
 
-    /// The pushes up to the first one that is `last`, that one among them. A panic names `what` and the timeout, over
-    /// all of them: a step that hangs on purpose can say the same again and again.
+    /// The pushes up to the first one that is `last`, that one among them. A panic names `what` and the pushes read so
+    /// far, with the timeout, over all of them, or the closed connection.
     pub fn until(&mut self, what: &str, last: impl Fn(&Envelope) -> bool) -> Vec<Envelope> {
         let wait = WAIT * ci_factor();
         let deadline = Instant::now() + wait;
         let mut pushes = Vec::new();
         loop {
-            pushes.push(self.push());
+            match self.push_by(deadline) {
+                Ok(push) => pushes.push(push),
+                Err(RecvTimeoutError::Disconnected) => {
+                    panic!("the engine closed the connection before {what}: {pushes:?}")
+                }
+                Err(RecvTimeoutError::Timeout) => panic!("no {what} within {wait:?}: {pushes:?}"),
+            }
             if pushes.last().is_some_and(&last) {
                 return pushes;
             }
+            // A step that hangs on purpose can say the same again and again.
             assert!(Instant::now() < deadline, "no {what} within {wait:?}: {pushes:?}");
         }
     }

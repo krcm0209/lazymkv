@@ -288,6 +288,43 @@ fn a_lost_title_and_a_disc_that_is_out_are_said() {
     assert_eq!(times(&seen[0]), (None, None, "No time while it waits for its disc: put it in again."));
 }
 
+/// KP5-E12: a disc that is put in again while another job has the drive waits for that job, so nobody is asked to put
+/// it in. Taken out once more, it is asked for again.
+#[test]
+fn a_disc_that_is_back_waits_for_the_drive() {
+    let hang = |step| (step, StepScript::Hang);
+    let script = vec![hang("RipTitle"), hang("RunScan"), hang("RipTitle")];
+    let (h, a) = started_with_disc(script, State::Ripping, |_| {});
+    h.wait("RipTitle", |h| called(h, "RipTitle"));
+    h.insert("tok1", "disc-b");
+    let is_queued = |h: &Harness, drive: &str, disc: &str| {
+        h.drives_json()["drives"][drive] == json!({"fingerprint": h.fingerprint(disc), "handled": false})
+    };
+    h.wait("the other disc", |h| is_queued(h, "tok1", "disc-b"));
+    let mut peer = Peer::open(&h);
+    peer.shown(&a);
+    h.remove("tok0");
+    h.wait("the job of the other disc", |h| h.job_ids().len() == 2);
+    let out = "No time while it waits for its disc: put it in again.";
+    let back = "No time while it waits for the disc in the drive.";
+    let shown = |h: &Harness| times(&Peer::open(h).shown(&a)).2.to_string();
+    assert_eq!(shown(&h), out);
+    h.insert("tok0", "disc-a");
+    h.wait("the disc in line", |h| is_queued(h, "tok0", "disc-a"));
+    assert_eq!(shown(&h), back);
+    h.remove("tok0");
+    h.wait("an empty drive", |h| h.drives_json()["drives"]["tok0"]["fingerprint"] == json!(null));
+    assert_eq!(shown(&h), out);
+    h.insert("tok0", "disc-a");
+    h.wait("the disc in line again", |h| is_queued(h, "tok0", "disc-a"));
+    h.remove("tok1");
+    h.deliver();
+    // The client that was there all the time heard of each change, once.
+    let seen = peer.updates(&a, |update| times(update).0.is_some());
+    let words = "Disc out at about 01:00. In the library at about 01:30, if nothing has to be asked.";
+    assert_eq!(seen.iter().map(|update| times(update).2).collect::<Vec<_>>(), [out, back, out, back, words]);
+}
+
 /// The news of the step that runs move the times. `part` says which pass the fraction is of.
 #[test]
 fn the_news_and_the_fractions_make_the_times() {
@@ -409,6 +446,28 @@ fn a_cancelled_step_gives_its_speeds_and_no_progress() {
         let line = peer.until(|line| line["type"] == json!("progress") || line["id"] == json!(1));
         assert_eq!(line["type"], json!("ok"), "{request}: {line}");
         assert!(speeds(&h).contains(&sample_of(PaceKind::Remux, 9)), "{request}");
+    }
+}
+
+/// The number of places in the file phase moves the times of the jobs in line. No job goes on here when it changes,
+/// since both jobs with a place keep it.
+#[test]
+fn another_number_of_places_moves_the_times() {
+    let h = started(vec![("Remux", StepScript::Hang), ("Remux", StepScript::Hang)], &[
+        State::Remuxing,
+        State::Remuxing,
+        EJECTED,
+    ]);
+    h.wait("both remuxes", |h| h.steps().calls().iter().filter(|call| *call == "Remux").count() == 2);
+    let mut peer = Peer::open(&h);
+    let mut library = || times(&peer.updates("c-1", |_| true)[0]).1;
+    // The second job has a pass before its remux, so the first one leaves its place sooner.
+    h.pace_news("b-1", 0, News::Began(work(PaceKind::Levels)));
+    let (first, second) = (START + REMUX, START + LEVELS + REMUX);
+    assert_eq!(library(), Some(second + REMUX));
+    for (places, begins) in [(2, first), (1, second)] {
+        assert_eq!(request(&h, "settings_set", json!({"file_phase_concurrency": places}))["type"], json!("ok"));
+        assert_eq!(library(), Some(begins + REMUX), "{places}");
     }
 }
 

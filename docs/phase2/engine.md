@@ -397,8 +397,8 @@ after a start of the engine; its field `folders` holds their settings, such as `
 
 Since 2026-12-29 a job summary of `snapshot` and `job_update` can end with `expected_disc_out_unix`,
 `expected_in_library_unix` and `expected`. Each is left out when it is not known, and `history` never has them. A
-`progress` can have `part`, the kind of piece in ExtractSubtitleEvidence, and `limit_s`, the time limit of MakeMenuMap in
-seconds; both are left out elsewhere. The progress of a step that was cancelled no longer goes out.
+`progress` can have `part`, the kind of piece in ExtractSubtitleEvidence, and `limit_s`, the time limit of MakeMenuMap
+in seconds; both are left out elsewhere. The progress of a step that was cancelled no longer goes out.
 
 `core::robot::lines` (`crates/core/src/robot/lines.rs`) is the per-line reader of `makemkvcon` output (`LineReader`),
 which tells a driver at once what a line means (progress, the index guard's verdict, a licence message, a rejected

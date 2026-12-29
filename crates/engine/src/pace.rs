@@ -141,13 +141,14 @@ pub(crate) fn menu_to_come(
     !settings.menu_agent_command.is_off() && !has_mark(job_dir) && *is_ready.get_or_init(checks)
 }
 
-/// Where a job stands. `disc_in`: its disc is in a drive. `in_line`: it was answered and waits for the drive
-/// (`Owner::placed`). None for a job that is over. A job that needs its disc and has it not waits for it, whatever else
-/// is known of it. One in line waits for the disc that is in the drive until it goes on, which its state then says.
+/// Where a job stands. `disc_in`: its disc is in a drive and is noted. `in_line`: it waits for the drive, since it was
+/// answered (`Owner::placed`) or its disc was put in again (`Owner::disc_in_line`). None for a job that is over. A job
+/// that needs its disc and has it not waits for it, whatever else is known of it. One in line waits for the disc that
+/// is in the drive until it goes on, which its state then says.
 pub(crate) fn stage_of(state: &State, disc_in: bool, in_line: bool) -> Option<Stage> {
     let stands = stage(state);
     if state.is_disc_phase() && !disc_in {
-        return Some(Stage::Waits(Wait::OwnDisc));
+        return Some(Stage::Waits(if in_line { Wait::Disc } else { Wait::OwnDisc }));
     }
     match stands {
         None | Some(Stage::Waits(_)) if in_line => Some(Stage::Waits(Wait::Disc)),
