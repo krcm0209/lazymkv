@@ -1,4 +1,5 @@
-//! The ffmpeg driver against the stand-in (design parts 5.3, 5.7 step 10a; R5-code-27; Ruling S12).
+//! The ffmpeg driver against the stand-in (design parts 5.3, 5.7 step 10a; R5-code-27; Ruling S12), and the runs that
+//! copy a rip's tracks (FM-4).
 
 use std::fs;
 use std::io;
@@ -12,7 +13,8 @@ use lazymkv_engine::testkit::{ci_factor, BusyRetry};
 use lazymkv_platform::fakes::FakeHost;
 use lazymkv_platform::{GuardedChild, ProcessGuard, Spawn, StdProcessGuard};
 use lazymkv_tools::{
-    layouts_args, proxy_check_args, run_ffmpeg, streamhash_args, with_suffix, CancelToken, Limits, ToolCtx,
+    copy_final, copy_subtitles, evidence_args, layouts_args, proxy_check_args, run_ffmpeg, streamhash_args, with_suffix,
+    CancelToken, Limits, ToolCtx, COPY_STALLED,
 };
 
 const EXE: &str = std::env::consts::EXE_SUFFIX;
@@ -44,17 +46,25 @@ impl ProcessGuard for Recording {
     }
 }
 
-/// Runs `f` with a context over `guard`; a kill pauses 300 ms (S56).
-fn run<R>(guard: &dyn ProcessGuard, cancel: &CancelToken, f: impl FnOnce(&ToolCtx) -> R) -> R {
-    let host = FakeHost::new("2026-10-23", 1_800_000_000);
-    let limits = Limits { header: Duration::from_secs(120), scan: Duration::from_secs(60),
+/// Limits that no healthy run comes near; a kill pauses 300 ms (S56).
+fn limits() -> Limits {
+    Limits { header: Duration::from_secs(120), scan: Duration::from_secs(60),
         exit_wait: Duration::from_secs(60), after_kill: Duration::from_millis(300),
         stall: Duration::from_secs(60), no_line: Duration::from_secs(60), read_error_rate: 20,
-        read_errors: Duration::from_secs(60) };
+        read_errors: Duration::from_secs(60) }
+}
+
+/// Runs `f` with a context over `guard` and `limits()`.
+fn run<R>(guard: &dyn ProcessGuard, cancel: &CancelToken, f: impl FnOnce(&ToolCtx) -> R) -> R {
+    run_within(&limits(), guard, cancel, &|_| {}, f)
+}
+
+/// Runs `f` with a context over `guard` and `limits`, which gives each fraction done to `on_progress`.
+fn run_within<R>(limits: &Limits, guard: &dyn ProcessGuard, cancel: &CancelToken, on_progress: &(dyn Fn(f64) + Sync),
+    f: impl FnOnce(&ToolCtx) -> R) -> R {
+    let host = FakeHost::new("2026-10-23", 1_800_000_000);
     let on_output = |_: OutputStream, _: &str| {};
-    let on_progress = |_: f64| {};
-    let ctx = ToolCtx { guard, host: &host, limits: &limits, cancel: cancel.clone(), on_output: &on_output,
-        on_progress: &on_progress };
+    let ctx = ToolCtx { guard, host: &host, limits, cancel: cancel.clone(), on_output: &on_output, on_progress };
     f(&ctx)
 }
 
@@ -171,3 +181,203 @@ fn a_pass_past_its_ceiling_is_killed_and_says_so() {
     assert!(started.elapsed() >= ceiling + Duration::from_millis(300), "the driver returned before limits.after_kill");
 }
 
+// ---- the copy of a rip's tracks (FM-4) ----
+
+/// What `-progress` writes, one block for each size, shortened.
+fn blocks(sizes: &[&str]) -> String {
+    sizes.iter().map(|size| format!("bitrate=N/A\ntotal_size={size}\nout_time=N/A\nprogress=continue\n")).collect()
+}
+
+/// A pause of `ms` before each block of `blocks` but the first.
+fn block_pauses(count: usize, ms: u64) -> String {
+    let pauses: Vec<String> = (1..count).map(|at| format!(r#"{{"after_line":{},"ms":{ms}}}"#, at * 4)).collect();
+    pauses.join(",")
+}
+
+/// The stand-in as `ffmpeg`, copying from `staging/raw.mkv`: its nth run gives the nth of `answers`, each a response
+/// without its `args_contain`.
+struct Copying { scratch: Scratch, program: PathBuf, limits: Limits, cancel: CancelToken, progress: Mutex<Vec<f64>> }
+
+impl Copying {
+    fn new(tag: &str, answers: &[&str], files: &[(&str, &[u8])]) -> Copying {
+        let scratch = Scratch::new(tag);
+        let answers: Vec<String> =
+            answers.iter().map(|answer| format!(r#"{{"args_contain":["raw.mkv"],{answer}}}"#)).collect();
+        let program = stand_in(&scratch, "ffmpeg", &format!(r#"{{"responses":[{}]}}"#, answers.join(",")), files);
+        Copying { scratch, program, limits: limits(), cancel: CancelToken::default(), progress: Mutex::default() }
+    }
+
+    fn out(&self) -> PathBuf {
+        self.scratch.0.join("job").join("t00").join("copy-ffmpeg.txt")
+    }
+
+    fn run(&self, copy: impl FnOnce(&ToolCtx, &[String]) -> io::Result<Result<(), String>>) -> Result<(), String> {
+        let staging = self.scratch.0.join("staging");
+        let args = evidence_args(&staging.join("t00.mks"), &[2], &staging.join("raw.mkv"));
+        let on_progress = |fraction: f64| self.progress.lock().unwrap().push(fraction);
+        run_within(&self.limits, &BusyRetry(StdProcessGuard), &self.cancel, &on_progress, |ctx| copy(ctx, &args))
+            .unwrap()
+    }
+
+    /// The final file's copy of a rip of `raw_bytes` bytes.
+    fn film(&self, raw_bytes: u64) -> Result<(), String> {
+        self.run(|ctx, args| copy_final(ctx, &self.program, args, raw_bytes, &self.out()))
+    }
+
+    fn subtitles(&self, ceiling: Duration) -> Result<(), String> {
+        self.run(|ctx, args| copy_subtitles(ctx, &self.program, args, ceiling, &self.out()))
+    }
+
+    fn progress(&self) -> Vec<f64> {
+        self.progress.lock().unwrap().clone()
+    }
+
+    fn cancel_after(&self, delay: Duration) {
+        let cancel = self.cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(delay);
+            cancel.cancel();
+        });
+    }
+
+    /// Cancels after 30 s, so that a broken kill fails the test instead of hanging it.
+    fn watchdog(&self) {
+        self.cancel_after(Duration::from_secs(30));
+    }
+}
+
+/// FM-R11: the bytes written so far over the rip's size, at most 1. It never falls, and a rip whose size is not known
+/// gives none.
+#[test]
+fn progress_is_bytes_over_the_rips_size() {
+    let sizes = blocks(&["N/A", "0", "25", "50", "40", "50", "120", "130"]);
+    let copying = Copying::new("copy-progress", &[r#""stdout":"progress.txt""#], &[("progress.txt", sizes.as_bytes())]);
+    assert_eq!(copying.film(100), Ok(()));
+    assert_eq!(copying.progress(), [0.25, 0.5, 1.0, 1.0]);
+    copying.progress.lock().unwrap().clear();
+    assert_eq!(copying.film(0), Ok(()));
+    assert_eq!(copying.progress(), Vec::<f64>::new());
+}
+
+/// FM-R13: FFmpeg prints a block every two seconds whether it writes or not, so only a larger size keeps the run going.
+/// The stand-in repeats one size a hundred times, 100 ms apart, and then hangs.
+#[test]
+fn a_copy_that_stands_still_is_killed() {
+    let answer = format!(r#""stdout":"progress.txt","hang_after_line":400,"pauses":[{}]"#, block_pauses(100, 100));
+    let mut copying = Copying::new("copy-still", &[&answer], &[("progress.txt", blocks(&["500"; 100]).as_bytes())]);
+    copying.limits.no_line = Duration::from_secs(2);
+    copying.watchdog();
+    let started = Instant::now();
+    assert_eq!(copying.film(1000), Err(COPY_STALLED.to_string()));
+    assert!(started.elapsed() >= Duration::from_millis(2300), "the driver returned before limits.after_kill (S56)");
+    assert_eq!(COPY_STALLED, "ffmpeg wrote nothing for stall_timeout_s and was killed");
+    assert_eq!(copying.progress(), [0.5]);
+    let lines = fs::read_to_string(copying.out()).unwrap().lines().count();
+    assert!(lines < 400, "all blocks came, so a size that did not grow counted");
+    assert!(!copying.cancel.is_cancelled(), "the stall rule killed the run, not the test's cancel");
+}
+
+/// The other side of it: a copy that takes longer than `no_line` in all, but grows with each block, is not killed. Each
+/// gap is a twelfth of `no_line`.
+#[test]
+fn a_copy_that_grows_is_not_killed() {
+    let answer = format!(r#""stdout":"progress.txt","pauses":[{}]"#, block_pauses(16, 250));
+    let sizes: Vec<String> = (1..=16).map(|size| size.to_string()).collect();
+    let sizes: Vec<&str> = sizes.iter().map(String::as_str).collect();
+    let mut copying = Copying::new("copy-grows", &[&answer], &[("progress.txt", blocks(&sizes).as_bytes())]);
+    copying.limits.no_line = Duration::from_secs(3);
+    copying.watchdog();
+    let started = Instant::now();
+    assert_eq!(copying.film(16), Ok(()));
+    assert!(started.elapsed() > Duration::from_secs(3), "the run was no longer than no_line");
+    assert_eq!(copying.progress().len(), 16);
+}
+
+/// FM-R14: with few subtitles FFmpeg may read tens of GB before it writes a byte, so only the ceiling ends this copy.
+#[test]
+fn subtitles_may_take_long_to_begin() {
+    let slow = format!(r#""stdout":"progress.txt","pauses":[{}]"#, block_pauses(10, 100));
+    let mut copying = Copying::new("copy-subtitles", &[&slow, r#""hang_after_line":0"#],
+        &[("progress.txt", blocks(&["0"; 10]).as_bytes())]);
+    copying.limits.no_line = Duration::from_millis(300);
+    copying.watchdog();
+    let started = Instant::now();
+    assert_eq!(copying.subtitles(CEILING), Ok(()));
+    assert!(started.elapsed() >= Duration::from_millis(900), "the run was no longer than no_line");
+    let (ceiling, started) = (Duration::from_secs(1), Instant::now());
+    let passed = Err("ffmpeg did not finish within 1 s and was killed".to_string());
+    assert_eq!(copying.subtitles(ceiling), passed);
+    assert!(started.elapsed() >= ceiling + Duration::from_millis(300), "the driver returned before limits.after_kill");
+    assert!(!copying.cancel.is_cancelled(), "the ceiling killed the run, not the test's cancel");
+    assert_eq!(copying.progress(), Vec::<f64>::new());
+}
+
+/// Lines as FFmpeg 8.1.2 and 9.0.2 write them at `level+verbose`.
+const READ_ERROR: &str = "[in#0/matroska,webm @ 0x7715014000] [error] Read error\n";
+const GUESS: &str = "[vost#0:0/copy @ 0x75d9080000] [warning] Invalid DTS: 82 PTS: 42, replacing by guess\n";
+const NON_MONOTONIC: &str = "[vost#0:0/copy @ 0x7492c78000] [warning] Non-monotonic DTS; previous: 875, current: 873; \
+    changing to 875. This may result in incorrect timestamps in the output file.\n";
+
+/// `mkvmerge`'s exit code 1 was a warning; FFmpeg has none. The exit code comes before anything the errors say.
+#[test]
+fn any_exit_code_but_0_fails() {
+    let (one, other) = (r#""stderr":"errors.txt","exit_code":1"#, r#""exit_code":234"#);
+    let errors = format!("{GUESS}{READ_ERROR}");
+    let copying = Copying::new("copy-exit", &[one, other, one, other], &[("errors.txt", errors.as_bytes())]);
+    for code in [1, 234] {
+        assert_eq!(copying.film(100), Err(format!("ffmpeg exited with code {code}")));
+    }
+    for code in [1, 234] {
+        assert_eq!(copying.subtitles(CEILING), Err(format!("ffmpeg exited with code {code}")));
+    }
+}
+
+/// FM-R9: FFmpeg may stop at a read error and still end with exit code 0. That comes before a changed time.
+#[test]
+fn a_rip_not_read_to_its_end_fails() {
+    let errors = format!("{GUESS}{READ_ERROR}");
+    let copying = Copying::new("copy-cut", &[r#""stderr":"errors.txt""#], &[("errors.txt", errors.as_bytes())]);
+    let cut = Err("ffmpeg could not read raw.mkv to its end (Read error)".to_string());
+    assert_eq!(copying.film(100), cut);
+    assert_eq!(copying.subtitles(CEILING), cut);
+}
+
+/// FM-R17: FFmpeg says that it changed a time and ends with exit code 0. In the subtitle file that does no harm.
+#[test]
+fn a_changed_time_fails_the_final_copy() {
+    let unmarked = GUESS.replace("[warning] ", "");
+    for (errors, said) in [
+        (GUESS, "replacing by guess"),
+        (NON_MONOTONIC, "Non-monotonic DTS"),
+        (unmarked.as_str(), "replacing by guess"),
+    ] {
+        let copying = Copying::new("copy-times", &[r#""stderr":"errors.txt""#], &[("errors.txt", errors.as_bytes())]);
+        assert_eq!(copying.film(100), Err(format!("ffmpeg changed times while it copied ({said})")));
+        assert_eq!(copying.subtitles(CEILING), Ok(()), "{errors}");
+    }
+}
+
+/// At `level+verbose` FFmpeg prints the tracks' names too, and other warnings are no failure.
+#[test]
+fn a_name_that_speaks_of_changed_times_is_no_changed_time() {
+    let errors = "[info]     Metadata:\n[info]       title           : replacing by guess\n\
+        [info]       title           : [warning] Non-monotonic DTS\n\
+        [matroska @ 0x75d7064600] [warning] Timestamps are unset in a packet for stream 0. This is deprecated and will \
+        stop working in the future. Fix your code to set the timestamps properly\n";
+    let copying = Copying::new("copy-names", &[r#""stderr":"errors.txt""#], &[("errors.txt", errors.as_bytes())]);
+    assert_eq!(copying.film(100), Ok(()));
+}
+
+/// The owner's cancel is a cancel, not the stall rule's kill or the ceiling's, and pauses after the kill (S56).
+#[test]
+fn a_cancel_is_a_cancel() {
+    let delay = Duration::from_millis(200) * ci_factor();
+    for film in [true, false] {
+        let copying = Copying::new("copy-cancel", &[r#""hang_after_line":0"#], &[]);
+        copying.cancel_after(delay);
+        let started = Instant::now();
+        let ended = if film { copying.film(100) } else { copying.subtitles(CEILING) };
+        assert_eq!(ended, Err(CANCELLED.to_string()), "film: {film}");
+        assert!(started.elapsed() >= delay + Duration::from_millis(300), "film: {film}: no pause after the kill");
+    }
+}

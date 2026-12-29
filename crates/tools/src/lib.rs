@@ -29,6 +29,9 @@ pub mod ocr;
 mod record;
 mod run;
 mod snapshot;
+/// FFmpeg's copy of a rip's tracks: the finished file and the subtitle file, their arguments and their runs (FM-R6 to
+/// FM-R17). Def: FM-4. Use: FM-6, FM-12, FM-13.
+pub mod track_copy;
 /// The OCR worker's memory limit: `run_worker` through `lazymkv_platform::MemoryLimited` at a fixed 2 gibibytes
 /// (GiB) (design part 5.3; notes A1, A2 and call 10; T6-R2). Def: T6-1. Use: T6-1.
 pub mod worker_limit;
@@ -50,6 +53,7 @@ pub use record::{
 };
 pub use run::{cut_short, run_while_moving, Moving};
 pub use snapshot::{list_files, snapshot};
+pub use track_copy::{copied_bytes, copy_final, copy_subtitles, evidence_args, final_args, COPY_STALLED};
 pub use worker_limit::{read_frames, run_worker_limited, WORKER_MEMORY_LIMIT};
 
 #[cfg(test)]
