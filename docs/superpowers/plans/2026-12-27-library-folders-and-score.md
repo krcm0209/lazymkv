@@ -162,7 +162,8 @@ The look:
 - **LF-R8. An answer that names an identity drops an earlier folder answer** (`Overrides::merged`) unless it is the
   identity of the earlier answers or brings its own folder. Earlier answers without an identity count as another one,
   since they cannot tell. The sheet asked again for another identity (`review` with an identity) makes the look for
-  that work, so the film and its folder are answered in one go. A share that does not answer there gives a sheet
+  that work, so the film and its folder are answered in one go, for a job held at the gate or filed whose rip is
+  still kept. A share that does not answer there gives a sheet
   without the folder point, and Decide asks later. For the job's own identity the sheet reads `folder.json` and never
   looks.
 
@@ -194,12 +195,12 @@ Filing into an existing folder:
   `wait_for_slot`, with no line in its `review.json` and one in its job.log. Any other reason holds it again. A job
   that has a folder answer of its own is left as it is: that answer counts before the entry.
 - **LF-R14. How it is changed:** `lazymkvctl folders` lists the entries, `lazymkvctl folders forget ID` drops one, and
-  a filed job takes `lazymkvctl review JOB --answer folder=2` or `folder=new` while its rip is kept, which files it
-  again and deletes the job's own old file (section 7's existing rule, Z4-16 for a folder left empty). Its list is the
+  a filed job takes `lazymkvctl review JOB --answer folder=2 --yes` or `folder=new` while its rip is kept, which files
+  it again and deletes the job's own old file (section 7's existing rule, Z4-16 for a folder left empty). Its list is the
   one it was asked with; a job whose folder was used without a question lists that folder alone. A folder already
   filed into is never renamed or moved.
 - **LF-R15. The replay.** The engine writes `<job>/folder.json` when a folder is used, a list was found, a picked folder
-  is gone or the answer is `new`, and removes an older one otherwise. `found` is carried over from the earlier file of
+  is gone or the answer, given or remembered, is `new`, and removes an older one otherwise. `found` is carried over from the earlier file of
   the same identity when no listing was made, without a folder that File found gone; a folder that is used is always in
   it. The relay hands it to `decide` as `--folder`, as it hands the menu map, so a replay builds the same path and
   raises the same reason. The library facts stay unread by a replay (T32-E12). One difference is accepted: a job that

@@ -14,8 +14,9 @@ Moving the owner's lazymkv to the real Movies and Shows folders is the owner's w
 ## What it does
 
 Before lazymkv makes a new folder for a film or show, it looks whether the library already has one under another name.
-It reads the names of the folders directly in the Movies or Shows folder, nothing else, and compares them with TMDb's
-title, original title and year.
+It reads the names of the folders directly in the Movies or Shows folder and compares them with TMDb's title, original
+title and year. In the show's folder that it then uses, it reads the names of the season folders. It opens no file. It
+looks again when another film or show is picked on a review sheet.
 
 | What it finds | What happens |
 |---|---|
@@ -23,6 +24,9 @@ title, original title and year.
 | Exactly one folder with the same TMDb, IMDb or TheTVDB ID in its name | it is used, with no question |
 | One or more folders with the same title, with no year or one at most a year away | the job is held with `folder_found` |
 | Nothing | a new folder with lazymkv's own name, as before |
+
+When Movies and Shows are one and the same folder, an ID is not enough: a film and a show can have the same TMDb ID. The
+title must fit too, and the folder is only offered, never used without a question.
 
 The sheet of a held job, with a made-up film:
 
@@ -42,8 +46,8 @@ Which folder should it go in? Type a number from the list, or "new".     [Enter 
 ```
 
 The question comes after the film or show, its season and its first episode, and before the titles. With several
-folders, or one that lazymkv uses for another film or show, Enter leaves the question open. In one line
-the answer is `--answer folder=1` or `--answer folder=new`.
+folders, or one that lazymkv uses for another film or show, Enter leaves the question open. In one line the answer is
+`--answer folder=1` or `--answer folder=new`, with `--yes` to send it.
 
 A film's files are named after the folder they go in, as Jellyfin and Plex want for versions: `Synthetic Movie
 (2001)/Synthetic Movie (2001) - 2160p.mkv`. A show's episodes keep lazymkv's names and go into the season folder that is
@@ -51,15 +55,16 @@ there (`Season 1` for `Season 01`), else into a new one. No folder that is there
 
 ## What it remembers
 
-- Once every title is filed, `folders.json` in lazymkv's data folder keeps the folder for that film or show. The next
-  disc of it is not asked, and neither is the library listed.
+- Once every title is filed, `folders.json` in lazymkv's data folder keeps the folder that was found by its ID or that
+  you picked, `new` included. The next disc of that film or show is not asked, and the library is not listed for it.
 - Discs that wait together for the same answer go on by themselves after the first of them is filed. One that also
   waited for something else stays held, also when you have answered that part already: `lazymkvctl approve JOB` files
   it then. A disc for which you picked a folder that is gone by now stays held too, and waits for a new answer.
 - `lazymkvctl folders` lists what is remembered, and `lazymkvctl folders forget movie-900001` drops one entry. No file
   is touched.
-- `lazymkvctl review JOB --answer folder=2` on a filed job files it again in the other folder while its rip is kept, and
-  deletes the job's own old file.
+- `lazymkvctl review JOB --answer folder=2 --yes`, with the number from the job's sheet, files a filed job again in that
+  folder while its rip is kept, and deletes the job's own old file. A folder that this leaves empty is removed, also one
+  that you made.
 - An older disc that is filed again does not take back a newer choice, and an entry that was forgotten does not come
   back with it.
 - A film filed as the wrong one and corrected leaves no entry behind for the wrong one.
@@ -81,7 +86,7 @@ ruled on them:
 | Another film picked for a filed job asks the sheet again, with that film's folders | the film and its folder are answered in one go | one request more |
 | After another folder is picked for a show, the client names the file and the folder, not the full path | it does not know that folder's season folders | a shorter line |
 | A job filed again in the folder it was in writes no entry | an older job would take back a newer choice | the folder is asked for once more |
-| A job corrected to another film inside the same folder writes the entry of the new film | else the right film would have none | one entry |
+| A job that wrote the entry of the wrong film, and is corrected to another inside the same folder, writes the entry of the right one | else the right film would have none | one entry |
 | A waiting disc with a folder answer of its own is not sent on by another disc | its answer counts before what is remembered, so it would only be held again | one answer more |
 | No first-episode question (PU-15) on the sheet of a filed show that cannot be filed again | nothing can follow from the answer | one question missing |
 | `lazymkvctl folders` leaves out entries of another library root | they are not used while that root is not set | an entry is not seen until the root is set again |
@@ -109,7 +114,8 @@ Other limits:
 - A show whose folder is renamed while one of its jobs has filed some episodes and not all fails until the old name is
   back or the disc is ripped again.
 - With `jellyfin10_compat` on and no TMDb record in hand, a sheet can leave out a file's path.
-- A very long title is cut in the folder's name that the sheet shows after `new`, as it is on the disk.
+- A very long title is cut. The folder's name that the sheet shows after `new` can then be a few letters longer or
+  shorter than the one that is made.
 - A folder's number in the one-line form is that of the sheet as it is now. A number read on an earlier sheet can mean
   another folder. Without `--yes` the folder's name is printed first and nothing is sent.
 - After another folder is picked, the questions still ask about a file that was in the way at the old path. The answer

@@ -165,8 +165,8 @@ Jellyfin shows these as one film with several versions. The setting `edition_sty
 `jellyfin` (above, the default), `plex` or `combined`. The Plex layouts follow Plex's naming rules but have not been
 tried on a Plex server yet. lazymkv never overwrites a file it did not write itself; a clash is put to you as a review.
 If your library already has a folder for the film or show under another name, lazymkv asks once whether to use it and
-remembers your answer; a folder with the same TMDb, IMDb or TheTVDB ID in its name is used without asking. This is
-tested on stand-in discs only.
+remembers your answer. If exactly one folder has the same TMDb, IMDb or TheTVDB ID in its name, it is used without
+asking, unless your films and shows share one folder. This is tested on stand-in discs only.
 When two titles of a disc both look like the film and nothing names either, the review sheet shows how far each is
 from TMDb's running time and, when exactly one fits it, suggests that one as the film and the other as a cut whose
 name you type; this is tested on stand-in discs only.
