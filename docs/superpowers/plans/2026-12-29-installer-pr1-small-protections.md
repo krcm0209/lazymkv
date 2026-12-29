@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** waits for the owner's approval.
+**Status:** approved by the owner on 2026-12-29 ("Yes, with subagents"), with both recommended answers. Built by subagents, a review after each task.
 
 **Goal:** lazymkv refuses a film folder that lies in its own folders or holds them, its logs stop growing, and the first start of a new version keeps a copy of the settings and records.
 
