@@ -22,6 +22,17 @@ What a user needs to know is in [What leaves your PC](../privacy.md#a-problem-re
 Since pull request 4 of what to keep, the full form also holds each track's bytes and frames, which the rules now read,
 and each title's `passes.json`. The small form holds neither.
 
+Since pull request 6 (extras, 2026-12-29) a job's folder holds more:
+
+| What | Full form | Small form |
+|---|---|---|
+| `left_out` of a title in `state.json` | goes in, as a sentence of lazymkv | stays out; the counts of titles count no extra |
+| the `name` of an extra's role in the plan | taken out; TheDiscDB's answer, which the form holds, can still say it | stays out |
+| the note `extra_left_out` | the word and its sentence go in | the word alone, among the notes |
+| `filing.json` | stays out: it holds names of folders in the library | stays out |
+| `<t>/found-mkvmerge.json` | stays out: the header of a file that was in the library; its `.exit.json` goes in | only a failed call, as "mkvmerge identify" with its exit code |
+| `told_questions` | not in a report: it is in `drives.json`, which is not in a job's folder | the same |
+
 The table of files in the plan is the table as built, with these differences: `<t>/rip-stopped-<n>.txt` and
 `<t>/extract-stopped-<n>.txt` (a run that the engine stopped) go in like `rip.txt`, and of a failed remux only
 mkvmerge's errors, warnings and progress go in. When a stand-in job writes a new file or a new field, a test fails until

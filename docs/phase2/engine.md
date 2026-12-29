@@ -376,7 +376,10 @@ strings are exact: `lazymkv job v1` for a job's `state.json` (`JobRecord`), `laz
 (`v1.<minor>`) and refuses anything else, naming both strings. Each `transitions.jsonl` line (`Transition`) has the
 keys `time_unix`, `event`, `old`, `new` and `actions`, with `event` and `old` null on a job's first line.
 `drives.json` holds `drives`, an object keyed by drive ID whose values carry the drive's last `fingerprint` and whether
-its arrival was `handled` (L1a, S3), and `drive_incapable`, the DriveIncapable failures seen so far.
+its arrival was `handled` (L1a, S3), and `drive_incapable`, the DriveIncapable failures seen so far. Since 2026-12-29
+(what to keep's pull request 6) it can hold `told_questions`, the set of questions on what to keep whose news the engine
+has sent, left out until then. The same change adds two files to a job folder: `filing.json`, what a filing has put into
+the library by title key, and `<title key>/found-mkvmerge.json`, `mkvmerge -J` of a file that was in the library.
 
 `core::ipc` (`crates/core/src/ipc.rs`) holds the IPC messages of design parts 9.1 and 9.3. Every line of the pipe is
 an envelope with the keys `v` (the protocol version, 1), `type`, `id` (`Option<u64>`, S10) and `payload`, at most
@@ -388,7 +391,8 @@ tag and fields flattened beside `job_id`, `fingerprint`, `title`, `drive`, `mess
 the events are `disc_done`, `already_ripped`, `filed`, `needs_review`, `waiting`, `resumed`, `failed`, `eject_failed`,
 `test` (`lazymkvctl test-message`) and `folders_closed`. The last says that lazymkv could not use folders of the settings
 after a start of the engine; its field `folders` holds their settings, such as `["movies_root", "tv_root"]`, and
-`job_id`, `fingerprint`, `title` and `drive` are null (S80, 2026-12-29).
+`job_id`, `fingerprint`, `title` and `drive` are null (S80, 2026-12-29). Since the same day `new_question` is an event
+too: the news on a question of a newer lazymkv, sent once, with the same four fields null.
 
 `core::robot::lines` (`crates/core/src/robot/lines.rs`) is the per-line reader of `makemkvcon` output (`LineReader`),
 which tells a driver at once what a line means (progress, the index guard's verdict, a licence message, a rejected

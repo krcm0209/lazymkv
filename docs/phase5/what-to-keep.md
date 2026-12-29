@@ -584,3 +584,135 @@ These differences are allowed, each by its ruling, only with the answers it is a
   text for screen readers and the line "Extras and 3D are not copied yet" go with it.
 - The match by sound (PU-18) needs the levels of a held `tv_unmapped` job, whatever the answers are. That row is not in
   the table yet.
+
+## Pull request 6: extras
+
+Branch `claude/keep-choices-6-extras`; the plan is `docs/superpowers/plans/2026-12-27-keep-6-extras.md`. The owner
+approved it on 2026-12-27 with both recommended answers: the same extra on a second disc is filed once, and in a show's
+folder the season stands before the name. On 2026-12-29 the owner also approved a new text, with an example, for the
+question on which of two sound tracks plays first.
+
+### What it changes
+
+- **A user can keep a disc's extras**, the question `extras` (`keep.extras`), each as a file of its own.
+- **Which titles.** Every title of `minlength_s` (two minutes by default) or more that the plan did not pick for the
+  movie or the episodes, and that does not only repeat what is picked (KP6-R1, E4 to E7, E16). Titles with one segment
+  map are one extra. A plan without a movie or an episode has none, and a title that TheDiscDB or the disc's labels call
+  the movie is never one. A title with no sound, or one clip repeated, is left out with a note. A title without a
+  length, or a shorter one, drops without a word.
+- **Where.** `Featurettes`, `Deleted Scenes` or `Trailers` when TheDiscDB says so, else `Other`. The folder stands in
+  the folder the movie was filed in, or in the show's folder, not a season's.
+- **Names.** TheDiscDB's name, on a show as `Season 01 - <name>`. Without a name `Extra 01 (12 min)`, on a show
+  `Season 01 Disc 2 - Extra 01 (12 min)`; a disc without a number gets the first eight signs of its fingerprint there.
+  A name that is taken gets a number: `(2)`.
+- **Every track**, with its language tag and no track name. The first sound track plays.
+- **After the movie.** The movie's titles are ripped or extracted first and the movie is filed first. Extras are not
+  probed, get no passes and no decision, and are never a reason to hold the job.
+- **Its own space check.** Before an extra is ripped, extracted or filed, room is asked for this one, with what the
+  movie still needs there. As in every check, the kept rip of a filed job can be deleted to make it.
+- **What leaves one out**: the disc taken out, a read error, a second failed check, no room, MakeMKV's licence or
+  version, the network, a file that cannot be written, `cancel` once the movie is filed, and while filing also a missing
+  mkvmerge, a missing movie folder and a name that is not free. The user hears of it from the note `extra_left_out`
+  (`t05-00012: left out: there was no room for it`): it stands on the review sheet, in `job.log` and in the job's notes
+  that the engine sends. No message is sent for it, `lazymkvctl status` does not print it, and the message `filed`
+  counts only the extras that are there ("with 3 extras").
+- **A second disc** with an extra that is there already files it once: the same name and the same length to 2 seconds,
+  and without a name the same length to 0.1 seconds with the same tracks. The second one is left out, with the note
+  (`... is already there and is the same`). Ripping the same disc again finds the extras by the rule again.
+- **A second review** that files the movie under another name takes the extras along (KP6-R9).
+- **The sheets** take the word `extra` (or `x` in the questions of a show) while extras are kept. A show's sheet has a
+  line for each (`an extra`, `an extra?` or `an extra, not copied`). A movie's sheet says how many there are
+  (`2 extras go beside the movie. They need no answer.`) and lists only those the user named or that are long enough to
+  be the movie, or all of them when the disc was planned as a show.
+- **The question and the update.** `extras` is on the page "The rest of the disc". Who answered the earlier questions is
+  not stopped: extras are left out until they answer, and under "Everything" they are kept from the update on. The
+  engine sends one notification, `new_question`, the snapshot carries `keep_news`, and `lazymkvctl keep` says the same.
+- **New on disk**: in a job folder `filing.json` (what this filing has put into the library) and
+  `<t>/found-mkvmerge.json` (mkvmerge's reading of a file that was in the library); in `drives.json` the key
+  `told_questions`.
+
+### The trial on the owner's Jellyfin
+
+`scripts/phase5/make-extras-library.ps1` makes clips of 8 seconds and copies them into two test libraries, in two parts
+with a library scan after each. The movie is A Trip to the Moon (1902) in a 2160p and a 1080p version, with one extra in
+each of the folders `Featurettes`, `Deleted Scenes`, `Trailers` and `Other`. Extras of The Lone Ranger (1949) stand in
+the show's `Featurettes` and `Other`, and one of Dragnet (1951) in a season's `Other`, so that both places are tried for
+a show. The owner is asked whether the movie still shows once with its two versions, whether its extras show and play,
+and whether a show's page shows its extras without a further season or episode. Plex was not tried.
+
+TODO-TRIAL
+
+### Rulings
+
+The owner approved KP6-R1 to R14 with the plan. KP6-E1 to E20 were made while it was built, and the owner has not ruled
+on them one by one.
+
+| Ruling | What was decided, and why | If it is wrong |
+|---|---|---|
+| KP6-R1 | What only repeats the movie is no extra: some discs list hundreds of titles made of its own parts. It holds for titles that TheDiscDB does not describe. | A scene cut unchanged out of the movie is missing. |
+| KP6-R2 | No limit on their number. On 2,652 public movie discs the median is 4 and the most 46; each is a run of MakeMKV of its own. | One disc in 100 takes 3 times as long, and the runs' starts besides. |
+| KP6-R3 | Extras are picked last, so they change neither the mode nor the movie. A version that the answers leave out does not come back as one. | Such a version is not filed in any form. |
+| KP6-R4 | The movie is filed first; the same step then takes each extra. | Other movies wait for the last extra, `filed` comes later, and Plex shows extras only after "Refresh Metadata". |
+| KP6-R5 | The movie never waits for the room of an extra. One that does not fit is left out, and a smaller one may still fit. | On a full disk a movie comes without some extras. |
+| KP6-R6 | An extra never holds the disc phase: it is left out, without a second try. A lost share and a missing program wait as today. | A disc taken out for a moment loses its extras until it is ripped again. |
+| KP6-R7 | While filing, a failed extra is left out of this filing only, and the next filing tries again. Once the movie is filed, `cancel` leaves out the rest. | A job ends filed with extras missing. |
+| KP6-R8 | Extras stand in the folder the movie was filed in; with `edition_style` `plex`, in the first title's. When that folder is gone, no new one is made. | The folder of a second cut has no extras. |
+| KP6-R9 | A movie filed again under another name takes its extras. Each is made again, and the job's own old file is deleted unless the user changed it. | The job's own old file of an extra is gone where the user wanted to keep it. |
+| KP6-R10 | An extra has no decision, and the disc's remembered file holds none. | What the user called an extra is not remembered for the next rip. |
+| KP6-R11 | No pass reads an extra. When the user calls one an episode, Decide runs what is due for it first. | That review takes longer. |
+| KP6-R12 | The answers gain `extra`, offered while extras are kept; a title suggested as not wanted is then suggested as an extra, but not one that only repeats others. | A movie's sheet shows only a count, so a wrong extra is not seen there. |
+| KP6-R13 | Extras keep language tags and get no track names; no subtitles show by themselves. No second 3D picture. | Subtitles of an extra are switched on by hand. |
+| KP6-R14 | `filing.json` says what this filing has put into the library, since a stop of the engine loses what a step has not written yet. | One more file in the job folder. |
+| KP6-E1 | The trial's clips may stand beside what a test library holds already; only its own three folders must be new. | Jellyfin shows other titles beside the clips. |
+| KP6-E2 | The engine map's 22 rulings hold, among them: extras are ripped only when every title of the movie is done, and a missing mkvmerge leaves them out. | A job files its movie without extras that a wait would have brought. |
+| KP6-E3 | The core map's rulings hold. After a copy, a title the user did not name is an extra only if a fresh plan says so, else not wanted. | A title the user forgot to name is filed as an extra, or left out without a word. |
+| KP6-E4 | A play-all that TheDiscDB describes stays an extra when none of its parts is described or filed. | A reel called "Play All" is one file in place of its parts. |
+| KP6-E5 | On a movie's Blu-ray, a short undescribed title is also held against the versions that are not filed: a piece of one is no extra. | A scene that only another cut has is missing. |
+| KP6-E6 | An undescribed Blu-ray title that plays every clip of a filed one is no extra (a play-all or an episode with a logo). | A reel with a whole filed title in it is missing. |
+| KP6-E7 | On a DVD, a title that TheDiscDB describes is believed, also when it is as long as all episodes together. | All episodes once more in one file, as an extra. |
+| KP6-E8 | For the plan's extras: the user's word `extra` also counts while extras are left out, and answers that leave only extras are refused. | An extra is filed although the settings say none. |
+| KP6-E9 | A remembered file counts as made under the same answers whatever `extras` says. | None found. |
+| KP6-E10 | With extras kept, the evidence for a shorter title says only that it is no version. | Words. |
+| KP6-E11 | Answering episodes on a show's sheet leaves the other extras as extras. | None: a fault found before it shipped. |
+| KP6-E12 | A cancel or a missing tool among the extras acts as today, and the room check may delete a filed job's kept rip for an extra. | That job's rip is gone for an extra's sake. |
+| KP6-E13 | An extra's staging folder is emptied before its room is asked for. | None found. |
+| KP6-E14 | When every name for an extra is taken, the file it had before stays where it is. | An old file stays under an old name. |
+| KP6-E15 | A share that times out while a found file is read leaves the extra out, not filed under a second number. | An extra is missing after a slow share; a note says so. |
+| KP6-E16 | On a DVD, an undescribed title that the play-all rule finds by its length is no extra. | One title less; the sheet says so. |
+| KP6-E17 | A movie's extra cannot be dropped on its sheet; `lazymkvctl keep` is the place. | One unwanted file, which the user deletes. |
+| KP6-E18 | An extra the user named keeps its line on a movie's sheet, so the word can be taken back (narrows KP6-R12). | One more line on a sheet answered before. |
+| KP6-E19 | In a job that keeps extras, Decide reads every title that was no movie title in the plan the job had. | A review takes longer. |
+| KP6-E20 | A job from before the update under "Everything" counts as keeping extras. | Extras of one old job that nobody expected. |
+
+### The proof
+
+TODO-PROOF
+
+A real disc with extras is still owed: after the merge and an install, one movie's disc with extras, seen in Jellyfin.
+
+### Known limits
+
+- On a disc whose movie is one clip, a clip that a longer title plays beside the movie counts as a piece of that
+  version, so a documentary that a "movie and documentary" title also plays is lost when TheDiscDB does not describe it.
+- Two titles with the same cut-off segment map count as one, and the second goes without a sentence. A second copy of a
+  DVD extra is a second extra, and so is the same reel in another order. When the user calls one of two equal titles an
+  extra, the rule may pick the other too.
+- A movie's sheet built for another movie does not list an extra long enough to be that movie, and does not say so.
+- After a sheet of a disc planned as a show was sent, its extras count as named by the user and keep a line each.
+- A plan made again without TheDiscDB's record can lose an extra's kind and name.
+- A restart with a drive that cannot be read counts the disc as out, and the extras still to rip are left out. An extra
+  whose rip ends at the moment the disc is pulled is left out too.
+- An extra whose rip is gone stays in the old folder when the movie moves, with a note. So does the old file of a title
+  that was the movie or an episode, is an extra now and is left out.
+- A stop of the engine among the extras can lose the movie's note `old_file_kept` (`job.log` has it) or leave an empty
+  `Trailers` folder.
+- Where letter case counts (Linux), an extra whose name changed only in case is filed again and the old file stays.
+- A job held since before the update, under "Everything", offers `extra` on its sheet; what a plan made again from its
+  copy then calls an extra is not tested.
+- Under "Everything" the news goes at the first change of any setting. A notification that cannot be delivered is not
+  sent again.
+
+### What the next pull requests take from this one
+
+- The desktop app shows `keep_news` from the snapshot.
+- The time MakeMKV takes to start for each extra is measured on the first real disc (KP6-R2).
