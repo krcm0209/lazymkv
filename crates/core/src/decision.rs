@@ -1172,6 +1172,7 @@ mod tests {
             menu: Vec::new(),
             in_doubt: Vec::new(),
             remembered_by: Vec::new(),
+            doubted_by_menu: false,
         }
     }
 

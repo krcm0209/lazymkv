@@ -73,7 +73,7 @@ use lazymkv_core::keep::{counted_events, Answers, FileTracks, PassesFile, TitleF
 use lazymkv_core::lang::Wanted;
 use lazymkv_core::lookup::discdb::{match_titles, DiscDbRecord, DiscDbTitle};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbRecord};
-use lazymkv_core::menu::{self, DiscId, Identity, MenuBlock, MenuMap, OffDecisions, Playlist, RolesBlock};
+use lazymkv_core::menu::{self, AudioRole, DiscId, Identity, MenuBlock, MenuMap, OffDecisions, Playlist, RolesBlock};
 use lazymkv_core::plan::movie::LibraryFacts;
 use lazymkv_core::plan::{Plan, PlannedTitle};
 use lazymkv_core::recording::files::{rip_label, FfprobeStreams, MkvmergeIdent, OcrSummary, Selection, SubsIndexEntry};
@@ -1149,9 +1149,9 @@ impl Gathered<'_> {
         }
     }
 
-    /// The sound tracks that the disc's menu calls a commentary or a track for blind viewers.
-    pub fn named_by_the_menu(&self) -> BTreeSet<u32> {
-        self.menu.keys().copied().collect()
+    /// The sound tracks that the disc's menu calls a commentary or a track for blind viewers, each with what it is.
+    pub fn named_by_the_menu(&self) -> BTreeMap<u32, AudioRole> {
+        self.menu.iter().map(|(&stream, confirmation)| (stream, confirmation.role)).collect()
     }
 
     /// What the table of the passes reads of the title.

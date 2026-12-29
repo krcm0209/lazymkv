@@ -1048,6 +1048,7 @@ fn title_decision(disposition: Disposition, reviews: Vec<ReviewReason>, path: bo
             menu: Vec::new(),
             in_doubt: Vec::new(),
             remembered_by: Vec::new(),
+            doubted_by_menu: false,
         },
         subtitles: SubtitleDecision {
             kept: Vec::new(),

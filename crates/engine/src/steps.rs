@@ -77,7 +77,7 @@ use crate::file_phase::{
     settle_unwanted, staged_text, Earlier, NotPlaced, OwedCheck, Placed, Refetched, RenameFn,
 };
 use crate::menu_keep::{apply_note, hand_over, keep_for_job, NoteChange};
-use crate::menu_map::{disc_id_of, make_for_job, AgentSeam, MapWanted};
+use crate::menu_map::{after_an_answer, disc_id_of, has_mark, make_for_job, AgentSeam, MapNotes, MapWanted};
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
 use crate::passes::{self, Runs};
 use crate::restart::READ_BACK_LINE;
@@ -327,6 +327,14 @@ pub(crate) fn staged_dir_of(staging: &str, id: &str, plan: Option<&Plan>, title:
 fn staged_titles(plan: &Plan) -> impl Iterator<Item = &PlannedTitle> {
     let copy = plan.mode == Mode::Copy;
     plan.titles.iter().filter(move |title| !copy || title.role != PlannedRole::NotWanted)
+}
+
+/// What one run of Decide finds of the job's menu map, over all its titles.
+struct MenuFound {
+    /// The change of the note `menu_map_not_used`, from the map that Decide used.
+    not_used: NoteChange,
+    /// Whether the job has no map although one is due for a title now. Known only after an answer in review.
+    is_due: bool,
 }
 
 /// Whether the staged title `planned` gets decided: its role in `decides`, the plan that Decide would use, or its own
@@ -3104,9 +3112,8 @@ impl Step<'_> {
     ) -> Result<Option<PassesFile>, StepResult> {
         let failed = |failure| Event::DecisionFailed { failure };
         let stopped = |error: String| self.share_or_unknown(failed, &[Some(staging)], error);
-        let inputs = engine_decide_inputs(&Ctx::from_process(), self.job, plan, key, probe, LibraryFacts::default());
-        let inputs = inputs.map_err(stopped)?;
-        let Some(now) = title_passes(&inputs).map_err(stopped)? else {
+        let (now, inputs) = self.passes_now(plan, key, probe).map_err(stopped)?;
+        let Some(now) = now else {
             return Ok(None);
         };
         let (passes, written) = match inputs.measured {
@@ -3146,6 +3153,18 @@ impl Step<'_> {
         Ok(Some(passes))
     }
 
+    /// The table of the passes of the title `key` of `plan` for what is known now (`title_passes`), and what it was
+    /// made from.
+    fn passes_now(
+        &self,
+        plan: &Plan,
+        key: &str,
+        probe: &FfprobeStreams,
+    ) -> Result<(Option<PassesFile>, DecideInputs), String> {
+        let inputs = engine_decide_inputs(&Ctx::from_process(), self.job, plan, key, probe, LibraryFacts::default())?;
+        Ok((title_passes(&inputs)?, inputs))
+    }
+
     /// Deletes what steps 10 and 10a left of the title `key`, in the staged tuning folder and the job folder
     /// (`clear_incomplete`), before they run, so no old result stands beside a new one. While something of it is there,
     /// a staging share that does not answer gives the staging failure and nothing is deleted.
@@ -3167,11 +3186,24 @@ impl Step<'_> {
     /// MakeMenuMap (agent mode's engine step, SC-6 to SC-8): has the disc's menu map made, after
     /// ExtractSubtitleEvidence and before Decide, through `menu_map::make_for_job` with this step's job.log, when one
     /// of the job's titles needs it (`map_wanted`), and posts the changes of the notes `menu_map_not_used` and
-    /// `menu_map_not_needed` unless the step was cancelled. It never fails and never holds the job: it always returns
-    /// no event.
+    /// `menu_map_not_needed` unless the step was cancelled. It never fails and never holds the job.
+    ///
+    /// Before a run could be started, the job's stale TMDb copies are fetched again, as Decide does it. While one
+    /// cannot be, the film's name is owed, and nobody knows the languages of the player, of which a job has only one:
+    /// the step gives LookupPending, and Inspecting comes back to it once the name is there (KP4-E24). In every other
+    /// case it returns no event.
     fn make_menu_map(&self) -> Outcome {
         let (steps, job) = (self.steps, self.job);
-        let wanted = if job.settings.menu_agent_command.is_off() { None } else { self.map_wanted() };
+        let is_on = !job.settings.menu_agent_command.is_off();
+        let mut was_fetched = false;
+        if is_on && !has_mark(&job.job_dir) {
+            let copies = self.refetch_copies(job.record.plan.as_ref());
+            if let Err(reason) = copies.for_decide() {
+                return Ok(with(Event::LookupPending, reason));
+            }
+            was_fetched = !copies.log_lines().is_empty();
+        }
+        let wanted = if is_on { self.map_wanted(was_fetched) } else { None };
         let mut log = |line: &str| self.log(line);
         let host = steps.host.as_ref();
         let (record, settings) = (&job.record, &job.settings);
@@ -3185,19 +3217,25 @@ impl Step<'_> {
             &self.cancel,
             &mut log,
         );
+        self.post_map_notes(notes);
+        Ok(StepResult { event: None, message: None })
+    }
+
+    /// Posts the changes of the notes `menu_map_not_used` and `menu_map_not_needed`.
+    fn post_map_notes(&self, notes: MapNotes) {
         for (note, change) in [(Note::MenuMapNotUsed, notes.not_used), (Note::MenuMapNotNeeded, notes.not_needed)] {
             if change != NoteChange::Leave {
                 self.post_edit(move |record| apply_note(record, note, change));
             }
         }
-        Ok(StepResult { event: None, message: None })
     }
 
     /// What the player of the disc's menu needs to know, when the passes.json of one of the titles that get decided
     /// says that the menu can change what is kept of it (the what-to-keep design, part 10; KP4-R9). None when that is
-    /// so of no title. A title whose file is not there or does not read could need the map. A job from before the
-    /// choices makes its map as it did, with an English player.
-    fn map_wanted(&self) -> Option<MapWanted> {
+    /// so of no title. A title whose file is not there or does not read could need the map. When a TMDb copy
+    /// `was_fetched` since the files were written, a table made now says it instead. A job from before the choices
+    /// makes its map as it did, with an English player.
+    fn map_wanted(&self, was_fetched: bool) -> Option<MapWanted> {
         let english = || MapWanted { audio_lang: "eng".to_string(), pg_lang: "eng".to_string() };
         let answers = self.job.settings.answers().ok().filter(|answers| !answers.before_choices);
         let (Some(answers), Some(plan)) = (answers, &self.job.record.plan) else {
@@ -3205,8 +3243,14 @@ impl Step<'_> {
         };
         let (ctx, job_dir) = (Ctx::from_process(), &self.job.job_dir);
         let decides = self.plan_to_decide_with(plan);
+        let made_now = |key: &str| {
+            let plan = if decides.titles.iter().any(|title| title.key == key) { &decides } else { plan };
+            let probe = probed(&job_dir.join(key)).ok()?;
+            self.passes_now(plan, key, &probe).ok()?.0
+        };
         let needs_it = |planned: &&PlannedTitle| {
-            let passes = job_passes(&ctx, job_dir, &planned.key).ok().flatten();
+            let key = &planned.key;
+            let passes = if was_fetched { made_now(key) } else { job_passes(&ctx, job_dir, key).ok().flatten() };
             passes.is_none_or(|passes| passes.menu_map.due)
         };
         let mut decided = staged_titles(plan).filter(|planned| gets_decided(&decides, planned));
@@ -3238,8 +3282,8 @@ impl Step<'_> {
     /// Ruling W22, or `free_copy`'s) or the decision could not be made; only a library listing that did not answer
     /// within the share limit is an Err with `timed_out` set (T35-E28). The library read is an episode's, of its final
     /// path alone, when the title is filed as an episode (`filed_role`, the owner's Assign titles counted; T42-R17).
-    /// `menu_note` gathers the change of the note `menu_map_not_used` (`read_job_menu`).
-    fn title_doc(&self, ctx: &Ctx, plan: &Plan, key: &str, menu_note: &mut NoteChange) -> Result<DecideDoc, Unlisted> {
+    /// `menu` gathers what is said of the job's menu map (`read_job_menu`).
+    fn title_doc(&self, ctx: &Ctx, plan: &Plan, key: &str, menu: &mut MenuFound) -> Result<DecideDoc, Unlisted> {
         let own = own_files(&self.job.record);
         let probes = lock(&self.steps.probes).get(&(self.id.to_string(), key.to_string())).cloned();
         let mut inputs = match &probes {
@@ -3252,7 +3296,7 @@ impl Step<'_> {
                 inputs
             }
         };
-        self.read_job_menu(ctx, key, &mut inputs, menu_note);
+        self.read_job_menu(ctx, key, &mut inputs, menu);
         let planned = plan.titles.iter().find(|title| title.key == key);
         let filed = planned.map(|planned| filed_role(planned, inputs.overrides.as_ref()));
         let episode = matches!(filed, Some(Ok(PlannedRole::Episode(_))));
@@ -3290,14 +3334,16 @@ impl Step<'_> {
     }
 
     /// Sets `inputs.menu` from the job folder's `menu-map.json`, in the one place every document of the title goes
-    /// through (`title_doc`, so `plain_path_of` and `free_copy` too), and gathers into `note` the change of the note
-    /// `menu_map_not_used` from the map Decide used (SC-8): No file: nothing changes, no line, the note is left. A map
-    /// that does not read leaves `inputs.menu` None, writes `menu map: not used: <line>` to job.log for each problem
-    /// line and sets the note with `MENU_MAP_NOT_READ`. A map that reads is used, and its identity against the job's
-    /// disc ID (as the step reads it) gives the note: it matches, the note is removed; it names another disc, or the
-    /// job has no disc ID, the note is set with `MENU_MAP_OTHER_DISC` or `MENU_MAP_NO_DISC_ID`, written once a run as
-    /// `menu map: not used: <sentence>`. A set note is not changed by a later title's removal.
-    fn read_job_menu(&self, ctx: &Ctx, key: &str, inputs: &mut DecideInputs, note: &mut NoteChange) {
+    /// through (`title_doc`, so `plain_path_of` and `free_copy` too), and gathers into `found` the change of the note
+    /// `menu_map_not_used` from the map Decide used (SC-8): No file: nothing changes, no line, the note is left. After
+    /// an answer in review `found` then says whether a map is due for this title now. A map that does not read leaves
+    /// `inputs.menu` None, writes `menu map: not used: <line>` to job.log for each problem line and sets the note with
+    /// `MENU_MAP_NOT_READ`. A map that reads is used, and its identity against the job's disc ID (as the step reads it)
+    /// gives the note: it matches, the note is removed; it names another disc, or the job has no disc ID, the note is
+    /// set with `MENU_MAP_OTHER_DISC` or `MENU_MAP_NO_DISC_ID`, written once a run as `menu map: not used: <sentence>`.
+    /// A set note is not changed by a later title's removal.
+    fn read_job_menu(&self, ctx: &Ctx, key: &str, inputs: &mut DecideInputs, found: &mut MenuFound) {
+        let note = &mut found.not_used;
         let set = |note: &mut NoteChange, sentence: &str| {
             let first = !matches!(note, NoteChange::Set(_));
             if first {
@@ -3306,7 +3352,9 @@ impl Step<'_> {
             first
         };
         match job_menu(ctx, &self.job.job_dir, key, inputs) {
-            None => {}
+            None if found.is_due || !self.is_after_an_answer() => {}
+            // Where the table has an error, Decide stops with it.
+            None => found.is_due = matches!(title_passes(inputs), Ok(Some(now)) if now.menu_map.due),
             Some(Ok(menu)) => {
                 let sentence = match disc_id_of(&self.job.record) {
                     None => Some(MENU_MAP_NO_DISC_ID),
@@ -3330,6 +3378,12 @@ impl Step<'_> {
                 set(note, MENU_MAP_NOT_READ);
             }
         }
+    }
+
+    /// Whether this is the Decide of a job in agent mode that an answer in review started. It runs alone. In Inspecting
+    /// MakeMenuMap has just run and said what it had to.
+    fn is_after_an_answer(&self) -> bool {
+        !self.job.settings.menu_agent_command.is_off() && self.job.record.state != State::Inspecting
     }
 
     /// Posts the gathered change of the note `menu_map_not_used` (`read_job_menu`) once, and leaves `note` as Leave.
@@ -3461,7 +3515,7 @@ impl Step<'_> {
         }
         let mut docs = Vec::new();
         // SC-8: one post of the note `menu_map_not_used` for the whole Decide run, from the map it used.
-        let mut menu_note = NoteChange::Leave;
+        let mut menu = MenuFound { not_used: NoteChange::Leave, is_due: false };
         for planned in plan.wanted_titles() {
             let key = planned.key.as_str();
             let ran = self.job.job_dir.join(key).join(READING).join("summary.json").is_file();
@@ -3472,13 +3526,17 @@ impl Step<'_> {
                     return Ok(self.unit_end(error));
                 }
             }
-            let doc = self.title_doc(&ctx, &plan, &planned.key, &mut menu_note);
+            let doc = self.title_doc(&ctx, &plan, &planned.key, &mut menu);
             if doc.is_err() {
-                self.post_menu_note(&mut menu_note);
+                self.post_menu_note(&mut menu.not_used);
             }
             docs.push(doc.map_err(|error| self.unlisted(failed, &[library], error))?);
         }
-        self.post_menu_note(&mut menu_note);
+        self.post_menu_note(&mut menu.not_used);
+        if self.is_after_an_answer() {
+            let notes = after_an_answer(&self.job.record, menu.is_due, &mut |line: &str| self.log(line));
+            self.post_map_notes(notes);
+        }
         if let Some(root) = library {
             if let Reach::Unreachable(why) = self.steps.shares.reach(root) {
                 let head = library_unanswered(root, &why);

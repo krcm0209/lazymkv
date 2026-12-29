@@ -1253,6 +1253,7 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /titles/*/decision/audio/dropped/*/1/role /titles/*/decision/audio/reviews/* \
          /titles/*/decision/audio/description_alignment /titles/*/decision/audio/menu/*/role \
          /titles/*/decision/audio/menu/*/outcome /titles/*/decision/audio/remembered_by/*/1 \
+         /titles/*/decision/audio/doubted_by_menu \
          /titles/*/decision/subtitles/remembered_by/*/1 /titles/*/decision/subtitles/kept/*/role \
          /titles/*/decision/subtitles/kept/*/name /titles/*/decision/subtitles/kept/*/forced \
          /titles/*/decision/subtitles/kept/*/hearing_impaired /titles/*/decision/subtitles/kept/*/default \
@@ -1399,6 +1400,7 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /decision/decision/audio/reviews/* /decision/decision/audio/description_alignment \
          /decision/decision/audio/menu/*/role /decision/decision/audio/menu/*/outcome \
          /decision/decision/audio/remembered_by/*/1 /decision/decision/subtitles/remembered_by/*/1 \
+         /decision/decision/audio/doubted_by_menu \
          /decision/decision/subtitles/kept/*/role /decision/decision/subtitles/kept/*/name \
          /decision/decision/subtitles/kept/*/forced /decision/decision/subtitles/kept/*/hearing_impaired \
          /decision/decision/subtitles/kept/*/default /decision/decision/subtitles/kept/*/closed_captions \

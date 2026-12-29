@@ -398,6 +398,10 @@ pub struct AudioDecision {
     /// from before the choices. The what-to-keep design, part 9.1.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remembered_by: Vec<(u32, By)>,
+    /// Whether the disc's menu alone raised audio_reference_unclear, and nothing that was measured did, so that the
+    /// sheet says what the menu says (KP4-E22). Left out when not. In the rules from before the choices it never is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub doubted_by_menu: bool,
 }
 
 /// A TheDiscDB track and a scan stream agree on kind, language (`norm_lang` of both; video compares none), codec
@@ -746,6 +750,8 @@ pub fn decide_audio(title: &Title, work: &Wanted, facts: &AudioFacts<'_>, answer
     dropped.extend(left_behind.into_iter().map(|stream| (stream, AudioDrop::Derived)));
     dropped.sort_by_key(|(stream, _)| audio.iter().position(|candidate| candidate.number == *stream));
     notes.extend(said);
+    let is_doubt = |reviews: &[ReviewReason]| reviews.contains(&ReviewReason::AudioReferenceUnclear);
+    let doubted_by_menu = !answers.before_choices && is_doubt(&asked) && !is_doubt(&reviews);
     reviews.extend(asked);
     AudioDecision {
         kept: arranged.kept,
@@ -759,6 +765,7 @@ pub fn decide_audio(title: &Title, work: &Wanted, facts: &AudioFacts<'_>, answer
         menu,
         in_doubt,
         remembered_by: marks_of(title, facts, answers, &overrides),
+        doubted_by_menu,
     }
 }
 

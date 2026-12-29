@@ -9,11 +9,13 @@
 //! `menu_map_not_used` is set with the line, removed when a map is put in place, and left as it is when the mode is
 //! off, when the job kept no menu files (SC-9) and when a cancel ends the step. A job whose mark says a run was started
 //! and not ended keeps a map that was made all the same. The step never fails and never holds a job, and it always
-//! returns: every end goes on to Decide.
+//! returns: every end goes on to Decide. `Step::make_menu_map` begins it, and waits first for a film's name that is
+//! owed (KP4-E24).
 //!
 //! A run costs money or plan usage, so none is started for a job in which nothing in the disc's menu can change what
 //! is kept (the what-to-keep design, part 10; KP4-R9). That gate stands after the mark's, so what an earlier run left
-//! is still taken. Its line is the note `menu_map_not_needed`.
+//! is still taken. Its line is the note `menu_map_not_needed`. An answer in review can change that, but it runs Decide
+//! alone and starts no run: Decide then sets the notes right (`after_an_answer`).
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -26,6 +28,7 @@ use std::time::{Duration, Instant};
 
 use lazymkv_core::menu::{identity, read, DiscId, Identity, FILE_NAME, MAP_MAX_BYTES};
 use lazymkv_core::record::JobRecord;
+use lazymkv_core::review::Note;
 use lazymkv_core::settings::Settings;
 use lazymkv_platform::{
     machine_registry_text, native_user_starter, read_plain, write_atomic, GuardedChild, Host, UserSpawn, UserStarter,
@@ -78,6 +81,8 @@ const WAITING_LINE: &str = "menu map: waiting for another job's agent run";
 const NOT_ENDED_LINE: &str = "menu map: the run could not be ended";
 /// A job that needs no map (KP4-R9).
 const NOTHING_TO_CHANGE: &str = "nothing in the disc's menu can change what you keep";
+/// The same job after an answer in review that made a map due.
+const DUE_TOO_LATE: &str = "the disc's menu can now change what you keep, but its map is made only right after the rip";
 /// A job without a `menu-files` folder (SC-9).
 const NO_MENU_FILES: &str = "the job kept no menu files";
 /// A job without a disc ID.
@@ -381,6 +386,26 @@ fn not_made(reason: &str) -> String {
     format!("{NOT_MADE}{reason}")
 }
 
+/// Whether an earlier run of the step left its mark, so that it starts no runner again (SC-6).
+pub(crate) fn has_mark(job_dir: &Path) -> bool {
+    fs::symlink_metadata(job_dir.join(MARK_FILE)).is_ok()
+}
+
+/// What Decide says of a map that was not made, when it runs alone after an answer in review: `due` is whether one is
+/// due now. The note `menu_map_not_needed` gives way to `menu_map_not_used` with `DUE_TOO_LATE`, and comes back when
+/// that is no longer so. What a gate or a run said stays.
+pub(crate) fn after_an_answer(record: &JobRecord, due: bool, log: &mut dyn FnMut(&str)) -> MapNotes {
+    let has = |note: Note, line: &str| record.notes.iter().any(|noted| noted.note == note && noted.detail == line);
+    let (not_needed, too_late) = (not_made(NOTHING_TO_CHANGE), not_made(DUE_TOO_LATE));
+    if due && has(Note::MenuMapNotNeeded, &not_needed) {
+        MapNotes { not_used: said(log, too_late), not_needed: NoteChange::Remove }
+    } else if !due && has(Note::MenuMapNotUsed, &too_late) {
+        MapNotes { not_used: NoteChange::Remove, not_needed: said(log, not_needed) }
+    } else {
+        MapNotes::unchanged()
+    }
+}
+
 /// The job's disc ID, when it has one that is not blank: the one the step and Decide test a map's identity with.
 pub(crate) fn disc_id_of(record: &JobRecord) -> Option<&str> {
     record.disc_id.as_deref().map(str::trim).filter(|id| !id.is_empty())
@@ -403,7 +428,7 @@ fn make_with(
         return MapNotes::unchanged();
     }
     // SC-6: a job with a mark never starts a runner again. A mark that does not read is taken as a started one.
-    if fs::symlink_metadata(job_dir.join(MARK_FILE)).is_ok() {
+    if has_mark(job_dir) {
         let earlier = read_mark(job_dir);
         if earlier.as_ref().is_some_and(|mark| mark.state == MarkState::Ended) {
             return MapNotes::unchanged();

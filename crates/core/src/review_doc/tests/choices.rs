@@ -154,7 +154,12 @@ impl Movie {
 
     /// The held job of a rip under `keep`, with what `earlier` gives under these answers, and with this job's answers.
     fn held(&self, keep: &Keep, earlier: Option<&Remembered>, answers: &Overrides) -> JobRecord {
-        let settings = settings_of(Some(keep));
+        self.held_under(Some(keep), earlier, answers)
+    }
+
+    /// `held`; without `keep` it is a job from before the choices.
+    fn held_under(&self, keep: Option<&Keep>, earlier: Option<&Remembered>, answers: &Overrides) -> JobRecord {
+        let settings = settings_of(keep);
         let earlier = earlier.map(|file| file.under(&settings.answers().unwrap(), &self.disc, &self.plan.wanted));
         let matched = earlier.as_deref().map(|file| matched_titles(file, &self.disc)).unwrap_or_default();
         let remembered = matched.get(&SCAN_TITLE);
@@ -906,14 +911,6 @@ fn a_missing_pass_stands_beside_another_cause() {
             format!("Audio: {menu}, so it may not be the movie's own sound. {}", capitalised(NOT_MEASURED));
         assert_eq!(point_of(&movie, PointKind::Audio), (reference(), expected, sound.clone()));
     }
-    // It names other tracks, and without those another one would be the main track.
-    let movie = without(&[(Pass::Levels, &[1, 2])]).calls(1, AudioRole::Commentary);
-    let mut held = movie.first(&keep);
-    held.titles[0].decision.as_mut().unwrap().audio.menu[0].outcome = MenuOutcome::ReferenceWouldChange;
-    let doc = short_sheet_of(&held, &movie.disc, Some(&keep));
-    let menu = "without the tracks that the disc's menu calls a commentary or a track for blind viewers, another track \
-                would be the main one.";
-    assert_eq!(doc.points[0].sentence, format!("Audio: {menu} {}", capitalised(NOT_MEASURED)));
     // The levels say that the main track could be one.
     let mut movie = without(&[(Pass::Checksums, &[1, 2])]);
     movie.heard = (BTreeMap::from([(2, Verdict::ReferenceUnclear)]), Some(1));
@@ -941,6 +938,65 @@ fn a_missing_pass_stands_beside_another_cause() {
     let point = doc.points.iter().find(|point| point.kind == PointKind::Subtitles).unwrap();
     assert_eq!(point.sentence, format!("Subtitles: {NOT_TIMED} {}", capitalised(REMEMBERED_STREAMS_DIFFER)));
     assert_eq!(asked_items(&doc), BTreeSet::from([sub_id(4), sub_id(5)]));
+}
+
+const MENU_CALLS_THE_MAIN: &str =
+    "the disc's menu calls the main sound track a commentary, so it may not be the movie's own sound.";
+
+/// KP4-E22: only a verdict of the levels says that a track sounds most like the film. A doubt that the menu alone has
+/// is asked about in the menu's words, whether the levels were due or not.
+#[test]
+fn a_doubt_of_the_menu_alone_is_asked_about_in_the_menu_s_words() {
+    let asked = |movie: &Movie, keep: Option<&Keep>| {
+        let held = movie.held_under(keep, None, &Overrides::default());
+        let doc = short_sheet_of(&held, &movie.disc, keep);
+        let [point] = &doc.points[..] else { panic!("{:?}", doc.points) };
+        assert_eq!((point.kind, &point.reasons[..]), (PointKind::Audio, &[ReviewReason::AudioReferenceUnclear][..]));
+        point.sentence.clone()
+    };
+    let todays = todays_answers();
+    let commentary = || without(&[]).calls(1, AudioRole::Commentary);
+    // The levels were measured and have no doubt.
+    let mut heard = commentary();
+    heard.heard = (BTreeMap::from([(2, Verdict::Keep)]), Some(1));
+    assert_eq!(asked(&heard, Some(&todays)), format!("Audio: {MENU_CALLS_THE_MAIN}"));
+    // They were not due, with commentaries kept.
+    let kept = group(&[(Key::Commentaries, "keep")]);
+    let blind = without(&[]).calls(1, AudioRole::AudioDescription);
+    let called = "the disc's menu calls the main sound track a track for blind viewers";
+    let expected = format!("Audio: {called}, so it may not be the movie's own sound.");
+    assert_eq!(asked(&blind, Some(&kept)), expected);
+    // They have a doubt too, or alone.
+    let unclear = format!("Audio: {}", lower_first(AUDIO_REFERENCE_UNCLEAR));
+    heard.heard = (BTreeMap::from([(2, Verdict::ReferenceUnclear)]), Some(1));
+    assert_eq!(asked(&heard, Some(&todays)), unclear);
+    heard.menu.clear();
+    assert_eq!(asked(&heard, Some(&todays)), unclear);
+    // A job from before the choices keeps its words.
+    assert_eq!(asked(&commentary(), None), unclear);
+}
+
+/// The menu calls another track a commentary, a quieter one of the same language, and without that one the ranking
+/// would put another track in front (MR-4).
+#[test]
+fn a_main_track_that_only_the_menu_would_move_is_asked_about() {
+    let dolby = |channels: &'static str, rate: &'static str| {
+        [(1, "Audio"), (3, "eng"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, rate), (14, channels)]
+    };
+    let [quiet, mono, stereo] = [dolby("1", "192 Kb/s"), dolby("1", "640 Kb/s"), dolby("2", "448 Kb/s")];
+    let keep = todays_answers();
+    let menu = "Audio: without the tracks that the disc's menu calls a commentary or a track for blind viewers, \
+                another track would be the main one.";
+    let levels = MissingPass { pass: Pass::Levels, streams: vec![1, 2, 3], for_menu: false };
+    let not_measured = format!("{menu} {}", capitalised(NOT_MEASURED));
+    for (missing, expected) in [(vec![], menu), (vec![levels], &not_measured)] {
+        let mut movie = Movie::of("en", &[&quiet, &mono, &stereo]).calls(1, AudioRole::Commentary);
+        movie.missing = missing;
+        let held = movie.first(&keep);
+        let audio = &held.titles[0].decision.as_ref().unwrap().audio;
+        assert_eq!((audio.reference, audio.menu[0].outcome), (Some(3), MenuOutcome::ReferenceWouldChange));
+        assert_eq!(short_sheet_of(&held, &movie.disc, Some(&keep)).points[0].sentence, expected);
+    }
 }
 
 /// KP4-E18: titles of a show are one point only when the same is said of them.

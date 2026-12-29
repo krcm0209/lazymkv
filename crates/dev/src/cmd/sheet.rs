@@ -489,6 +489,7 @@ SINFO:0,3,6,0,"PGS"
             menu: Vec::new(),
             in_doubt: Vec::new(),
             remembered_by: Vec::new(),
+            doubted_by_menu: false,
         };
         let subtitles = SubtitleDecision {
             kept: vec![kept_subtitle(2), kept_subtitle(3)],

@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 
 use common::menu::{runtime as menu_runtime, runtime_v2, MenuRoot};
 use common::{skip_the_scenarios_film, Client, FILM};
-use lazymkv_clients::record_url;
+use lazymkv_clients::{record_url, HttpTransport};
 use lazymkv_core::ipc::Reply;
 use lazymkv_core::job::Event;
 use lazymkv_core::menu::answer::ANSWER_FORM;
 use lazymkv_core::menu::{FILE_NAME, FIXTURE};
+use lazymkv_core::record::Transition;
 use lazymkv_core::review::Note;
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_engine::testkit::{ci_factor, EntryThere, Harness};
@@ -198,6 +199,9 @@ const STARTED: &str = "menu map: the agent run started (it can take up to 3 hour
 const NOT_MADE: &str = "menu map: not made: ";
 /// The step's line when no map is needed.
 const NOT_NEEDED: &str = "menu map: not made: nothing in the disc's menu can change what you keep";
+/// Decide's line when an answer has changed that.
+const NEEDED_LATE: &str =
+    "menu map: not made: the disc's menu can now change what you keep, but its map is made only right after the rip";
 /// The step's line, after a restart, for a job whose runner was stopped while its explorer ran: the runner's end
 /// record, read back once.
 const STOPPED_IN_EXPLORE: &str = "menu map: not made: explore: cancelled";
@@ -530,11 +534,16 @@ fn player_languages(h: &Harness, id: &str) -> [String; 3] {
 
 /// Waits until the job `id` is decided, whatever it decides.
 fn wait_decided(h: &Harness, id: &str) {
-    let is_decided = |h: &Harness| {
-        h.job_ids().iter().any(|known| known == id)
-            && h.transitions(id).iter().any(|line| matches!(line.event, Some(Event::DecisionDone { .. })))
+    wait_decisions(h, id, 1);
+}
+
+/// The same for the decision with this number.
+fn wait_decisions(h: &Harness, id: &str, count: usize) {
+    let decided = |h: &Harness| {
+        let is_one = |line: &Transition| matches!(line.event, Some(Event::DecisionDone { .. }));
+        h.transitions(id).iter().filter(|line| is_one(line)).count()
     };
-    wait_long(h, "DecisionDone", is_decided);
+    wait_long(h, "DecisionDone", |h| h.job_ids().iter().any(|known| known == id) && decided(h) >= count);
 }
 
 /// Agent mode costs money each time it starts, so a map that can change nothing is not made (KP4-R9).
@@ -561,12 +570,26 @@ fn a_map_that_can_change_nothing_starts_no_agent() {
     }
 }
 
-/// Two cuts of the film: the first has one sound track, the second one has two.
-#[test]
-fn one_title_that_needs_it_is_enough() {
-    const OTHER: &str = "t01-00801";
-    let a = agent("one-title");
-    let h = harness_with(&a, &[DISC[0], DISC[1], "movie-direct-rivals"], true);
+/// The second title of `one_and_two_tracks`.
+const OTHER: &str = "t01-00801";
+
+/// The answers that make title 0 the film, and title 1 this.
+fn with_the_other(other: Value) -> Value {
+    json!({"titles": [{"title": 0, "role": "feature"}, other]})
+}
+
+fn longer_cut() -> Value {
+    json!({"title": 1, "role": "cut", "edition": "Longer Cut"})
+}
+
+fn not_wanted() -> Value {
+    json!({"title": 1, "role": "ignored"})
+}
+
+/// A disc with two titles, KEY with one sound track and `OTHER` with two, both ripped, and `overrides` as the job's
+/// answers before anything is decided. The job's ID.
+fn one_and_two_tracks(a: &Agent, overrides: Value) -> (Harness, String) {
+    let h = harness_with(a, &[DISC[0], DISC[1], "movie-direct-rivals"], true);
     let recorded = |scenario: &str, name: &str| {
         let scenarios = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios");
         fs::read_to_string(scenarios.join(scenario).join(name)).unwrap()
@@ -585,6 +608,8 @@ fn one_title_that_needs_it_is_enough() {
     for name in ["ident-raw.json", "ffprobe-streams.json"] {
         fs::write(h.tools().join(format!("one-{name}")), recorded(DISC[0], name)).unwrap();
     }
+    // What is filed is title 0 alone.
+    fs::write(h.tools().join("partial-ident.json"), recorded(DISC[0], "partial-ident.json")).unwrap();
     let ident = r#"{"args_contain":["-J","title_t00.mkv"],"stdout":""#;
     edited("mkvmerge.json", &|text| text.replacen(&format!("{ident}ident"), &format!("{ident}one-ident"), 1));
     let probe = r#"{"args_contain":["-show_streams","title_t00.mkv"],"stdout":"one-ffprobe-streams.json"},"#;
@@ -594,10 +619,17 @@ fn one_title_that_needs_it_is_enough() {
     give_the_made_up_menu(&h, &id);
     h.insert("tok0", "movie-direct");
     h.run_until("Ejected");
-    let titles = json!([{"title": 0, "role": "feature"}, {"title": 1, "role": "cut", "edition": "Longer Cut"}]);
-    let answers = json!({"format": "lazymkv review v1", "overrides": {"titles": titles}, "reviews": []});
+    let answers = json!({"format": "lazymkv review v1", "overrides": overrides, "reviews": []});
     fs::write(h.job_dir(&id).join("review.json"), answers.to_string()).unwrap();
     h.restart();
+    (h, id)
+}
+
+/// Two cuts of the film: the first has one sound track, the second one has two.
+#[test]
+fn one_title_that_needs_it_is_enough() {
+    let a = agent("one-title");
+    let (h, id) = one_and_two_tracks(&a, with_the_other(longer_cut()));
     wait_decided(&h, &id);
     let due = [KEY, OTHER].map(|key| {
         let passes = fs::read(h.job_dir(&id).join(key).join("passes.json")).unwrap();
@@ -607,6 +639,34 @@ fn one_title_that_needs_it_is_enough() {
     assert_eq!(step_lines(&h, &id)[0], STARTED);
     assert_eq!(a.starts(&id), 2);
     assert!(details(&h, &id, Note::MenuMapNotNeeded).is_empty());
+}
+
+/// An answer after the first decision runs Decide alone, so no map is made for it, and the job says so in place of what
+/// is no longer true. It holds nothing: the titles are asked about for what was not measured.
+#[test]
+fn an_answer_that_makes_the_map_due_replaces_the_note() {
+    let a = agent("late-need");
+    let (h, id) = one_and_two_tracks(&a, with_the_other(not_wanted()));
+    wait_filed(&h, &id, "Filed");
+    let said = |h: &Harness| (details(h, &id, Note::MenuMapNotNeeded), notes_of(h, &id));
+    let line = |line: &str| vec![line.to_string()];
+    assert_eq!(said(&h), (line(NOT_NEEDED), vec![]));
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let answer = |action: &str, other: Value| {
+        json!({"job": id, "action": action, "overrides": with_the_other(other)})
+    };
+    c.ok("review_action", answer("refinalise", longer_cut()));
+    wait_decisions(&h, &id, 2);
+    assert_eq!(said(&h), (vec![], line(NEEDED_LATE)));
+    assert_eq!(step_lines(&h, &id), [NOT_NEEDED, NEEDED_LATE]);
+    // The answer taken back: what the job said first is true again.
+    c.ok("review_action", answer("approve", not_wanted()));
+    wait_decisions(&h, &id, 3);
+    assert_eq!(said(&h), (line(NOT_NEEDED), vec![]));
+    assert_eq!(step_lines(&h, &id), [NOT_NEEDED, NEEDED_LATE, NOT_NEEDED]);
+    assert_eq!(a.starts(&id), 0);
+    assert!(!h.job_dir(&id).join(MARK_FILE).exists());
 }
 
 /// The mark says that a run was started, which has cost its price: what it left is taken, although no map is due.
@@ -633,11 +693,13 @@ fn a_run_that_was_started_is_still_brought_in() {
     assert!(details(&h, &id, Note::MenuMapNotNeeded).is_empty());
 }
 
-/// One sound track, so that no map would be due by the answers. A job without them makes it as it did.
+/// One sound track, so that no map would be due by the answers. A job without them makes it as it did, and its player
+/// has three times English for a French film too.
 #[test]
 fn a_job_from_before_the_update_makes_its_map_as_before() {
     let a = agent("before-the-update");
     let h = harness_with(&a, &DISC[..1], true);
+    a_french_film(&h);
     let id = start_job(&h);
     h.run_until("Ejected");
     let path = h.job_dir(&id).join("settings.json");
@@ -645,7 +707,7 @@ fn a_job_from_before_the_update_makes_its_map_as_before() {
     assert!(own.as_object_mut().unwrap().remove("keep").is_some());
     fs::write(&path, own.to_string()).unwrap();
     h.restart();
-    wait_filed(&h, &id, "Filed");
+    wait_decided(&h, &id);
     assert_eq!(step_lines(&h, &id)[0], STARTED);
     assert_eq!(player_languages(&h, &id), ["eng"; 3]);
     assert_eq!(a.starts(&id), 2);
@@ -659,14 +721,82 @@ fn the_player_gets_the_first_languages_and_an_english_menu() {
         let a = agent(&format!("languages-{first}"));
         let keep = json!({"first_language": "own", "first_subtitles": first, "subtitle_languages": "every"});
         let h = harness_keeping(&a, &DISC, true, keep);
-        let film = fs::read_to_string(h.tools().join("tmdb-movie-answer.json")).unwrap();
-        let french = film.replacen(r#""original_language":"en""#, r#""original_language":"fr""#, 1);
-        assert_ne!(french, film);
-        h.http().answer(&record_url(FILM), 200, french.as_bytes());
-        skip_the_scenarios_film(&h);
+        a_french_film(&h);
         let id = start_job(&h);
         wait_decided(&h, &id);
         assert_eq!(player_languages(&h, &id), expected, "{first}");
+    }
+}
+
+/// TMDb's record of the film with this original language.
+fn film_in(h: &Harness, language: &str) -> Vec<u8> {
+    let film = fs::read(h.tools().join("tmdb-movie-answer.json")).unwrap();
+    let mut film: Value = serde_json::from_slice(&film).unwrap();
+    film["original_language"] = json!(language);
+    film.to_string().into_bytes()
+}
+
+/// TMDb says from the start that the film is French.
+fn a_french_film(h: &Harness) {
+    h.http().answer(&record_url(FILM), 200, &film_in(h, "fr"));
+    skip_the_scenarios_film(h);
+}
+
+/// Makes the job's copy of TMDb's record stale just before its first Probe, so that the film's name is owed from then
+/// on until TMDb is asked again.
+fn owe_the_name(h: &Harness, id: &str) {
+    let path = h.job_dir(id).join("tmdb-record.json");
+    h.on_spawn(&["-show_streams"], move || {
+        let mut copy: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        copy["fetched_at"] = json!("2026-01-01");
+        fs::write(&path, copy.to_string()).unwrap();
+    });
+}
+
+/// KP4-E24: a run before the name would be in English, and a job has only one. The job waits for the name first, as its
+/// Decide would, and the map is made after it.
+#[test]
+fn no_agent_starts_while_the_name_is_owed() {
+    let a = agent("name-owed");
+    let own = json!({"sound_languages": ["own"], "first_language": "own"});
+    let h = harness_keeping(&a, &[DISC[0], "movie-direct-three-audio"], true, own);
+    let id = start_job(&h);
+    owe_the_name(&h, &id);
+    let is_waiting = |h: &Harness| h.transitions(&id).iter().any(|line| line.new.as_str() == "AwaitingLookup");
+    wait_long(&h, "AwaitingLookup", |h| h.job_ids().contains(&id) && is_waiting(h));
+    assert_eq!((a.starts(&id), step_lines(&h, &id)), (0, vec![]));
+    assert!(!h.job_dir(&id).join(MARK_FILE).exists());
+    h.http().answer(&record_url(FILM), 200, &film_in(&h, "fr"));
+    h.fire_timers();
+    wait_decided(&h, &id);
+    assert_eq!(a.starts(&id), 2);
+    assert_eq!(player_languages(&h, &id), ["eng", "fra", "eng"]);
+    let lines = step_lines(&h, &id);
+    assert_eq!((lines.len(), lines[0].as_str()), (2, STARTED), "{lines:?}");
+}
+
+/// The same where TMDb answers at once, just before the map: what it says counts, not the tables from before it. The
+/// menu can change what is kept only where the movie's own language is left out.
+#[test]
+fn a_name_that_comes_just_before_the_map_counts() {
+    let mut keep = everything();
+    keep["sound_languages"] = json!(["eng"]);
+    for (before, now, starts) in [("en", "fr", 2), ("fr", "en", 0)] {
+        let a = agent(&format!("name-now-{now}"));
+        let h = harness_keeping(&a, &[DISC[0], "movie-direct-three-audio"], true, keep.clone());
+        for language in [before, now] {
+            h.http().answer(&record_url(FILM), 200, &film_in(&h, language));
+        }
+        // The scenario's own two answers: the film without a language, and a time-out.
+        let taken = [(); 2].map(|()| h.http().get(&record_url(FILM), &[]).is_ok());
+        assert_eq!(taken, [true, false]);
+        let id = start_job(&h);
+        owe_the_name(&h, &id);
+        wait_decided(&h, &id);
+        assert!(job_log(&h, &id).contains("the TMDb copy tmdb-record.json was fetched again"));
+        let lines = step_lines(&h, &id);
+        let first = if starts > 0 { STARTED } else { NOT_NEEDED };
+        assert_eq!((a.starts(&id), lines[0].as_str()), (starts, first), "{now}: {lines:?}");
     }
 }
 

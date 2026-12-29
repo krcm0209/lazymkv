@@ -1159,7 +1159,7 @@ pub(super) mod tests {
                 "reference": 1, "verdict_reference": 1, "notes": noted("stream 3 (\"Zq label\") was dropped"),
                 "reviews": ["commentary_detected"], "confidence": 0.95, "description_alignment": "without_derived",
                 "menu": [{ "stream": 6, "role": "commentary", "choices": ["Zqchoice"], "outcome": "dropped" }],
-                "in_doubt": [1], "remembered_by": [[1, "user"], [2, "rules"]],
+                "in_doubt": [1], "remembered_by": [[1, "user"], [2, "rules"]], "doubted_by_menu": true,
             },
             "subtitles": {
                 "kept": [{

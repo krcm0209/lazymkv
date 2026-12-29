@@ -79,7 +79,7 @@ impl Outcome {
 }
 
 /// The words on a pass. A missing one that leaves nothing to ask is not asked about: the user's words on the tracks
-/// settle it, or it was due for the menu, which names none of the tracks (KP4-E21).
+/// settle it, or it was due for the menu, which tells no two of the tracks apart (KP4-E21, KP4-E24).
 fn words_on(pass: Pass, inputs: &DecideInputs, now: &PassesFile) -> &'static str {
     let outcome = outcome(pass, inputs, now);
     if outcome != Outcome::Missing {
@@ -216,7 +216,7 @@ fn as_unmeasured(inputs: &DecideInputs) -> DecideInputs {
 enum NoQuestion {
     /// The user has said what becomes of its tracks.
     Settled,
-    /// Only the menu's word on one of its tracks could raise a question, and the menu names none of them.
+    /// Only the menu's word could raise a question, and it tells no two tracks that look the same apart.
     NotNamed,
 }
 
@@ -232,9 +232,7 @@ fn without_a_question(pass: Pass, inputs: &DecideInputs) -> Option<NoQuestion> {
     if !asked(pass, &found).streams.is_empty() {
         return None;
     }
-    let table = found.table();
-    let every_track = table.sound.iter().map(|sound| sound.stream).collect();
-    let is_settled = asked_about(pass, &found.answers, &table, &every_track).streams.is_empty();
+    let is_settled = asked_about(pass, &found.answers, &found.table(), None).streams.is_empty();
     Some(if is_settled { NoQuestion::Settled } else { NoQuestion::NotNamed })
 }
 
@@ -295,7 +293,7 @@ fn asked(pass: Pass, found: &Gathered<'_>) -> MissingPass {
             let streams = unsettled(&found.title, &found.subtitles(), &found.answers);
             MissingPass { pass, streams, for_menu: false }
         }
-        _ => asked_about(pass, &found.answers, &found.table(), &found.named_by_the_menu()),
+        _ => asked_about(pass, &found.answers, &found.table(), Some(&found.named_by_the_menu())),
     }
 }
 

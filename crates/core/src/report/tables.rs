@@ -224,6 +224,7 @@ macro_rules! decision {
             "/audio/remembered_by/*/0" => Number,
             // `remembered::By`: `user` or `rules`.
             "/audio/remembered_by/*/1" => Word,
+            "/audio/doubted_by_menu" => Word,
             "/subtitles/kept/*/stream" => Number,
             "/subtitles/kept/*/role" => Word,
             // `tracks::subtitle_name`: a language and a kind of track.
