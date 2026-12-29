@@ -295,7 +295,8 @@ Then:
   its prompts. The engine uses that login whenever the share refuses its own access. Do it again after the password
   changes. (Running `net use \\server\share` in an elevated prompt after each sign-in also works.)
 - **The engine's window.** Closing it stops the engine at once, whatever it is doing. `lazymkvctl stop` is the safe
-  way: it refuses while a step is running unless you add `--force`.
+  way: it refuses while a step is running unless you add `--force`. With `--wait` it lets the running step finish
+  first.
 - **Whole-disc copies.** When lazymkv cannot narrow a film down to a few titles, or finds no title of a TV disc it can
   plan, it copies the whole disc and asks you afterwards; a DVD is not copied. Scanning such a copy needs MakeMKV 2.1.0
   or later.

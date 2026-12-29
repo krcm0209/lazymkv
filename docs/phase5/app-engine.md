@@ -21,7 +21,7 @@ The protocol's version stays 1. Fields were added; none was renamed, moved or ta
 | `notice` | new: the object that the webhooks get, sent to every client for each notification, whatever the settings say |
 | `progress` | `overall`, how far the whole disc is. It is there while a title is ripped or a disc is copied and the sizes are known |
 | `stopping` | new: `reason` is `stop`, `restart` or `update`. It is the last line before a connection ends because the engine stops. A client that connects while the engine stops gets this line alone, with the same `reason`, and then the end; its requests are not read. In the last moment before the pipe closes, the end can still come without the line. Windows ending the engine at sign-out sends none |
-| `shutdown` | takes an optional `reason`. `lazymkvctl stop --for restart` or `--for update` sets it |
+| `shutdown` | takes an optional `reason`. `lazymkvctl stop --for restart` or `--for update` sets it. Since 2026-12-29 also an optional `wait`, which `lazymkvctl stop --wait` sets: the engine stops once no step runs ([notes](stopping-and-coming-back.md)) |
 | `hello` | new: `client` and `version`. The reply holds the engine's `version` and `started_unix`. A client that says `app` is taken for the desktop app |
 | `ui_quit` | accepted from a client that said `hello` as the app: the engine does not start the app again. From any other client: `ui_quit is for the desktop app, after its hello` |
 
@@ -73,6 +73,7 @@ Everything here can be seen in `lazymkvctl`. A client that ignores the new keys 
 | `make_folder` | `path`. It makes one folder, only if the one above it is there. One that is there already is fine | `ok` with the row `folder`, only to the client that asked | only a payload that does not fit: what is in the way of the folder is in the row |
 | `secret_stored` | `name` of a secret that another program has stored itself, as the helper with ordinary rights will | `ok`; the next `overview` lists the secret as set | `moon is not a secret name (design part 9.4)`; `nothing is stored under the name tmdb_token`; for a webhook `webhook_url is stored, but the value must be an http or https URL with a host` |
 | `folders_closed` | – | a new event for the webhooks and `notice`, with `folders`, such as `["movies_root", "tv_root"]`, and the message. `job_id`, `fingerprint`, `title` and `drive` are `null` | – |
+| `engine_restarted` | – | added 2026-12-29: an event for the webhooks and `notice`, after the engine ended by itself and was started again, with the message. `job_id`, `fingerprint`, `title` and `drive` are `null`. The `notice` is kept until the app's first `hello` ([notes](stopping-and-coming-back.md)) | – |
 
 ### The rows and their words
 
