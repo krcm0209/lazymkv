@@ -290,10 +290,13 @@ Three folders: movies, TV shows, work in progress. All three are needed (TO-2). 
 | Windows has no other login to that computer open (error 1219) | "Windows is already connected to homeserver under another name. Restart the PC, then enter the name and password here." |
 | lazymkv can write, rename and delete | "lazymkv can open this folder but can't save in it. On the computer that holds the folder, let your account change files there. Then check again." |
 | There is room | "Only 40 GB are free. A 4K disc can need about 100 GB." A warning, not a stop |
-| It is not inside lazymkv's own folder, and none is inside another in a way the engine refuses | "Please choose a folder outside lazymkv's own folder." |
+| It is not inside lazymkv's own folder | "Please choose a folder outside lazymkv's own folder." |
+| None is inside another in a way the engine refuses (EP-R29) | "One of lazymkv's folders is inside another. The work in progress needs a folder of its own, outside the movies and the TV shows." |
+| A folder is shared under that name (EP-R30) | "This folder does not exist. Choose another one, or make it first." |
+| The name may open the folder (EP-R30) | "homeserver knows this name, but does not let it open this folder. On that computer, let your account in. Then check again." |
 
 - **Folders on another computer: will it still open tomorrow?** An elevated program can get in today through a login that Windows forgets at the next restart. That happened on the mini PC. The engine can tell the two cases apart (`access`). If a folder opens, but not with lazymkv's own login, the step says: "lazymkv gets in now. To make sure it still does after a restart, enter the name and password you use for homeserver." This can be skipped, since some shares need no password.
-- **After each start** the engine checks the three folders by itself, not only MakeMKV as today, and sends a message if one no longer opens.
+- **After each start** the engine checks the three folders by itself, not only MakeMKV as today, and sends a message if one no longer opens (as built, a little later: part 19).
 - **One try for each press.** The engine never repeats a refused password by itself, so that the account is not locked.
 - **Drive letters.** An elevated program does not see drive letters that stand for a network folder. If the user types or picks `Z:\Movies`, the app looks up what `Z:` stands for and says: "Z: is \\homeserver\media. lazymkv uses that name." If it cannot find out, it asks for the full name.
 - **Picking** uses Windows' own dialog. Dragging a folder in does not work for an elevated window, so the app does not offer it.
@@ -382,9 +385,9 @@ All of these are additions. `v` stays 1. `lazymkvctl` shows them too, so each ca
 | in both, `engine`: `version`, `started_unix` | an older or newer engine (7.3) |
 | in both, `drives`: for each drive its letter, its name, and `empty`, `reading` or `disc` with the disc's label | "Put a disc in", and a disc no job exists for yet |
 | in both, `keep_open` and `discs_waiting`; in the job, `expected_disc_out_unix` and `expected_in_library_unix` | from the keep design, used as they are |
-| `JobSummary.sentence` and `filed_unix` | one plain sentence for a waiting, held or failed job, in PU-3's words; "added at 4:12 PM" |
+| `JobSummary.sentence` and `filed_unix` | the text of the job's own message while it waits, is held or failed, in PU-3's words, so more than one sentence as built; "added at 4:12 PM" |
 | `Progress.overall` | the part of the whole disc that is copied, by bytes over all planned titles; today only the share of one title is sent |
-| `SelfTest.finished_unix`; `SelfTestCheck.code` and `free_bytes` | "Last check, 6:00 PM"; a stable word for each result (such as `not_checked`, `makemkv_open`, `key_expired`, `no_write`, `asks_login`, `session_login`, `other_login`, `below_minimum`), so that `core::check_text` can say it plainly; `detail` stays as it is |
+| `SelfTest.finished_unix`; `SelfTestCheck.code`, `host`, `minimum` and `free_bytes` | "Last check, 6:00 PM"; the computer and the version that a sentence names (EP-R15); a stable word for each result (such as `not_checked`, `makemkv_open`, `key_expired` (as built `licence_refused`: part 19), `no_write`, `asks_login`, `session_login`, `other_login`, `below_minimum`), so that `core::check_text` can say it plainly; `detail` stays as it is |
 | a self-test line for the drive and one for the start at sign-in | steps 1 and 6 |
 | push `notice` | the same object the webhooks get |
 | push `stopping` with `restart`, `update` or `stop` | 7.3; `shutdown` takes the word as an optional field |
@@ -564,8 +567,17 @@ They change with the pull request that builds each point, not before.
 
 **Corrected.** Part 7.1 says that the engine watches the app's process. It watches none. `hello` is believed, and the end of the connection is the end of the app: only this user's programs with raised rights reach the pipe (EP-R9). An app that hangs is not noticed.
 
+**Verified by the second pull request's second half**, in CI ([the same notes](../../phase5/app-engine.md)):
+
+- With real tasks in Windows' Task Scheduler: a task of lazymkv reads as ready, one that is switched off as off, the older one counts for the engine, and one that is not there reads as missing.
+- With stand-ins for the shares, for MakeMKV and for TMDb: each word of a check and its sentence; a value that is tried is stored nowhere; a folder that stays closed after a start gives one message; a disc and a stop do not wait for a folder.
+
+**Corrected.** Part 11 names the word `key_expired`. As built, MakeMKV's five messages about its key share `licence_refused`, and pull request 4 splits it once they are looked up (EP-R14). Part 9.4 says that the engine sends a message if a folder no longer opens after a start. It sends it only if the folder is still closed two minutes later, and also if the folder opens but takes no file.
+
 **Not verified yet:**
 
+- How a real share answers that asks for a login, refuses one, or is in use under another name, and whether Windows checks a password at all while a connection to that computer under the same name is open. If not, a wrong password reads as accepted.
+- What the checks say with a drive that MakeMKV does not list, with MakeMKV's window open, and with a Task Scheduler that does not answer.
 - Whether the app takes over the low memory and disk priority of the engine's task, and what ending that task by hand does to the app.
 - That a screen reader reads the app well (13.3). In the second sitting Narrator read Status, Help and the window's three buttons as it should. The rest of the page has not been heard, and CI only reads the roles and names that it gets.
 - The way to MakeMKV's key ("Help", then "Register") in version 2.1.0, what each of its five messages about the key means and which one a fresh install prints, and the form and the names on TMDb's pages. All are looked up before pull request 4 writes the words.

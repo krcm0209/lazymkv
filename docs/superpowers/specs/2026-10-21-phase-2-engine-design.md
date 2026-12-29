@@ -796,7 +796,7 @@ The field names below are the interface; the plan's second pull request fixes th
 | `settings_set` | request | an object naming only the keys it changes, in `settings.json`'s shape |
 | `secret_set` | request | `name`, `value` |
 | `retry`, `cancel`, `discard`, `rip_again` | request | `job` |
-| `run_selftest` | request | none |
+| `run_selftest` | request | none; since phase 5a `names`, the rows to check (spec 4.5) |
 | `history` | request | `before` (a job ID, optional); `ok`'s `result` is a list of at most 50 summaries |
 | `shutdown` | request | `force` (true or false) |
 | `command` | request | `words`, the argument words; `ok`'s `result` is `{ exit_code }` |
@@ -856,7 +856,7 @@ The same dropping rule covers the kill on a removed disc, where the engine feeds
 
 **`rip_again`.** Names a job past its disc phase and delivers RipAgain; the next insertion of that disc starts a new job.
 
-**`run_selftest`.** Runs every check of spec 13's self-test that needs no disc; Java use comes from the last scan, and a `makemkvcon` already running makes the MakeMKV check report its last result, marked busy (part 3.7). The engine pushes `selftest_result` to every client, then replies. When a result changed, it also delivers ToolFound or MakeMkvChanged (part 3.7).
+**`run_selftest`.** Runs every check of spec 13's self-test that needs no disc; Java use comes from the last scan, and a `makemkvcon` already running makes the MakeMKV check report its last result, marked busy (part 3.7). The engine pushes `selftest_result` to every client, then replies. When a result changed, it also delivers ToolFound or MakeMkvChanged (part 3.7). Since 2026-12-29 (phase 5a, `docs/phase5/app-engine.md`) the request can name the rows to check, and the MakeMKV check fails while the `makemkvcon` that runs, or MakeMKV's window, is not the engine's own; it is still marked busy.
 
 **`shutdown`** follows part 3.8, and the engine sends its `ok` before it exits. **`command`** follows part 9.5.
 

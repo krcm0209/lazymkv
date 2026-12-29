@@ -47,7 +47,8 @@ message: The Office: the drive could not read the whole disc. Clean the disc and
          be read; 2 of 3 titles are kept; the disc was ejected; clean it and put it in again
 ```
 
-`lazymkvctl status` shows the job as `Failed` with class `MediaReadError` and only the part after `Details:`.
+`lazymkvctl status` shows the job as `Failed` with class `MediaReadError`, the part after `Details:` as `message`, and,
+since 2026-12-29, the whole text as `sentence`.
 `job.log` has one line for each try:
 
 ```

@@ -4790,8 +4790,10 @@ impl Owner {
     }
 
     /// `summary` with the `sentence` of its job: the message of the notification that tells of the job's state
-    /// (`words::event_of`), so the two cannot differ. Every summary that goes to a client passes here. Def: the desktop
-    /// app's engine part, task 14. Use: `publish`, the snapshot and `history`.
+    /// (`words::event_of`), made by the same function from the record as it is now. So it can differ from the message
+    /// that was sent in two cases (S84): a file that was there already at filing, and a lookup that is still pending an
+    /// hour later for another reason. Every summary that goes to a client passes here. Def: the desktop app's engine
+    /// part, task 14. Use: `publish`, the snapshot and `history`.
     fn with_sentence(&self, summary: JobSummary) -> JobSummary {
         let sentence = self.jobs.get(&summary.id).and_then(|job| {
             let event = words::event_of(&job.record.state, &job.record)?;

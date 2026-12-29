@@ -709,9 +709,10 @@ pub struct JobSummary {
     /// When the job was filed, in Unix seconds, or None. Def: the desktop app's engine part, task 1. Use: the
     /// desktop app.
     pub filed_unix: Option<u64>,
-    /// What a job that waits, is held or failed needs, in the words of the notification it sent; None in every other
-    /// state. The words are the engine's, so `job_summary` gives None. Always written. Def: the desktop app's engine
-    /// part, task 14. Use: the desktop app.
+    /// What a job that waits, is held or failed needs, in the words of its notification; None in every other state. It
+    /// is made from the record as it is now, so in two cases it can differ from the notification that was sent (S84 in
+    /// `docs/phase2/engine.md`). The words are the engine's, so `job_summary` gives None. Always written. Def: the
+    /// desktop app's engine part, task 14. Use: the desktop app.
     pub sentence: Option<String>,
 }
 
