@@ -3,6 +3,7 @@
 These are the counts that PU-15 and PU-16 of the design's section 16.1 ask for before anything is built. They were made
 on 2026-12-27 on branch `claude/episode-counts-e8a78a`. No rule of lazymkv has changed. The rules the counts support are
 proposed in `docs/superpowers/plans/2026-12-27-episode-suggestions.md`.
+Both rules were built afterwards (`docs/phase6/episode-suggestions.md`); what follows is as counted before them.
 
 The data is TheDiscDB's public repository at commit `b54d1922`: every `discNN.json` with its scan log `discNN.txt`,
 2,779 series records and the film records. Both commands print counts only, and either can be run again:

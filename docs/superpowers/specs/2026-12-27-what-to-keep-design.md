@@ -375,7 +375,7 @@ Where a reason is not raised, its note is kept, so the sheet of a job held for s
 
 - With `extras: "keep"` the plan adds each title of part 5.3's `extras` rows with the new role `Extra`. Titles that only repeat others and titles without a length stay out.
 - **Loops.** The chapter test of `is_menu_loop` also hits a reel of short scenes. For extras only two tests count: no sound, and one clip repeated. A note names the titles these leave out.
-- **A play-all title on a DVD** is not recognised today. For extras, a DVD title about as long as all its episodes together is one, and stays out.
+- **A play-all title on a DVD** is recognised by its length (PU-16; the main design, 8.3 rule 3.1). For extras, a DVD title about as long as all its episodes together is one, and stays out.
 - **Where.** In the film's folder, or in the show's folder for a TV disc, under the folder names Jellyfin and Plex share: `Featurettes`, `Deleted Scenes`, `Trailers`, and `Other` for everything else, taken from TheDiscDB's type. A disc no database knows gets `Other` for all. These names come from the two servers' documentation as the designer knows it; the plan's first step tries them on the owner's Jellyfin, as experiment 9 did for cuts.
 - **Name.** TheDiscDB's name for the title. Without one: `Extra 01 (12 min)`, numbered in the disc's order. For a show: `Season 01 Disc 2 - Extra 01 (12 min)`, and without a disc number the first eight signs of the disc's fingerprint stand in its place, so that two discs never use one name.
 - **Tracks.** An extra keeps every track it has. No pass runs over it, and nothing about it is asked.
