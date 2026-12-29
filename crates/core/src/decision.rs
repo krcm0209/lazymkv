@@ -12,11 +12,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::disc::{Disc, Title};
+use crate::folders::WorkFolder;
 use crate::keep::{Answers, Keep};
 use crate::lang::wanted_languages;
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord, TmdbSeason};
 use crate::lookup::REMEMBERED_CONFIDENCE;
-use crate::naming::{edition_label, movie_path, resolution_label, tv_path, NamedPath};
+use crate::naming::{edition_label, movie_path_in, resolution_label, tv_path_in, NamedPath};
 use crate::plan::guards::{
     name_verdict, off_length, short_film, NameVerdict, OffLength, ShortFilm, EPISODE_LENGTH_BAND_PERCENT,
     FILM_SHARE_FLOOR_PERCENT,
@@ -143,6 +144,10 @@ pub struct DecisionInputs<'a> {
     /// the remembered track overrides, whatever `audio.remembered` and `subtitles.remembered` hold, and raises
     /// `remembered_streams_differ`, so the title is held whatever its confidences are.
     pub remembered_differs: bool,
+    /// What the look at the library gave (LF-R6, LF-R9): the folder the film or show is filed in, or the question that
+    /// is still open. One for another identity than the record's says nothing. None when there was no look, or no
+    /// folder that looks like the film or show: then the namer's own folder is used.
+    pub folder: Option<&'a WorkFolder>,
     /// Spec 14; `decide` reads auto_threshold, movies_root and tv_root, and hands the rest to the rules it calls.
     pub settings: &'a Settings,
 }
@@ -258,9 +263,10 @@ pub const COPY_LABEL_MAX: u32 = 99;
 /// subtitles' + rip_reviews + remembered_streams_differ when `remembered_differs` (spec 5: the facts' remembered
 /// overrides are then set aside before the two rules run, and only the owner's apply) + path_collision when
 /// library.path_collision (and no KeepBoth or Replace answer names the
-/// decision's plain final path, or no path is built) + read_errors
-/// exactly when `read_errors` is not empty, notes likewise, read_errors carried unchanged, disposition; NeedsReview
-/// whenever path is None. Verification lowers no
+/// decision's plain final path, or no path is built) + folder_found when a path is built and the question which folder
+/// of the library it goes in is open (LF-R6; `folder` of the record's own identity, whose folder in use the path is in,
+/// LF-R9) + read_errors exactly when `read_errors` is not empty, notes likewise, read_errors carried unchanged,
+/// disposition; NeedsReview whenever path is None. Verification lowers no
 /// confidence: a failed or read-error rip holds the job through its review reason, which has the same effect on the
 /// disposition as a confidence below auto_threshold (8.8). The owner's Assign titles, when it names any title, gives
 /// the role the title is filed under exactly as Task 7's re-plan applies it (Open point 32), and that role chooses
@@ -334,7 +340,8 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
     };
     // Spec 11's Resolve collision answers the plain final path the owner was shown: only an answer for this decision's
     // own plain path resolves its collision (spec 7).
-    let plain = filing(&role, record, resolution.as_deref(), edition.as_deref(), None, settings);
+    let folder = inputs.folder.filter(|folder| record.is_some_and(|record| record.identity == folder.identity));
+    let plain = filing(&role, record, folder, resolution.as_deref(), edition.as_deref(), None, settings);
     let answered_collision = match (&plain.path, overrides) {
         (Some(named), Some(given)) => given.collision_for(&named.path),
         _ => None,
@@ -344,7 +351,7 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
         if answered_collision == Some(Collision::KeepBoth) && inputs.library.path_collision {
             let label = KEEP_BOTH_COPY + inputs.library.copy_labels_taken;
             copy = Some(label);
-            filing(&role, record, resolution.as_deref(), edition.as_deref(), Some(label), settings)
+            filing(&role, record, folder, resolution.as_deref(), edition.as_deref(), Some(label), settings)
         } else {
             plain
         };
@@ -410,6 +417,10 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
     let resolved = matches!(answered_collision, Some(Collision::KeepBoth) | Some(Collision::Replace));
     if inputs.library.path_collision && !resolved {
         reasons.push(ReviewReason::PathCollision);
+    }
+    // LF-R6: only a title that would be filed asks for its folder.
+    if path.is_some() && folder.is_some_and(|folder| folder.open) {
+        reasons.push(ReviewReason::FolderFound);
     }
     if !inputs.read_errors.is_empty() {
         reasons.push(ReviewReason::ReadErrors);
@@ -728,19 +739,24 @@ fn job_features(plan: &Plan, disc: &Disc, overrides: Option<&Overrides>) -> Vec<
 /// number; without the last two it is unmapped, 8.5). A blank root (no path component, `settings::configured_root`) is
 /// a root not set: no path is built, so the job is held rather than filed relative to the engine's working folder. A record of the other kind builds no path: TMDb's two kinds number
 /// their records separately (8.1), so a movie's ID would name a show folder, or a show's ID a movie folder (choice 1).
+/// `folder` is what the look at the library gave for the record's work: the path is in the folder in use, with a show's
+/// own season folder, and in the namer's own while the question is open or when the answer is a new one (LF-R6, LF-R9).
 fn filing(
     role: &PlannedRole,
     record: Option<&TmdbRecord>,
+    folder: Option<&WorkFolder>,
     resolution: Option<&str>,
     edition: Option<&str>,
     copy: Option<u32>,
     settings: &Settings,
 ) -> Filing {
     let unbuilt = |unmapped: bool| Filing { path: None, notes: Vec::new(), unmapped };
+    let in_use = folder.filter(|folder| !folder.open).and_then(|folder| Some((folder, folder.using.as_deref()?)));
     match role {
         PlannedRole::Feature { .. } => match (record, configured_root(settings.movies_root.as_deref()), resolution) {
             (Some(record), Some(root), Some(resolution)) if record.identity.kind == TmdbKind::Movie => {
-                let (path, notes) = movie_path(root, &record.work(), resolution, edition, copy, settings);
+                let folder = in_use.map(|(_, name)| name);
+                let (path, notes) = movie_path_in(folder, root, &record.work(), resolution, edition, copy, settings);
                 Filing { path: Some(path), notes, unmapped: false }
             }
             _ => unbuilt(false),
@@ -753,8 +769,11 @@ fn filing(
             match (record, configured_root(settings.tv_root.as_deref())) {
                 (Some(record), Some(root)) if record.identity.kind == TmdbKind::Tv => {
                     let name = episode_name(episode, season, record);
+                    let folder =
+                        in_use.map(|(folder, name)| (name, folder.seasons.get(&season).map(String::as_str)));
+                    let (work, episodes) = (record.work(), &episode.episodes);
                     let (path, notes) =
-                        tv_path(root, &record.work(), season, &episode.episodes, name.as_deref(), copy, settings);
+                        tv_path_in(folder, root, &work, season, episodes, name.as_deref(), copy, settings);
                     Filing { path: Some(path), notes, unmapped: false }
                 }
                 _ => unbuilt(false),
@@ -1095,6 +1114,7 @@ mod tests {
 
     use crate::codec::Family;
     use crate::disc::{disc, StreamKind};
+    use crate::folders::{FolderHow, FoundFolder, WORK_FOLDER_FORMAT};
     use crate::keep::{todays_answers, Keep, SubtitleLanguages};
     use crate::lookup::tmdb::{TmdbEpisode, TmdbSeason};
     use crate::lookup::{Identity, IdentityStep, Kind, RuntimeFacts};
@@ -1478,6 +1498,7 @@ mod tests {
             read_errors: Vec::new(),
             overrides: None,
             remembered_differs: false,
+            folder: None,
             settings,
         }
     }
@@ -2010,6 +2031,172 @@ mod tests {
             decide(&input),
             Err("the owner discarded the job (spec 11 Resolve collision), so title 0 (t00-00800) is not decided".to_string())
         );
+    }
+
+    // ---- the folder that is already in the library (LF-R6, LF-R9) ----
+
+    /// What a look at the library gave for `identity`: one folder found, the folder in use, and whether the question
+    /// is still open.
+    fn looked_up(identity: TmdbIdentity, using: Option<&str>, open: bool) -> WorkFolder {
+        WorkFolder {
+            format: WORK_FOLDER_FORMAT.to_string(),
+            identity,
+            using: using.map(str::to_string),
+            how: using.map(|_| FolderHow::Answer),
+            found: vec![FoundFolder { name: "Old Name (2010)".to_string(), used_for: None }],
+            gone: None,
+            open,
+            seasons: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn a_film_is_filed_in_the_folder_in_use() {
+        let disc = film_disc();
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let library = LibraryFacts::default();
+        let settings = settings();
+        let folder = looked_up(FILM, Some("Old Name (2010)"), false);
+        for (edition, file) in
+            [(None, "Old Name (2010) - 2160p.mkv"), (Some("Unrated Cut"), "Old Name (2010) - 2160p Unrated Cut.mkv")]
+        {
+            let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(edition))]);
+            let mut input = inputs(&plan, &disc, 0, Some(&record), &library, &settings);
+            input.folder = Some(&folder);
+            let decision = decide(&input).unwrap();
+            let path = decision.path.unwrap();
+            assert_eq!(path.root, MOVIES);
+            assert_eq!(path.components, ["Old Name (2010)", file]);
+            assert_eq!((decision.reviews, decision.disposition), (Vec::new(), Disposition::AutoFile));
+        }
+    }
+
+    /// The collision and its answer are about the path in the folder in use.
+    #[test]
+    fn keep_both_in_the_folder_in_use_takes_the_copy_label_there() {
+        let disc = film_disc();
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let library = LibraryFacts { path_collision: true, ..LibraryFacts::default() };
+        let settings = settings();
+        let folder = looked_up(FILM, Some("Old Name (2010)"), false);
+        let mut input = inputs(&plan, &disc, 0, Some(&record), &library, &settings);
+        input.folder = Some(&folder);
+        let shown = decide(&input).unwrap();
+        assert_eq!(shown.reviews, vec![ReviewReason::PathCollision]);
+        let answers = answered(path_of(&shown), Collision::KeepBoth);
+        input.overrides = Some(&answers);
+        let decision = decide(&input).unwrap();
+        assert_eq!(decision.path.unwrap().components, ["Old Name (2010)", "Old Name (2010) - 2160p 2.mkv"]);
+        assert_eq!(decision.reviews, vec![]);
+        let of_the_own_path = answered(FILM_PATH, Collision::KeepBoth);
+        input.overrides = Some(&of_the_own_path);
+        assert_eq!(decide(&input).unwrap().reviews, vec![ReviewReason::PathCollision]);
+    }
+
+    #[test]
+    fn an_episode_is_filed_in_the_shows_folder_and_its_season_folder() {
+        let disc = office_disc();
+        let roles = [(0, episode_role(Some(3), &[15], None)), (1, episode_role(Some(4), &[1], None))];
+        let plan = plan_of(&disc, Kind::Tv, Some(OFFICE), &roles);
+        let record = office_record();
+        let library = LibraryFacts::default();
+        let settings = settings();
+        let seasons = BTreeMap::from([(3, "Season 3".to_string())]);
+        let folder = WorkFolder { seasons, ..looked_up(OFFICE, Some("Old Show"), false) };
+        for (number, season_folder) in [(0, "Season 3"), (1, "Season 04")] {
+            let mut input = inputs(&plan, &disc, number, Some(&record), &library, &settings);
+            let own = decide(&input).unwrap().path.unwrap().components;
+            input.folder = Some(&folder);
+            let path = decide(&input).unwrap().path.unwrap();
+            assert_eq!(path.components, ["Old Show", season_folder, own[2].as_str()]);
+        }
+    }
+
+    /// LF-R6: until the question is answered the path is the namer's own, whatever folder stood before.
+    #[test]
+    fn an_open_folder_question_holds_the_title_under_the_namers_own_path() {
+        let disc = film_disc();
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let library = LibraryFacts::default();
+        let settings = settings();
+        for using in [None, Some("Old Name (2010)")] {
+            let folder = looked_up(FILM, using, true);
+            let mut input = inputs(&plan, &disc, 0, Some(&record), &library, &settings);
+            input.folder = Some(&folder);
+            let decision = decide(&input).unwrap();
+            assert_eq!(path_of(&decision), FILM_PATH, "{using:?}");
+            assert_eq!(decision.reviews, vec![ReviewReason::FolderFound], "{using:?}");
+            assert_eq!(decision.disposition, Disposition::NeedsReview, "{using:?}");
+        }
+        // An episode: neither the show's folder in use nor its season folder is taken.
+        let disc = office_disc();
+        let plan = plan_of(&disc, Kind::Tv, Some(OFFICE), &[(0, episode_role(Some(3), &[15], None))]);
+        let record = office_record();
+        let mut input = inputs(&plan, &disc, 0, Some(&record), &library, &settings);
+        let own = decide(&input).unwrap();
+        assert_eq!(own.path.as_ref().unwrap().components[1], "Season 03");
+        assert_eq!(own.reviews, vec![]);
+        let seasons = BTreeMap::from([(3, "Season 3".to_string())]);
+        let folder = WorkFolder { seasons, ..looked_up(OFFICE, Some("Old Show"), true) };
+        input.folder = Some(&folder);
+        let decision = decide(&input).unwrap();
+        assert_eq!(decision.path, own.path);
+        assert_eq!(decision.reviews, vec![ReviewReason::FolderFound]);
+        assert_eq!(decision.disposition, Disposition::NeedsReview);
+    }
+
+    #[test]
+    fn a_folder_looked_up_for_another_work_is_ignored() {
+        let disc = film_disc();
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let library = LibraryFacts::default();
+        let settings = settings();
+        let decided = |folder: Option<&WorkFolder>| {
+            let input = DecisionInputs { folder, ..inputs(&plan, &disc, 0, Some(&record), &library, &settings) };
+            decide(&input).unwrap()
+        };
+        let show_of_that_number = TmdbIdentity { kind: TmdbKind::Tv, ..FILM };
+        for other in [TmdbIdentity { id: 54321, ..FILM }, show_of_that_number] {
+            for open in [false, true] {
+                let folder = looked_up(other, Some("Old Name (2010)"), open);
+                assert_eq!(decided(Some(&folder)), decided(None), "{other:?} {open}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_title_without_a_path_gets_no_folder_found() {
+        let disc = film_disc();
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let library = LibraryFacts::default();
+        let folder = looked_up(FILM, None, true);
+        let no_root = Settings { movies_root: None, ..settings() };
+        for (record, settings) in [(None, settings()), (Some(&record), no_root)] {
+            let mut input = inputs(&plan, &disc, 0, record, &library, &settings);
+            input.folder = Some(&folder);
+            let decision = decide(&input).unwrap();
+            assert_eq!((decision.path, decision.reviews), (None, Vec::new()));
+        }
+    }
+
+    /// A job without a folder, and one whose answer is a new folder, are decided as before there was a look.
+    #[test]
+    fn without_a_folder_no_byte_of_a_decision_changes() {
+        let disc = film_disc();
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let library = LibraryFacts::default();
+        let settings = settings();
+        let mut input = inputs(&plan, &disc, 0, Some(&record), &library, &settings);
+        let without = serde_json::to_string(&decide(&input).unwrap()).unwrap();
+        assert!(!without.contains("\"folder"), "{without}");
+        let new = looked_up(FILM, None, false);
+        input.folder = Some(&new);
+        assert_eq!(serde_json::to_string(&decide(&input).unwrap()).unwrap(), without);
     }
 
     #[test]

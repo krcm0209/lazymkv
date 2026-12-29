@@ -7,8 +7,9 @@
 //! `state.json` and `scan.txt`, builds the document with `review_doc::build` and prints `review_doc::render` of it to
 //! standard output. It looks at no share and writes nothing: no staged file, no collision and no library file is
 //! known to it (`staged`, `collisions` and `nothing_at` are empty). The folder's `tmdb-search.json`, when it reads,
-//! gives the identity's list (`job_search`); its `tmdb-record.json` gives a show's season (`job_record`), and its
-//! `settings.json` the settings the job started with (`job_settings`). No season session is known to it, so a show's
+//! gives the identity's list (`job_search`); its `tmdb-record.json` gives a show's season (`job_record`), its
+//! `settings.json` the settings the job started with (`job_settings`), and its `folder.json` the folders of the library
+//! that look like the film or show (`job_work_folder`). No season session is known to it, so a show's
 //! suggestions start at episode 1. `--text DIR` is one title's OCR reading,
 //! `DIR/sub-<n>.ocr.jsonl`, and is for a job with one title: it is read for every title of the job, so a job with
 //! several would show the first title's lines on the others. It gives each subtitle stream its lines (`subtitle_lines`
@@ -24,6 +25,7 @@ use std::io::Write;
 use std::path::Path;
 
 use lazymkv_core::disc::{disc, Disc};
+use lazymkv_core::folders::WorkFolder;
 use lazymkv_core::job::{Held, State};
 use lazymkv_core::lookup::tmdb::{parse_search, TmdbRecord, TmdbSearch};
 use lazymkv_core::record::{check_format, JobRecord, JOB_FORMAT};
@@ -37,7 +39,7 @@ use lazymkv_core::review_doc::sample_lines;
 use lazymkv_core::subtitle::text::ocr_records;
 use lazymkv_core::verify::{by_scan_stream, selected_streams, subs_index, subs_streams, verify_rip};
 
-use crate::cmd::decide::{read_unread, rec_folder};
+use crate::cmd::decide::{read_unread, read_work_folder, rec_folder};
 use crate::cmd::plan::parse_record;
 use crate::evidence::{read_scan_in, Ctx, Recording};
 use crate::{usage_error, Args};
@@ -52,6 +54,7 @@ struct Read {
     unread: BTreeMap<(String, u32), String>,
     search: Option<TmdbSearch>,
     tmdb: Option<TmdbRecord>,
+    folder: Option<WorkFolder>,
     settings: Settings,
 }
 
@@ -106,6 +109,7 @@ fn sheet(ctx: &Ctx, job: &str, text: Option<&str>, held: bool, all: bool) -> Res
     let mut read = Read {
         search: job_search(&job_dir),
         tmdb: job_record(&job_dir),
+        folder: job_work_folder(ctx, &job_dir),
         settings: job_settings(&job_dir),
         ..Read::default()
     };
@@ -135,6 +139,7 @@ fn inputs<'a>(record: &'a JobRecord, scanned: &'a Disc, read: &'a Read, all: boo
         with: ReviewWith::default(),
         tmdb: read.tmdb.as_ref(),
         tmdb_missing: None,
+        folder: read.folder.as_ref(),
         sessions: &[],
         session_order: &[],
         settings: &read.settings,
@@ -147,6 +152,13 @@ pub fn job_record(job_dir: &Path) -> Option<TmdbRecord> {
     let path = job_dir.join("tmdb-record.json");
     let text = fs::read_to_string(&path).ok()?;
     parse_record(&text, &path.display().to_string()).ok()
+}
+
+/// What the job's last look at the library gave, its folder's `folder.json`, for the review document's folder question
+/// (LF-R8); None when it is absent or cannot be read (`read_work_folder`): Decide then looks again. The engine's review
+/// worker, its check of an answer and this command all read it so. Def: the library folders plan, Task 4.
+pub fn job_work_folder(ctx: &Ctx, job_dir: &Path) -> Option<WorkFolder> {
+    read_work_folder(ctx, &job_dir.join("folder.json")).ok()
 }
 
 /// The settings the job started with, its folder's `settings.json`; the default settings when it is absent or cannot
@@ -661,6 +673,7 @@ SINFO:0,3,6,0,"PGS"
             with: ReviewWith::default(),
             tmdb: None,
             tmdb_missing: None,
+            folder: None,
             sessions: &[],
             session_order: &[],
             settings: &Settings::default(),
@@ -730,6 +743,30 @@ SINFO:0,3,6,0,"PGS"
         assert_eq!(code, 0);
         assert!(!out.contains("TMDb gave no result"), "{out}");
         assert!(!out.contains("   1. film"), "{out}");
+    }
+
+    /// The job's own folder.json gives the folder question, as on the engine's sheet of the job; one that is about
+    /// another film, or that does not read, gives none.
+    #[test]
+    fn the_folder_json_gives_the_folder_question() {
+        let tmp = Scratch::new("sheet-folder");
+        let (job, _) = job_folder(&tmp.0, State::NeedsReview { held: Held::DispositionGate });
+        let shown = job.display().to_string();
+        let without = run_sheet(&tmp.0, &[&shown]);
+        let folder = |id: i64| {
+            json!({"format": "lazymkv folder v1", "identity": {"kind": "movie", "id": id}, "using": null,
+                   "found": [{"name": "Film"}], "open": true})
+        };
+        write(&job.join("folder.json"), folder(1).to_string());
+        let (code, out, err) = run_sheet(&tmp.0, &[&shown]);
+        assert_eq!((code, err.as_str()), (0, ""));
+        let point = "1. Folder: your library already has a folder that looks like this one.\n\n   1  Film\n   \
+                     new  a new folder, Film (2000) {tmdb-1}\n\n   As it stands: not answered.\n";
+        assert!(out.contains(point), "{out}");
+        for other in [folder(2).to_string(), "{".to_string()] {
+            write(&job.join("folder.json"), other);
+            assert_eq!(run_sheet(&tmp.0, &[&shown]), without);
+        }
     }
 
     #[test]

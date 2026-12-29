@@ -427,6 +427,7 @@ pub(crate) fn engine_decide_inputs(
         library,
         overrides,
         menu: None,
+        folder: None,
     })
 }
 
@@ -543,7 +544,12 @@ fn film_folder(path: &NamedPath) -> PathBuf {
 /// the one sentence for a library read that fails other than NotFound, `library_facts`' and `title_doc`'s probe of a
 /// copy-labelled path's (Ruling W22; phase 3 design, part 6.7). Def: T24, P3-T11b. Use: T24, P3-T11b.
 pub(crate) fn library_unread(path: &NamedPath, error: &io::Error) -> String {
-    format!("the library folder {} could not be read: {error}", film_folder(path).display())
+    folder_unread(&film_folder(path), error)
+}
+
+/// `library_unread`'s sentence for the folder `folder` of the library. Def: LF-T3.
+pub(crate) fn folder_unread(folder: &Path, error: &io::Error) -> String {
+    format!("the library folder {} could not be read: {error}", folder.display())
 }
 
 /// LibraryFacts at the namer's path (design part 6.4): `path_collision` when anything but the job's own file is at
