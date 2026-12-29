@@ -100,7 +100,7 @@ pub struct TvPlan {
     pub dropped_play_all: Vec<u32>,
     /// The plan's sentences: by_discdb one per mapped title in database index order, then one per dropped play-all title;
     /// unmapped the confidence and suggestion-method sentences, "season unknown" when it is, then one per suggested title
-    /// in the order of its suggestions.
+    /// in the order of its suggestions. With no first episode (PU-15) it has no suggestion-method sentence.
     pub evidence: Vec<String>,
 }
 
@@ -294,7 +294,7 @@ fn take_episodes(
 pub struct Suggested {
     /// The group's first title.
     pub title: u32,
-    /// The suggested episode numbers; empty when the title is left out.
+    /// The suggested episode numbers; empty when the title is left out, or when the first episode is not known (PU-15).
     pub episodes: Vec<u32>,
     /// Why the title is suggested as not wanted; None when it is suggested as an episode.
     pub left_out: Option<LeftOut>,
@@ -315,13 +315,15 @@ pub fn left_out_words(why: LeftOut) -> &'static str {
 /// takes its episodes as `suggest_by_runtime` gives them. Of every choice of titles to leave out, the one taken has
 /// the least cost (one per title left out, one per kept title whose length does not fit, `fits`; an unknown running
 /// time costs nothing), then the fewest titles left out, then the earlier titles kept. So a title is left out only when
-/// that removes more misfits than it leaves titles out, and the rule never leaves every title out.
+/// that removes more misfits than it leaves titles out, and the rule never leaves every title out. With no `start` the
+/// first episode is not known (`first_unknown`, PU-15): the picture rule still acts, the running-time rule does not,
+/// and every kept title has no episodes.
 pub fn suggest_titles(
     ordered: &[&Group],
     disc: &Disc,
     rule: LeaveOut,
     episodes: &[TmdbEpisode],
-    start: u32,
+    start: Option<u32>,
     session: Option<&SeasonSession>,
 ) -> Vec<Suggested> {
     let groups: Vec<&Group> = ordered.iter().copied().filter(|group| !group.titles.is_empty()).collect();
@@ -329,13 +331,15 @@ pub fn suggest_titles(
     let picture_of =
         |group: &Group| by_picture.iter().find(|(title, _)| *title == group.titles[0]).map(|(_, why)| *why);
     let rest: Vec<&Group> = groups.iter().copied().filter(|group| picture_of(group).is_none()).collect();
-    let keep = if episodes.is_empty() {
-        vec![true; rest.len()]
-    } else {
-        kept_by_lengths(&rest, episodes, start, session)
+    let keep = match start {
+        Some(start) if !episodes.is_empty() => kept_by_lengths(&rest, episodes, start, session),
+        _ => vec![true; rest.len()],
     };
     let kept: Vec<&Group> = rest.iter().zip(&keep).filter(|(_, keep)| **keep).map(|(group, _)| *group).collect();
-    let pairs = suggest_by_runtime(&kept, episodes, start, session);
+    let pairs = match start {
+        Some(start) => suggest_by_runtime(&kept, episodes, start, session),
+        None => kept.iter().map(|group| (group.titles[0], Vec::new())).collect(),
+    };
     groups
         .iter()
         .map(|group| {
@@ -585,6 +589,13 @@ fn free_from(session: Option<&SeasonSession>, episode: u32) -> Option<u32> {
     (episode..=u32::MAX).find(|&candidate| !session.is_some_and(|session| session.get(candidate).is_some()))
 }
 
+/// The disc's number when its first episode has to be asked for (PU-15): the disc's name gives 2 or higher and
+/// `session`, without the disc's own entries, holds no episode. None otherwise.
+pub fn first_unknown(disc_number: Option<u32>, session: Option<&SeasonSession>) -> Option<u32> {
+    let holds_none = session.is_none_or(|session| session.assigned.is_empty());
+    disc_number.filter(|number| *number >= 2 && holds_none)
+}
+
 /// 8.5 second bullet: 0.60 with tv_unmapped; the episode-length groups' representatives, taken in `order` over `disc`
 /// (`in_order`, T43-R3), are suggested from `start` (the session's next unassigned episode, or 1), through
 /// `suggest_titles` with the picture rule of the disc's format (`leave_out`, LO-R6), by TMDb's running times when
@@ -594,7 +605,8 @@ fn free_from(session: Option<&SeasonSession>, episode: u32) -> Option<u32> {
 /// skipping the episodes `session` (the season session found for the disc, or None) already assigned, as `suggest`
 /// does (8.5 "Suggestions start at the session's next unassigned episode"), so a suggestion never names an episode
 /// another disc holds; review confirms every suggestion (0.60, tv_unmapped). A suggestion's name is TMDb's episode
-/// name, a two-episode suggestion's names joined with " / ".
+/// name, a two-episode suggestion's names joined with " / ". With no `start` (`first_unknown`, PU-15) every title is
+/// an episode with no numbers, and the caller says why.
 /// The caller passes the groups to suggest: a play-all group (8.5, OR15: `kind::play_all`, parts of any length) is left
 /// out by plan::plan (`without_play_all`) before this is called. Def: T6. Use: T7.
 pub fn unmapped(
@@ -602,7 +614,7 @@ pub fn unmapped(
     disc: &Disc,
     order: SuggestOrder,
     season: Option<u32>,
-    start: u32,
+    start: Option<u32>,
     episodes: Option<&TmdbSeason>,
     session: Option<&SeasonSession>,
 ) -> TvPlan {
@@ -621,10 +633,11 @@ pub fn unmapped(
         SuggestOrder::TitleNumber => "title order",
         SuggestOrder::Source => "source order",
     };
-    let mut evidence = vec![
-        "no TheDiscDB episode map: title confidence 0.60 with tv_unmapped (8.5)".to_string(),
-        format!("episode-length titles suggested from episode {start} in {order_words}: {}, {how}", suggestions.len()),
-    ];
+    let count = suggestions.len();
+    let mut evidence = vec!["no TheDiscDB episode map: title confidence 0.60 with tv_unmapped (8.5)".to_string()];
+    evidence.extend(start.map(|start| {
+        format!("episode-length titles suggested from episode {start} in {order_words}: {count}, {how}")
+    }));
     if season.is_none() {
         evidence.push("season unknown: review asks for it (8.5)".to_string());
     }
@@ -645,7 +658,10 @@ pub fn unmapped(
             .collect();
         let name = if names.is_empty() { None } else { Some(names.join(" / ")) };
         let episode = Episode { season, episodes: numbers, name };
-        evidence.push(format!("title {title} suggested as {}", describe(&episode)));
+        evidence.push(match episode.episodes.is_empty() {
+            true => format!("title {title} gets its episode number in review"),
+            false => format!("title {title} suggested as {}", describe(&episode)),
+        });
         titles.push(EpisodeTitle { title, episode, suggested: true });
     }
     TvPlan {
@@ -1746,7 +1762,7 @@ mod tests {
         episodes: Option<&TmdbSeason>,
         session: Option<&SeasonSession>,
     ) -> TvPlan {
-        unmapped(groups, &shuffled_blu_ray(), SuggestOrder::TitleNumber, season, start, episodes, session)
+        unmapped(groups, &shuffled_blu_ray(), SuggestOrder::TitleNumber, season, Some(start), episodes, session)
     }
 
     #[test]
@@ -1754,13 +1770,13 @@ mod tests {
         let scanned = shuffled_blu_ray();
         let groups = vec![group(0, &[0], 2640), group(1, &[1], 2640), group(2, &[2], 2640)];
         let season = season_of(3, 44);
-        let source = unmapped(&groups, &scanned, SuggestOrder::Source, Some(1), 1, Some(&season), None);
+        let source = unmapped(&groups, &scanned, SuggestOrder::Source, Some(1), Some(1), Some(&season), None);
         assert_eq!(pairs(&source), vec![(1, vec![1]), (2, vec![2]), (0, vec![3])]);
         assert_eq!(
             source.evidence[1],
             "episode-length titles suggested from episode 1 in source order: 3, by TMDb's episode runtimes"
         );
-        let numbered = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), 1, Some(&season), None);
+        let numbered = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), Some(1), Some(&season), None);
         assert_eq!(pairs(&numbered), vec![(0, vec![1]), (1, vec![2]), (2, vec![3])]);
         assert_eq!(
             numbered.evidence[1],
@@ -1774,9 +1790,9 @@ mod tests {
         let scanned = shuffled_blu_ray();
         let groups = vec![group(0, &[0], 2640), group(1, &[1], 5280), group(2, &[2], 2640)];
         let season = season_of(4, 44);
-        let numbered = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), 1, Some(&season), None);
+        let numbered = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), Some(1), Some(&season), None);
         assert_eq!(pairs(&numbered), vec![(0, vec![1]), (1, vec![2, 3]), (2, vec![4])]);
-        let source = unmapped(&groups, &scanned, SuggestOrder::Source, Some(1), 1, Some(&season), None);
+        let source = unmapped(&groups, &scanned, SuggestOrder::Source, Some(1), Some(1), Some(&season), None);
         assert_eq!(pairs(&source), vec![(1, vec![1, 2]), (2, vec![3]), (0, vec![4])]);
     }
 
@@ -2112,7 +2128,7 @@ mod tests {
         let flat = vec![1080; lengths.len()];
         let (scanned, groups) = lengthed(lengths, heights.unwrap_or(&flat));
         let refs: Vec<&Group> = groups.iter().collect();
-        suggest_titles(&refs, &scanned, rule, tmdb, start, session)
+        suggest_titles(&refs, &scanned, rule, tmdb, Some(start), session)
             .into_iter()
             .map(|suggested| (suggested.title, suggested.episodes, suggested.left_out))
             .collect()
@@ -2244,7 +2260,7 @@ mod tests {
             let flat = vec![1080; lengths.len()];
             let (scanned, groups) = lengthed(lengths, &flat);
             let refs: Vec<&Group> = groups.iter().collect();
-            let suggested = suggest_titles(&refs, &scanned, LeaveOut::HeightOrRate, tmdb, *start, *session);
+            let suggested = suggest_titles(&refs, &scanned, LeaveOut::HeightOrRate, tmdb, Some(*start), *session);
             assert!(suggested.iter().all(|one| one.left_out.is_none()), "{suggested:?}");
             let pairs: Vec<(u32, Vec<u32>)> = suggested.into_iter().map(|one| (one.title, one.episodes)).collect();
             assert_eq!(pairs, suggest_by_runtime(&refs, tmdb, *start, *session), "{lengths:?}");
@@ -2256,7 +2272,7 @@ mod tests {
         let (scanned, groups) = lengthed(&read_disc_lengths(), &[1080; 4]);
         let episodes = running(&[42, 33, 31, 34, 37, 31]);
         let season = TmdbSeason { season_number: 1, episode_count: Some(6), episodes };
-        let plan = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), 1, Some(&season), None);
+        let plan = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), Some(1), Some(&season), None);
         assert_eq!(
             plan.episodes,
             vec![
@@ -2278,11 +2294,60 @@ mod tests {
         );
         // Without TMDb, the picture rule of the disc's format still leaves out the lower picture.
         let (scanned, groups) = lengthed(&read_disc_lengths(), &[1080, 2160, 2160, 2160]);
-        let plan = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), 1, None, None);
+        let plan = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), Some(1), None, None);
         assert_eq!(pairs(&plan), vec![(0, vec![]), (1, vec![1]), (2, vec![2]), (3, vec![3])]);
         assert_eq!(plan.evidence[2], "title 0 suggested as not wanted: smaller picture than the other titles");
         let text = serde_json::to_string(&plan).unwrap();
         assert_eq!(serde_json::from_str::<TvPlan>(&text).unwrap(), plan);
+    }
+
+    // ---- A later disc with no earlier one known (PU-15) ----
+
+    #[test]
+    fn the_first_episode_is_unknown_on_a_later_disc_alone() {
+        assert_eq!(first_unknown(Some(2), None), Some(2));
+        for first_or_none in [Some(1), None, Some(0)] {
+            assert_eq!(first_unknown(first_or_none, None), None, "{first_or_none:?}");
+        }
+        let mut session = SeasonSession::new(900201, 1, Some(9));
+        assert_eq!(first_unknown(Some(3), Some(&session)), Some(3));
+        assign(&mut session, FIREFLY_1_API, &[(1, 0)]);
+        assert_eq!(first_unknown(Some(3), Some(&session)), None);
+    }
+
+    #[test]
+    fn with_no_start_no_title_gets_a_number_and_the_picture_rule_still_acts() {
+        // A UHD of the read disc's shape. By TMDb's running times the title of 42 minutes is episode 1.
+        let (scanned, groups) = lengthed(&read_disc_lengths(), &[1080, 2160, 2160, 2160]);
+        let refs: Vec<&Group> = groups.iter().collect();
+        let tmdb = running(&[42, 33, 31, 34, 37, 31]);
+        let wanted = |title: u32| Suggested { title, episodes: vec![], left_out: None };
+        let feature = Suggested { title: 0, episodes: vec![], left_out: Some(LeftOut::Picture) };
+        assert_eq!(
+            suggest_titles(&refs, &scanned, LeaveOut::Height, &tmdb, None, None),
+            vec![feature, wanted(1), wanted(2), wanted(3)]
+        );
+        // With no picture rule nothing is left out: the running-time rule needs an episode number.
+        assert_eq!(
+            suggest_titles(&refs, &scanned, LeaveOut::None, &tmdb, None, None),
+            vec![wanted(0), wanted(1), wanted(2), wanted(3)]
+        );
+        // The plan says no start and no suggested number.
+        let season = TmdbSeason { season_number: 1, episode_count: Some(6), episodes: tmdb };
+        let plan = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), None, Some(&season), None);
+        let numberless = |title: u32| episode_title(title, Some(1), &[], None, true);
+        assert_eq!(plan.episodes, (0..4).map(numberless).collect::<Vec<EpisodeTitle>>());
+        assert_eq!((plan.confidence, plan.reviews.as_slice()), (0.60, &[ReviewReason::TvUnmapped][..]));
+        assert_eq!(
+            plan.evidence,
+            [
+                "no TheDiscDB episode map: title confidence 0.60 with tv_unmapped (8.5)",
+                "title 0 suggested as not wanted: smaller picture than the other titles",
+                "title 1 gets its episode number in review",
+                "title 2 gets its episode number in review",
+                "title 3 gets its episode number in review",
+            ]
+        );
     }
 
     #[test]

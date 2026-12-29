@@ -2376,6 +2376,7 @@ fn show_block() -> lazymkv_core::review_doc::DocShow {
         tmdb_missing: None,
         order: lazymkv_core::plan::tv::SuggestOrder::Source,
         start: 12,
+        first: None,
         after: Some(11),
         play_from: Some("S:/staging/made-up-1/rip".to_string()),
         naming: Some(naming),

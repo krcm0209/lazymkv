@@ -170,9 +170,9 @@ pub enum Request {
         job: String,
         /// Whether the document lists every item, not only those awaiting an answer (phase 3 design, part 11).
         all: bool,
-        /// The identity and the season to build the sheet for, from the optional payload keys `identity` and
-        /// `season` (phase 4 design, part 8.2, Z4-31); each absent stands as the job has it. Def: phase 4 pull
-        /// request 3, Task 7.
+        /// The identity, the season and the disc's first episode to build the sheet for, from the optional payload
+        /// keys `identity`, `season` (phase 4 design, part 8.2, Z4-31) and `first` (PU-15); each absent stands as the
+        /// job has it. Def: phase 4 pull request 3, Task 7.
         with: ReviewWith,
     },
     /// `discard_preview`: asks how much data a discard would delete (phase 3 design, part 11). Def: P3-T6. Use:
@@ -272,7 +272,7 @@ struct ReviewPayload {
 }
 
 /// The payload of `review`: `all` is optional and reads as false (phase 3 design, part 11); `identity` and `season`
-/// are optional (phase 4 design, part 8.2).
+/// are optional (phase 4 design, part 8.2), and so is `first`, a number from 1 (PU-15).
 #[derive(serde::Deserialize)]
 struct ReviewDocPayload {
     job: String,
@@ -371,6 +371,9 @@ fn decode_request(kind: &str, payload: Value) -> Result<Request, String> {
         }
         "review" => {
             let ReviewDocPayload { job, all, with } = decode(kind, payload)?;
+            if with.first == Some(0) {
+                return Err("a first episode is a number from 1".to_string());
+            }
             Request::Review { job, all, with }
         }
         "discard_preview" => Request::DiscardPreview { job: decode::<JobPayload>(kind, payload)?.job },
@@ -911,13 +914,27 @@ mod tests {
         let line =
             r#"{"v":1,"type":"review","id":2,"payload":{"job":"j","identity":{"kind":"tv","id":900401},"season":3}}"#;
         let show = TmdbIdentity { kind: TmdbKind::Tv, id: 900401 };
-        let with = ReviewWith { identity: Some(show), season: Some(3) };
+        let with = ReviewWith { identity: Some(show), season: Some(3), ..ReviewWith::default() };
         assert_eq!(parse_request(line), Ok((Some(2), Request::Review { job: "j".to_string(), all: false, with })));
         let line = r#"{"v":1,"type":"review","id":2,"payload":{"job":"j"}}"#;
         let with = ReviewWith::default();
         assert_eq!(parse_request(line), Ok((Some(2), Request::Review { job: "j".to_string(), all: false, with })));
         let line = r#"{"v":1,"type":"review","id":2,"payload":{"job":"j","identity":"x"}}"#;
         let refused = parse_request(line).unwrap_err();
+        assert!(refused.contains("the review payload does not fit: "), "{refused}");
+    }
+
+    /// PU-15: `review` takes an optional first episode of the disc, a number from 1.
+    #[test]
+    fn review_takes_a_first_episode() {
+        let line = |first: &str| format!(r#"{{"v":1,"type":"review","id":2,"payload":{{"job":"j","first":{first}}}}}"#);
+        let review = |with: ReviewWith| Ok((Some(2), Request::Review { job: "j".to_string(), all: false, with }));
+        let given = ReviewWith { first: Some(9), ..ReviewWith::default() };
+        assert_eq!(parse_request(&line("9")), review(given));
+        assert_eq!(parse_request(&line("null")), review(ReviewWith::default()));
+        let refused = parse_request(&line("0"));
+        assert_eq!(refused, Err(reply_error(Some(2), "a first episode is a number from 1", &[])));
+        let refused = parse_request(&line("-1")).unwrap_err();
         assert!(refused.contains("the review payload does not fit: "), "{refused}");
     }
 
