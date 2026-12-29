@@ -20,6 +20,8 @@ mod release;
 mod skin;
 #[cfg(windows)]
 mod start;
+#[cfg(windows)]
+mod threads;
 
 // The names this build goes by, and nothing of the other's.
 #[cfg(all(windows, feature = "demo"))]

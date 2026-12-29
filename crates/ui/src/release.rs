@@ -1,17 +1,20 @@
 //! The names the release goes by. A trial program has its own in their place (`demo.rs`), and this file is not built
 //! into it, so that it can never touch what belongs to the release.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use lazymkv_app_model::link::Link;
-use lazymkv_app_model::picture::Picture;
-use lazymkv_app_model::status::{Status, status};
+use gpui_kit::{App, WeakEntity};
+use lazymkv_app_model::link::LinkEvent;
+use lazymkv_app_model::pipe::{Pipe, PipeEvent};
+use lazymkv_app_model::session::{Command, Event, Session};
+use lazymkv_app_model::status::Status;
 use lazymkv_app_model::times::Clock;
-use lazymkv_platform::TaskSet;
 use lazymkv_platform::security::AppNames;
-use lazymkv_platform::win;
+use lazymkv_platform::win::{self, PipeConnector};
+use lazymkv_platform::{IpcConnector as _, PIPE_NAME, TaskSet};
+
+use crate::MainPage;
 
 /// The names that let one app run at a time.
 pub fn names() -> AppNames {
@@ -40,10 +43,44 @@ pub fn take_probe(arguments: Vec<String>, _data: Option<&Path>) -> (Probe, Vec<S
     (Probe, arguments)
 }
 
-/// What the window shows first: that the app looks for the engine.
-pub fn first_status() -> Status {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
-    status(&Link::Looking, &Picture::new(), &BTreeSet::new(), &WindowsClock, now)
+/// The connection to the engine: what `Session` decides, over the engine's pipe.
+pub struct Connection {
+    session: Session,
+    pipe: Pipe,
+}
+
+impl Connection {
+    /// One that looks for nothing before its first event. `tell` is as [`Pipe::new`] takes it.
+    pub fn new(tell: impl Fn(PipeEvent) + Send + Clone + 'static) -> Connection {
+        Connection { session: Session::new(), pipe: Pipe::new(Box::new(PipeConnector::new(PIPE_NAME)), tell) }
+    }
+
+    /// What there is to do after `event`. What is for the pipe is done already, which never waits.
+    pub fn on(&mut self, event: Event) -> Vec<Command> {
+        let commands = self.session.on(event, unix_now());
+        commands.into_iter().filter_map(|command| command.at_pipe(&self.pipe)).collect()
+    }
+
+    /// The status page as it is now.
+    pub fn status(&self) -> Status {
+        self.session.status(&WindowsClock, unix_now())
+    }
+
+    /// Has `page` show the same.
+    pub fn show(&self, page: &WeakEntity<MainPage>, cx: &mut App) {
+        let status = self.status();
+        // An error means that the window was closed in this moment, which the channel tells of next.
+        let _ = page.update(cx, |page, cx| page.show_status(status, cx));
+    }
+}
+
+/// Why the last start of the engine was refused, which it writes into a file.
+pub fn read_refusal() -> LinkEvent {
+    LinkEvent::Refusal(PipeConnector::new(PIPE_NAME).last_refusal())
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
 }
 
 /// Times as Windows writes them for the user.
@@ -91,7 +128,7 @@ mod tests {
 
     #[test]
     fn the_window_first_says_that_it_looks_for_the_engine() {
-        let first = first_status();
+        let first = Connection::new(|_| ()).status();
         assert_eq!((first.sign.title.as_str(), first.sign.line.as_str()), (words::NAME, words::LINE_LOOKING));
         assert!(!first.sign.lit && first.cards.is_empty());
     }

@@ -7,8 +7,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use lazymkv_app_model::incoming::Incoming;
+use lazymkv_app_model::link::LinkCommand;
 use lazymkv_app_model::pipe::{Ids, Pipe, PipeEvent};
-use lazymkv_core::ipc::{parse_request, push_line, ClientKind, Progress, Push, Request, StopReason, Stopping};
+use lazymkv_app_model::session::{Command, Event, Session};
+use lazymkv_core::ipc::{
+    parse_request, push_line, reply_ok, ClientKind, EngineInfo, Overview, Progress, Push, Request, SelfTest, Snapshot,
+    StopReason, Stopping,
+};
+use lazymkv_core::settings::Settings;
+use lazymkv_core::VERSION;
 use lazymkv_platform::fakes::{MemoryConnector, MemoryIpc};
 use lazymkv_platform::{ConnectError, IpcConnector, IpcStream, IpcTransport};
 use serde_json::json;
@@ -331,4 +338,58 @@ fn every_request_is_one_the_engine_takes() {
         pipe.send(kind, id, payload);
         assert_eq!(engine.request(), Ok((Some(id), request)), "{kind}");
     }
+}
+
+/// The two as the app puts them together: from the first look at the pipe to the last word.
+#[test]
+fn a_session_speaks_through_the_pipe() {
+    let (ipc, connector) = MemoryIpc::new();
+    let (pipe, told) = pipe(connector);
+    let mut session = Session::new();
+    let mut on = |event: Event| -> Vec<Command> {
+        session.on(event, 1_000).into_iter().filter_map(|command| command.at_pipe(&pipe)).collect()
+    };
+    let left = on(Event::Tick);
+    assert!(matches!(left[..], [Command::TickIn(_)]), "{left:?}");
+    assert_eq!(on(Event::Pipe(next(&told))), []);
+    let mut engine = Engine::accept(&ipc);
+    let hello = Request::Hello { client: ClientKind::App, version: VERSION.into() };
+    assert_eq!(engine.request(), Ok((Some(1), hello)));
+
+    let overview = Overview {
+        settings: Settings::default(),
+        problems: Vec::new(),
+        secrets: Default::default(),
+        selftest: SelfTest::default(),
+        keep_open: Vec::new(),
+        discs_waiting: Vec::new(),
+        engine: EngineInfo { version: VERSION.into(), started_unix: 900 },
+        drives: Vec::new(),
+    };
+    engine.say(Push::Snapshot(Snapshot { jobs: Vec::new(), overview }));
+    assert_eq!(on(Event::Pipe(next(&told))), [Command::Log("connected")]);
+
+    let left = on(Event::Close);
+    assert!(matches!(left[..], [Command::TimeUpIn(_)]), "{left:?}");
+    let Ok((Some(quit), Request::UiQuit)) = engine.request() else { panic!("the engine hears that the app ends") };
+    engine.writer.write_all(format!("{}\n", reply_ok(Some(quit), json!(null))).as_bytes()).unwrap();
+    assert_eq!(on(Event::Pipe(next(&told))), [Command::End]);
+}
+
+/// What the pipe does not do is given back as it was, and what it does is done once.
+#[test]
+fn a_command_that_is_not_for_the_pipe_is_left() {
+    let (ipc, connector) = MemoryIpc::new();
+    let (pipe, told) = pipe(connector);
+    let others = [Command::Link(LinkCommand::RunEngine), Command::TakeNamesBack, Command::Log("lost"), Command::End];
+    for command in others {
+        assert_eq!(command.clone().at_pipe(&pipe), Some(command));
+    }
+    nothing_more(&told);
+    assert_eq!(Command::Link(LinkCommand::Connect).at_pipe(&pipe), None);
+    assert_eq!(next(&told), PipeEvent::Connected);
+    let engine = Engine::accept(&ipc);
+    assert_eq!(Command::Link(LinkCommand::Disconnect).at_pipe(&pipe), None);
+    assert_eq!(engine.line(), None);
+    nothing_more(&told);
 }

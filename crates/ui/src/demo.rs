@@ -9,7 +9,10 @@ use std::time::Duration;
 
 use gpui_kit::base::Button;
 use gpui_kit::{App, Context, Div, Global, ParentElement as _, Stateful, Task, WeakEntity, Window};
+use lazymkv_app_model::link::LinkEvent;
+use lazymkv_app_model::pipe::PipeEvent;
 use lazymkv_app_model::samples::{copying_at, samples};
+use lazymkv_app_model::session::{Command, Event};
 use lazymkv_app_model::status::Status;
 use lazymkv_app_model::words::trial;
 use lazymkv_platform::security::AppNames;
@@ -108,10 +111,34 @@ pub struct Wishes(pub Box<dyn Fn(Wish)>);
 
 impl Global for Wishes {}
 
-/// What the window shows first: the first of the made-up states. The trial never looks for an engine.
-pub fn first_status() -> Status {
-    let (_, status) = samples().remove(0);
-    status
+/// Stands where the release has its connection to the engine. The trial has none (SP-E62): it looks for no pipe and no
+/// task, it never ticks, and only its card changes the page.
+pub struct Connection;
+
+impl Connection {
+    /// Nobody tells it anything.
+    pub fn new(_tell: impl Fn(PipeEvent) + Send + Clone + 'static) -> Connection {
+        Connection
+    }
+
+    /// Only the wish to end the app has an effect: there is no engine that has to know of it.
+    pub fn on(&mut self, event: Event) -> Vec<Command> {
+        if event == Event::Close { vec![Command::End] } else { Vec::new() }
+    }
+
+    /// What the window shows first: the first of the made-up states.
+    pub fn status(&self) -> Status {
+        let (_, status) = samples().remove(0);
+        status
+    }
+
+    /// Leaves `page` as the card has it.
+    pub fn show(&self, _page: &WeakEntity<MainPage>, _cx: &mut App) {}
+}
+
+/// No engine writes one for the trial.
+pub fn read_refusal() -> LinkEvent {
+    LinkEvent::Refusal(None)
 }
 
 /// What the card's buttons know of the status page.
@@ -195,6 +222,7 @@ fn wish_button(id: &'static str, label: &'static str, wish: Wish, skin: &Skin) -
 #[cfg(test)]
 mod tests {
     use lazymkv_app_model::start::parse_args;
+    use lazymkv_app_model::status::Press;
     use lazymkv_app_model::words;
 
     use super::*;
@@ -258,6 +286,16 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "started\nwindow open\n");
         std::fs::remove_file(&file).unwrap();
         Probe(None).line("nothing");
+    }
+
+    /// SP-E62: a tick that is never asked for never comes.
+    #[test]
+    fn the_trial_only_ever_ends() {
+        let mut connection = Connection::new(|_| ());
+        for event in [Event::Tick, Event::Window(true), Event::Pressed(Press::CheckAgain(None)), Event::TimeUp] {
+            assert_eq!(connection.on(event), []);
+        }
+        assert_eq!(connection.on(Event::Close), [Command::End]);
     }
 
     #[test]

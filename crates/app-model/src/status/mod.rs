@@ -512,7 +512,7 @@ impl Now<'_> {
 }
 
 /// The clock for what does not depend on the time.
-struct NoTime;
+pub(crate) struct NoTime;
 
 impl Clock for NoTime {
     fn time(&self, _: u64) -> String {

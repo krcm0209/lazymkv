@@ -90,6 +90,16 @@ impl Skin {
     pub fn set_text_percent(&mut self, text_percent: u32) {
         self.text_percent = text_percent;
     }
+
+    /// The app's own zoom.
+    pub fn zoom(&self) -> Zoom {
+        self.zoom
+    }
+
+    /// Sets the app's own zoom, and keeps Windows' text size.
+    pub fn set_zoom(&mut self, zoom: Zoom) {
+        self.zoom = zoom;
+    }
 }
 
 /// Gives GPUI the app's fonts, its keys and, when there is none yet, a skin: the app's own look at 100%. It is called
@@ -116,7 +126,7 @@ pub fn register(cx: &mut App) -> gpui_kit::Result<()> {
 
 fn change_zoom(cx: &mut App, step: fn(Zoom) -> Zoom) {
     let skin = cx.global_mut::<Skin>();
-    skin.zoom = step(skin.zoom);
+    skin.set_zoom(step(skin.zoom()));
 }
 
 /// A size in pixels at 100%, as a length that grows with the text: the page makes one rem 16 px times the factor.
@@ -138,11 +148,11 @@ mod tests {
     fn text_size_and_zoom_change_without_losing_each_other() {
         let mut skin = Skin::new(look(None), 150);
         assert_eq!(skin.factor(), 1.5);
-        skin.zoom = skin.zoom.larger().larger();
+        skin.set_zoom(skin.zoom().larger().larger());
         assert_eq!(skin.factor(), 1.875); // 150% times 125%
         skin.set_text_percent(100);
         assert_eq!(skin.factor(), 1.25);
-        skin.zoom = Zoom::default();
+        skin.set_zoom(Zoom::default());
         assert_eq!(skin.factor(), 1.0);
     }
 

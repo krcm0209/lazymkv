@@ -1,0 +1,1027 @@
+//! The app's side of its connection to the engine, as one plain value (Ruling SP-E46): what follows from each thing
+//! that happens, for all of `Linker`, `Picture` and `Asks` together. No thread, no clock and no Windows call is here:
+//! the caller feeds the events with the time and carries out the commands, as with `Shell`.
+//!
+//! Three rules hold the parts together. What the engine tells counts only while the link is `Link::Live`. A press, and
+//! a Yes to a question, count only while the page has their button (SP-E38). And every answer belongs to one request:
+//! the numbers come from one source for the app's whole life, so one of an earlier connection fits nothing.
+
+use std::collections::BTreeMap;
+use std::mem::discriminant;
+use std::time::Duration;
+
+use lazymkv_core::ipc::{ClientKind, StopReason};
+use lazymkv_core::VERSION;
+use lazymkv_platform::RunError;
+use serde_json::{json, Value};
+
+use crate::asks::{Asks, Do};
+use crate::incoming::Incoming;
+use crate::link::{Heard, Link, LinkCommand, LinkEvent, Linker};
+use crate::picture::Picture;
+use crate::pipe::{Ids, Pipe, PipeEvent};
+use crate::status::{disc_of, status, NoTime, Press, Status};
+use crate::times::Clock;
+
+/// How long until the next tick while the link is not `Link::Live`, or somebody looks at the times on the page.
+const SOON: Duration = Duration::from_secs(1);
+/// How long otherwise.
+const LATER: Duration = Duration::from_secs(5);
+/// How long the end of the app waits for the engine's answer to `ui_quit` (SP-R6, SP-E60).
+const LAST_ANSWER: Duration = Duration::from_secs(2);
+
+/// What happened.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// Something at the pipe.
+    Pipe(PipeEvent),
+    /// What came of a [`Command::Link`]: `EngineRun`, `Task`, `Repaired`, `Refusal` or `AppRun`. One must follow each
+    /// of those commands, also when its work could not begin.
+    Answered(LinkEvent),
+    /// The user pressed a button of the page.
+    Pressed(Press),
+    /// The box with the question about this press is gone; true is a Yes. One must follow each [`Do::Ask`], with false
+    /// when the box could not be shown.
+    Confirmed(Press, bool),
+    /// Whether the window is open now. It may say the same again.
+    Window(bool),
+    /// The user wants the app to end.
+    Close,
+    /// The time of [`Command::TimeUpIn`] is over.
+    TimeUp,
+    /// The time of [`Command::TickIn`] is over. The first event of all is one too: the app then looks for the engine.
+    Tick,
+}
+
+/// What the caller is to do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    /// Do what the connection needs. Never `SayHello`, `AskRestart` or `EndApp`: those come as [`Do::Send`] and
+    /// [`Command::End`].
+    Link(LinkCommand),
+    /// Do what a press needs, or send a request of the connection. Never `CopiesAgain`, which only the page needs.
+    Do(Do),
+    /// Take the app's names back, which `RunApp` let go (SP-E61).
+    TakeNamesBack,
+    /// Give [`Event::Tick`] after this time. There is one timer: this takes the place of the one that runs.
+    TickIn(Duration),
+    /// Give [`Event::TimeUp`] after this time. No tick is needed any more.
+    TimeUpIn(Duration),
+    /// Write this into the log. It is the name of a state and nothing else.
+    Log(&'static str),
+    /// End the app now.
+    End,
+}
+
+impl Command {
+    /// Carries this out when it is for `pipe`. Any other command is given back.
+    pub fn at_pipe(self, pipe: &Pipe) -> Option<Command> {
+        match self {
+            Command::Link(LinkCommand::Connect) => pipe.connect(),
+            Command::Link(LinkCommand::Disconnect) => pipe.disconnect(),
+            Command::Do(Do::Send { id, kind, payload }) => pipe.send(kind, id, payload),
+            other => return Some(other),
+        }
+        None
+    }
+}
+
+/// How far the end of the app is.
+#[derive(Debug)]
+enum End {
+    /// Nobody wants it.
+    NotAsked,
+    /// The engine was told with the `ui_quit` of this number.
+    Told(u64),
+    /// [`Command::End`] was given.
+    Over,
+}
+
+/// The connection to the engine, and all that the page shows of it.
+#[derive(Debug)]
+pub struct Session {
+    linker: Linker,
+    picture: Picture,
+    asks: Asks,
+    /// For all requests of the app's whole life.
+    ids: Ids,
+    /// The number of the last request that the engine restart.
+    restart: Option<u64>,
+    /// The boxes on the screen by the press that each is about, and the question that its answer counts for: the last
+    /// one about that press, also when the box is older (SP-E59).
+    boxes: BTreeMap<Press, u64>,
+    window_open: bool,
+    /// How long the timer of the next tick was told to wait. None once it is over.
+    timer: Option<Duration>,
+    end: End,
+}
+
+impl Default for Session {
+    fn default() -> Session {
+        Session {
+            linker: Linker::new(VERSION),
+            picture: Picture::new(),
+            asks: Asks::new(),
+            ids: Ids::new(),
+            restart: None,
+            boxes: BTreeMap::new(),
+            window_open: false,
+            timer: None,
+            end: End::NotAsked,
+        }
+    }
+}
+
+impl Session {
+    /// A session that has not looked for the engine yet.
+    pub fn new() -> Session {
+        Session::default()
+    }
+
+    /// The page as it is at `now_unix`.
+    pub fn status(&self, clock: &dyn Clock, now_unix: u64) -> Status {
+        status(self.linker.link(), &self.picture, self.asks.pending(), clock, now_unix)
+    }
+
+    /// What there is to do after `event`, which came at `now_unix`, in this order. Nothing after [`Command::End`].
+    pub fn on(&mut self, event: Event, now_unix: u64) -> Vec<Command> {
+        match self.end {
+            End::NotAsked => {}
+            End::Told(quit) => return if ends_the_wait(&event, quit) { self.over() } else { Vec::new() },
+            End::Over => return Vec::new(),
+        }
+        let mut commands = match event {
+            Event::Pipe(PipeEvent::Connected) => self.link(LinkEvent::Connected, now_unix),
+            Event::Pipe(PipeEvent::NoConnection(error)) => self.link(LinkEvent::NoConnection(error), now_unix),
+            Event::Pipe(PipeEvent::Came(incoming)) => self.came(incoming, now_unix),
+            Event::Pipe(PipeEvent::Lost) => {
+                self.picture.forget();
+                self.asks.lost();
+                self.link(LinkEvent::Lost, now_unix)
+            }
+            Event::Answered(answer) => {
+                // The link does not listen in every state, and the names are needed in all of them.
+                let back = matches!(answer, LinkEvent::AppRun(Err(_))).then_some(Command::TakeNamesBack);
+                back.into_iter().chain(self.link(answer, now_unix)).collect()
+            }
+            Event::Pressed(press) => self.pressed(press, now_unix),
+            Event::Confirmed(about, yes) => self.confirmed(about, yes, now_unix),
+            Event::Window(open) => {
+                self.window_open = open;
+                Vec::new()
+            }
+            Event::Close => self.close(),
+            Event::TimeUp => Vec::new(),
+            Event::Tick => {
+                self.timer = None;
+                self.link(LinkEvent::Tick, now_unix)
+            }
+        };
+        if matches!(self.end, End::NotAsked) {
+            commands.extend(self.next_tick());
+        }
+        commands
+    }
+
+    /// Hands `event` to the link, and gives what follows from it.
+    fn link(&mut self, event: LinkEvent, now_unix: u64) -> Vec<Command> {
+        let before = self.linker.link().clone();
+        let asked = self.linker.on(event, now_unix);
+        let changed = log_name(&before, self.linker.link()).map(Command::Log);
+        changed.into_iter().chain(asked.into_iter().map(|command| self.for_link(command))).collect()
+    }
+
+    fn for_link(&mut self, command: LinkCommand) -> Command {
+        match command {
+            LinkCommand::SayHello => self.request("hello", json!({ "client": ClientKind::App, "version": VERSION })).1,
+            LinkCommand::AskRestart => {
+                let (id, request) = self.request("shutdown", json!({ "force": false, "reason": StopReason::Restart }));
+                self.restart = Some(id);
+                request
+            }
+            LinkCommand::EndApp => {
+                self.end = End::Over;
+                Command::End
+            }
+            other => Command::Link(other),
+        }
+    }
+
+    /// A request of the connection itself, and its number.
+    fn request(&mut self, kind: &'static str, payload: Value) -> (u64, Command) {
+        let id = self.ids.next();
+        (id, Command::Do(Do::Send { id, kind, payload }))
+    }
+
+    fn came(&mut self, incoming: Incoming, now_unix: u64) -> Vec<Command> {
+        let heard = match incoming {
+            Incoming::Answer { id, result } => return self.answered(id, result, now_unix),
+            Incoming::Snapshot(_) => Some(Heard::Snapshot),
+            Incoming::OtherVersion { ref version, same_protocol, working } => {
+                Some(Heard::OtherVersion { version: version.clone(), same_protocol, working })
+            }
+            Incoming::Stopping(reason) => Some(Heard::Stopping(reason)),
+            _ => None,
+        };
+        // The link first: a snapshot is what makes it live. The one of a connection that the link gave up does not.
+        let commands = heard.map_or_else(Vec::new, |heard| self.link(LinkEvent::Came(heard), now_unix));
+        if *self.linker.link() == Link::Live {
+            self.picture.take(incoming, now_unix);
+        }
+        commands
+    }
+
+    fn answered(&mut self, id: u64, result: Result<Value, String>, now_unix: u64) -> Vec<Command> {
+        if self.restart == Some(id) {
+            return self.link(LinkEvent::RestartAnswer(result.map(|_| ())), now_unix);
+        }
+        let asked = self.asks.answered(id, result);
+        self.for_page(asked)
+    }
+
+    fn pressed(&mut self, press: Press, now_unix: u64) -> Vec<Command> {
+        if !self.offers(&press, now_unix) {
+            return Vec::new();
+        }
+        if let Press::Link(press) = press {
+            return self.link(LinkEvent::Pressed(press), now_unix);
+        }
+        let disc = disc_of(&press, &self.picture);
+        let asked = self.asks.press(press, &disc, &mut self.ids);
+        self.for_page(asked)
+    }
+
+    fn confirmed(&mut self, about: Press, yes: bool, now_unix: u64) -> Vec<Command> {
+        let Some(id) = self.boxes.remove(&about) else { return Vec::new() };
+        let yes = yes && self.offers(&about, now_unix);
+        let asked = self.asks.confirmed(id, yes, &mut self.ids);
+        self.for_page(asked)
+    }
+
+    /// Whether the page has a button for `press` at this moment (SP-E38). No button depends on how a time is written.
+    fn offers(&self, press: &Press, now_unix: u64) -> bool {
+        self.status(&NoTime, now_unix).offers(press)
+    }
+
+    /// What is left for the caller of what `Asks` wants.
+    fn for_page(&mut self, asked: Vec<Do>) -> Vec<Command> {
+        let mut commands = Vec::new();
+        for todo in asked {
+            match &todo {
+                Do::CopiesAgain(job) => {
+                    self.picture.copy_again_asked(job);
+                    continue;
+                }
+                // The box that stands asks the same, and its answer counts for this question.
+                Do::Ask { id, about, .. } if self.boxes.insert(about.clone(), *id).is_some() => continue,
+                _ => {}
+            }
+            commands.push(Command::Do(todo));
+        }
+        commands
+    }
+
+    /// Without an engine nobody has to know that the app ends (SP-E60).
+    fn close(&mut self) -> Vec<Command> {
+        if *self.linker.link() != Link::Live {
+            return self.over();
+        }
+        let (id, quit) = self.request("ui_quit", json!({}));
+        self.end = End::Told(id);
+        vec![quit, Command::TimeUpIn(LAST_ANSWER)]
+    }
+
+    fn over(&mut self) -> Vec<Command> {
+        self.end = End::Over;
+        vec![Command::End]
+    }
+
+    /// Sets the timer again when it is over, or when the next tick has to come sooner than it was told. One timer and
+    /// one tick for each time it is over: so there is never a burst, whatever the PC's clock does.
+    fn next_tick(&mut self) -> Option<Command> {
+        let soon = *self.linker.link() != Link::Live || self.window_open;
+        let wait = if soon { SOON } else { LATER };
+        if self.timer.is_some_and(|timer| timer <= wait) {
+            return None;
+        }
+        self.timer = Some(wait);
+        Some(Command::TickIn(wait))
+    }
+}
+
+/// Whether nothing more is to be waited for after the `ui_quit` of the number `quit`: its answer is there, whatever it
+/// says, or none comes any more.
+fn ends_the_wait(event: &Event, quit: u64) -> bool {
+    match event {
+        Event::Pipe(PipeEvent::Came(Incoming::Answer { id, .. })) => *id == quit,
+        Event::Pipe(PipeEvent::Lost) | Event::TimeUp => true,
+        _ => false,
+    }
+}
+
+/// What the log calls the change of the link from `before` to `after`. None for one that the last line tells of
+/// already, and for the few seconds before an update, after which the app ends.
+fn log_name(before: &Link, after: &Link) -> Option<&'static str> {
+    if discriminant(before) == discriminant(after) {
+        return None;
+    }
+    match after {
+        Link::Live => Some("connected"),
+        Link::OtherVersion { .. } => Some("other version"),
+        Link::NotRunning { .. } | Link::DidNotStart { .. } => Some("not running"),
+        Link::Looking | Link::Starting if matches!(before, Link::Live | Link::OtherVersion { .. }) => Some("lost"),
+        Link::Looking | Link::Starting | Link::Unreachable | Link::Updating => None,
+    }
+}
+
+/// The answer to `command` when its work could not even begin, as without a thread. The empty reason in it is not
+/// shown. None for a command that somebody else answers or nobody does.
+pub fn answer_without_work(command: LinkCommand) -> Option<LinkEvent> {
+    let not_run = || Err(RunError::Failed(String::new()));
+    match command {
+        LinkCommand::RunEngine => Some(LinkEvent::EngineRun(not_run())),
+        LinkCommand::RunApp => Some(LinkEvent::AppRun(not_run())),
+        LinkCommand::LookAtTask => Some(LinkEvent::Task(Err(String::new()))),
+        LinkCommand::Repair => Some(LinkEvent::Repaired(Err(String::new()))),
+        LinkCommand::ReadRefusal => Some(LinkEvent::Refusal(None)),
+        LinkCommand::Connect
+        | LinkCommand::Disconnect
+        | LinkCommand::SayHello
+        | LinkCommand::AskRestart
+        | LinkCommand::EndApp => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lazymkv_core::ipc::{
+        parse_request, DriveState, Envelope, JobSummary, JobUpdate, Notification, Overview, Progress, Request, SelfTest,
+        Snapshot, PROTOCOL_VERSION,
+    };
+    use lazymkv_core::job::{FailureClass, NotifyEvent, State};
+    use lazymkv_platform::{ConnectError, TaskState};
+
+    use super::*;
+    use crate::link::LinkPress;
+    use crate::samples::{
+        all_well, at, drive, failed, filed, job, lighthouse, SampleClock, E, HARBOUR, LABEL, LIGHTHOUSE,
+    };
+    use crate::words;
+
+    /// A session and the time.
+    struct App {
+        session: Session,
+        now: u64,
+    }
+
+    impl App {
+        /// The app starts at 7:00 PM and looks for the engine.
+        fn starts() -> App {
+            let mut app = App { session: Session::new(), now: at(19, 0) };
+            app.on(Event::Tick);
+            app
+        }
+
+        /// The app is connected to an engine that knows of `jobs`.
+        fn connected(overview: Overview, jobs: Vec<JobSummary>) -> App {
+            let mut app = App::starts();
+            app.connects(overview, jobs);
+            app
+        }
+
+        /// The same, while the disc of the lighthouse is copied.
+        fn copying() -> App {
+            App::connected(with_the_disc_in(), vec![lighthouse(at(18, 50), State::Ripping)])
+        }
+
+        /// The app is connected to an engine of another version, which has no work.
+        fn beside(engine: Option<&str>) -> App {
+            let mut app = App::starts();
+            app.on(Event::Pipe(PipeEvent::Connected));
+            app.came(other_version(engine));
+            app
+        }
+
+        /// Something happens a second after the last thing.
+        fn on(&mut self, event: Event) -> Vec<Command> {
+            self.now += 1;
+            self.session.on(event, self.now)
+        }
+
+        fn came(&mut self, incoming: Incoming) -> Vec<Command> {
+            self.on(Event::Pipe(PipeEvent::Came(incoming)))
+        }
+
+        fn connects(&mut self, overview: Overview, jobs: Vec<JobSummary>) -> Vec<Command> {
+            self.on(Event::Pipe(PipeEvent::Connected));
+            self.came(Incoming::Snapshot(Box::new(Snapshot { jobs, overview })))
+        }
+
+        fn job(&mut self, job: JobSummary) -> Vec<Command> {
+            self.came(changed(job))
+        }
+
+        fn lost(&mut self) -> Vec<Command> {
+            self.on(Event::Pipe(PipeEvent::Lost))
+        }
+
+        /// The engine says why it stops, and goes.
+        fn stops(&mut self, reason: StopReason) -> Vec<Command> {
+            self.came(Incoming::Stopping(reason));
+            self.lost()
+        }
+
+        fn page(&self) -> Status {
+            self.session.status(&SampleClock, self.now)
+        }
+
+        fn shows(&self, text: &str) -> bool {
+            format!("{:?}", self.page()).contains(text)
+        }
+
+        /// Presses a button that is on the page and sends one request, and gives its number.
+        fn sends(&mut self, press: Press) -> u64 {
+            assert!(self.page().offers(&press), "{press:?}");
+            let commands = self.on(Event::Pressed(press));
+            let [request] = &commands[..] else { panic!("one request, not {commands:?}") };
+            sent(request).0
+        }
+
+        /// Presses a button that is on the page and asks a question.
+        fn asks(&mut self, press: Press) -> String {
+            assert!(self.page().offers(&press), "{press:?}");
+            let commands = self.on(Event::Pressed(press));
+            let [Command::Do(Do::Ask { question, .. })] = &commands[..] else { panic!("a question, not {commands:?}") };
+            question.clone()
+        }
+    }
+
+    /// An engine that is older than any app. One that does not name its version is (SP-R7).
+    const OLDER: Option<&str> = None;
+    const NEWER: Option<&str> = Some("99.0.0");
+
+    fn with_the_disc_in() -> Overview {
+        Overview { drives: vec![drive(E, DriveState::Disc, Some(LABEL))], ..all_well() }
+    }
+
+    fn changed(summary: JobSummary) -> Incoming {
+        Incoming::Job(Box::new(JobUpdate { summary, plan: None, collisions: None }))
+    }
+
+    fn other_version(engine: Option<&str>) -> Incoming {
+        Incoming::OtherVersion { version: engine.map(str::to_string), same_protocol: true, working: false }
+    }
+
+    fn copied_before() -> Incoming {
+        Incoming::Notice(Box::new(Notification {
+            event: NotifyEvent::AlreadyRipped,
+            job_id: Some("harbour".into()),
+            fingerprint: None,
+            title: Some(HARBOUR.into()),
+            drive: Some(E.into()),
+            message: "This disc was copied before, so it comes out again.".into(),
+            time: at(19, 1),
+        }))
+    }
+
+    fn answer(id: u64, result: Result<Value, &str>) -> Incoming {
+        Incoming::Answer { id, result: result.map_err(str::to_string) }
+    }
+
+    /// The number of a request and what the engine reads in it.
+    fn sent(command: &Command) -> (u64, Request) {
+        let Command::Do(Do::Send { id, kind, payload }) = command else { panic!("a request, not {command:?}") };
+        let line = Envelope { v: PROTOCOL_VERSION, kind: kind.to_string(), id: Some(*id), payload: payload.clone() };
+        let read = parse_request(&serde_json::to_string(&line).unwrap()).expect("the engine reads it");
+        assert_eq!(read.0, Some(*id));
+        (*id, read.1)
+    }
+
+    fn stop() -> Press {
+        Press::Stop("lighthouse".into())
+    }
+
+    fn check() -> Press {
+        Press::CheckAgain(None)
+    }
+
+    fn restart() -> Press {
+        Press::Link(LinkPress::Restart)
+    }
+
+    #[test]
+    fn the_app_looks_for_the_engine_at_once() {
+        let mut session = Session::new();
+        // The tick reaches the connection before anything else follows from it.
+        let looks = vec![Command::Link(LinkCommand::Connect), Command::TickIn(SOON)];
+        assert_eq!(session.on(Event::Tick, at(19, 0)), looks);
+    }
+
+    #[test]
+    fn it_says_hello_and_then_shows_what_the_engine_has() {
+        let mut app = App::starts();
+        let hello = app.on(Event::Pipe(PipeEvent::Connected));
+        let [hello] = &hello[..] else { panic!("one request, not {hello:?}") };
+        assert_eq!(sent(hello).1, Request::Hello { client: ClientKind::App, version: VERSION.into() });
+        assert!(!app.page().sign.lit);
+        // Hello has an answer like every request, and nothing follows from it.
+        assert_eq!(app.came(answer(1, Ok(Value::Null))), []);
+
+        let snapshot = Snapshot { jobs: vec![lighthouse(at(18, 50), State::Ripping)], overview: with_the_disc_in() };
+        assert_eq!(app.came(Incoming::Snapshot(Box::new(snapshot))), [Command::Log("connected")]);
+        assert!(app.page().sign.lit && app.shows(LIGHTHOUSE));
+    }
+
+    /// Each of these is a line that a real engine sends after its snapshot.
+    #[test]
+    fn what_the_engine_tells_counts_only_while_the_app_is_connected() {
+        let progress = Progress {
+            job: "lighthouse".into(),
+            step: "RipTitle".into(),
+            title: None,
+            fraction: 0.5,
+            overall: Some(0.5),
+            part: None,
+            limit_s: None,
+        };
+        let messages = || {
+            vec![
+                Incoming::Overview(Box::new(with_the_disc_in())),
+                changed(lighthouse(at(19, 0), State::Ripping)),
+                Incoming::Progress(progress.clone()),
+                Incoming::SelfTest(SelfTest { checks: Vec::new(), finished_unix: Some(at(19, 0)) }),
+                copied_before(),
+            ]
+        };
+        // Before the snapshot, beside an engine of another version, after a loss, and after an update began.
+        let mut early = App::starts();
+        early.on(Event::Pipe(PipeEvent::Connected));
+        let mut late = App::connected(all_well(), Vec::new());
+        late.lost();
+        let mut updating = App::connected(all_well(), Vec::new());
+        updating.came(Incoming::Stopping(StopReason::Update));
+        for mut app in [early, App::beside(NEWER), late, updating] {
+            let before = app.session.picture.clone();
+            for message in messages() {
+                assert_eq!(app.came(message), []);
+            }
+            assert_eq!(app.session.picture, before);
+        }
+        let mut live = App::connected(all_well(), Vec::new());
+        for message in messages() {
+            let before = live.session.picture.clone();
+            live.came(message.clone());
+            assert_ne!(live.session.picture, before, "{message:?}");
+        }
+    }
+
+    /// The app gave the connection up after ten seconds, and its snapshot was in the channel already.
+    #[test]
+    fn a_snapshot_of_a_connection_that_was_given_up_changes_nothing() {
+        let mut app = App::starts();
+        app.on(Event::Pipe(PipeEvent::Connected));
+        app.now += 10;
+        assert!(app.on(Event::Tick).contains(&Command::Link(LinkCommand::Disconnect)));
+        app.came(Incoming::Snapshot(Box::new(Snapshot { jobs: Vec::new(), overview: all_well() })));
+        assert_eq!(app.page().sign.title, words::TITLE_UNREACHABLE);
+        assert_eq!(app.session.picture, Picture::new());
+    }
+
+    #[test]
+    fn after_a_loss_the_page_knows_what_was_copied() {
+        let mut app = App::copying();
+        let commands = app.stops(StopReason::Stop);
+        assert!(commands.contains(&Command::Link(LinkCommand::LookAtTask)), "{commands:?}");
+        assert_eq!(app.page().sign.title, words::TITLE_NOT_RUNNING);
+        assert!(app.shows(&words::filled(words::IN_DRIVE, &[("title", LIGHTHOUSE)])));
+        // Also when the user starts it, and it goes again before it has said anything.
+        app.on(Event::Pressed(Press::Link(LinkPress::Start)));
+        app.on(Event::Pipe(PipeEvent::Connected));
+        app.lost();
+        app.on(Event::Answered(LinkEvent::EngineRun(Err(RunError::Failed("no".into())))));
+        assert_eq!(app.page().sign.title, words::TITLE_DID_NOT_START);
+        assert!(app.shows(&words::filled(words::IN_DRIVE, &[("title", LIGHTHOUSE)])));
+    }
+
+    #[test]
+    fn a_loss_frees_every_button() {
+        let mut app = App::connected(all_well(), Vec::new());
+        let first = app.sends(check());
+        assert_eq!(app.on(Event::Pressed(check())), []);
+        app.lost();
+        app.connects(all_well(), Vec::new());
+        assert!(app.sends(check()) > first);
+    }
+
+    #[test]
+    fn an_answer_goes_to_the_press_it_belongs_to() {
+        let mut app = App::connected(all_well(), Vec::new());
+        let asked = app.sends(check());
+        assert_eq!(app.came(answer(asked + 7, Err("no"))), []);
+        let told = app.came(answer(asked, Err("no")));
+        assert_eq!(told, [Command::Do(Do::Tell(words::with_detail(words::REFUSED, "no")))]);
+        // The button works again.
+        app.sends(check());
+    }
+
+    #[test]
+    fn an_answer_of_an_earlier_connection_changes_nothing() {
+        let mut app = App::connected(all_well(), Vec::new());
+        let earlier = app.sends(check());
+        app.lost();
+        app.connects(all_well(), Vec::new());
+        let later = app.sends(check());
+        assert_eq!(app.came(answer(earlier, Err("no"))), []);
+        assert_eq!(app.came(answer(later, Err("no"))).len(), 1);
+
+        // The same for the restart: the engine that comes back is asked by nobody yet.
+        let mut app = App::beside(OLDER);
+        let earlier = app.sends(restart());
+        app.lost();
+        app.on(Event::Pipe(PipeEvent::Connected));
+        app.came(other_version(OLDER));
+        let before = app.page();
+        assert_eq!(app.came(answer(earlier, Err("no"))), []);
+        assert_eq!(app.page(), before);
+    }
+
+    #[test]
+    fn a_press_about_the_connection_goes_to_the_link() {
+        let mut app = App::starts();
+        let commands = app.on(Event::Pipe(PipeEvent::NoConnection(ConnectError::NotRunning)));
+        assert_eq!(commands, [Command::Log("not running"), Command::Link(LinkCommand::LookAtTask)]);
+        app.on(Event::Answered(LinkEvent::Task(Ok(TaskState::Missing))));
+        // The page offers one of the two.
+        assert_eq!(app.on(Event::Pressed(Press::Link(LinkPress::Start))), []);
+        let commands = app.on(Event::Pressed(Press::Link(LinkPress::Repair)));
+        assert_eq!(commands, [Command::Link(LinkCommand::Repair)]);
+        let commands = app.on(Event::Answered(LinkEvent::Repaired(Ok(()))));
+        assert_eq!(commands, [Command::Link(LinkCommand::RunEngine)]);
+        app.on(Event::Answered(LinkEvent::EngineRun(Ok(()))));
+        assert_eq!(app.page().sign.title, words::TITLE_STARTING);
+    }
+
+    #[test]
+    fn an_older_engine_is_asked_to_restart_and_its_answer_goes_to_the_link() {
+        let mut app = App::beside(OLDER);
+        let commands = app.on(Event::Pressed(restart()));
+        let [asked] = &commands[..] else { panic!("one request, not {commands:?}") };
+        let (id, request) = sent(asked);
+        assert_eq!(request, Request::Shutdown { force: false, reason: StopReason::Restart });
+        // A disc is in work. The user is not told in a box, since the page says it.
+        assert_eq!(app.came(answer(id, Err("a job is running"))), []);
+        assert!(app.shows(words::UPDATE_BY_ITSELF));
+        // It is asked again after a minute, and then it goes.
+        app.now += 60;
+        let commands = app.on(Event::Tick);
+        let (again, _) = sent(&commands[0]);
+        assert!(again > id);
+        assert_eq!(app.came(answer(again, Ok(Value::Null))), []);
+        assert_eq!(app.lost(), [Command::Log("lost"), Command::Link(LinkCommand::RunEngine)]);
+    }
+
+    #[test]
+    fn a_press_counts_only_while_the_page_has_its_button() {
+        let mut app = App::connected(all_well(), Vec::new());
+        for press in [stop(), Press::Link(LinkPress::Start), Press::TryAgain("lighthouse".into())] {
+            assert_eq!(app.on(Event::Pressed(press.clone())), [], "{press:?}");
+        }
+        app.lost();
+        assert_eq!(app.on(Event::Pressed(check())), []);
+        // The press before did not wait for an answer that nobody gives.
+        app.connects(all_well(), Vec::new());
+        app.sends(check());
+    }
+
+    #[test]
+    fn a_yes_counts_only_while_the_page_has_the_button() {
+        let mut app = App::copying();
+        let question = app.asks(stop());
+        assert_eq!(question, words::filled(words::ASK_STOP, &[("title", LIGHTHOUSE)]));
+        let commands = app.on(Event::Confirmed(stop(), true));
+        let requests: Vec<Request> = commands.iter().map(|command| sent(command).1).collect();
+        assert_eq!(requests, [Request::Cancel { job: "lighthouse".into() }]);
+
+        // The copy ends while the question is on the screen.
+        let mut app = App::copying();
+        app.asks(stop());
+        app.job(lighthouse(app.now, State::Ejected { after_copy: false }));
+        assert_eq!(app.on(Event::Confirmed(stop(), true)), []);
+    }
+
+    /// As when its box could not be shown.
+    #[test]
+    fn a_no_does_nothing_and_frees_the_button() {
+        let mut app = App::copying();
+        app.asks(stop());
+        assert_eq!(app.on(Event::Pressed(stop())), []);
+        assert_eq!(app.on(Event::Confirmed(stop(), false)), []);
+        app.asks(stop());
+    }
+
+    /// SP-E59.
+    #[test]
+    fn a_box_that_still_stands_answers_the_newer_question() {
+        let again = |app: &mut App| {
+            app.lost();
+            app.connects(with_the_disc_in(), vec![lighthouse(at(18, 50), State::Ripping)]);
+        };
+        let mut app = App::copying();
+        app.asks(stop());
+        again(&mut app);
+        assert_eq!(app.on(Event::Pressed(stop())), []);
+        assert_eq!(app.on(Event::Confirmed(stop(), true)).len(), 1);
+
+        // Nobody asked since the loss, so the old answer is about nothing.
+        let mut app = App::copying();
+        app.asks(stop());
+        again(&mut app);
+        assert_eq!(app.on(Event::Confirmed(stop(), true)), []);
+        // That box is gone, so the next press brings a new one.
+        app.asks(stop());
+    }
+
+    #[test]
+    fn a_deletion_is_asked_about_once_the_engine_said_how_much_it_is() {
+        let delete = || Press::DeleteCopy("lighthouse".into());
+        let broken = failed(FailureClass::Unknown, State::Inspecting);
+        let mut app = App::connected(all_well(), vec![lighthouse(at(18, 50), broken)]);
+        let preview = app.sends(delete());
+        let commands = app.came(answer(preview, Ok(json!({ "bytes": 48_000_000_000_u64 }))));
+        let [Command::Do(Do::Ask { question, about, .. })] = &commands[..] else { panic!("{commands:?}") };
+        assert!(question.contains(LIGHTHOUSE) && *about == delete());
+        let commands = app.on(Event::Confirmed(delete(), true));
+        let requests: Vec<Request> = commands.iter().map(|command| sent(command).1).collect();
+        assert_eq!(requests, [Request::Discard { job: "lighthouse".into(), remember: None }]);
+    }
+
+    /// SP-E3.
+    #[test]
+    fn the_page_says_that_a_disc_is_copied_once_more() {
+        let mut app = App::connected(with_the_disc_in(), vec![filed("harbour", HARBOUR, None, at(16, 12))]);
+        app.came(copied_before());
+        let asked = app.sends(Press::CopyAgain("harbour".into()));
+        assert!(!app.shows(words::WAITING_FOR_COPY));
+        assert_eq!(app.came(answer(asked, Ok(Value::Null))), []);
+        assert!(app.shows(words::WAITING_FOR_COPY));
+    }
+
+    /// SP-E61.
+    #[test]
+    fn the_names_are_taken_back_when_no_new_app_starts() {
+        let failure = || Event::Answered(LinkEvent::AppRun(Err(RunError::Missing)));
+        let restarts = || {
+            let mut app = App::beside(NEWER);
+            assert_eq!(app.on(Event::Pressed(restart())), [Command::Link(LinkCommand::RunApp)]);
+            app
+        };
+        let mut app = restarts();
+        assert_eq!(app.on(failure()), [Command::TakeNamesBack]);
+        assert!(app.shows(words::UPDATE_RESTART_PC));
+
+        // Whatever became of the connection in the meantime.
+        let mut app = restarts();
+        app.lost();
+        assert_eq!(app.on(failure()), [Command::TakeNamesBack]);
+        let mut app = restarts();
+        app.came(Incoming::Stopping(StopReason::Update));
+        assert_eq!(app.on(failure()), [Command::TakeNamesBack]);
+
+        let mut app = restarts();
+        assert_eq!(app.on(Event::Answered(LinkEvent::AppRun(Ok(())))), [Command::End]);
+        assert_eq!(app.on(Event::Tick), []);
+    }
+
+    /// The page would else say "Starting…" until the end of the app, or the app would run without its names.
+    #[test]
+    fn work_that_never_began_leaves_the_page_with_a_way_on() {
+        let without_work = |command| Event::Answered(answer_without_work(command).expect("it has an answer"));
+        let gone = || Event::Pipe(PipeEvent::NoConnection(ConnectError::NotRunning));
+        let (start, repair) = (Press::Link(LinkPress::Start), Press::Link(LinkPress::Repair));
+
+        let mut app = App::starts();
+        app.on(gone());
+        app.on(without_work(LinkCommand::LookAtTask));
+        assert!(app.page().offers(&start));
+        assert_eq!(app.on(Event::Pressed(start.clone())), [Command::Link(LinkCommand::RunEngine)]);
+        assert!(!app.page().offers(&start));
+        app.on(without_work(LinkCommand::RunEngine));
+        app.on(without_work(LinkCommand::ReadRefusal));
+        assert!(app.page().offers(&start) && !app.shows("It gave this reason"));
+
+        let mut app = App::starts();
+        app.on(gone());
+        app.on(Event::Answered(LinkEvent::Task(Ok(TaskState::Missing))));
+        assert_eq!(app.on(Event::Pressed(repair)), [Command::Link(LinkCommand::Repair)]);
+        app.on(without_work(LinkCommand::Repair));
+        assert!(app.page().offers(&start) && !app.shows("It gave this reason"));
+
+        let mut app = App::beside(NEWER);
+        app.on(Event::Pressed(restart()));
+        assert_eq!(app.on(without_work(LinkCommand::RunApp)), [Command::TakeNamesBack]);
+
+        for others in [LinkCommand::Connect, LinkCommand::Disconnect, LinkCommand::SayHello, LinkCommand::EndApp] {
+            assert_eq!(answer_without_work(others), None);
+        }
+    }
+
+    #[test]
+    fn it_ticks_every_second_while_the_app_waits_or_is_looked_at() {
+        let mut app = App::starts();
+        assert_eq!(app.on(Event::Tick), [Command::TickIn(SOON)]);
+        app.connects(all_well(), Vec::new());
+        assert_eq!(app.on(Event::Tick), [Command::TickIn(LATER)]);
+        // The window opens when the timer has just begun, and says once more that it is open.
+        assert_eq!(app.on(Event::Window(true)), [Command::TickIn(SOON)]);
+        assert_eq!(app.on(Event::Window(true)), []);
+        assert_eq!(app.on(Event::Tick), [Command::TickIn(SOON)]);
+        // The timer that runs is not made longer.
+        assert_eq!(app.on(Event::Window(false)), []);
+        assert_eq!(app.on(Event::Tick), [Command::TickIn(LATER)]);
+        // The same after a loss.
+        assert_eq!(app.lost(), [Command::Log("lost"), Command::TickIn(SOON)]);
+        assert_eq!(app.came(Incoming::Unknown), []);
+    }
+
+    #[test]
+    fn a_tick_brings_one_more_tick_whatever_the_clock_says() {
+        let mut app = App::connected(all_well(), Vec::new());
+        for now in [at(19, 1), at(23, 0) + 400 * 86_400, at(3, 0), 0, at(3, 0)] {
+            assert_eq!(app.session.on(Event::Tick, now), [Command::TickIn(LATER)], "{now}");
+        }
+        let mut app = App::starts();
+        app.on(Event::Pipe(PipeEvent::NoConnection(ConnectError::NotRunning)));
+        for now in [at(23, 0), at(3, 0), at(23, 0)] {
+            let commands = app.session.on(Event::Tick, now);
+            let ticks = commands.iter().filter(|command| matches!(command, Command::TickIn(_))).count();
+            assert_eq!(ticks, 1, "{commands:?}");
+            app.session.on(Event::Pipe(PipeEvent::NoConnection(ConnectError::NotRunning)), now);
+        }
+    }
+
+    /// SP-R6, SP-E60.
+    #[test]
+    fn the_app_says_that_it_ends_and_waits_a_moment_for_the_answer() {
+        let closes = || {
+            let mut app = App::copying();
+            let commands = app.on(Event::Close);
+            let [quit, Command::TimeUpIn(LAST_ANSWER)] = &commands[..] else { panic!("{commands:?}") };
+            let (id, request) = sent(quit);
+            assert_eq!(request, Request::UiQuit);
+            (app, id)
+        };
+        let ends: [fn(u64) -> Event; 4] = [
+            |id| Event::Pipe(PipeEvent::Came(answer(id, Ok(Value::Null)))),
+            |id| Event::Pipe(PipeEvent::Came(answer(id, Err("no")))),
+            |_| Event::Pipe(PipeEvent::Lost),
+            |_| Event::TimeUp,
+        ];
+        for end in ends {
+            let (mut app, id) = closes();
+            assert_eq!(app.on(end(id)), [Command::End], "{:?}", end(id));
+            assert_eq!(app.on(end(id)), [], "{:?}", end(id));
+        }
+    }
+
+    #[test]
+    fn while_the_app_ends_nothing_else_counts() {
+        let mut app = App::copying();
+        app.asks(stop());
+        app.on(Event::Close);
+        for event in [
+            Event::Close,
+            Event::Pressed(check()),
+            Event::Confirmed(stop(), true),
+            Event::Window(true),
+            Event::Tick,
+            Event::Pipe(PipeEvent::Came(answer(999, Ok(Value::Null)))),
+            Event::Pipe(PipeEvent::Came(Incoming::Stopping(StopReason::Update))),
+        ] {
+            assert_eq!(app.on(event.clone()), [], "{event:?}");
+        }
+        assert_eq!(app.on(Event::TimeUp), [Command::End]);
+    }
+
+    #[test]
+    fn without_an_engine_the_app_ends_at_once() {
+        let mut lost = App::copying();
+        lost.lost();
+        for mut app in [App::starts(), lost, App::beside(OLDER)] {
+            assert_eq!(app.on(Event::Close), [Command::End]);
+            assert_eq!(app.on(Event::Close), []);
+        }
+        // Time is up only for an app that ends.
+        assert_eq!(App::copying().on(Event::TimeUp), []);
+    }
+
+    /// SP-R5: the new engine starts the new app, which `ui_quit` would forbid.
+    #[test]
+    fn for_an_update_the_app_ends_by_itself_without_a_word() {
+        let mut app = App::copying();
+        assert_eq!(app.came(Incoming::Stopping(StopReason::Update)), []);
+        assert_eq!(app.page().sign.title, words::TITLE_UPDATING);
+        assert_eq!(app.lost(), []);
+        let mut commands = Vec::new();
+        for _ in 0..4 {
+            commands.extend(app.on(Event::Tick));
+        }
+        let ticks = |command: &&Command| !matches!(command, Command::TickIn(_));
+        assert_eq!(commands.iter().filter(ticks).collect::<Vec<_>>(), [&Command::End]);
+    }
+
+    /// Not a title, a path, a job or a word of the engine's: only the names of the states.
+    #[test]
+    fn the_log_has_the_name_of_each_change() {
+        let mut app = App::starts();
+        let mut lines = Vec::new();
+        let mut on = |app: &mut App, event: Event| {
+            let logged = |command| if let Command::Log(line) = command { Some(line) } else { None };
+            lines.extend(app.on(event).into_iter().filter_map(logged));
+        };
+        let came = |incoming| Event::Pipe(PipeEvent::Came(incoming));
+        let snapshot = || came(Incoming::Snapshot(Box::new(Snapshot { jobs: Vec::new(), overview: all_well() })));
+        let nothing = || Event::Pipe(PipeEvent::NoConnection(ConnectError::NotRunning));
+
+        on(&mut app, nothing());
+        // It is still so, and the task's state is no change of the link.
+        on(&mut app, nothing());
+        on(&mut app, Event::Answered(LinkEvent::Task(Ok(TaskState::Off))));
+        on(&mut app, Event::Pipe(PipeEvent::Connected));
+        on(&mut app, snapshot());
+        on(&mut app, Event::Pipe(PipeEvent::Lost));
+        on(&mut app, Event::Pipe(PipeEvent::Connected));
+        on(&mut app, came(other_version(OLDER)));
+        on(&mut app, Event::Pressed(restart()));
+        on(&mut app, Event::Pipe(PipeEvent::Lost));
+        on(&mut app, Event::Answered(LinkEvent::EngineRun(Err(RunError::Failed(LIGHTHOUSE.into())))));
+        on(&mut app, Event::Pipe(PipeEvent::Connected));
+        on(&mut app, snapshot());
+        on(&mut app, came(Incoming::Stopping(StopReason::Stop)));
+        on(&mut app, Event::Pipe(PipeEvent::Lost));
+        let expected = [
+            "not running",
+            "connected",
+            "lost",
+            "other version",
+            "lost",
+            "not running",
+            "connected",
+            "not running",
+        ];
+        assert_eq!(lines, expected);
+    }
+
+    /// From the start of the app to its end, as an evening goes.
+    #[test]
+    fn a_whole_evening() {
+        let mut app = App::starts();
+        assert_eq!(app.page().sign.line, words::LINE_LOOKING);
+        app.on(Event::Window(true));
+        app.connects(all_well(), vec![filed("harbour", HARBOUR, None, at(16, 12))]);
+        assert_eq!(app.page().sign.title, words::TITLE_NO_DISC);
+
+        // A disc comes in and is copied.
+        app.came(Incoming::Overview(Box::new(with_the_disc_in())));
+        app.job(job("lighthouse", Some(LIGHTHOUSE), app.now, State::Ripping));
+        app.came(Incoming::Progress(Progress {
+            job: "lighthouse".into(),
+            step: "RipTitle".into(),
+            title: None,
+            fraction: 0.62,
+            overall: Some(0.62),
+            part: None,
+            limit_s: None,
+        }));
+        let page = app.page();
+        assert_eq!((page.sign.title.as_str(), page.digits.large.as_str()), (LIGHTHOUSE, "62%"));
+
+        // The user looks what stopping it means, and leaves it.
+        app.asks(stop());
+        assert_eq!(app.on(Event::Confirmed(stop(), false)), []);
+
+        // The engine crashes, and is back a few seconds later.
+        assert_eq!(app.lost(), [Command::Log("lost")]);
+        assert!(!app.page().sign.lit);
+        app.now += 1;
+        assert_eq!(app.on(Event::Tick), [Command::Link(LinkCommand::Connect), Command::TickIn(SOON)]);
+        let copied = lighthouse(at(18, 50), State::Ripping);
+        assert_eq!(app.connects(with_the_disc_in(), vec![copied]), [Command::Log("connected")]);
+        assert_eq!(app.page().sign.title, LIGHTHOUSE);
+
+        // Now the user means it, and the engine agrees.
+        app.asks(stop());
+        let commands = app.on(Event::Confirmed(stop(), true));
+        let (id, _) = sent(&commands[0]);
+        assert!(app.shows(words::BUTTON_STOPPING));
+        assert_eq!(app.came(answer(id, Ok(Value::Null))), []);
+        app.job(lighthouse(app.now, failed(FailureClass::Unknown, State::Ripping)));
+        assert!(!app.page().offers(&stop()));
+
+        // The end: the window goes, and the icon is closed.
+        app.on(Event::Window(false));
+        let commands = app.on(Event::Close);
+        let (id, request) = sent(&commands[0]);
+        assert_eq!(request, Request::UiQuit);
+        assert_eq!(app.came(answer(id, Ok(Value::Null))), [Command::End]);
+    }
+}
