@@ -507,7 +507,7 @@ fn restart_keeps_the_data_folder_and_the_drive_script() {
 #[test]
 fn the_engine_logs_its_start_and_stop() {
     let h = Harness::new_scripted(vec![], json!({}));
-    let started = format!("engine started (lazymkv {})", env!("CARGO_PKG_VERSION"));
+    let started = format!("engine started (lazymkv {})", lazymkv_core::VERSION);
     h.wait("started", |h| h.engine_log().contains(&started));
     h.restart();
     h.wait("started again", |h| h.engine_log().matches(&started).count() == 2);
@@ -732,42 +732,87 @@ fn a_restart_makes_a_waiting_jobs_moved_disc_drive_its_records_drive() {
     assert_eq!(h.record(&a).drive, "tok1");
 }
 
-/// Sends one request over a new IPC connection and returns its reply, skipping the snapshot and pushes before it. The
-/// lines are read on a helper thread and each is waited for 20 s, times `ci_factor` (R29.c2, R29.c5; the final review
-/// of review round 1, C4), so an engine that never answers fails the test instead of hanging the binary.
-fn request(h: &Harness, kind: &str, payload: serde_json::Value) -> serde_json::Value {
-    use lazymkv_platform::IpcConnector;
-    use std::io::{BufRead, Write};
-    use std::sync::mpsc::{channel, RecvTimeoutError};
-    let stream = h.client().connect().unwrap_or_else(|_| panic!("the engine accepts the client"));
-    let (mut reader, mut writer) = (stream.reader, stream.writer);
-    let (send, lines) = channel();
-    std::thread::spawn(move || loop {
-        let mut line = String::new();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {
-                if send.send(line).is_err() {
-                    break;
+/// One IPC connection: its lines, read on a helper thread so that no test waits for ever, and its writer, which holds
+/// the connection open.
+struct Peer {
+    lines: Receiver<String>,
+    writer: Box<dyn std::io::Write + Send>,
+}
+
+impl Peer {
+    fn open(h: &Harness) -> Peer {
+        use lazymkv_platform::IpcConnector;
+        use std::io::BufRead;
+        let stream = h.client().connect().unwrap_or_else(|_| panic!("the engine accepts the client"));
+        let mut reader = stream.reader;
+        let (send, lines) = channel();
+        std::thread::spawn(move || loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if send.send(line).is_err() {
+                        break;
+                    }
                 }
             }
-        }
-    });
-    let line = json!({"v": 1, "type": kind, "id": 1, "payload": payload});
-    writer.write_all(format!("{line}\n").as_bytes()).unwrap();
-    writer.flush().unwrap();
-    let wait = std::time::Duration::from_secs(20) * crate::testkit::ci_factor();
-    loop {
-        let line = match lines.recv_timeout(wait) {
-            Ok(line) => line,
-            Err(RecvTimeoutError::Disconnected) => panic!("the engine closed the connection"),
-            Err(RecvTimeoutError::Timeout) => panic!("no line from the engine within {wait:?}"),
-        };
-        let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
-        if reply["id"] == json!(1) {
-            return reply;
+        });
+        Peer { lines, writer: stream.writer }
+    }
+
+    /// The first line `wanted` takes, the ones before it skipped. They are waited for 20 s in all, times `ci_factor`
+    /// (R29.c2, R29.c5; the final review of review round 1, C4), so an engine that never answers fails the test instead
+    /// of hanging the binary.
+    fn until(&mut self, wanted: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+        let wait = Duration::from_secs(20) * crate::testkit::ci_factor();
+        let deadline = Instant::now() + wait;
+        loop {
+            let line = match self.lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(line) => line,
+                Err(RecvTimeoutError::Disconnected) => panic!("the engine closed the connection"),
+                Err(RecvTimeoutError::Timeout) => panic!("no such line from the engine within {wait:?}"),
+            };
+            let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if wanted(&value) {
+                return value;
+            }
         }
     }
+
+    /// The payload of the next snapshot or `overview` that is `done`.
+    fn overview(&mut self, done: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+        let shown = |line: &serde_json::Value| line["type"] == json!("snapshot") || line["type"] == json!("overview");
+        self.until(|line| shown(line) && done(&line["payload"]))["payload"].take()
+    }
+
+    /// Waits until the engine shows the drives as `expected` (`drives_in`).
+    fn until_drives(&mut self, expected: &[&str]) {
+        self.overview(|overview| drives_in(overview) == expected);
+    }
+}
+
+/// Each drive of an overview or a snapshot as "<drive> <state>[ <label>]", in its order.
+fn drives_in(overview: &serde_json::Value) -> Vec<String> {
+    let words = |drive: &serde_json::Value| {
+        let words = ["drive", "state", "label"].map(|key| drive[key].as_str().map(str::to_string));
+        words.into_iter().flatten().collect::<Vec<_>>().join(" ")
+    };
+    overview["drives"].as_array().expect("the overview has drives").iter().map(words).collect()
+}
+
+/// The drives as a client that connects now is shown them.
+fn drives_now(h: &Harness) -> Vec<String> {
+    drives_in(&Peer::open(h).overview(|_| true))
+}
+
+/// Sends one request over a new IPC connection and returns its reply, skipping the snapshot and pushes before it
+/// (`Peer::until`).
+fn request(h: &Harness, kind: &str, payload: serde_json::Value) -> serde_json::Value {
+    let mut peer = Peer::open(h);
+    let line = json!({"v": 1, "type": kind, "id": 1, "payload": payload});
+    peer.writer.write_all(format!("{line}\n").as_bytes()).unwrap();
+    peer.writer.flush().unwrap();
+    peer.until(|reply| reply["id"] == json!(1))
 }
 
 /// Review round 1 (V1): a rip result whose transition cannot be persisted feeds the state's failure row, persisted as
@@ -1427,4 +1472,114 @@ fn a_discs_episode_numbers_read_as_the_summary_reads_them() {
     assert_eq!(episode_numbers_text(&[5, 1, 2, 3, 3]), "episodes 1 to 3 and 5");
     assert_eq!(episode_numbers_text(&[1, 3, 5, 6]), "episodes 1, 3 and 5 to 6");
     assert_eq!(episode_numbers_text(&[2, 7]), "episodes 2 and 7");
+}
+
+// ---- What a drive holds (the desktop app's engine part, task 2) ----
+
+/// Settings under which a walk waits for its volume as long as a test needs.
+fn patient() -> serde_json::Value {
+    json!({"drive_ready_timeout_s": 600})
+}
+
+/// Moves the volume `root` away, so a walk of it waits, and gives where it is now.
+fn put_away(root: &Path) -> PathBuf {
+    let away = root.with_extension("away");
+    std::fs::rename(root, &away).unwrap();
+    away
+}
+
+#[test]
+fn a_disc_being_walked_is_reading() {
+    let h = Harness::new_scripted(vec![], patient());
+    let mut peer = Peer::open(&h);
+    let root = h.volume_root("disc-a");
+    let away = put_away(&root);
+    h.insert_root("tok0", &root);
+    h.deliver();
+    peer.until_drives(&["tok0 reading"]);
+    std::fs::rename(&away, &root).unwrap();
+    peer.until_drives(&["tok0 disc DISC-A"]);
+}
+
+/// The walk after a `settings_set` is the engine's own business: the disc in the drive is known already.
+#[test]
+fn the_walk_that_settings_set_starts_leaves_the_drive_at_disc() {
+    let h = Harness::new_scripted(vec![], json!({"staging_root": null}));
+    let mut peer = Peer::open(&h);
+    let root = h.volume_root("disc-a");
+    h.insert("tok0", "disc-a");
+    h.deliver();
+    peer.until_drives(&["tok0 disc DISC-A"]);
+    let away = put_away(&root);
+    assert_eq!(request(&h, "settings_set", patient())["type"], json!("ok"));
+    let during = peer.overview(|overview| overview["settings"]["drive_ready_timeout_s"] == json!(600));
+    assert_eq!(drives_in(&during), ["tok0 disc DISC-A"]);
+    std::fs::rename(&away, &root).unwrap();
+    let refused = "tok0: no job starts: staging_root is unset";
+    h.wait("the second walk", |h| h.engine_log().matches(refused).count() == 2);
+    assert_eq!(drives_now(&h), ["tok0 disc DISC-A"]);
+}
+
+/// The failure is reported as every failed walk is, but the drive shows what is in it now.
+#[test]
+fn a_late_failure_of_a_disc_that_is_gone_changes_nothing() {
+    let failed_once = |h: &Harness| {
+        h.wait("the failure", |h| !h.notifications().is_empty());
+        let sent = h.notifications();
+        assert_eq!(sent.len(), 1);
+        assert_eq!((sent[0].drive.as_deref(), sent[0].job_id.clone()), (Some("tok0"), None));
+        let sentence = "tok0: the volume did not appear within drive_ready_timeout_s (1 s)";
+        assert_eq!(h.engine_log().matches(sentence).count(), 1);
+    };
+    let missing = |h: &Harness, name: &str| h.data().parent().unwrap().join("volumes").join(name);
+
+    // Pulled out during the walk.
+    let h = Harness::new_scripted(vec![], json!({}));
+    h.host().set_optical_drives(&["tok0"]);
+    Peer::open(&h).until_drives(&["tok0 empty"]);
+    h.insert_root("tok0", &missing(&h, "first"));
+    h.remove("tok0");
+    failed_once(&h);
+    Peer::open(&h).until_drives(&["tok0 empty"]);
+
+    // Another disc in its place. The engine reads the settings at each arrival, so only the second walk is patient.
+    let h = Harness::new_scripted(vec![], json!({}));
+    let mut peer = Peer::open(&h);
+    h.insert_root("tok0", &missing(&h, "first"));
+    h.deliver();
+    peer.until_drives(&["tok0 reading"]);
+    let file = h.data().join("settings.json");
+    let mut settings: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    settings["drive_ready_timeout_s"] = json!(600);
+    lazymkv_platform::write_atomic(&file, settings.to_string().as_bytes()).unwrap();
+    h.remove("tok0");
+    h.insert_root("tok0", &missing(&h, "second"));
+    failed_once(&h);
+    Peer::open(&h).until_drives(&["tok0 reading"]);
+}
+
+#[test]
+fn a_late_success_of_a_disc_that_is_gone_changes_nothing() {
+    let h = Harness::new_scripted(vec![], patient());
+    let root = h.volume_root("disc-a");
+    let away = put_away(&root);
+    h.insert_root("tok0", &root);
+    h.remove("tok0");
+    h.insert_root("tok0", &root.with_file_name("second"));
+    h.wait("the removal", |h| h.drives_json()["drives"]["tok0"] == json!({"fingerprint": null, "handled": false}));
+    std::fs::rename(&away, &root).unwrap();
+    let dropped = "tok0: the disc was removed before its arrival was handled";
+    h.wait("the late walk's end", |h| h.engine_log().contains(dropped));
+    Peer::open(&h).until_drives(&["tok0 reading"]);
+}
+
+/// The start walks each disc before a client can connect, also one whose job goes on and that is no arrival.
+#[test]
+fn a_disc_that_is_in_at_the_start_is_a_disc() {
+    let script = vec![("RunScan", StepScript::Hang), ("RunScan", StepScript::Hang)];
+    let h = Harness::new_scripted(script, json!({}));
+    h.insert("tok0", "disc-a");
+    h.wait("the scan", |h| h.steps().calls() == ["RunScan"]);
+    h.restart();
+    assert_eq!(drives_now(&h), ["tok0 disc DISC-A"]);
 }

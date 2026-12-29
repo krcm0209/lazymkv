@@ -227,9 +227,9 @@ pub(super) const OWN_WORDS: &[&str] = &[
     "untitled", "upc", "update", "updated", "upgrade", "urn", "useful", "user", "users", "using", "utf", "valid",
     "value", "values", "verdict", "verdicts", "verified", "verify", "verifyfile", "version", "versionmessage", "very",
     "veto", "video", "vob", "vobsub", "vobus", "volume", "vts", "wait", "waitfordisc", "waiting", "want", "wanted",
-    "warning", "was", "watched", "were", "what", "when", "where", "which", "while", "whole", "why", "will", "win",
-    "window", "windows", "with", "word", "wordlike", "words", "work", "working", "would", "write", "writes", "writing",
-    "written", "wrong", "wrote", "x64", "x86", "xml", "xmlns", "year", "yes", "you", "zero",
+    "warning", "was", "watched", "webhook", "were", "what", "when", "where", "which", "while", "whole", "why", "will",
+    "win", "window", "windows", "with", "word", "wordlike", "words", "work", "working", "would", "write", "writes",
+    "writing", "written", "wrong", "wrote", "x64", "x86", "xml", "xmlns", "year", "yes", "you", "zero",
 ];
 
 /// A pattern of this module.

@@ -173,7 +173,7 @@ The installer registers both. The app can repair them. Registering them removes 
 
 **Safety.** Both tasks run fixed programs from the program's folder, which only an administrator can change. An ordinary program can start the app's task, but it gives it no arguments. The engine's it can only read (SH-E16): the right to start a task is also the right to end it, and such a program must not stop a disc in work. An elevated program still inherits environment variables that any ordinary program may set. So the app cleans its own environment and that of what it starts by the engine's rule for its children, and loads libraries only from its own and the system folder.
 
-**The app says who it is.** After it connects it sends `hello` with its version. The engine then watches that process. Only this client may send `ui_quit`. An engine that was replaced waits 10 seconds for a running app to say hello before it starts one.
+**The app says who it is.** After it connects it sends `hello` with its version. The engine then watches that process (not so as built: part 19). Only this client may send `ui_quit`. An engine that was replaced waits 10 seconds for a running app to say hello before it starts one.
 
 ### 7.2 Closing
 
@@ -557,8 +557,16 @@ They change with the pull request that builds each point, not before.
 - The app hears of a new text size in Windows and follows it without a restart (13.4).
 - GPUI lets its graphics go when the window closes, and a new window gets them again.
 
+**Verified by the second pull request's first half**, in CI with stand-ins for the engine and the app ([notes](../../phase5/app-engine.md)):
+
+- The app that the engine's code starts runs at normal priority with a clean environment, takes over no handle, and outlives the program that started it.
+- A task can start its program again while the app of its last run still runs.
+
+**Corrected.** Part 7.1 says that the engine watches the app's process. It watches none. `hello` is believed, and the end of the connection is the end of the app: only this user's programs with raised rights reach the pipe (EP-R9). An app that hangs is not noticed.
+
 **Not verified yet:**
 
+- Whether the app takes over the low memory and disk priority of the engine's task, and what ending that task by hand does to the app.
 - That a screen reader reads the app well (13.3). In the second sitting Narrator read Status, Help and the window's three buttons as it should. The rest of the page has not been heard, and CI only reads the roles and names that it gets.
 - The way to MakeMKV's key ("Help", then "Register") in version 2.1.0, what each of its five messages about the key means and which one a fresh install prints, and the form and the names on TMDb's pages. All are looked up before pull request 4 writes the words.
 - That MakeMKV's window can be started from the elevated app and read its key from the same place.

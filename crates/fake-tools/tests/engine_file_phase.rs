@@ -414,7 +414,7 @@ fn decide_json_is_the_renderers_document_with_two_extra_keys() {
     assert_eq!(keys, ["slug", "label", "reconcile", "audio", "subtitles", "reviews", "plan", "decision", "audio_rule_version", "lazymkv_version"]);
     assert_eq!((&doc["slug"], &doc["label"]), (&json!(id), &json!(KEY)));
     assert_eq!(doc["audio_rule_version"], json!(lazymkv_core::audio::rule::RULE_VERSION));
-    assert_eq!(doc["lazymkv_version"], json!(env!("CARGO_PKG_VERSION")));
+    assert_eq!(doc["lazymkv_version"], json!(lazymkv_core::VERSION));
     assert_eq!(doc["audio"], json!([]));
     assert!(doc["subtitles"]["skipped"].as_str().unwrap().starts_with("no OCR text"));
     assert!(!job_log(&h, &id).contains("step 10a did not run in this version"));
