@@ -415,10 +415,22 @@ pub fn net_fixed1(value: &str) -> String {
 }
 
 /// `streamhash.txt`'s (k, MD5) pairs by ascending k, k the position in the `-map 0:<n>` order (audio-levels.ps1 lines
-/// 342 to 347; R1-evidence-9, R6-phase0-53, 77). FFmpeg 9.1's format_version 2 is read beside phase 0's form (the
-/// owner's ruling of 2026-11-22): its stream lines count only under a `#hash: MD5` header, and only for a stream its
-/// `#media_type <k>: audio` line names, the header standing where phase 0's `,a,MD5=` stands. Def: T5-16. Use: T5-17.
+/// 342 to 347; R1-evidence-9, R6-phase0-53, 77), or an error when they are not one for each audio stream. Def: T5-16.
+/// Use: T5-17.
 pub fn parse_streamhash(text: &str, audio_streams: usize) -> Result<Vec<(i64, String)>, String> {
+    let mut hashes = stream_hashes(text);
+    hashes.retain(|k, _| *k < audio_streams as i64);
+    if hashes.len() != audio_streams {
+        return Err(format!("streamhash.txt holds {} of {audio_streams} stream hashes", hashes.len()));
+    }
+    Ok(hashes.into_iter().collect())
+}
+
+/// Every audio stream's MD5 in `streamhash.txt`, by its k. FFmpeg 9.1's format_version 2 is read beside phase 0's form
+/// (the owner's ruling of 2026-11-22): its stream lines count only under a `#hash: MD5` header, and only for a stream
+/// its `#media_type <k>: audio` line names, the header standing where phase 0's `,a,MD5=` stands. Use: T5-17, and the
+/// problem report (PU-11).
+pub(crate) fn stream_hashes(text: &str) -> BTreeMap<i64, String> {
     let lines = universal_lines(text);
     let md5 = lines.iter().any(|line| HASH_HEADER_V2.captures(line).is_some_and(|c| c[1].eq_ignore_ascii_case("md5")));
     let audio: BTreeSet<&str> = lines
@@ -436,15 +448,11 @@ pub fn parse_streamhash(text: &str, audio_streams: usize) -> Result<Vec<(i64, St
                 _ => continue,
             },
         };
-        let Ok(k) = caps[1].parse::<i64>() else { continue };
-        if k < audio_streams as i64 {
+        if let Ok(k) = caps[1].parse() {
             hashes.insert(k, caps[2].to_string());
         }
     }
-    if hashes.len() != audio_streams {
-        return Err(format!("streamhash.txt holds {} of {audio_streams} stream hashes", hashes.len()));
-    }
-    Ok(hashes.into_iter().collect())
+    hashes
 }
 
 /// `manifest.txt` (audio-levels.ps1 lines 360 to 371; R6-phase0-57): CRLF line ends, no BOM. Def: T5-16. Use: T5-17.

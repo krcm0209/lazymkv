@@ -22,6 +22,7 @@ pub mod recording;
 pub mod robot;
 pub mod reconcile;
 pub mod remembered;
+pub mod report;
 pub mod review;
 pub mod review_cuts;
 pub mod review_doc;
