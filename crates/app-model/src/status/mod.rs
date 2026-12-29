@@ -40,6 +40,24 @@ pub struct Status {
     pub said: String,
 }
 
+impl Status {
+    /// Whether the page has a button for `press`, also one that waits for its answer (SP-E38).
+    ///
+    /// The app asks this of a page made at that moment, before it takes a press and before it takes a Yes to a
+    /// question. The engine's `cancel` stops whatever runs for a job, so a Yes that comes after the copy ended would
+    /// stop the work on it; and a press that comes after the connection was lost would wait for its answer for ever.
+    pub fn offers(&self, press: &Press) -> bool {
+        let of_press = |button: &PageButton| button.press == *press;
+        self.cards.iter().any(|card| match &card.body {
+            Body::Text { button, .. } | Body::Steps { button, .. } | Body::Checks { button, .. } => {
+                button.iter().any(of_press)
+            }
+            Body::Entries { entries, .. } => entries.iter().flat_map(|entry| &entry.buttons).any(of_press),
+            Body::Tickets(_) => false,
+        })
+    }
+}
+
 /// The three lines on the sign, as they are written; the sign draws them in capitals.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SignText {
@@ -261,19 +279,21 @@ pub fn status(link: &Link, picture: &Picture, pending: &BTreeSet<Press>, clock: 
     Status { sign, digits, bulbs, note, cards, running, said }
 }
 
-/// What the page calls the disc that `press` is about, and whether it is a show's, for the question before the press
-/// is carried out (SP-E34). Empty and false for a press that is about no job.
+/// What a question about `press` calls its disc, and whether that is a show's (SP-E34). It is the title that the page
+/// has for the disc, but "your disc" within a sentence (SP-E39). Empty and false for a press that is about no job.
 pub fn title_and_show(press: &Press, picture: &Picture) -> (String, bool) {
     let id = match press {
         Press::Answer(id) | Press::TryAgain(id) | Press::DeleteCopy(id) | Press::CopyAgain(id) | Press::Stop(id) => id,
         Press::AnswerKeep | Press::CheckAgain(_) | Press::Link(_) => return Default::default(),
     };
-    if let Some(job) = job_of(picture, id) {
-        return (title_of(picture, job).into(), cards::is_show(&job.summary));
-    }
+    let job = job_of(picture, id);
     // The engine tells of its last jobs only, so the job that copied a disc before may not be among them.
-    let aside = picture.aside().iter().find(|aside| aside.job.as_ref() == Some(id));
-    (aside.map_or(words::YOUR_DISC, |aside| title_of_aside(picture, aside)).into(), false)
+    let aside = || picture.aside().iter().find(|aside| aside.job.as_ref() == Some(id));
+    let title = match job {
+        Some(job) => title_of(picture, job),
+        None => aside().and_then(|aside| title_of_aside(picture, aside)),
+    };
+    (title.unwrap_or(words::ASK_YOUR_DISC).into(), job.is_some_and(|job| cards::is_show(&job.summary)))
 }
 
 /// What the page of a connected app is made from.
@@ -331,12 +351,15 @@ impl<'a> View<'a> {
         label_in(self.picture, id)
     }
 
+    /// What the page calls the disc of `job`.
     fn title(&self, job: &'a KnownJob) -> &'a str {
-        title_of(self.picture, job)
+        title_of(self.picture, job).unwrap_or(words::YOUR_DISC)
     }
 
+    /// What the page calls the disc that `aside` tells of.
     fn title_of_aside(&self, aside: &'a Aside) -> &'a str {
-        title_of_aside(self.picture, aside)
+        let own = if aside.kind == AsideKind::NotCopied { words::THIS_DISC } else { words::YOUR_DISC };
+        title_of_aside(self.picture, aside).unwrap_or(own)
     }
 
     /// What the page calls the disc of `work`. While it is read it goes by its own name: lazymkv looks for its title
@@ -362,23 +385,22 @@ fn label_in<'a>(picture: &'a Picture, id: &str) -> Option<&'a str> {
     drive.label.as_deref().filter(|label| !label.trim().is_empty())
 }
 
-/// What the page calls the disc of `job`. A title that lazymkv is not sure of is not shown: the disc's own name stands
-/// in its place while it is known. Of a filed job the title is the one it was filed under.
-fn title_of<'a>(picture: &'a Picture, job: &'a KnownJob) -> &'a str {
+/// The title of the disc of `job`. One that lazymkv is not sure of is not shown: the disc's own name stands in its
+/// place, and there is None when that is not known either. Of a filed job it is the title it was filed under.
+fn title_of<'a>(picture: &'a Picture, job: &'a KnownJob) -> Option<&'a str> {
     let filed = matches!(job.summary.state, State::Filed);
     let title = if filed { job.summary.title.as_deref() } else { sure_title(&job.summary) };
     let label = || label_in(picture, &job.summary.drive).filter(|_| picture.disc_in(job));
-    title.filter(|title| !title.trim().is_empty()).or_else(label).unwrap_or(words::YOUR_DISC)
+    title.filter(|title| !title.trim().is_empty()).or_else(label)
 }
 
-/// What the page calls the disc that `aside` tells of.
-fn title_of_aside<'a>(picture: &'a Picture, aside: &'a Aside) -> &'a str {
+/// The same for the disc that `aside` tells of: the title of its job, or what the engine's message says.
+fn title_of_aside<'a>(picture: &'a Picture, aside: &'a Aside) -> Option<&'a str> {
     if let Some(job) = aside.job.as_ref().and_then(|id| job_of(picture, id)) {
         return title_of(picture, job);
     }
-    let own = if aside.kind == AsideKind::NotCopied { words::THIS_DISC } else { words::YOUR_DISC };
     let title = aside.title.as_deref().filter(|title| !title.trim().is_empty());
-    title.or_else(|| label_in(picture, &aside.drive)).unwrap_or(own)
+    title.or_else(|| label_in(picture, &aside.drive))
 }
 
 /// Whether the disc of `job` is still read, and not copied yet.

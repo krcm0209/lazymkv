@@ -1,5 +1,5 @@
 //! What a press on a button of the status page does (design 8.1; Rulings SP-R20 to SP-R22, SP-R30, SP-R33, SP-E3 and
-//! SP-E34 to SP-E37): a request to the engine, a question to the user before it, or a program to open. Nothing is sent,
+//! SP-E34 to SP-E39): a request to the engine, a question to the user before it, or a program to open. Nothing is sent,
 //! asked or opened here. The caller does that, and tells what came of it.
 //!
 //! A job can change between the look at the page and the press, so the engine may refuse every request. Then the user
@@ -72,8 +72,8 @@ impl Asks {
     /// What a press on a button does; nothing while the same press waits for an answer of the engine or the user.
     /// `title` and `show` are what `status::title_and_show` gives for it (SP-E34).
     ///
-    /// Only for an app that is connected: a request that goes nowhere has no answer, and the button would wait until
-    /// the next [`Asks::lost`].
+    /// Only for a press that `Status::offers` at that moment (SP-E38): after a loss a request goes nowhere, and its
+    /// button would wait for the answer until the next [`Asks::lost`].
     pub fn press(&mut self, press: Press, title: &str, show: bool, ids: &mut Ids) -> Vec<Do> {
         if self.pending.contains(&press) || self.asked.contains(&press) {
             return Vec::new();
@@ -100,7 +100,8 @@ impl Asks {
         }
     }
 
-    /// The user answered the question about the press `about`. A question from before [`Asks::lost`] counts no more.
+    /// The user answered the question about the press `about`. `yes` only while `Status::offers` that press (SP-E38): a
+    /// Yes that comes too late is a No. A question from before [`Asks::lost`] counts no more.
     pub fn confirmed(&mut self, about: Press, yes: bool, ids: &mut Ids) -> Vec<Do> {
         if !self.asked.remove(&about) || !yes {
             return Vec::new();

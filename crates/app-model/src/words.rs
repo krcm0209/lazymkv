@@ -360,6 +360,8 @@ pub const BUTTON_ONE_MOMENT: &str = "One moment…";
 
 /// Asked before the copy of a disc is stopped.
 pub const ASK_STOP: &str = "Stop copying {title}? You can start it again later.";
+/// In the place of `{title}` in these questions, for a disc that the page calls [`YOUR_DISC`] (SP-E39).
+pub const ASK_YOUR_DISC: &str = "your disc";
 /// Asked before what was copied of a disc is deleted. The next sentences follow it, as far as each is true.
 pub const ASK_DELETE: &str = "Delete the copy of {title}?";
 /// How much that is, when the engine could count it.

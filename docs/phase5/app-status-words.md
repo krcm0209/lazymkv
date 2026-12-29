@@ -258,6 +258,7 @@ lazymkv asks before it stops a copy and before it deletes one. You answer with Y
 | To have the episodes, you need to put the disc in again and copy it once more. | always, for a show |
 | {count} older files that lazymkv moved aside stay for now. | you had lazymkv replace files in your library, and it still keeps the old ones; for example 2 older files that lazymkv moved aside stay for now. |
 | 1 older file that lazymkv moved aside stays for now. | the same, for one file |
+| your disc | for `{title}` in these questions, when lazymkv has no sure title for the disc; for example Stop copying your disc? |
 
 A whole question reads: Delete the copy of The Paper Lighthouse? This frees 48 GB. To have the movie, you need to put
 the disc in again and copy it once more.

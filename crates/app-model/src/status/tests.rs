@@ -11,7 +11,9 @@ use lazymkv_core::settings::SettingsProblem;
 use lazymkv_platform::TaskState;
 
 use super::*;
+use crate::asks::{Asks, Do};
 use crate::incoming::Times;
+use crate::pipe::Ids;
 use crate::samples::{
     all_well, at, check, failed, filed, job, lighthouse, samples, SampleClock, Story, E, HARBOUR, KETTLES, LABEL,
     LIGHTHOUSE, NOW, STATION,
@@ -858,7 +860,7 @@ fn a_press_names_its_disc_as_the_page_does() {
     assert_eq!(of_job(&in_state(stopped(), true, |_| {})), (LIGHTHOUSE.into(), false));
     // A title that lazymkv is not sure of is not in a question either.
     assert_eq!(of_job(&in_state(stopped(), true, doubtful)), (LABEL.into(), false));
-    assert_eq!(of_job(&in_state(stopped(), false, doubtful)), ("Your disc".into(), false));
+    assert_eq!(of_job(&in_state(stopped(), false, doubtful)), ("your disc".into(), false));
     let episodes = |job: &mut JobSummary| job.episodes = Some("season 1, episodes 1 to 3".into());
     assert_eq!(of_job(&in_state(stopped(), true, episodes)), (LIGHTHOUSE.into(), true));
     let unmapped = |job: &mut JobSummary| job.review_reasons = vec![ReviewReason::TvUnmapped];
@@ -875,10 +877,77 @@ fn a_press_names_its_disc_as_the_page_does() {
     assert_eq!(named(&copied_before(Vec::new()), again()), (STATION.into(), false));
 
     // The job is gone between the look and the press: the question still has no hole.
-    assert_eq!(named(&quiet(), Press::Stop("gone".into())), ("Your disc".into(), false));
-    assert_eq!(title_and_show(&Press::Stop("gone".into()), &Picture::new()), ("Your disc".into(), false));
+    assert_eq!(named(&quiet(), Press::Stop("gone".into())), ("your disc".into(), false));
+    assert_eq!(title_and_show(&Press::Stop("gone".into()), &Picture::new()), ("your disc".into(), false));
     for press in [Press::AnswerKeep, Press::CheckAgain(None), Press::Link(LinkPress::Start)] {
         assert_eq!(named(&quiet(), press), (String::new(), false));
+    }
+}
+
+/// Within a sentence "Your disc" would read like a title (SP-E39).
+#[test]
+fn a_question_about_a_disc_without_a_title() {
+    let doubtful = |job: &mut JobSummary| job.review_reasons = vec![ReviewReason::IdentityUnknown];
+    let asks_about = |story: &Story, press: Press| {
+        let (mut asks, mut ids) = (Asks::new(), Ids::new());
+        let (title, show) = title_and_show(&press, &story.picture);
+        let mut done = asks.press(press.clone(), &title, show, &mut ids);
+        if matches!(press, Press::DeleteCopy(_)) {
+            done = asks.answered(1, Ok(serde_json::json!({ "bytes": 48_300_000_000_u64, "files": 1 })));
+        }
+        match done.as_slice() {
+            [Do::Ask { question, .. }] => question.clone(),
+            other => panic!("no question: {other:?}"),
+        }
+    };
+    let failed = in_state(failed(FailureClass::Unknown, State::Ripping), false, doubtful);
+    assert_eq!(
+        asks_about(&failed, Press::DeleteCopy("lighthouse".into())),
+        "Delete the copy of your disc? This frees 48 GB. To have the movie, you need to put the disc in again and copy \
+         it once more."
+    );
+    // The card above the button keeps its own words.
+    assert_eq!(entries(&failed.page())[0].title, "Your disc");
+    let copied = in_state(State::Ripping, true, doubtful).drive(at(20, 9), E, Disc, None);
+    let question = asks_about(&copied, Press::Stop("lighthouse".into()));
+    assert_eq!(question, "Stop copying your disc? You can start it again later.");
+    assert_eq!(sign(&copied.page())[1], "Your disc");
+}
+
+/// A Yes that comes after the copy ended must not stop the work on it (SP-E38).
+#[test]
+fn the_page_offers_only_the_buttons_it_has() {
+    let stop = || Press::Stop("lighthouse".into());
+    let delete = || Press::DeleteCopy("lighthouse".into());
+    let copied = copied_to(0.5, EXPECTED);
+    assert!(copied.page().offers(&stop()));
+    for press in [Press::Stop("another".into()), delete(), Press::CheckAgain(None), Press::Link(LinkPress::Start)] {
+        assert!(!copied.page().offers(&press), "{press:?}");
+    }
+    // It waits for its answer, and is there all the same.
+    let waiting = status(&Link::Live, &copied.picture, &BTreeSet::from([stop()]), &SampleClock, NOW);
+    assert!(button(&waiting.cards[0]).is_some_and(|button| button.waits));
+    assert!(waiting.offers(&stop()));
+    for state in [State::RipVerified { after_copy: false }, State::Ejected { after_copy: false }, State::Remuxing] {
+        assert!(!copied.clone().job(lighthouse(NOW, state.clone())).page().offers(&stop()), "{state:?}");
+    }
+
+    let failed = in_state(failed(FailureClass::Unknown, State::Ripping), true, |_| {});
+    assert!(failed.page().offers(&delete()));
+    assert!(failed.page().offers(&Press::TryAgain("lighthouse".into())));
+    assert!(failed.page().offers(&Press::CheckAgain(None)));
+    assert!(!failed.clone().job(lighthouse(NOW, State::Discarded)).page().offers(&delete()));
+
+    // A press that comes after a loss would wait for an answer for ever.
+    for story in [copied, failed] {
+        let mut lost = story.picture;
+        lost.forget();
+        let page = page_of(&Link::NotRunning { stopped: None, task: TaskState::Ready, reason: None }, &lost);
+        assert!(page.offers(&Press::Link(LinkPress::Start)));
+        for press in [stop(), delete(), Press::CheckAgain(None), Press::Link(LinkPress::Repair)] {
+            assert!(!page.offers(&press), "{press:?}");
+        }
+        assert!(!page_of(&Link::Starting, &lost).offers(&Press::Link(LinkPress::Start)));
     }
 }
 
