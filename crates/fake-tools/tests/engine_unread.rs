@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use common::{floor, hold_without_watchdogs, limits, lose_at_spawn, title, wait_taken, Client, ProbeHold, WAIT};
 use lazymkv_core::ipc::Notification;
 use lazymkv_core::job::{Event, FailureClass, NotifyEvent, State, WaitReason};
+use lazymkv_core::plan::Kind;
 use lazymkv_core::review::ReviewReason;
 use lazymkv_engine::testkit::{ci_factor, retry_busy, Harness};
 use lazymkv_engine::{SHARE_CHECK_MINUTES, SPACE_CHECK_MINUTES};
@@ -178,8 +179,17 @@ fn unread() -> State {
     State::Failed { class: FailureClass::MediaReadError, from: Box::new(State::Ripping) }
 }
 
+/// The `failed` notification of the job of `title` whose disc has a title that cannot be read, with `message`, its
+/// record's.
+fn read_error_message(title: &str, message: &str) -> String {
+    format!(
+        "{title}: the drive could not read the whole disc. Clean the disc and put it in again, and I go on where I \
+         stopped. If that does not help, try the other drive. Details: {message}"
+    )
+}
+
 /// Checks that the job `id` ended with its disc ejected once from `tok0` and `message` in its record, and that
-/// `failed` was sent alone, with the message and the advice (PU5-R11).
+/// `failed` was sent alone, with the advice and the message (PU5-R11).
 fn ended_unread(h: &Harness, id: &str, message: &str) {
     let record = h.record(id);
     assert_eq!(record.state, unread(), "{:?}", record.message);
@@ -188,7 +198,9 @@ fn ended_unread(h: &Harness, id: &str, message: &str) {
     let sent = sent(h, id);
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].event, NotifyEvent::Failed { class: FailureClass::MediaReadError });
-    assert_eq!(sent[0].message, format!("{message}; try the other drive"));
+    let plan = record.plan.expect("a plan");
+    let title = if plan.kind == Kind::Tv { "Stand-in Show" } else { "Synthetic Movie" };
+    assert_eq!(sent[0].message, read_error_message(title, message));
 }
 
 /// The names in the title `key`'s rip folder on staging.
@@ -412,7 +424,9 @@ fn a_failed_eject_says_both_things() {
     assert_eq!(record.message.as_deref(), Some(message.as_str()));
     let failed = NotifyEvent::Failed { class: FailureClass::MediaReadError };
     assert_eq!(events(&h, &id), [failed, NotifyEvent::EjectFailed]);
-    assert_eq!(sent(&h, &id)[0].message, format!("{message}; try the other drive"));
+    let sent: Vec<String> = sent(&h, &id).into_iter().map(|n| n.message).collect();
+    let by_hand = "Stand-in Show: the drive did not let the disc go. Take it out by hand.";
+    assert_eq!(sent, [read_error_message("Stand-in Show", &message), by_hand.to_string()]);
     assert!(job_log(&h, &id).contains("the eject failed: stuck"), "{}", job_log(&h, &id));
     assert_eq!(h.ejector().calls(), ["tok0"]);
 }

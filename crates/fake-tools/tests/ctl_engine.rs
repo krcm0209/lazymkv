@@ -14,6 +14,7 @@ use lazymkv_core::testsupport::{Scratch, ScratchExt};
 use lazymkv_ctl::{run, Env};
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_engine::testkit::{patient_limits, Harness};
+use lazymkv_platform::SecretStore;
 use lazymkv_tools::Limits;
 use serde_json::{json, Value};
 use std::fs;
@@ -153,6 +154,56 @@ fn selftest_sends_run_selftest_and_prints_the_result() {
     }
     let makemkvcon = checks.iter().find(|check| check["name"] == "makemkvcon").unwrap();
     assert_eq!(makemkvcon["found"], "settings");
+}
+
+/// PU-3: `test-message` prints one line per channel and exits 0 only when the message arrived at one channel at least and
+/// at every one that is set and on; with none set it says how to set one. No part of a URL is printed.
+#[test]
+fn test_message_says_for_each_channel_whether_the_message_arrived() {
+    let (harness, _) = engine(false);
+    let ha = "http://ha.local:8123/api/webhook/hook-sentinel-7f3a";
+    let hook = "http://hooks.local/api/webhook/hook-sentinel-1c4b";
+
+    let (code, out, err) = ctl(&harness, &["test-message"], b"");
+    let lines = "Home Assistant: not set up.\n\
+                 webhook: not set up.\n\
+                 To set one up: lazymkvctl secret set ha_webhook_url\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (1, lines, ""));
+
+    harness.secrets().set("ha_webhook_url", ha).unwrap();
+    harness.http().answer(ha, 200, b"");
+    let (code, out, err) = ctl(&harness, &["test-message"], b"");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "Home Assistant: delivered.\nwebhook: not set up.\n", ""));
+
+    harness.secrets().set("webhook_url", hook).unwrap();
+    harness.http().answer(hook, 404, b"");
+    let (code, out, err) = ctl(&harness, &["test-message"], b"");
+    let lines = "Home Assistant: delivered.\n\
+                 webhook: not delivered. Details: webhook_url: HTTP 404 after 3 attempts\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (1, lines, ""));
+    for needle in ["hook-sentinel", "/api/webhook", "hooks.local", "ha.local"] {
+        assert!(!out.contains(needle), "{out}");
+    }
+
+    // A channel that is switched off gets nothing, and the line says how to switch it on.
+    let files = Scratch::new("ctl-test-message");
+    let switch = |messages: &str| {
+        let file = files.write_path("messages.json", &format!(r#"{{"messages": {messages}}}"#));
+        assert_eq!(ctl(&harness, &["settings", "set", file.to_str().unwrap()], b"").0, 0);
+    };
+    switch(r#"{"webhook": false}"#);
+    let (code, out, err) = ctl(&harness, &["test-message"], b"");
+    let off = "webhook: switched off. To switch it on, set messages.webhook to true in the settings.\n";
+    assert_eq!((code, out, err.as_str()), (0, format!("Home Assistant: delivered.\n{off}"), ""));
+    switch(r#"{"home_assistant": false, "webhook": false}"#);
+    let (code, out, err) = ctl(&harness, &["test-message"], b"");
+    let ha_off =
+        "Home Assistant: switched off. To switch it on, set messages.home_assistant to true in the settings.\n";
+    assert_eq!((code, out, err.as_str()), (1, format!("{ha_off}{off}"), ""));
+
+    let (code, out, err) = ctl(&harness, &["test-message", "now"], b"");
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(err.starts_with("usage: lazymkvctl test-message\n"), "{err}");
 }
 
 #[test]

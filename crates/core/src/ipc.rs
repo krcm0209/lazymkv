@@ -217,6 +217,9 @@ pub enum Request {
         /// The client's version.
         version: String,
     },
+    /// `test_message`: sends one test message to each webhook that is set and switched on, and answers what each
+    /// channel did (PU-3, design 16.1).
+    TestMessage,
 }
 
 /// Why a `shutdown` stops the engine, so that the app knows a stop on purpose from a crash. Def: the desktop app's
@@ -375,6 +378,7 @@ pub fn parse_request(line: &str) -> Result<(Option<u64>, Request), String> {
         "ui_quit" => Request::UiQuit,
         "sessions" => Request::Sessions,
         "score" => Request::Score,
+        "test_message" => Request::TestMessage,
         "settings_set" | "secret_set" | "secret_unset" | "retry" | "cancel" | "discard" | "rip_again" | "history"
         | "shutdown" | "command" | "review_action" | "review" | "discard_preview" | "identity_search"
         | "session_action" | "hello" => {
@@ -884,6 +888,33 @@ pub struct Notification {
     pub time: u64,
 }
 
+/// What one channel did with a notification: one row of `test_message`'s answer, `{"channels": [..]}` (PU-3).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ChannelResult {
+    /// The channel's secret, one of `WEBHOOK_SECRETS`.
+    pub name: String,
+    /// The outcome, its `result` tag and fields written beside `name`.
+    #[serde(flatten)]
+    pub result: Delivery,
+}
+
+/// Whether a notification arrived at one channel.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", tag = "result")]
+pub enum Delivery {
+    /// A 2xx answered.
+    Delivered,
+    /// The channel's URL is not set, so nothing was sent.
+    NotSet,
+    /// The setting `messages` has the channel switched off, so nothing was sent.
+    Off,
+    /// No attempt was answered with a 2xx.
+    Failed {
+        /// Why, naming the channel and never its URL.
+        reason: String,
+    },
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -918,6 +949,23 @@ mod tests {
     fn the_webhook_secrets_are_secret_names_in_channel_order() {
         assert_eq!(WEBHOOK_SECRETS, ["ha_webhook_url", "webhook_url"]);
         assert!(WEBHOOK_SECRETS.iter().all(|name| SECRET_NAMES.contains(name) && is_secret_name(name)));
+    }
+
+    /// `test_message`'s answer: each channel's name and result, and the reason only of one that failed.
+    #[test]
+    fn a_channels_result_is_written_beside_its_name() {
+        let cases = [
+            (Delivery::Delivered, json!({"name": "webhook_url", "result": "delivered"})),
+            (Delivery::NotSet, json!({"name": "webhook_url", "result": "not_set"})),
+            (Delivery::Off, json!({"name": "webhook_url", "result": "off"})),
+            (Delivery::Failed { reason: "why".to_string() },
+                json!({"name": "webhook_url", "result": "failed", "reason": "why"})),
+        ];
+        for (result, written) in cases {
+            let channel = ChannelResult { name: "webhook_url".to_string(), result };
+            assert_eq!(serde_json::to_value(&channel).unwrap(), written);
+            assert_eq!(serde_json::from_value::<ChannelResult>(written).unwrap(), channel);
+        }
     }
 
     fn record(state: State, message: Option<&str>) -> JobRecord {
@@ -1094,6 +1142,7 @@ mod tests {
             (r#"{"v":1,"type":"session_action","id":2,"payload":{"id":"900201-s01","action":"close"}}"#,
                 Request::SessionAction { id: "900201-s01".to_string(), action: "close".to_string() }),
             (r#"{"v":1,"type":"ui_quit","id":2,"payload":null}"#, Request::UiQuit),
+            (r#"{"v":1,"type":"test_message","id":2,"payload":null}"#, Request::TestMessage),
         ];
         for (line, expected) in cases {
             assert_eq!(parse_request(line), Ok((Some(2), expected)), "{line}");

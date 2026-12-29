@@ -153,6 +153,26 @@ fn id_of(update: &Value) -> String {
     update["id"].as_str().unwrap().to_string()
 }
 
+/// PU-3: a scan that prints MSG:3032 and ends early tells the owner that the drive's region is not the disc's.
+#[test]
+fn a_scan_that_ends_early_after_3032_says_that_the_region_is_wrong() {
+    let (h, _c) = watched_over(&[], limits(|_| {}));
+    let line = "MSG:3032,0,0,\"Synthetic region line\",\"Synthetic region line\"\n";
+    fs::write(h.tools().join("scan-region.txt"), line).unwrap();
+    change_responses(&h, "makemkvcon64.json", |responses| {
+        for response in responses.iter_mut() {
+            if answers(response, "info") && answers(response, "disc:0") {
+                *response = json!({"args_contain": ["info", "disc:0"], "stdout": "scan-region.txt"});
+            }
+        }
+    });
+    insert(&h);
+    let sent = |h: &Harness| h.notifications().into_iter().find(|n| matches!(n.event, NotifyEvent::Failed { .. }));
+    h.wait("the failed notification", |h| sent(h).is_some());
+    let message = sent(&h).unwrap().message;
+    assert!(message.contains("the drive is set to another region than the disc"), "{message}");
+}
+
 /// Spec 10.4, T35-R12: a rip whose progress stands still while the staging share answers marks its drive. A
 /// `job_update` in Ripping shows the mark, a later one clears it, the rip goes on to Filed, job.log holds sentence 20
 /// once and no notification names the mark.
@@ -202,6 +222,14 @@ fn a_stalled_rip_with_the_share_lost_waits_in_awaiting_share() {
     assert!(!job_log(&h, &id).contains("the drive is struggling"), "{}", job_log(&h, &id));
 }
 
+/// The `failed` notification of the base disc's job that could not be read, with its record's message `why`.
+fn read_error_message(why: &str) -> String {
+    format!(
+        "Synthetic Movie: the drive could not read the whole disc. Clean the disc and put it in again, and I go on \
+         where I stopped. If that does not help, try the other drive. Details: {why}"
+    )
+}
+
 /// T35-R8, spec 10.4: more read errors in a minute than `read_error_rate` mark the drive, with sentence 21 in job.log.
 /// The disc's one title is tried once (PU5-R4), so the disc is ejected and the job fails as MediaReadError from Ripping
 /// with the `failed` notification's advice.
@@ -218,7 +246,8 @@ fn read_errors_with_a_failed_title_fail_the_job_as_media_read_error() {
     assert_eq!(job_log(&h, &id).matches(&line).count(), 1, "{}", job_log(&h, &id));
     let failed = h.notifications().pop().unwrap();
     assert_eq!(failed.event, NotifyEvent::Failed { class: FailureClass::MediaReadError });
-    assert!(failed.message.ends_with("; try the other drive"), "{}", failed.message);
+    let why = h.record(&id).message.expect("the failure's message");
+    assert_eq!(failed.message, read_error_message(&why));
     assert_eq!(h.ejector().calls(), ["tok0"]);
 }
 
@@ -1216,7 +1245,7 @@ fn a_rip_short_of_room_deletes_the_oldest_filed_rip_and_goes_on() {
 }
 
 /// Design part 9.5, T35-R26: with no filed rip left to delete, the job waits in AwaitingSpace; its message is sentence
-/// 15, which the `waiting` notification carries after `waiting: space: `.
+/// 15, which the `waiting` notification carries as its details.
 #[test]
 fn with_no_filed_rip_left_the_job_waits_and_the_notification_says_how_much_is_missing() {
     let (h, mut c, ids) = filed_jobs(&[], json!({}), 1);
@@ -1237,7 +1266,8 @@ fn with_no_filed_rip_left_the_job_waits_and_the_notification_says_how_much_is_mi
     assert_eq!(record.message.as_deref(), Some(sentence.as_str()));
     let space = NotifyEvent::Waiting { reason: WaitReason::Space };
     let waiting = h.notifications().into_iter().filter(|n| n.event == space).last();
-    assert_eq!(waiting.expect("a waiting notification").message, format!("waiting: space: {sentence}"));
+    let told = "Synthetic Movie: there is not enough free space. Free some, and I go on by myself.";
+    assert_eq!(waiting.expect("a waiting notification").message, format!("{told} Details: {sentence}"));
 }
 
 /// Review Focus 4: a held job, a failed one and one waiting for the share keep their rips, and so does the asking job
@@ -1839,7 +1869,8 @@ fn a_disc_with_read_errors_ends_failed_and_says_to_try_the_other_drive() {
     let sent: Vec<_> = h.notifications().into_iter().filter(|n| n.job_id.as_deref() == Some(id.as_str())).collect();
     let last = sent.last().expect("a notification");
     assert_eq!(last.event, NotifyEvent::Failed { class: FailureClass::MediaReadError });
-    assert!(last.message.ends_with("; try the other drive"), "{}", last.message);
+    let why = h.record(&id).message.expect("the failure's message");
+    assert_eq!(last.message, read_error_message(&why));
     assert_eq!(h.ejector().calls(), ["tok0"]);
     assert!(h.timers().pending().is_empty(), "{:?}", h.timers().pending());
 }

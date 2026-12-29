@@ -1968,6 +1968,13 @@ fn feature_harness(scenarios: &[&str]) -> Harness {
     h
 }
 
+/// The `needs_review` notification of a job of `SHOW` held for `tv_unmapped` alone.
+fn unmapped_message(id: &str) -> String {
+    format!(
+        "Stand-in Show: I need to know which season and episodes these are. Answer with: lazymkvctl review {id}"
+    )
+}
+
 /// Inserts the feature disc and waits until its job is held: the job's ID. Its four titles are ripped.
 fn feature_held(h: &Harness) -> String {
     h.insert("tok0", DISC);
@@ -2035,7 +2042,7 @@ fn a_feature_on_an_unknown_tv_disc_is_ripped_held_and_suggested_as_not_wanted() 
         .filter(|sent| matches!(sent.event, lazymkv_core::job::NotifyEvent::NeedsReview { .. }))
         .map(|sent| sent.message)
         .collect();
-    assert_eq!(held, ["held for review: tv_unmapped"]);
+    assert_eq!(held, [unmapped_message(&id)]);
     let log = job_file(&h, &id, "job.log");
     let empty = |line: &&str| line.trim_end().ends_with(" episode") || line.trim_end().ends_with(" episodes");
     assert_eq!(log.lines().find(empty), None, "{log}");
@@ -2073,7 +2080,7 @@ fn enter_on_every_line_files_three_episodes_and_no_feature() {
     let sent = h.notifications().into_iter().find(|sent| sent.event == lazymkv_core::job::NotifyEvent::Filed);
     let sent = sent.expect("the filed notification").message;
     let under = format!("under {}", h.shows().join(SHOW_FOLDER).display());
-    assert_eq!(sent, format!("filed Stand-in Show (2011), season 1, episodes 1 to 3 as 3 files {under}"));
+    assert_eq!(sent, format!("Stand-in Show: season 1, episodes 1 to 3 are in the library, 3 files {under}"));
     let filed = in_shows(&h, &episode_file("S01E01", Some("First")));
     let titles = h.record(&id).titles;
     let paths: Vec<String> = titles.iter().filter_map(|title| title.filed.clone()).map(|at| at.path).collect();
@@ -2121,7 +2128,7 @@ fn the_next_disc_after_a_feature_starts_at_episode_4() {
         .filter(|sent| matches!(sent.event, lazymkv_core::job::NotifyEvent::NeedsReview { .. }))
         .map(|sent| sent.message)
         .collect();
-    assert_eq!(held, ["held for review: tv_unmapped"]);
+    assert_eq!(held, [unmapped_message(&second)]);
     let doc = sheet(&mut c, &second, json!({}));
     let show = doc.show.as_ref().expect("a show block");
     assert_eq!((show.season, show.after, show.start), (Some(1), Some(3), 4));

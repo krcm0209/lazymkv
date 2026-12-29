@@ -90,12 +90,37 @@ fn already_ripped_sends_already_ripped_and_ejects_outside_the_reducer() {
     let done = &sent[0];
     assert_eq!((done.job_id.as_deref(), done.drive.as_deref()), (Some(id.as_str()), Some("tok0")));
     assert_eq!(done.fingerprint.as_deref(), Some(h.fingerprint("disc-a").as_str()));
-    assert_eq!(done.message, "the disc phase is done and the disc was ejected");
-    assert_eq!(sent[1].message, format!("the disc was already ripped as job {id} and was ejected"));
+    // The scripted steps make no plan, so both messages name the disc by its own name.
+    assert_eq!(done.message, "The disc \"DISC-A\": the disc is out. You can put in the next one.");
+    let again = format!(
+        "The disc \"DISC-A\": this disc was ripped before, so it comes out again. To rip it once more: lazymkvctl \
+         rip-again {id}"
+    );
+    assert_eq!(sent[1].message, again);
     assert_eq!(h.ejector().calls(), vec!["tok0".to_string()]);
     assert_eq!(h.transitions(&id).len(), lines);
     assert_eq!(h.job_ids(), vec![id]);
     assert_eq!(h.drives_json()["drives"]["tok0"], json!({"fingerprint": null, "handled": false}));
+}
+
+/// The disc's own name is read from the job folder's local files; with a meta.json that cannot be read, the drive
+/// names the disc.
+#[test]
+fn a_job_whose_meta_json_cannot_be_read_is_named_by_its_drive() {
+    let h = Harness::new_scripted(disc_phase(), json!({}));
+    h.insert("tok0", "disc-a");
+    let id = id_of(&h, "disc-a");
+    h.wait("Ejected", |h| reached(h, &id, "Ejected"));
+    h.remove("tok0");
+    h.settle();
+    std::fs::write(h.job_dir(&id).join("meta.json"), "not json").unwrap();
+    h.insert("tok0", "disc-a");
+    h.wait("already_ripped", |h| h.notifications().iter().any(|n| n.event == NotifyEvent::AlreadyRipped));
+    let again = format!(
+        "The disc in drive tok0: this disc was ripped before, so it comes out again. To rip it once more: \
+         lazymkvctl rip-again {id}"
+    );
+    assert_eq!(h.notifications().last().map(|sent| sent.message.clone()), Some(again));
 }
 
 #[test]
@@ -326,6 +351,7 @@ fn an_unreadable_volume_sends_failed_with_a_null_job_id() {
     assert_eq!(sent[0].event, NotifyEvent::Failed { class: FailureClass::Unknown });
     assert_eq!((sent[0].job_id.clone(), sent[0].fingerprint.clone()), (None, None));
     assert_eq!(sent[0].drive.as_deref(), Some("tok0"));
+    assert_eq!(sent[0].message, "The disc in drive tok0: this is no Blu-ray or DVD film disc, so I leave it alone.");
     assert!(h.engine_log().contains(
         "tok0: the disc's fingerprint could not be computed: the volume holds no BDMV/STREAM or VIDEO_TS files"));
     assert_eq!(std::fs::read_dir(h.data().join("jobs")).map(|d| d.count()).unwrap_or(0), 0);
@@ -348,6 +374,11 @@ fn a_disc_removed_during_its_fingerprint_walk_sends_one_failed_with_a_null_job_i
     assert_eq!(sent.len(), 1);
     assert_eq!((sent[0].event.clone(), sent[0].job_id.clone()), (NotifyEvent::Failed { class: FailureClass::Unknown }, None));
     assert_eq!(h.engine_log().matches("tok0: the disc's fingerprint could not be computed: ").count(), 1);
+    // The message ends with the sentence that engine.log has.
+    let log = h.engine_log();
+    let logged = log.lines().find_map(|line| line.split_once("tok0: ")).expect("the walk's line").1;
+    let told = "The disc in drive tok0: I could not read its list of files. Take it out, clean it and put it in again.";
+    assert_eq!(sent[0].message, format!("{told} Details: {logged}"));
     assert_eq!(std::fs::read_dir(h.data().join("jobs")).map(|d| d.count()).unwrap_or(0), 0);
     assert_eq!(h.drives_json()["drives"]["tok0"], json!({"fingerprint": null, "handled": false}));
     assert!(h.ejector().calls().is_empty(), "the disc stays in (design part 5.4 step 2)");
@@ -364,6 +395,11 @@ fn a_volume_that_never_appears_fails_after_drive_ready_timeout_s() {
     assert_eq!(sent.len(), 1);
     assert_eq!((sent[0].event.clone(), sent[0].job_id.clone()), (NotifyEvent::Failed { class: FailureClass::Unknown }, None));
     assert_eq!(h.engine_log().matches("tok0: the volume did not appear within drive_ready_timeout_s (1 s)").count(), 1);
+    assert_eq!(
+        sent[0].message,
+        "The disc in drive tok0: the drive shows no files on it. Take it out, clean it and put it in again. Details: \
+         the volume did not appear within drive_ready_timeout_s (1 s)"
+    );
     assert_eq!(std::fs::read_dir(h.data().join("jobs")).map(|d| d.count()).unwrap_or(0), 0);
     assert!(h.ejector().calls().is_empty());
 }
@@ -673,7 +709,12 @@ fn a_panicking_space_check_before_the_rip_waits_for_the_share_and_gives_the_toke
     let share = NotifyEvent::Waiting { reason: WaitReason::Share };
     h.wait("the waiting notification", |h| h.notifications().iter().any(|n| n.event == share));
     let waiting = h.notifications().into_iter().find(|n| n.event == share).unwrap();
-    assert_eq!(waiting.message, "waiting: share: the step panicked: scripted space check panic");
+    assert_eq!(
+        waiting.message,
+        "The disc \"DISC-A\": I cannot reach the network share or write to it. Check that the storage is on. I try \
+         again by myself. \
+         Details: the step panicked: scripted space check panic"
+    );
     h.insert("tok1", "disc-b");
     h.wait("disc-b scanning", |h| h.steps().calls().len() == 4);
     assert_eq!(h.steps().calls(), ["RunScan", "Plan", "CheckSpace", "RunScan"]);
