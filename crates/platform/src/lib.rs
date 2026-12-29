@@ -460,8 +460,8 @@ pub fn add_folder_entry(folder: &Path, sid: &str) -> io::Result<()> {
 }
 
 /// Opens up the folder `names`, one name for each folder below `base`, and every folder below it, so that this user can
-/// remove them: each gets a list with every right for this user alone. A folder whose list this user may not change is
-/// removed instead, by its name, which works when it is empty; else it stays as it is. `base` is the caller's own
+/// remove them: each gets a list with every right for this user, the administrators and the system. A folder whose list
+/// this user may not change is removed instead, by its name, which works when it is empty; else it stays as it is. `base` is the caller's own
 /// folder and is not changed. Nothing is reached through a link or a junction, neither one below `base` on the way nor
 /// one below the folder, and no file's list is changed, since a file can have a second name somewhere else. An error
 /// when the folder itself is none, or lies behind a link. What stays shut below it is no error: the removal that

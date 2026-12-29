@@ -226,8 +226,7 @@ impl Descriptor {
         Ok(Descriptor(descriptor))
     }
 
-    /// The descriptor itself, for a test's call that reads it (design part 3.5). Def: T3-2. Use: T3-3.
-    #[cfg(any(test, feature = "fakes"))]
+    /// The descriptor itself (design part 3.5). Def: T3-2. Use: T3-3, `win::open_up`.
     pub(crate) fn as_ptr(&self) -> PSECURITY_DESCRIPTOR {
         self.0
     }

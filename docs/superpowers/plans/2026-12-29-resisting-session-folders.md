@@ -51,6 +51,15 @@ Two small differences from the proof's code:
 - The folder is opened without the right to wait on it, which `CreateFileW` always asks for. Else a list that denies
   *everything* would keep the runner out, though the user still owns the folder.
 
+As built, three things differ from the text above. None lets the runner do more:
+
+- Each folder is opened by its one name from the open handle of the folder above it, as the launcher does. A link is
+  then never on the way, so there is no final path to compare.
+- The new list also keeps the administrators' and the system's rights. Else a raised prompt of another account could no
+  longer remove a folder that stays.
+- A folder of any kind that is no real folder (a link, a junction, another reparse point) is left as it is; the removal
+  that follows takes the link itself away.
+
 ## Tests, written first
 
 CI's Windows account has raised rights, and there the lists did not hold the launcher up in step 4. So each test runs

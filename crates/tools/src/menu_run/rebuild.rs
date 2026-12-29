@@ -4,7 +4,8 @@
 //! deleted whole, and the copy takes its name. `WORK/uncleaned.txt` names the sessions whose folder is not known to be
 //! free of a program's files: a session stands there from before its folder is made until its rebuild has worked, so
 //! one whose runner was ended in between is found too. Everything here runs under the session lock. Nothing follows a
-//! link, and nothing outside `WORK/run`, `WORK/kept` and the list is changed, whatever the list or a session holds.
+//! link, and nothing outside `WORK/run`, `WORK/kept` and the list is changed, whatever the list or a session holds. On
+//! Windows a folder whose access list keeps the user out is opened up first, where the user may do so.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use lazymkv_platform::{
-    read_plain, write_atomic, PLAIN_MORE_THAN_ONE_LINK, PLAIN_NOT_A_PLAIN_FILE, PLAIN_TOO_LARGE,
+    open_up_folders, read_plain, write_atomic, PLAIN_MORE_THAN_ONE_LINK, PLAIN_NOT_A_PLAIN_FILE, PLAIN_TOO_LARGE,
 };
 
 use super::session::{real_folder, LOG_NAME, SCRIPT_NAME, STDOUT_NAME};
@@ -140,11 +141,14 @@ pub(super) fn remove_session(work: &Path, names: &str, held_limit: Duration) -> 
     removed_session(work, names, &Patience::of(held_limit))
 }
 
-/// `remove_session` with the tries of a rebuild or a clearing that goes on after it.
+/// `remove_session` with the tries of a rebuild or a clearing that goes on after it. A disc's program can give a
+/// folder it makes an access list that denies the user its removal. So at the first such error the session's folders
+/// are opened up, once, as far as the user may, and the removal is tried again.
 fn removed_session(work: &Path, names: &str, patience: &Patience) -> bool {
     let Some(parts) = session_parts(names) else { return false };
-    let mut path = work.join(SESSIONS_DIR);
-    for part in parts {
+    let run = work.join(SESSIONS_DIR);
+    let mut path = run.clone();
+    for part in &parts {
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_dir() => path.push(part),
             // Nothing below a missing folder can exist.
@@ -152,7 +156,21 @@ fn removed_session(work: &Path, names: &str, patience: &Patience) -> bool {
             _ => return false,
         }
     }
-    patience.tried(|| removed(&path))
+    let mut opened_up = false;
+    patience.tried(|| match removed(&path) {
+        Err(error) if !opened_up && is_denied(&error) => {
+            opened_up = true;
+            // What stays shut, the removal meets again.
+            let _ = open_up_folders(&run, &parts);
+            removed(&path)
+        }
+        done => done,
+    })
+}
+
+/// Whether Windows denied the access: the thing's list does not allow it, or, for a moment, another program holds it.
+fn is_denied(error: &io::Error) -> bool {
+    cfg!(windows) && error.raw_os_error() == Some(5)
 }
 
 /// Copies the kept files into a new folder under WORK/kept, deletes `session` whole, and moves the new folder to its
