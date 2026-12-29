@@ -282,6 +282,10 @@ fn a_folder_renamed_during_the_remux_is_asked_about_again() {
     assert_eq!((&kept["gone"], &kept["open"], &kept["using"]), (&json!(BY_HAND), &json!(true), &Value::Null));
     assert_eq!(kept["found"], json!([{"name": NO_YEAR}]), "the list without the folder that is gone");
     assert_eq!(said(&h, &id).last().unwrap(), &format!("{BY_HAND} is not there any more"));
+    // The record keeps the path in that folder, and the sheet does not say that the film goes there.
+    let decided = record.titles[0].decision.as_ref().unwrap().path.as_ref().unwrap();
+    assert_eq!(decided.components[0], BY_HAND);
+    assert_eq!(sheet(&h, &id, None).titles[0].final_path, None);
 
     approve(&h, &id, json!({"folder": "new"}));
     wait_filed(&h, &id);

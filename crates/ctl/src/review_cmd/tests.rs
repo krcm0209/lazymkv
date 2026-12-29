@@ -6,8 +6,8 @@ use lazymkv_core::remembered::{
     SubtitleTrackOverride,
 };
 use lazymkv_core::review_doc::{
-    self, DocIdentity, DocTitle, Evidence, HeldAs, IdentityCandidate, Item, ItemKind, LabelKind, Point, PointKind,
-    ReviewDoc, ReviewLabel, DOC_FORMAT,
+    self, DocFolder, DocIdentity, DocTitle, Evidence, HeldAs, IdentityCandidate, Item, ItemKind, LabelKind, Point,
+    PointKind, ReviewDoc, ReviewLabel, DOC_FORMAT,
 };
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::plan::guards::ShortFilm;
@@ -1905,6 +1905,43 @@ fn an_open_identity_left_as_it_is_without_a_final_path_is_said_before_and_after_
     let then = vec![Say::Ok(value_of(&doc)), Say::Ok(Value::Null)];
     let (_, out, _, _) = review(&["review", JOB], &doc, then, "1\ny\n", true);
     assert!(!out.contains("Not answered") && out.ends_with(&format!("{ACCEPTED}\n")), "{out}");
+}
+
+/// LF-R6: the sheet of a film whose library folder is gone does not show the path in it. The film is known, so it is
+/// not what holds the job.
+#[test]
+fn a_known_film_without_a_path_for_its_folder_is_not_said_to_be_unanswered() {
+    let mut doc = identity_doc(three_listed());
+    doc.titles[0].final_path = None;
+    doc.folder = Some(DocFolder { found: vec![], using: None, new: "Made Up (2000) {tmdb-11}".to_string() });
+    let (code, out, _, _) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\ny\n", true);
+    assert_eq!(code, 0);
+    assert!(!out.contains("which film this is"), "{out}");
+}
+
+/// A final path can hold a name that somebody gave a folder of the library. The terminal is shown it without the
+/// characters that move its cursor or hide text; the answer names the path as it is.
+#[test]
+fn hiding_characters_of_a_path_are_not_printed() {
+    let path = "M:/Movies/Made\u{202e} Up (2000)/Made\u{202e} Up (2000) - 2160p.mkv";
+    let mut doc = collision_doc();
+    doc.titles[0].final_path = Some(path.to_string());
+    let colliding = &mut doc.titles[0].items[0];
+    (colliding.path, colliding.describe) = (Some(path.to_string()), path.to_string());
+    let mut other = doc.titles[0].clone();
+    (other.key, other.items) = ("t01-00802".to_string(), Vec::new());
+    doc.titles.push(other);
+    // Left unanswered, then answered with `replace`, which says once more what is replaced.
+    let left = format!("Not answered: the file at {FINAL}. Filing now would hold the job again.\n");
+    let replaced = format!("Replace moves the file now at {FINAL} into this job's replaced folder");
+    for (typed, said, sent) in [("\ny\n", left, Value::Null), ("r\nreplace\ny\n", replaced, json!(path))] {
+        let (code, out, _, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], typed, true);
+        assert_eq!(code, 0);
+        assert!(!out.contains('\u{202e}'), "{out:?}");
+        assert!(out.contains("Title t00-00801 (files as Made Up (2000) - 2160p.mkv):\n"), "{out}");
+        assert!(out.contains(&said), "{out}");
+        assert_eq!(requests[1]["payload"]["overrides"]["collision"][0]["path"], sent);
+    }
 }
 
 #[test]

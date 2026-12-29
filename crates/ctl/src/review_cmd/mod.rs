@@ -268,9 +268,9 @@ impl Session<'_> {
     }
 
     /// Ruling T34-E30, read from the document and `words` only: `IDENTITY_UNANSWERED` when the identity point is open
-    /// (answerable, with a reason), `words` give no identity and a wanted title has no final path; then
-    /// `TITLES_UNANSWERED` when `words` give no title answer and two or more wanted titles share a final path. The
-    /// engine holds such a job again.
+    /// (answerable, with a reason), `words` give no identity, a wanted title has no final path and the sheet has no
+    /// folders to choose from; then `TITLES_UNANSWERED` when `words` give no title answer and two or more wanted titles
+    /// share a final path. The engine holds such a job again.
     fn unanswered_points(&self, words: &[(String, String)]) -> Vec<String> {
         // A show's sheet names every title and its identity in the answers it sends (T43-R11): the engine says what
         // is still missing when it holds the job again (design part 8.6).
@@ -286,7 +286,9 @@ impl Session<'_> {
                 && point.items.iter().any(|id| id == IDENTITY_ID)
         });
         let identity_given = words.iter().any(|(id, _)| id == IDENTITY_ID);
-        if identity_open && !identity_given && wanted.iter().any(|title| title.final_path.is_none()) {
+        // A sheet with folders is for a known film (LF-R6): a path it leaves out waits for the folder.
+        let film_unknown = self.doc.folder.is_none() && wanted.iter().any(|title| title.final_path.is_none());
+        if identity_open && !identity_given && film_unknown {
             unanswered.push(IDENTITY_UNANSWERED.to_string());
         }
         let items = self.doc.titles.iter().flat_map(|title| &title.items);
@@ -300,15 +302,15 @@ impl Session<'_> {
         unanswered
     }
 
-    /// The path of each collision item the sheet asks about that `words` leave unanswered: approving without an
-    /// answer for it holds the job again (ruling T32-E26).
+    /// The path, as the terminal shows it, of each collision item the sheet asks about that `words` leave unanswered:
+    /// approving without an answer for it holds the job again (ruling T32-E26).
     fn unanswered_collisions(&self, words: &[(String, String)]) -> Vec<String> {
         let answered = |item: &Item| words.iter().any(|(id, _)| *id == item.id);
         let dropped = self.not_wanted_keys(words);
         self.questions()
             .into_iter()
             .filter(|(key, item)| item.kind == ItemKind::Collision && !answered(item) && !dropped.contains(key))
-            .map(|(_, item)| item.path.clone().unwrap_or(item.describe))
+            .map(|(_, item)| review_doc::shown_path(&item))
             .collect()
     }
 

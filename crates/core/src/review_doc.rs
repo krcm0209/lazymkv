@@ -17,7 +17,7 @@ use crate::lookup::name::{evenly_equal, DiscName};
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord, TmdbSearch, TmdbSearchResult};
 use crate::lookup::{DescriptionKind, Kind};
 use crate::menu::AudioRole;
-use crate::naming::{cut_name, edition_label, is_hiding_mark, work_folder, EDITION_MAX_CHARS};
+use crate::naming::{cut_name, edition_label, is_hiding_mark, is_season_folder, work_folder, EDITION_MAX_CHARS};
 use crate::plan::guards::{OffLength, ShortFilm};
 use crate::plan::movie::is_theatrical;
 use crate::plan::season::episode_numbers_text;
@@ -285,8 +285,8 @@ pub fn add_label_results(doc: &mut ReviewDoc, label: &DiscName, found: Result<&T
 }
 
 /// Text from outside lazymkv as the terminal shows it: without control characters and `is_hiding_mark`'s format
-/// characters, which can hide text or move the cursor.
-pub(crate) fn shown_text(text: &str) -> String {
+/// characters, which can hide text or move the cursor. Use: the sheet, `lazymkvctl review`.
+pub fn shown_text(text: &str) -> String {
     text.chars().filter(|c| !c.is_control() && !is_hiding_mark(*c)).collect()
 }
 
@@ -367,7 +367,7 @@ pub struct DocTitle {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sound_not_listed: bool,
     /// The decision's final path as it stands. None for a title held for `episode_misnumbered`, which does not take the
-    /// path of its wrong number (PU-2).
+    /// path of its wrong number (PU-2), and for one whose path is in a library folder that is gone (LF-R6).
     pub final_path: Option<String>,
     /// The role as it stands, in the answers' own words: `not_wanted`, `episode`, `cut <name>` for a feature with an
     /// edition name that is not the theatrical cut (the decision's name, else the plan's), else `feature`. Empty at a
@@ -1644,8 +1644,9 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// T32-R4): its points in spec 8.8's order of reasons (a held job's only for the reasons it carries; with `all`, or for
 /// a filed job, the identity and titles points, and every title's audio and subtitles points listing all its items),
 /// and every ripped title with its items. No reason raises a point on a filed job: the owner approved its reasons when
-/// it was filed, so its sheet has no open point (phase 3 design, part 7; ruling T33-E27), only the points that say each
-/// item can still be changed, and no collision item (ruling T33-R1). `ReviewDoc.reasons` still lists what the record
+/// it was filed, so its own sheet has no open point (phase 3 design, part 7; ruling T33-E27), only the points that say
+/// each item can still be changed, and no collision item (ruling T33-R1). Its sheet for another film or show can have
+/// one, the folder point (LF-R8). `ReviewDoc.reasons` still lists what the record
 /// carries. The identity point lists `IDENTITY_ID`, can be answered on every plan (phase 4 design, part 8.2), and its
 /// list comes from `inputs.search` (T34-R12), led by the show of the last disc filed (Z4-7). The sheet's kind is
 /// `review_tv::sheet_kind`'s (T43-R6). A film's sheet's titles point holds each title's item in plan order; a show's
@@ -1658,7 +1659,9 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// item or point. A held title whose decision holds episode_unlisted adds sentence 2 of T42-R2 to the titles point's
 /// sentence, one held for episode_misnumbered its own line (PU-2, `review_tv::misnumbered`) and one held for
 /// episode_length_off its own (PU-2). A misnumbered title does not take its decision's path, so it has no collision
-/// item or point, no `final_path` and no part in a shared path. A film's sheet of a TV plan whose scan lists a
+/// item or point, no `final_path` and no part in a shared path. Neither does a title whose path is in a library folder
+/// that is gone (`in_a_folder_that_is_gone`), but a path that two titles share there is still said, since they would be
+/// one file in any folder. A film's sheet of a TV plan whose scan lists a
 /// film-length title that was not ripped adds sentence 16; a show's sheet adds sentences 15 and 28
 /// (`review_tv::episodes_more`). Err is `nothing_to_review`'s refusal first, and Err for a title or stream the scan
 /// lacks. A title whose final path is in `nothing_at` (and holds no file) has its collision
@@ -1761,9 +1764,11 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
         }
         // The final path of a title whose collision point has nothing at it: no collision item, only the sentence.
         let mut nothing_at: Option<String> = None;
+        // LF-R6: a title of a job held at filing does not take the path it had in a folder that is gone either.
+        let not_taken = moved(&title.key) || in_a_folder_that_is_gone(inputs, plan, title);
         // Whether the title's path_collision is no point of its own: its path is one another title's decision holds too
         // (T34-R9), or one it does not take.
-        let mut no_collision = moved(&title.key);
+        let mut no_collision = not_taken;
         // The sound tracks that this sheet does not list and `--all` would (KP3-E24): on no point, also as items.
         let mut not_listed: Vec<u32> = Vec::new();
         if let Some(decision) = title.decision.as_ref().filter(|_| wanted(plan, title)) {
@@ -1798,7 +1803,7 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
                 .map(|item| item.id.clone())
                 .collect();
             // A filed job's reasons were approved with it, so none of them raises a point; a shared path's
-            // path_collision is the titles point's, and a misnumbered title's is nobody's.
+            // path_collision is the titles point's, and that of a path the title does not take is nobody's.
             let not_here = |reason: ReviewReason| no_collision && reason == ReviewReason::PathCollision;
             let raised: Vec<ReviewReason> = reasons
                 .iter()
@@ -1816,7 +1821,7 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
             let sentence = match (&nothing_at, kind) {
                 (Some(path), PointKind::Collision) => {
                     let what_clears = if folder_open { FOLDER_CLEARS } else { NOTHING_AT_PATH };
-                    format!("Nothing is at {path} now. {what_clears}")
+                    format!("Nothing is at {} now. {what_clears}", shown_text(path))
                 }
                 _ => point_sentence_with(kind, &raised, &[], |reason| match (reason, &title.decision) {
                     (ReviewReason::NoWantedAudio, Some(decision)) => to_keep.missing_sound(&decision.audio, scanned),
@@ -1848,7 +1853,7 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
                 .decision
                 .as_ref()
                 .and_then(|decision| decision.path.as_ref())
-                .filter(|_| !moved(&title.key))
+                .filter(|_| !not_taken)
                 .map(|path| path.path.clone()),
             role,
             items,
@@ -1864,7 +1869,7 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
     let session_order = if filed { &[][..] } else { inputs.session_order };
     let mut identity_shown = doc_identity(plan, inputs.search, session_order);
     // PU-1: a sheet built for another film or show than the job's own measures the disc against that one, but not on a
-    // filed job, which has no open point, nor when a film-length title was not ripped or any title of the scan is long
+    // filed job, whose length was approved, nor when a film-length title was not ripped or a title of the scan is long
     // enough for that film, since that title may be the whole film. The job's film_too_short is about its own film and
     // its episode_misnumbered and episode_length_off about its own show's names and lengths (PU-2), so none of them
     // raises anything there.
@@ -2045,6 +2050,27 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
 pub(crate) fn library_folder<'a>(inputs: &DocInputs<'a>, plan: &Plan) -> Option<&'a WorkFolder> {
     let identity = inputs.with.identity.or(plan.identity.tmdb)?;
     inputs.folder.filter(|folder| folder.identity == identity)
+}
+
+/// Whether the decision of `title` has its path in the library folder that is gone, while the question about the job's
+/// own folder is open (LF-R6, LF-R11). A job held at filing keeps the path it had there, and nothing is filed at it:
+/// Decide names another once the folder is answered. A path in the namer's own folders is right already. Never on a
+/// filed job's sheet, nor on one built for another film or show. Def: the library folders plan, Task 4.
+pub(crate) fn in_a_folder_that_is_gone(inputs: &DocInputs<'_>, plan: &Plan, title: &TitleRecord) -> bool {
+    if inputs.record.state == State::Filed || !review_tv::own_identity(plan, &inputs.with) {
+        return false;
+    }
+    let asked = library_folder(inputs, plan).filter(|look| look.open);
+    let Some((look, gone)) = asked.and_then(|look| Some((look, look.gone.as_deref()?))) else { return false };
+    let path = title.decision.as_ref().and_then(|decision| decision.path.as_ref());
+    let Some([folder, inside @ .., _]) = path.map(|path| path.components.as_slice()) else { return false };
+    // In the Plex style a cut's folder is the film's with the cut's tag behind it.
+    let is_in = |name: &str| {
+        folder.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with(" {edition-"))
+    };
+    let namers = review_tv::work_of(inputs, plan, look.identity).map(|work| work_folder(&work, inputs.settings));
+    let right_already = namers.is_some_and(|name| is_in(&name)) && inside.iter().all(|name| is_season_folder(name));
+    is_in(gone) && !right_already
 }
 
 /// Whether a title of the job is held for the folder (LF-R6).
@@ -2548,7 +2574,8 @@ pub fn answers_given(
 }
 
 /// What `word` answers for the folder: `new`, or the place of a folder in the list, from 1. None when it is what stands
-/// already, which is so only once the question is closed: the folder that is used, or on a filed job the namer's own.
+/// already on a filed job, whose question is closed: the folder that is used, or the namer's own. On a held job that is
+/// an answer too: it may have been approved with another folder and still wait to be filed.
 fn folder_answer(doc: &ReviewDoc, folder: &DocFolder, word: &str) -> Result<Option<FolderAnswer>, String> {
     let answer = if word == FOLDER_NEW {
         FolderAnswer::New
@@ -2561,9 +2588,10 @@ fn folder_answer(doc: &ReviewDoc, folder: &DocFolder, word: &str) -> Result<Opti
     };
     let stands = match &answer {
         FolderAnswer::Use(name) => folder.using.as_ref() == Some(name),
-        FolderAnswer::New => folder.using.is_none() && doc.held == HeldAs::Filed,
+        FolderAnswer::New => folder.using.is_none(),
     };
-    Ok(Some(answer).filter(|_| folder_is_open(doc) || !stands))
+    let nothing_new = stands && doc.held == HeldAs::Filed && !folder_is_open(doc);
+    Ok(Some(answer).filter(|_| !nothing_new))
 }
 
 /// Err unless `word` can be an answer for the folder: a number from 1, or `new`. For a reader without the list the word
@@ -2795,7 +2823,7 @@ pub fn check_after(doc: &ReviewDoc, earlier: &Overrides, overrides: &Overrides) 
     for entry in &overrides.collision {
         let item = items_of(doc)
             .find(|item| item.kind == ItemKind::Collision && item.path.as_deref().is_some_and(|path| same_path(path, &entry.path)))
-            .ok_or_else(|| format!("no collision with \"{}\" on this sheet", entry.path))?;
+            .ok_or_else(|| format!("no collision with \"{}\" on this sheet", shown_text(&entry.path)))?;
         offered(doc, &item.id, entry.action.as_str())?;
         once(&item.id)?;
     }
@@ -3011,12 +3039,18 @@ pub fn letter_word(item: &Item, letter: &str) -> Option<&'static str> {
         .map(|(_, word, _)| *word)
 }
 
-/// What an item's question calls it: `title <key>` for a title, `track <stream>`, or `the file at <path>` for a
-/// collision (or an item with no stream).
+/// The path a collision item is about, as the terminal shows it (`shown_text`): the names of the library's folders are
+/// in it. Def: the library folders plan, Task 4. Use: the sheet, `lazymkvctl review`.
+pub fn shown_path(item: &Item) -> String {
+    shown_text(item.path.as_deref().unwrap_or(&item.describe))
+}
+
+/// What an item's row and its question call it: `title <key>` for a title, `track <stream>`, or `the file at <path>`
+/// for a collision (or an item with no stream).
 fn item_name(item: &Item) -> String {
     match (item.kind, item.stream) {
         (ItemKind::Title | ItemKind::Episode, _) => format!("title {}", title_key_of(item)),
-        (ItemKind::Collision, _) | (_, None) => format!("the file at {}", item.path.as_deref().unwrap_or(&item.describe)),
+        (ItemKind::Collision, _) | (_, None) => format!("the file at {}", shown_path(item)),
         (_, Some(stream)) => format!("track {stream}"),
     }
 }
@@ -3108,7 +3142,8 @@ pub fn folder_by_enter(doc: &ReviewDoc) -> Option<usize> {
 }
 
 /// The folder question (sentence 3 of the library folders plan): a number of the list or `new`, and what Enter does.
-/// With no list it asks for `new` alone. Def: the library folders plan, Task 4. Use: Task 5.
+/// With no folder in the list it asks for `new` alone. Only for a folder point that is `answerable`: one without
+/// `ReviewDoc.folder` takes no answer. Def: the library folders plan, Task 4. Use: Task 5.
 pub fn folder_question(doc: &ReviewDoc) -> String {
     let asked = match doc.folder.as_ref().is_some_and(|folder| !folder.found.is_empty()) {
         true => "Which folder should it go in? Type a number from the list, or \"new\".",
@@ -3188,8 +3223,8 @@ pub(crate) fn identity_standing(identity: &DocIdentity) -> String {
     }
 }
 
-/// The head line's last sentence: how many open points this sheet can answer and how many it cannot yet. A filed job
-/// has no open point (`build` raises none for it), so its head line says `Nothing is open.`
+/// The head line's last sentence: how many open points this sheet can answer and how many it cannot yet. A filed job's
+/// own sheet has no open point (`build` raises none for it), so its head line says `Nothing is open.`
 fn open_words(answerable: usize, unanswerable: usize) -> String {
     let count = |n: usize| if n == 1 { "One".to_string() } else { n.to_string() };
     match (answerable, unanswerable) {
@@ -3222,7 +3257,7 @@ fn standing(item: &Item) -> String {
         (ItemKind::Title, _) => format!("title {} {}", title_key_of(item), role_words(&item.stands)),
         (ItemKind::Episode, _) if item.stands.is_empty() => format!("title {} not answered", title_key_of(item)),
         (ItemKind::Episode, _) => format!("title {} {}", title_key_of(item), item.stands),
-        (ItemKind::Collision, _) | (_, None) => format!("{}: not answered", item.path.as_deref().unwrap_or(&item.describe)),
+        (ItemKind::Collision, _) | (_, None) => format!("{}: not answered", shown_path(item)),
         (_, Some(stream)) => format!("track {stream} {}", item.stands),
     }
 }
@@ -3329,7 +3364,7 @@ pub fn render(doc: &ReviewDoc) -> String {
         Some(_) => review_tv::files_line(doc).into_iter().collect(),
         None => {
             let finals = doc.titles.iter().filter_map(|title| title.final_path.as_ref());
-            finals.map(|path| format!("Files as: {path}")).collect()
+            finals.map(|path| format!("Files as: {}", shown_text(path))).collect()
         }
     };
     if !files.is_empty() {
@@ -3360,15 +3395,7 @@ fn track_rows(out: &mut String, indent: &str, items: &[&Item], doc: &ReviewDoc, 
         return;
     }
     out.push('\n');
-    let names: Vec<String> = items
-        .iter()
-        .map(|item| match (item.kind, item.stream) {
-            (ItemKind::Collision, _) | (_, None) => {
-                format!("the file at {}", item.path.as_deref().unwrap_or(&item.describe))
-            }
-            (_, Some(stream)) => format!("track {stream}"),
-        })
-        .collect();
+    let names: Vec<String> = items.iter().map(|item| item_name(item)).collect();
     let width = names.iter().map(|name| name.chars().count()).max().unwrap_or(0);
     for (item, name) in items.iter().zip(&names) {
         let describe = if item.kind == ItemKind::Collision { String::new() } else { item.describe.clone() };

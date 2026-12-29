@@ -135,7 +135,7 @@ fn build_review(job: &ReviewJob, shares: &Arc<dyn ShareConnector>, now_unix: u64
     };
     let read = read_evidence(&job.context, &scanned, shares.as_ref(), now_unix);
     let sheet = sheet_record(job, &scanned, &read);
-    let folder = library_folder(job, shares, sheet.tmdb.as_ref());
+    let folder = library_folder(job, shares, rip_check(&read), sheet.tmdb.as_ref());
     let inputs = DocInputs {
         tmdb: sheet.tmdb.as_ref(),
         tmdb_missing: sheet.missing.as_deref(),
@@ -154,10 +154,12 @@ fn build_review(job: &ReviewJob, shares: &Arc<dyn ShareConnector>, now_unix: u64
 /// looked for now, with its TMDb record `sheet`, so that it and its folder can be answered in one go: once its library
 /// root answers (`shares.reach`), with `folders::look`, which waits no longer than the limit of one listing. A share
 /// that does not answer, or any other error, gives None: the sheet then has no folder question and Decide asks it.
-/// Nothing is written.
+/// Nor is another one looked for when `rip`, what was found of the job's rip, is not `Kept`: the job cannot be filed
+/// again, and its sheet says so (`ReviewDoc.cannot_refile`). Nothing is written.
 fn library_folder(
     job: &ReviewJob,
     shares: &Arc<dyn ShareConnector>,
+    rip: RipCheck<'_>,
     sheet: Option<&TmdbRecord>,
 ) -> Option<WorkFolder> {
     let JobContext { record, job_dir, settings, .. } = &job.context;
@@ -165,7 +167,8 @@ fn library_folder(
     let Some(another) = job.with.identity.filter(|named| Some(*named) != own) else {
         return job_work_folder(&Ctx::from_process(), job_dir);
     };
-    let can_move = matches!(record.state, State::NeedsReview { held: Held::DispositionGate } | State::Filed);
+    let can_move = rip == RipCheck::Kept
+        && matches!(record.state, State::NeedsReview { held: Held::DispositionGate } | State::Filed);
     let record = sheet.filter(|record| can_move && record.identity == another)?;
     let root = match another.kind {
         TmdbKind::Movie => &settings.movies_root,
@@ -275,10 +278,7 @@ fn inputs<'a>(job: &'a ReviewJob, scanned: &'a Disc, read: &'a Read) -> DocInput
         collisions: &read.collisions,
         nothing_at: &read.nothing_at,
         all: job.all,
-        rip: match read.retention_ended {
-            Some(until) => RipCheck::Gone { kept_until_unix: Some(until) },
-            None => read.rip.as_ref().map_or(RipCheck::Kept, RipState::check),
-        },
+        rip: rip_check(read),
         search: read.search.as_ref(),
         with: job.with.clone(),
         tmdb: read.tmdb.as_ref(),
@@ -287,6 +287,14 @@ fn inputs<'a>(job: &'a ReviewJob, scanned: &'a Disc, read: &'a Read) -> DocInput
         sessions: &job.sessions,
         session_order: &job.session_order,
         settings: &job.context.settings,
+    }
+}
+
+/// What `read` found of the job's rip; `Kept` for a held job.
+fn rip_check(read: &Read) -> RipCheck<'_> {
+    match read.retention_ended {
+        Some(until) => RipCheck::Gone { kept_until_unix: Some(until) },
+        None => read.rip.as_ref().map_or(RipCheck::Kept, RipState::check),
     }
 }
 
@@ -578,6 +586,7 @@ mod tests {
         let dvd = read_evidence(&job, &scanned(true), &shares, 1);
         assert!(dvd.staged.is_empty(), "{:?}", dvd.staged);
     }
+
     /// TMDb's record of "Synthetic Movie" (2001) with the ID 900001, as a film or a show.
     fn synthetic(kind: TmdbKind) -> TmdbRecord {
         TmdbRecord {
@@ -640,10 +649,13 @@ mod tests {
             seasons: BTreeMap::new(),
         };
         s.write("folder.json", &serde_json::to_string(&own).unwrap());
-        assert_eq!(library_folder(&job, &shares, Some(&synthetic(TmdbKind::Movie))), Some(own));
+        let kept = RipCheck::Kept;
+        assert_eq!(library_folder(&job, &shares, kept, Some(&synthetic(TmdbKind::Movie))), Some(own));
         assert_eq!((fake.reaches(&films), fake.listings(&films)), (0, 0), "its own needs no share");
 
-        let found = |job: &ReviewJob, kind| library_folder(job, &shares, Some(&synthetic(kind))).map(|look| look.found);
+        let found = |job: &ReviewJob, kind| {
+            library_folder(job, &shares, kept, Some(&synthetic(kind))).map(|look| look.found)
+        };
         let named = |name: &str, used_for: Option<&str>| {
             Some(vec![FoundFolder { name: name.to_string(), used_for: used_for.map(str::to_string) }])
         };
@@ -658,8 +670,20 @@ mod tests {
         fake.set_reach(&shows, Reach::Unreachable("made-up cable out".to_string()));
         assert_eq!(found(&job, TmdbKind::Tv), None);
         fake.set_reach(&shows, Reach::Reachable);
+        // A filed job whose rip is gone, or cannot be asked about, cannot be filed again, and its sheet says so.
+        job.context.record.state = State::Filed;
+        let cannot = [
+            RipCheck::Gone { kept_until_unix: Some(7) },
+            RipCheck::DeletedEarly { on_unix: 7 },
+            RipCheck::Unanswered("made-up cable out"),
+        ];
+        for rip in cannot {
+            assert_eq!(library_folder(&job, &shares, rip, Some(&synthetic(TmdbKind::Tv))), None, "{rip:?}");
+        }
+        assert_eq!(fake.listings(&shows), 1);
+        assert_eq!(found(&job, TmdbKind::Tv), named("Synthetic Movie", None));
         job.context.record.state = State::NeedsReview { held: Held::AfterCopy };
         assert_eq!(found(&job, TmdbKind::Tv), None);
-        assert_eq!(fake.listings(&shows), 1, "nothing more was listed");
+        assert_eq!(fake.listings(&shows), 2, "nothing more was listed");
     }
 }

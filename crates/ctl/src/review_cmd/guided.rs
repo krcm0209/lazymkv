@@ -190,7 +190,7 @@ impl Session<'_> {
             .and_then(|title| title.final_path.as_deref())
             .and_then(|path| path.rsplit(['/', '\\']).next());
         match file {
-            Some(file) => format!("Title {key} (files as {file}):"),
+            Some(file) => format!("Title {key} (files as {}):", review_doc::shown_text(file)),
             None => format!("Title {key}:"),
         }
     }
@@ -268,7 +268,7 @@ impl Session<'_> {
 
     /// Whether the owner typed the word `replace` for `item`; None when the input ended.
     fn confirm_replace(&mut self, item: &Item) -> Option<bool> {
-        let path = item.path.as_deref().unwrap_or(&item.describe);
+        let path = review_doc::shown_path(item);
         let _ = writeln!(
             self.out,
             "Replace moves the file now at {path} into this job's replaced folder (kept until its retention ends) \

@@ -500,7 +500,7 @@ pub fn tv_path_in(
         code = format!("{code} {n}");
     }
     let show = title_within(&work.title, own_folder.len().max(code.len() + EXTENSION.len()));
-    let numbered = format!("Season {season:02}");
+    let numbered = numbered_season(season);
     let mut stem = format!("{show}{code}");
     let title = episode_name.map(|name| episode_title(&joined_names(name, episodes)));
     if let Some(name) = title.filter(|name| !name.is_empty()) {
@@ -514,6 +514,17 @@ pub fn tv_path_in(
         None => (sanitise(&format!("{show}{own_folder}"), false), sanitise(&numbered, false)),
     };
     (named(root, vec![show_folder, season_folder, file_name(&stem)]), notes)
+}
+
+/// The namer's own folder for a season.
+fn numbered_season(season: u32) -> String {
+    format!("Season {season:02}")
+}
+
+/// Whether `name` is the namer's own folder for some season. Def: the library folders plan, Task 4. Use: the sheet.
+pub fn is_season_folder(name: &str) -> bool {
+    let number = name.strip_prefix("Season ").and_then(|number| number.parse().ok());
+    number.is_some_and(|number| numbered_season(number) == name)
 }
 
 /// `SNNENN` for one episode, `SNNENN-ENN` from the lowest to the highest of two or more, `SNN` for none (spec 8.9).
@@ -1476,6 +1487,16 @@ mod tests {
             if style == EditionStyle::Plex {
                 assert_eq!(cut[0], format!("{folder} {{edition-{}}}", "\u{65e5}".repeat(kept)));
             }
+        }
+    }
+
+    #[test]
+    fn only_the_namers_own_season_folders_are_known_as_such() {
+        for name in ["Season 00", "Season 03", "Season 12", "Season 2008"] {
+            assert!(is_season_folder(name), "{name}");
+        }
+        for name in ["Season 3", "season 03", "Season 003", "Season +3", "Season ", "Specials"] {
+            assert!(!is_season_folder(name), "{name}");
         }
     }
 

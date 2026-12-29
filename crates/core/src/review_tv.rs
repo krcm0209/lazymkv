@@ -19,9 +19,10 @@ use crate::record::TitleRecord;
 use crate::remembered::{signature, Overrides, StreamSignature, TitleOverrideEntry, TitleRole};
 use crate::review::ReviewReason;
 use crate::review_doc::{
-    did_not_rip, identity_standing, label_unanswered_line, library_folder, listed_row, named_twice, not_in_copy,
-    not_offered, shown_text, DocEpisode, DocIdentity, DocInputs, DocNaming, DocShow, DocTitle, EpisodeLine, HeldAs,
-    Item, ItemKind, Point, PointKind, ReviewDoc, ReviewWith, SeasonFrom, NOTHING_TO_EXTRACT, NOT_IN_COPY,
+    did_not_rip, identity_standing, in_a_folder_that_is_gone, label_unanswered_line, library_folder, listed_row,
+    named_twice, not_in_copy, not_offered, shown_text, DocEpisode, DocIdentity, DocInputs, DocNaming, DocShow, DocTitle,
+    EpisodeLine, HeldAs, Item, ItemKind, Point, PointKind, ReviewDoc, ReviewWith, SeasonFrom, NOTHING_TO_EXTRACT,
+    NOT_IN_COPY,
 };
 use crate::settings::{configured_root, Settings};
 
@@ -93,7 +94,7 @@ fn standing(planned: Option<&PlannedTitle>) -> Option<Stands> {
 }
 
 /// Whether the sheet is built for the plan's own identity: `with` names none, or that one.
-fn own_identity(plan: &Plan, with: &ReviewWith) -> bool {
+pub(crate) fn own_identity(plan: &Plan, with: &ReviewWith) -> bool {
     with.identity.is_none() || with.identity == plan.identity.tmdb
 }
 
@@ -337,7 +338,8 @@ fn open_line(block: &DocShow, suggestion: Option<&tv::Suggested>, seconds: Optio
 /// also when another disc holds one, as for a number that stands), which the other suggestions skip, or empty.
 /// `fits` is `tv::fits` over TMDb's running times of the line's episodes of the sheet's season. `file` is what
 /// approving files (T43-E17): for numbers that stand, on a sheet built for the plan's own identity, the title's
-/// decision's path, else the path named with the plan's own episode name first (`named_path`); for a suggestion, or on
+/// decision's path but for one in a folder that is gone (LF-R6), else the path named with the plan's own episode name
+/// first (`named_path`); for a suggestion, or on
 /// a sheet built for another identity, `episode_path`'s. The folder to play from is the staged files' (`play_from`).
 /// Def: phase 4 pull request 3, Task 4. Use: Tasks 5, 7. Changed: pull request 4, Task 7 (its parts shared with
 /// `show_block_after_copy`); phase 4b, PU-2.
@@ -391,6 +393,7 @@ pub fn show_block(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, BTreeMap<Str
                 line.file = match own_identity {
                     true => {
                         let decided = title.decision.as_ref().and_then(|decision| decision.path.as_ref());
+                        let decided = decided.filter(|_| !in_a_folder_that_is_gone(inputs, plan, title));
                         let named = || named_path(&block, line.season, &line.episodes, name.as_deref());
                         decided.map(|path| path.path.clone()).or_else(named)
                     }
@@ -890,8 +893,8 @@ pub(crate) fn files_line(doc: &ReviewDoc) -> Option<String> {
         line_order(&doc.titles).iter().filter_map(|title| title.episode.as_ref()?.file.as_ref()).collect();
     let (first, rest) = files.split_first()?;
     Some(match rest.len() {
-        0 => format!("Files as: {first}"),
-        more => format!("Files as: {first}  and {more} more"),
+        0 => format!("Files as: {}", shown_text(first)),
+        more => format!("Files as: {}  and {more} more", shown_text(first)),
     })
 }
 
@@ -2600,6 +2603,45 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         let rows = "\n   1  Made Up\n   new  a new folder, Made Up (2005) {tmdb-900401}\n\n   As it stands: not \
                     answered.\n";
         assert!(render(&asked).contains(rows), "{}", render(&asked));
+    }
+
+    /// LF-R6, LF-R11: a show held at filing has decisions whose path is in the folder that is gone, or in its season
+    /// folder. Their lines show the namer's own path, as the lines without a decision do; Decide's own path stays.
+    #[test]
+    fn the_files_of_a_show_are_not_in_a_folder_that_is_gone() {
+        let own = "Made Up (2005) {tmdb-900401}";
+        let (disc, mut record) = three();
+        for planned in &mut record.plan.as_mut().unwrap().titles {
+            planned.suggested = false;
+        }
+        let path_of = |number: u32, folder: &str, season: &str| {
+            let mut decision = decided(&disc, number, &format!("X:/decided/{number}.mkv"));
+            let components = [folder, season, "Made Up.mkv"].map(str::to_string).to_vec();
+            decision.path.as_mut().unwrap().components = components;
+            Some(decision)
+        };
+        record.titles[2].decision = path_of(2, own, "Season 03");
+        for gone in ["Made Up", own] {
+            record.titles[0].decision = path_of(0, gone, "season 3");
+            let folder = WorkFolder {
+                format: WORK_FOLDER_FORMAT.to_string(),
+                identity: show_identity(),
+                using: None,
+                how: None,
+                found: vec![],
+                gone: Some(gone.to_string()),
+                open: true,
+                seasons: BTreeMap::new(),
+            };
+            let doc = sheet(&record, &disc, &Given { folder: Some(folder), ..Given::default() });
+            let files: Vec<Option<String>> =
+                doc.titles.iter().map(|title| title.episode.as_ref().unwrap().file.clone()).collect();
+            let decides = Some("X:/decided/2.mkv".to_string());
+            let named = |file: &str| Some(shows_path(file));
+            assert_eq!(files, [named("S03E01 - Made Up 1"), named("S03E02 - Made Up 2"), decides.clone()], "{gone}");
+            let finals: Vec<Option<String>> = doc.titles.iter().map(|title| title.final_path.clone()).collect();
+            assert_eq!(finals, [None, None, decides], "{gone}");
+        }
     }
 
     /// A decision for scan title `number` of `disc` whose final path is `path`, with no track.
