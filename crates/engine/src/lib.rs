@@ -21,6 +21,8 @@ mod folders;
 /// 3 pull request 4, Task 10.
 mod identity;
 mod ipc_server;
+/// Looks at how far a step's program is, while it runs. Def and use: the expected times.
+mod look;
 /// The job's side of keeping a Java menu's files while it is `Detected`, shared by the new job's recording and the
 /// Fingerprint step (plan: agent mode step 3, KF-9 to KF-14).
 mod menu_keep;
@@ -36,6 +38,7 @@ mod notify;
 /// lazymkv's own folders, which no folder of the settings may lie in or hold (the installer's small protections).
 mod own_folders;
 mod owner;
+mod pace;
 mod passes;
 /// The check a `refinalise` runs: whether a filed job's rip is still there to be filed again (phase 3 design, part 7;
 /// ruling T33-R3). Def: T33-12.

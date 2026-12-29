@@ -8,6 +8,8 @@ use lazymkv_core::job::{Action, Event, Failure, FailureClass, NotifyEvent, State
 use lazymkv_core::plan::Mode;
 use serde_json::json;
 
+mod pace;
+
 fn ok(event: Event) -> StepScript {
     StepScript::Result(StepResult { event: Some(event), message: None })
 }
