@@ -561,8 +561,8 @@ mod roles {
         /// For a forced-only stream, its parent.
         pub parent: Option<u32>,
         /// How this track was decided: "flag", "description", "count", "alignment", "closed_captions", "single",
-        /// "no_mark" (nothing explains it: a track in another language, or one without a count beside another full
-        /// one), "remembered", "reviewed".
+        /// "no_mark" (nothing explains it: a track in another language, or one without a count or a language among
+        /// several full ones that were not all timed), "remembered", "reviewed".
         pub decided_by: String,
     }
 
@@ -883,6 +883,12 @@ mod roles {
             self.count(stream).is_none() && self.facts.counts.contains_key(&stream)
         }
 
+        /// The count of a track where it can be compared with the count of another English one: not without a language,
+        /// since the track can be in another one (KP4-E14).
+        fn comparable(&self, stream: u32) -> Option<usize> {
+            language_of(self.title, stream).and_then(|_| self.count(stream))
+        }
+
         /// Whether a track is full where the largest one has `largest` events (8.7 "Events"). One without a count is
         /// taken as full.
         fn is_full(&self, stream: u32, largest: usize) -> bool {
@@ -1043,19 +1049,24 @@ mod roles {
         kept == 0 || kept == kinds.len()
     }
 
-    /// What the counts say of the tracks of one language that no mark explains (`unmarked`): which is the one for the
-    /// parts in another language, and which the one for the deaf (KP4-R5). The first is the first short one, the second
-    /// the longer of exactly two full ones. The tracks that TheDiscDB calls dialogue (`described`) only help to tell
-    /// what is full. Nothing for tracks without a language, since two of them can be in two.
-    fn by_counts(tracks: &Tracks<'_>, unmarked: &[u32], described: &[u32]) -> (Option<u32>, Option<u32>) {
+    /// What the counts say of the tracks of one language that no mark explains (`unmarked`), for those that they name
+    /// (KP4-R5): the first short one is for the parts in another language, any other known not to be full is a further
+    /// one, and the longer of exactly two full ones is for the deaf. The tracks that TheDiscDB calls dialogue
+    /// (`described`) only help to tell what is full. Nothing for a track without a measure and a count, and nothing for
+    /// tracks without a language, since two of them can be in two.
+    fn by_counts(tracks: &Tracks<'_>, unmarked: &[u32], described: &[u32]) -> BTreeMap<u32, SubtitleRole> {
         if unmarked.iter().any(|&stream| language_of(tracks.title, stream).is_none()) {
-            return (None, None);
+            return BTreeMap::new();
         }
         let largest = unmarked.iter().chain(described).filter_map(|&stream| tracks.count(stream)).max().unwrap_or(0);
         let (full, others): (Vec<u32>, Vec<u32>) =
             unmarked.iter().copied().partition(|&stream| tracks.is_full(stream, largest));
+        let not_full = others.iter().copied().filter(|&stream| tracks.count(stream).is_some());
+        let mut named: BTreeMap<u32, SubtitleRole> =
+            not_full.map(|stream| (stream, SubtitleRole::Further)).collect();
         let is_short = |count: usize| (1..FORCED_MAX_EVENTS).contains(&count);
         let parts = others.into_iter().find(|&stream| tracks.count(stream).is_some_and(is_short));
+        named.extend(parts.map(|stream| (stream, SubtitleRole::Forced)));
         let for_deaf = match full.as_slice() {
             &[a, b] => match (tracks.count(a), tracks.count(b)) {
                 (Some(of_a), Some(of_b)) if of_a != of_b => Some(if of_a > of_b { a } else { b }),
@@ -1063,16 +1074,19 @@ mod roles {
             },
             _ => None,
         };
-        (parts, for_deaf)
+        named.extend(for_deaf.map(|stream| (stream, SubtitleRole::Sdh)));
+        named
     }
 
     /// What the tracks `marked` are, which are in chosen languages and which 8.7 does not judge. Only the marks of the
     /// disc and TheDiscDB's descriptions speak here; the text is not read (KO-2, KP2-R4). Each track gets a role of
     /// 8.10 in `kept` or a reason in `dropped`, as 8.7 gives them to the tracks it judges. For each language what fits
     /// first counts. A track that no mark explains joins the `unconfirmed` ones, which stay under every answer; the
-    /// counts only name it, where no mark names another track so (`by_counts`).
+    /// counts only name it (`by_counts`), and not where a mark names another track so. The one for the parts in another
+    /// language would show by itself, so where the answers leave those out it is a further one (KP4-E12).
     fn by_marks(
         tracks: &Tracks<'_>,
+        answers: &Answers,
         marked: &[u32],
         kept: &mut Vec<SubtitleTrack>,
         dropped: &mut BTreeMap<u32, SubtitleDrop>,
@@ -1109,17 +1123,16 @@ mod roles {
                     unmarked.push(stream);
                 }
             }
-            let (short, longer) = by_counts(tracks, &unmarked, &[&dialogue[..], &sdh[..]].concat());
-            let short = short.filter(|_| parts.is_empty());
-            let longer = longer.filter(|_| sdh.is_empty() && captions.is_empty());
+            let named = by_counts(tracks, &unmarked, &[&dialogue[..], &sdh[..]].concat());
+            let can_be_forced = parts.is_empty() && Kind::Parts.stays(answers);
+            let can_be_sdh = sdh.is_empty() && captions.is_empty();
             for &stream in &unmarked {
-                let (role, by) = if Some(stream) == short {
-                    (SubtitleRole::Forced, BY_COUNT)
-                } else if Some(stream) == longer {
-                    (SubtitleRole::Sdh, BY_COUNT)
-                } else {
-                    (SubtitleRole::Regular, BY_NO_MARK)
+                let role = match named.get(&stream).copied().unwrap_or(SubtitleRole::Regular) {
+                    SubtitleRole::Forced if !can_be_forced => SubtitleRole::Further,
+                    SubtitleRole::Sdh if !can_be_sdh => SubtitleRole::Regular,
+                    role => role,
                 };
+                let by = if role == SubtitleRole::Regular { BY_NO_MARK } else { BY_COUNT };
                 kept.push(tracks.track(stream, role, by));
             }
             unconfirmed.extend(unmarked);
@@ -1219,6 +1232,46 @@ mod roles {
         }
     }
 
+    /// A track that a dialogue group gives a role, and how that was decided.
+    type Picked = (u32, &'static str);
+
+    /// The ordinary track of a dialogue group that was not timed, and the one for the deaf, where the counts alone do
+    /// not say it: TheDiscDB calls a track the dialogue, or one has no count to compare (KP4-E14). None where they do.
+    /// TheDiscDB's word goes first. Then one without a language stands behind every one that says it is English, since
+    /// nobody read it (KP4-E15). Then the fewest events are ordinary, but a short track stands behind one without a
+    /// count to compare. Without a description only a track with more events than the ordinary one is for the deaf.
+    fn without_times(tracks: &Tracks<'_>, group: &[u32]) -> Option<(Picked, Option<Picked>)> {
+        let says_sdh = |stream: u32| tracks.says(stream, DescriptionKind::Sdh);
+        let says_dialogue = |stream: u32| tracks.says(stream, DescriptionKind::Dialogue) && !says_sdh(stream);
+        let some_unknown = group.iter().any(|&stream| tracks.comparable(stream).is_none());
+        if !some_unknown && !group.iter().any(|&stream| says_dialogue(stream)) {
+            return None;
+        }
+        let most = |stream: &u32| (tracks.comparable(*stream), std::cmp::Reverse(*stream));
+        let described = group.iter().copied().filter(|&stream| says_sdh(stream)).max_by_key(most);
+        let others: Vec<u32> = group.iter().copied().filter(|&stream| Some(stream) != described).collect();
+        let place = |stream: &u32| {
+            let count = tracks.comparable(*stream);
+            let behind = match count {
+                Some(count) if some_unknown && count < FORCED_MAX_EVENTS => 2,
+                Some(_) => 0,
+                None => 1,
+            };
+            let nameless = language_of(tracks.title, *stream).is_none();
+            (says_sdh(*stream), !says_dialogue(*stream), nameless, behind, count, *stream)
+        };
+        let regular = others.iter().copied().min_by_key(place)?;
+        let fewest = tracks.comparable(regular);
+        let longer = |stream: &u32| fewest.is_some() && tracks.comparable(*stream) > fewest;
+        let by = match fewest {
+            _ if says_dialogue(regular) || (described.is_some() && !says_sdh(regular)) => BY_DESCRIPTION,
+            Some(_) => BY_COUNT,
+            None => BY_NO_MARK,
+        };
+        let by_count = || others.iter().copied().filter(longer).max_by_key(most).map(|stream| (stream, BY_COUNT));
+        Some(((regular, by), described.map(|stream| (stream, BY_DESCRIPTION)).or_else(by_count)))
+    }
+
     // ------------------------------------------------------------------ the decision
 
     /// Spec 8.7 in full, in order: `set_aside`; a counted stream in the file that TheDiscDB describes as commentary
@@ -1250,9 +1303,11 @@ mod roles {
     /// Where 6.4 step 10 measured nothing, a stream's events are those of the file's counts (`facts.counts`; the
     /// what-to-keep design, part 10.2), and a stream there without a count is taken as full and never as empty. When
     /// one of two or more full tracks was not timed, no pair is compared and all of them are one dialogue group
-    /// (KP4-R4): the fewest events are regular, the most SDH, the others further tracks. One without a count is
-    /// regular only when none has a count, and SDH only by its description. Since a commentary could be among them,
-    /// such a group is a doubt.
+    /// (KP4-R4): the fewest events are regular, the most SDH, the others further tracks. Where TheDiscDB calls one the
+    /// dialogue, or one has no count or no language, `without_times` says which is which: the described one is regular,
+    /// one without a language is regular only where no English one is left for it, and one without a count only where
+    /// no English one with 150 events or more is. Neither is SDH but by its description. Since a commentary could be
+    /// among them, such a group is a doubt.
     ///
     /// Where the spec leaves a choice (Task 10's list): `set_aside`'s five lists say which stream is which; a counted
     /// stream TheDiscDB describes as commentary is set aside and dropped; a stream MakeMKV removed (`facts.removed`)
@@ -1408,46 +1463,47 @@ mod roles {
         // description saying SDH overrides the count"), the one with the most events among them, else the track with the
         // most events; as regular, of the rest, the track with the fewest events ("fewer events means regular"), an
         // undescribed track before one described as SDH, so two described-SDH tracks are never kept while an undescribed
-        // one exists (ties by scan order). The others are dropped. A track without a count cannot be compared: only its
-        // description makes it the SDH track, and as regular it comes after those with a count. And the most events
-        // name an SDH track only among two counts or more.
+        // one exists (ties by scan order). The others are dropped. In a group that was not timed a description, or a
+        // track without a count to compare, can go before the counts (`without_times`).
         let says_sdh = |stream: u32| tracks.says(stream, DescriptionKind::Sdh);
+        let picked = if timed { None } else { without_times(&tracks, &group) };
         let mut chosen = group.clone();
         if chosen.len() > 2 {
             doubts.push((vec![Kind::Ordinary, Kind::ForDeaf, Kind::Further], group.clone()));
         }
-        if chosen.len() > 2 || chosen.iter().any(|&stream| tracks.uncounted(stream)) {
+        if let Some((regular_pick, sdh_pick)) = picked {
+            chosen = [Some(regular_pick), sdh_pick].into_iter().flatten().map(|(stream, _)| stream).collect();
+        } else if chosen.len() > 2 {
             let described_sdh: Vec<u32> = chosen.iter().copied().filter(|&stream| says_sdh(stream)).collect();
-            let with_a_count: Vec<u32> = chosen.iter().copied().filter(|&stream| !tracks.uncounted(stream)).collect();
-            let candidates = match with_a_count.len() {
-                _ if !described_sdh.is_empty() => described_sdh,
-                0 | 1 => Vec::new(),
-                _ => with_a_count,
-            };
+            let candidates = if described_sdh.is_empty() { &chosen } else { &described_sdh };
             let most = |stream: &u32| (count(*stream), std::cmp::Reverse(*stream));
-            let sdh_pick = candidates.into_iter().max_by_key(most);
+            let sdh_pick = candidates.iter().copied().max_by_key(most);
             let regular_pick = chosen
                 .iter()
                 .copied()
                 .filter(|&stream| Some(stream) != sdh_pick)
-                .min_by_key(|&stream| (says_sdh(stream), tracks.uncounted(stream), count(stream), stream));
+                .min_by_key(|&stream| (says_sdh(stream), count(stream), stream));
             let keep: BTreeSet<u32> = sdh_pick.into_iter().chain(regular_pick).collect();
-            for &stream in &chosen {
-                if !keep.contains(&stream) {
-                    dropped.insert(stream, SubtitleDrop::ExtraDialogueTrack);
-                }
-            }
             chosen.retain(|stream| keep.contains(stream));
         }
+        for &stream in &group {
+            if !chosen.contains(&stream) {
+                dropped.insert(stream, SubtitleDrop::ExtraDialogueTrack);
+            }
+        }
+        // The only track left to judge was not chosen by its count. One that was measured keeps "count", which the
+        // rules from before the choices write.
         let by_events_rule = |stream: u32| match full.len() {
             2.. if timed => BY_ALIGNMENT,
-            _ if !tracks.uncounted(stream) => BY_COUNT,
-            2.. => BY_NO_MARK,
-            _ => BY_SINGLE,
+            2.. if tracks.comparable(stream).is_none() => BY_NO_MARK,
+            _ if tracks.uncounted(stream) => BY_SINGLE,
+            _ if left_to_judge == [stream] && !facts.events.contains_key(&stream) => BY_SINGLE,
+            _ => BY_COUNT,
         };
-        let mut regular: Option<(u32, &'static str)> = None;
-        let mut sdh: Option<(u32, &'static str)> = None;
+        let mut regular: Option<Picked> = picked.map(|(regular_pick, _)| regular_pick);
+        let mut sdh: Option<Picked> = picked.and_then(|(_, sdh_pick)| sdh_pick);
         match chosen.as_slice() {
+            _ if picked.is_some() => {}
             [one] => {
                 if says_sdh(*one) {
                     sdh = Some((*one, BY_DESCRIPTION));
@@ -1663,7 +1719,7 @@ mod roles {
                 })
         });
 
-        by_marks(&tracks, &marked, &mut kept, &mut dropped, &mut unconfirmed);
+        by_marks(&tracks, answers, &marked, &mut kept, &mut dropped, &mut unconfirmed);
         by_answers(&tracks, answers, &unconfirmed, &by_events_rule, &mut kept, &mut dropped, &mut notes);
 
         // The overrides, last (decided_by "remembered" or "reviewed"): a drop replaces the rule's outcome, a keep sets
