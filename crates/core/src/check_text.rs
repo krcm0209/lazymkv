@@ -241,6 +241,10 @@ fn java_text(check: &SelfTestCheck) -> Option<String> {
         CheckCode::NotFound => {
             said("Not installed. On some discs MakeMKV uses it to tell the real movie from copies made to mislead.")
         }
+        CheckCode::NotRun => said(
+            "Java is installed, but it does not start. On some discs MakeMKV uses it to tell the real movie from \
+             copies made to mislead.",
+        ),
         _ => None,
     }
 }
@@ -254,6 +258,8 @@ fn java_number(version: &str) -> Option<&str> {
 /// The folders of the settings, and what a folder that is made has in common with them.
 fn folder_text(check: &SelfTestCheck) -> Option<String> {
     let host = named(&check.host);
+    // A share whose computer is not named: what is said of a folder of this PC would be wrong.
+    let unnamed_share = named(&check.path).is_some_and(|path| path.starts_with(r"\\") || path.starts_with("//"));
     match check.code {
         CheckCode::Ok => Some(match check.free_bytes {
             Some(free) => format!("lazymkv can save here. {} free.", room(free)),
@@ -271,7 +277,7 @@ fn folder_text(check: &SelfTestCheck) -> Option<String> {
         }
         CheckCode::NoAnswer => match host {
             Some(host) => Some(format!("The computer {host} does not answer. Is it switched on?")),
-            None if named(&check.path).is_some_and(|path| path.starts_with(r"\\") || path.starts_with("//")) => None,
+            None if unnamed_share => None,
             None => said("This drive is not there. Is it plugged in?"),
         },
         CheckCode::AsksLogin => said("This folder asks for a name and a password."),
@@ -286,11 +292,14 @@ fn folder_text(check: &SelfTestCheck) -> Option<String> {
              for {}.",
             host?
         )),
-        CheckCode::NoAccess => Some(format!(
-            "{} knows this name, but does not let it open this folder. On that computer, let your account in. \
-             Then check again.",
-            host?
-        )),
+        CheckCode::NoAccess => match host {
+            Some(host) => Some(format!(
+                "{host} knows this name, but does not let it open this folder. On that computer, let your account in. \
+                 Then check again."
+            )),
+            None if unnamed_share => None,
+            None => said("Windows does not let lazymkv open this folder. Choose another one."),
+        },
         CheckCode::NoWrite => said(
             "lazymkv can open this folder but can't save in it. On the computer that holds the folder, let your \
              account change files there. Then check again.",
@@ -436,6 +445,9 @@ mod tests {
         (JAVA, CheckCode::Ok, "Java 17 is installed."),
         (JAVA, CheckCode::NotFound,
             "Not installed. On some discs MakeMKV uses it to tell the real movie from copies made to mislead."),
+        (JAVA, CheckCode::NotRun,
+            "Java is installed, but it does not start. On some discs MakeMKV uses it to tell the real movie from \
+             copies made to mislead."),
         (ROOTS, CheckCode::Ok, "lazymkv can save here. 40 GB free."),
         (&["staging_root", "tuning_root", "movies_root", "folder"], CheckCode::NotSet, "Choose a folder first."),
         (&["tv_root"], CheckCode::NotSet,
@@ -594,9 +606,9 @@ mod tests {
         }
     }
 
-    /// A sentence that lacks its host, version or number is not said: the engine's own text stands there. Two have
-    /// another sentence instead: a folder without a host that does not answer is on a drive that is not there, and a
-    /// folder that is fine can leave its room out.
+    /// A sentence that lacks its host, version or number is not said: the engine's own text stands there. Three have
+    /// another sentence instead: a folder without a host that does not answer is on a drive that is not there, one that
+    /// may not be opened is on this PC, and a folder that is fine can leave its room out.
     #[test]
     fn a_sentence_never_has_a_hole() {
         let unplugged = "This drive is not there. Is it plugged in?";
@@ -608,6 +620,8 @@ mod tests {
                     let text = check_text(&bare);
                     if FOLDERS.contains(&row) && code == CheckCode::NoAnswer {
                         assert_eq!(text, unplugged, "{row}");
+                    } else if FOLDERS.contains(&row) && code == CheckCode::NoAccess {
+                        assert_eq!(text, CLOSED_HERE, "{row}");
                     } else if ROOTS.contains(&row) && code == CheckCode::Ok {
                         assert_eq!(text, "lazymkv can save here.", "{row}");
                     } else {
@@ -624,16 +638,20 @@ mod tests {
         assert_eq!(check_text(&no_minimum), "engine text");
     }
 
-    /// Without the computer's name, only a folder on a drive is said to be on a drive that is not there.
+    /// What is said of a folder of this PC that may not be opened.
+    const CLOSED_HERE: &str = "Windows does not let lazymkv open this folder. Choose another one.";
+
+    /// Without the computer's name, only a folder on a drive has the sentences on a folder of this PC.
     #[test]
-    fn a_folder_on_a_share_is_never_called_a_drive() {
+    fn a_folder_on_a_share_is_never_called_one_of_this_pc() {
         let unplugged = "This drive is not there. Is it plugged in?";
-        for (path, sentence) in [(r"\\homeserver\media", "engine text"), ("//homeserver/media", "engine text"),
-            (r"D:\movies", unplugged)] {
-            for row in FOLDERS {
-                let silent = SelfTestCheck { path: Some(path.to_string()), host: None,
-                    ..full(row, CheckCode::NoAnswer) };
-                assert_eq!(check_text(&silent), sentence, "{row} {path}");
+        for (code, here) in [(CheckCode::NoAnswer, unplugged), (CheckCode::NoAccess, CLOSED_HERE)] {
+            for (path, sentence) in [(r"\\homeserver\media", "engine text"), ("//homeserver/media", "engine text"),
+                (r"D:\movies", here)] {
+                for row in FOLDERS {
+                    let unnamed = SelfTestCheck { path: Some(path.to_string()), host: None, ..full(row, code) };
+                    assert_eq!(check_text(&unnamed), sentence, "{row} {code:?} {path}");
+                }
             }
         }
     }
