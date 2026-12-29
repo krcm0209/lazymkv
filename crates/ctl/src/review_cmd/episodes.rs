@@ -15,6 +15,7 @@ use lazymkv_core::review_tv;
 use serde_json::json;
 
 use crate::argument_error;
+use crate::peer::ask;
 
 use super::folder::file_name;
 use super::guided::{Asked, Verdict};
@@ -203,7 +204,7 @@ impl Session<'_> {
         if let Some(first) = first {
             payload["first"] = json!(first);
         }
-        let document = self.peer.ask("review", payload).map_err(|failure| failure.report(self.err))?;
+        let document = ask(self.connector, "review", payload).map_err(|failure| failure.report(self.err))?;
         let Some(doc) = readable(document) else {
             let _ = writeln!(self.err, "{UNREADABLE_DOCUMENT}");
             return Err(4);

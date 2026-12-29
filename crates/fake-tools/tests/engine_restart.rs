@@ -14,6 +14,7 @@ use lazymkv_core::job::{
 use lazymkv_core::record::{JobRecord, Transition};
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::ReviewDoc;
+use lazymkv_core::ustar::ustar_entry;
 use lazymkv_dev::cmd::decide::{decide_doc, read_decide_inputs, rec_folder};
 use lazymkv_dev::cmd::plan::PlanOptions;
 use lazymkv_dev::evidence::Ctx;
@@ -1902,4 +1903,29 @@ fn a_job_from_before_the_update_goes_on_as_it_began() {
     assert!(h.staging().join(&id).join("tuning").join(KEY).join("streamhash.txt").is_file());
     let doc: serde_json::Value = serde_json::from_slice(&fs::read(label.join("decide.json")).unwrap()).unwrap();
     assert_eq!(doc.get("passes"), None);
+}
+
+#[test]
+fn a_new_versions_first_start_keeps_the_records_as_they_were() {
+    let h = harness(&["movie-direct"], settings());
+    let kept = || fs::read_dir(h.data().join("backups")).map_or(0, |dir| dir.count());
+    h.insert("tok0", DISC);
+    h.run_until("Ripping");
+    assert_eq!(kept(), 0, "the harness's version is the last one");
+    let dir = h.job_dir(&only_job(&h));
+    let before = fs::read(dir.join("transitions.jsonl")).unwrap();
+    fs::write(h.data().join("last-version.txt"), "0.0.9\n").unwrap();
+    h.restart();
+    h.run_until("Filed");
+    assert_ne!(fs::read(dir.join("transitions.jsonl")).unwrap(), before);
+    let file = fs::read_dir(h.data().join("backups")).unwrap().next().unwrap().unwrap();
+    assert!(file.file_name().to_str().unwrap().starts_with("0.0.9-"));
+    let archive = fs::read(file.path()).unwrap();
+    assert_eq!(ustar_entry(&archive, "transitions.jsonl"), Ok(Some(&before[..])));
+    let log = h.engine_log();
+    let this_start = log.rsplit_once("engine started (lazymkv ").unwrap().1;
+    let next = this_start.lines().nth(1).unwrap();
+    assert!(next.contains("the settings and records of version 0.0.9 are kept in backups/"), "{next}");
+    h.restart();
+    assert_eq!(kept(), 1);
 }

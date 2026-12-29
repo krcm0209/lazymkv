@@ -365,6 +365,39 @@ fn an_answer_that_opens_another_question_stops_the_next_disc_only() {
     assert_eq!(snapshot["discs_waiting"], json!([{"drive": "tok1", "label": "DISC-B", "reason": ANSWERS}]));
 }
 
+/// Review Focus 1. A folder of lazymkv's own that somebody wrote into settings.json by hand: the job that runs goes on
+/// with its own settings, and the next disc waits.
+#[test]
+fn a_folder_of_lazymkvs_own_written_by_hand_stops_the_next_disc_only() {
+    let h = on(&[DISC], json!({}));
+    let hold = ProbeHold::on(&h, &["mkv", "disc:0", KEY]);
+    h.insert("tok0", DISC);
+    h.deliver();
+    assert!(hold.wait_reached(), "the rip never started");
+    let id = format!("{}-1", h.fingerprint(DISC).to_ascii_lowercase());
+    let path = h.data().join("settings.json");
+    let mut settings = json_of(&path);
+    settings["tuning_root"] = json!(h.data().join("tuning"));
+    fs::write(&path, settings.to_string()).unwrap();
+    h.insert("tok1", "disc-b");
+    let second = h.fingerprint("disc-b");
+    h.wait("the second disc is known", |h| h.drives_json()["drives"]["tok1"]["fingerprint"] == json!(second));
+
+    hold.release();
+    wait_filed(&h, &id);
+    let line = "tok1: no job starts: the settings have a problem: tuning_root: ";
+    h.wait("the second disc waits", |h| h.engine_log().contains(line));
+    let (_, snapshot) = client(&h);
+    let waiting = snapshot["discs_waiting"].as_array().unwrap();
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!((&waiting[0]["drive"], &waiting[0]["label"]), (&json!("tok1"), &json!("DISC-B")));
+    let reason = waiting[0]["reason"].as_str().unwrap();
+    assert!(reason.starts_with("a setting has a problem: tuning_root: tuning_root "), "{reason}");
+    let problems = snapshot["problems"].as_array().unwrap();
+    assert!(problems.iter().any(|problem| problem["key"] == json!("tuning_root")), "{problems:?}");
+    assert_eq!(h.job_ids(), [id]);
+}
+
 /// The walk of the disc in tok1 ended long before, and nothing else changes in a drive when its turn comes.
 #[test]
 fn a_client_hears_of_a_disc_that_starts_to_wait_when_its_turn_comes() {

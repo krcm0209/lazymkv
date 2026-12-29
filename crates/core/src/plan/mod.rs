@@ -6130,6 +6130,24 @@ mod tests {
     }
 
     #[test]
+    fn half_a_film_whose_name_ends_in_marks_is_named_and_said_to_be_short_the_first_time() {
+        // Finding H1 of phase 4b: a two-disc extended film, whose first disc holds 1 h 46 min of its 2 h 59 min.
+        let disc = plain_disc("Made Up Film (EXT.) PT. 1", &[106]);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let (search, record) = (made_up_film_search(), made_up_film(Some(179)));
+        let settings = Settings::default();
+        let plan = plan_with(&disc, searched(name.as_ref(), &search, Some(&record)));
+        assert_eq!((plan.identity.tmdb, plan.identity_confidence), (Some(movie_id(501)), 0.50));
+        // The reasons are those of the same half film under its plain name (8.3 rule 4 asks about its title too).
+        let plain = disc_name(None, Some("MADE_UP_FILM"));
+        let as_plain = plan_with(&disc, searched(plain.as_ref(), &search, Some(&record)));
+        assert_eq!(plan.reviews, vec![ReviewReason::IdentityAmbiguous, ReviewReason::TitleAmbiguous]);
+        assert_eq!((&plan.reviews, &plan.titles), (&as_plain.reviews, &as_plain.titles));
+        let short = Some(ShortFilm { seconds: 6360, runtime_min: 179 });
+        assert_eq!(measured(&disc, &settings, &plan, &record, None), (vec![1], short));
+    }
+
+    #[test]
     fn a_film_whose_every_version_is_too_short_is_held() {
         // The left-out version is the longest thing the disc holds of a film of 5 h, so the check names its length.
         let disc = two_versions("2:24:00", "3:14:00");

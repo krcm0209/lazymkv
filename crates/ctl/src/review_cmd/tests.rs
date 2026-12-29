@@ -19,8 +19,9 @@ use lazymkv_core::testsupport::Scratch;
 use lazymkv_core::tracks::SubtitleRole;
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_platform::fakes::{MemoryConnector, MemoryIpc};
-use lazymkv_platform::{ConnectError, IpcStream, IpcTransport};
+use lazymkv_platform::{ConnectError, IpcConnector, IpcStream, IpcTransport};
 use serde_json::{json, Value};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::thread::{self, JoinHandle};
@@ -180,27 +181,21 @@ enum Say {
     Hangup,
 }
 
-/// Accepts one connection, writes a snapshot, then answers each request it reads with the next `Say` (a push of
-/// another job first, which the client must skip), and a request past the script with an error, so a client that
-/// sends too much fails instead of waiting. Returns every request it read; None when nothing connected.
+/// Accepts every connection, writes a snapshot, answers one request on it with the next `Say` (a push of another job
+/// first, which the client must skip), and then closes it: the engine drops a client that does not read its pushes for
+/// some minutes, as each question may take. A request past the script gets an error, so a client that sends too much
+/// fails instead of waiting. Returns every request it read; None when nothing connected.
 fn peer(ipc: MemoryIpc, says: Vec<Say>) -> JoinHandle<Option<Vec<Value>>> {
     thread::spawn(move || {
-        let Ok(mut stream) = ipc.accept() else {
-            return None;
-        };
-        let send = |lines: &[String], stream: &mut IpcStream| {
-            for line in lines {
-                writeln!(stream.writer, "{line}").unwrap();
-            }
-            stream.writer.flush().unwrap();
-        };
-        send(&[SNAPSHOT.to_string()], &mut stream);
         let mut says = says.into_iter();
-        let mut requests = Vec::new();
-        loop {
+        let mut requests: Option<Vec<Value>> = None;
+        while let Ok(IpcStream { mut reader, mut writer }) = ipc.accept() {
+            let requests = requests.get_or_insert_default();
+            // A client that has read all it wants may be gone, so a write that fails is no fault here.
+            let _ = writeln!(writer, "{SNAPSHOT}").and_then(|()| writer.flush());
             let mut line = String::new();
-            if stream.reader.read_line(&mut line).unwrap() == 0 {
-                break;
+            if reader.read_line(&mut line).unwrap() == 0 {
+                continue;
             }
             let request: Value = serde_json::from_str(line.trim_end()).unwrap();
             let id = request["id"].as_u64();
@@ -208,12 +203,12 @@ fn peer(ipc: MemoryIpc, says: Vec<Say>) -> JoinHandle<Option<Vec<Value>>> {
             let reply = match says.next() {
                 Some(Say::Ok(result)) => reply_ok(id, result),
                 Some(Say::Error(message)) => reply_error(id, message, &[]),
-                Some(Say::Hangup) => break,
+                Some(Say::Hangup) => continue,
                 None => reply_error(id, "unexpected request", &[]),
             };
-            send(&[PUSH.to_string(), reply], &mut stream);
+            let _ = writeln!(writer, "{PUSH}\n{reply}").and_then(|()| writer.flush());
         }
-        Some(requests)
+        requests
     })
 }
 
@@ -225,7 +220,7 @@ fn finish(server: JoinHandle<Option<Vec<Value>>>, connector: MemoryConnector) ->
 }
 
 /// `argv` run with `stdin` at a terminal or not: (exit code, standard output, standard error).
-fn call(argv: &[&str], connector: &MemoryConnector, stdin: &str, interactive: bool) -> (i32, String, String) {
+fn call(argv: &[&str], connector: &dyn IpcConnector, stdin: &str, interactive: bool) -> (i32, String, String) {
     let scratch = Scratch::new("ctl-review");
     let ctx = Ctx::for_test(&scratch.0);
     let mut input = stdin.as_bytes();
@@ -318,7 +313,7 @@ fn guided_answers_send_one_review_action() {
         review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "s\nc\ny\n", true);
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(kinds(&requests), ["review", "review_action"]);
-    assert_eq!(requests[1]["id"], 2);
+    assert_eq!(requests[1]["id"], 1);
     assert_eq!(answers_in(&requests[1]), sdh_and_commentary());
     for item in &doc.titles[0].items {
         assert_eq!(out.matches(&review_doc::question(item)).count(), 1, "{out}");
@@ -358,7 +353,7 @@ fn enter_keeps_every_item_and_yes_approves_unchanged() {
     let (code, out, err, requests) =
         review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\ny\n", true);
     assert_eq!((code, err.as_str()), (0, ""));
-    assert_eq!(requests[1], json!({"v": 1, "type": "review_action", "id": 2,
+    assert_eq!(requests[1], json!({"v": 1, "type": "review_action", "id": 1,
                                     "payload": {"job": JOB, "action": "approve"}}));
     assert!(out.ends_with(&format!("lazymkvctl review {JOB} --yes\n{ACCEPTED}\n")), "{out}");
 }
@@ -690,6 +685,50 @@ fn a_connection_closed_after_the_sheet_exits_4() {
     assert_eq!((code, out.as_str(), err.as_str()), (4, "", "lazymkvctl: no engine is running\n"));
 }
 
+/// The questions may take longer than the engine keeps a client that reads nothing. What is asked of it after them
+/// still reaches it: the answers, and a discard.
+#[test]
+fn a_connection_dropped_during_the_questions_loses_nothing() {
+    let doc = subtitles_doc();
+    let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "s\nc\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(answers_in(&requests[1]), sdh_and_commentary());
+    assert!(out.ends_with(&format!("{ACCEPTED}\n")), "{out}");
+
+    let preview = json!({"bytes": 41_300_000_000u64, "files": 3});
+    let then = vec![Say::Ok(preview), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "s\nc\nx\ndiscard\n", true);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(kinds(&requests), ["review", "discard_preview", "discard"]);
+    assert!(out.ends_with(&format!("{DISCARDED_LINE}\n")), "{out}");
+}
+
+/// Connects once, and finds no engine after that.
+struct Once(MemoryConnector, Cell<bool>);
+
+impl IpcConnector for Once {
+    fn connect(&self) -> Result<IpcStream, ConnectError> {
+        if self.1.replace(true) {
+            return Err(ConnectError::NotRunning);
+        }
+        self.0.connect()
+    }
+}
+
+/// The engine may have stopped by the time the questions are answered. The answers still stand in one line.
+#[test]
+fn an_engine_gone_after_the_questions_leaves_the_answers_in_one_line() {
+    let (ipc, connector) = MemoryIpc::new();
+    let server = peer(ipc, vec![Say::Ok(value_of(&subtitles_doc()))]);
+    let once = Once(connector, Cell::new(false));
+    let (code, out, err) = call(&["review", JOB], &once, "s\nc\ny\n", true);
+    drop(once);
+    assert_eq!((code, err.as_str()), (4, "lazymkvctl: no engine is running\n"));
+    let line = format!("lazymkvctl review {JOB} --answer \"{KEY} sub 9=sdh\" --answer \"{KEY} sub 10=commentary\" --yes");
+    assert!(out.ends_with(&format!("To give these answers again without the questions:\n{line}\n")), "{out}");
+    assert_eq!(kinds(&server.join().unwrap().unwrap()), ["review"]);
+}
+
 fn confirmed(preview: Value, typed: &str) -> (bool, String) {
     let mut out = Vec::new();
     let mut input = typed.as_bytes();
@@ -766,7 +805,7 @@ fn discard_asks_with_the_size_and_sends_on_the_word() {
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(kinds(&requests), ["discard_preview", "discard"]);
     assert_eq!(requests[0]["id"], 1);
-    assert_eq!(requests[1]["id"], 2);
+    assert_eq!(requests[1]["id"], 1);
     assert_eq!(requests[1]["payload"], json!({"job": JOB}));
     assert_eq!(out, format!("{ASKED_KNOWN}{DISCARDED_LINE}\n"));
 }
@@ -1003,7 +1042,7 @@ fn guided_answers_on_a_filed_job_send_refinalise() {
         review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "s\nc\ny\n", true);
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(kinds(&requests), ["review", "review_action"]);
-    assert_eq!(requests[1]["id"], 2);
+    assert_eq!(requests[1]["id"], 1);
     assert_eq!(answers_in_action(&requests[1], "refinalise"), sdh_and_commentary());
     for item in &doc.titles[0].items {
         assert_eq!(out.matches(&review_doc::question(item)).count(), 1, "{out}");
@@ -1335,7 +1374,7 @@ fn enter_at_every_title_question_changes_nothing() {
     let doc = titles_doc(["feature", "not_wanted"]);
     let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\ny\n", true);
     assert_eq!((code, err.as_str()), (0, ""));
-    assert_eq!(requests[1], json!({"v": 1, "type": "review_action", "id": 2,
+    assert_eq!(requests[1], json!({"v": 1, "type": "review_action", "id": 1,
                                    "payload": {"job": JOB, "action": "approve"}}));
     assert!(out.contains("Your answers change nothing: the job would file as it stands.\n"), "{out}");
     // An answer equal to how the title stands is no change either, but it is one the user named (KP3-R9).
@@ -2346,7 +2385,7 @@ fn an_unknown_proposed_word_is_no_proposal() {
     let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\ny\n", true);
     assert_eq!((code, err.as_str()), (0, ""), "{out}");
     assert!(!out.contains(CUT_NAME_LINE), "{out}");
-    assert_eq!(requests[1], json!({"v": 1, "type": "review_action", "id": 2,
+    assert_eq!(requests[1], json!({"v": 1, "type": "review_action", "id": 1,
                                     "payload": {"job": JOB, "action": "approve"}}));
     assert_eq!(out.matches("[Enter = leave unanswered]\n").count(), 2, "{out}");
     let again = format!("To give these answers again without the questions:\nlazymkvctl review {JOB} --yes\n");

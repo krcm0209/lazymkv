@@ -126,7 +126,8 @@ say.
 
 Apart from the tuning copy, the settings, logs and job records of lazymkv stay on this PC, in `C:\ProgramData\lazymkv`.
 If the engine cannot start, it may leave `start-refused.json` there too: the time, lazymkv's version and the reason. The
-next start that works removes it.
+next start that works removes it. The first start of a new version keeps a copy of the settings and records there, in
+the folder `backups`; the newest three copies stay.
 
 ## MakeMKV
 
@@ -143,8 +144,7 @@ MakeMKV has to fetch.
 ## Agent mode
 
 [Agent mode](../README.md#agent-mode-read-the-discs-own-menu) lets an AI agent program of your own look at a disc's
-menu. It is off until you name a program in `menu_agent_command`, and it cannot be used with today's release zip alone,
-because the part that plays a menu is not in it yet.
+menu. It is off until you name a program in `menu_agent_command`.
 
 When it is on, lazymkv itself still sends nothing for it. It starts your program and gives it:
 
@@ -227,16 +227,15 @@ more, and leaves out each part in which it still finds something.
   you only try goes to the same place and is not kept.
 
 lazymkv downloads no program, no update and no model while it runs, and it does not look for a new version of itself.
-Everything it needs is in the release zip, apart from MakeMKV, Java, and the two things agent mode needs: the menu
-player and your agent program.
+Everything it needs is in the release zip, apart from MakeMKV, Java, and the agent program that agent mode uses.
 
 ## If you build lazymkv yourself
 
 Building is different from running. Rust's tools download the compiler and the libraries that lazymkv uses, and the
 build downloads two text recognition models from their project's storage, unless you give it copies. The workflow that
-makes the release zip runs on GitHub's machines and also downloads FFmpeg, zlib and MKVToolNix from their own sites.
-None of this knows anything about your discs. The tests ask no website anything, apart from a few that are marked to be
-run by hand.
+makes the release zip runs on GitHub's machines and also downloads FFmpeg, zlib, MKVToolNix, libbluray and FreeType
+from their own sites. None of this knows anything about your discs. The tests ask no website anything, apart from a few
+that are marked to be run by hand.
 
 The developers' tool `lazymkv-dev`, and `lazymkvctl` when you point it at a recording folder, can ask TMDb again for an
 answer that is older than six months. `lazymkv-dev report replay` asks TMDb for all that a report needs. They do so only
