@@ -280,10 +280,10 @@ pub struct PlanInputs<'a> {
 /// play-all of shorter parts, such as an extras playlist or a feature and its 10-minute credits clip, is not rule 3.1's
 /// play-all title, and rule 3 runs directly, as TheDiscDB's movie kind would make it anyway; every play-all group of
 /// any parts is left out of the episode-length groups, 8.5 "play all titles are dropped", OR15; on a DVD rule 3.1's
-/// play-all is one by length, and those are left out of 8.2's test and the episodes' running times but never dropped,
-/// PU-16; when TheDiscDB does not state the kind and rule 3 plans exactly one feature that is one of those play-all
-/// titles, the plan is held at 0.60 with title_ambiguous and an evidence sentence for review, 8.3 rule 3.5 under ruling
-/// G1); identify (8.1) over
+/// play-all is one by length, and those are left out of 8.2's test and the episodes' running times; the rule drops no
+/// title, though one longer than an episode can be is no candidate of a TV plan, PU-16; when TheDiscDB does not state
+/// the kind and rule 3 plans exactly one feature that is one of those play-all titles, the plan is held at 0.60 with
+/// title_ambiguous and an evidence sentence for review, 8.3 rule 3.5 under ruling G1); identify (8.1) over
 /// `inputs.lookups` with `remembered` set to `inputs.remembered.map(|r| r.tmdb)` and `reviewed` to
 /// `inputs.overrides.and_then(|o| o.identity)`, after `record_to_fetch` is asked again with the planned kind (T42-R14):
 /// when the kind changes its choice and a record of another identity than the chosen one is in hand, that record is
@@ -369,8 +369,8 @@ fn plan_with(inputs: &PlanInputs<'_>, answers: &Answers) -> Result<Plan, String>
         .map(|tmdb| tmdb.kind);
     // 8.5 "play all titles are dropped" (OR15: any parts): no play-all group is an episode, so each is left out until none is.
     let (episode_groups, play_all_titles) = tv::without_play_all(&groups, disc.is_dvd);
-    // PU-16: a DVD's play-alls by length are no episodes either, though they stay in the plan, so only the running
-    // times leave them out.
+    // PU-16: a DVD's play-alls by length are no episodes either, so the running times leave them out. The rule drops no
+    // title: the plan's groups keep them, and only 8.2's episode length says whether one is a candidate.
     let timed = kind::without_play_all_by_length(&episode_groups, disc.is_dvd);
     let episode_seconds: Vec<u32> = kind::episode_length_groups(&timed).iter().map(|group| group.seconds).collect();
     // Phase 4 design part 10, source 3 (T44-R10 to R12, T44-E2): the one fitting TMDb match, read only without the
@@ -4758,6 +4758,18 @@ mod tests {
             plan.titles.iter().map(|planned| (planned.title, planned.role.clone())).collect();
         let numbered = |title: u32, numbers: &[u32]| (title, episode(None, numbers, None));
         assert_eq!(roles, [numbered(1, &[1]), numbered(2, &[2]), numbered(3, &[])]);
+        assert_eq!(plan.reviews, vec![ReviewReason::IdentityUnknown, ReviewReason::TvUnmapped]);
+    }
+
+    #[test]
+    fn a_dvds_play_all_longer_than_an_episode_can_be_is_not_ripped() {
+        // 140 minutes is no episode (8.2), so the TV plan of a disc no database knows does not hold it (PU-16).
+        let disc = dvd_minutes_disc("MADE_UP", &[70, 70, 140]);
+        let plan = plan_with(&disc, LookupInputs::default());
+        assert_eq!((plan.kind, plan.kind_source), (Kind::Tv, KindSource::PlayAll));
+        let roles: Vec<(u32, PlannedRole)> =
+            plan.titles.iter().map(|planned| (planned.title, planned.role.clone())).collect();
+        assert_eq!(roles, [(1, episode(None, &[1], None)), (2, episode(None, &[2], None))]);
         assert_eq!(plan.reviews, vec![ReviewReason::IdentityUnknown, ReviewReason::TvUnmapped]);
     }
 

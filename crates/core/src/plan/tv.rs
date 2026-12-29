@@ -630,8 +630,9 @@ pub fn first_unknown(disc_number: Option<u32>, session: Option<&SeasonSession>) 
 /// name, a two-episode suggestion's names joined with " / ". With no `start` (`first_unknown`, PU-15) every title is
 /// an episode with no numbers, and the caller says why.
 /// The caller passes the groups to suggest: a play-all group (8.5, OR15: `kind::play_all`, parts of any length) is left
-/// out by plan::plan (`without_play_all`) before this is called; a DVD's play-all by length is passed in and is
-/// suggested as not wanted. Def: T6. Use: T7.
+/// out by plan::plan (`without_play_all`) before this is called; a DVD's play-all by length is passed in, and one of
+/// episode length is suggested as not wanted (PU-16; a longer one is no candidate, whatever the rule says). Def: T6.
+/// Use: T7.
 pub fn unmapped(
     groups: &[Group],
     disc: &Disc,

@@ -140,9 +140,9 @@ pub fn structure_says_tv(groups: &[Group]) -> bool {
 /// Spec 8.5's play-all title, ruling OR15: the index of a group whose segment list is the concatenation of two or more other
 /// groups' lists, whose segments follow one another in the whole list (the parts may be any other groups of any length in
 /// any group order, each used once; truncated groups never count); None when none is. Never answers for a DVD
-/// (segments restart per title), whose play-alls by length (`play_all_by_length`) are not dropped. A truncated group is
-/// never the play-all title either. The first such group in group order is returned. 8.3 rule 3.1 reads it more
-/// narrowly, see `play_all_of_episodes`. Def: T5. Use: T6 (`tv::without_play_all`).
+/// (segments restart per title); the rule for a DVD's play-alls by length (`play_all_by_length`) drops no title. A
+/// truncated group is never the play-all title either. The first such group in group order is returned. 8.3 rule 3.1
+/// reads it more narrowly, see `play_all_of_episodes`. Def: T5. Use: T6 (`tv::without_play_all`).
 pub fn play_all(groups: &[Group], dvd: bool) -> Option<usize> {
     play_all_where(groups, dvd, &|_| true)
 }
@@ -213,7 +213,8 @@ pub fn play_all_by_length(groups: &[Group], dvd: bool) -> Vec<u32> {
 }
 
 /// `groups` without a DVD's play-alls by length (PU-16), for the kind and the episodes' running times. Every group when
-/// `dvd` is false. No title is dropped from the plan by it.
+/// `dvd` is false. The rule drops no title from the plan; one longer than an episode can be is no candidate of a TV
+/// plan, whatever the rule says.
 pub(crate) fn without_play_all_by_length(groups: &[Group], dvd: bool) -> Vec<Group> {
     let found = play_all_by_length(groups, dvd);
     let stays = |group: &&Group| !group.titles.first().is_some_and(|title| found.contains(title));
