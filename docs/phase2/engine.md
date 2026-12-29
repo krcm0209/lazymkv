@@ -392,9 +392,10 @@ an envelope with the keys `v` (the protocol version, 1), `type`, `id` (`Option<u
 tag and fields flattened beside `job_id`, `fingerprint`, `title`, `drive`, `message` and `time` (Unix seconds, S42);
 the events are `disc_done`, `already_ripped`, `filed`, `needs_review`, `waiting`, `resumed`, `failed`, `eject_failed`,
 `test` (`lazymkvctl test-message`), `folders_closed` and, since 2026-12-29, `engine_restarted` (the engine ended by
-itself and was started again). `folders_closed` says that lazymkv could not use folders of the settings
-after a start of the engine; its field `folders` holds their settings, such as `["movies_root", "tv_root"]`, and
-`job_id`, `fingerprint`, `title` and `drive` are null (S80, 2026-12-29).
+itself and was started again) and `new_version` (a newer lazymkv is out; its field `version` holds the number;
+`docs/phase5/version-notice.md`). `folders_closed` says that lazymkv could not use folders of the settings
+after a start of the engine; its field `folders` holds their settings, such as `["movies_root", "tv_root"]`. In these
+three `job_id`, `fingerprint`, `title` and `drive` are null (S80, 2026-12-29).
 
 Since 2026-12-29 a job summary of `snapshot` and `job_update` can end with `expected_disc_out_unix`,
 `expected_in_library_unix` and `expected`. Each is left out when it is not known, and `history` never has them. A

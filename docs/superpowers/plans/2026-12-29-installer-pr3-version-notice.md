@@ -110,7 +110,7 @@ Rulings made while building are VN-E1 onwards, in the notes.
   - `pub fn out(&self, own: &OwnVersion) -> Option<&str>`: the newest version seen, when it is newer than `own`
 - Produces, in `lazymkv_clients`: `pub const LATEST_RELEASE_URL: &str`, `pub fn latest_release(t: &dyn HttpTransport) -> Result<String, PendingReason>`
 
-- [ ] **Step 1: Write the failing tests** in `new_version.rs`:
+- [x] **Step 1: Write the failing tests** in `new_version.rs`:
 
 ```rust
 fn own(text: &str) -> OwnVersion {
@@ -200,10 +200,10 @@ fn a_file_that_does_not_fit_is_refused() {
 }
 ```
 
-- [ ] **Step 2: Run them.** `CARGO test --locked --offline -p lazymkv-core --lib new_version::`. Expected: does not compile, the module is empty.
-- [ ] **Step 3: Implement.** The own number ends at the first `-` or `+`; only a `-` makes it older. `released` reads one field with `serde`, takes one leading `v` off, reads the rest with `version_triple` and writes the three numbers anew. `VersionCheck::read` refuses a `newest` or `told` that `version_triple` does not read.
-- [ ] **Step 4: Run Step 2's command.** Expected: PASS.
-- [ ] **Step 5: Write the failing tests** in `releases.rs`, over `RecordedTransport`:
+- [x] **Step 2: Run them.** `CARGO test --locked --offline -p lazymkv-core --lib new_version::`. Expected: does not compile, the module is empty.
+- [x] **Step 3: Implement.** The own number ends at the first `-` or `+`; only a `-` makes it older. `released` reads one field with `serde`, takes one leading `v` off, reads the rest with `version_triple` and writes the three numbers anew. `VersionCheck::read` refuses a `newest` or `told` that `version_triple` does not read.
+- [x] **Step 4: Run Step 2's command.** Expected: PASS.
+- [x] **Step 5: Write the failing tests** in `releases.rs`, over `RecordedTransport`:
 
 ```rust
 #[test]
@@ -233,8 +233,8 @@ fn an_answer_without_a_version_says_why_in_fixed_words() {
 }
 ```
 
-- [ ] **Step 6: Run** `CARGO test --locked --offline -p lazymkv-clients --lib releases::`. Expected: does not compile. **Implement** `latest_release` with `fetch`: 200 goes through `released`, every other status is `PendingReason::Status`. Run it again. Expected: PASS.
-- [ ] **Step 7: Commit** `feat: the number of the newest release can be asked for`.
+- [x] **Step 6: Run** `CARGO test --locked --offline -p lazymkv-clients --lib releases::`. Expected: does not compile. **Implement** `latest_release` with `fetch`: 200 goes through `released`, every other status is `PendingReason::Status`. Run it again. Expected: PASS.
+- [x] **Step 7: Commit** `feat: the number of the newest release can be asked for`.
 
 ### Task 2: The setting
 
@@ -245,7 +245,7 @@ fn an_answer_without_a_version_says_why_in_fixed_words() {
 **Interfaces:**
 - Produces: `pub version_check: bool` in `Settings`, default `true`, the last key before `setup_done`.
 
-- [ ] **Step 1: Change the tests that list the settings.** In `the_defaults_serialise_as_spec_14s_keys_in_its_order` the text ends with `"messages":{…},"version_check":true}`. In `plan.rs` the last key is `version_check`. In the eight files `"version_check": true` follows `messages`. In `report.rs` the string for `settings.json` gets `/version_check` after `/messages/webhook`. And a new test beside `every_channel_is_on_until_it_is_switched_off`:
+- [x] **Step 1: Change the tests that list the settings.** In `the_defaults_serialise_as_spec_14s_keys_in_its_order` the text ends with `"messages":{…},"version_check":true}`. In `plan.rs` the last key is `version_check`. In the eight files `"version_check": true` follows `messages`. In `report.rs` the string for `settings.json` gets `/version_check` after `/messages/webhook`. And a new test beside `every_channel_is_on_until_it_is_switched_off`:
 
 ```rust
 #[test]
@@ -256,10 +256,10 @@ fn the_version_check_is_on_until_it_is_switched_off() {
 }
 ```
 
-- [ ] **Step 2: Run** `CARGO test --locked --offline -p lazymkv-core --lib settings::`. Expected: does not compile, `Settings` has no `version_check`.
-- [ ] **Step 3: Implement** the key and the row `("/version_check", Word)`. Its doc comment says what it switches and that no job reads it.
-- [ ] **Step 4: Run** `CARGO test --locked --offline -p lazymkv-core --lib -- settings:: report::`, `CARGO test --locked --offline -p lazymkv-dev --lib -- plan:: decide::` and `CARGO test --locked --offline -p fake-tools --test report`. Expected: PASS. Another test that lists the settings and is not named here is changed in the same way and noted.
-- [ ] **Step 5: Commit** `feat: a setting for the notice about new versions`.
+- [x] **Step 2: Run** `CARGO test --locked --offline -p lazymkv-core --lib settings::`. Expected: does not compile, `Settings` has no `version_check`.
+- [x] **Step 3: Implement** the key and the row `("/version_check", Word)`. Its doc comment says what it switches and that no job reads it.
+- [x] **Step 4: Run** `CARGO test --locked --offline -p lazymkv-core --lib -- settings:: report::`, `CARGO test --locked --offline -p lazymkv-dev --lib -- plan:: decide::` and `CARGO test --locked --offline -p fake-tools --test report`. Expected: PASS. Another test that lists the settings and is not named here is changed in the same way and noted.
+- [x] **Step 5: Commit** `feat: a setting for the notice about new versions`.
 
 ### Task 3: The engine asks and tells
 
@@ -282,9 +282,9 @@ fn the_version_check_is_on_until_it_is_switched_off() {
   - `Msg::VersionLook`, `Msg::VersionAnswer(Result<String, String>)`
   - `Harness::own_version(&self, version: &str)`: from the next `start` on; the harness has None until then
 
-- [ ] **Step 1: Write the failing tests of the words and the types.** In `job/tests.rs` the row `NotifyEvent::NewVersion { version: "0.2.0" }`, `new_version`, `{"event":"new_version","version":"0.2.0"}`. In `ipc.rs` the list of the snapshot's keys ends with `drives`, `new_version`, and an older engine's snapshot without the key reads as None. In `words.rs`: `new_version("0.2.0", "0.1.0")` is the sentence of the Global Constraints.
+- [x] **Step 1: Write the failing tests of the words and the types.** In `job/tests.rs` the row `NotifyEvent::NewVersion { version: "0.2.0" }`, `new_version`, `{"event":"new_version","version":"0.2.0"}`. In `ipc.rs` the list of the snapshot's keys ends with `drives`, `new_version`, and an older engine's snapshot without the key reads as None. In `words.rs`: `new_version("0.2.0", "0.1.0")` is the sentence of the Global Constraints.
 
-- [ ] **Step 2: Write the failing tests of the engine** in `engine_app.rs`:
+- [x] **Step 2: Write the failing tests of the engine** in `engine_app.rs`:
 
 ```rust
 // ---- The notice about a new version (the installer's pull request 3) ----
@@ -338,19 +338,19 @@ fn kept(h: &Harness) -> Value {
   - `a_file_that_cannot_be_written_keeps_github_unasked`: a folder of the name `version-check.json`. The first look asks nothing and writes one line that begins `version-check.json could not be written, so GitHub is not asked`; a look an hour later adds none.
   - `a_damaged_file_is_begun_anew`: `version-check.json` holds `{`. After the start `engine.log` has `version-check.json is dropped, so GitHub is asked anew: ` and the reason; the first look asks and tells.
 
-- [ ] **Step 3: Run** `CARGO test --locked --offline -p lazymkv-core --lib -- job:: ipc::`. Expected: does not compile.
-- [ ] **Step 4: Implement** in `owner.rs`:
+- [x] **Step 3: Run** `CARGO test --locked --offline -p lazymkv-core --lib -- job:: ipc::`. Expected: does not compile.
+- [x] **Step 4: Implement** in `owner.rs`:
   - `load` reads the file only when the own version is one to compare. `run` then starts the timer of 5 minutes before its first message.
   - `VersionLook` starts the timer of 60 minutes first. Then it goes on only if `settings_file()` reads, `version_check` is on, `setup_done` is `Some(true)` and the check is `due`. It sets `asked_unix` in memory, writes the file (VN-R3), and asks on a thread of its own, which sends `VersionAnswer`. A stop does not wait for that thread.
   - `VersionAnswer` is dropped when the notice is off by now. An `Err` is the line in the log. Otherwise: `answered`, the file, `mark_overview`, and the message if there is one to tell. A file that can't be written then is a line in the log, and the message goes out.
   - The message: with `has_app` through `send`. Without it, an older `NewVersion` in `for_app` goes and `send_and_keep` takes the new one. The doc comment of `send_and_keep` no longer promises this for later.
   - `overview` fills `new_version` from `out` while `version_check` is on. `quiet_message` drops both messages: a forced stop is no time for news, and the next request comes a day later.
-- [ ] **Step 5: Run** Step 3's command, `CARGO test --locked --offline -p lazymkv-engine --lib -- words:: store:: app_run::`, `CARGO test --locked --offline -p lazymkv-ctl --lib keep_cmd` and `CARGO test --locked --offline -p fake-tools --test engine_app --test ctl_engine`. Expected: PASS.
-- [ ] **Step 6: Commit** `feat: the engine says when a new version is out`.
+- [x] **Step 5: Run** Step 3's command, `CARGO test --locked --offline -p lazymkv-engine --lib -- words:: store:: app_run::`, `CARGO test --locked --offline -p lazymkv-ctl --lib keep_cmd` and `CARGO test --locked --offline -p fake-tools --test engine_app --test ctl_engine`. Expected: PASS.
+- [x] **Step 6: Commit** `feat: the engine says when a new version is out`.
 
 ### Task 4: documents, review, ready
 
-- [ ] **Step 1: `docs/privacy.md`.** It says what the code does, so it is read whole and compared, not only changed at these places:
+- [x] **Step 1: `docs/privacy.md`.** It says what the code does, so it is read whole and compared, not only changed at these places:
   - The first paragraph: a few short requests to two websites about the disc, one request a day to GitHub about a new version, and a message to an address of your own.
   - The table's row: `[GitHub](#github)` | Nothing but the program's name and version | Once a day, after the set-up is finished | Set `version_check` to `false`.
   - "The two websites are always asked over an encrypted connection": all three are.
@@ -359,12 +359,12 @@ fn kept(h: &Harness) -> Value {
   - "Neither website is ever sent one" (a file path): none of the three is.
   - "lazymkv downloads no program … and it does not look for a new version of itself": the second half goes, the first stays.
   - The part "Planned" goes, since its one point is built.
-- [ ] **Step 2: `SECURITY.md:40`.** lazymkv never updates itself. It says when a new version is out, unless that is switched off, and "Watch", "Custom", "Releases" stays as the other way.
-- [ ] **Step 3: Notes** in `docs/phase5/version-notice.md`: what was built, the rulings VN-R and VN-E, what CI measured, what is not known (below), and what the others take:
+- [x] **Step 2: `SECURITY.md:40`.** lazymkv never updates itself. It says when a new version is out, unless that is switched off, and "Watch", "Custom", "Releases" stays as the other way.
+- [x] **Step 3: Notes** in `docs/phase5/version-notice.md`: what was built, the rulings VN-R and VN-E, what CI measured, what is not known (below), and what the others take:
   - Pull request 4: `version-check.json` for the list of what the engine writes.
   - The app's page Help: `overview.new_version` for the line, the setting for the switch, the fixed address `https://github.com/krcm0209/lazymkv/releases/latest` for the link, and `notice` with `new_version` for Windows' message. The app's `match` over the events needs an arm for it.
   - The first release: it has to be published as a full one, and with it the notice is seen for the first time (the design, 9.3).
-- [ ] **Step 4: Older documents.**
+- [x] **Step 4: Older documents.**
   - `docs/superpowers/specs/2026-10-04-lazymkv-design.md`: 5 (the row `version-check.json` after `pace.json`), 12 (the event, the field `version`, that it goes to the app alone while the app is closed, no first words), 14 (`version_check`). Part 16.1 and the phase table are left to the app design session, which gets a line in the shared notes.
   - `docs/superpowers/specs/2026-10-21-phase-2-engine-design.md:552`: the file's row.
   - `docs/phase2/engine.md:394`: the event and its field. `docs/phase5/app-engine.md:21` and `:76`: `notice`, the event's row, and `new_version` in `snapshot` and `overview`.

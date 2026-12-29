@@ -321,6 +321,8 @@ Points 5 and 7 need three more calls of Task Scheduler's interface, for which `p
 - **Turning it off.** The setting `version_check`, on by default (IO-6), a switch on the page Help, and `lazymkvctl settings set`. Off means that no request is made.
 - **Never** does lazymkv fetch or start a Setup.
 
+**As built** (2026-12-29; rulings VN-R1 to VN-R16 in `docs/superpowers/plans/2026-12-29-installer-pr3-version-notice.md`, notes in `docs/phase5/version-notice.md`). The engine looks 5 minutes after a start and then every hour, and asks when the last request is a day old (VN-R1). The time is written before the request, so a try without an answer counts too (VN-R2). A version is told when it is newer than the program's own and than the last one told (VN-R10).
+
 **What to watch.** GitHub leaves out drafts and pre-releases. A release therefore has to be published as a full one, or nobody hears of it. A build with version 0.0.0 asks nothing.
 
 `docs/privacy.md` says today that lazymkv "does not look for a new version of itself". The same pull request changes that sentence, adds a row to the table and a section, and takes the point off "Planned".
@@ -506,7 +508,7 @@ The owner accepted all eight recommended answers on 2026-12-29.
 - **IC-17.** The logs' limits: 10 MB and one older file, 2 MB for the app, 5 MB for a job.
 - **IC-18.** Folders are compared by name everywhere, and by their real place only when a value is tried.
 - **IC-19.** With a refused folder in the settings no disc starts, also after an update.
-- **IC-20.** Two messages are kept until the app is there: lazymkv was started again, and a new version is out. The second comes once for each version.
+- **IC-20.** Two messages are kept until the app is there: lazymkv was started again, and a new version is out. The second comes once for each version. How the notice was built is in VN-R1 to VN-R16 of its plan.
 - **IC-21.** The answer from GitHub gives a number and never an address.
 - **IC-22.** Once the engine has stopped, a removal ends early only if a task can't be removed.
 - **IC-23.** `menu-remove` runs at each removal, whether agent mode was used or not.

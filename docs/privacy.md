@@ -1,23 +1,24 @@
 # What leaves your PC
 
 lazymkv has no account of its own, collects no statistics and sends no crash reports. It sends a few short requests to
-two websites to find out which film or show a disc is, and a message to an address of your own if you set one. This
-page lists all of it: what is sent, to whom, why, when, and how to turn it off where that is possible. It describes the
-code as it is today.
+two websites to find out which film or show a disc is, asks GitHub once a day whether a new version of lazymkv is out,
+and sends a message to an address of your own if you set one. This page lists all of it: what is sent, to whom, why,
+when, and how to turn it off where that is possible. It describes the code as it is today.
 
 | To whom | What | When | How to turn it off |
 |---|---|---|---|
 | [TheDiscDB](#thediscdb) | Two codes worked out from the disc | A new job for a disc | There is no switch today |
 | [TMDb](#tmdb) | Your TMDb token, the disc's name, what you type in a review | A new job, a review, a job that you file again, an answer that is missing or out of date, a self-test, a token that you try | Remove the token; new discs are then ripped but not filed |
-| [Your webhook](#your-webhook) | A short message about each job, with the film's title or the disc's name, and at times a file's full path | Only if you set one; trying one makes a connection and sends no message | Switch it off or remove the webhook |
+| [GitHub](#github) | Nothing but lazymkv's name and version | Once a day, after the set-up is finished | Set `version_check` to `false` |
+| [Your webhook](#your-webhook) | A short message about each job, with the film's title or the disc's name, and at times a file's full path; also one about a new version of lazymkv | Only if you set one; trying one makes a connection and sends no message | Switch it off or remove the webhook |
 | [Your network share](#your-own-storage) | The films, the rips and what was read from their subtitles; more with tuning evidence on | Only if you choose a share; trying one sends a small file or your login | Choose a local folder |
 | [MakeMKV's own servers](#makemkv) | What MakeMKV sends is not known to us | When MakeMKV runs | In MakeMKV's preferences |
 | [Your AI agent's service](#agent-mode) | Pictures and text from the disc's menu | Only in agent mode, which is off | Leave it off |
 
 Every request that lazymkv makes itself names the program and its version (`lazymkv/0.0.0`). Beyond that it holds only
-what this page lists. As with any website, the other side also sees your internet address. The two websites are always
-asked over an encrypted connection (HTTPS). If any program on your PC crashes, Windows itself may report that to
-Microsoft, as your Windows settings say.
+what this page lists. As with any website, the other side also sees your internet address. TheDiscDB, TMDb and GitHub
+are always asked over an encrypted connection (HTTPS). If any program on your PC crashes, Windows itself may report that
+to Microsoft, as your Windows settings say.
 
 ## TheDiscDB
 
@@ -65,11 +66,31 @@ a saved answer is more than six months old and is needed again.
 you try one with `lazymkvctl check-value`. It still rips a new disc and gives it back, but the job then waits, or is
 held for you, and is not filed until you set a token again.
 
+## GitHub
+
+[GitHub](https://github.com/krcm0209/lazymkv) is where lazymkv is published. lazymkv asks
+`api.github.com/repos/krcm0209/lazymkv/releases/latest` for the newest release. The request holds lazymkv's name and
+version, since GitHub refuses one without a name, and nothing about you, your PC or your discs.
+
+**Why:** lazymkv does not update itself, so without this you would not hear of a version that mends a fault. Of the
+answer lazymkv reads only the version number. If that is newer than yours, it tells you so, once for each version, and
+`lazymkvctl status` shows the number. **Nothing is downloaded and nothing is installed.** You get the new version
+yourself, from lazymkv's page on GitHub.
+
+**When:** at most once a day, and not before the set-up is finished. The first time is about five minutes after a start.
+When no answer comes, lazymkv says nothing and asks again a day later. The time of the last request, the newest version
+and the one you were told of stay on your PC, in `version-check.json` in `C:\ProgramData\lazymkv`. A lazymkv that you
+built yourself from this source has the version 0.0.0 and does not ask.
+
+**Turning it off:** write `{"version_check": false}` into a file and run `lazymkvctl settings set FILE`. From then on
+lazymkv does not ask.
+
 ## Your webhook
 
 If you give lazymkv a webhook address, such as Home Assistant's, it sends a short message there when something happens
 to a disc: ripped, already ripped, filed, held for you, waiting, going on again, failed, or not ejected. It also sends
-one when it cannot use one of your folders after a start. This is a complete example (the film is made up):
+one when it cannot use one of your folders after a start, when it stopped by itself and was started again, and when a
+new version of lazymkv is out. This is a complete example (the film is made up):
 
 ```json
 {
@@ -87,10 +108,12 @@ As the example shows, **the message can hold a full path,** with the name of you
 it names the show, the season, the episodes and the show's folder. When the title is not sure, a message begins with
 the disc's own name where it has one. A message about a problem can hold a path too, or a line that a tool printed, or
 the web address of a search with the disc's name in it. A message about folders that lazymkv cannot use can name the
-computer that holds them and the share. Some messages have one more field, with the reason or with the names of those
-settings, such as `movies_root`.
+computer that holds them and the share. The messages about a restart and about a new version name no disc and no path.
+Some messages have one more field, with the reason, with the names of those settings, such as `movies_root`, or with the
+number of the new version.
 
-**Why:** so that you hear about a disc, or about a folder that lazymkv cannot use, without looking at the PC.
+**Why:** so that you hear about a disc, about a folder that lazymkv cannot use, or about lazymkv itself without looking
+at the PC.
 
 **When:** at each such event, and when you run `lazymkvctl test-message`, whose message names no disc. A message that
 does not arrive is tried three times. The self-test and `lazymkvctl check-value` only check that the address accepts
@@ -220,14 +243,15 @@ more, and leaves out each part in which it still finds something.
   no problem report holds it. The name of the folder that is used or picked goes further: it is part of the file's
   path, which a message to your webhook can hold, and it is in the job's records, which are copied to your
   `tuning_root` folder if you keep tuning evidence.
-- **File paths.** Neither website is ever sent one. Your webhook can be, as shown above.
+- **File paths.** TheDiscDB, TMDb and GitHub are never sent one. Your webhook can be, as shown above.
 - **Your MakeMKV key.** lazymkv reads it for one purpose: to remove it from the MakeMKV logs that it keeps.
 - **Your token, webhook addresses and share passwords.** They are kept in Windows Credential Manager. The token goes
   only to TMDb, a webhook address is used only to reach that webhook, and a password goes only to its share. One that
   you only try goes to the same place and is not kept.
 
-lazymkv downloads no program, no update and no model while it runs, and it does not look for a new version of itself.
-Everything it needs is in the release zip, apart from MakeMKV, Java, and the agent program that agent mode uses.
+lazymkv downloads no program, no update and no model while it runs. It only
+[asks whether there is a new version](#github). Everything it needs is in the release zip, apart from MakeMKV, Java,
+and the agent program that agent mode uses.
 
 ## If you build lazymkv yourself
 
@@ -240,7 +264,3 @@ that are marked to be run by hand.
 The developers' tool `lazymkv-dev`, and `lazymkvctl` when you point it at a recording folder, can ask TMDb again for an
 answer that is older than six months. `lazymkv-dev report replay` asks TMDb for all that a report needs. They do so only
 with a token that you put in the variable `TMDB_TOKEN`.
-
-## Planned
-
-- **A check for a new version,** which you can turn off and which installs nothing. This page will describe it.
