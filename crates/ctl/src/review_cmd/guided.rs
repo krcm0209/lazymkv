@@ -50,12 +50,12 @@ impl Session<'_> {
     /// cannot be filed again is shown and not asked. A job held after its copy is asked its identity and its titles
     /// only, which are its sheet's points, and no last question: with no title answered it gets `NO_TITLE_ANSWERED`
     /// (sentence 20) and nothing is sent, else its answers are sent (T36-R10). A show's copy hold is asked the show,
-    /// the season and each line by `guided_show` (T44-R21), and a film picked there is asked the film's questions
-    /// below. On a film's sheet, except at that hold, another film picked asks the sheet again for it before the next
-    /// question (`settle_the_sheet`; T44-E7, PU-1); for a filed job that is a change, and one that cannot be filed
-    /// again by then is asked nothing more. The folder is asked before the titles (`folder_word`). A film held for its
-    /// length whose identity is not asked is told once, before the first question, how to name another
-    /// (`say_how_to_name_another_film`).
+    /// the season, the first episode where its sheet asks it (PU-15) and each line by `guided_show` (T44-R21), and a
+    /// film picked there is asked the film's questions below. On a film's sheet, except at that hold, another film
+    /// picked asks the sheet again for it before the next question (`settle_the_sheet`; T44-E7, PU-1); for a filed job
+    /// that is a change, and one that cannot be filed again by then is asked nothing more. The folder is asked before
+    /// the titles (`folder_word`). A film held for its length whose identity is not asked is told once, before the
+    /// first question, how to name another (`say_how_to_name_another_film`).
     pub(super) fn guided(mut self) -> i32 {
         self.print_sheet();
         if self.filed() && self.doc.cannot_refile.is_some() {
@@ -78,7 +78,8 @@ impl Session<'_> {
                 Identified::Failed(code) => return code,
             }
         }
-        // A show's sheet asks its season next, and is asked for again when either answer differs (design part 8.2).
+        // A show's sheet asks its season next, and is asked for again when either answer differs (design part 8.2), and
+        // again with the first episode, where it asks for one and a number is typed (PU-15).
         let asked_again = match self.settle_the_sheet(picked) {
             Ok(asked_again) => asked_again,
             Err(Stop::Ended) => return self.nothing_changed(),

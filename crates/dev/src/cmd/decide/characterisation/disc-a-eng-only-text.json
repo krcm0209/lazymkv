@@ -432,6 +432,7 @@
    "stall_timeout_s": 300,
    "read_error_rate": 20,
    "exit_wait_min": 30,
+   "read_error_limit_min": 15,
    "makemkv_min_version": "2.0.0",
    "menu_agent_command": [],
    "menu_agent_env": [],
@@ -442,6 +443,11 @@
     "ffmpeg": null,
     "java": null,
     "menu_runtime": null
+   },
+   "messages": {
+    "windows": true,
+    "home_assistant": true,
+    "webhook": true
    }
   },
   "settings_problems": [],

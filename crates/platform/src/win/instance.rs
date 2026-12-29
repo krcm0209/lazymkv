@@ -136,19 +136,28 @@ pub fn signal_app(names: &AppNames, wait: Duration) -> bool {
     }
 }
 
-/// Whether an app holds the mutex `name`. The show event alone does not tell: every program of the user may open it,
-/// and one that keeps it open keeps it there after the app has ended, when nobody listens any more. The mutex may be
-/// opened by nobody without raised rights, whom Windows' refusal then tells that it is there.
+/// Whether an app holds the mutex `name`, as far as a second start can tell, which may have no raised rights. The show
+/// event alone does not tell: every program of the user may open it, and one that keeps it open keeps it there after
+/// the app has ended, when nobody listens any more. Without raised rights nobody may open an app's mutex, so Windows'
+/// refusal counts as a yes here.
 fn app_runs(name: &str) -> bool {
+    held_by_app(name).unwrap_or_else(|code| code == ERROR_ACCESS_DENIED)
+}
+
+/// Whether Administrators own the mutex `name`, which no program without raised rights can bring about. Err is Windows'
+/// code when the mutex cannot be opened, also when there is none. An app's mutex refuses no program that has raised
+/// rights. So to one of those ERROR_ACCESS_DENIED says that something else took the name.
+/// Def: the desktop app's engine part, task 4. Use: `app_runs`, `DesktopApp`.
+pub(crate) fn held_by_app(name: &str) -> Result<bool, u32> {
     let name = wide(name);
     // SAFETY: the name is NUL-terminated and outlives the call; a null result is checked below.
     let raw = unsafe { OpenMutexW(READ_CONTROL, 0, name.as_ptr()) };
     if raw.is_null() {
-        return last_error() == ERROR_ACCESS_DENIED;
+        return Err(last_error());
     }
     // SAFETY: `raw` is the open mutex OpenMutexW just returned, which nothing else owns; it closes as it drops.
     let mutex = unsafe { OwnedHandle::from_raw_handle(raw) };
-    administrators_own(mutex.as_raw_handle())
+    Ok(administrators_own(mutex.as_raw_handle()))
 }
 
 /// Sets the show event `name` when Administrators own it; false when it is not there, is another's or cannot be set.
@@ -233,7 +242,7 @@ fn refused(error: io::Error) -> Raise {
 /// CI's Windows runner has raised rights from the start. So what an ordinary program may do is read from the event's
 /// list here, and `raise_self`, which would start this test program again, is left to the trial by hand.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use std::process::Command;
@@ -257,7 +266,7 @@ mod tests {
     }
 
     /// Names that no other test and no app uses.
-    fn names() -> AppNames {
+    pub(crate) fn names() -> AppNames {
         let name = |tag| format!(r"Local\{}", test_name(tag));
         AppNames { mutex: name("app"), show_event: name("app-show") }
     }

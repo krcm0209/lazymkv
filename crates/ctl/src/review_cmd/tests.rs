@@ -2417,6 +2417,7 @@ fn show_block() -> lazymkv_core::review_doc::DocShow {
         tmdb_missing: None,
         order: lazymkv_core::plan::tv::SuggestOrder::Source,
         start: 12,
+        first: None,
         after: Some(11),
         play_from: Some("S:/staging/made-up-1/rip".to_string()),
         naming: Some(naming),
@@ -2829,7 +2830,12 @@ fn not_yet_on_a_shows_sheet_sends_nothing() {
 
 /// `show_doc` with two subtitle tracks per title that read alike on every title, as one grouped point (T43-R19).
 fn grouped_doc() -> ReviewDoc {
-    let mut doc = show_doc();
+    grouped(show_doc(), [0, 1, 2])
+}
+
+/// `doc` with those tracks as one grouped point, its titles in `order` (places in `doc.titles`), the first of them
+/// the group's first.
+fn grouped(mut doc: ReviewDoc, order: [usize; 3]) -> ReviewDoc {
     for (title, line) in doc.titles.iter_mut().zip(["one", "two", "three"]) {
         for stream in [4, 5] {
             let id = format!("{} sub {stream}", title.key);
@@ -2838,7 +2844,8 @@ fn grouped_doc() -> ReviewDoc {
             title.items.push(lines(track, &[format!("Made-up line {line} {stream}").as_str()]));
         }
     }
-    let (key, tracks) = (doc.titles[0].key.clone(), doc.titles[0].items[1..].to_vec());
+    let first = &doc.titles[order[0]];
+    let (key, tracks) = (first.key.clone(), first.items[1..].to_vec());
     doc.points.push(Point {
         kind: PointKind::Subtitles,
         reasons: vec![ReviewReason::SubtitleAmbiguous],
@@ -2848,7 +2855,7 @@ fn grouped_doc() -> ReviewDoc {
             .to_string(),
         answerable: true,
         items: tracks.iter().map(|track| track.id.clone()).collect(),
-        group: doc.titles.iter().map(|title| title.key.clone()).collect(),
+        group: order.iter().map(|at| doc.titles[*at].key.clone()).collect(),
     });
     doc
 }
@@ -3631,6 +3638,226 @@ fn the_tracks_of_a_title_left_out_with_enter_are_not_asked() {
             "{out}");
 }
 
+/// The question of a later disc with no earlier one known (PU-15).
+const FIRST_QUESTION: &str =
+    "First episode on this disc?  Type its number, or Enter to type each title's number yourself.";
+/// What a wrong answer to it says.
+const NOT_A_FIRST: &str = "Not an episode number. Type a number from 1.\n";
+
+/// `show_doc` for disc 2 of season 1 with no earlier disc known (PU-15): the season lists 12 episodes, every line
+/// wants a number, and the sheet asks which episode comes first.
+fn later_disc_doc() -> ReviewDoc {
+    use lazymkv_core::review_doc::{DocEpisode, FirstEpisode};
+    let mut doc = show_doc();
+    let show = doc.show.as_mut().unwrap();
+    (show.season, show.start, show.after) = (Some(1), 1, None);
+    show.first = Some(FirstEpisode::Ask(2));
+    show.listed = (1..=12).map(|number| DocEpisode { number, name: None, minutes: Some(22) }).collect();
+    for title in &mut doc.titles {
+        let line = title.episode.as_mut().unwrap();
+        (line.season, line.episodes, line.fits, line.file) = (Some(1), Vec::new(), None, None);
+    }
+    doc
+}
+
+/// `later_disc_doc` as the engine builds it with `first`: each title in the lines' order takes the next number.
+fn given_first_doc(first: u32) -> ReviewDoc {
+    let mut doc = later_disc_doc();
+    let show = doc.show.as_mut().unwrap();
+    (show.first, show.start) = (Some(lazymkv_core::review_doc::FirstEpisode::Given), first);
+    let show = show.clone();
+    for (title, number) in doc.titles.iter_mut().zip(first..) {
+        let line = title.episode.as_mut().unwrap();
+        line.episodes = vec![number];
+        line.fits = Some(true);
+        line.file = review_tv::episode_path(&show, Some(1), &[number]);
+    }
+    doc
+}
+
+/// The roles of the three lines of `given_first_doc(first)`, by scan title.
+fn from_first(first: u32) -> Vec<(u32, lazymkv_core::remembered::TitleRole)> {
+    vec![(1, episodes_of(1, &[first + 2])), (2, episodes_of(1, &[first + 1])), (3, episodes_of(1, &[first]))]
+}
+
+/// PU-15: the first episode is asked after the season; a number asks the sheet again with it, the new sheet is
+/// printed, and Enter takes its numbers. After another season it is asked of the sheet that season gave.
+#[test]
+fn the_first_episode_is_asked_after_the_season_and_the_sheet_comes_again() {
+    let doc = later_disc_doc();
+    let given = given_first_doc(9);
+    let then = vec![Say::Ok(value_of(&given)), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "\n1\n9\n\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(kinds(&requests), ["review", "review", "review_action"]);
+    let identity = json!({"kind": "tv", "id": 900401});
+    let asked = json!({"job": JOB, "all": false, "identity": identity, "season": 1, "first": 9});
+    assert_eq!(requests[1]["payload"], asked);
+    let printed = format!("{FIRST_QUESTION}\n\n{}\n", review_doc::render(&given));
+    assert!(out.contains("Season?     [Enter = 1]\n") && out.contains(&printed), "{out}");
+    assert_eq!(out.matches(FIRST_QUESTION).count(), 1, "{out}");
+    assert_eq!(episodes_in(&requests[2]), (Some(SHOW), Some(1), from_first(9)));
+
+    // Built for season 3: the sheet is asked again for season 1 before the first episode is asked.
+    let mut built = show_doc();
+    built.show.as_mut().unwrap().season = Some(3);
+    let then = vec![Say::Ok(value_of(&doc)), Say::Ok(value_of(&given)), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &built, then, "\n1\n9\n\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(kinds(&requests), ["review", "review", "review", "review_action"]);
+    assert_eq!(requests[1]["payload"], json!({"job": JOB, "all": false, "identity": identity, "season": 1}));
+    assert_eq!(requests[2]["payload"], asked);
+    assert_eq!(episodes_in(&requests[3]), (Some(SHOW), Some(1), from_first(9)));
+}
+
+/// An answer that is no number from 1 is said so and the question asked again. When the input ends there, nothing
+/// is sent.
+#[test]
+fn a_wrong_first_episode_is_asked_again() {
+    let doc = later_disc_doc();
+    let then = vec![Say::Ok(value_of(&given_first_doc(9))), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "\n\n0\nx\n9\n\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let refused = format!("{FIRST_QUESTION}\n{NOT_A_FIRST}");
+    assert!(out.contains(&format!("{refused}{refused}{FIRST_QUESTION}\n")), "{out}");
+    assert_eq!(out.matches(NOT_A_FIRST).count(), 2, "{out}");
+    assert_eq!(requests[1]["payload"]["first"], json!(9));
+
+    let (code, out, _, requests) = review(&["review", JOB], &doc, Vec::new(), "\n\n", true);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.ends_with(&format!("{FIRST_QUESTION}\nNothing was changed.\n")), "{out}");
+    assert_eq!(kinds(&requests), ["review"], "{out}");
+}
+
+/// Enter asks no other sheet, and a line that wants a number has no Enter: each title is typed.
+#[test]
+fn enter_at_the_first_episode_asks_every_title() {
+    let doc = later_disc_doc();
+    let (code, out, err, requests) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\n\n4\n5\n6\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(kinds(&requests), ["review", "review_action"]);
+    let row = review_tv::episode_row(&doc.titles[0], doc.show.as_ref().unwrap());
+    let refused = format!("{row}\nThis title has no suggestion. Type a number, or n.\n{row}\n");
+    assert!(out.contains(&format!("{FIRST_QUESTION}\n")) && out.contains(&refused), "{out}");
+    assert_eq!(episodes_in(&requests[1]).2, from_first(4));
+}
+
+/// At a hold after the copy, Enter does not drop a title that wants a number; a line with nothing suggested still
+/// takes Enter as not wanted (T44-R19).
+#[test]
+fn at_a_copy_hold_enter_does_not_drop_a_title_that_wants_a_number() {
+    use lazymkv_core::remembered::TitleRole;
+    let doc = copied(later_disc_doc());
+    let (code, out, err, requests) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\n\n4\n\nn\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.contains(FIRST_QUESTION), "{out}");
+    assert_eq!(out.matches("This title has no suggestion. Type a number, or n.\n").count(), 2, "{out}");
+    let roles = vec![(1, TitleRole::Ignored), (2, TitleRole::Ignored), (3, episodes_of(1, &[4]))];
+    assert_eq!(episodes_in(&requests[1]).2, roles);
+}
+
+/// A first episode past the season's list is taken, and each file with no episode name is said before the last
+/// question.
+#[test]
+fn a_first_episode_past_the_season_is_shown_as_unlisted() {
+    let doc = later_disc_doc();
+    let then = vec![Say::Ok(value_of(&given_first_doc(90))), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "\n\n90\n\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let notes: String = (90..=92)
+        .map(|number| {
+            format!(
+                "Episode {number} is not in TMDb's list for season 1 (12 episodes), so its file will carry no \
+                 episode name.\n"
+            )
+        })
+        .collect();
+    assert!(out.contains(&format!("{notes}{FILE_IT_NOW_LINE}\n")), "{out}");
+    assert_eq!(episodes_in(&requests[2]).2, from_first(90));
+}
+
+/// The sheet of a disc whose earlier one is known asks no first episode.
+#[test]
+fn a_sheet_with_an_earlier_disc_known_asks_no_first_episode() {
+    let doc = show_doc();
+    let (code, out, err, requests) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(!out.contains("First episode on this disc?"), "{out}");
+    assert_eq!(kinds(&requests), ["review", "review_action"]);
+}
+
+/// A group's answer after a first episode is given: the line printed gives it for every title, since that line's sheet
+/// lists the group by scan title and so starts it with another one. Run there, it sends the same request.
+#[test]
+fn a_groups_answer_after_a_first_episode_is_printed_for_every_title() {
+    let asks = grouped(later_disc_doc(), [2, 1, 0]);
+    let given = grouped(given_first_doc(9), [0, 1, 2]);
+    let sdh = SubtitleOverride::Keep { role: SubtitleRole::Sdh };
+    let then = vec![Say::Ok(value_of(&given)), Say::Ok(Value::Null)];
+    let stdin = "\n\n9\n\n\n\ns\n\ny\n";
+    let (code, out, err, guided) = review(&["review", JOB], &asks, then, stdin, true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(subtitles_in(&guided[2]), vec![(1, 4, sdh.clone()), (2, 4, sdh.clone()), (3, 4, sdh)]);
+    let line = printed_line(&out);
+    let words = shell_words(&line);
+    let argv: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    let (code, again, err, requests) = review(&argv, &asks, vec![Say::Ok(Value::Null)], "", false);
+    assert_eq!((code, err.as_str()), (0, ""), "{again}");
+    // The guided run asked one sheet more, so the two requests differ in their IDs alone.
+    assert_eq!(but_for_named(&requests[1])["payload"], but_for_named(&guided[2])["payload"], "{line}");
+}
+
+/// An episodes point that takes no answers is asked no first episode.
+#[test]
+fn a_first_episode_is_not_asked_of_a_point_that_takes_no_answers() {
+    let mut doc = later_disc_doc();
+    doc.points[1].answerable = false;
+    let (code, out, err, requests) = review(&["review", JOB], &doc, Vec::new(), "\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.contains(FILE_IT_NOW_LINE) && !out.contains(FIRST_QUESTION), "{out}");
+    assert_eq!(kinds(&requests), ["review"]);
+}
+
+/// At a hold after the copy a number asks the sheet again with it, and then the lines.
+#[test]
+fn a_first_episode_at_a_copy_hold_asks_the_sheet_again() {
+    use lazymkv_core::remembered::TitleRole;
+    let doc = copied(later_disc_doc());
+    let then = vec![Say::Ok(value_of(&copied(given_first_doc(9)))), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "\n\n9\n\n\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(kinds(&requests), ["review", "review", "review_action"]);
+    assert_eq!(requests[1]["payload"]["first"], json!(9));
+    let roles = vec![(1, TitleRole::Ignored), (2, episodes_of(1, &[10])), (3, episodes_of(1, &[9]))];
+    assert_eq!(episodes_in(&requests[2]).2, roles);
+}
+
+/// A refusal of the sheet asked with a first episode is printed, ends with exit 1, and approves nothing.
+#[test]
+fn a_refused_first_episode_exits_1_and_approves_nothing() {
+    let then = vec![Say::Error("made-up refusal")];
+    let (code, out, err, requests) = review(&["review", JOB], &later_disc_doc(), then, "\n\n9\n", true);
+    assert_eq!((code, kinds(&requests)), (1, vec!["review", "review"]), "{out}");
+    assert_eq!(err, "lazymkvctl: made-up refusal\n");
+}
+
+/// Another show picked, then a first episode: the request with the first episode names the picked show.
+#[test]
+fn a_first_episode_after_another_show_is_asked_for_that_show() {
+    let doc = later_disc_doc();
+    let given = given_first_doc(9);
+    let then = vec![Say::Ok(value_of(&doc)), Say::Ok(value_of(&given)), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "2\n\n9\n\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let identity = json!({"kind": "tv", "id": 900402});
+    let asked = json!({"job": JOB, "all": false, "identity": identity, "season": 1, "first": 9});
+    assert_eq!(requests[2]["payload"], asked);
+    assert_eq!(episodes_in(&requests[3]), (Some(OTHER_SHOW), Some(1), from_first(9)));
+}
+
 // ---- Which folder of the library (the library folders plan, Task 5; LF-R4, LF-R6 to LF-R8 and LF-R14) ----
 
 /// The film's folder as a person makes it, one a year off, and the namer's own.
@@ -4170,6 +4397,28 @@ fn a_shows_folder_is_asked_before_its_lines() {
     assert!(out.ends_with(&format!("{WHICH_FOLDER}{TAKES_1}Nothing was changed.\n")), "{out}");
 }
 
+/// A later disc's first episode (PU-15) is asked after the season, and the folder after it, on the sheet that the
+/// first episode gave.
+#[test]
+fn a_later_discs_folder_is_asked_after_its_first_episode() {
+    let doc = asking(later_disc_doc(), &["Made Up (2005)"]);
+    let given = asking(given_first_doc(9), &["Made Up (2005)"]);
+    let then = vec![Say::Ok(value_of(&given)), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "\n\n9\n\n\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(kinds(&requests), ["review", "review", "review_action"]);
+    let sheet = review_doc::render(&given);
+    let asked = format!(
+        "Season?     [Enter = 1]\n{FIRST_QUESTION}\n\n{sheet}\n{WHICH_FOLDER}{TAKES_1}{EACH_TITLE_LINE}\n"
+    );
+    assert!(out.contains(&asked), "{out}");
+    assert_eq!(folder_in(&requests[2]), using("Made Up (2005)"));
+    assert_eq!(episodes_in(&requests[2]), (Some(SHOW), Some(1), from_first(9)));
+    // The line it prints sends the same answers; it needs one sheet less, so the requests' IDs differ.
+    let copied = copied_line_request(&out, &doc, vec![Say::Ok(Value::Null)]);
+    assert_eq!(but_for_named(&copied)["payload"], but_for_named(&requests[2])["payload"]);
+}
+
 /// The folder is listed before a show's changed tracks.
 #[test]
 fn a_shows_folder_is_listed_with_its_tracks() {
@@ -4238,17 +4487,19 @@ fn a_filed_shows_folder_alone_is_a_change() {
     assert_eq!(folder_in(&requests[1]), using("Made Up"));
 }
 
-/// A filed show whose rip is gone once the sheet is asked for again for another show: nothing more is asked.
+/// A filed show whose rip is gone once the sheet is asked for again for another show: nothing more is asked, not even
+/// the first episode of a later disc (PU-15).
 #[test]
 fn another_show_picked_too_late_is_asked_nothing_more() {
     let mut doc = show_doc();
     doc.held = HeldAs::Filed;
-    let mut too_late = other_show_doc();
-    (too_late.held, too_late.cannot_refile) = (HeldAs::Filed, Some(CANNOT_REFILE.to_string()));
-    let (code, out, _, requests) =
-        review(&["review", JOB], &doc, vec![Say::Ok(value_of(&too_late))], "2\n\n", true);
-    assert_eq!((code, kinds(&requests)), (0, vec!["review", "review"]), "{out}");
-    assert!(out.ends_with(&format!("\n{}\n", review_doc::render(&too_late))), "{out}");
+    for mut too_late in [other_show_doc(), later_disc_doc()] {
+        (too_late.held, too_late.cannot_refile) = (HeldAs::Filed, Some(CANNOT_REFILE.to_string()));
+        let (code, out, _, requests) =
+            review(&["review", JOB], &doc, vec![Say::Ok(value_of(&too_late))], "2\n\n", true);
+        assert_eq!((code, kinds(&requests)), (0, vec!["review", "review"]), "{out}");
+        assert!(out.ends_with(&format!("\n{}\n", review_doc::render(&too_late))), "{out}");
+    }
 }
 
 /// A filed show is given a film: the film alone is a change, although the new sheet is built for it.

@@ -1231,7 +1231,7 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
     (
         "state.json",
         Pass::Word,
-        "/format /id /fingerprint /disc_id /rip_again /profile /titles/*/key /titles/*/verified \
+        "/format /id /fingerprint /disc_id /rip_again /unread /profile /titles/*/key /titles/*/verified \
          /state/state /state/mode /state/after_copy /state/approved/* /state/held /state/class /state/from/state \
          /state/from/mode /state/from/after_copy /state/from/approved/* /state/from/held /state/from/class \
          /state/return_to/state /state/return_to/mode /state/return_to/after_copy /state/return_to/approved/* \
@@ -1323,7 +1323,8 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /keep/sound_for_blind /keep/music_only /keep/picture_in_picture /keep/simpler_copy /keep/same_track_twice \
          /keep/first_language /keep/first_track /keep/first_subtitles /keep/subtitle_languages \
          /keep/subtitle_languages/* /keep/subtitles_for_deaf /keep/foreign_parts /keep/special_subtitles \
-         /keep/further_subtitles /keep/cuts /keep/extras /keep/picture_3d",
+         /keep/further_subtitles /keep/cuts /keep/extras /keep/picture_3d \
+         /messages/windows /messages/home_assistant /messages/webhook",
     ),
     ("meta.json", Pass::Word, "/format /fingerprint /disc_id"),
     (

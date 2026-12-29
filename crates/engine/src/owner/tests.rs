@@ -91,12 +91,37 @@ fn already_ripped_sends_already_ripped_and_ejects_outside_the_reducer() {
     let done = &sent[0];
     assert_eq!((done.job_id.as_deref(), done.drive.as_deref()), (Some(id.as_str()), Some("tok0")));
     assert_eq!(done.fingerprint.as_deref(), Some(h.fingerprint("disc-a").as_str()));
-    assert_eq!(done.message, "the disc phase is done and the disc was ejected");
-    assert_eq!(sent[1].message, format!("the disc was already ripped as job {id} and was ejected"));
+    // The scripted steps make no plan, so both messages name the disc by its own name.
+    assert_eq!(done.message, "The disc \"DISC-A\": the disc is out. You can put in the next one.");
+    let again = format!(
+        "The disc \"DISC-A\": this disc was ripped before, so it comes out again. To rip it once more: lazymkvctl \
+         rip-again {id}"
+    );
+    assert_eq!(sent[1].message, again);
     assert_eq!(h.ejector().calls(), vec!["tok0".to_string()]);
     assert_eq!(h.transitions(&id).len(), lines);
     assert_eq!(h.job_ids(), vec![id]);
     assert_eq!(h.drives_json()["drives"]["tok0"], json!({"fingerprint": null, "handled": false}));
+}
+
+/// The disc's own name is read from the job folder's local files; with a meta.json that cannot be read, the drive
+/// names the disc.
+#[test]
+fn a_job_whose_meta_json_cannot_be_read_is_named_by_its_drive() {
+    let h = Harness::new_scripted(disc_phase(), json!({}));
+    h.insert("tok0", "disc-a");
+    let id = id_of(&h, "disc-a");
+    h.wait("Ejected", |h| reached(h, &id, "Ejected"));
+    h.remove("tok0");
+    h.settle();
+    std::fs::write(h.job_dir(&id).join("meta.json"), "not json").unwrap();
+    h.insert("tok0", "disc-a");
+    h.wait("already_ripped", |h| h.notifications().iter().any(|n| n.event == NotifyEvent::AlreadyRipped));
+    let again = format!(
+        "The disc in drive tok0: this disc was ripped before, so it comes out again. To rip it once more: \
+         lazymkvctl rip-again {id}"
+    );
+    assert_eq!(h.notifications().last().map(|sent| sent.message.clone()), Some(again));
 }
 
 #[test]
@@ -327,6 +352,7 @@ fn an_unreadable_volume_sends_failed_with_a_null_job_id() {
     assert_eq!(sent[0].event, NotifyEvent::Failed { class: FailureClass::Unknown });
     assert_eq!((sent[0].job_id.clone(), sent[0].fingerprint.clone()), (None, None));
     assert_eq!(sent[0].drive.as_deref(), Some("tok0"));
+    assert_eq!(sent[0].message, "The disc in drive tok0: this is no Blu-ray or DVD film disc, so I leave it alone.");
     assert!(h.engine_log().contains(
         "tok0: the disc's fingerprint could not be computed: the volume holds no BDMV/STREAM or VIDEO_TS files"));
     assert_eq!(std::fs::read_dir(h.data().join("jobs")).map(|d| d.count()).unwrap_or(0), 0);
@@ -349,6 +375,11 @@ fn a_disc_removed_during_its_fingerprint_walk_sends_one_failed_with_a_null_job_i
     assert_eq!(sent.len(), 1);
     assert_eq!((sent[0].event.clone(), sent[0].job_id.clone()), (NotifyEvent::Failed { class: FailureClass::Unknown }, None));
     assert_eq!(h.engine_log().matches("tok0: the disc's fingerprint could not be computed: ").count(), 1);
+    // The message ends with the sentence that engine.log has.
+    let log = h.engine_log();
+    let logged = log.lines().find_map(|line| line.split_once("tok0: ")).expect("the walk's line").1;
+    let told = "The disc in drive tok0: I could not read its list of files. Take it out, clean it and put it in again.";
+    assert_eq!(sent[0].message, format!("{told} Details: {logged}"));
     assert_eq!(std::fs::read_dir(h.data().join("jobs")).map(|d| d.count()).unwrap_or(0), 0);
     assert_eq!(h.drives_json()["drives"]["tok0"], json!({"fingerprint": null, "handled": false}));
     assert!(h.ejector().calls().is_empty(), "the disc stays in (design part 5.4 step 2)");
@@ -365,6 +396,11 @@ fn a_volume_that_never_appears_fails_after_drive_ready_timeout_s() {
     assert_eq!(sent.len(), 1);
     assert_eq!((sent[0].event.clone(), sent[0].job_id.clone()), (NotifyEvent::Failed { class: FailureClass::Unknown }, None));
     assert_eq!(h.engine_log().matches("tok0: the volume did not appear within drive_ready_timeout_s (1 s)").count(), 1);
+    assert_eq!(
+        sent[0].message,
+        "The disc in drive tok0: the drive shows no files on it. Take it out, clean it and put it in again. Details: \
+         the volume did not appear within drive_ready_timeout_s (1 s)"
+    );
     assert_eq!(std::fs::read_dir(h.data().join("jobs")).map(|d| d.count()).unwrap_or(0), 0);
     assert!(h.ejector().calls().is_empty());
 }
@@ -508,7 +544,7 @@ fn restart_keeps_the_data_folder_and_the_drive_script() {
 #[test]
 fn the_engine_logs_its_start_and_stop() {
     let h = Harness::new_scripted(vec![], json!({}));
-    let started = format!("engine started (lazymkv {})", env!("CARGO_PKG_VERSION"));
+    let started = format!("engine started (lazymkv {})", lazymkv_core::VERSION);
     h.wait("started", |h| h.engine_log().contains(&started));
     h.restart();
     h.wait("started again", |h| h.engine_log().matches(&started).count() == 2);
@@ -648,7 +684,7 @@ fn fire_timers_waits_for_a_timer_that_starts_after_it_is_called() {
 #[should_panic(expected = "fire_timers: no timer became pending within")]
 fn fire_timers_panics_when_no_timer_becomes_pending() {
     let h = Harness::new_scripted(Vec::new(), json!({}));
-    h.fire_timers();
+    h.fire_timers_within(Duration::from_millis(200));
 }
 
 /// Review round 1 (V11, RR1-12): a CheckSpace that panics in Planned, whose state takes no failure row, still feeds
@@ -674,7 +710,12 @@ fn a_panicking_space_check_before_the_rip_waits_for_the_share_and_gives_the_toke
     let share = NotifyEvent::Waiting { reason: WaitReason::Share };
     h.wait("the waiting notification", |h| h.notifications().iter().any(|n| n.event == share));
     let waiting = h.notifications().into_iter().find(|n| n.event == share).unwrap();
-    assert_eq!(waiting.message, "waiting: share: the step panicked: scripted space check panic");
+    assert_eq!(
+        waiting.message,
+        "The disc \"DISC-A\": I cannot reach the network share or write to it. Check that the storage is on. I try \
+         again by myself. \
+         Details: the step panicked: scripted space check panic"
+    );
     h.insert("tok1", "disc-b");
     h.wait("disc-b scanning", |h| h.steps().calls().len() == 4);
     assert_eq!(h.steps().calls(), ["RunScan", "Plan", "CheckSpace", "RunScan"]);
@@ -733,42 +774,87 @@ fn a_restart_makes_a_waiting_jobs_moved_disc_drive_its_records_drive() {
     assert_eq!(h.record(&a).drive, "tok1");
 }
 
-/// Sends one request over a new IPC connection and returns its reply, skipping the snapshot and pushes before it. The
-/// lines are read on a helper thread and each is waited for 20 s, times `ci_factor` (R29.c2, R29.c5; the final review
-/// of review round 1, C4), so an engine that never answers fails the test instead of hanging the binary.
-fn request(h: &Harness, kind: &str, payload: serde_json::Value) -> serde_json::Value {
-    use lazymkv_platform::IpcConnector;
-    use std::io::{BufRead, Write};
-    use std::sync::mpsc::{channel, RecvTimeoutError};
-    let stream = h.client().connect().unwrap_or_else(|_| panic!("the engine accepts the client"));
-    let (mut reader, mut writer) = (stream.reader, stream.writer);
-    let (send, lines) = channel();
-    std::thread::spawn(move || loop {
-        let mut line = String::new();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {
-                if send.send(line).is_err() {
-                    break;
+/// One IPC connection: its lines, read on a helper thread so that no test waits for ever, and its writer, which holds
+/// the connection open.
+struct Peer {
+    lines: Receiver<String>,
+    writer: Box<dyn std::io::Write + Send>,
+}
+
+impl Peer {
+    fn open(h: &Harness) -> Peer {
+        use lazymkv_platform::IpcConnector;
+        use std::io::BufRead;
+        let stream = h.client().connect().unwrap_or_else(|_| panic!("the engine accepts the client"));
+        let mut reader = stream.reader;
+        let (send, lines) = channel();
+        std::thread::spawn(move || loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if send.send(line).is_err() {
+                        break;
+                    }
                 }
             }
-        }
-    });
-    let line = json!({"v": 1, "type": kind, "id": 1, "payload": payload});
-    writer.write_all(format!("{line}\n").as_bytes()).unwrap();
-    writer.flush().unwrap();
-    let wait = std::time::Duration::from_secs(20) * crate::testkit::ci_factor();
-    loop {
-        let line = match lines.recv_timeout(wait) {
-            Ok(line) => line,
-            Err(RecvTimeoutError::Disconnected) => panic!("the engine closed the connection"),
-            Err(RecvTimeoutError::Timeout) => panic!("no line from the engine within {wait:?}"),
-        };
-        let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
-        if reply["id"] == json!(1) {
-            return reply;
+        });
+        Peer { lines, writer: stream.writer }
+    }
+
+    /// The first line `wanted` takes, the ones before it skipped. They are waited for 20 s in all, times `ci_factor`
+    /// (R29.c2, R29.c5; the final review of review round 1, C4), so an engine that never answers fails the test instead
+    /// of hanging the binary.
+    fn until(&mut self, wanted: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+        let wait = Duration::from_secs(20) * crate::testkit::ci_factor();
+        let deadline = Instant::now() + wait;
+        loop {
+            let line = match self.lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(line) => line,
+                Err(RecvTimeoutError::Disconnected) => panic!("the engine closed the connection"),
+                Err(RecvTimeoutError::Timeout) => panic!("no such line from the engine within {wait:?}"),
+            };
+            let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if wanted(&value) {
+                return value;
+            }
         }
     }
+
+    /// The payload of the next snapshot or `overview` that is `done`.
+    fn overview(&mut self, done: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+        let shown = |line: &serde_json::Value| line["type"] == json!("snapshot") || line["type"] == json!("overview");
+        self.until(|line| shown(line) && done(&line["payload"]))["payload"].take()
+    }
+
+    /// Waits until the engine shows the drives as `expected` (`drives_in`).
+    fn until_drives(&mut self, expected: &[&str]) {
+        self.overview(|overview| drives_in(overview) == expected);
+    }
+}
+
+/// Each drive of an overview or a snapshot as "<drive> <state>[ <label>]", in its order.
+fn drives_in(overview: &serde_json::Value) -> Vec<String> {
+    let words = |drive: &serde_json::Value| {
+        let words = ["drive", "state", "label"].map(|key| drive[key].as_str().map(str::to_string));
+        words.into_iter().flatten().collect::<Vec<_>>().join(" ")
+    };
+    overview["drives"].as_array().expect("the overview has drives").iter().map(words).collect()
+}
+
+/// The drives as a client that connects now is shown them.
+fn drives_now(h: &Harness) -> Vec<String> {
+    drives_in(&Peer::open(h).overview(|_| true))
+}
+
+/// Sends one request over a new IPC connection and returns its reply, skipping the snapshot and pushes before it
+/// (`Peer::until`).
+fn request(h: &Harness, kind: &str, payload: serde_json::Value) -> serde_json::Value {
+    let mut peer = Peer::open(h);
+    let line = json!({"v": 1, "type": kind, "id": 1, "payload": payload});
+    peer.writer.write_all(format!("{line}\n").as_bytes()).unwrap();
+    peer.writer.flush().unwrap();
+    peer.until(|reply| reply["id"] == json!(1))
 }
 
 /// Review round 1 (V1): a rip result whose transition cannot be persisted feeds the state's failure row, persisted as
@@ -943,6 +1029,7 @@ fn held_for_a_commentary(id: &str, settings: &Settings) -> (lazymkv_core::record
         in_library: None,
         rip_started_ms: None,
         copy_index: None,
+        read_failures: 0,
     }];
     record.plan = Some(planned);
     (record, scan)
@@ -968,7 +1055,7 @@ fn a_folder_that_a_request_names_is_checked_against_the_list_or_for_its_shape() 
     let taken = |identity: Option<TmdbIdentity>, word: &str| {
         let facts = DocFacts {
             settings: settings.clone(),
-            with: ReviewWith { identity, season: None },
+            with: ReviewWith { identity, ..ReviewWith::default() },
             tmdb: None,
             sessions: Vec::new(),
             session_order: Vec::new(),
@@ -1463,6 +1550,8 @@ fn held_job(id: &str, state: State, rip_deleted_unix: Option<u64>) -> Job {
         tuning_copy: None,
         rip_deleted_unix,
         copy_read_failures: 0,
+        titles_read: 0,
+        unread: false,
     };
     Job {
         record,
@@ -1519,6 +1608,122 @@ fn copy_phase() -> Vec<(&'static str, StepScript)> {
         ("CopyDisc", ok(Event::CopyDone { scan_listed_titles: true, hash_errors: false })),
         ("Eject", ok(Event::Ejected)),
     ]
+}
+
+/// PU5-R11, design part 5.2: the eject after a copy's first read failure panics. The job does not stay in Copying with
+/// no step: it fails as MediaReadError, as after any failed eject there, gives the token back, and its disc put in
+/// again copies again.
+#[test]
+fn a_panicking_eject_after_an_unread_copy_leaves_the_job_to_its_disc() {
+    let class = FailureClass::MediaReadError;
+    let mut script = copy_phase();
+    script[3] = ("CopyDisc", ok(Event::CopyFailed { failure: failure(class), second: false }));
+    script[4] = ("Eject", StepScript::Panic("scripted eject panic"));
+    script.push(("RunScan", StepScript::Hang));
+    script.push(("CopyDisc", StepScript::Hang));
+    let h = Harness::new_scripted(script, json!({}));
+    h.insert("tok0", "disc-a");
+    let a = id_of(&h, "disc-a");
+    h.wait("Failed", |h| reached(h, &a, "Failed"));
+    h.settle();
+    let record = h.record(&a);
+    assert_eq!(record.state, State::Failed { class, from: Box::new(State::Copying) });
+    assert_eq!(record.message.as_deref(), Some("the step panicked: scripted eject panic"));
+    let sent: Vec<NotifyEvent> = h.notifications().into_iter().map(|sent| sent.event).collect();
+    assert_eq!(sent, [NotifyEvent::Failed { class }, NotifyEvent::EjectFailed]);
+    h.insert("tok1", "disc-b");
+    h.wait("disc-b scanning", |h| h.steps().calls().last().map(String::as_str) == Some("RunScan"));
+    h.remove("tok1");
+    h.remove("tok0");
+    h.insert("tok0", "disc-a");
+    h.wait("the copy again", |h| h.steps().calls().last().map(String::as_str) == Some("CopyDisc"));
+    assert_eq!(h.record(&a).state, State::Copying);
+}
+
+/// PU5-R12, for a job that cannot read a title and for one whose copy cannot be read: a successful eject takes the disc
+/// from the job at once. The scripted eject reports no removal, so the `retry` is sent before the drive says the disc
+/// is gone, and it is refused. The report that comes later is not fed to the job, and the disc put in again is new to
+/// it.
+#[test]
+fn a_retry_between_the_eject_and_the_drives_removal_is_refused() {
+    let class = FailureClass::MediaReadError;
+    let mut ripping = disc_phase();
+    ripping[3] = ("RipTitle", ok(Event::TitleUnreadable));
+    ripping[4] = ("RipTitle", ok(Event::DiscUnfinished));
+    ripping.push(("RipTitle", StepScript::Hang));
+    let mut copying = copy_phase();
+    copying[3] = ("CopyDisc", ok(Event::CopyFailed { failure: failure(class), second: false }));
+    copying.push(("CopyDisc", StepScript::Hang));
+    for (script, from, again) in [(ripping, State::Ripping, "RipTitle"), (copying, State::Copying, "CopyDisc")] {
+        let h = Harness::new_scripted(script, json!({}));
+        h.insert("tok0", "disc-a");
+        let a = id_of(&h, "disc-a");
+        h.wait("Failed", |h| reached(h, &a, "Failed"));
+        h.settle();
+        let fingerprint = h.fingerprint("disc-a");
+        assert_eq!(h.drives_json()["drives"]["tok0"]["fingerprint"], json!(fingerprint), "no removal is reported yet");
+        let failed = State::Failed { class, from: Box::new(from.clone()) };
+        let lines = h.transitions(&a).len();
+        let reply = request(&h, "retry", json!({"job": a}));
+        assert_eq!(reply["type"], json!("error"), "{from:?}: {reply}");
+        assert!(reply.to_string().contains(&waits_for_its_disc(&a)), "{reply}");
+        h.remove("tok0");
+        h.wait("tok0 emptied", |h| h.drives_json()["drives"]["tok0"]["fingerprint"].is_null());
+        h.settle();
+        assert_eq!((h.record(&a).state, h.transitions(&a).len()), (failed, lines));
+        h.insert("tok0", "disc-a");
+        h.wait("the step again", |h| h.steps().calls().last().map(String::as_str) == Some(again));
+        assert_eq!(line_of(&h, &a, &Event::MediaArrived).new, from);
+        assert_eq!(h.job_ids(), [a]);
+    }
+}
+
+/// PU5-R12 and PU5-R14: a job whose scan failed on a read error waits for its disc like one that cannot read a title.
+/// With the disc out, `retry` is refused, and the disc put in again scans under the same job.
+#[test]
+fn a_retry_of_an_unscanned_disc_that_is_out_is_refused() {
+    let class = FailureClass::MediaReadError;
+    let script = vec![("RunScan", ok(Event::ScanFailed { failure: failure(class) })), ("RunScan", StepScript::Hang)];
+    let h = Harness::new_scripted(script, json!({}));
+    h.insert("tok0", "disc-a");
+    let a = id_of(&h, "disc-a");
+    h.wait("Failed", |h| reached(h, &a, "Failed"));
+    h.settle();
+    let failed = State::Failed { class, from: Box::new(State::Fingerprinted) };
+    assert_eq!(h.record(&a).state, failed);
+    h.remove("tok0");
+    h.wait("tok0 emptied", |h| h.drives_json()["drives"]["tok0"]["fingerprint"].is_null());
+    h.settle();
+    let lines = h.transitions(&a).len();
+    let reply = request(&h, "retry", json!({"job": a}));
+    assert_eq!(reply["type"], json!("error"), "{reply}");
+    assert!(reply.to_string().contains(&waits_for_its_disc(&a)), "{reply}");
+    assert_eq!((h.record(&a).state, h.transitions(&a).len()), (failed, lines));
+    h.insert("tok0", "disc-a");
+    h.wait("the scan again", |h| h.steps().calls() == ["RunScan", "RunScan"]);
+    assert_eq!(line_of(&h, &a, &Event::MediaArrived).new, State::Fingerprinted);
+    assert_eq!(h.job_ids(), [a]);
+}
+
+/// PU5-R12: a slot-loading drive may report no removal after an eject, only the arrival of the disc put in again. The
+/// job, which took the disc as out at its eject, goes on with it.
+#[test]
+fn an_arrival_without_a_removal_after_the_eject_resumes_the_job() {
+    let mut script = disc_phase();
+    script[3] = ("RipTitle", ok(Event::TitleUnreadable));
+    script[4] = ("RipTitle", ok(Event::DiscUnfinished));
+    script.push(("RipTitle", StepScript::Hang));
+    let h = Harness::new_scripted(script, json!({}));
+    h.insert("tok0", "disc-a");
+    let a = id_of(&h, "disc-a");
+    h.wait("Failed", |h| reached(h, &a, "Failed"));
+    h.settle();
+    h.insert("tok0", "disc-a");
+    h.wait("the rip again", |h| h.transitions(&a).last().unwrap().event == Some(Event::MediaArrived));
+    h.settle();
+    assert_eq!(h.record(&a).state, State::Ripping);
+    assert_eq!(h.steps().calls().last().map(String::as_str), Some("RipTitle"));
+    assert_eq!(h.job_ids(), [a]);
 }
 
 /// The hold after the copy: the job's transition HoldForReview from Ejected after the copy.
@@ -1596,4 +1801,114 @@ fn a_discs_episode_numbers_read_as_the_summary_reads_them() {
     assert_eq!(episode_numbers_text(&[5, 1, 2, 3, 3]), "episodes 1 to 3 and 5");
     assert_eq!(episode_numbers_text(&[1, 3, 5, 6]), "episodes 1, 3 and 5 to 6");
     assert_eq!(episode_numbers_text(&[2, 7]), "episodes 2 and 7");
+}
+
+// ---- What a drive holds (the desktop app's engine part, task 2) ----
+
+/// Settings under which a walk waits for its volume as long as a test needs.
+fn patient() -> serde_json::Value {
+    json!({"drive_ready_timeout_s": 600})
+}
+
+/// Moves the volume `root` away, so a walk of it waits, and gives where it is now.
+fn put_away(root: &Path) -> PathBuf {
+    let away = root.with_extension("away");
+    std::fs::rename(root, &away).unwrap();
+    away
+}
+
+#[test]
+fn a_disc_being_walked_is_reading() {
+    let h = Harness::new_scripted(vec![], patient());
+    let mut peer = Peer::open(&h);
+    let root = h.volume_root("disc-a");
+    let away = put_away(&root);
+    h.insert_root("tok0", &root);
+    h.deliver();
+    peer.until_drives(&["tok0 reading"]);
+    std::fs::rename(&away, &root).unwrap();
+    peer.until_drives(&["tok0 disc DISC-A"]);
+}
+
+/// The walk after a `settings_set` is the engine's own business: the disc in the drive is known already.
+#[test]
+fn the_walk_that_settings_set_starts_leaves_the_drive_at_disc() {
+    let h = Harness::new_scripted(vec![], json!({"staging_root": null}));
+    let mut peer = Peer::open(&h);
+    let root = h.volume_root("disc-a");
+    h.insert("tok0", "disc-a");
+    h.deliver();
+    peer.until_drives(&["tok0 disc DISC-A"]);
+    let away = put_away(&root);
+    assert_eq!(request(&h, "settings_set", patient())["type"], json!("ok"));
+    let during = peer.overview(|overview| overview["settings"]["drive_ready_timeout_s"] == json!(600));
+    assert_eq!(drives_in(&during), ["tok0 disc DISC-A"]);
+    std::fs::rename(&away, &root).unwrap();
+    let refused = "tok0: no job starts: staging_root is unset";
+    h.wait("the second walk", |h| h.engine_log().matches(refused).count() == 2);
+    assert_eq!(drives_now(&h), ["tok0 disc DISC-A"]);
+}
+
+/// The failure is reported as every failed walk is, but the drive shows what is in it now.
+#[test]
+fn a_late_failure_of_a_disc_that_is_gone_changes_nothing() {
+    let failed_once = |h: &Harness| {
+        h.wait("the failure", |h| !h.notifications().is_empty());
+        let sent = h.notifications();
+        assert_eq!(sent.len(), 1);
+        assert_eq!((sent[0].drive.as_deref(), sent[0].job_id.clone()), (Some("tok0"), None));
+        let sentence = "tok0: the volume did not appear within drive_ready_timeout_s (1 s)";
+        assert_eq!(h.engine_log().matches(sentence).count(), 1);
+    };
+    let missing = |h: &Harness, name: &str| h.data().parent().unwrap().join("volumes").join(name);
+
+    // Pulled out during the walk.
+    let h = Harness::new_scripted(vec![], json!({}));
+    h.host().set_optical_drives(&["tok0"]);
+    Peer::open(&h).until_drives(&["tok0 empty"]);
+    h.insert_root("tok0", &missing(&h, "first"));
+    h.remove("tok0");
+    failed_once(&h);
+    Peer::open(&h).until_drives(&["tok0 empty"]);
+
+    // Another disc in its place. The engine reads the settings at each arrival, so only the second walk is patient.
+    let h = Harness::new_scripted(vec![], json!({}));
+    let mut peer = Peer::open(&h);
+    h.insert_root("tok0", &missing(&h, "first"));
+    h.deliver();
+    peer.until_drives(&["tok0 reading"]);
+    let file = h.data().join("settings.json");
+    let mut settings: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    settings["drive_ready_timeout_s"] = json!(600);
+    lazymkv_platform::write_atomic(&file, settings.to_string().as_bytes()).unwrap();
+    h.remove("tok0");
+    h.insert_root("tok0", &missing(&h, "second"));
+    failed_once(&h);
+    Peer::open(&h).until_drives(&["tok0 reading"]);
+}
+
+#[test]
+fn a_late_success_of_a_disc_that_is_gone_changes_nothing() {
+    let h = Harness::new_scripted(vec![], patient());
+    let root = h.volume_root("disc-a");
+    let away = put_away(&root);
+    h.insert_root("tok0", &root);
+    h.remove("tok0");
+    h.insert_root("tok0", &root.with_file_name("second"));
+    h.wait("the removal", |h| h.drives_json()["drives"]["tok0"] == json!({"fingerprint": null, "handled": false}));
+    std::fs::rename(&away, &root).unwrap();
+    let dropped = "tok0: the disc was removed before its arrival was handled";
+    h.wait("the late walk's end", |h| h.engine_log().contains(dropped));
+    Peer::open(&h).until_drives(&["tok0 reading"]);
+}
+
+/// The start walks each disc before a client can connect, also one whose job goes on and that is no arrival.
+#[test]
+fn a_disc_that_is_in_at_the_start_is_a_disc() {
+    let script = vec![("RunScan", StepScript::Hang), ("RunScan", StepScript::Hang)];
+    let h = Harness::new_scripted(script, json!({}));
+    h.insert("tok0", "disc-a");
+    h.wait("the scan", |h| h.steps().calls() == ["RunScan"]);
+    h.restart();
+    assert_eq!(drives_now(&h), ["tok0 disc DISC-A"]);
 }

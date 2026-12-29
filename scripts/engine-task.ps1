@@ -116,8 +116,9 @@ function Get-DataFolder([string]$data) {
 }
 
 # What the script says when lazymkvctl status never answered (review round 1 of pull request 3, V15). A start-up
-# refusal reaches only the task's console window, which the engine hides first (--no-window, OR-10), never engine.log,
-# whose first line start writes (design part 3.5); the printed command runs the engine without --no-window, so its
+# refusal reaches the task's console window, which the engine hides first (--no-window, OR-10), and, once the engine
+# has checked the data folder, start-refused.json there, never engine.log, whose first line start writes (design part
+# 3.5); the printed command runs the engine without --no-window, so its
 # refusal shows in the console it is run from. The last result is Task Scheduler's own code (0x0004xxxx, such as 0x41303 "has not yet
 # run", 0x8004xxxx, or a 0x8007xxxx launch failure) when the task did not start the engine, and the engine's exit code
 # otherwise: 0, 101 for a panic, or a crash code such as 0xC0000005 (the round's final review, W11).
@@ -126,7 +127,7 @@ function Get-NoAnswerText([string]$state, [long]$result, [string]$folder, [strin
         return "the task's engine is running, but lazymkvctl status did not answer within 60 s; run lazymkvctl status again, and read $folder\engine.log"
     }
     if ($result -eq 1 -or $result -eq 2) {
-        return "the task's engine exited with $result before lazymkvctl status answered; a start-up refusal goes only to the task's hidden console window, not to engine.log, so run $command in this elevated console to read it, and stop it with lazymkvctl stop if it starts; a failure after its start is in $folder\engine.log (design parts 3.1, 3.5)"
+        return "the task's engine exited with $result before lazymkvctl status answered; a start-up refusal goes to the task's hidden console window and, once the engine has checked the data folder, to $folder\start-refused.json, not to engine.log, so run $command in this elevated console to read it, and stop it with lazymkvctl stop if it starts; a failure after its start is in $folder\engine.log (design parts 3.1, 3.5)"
     }
     $facility = ($result -shr 16) -band 0xFFFF
     if ($facility -in 0x0004, 0x8004, 0x8007) {
@@ -134,7 +135,7 @@ function Get-NoAnswerText([string]$state, [long]$result, [string]$folder, [strin
     }
     # The code is formatted alone, so a brace in -Data's folder or command never reaches -f.
     $code = '{0:X8}' -f $result
-    "the task's engine exited with 0x$code before lazymkvctl status answered; a failure after its start is in $folder\engine.log, and a start-up refusal goes only to the task's hidden console window, so run $command in this elevated console to see it, and stop it with lazymkvctl stop if it starts (design parts 3.1, 3.5)"
+    "the task's engine exited with 0x$code before lazymkvctl status answered; a failure after its start is in $folder\engine.log, and a start-up refusal goes to the task's hidden console window and, once the engine has checked the data folder, to $folder\start-refused.json, so run $command in this elevated console to see it, and stop it with lazymkvctl stop if it starts (design parts 3.1, 3.5)"
 }
 
 # The entries of an access list as Windows writes them back, where some SIDs become aliases, the built-in

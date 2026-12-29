@@ -1295,11 +1295,11 @@ pub(super) mod tests {
                 "decision": decision(),
                 "filed": { "path": "\\\\zqnas\\Zq\\x.mkv", "size": 16, "mtime_unix": BEGAN + 800 },
                 "in_library": { "path": "/Volumes/Zq/x.mkv", "size": 17, "mtime_unix": BEGAN - 800 },
-                "rip_started_ms": BEGAN * 1000 + 5000, "copy_index": 3,
+                "rip_started_ms": BEGAN * 1000 + 5000, "copy_index": 3, "read_failures": 1,
             }],
             "filed_unix": BEGAN + 850, "collisions": ["\\\\zqnas\\Zq\\Zqtmdb Title (1913)\\x.mkv"],
             "notes": noted("the old file C:\\Zq\\x stays"), "tuning_copy": "pending", "rip_deleted_unix": BEGAN + 870,
-            "copy_read_failures": 1,
+            "copy_read_failures": 1, "titles_read": 1, "unread": true,
         })
     }
 

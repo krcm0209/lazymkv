@@ -3,8 +3,10 @@
 //! the client's own user, made before anything is sent. The stream halves are `pipe_stream`'s, as the server's are.
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 
+use lazymkv_core::ipc::StartRefused;
 use windows_sys::Win32::Foundation::{ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
@@ -12,9 +14,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
 
 use super::pipe::pipe_stream;
-use super::{last_error, own_token, token_of_process, wide};
+use super::{last_error, own_token, program_data, token_of_process, wide};
 use crate::security::{connect_error, token_verdict};
-use crate::{ConnectError, IpcConnector, IpcStream};
+use crate::{read_start_refused, ConnectError, IpcConnector, IpcStream};
 
 /// How long the client waits, once, for a busy pipe, in milliseconds (Ruling W11). Def: T3-12. Use: T3-12.
 pub(crate) const BUSY_WAIT_MS: u32 = 5000;
@@ -30,19 +32,29 @@ pub struct PipeConnector {
     /// The security identifier (SID) of the user the server must run as; None: this process's user, read at each
     /// connect.
     own_user_sid: Option<String>,
+    /// The data folder `last_refusal` reads; None: `program_data()`, asked at each call. An engine started with
+    /// `--data` writes into that folder, where this does not look.
+    data: Option<PathBuf>,
 }
 
 impl PipeConnector {
     /// The connector for `name` (`PIPE_NAME` in the binary, a `test_name` pipe in tests). Def: T3-12.
     /// Use: T3-12, T3-23.
     pub fn new(name: &str) -> PipeConnector {
-        PipeConnector { name: wide(name), own_user_sid: None }
+        PipeConnector { name: wide(name), own_user_sid: None, data: None }
     }
 
     /// `new`, but the server is checked against `own_user_sid`. Def: T3-12. Use: T3-12.
     #[cfg(test)]
     pub(crate) fn new_as(name: &str, own_user_sid: &str) -> PipeConnector {
-        PipeConnector { name: wide(name), own_user_sid: Some(own_user_sid.to_string()) }
+        PipeConnector { name: wide(name), own_user_sid: Some(own_user_sid.to_string()), data: None }
+    }
+
+    /// `new`, but `last_refusal` reads the data folder `data`. Def: the desktop app's engine part, task 6. Use: the
+    /// same.
+    #[cfg(test)]
+    pub(crate) fn new_over(name: &str, data: &std::path::Path) -> PipeConnector {
+        PipeConnector { data: Some(data.to_path_buf()), ..PipeConnector::new(name) }
     }
 
     /// One open of the pipe's client end (step 2 of `connect`): the handle, or the failure's operating-system code,
@@ -101,11 +113,16 @@ impl IpcConnector for PipeConnector {
         // 5. The stream.
         pipe_stream(handle).map_err(|_| ConnectError::Refused)
     }
+
+    fn last_refusal(&self) -> Option<StartRefused> {
+        read_start_refused(&self.data.clone().or_else(program_data)?)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lazymkv_core::testsupport::Scratch;
     use crate::security::test_name;
     use crate::testutil::{line, within};
     use crate::win::pipe::{PIPE_BUFFER, PIPE_MODE};
@@ -144,6 +161,18 @@ mod tests {
         assert!(raw != INVALID_HANDLE_VALUE && !raw.is_null(), "CreateNamedPipeW: {}", io::Error::last_os_error());
         // SAFETY: `raw` is the open instance CreateNamedPipeW just returned, which nothing else owns.
         unsafe { OwnedHandle::from_raw_handle(raw) }
+    }
+
+    #[test]
+    fn the_connector_gives_no_refusal_for_no_file_and_for_one_that_is_not_json() {
+        let scratch = Scratch::new("client-refused");
+        let connector = PipeConnector::new_over(&pipe_name(), &scratch.0);
+        let file = scratch.0.join("start-refused.json");
+        assert_eq!(connector.last_refusal(), None);
+        std::fs::write(&file, "half of a li").unwrap();
+        assert_eq!(connector.last_refusal(), None);
+        std::fs::write(&file, r#"{"time":7,"version":"0.1.0","message":"no"}"#).unwrap();
+        assert_eq!(connector.last_refusal().map(|refused| refused.message), Some("no".to_string()));
     }
 
     #[test]

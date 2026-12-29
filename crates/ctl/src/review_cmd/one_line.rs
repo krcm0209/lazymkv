@@ -26,7 +26,7 @@ impl Session<'_> {
         let its_folders = folder_given && identity != self.built.identity;
         let asked_again = self.needs_sheet_again(identity, season) || its_folders;
         if asked_again {
-            if let Err(code) = self.sheet_again(identity, season) {
+            if let Err(code) = self.sheet_again(identity, season, None) {
                 return code;
             }
             if !options.yes {

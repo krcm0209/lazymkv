@@ -47,13 +47,31 @@ pub(crate) struct Arrival {
     pub label: String,
 }
 
-/// An arrival that could not be fingerprinted: the drive, its arrival number as in `Arrival`, and the sentence that
-/// says why.
+/// An arrival that could not be fingerprinted: the drive, its arrival number as in `Arrival`, and why.
 #[derive(Clone, Debug)]
 pub(crate) struct FailedArrival {
     pub drive: String,
     pub number: u64,
+    pub failure: ArrivalFailure,
+}
+
+/// Why an arrival could not be fingerprinted: the kind, which words the owner's message (`words::arrival_message`), and
+/// the sentence for engine.log.
+#[derive(Clone, Debug)]
+pub(crate) struct ArrivalFailure {
+    pub kind: ArrivalFailureKind,
     pub sentence: String,
+}
+
+/// What kept a disc from being fingerprinted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ArrivalFailureKind {
+    /// The volume did not appear within `drive_ready_timeout_s`.
+    NoFiles,
+    /// The volume's files could not be listed.
+    Unreadable,
+    /// The volume holds no BDMV/STREAM or VIDEO_TS files.
+    NotAFilmDisc,
 }
 
 /// Waits `settle`, waits up to `ready` for `root` to exist (polled every 100 ms), then `read_arrival`; sends the
@@ -75,28 +93,32 @@ pub(crate) fn spawn_arrival(
             if Instant::now() >= deadline {
                 let sentence =
                     format!("the volume did not appear within drive_ready_timeout_s ({} s)", ready.as_secs());
-                let _ = done.send(Msg::Arrival(Err(FailedArrival { drive, number, sentence })));
+                let failure = ArrivalFailure { kind: ArrivalFailureKind::NoFiles, sentence };
+                let _ = done.send(Msg::Arrival(Err(FailedArrival { drive, number, failure })));
                 return;
             }
             thread::sleep(READY_POLL);
         }
-        let walked = read_arrival(&drive, &root, number, host.as_ref());
-        let _ = done.send(Msg::Arrival(walked.map_err(|sentence| FailedArrival { drive, number, sentence })));
+        let _ = done.send(Msg::Arrival(read_arrival(&drive, &root, number, host.as_ref())));
     });
 }
 
-/// Lists the volume, reads the unit key, `disc_meta` (design part 5.4 step 2). A failed walk gives `the disc's
-/// fingerprint could not be computed: <io error>`; a fingerprint of None gives `the disc's fingerprint could not be
-/// computed: the volume holds no BDMV/STREAM or VIDEO_TS files`. The label is the host's, else empty.
-/// Def: T22. Use: T22, T25.
-pub(crate) fn read_arrival(drive: &str, root: &Path, number: u64, host: &dyn Host) -> Result<Arrival, String> {
-    let unreadable = |reason: String| format!("the disc's fingerprint could not be computed: {reason}");
-    let files = list_files(root).map_err(|error| unreadable(error.to_string()))?;
+/// Lists the volume, reads the unit key, `disc_meta` (design part 5.4 step 2). A failed walk gives `Unreadable` with
+/// `the disc's fingerprint could not be computed: <io error>`; a fingerprint of None gives `NotAFilmDisc` with `the
+/// disc's fingerprint could not be computed: the volume holds no BDMV/STREAM or VIDEO_TS files`. The label is the
+/// host's, else empty. Def: T22. Use: T22, T25.
+pub(crate) fn read_arrival(drive: &str, root: &Path, number: u64, host: &dyn Host) -> Result<Arrival, FailedArrival> {
+    let failed = |kind, reason: String| {
+        let sentence = format!("the disc's fingerprint could not be computed: {reason}");
+        FailedArrival { drive: drive.to_string(), number, failure: ArrivalFailure { kind, sentence } }
+    };
+    let files = list_files(root).map_err(|error| failed(ArrivalFailureKind::Unreadable, error.to_string()))?;
     let unit_key = unit_key_file(&files).and_then(|file| fs::read(root.join(&file.path)).ok());
     let label = host.volume_label(root).unwrap_or_default();
     let meta = disc_meta(&files, &label, unit_key.as_deref(), host.now_unix());
     if meta.fingerprint.is_none() {
-        return Err(unreadable("the volume holds no BDMV/STREAM or VIDEO_TS files".to_string()));
+        let reason = "the volume holds no BDMV/STREAM or VIDEO_TS files".to_string();
+        return Err(failed(ArrivalFailureKind::NotAFilmDisc, reason));
     }
     Ok(Arrival { drive: drive.to_string(), root: root.to_path_buf(), number, meta, label })
 }

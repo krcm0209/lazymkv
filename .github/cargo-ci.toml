@@ -1,0 +1,14 @@
+# Settings for the builds of ci.yml's test jobs, given to cargo with --config. They change how fast the tests build and
+# run, not what they check: overflow checks and debug assertions stay on. Nothing that is kept or shipped is built with
+# them. docs/ci.md has the measurements.
+
+[profile.dev]
+# A failed assertion still names its file and line; only a backtrace loses its line numbers.
+debug = false
+# A fresh runner has no earlier build to go on from.
+incremental = false
+
+# The crates.io crates are compiled once and do much of the tests' work. Our own crates stay as they are: optimising
+# them adds more to the Windows build than the tests win back.
+[profile.dev.package."*"]
+opt-level = 1

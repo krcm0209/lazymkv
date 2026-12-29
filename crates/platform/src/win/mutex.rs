@@ -168,7 +168,7 @@ fn account_name(sid: PSID) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io;
 
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
@@ -183,7 +183,7 @@ mod tests {
     const GENERIC_ALL: u32 = 0x1000_0000;
 
     /// A handle another process would hold on a name, closed on drop.
-    struct Held(HANDLE);
+    pub(crate) struct Held(HANDLE);
 
     impl Drop for Held {
         fn drop(&mut self) {
@@ -193,7 +193,7 @@ mod tests {
     }
 
     /// Creates the mutex `name` with `sddl`, as a process other than the engine would.
-    fn hold_mutex(name: &str, sddl: &str) -> Held {
+    pub(crate) fn hold_mutex(name: &str, sddl: &str) -> Held {
         let descriptor = Descriptor::from_sddl(sddl).unwrap();
         let attributes = descriptor.attributes();
         let name = wide(name);

@@ -21,8 +21,8 @@ use crate::review::ReviewReason;
 use crate::review_doc::{
     did_not_rip, identity_standing, in_a_folder_that_is_gone, label_unanswered_line, library_folder, listed_row,
     named_twice, not_in_copy, not_offered, shown_text, DocEpisode, DocIdentity, DocInputs, DocNaming, DocShow, DocTitle,
-    EpisodeLine, HeldAs, Item, ItemKind, Point, PointKind, ReviewDoc, ReviewWith, SeasonFrom, NOTHING_TO_EXTRACT,
-    NOT_IN_COPY,
+    EpisodeLine, FirstEpisode, HeldAs, Item, ItemKind, Point, PointKind, ReviewDoc, ReviewWith, SeasonFrom,
+    NOTHING_TO_EXTRACT, NOT_IN_COPY,
 };
 use crate::settings::{configured_root, Settings};
 
@@ -247,8 +247,11 @@ fn tmdb_missing(why: &str) -> String {
 
 /// The show block both sheets share (design part 8.1), with no folder to play from, TMDb's episodes of its season
 /// when the show's record is in hand, and the session of the show's season (the sessions without the disc's own
-/// entries, `tv::release`), when one is stored. The season is `sheet_season`'s; the suggestions start at the
-/// session's next free episode, or 1, in the order of the disc's format (`tv::suggest_order`).
+/// entries, `tv::release`), when one is stored. The season is `sheet_season`'s; the suggestions start at the first
+/// episode given with the request, else at the session's next free episode, or 1, in the order of the disc's format
+/// (`tv::suggest_order`). A later disc of a season whose episode 1 no other disc holds (`tv::first_unknown`, PU-15) has
+/// its first episode asked for, unless a title is held for `episode_misnumbered`: that disc is mapped (`settle_first`
+/// takes the question back when no line wants a number).
 fn block_of(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, Vec<TmdbEpisode>, Option<SeasonSession>) {
     let show = show_of(plan, &inputs.with);
     let sessions = tv::release(inputs.sessions, &inputs.record.fingerprint);
@@ -276,13 +279,21 @@ fn block_of(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, Vec<TmdbEpisode>, 
             minutes: episode.runtime,
         })
         .collect();
+    let next = session.as_ref().map_or(1, SeasonSession::next_unassigned);
+    let disc_number = plan.evidence.name.as_ref().and_then(|name| name.disc);
+    let first = match inputs.with.first {
+        Some(_) => Some(FirstEpisode::Given),
+        None if misnumbered.is_some() => None,
+        None => tv::first_unknown(disc_number, session.as_ref()).map(FirstEpisode::Ask),
+    };
     let block = DocShow {
         season,
         season_from,
         listed,
         tmdb_missing: inputs.tmdb_missing.map(tmdb_missing),
         order: tv::suggest_order(tv::disc_format(inputs.disc)),
-        start: session.as_ref().map_or(1, SeasonSession::next_unassigned),
+        start: inputs.with.first.unwrap_or(next),
+        first,
         after: session.as_ref().and_then(|session| session.assigned.iter().map(|entry| entry.episode).max()),
         play_from: None,
         naming: naming(inputs, plan, show),
@@ -291,9 +302,24 @@ fn block_of(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, Vec<TmdbEpisode>, 
     (block, episodes, session)
 }
 
+/// Whether `line` wants a number the sheet cannot suggest, since the disc's first episode is not known (PU-15). Def:
+/// PU-15. Use: `settle_first`, `numbers_words`, `item_order`, ctl's `as_shown`.
+pub fn wants_a_number(line: &EpisodeLine) -> bool {
+    line.suggested && line.episodes.is_empty() && line.left_out.is_none()
+}
+
+/// Takes the question for the first episode off `block` when none of `lines` wants a number (PU-15).
+fn settle_first(block: &mut DocShow, lines: &BTreeMap<String, EpisodeLine>) {
+    let asked = matches!(block.first, Some(FirstEpisode::Ask(_)));
+    if asked && !lines.values().any(wants_a_number) {
+        block.first = None;
+    }
+}
+
 /// The suggestions for the scan titles `numbers` (design part 8.3): their groups (`kind::groups`) of episode length in
 /// the order of `block`, from its start, skipping the episodes `taken` holds, through `tv::suggest_titles` with the
-/// picture rule of the disc's format (`tv::leave_out`, LO-R6) and TMDb's `episodes` for the running-time rule.
+/// picture rule of the disc's format (`tv::leave_out`, LO-R6) and TMDb's `episodes` for the running-time rule. When
+/// `block` asks for the first episode they have no numbers (PU-15).
 fn suggestions(
     inputs: &DocInputs<'_>,
     block: &DocShow,
@@ -306,7 +332,11 @@ fn suggestions(
     let lengthy: Vec<&Group> = found.iter().filter(|group| is_episode_length(group)).collect();
     let ordered = tv::in_order(&lengthy, inputs.disc, block.order);
     let rule = tv::leave_out(tv::disc_format(inputs.disc));
-    tv::suggest_titles(&ordered, inputs.disc, rule, episodes, block.start, Some(taken))
+    let start = match block.first {
+        Some(FirstEpisode::Ask(_)) => None,
+        Some(FirstEpisode::Given) | None => Some(block.start),
+    };
+    tv::suggest_titles(&ordered, inputs.disc, rule, episodes, start, Some(taken))
 }
 
 /// The episodes taken before any line of the sheet stands: the session's, else none of the sheet's show.
@@ -332,8 +362,9 @@ fn open_line(block: &DocShow, suggestion: Option<&tv::Suggested>, seconds: Optio
 /// Z4-3). The season is `sheet_season`'s. A ripped title whose planned role is an episode that is not suggested keeps
 /// its numbers: they stand. A ripped title the plan does not want gets an empty line and no suggestion. Every other
 /// ripped title of episode length is suggested (`suggestions`): an episode another disc or a standing line holds is
-/// skipped, and a title the picture rule leaves out gets no numbers and `left_out`, its reason (LO-R7). A ripped
-/// title of no episode length gets an empty line. A title held for `episode_misnumbered` (`misnumbered`) is none of
+/// skipped, and a title the picture rule leaves out gets no numbers and `left_out`, its reason (LO-R7); when the disc's
+/// first episode is not known, a suggestion has no numbers (PU-15). A ripped title of no episode length gets an empty
+/// line. A title held for `episode_misnumbered` (`misnumbered`) is none of
 /// these: its number does not stand, and its line is a suggestion of the numbers its name fits (`fitting_numbers`,
 /// also when another disc holds one, as for a number that stands), which the other suggestions skip, or empty.
 /// `fits` is `tv::fits` over TMDb's running times of the line's episodes of the sheet's season. `file` is what
@@ -406,6 +437,7 @@ pub fn show_block(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, BTreeMap<Str
         };
         lines.insert(title.key.clone(), line);
     }
+    settle_first(&mut block, &lines);
     (block, lines)
 }
 
@@ -420,7 +452,7 @@ pub fn show_block(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, BTreeMap<Str
 /// here included, gets an empty line. Def: phase 4 pull request 4, Task 7. Use: Task 8. Changed: the fix wave (T44-E6).
 pub(crate) fn show_block_after_copy(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, BTreeMap<String, EpisodeLine>) {
     let record = inputs.record;
-    let (block, episodes, session) = block_of(inputs, plan);
+    let (mut block, episodes, session) = block_of(inputs, plan);
     let taken = taken_of(session, plan, &inputs.with);
     let passing = candidate_filter(inputs.disc, inputs.settings);
     let mut to_suggest: Vec<u32> = record
@@ -442,6 +474,7 @@ pub(crate) fn show_block_after_copy(inputs: &DocInputs<'_>, plan: &Plan) -> (Doc
         let seconds = inputs.disc.titles.get(&title.scan_title).and_then(|scanned| scanned.seconds);
         lines.insert(title.key.clone(), open_line(&block, suggestion, seconds));
     }
+    settle_first(&mut block, &lines);
     (block, lines)
 }
 
@@ -523,8 +556,11 @@ fn numbers_text(episodes: &[u32], separator: &str) -> String {
 }
 
 /// A line's numbers in words: `episode 14`, `episodes 12-13`, with `season 2 ` before them for another season than
-/// the sheet's; `no suggestion` for none (sentence 11).
+/// the sheet's; for none, `?` when the line wants a number (PU-15), else `no suggestion` (sentence 11).
 fn numbers_words(line: &EpisodeLine, show: &DocShow) -> String {
+    if wants_a_number(line) {
+        return "?".to_string();
+    }
     if line.episodes.is_empty() {
         return "no suggestion".to_string();
     }
@@ -618,7 +654,7 @@ fn to_play(title: &DocTitle) -> Option<&String> {
 
 /// The titles of a show's sheet in the order of their lines: first the titles suggested as not wanted, by scan title
 /// (the plan's "New sentences" sheet), then by season and first episode, then the titles with no episode by scan
-/// title. Def: phase 4 pull request 3, Task 4.
+/// title. Def: phase 4 pull request 3, Task 4. Use: `files_line`, `group_tracks`, `item_order`.
 pub(crate) fn line_order(titles: &[DocTitle]) -> Vec<&DocTitle> {
     let mut ordered: Vec<&DocTitle> = titles.iter().filter(|title| title.episode.is_some()).collect();
     ordered.sort_by_key(|title| {
@@ -626,6 +662,30 @@ pub(crate) fn line_order(titles: &[DocTitle]) -> Vec<&DocTitle> {
         let first = line.and_then(|line| line.episodes.iter().min().copied());
         let kept = line.is_none_or(|line| line.left_out.is_none());
         (kept, first.is_none(), line.and_then(|line| line.season), first, title.scan_title)
+    });
+    ordered
+}
+
+/// The titles of `show`'s sheet in the order their items are asked and listed: `line_order`'s, but beside the question
+/// for the first episode (PU-15) the titles that want a number follow the ones that have one or are suggested as not
+/// wanted, in the order `suggestions` numbers them, and the titles with no suggestion come last. So the first title
+/// that wants a number takes the first episode given, unless TMDb's running times, which act only from a known start
+/// (`tv::suggest_titles`), then leave it out: the next one takes it.
+pub(crate) fn item_order<'a>(titles: &'a [DocTitle], show: Option<&DocShow>, disc: &Disc) -> Vec<&'a DocTitle> {
+    let mut ordered = line_order(titles);
+    let Some(show) = show.filter(|show| matches!(show.first, Some(FirstEpisode::Ask(_)))) else { return ordered };
+    let wants = |title: &DocTitle| title.episode.as_ref().is_some_and(wants_a_number);
+    let mut numbers: Vec<u32> = titles.iter().filter(|title| wants(title)).map(|title| title.scan_title).collect();
+    numbers.sort_unstable();
+    // Only the first title of a group is suggested, so each of these is a group of its own.
+    let found: Vec<Group> = groups(disc, &numbers);
+    let wanted = tv::in_order(&found.iter().collect::<Vec<&Group>>(), disc, show.order);
+    let place = |title: &DocTitle| wanted.iter().position(|group| group.titles.contains(&title.scan_title));
+    // The sort is stable: the titles of one class keep `line_order`'s order.
+    ordered.sort_by_key(|title| match title.episode.as_ref() {
+        Some(line) if wants_a_number(line) => (1, place(title)),
+        Some(line) if line.episodes.is_empty() && line.left_out.is_none() => (2, None),
+        _ => (0, None),
     });
     ordered
 }
@@ -800,10 +860,11 @@ fn sentence_lines(out: &mut String, indent: &str, text: &str) {
 
 /// The episodes point's rows on a show's sheet: where the season came from (sentence 6), what the suggestions follow
 /// and where they start (7, 8) when a line is a suggestion, but not on a point raised for episode_misnumbered, whose
-/// suggestions are the numbers the names fit (PU-2), where to play a title (9), TMDb's silence (13), then the
-/// season (10), each title's line in `items`' order with its columns aligned (11), and what a line takes (12) when
-/// the point can be answered; at a hold after the copy, each row followed by its file of the copy to play (T44-R22) and
-/// what a line takes there (T44-R19).
+/// suggestions are the numbers the names fit (PU-2), or in place of both that the first episode is not known and what
+/// order the titles are listed in (PU-15), where to play a title (9), TMDb's silence (13), then the season (10), the
+/// question for the first episode (PU-15), each title's line in `items`' order with its columns aligned (11), and what
+/// a line takes (12) when the point can be answered; at a hold after the copy, each row followed by its file of the
+/// copy to play (T44-R22) and what a line takes there (T44-R19).
 pub(crate) fn show_rows(out: &mut String, indent: &str, doc: &ReviewDoc, show: &DocShow, point: &Point) {
     let season_from = match (show.season_from, show.season) {
         (_, None) | (SeasonFrom::Unknown, _) => "The season is not known.".to_string(),
@@ -823,17 +884,53 @@ pub(crate) fn show_rows(out: &mut String, indent: &str, doc: &ReviewDoc, show: &
         titles.iter().map(|title| title.episode.as_ref().is_some_and(|line| line.left_out.is_some())).collect();
     // A plan TheDiscDB maps suggests no title in the disc's order, so the suggestions there are the fitting numbers.
     let in_order = !point.reasons.contains(&ReviewReason::EpisodeMisnumbered);
-    if in_order && titles.iter().any(|title| title.episode.as_ref().is_some_and(|line| line.suggested)) {
-        let order = match show.order {
-            SuggestOrder::Source => "The suggestions follow the order of the disc's playlists",
-            SuggestOrder::TitleNumber => "The suggestions follow MakeMKV's title order",
-        };
-        out.push_str(&format!("{indent}{order}\n"));
-        let start = match show.after {
-            Some(after) => format!("and start after episode {after}, the last one taken by the disc before."),
-            None => "and start at episode 1: no earlier disc of this season is known.".to_string(),
-        };
-        out.push_str(&format!("{indent}{start}\n"));
+    let asked = match show.first {
+        Some(FirstEpisode::Ask(disc)) => Some(disc),
+        Some(FirstEpisode::Given) | None => None,
+    };
+    let suggests = titles.iter().any(|title| title.episode.as_ref().is_some_and(|line| line.suggested));
+    if asked.is_some() || (in_order && suggests) {
+        if let Some(disc) = asked {
+            let unknown = match (show.season, show.after) {
+                (None, _) => "so its first episode is not known.".to_string(),
+                (Some(_), Some(after)) => {
+                    format!("and no disc with episode 1 is known. The last episode taken by another disc is {after}.")
+                }
+                (Some(_), None) => "and no earlier disc of this season is known.".to_string(),
+            };
+            out.push_str(&format!("{indent}The disc's name says disc {disc}, {unknown}\n"));
+            let listed = match show.order {
+                SuggestOrder::Source => "The titles are listed in the order of the disc's playlists.",
+                SuggestOrder::TitleNumber => "The titles are listed in MakeMKV's title order.",
+            };
+            out.push_str(&format!("{indent}{listed}\n"));
+        } else {
+            let order = match show.order {
+                SuggestOrder::Source => "The suggestions follow the order of the disc's playlists",
+                SuggestOrder::TitleNumber => "The suggestions follow MakeMKV's title order",
+            };
+            out.push_str(&format!("{indent}{order}\n"));
+            // The numbers skip an episode that is taken, so they can start after the one given.
+            let numbers = titles.iter().filter_map(|title| title.episode.as_ref()).filter(|line| line.suggested);
+            let lowest = numbers.flat_map(|line| line.episodes.iter().copied()).min();
+            let start = match (show.first, show.after) {
+                (Some(_), _) => match lowest.filter(|lowest| *lowest != show.start) {
+                    Some(lowest) => {
+                        format!("and start at episode {lowest}: episode {}, the first you said, is taken.", show.start)
+                    }
+                    None => format!("and start at episode {}, the first on this disc as you said.", show.start),
+                },
+                (None, Some(after)) if show.start > after => {
+                    format!("and start after episode {after}, the last one taken by the disc before.")
+                }
+                // Another disc holds a later episode: this one was put in after it.
+                (None, Some(_)) => {
+                    format!("and start at episode {}, the first one that no other disc holds.", show.start)
+                }
+                (None, None) => "and start at episode 1: no earlier disc of this season is known.".to_string(),
+            };
+            out.push_str(&format!("{indent}{start}\n"));
+        }
         let count = match reasons.iter().filter(|reason| **reason).count() {
             0 => None,
             1 => Some("1 title looks like a special feature and is suggested as not wanted.".to_string()),
@@ -853,6 +950,9 @@ pub(crate) fn show_rows(out: &mut String, indent: &str, doc: &ReviewDoc, show: &
     match show.season {
         Some(season) => out.push_str(&format!("{indent}Season?     [Enter = {season}]\n")),
         None => out.push_str(&format!("{indent}Season?  Type a number, or 0 for the specials.\n")),
+    }
+    if asked.is_some() {
+        out.push_str(&format!("{indent}First episode on this disc?  Type its number.\n"));
     }
     let rows: Vec<[String; 6]> = titles.iter().map(|title| row_parts(title, show)).collect();
     // The title, length, numbers and names columns are padded to their widest; an empty column is left out. The
@@ -969,8 +1069,8 @@ fn covered(titles: &[&DocTitle]) -> String {
 
 /// T43-R19: the audio and subtitle points of a show's sheet folded into groups. Not called when `all`. The titles of
 /// one group have equal `Likeness`; a group of two or more becomes one point that keeps its first title's
-/// `title_key`, `items`, reasons and evidence, lists every title's key in `group` (first title first, in the order of
-/// the sheet's episode lines, then the titles with no line by key), and says sentence 19. A group of one title keeps
+/// `title_key`, `items`, reasons and evidence, lists every title's key in `group` (first title first, in
+/// `line_order`'s order, then the titles with no line by key), and says sentence 19. A group of one title keeps
 /// its point as it was, and every other point is kept as it is. The points are returned unsorted. Def: phase 4 pull
 /// request 3, Task 6. Use: `review_doc::build`.
 pub fn group_tracks(points: Vec<Point>, titles: &[DocTitle], disc: &Disc) -> Vec<Point> {
@@ -1076,6 +1176,8 @@ const RANGE_MAX: u32 = 1000;
 
 /// Sentence 10's third form: a season answer that is not a whole number.
 const NOT_A_SEASON: &str = "Not a season. Type a number, or 0 for the specials.";
+/// The first episode on a disc is no whole number from 1 (PU-15).
+const NOT_A_FIRST: &str = "Not an episode number. Type a number from 1.";
 
 /// Sentence 26 for `word`.
 fn not_an_episode(word: &str) -> String {
@@ -1129,6 +1231,12 @@ pub fn episode_answer(id: &str, word: &str, season: Option<u32>) -> Result<Title
 /// phase 4 pull request 3, Task 5. Use: Tasks 7, 10.
 pub fn season_answer(word: &str) -> Result<u32, String> {
     whole(word.trim()).ok_or_else(|| NOT_A_SEASON.to_string())
+}
+
+/// The first episode on a disc (PU-15): a whole number from 1. Else what to type. Spaces around the word are not part
+/// of it.
+pub fn first_answer(word: &str) -> Result<u32, String> {
+    whole(word.trim()).filter(|number| *number >= 1).ok_or_else(|| NOT_A_FIRST.to_string())
 }
 
 /// Sentence 14, once for each answered episode that `show.listed` does not hold; empty when `listed` is empty. Only
@@ -1405,7 +1513,8 @@ mod tests {
     use crate::remembered::{Overrides, Remembered, TitleOverrideEntry, TitleRole};
     use crate::review_doc::{
         answers_given, answers_of, build, check, group_question, letter_word, naming_every_title, question, render,
-        DocInputs, ItemKind, PointKind, ReviewDoc, ReviewWith, RipCheck, SeasonFrom, IDENTITY_ID, SEASON_ID,
+        DocInputs, FirstEpisode, ItemKind, PointKind, ReviewDoc, ReviewWith, RipCheck, SeasonFrom, IDENTITY_ID,
+        SEASON_ID,
     };
     use crate::remembered::SubtitleOverride;
     use crate::robot::parse;
@@ -1566,6 +1675,7 @@ mod tests {
                 in_library: None,
                 rip_started_ms: None,
                 copy_index: None,
+                read_failures: 0,
             })
             .collect();
         let _ = disc;
@@ -1589,6 +1699,8 @@ mod tests {
             tuning_copy: None,
             rip_deleted_unix: None,
             copy_read_failures: 0,
+            titles_read: 0,
+            unread: false,
         }
     }
 
@@ -1737,7 +1849,7 @@ mod tests {
         let disc = bluray(&[(0, "0:22:00", 1), (1, "0:22:00", 2), (2, "0:22:00", 3)]);
         let ripped: Vec<(u32, PlannedRole, bool)> =
             (0..3).map(|number| (number, suggestion(Some(3), vec![number + 1]), true)).collect();
-        let mut planned = plan(&disc, Kind::Tv, &ripped, Some("MADE_UP_S3_D2"));
+        let mut planned = plan(&disc, Kind::Tv, &ripped, Some("MADE_UP_S3_D1"));
         planned.reviews = vec![ReviewReason::TvUnmapped];
         let record = held(&disc, planned);
         (disc, record)
@@ -2133,7 +2245,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
     #[test]
     fn a_season_given_with_the_request_is_the_sheets_season() {
         let (disc, record) = three();
-        let with = ReviewWith { identity: None, season: Some(2) };
+        let with = ReviewWith { season: Some(2), ..ReviewWith::default() };
         let given = Given { with, tmdb: Some(show_record(2)), ..Given::default() };
         let doc = sheet(&record, &disc, &given);
         let show = doc.show.as_ref().unwrap();
@@ -2270,7 +2382,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900403 };
         let tmdb = TmdbRecord { identity: film, runtime: Some(130), seasons: vec![], ..show_record(3) };
         let given = || Given {
-            with: ReviewWith { identity: Some(film), season: None },
+            with: ReviewWith { identity: Some(film), ..ReviewWith::default() },
             tmdb: Some(tmdb.clone()),
             ..Given::default()
         };
@@ -2417,7 +2529,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         assert_eq!(doc.not_ripped, 0);
 
         let other = TmdbIdentity { kind: TmdbKind::Movie, id: 900404 };
-        let with = ReviewWith { identity: Some(other), season: None };
+        let with = ReviewWith { identity: Some(other), ..ReviewWith::default() };
         let given = Given { with, tmdb: Some(TmdbRecord { identity: other, ..tmdb }), ..Given::default() };
         assert_eq!(sheet(&record, &disc, &given).identity.short, Some(short));
     }
@@ -2427,7 +2539,8 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         let disc = bluray(&[(0, "0:22:00", 1), (1, "0:22:00", 2), (2, "0:22:00", 3), (3, "2:10:00", 4)]);
         let record = three_ripped_as_episodes(&disc);
         let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900403 };
-        let given = Given { with: ReviewWith { identity: Some(film), season: None }, tmdb: None, ..Given::default() };
+        let with = ReviewWith { identity: Some(film), ..ReviewWith::default() };
+        let given = Given { with, tmdb: None, ..Given::default() };
         let doc = sheet(&record, &disc, &given);
         assert!(!doc.tv);
         assert!(doc.show.is_none());
@@ -2450,7 +2563,8 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         let disc = bluray(&[(0, "1:28:00", 1), (1, "0:44:00", 2), (2, "0:44:00", 3), (3, "0:44:00", 4)]);
         let feature = PlannedRole::Feature { edition: None, theatrical: true };
         let record = held(&disc, plan(&disc, Kind::Movie, &[(0, feature, false)], None));
-        let given = Given { with: ReviewWith { identity: Some(show_identity()), season: Some(1) }, ..Given::default() };
+        let with = ReviewWith { identity: Some(show_identity()), season: Some(1), ..ReviewWith::default() };
+        let given = Given { with, ..Given::default() };
         let doc = sheet(&record, &disc, &given);
         assert!(doc.tv);
         let items: Vec<ItemKind> = doc.titles.iter().flat_map(|title| &title.items).map(|item| item.kind).collect();
@@ -2518,7 +2632,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         assert!(head.ends_with("A TV disc. Nothing is open."), "{head}");
         // (b), (c): a show not in hand gives no naming, yet with the folder set the `all` point is not open.
         let elsewhere = TmdbIdentity { kind: TmdbKind::Tv, id: 900499 };
-        let with = ReviewWith { identity: Some(elsewhere), season: Some(3) };
+        let with = ReviewWith { identity: Some(elsewhere), season: Some(3), ..ReviewWith::default() };
         let other = Given { all: true, tmdb: None, with, ..Given::default() };
         let all = sheet(&record, &disc, &other);
         assert_eq!(all.show.as_ref().and_then(|show| show.naming.as_ref()), None);
@@ -2751,12 +2865,12 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         ];
         assert_eq!(files(&sheet(&record, &disc, &Given::default())), expected);
         // A sheet built for the plan's own identity, named with the request, is the same.
-        let with = ReviewWith { identity: Some(show_identity()), season: None };
+        let with = ReviewWith { identity: Some(show_identity()), ..ReviewWith::default() };
         assert_eq!(files(&sheet(&record, &disc, &Given { with, ..Given::default() })), expected);
         // On a sheet built for another show the decision's path and the plan's name are not that show's: the file
         // is `episode_path`'s, here none, as the other show's naming is not in hand.
         let other = TmdbIdentity { kind: TmdbKind::Tv, id: 900402 };
-        let with = ReviewWith { identity: Some(other), season: None };
+        let with = ReviewWith { identity: Some(other), ..ReviewWith::default() };
         assert_eq!(files(&sheet(&record, &disc, &Given { with, ..Given::default() })), vec![None, None, None]);
         // A suggested line with a decision is `episode_path`'s, not the decision's.
         let (disc, mut record) = three();
@@ -2814,6 +2928,349 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         let show = doc.show.as_ref().unwrap();
         let row = episode_row(&doc.titles[0], show);
         assert_eq!(row, "title 0   44:00   episodes 21-22   \"Made Up 21\" / \"Made Up 22\"   TMDb 22 + 22 min");
+    }
+
+    // ---- A later disc with no earlier one known (PU-15) ----
+
+    /// A job of a disc named `name`: three titles of 44:10, 0 to 2, in playlist order, planned as episodes of season 1
+    /// with no numbers; and what its sheet is built with, TMDb's season 1.
+    fn numberless(name: &str) -> (Disc, JobRecord, Given) {
+        let disc = bluray(&[(0, "0:44:10", 1), (1, "0:44:10", 2), (2, "0:44:10", 3)]);
+        let ripped: Vec<(u32, PlannedRole, bool)> =
+            (0..3).map(|number| (number, suggestion(Some(1), vec![]), true)).collect();
+        let mut planned = plan(&disc, Kind::Tv, &ripped, Some(name));
+        planned.reviews = vec![ReviewReason::TvUnmapped];
+        let record = held(&disc, planned);
+        let mut tmdb = show_record(1);
+        tmdb.seasons[0].episodes.iter_mut().for_each(|episode| episode.runtime = Some(44));
+        (disc, record, Given { tmdb: Some(tmdb), ..Given::default() })
+    }
+
+    /// What the sheet asks or was told of the first episode, and each line's episodes.
+    fn first_and_lines(doc: &ReviewDoc) -> (Option<FirstEpisode>, Vec<Vec<u32>>) {
+        (doc.show.as_ref().unwrap().first, lines(doc))
+    }
+
+    /// The question of a sheet whose first episode is not known.
+    const FIRST_QUESTION: &str = "First episode on this disc?";
+
+    #[test]
+    fn the_sheet_of_disc_3_alone_asks_for_the_first_episode() {
+        let (disc, record, given) = numberless("MADE_UP_S1_D3");
+        let doc = sheet(&record, &disc, &given);
+        let show = doc.show.as_ref().unwrap();
+        assert_eq!((show.first, show.start, show.after), (Some(FirstEpisode::Ask(3)), 1, None));
+        for title in &doc.titles {
+            let line = title.episode.as_ref().unwrap();
+            let shown = (line.suggested, line.episodes.as_slice(), line.left_out, line.fits, line.file.as_deref());
+            assert_eq!(shown, (true, &[][..], None, None, None));
+            assert_eq!(title.items[0].stands, "");
+        }
+        let text = render(&doc);
+        let expected = r#"Episodes: 3 titles are long enough to be episodes.
+   The disc's name says season 1.
+   The disc's name says disc 3, and no earlier disc of this season is known.
+   The titles are listed in the order of the disc's playlists.
+   To check one, play it from: S:\staging\job-1\rip
+
+   Season?     [Enter = 1]
+   First episode on this disc?  Type its number.
+   title 0   44:10   ?
+   title 1   44:10   ?
+   title 2   44:10   ?
+   Each title:  Enter = as shown   a number, or 12-13 for two   s2e5 for another season   n not wanted"#;
+        assert_eq!(episodes_point(&text).trim_end(), expected, "\n{text}");
+        assert!(!text.contains("Files as:"), "{text}");
+        assert_eq!(episode_row(&doc.titles[0], show), "title 0   44:10   ?");
+    }
+
+    /// The titles that look like special features are still left out by their picture, and counted. A title that is not
+    /// long enough to be an episode is asked no number.
+    #[test]
+    fn a_sheet_that_asks_for_the_first_episode_still_leaves_the_feature_out() {
+        let looks = [
+            (7, "0:35:00", 1, VIDEO, "1000000000"),
+            (1, "0:42:00", 2, VIDEO_UHD, "1000000000"),
+            (2, "0:33:20", 3, VIDEO_UHD, "1000000000"),
+            (8, "0:05:00", 4, VIDEO_UHD, "1000000000"),
+        ];
+        let (disc, mut record, given) = held_pictured(&looks);
+        record.plan.as_mut().unwrap().evidence.name = disc_name(None, Some("MADE_UP_S1_D2"));
+        let doc = sheet(&record, &disc, &given);
+        assert_eq!(first_and_lines(&doc), (Some(FirstEpisode::Ask(2)), vec![vec![]; 4]));
+        let text = render(&doc);
+        let expected = r#"   The disc's name says disc 2, and no earlier disc of this season is known.
+   The titles are listed in the order of the disc's playlists.
+   1 title looks like a special feature and is suggested as not wanted.
+   To check one, play it from: S:\staging\job-1\rip
+
+   Season?     [Enter = 1]
+   First episode on this disc?  Type its number.
+"#;
+        assert!(text.contains(expected), "{text}");
+        let feature = "title 7   35:00   not wanted?     smaller picture than the other titles";
+        let others = ["title 1   42:00   ?", "title 2   33:20   ?", "title 8   5:00    no suggestion"];
+        assert_eq!(title_rows(&text)[0], feature);
+        assert_eq!(title_rows(&text)[1..], others);
+    }
+
+    /// The scan titles of the episodes point's items, in the items' order.
+    fn items_order(doc: &ReviewDoc) -> Vec<u32> {
+        let point = doc.points.iter().find(|point| point.kind == PointKind::Titles).expect("the episodes point");
+        let of = |id: &String| doc.titles.iter().find(|title| title.items.iter().any(|item| &item.id == id));
+        point.items.iter().map(|id| of(id).expect("the item's title").scan_title).collect()
+    }
+
+    /// The rows of the titles on the sheet `text`.
+    fn title_rows(text: &str) -> Vec<&str> {
+        text.lines().filter(|line| line.starts_with("   title ")).map(str::trim).collect()
+    }
+
+    /// Beside the question for the first episode the titles that want a number are listed in the order the numbers will
+    /// follow, before the title with no suggestion. With no running times from TMDb the first of them takes the number
+    /// given.
+    #[test]
+    fn the_titles_that_want_a_number_are_listed_in_the_order_of_the_numbers() {
+        let disc = bluray(&[(0, "0:05:00", 804), (1, "0:44:10", 803), (2, "0:44:10", 801), (3, "0:44:10", 802)]);
+        let ripped: Vec<(u32, PlannedRole, bool)> =
+            (0..4).map(|number| (number, suggestion(Some(1), vec![]), true)).collect();
+        let mut planned = plan(&disc, Kind::Tv, &ripped, Some("MADE_UP_S1_D3"));
+        planned.reviews = vec![ReviewReason::TvUnmapped];
+        let record = held(&disc, planned);
+        let given = Given { tmdb: None, ..Given::default() };
+        let doc = sheet(&record, &disc, &given);
+        assert_eq!(first_and_lines(&doc).0, Some(FirstEpisode::Ask(3)));
+        assert_eq!(items_order(&doc), [2, 3, 1, 0]);
+        let text = render(&doc);
+        let rows = ["title 2   44:10   ?", "title 3   44:10   ?", "title 1   44:10   ?"];
+        assert_eq!(title_rows(&text)[..3], rows, "{text}");
+        assert_eq!(title_rows(&text)[3], "title 0   5:00    no suggestion");
+        // The first episode given goes to the title listed first.
+        let with = ReviewWith { first: Some(9), ..ReviewWith::default() };
+        let numbered = sheet(&record, &disc, &Given { with, tmdb: None, ..Given::default() });
+        assert_eq!(suggested(&numbered), vec![(1, vec![11]), (2, vec![9]), (3, vec![10])]);
+        assert_eq!(items_order(&numbered), items_order(&doc));
+        // On a DVD the numbers follow MakeMKV's titles, and so do the lines.
+        let disc = Disc { is_dvd: true, ..disc };
+        let doc = sheet(&record, &disc, &given);
+        assert_eq!(items_order(&doc), [1, 2, 3, 0]);
+        let said = "   The disc's name says disc 3, and no earlier disc of this season is known.\n   The titles are \
+                    listed in MakeMKV's title order.\n";
+        assert!(render(&doc).contains(said), "{}", render(&doc));
+    }
+
+    /// The other lines keep their places: a title that looks like a special feature first, then one whose number
+    /// stands, both before the titles that want a number.
+    #[test]
+    fn the_titles_that_want_a_number_come_after_the_ones_that_have_one() {
+        let looks = [
+            (0, "0:05:00", 805, VIDEO_UHD, "1000000000"),
+            (1, "0:42:00", 803, VIDEO_UHD, "1000000000"),
+            (2, "0:42:00", 801, VIDEO_UHD, "1000000000"),
+            (4, "0:42:00", 802, VIDEO_UHD, "1000000000"),
+            (7, "0:35:00", 804, VIDEO, "1000000000"),
+        ];
+        let (disc, mut record, given) = held_pictured(&looks);
+        let planned = record.plan.as_mut().unwrap();
+        planned.evidence.name = disc_name(None, Some("MADE_UP_S1_D2"));
+        let stands = planned.titles.iter_mut().find(|title| title.title == 4).unwrap();
+        (stands.role, stands.suggested) = (suggestion(Some(1), vec![8]), false);
+        let doc = sheet(&record, &disc, &given);
+        assert_eq!(first_and_lines(&doc).0, Some(FirstEpisode::Ask(2)));
+        assert_eq!(items_order(&doc), [7, 4, 2, 1, 0]);
+    }
+
+    #[test]
+    fn a_first_episode_given_starts_the_numbers_there() {
+        let (disc, record, given) = numberless("MADE_UP_S1_D3");
+        let nine = || ReviewWith { first: Some(9), ..ReviewWith::default() };
+        let start = "   The suggestions follow the order of the disc's playlists\n   and start at episode 9, the first \
+                     on this disc as you said.\n";
+        // Also when an earlier disc of the season is known.
+        for sessions in [vec![], vec![session(1, OTHER, 1..=3)]] {
+            let given = Given { with: nine(), sessions, tmdb: given.tmdb.clone(), ..Given::default() };
+            let doc = sheet(&record, &disc, &given);
+            assert_eq!(first_and_lines(&doc), (Some(FirstEpisode::Given), vec![vec![9], vec![10], vec![11]]));
+            assert_eq!(doc.show.as_ref().unwrap().start, 9);
+            let text = render(&doc);
+            assert!(text.contains(start), "{text}");
+            assert!(!text.contains(FIRST_QUESTION), "{text}");
+        }
+    }
+
+    /// A disc put in after a later one: the episodes that one holds say nothing of where this one starts.
+    #[test]
+    fn a_later_disc_is_asked_for_its_first_episode_when_no_disc_holds_episode_1() {
+        let sheet_of = |name: &str, first: Option<u32>| {
+            let (disc, record, given) = numberless(name);
+            let with = ReviewWith { first, ..ReviewWith::default() };
+            sheet(&record, &disc, &Given { with, sessions: vec![session(1, OTHER, 4..=6)], ..given })
+        };
+        let doc = sheet_of("MADE_UP_S1_D3", None);
+        assert_eq!(first_and_lines(&doc), (Some(FirstEpisode::Ask(3)), vec![vec![]; 3]));
+        let show = doc.show.as_ref().unwrap();
+        assert_eq!((show.start, show.after), (1, Some(6)));
+        let text = render(&doc);
+        let expected = r#"   The disc's name says season 1.
+   The disc's name says disc 3, and no disc with episode 1 is known. The last episode taken by another disc is 6.
+   The titles are listed in the order of the disc's playlists.
+"#;
+        assert!(text.contains(expected), "{text}");
+        assert!(text.contains(FIRST_QUESTION) && !text.contains("start after"), "{text}");
+        assert_eq!(first_and_lines(&sheet_of("MADE_UP_S1_D1", None)), (None, vec![vec![1], vec![2], vec![3]]));
+        let given = (Some(FirstEpisode::Given), vec![vec![7], vec![8], vec![9]]);
+        assert_eq!(first_and_lines(&sheet_of("MADE_UP_S1_D3", Some(7))), given);
+    }
+
+    /// A disc that is asked nothing can start before an episode another disc holds. The sheet then does not say that it
+    /// starts after that one.
+    #[test]
+    fn a_disc_that_starts_before_a_taken_episode_says_so() {
+        let mut around = session(1, OTHER, 1..=3);
+        around.assigned.extend(session(1, "FP-THIRD", 7..=9).assigned);
+        let cases = [
+            ("MADE_UP_S1_D1", session(1, OTHER, 4..=6), 1, [1, 2, 3]),
+            ("MADE_UP_S1_D2", around, 4, [4, 5, 6]),
+        ];
+        for (name, held, start, numbers) in cases {
+            let (disc, record, given) = numberless(name);
+            let doc = sheet(&record, &disc, &Given { sessions: vec![held], ..given });
+            assert_eq!(first_and_lines(&doc), (None, numbers.map(|number| vec![number]).to_vec()), "{name}");
+            assert_eq!(doc.show.as_ref().unwrap().start, start, "{name}");
+            let text = render(&doc);
+            let said = format!(
+                "   The suggestions follow the order of the disc's playlists\n   and start at episode {start}, the \
+                 first one that no other disc holds.\n"
+            );
+            assert!(text.contains(&said), "{text}");
+            assert!(!text.contains("start after"), "{text}");
+        }
+    }
+
+    /// The numbers skip an episode another disc holds, so the sheet says where they start when that is the one given.
+    #[test]
+    fn a_first_episode_given_that_is_taken_is_said_to_be_taken() {
+        let (disc, record, given) = numberless("MADE_UP_S1_D3");
+        let with = ReviewWith { first: Some(5), ..ReviewWith::default() };
+        let mut doc = sheet(&record, &disc, &Given { with, sessions: vec![session(1, OTHER, 4..=6)], ..given });
+        assert_eq!(first_and_lines(&doc), (Some(FirstEpisode::Given), vec![vec![7], vec![8], vec![9]]));
+        assert_eq!(doc.show.as_ref().unwrap().start, 5);
+        let text = render(&doc);
+        let start = "   The suggestions follow the order of the disc's playlists\n   and start at episode 7: \
+                     episode 5, the first you said, is taken.\n";
+        assert!(text.contains(start), "{text}");
+        // With no number suggested the sentence is the one of a first episode that is free.
+        doc.titles.iter_mut().for_each(|title| title.episode.as_mut().unwrap().episodes.clear());
+        let text = render(&doc);
+        assert!(text.contains("   and start at episode 5, the first on this disc as you said.\n"), "{text}");
+    }
+
+    /// With no season known, the sheet says nothing of the discs of a season.
+    #[test]
+    fn a_later_disc_of_an_unknown_season_is_asked_for_its_first_episode() {
+        let (disc, mut record, _) = numberless("MADE_UP_D3");
+        for planned in &mut record.plan.as_mut().unwrap().titles {
+            planned.role = suggestion(None, vec![]);
+        }
+        for sessions in [vec![session(1, OTHER, 1..=3), session(2, OTHER, 1..=3)], vec![]] {
+            let doc = sheet(&record, &disc, &Given { tmdb: None, sessions, ..Given::default() });
+            assert_eq!(first_and_lines(&doc), (Some(FirstEpisode::Ask(3)), vec![vec![]; 3]));
+            assert_eq!(doc.show.as_ref().unwrap().season, None);
+            let text = render(&doc);
+            let expected = r#"   The season is not known.
+   The disc's name says disc 3, so its first episode is not known.
+   The titles are listed in the order of the disc's playlists.
+"#;
+            assert!(text.contains(expected), "{text}");
+            assert!(!text.contains("earlier disc"), "{text}");
+        }
+    }
+
+    /// TMDb's running times act only once the first episode is given: they can then leave out the title listed first,
+    /// and the next one takes the number.
+    #[test]
+    fn the_title_listed_first_can_be_left_out_once_the_first_episode_is_given() {
+        let disc = bluray(&[(0, "0:42:00", 802), (1, "0:25:00", 801), (2, "0:33:20", 803)]);
+        let ripped: Vec<(u32, PlannedRole, bool)> =
+            (0..3).map(|number| (number, suggestion(Some(1), vec![]), true)).collect();
+        let record = held(&disc, plan(&disc, Kind::Tv, &ripped, Some("MADE_UP_S1_D3")));
+        let mut tmdb = show_record(1);
+        for (episode, minutes) in tmdb.seasons[0].episodes[3..].iter_mut().zip([42, 33, 31]) {
+            episode.runtime = Some(minutes);
+        }
+        let sheet_of = |first: Option<u32>| {
+            let with = ReviewWith { first, ..ReviewWith::default() };
+            sheet(&record, &disc, &Given { with, tmdb: Some(tmdb.clone()), ..Given::default() })
+        };
+        let doc = sheet_of(None);
+        assert_eq!(first_and_lines(&doc), (Some(FirstEpisode::Ask(3)), vec![vec![]; 3]));
+        assert_eq!(items_order(&doc), [1, 0, 2]);
+        assert!(doc.titles.iter().all(|title| title.episode.as_ref().unwrap().left_out.is_none()));
+        let doc = sheet_of(Some(4));
+        assert_eq!(first_and_lines(&doc), (Some(FirstEpisode::Given), vec![vec![4], vec![], vec![5]]));
+        assert_eq!(doc.titles[1].episode.as_ref().unwrap().left_out, Some(LeftOut::Lengths));
+    }
+
+    #[test]
+    fn a_later_disc_whose_numbers_stand_is_asked_nothing() {
+        let (disc, mut record, given) = numberless("MADE_UP_S1_D3");
+        for (planned, number) in record.plan.as_mut().unwrap().titles.iter_mut().zip(7..) {
+            (planned.role, planned.suggested) = (suggestion(Some(1), vec![number]), false);
+        }
+        let doc = sheet(&record, &disc, &Given { all: true, ..given });
+        assert_eq!(first_and_lines(&doc), (None, vec![vec![7], vec![8], vec![9]]));
+        let text = render(&doc);
+        assert!(!text.contains(FIRST_QUESTION) && !text.contains("says disc 3"), "{text}");
+    }
+
+    #[test]
+    fn a_later_disc_with_an_earlier_one_known_goes_on_after_it() {
+        let (disc, record, given) = numberless("MADE_UP_S1_D3");
+        let doc = sheet(&record, &disc, &Given { sessions: vec![session(1, OTHER, 1..=3)], ..given });
+        assert_eq!(first_and_lines(&doc), (None, vec![vec![4], vec![5], vec![6]]));
+        let text = render(&doc);
+        assert!(text.contains("\n   and start after episode 3, the last one taken by the disc before.\n"), "{text}");
+        assert!(!text.contains(FIRST_QUESTION), "{text}");
+    }
+
+    /// A sheet whose season the request changes is judged by the new season's session.
+    #[test]
+    fn the_first_episode_is_asked_for_by_the_sheets_own_season() {
+        let (disc, record, _) = numberless("MADE_UP_S1_D3");
+        let of_season = |season: u32, held: u32| {
+            let with = ReviewWith { season: Some(season), ..ReviewWith::default() };
+            let sessions = vec![session(held, OTHER, 1..=3)];
+            first_and_lines(&sheet(&record, &disc, &Given { with, sessions, tmdb: None, ..Given::default() }))
+        };
+        assert_eq!(of_season(2, 1), (Some(FirstEpisode::Ask(3)), vec![vec![]; 3]));
+        assert_eq!(of_season(2, 2), (None, vec![vec![4], vec![5], vec![6]]));
+    }
+
+    /// The disc's own entries in a session, from when it was put in before, make no earlier disc known.
+    #[test]
+    fn a_later_discs_own_entries_leave_its_first_episode_unknown() {
+        let (disc, record, given) = numberless("MADE_UP_S1_D3");
+        let doc = sheet(&record, &disc, &Given { sessions: vec![session(1, FINGERPRINT, 7..=9)], ..given });
+        assert_eq!(first_and_lines(&doc), (Some(FirstEpisode::Ask(3)), vec![vec![]; 3]));
+    }
+
+    /// A disc TheDiscDB maps is not asked for its first episode when a title is held for `episode_misnumbered`: its
+    /// sheet is the one of a first disc, also for a title the map gives no number.
+    #[test]
+    fn a_misnumbered_later_disc_is_asked_nothing() {
+        let (disc, mut record, given) = counted_from_the_pilot();
+        let unnumbered = &mut record.plan.as_mut().unwrap().titles[2];
+        (unnumbered.role, unnumbered.suggested) = (suggestion(Some(1), vec![]), true);
+        record.titles[2].decision.as_mut().unwrap().misnumbered = None;
+        let mut shown = |name: &str| {
+            record.plan.as_mut().unwrap().evidence.name = disc_name(None, Some(name));
+            let doc = sheet(&record, &disc, &given);
+            assert_eq!(doc.show.as_ref().unwrap().first, None, "{name}");
+            shown_lines(&doc)
+        };
+        let first = shown("MADE_UP_S1_D1");
+        assert_eq!(first, vec![(vec![11], true), (vec![1], true), (vec![2], true)]);
+        assert_eq!(shown("MADE_UP_S1_D2"), first);
     }
 
     // ---- A number that does not fit its episode's name (phase 4b, PU-2) ----
@@ -2960,7 +3417,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
 "#;
         assert_eq!(text, expected, "\n{text}");
         // The job's own show named with the request changes nothing.
-        let with = ReviewWith { identity: Some(show_identity()), season: Some(1) };
+        let with = ReviewWith { identity: Some(show_identity()), season: Some(1), ..ReviewWith::default() };
         assert_eq!(shown_lines(&sheet(&record, &disc, &Given { with, ..given })), shown_lines(&doc));
     }
 
@@ -3010,7 +3467,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         let (disc, record, given) = counted_from_the_pilot();
         let other = TmdbIdentity { kind: TmdbKind::Tv, id: 900402 };
         let given = Given {
-            with: ReviewWith { identity: Some(other), season: None },
+            with: ReviewWith { identity: Some(other), ..ReviewWith::default() },
             tmdb: Some(TmdbRecord { identity: other, ..by_name(1) }),
             ..given
         };
@@ -3029,7 +3486,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
     #[test]
     fn the_sheet_of_another_season_proposes_no_fitting_number() {
         let (disc, record, given) = counted_from_the_pilot();
-        let with = ReviewWith { identity: None, season: Some(2) };
+        let with = ReviewWith { season: Some(2), ..ReviewWith::default() };
         let doc = sheet(&record, &disc, &Given { with, tmdb: Some(by_name(2)), ..given });
         assert_eq!(shown_lines(&doc), vec![(vec![], false); 3]);
         assert!(doc.titles.iter().all(|title| title.episode.as_ref().unwrap().season == Some(2)));
@@ -3079,7 +3536,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         let show = sheet(&record, &disc, &given).show.unwrap();
         assert_eq!((show.season, show.season_from), (Some(1), SeasonFrom::Discdb));
         // A season the request names wins.
-        let with = ReviewWith { identity: None, season: Some(0) };
+        let with = ReviewWith { season: Some(0), ..ReviewWith::default() };
         let doc = sheet(&record, &disc, &Given { with, ..given });
         let show = doc.show.as_ref().unwrap();
         assert_eq!((show.season, show.season_from), (Some(0), SeasonFrom::Answer));
@@ -3133,7 +3590,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         }
         // Filed or under another show, the path is the title's again.
         let other = TmdbIdentity { kind: TmdbKind::Tv, id: 900402 };
-        let with = ReviewWith { identity: Some(other), season: None };
+        let with = ReviewWith { identity: Some(other), ..ReviewWith::default() };
         let doc = sheet(&record, &disc, &Given { with, ..given });
         assert_eq!(doc.titles[0].final_path.as_deref(), Some("X:/decided/0.mkv"));
     }
@@ -3471,6 +3928,17 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         }
     }
 
+    const FIRST_WORDS: &str = "Not an episode number. Type a number from 1.";
+
+    #[test]
+    fn a_first_episode_is_a_whole_number_from_1() {
+        assert_eq!(first_answer("1"), Ok(1));
+        assert_eq!(first_answer(" 90 "), Ok(90));
+        for word in ["", "0", "x", "-1", "+1", "e5", "9-10", "3.5", "99999999999"] {
+            assert_eq!(first_answer(word), Err(FIRST_WORDS.to_string()), "{word:?}");
+        }
+    }
+
     #[test]
     fn a_tv_identity_and_a_shows_list_number_are_taken() {
         let (disc, record, given) = example();
@@ -3615,7 +4083,8 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
     fn a_film_given_alone_on_a_tv_plans_titles_is_refused() {
         let (disc, record) = three();
         let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900403 };
-        let given_film = Given { with: ReviewWith { identity: Some(film), season: None }, ..Given::default() };
+        let with = ReviewWith { identity: Some(film), ..ReviewWith::default() };
+        let given_film = Given { with, ..Given::default() };
         let film_sheet = sheet(&record, &disc, &given_film);
         let refused = "job job-1 has no title that is the film yet. Answer the titles with: lazymkvctl review job-1";
         let alone = Overrides { identity: Some(film), ..Overrides::default() };
@@ -3736,7 +4205,8 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         assert_eq!(check(&show, &cut), Err(shows.to_string()));
         // The film's sheet of the same job.
         let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900403 };
-        let given_film = Given { with: ReviewWith { identity: Some(film), season: None }, ..Given::default() };
+        let with = ReviewWith { identity: Some(film), ..ReviewWith::default() };
+        let given_film = Given { with, ..Given::default() };
         let film_sheet = sheet(&record, &disc, &given_film);
         assert!(!film_sheet.tv);
         let episode_roles = given(&[(0, episodes(3, &[1])), (1, TitleRole::Ignored), (2, TitleRole::Ignored)]);
@@ -3759,7 +4229,8 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         let refused = "job job-1: the answers mix film roles and episodes. A disc is filed as a film or as a show.";
         assert_eq!(check(&sheet(&record, &disc, &Given::default()), &mix), Err(refused.to_string()));
         let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900403 };
-        let given_film = Given { with: ReviewWith { identity: Some(film), season: None }, ..Given::default() };
+        let with = ReviewWith { identity: Some(film), ..ReviewWith::default() };
+        let given_film = Given { with, ..Given::default() };
         assert_eq!(check(&sheet(&record, &disc, &given_film), &mix), Err(refused.to_string()));
     }
 
@@ -3968,7 +4439,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         let count = disc.titles.len() as u32;
         let ripped: Vec<(u32, PlannedRole, bool)> =
             (0..count).map(|number| (number, suggestion(Some(3), vec![number + 1]), true)).collect();
-        let mut planned = plan(disc, Kind::Tv, &ripped, Some("MADE_UP_S3_D2"));
+        let mut planned = plan(disc, Kind::Tv, &ripped, Some("MADE_UP_S3_D1"));
         planned.reviews = vec![ReviewReason::TvUnmapped];
         let mut record = held(disc, planned);
         for title in &mut record.titles {
@@ -4391,7 +4862,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
 
     /// What the sheet is built for: the show, its season 1 and its record.
     fn season_1() -> Given {
-        let with = ReviewWith { identity: Some(show_identity()), season: Some(1) };
+        let with = ReviewWith { identity: Some(show_identity()), season: Some(1), ..ReviewWith::default() };
         Given { with, tmdb: Some(show_record(1)), ..Given::default() }
     }
 
@@ -4493,6 +4964,30 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         assert_eq!(suggested(&doc), vec![(0, vec![6]), (1, vec![4]), (2, vec![5])]);
     }
 
+    /// PU-15: a later disc copied whole is asked for its first episode too; a first episode given starts the numbers.
+    #[test]
+    fn a_later_disc_copied_whole_is_asked_for_its_first_episode() {
+        let disc = copied_disc(&COPIED);
+        let mut record = copy_hold(&disc, &[LACKING]);
+        record.plan.as_mut().unwrap().evidence.name = disc_name(None, Some("MADE_UP_S1_D2"));
+        let doc = copy_sheet(&record, &season_1(), &disc);
+        let show = doc.show.as_ref().unwrap();
+        assert_eq!((show.first, show.start), (Some(FirstEpisode::Ask(2)), 1));
+        assert_eq!(suggested(&doc), vec![]);
+        let rows: Vec<String> = doc.titles.iter().map(|title| episode_row(title, show)).collect();
+        assert_eq!(rows[1], format!("title 1   22:00   ?\nTo play: {}", stream_file(1)));
+        assert_eq!(rows[3], format!("title 3   11:00   no suggestion\nTo play: {}", stream_file(3)));
+        assert!(render(&doc).contains(FIRST_QUESTION));
+        // The titles are listed in the order the numbers follow, then those with no suggestion.
+        assert_eq!(items_order(&doc), [1, 2, 0, 3, 4, 5, 6, 7, 8]);
+        assert!(render(&doc).contains("\n   The titles are listed in the order of the disc's playlists.\n"));
+        let mut given = season_1();
+        given.with.first = Some(4);
+        let doc = copy_sheet(&record, &given, &disc);
+        assert_eq!(doc.show.as_ref().unwrap().first, Some(FirstEpisode::Given));
+        assert_eq!(suggested(&doc), vec![(0, vec![6]), (1, vec![4]), (2, vec![5])]);
+    }
+
     /// T44-E6: a play-all of the episodes that is itself of episode length is dropped before suggesting, among the
     /// titles of episode length only, so it does not take episode 1 when its playlist sorts first; its row stays, with
     /// an empty line and its file to play. A title of episode length with segments of its own is still suggested.
@@ -4530,7 +5025,8 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         let disc = copied_disc(&COPIED);
         let record = copy_hold(&disc, &[LACKING]);
         let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900403 };
-        let given = Given { with: ReviewWith { identity: Some(film), season: None }, tmdb: None, ..Given::default() };
+        let with = ReviewWith { identity: Some(film), ..ReviewWith::default() };
+        let given = Given { with, tmdb: None, ..Given::default() };
         let doc = copy_sheet(&record, &given, &disc);
         assert!(!doc.tv && doc.show.is_none());
         // The film's copy sheet of pull request 6 of phase 3: what a film's plan of the same titles gives.

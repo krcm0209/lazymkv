@@ -241,9 +241,9 @@ stand-in run of `lazymkvctl keep ask` and left the texts as they are (KO-8).
 - **The settings have a group `keep`** with one answer for each of twenty keys. A fresh installation has none, and so
   has every installation that is updated: its questions are open. `prefer_most_channels` and `original_language_first`
   are gone. `keep_tuning_evidence` is off unless it is turned on. `setup_done` says that the set-up is finished.
-- **No new disc starts while a question is open.** It is listed in the snapshot (`discs_waiting`, `keep_open`), one
-  notification is sent for each insertion, and the last answer starts it. A job that is held, waits for its disc or is
-  being filed goes on: it has its own `settings.json`.
+- **No new disc starts while a question is open.** It is listed in the snapshot and the `overview` (`discs_waiting`,
+  `keep_open`), one notification is sent for each insertion, and the last answer starts it. A job that is held, waits
+  for its disc or is being filed goes on: it has its own `settings.json`.
 - **`lazymkvctl keep`** says back what is kept, `keep ask` asks the questions page by page, `keep set` changes single
   answers. No answer is marked, recommended or filled in. A question that is skipped stays open.
 - **A job with the group is decided by the answers** it was started with. A job from before keeps the rules from before,
@@ -256,8 +256,9 @@ stand-in run of `lazymkvctl keep ask` and left the texts as they are (KO-8).
 
 ### Rulings
 
-KP3-R1 to KP3-R16 stand in the plan, with their cost. These were made while it was built. The owner has not ruled on
-them yet.
+KP3-R1 to KP3-R16 stand in the plan, with their cost. KP3-R7 has changed since: what it sends as a second snapshot now
+comes as `overview` (EP-E16 in [the desktop app's notes](app-engine.md)). The rulings below were made while it was
+built. The owner has not ruled on them yet.
 
 | Ruling | What was decided, and why | If it is wrong |
 |---|---|---|

@@ -281,6 +281,8 @@ pub struct Settings {
     pub read_error_rate: u32,
     /// 30: minutes to wait for a stuck makemkvcon to exit (10.4).
     pub exit_wait_min: u32,
+    /// 15: minutes a rip or a copy that has printed a read error may go without progress before it is ended (PU5-R13).
+    pub read_error_limit_min: u32,
     /// "2.0.0": the lowest supported MakeMKV (9.1); `version_triple` reads it.
     pub makemkv_min_version: String,
     /// Empty (off): the agent mode's own and only switch (KF-1, design AD-2). A list: the program, then its
@@ -294,10 +296,42 @@ pub struct Settings {
     pub menu_agent_env: Vec<String>,
     /// Auto: overrides for the external programs (spec 14 "tool paths").
     pub tool_paths: ToolPaths,
+    /// All on: which channels the engine's messages go to. Def: the desktop app's engine part, task 3.
+    pub messages: Messages,
     /// None: whether the set-up is finished, which a new disc waits for (the what-to-keep design, part 8; KP3-R16). An
     /// installation always has it (`for_installation`); no rule and no job reads it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup_done: Option<bool>,
+}
+
+/// A switch for each channel of the messages to the user. An address stays stored while its channel is off. Def: the
+/// desktop app's engine part, task 3. Use: the same (the notifier and the self-test).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Messages {
+    /// Windows' own messages. The engine shows none: it tells every client, and the desktop app decides with this.
+    pub windows: bool,
+    /// The webhook of `ha_webhook_url`.
+    pub home_assistant: bool,
+    /// The webhook of `webhook_url`.
+    pub webhook: bool,
+}
+
+impl Default for Messages {
+    fn default() -> Messages {
+        Messages { windows: true, home_assistant: true, webhook: true }
+    }
+}
+
+impl Messages {
+    /// Whether the engine may call the webhook of the secret `secret`; true for a name that is no webhook's.
+    pub fn allows(&self, secret: &str) -> bool {
+        match secret {
+            "ha_webhook_url" => self.home_assistant,
+            "webhook_url" => self.webhook,
+            _ => true,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -332,10 +366,12 @@ impl Default for Settings {
             stall_timeout_s: 300,
             read_error_rate: 20,
             exit_wait_min: 30,
+            read_error_limit_min: 15,
             makemkv_min_version: "2.0.0".to_string(),
             menu_agent_command: AgentCommandSetting::default(),
             menu_agent_env: Vec::new(),
             tool_paths: ToolPaths::default(),
+            messages: Messages::default(),
             setup_done: None,
         }
     }
@@ -429,10 +465,10 @@ impl Settings {
     /// an open question is none; subs_diff_max above subs_same_min; tuning_root
     /// absent or blank (no path component, so it is inside nothing) while keep_tuning_evidence is on; a set tuning_root
     /// inside staging_root or a library root, whatever keep_tuning_evidence says (one problem per root);
-    /// file_phase_concurrency 0; scan_timeout_min, stall_timeout_s or exit_wait_min 0 (T35-R13); makemkv_min_version
-    /// not `N.N.N` (`version_triple`); menu_agent_command set (a list, or `explorer`) with a blank first
-    /// item, the program (KF-1). Empty when valid, as `Settings::default().validate()` is; `lazymkv-dev plan` prints
-    /// the problems and plans with them. Spec 7, 14, Open point 21.
+    /// file_phase_concurrency 0; scan_timeout_min, stall_timeout_s, exit_wait_min (T35-R13) or read_error_limit_min
+    /// (PU5-R13) 0; makemkv_min_version not `N.N.N` (`version_triple`); menu_agent_command set (a list, or `explorer`)
+    /// with a blank first item, the program (KF-1). Empty when valid, as `Settings::default().validate()` is;
+    /// `lazymkv-dev plan` prints the problems and plans with them. Spec 7, 14, Open point 21.
     pub fn validate(&self) -> Vec<SettingsProblem> {
         let mut problems = Vec::new();
         if let Some(staging) = &self.staging_root {
@@ -535,6 +571,7 @@ impl Settings {
             ("scan_timeout_min", self.scan_timeout_min),
             ("stall_timeout_s", self.stall_timeout_s),
             ("exit_wait_min", self.exit_wait_min),
+            ("read_error_limit_min", self.read_error_limit_min),
         ];
         for (key, value) in watchdog {
             if value == 0 {
@@ -774,6 +811,7 @@ mod tests {
         assert_eq!(settings.stall_timeout_s, 300);
         assert_eq!(settings.read_error_rate, 20);
         assert_eq!(settings.exit_wait_min, 30);
+        assert_eq!(settings.read_error_limit_min, 15);
         assert_eq!(settings.makemkv_min_version, "2.0.0");
         assert!(settings.menu_agent_command.is_off());
         assert!(settings.menu_agent_env.is_empty());
@@ -796,13 +834,27 @@ mod tests {
                 r#""subs_same_min":0.7,"subs_diff_max":0.3,"sub_clear_max_bytes":64,"edition_style":"jellyfin","#,
                 r#""jellyfin10_compat":false,"retention_days":7,"keep_tuning_evidence":false,"tuning_root":null,"#,
                 r#""file_phase_concurrency":1,"drive_settle_s":10,"drive_ready_timeout_s":120,"scan_timeout_min":30,"#,
-                r#""stall_timeout_s":300,"read_error_rate":20,"exit_wait_min":30,"makemkv_min_version":"2.0.0","#,
+                r#""stall_timeout_s":300,"read_error_rate":20,"exit_wait_min":30,"read_error_limit_min":15,"#,
+                r#""makemkv_min_version":"2.0.0","#,
                 r#""menu_agent_command":[],"menu_agent_env":[],"#,
                 r#""tool_paths":{"makemkvcon":null,"mkvmerge":null,"ffprobe":null,"ffmpeg":null,"java":null,"#,
-                r#""menu_runtime":null}}"#,
+                r#""menu_runtime":null},"#,
+                r#""messages":{"windows":true,"home_assistant":true,"webhook":true}}"#,
             )
         );
         assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), Settings::default());
+    }
+
+    #[test]
+    fn every_channel_is_on_until_it_is_switched_off() {
+        let all = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(all["messages"], serde_json::json!({"windows": true, "home_assistant": true, "webhook": true}));
+        let read: Settings = serde_json::from_value(serde_json::json!({"messages": {"webhook": false}})).unwrap();
+        assert_eq!((read.messages.home_assistant, read.messages.webhook), (true, false));
+        assert!(serde_json::from_value::<Settings>(serde_json::json!({"messages": {"pager": true}})).is_err());
+        assert!(read.messages.allows("ha_webhook_url") && !read.messages.allows("webhook_url"));
+        assert!(!Messages { home_assistant: false, ..Messages::default() }.allows("ha_webhook_url"));
+        assert!(Messages { windows: false, home_assistant: false, webhook: false }.allows("tmdb_token"));
     }
 
     #[test]
@@ -1336,7 +1388,7 @@ mod tests {
         assert_eq!(Settings { makemkv_min_version: "2.1.0".to_string(), ..valid() }.validate(), Vec::new());
     }
 
-    /// T35-R13: a watchdog limit of 0 would end every run at once, so each of the three is a problem with sentence 5,
+    /// T35-R13: a watchdog limit of 0 would end every run at once, so each of the four is a problem with sentence 5,
     /// in spec 14's key order. `read_error_rate` may be 0.
     #[test]
     fn a_watchdog_setting_of_0_is_a_problem() {
@@ -1345,14 +1397,21 @@ mod tests {
             Settings { scan_timeout_min: 0, ..valid() },
             Settings { stall_timeout_s: 0, ..valid() },
             Settings { exit_wait_min: 0, ..valid() },
+            Settings { read_error_limit_min: 0, ..valid() },
         ];
-        for (settings, key) in zero.into_iter().zip(["scan_timeout_min", "stall_timeout_s", "exit_wait_min"]) {
+        let limit_keys = ["scan_timeout_min", "stall_timeout_s", "exit_wait_min", "read_error_limit_min"];
+        for (settings, key) in zero.into_iter().zip(limit_keys) {
             assert_eq!(settings.validate(), vec![problem_of(key, &format!("{key} is 0: it must be at least 1"))]);
         }
         assert_eq!(Settings { read_error_rate: 0, ..valid() }.validate(), Vec::new());
-        let all = Settings { scan_timeout_min: 0, stall_timeout_s: 0, exit_wait_min: 0, ..valid() };
-        let all = all.validate();
-        assert_eq!(keys(&all), ["scan_timeout_min", "stall_timeout_s", "exit_wait_min"]);
+        let all = Settings {
+            scan_timeout_min: 0,
+            stall_timeout_s: 0,
+            exit_wait_min: 0,
+            read_error_limit_min: 0,
+            ..valid()
+        };
+        assert_eq!(keys(&all.validate()), limit_keys);
         // Read from a file, a 0 is still read, with its problem.
         let (read, problems) = Settings::from_json(r#"{"stall_timeout_s": 0}"#).unwrap();
         assert_eq!(read.stall_timeout_s, 0);
@@ -1690,6 +1749,25 @@ mod tests {
         let paths = before.changed(changes(json!({"tool_paths": {"java": "j"}}))).unwrap();
         let paths = paths.changed(changes(json!({"tool_paths": {"ffmpeg": "f"}}))).unwrap().tool_paths;
         assert_eq!((paths.java.as_deref(), paths.ffmpeg.as_deref()), (Some("j"), Some("f")));
+    }
+
+    /// The switches of the messages are the user's: neither a change of something else nor the step to an installation
+    /// touches them, and a change of one leaves the others.
+    #[test]
+    fn a_change_leaves_every_switch_of_the_messages_that_it_does_not_name() {
+        let quiet = Messages { windows: true, home_assistant: false, webhook: true };
+        let before = Settings { messages: quiet, keep: Some(todays_answers()), ..Settings::default() };
+        assert_eq!(before.clone().for_installation().messages, quiet);
+        for change in [
+            json!({"cache_mb": 512}),
+            json!({"keep": {"commentaries": "leave_out"}}),
+            json!({"keep": null}),
+            json!({"setup_done": true}),
+        ] {
+            assert_eq!(before.changed(changes(change.clone())).unwrap().messages, quiet, "{change}");
+        }
+        let one = before.changed(changes(json!({"messages": {"webhook": false}}))).unwrap();
+        assert_eq!(one, Settings { messages: Messages { webhook: false, ..quiet }, ..before.for_installation() });
     }
 
     #[test]

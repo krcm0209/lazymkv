@@ -1,7 +1,7 @@
 //! In-memory fakes of the platform traits (design part 4.2), behind the `fakes` feature and in this crate's own tests:
 //! a scripted drive watcher, a recording ejector, a counting keep-awake, a recording icon beside the clock, tasks that
-//! start nothing, fake shares, in-memory secrets, an in-memory pipe and a fake host. Every engine and client test
-//! builds its `Platform` from these (Tasks 22 to 29).
+//! start nothing, a desktop app that is none, fake shares, in-memory secrets, an in-memory pipe and a fake host. Every
+//! engine and client test builds its `Platform` from these (Tasks 22 to 29).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufReader, Read, Write};
@@ -14,8 +14,9 @@ use std::time::Duration;
 use lazymkv_core::job::Tool;
 
 use crate::localtime::format_local_time;
-use crate::{Autostart, ConnectError, DriveEvent, DriveWatcher, Ejector, Host, IpcConnector, IpcStream, IpcTransport,
-    KeepAwake, KillHandle, Reach, RunError, SecretStore, ShareConnector, TaskKind, Tray, TrayMessage, TrayView};
+use crate::{AppProgram, Autostart, ConnectError, DriveEvent, DriveWatcher, Ejector, Host, IpcConnector, IpcStream,
+    IpcTransport, KeepAwake, KillHandle, Reach, RunError, SecretStore, ShareConnector, TaskKind, Tray, TrayMessage,
+    TrayView};
 
 /// Locks `mutex`, ignoring a poison left by a panicked test thread, so one failed test does not cascade into others.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -309,6 +310,81 @@ impl Autostart for FakeAutostart {
         } else {
             Err(RunError::Missing)
         }
+    }
+}
+
+/// Whether a `FakeApp` runs, how often it was started, and what its next starts do.
+#[derive(Default)]
+struct AppState {
+    runs: bool,
+    starts: usize,
+    refusal: Option<String>,
+    stays_down: bool,
+    takes: Duration,
+}
+
+/// A desktop app that is no program: a start makes it run, unless a test says otherwise. Clones share one state, so a
+/// test hands one over and keeps the other. Def: the desktop app's engine part, task 4. Use: the same, task 5.
+#[derive(Clone, Default)]
+pub struct FakeApp {
+    state: Arc<Mutex<AppState>>,
+}
+
+impl FakeApp {
+    /// An app that does not run yet. Def: the desktop app's engine part, task 4.
+    pub fn new() -> FakeApp {
+        FakeApp::default()
+    }
+
+    /// Makes the app run, or end, without a start. Def: the desktop app's engine part, task 4.
+    pub fn set_runs(&self, runs: bool) {
+        lock(&self.state).runs = runs;
+    }
+
+    /// How often `start` was called, failed calls included. Def: the desktop app's engine part, task 4.
+    pub fn starts(&self) -> usize {
+        lock(&self.state).starts
+    }
+
+    /// Makes every start fail with `text` and change nothing, until None makes them work again.
+    /// Def: the desktop app's engine part, task 4.
+    pub fn fail_start(&self, text: Option<&str>) {
+        lock(&self.state).refusal = text.map(String::from);
+    }
+
+    /// Whether a start that works makes the app run; it does unless a test says otherwise.
+    /// Def: the desktop app's engine part, task 4.
+    pub fn comes_up(&self, comes: bool) {
+        lock(&self.state).stays_down = !comes;
+    }
+
+    /// Makes every start last `takes` before it does anything, as a virus scan of the program can.
+    /// Def: the desktop app's engine part, task 5.
+    pub fn start_takes(&self, takes: Duration) {
+        lock(&self.state).takes = takes;
+    }
+}
+
+impl AppProgram for FakeApp {
+    fn runs(&self) -> bool {
+        lock(&self.state).runs
+    }
+
+    fn start(&self) -> Result<(), String> {
+        let takes = {
+            let mut state = lock(&self.state);
+            state.starts += 1;
+            state.takes
+        };
+        std::thread::sleep(takes);
+        let mut state = lock(&self.state);
+        if let Some(text) = &state.refusal {
+            return Err(text.clone());
+        }
+        if !state.stays_down {
+            state.runs = true;
+        }
+        Ok(())
     }
 }
 
@@ -788,12 +864,15 @@ struct HostState {
     app_key: Option<String>,
     debug_log: Option<PathBuf>,
     writable: BTreeSet<PathBuf>,
+    optical: Vec<String>,
+    optical_asked: usize,
 }
 
 /// A host with a date and a clock fixed until a test moves the clock (`set_now_ms`), and no registration key, no debug
 /// log, no running programs and no volume label until a test sets one (spec 4.3, design part 4.2). It knows no default
 /// install path. Its clock in milliseconds starts at `now_unix` times 1000, its local time is a clock reading read as
-/// UTC, and no path is user-writable until a test sets one. The date is a setting: moving the clock leaves it.
+/// UTC, no path is user-writable and it has no optical drive until a test sets one. The date is a setting: moving the
+/// clock leaves it.
 /// Def: T8. Use: T11, T13, T14, T22 to T29.
 pub struct FakeHost {
     local_date: String,
@@ -840,6 +919,18 @@ impl FakeHost {
     pub fn set_writable(&self, path: &Path) {
         lock(&self.state).writable.insert(path.to_path_buf());
     }
+
+    /// Sets the drives `optical_drives` reports, in any order. Def: the desktop app's engine part, task 2. Use: the
+    /// same.
+    pub fn set_optical_drives(&self, drives: &[&str]) {
+        lock(&self.state).optical = drives.iter().map(|drive| drive.to_string()).collect();
+    }
+
+    /// How often `optical_drives` has been asked, so a test can tell that a new list was read. Def: the desktop app's
+    /// engine part, task 2. Use: the same.
+    pub fn optical_asked(&self) -> usize {
+        lock(&self.state).optical_asked
+    }
 }
 
 impl Host for FakeHost {
@@ -882,6 +973,14 @@ impl Host for FakeHost {
     fn user_writable(&self, path: &Path) -> bool {
         lock(&self.state).writable.contains(path)
     }
+
+    fn optical_drives(&self) -> Vec<String> {
+        let mut state = lock(&self.state);
+        state.optical_asked += 1;
+        let mut drives = state.optical.clone();
+        drives.sort();
+        drives
+    }
 }
 
 /// A `KillHandle` that calls `kill`, for a test's own `GuardedChild` that starts no process (Ruling T8-d keeps every
@@ -900,9 +999,9 @@ mod tests {
     use lazymkv_core::job::Tool;
 
     use super::*;
-    use crate::{Autostart, ConnectError, DriveEvent, DriveWatcher, Ejector, GuardedChild, Host, IpcConnector,
-        IpcTransport, KeepAwake, Platform, ProcessGuard, Reach, RunError, SecretStore, ShareConnector, Spawn, TaskKind,
-        Tray, TrayIcon, TrayMessage, TrayView};
+    use crate::{AppProgram, Autostart, ConnectError, DriveEvent, DriveWatcher, Ejector, GuardedChild, Host,
+        IpcConnector, IpcTransport, KeepAwake, Platform, ProcessGuard, Reach, RunError, SecretStore, ShareConnector,
+        Spawn, TaskKind, Tray, TrayIcon, TrayMessage, TrayView};
 
     const SHORT: Duration = Duration::from_millis(10);
 
@@ -934,6 +1033,38 @@ mod tests {
         handed_over.show(&view("20%"));
         assert_eq!(tray.views(), vec![view("10%"), view("20%")]);
         assert_eq!(tray.messages(), vec![message]);
+    }
+
+    #[test]
+    fn a_fake_app_runs_once_it_is_started_and_every_try_is_counted() {
+        let app = FakeApp::new();
+        let handed_over: Arc<dyn AppProgram> = Arc::new(app.clone());
+        assert!(!handed_over.runs());
+        assert_eq!(handed_over.start(), Ok(()));
+        assert!(handed_over.runs());
+        app.set_runs(false);
+        assert!(!handed_over.runs());
+        app.fail_start(Some("no such program"));
+        for _ in 0..2 {
+            assert_eq!(handed_over.start(), Err("no such program".to_string()));
+        }
+        assert!(!handed_over.runs());
+        app.fail_start(None);
+        assert_eq!(handed_over.start(), Ok(()));
+        assert!(handed_over.runs());
+        assert_eq!(app.starts(), 4);
+    }
+
+    #[test]
+    fn a_fake_app_that_does_not_come_up_was_started_all_the_same() {
+        let app = FakeApp::new();
+        app.comes_up(false);
+        assert_eq!(app.start(), Ok(()));
+        assert!(!app.runs());
+        app.comes_up(true);
+        assert_eq!(app.start(), Ok(()));
+        assert!(app.runs());
+        assert_eq!(app.starts(), 2);
     }
 
     #[test]

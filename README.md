@@ -30,6 +30,9 @@ through, and the disc comes out by itself when it is done.
   versions and editions side by side.
 - **It asks when it is unsure.** A disc it cannot place is still ripped and ejected. The job is then held until you
   have answered a few plain questions, and the answers are remembered for that disc.
+- **One bad spot does not stop a disc.** The other titles are ripped, the disc comes out, and the message says which
+  title is missing. Clean the disc and put it in again: only that title is ripped. Nothing of a TV disc is filed until
+  its missing title is read.
 - **It looks after itself.** If the network share drops or the disk fills up, the job waits and carries on by itself.
   Old rips are cleaned up after a few days.
 - **Nothing to hunt down.** mkvmerge, FFmpeg and the OCR engine ship inside lazymkv, and nothing is downloaded while it
@@ -174,7 +177,7 @@ name you type; this is tested on stand-in discs only.
 |---|---|
 | Films on UHD and Blu-ray | **Working.** Proven on real discs from insertion to a filed film, including a disc with two cuts, a disc TheDiscDB did not know and a network cable pulled mid-rip. |
 | DVD films | **Built, less proven.** DVDs go through the same steps, but none has been through a full acceptance run yet. |
-| TV discs | **Working, proven on four real discs.** A TV disc that TheDiscDB knows is filed episode by episode into `tv_root`; proven on one Blu-ray and one UHD. Any other TV disc is recognised and ripped, then held with a sheet that suggests an episode for each title, and a title that looks like a special feature as not wanted; you confirm the show, the season and the episodes with `lazymkvctl review`, and it is filed; proven on the two UHD discs of one season. Changing an episode's number after filing is proven on a real disc too. **Tested on stand-in discs only:** two discs of a season ripped before you review either, a DVD season, a disc with a play-all title and no single episodes, two shows on one disc, and a TV disc where lazymkv finds no title it can plan, which is copied whole instead and answered on the same kind of sheet, with only the titles you name extracted (a DVD is never copied). |
+| TV discs | **Working, proven on four real discs.** A TV disc that TheDiscDB knows is filed episode by episode into `tv_root`; proven on one Blu-ray and one UHD. Any other TV disc is recognised and ripped, then held with a sheet that suggests an episode for each title (or, for a later disc put in first, asks which episode it starts with), and a title that looks like a special feature as not wanted; you confirm the show, the season and the episodes with `lazymkvctl review`, and it is filed; proven on the two UHD discs of one season. Changing an episode's number after filing is proven on a real disc too. **Tested on stand-in discs only:** two discs of a season ripped before you review either, a DVD season, a disc with a play-all title and no single episodes, two shows on one disc, and a TV disc where lazymkv finds no title it can plan, which is copied whole instead and answered on the same kind of sheet, with only the titles you name extracted (a DVD is never copied). |
 | Desktop app | **Not yet;** its first version is planned, with an installer. Everything is done with `lazymkvctl`. |
 | Download | **Not yet.** No release has been published; the first test release is planned with the first version of the app. Until then you build the release zip yourself (below). |
 | Start at sign-in | **Not yet**, except through `scripts/engine-task.ps1`, which is written for the maintainer's machine ([Scripts you can ignore](CONTRIBUTING.md#scripts-you-can-ignore)). You start the engine after signing in. |
@@ -258,7 +261,7 @@ Then:
 | `lazymkvctl watch` | The same, live |
 | `lazymkvctl review JOB` | Show a held or filed job's sheet and answer its questions, a TV job's show, season and episodes included |
 | `lazymkvctl approve JOB` | Accept a held job as it stands |
-| `lazymkvctl retry JOB` | Try a failed job again, or check a waiting one now |
+| `lazymkvctl retry JOB` | Try a failed job again, or check a waiting one now. A job whose disc came out because a title could not be read needs no command: put the disc in again |
 | `lazymkvctl discard JOB` | Give up on a job and delete its rip; a filed film is never touched. Add `--remember "tv 12345"` to a held job and the disc is planned as that show (or `"movie 12345"`, as that film) when you put it in again |
 | `lazymkvctl rip-again JOB` | Let a disc that was already ripped be ripped again |
 | `lazymkvctl history` | Older finished jobs |
@@ -271,6 +274,7 @@ Then:
 | `lazymkvctl sessions forget ID` | Delete a season's record; no job and no file of the library is touched |
 | `lazymkvctl keep` | Say in plain words what is kept. `keep ask` asks the open questions, `keep ask --all` goes through all of them again |
 | `lazymkvctl settings get` | Show the settings |
+| `lazymkvctl test-message` | Send one test message to each webhook that is set and switched on, and say whether it arrived |
 | `lazymkvctl stop` | Shut the engine down |
 
 `lazymkvctl --help` lists the rest.

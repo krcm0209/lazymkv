@@ -48,8 +48,9 @@ pub(crate) const NO_CLIENT: u64 = 0;
 /// How often a job may push progress (design part 9.2).
 const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 
-/// `ui_quit`'s refusal (Ruling S76). Def: T26. Use: T26.
-pub(crate) const UI_QUIT_REFUSED: &str = "ui_quit waits for phase 5's user interface (R-A8)";
+/// `ui_quit`'s refusal to a client that is not the app (Ruling S76). Def: T26. Use: T26. Changed: the desktop app's
+/// engine part, task 5.
+pub(crate) const UI_QUIT_REFUSED: &str = "ui_quit is for the desktop app, after its hello";
 /// The reply to a request that comes while a forced shutdown waits for its steps (design part 3.8). Def: T26.
 /// Use: T26.
 pub(crate) const STOPPING: &str = "the engine is stopping (design part 3.8)";
@@ -223,6 +224,13 @@ pub(crate) fn settings_refused(count: usize) -> String {
 /// Use: T26.
 pub(crate) fn no_retry(id: &str, state: &State) -> String {
     format!("job {id} is {}; retry takes a failed or waiting job that can run again (design part 9.4)", state.as_str())
+}
+
+/// A `retry` of a job that failed on a read error in its disc phase while its disc is in no drive (PU5-R12): the disc
+/// put in again resumes the job, so there is nothing to retry before that. It answers the request, and job.log gets it
+/// for a Retry that waited for the token until the disc was out. Def: PU5-T7. Use: owner.rs.
+pub(crate) fn waits_for_its_disc(id: &str) -> String {
+    format!("job {id} waits for its disc; put it in again and it goes on by itself")
 }
 
 /// A `rip_again` of a job still in its disc phase (design part 9.4). Def: T26. Use: T26.
@@ -438,9 +446,24 @@ impl Clients {
         lock(&self.queues).remove(&client);
     }
 
+    /// Queues `last` for `client` and closes it under one lock, so no other thread's line comes after it. A full queue
+    /// loses the line, as `send` does. Def: the desktop app's engine part, task 3. Use: the same.
+    pub(crate) fn close_after(&self, client: u64, last: String) {
+        if let Some(queue) = lock(&self.queues).remove(&client) {
+            let _ = queue.try_send(last);
+        }
+    }
+
     /// `close` of every client, at shutdown (design part 3.8). Def: T26. Use: T26.
     pub(crate) fn close_all(&self) {
         lock(&self.queues).clear();
+    }
+
+    /// `close_after` of every client, all under one lock. Def: the desktop app's engine part, task 3. Use: the same.
+    pub(crate) fn close_all_after(&self, last: &str) {
+        for queue in std::mem::take(&mut *lock(&self.queues)).into_values() {
+            let _ = queue.try_send(last.to_string());
+        }
     }
 
     /// Waits until every writer thread `add` started has ended and dropped its writer, at most `bound`; true when all
@@ -1036,6 +1059,8 @@ mod tests {
             message: None, rip_again: false, profile: "job.mmcp.xml".to_string(), plan: None, titles: vec![],
             filed_unix: None, collisions: vec![], notes: vec![], tuning_copy: None, rip_deleted_unix: None,
             copy_read_failures: 0,
+            titles_read: 0,
+            unread: false,
         }
     }
 

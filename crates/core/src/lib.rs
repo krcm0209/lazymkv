@@ -1,3 +1,7 @@
+/// The one version of the engine, lazymkvctl and the app. Def: the desktop app's engine part, task 1. Use: the
+/// desktop app's engine part, tasks 1, 2, 4 and 5.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub mod audio;
 pub mod codec;
 pub mod decision;
@@ -13,6 +17,7 @@ pub mod menu;
 pub mod naming;
 pub mod plan;
 pub mod profile;
+pub mod progress;
 pub mod record;
 pub mod recording;
 pub mod robot;
@@ -29,6 +34,7 @@ pub mod snapshot;
 pub mod subtitle;
 pub mod toolver;
 pub mod tracks;
+pub mod unread;
 pub mod ustar;
 pub mod verify;
 #[cfg(any(test, feature = "testsupport"))]

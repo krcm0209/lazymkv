@@ -133,6 +133,17 @@ pub struct JobRecord {
     /// byte-identical.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub copy_read_failures: u32,
+    /// How many titles became done since the disc last went in (PU5-R4, PU5-R5): it goes up when a title is done, not
+    /// when its rip succeeds. More than 0 gives an unread title its second try. Absent when 0, so a record written
+    /// before the key existed reads and writes byte-identical. Def: PU5-T2. Use: `unread::next_title`, PU5-T5.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub titles_read: u32,
+    /// Whether a title of the job could not be read at some time (PU5-R10): set at the first read failure and never
+    /// cleared, also when the count starts again, so that a drive trouble in Ripping keeps the job one that its disc
+    /// resumes. Absent when false, so a record written before the key existed reads and writes byte-identical.
+    /// Def: PU5-T2. Use: `unread::start_count_again`, PU5-T5.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
 }
 
 fn is_zero(count: &u32) -> bool {
@@ -197,6 +208,11 @@ pub struct TitleRecord {
     /// when the title has none, so an older record reads and writes byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy_index: Option<u32>,
+    /// How many of the title's rips ended on read errors since the disc last went in (PU5-R4, PU5-R5). Absent when 0,
+    /// so a record written before the key existed reads and writes byte-identical. Def: PU5-T2. Use:
+    /// `unread::next_title`, PU5-T5.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub read_failures: u32,
 }
 
 /// A filed file's exact path, size and modification time (design part 7.3). Def: T6. Use: T24.
@@ -324,6 +340,8 @@ mod tests {
             tuning_copy: None,
             rip_deleted_unix: None,
             copy_read_failures: 0,
+            titles_read: 0,
+            unread: false,
         }
     }
 
@@ -342,6 +360,7 @@ mod tests {
             in_library: None,
             rip_started_ms: None,
             copy_index: None,
+            read_failures: 0,
         }
     }
 
@@ -580,6 +599,36 @@ mod tests {
         let text = serde_json::to_string(&record).unwrap();
         assert!(text.contains(r#""copy_read_failures":1"#), "{text}");
         assert!(text.contains(r#""copy_index":4"#), "{text}");
+        assert_eq!(serde_json::from_str::<JobRecord>(&text).unwrap(), record);
+    }
+
+    /// PU5-R5, PU5-R10: a record written before the read counts and the mark existed reads as 0 and as no mark, and
+    /// writes the same bytes.
+    #[test]
+    fn a_record_without_the_read_counts_reads_as_zero_and_writes_back_unchanged() {
+        let mut record = job();
+        record.titles = vec![title("t00-00800")];
+        let text = serde_json::to_string_pretty(&record).unwrap();
+        for key in ["read_failures", "titles_read", "unread"] {
+            assert!(!text.contains(&format!("\"{key}\"")), "{text}");
+        }
+        let read: JobRecord = serde_json::from_str(&text).unwrap();
+        assert_eq!(read.titles_read, 0);
+        assert!(!read.unread);
+        assert_eq!(read.titles[0].read_failures, 0);
+        assert_eq!(serde_json::to_string_pretty(&read).unwrap(), text);
+    }
+
+    #[test]
+    fn the_read_counts_and_the_mark_are_written_only_when_set() {
+        let mut record = job();
+        record.titles = vec![title("t00-00800")];
+        record.titles[0].read_failures = 2;
+        record.titles_read = 1;
+        record.unread = true;
+        let text = serde_json::to_string(&record).unwrap();
+        assert!(text.contains(r#""read_failures":2"#), "{text}");
+        assert!(text.ends_with(r#""notes":[],"titles_read":1,"unread":true}"#), "{text}");
         assert_eq!(serde_json::from_str::<JobRecord>(&text).unwrap(), record);
     }
 

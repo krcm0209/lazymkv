@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::security::task_sddl;
 use crate::tray::fit_units;
-use crate::{did_not_answer, within, Host, ProcessGuard, Spawn};
+use crate::{did_not_answer, within, Host, ProcessGuard, Spawn, APP_PROGRAM};
 
 /// One of the two tasks. Def: the desktop app's shell, task 5. Use: the same, task 9.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +34,7 @@ impl TaskKind {
     pub(crate) fn program(self) -> &'static str {
         match self {
             TaskKind::Engine => "lazymkv-engine.exe",
-            TaskKind::App => "lazymkv.exe",
+            TaskKind::App => APP_PROGRAM,
         }
     }
 }
@@ -222,7 +222,8 @@ fn xml_text(text: &str) -> String {
 
 /// Refuses `program` when a program without raised rights could change it, or a folder above it up to, not including,
 /// the drive's root (Ruling SH-R13): it could then put its own in place and start that with the highest rights, without
-/// a question. Err names the file or folder.
+/// a question. Err names the file or folder and ends there, so that the caller adds what it does not do then: no task
+/// is made for the program, or the engine does not start it (`win::DesktopApp`).
 ///
 /// Only a path that begins with a drive and a backslash is accepted, since of another the folders above it are not
 /// known. One that Windows would not take as it is written is refused too: Task Scheduler puts the values of variables,
@@ -234,14 +235,14 @@ pub(crate) fn refuse_changeable(program: &Path, host: &dyn Host) -> Result<(), S
     const ROOT: usize = 2;
     let mut path = program.to_str().ok_or_else(|| format!("the path {} is not Unicode", program.display()))?;
     if !matches!(path.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic()) {
-        return Err(format!("{path} is not a full path on a drive, so no task is made for it"));
+        return Err(format!("{path} is not a full path on a drive"));
     }
     if let Some(part) = ["%", "$(", "$$", "/"].into_iter().find(|&part| path.contains(part)) {
-        return Err(format!("{path} holds {part}, so no task is made for it"));
+        return Err(format!("{path} holds {part}"));
     }
     loop {
         if host.user_writable(Path::new(path)) {
-            return Err(format!("an ordinary program could change {path}, so no task is made for it (SH-R13)"));
+            return Err(format!("an ordinary program could change {path}"));
         }
         match path.rfind('\\') {
             Some(end) if end > ROOT => path = &path[..end],
@@ -421,7 +422,7 @@ mod tests {
         assert_eq!(set.kinds, [TaskKind::Engine, TaskKind::App]);
     }
 
-    /// Ruling SH-R13.
+    /// Ruling SH-R13. What follows from a refusal is not in its text: that is for the caller to add.
     #[test]
     fn a_program_that_could_be_changed_is_refused_by_the_name_of_what_could_be() {
         let program = Path::new(r"C:\Program Files\lazymkv\bin\lazymkv.exe");
@@ -432,8 +433,7 @@ mod tests {
         };
         for place in [r"C:\Program Files\lazymkv\bin\lazymkv.exe", r"C:\Program Files\lazymkv\bin",
             r"C:\Program Files\lazymkv", r"C:\Program Files"] {
-            let error = refusal(place).unwrap_err();
-            assert!(error.starts_with(&format!("an ordinary program could change {place}, ")), "{error}");
+            assert_eq!(refusal(place), Err(format!("an ordinary program could change {place}")));
         }
         // Not the drive's root, where Windows lets every user make a folder.
         for elsewhere in [r"C:\", "C:", r"C:\Program Files\other"] {
@@ -447,12 +447,12 @@ mod tests {
         let host = FakeHost::new("2026-12-27", 0);
         for odd in [r"bin\lazymkv.exe", r"\\server\share\lazymkv.exe", r"\\?\C:\bin\lazymkv.exe", "C:lazymkv.exe", ""] {
             let error = refuse_changeable(Path::new(odd), &host).unwrap_err();
-            assert_eq!(error, format!("{odd} is not a full path on a drive, so no task is made for it"));
+            assert_eq!(error, format!("{odd} is not a full path on a drive"));
         }
         for (odd, part) in [(r"C:\a/b\lazymkv.exe", "/"), (r"C:\%TEMP%\lazymkv.exe", "%"),
             (r"C:\$(Arg0)\lazymkv.exe", "$("), (r"C:\a$$b\lazymkv.exe", "$$")] {
             let error = refuse_changeable(Path::new(odd), &host).unwrap_err();
-            assert_eq!(error, format!("{odd} holds {part}, so no task is made for it"));
+            assert_eq!(error, format!("{odd} holds {part}"));
         }
         for plain in [r"d:\Zoé & Co (1)\lazymkv.exe", r"C:\a$b\$c\lazymkv.exe"] {
             assert_eq!(refuse_changeable(Path::new(plain), &host), Ok(()), "{plain}");

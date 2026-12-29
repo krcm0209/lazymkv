@@ -103,6 +103,7 @@ mod tests {
     use std::cell::RefCell;
 
     use lazymkv_platform::security::{ElevationType, TokenFacts};
+    use lazymkv_platform::QUIET_APP;
 
     use super::*;
     use crate::words;
@@ -134,6 +135,11 @@ mod tests {
         assert_eq!(decide(&quiet, &token(true, Full)), Decision::RunApp { quiet: true });
         // Asked for rights and still without them: say so, never ask again.
         assert_eq!(decide(&raised, &token(false, Limited)), Decision::NeedsRights);
+    }
+
+    #[test]
+    fn the_engines_start_is_a_quiet_one_with_raised_rights() {
+        assert_eq!(args(&QUIET_APP), Args { elevated: true, quiet: true, tasks: None });
     }
 
     #[test]

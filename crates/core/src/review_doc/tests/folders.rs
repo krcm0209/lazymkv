@@ -551,7 +551,7 @@ fn a_sheet_for_another_film_has_that_films_folders() {
     let disc = film_disc();
     let own = asked_with(&[BY_HAND]);
     let others = WorkFolder { identity: film(1), ..asked_with(&["F (2000)"]) };
-    let with = || ReviewWith { identity: Some(film(1)), season: None };
+    let with = || ReviewWith { identity: Some(film(1)), ..ReviewWith::default() };
     for job in [held_for_the_folder(&disc), filed_job(&disc)] {
         for folder in [None, Some(&own)] {
             let doc = built_with(&job, &disc, folder, with(), false).unwrap();
@@ -574,7 +574,7 @@ fn a_sheet_for_another_film_has_that_films_folders() {
 #[test]
 fn the_settled_folder_of_another_film_asks_nothing() {
     let disc = film_disc();
-    let with = || ReviewWith { identity: Some(film(1)), season: None };
+    let with = || ReviewWith { identity: Some(film(1)), ..ReviewWith::default() };
     let named = "F (2000)";
     for how in [FolderHow::Id, FolderHow::Remembered] {
         let settled = WorkFolder { identity: film(1), how: Some(how), ..answered(Some(named), &[named, "F"]) };

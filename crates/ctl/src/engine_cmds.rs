@@ -5,7 +5,10 @@
 
 use std::io::{BufRead, Read, Write};
 
-use lazymkv_core::ipc::{read_reply, Envelope, OutputStream, Reply, MAX_LINE_BYTES, PROTOCOL_VERSION};
+use lazymkv_core::ipc::{
+    read_reply, ChannelResult, Delivery, Envelope, OutputStream, Reply, StartRefused, MAX_LINE_BYTES,
+    PROTOCOL_VERSION,
+};
 use lazymkv_core::lookup::stale::civil_date;
 use lazymkv_core::review_doc::{day_month, shown_text};
 use lazymkv_core::score::{Row, Score};
@@ -20,17 +23,19 @@ use crate::{argument_error, relayed_paths, retune_spec, Env, NOT_ELEVATED, NOT_R
 
 /// Design part 9.6's engine commands as (name, synopsis after "usage: lazymkvctl "), in its table order.
 /// Def: T28. Use: T28.
-pub(crate) const ENGINE_COMMANDS: [(&str, &str); 17] = [
+pub(crate) const ENGINE_COMMANDS: [(&str, &str); 18] = [
     ("status", "status"), ("watch", "watch"), ("history", "history [--before JOB]"),
     ("settings", "settings get | settings set FILE"), ("secret", "secret set NAME | secret unset NAME"),
     ("selftest", "selftest"),
     ("retry", "retry JOB"), ("cancel", "cancel JOB"), ("rip-again", "rip-again JOB"), ("approve", "approve JOB"),
-    ("stop", "stop [--force]"), ("review", "review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]"),
+    ("stop", "stop [--force] [--for restart|update]"),
+    ("review", "review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]"),
     ("discard", "discard JOB [--yes] [--remember \"KIND ID\"]"),
     ("sessions", "sessions | sessions close ID | sessions forget ID"),
     ("folders", "folders | folders forget ID"),
     ("score", "score | score --json"),
     ("keep", "keep [--json] | keep ask [--all] | keep set \"KEY=VALUE\" ... (\"KEY=\" opens the question again)"),
+    ("test-message", "test-message"),
 ];
 
 /// The argument error of a request whose line, newline excluded, is longer than MAX_LINE_BYTES (engine.md "Pull
@@ -49,9 +54,12 @@ const BAD_OUTPUT: &str = "lazymkvctl: the engine's command_output has no stream 
 const NO_SCORE: &str = "lazymkvctl: the engine's reply is not a score";
 /// The message of exit 4 when `folders`' `ok` carries no rows of folders.
 const NO_FOLDERS: &str = "lazymkvctl: the engine's reply is not a list of folders";
+/// The message of exit 4 when `test-message`'s `ok` carries no channels.
+const NO_CHANNELS: &str = "lazymkvctl: the engine's reply names no channels";
 
 /// Runs one engine command of design part 9.6; argv[0] is an ENGINE_COMMANDS name. Exits 0 on `ok`, 1 on `error`,
-/// 2 on an argument error, 4 when no engine answered (T28-d). Def: T28. Use: T28.
+/// 2 on an argument error, 4 when no engine answered (T28-d); `test-message` also exits 1 when its message did not
+/// arrive (`sent`). Def: T28. Use: T28.
 pub(crate) fn run(argv: &[String], env: Env) -> i32 {
     let name = argv[0].as_str();
     match exchange_of(name, &argv[1..], env.ctx, &mut *env.stdin).and_then(within_line_limit) {
@@ -151,6 +159,8 @@ enum Answer {
     Folders,
     /// That the folder is forgotten; exit 0.
     Forgotten,
+    /// The reply's `channels`, one line each (`sent`); exit 0 or 1, or NO_CHANNELS and exit 4.
+    TestMessage,
 }
 
 /// The checked exchange of engine command `name` over `words` (design part 9.6's table). Every check, the settings
@@ -190,10 +200,19 @@ fn exchange_of(name: &str, words: &[String], ctx: &Ctx, stdin: &mut dyn Read) ->
             Ok(Exchange::ask("review_action", json!({ "job": job, "action": "approve" }), Answer::Nothing))
         }
         "stop" => {
-            let mut args = Args::new(words, &["--force"]);
+            let mut args = Args::new(words, &["--force", "--for"]);
             let force = args.switch("--force");
+            let reason = args.flag("--for")?;
             nothing_left(args)?;
-            Ok(Exchange::ask("shutdown", json!({ "force": force }), Answer::Nothing))
+            let mut payload = json!({ "force": force });
+            match reason.as_deref() {
+                None => {}
+                Some(reason @ ("restart" | "update")) => payload["reason"] = json!(reason),
+                Some(other) => {
+                    return Err(format!("argument --for: invalid choice: '{other}' (choose from 'restart', 'update')"));
+                }
+            }
+            Ok(Exchange::ask("shutdown", payload, Answer::Nothing))
         }
         "sessions" => sessions(words),
         "folders" => folders(words),
@@ -202,6 +221,10 @@ fn exchange_of(name: &str, words: &[String], ctx: &Ctx, stdin: &mut dyn Read) ->
             let answer = if args.switch("--json") { Answer::Result } else { Answer::Score };
             nothing_left(args)?;
             Ok(Exchange::ask("score", Value::Null, answer))
+        }
+        "test-message" => {
+            nothing_left(Args::new(words, &[]))?;
+            Ok(Exchange::ask("test_message", Value::Null, Answer::TestMessage))
         }
         _ => Err(format!("{name} is not an engine command")),
     }
@@ -325,15 +348,30 @@ fn stdin_value(stdin: &mut dyn Read) -> Result<String, String> {
     Ok(value.to_string())
 }
 
-/// The connection to the engine, or the message of exit 4 when there is none.
-pub(crate) fn open(connector: Option<&dyn IpcConnector>) -> Result<IpcStream, &'static str> {
+/// The connection to the engine, or the message of exit 4 when there is none. When no engine runs and the last start
+/// left its reason, a second line of the message gives it.
+pub(crate) fn open(connector: Option<&dyn IpcConnector>) -> Result<IpcStream, String> {
     let connector = connector.ok_or(NO_TRANSPORT)?;
     connector.connect().map_err(|error| match error {
-        ConnectError::NotRunning => NOT_RUNNING,
-        ConnectError::Refused => REFUSED,
-        ConnectError::NotElevated => NOT_ELEVATED,
-        ConnectError::NoTransport => NO_TRANSPORT,
+        ConnectError::NotRunning => match connector.last_refusal() {
+            Some(refused) => format!("{NOT_RUNNING}\n{}", refusal_line(&refused)),
+            None => NOT_RUNNING.to_string(),
+        },
+        ConnectError::Refused => REFUSED.to_string(),
+        ConnectError::NotElevated => NOT_ELEVATED.to_string(),
+        ConnectError::NoTransport => NO_TRANSPORT.to_string(),
     })
+}
+
+/// When the last start was refused, by which version and why. The time is shown in UTC, to the minute.
+fn refusal_line(refused: &StartRefused) -> String {
+    let StartRefused { time, version, message } = refused;
+    let (year, month, day) = civil_date(*time);
+    let (hour, minute) = (time / 3600 % 24, time / 60 % 60);
+    format!(
+        "The last start was refused ({year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC, lazymkv {version}): \
+         {message}"
+    )
 }
 
 /// Opens one connection, sends the exchange's request with id 1 (T28-c), then reads the engine's lines until the
@@ -477,6 +515,13 @@ fn answered(answer: &Answer, result: Value, selftest: Option<Value>, out: &mut d
             let _ = writeln!(out, "Forgotten. The next disc of it is looked up again.");
             0
         }
+        Answer::TestMessage => match result.get("channels").cloned().map(serde_json::from_value::<Vec<ChannelResult>>) {
+            Some(Ok(channels)) => sent(&channels, out),
+            _ => {
+                let _ = writeln!(err, "{NO_CHANNELS}");
+                4
+            }
+        },
     }
 }
 
@@ -493,6 +538,38 @@ fn folders_text(rows: &Value) -> Option<String> {
     };
     let lines: String = rows.as_array()?.iter().map(line).collect::<Option<_>>()?;
     Some(if lines.is_empty() { "No folder is remembered.\n".to_string() } else { lines })
+}
+
+/// `test-message` in words (PU-3): one line per channel, how to switch on one that is off, and with none set how to set
+/// one. Exit 0 when the message arrived at one channel at least and at every one that is set and on, else 1.
+fn sent(channels: &[ChannelResult], out: &mut dyn Write) -> i32 {
+    let (mut delivered, mut failed) = (0, 0);
+    for channel in channels {
+        let (name, switch) = match channel.name.as_str() {
+            "ha_webhook_url" => ("Home Assistant", "home_assistant"),
+            "webhook_url" => ("webhook", "webhook"),
+            other => (other, other),
+        };
+        let line = match &channel.result {
+            Delivery::Delivered => {
+                delivered += 1;
+                format!("{name}: delivered.")
+            }
+            Delivery::NotSet => format!("{name}: not set up."),
+            Delivery::Off => {
+                format!("{name}: switched off. To switch it on, set messages.{switch} to true in the settings.")
+            }
+            Delivery::Failed { reason } => {
+                failed += 1;
+                format!("{name}: not delivered. Details: {reason}")
+            }
+        };
+        let _ = writeln!(out, "{line}");
+    }
+    if channels.iter().all(|channel| channel.result == Delivery::NotSet) {
+        let _ = writeln!(out, "To set one up: lazymkvctl secret set ha_webhook_url");
+    }
+    i32::from(delivered == 0 || failed > 0)
 }
 
 /// `score` in words (PU-7, design 16.1): the filed discs by row, why lazymkv asked, the discs not filed and those left
@@ -580,14 +657,14 @@ pub(crate) fn print_json(out: &mut dyn Write, value: &Value) {
 mod tests {
     use super::{Answer, Exchange, REQUEST_TOO_LONG};
     use crate::{run, Env, NOT_ELEVATED, NOT_RUNNING, NO_TRANSPORT, REFUSED};
-    use lazymkv_core::ipc::{push_line, reply_error, reply_ok, OutputStream, Push, MAX_LINE_BYTES};
+    use lazymkv_core::ipc::{push_line, reply_error, reply_ok, OutputStream, Push, StartRefused, MAX_LINE_BYTES};
     use lazymkv_core::review::ReviewReason;
     use lazymkv_core::score::{Row, Score};
     use lazymkv_core::settings::SettingsProblem;
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
     use lazymkv_dev::evidence::Ctx;
     use lazymkv_platform::fakes::{MemoryConnector, MemoryIpc};
-    use lazymkv_platform::{ConnectError, IpcConnector, IpcTransport};
+    use lazymkv_platform::{ConnectError, IpcConnector, IpcStream, IpcTransport};
     use serde_json::{json, Value};
     use std::io::{BufRead, Write};
     use std::path::Path;
@@ -881,6 +958,47 @@ Why lazymkv asked (one disc can have several reasons):
         }
     }
 
+    /// A pipe with no engine behind it, whose data folder holds what an engine left there, or nothing.
+    struct Down(Option<StartRefused>);
+
+    impl IpcConnector for Down {
+        fn connect(&self) -> Result<IpcStream, ConnectError> {
+            Err(ConnectError::NotRunning)
+        }
+
+        fn last_refusal(&self) -> Option<StartRefused> {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn a_command_without_an_engine_says_why_the_last_start_was_refused() {
+        let scratch = Scratch::new("ctl-refused");
+        let refused = StartRefused {
+            time: 1_767_225_600,
+            version: "0.1.0".to_string(),
+            message: "the drive watcher could not start".to_string(),
+        };
+        let why = "The last start was refused (2026-01-01 00:00 UTC, lazymkv 0.1.0): the drive watcher could not start";
+        // The engine commands, the relay and the three that hold a conversation all connect.
+        let discard: &[&str] = &["discard", "a-1", "--yes"];
+        let keep: [&[&str]; 2] = [&["keep"], &["keep", "set", "cuts=every"]];
+        let others = [&["status"][..], &["stop"], &["plan", "--job", "a-1"], &["review", "a-1"], discard];
+        for argv in others.into_iter().chain(keep) {
+            let (code, out, err) = call(argv, Some(&Down(Some(refused.clone()))), b"", &scratch.0);
+            assert_eq!((code, out.as_str(), err), (4, "", format!("{NOT_RUNNING}\n{why}\n")), "{argv:?}");
+            let (code, out, err) = call(argv, Some(&Down(None)), b"", &scratch.0);
+            assert_eq!((code, out.as_str(), err), (4, "", format!("{NOT_RUNNING}\n")), "{argv:?}");
+        }
+        // The hours and minutes, and a time no clock shows.
+        let late = StartRefused { time: 1_767_225_600 + 23 * 3600 + 59 * 60 + 59, ..refused.clone() };
+        let (_, _, err) = call(&["status"], Some(&Down(Some(late))), b"", &scratch.0);
+        assert!(err.contains("(2026-01-01 23:59 UTC, "), "{err}");
+        let endless = Down(Some(StartRefused { time: u64::MAX, ..refused }));
+        let (code, _, _) = call(&["status"], Some(&endless), b"", &scratch.0);
+        assert_eq!(code, 4);
+    }
+
     #[test]
     fn engine_command_argument_errors_exit_2_without_connecting() {
         let scratch = Scratch::new("ctl-args");
@@ -905,6 +1023,9 @@ Why lazymkv asked (one disc can have several reasons):
             (vec!["cancel", "a-1", "b-1"], b"", "cancel"),
             (vec!["approve"], b"", "approve"),
             (vec!["stop", "--now"], b"", "stop"),
+            (vec!["stop", "--for", "lunch"], b"", "stop"),
+            (vec!["stop", "--for", "stop"], b"", "stop"),
+            (vec!["stop", "--for"], b"", "stop"),
             (vec!["sessions", "close"], b"", "sessions"),
             (vec!["sessions", "forget"], b"", "sessions"),
             (vec!["sessions", "frob", "X"], b"", "sessions"),
@@ -975,6 +1096,8 @@ Why lazymkv asked (one disc can have several reasons):
             (vec!["approve", "a-1"], "review_action", json!({"job": "a-1", "action": "approve"}), ""),
             (vec!["stop"], "shutdown", json!({"force": false}), ""),
             (vec!["stop", "--force"], "shutdown", json!({"force": true}), ""),
+            (vec!["stop", "--for", "update"], "shutdown", json!({"force": false, "reason": "update"}), ""),
+            (vec!["stop", "--force", "--for=restart"], "shutdown", json!({"force": true, "reason": "restart"}), ""),
             (vec!["sessions"], "sessions", Value::Null, "[]\n"),
             (vec!["sessions", "close", "900201-s01"], "session_action",
                 json!({"id": "900201-s01", "action": "close"}), ""),
@@ -1424,6 +1547,7 @@ Why lazymkv asked (one disc can have several reasons):
         let scratch = Scratch::new("ctl-pipe-none");
         let connector = PipeConnector::new(&format!(r"\\.\pipe\{}", test_name("ctl-none")));
         let (code, out, err) = call(&["status"], Some(&connector), b"", &scratch.0);
-        assert_eq!((code, out.as_str(), err), (4, "", format!("{NOT_RUNNING}\n")));
+        // The connector reads this machine's own data folder, whose last refusal would be a second line.
+        assert_eq!((code, out.as_str(), err.lines().next()), (4, "", Some(NOT_RUNNING)));
     }
 }

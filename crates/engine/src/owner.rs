@@ -22,11 +22,11 @@ use lazymkv_clients::{
     reason_text, webhook_target, HttpTransport, Lookup, LookupBook, LookupState, PendingReason, Seasons,
 };
 use lazymkv_core::decision::{disposition, Disposition, FileDecision};
-use lazymkv_core::disc::disc;
+use lazymkv_core::disc::{disc, Disc};
 use lazymkv_core::ipc::{
-    is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, DiscWaiting, JobSummary,
-    JobUpdate, Notification, OutputStream, Progress, Push, Request, SelfTest, Snapshot, CANCELLED, SECRET_NAMES,
-    WEBHOOK_SECRETS,
+    is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, ChannelResult, ClientKind,
+    DiscWaiting, DriveState, DriveSummary, EngineInfo, JobSummary, JobUpdate, Notification, OutputStream, Overview,
+    Progress, Push, Request, SelfTest, Snapshot, StopReason, Stopping, CANCELLED, SECRET_NAMES, WEBHOOK_SECRETS,
 };
 use lazymkv_core::job::{
     job_id, job_lookup, new_job, reduce, Action, Event, FailureClass, Held, JobLookup, NotifyEvent, State, Tool,
@@ -38,26 +38,32 @@ use lazymkv_core::plan::season::{episode_numbers_text, plan_seasons, sessions_in
 use lazymkv_core::plan::tv::{self, SeasonSession};
 use lazymkv_core::plan::{Kind, Plan};
 use lazymkv_core::profile::JOB_PROFILE_FILE;
+use lazymkv_core::progress;
 use lazymkv_core::record::{
     job_id_shaped, DriveRecord, DrivesFile, JobRecord, Transition, TuningCopy, DRIVES_FORMAT, JOB_FORMAT,
 };
 use lazymkv_core::remembered::{overrides_from_value, Overrides, Remembered, TitleRole};
 use lazymkv_core::review::{Note, Noted, ReviewReason};
+use lazymkv_core::review_cuts;
 use lazymkv_core::review_doc::{self, DocInputs, ReviewDoc, ReviewLabel, ReviewWith, RipCheck};
 use lazymkv_core::robot::parse;
-use lazymkv_core::settings::{configured_root, ChangeRefused, Settings, SettingsProblem};
+use lazymkv_core::settings::{configured_root, ChangeRefused, Messages, Settings, SettingsProblem};
 use lazymkv_core::snapshot::DiscMeta;
 use lazymkv_core::subtitle::text::READING;
+use lazymkv_core::unread::start_count_again;
 use lazymkv_dev::cmd::sheet::{job_record, job_search, job_work_folder};
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_platform::{
-    DriveEvent, DriveWatcher, Ejector, Host, IpcStream, IpcTransport, KeepAwake, Platform, Reach, SecretStore,
-    ShareConnector, Spawn,
+    AppProgram, DriveEvent, DriveWatcher, Ejector, Host, IpcStream, IpcTransport, KeepAwake, Platform, Reach,
+    SecretStore, ShareConnector, Spawn,
 };
 use lazymkv_tools::CancelToken;
 use serde_json::{json, Map, Value};
 
-use crate::arrival::{read_arrival, spawn_arrival, spawn_recording, Arrival, FailedArrival, MenuKeeping};
+use crate::app_run::{AppKeeper, AppStep, AppTimes};
+use crate::arrival::{
+    chain_inputs, read_arrival, spawn_arrival, spawn_recording, Arrival, FailedArrival, MenuKeeping,
+};
 use crate::cleanup::{run_pass, without_roots, CleanupJob};
 use crate::discard::spawn_preview;
 use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PARTIAL_FOLDER};
@@ -68,12 +74,12 @@ use crate::ipc_server::{
     no_identity_to_remember, no_job, no_retry, no_rip_again, no_running_step, no_session,
     not_a_review_action, not_a_secret, not_cancellable, not_filed, not_held, not_held_to_remember, nothing_to_refile,
     reviews_busy, rip_deleted, rip_deleted_early, rip_missing, rip_unchecked, secret_states, session_action_unknown,
-    session_rows, settings_refused, snapshot_jobs, spawn_reader, spawn_serve, staging_unset, steps_running, Clients,
-    ProgressGate, CLIENT_DRAIN,
+    session_rows, settings_refused, snapshot_jobs, spawn_reader, spawn_serve, staging_unset, steps_running,
+    waits_for_its_disc, Clients, ProgressGate, CLIENT_DRAIN,
     NO_CLIENT, SEARCH_NEEDS_A_NAME, STOPPING, UI_QUIT_REFUSED,
 };
 use crate::menu_map::{set_access_at_start, AgentSeam};
-use crate::notify::{self, spawn_notifier, NotifySink, NOTIFY_DRAIN_S};
+use crate::notify::{spawn_notifier, spawn_test, NotifySink, NOTIFY_DRAIN_S};
 use crate::relay::{
     child_words, command_answer, command_job, not_started, spawn_command_refetch, spawn_relay, spawn_retune_refetch,
     CommandJob, CommandRefetch, RetuneRefetch, RunningCommand, COMMAND_BUSY, COMMAND_FORMS, COMMAND_NO_CTL,
@@ -98,12 +104,19 @@ use crate::timers::Timers;
 use crate::tuning::{
     copy_dataset, pending_line, refresh_recordings, CopyEnd, CopyFn, TuningJob, COPIED, RECORDINGS,
 };
+use crate::words;
 use crate::{
     EngineConfig, SHARE_CHECK_MINUTES, SPACE_CHECK_MINUTES, TOOL_CHECK_MINUTES, WAIT_CHECK_MOST_MINUTES,
 };
 
 /// How long the drive thread waits for each drive event before it looks at its stop flag again.
 const DRIVE_POLL: Duration = Duration::from_millis(50);
+/// How often the drive thread asks for the list of optical drives, as `DRIVE_POLL_EVERY` for the discs in them. Def:
+/// the desktop app's engine part, task 2.
+const OPTICAL_EVERY: Duration = Duration::from_secs(2);
+/// The least time between two `overview` pushes. A new client and a stop do not wait for it (`on_connect`,
+/// `push_overview`). Def: the desktop app's engine part, task 2.
+const OVERVIEW_EVERY: Duration = Duration::from_secs(1);
 /// How often `EngineHandle::wait_until` looks at the jobs.
 const WAIT_POLL: Duration = Duration::from_millis(20);
 /// The minutes after which an event `unpersisted` kept is fed again (Ruling W23).
@@ -113,8 +126,9 @@ const REFEED_MINUTES: u32 = 1;
 const WEBHOOK_VALUE_SHAPE: &str = "the value must be an http or https URL with a host";
 
 /// The most review workers that run at a time (T35-R28): `review`, `identity_search`, `discard_preview`, a
-/// `refinalise`'s check of the rip and an approval's fetch of its identity's record. A `score`'s worker is counted with
-/// them (LF-T8). Another such request is refused with sentence 4 while that many still run. Def: T35-15. Use: T35-15.
+/// `refinalise`'s check of the rip and an approval's fetch of its identity's record. A `score`'s worker and a
+/// `test_message`'s are counted with them (LF-T8, PU-3). Another such request is refused with sentence 4 while that
+/// many still run. Def: T35-15. Use: T35-15.
 pub(crate) const REVIEW_WORKERS_MOST: usize = 8;
 
 /// The actions whose step returns no event, so their result writes no `returned no event` line (design part 5.2, PF-6:
@@ -146,11 +160,31 @@ const ANSWERS_OPEN: WhyItWaits = WhyItWaits {
     said: "lazymkv has to know first what to keep.",
     logged: "the questions on what to keep are open",
 };
+/// `staging_root` is unset (design part 5.4 step 3).
+const STAGING_UNSET: WhyItWaits = WhyItWaits {
+    said: "staging_root is not set.",
+    logged: "staging_root is unset",
+};
 /// `setup_done` is not on (KP3-R16). The log names the key, since that is what is missing (KP3-E33).
 const SETUP_OPEN: WhyItWaits = WhyItWaits {
     said: "the set-up is not finished yet.",
     logged: "the set-up is not finished (setup_done is not on)",
 };
+
+/// The line of engine.log after the last try to keep the desktop app open. Def: the desktop app's engine part, task 5.
+const APP_GIVEN_UP: &str = "the desktop app did not stay open; no more tries until the engine's next start";
+
+/// The line of engine.log for an app that two looks in a row found and that has not said hello. Without it such an app
+/// would leave no trace. Def: the desktop app's engine part, the final fixes.
+const APP_SILENT: &str = "the desktop app runs, but it has not reported to the engine";
+
+/// How much of the version the app's `hello` gives goes into engine.log. Def: the desktop app's engine part, task 6.
+const HELLO_VERSION_CHARS: usize = 40;
+
+/// The line of `stopping` with `reason`.
+fn stopping_line(reason: StopReason) -> String {
+    push_line(&Push::Stopping(Stopping { reason }), None)
+}
 
 /// The start of the message of a step, recording or eject that panicked (R22.11): the owner writes an engine.log line
 /// naming the job for every result whose message holds it. Def: T22. Use: T22.
@@ -224,6 +258,9 @@ pub struct Services {
     pub timers: Arc<dyn Timers>,
     /// The step runner; None for the real one (Task 23).
     pub steps: Option<Arc<dyn StepRunner>>,
+    /// The desktop app this engine starts and keeps open, and its times; None for an engine that starts none. Def: the
+    /// desktop app's engine part, task 5.
+    pub app: Option<(Arc<dyn AppProgram>, AppTimes)>,
 }
 
 /// Called by the owner after each persisted transition, before its actions run; true makes the owner run none of
@@ -271,6 +308,9 @@ pub(crate) enum Msg {
     Drive(DriveEvent),
     /// A fingerprinted arrival, or a failed one.
     Arrival(Result<Arrival, FailedArrival>),
+    /// The optical drives there are, disc or not, from the drive thread: at its start and at each change. Def: the
+    /// desktop app's engine part, task 2.
+    Optical(Vec<String>),
     /// A worker's result, for the job's `generation` when it was handed.
     StepDone { job: String, generation: u64, result: StepResult },
     /// A running step's progress: the running action's serde tag, the title key and the fraction (S7).
@@ -374,6 +414,9 @@ pub(crate) enum Msg {
     /// A cleanup pass found every root of the discarded job reached and nothing of the job left on it (T35-R29), so
     /// the later passes of this engine run ask no share for it. Def: T35-15. Use: T35-15.
     DiscardCleaned { job: String },
+    /// A `test_message` worker ended (PU-3): the answer to the request `id` of `client`, what each channel did with the
+    /// message, or why it could not be sent.
+    TestMessageSent { client: u64, id: Option<u64>, answer: Result<Value, String> },
 }
 
 /// How a self-test or a retry's re-check ended (design part 9.4, S81). Def: T26. Use: T26.
@@ -404,7 +447,7 @@ pub fn start(config: EngineConfig, services: Services) -> io::Result<EngineHandl
 /// space promises, the last scan's Java use and the MakeMKV state, which the owner keeps for the self-test. Def: T22.
 /// Use: T22.
 pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: TestHooks) -> io::Result<EngineHandle> {
-    let Services { platform, http, notify, timers, steps } = services;
+    let Services { platform, http, notify, timers, steps, app } = services;
     let clock = Arc::clone(&platform.host);
     // Review round 1 of pull request 3 (V5): the console is written by a mirror thread of its own, so no engine
     // thread waits on a console that takes no output.
@@ -428,7 +471,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
     let refresh_done = hooks.refresh_done;
     let (file_rename, file_replace) = (hooks.file_rename, hooks.file_replace);
     let round_wait = hooks.round_wait;
-    store.log(&format!("engine started (lazymkv {})", env!("CARGO_PKG_VERSION")));
+    store.log(&format!("engine started (lazymkv {})", lazymkv_core::VERSION));
     remove_work_folder(&store, &config.data);
     let outbox = Outbox::default();
     let promises = Arc::new(Mutex::new(Promises::default()));
@@ -501,6 +544,8 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         Arc::new(real.with_struggling(Arc::new(struggling)))
     });
     let Platform { drives, ejector, awake, host, secrets, shares, ipc, .. } = platform;
+    let started_unix = host.now_unix();
+    let drive_host = Arc::clone(&host);
     let notify_stop = notify.stop_flag();
     let (delivered, notifier_done) = channel::<()>();
     let notifications = spawn_notifier(Box::new(Delivered { sink: notify, _done: delivered }), Arc::clone(&store));
@@ -522,6 +567,8 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         env,
         clients: Arc::clone(&clients),
         ctl: config.ctl.clone(),
+        app,
+        started_unix,
     };
     // L1: the discs already in a drive, read before the drive thread drains any event (design part 4.2).
     let present = drives.present();
@@ -546,7 +593,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         let _exit = owner_exit;
         owner.run(inbox)
     });
-    let drive = spawn_drive_thread(drives, sender.clone(), Arc::clone(&drive_stop));
+    let drive = spawn_drive_thread(drives, drive_host, sender.clone(), Arc::clone(&drive_stop));
     // Design part 5.9: the cleanup's schedule, a pass at start and then each period, when the configuration asks.
     let (cleanup_stop, cleanup_schedule) = match config.cleanup_minutes {
         Some(minutes) => {
@@ -626,6 +673,12 @@ pub struct EngineHandle {
 }
 
 impl EngineHandle {
+    /// Writes `line` to engine.log. Def: the desktop app's engine part, task 5. Use: `native::start_engine`.
+    #[cfg(windows)]
+    pub(crate) fn log(&self, line: &str) {
+        self.store.log(line);
+    }
+
     /// `job_summary` of each job's record, by id (design part 9.3). Def: T22. Use: T22 to T29.
     pub fn jobs(&self) -> Vec<JobSummary> {
         lock(&self.jobs).values().map(job_summary).collect()
@@ -713,14 +766,15 @@ impl EngineHandle {
     /// `stop` closes the transport, which ends its waiting `accept` (engine.md:581 (a); Ruling W10), so no client
     /// connects while the engine stops; then the drive thread, so every drive event it handed over is handled before
     /// the owner stops; then the cleanup's schedule thread (design part 5.9), so it sends no more; the owner then waits
-    /// for every step, recording, eject, check and cleanup pass it started, closes every client, and the notifier
-    /// delivers what was raised, waited for at most `NOTIFY_DRAIN_S` (spec 12: a restart loses a notification still
-    /// being retried). Last, `stop` waits at most `CLIENT_DRAIN` for the closed clients' writers to write what was
-    /// queued, such as `shutdown`'s `ok` (design parts 3.8, 9.4), and without a bound for the thread that opens the
-    /// menu runtime's folder to the container (MR3-R10), since a process that ends while Windows hands the entry on
-    /// would leave files without it that no later look finds; it writes `engine stopped`, then waits at most
-    /// CONSOLE_DRAIN for the console mirror (review round 1 of pull request 3, V5). An arrival still waiting for its
-    /// volume is not waited for: it only reads, and its late result goes nowhere. The relay's refetch thread is not
+    /// for every step, recording, eject, check and cleanup pass it started, and without a bound for a start of the
+    /// desktop app that is under way, so that none comes after `stop` has returned, closes every client, and the
+    /// notifier delivers what was raised, waited for at most `NOTIFY_DRAIN_S` (spec 12: a restart loses a
+    /// notification still being retried). Last, `stop` waits at most `CLIENT_DRAIN` for the closed clients' writers to
+    /// write what was queued, such as `shutdown`'s `ok` (design parts 3.8, 9.4), and without a bound for the thread
+    /// that opens the menu runtime's folder to the container (MR3-R10), since a process that ends while Windows hands
+    /// the entry on would leave files without it that no later look finds; it writes `engine stopped`, then waits at
+    /// most CONSOLE_DRAIN for the console mirror (review round 1 of pull request 3, V5). An arrival still waiting for
+    /// its volume is not waited for: it only reads, and its late result goes nowhere. The relay's refetch thread is not
     /// waited for either (PR #15 review round 1, R1), nor a `review` worker, which only reads (phase 3 design, part
     /// 6.2). A step, recording or eject that panics still reports (R22.11), so stop never waits on one. A panic at that
     /// access entry is a line of the engine's log, as an eject's is, and no `Err` here. A notifier still retrying when
@@ -775,8 +829,8 @@ impl EngineHandle {
 
 /// Asks the owner for a shutdown as a `shutdown` request with no client does (design part 3.8: Ctrl+C in a console
 /// run is a forced shutdown). It sends `Msg::Request` with `client: NO_CLIENT`, `id: None` and
-/// `request: Request::Shutdown { force }`, so the reply goes nowhere; a send to an owner that has stopped does nothing.
-/// Def: T3-10. Use: T3-10, T3-23.
+/// `request: Request::Shutdown { force, .. }` with the reason `stop`, so the reply goes nowhere; a send to an owner
+/// that has stopped does nothing. Def: T3-10. Use: T3-10, T3-23.
 #[derive(Clone)]
 pub struct ShutdownHandle {
     /// The owner thread's channel.
@@ -786,7 +840,8 @@ pub struct ShutdownHandle {
 impl ShutdownHandle {
     /// See the struct. Def: T3-10. Use: T3-10, T3-23.
     pub fn shutdown(&self, force: bool) {
-        let _ = self.sender.send(Msg::Request { client: NO_CLIENT, id: None, request: Request::Shutdown { force } });
+        let request = Request::Shutdown { force, reason: StopReason::Stop };
+        let _ = self.sender.send(Msg::Request { client: NO_CLIENT, id: None, request });
     }
 }
 
@@ -1048,6 +1103,8 @@ fn new_record(id: &str, meta: &DiscMeta, drive: &str, now: u64) -> JobRecord {
         tuning_copy: None,
         rip_deleted_unix: None,
         copy_read_failures: 0,
+        titles_read: 0,
+        unread: false,
     }
 }
 
@@ -1181,18 +1238,31 @@ fn held_for_its_numbers(record: &JobRecord) -> bool {
     (unmapped || misnumbered) && matches!(record.state, State::NeedsReview { .. })
 }
 
-/// The job's review document from local files only: the record and the job folder's `scan.txt` (read as
-/// `Step::planned_scan` reads it), saved search (`job_search`; T34-R12) and folder.json (`job_work_folder`, which says
-/// nothing on a document for another film or show than the job's own), with `facts`, and no staged paths,
+/// The disc of the job folder's `scan.txt`, read as `Step::planned_scan` reads it.
+fn job_scan(job_dir: &Path) -> Result<Disc, String> {
+    let path = job_dir.join("scan.txt");
+    let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    disc(&parse(&String::from_utf8_lossy(&bytes))).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The line a `film_too_short` hold's message says of the film's length, as the sheet says it; None when no decision
+/// has the lengths or scan.txt cannot be read.
+fn short_film_line(record: &JobRecord, settings: &Settings, job_dir: &Path) -> Option<String> {
+    let short = record.titles.iter().find_map(|title| title.decision.as_ref()?.short)?;
+    let scanned = job_scan(job_dir).ok()?;
+    Some(review_cuts::held_short_line(record.plan.as_ref()?, &scanned, settings, short))
+}
+
+/// The job's review document from local files only: the record and the job folder's `scan.txt` (`job_scan`), saved
+/// search (`job_search`; T34-R12) and folder.json (`job_work_folder`, which says nothing on a document for another film
+/// or show than the job's own), with `facts`, and no staged paths,
 /// subtitle lines, unread reasons, colliding files or empty paths, since the owner thread never reads a share; a
 /// collision item needs only the decision's path and its `path_collision` reason. It is the document to check answers
 /// against (`review_doc::build_to_check`), since the request does not say whether the sheet was asked for with `--all`.
 /// Def: P3-T8 (from `review_answers`). Use: phase 3 pull request 4, Task 7. Changed: phase 4 pull request 3, Tasks 4
 /// and 7.
 fn local_doc(record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<ReviewDoc, String> {
-    let path = job_dir.join("scan.txt");
-    let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let scanned = disc(&parse(&String::from_utf8_lossy(&bytes))).map_err(|error| format!("{}: {error}", path.display()))?;
+    let scanned = job_scan(job_dir)?;
     let (staged, collisions) = (BTreeMap::new(), BTreeMap::new());
     let (lines, unread) = (BTreeMap::new(), BTreeMap::new());
     let nothing_at = BTreeSet::new();
@@ -1221,9 +1291,10 @@ fn local_doc(record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<Rev
 }
 
 /// The identity and season a document checked against `answers` is built for (phase 4 design, part 8.6): the
-/// answers' own, each None standing as the job has it. Def: phase 4 pull request 3, Task 7.
+/// answers' own, each None standing as the job has it. The disc's first episode is no answer: the answers give each
+/// title its numbers (PU-15). Def: phase 4 pull request 3, Task 7.
 fn answered_with(answers: &Overrides) -> ReviewWith {
-    ReviewWith { identity: answers.identity, season: answers.season }
+    ReviewWith { identity: answers.identity, season: answers.season, first: None }
 }
 
 /// The reasons an approval or a re-filing approves (PU-1, PU-2): `shown`, the reasons of the sheet it answers, without
@@ -1337,6 +1408,14 @@ fn new_disc_waits(settings: &Settings) -> Option<WhyItWaits> {
     [answers_open(settings), setup_open(settings)].into_iter().flatten().next()
 }
 
+/// Whether a disc that is listed with `reason` still waits for it under `settings`, which were just saved, so they read
+/// and have no problem. Def: the merge of the what-to-keep design's plan 3 with the desktop app's engine part, whose
+/// `overview` shows changed settings before the discs are walked again.
+fn still_waits_for(reason: &str, settings: &Settings) -> bool {
+    let unset = settings.staging_root.is_none().then_some(STAGING_UNSET);
+    [unset, answers_open(settings), setup_open(settings)].into_iter().flatten().any(|why| why.said == reason)
+}
+
 /// `ANSWERS_OPEN` while a question on what to keep is open.
 fn answers_open(settings: &Settings) -> Option<WhyItWaits> {
     (!open_questions(settings).is_empty()).then_some(ANSWERS_OPEN)
@@ -1441,10 +1520,29 @@ fn spawn_cleanup_schedule(sender: Sender<Msg>, stop: Receiver<()>, period: Durat
     })
 }
 
-/// The drive thread (design part 4.4): it hands each drive event to the owner until `stop` is raised.
-fn spawn_drive_thread(mut drives: Box<dyn DriveWatcher>, sender: Sender<Msg>, stop: Arc<AtomicBool>) -> JoinHandle<()> {
+/// The drive thread (design part 4.4): it hands each drive event to the owner until `stop` is raised, and the list of
+/// optical drives at its start and whenever it has changed since, asked for every `OPTICAL_EVERY`. Def: T22. Changed:
+/// the desktop app's engine part, task 2 (the list).
+fn spawn_drive_thread(
+    mut drives: Box<dyn DriveWatcher>,
+    host: Arc<dyn Host>,
+    sender: Sender<Msg>,
+    stop: Arc<AtomicBool>,
+) -> JoinHandle<()> {
     thread::spawn(move || {
+        let mut told: Option<Vec<String>> = None;
+        let mut asked: Option<Instant> = None;
         while !stop.load(Ordering::SeqCst) {
+            if asked.is_none_or(|asked| asked.elapsed() >= OPTICAL_EVERY) {
+                asked = Some(Instant::now());
+                let list = host.optical_drives();
+                if told.as_ref() != Some(&list) {
+                    if sender.send(Msg::Optical(list.clone())).is_err() {
+                        break;
+                    }
+                    told = Some(list);
+                }
+            }
             if let Some(event) = drives.next(DRIVE_POLL) {
                 if sender.send(Msg::Drive(event)).is_err() {
                     break;
@@ -1461,8 +1559,8 @@ struct Delivered {
 }
 
 impl NotifySink for Delivered {
-    fn deliver(&mut self, notification: &Notification) -> Result<(), String> {
-        self.sink.deliver(notification)
+    fn deliver(&mut self, notification: &Notification, messages: &Messages) -> Result<(), String> {
+        self.sink.deliver(notification, messages)
     }
 
     fn stop_flag(&self) -> Option<Arc<AtomicBool>> {
@@ -1497,6 +1595,10 @@ struct Parts {
     clients: Arc<Clients>,
     /// The `lazymkvctl` the `command` relay runs (`EngineConfig.ctl`, design part 9.5); None refuses `command`.
     ctl: Option<PathBuf>,
+    /// The desktop app and its times (`Services.app`); None starts none. Def: the desktop app's engine part, task 5.
+    app: Option<(Arc<dyn AppProgram>, AppTimes)>,
+    /// When the engine started, by the host's clock, which the overview shows (the desktop app's engine part, task 2).
+    started_unix: u64,
 }
 
 /// One job as the owner holds it.
@@ -1506,12 +1608,15 @@ struct Job {
     settings: Settings,
     /// Bumped when the engine stops the job's running step, so its result is dropped (R-A7).
     generation: u64,
-    /// The drive holding the job's disc, None while it is out.
+    /// The drive holding the job's disc, None while it is out. It is also None from a successful eject that ends in
+    /// Failed until the drive reports the disc again (PU5-R12).
     disc: Option<String>,
     lookups: Arc<Mutex<LookupBook>>,
     /// The record edits the job's last step posted, held for the write of the transition they came with: the next
     /// `persist_transition` takes them, a successful persist installs them and a failed one drops them, and
-    /// `step_done` drops what no transition took (R22.3; the final review of review round 1, S1, RR1-16).
+    /// `step_done` drops what no transition took (R22.3; the final review of review round 1, S1, RR1-16). A waiting
+    /// job, which has no step, holds here what `start_or_wait` adds when its disc arrives, the count of tries started
+    /// again, until the job's next transition, its return, takes it (PU5-R5).
     edits: Vec<RecordEdit>,
 }
 
@@ -1522,6 +1627,16 @@ impl Job {
     fn note_disc(&mut self, drive: &str) {
         self.disc = Some(drive.to_string());
         self.record.drive = drive.to_string();
+    }
+
+    /// Whether the job failed on a read error in its disc phase and its disc is in no drive, so it waits for the disc,
+    /// which resumes it when it is put in again. A Retry could only put it into that disc-phase state with no disc,
+    /// which loses its message and leaves a job that cannot be discarded (PU5-R12). Def: PU5-T7. Use: `retry`,
+    /// `deliver`.
+    fn failed_with_its_disc_out(&self) -> bool {
+        self.disc.is_none()
+            && matches!(&self.record.state, State::Failed { class: FailureClass::MediaReadError, from }
+                if from.is_disc_phase())
     }
 }
 
@@ -1534,6 +1649,11 @@ struct Drive {
     root: Option<PathBuf>,
     /// Set while an eject of this drive runs: its removal is not fed (design part 5.2's Eject row).
     ejecting: bool,
+    /// What the overview shows of it: `Reading` from an arrival to the end of its walk, then `Disc`, also after a walk
+    /// that failed (EP-R5). Def: the desktop app's engine part, task 2.
+    state: DriveState,
+    /// The disc's label, once a walk has read one. Def: the desktop app's engine part, task 2.
+    label: Option<String>,
     /// The disc in it when no job starts for it, with the reason (the what-to-keep design, part 8).
     waits: Option<DiscWaiting>,
     /// Whether the notification of a disc that waits for the answers was sent for this insertion (KP3-R6): cleared by
@@ -1811,11 +1931,13 @@ enum CheckWork {
     Timed(String),
 }
 
-/// A forced shutdown waiting for its steps to end (design part 3.8, S83): the `shutdown` request to answer and the
-/// jobs whose step it cancelled, each with that step's main action tag.
+/// A forced shutdown waiting for its steps to end (design part 3.8, S83): the `shutdown` request to answer, why, and
+/// the jobs whose step it cancelled, each with that step's main action tag.
 struct Quiet {
     client: u64,
     id: Option<u64>,
+    /// Why the engine stops, for `stopping`. Def: the desktop app's engine part, task 3.
+    reason: StopReason,
     cancelled: Vec<(String, String)>,
 }
 
@@ -1897,8 +2019,6 @@ struct Owner {
     /// The jobs folder itself could not be read at the start, so no job is known and `score` is refused. Def: LF-T8.
     jobs_unread: bool,
     drives: BTreeMap<String, Drive>,
-    /// The `keep_open` and `discs_waiting` the clients know, from their snapshot or a later one (KP3-R7).
-    waits_told: (Vec<Key>, Vec<DiscWaiting>),
     drive_records: DrivesFile,
     /// False when drives.json was refused: the records are then kept in memory only (design part 7.4).
     drives_writable: bool,
@@ -1915,6 +2035,9 @@ struct Owner {
     threads: Vec<JoinHandle<()>>,
     awake_held: bool,
     stopping: bool,
+    /// The reason the clients have been told with `stopping` (`say_stopping_and_close`); None before that. Def: the
+    /// desktop app's engine part, task 3.
+    said_stopping: Option<StopReason>,
     /// At most one progress push a second per job (design part 9.2).
     gate: ProgressGate,
     /// The jobs whose running step's drive is struggling (T35-R12): set by `Msg::Struggling`, cleared when that step
@@ -2009,6 +2132,22 @@ struct Owner {
     /// each is saved and taken at its grant (`grant_next`), or taken when the wait ends otherwise. Kept in memory
     /// only: a restart or a forced shutdown loses the queue and the answers together, and nothing of them was saved.
     refile_saves: BTreeMap<String, PendingRefile>,
+    /// The optical drives, disc or not, as the drive thread last listed them. Def: the desktop app's engine part, task
+    /// 2.
+    optical: Vec<String>,
+    /// When the overview may next go out; None while nothing it shows has changed (`mark_overview`). Def: the desktop
+    /// app's engine part, task 2.
+    overview_due: Option<Instant>,
+    /// When the last `overview` was pushed. Def: the desktop app's engine part, task 2.
+    overview_sent: Option<Instant>,
+    /// The line of the overview that went out last, pushed or in a new client's snapshot. Def: the desktop app's engine
+    /// part, task 2.
+    overview_line: Option<String>,
+    /// Which clients are the desktop app, and when to look for one. An engine that starts none (`Parts::app`) still
+    /// knows by it who may send `ui_quit`. Def: the desktop app's engine part, task 5.
+    keeper: AppKeeper,
+    /// The thread of the last start of the desktop app. Def: the desktop app's engine part, task 5.
+    app_start: Option<JoinHandle<()>>,
 }
 
 impl Owner {
@@ -2077,9 +2216,7 @@ impl Owner {
                 }
             }
         }
-        let settings = store.settings().0;
-        let slots = SlotQueue::new(settings.file_phase_concurrency as usize);
-        let waits_told = (open_questions(&settings), Vec::new());
+        let slots = SlotQueue::new(store.settings().0.file_phase_concurrency as usize);
         let (drive_records, drives_writable) = match store.drives() {
             Ok(drives) => (drives, true),
             Err(error) => {
@@ -2088,6 +2225,7 @@ impl Owner {
                 (DrivesFile { format, drives: BTreeMap::new(), drive_incapable: Vec::new() }, false)
             }
         };
+        let times = parts.app.as_ref().map(|(_, times)| *times).unwrap_or_default();
         let mut owner = Owner {
             store,
             parts,
@@ -2100,7 +2238,6 @@ impl Owner {
             refused,
             jobs_unread,
             drives: BTreeMap::new(),
-            waits_told,
             drive_records,
             drives_writable,
             token: DiscToken::default(),
@@ -2112,6 +2249,7 @@ impl Owner {
             threads: Vec::new(),
             awake_held: false,
             stopping: false,
+            said_stopping: None,
             gate: ProgressGate::new(),
             struggling: Struggling::default(),
             wait_checks: WaitChecks::default(),
@@ -2146,6 +2284,12 @@ impl Owner {
             answering: BTreeMap::new(),
             sheet_records: BTreeMap::new(),
             refile_saves: BTreeMap::new(),
+            optical: Vec::new(),
+            overview_due: None,
+            overview_sent: None,
+            overview_line: None,
+            keeper: AppKeeper::new(times, Instant::now()),
+            app_start: None,
         };
         owner.restart(present);
         owner
@@ -2177,8 +2321,9 @@ impl Owner {
             slot.number += 1;
             slot.root = Some(root.clone());
             let number = slot.number;
-            let walk = read_arrival(&drive, &root, number, host.as_ref());
-            walked.push(walk.map_err(|sentence| FailedArrival { drive, number, sentence }));
+            let outcome = read_arrival(&drive, &root, number, host.as_ref());
+            self.note_walk(&outcome);
+            walked.push(outcome);
         }
         let discs: Vec<(String, Option<String>)> = walked
             .iter()
@@ -2335,17 +2480,25 @@ impl Owner {
     /// The loop: one message at a time, until `Msg::Stop`, the stop hook, which may already have stopped the restart
     /// sequence (`Owner::restart`), or a `shutdown` request. After the restart sequence and after each message, a
     /// changed MakeMKV version or key state is delivered (design part 3.7). While a forced shutdown waits for its
-    /// steps, only `quiet_message` runs, and the shutdown ends once no step runs (design part 3.8).
+    /// steps, only `quiet_message` runs, and the shutdown ends once no step runs (design part 3.8). What is due at a
+    /// time (`next_due`) runs when that time comes with no message, and after the first message that ends past it, so a
+    /// stream of messages never holds it up (EP-R3).
     fn run(mut self, inbox: Receiver<Msg>) {
         self.makemkv_changed();
         self.after_message();
         while !self.stopping {
-            let Ok(message) = inbox.recv() else {
-                break;
+            let received = match self.next_due() {
+                Some(due) => inbox.recv_timeout(due.saturating_duration_since(Instant::now())),
+                None => inbox.recv().map_err(RecvTimeoutError::from),
             };
-            if matches!(message, Msg::Stop) {
-                break;
-            }
+            let message = match received {
+                Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(message) => message,
+                Err(RecvTimeoutError::Timeout) => {
+                    self.on_due(Instant::now());
+                    continue;
+                }
+            };
             if self.quiet.is_some() {
                 self.quiet_message(message);
             } else {
@@ -2355,9 +2508,99 @@ impl Owner {
                 self.finish_shutdown();
             }
             self.makemkv_changed();
+            if self.parts.env.makemkv.take_named() {
+                self.mark_overview();
+            }
             self.after_message();
+            let now = Instant::now();
+            if self.next_due().is_some_and(|due| due <= now) {
+                self.on_due(now);
+            }
         }
         self.shut_down(&inbox);
+    }
+
+    /// When `on_due` has something to do next; None while nothing waits for a time, and while the engine stops, so the
+    /// loop then waits for messages only. Each thing that waits for a time adds its own here. Def: the desktop app's
+    /// engine part, task 2.
+    fn next_due(&self) -> Option<Instant> {
+        if self.quiet.is_some() || self.stopping {
+            return None;
+        }
+        let overview = self.overview_due.filter(|_| self.parts.clients.count() > 0);
+        let app = self.parts.app.as_ref().and(self.keeper.due());
+        overview.into_iter().chain(app).min()
+    }
+
+    /// Does what is due at `now`, and leaves nothing due at or before it, so the loop never spins. Def: the desktop
+    /// app's engine part, task 2.
+    fn on_due(&mut self, now: Instant) {
+        if self.overview_due.is_some_and(|due| due <= now) {
+            self.push_overview();
+        }
+        if self.keeper.due().is_some_and(|due| due <= now) {
+            self.look_for_app(now);
+        }
+    }
+
+    /// A look for the desktop app that is due at `now`: starts one when none runs, on a thread of its own, since
+    /// Windows can take long to start a program. As long as it takes, that start counts as an app that runs, so there
+    /// is never a second one beside it. Def: the desktop app's engine part, task 5.
+    fn look_for_app(&mut self, now: Instant) {
+        let Some((app, _)) = &self.parts.app else {
+            return;
+        };
+        if self.app_start.as_ref().is_some_and(|start| !start.is_finished()) {
+            return self.keeper.starting(now);
+        }
+        match self.keeper.look(app.runs(), now) {
+            Some(AppStep::Start) => {
+                let (app, store) = (Arc::clone(app), Arc::clone(&self.store));
+                // The thread writes its line itself: a stop may no longer read messages, but it joins the thread.
+                self.app_start = Some(thread::spawn(move || match app.start() {
+                    Ok(()) => store.log("the desktop app was started"),
+                    Err(error) => store.log(&format!("the desktop app could not be started: {error}")),
+                }));
+            }
+            Some(AppStep::GiveUp) => self.store.log(APP_GIVEN_UP),
+            Some(AppStep::Silent) => self.store.log(APP_SILENT),
+            None => {}
+        }
+    }
+
+    /// Something the overview shows may have changed: it is due `OVERVIEW_EVERY` after the last push, or now. Nothing
+    /// is built here, since that reads settings.json and the store of secrets (EP-R2). With no client nobody is owed
+    /// anything: the next one's snapshot has it all. Def: the desktop app's engine part, task 2.
+    fn mark_overview(&mut self) {
+        if self.overview_due.is_none() && self.parts.clients.count() > 0 {
+            let now = Instant::now();
+            self.overview_due = Some(self.overview_sent.map_or(now, |sent| (sent + OVERVIEW_EVERY).max(now)));
+        }
+    }
+
+    /// Pushes the overview a client is still owed; nothing when none is owed. Called when it is due, and at once before
+    /// a stop, after which nothing is due any more: a client's last word is then never an old state. Def: the desktop
+    /// app's engine part, task 2.
+    fn push_overview(&mut self) {
+        if self.overview_due.is_some() && self.parts.clients.count() > 0 {
+            let overview = self.overview();
+            self.tell_overview(&overview);
+        }
+    }
+
+    /// `overview` is what every client knows from here on: it is pushed to those there are, unless it is the one that
+    /// went out last. Def: the desktop app's engine part, task 2.
+    fn tell_overview(&mut self, overview: &Overview) {
+        self.overview_due = None;
+        let line = push_line(&Push::Overview(overview.clone()), None);
+        if self.overview_line.as_ref() == Some(&line) {
+            return;
+        }
+        if self.parts.clients.count() > 0 {
+            self.parts.clients.broadcast(&line);
+            self.overview_sent = Some(Instant::now());
+        }
+        self.overview_line = Some(line);
     }
 
     /// One message, outside a forced shutdown.
@@ -2367,6 +2610,10 @@ impl Owner {
             Msg::Drive(DriveEvent::Arrived { drive, root }) => self.on_arrived(drive, root),
             Msg::Drive(DriveEvent::Removed { drive }) => self.on_removed(&drive),
             Msg::Arrival(outcome) => self.on_arrival(outcome),
+            Msg::Optical(drives) => {
+                self.optical = drives;
+                self.mark_overview();
+            }
             Msg::StepDone { job, generation, result } => self.on_step_done(&job, generation, result),
             Msg::Progress { job, step, title, fraction } => self.on_progress(job, step, title, fraction),
             Msg::Struggling { job, generation } => self.on_struggling(&job, generation),
@@ -2387,7 +2634,10 @@ impl Owner {
             Msg::CommandRefetched { client, id, words, refetched, warnings } => {
                 self.on_command_refetched(client, id, words, refetched, warnings)
             }
-            Msg::Gone { client } => self.kill_command_of(client),
+            Msg::Gone { client } => {
+                self.kill_command_of(client);
+                self.keeper.gone(client, Instant::now());
+            }
             Msg::Cleanup => self.start_cleanup(),
             Msg::CleanupDone => self.cleanup_ended(),
             Msg::TuningCopy => self.start_copies(),
@@ -2408,16 +2658,17 @@ impl Owner {
             Msg::RoomDone { volume, job, end } => self.room_done(volume, &job, end),
             Msg::RipsGone { jobs } => self.rips_gone(&jobs),
             Msg::DiscardCleaned { job } => self.cleaned.note(job),
+            Msg::TestMessageSent { client, id, answer } => self.reply(client, id, answer),
         }
     }
 
     /// One message while a forced shutdown waits for its steps (design part 3.8, PF-29): a step's end is fed, with
     /// only its notifications performed, progress still goes out, and nothing new starts: drive events, arrivals,
-    /// timers and lookup rounds are dropped, a new client is turned away and every request is refused. The shutdown
-    /// stopped and answered a running command already (`stop_command`), so its end is dropped; a client that leaves
-    /// still kills a command it runs (Ruling T3-22-c). A cleanup pass's end is handled as outside one, so `busy` never
-    /// stays set, and a new pass is not started (design part 5.9); a copy's end and a refresh's end likewise, and no
-    /// copy or refresh starts (design part 7.5).
+    /// timers and lookup rounds are dropped, a new client is told `stopping` with the shutdown's reason and closed
+    /// (`turn_away`), and every request is refused. The shutdown stopped and answered a running command already
+    /// (`stop_command`), so its end is dropped; a client that leaves still kills a command it runs (Ruling T3-22-c). A
+    /// cleanup pass's end is handled as outside one, so `busy` never stays set, and a new pass is not started (design
+    /// part 5.9); a copy's end and a refresh's end likewise, and no copy or refresh starts (design part 7.5).
     fn quiet_message(&mut self, message: Msg) {
         match message {
             Msg::StepDone { job, generation, result } => self.on_step_done(&job, generation, result),
@@ -2438,7 +2689,10 @@ impl Owner {
                 }
             }
             Msg::CheckListed => self.release_check_token(),
-            Msg::Connect(stream) => drop(stream),
+            Msg::Connect(stream) => {
+                let reason = self.quiet.as_ref().map(|quiet| quiet.reason).unwrap_or_default();
+                self.turn_away(stream, reason);
+            }
             Msg::Log(line) => self.store.log(&line),
             Msg::Gone { client } => self.kill_command_of(client),
             Msg::CommandDone { .. } | Msg::CommandRefetched { .. } => {}
@@ -2473,10 +2727,13 @@ impl Owner {
             // The reports of the rooms are dropped like the asks, not the holds: a stop or a forced shutdown grants
             // nothing, and a restart forgets the holds (ruling T35-E32).
             Msg::RoomDone { .. } | Msg::RipsGone { .. } => {}
+            // A test message asked for before the shutdown began still answers its request.
+            Msg::TestMessageSent { client, id, answer } => self.reply(client, id, answer),
             // The forced shutdown cancelled every running rip and bumped its generation, so no mark is taken.
             Msg::Drive(_)
             | Msg::Struggling { .. }
             | Msg::Arrival(_)
+            | Msg::Optical(_)
             | Msg::Timer { .. }
             | Msg::Refeed { .. }
             | Msg::WaitCheck { .. }
@@ -2826,9 +3083,16 @@ impl Owner {
 
     /// Stops a running command (`stop_command`, Ruling T3-22-d), cancels every running step and the running check,
     /// drops their results and waits for every step, recording, eject and check the owner started (design part 3.5),
-    /// writing the engine.log lines that come meanwhile, then releases KeepAwake and closes every client.
+    /// and for a start of the desktop app, writing the engine.log lines that come while a step or an eject still runs,
+    /// then releases KeepAwake and closes every client. An overview that is still owed goes out first, and `stopping`
+    /// last, unless `close_and_stop` sent both. A client that connects while all this lasts is told `stopping` too
+    /// (`turn_away`); one that comes after the last look at `inbox` is not.
     fn shut_down(&mut self, inbox: &Receiver<Msg>) {
-        self.stop_command(NO_CLIENT);
+        // The reason the clients were told stays, and a stop while a forced shutdown waits keeps that shutdown's.
+        let waiting = self.quiet.as_ref().map(|quiet| quiet.reason);
+        let reason = self.said_stopping.or(waiting).unwrap_or_default();
+        self.push_overview();
+        self.stop_command(NO_CLIENT, reason);
         self.drive_stop.store(true, Ordering::SeqCst);
         for worker in &self.workers {
             worker.cancel.cancel();
@@ -2849,11 +3113,12 @@ impl Owner {
                 Ok(Msg::RoomAsk { reply, .. }) => {
                     let _ = reply.send(None);
                 }
+                Ok(Msg::Connect(stream)) => self.turn_away(stream, reason),
                 Ok(_) => {}
                 Err(_) => break,
             }
         }
-        for thread in self.threads.drain(..) {
+        for thread in self.threads.drain(..).chain(self.app_start.take()) {
             let _ = thread.join();
         }
         // A review worker only reads, so it is not waited for: a stalled share would hold the stop (phase 3 design,
@@ -2863,7 +3128,13 @@ impl Owner {
             self.parts.awake.release();
             self.awake_held = false;
         }
-        self.parts.clients.close_all();
+        self.say_stopping_and_close(reason);
+        // The threads joined above can take long, and nobody read the inbox meanwhile.
+        for message in inbox.try_iter() {
+            if let Msg::Connect(stream) = message {
+                self.turn_away(stream, reason);
+            }
+        }
         // No step runs any more, and a lookup round's late end goes nowhere: a stopped engine is not busy (R24.c1).
         self.parts.busy.store(false, Ordering::SeqCst);
     }
@@ -2891,12 +3162,28 @@ impl Owner {
         slot.number += 1;
         slot.told = false;
         slot.root = Some(root.clone());
+        (slot.state, slot.label) = (DriveState::Reading, None);
         let number = slot.number;
+        self.mark_overview();
         self.token.remove_drive(&drive);
         let (settings, _) = self.store.settings();
         let settle = Duration::from_secs(u64::from(settings.drive_settle_s));
         let ready = Duration::from_secs(u64::from(settings.drive_ready_timeout_s));
         spawn_arrival(drive, root, number, settle, ready, Arc::clone(&self.parts.host), self.sender.clone());
+    }
+
+    /// Notes in its drive that the walk `outcome` has ended, with the label it read. The walk of a disc that is gone,
+    /// or of one that another walk has begun for since, changes nothing. Def: the desktop app's engine part, task 2.
+    fn note_walk(&mut self, outcome: &Result<Arrival, FailedArrival>) {
+        let (drive, number, label) = match outcome {
+            Ok(arrival) => (&arrival.drive, arrival.number, arrival.label.as_str()),
+            Err(failed) => (&failed.drive, failed.number, ""),
+        };
+        if let Some(slot) = self.drives.get_mut(drive).filter(|slot| slot.number == number && slot.root.is_some()) {
+            slot.state = DriveState::Disc;
+            slot.label = Some(label.to_string()).filter(|label| !label.is_empty());
+            self.mark_overview();
+        }
     }
 
     /// Whether `arrival` is still the disc in its drive.
@@ -2910,9 +3197,10 @@ impl Owner {
     /// in drives.json and routed, except that the walk a `settings_set` started only notes a disc whose drive record
     /// holds its fingerprint with `handled` true (design part 9.4, L1a).
     fn on_arrival(&mut self, outcome: Result<Arrival, FailedArrival>) {
+        self.note_walk(&outcome);
         match outcome {
-            Err(FailedArrival { drive, number, sentence }) => {
-                self.store.log(&format!("{drive}: {sentence}"));
+            Err(FailedArrival { drive, number, failure }) => {
+                self.store.log(&format!("{drive}: {}", failure.sentence));
                 let slot = self.drive(&drive);
                 if slot.number == number {
                     slot.waits = None;
@@ -2923,11 +3211,10 @@ impl Owner {
                     job_id: None,
                     fingerprint: None,
                     title: None,
+                    message: words::arrival_message(&drive, &failure),
                     drive: Some(drive),
-                    message: sentence,
                     time: self.parts.host.now_unix(),
                 });
-                self.push_waits();
             }
             Ok(arrival) if !self.is_current(&arrival) => {
                 self.store.log(&format!("{}: the disc was removed before its arrival was handled", arrival.drive));
@@ -2962,19 +3249,21 @@ impl Owner {
                     job_id: None,
                     fingerprint,
                     title: None,
-                    message: notify::answers_wait(&drive),
+                    message: words::answers_wait(&drive),
                     drive: Some(drive),
                     time: self.parts.host.now_unix(),
                 });
             }
         }
-        self.push_waits();
+        // The disc can also come from the token's queue, long after its walk.
+        self.mark_overview();
     }
 
     /// The settings gate, then `job_lookup` over the jobs of the fingerprint; a disc that would start a new job asks
     /// `new_disc_waits` first, and asks it again when it comes from the token's queue. Some is why no job starts, for
     /// `Drive.waits`. A settings.json that cannot be read is named before the unset `staging_root` of its stand-in
-    /// defaults, as the snapshot names it (review round 1, V13).
+    /// defaults, as the snapshot names it (review round 1, V13). A job that waits gets no event for its disc, but its
+    /// count of tries starts again with its return (PU5-R5).
     fn start_or_wait(&mut self, arrival: Arrival) -> Option<String> {
         let drive = arrival.drive.clone();
         let (settings, problems) = match self.store.settings_file() {
@@ -2982,8 +3271,8 @@ impl Owner {
             Err(unreadable) => return Some(self.no_job_starts(&drive, &unreadable)),
         };
         if settings.staging_root.is_none() {
-            self.store.log(&format!("{drive}: no job starts: staging_root is unset"));
-            return Some("staging_root is not set.".to_string());
+            self.store.log(&format!("{drive}: no job starts: {}", STAGING_UNSET.logged));
+            return Some(STAGING_UNSET.said.to_string());
         }
         if let Some(problem) = problems.first() {
             return Some(self.no_job_starts(&drive, problem));
@@ -2998,10 +3287,13 @@ impl Owner {
         match job_lookup(&earlier) {
             JobLookup::AlreadyRipped(id) => self.already_ripped(&id, &drive, fingerprint),
             JobLookup::Resume(id) if self.jobs.get(&id).is_some_and(|job| job.record.state.is_waiting()) => {
-                // A waiting job only has its disc noted: the reducer takes MediaArrived in no waiting state. The drive
-                // becomes its record's drive, which its return lists, rips and ejects (review round 1, V2).
+                // A waiting job is fed nothing: the reducer takes MediaArrived in no waiting state. Its disc is noted,
+                // and the drive becomes its record's drive, which its return lists, rips and ejects (review round 1,
+                // V2). The count of tries starts again in the write of its return (PU5-R5). `job_lookup` resumes only a
+                // wait that returns to the disc phase, so no job waiting in its file phase comes here.
                 if let Some(job) = self.jobs.get_mut(&id) {
                     job.note_disc(&drive);
+                    job.edits.push(Box::new(start_count_again));
                 }
                 self.record_drive(&drive, Some(fingerprint), true);
             }
@@ -3052,16 +3344,6 @@ impl Owner {
         self.drives.values().filter_map(|slot| slot.waits.clone()).collect()
     }
 
-    /// Sends every client a snapshot when the open questions or the discs that wait are not those of the last one
-    /// (KP3-R7).
-    fn push_waits(&mut self) {
-        let waits = (open_questions(&self.store.settings().0), self.discs_waiting());
-        if waits != self.waits_told {
-            self.waits_told = waits;
-            self.parts.clients.broadcast(&push_line(&Push::Snapshot(self.snapshot()), None));
-        }
-    }
-
     /// The drive holding the disc of `id` when it is a disc-phase job with its disc in a drive: such a job is not
     /// waiting for its disc (R22.7). A job that failed with MediaReadError is routed its disc whatever this says.
     fn present_drive(&self, id: &str) -> Option<String> {
@@ -3086,7 +3368,7 @@ impl Owner {
         if let Some(job) = self.jobs.get(id) {
             let event = NotifyEvent::AlreadyRipped;
             self.send(Notification {
-                message: notify::message(&event, Some(&job.record)),
+                message: self.job_message(&event, job, drive),
                 event,
                 job_id: Some(id.to_string()),
                 fingerprint: Some(job.record.fingerprint.clone()),
@@ -3278,20 +3560,23 @@ impl Owner {
         self.feed(id, Event::HoldForReview { reasons }, None);
     }
 
-    /// A transition persisted before any of its actions runs (design part 7.3, R22.3, R24.2): the edits the job's
-    /// step posted with it applied in order (`Job::edits`), then the record actions (RefreshIdentity's refreshed plan
-    /// among them, and DeleteJobData's pending dataset copy made `TuningCopy::Dropped`, phase 3 design, part 6.8), for
-    /// ReFinalise each title's `in_library` taken from its `filed` when it has none (ruling T33-R4), `filed_unix` on
-    /// entering Filed, `updated_unix`, the message, then `Store::persist`; then a gate's sessions written (T42-R8), the
-    /// promises released or rebuilt and the stop hook. None when it could not be persisted, or when the stop hook
-    /// stopped the engine. All of it is applied to a copy of the record, which becomes the job's record only once
-    /// persisted, so a transition that could not be persisted takes its posted edits with it (RR1-16). A transition
-    /// whose state.json was replaced but whose transitions line was lost counts as persisted, with the engine.log line
-    /// `<id>: the transitions line of <event> into <state> was lost: <error>` (review round 1, V1, RR1-3). One that
-    /// could not be persisted writes its engine.log line and gives the token back; a new job is then removed (S29), and
-    /// an existing one goes to `unpersisted`. A persisted transition takes the job's kept event out of `refeed`, unless
-    /// it leaves the state as it was and runs only ArmRipAgain or a RecordNote (review round 1 of pull request 3, V7):
-    /// a `rip_again` on an Ejected job whose FilePhaseSlot or LookupPending is kept leaves that event to its timer.
+    /// A transition persisted before any of its actions runs (design part 7.3, R22.3, R24.2): the edits the job's step
+    /// posted with it applied in order (`Job::edits`), then, for MediaArrived and for a Retry of a job that failed on a
+    /// read error, the count of tries started again while the record still holds its old state (`start_count_again`,
+    /// PU5-R5), then the record actions (RefreshIdentity's refreshed plan among them, and DeleteJobData's pending
+    /// dataset copy made `TuningCopy::Dropped`, phase 3 design, part 6.8), for ReFinalise each title's `in_library`
+    /// taken from its `filed` when it has none (ruling T33-R4), `filed_unix` on entering Filed, `updated_unix`, the
+    /// message, then `Store::persist`; then, when a successful eject ends in Failed, the job's disc noted as out, as
+    /// the drive reports it only later (PU5-R12); then a gate's sessions written (T42-R8), the promises released or
+    /// rebuilt and the stop hook. None when it could not be persisted, or when the stop hook stopped the engine. All of
+    /// it is applied to a copy of the record, which becomes the job's record only once persisted, so a transition that
+    /// could not be persisted takes its posted edits with it (RR1-16). A transition whose state.json was replaced but
+    /// whose transitions line was lost counts as persisted, with the engine.log line `<id>: the transitions line of
+    /// <event> into <state> was lost: <error>` (review round 1, V1, RR1-3). One that could not be persisted writes its
+    /// engine.log line and gives the token back; a new job is then removed (S29), and an existing one goes to
+    /// `unpersisted`. A persisted transition takes the job's kept event out of `refeed`, unless it leaves the state as
+    /// it was and runs only ArmRipAgain or a RecordNote (review round 1 of pull request 3, V7): a `rip_again` on an
+    /// Ejected job whose FilePhaseSlot or LookupPending is kept leaves that event to its timer.
     fn persist_transition(
         &mut self,
         id: &str,
@@ -3308,6 +3593,15 @@ impl Owner {
         let old = event.as_ref().map(|_| record.state.clone());
         for edit in edits {
             edit(&mut record);
+        }
+        // PU5-R5: read before the new state is set, since the mark `unread` can come from the old one.
+        let disc_tried_again = match event {
+            Some(Event::MediaArrived) => true,
+            Some(Event::Retry) => matches!(record.state, State::Failed { class: FailureClass::MediaReadError, .. }),
+            _ => false,
+        };
+        if disc_tried_again {
+            start_count_again(&mut record);
         }
         for action in &actions {
             match action {
@@ -3391,6 +3685,10 @@ impl Owner {
         lock(&self.shown).insert(id.to_string(), record.clone());
         if let Some(job) = self.jobs.get_mut(id) {
             job.record = record;
+            // PU5-R12: the disc is out before its drive reports it, so a `retry` in between is refused as one after it.
+            if transition.event == Some(Event::Ejected) && matches!(transition.new, State::Failed { .. }) {
+                job.disc = None;
+            }
         }
         // T42-R8 (phase 4 design, part 7.3, Z4-1): a job that leaves the gate towards filing writes its sessions
         // here, after its transition is persisted and before the stop hook or any of its actions.
@@ -3701,8 +3999,9 @@ impl Owner {
         rebuild_promises(&mut promises, shares, &job.record, &job.settings, &job_dir);
     }
 
-    /// Releases the token `id` holds although it cannot go on (its folder or a transition could not be written), so
-    /// it never holds every later disc behind it, and routes what waited.
+    /// Releases the token `id` holds although it cannot go on (its folder or a transition could not be written, or its
+    /// Retry was dropped because its disc is out, PU5-R12), so it never holds every later disc behind it, and routes
+    /// what waited.
     fn give_back(&mut self, id: &str) {
         let next = self.token.after(id, &State::Discarded, &[]);
         self.route_queue(next);
@@ -3771,13 +4070,46 @@ impl Owner {
             fingerprint: Some(job.record.fingerprint.clone()),
             title: title_of(&job.record),
             drive: Some(job.record.drive.clone()),
-            message: notify::message(event, Some(&job.record)),
+            message: self.job_message(event, job, &job.record.drive),
             time: self.parts.host.now_unix(),
         });
     }
 
-    /// Hands a notification to the notifier thread.
+    /// The words of a job's notification about the disc in `drive`, with what they need from the job folder's local
+    /// files: the disc's own name when the plan gives no sure title, and the line on the film's length for a
+    /// `film_too_short` hold. And from the job: whether its disc is in no drive, and whether its settings set no library
+    /// folder for the plan's kind.
+    fn job_message(&self, event: &NotifyEvent, job: &Job, drive: &str) -> String {
+        let record = &job.record;
+        let job_dir = self.store.job_dir(&record.id);
+        let unsure = words::sure_title(record).is_none();
+        let name = unsure.then(|| chain_inputs(&job_dir).ok()?.name).flatten();
+        let too_short = matches!(event, NotifyEvent::NeedsReview { reasons }
+            if reasons.contains(&ReviewReason::FilmTooShort));
+        let short_film = too_short.then(|| short_film_line(record, &job.settings, &job_dir)).flatten();
+        let no_folder = record.plan.as_ref().map(|plan| plan.kind).filter(|kind| {
+            let root = match kind {
+                Kind::Movie => &job.settings.movies_root,
+                Kind::Tv => &job.settings.tv_root,
+            };
+            configured_root(root.as_deref()).is_none()
+        });
+        let about = words::About {
+            record: Some(record),
+            disc_name: name.as_ref().map(|name| name.raw.as_str()),
+            drive: Some(drive),
+            short_film: short_film.as_deref(),
+            disc_out: job.disc.is_none(),
+            no_folder,
+        };
+        words::message(event, &about)
+    }
+
+    /// Tells every client of a notification, whatever the settings say, since only the desktop app shows Windows'
+    /// messages and it decides for itself; then hands it to the notifier thread. Def: T22; the desktop app's engine
+    /// part, task 3.
     fn send(&self, notification: Notification) {
+        self.parts.clients.broadcast(&push_line(&Push::Notice(notification.clone()), None));
         let _ = self.notifications.send(notification);
     }
 
@@ -4044,6 +4376,31 @@ impl Owner {
         self.reviews.push(spawn_search(http, token, query, answer));
     }
 
+    /// `test_message` (PU-3): `spawn_test` sends one message of event `test`, of no job and no drive, on a thread of
+    /// its own, since a channel that does not answer takes its attempts and waits, kept in `reviews`, which a stop does
+    /// not wait for. Its answer, `{"channels": [..]}`, comes back as `Msg::TestMessageSent` and goes to `client` only.
+    fn test_message(&mut self, client: u64, id: Option<u64>) {
+        if let Err(busy) = self.review_room() {
+            return self.reply(client, id, Err(busy));
+        }
+        let message = Notification {
+            event: NotifyEvent::Test,
+            job_id: None,
+            fingerprint: None,
+            title: None,
+            drive: None,
+            message: words::TEST.to_string(),
+            time: self.parts.host.now_unix(),
+        };
+        let sender = self.sender.clone();
+        let answer = move |sent: Result<Vec<ChannelResult>, String>| {
+            let answer = sent.map(|channels| json!({ "channels": channels }));
+            let _ = sender.send(Msg::TestMessageSent { client, id, answer });
+        };
+        let (http, secrets) = (Arc::clone(&self.parts.http), Arc::clone(&self.parts.secrets));
+        self.reviews.push(spawn_test(http, secrets, message, Arc::clone(&self.store), answer));
+    }
+
     /// `discard_preview` (phase 3 design, parts 6.8, 11; ruling T32-R7): `no_job` for a job the owner does not hold;
     /// otherwise the job's staging folder is counted by `spawn_preview` on a thread of its own, since it reads the
     /// staging share the owner thread never reads, kept in `reviews` with the review workers, which a stop does not
@@ -4143,11 +4500,12 @@ impl Owner {
     /// its copy of the record, so they reach the job's record only with a persisted transition, and a transition that
     /// could not be persisted drops them before `unpersisted` feeds the failure row (R22.3; the final review of review
     /// round 1, S1, RR1-16). Edits no transition took, because every event was rejected or the step reported none, are
-    /// dropped, so a panic's failure carries none. A result with no event, from an action other than those that report
-    /// none, writes `<tag> returned no event` to job.log, followed by `: <message>` when it has one; then, unless
-    /// another step of the job's current generation runs (one a posted event handed out; a stale step does not count),
-    /// a step that panicked fails its job (`panic_failure`, design part 5.2) and any other gives the token back, since
-    /// no step of the job runs any more (L2).
+    /// dropped, so a panic's failure carries none; an edit found after an event that was not rejected is not the
+    /// step's, but `start_or_wait`'s for a job that now waits (PU5-R5), and stays. A result with no event, from an
+    /// action other than those that report none, writes `<tag> returned no event` to job.log, followed by `: <message>`
+    /// when it has one; then, unless another step of the job's current generation runs (one a posted event handed out;
+    /// a stale step does not count), a step that panicked fails its job (`panic_failure`, design part 5.2) and any
+    /// other gives the token back, since no step of the job runs any more (L2).
     fn step_done(&mut self, id: &str, generation: u64, result: StepResult) {
         self.log_panic(id, &result);
         let mut worker = self.finish_worker(id, generation);
@@ -4185,8 +4543,12 @@ impl Owner {
         }
         match result.event {
             Some(event) => {
-                self.feed(id, event, result.message);
-                self.drop_edits(id);
+                // Any answer but Rejected took the step's edits. What is there now came from `start_or_wait`: the
+                // transition freed the token, and the disc of this job, which now waits, was next in its queue
+                // (PU5-R5).
+                if self.feed(id, event, result.message) == Fed::Rejected {
+                    self.drop_edits(id);
+                }
             }
             None => {
                 self.drop_edits(id);
@@ -4217,8 +4579,9 @@ impl Owner {
         }
     }
 
-    /// Drops the posted edits of `id` that no transition took (RR1-16): an edit lands only in the write of the
-    /// transition it came with, never in a later one.
+    /// Drops the posted edits of `id` that no transition took (RR1-16): a step's edit lands only in the write of the
+    /// transition it came with, never in a later one. Not called once a transition took them, when an edit
+    /// `start_or_wait` left for a waiting job may be there (PU5-R5).
     fn drop_edits(&mut self, id: &str) {
         if let Some(job) = self.jobs.get_mut(id) {
             job.edits.clear();
@@ -4260,12 +4623,13 @@ impl Owner {
         let slot = self.drive(drive);
         slot.number += 1;
         slot.root = None;
+        (slot.state, slot.label) = (DriveState::Empty, None);
         slot.waits = None;
         slot.told = false;
         let ejecting = slot.ejecting;
+        self.mark_overview();
         self.token.remove_drive(drive);
         self.record_drive(drive, None, false);
-        self.push_waits();
         let holder = self.token.holder().map(str::to_string);
         let held: Vec<String> = self
             .jobs
@@ -4487,17 +4851,24 @@ impl Owner {
         if !fraction.is_finite() || self.parts.clients.count() == 0 || !self.gate.admit(&job, Instant::now()) {
             return;
         }
-        let progress = Progress { job, step, title, fraction: fraction.clamp(0.0, 1.0) };
+        let fraction = fraction.clamp(0.0, 1.0);
+        let record = self.jobs.get(&job).map(|held| &held.record);
+        let overall = record.and_then(|record| progress::overall(record, &step, title.as_deref(), fraction));
+        let progress = Progress { job, step, title, fraction, overall };
         self.parts.clients.broadcast(&push_line(&Push::Progress(progress), None));
     }
 
     /// A client the serve thread accepted (design part 9.2): added to the clients and sent the snapshot before
-    /// anything else, then read by its own reader thread.
+    /// anything else, then read by its own reader thread. The clients already there get the snapshot's overview first,
+    /// if it is news to them: it counts as the one that went out last, so they would not hear of it later (EP-R2).
     fn on_connect(&mut self, stream: IpcStream) {
         let IpcStream { reader, writer } = stream;
         let clients = Arc::clone(&self.parts.clients);
+        let overview = self.overview();
+        self.tell_overview(&overview);
+        let jobs = snapshot_jobs(&self.records(), self.struggling.jobs());
         let client = clients.add(writer);
-        clients.send(client, push_line(&Push::Snapshot(self.snapshot()), None));
+        clients.send(client, push_line(&Push::Snapshot(Snapshot { jobs, overview }), None));
         spawn_reader(client, reader, clients, self.sender.clone());
     }
 
@@ -4506,18 +4877,63 @@ impl Owner {
         self.jobs.values().map(|job| job.record.clone()).collect()
     }
 
-    /// The snapshot (design part 9.2, S77): `snapshot_jobs`, the settings in force, `Settings::validate`'s problems and
-    /// the unset `staging_root`'s, the secrets' states, the last self-test, the open questions on what to keep and the
-    /// discs that wait.
-    fn snapshot(&self) -> Snapshot {
+    /// What a snapshot holds beside its jobs (design part 9.2, S77): the settings in force, `Settings::validate`'s
+    /// problems and the unset `staging_root`'s, the secrets' states, the last self-test, the open questions on what to
+    /// keep and the discs that wait, the engine's version and start, and the drives. Def: T26, as the snapshot's; the
+    /// desktop app's engine part, task 2.
+    fn overview(&self) -> Overview {
         let (settings, mut problems) = self.store.settings();
         if settings.staging_root.is_none() {
             problems.push(staging_unset());
         }
         let secrets = secret_states(self.parts.secrets.as_ref(), &self.share_secrets);
-        let jobs = snapshot_jobs(&self.records(), self.struggling.jobs());
         let (keep_open, discs_waiting) = (open_questions(&settings), self.discs_waiting());
-        Snapshot { jobs, settings, problems, secrets, selftest: self.selftest.clone(), keep_open, discs_waiting }
+        let (selftest, engine, drives) = (self.selftest.clone(), self.engine_info(), self.drive_summaries());
+        Overview { settings, problems, secrets, selftest, keep_open, discs_waiting, engine, drives }
+    }
+
+    /// The engine's version and start, for the overview and the answer to `hello`.
+    fn engine_info(&self) -> EngineInfo {
+        EngineInfo { version: lazymkv_core::VERSION.to_string(), started_unix: self.parts.started_unix }
+    }
+
+    /// `hello`: every client gets the engine's version and start. One that says it is the desktop app is believed
+    /// (EP-R9). Def: the desktop app's engine part, task 5.
+    fn hello(&mut self, client: u64, kind: ClientKind, version: &str) -> Value {
+        if kind == ClientKind::App && !self.keeper.is_app(client) {
+            self.keeper.hello(client);
+            // The version is the client's own word: it stays on its line of the log, and short.
+            let version: String = version.chars().filter(|c| !c.is_control()).take(HELLO_VERSION_CHARS).collect();
+            self.store.log(&format!("the desktop app said hello ({version})"));
+        }
+        serde_json::to_value(self.engine_info()).unwrap_or(Value::Null)
+    }
+
+    /// `ui_quit`: the user closed the desktop app's icon, so the engine does not open it again. Only the app may say
+    /// so. Def: the desktop app's engine part, task 5.
+    fn ui_quit(&mut self, client: u64) -> Result<Value, String> {
+        if !self.keeper.is_app(client) {
+            return Err(UI_QUIT_REFUSED.to_string());
+        }
+        self.keeper.quit();
+        self.store.log("the desktop app was closed by the user");
+        Ok(Value::Null)
+    }
+
+    /// Every optical drive the host lists and every drive a disc is in, sorted by ID (EP-R4). A disc's drive that the
+    /// host does not list is shown all the same. Def: the desktop app's engine part, task 2.
+    fn drive_summaries(&self) -> Vec<DriveSummary> {
+        let with_disc = self.drives.iter().filter(|(_, slot)| slot.root.is_some()).map(|(drive, _)| drive);
+        let ids: BTreeSet<&String> = self.optical.iter().chain(with_disc).collect();
+        ids.into_iter()
+            .map(|id| {
+                let (state, label) = match self.drives.get(id) {
+                    Some(slot) => (slot.state, slot.label.clone()),
+                    None => (DriveState::Empty, None),
+                };
+                DriveSummary { drive: id.clone(), name: self.parts.env.makemkv.drive_name(id), state, label }
+            })
+            .collect()
     }
 
     /// Sends `client` the `ok` of `answer`'s result, or its `error` with no problems.
@@ -4543,7 +4959,7 @@ impl Owner {
             Request::RunSelftest => return self.queue_check(client, id, CheckWork::Selftest),
             Request::History { before } => history_page(&self.records(), self.struggling.jobs(), before.as_deref())
                 .map(|page| serde_json::to_value(page).unwrap_or(Value::Null)),
-            Request::Shutdown { force } => return self.shutdown(client, id, force),
+            Request::Shutdown { force, reason } => return self.shutdown(client, id, force, reason),
             Request::Command { words } => return self.command(client, id, words),
             // T36-R16: an approval that waits for the token with its place in the slot is being answered too.
             Request::ReviewAction { job, .. } if self.answering.contains_key(&job) || self.placed.contains(&job) => {
@@ -4564,7 +4980,9 @@ impl Owner {
             Request::SessionAction { id: session, action } => self.session_action(&session, &action),
             Request::Folders => self.folders(),
             Request::FolderAction { id: entry, action } => self.folder_action(&entry, &action),
-            Request::UiQuit => Err(UI_QUIT_REFUSED.to_string()),
+            Request::UiQuit => self.ui_quit(client),
+            Request::Hello { client: kind, version } => Ok(self.hello(client, kind, &version)),
+            Request::TestMessage => return self.test_message(client, id),
         };
         self.reply(client, id, answer);
     }
@@ -4755,13 +5173,13 @@ impl Owner {
     /// unreadable result is refused with its error, one with problems or a key that has left section 14 with
     /// `settings_set refused: <n> problems` and the problems; then nothing changes. Otherwise settings.json is written,
     /// the slot takes the new `file_phase_concurrency`, the reply carries the new settings, and every disc already in a
-    /// drive is an arrival, but one whose drive record says it was handled (L1, L1a). A disc that waited for the
-    /// answers on what to keep is listed no more once none is open, so the clients hear of that and of the answers in
-    /// one snapshot (the what-to-keep design, part 8). Each job keeps its own settings. A settings.json that cannot be
-    /// read is refused with `settings_set refused: 1 problems` and the store's `settings.json` problem, and is left as
-    /// it is: nothing is merged or written, the slot keeps its capacity and no disc becomes an arrival (review round 1,
-    /// V13; design part 7.4: reported, never overwritten). The owner fixes or removes the file by hand; an absent file
-    /// is the defaults.
+    /// drive is an arrival, but one whose drive record says it was handled (L1, L1a). A disc that waited for something
+    /// that is settled now is listed no more, so the clients hear of that and of the changed settings in one `overview`
+    /// (the what-to-keep design, part 8); its walk then says whether it waits for something else. Each job keeps its
+    /// own settings. A settings.json that cannot be read is refused with `settings_set refused: 1 problems` and the
+    /// store's `settings.json` problem, and is left as it is: nothing is merged or written, the slot keeps its capacity
+    /// and no disc becomes an arrival (review round 1, V13; design part 7.4: reported, never overwritten). The owner
+    /// fixes or removes the file by hand; an absent file is the defaults.
     fn settings_set(&mut self, client: u64, id: Option<u64>, changes: Map<String, Value>) {
         let current = match self.store.settings_file() {
             Ok((current, _)) => current,
@@ -4779,14 +5197,12 @@ impl Owner {
                     self.slots.set_capacity(settings.file_phase_concurrency as usize);
                     let result = serde_json::to_value(&settings).unwrap_or(Value::Null);
                     self.parts.clients.send(client, reply_ok(id, result));
-                    if answers_open(&settings).is_none() {
-                        for slot in self.drives.values_mut() {
-                            slot.waits.take_if(|waits| waits.reason == ANSWERS_OPEN.said);
-                        }
+                    for slot in self.drives.values_mut() {
+                        slot.waits.take_if(|waits| !still_waits_for(&waits.reason, &settings));
                     }
-                    self.push_waits();
                     self.grant_next();
                     self.present_discs_arrive(&settings);
+                    self.mark_overview();
                     return;
                 }
             },
@@ -4845,6 +5261,7 @@ impl Owner {
         if !SECRET_NAMES.contains(&name) {
             self.share_secrets.insert(name.to_string());
         }
+        self.mark_overview();
         Ok(Value::Null)
     }
 
@@ -4856,19 +5273,24 @@ impl Owner {
         }
         self.parts.secrets.remove(name).map_err(|error| format!("{name} could not be removed: {error}"))?;
         self.share_secrets.remove(name);
+        self.mark_overview();
         Ok(Value::Null)
     }
 
     /// `retry` (design part 9.4, L3, S81). A failed job gets Retry: through the token's queue when its failed step is a
-    /// disc-phase step, through the slot's queue otherwise. A waiting job's condition is checked again: a lookup round
-    /// in AwaitingLookup, NetworkRetry in AwaitingNetwork, and a re-check (`CheckEnv::recheck`) for the others, whose
-    /// reply waits for it. Every other state is refused.
+    /// disc-phase step, through the slot's queue otherwise. A job that waits for its disc
+    /// (`Job::failed_with_its_disc_out`) is refused with that sentence, and nothing of it changes (PU5-R12). A waiting
+    /// job's condition is checked again: a lookup round in AwaitingLookup, NetworkRetry in AwaitingNetwork, and a
+    /// re-check (`CheckEnv::recheck`) for the others, whose reply waits for it. Every other state is refused.
     fn retry(&mut self, client: u64, id: Option<u64>, job_id: &str) {
         let Some(job) = self.jobs.get(job_id) else {
             return self.reply(client, id, Err(no_job(job_id)));
         };
         let state = job.record.state.clone();
         match &state {
+            State::Failed { .. } if job.failed_with_its_disc_out() => {
+                self.reply(client, id, Err(waits_for_its_disc(job_id)))
+            }
             State::Failed { from, .. } if reduce(&state, &Event::Retry).is_ok() => {
                 if from.is_disc_phase() {
                     self.deliver(job_id, Event::Retry);
@@ -4897,12 +5319,14 @@ impl Owner {
     /// part 5.4, way (d), L3). An event into a state that `needs_token`, a disc-phase state or Extracting (T36-R16),
     /// needs the disc phase's token: while another job holds it, it waits in the token's queue (once per job); with
     /// the token, a job whose disc is in no drive runs no disc-phase action (`without_disc`), and an event into
-    /// Extracting is fed, as an extraction reads the copy, not the disc. Any other event is fed at once. A job that
-    /// holds a place in the slot only for this event (`placed`) gives it back when the event is at last refused or its
-    /// transition cannot be persisted: it leaves the slot, job.log gets the line `grant_next` writes for such an event
-    /// (`<event> left the slot's queue: it is <state>`, or `<event> was not delivered: its transition could not be
-    /// persisted`), and the slot is granted again, so no place is held with nothing left to free it. Changed: phase 3
-    /// pull request 6, Task 11.
+    /// Extracting is fed, as an extraction reads the copy, not the disc. A Retry whose job waits for its disc by now
+    /// (`Job::failed_with_its_disc_out`: the disc was taken out while the Retry waited in the queue) is dropped:
+    /// job.log gets the sentence that refuses a `retry`, the job stays as it is, and the token goes to what waits next
+    /// (PU5-R12). Any other event is fed at once. A job that holds a place in the slot only for this event (`placed`)
+    /// gives it back when the event is at last refused or its transition cannot be persisted: it leaves the slot,
+    /// job.log gets the line `grant_next` writes for such an event (`<event> left the slot's queue: it is <state>`, or
+    /// `<event> was not delivered: its transition could not be persisted`), and the slot is granted again, so no place
+    /// is held with nothing left to free it. Changed: phase 3 pull request 6, Task 11; PU5-T7.
     fn deliver(&mut self, id: &str, event: Event) {
         let Some(job) = self.jobs.get(id) else {
             self.placed.remove(id);
@@ -4931,6 +5355,10 @@ impl Owner {
             }
             return;
         }
+        if event == Event::Retry && job.failed_with_its_disc_out() {
+            self.store.job_log(id, &waits_for_its_disc(id));
+            return self.give_back(id);
+        }
         if new.is_disc_phase() && job.disc.is_none() {
             return self.without_disc(id, event);
         }
@@ -4954,7 +5382,8 @@ impl Owner {
     }
 
     /// A Retry or return delivered while the job's disc is in no drive (design part 5.4): its transition is persisted
-    /// with only its notifications performed, then MediaRemoved is fed, whose WaitForDisc frees the token.
+    /// with only its notifications performed, then MediaRemoved is fed, whose WaitForDisc frees the token. The Retry of
+    /// a job that failed on a read error never comes here, since `deliver` drops it (PU5-R12).
     fn without_disc(&mut self, id: &str, event: Event) {
         let Some(job) = self.jobs.get(id) else {
             return;
@@ -5314,17 +5743,17 @@ impl Owner {
     /// `review.json` that does not read is refused), no file is written, as in phase 2, and the answer is None. Any
     /// other approval is checked against the job's review document built for the answers' identity and season with the
     /// record in hand (`review_answers`, `doc_facts`; design part 8.6), and a labels file that does not read is
-    /// refused; then the approval is Some, to be taken. A job held after its copy is held too (T36-R10): a label is
-    /// refused with sentence 15; then the answers are read as above and checked by `review_doc::check` against the
-    /// job's document built, as at the gate, for the answers' identity and season with the record in hand: a film's
-    /// copy sheet, or a show's (T44-R16), whose episode answers are checked as on the show's sheet at the gate
-    /// (T44-R20). It refuses no title answer (sentence 11), a track answer (sentence 15), answers that want no title
-    /// (sentence 12) and every refusal of a title answer, and the approval is Some, with no label entry. After this, as
-    /// at the gate, `review_action` asks `record_source` where the record the answers need comes from: a film's
-    /// identity is fetched each time, a show's when its record is not in hand. The answers kept are named for every
-    /// title by `take_approval` (`named_answers`): every title they do not name is not wanted (T44-R19). Def: phase 3
-    /// pull request 4, Task 11 (from `review_action`, T26, P3-T8). Changed: phase 3 pull request 6, Task 9; phase 4
-    /// pull request 3, Task 7; phase 4 pull request 4, Task 8; phase 4b, Tasks 5 and 8b.
+    /// refused; then the approval is Some, to be taken. A job held after its copy is held too (T36-R10): right after
+    /// the hold, a label is refused with sentence 15; then the answers are read as above and checked by
+    /// `review_doc::check` against the job's document built, as at the gate, for the answers' identity and season with
+    /// the record in hand: a film's copy sheet, or a show's (T44-R16), whose episode answers are checked as on the
+    /// show's sheet at the gate (T44-R20). It refuses no title answer (sentence 11), a track answer (sentence 15),
+    /// answers that want no title (sentence 12) and every refusal of a title answer, and the approval is Some, with no
+    /// label entry. After this, as at the gate, `review_action` asks `record_source` where the record the answers need
+    /// comes from: a film's identity is fetched each time, a show's when its record is not in hand. The answers kept
+    /// are named for every title by `take_approval` (`named_answers`): every title they do not name is not wanted
+    /// (T44-R19). Def: phase 3 pull request 4, Task 11 (from `review_action`, T26, P3-T8). Changed: phase 3 pull
+    /// request 6, Task 9; phase 4 pull request 3, Task 7; phase 4 pull request 4, Task 8; phase 4b, Tasks 5 and 8b.
     fn approval(
         &mut self,
         job_id: &str,
@@ -5913,6 +6342,7 @@ impl Owner {
                 self.selftest = selftest.clone();
                 self.parts.clients.broadcast(&push_line(&Push::SelftestResult(selftest.clone()), None));
                 self.reply(client, id, Ok(serde_json::to_value(&selftest).unwrap_or(Value::Null)));
+                self.mark_overview();
                 self.deliver_tool_found(&selftest);
             }
             CheckOutcome::Recheck { job, event } => {
@@ -6028,7 +6458,7 @@ impl Owner {
     /// in `finish_shutdown`. A pulled disc's killed step is not a running step (M3, `is_running_step`; review round 1,
     /// V4, RR1-10): it is neither counted nor cancelled, so its job keeps waiting for its disc, and the owner still
     /// waits for it and drops its result (`step_done`, `shut_down`).
-    fn shutdown(&mut self, client: u64, id: Option<u64>, force: bool) {
+    fn shutdown(&mut self, client: u64, id: Option<u64>, force: bool, reason: StopReason) {
         // Read before the loop below bumps the generations, which would make a second worker of a job look stale.
         let running_step: Vec<bool> = self.workers.iter().map(|worker| self.is_running_step(worker)).collect();
         let mut running: Vec<String> = self
@@ -6042,13 +6472,13 @@ impl Owner {
         running.dedup();
         if running.is_empty() {
             self.reply(client, id, Ok(Value::Null));
-            self.stop_command(client);
-            return self.close_and_stop();
+            return self.close_and_stop(client, reason);
         }
         if !force {
             return self.reply(client, id, Err(steps_running(&running)));
         }
-        self.stop_command(client);
+        self.push_overview();
+        self.stop_command(client, reason);
         if let Some(cancel) = &self.check_cancel {
             cancel.cancel();
         }
@@ -6072,7 +6502,7 @@ impl Owner {
             self.unmark(job);
         }
         self.drop_queued_refiles();
-        self.quiet = Some(Quiet { client, id, cancelled });
+        self.quiet = Some(Quiet { client, id, reason, cancelled });
     }
 
     /// Whether `worker` is its job's running step as `cancel` counts it (M3; review round 1, V4): the worker of the
@@ -6096,34 +6526,59 @@ impl Owner {
             }
         }
         self.reply(quiet.client, quiet.id, Ok(Value::Null));
-        self.close_and_stop();
+        self.close_and_stop(NO_CLIENT, quiet.reason);
     }
 
-    /// Stops a running command that `shutdown` has not stopped (`stop_command`), refuses every queued check, closes
-    /// every client after what is queued for it, and stops the owner (design part 3.8).
-    fn close_and_stop(&mut self) {
-        self.stop_command(NO_CLIENT);
+    /// Stops a running command that `shutdown` has not stopped (`stop_command`, which gets `asker`), refuses every
+    /// queued check, closes every client after what is queued for it, an overview that is still owed and then
+    /// `stopping` among it, and stops the owner (design part 3.8). The overview goes first: `stop_command` closes the
+    /// command's client.
+    fn close_and_stop(&mut self, asker: u64, reason: StopReason) {
+        self.push_overview();
+        self.stop_command(asker, reason);
         for PendingCheck { client, id, .. } in std::mem::take(&mut self.checks) {
             self.reply(client, id, Err(STOPPING.to_string()));
         }
-        self.parts.clients.close_all();
+        self.say_stopping_and_close(reason);
         self.stopping = true;
         self.drive_stop.store(true, Ordering::SeqCst);
     }
 
+    /// Closes every client, and tells each one first that the engine stops on purpose and why: the last line before
+    /// its connection ends, said once however many ways the stop goes through. Def: the desktop app's engine part,
+    /// task 3.
+    fn say_stopping_and_close(&mut self, reason: StopReason) {
+        if self.said_stopping.replace(reason).is_some() {
+            self.parts.clients.close_all();
+        } else {
+            self.parts.clients.close_all_after(&stopping_line(reason));
+        }
+    }
+
+    /// The answer to a client that connects while the engine stops: one line, `stopping` with `reason`, and the end of
+    /// the connection. Without the line the desktop app would take the stop for a crash and start the engine again. Its
+    /// requests are not read. The client's own thread writes the line, so a client that never reads holds the stop no
+    /// longer than `CLIENT_DRAIN`. A stream closes only when both its halves are gone, and that thread drops the writer
+    /// after the line, so dropping the reader here loses nothing. Def: the desktop app's engine part, the final fixes.
+    fn turn_away(&self, stream: IpcStream, reason: StopReason) {
+        let client = self.parts.clients.add(stream.writer);
+        self.parts.clients.close_after(client, stopping_line(reason));
+    }
+
     /// A stop of the running command (Ruling T3-22-d): its child is killed, its `command` gets ipc_server's
-    /// `STOPPING`, and its client is closed, so a relay thread waiting on a client that never reads cannot hold the
-    /// stop. The client of the `shutdown` being answered, `asker`, is not closed here, since that would lose the
-    /// `shutdown`'s `ok`; `close_and_stop`'s `close_all` closes it after that `ok` (Ruling PF3-S21-22-4). `NO_CLIENT`
-    /// closes the command's client whoever it is. Nothing when no command runs.
-    fn stop_command(&mut self, asker: u64) {
+    /// `STOPPING`, and its client is told `stopping` with `reason`, since `say_stopping_and_close` comes too late for
+    /// it, and closed, so a relay thread waiting on a client that never reads cannot hold the stop. The client of the
+    /// `shutdown` being answered, `asker`, is not closed here, since that would lose the `shutdown`'s `ok`;
+    /// `close_and_stop` closes it after that `ok` (Ruling PF3-S21-22-4). `NO_CLIENT` closes the command's client
+    /// whoever it is. Nothing when no command runs.
+    fn stop_command(&mut self, asker: u64, reason: StopReason) {
         let Some(command) = self.command.take() else {
             return;
         };
         self.kill_command(&command);
         self.reply(command.client, command.id, Err(STOPPING.to_string()));
         if command.client != asker {
-            self.parts.clients.close(command.client);
+            self.parts.clients.close_after(command.client, stopping_line(reason));
         }
     }
 

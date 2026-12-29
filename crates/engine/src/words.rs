@@ -1,0 +1,1014 @@
+//! The words of the owner's messages (spec 12): what happened, title first, and what to do. `notify` delivers them.
+
+use std::path::Path;
+
+use lazymkv_clients::{reason_text, PendingReason};
+use lazymkv_core::ipc::CANCELLED;
+use lazymkv_core::job::{waiting_return, FailureClass, NotifyEvent, State, WaitReason};
+use lazymkv_core::lookup::name::disc_name;
+use lazymkv_core::plan::season::episodes_text;
+use lazymkv_core::plan::Kind;
+use lazymkv_core::record::JobRecord;
+use lazymkv_core::review::{sorted_unique, ReviewReason};
+use lazymkv_tools::makemkv::WRONG_REGION;
+
+use crate::arrival::{ArrivalFailure, ArrivalFailureKind};
+
+/// What a message is about.
+#[derive(Default)]
+pub(crate) struct About<'a> {
+    /// The job's record; None for a disc with no job.
+    pub record: Option<&'a JobRecord>,
+    /// The disc's own name as it carries it, for a job whose plan gives no sure title (`sure_title`).
+    pub disc_name: Option<&'a str>,
+    /// The drive's ID.
+    pub drive: Option<&'a str>,
+    /// For a hold with `film_too_short`: the sheet's line on the film's length (`review_cuts::held_short_line`); None
+    /// when it could not be made.
+    pub short_film: Option<&'a str>,
+    /// The job's disc is in no drive.
+    pub disc_out: bool,
+    /// The job's kind, when no library folder for that kind is set in the job's settings; else None.
+    pub no_folder: Option<Kind>,
+}
+
+/// The title of the plan's identity; None with no plan, with no title, and while the identity is in doubt
+/// (identity_unknown or identity_ambiguous).
+pub(crate) fn sure_title(record: &JobRecord) -> Option<&str> {
+    let plan = record.plan.as_ref()?;
+    let doubt = |reason: &ReviewReason| {
+        matches!(reason, ReviewReason::IdentityUnknown | ReviewReason::IdentityAmbiguous)
+    };
+    plan.identity.title.as_deref().filter(|_| !plan.reviews.iter().any(doubt))
+}
+
+/// The message of `lazymkvctl test-message`, which is about no job and no drive.
+pub(crate) const TEST: &str = "This is a test message from lazymkv. If you can read it, messages reach you here.";
+
+/// The message of `event` (spec 12's `message`): the first words, a colon, then what happened and what to do. The
+/// record's message, the technical sentence, follows `Details:` where it helps. A test message is `TEST` alone.
+pub(crate) fn message(event: &NotifyEvent, about: &About<'_>) -> String {
+    let record = about.record;
+    // Every event that names the job's number has a job.
+    let id = record.map_or("", |record| record.id.as_str());
+    let said = match event {
+        NotifyEvent::DiscDone => "the disc is out. You can put in the next one.".to_string(),
+        NotifyEvent::AlreadyRipped => format!(
+            "this disc was ripped before, so it comes out again. To rip it once more: lazymkvctl rip-again {id}"
+        ),
+        NotifyEvent::Filed => filed(record),
+        NotifyEvent::NeedsReview { reasons } => needs_review(reasons, about, id),
+        NotifyEvent::Waiting { reason: WaitReason::Answers } => ANSWERS.to_string(),
+        NotifyEvent::Waiting { reason: WaitReason::Lookup } if wants_a_token(record) => with_details(TOKEN, record),
+        NotifyEvent::Waiting { reason } => with_details(wait_words(*reason), record),
+        NotifyEvent::Resumed if about.disc_out && record.is_some_and(|record| record.state.is_disc_phase()) => {
+            "I can go on. Put the disc in again.".to_string()
+        }
+        NotifyEvent::Resumed => "I am going on again.".to_string(),
+        NotifyEvent::Failed { class } => failed(*class, record, id),
+        // A disc that could not be read comes out too, and it is not done.
+        NotifyEvent::EjectFailed if record.is_some_and(|record| matches!(record.state, State::Failed { .. })) => {
+            "the drive did not let the disc go. Take it out by hand.".to_string()
+        }
+        NotifyEvent::EjectFailed => {
+            "I am done with the disc, but the drive did not let it go. Take it out by hand.".to_string()
+        }
+        NotifyEvent::Test => return TEST.to_string(),
+    };
+    format!("{}: {said}", first_words(Some(event), about))
+}
+
+/// The message of the `waiting` notification with the reason `answers`, for the new disc in `drive`, which has no job
+/// (the what-to-keep design, part 8).
+pub(crate) fn answers_wait(drive: &str) -> String {
+    let event = NotifyEvent::Waiting { reason: WaitReason::Answers };
+    message(&event, &About { drive: Some(drive), ..About::default() })
+}
+
+/// The message of the `failed` notification for the disc in `drive` for which no job could start.
+pub(crate) fn arrival_message(drive: &str, failure: &ArrivalFailure) -> String {
+    let sentence = &failure.sentence;
+    let said = match failure.kind {
+        ArrivalFailureKind::NoFiles => format!(
+            "the drive shows no files on it. Take it out, clean it and put it in again. Details: {sentence}"
+        ),
+        ArrivalFailureKind::Unreadable => format!(
+            "I could not read its list of files. Take it out, clean it and put it in again. Details: {sentence}"
+        ),
+        ArrivalFailureKind::NotAFilmDisc => "this is no Blu-ray or DVD film disc, so I leave it alone.".to_string(),
+    };
+    let about = About { drive: Some(drive), ..About::default() };
+    format!("{}: {said}", first_words(None, &about))
+}
+
+/// The sure title; else the disc's own name, when it is not a generic one; else the drive, without its colon. A filed
+/// job is named by its plan's title, also while the plan holds a doubt the owner approved. Past the disc phase
+/// (`past_disc_phase`) the drive is the one the disc was in, except for `eject_failed` and `already_ripped`, which are
+/// sent while the disc is in it. `event` is None for a disc with no job.
+fn first_words(event: Option<&NotifyEvent>, about: &About<'_>) -> String {
+    let title = about.record.and_then(|record| match event {
+        Some(NotifyEvent::Filed) => record.plan.as_ref()?.identity.title.as_deref(),
+        _ => sure_title(record),
+    });
+    if let Some(title) = title {
+        return title.to_string();
+    }
+    if let Some(name) = about.disc_name.and_then(|raw| disc_name(Some(raw), None)).filter(|name| !name.generic) {
+        return format!("The disc \"{}\"", name.cleaned);
+    }
+    let still_in = matches!(event, Some(NotifyEvent::EjectFailed | NotifyEvent::AlreadyRipped));
+    let past = !still_in && about.record.is_some_and(|record| past_disc_phase(&record.state));
+    let disc = if past { "The disc that was" } else { "The disc" };
+    match about.drive {
+        Some(drive) => format!("{disc} in drive {}", drive.strip_suffix(':').unwrap_or(drive)),
+        None => "The disc".to_string(),
+    }
+}
+
+/// Whether a job in `state` no longer works from its disc: in the file phase, held, filed, or waiting or failed in the
+/// file phase.
+fn past_disc_phase(state: &State) -> bool {
+    match state {
+        State::NeedsReview { .. } | State::Filed => true,
+        State::Failed { from, .. } => from.is_file_phase(),
+        _ => state.is_file_phase() || waiting_return(state).is_some_and(State::is_file_phase),
+    }
+}
+
+/// `said`, then `Details:` and the record's message when it has one.
+fn with_details(said: &str, record: Option<&JobRecord>) -> String {
+    match record.and_then(|record| record.message.as_deref()) {
+        Some(message) => format!("{said} Details: {message}"),
+        None => said.to_string(),
+    }
+}
+
+/// What a disc that waits for the answers on what to keep needs; it has no details.
+const ANSWERS: &str = "before I rip it, I need to know what to keep. Answer with: lazymkvctl keep ask";
+
+/// What a lookup needs that waits because TMDb has no token it takes.
+const TOKEN: &str = "I need a working TMDb token. On the ripping PC: lazymkvctl secret set tmdb_token. I go on by \
+                     myself within an hour after that.";
+
+/// Whether the record's message says that a lookup waits for want of such a token.
+fn wants_a_token(record: Option<&JobRecord>) -> bool {
+    let reasons = [PendingReason::NoToken, PendingReason::TokenRefused];
+    let message = record.and_then(|record| record.message.as_deref());
+    message.is_some_and(|message| reasons.iter().any(|reason| message.contains(&reason_text(reason))))
+}
+
+/// What a job waits for, and what happens next.
+fn wait_words(reason: WaitReason) -> &'static str {
+    match reason {
+        WaitReason::Share => {
+            "I cannot reach the network share or write to it. Check that the storage is on. I try again by myself."
+        }
+        WaitReason::Space => "there is not enough free space. Free some, and I go on by myself.",
+        WaitReason::Makemkv => {
+            "MakeMKV's key has run out, or this MakeMKV is too old. On the ripping PC, open MakeMKV, choose Help, then \
+             Register, and type a current key, or install the newest MakeMKV. I go on by myself after that."
+        }
+        WaitReason::Network => {
+            "MakeMKV needs the internet for this disc and cannot reach it. Check the connection. I try again by myself."
+        }
+        WaitReason::Lookup => "TheDiscDB or TMDb gave no usable answer. I try again by myself.",
+        WaitReason::Tool => {
+            "a program I need is missing or too old. To see which one: lazymkvctl selftest. I go on by myself once it \
+             is there."
+        }
+        WaitReason::Answers => ANSWERS,
+    }
+}
+
+/// A film names its file, or with more than one file their number and the first one's folder; a show its episodes, the
+/// number of files and the show's folder (T42-R18). A title not wanted (a play-all title) is never filed, so the file is
+/// that of the first title that has one.
+fn filed(record: Option<&JobRecord>) -> String {
+    let files = || record.into_iter().flat_map(|record| record.titles.iter()).filter_map(|title| title.filed.as_ref());
+    let Some(first) = files().next() else {
+        return "it is in the library.".to_string();
+    };
+    let episodes = record.and_then(|record| record.plan.as_ref()).and_then(episodes_text);
+    let show = Path::new(&first.path).parent().and_then(Path::parent);
+    let (Some(episodes), Some(show)) = (&episodes, show) else {
+        let count = files().count();
+        return match Path::new(&first.path).parent() {
+            Some(folder) if count > 1 && episodes.is_none() => {
+                format!("it is in the library, {count} files under {}", folder.display())
+            }
+            _ => format!("it is in the library. The file is {}", first.path),
+        };
+    };
+    // `episodes 1 to 4`, or two seasons joined by `; `, are more than one.
+    let are = if episodes.contains("episodes ") || episodes.contains("; ") { "are" } else { "is" };
+    let count = match files().count() {
+        1 => "1 file".to_string(),
+        count => format!("{count} files"),
+    };
+    format!("{episodes} {are} in the library, {count} under {}", show.display())
+}
+
+/// The first two reasons in the order of the review reasons, how many more there are, and how to answer. With no
+/// reason and no library folder for the job's kind, that the folder was not set, and what files the disc: the job keeps
+/// the settings it began with, so no answer in its review does.
+fn needs_review(reasons: &[ReviewReason], about: &About<'_>, id: &str) -> String {
+    let reasons = sorted_unique(reasons.to_vec());
+    if let (true, Some(kind)) = (reasons.is_empty(), about.no_folder) {
+        let folder = match kind {
+            Kind::Movie => "films",
+            Kind::Tv => "shows",
+        };
+        return format!(
+            "no folder for {folder} was set when this disc came in, so I could not file it. Set one, then: lazymkvctl \
+             rip-again {id}, and put the disc in again."
+        );
+    }
+    let mut said: Vec<String> =
+        reasons.iter().take(2).map(|reason| reason_words(*reason, about.short_film).to_string()).collect();
+    if reasons.is_empty() {
+        said.push("I am not sure enough to file this by myself.".to_string());
+    }
+    match reasons.len().saturating_sub(2) {
+        0 => {}
+        1 => said.push("There is 1 more question.".to_string()),
+        more => said.push(format!("There are {more} more questions.")),
+    }
+    said.push(format!("Answer with: lazymkvctl review {id}"));
+    said.join(" ")
+}
+
+/// The sentence of a review reason; `short_film` is `About::short_film`.
+fn reason_words(reason: ReviewReason, short_film: Option<&str>) -> &str {
+    match reason {
+        ReviewReason::IdentityUnknown => "I could not tell which film or show this is.",
+        ReviewReason::IdentityAmbiguous => "I am not sure which film or show this is.",
+        ReviewReason::FolderFound => "Your library already has a folder that looks like this one.",
+        ReviewReason::TitleAmbiguous => "I could not tell which title on the disc is the film.",
+        ReviewReason::FilmTooShort => short_film.unwrap_or("The disc holds far less of the film than it should."),
+        ReviewReason::MultipleFeatures => "More than one title on the disc could be the film.",
+        ReviewReason::UnnamedCut => "The disc holds another cut of the film, and I need its name.",
+        ReviewReason::TvUnmapped => "I need to know which season and episodes these are.",
+        ReviewReason::EpisodeUnlisted => "TMDb does not list one of the episode numbers.",
+        ReviewReason::EpisodeMisnumbered => "An episode's name does not fit its number.",
+        ReviewReason::EpisodeLengthOff => "An episode is much shorter or longer than TMDb says.",
+        ReviewReason::OriginalLanguageMissing => "No sound track is in the original language.",
+        ReviewReason::NoWantedAudio => "No sound track is in a language you want.",
+        ReviewReason::AudioReferenceUnclear => "I could not tell which sound track is the main one.",
+        ReviewReason::CommentaryDetected => "One sound track may be a commentary.",
+        ReviewReason::SubtitleAmbiguous => {
+            "Two English subtitle tracks differ, and I could not tell which one is right."
+        }
+        ReviewReason::RememberedStreamsDiffer => "The tracks are not the ones you answered for last time.",
+        ReviewReason::PathCollision => "The place where a file would go is already taken.",
+        ReviewReason::CopyHashErrors => "Parts of the disc's copy are damaged.",
+        ReviewReason::VerifyFailed => "The ripped file failed its checks twice.",
+        ReviewReason::ReadErrors => "The drive could not read parts of the disc.",
+    }
+}
+
+/// A job the owner cancelled is known by its record's message, and a scan that failed on a disc of another region by
+/// how that message starts, whatever the class. The general sentence says that the disc is not filed only while no
+/// title has a filed path: a title has one from the check of its partial file on, and keeps it while its job is filed
+/// again. A step of the disc phase runs again only with the disc in the drive, and a copy starts from its beginning.
+fn failed(class: FailureClass, record: Option<&JobRecord>, id: &str) -> String {
+    let message = record.and_then(|record| record.message.as_deref());
+    // The state the failed step started from.
+    let from = record.and_then(|record| match &record.state {
+        State::Failed { from, .. } => Some(&**from),
+        _ => None,
+    });
+    let disc = if from.is_some_and(State::is_disc_phase) { ", with the disc in the drive" } else { "" };
+    if message == Some(CANCELLED) {
+        return format!("stopped, as you asked. To start it again{disc}: lazymkvctl retry {id}");
+    }
+    if message.is_some_and(|message| message.starts_with(WRONG_REGION)) {
+        return with_details(
+            "the drive is set to another region than the disc. Use a drive of the disc's region, or change this \
+             drive's region in Windows: Device Manager, the drive, Properties, DVD Region. Windows allows five changes \
+             in all, and the last one stays. Then put the disc in again.",
+            record,
+        );
+    }
+    match class {
+        FailureClass::MediaReadError => {
+            let then = if from == Some(&State::Copying) { "I try again" } else { "I go on where I stopped" };
+            let said = format!(
+                "the drive could not read the whole disc. Clean the disc and put it in again, and {then}. If that does \
+                 not help, try the other drive."
+            );
+            with_details(&said, record)
+        }
+        FailureClass::DriveIncapable => {
+            with_details("this drive cannot read this kind of disc. Try the other drive.", record)
+        }
+        FailureClass::Licence
+        | FailureClass::NeedsMakeMkvUpdate
+        | FailureClass::NeedsNetwork
+        | FailureClass::Output
+        | FailureClass::LookupUnavailable
+        | FailureClass::ToolMissing
+        | FailureClass::Unknown => {
+            let details = message.map_or_else(|| format!("class {}", class.as_str()), str::to_string);
+            let none = record.is_none_or(|record| record.titles.iter().all(|title| title.filed.is_none()));
+            let not_filed = if none { ", and this disc is not filed" } else { "" };
+            format!("something went wrong{not_filed}. To try again{disc}: lazymkvctl retry {id}. Details: {details}")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use lazymkv_clients::{reason_text, PendingReason};
+    use lazymkv_core::disc::disc;
+    use lazymkv_core::ipc::CANCELLED;
+    use lazymkv_core::job::{FailureClass, Held, NotifyEvent, State, WaitReason};
+    use lazymkv_core::lookup::LookupInputs;
+    use lazymkv_core::plan::movie::LibraryFacts;
+    use lazymkv_core::plan::tv::Episode;
+    use lazymkv_core::plan::{plan as make_plan, Kind, Mode, PlanInputs, PlannedRole};
+    use lazymkv_core::record::{FiledFile, JobRecord, TitleRecord, JOB_FORMAT};
+    use lazymkv_core::review::ReviewReason;
+    use lazymkv_core::robot::parse;
+    use lazymkv_core::settings::Settings;
+    use lazymkv_core::unread::unfinished_text;
+    use lazymkv_tools::makemkv::WRONG_REGION;
+
+    use super::{answers_wait, arrival_message, message, About};
+    use crate::arrival::{ArrivalFailure, ArrivalFailureKind};
+
+    /// A job `abc-1` of the film "Casablanca", surely identified, made from movie-direct's plan, with no message.
+    fn film_job() -> JobRecord {
+        let scan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct/scan.txt");
+        let typed = disc(&parse(&fs::read_to_string(scan).unwrap())).unwrap();
+        let settings =
+            Settings { staging_root: Some("/s".into()), movies_root: Some("/m".into()), ..Settings::default() };
+        let mut plan = make_plan(&PlanInputs {
+            disc: &typed, fingerprint: Some("AAA"), disc_id: None, lookups: LookupInputs::default(), remembered: None,
+            overrides: None, earlier: None, sessions: &[], library: &LibraryFacts::default(), settings: &settings,
+        })
+        .unwrap();
+        plan.identity.title = Some("Casablanca".to_string());
+        plan.identity.year = Some(1942);
+        plan.identity.review = None;
+        plan.reviews = vec![];
+        JobRecord {
+            format: JOB_FORMAT.to_string(), id: "abc-1".to_string(), fingerprint: "AAA".to_string(), disc_id: None,
+            drive: "D:".to_string(), created_unix: 1, updated_unix: 1, state: State::Filed, message: None,
+            rip_again: false, profile: "job.mmcp.xml".to_string(), plan: Some(plan), titles: vec![], filed_unix: None,
+            collisions: vec![], notes: vec![], tuning_copy: None, rip_deleted_unix: None, copy_read_failures: 0,
+            titles_read: 0, unread: false,
+        }
+    }
+
+    fn title_record(at: usize, filed: Option<&str>) -> TitleRecord {
+        TitleRecord {
+            key: format!("t{at:02}-0080{at}"), scan_title: at as u32, rip_index: Some(0), attempts: 1, verified: true,
+            verify_failures: 0, read_errors: vec![], rip_reviews: vec![], decision: None,
+            filed: filed.map(|path| FiledFile { path: path.to_string(), size: 1, mtime_unix: 1 }), in_library: None,
+            rip_started_ms: None, copy_index: None, read_failures: 0,
+        }
+    }
+
+    /// `film_job` made a TV job of "The Office" (2005): one wanted title for each of `episodes`, its numbers in
+    /// `season`; `filed` gives each title's filed path.
+    fn show_job(season: u32, episodes: &[&[u32]], filed: &[&str]) -> JobRecord {
+        let mut record = film_job();
+        let plan = record.plan.as_mut().unwrap();
+        plan.kind = Kind::Tv;
+        plan.identity.title = Some("The Office".to_string());
+        plan.identity.year = Some(2005);
+        let template = plan.titles[0].clone();
+        plan.titles = episodes
+            .iter()
+            .enumerate()
+            .map(|(at, numbers)| {
+                let mut title = template.clone();
+                title.key = format!("t{at:02}-0080{at}");
+                title.title = at as u32;
+                let episode = Episode { season: Some(season), episodes: numbers.to_vec(), name: None };
+                title.role = PlannedRole::Episode(episode);
+                title
+            })
+            .collect();
+        record.titles = filed.iter().enumerate().map(|(at, path)| title_record(at, Some(path))).collect();
+        record
+    }
+
+    /// `record`'s job in drive D, with no disc name and no film's length, its disc not out and its folders set.
+    fn in_d(record: &JobRecord) -> About<'_> {
+        About { record: Some(record), drive: Some("D:"), ..About::default() }
+    }
+
+    /// The message of `event` for `record`'s job, told about as `in_d`.
+    fn told(event: NotifyEvent, record: &JobRecord) -> String {
+        message(&event, &in_d(record))
+    }
+
+    fn with_state(mut record: JobRecord, state: State) -> JobRecord {
+        record.state = state;
+        record
+    }
+
+    fn held(reasons: &[ReviewReason]) -> NotifyEvent {
+        NotifyEvent::NeedsReview { reasons: reasons.to_vec() }
+    }
+
+    fn waiting(reason: WaitReason) -> NotifyEvent {
+        NotifyEvent::Waiting { reason }
+    }
+
+    fn failed(class: FailureClass) -> NotifyEvent {
+        NotifyEvent::Failed { class }
+    }
+
+    fn with_message(mut record: JobRecord, message: &str) -> JobRecord {
+        record.message = Some(message.to_string());
+        record
+    }
+
+    const SHOW_FOLDER: &str = "M:/Shows/The Office (2005) {tmdb-900201}";
+
+    #[test]
+    fn each_event_of_a_job_says_what_happened_and_what_to_do() {
+        let film = film_job();
+        for (event, text) in [
+            (NotifyEvent::DiscDone, "Casablanca: the disc is out. You can put in the next one."),
+            (
+                NotifyEvent::AlreadyRipped,
+                "Casablanca: this disc was ripped before, so it comes out again. To rip it once more: lazymkvctl \
+                 rip-again abc-1",
+            ),
+            (NotifyEvent::Resumed, "Casablanca: I am going on again."),
+            (
+                NotifyEvent::EjectFailed,
+                "Casablanca: I am done with the disc, but the drive did not let it go. Take it out by hand.",
+            ),
+        ] {
+            assert_eq!(told(event.clone(), &film), text, "{event:?}");
+        }
+    }
+
+    #[test]
+    fn each_wait_says_what_is_missing_and_ends_with_its_details() {
+        for (reason, text) in [
+            (
+                WaitReason::Share,
+                "Casablanca: I cannot reach the network share or write to it. Check that the storage is on. I try \
+                 again by myself.",
+            ),
+            (WaitReason::Space, "Casablanca: there is not enough free space. Free some, and I go on by myself."),
+            (
+                WaitReason::Makemkv,
+                "Casablanca: MakeMKV's key has run out, or this MakeMKV is too old. On the ripping PC, open MakeMKV, \
+                 choose Help, then Register, and type a current key, or install the newest MakeMKV. I go on by myself \
+                 after that.",
+            ),
+            (
+                WaitReason::Network,
+                "Casablanca: MakeMKV needs the internet for this disc and cannot reach it. Check the connection. I try \
+                 again by myself.",
+            ),
+            (WaitReason::Lookup, "Casablanca: TheDiscDB or TMDb gave no usable answer. I try again by myself."),
+            (
+                WaitReason::Tool,
+                "Casablanca: a program I need is missing or too old. To see which one: lazymkvctl selftest. I go on by \
+                 myself once it is there.",
+            ),
+        ] {
+            assert_eq!(told(waiting(reason), &film_job()), text, "{reason:?}");
+            let record = with_message(film_job(), "M:/Movies is unreachable: gone");
+            let detailed = format!("{text} Details: M:/Movies is unreachable: gone");
+            assert_eq!(told(waiting(reason), &record), detailed, "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn a_disc_that_waits_for_the_answers_is_named_by_its_drive() {
+        let text = "before I rip it, I need to know what to keep. Answer with: lazymkvctl keep ask";
+        assert_eq!(answers_wait("D:"), format!("The disc in drive D: {text}"));
+        assert_eq!(answers_wait("tok0"), format!("The disc in drive tok0: {text}"));
+        // A job never waits for the answers; it has words all the same, and no details.
+        let record = with_message(film_job(), "made-up sentence");
+        assert_eq!(told(waiting(WaitReason::Answers), &record), format!("Casablanca: {text}"));
+    }
+
+    #[test]
+    fn a_failure_says_what_went_wrong_and_how_to_go_on() {
+        let why = "made-up sentence";
+        for (class, text) in [
+            (
+                FailureClass::MediaReadError,
+                "Casablanca: the drive could not read the whole disc. Clean the disc and put it in again, and I go on \
+                 where I stopped. If that does not help, try the other drive.",
+            ),
+            (
+                FailureClass::DriveIncapable,
+                "Casablanca: this drive cannot read this kind of disc. Try the other drive.",
+            ),
+        ] {
+            assert_eq!(told(failed(class), &film_job()), text);
+            let record = with_message(film_job(), why);
+            assert_eq!(told(failed(class), &record), format!("{text} Details: {why}"));
+        }
+        let other = "Casablanca: something went wrong, and this disc is not filed. To try again: lazymkvctl retry \
+                     abc-1.";
+        let record = with_message(film_job(), why);
+        assert_eq!(told(failed(FailureClass::Unknown), &record), format!("{other} Details: {why}"));
+        for class in [FailureClass::Unknown, FailureClass::Output] {
+            let text = format!("{other} Details: class {}", class.as_str());
+            assert_eq!(told(failed(class), &film_job()), text);
+        }
+        let cancelled = with_message(film_job(), CANCELLED);
+        assert_eq!(
+            told(failed(FailureClass::Unknown), &cancelled),
+            "Casablanca: stopped, as you asked. To start it again: lazymkvctl retry abc-1"
+        );
+    }
+
+    /// A failure whose message starts with `WRONG_REGION` says what to do about the region, whatever the class; a
+    /// cancelled job stays first.
+    #[test]
+    fn a_wrong_region_says_how_to_change_it() {
+        let why = format!("{WRONG_REGION}: made-up sentence");
+        let record = with_message(film_job(), &why);
+        let text = format!(
+            "Casablanca: the drive is set to another region than the disc. Use a drive of the disc's region, or change \
+             this drive's region in Windows: Device Manager, the drive, Properties, DVD Region. Windows allows five \
+             changes in all, and the last one stays. Then put the disc in again. Details: {why}"
+        );
+        for class in FailureClass::ALL {
+            assert_eq!(told(failed(class), &record), text, "{class:?}");
+        }
+        // The sentence elsewhere in a message is not this case.
+        let record = with_message(film_job(), &format!("made-up sentence: {WRONG_REGION}"));
+        let said = told(failed(FailureClass::Unknown), &record);
+        assert!(said.starts_with("Casablanca: something went wrong"), "{said}");
+    }
+
+    #[test]
+    fn a_filed_film_names_its_file() {
+        let mut film = film_job();
+        film.titles = vec![title_record(0, Some("M:/Movies/Casablanca (1942)/Casablanca (1942).mkv"))];
+        assert_eq!(
+            told(NotifyEvent::Filed, &film),
+            "Casablanca: it is in the library. The file is M:/Movies/Casablanca (1942)/Casablanca (1942).mkv"
+        );
+        film.titles = vec![title_record(0, None)];
+        assert_eq!(told(NotifyEvent::Filed, &film), "Casablanca: it is in the library.");
+        // The file is that of the first title that is filed.
+        let second = "M:/Movies/Casablanca (1942)/Casablanca (1942).mkv";
+        film.titles = vec![title_record(0, None), title_record(1, Some(second))];
+        assert_eq!(
+            told(NotifyEvent::Filed, &film),
+            format!("Casablanca: it is in the library. The file is {second}")
+        );
+    }
+
+    /// The show, the episodes, the number of files and the show's folder (T42-R18).
+    #[test]
+    fn a_filed_show_names_its_episodes_and_the_folder() {
+        let first = format!("{SHOW_FOLDER}/Season 02/The Office (2005) - S02E01 - First.mkv");
+        let all = [first.as_str(), "x/Season 02/b.mkv", "x/Season 02/c.mkv", "x/Season 02/d.mkv"];
+        let job = show_job(2, &[&[1], &[2], &[3], &[4]], &all);
+        assert_eq!(
+            told(NotifyEvent::Filed, &job),
+            format!("The Office: season 2, episodes 1 to 4 are in the library, 4 files under {SHOW_FOLDER}")
+        );
+        let only = format!("{SHOW_FOLDER}/Season 02/The Office (2005) - S02E02 - Second.mkv");
+        let job = show_job(2, &[&[2]], &[&only]);
+        assert_eq!(
+            told(NotifyEvent::Filed, &job),
+            format!("The Office: season 2, episode 2 is in the library, 1 file under {SHOW_FOLDER}")
+        );
+        let job = show_job(2, &[&[2, 3]], &[&only]);
+        assert_eq!(
+            told(NotifyEvent::Filed, &job),
+            format!("The Office: season 2, episodes 2 to 3 are in the library, 1 file under {SHOW_FOLDER}")
+        );
+        let job = show_job(0, &[&[2]], &[&only]);
+        assert_eq!(
+            told(NotifyEvent::Filed, &job),
+            format!("The Office: specials, episode 2 is in the library, 1 file under {SHOW_FOLDER}")
+        );
+        // Two seasons with one episode each are more than one.
+        let mut job = show_job(1, &[&[1], &[1]], &[&only, "x/Season 02/b.mkv"]);
+        let second = Episode { season: Some(2), episodes: vec![1], name: None };
+        job.plan.as_mut().unwrap().titles[1].role = PlannedRole::Episode(second);
+        assert_eq!(
+            told(NotifyEvent::Filed, &job),
+            format!(
+                "The Office: season 1, episode 1; season 2, episode 1 are in the library, 2 files under {SHOW_FOLDER}"
+            )
+        );
+    }
+
+    /// A TV disc whose first title is not wanted (a play-all title, never filed): the folder is that of the first
+    /// title that has a filed path.
+    #[test]
+    fn a_filed_show_skips_a_first_title_not_filed() {
+        let first = format!("{SHOW_FOLDER}/Season 01/The Office (2005) - S01E01 - First.mkv");
+        let second = format!("{SHOW_FOLDER}/Season 01/The Office (2005) - S01E02 - Second.mkv");
+        let mut job = show_job(1, &[&[9], &[1], &[2]], &["x/play-all.mkv", &first, &second]);
+        job.plan.as_mut().unwrap().titles[0].role = PlannedRole::NotWanted;
+        job.titles[0].filed = None;
+        assert_eq!(
+            told(NotifyEvent::Filed, &job),
+            format!("The Office: season 1, episodes 1 to 2 are in the library, 2 files under {SHOW_FOLDER}")
+        );
+    }
+
+    #[test]
+    fn each_review_reason_has_its_sentence() {
+        use ReviewReason as R;
+        let rows = [
+            (R::IdentityUnknown, "I could not tell which film or show this is."),
+            (R::IdentityAmbiguous, "I am not sure which film or show this is."),
+            (R::FolderFound, "Your library already has a folder that looks like this one."),
+            (R::TitleAmbiguous, "I could not tell which title on the disc is the film."),
+            (R::FilmTooShort, "The disc holds far less of the film than it should."),
+            (R::MultipleFeatures, "More than one title on the disc could be the film."),
+            (R::UnnamedCut, "The disc holds another cut of the film, and I need its name."),
+            (R::TvUnmapped, "I need to know which season and episodes these are."),
+            (R::EpisodeUnlisted, "TMDb does not list one of the episode numbers."),
+            (R::EpisodeMisnumbered, "An episode's name does not fit its number."),
+            (R::EpisodeLengthOff, "An episode is much shorter or longer than TMDb says."),
+            (R::OriginalLanguageMissing, "No sound track is in the original language."),
+            (R::NoWantedAudio, "No sound track is in a language you want."),
+            (R::AudioReferenceUnclear, "I could not tell which sound track is the main one."),
+            (R::CommentaryDetected, "One sound track may be a commentary."),
+            (R::SubtitleAmbiguous, "Two English subtitle tracks differ, and I could not tell which one is right."),
+            (R::RememberedStreamsDiffer, "The tracks are not the ones you answered for last time."),
+            (R::PathCollision, "The place where a file would go is already taken."),
+            (R::CopyHashErrors, "Parts of the disc's copy are damaged."),
+            (R::VerifyFailed, "The ripped file failed its checks twice."),
+            (R::ReadErrors, "The drive could not read parts of the disc."),
+        ];
+        assert_eq!(rows.map(|(reason, _)| reason), ReviewReason::ALL);
+        for (reason, sentence) in rows {
+            let text = format!("Casablanca: {sentence} Answer with: lazymkvctl review abc-1");
+            assert_eq!(told(held(&[reason]), &film_job()), text, "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn a_film_too_short_says_how_much_of_it_the_disc_holds() {
+        let line = "This disc holds 1 h 46 min of a film that runs 2 h 59 min. It may be one of two discs.";
+        let record = film_job();
+        let about = About { short_film: Some(line), ..in_d(&record) };
+        assert_eq!(
+            message(&held(&[ReviewReason::FilmTooShort]), &about),
+            format!("Casablanca: {line} Answer with: lazymkvctl review abc-1")
+        );
+    }
+
+    #[test]
+    fn three_reasons_say_two_and_count_the_rest() {
+        use ReviewReason as R;
+        // The first two in the order of the review reasons, whatever the order of the event's.
+        assert_eq!(
+            told(held(&[R::ReadErrors, R::TvUnmapped, R::IdentityAmbiguous]), &film_job()),
+            "Casablanca: I am not sure which film or show this is. I need to know which season and episodes these are. \
+             There is 1 more question. Answer with: lazymkvctl review abc-1"
+        );
+        assert_eq!(
+            told(held(&[R::UnnamedCut, R::NoWantedAudio, R::VerifyFailed, R::ReadErrors]), &film_job()),
+            "Casablanca: The disc holds another cut of the film, and I need its name. No sound track is in a language \
+             you want. There are 2 more questions. Answer with: lazymkvctl review abc-1"
+        );
+    }
+
+    #[test]
+    fn a_hold_with_no_reason_says_so() {
+        assert_eq!(
+            told(held(&[]), &film_job()),
+            "Casablanca: I am not sure enough to file this by myself. Answer with: lazymkvctl review abc-1"
+        );
+    }
+
+    #[test]
+    fn the_first_words_are_the_title_the_discs_name_or_the_drive() {
+        let done = |record: Option<&JobRecord>, disc_name: Option<&str>, drive: &str| {
+            let about = About { record, disc_name, drive: Some(drive), ..About::default() };
+            message(&NotifyEvent::Resumed, &about)
+        };
+        // A sure identity: the title, whatever the disc is called.
+        let sure = film_job();
+        assert_eq!(done(Some(&sure), Some("PANS_LABYRINTH"), "D:"), "Casablanca: I am going on again.");
+        // An identity in doubt: the disc's own name.
+        for reason in [ReviewReason::IdentityUnknown, ReviewReason::IdentityAmbiguous] {
+            let mut doubted = film_job();
+            doubted.plan.as_mut().unwrap().reviews = vec![reason];
+            assert_eq!(
+                done(Some(&doubted), Some("PANS_LABYRINTH"), "D:"),
+                "The disc \"PANS LABYRINTH\": I am going on again."
+            );
+        }
+        // No plan yet.
+        let mut unplanned = with_state(film_job(), State::Fingerprinted);
+        unplanned.plan = None;
+        assert_eq!(
+            done(Some(&unplanned), Some("PANS_LABYRINTH"), "D:"),
+            "The disc \"PANS LABYRINTH\": I am going on again."
+        );
+        // A generic name, or none: the drive, without its colon.
+        for name in [Some("LOGICAL_VOLUME_ID"), None] {
+            assert_eq!(done(Some(&unplanned), name, "D:"), "The disc in drive D: I am going on again.");
+        }
+        assert_eq!(done(None, None, "tok0"), "The disc in drive tok0: I am going on again.");
+    }
+
+    #[test]
+    fn a_disc_with_no_job_says_why_none_started() {
+        let failure = |kind, sentence: &str| ArrivalFailure { kind, sentence: sentence.to_string() };
+        assert_eq!(
+            arrival_message("D:", &failure(ArrivalFailureKind::NoFiles, "made-up sentence")),
+            "The disc in drive D: the drive shows no files on it. Take it out, clean it and put it in again. Details: \
+             made-up sentence"
+        );
+        assert_eq!(
+            arrival_message("D:", &failure(ArrivalFailureKind::Unreadable, "made-up sentence")),
+            "The disc in drive D: I could not read its list of files. Take it out, clean it and put it in again. \
+             Details: made-up sentence"
+        );
+        assert_eq!(
+            arrival_message("D:", &failure(ArrivalFailureKind::NotAFilmDisc, "made-up sentence")),
+            "The disc in drive D: this is no Blu-ray or DVD film disc, so I leave it alone."
+        );
+    }
+
+    /// R36: a filed job is named by its plan's title, also while the plan still holds a doubt the owner approved.
+    #[test]
+    fn a_filed_job_is_named_by_its_title_also_after_an_approved_doubt() {
+        for reason in [ReviewReason::IdentityUnknown, ReviewReason::IdentityAmbiguous] {
+            let mut film = film_job();
+            film.plan.as_mut().unwrap().reviews = vec![reason];
+            let about = About { disc_name: Some("PANS_LABYRINTH"), ..in_d(&film) };
+            assert_eq!(message(&NotifyEvent::Filed, &about), "Casablanca: it is in the library.", "{reason:?}");
+        }
+    }
+
+    /// R41: a job named by its drive says that its disc was in it once it is past the disc phase: in the file phase,
+    /// held or filed, and in a wait or a failure of the file phase. The state decides this, not the event.
+    #[test]
+    fn a_disc_past_the_disc_phase_was_in_its_drive() {
+        let mut untitled = film_job();
+        untitled.plan.as_mut().unwrap().identity.title = None;
+        // The six waits and a failure that started in `state`.
+        let stopped = |state: State| {
+            let at = || Box::new(state.clone());
+            [
+                State::AwaitingShare { return_to: at() },
+                State::AwaitingSpace { return_to: at() },
+                State::AwaitingMakeMkv { return_to: at() },
+                State::AwaitingNetwork { return_to: at() },
+                State::AwaitingLookup { return_to: at() },
+                State::AwaitingTool { return_to: at() },
+                State::Failed { class: FailureClass::Unknown, from: at() },
+            ]
+        };
+        let mut was_in = vec![
+            State::Ejected { after_copy: false },
+            State::Extracting,
+            State::Inspecting,
+            State::Decided { approved: None },
+            State::Remuxing,
+            State::Verified,
+            State::Filed,
+            State::NeedsReview { held: Held::DispositionGate },
+        ];
+        was_in.extend(stopped(State::Inspecting));
+        let mut is_in = vec![
+            State::Detected,
+            State::Fingerprinted,
+            State::Scanned,
+            State::Planned { mode: Mode::Direct },
+            State::Ripping,
+            State::Copying,
+            State::RipVerified { after_copy: false },
+        ];
+        is_in.extend(stopped(State::Ripping));
+        for (states, words) in [(was_in, "The disc that was in drive D: "), (is_in, "The disc in drive D: ")] {
+            for state in states {
+                untitled.state = state.clone();
+                for event in [NotifyEvent::Resumed, held(&[ReviewReason::IdentityUnknown]), NotifyEvent::Filed] {
+                    let text = told(event, &untitled);
+                    assert!(text.starts_with(words), "{state:?}: {text}");
+                }
+                // These two are about a disc that is in the drive as they are sent, whatever the job's state.
+                for event in [NotifyEvent::EjectFailed, NotifyEvent::AlreadyRipped] {
+                    let text = told(event, &untitled);
+                    assert!(text.starts_with("The disc in drive D: "), "{state:?}: {text}");
+                }
+            }
+        }
+        // The disc's own name stays as it is.
+        untitled.state = State::Filed;
+        let about = About { disc_name: Some("PANS_LABYRINTH"), ..in_d(&untitled) };
+        assert_eq!(message(&NotifyEvent::Filed, &about), "The disc \"PANS LABYRINTH\": it is in the library.");
+    }
+
+    /// A job of the disc phase that may go on while its disc is out asks for the disc.
+    #[test]
+    fn a_job_that_may_go_on_without_its_disc_asks_for_it() {
+        let said = |state: State, disc_out: bool| {
+            let record = with_state(film_job(), state);
+            message(&NotifyEvent::Resumed, &About { disc_out, ..in_d(&record) })
+        };
+        for state in [State::Fingerprinted, State::Ripping, State::Copying] {
+            assert_eq!(said(state.clone(), true), "Casablanca: I can go on. Put the disc in again.", "{state:?}");
+            assert_eq!(said(state.clone(), false), "Casablanca: I am going on again.", "{state:?}");
+        }
+        // The file phase needs no disc.
+        assert_eq!(said(State::Inspecting, true), "Casablanca: I am going on again.");
+    }
+
+    /// A step of the disc phase runs again only with the disc in the drive, so a failed one says so.
+    #[test]
+    fn a_retry_of_a_disc_phase_step_says_that_it_needs_the_disc() {
+        let class = FailureClass::Unknown;
+        let failure = |from: State, why: &str| {
+            let state = State::Failed { class, from: Box::new(from) };
+            told(failed(class), &with_message(with_state(film_job(), state), why))
+        };
+        for from in [State::Fingerprinted, State::Ripping] {
+            assert_eq!(
+                failure(from.clone(), "made-up sentence"),
+                "Casablanca: something went wrong, and this disc is not filed. To try again, with the disc in the \
+                 drive: lazymkvctl retry abc-1. Details: made-up sentence",
+                "{from:?}"
+            );
+            assert_eq!(
+                failure(from.clone(), CANCELLED),
+                "Casablanca: stopped, as you asked. To start it again, with the disc in the drive: lazymkvctl retry \
+                 abc-1",
+                "{from:?}"
+            );
+        }
+        assert_eq!(
+            failure(State::Inspecting, "made-up sentence"),
+            "Casablanca: something went wrong, and this disc is not filed. To try again: lazymkvctl retry abc-1. \
+             Details: made-up sentence"
+        );
+        assert_eq!(
+            failure(State::Remuxing, CANCELLED),
+            "Casablanca: stopped, as you asked. To start it again: lazymkvctl retry abc-1"
+        );
+    }
+
+    /// A copy starts from its beginning, so a read error in it does not say that the job goes on where it stopped.
+    #[test]
+    fn a_read_error_in_a_copy_tries_again() {
+        let class = FailureClass::MediaReadError;
+        for (from, then) in [(State::Copying, "I try again"), (State::Ripping, "I go on where I stopped")] {
+            let record = with_state(film_job(), State::Failed { class, from: Box::new(from) });
+            assert_eq!(
+                told(failed(class), &record),
+                format!(
+                    "Casablanca: the drive could not read the whole disc. Clean the disc and put it in again, and \
+                     {then}. If that does not help, try the other drive."
+                )
+            );
+        }
+    }
+
+    /// PU5-R11: a disc that came out with a title unread. The details are the record's message, which names the title
+    /// and what is kept. When the drive did not let the disc go, `eject_failed` does not say that the disc is done.
+    #[test]
+    fn a_disc_with_an_unread_title_names_it_and_is_not_said_to_be_done() {
+        let mut record = show_job(1, &[&[1], &[2, 3], &[4]], &["", "", ""]);
+        record.titles[0].verified = false;
+        record.titles[0].read_failures = 2;
+        let class = FailureClass::MediaReadError;
+        for ejected in [true, false] {
+            let details = unfinished_text(&record, ejected).unwrap();
+            assert!(details.starts_with("title 0 (season 1 episode 1, "), "{details}");
+            assert!(details.contains(" could not be read; 2 of 3 titles are kept; the disc "), "{details}");
+            let from = Box::new(State::Ripping);
+            let job = with_state(with_message(record.clone(), &details), State::Failed { class, from });
+            assert_eq!(
+                told(failed(class), &job),
+                format!(
+                    "The Office: the drive could not read the whole disc. Clean the disc and put it in again, and I go \
+                     on where I stopped. If that does not help, try the other drive. Details: {details}"
+                )
+            );
+            assert_eq!(
+                told(NotifyEvent::EjectFailed, &job),
+                "The Office: the drive did not let the disc go. Take it out by hand."
+            );
+        }
+    }
+
+    /// A job held with no review reason because no library folder for its kind is set says so.
+    #[test]
+    fn a_hold_for_want_of_a_library_folder_says_which_is_not_set() {
+        let record = film_job();
+        for (kind, folder) in [(Kind::Tv, "shows"), (Kind::Movie, "films")] {
+            let about = About { no_folder: Some(kind), ..in_d(&record) };
+            assert_eq!(
+                message(&held(&[]), &about),
+                format!(
+                    "Casablanca: no folder for {folder} was set when this disc came in, so I could not file it. Set \
+                     one, then: lazymkvctl rip-again abc-1, and put the disc in again."
+                )
+            );
+            // A hold with a reason says the reason.
+            assert_eq!(
+                message(&held(&[ReviewReason::TvUnmapped]), &about),
+                "Casablanca: I need to know which season and episodes these are. Answer with: lazymkvctl review abc-1"
+            );
+        }
+    }
+
+    /// A lookup that waits because TMDb has no token it takes says how to set one.
+    #[test]
+    fn a_wait_for_want_of_a_working_token_says_how_to_set_one() {
+        for reason in [PendingReason::NoToken, PendingReason::TokenRefused] {
+            let why = format!("dischash: HTTP 500; search: {}", reason_text(&reason));
+            let record = with_message(film_job(), &why);
+            assert_eq!(
+                told(waiting(WaitReason::Lookup), &record),
+                format!(
+                    "Casablanca: I need a working TMDb token. On the ripping PC: lazymkvctl secret set tmdb_token. I \
+                     go on by myself within an hour after that. Details: {why}"
+                )
+            );
+            // Another wait keeps its words whatever its details say.
+            let other = told(waiting(WaitReason::Network), &record);
+            assert!(other.starts_with("Casablanca: MakeMKV needs the internet"), "{other}");
+        }
+    }
+
+    /// A film with more than one filed title names their number and the first one's folder.
+    #[test]
+    fn a_filed_film_of_two_files_names_the_folder() {
+        let folder = "M:/Movies/Casablanca (1942)";
+        let first = format!("{folder}/Casablanca (1942).mkv");
+        let second = format!("{folder}/Casablanca (1942) - Second.mkv");
+        let mut film = film_job();
+        film.titles = vec![title_record(0, Some(&first)), title_record(1, Some(&second))];
+        assert_eq!(
+            told(NotifyEvent::Filed, &film),
+            format!("Casablanca: it is in the library, 2 files under {folder}")
+        );
+    }
+
+    /// R38: a job with a filed title was filed before, so a failure does not say that its disc is not filed.
+    #[test]
+    fn a_failure_with_a_filed_title_does_not_say_that_the_disc_is_not_filed() {
+        let mut film = film_job();
+        let path = "M:/Movies/Casablanca (1942)/Casablanca (1942).mkv";
+        film.titles = vec![title_record(0, None), title_record(1, Some(path))];
+        let again = "Casablanca: something went wrong. To try again: lazymkvctl retry abc-1.";
+        let class = FailureClass::Unknown.as_str();
+        assert_eq!(told(failed(FailureClass::Unknown), &film), format!("{again} Details: class {class}"));
+        let record = with_message(film.clone(), "made-up sentence");
+        assert_eq!(told(failed(FailureClass::Unknown), &record), format!("{again} Details: made-up sentence"));
+        // A title with no filed path is no filed disc.
+        film.titles = vec![title_record(0, None)];
+        assert_eq!(
+            told(failed(FailureClass::Unknown), &film),
+            format!(
+                "Casablanca: something went wrong, and this disc is not filed. To try again: lazymkvctl retry abc-1. \
+                 Details: class {class}"
+            )
+        );
+    }
+
+    /// The message of `lazymkvctl test-message` is about no job and no drive, so it has no first words.
+    #[test]
+    fn the_test_message_has_no_first_words() {
+        assert_eq!(
+            message(&NotifyEvent::Test, &About::default()),
+            "This is a test message from lazymkv. If you can read it, messages reach you here."
+        );
+    }
+
+    /// No message shows a name from the code before its details.
+    #[test]
+    fn every_event_reason_class_and_wait_has_words() {
+        let mut events = vec![
+            NotifyEvent::DiscDone,
+            NotifyEvent::AlreadyRipped,
+            NotifyEvent::Filed,
+            NotifyEvent::Resumed,
+            NotifyEvent::EjectFailed,
+            held(&[]),
+        ];
+        events.extend(ReviewReason::ALL.map(|reason| held(&[reason])));
+        events.extend(FailureClass::ALL.map(failed));
+        events.extend(WaitReason::ALL.map(waiting));
+        let detailed = with_message(film_job(), "made-up sentence");
+        for record in [film_job(), detailed] {
+            for event in &events {
+                let text = told(event.clone(), &record);
+                let words = text.split(" Details: ").next().unwrap_or_default();
+                let after = words.strip_prefix("Casablanca: ").unwrap_or_default();
+                assert!(!after.is_empty() && !words.contains('_'), "{event:?}: {text}");
+            }
+        }
+    }
+}
