@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Value};
 
+use crate::check_text::CheckCode;
 use crate::job::{FailureClass, NotifyEvent, State};
 use crate::keep::Key;
 use crate::lookup::tmdb::TmdbIdentity;
@@ -837,6 +838,10 @@ pub struct Progress {
 pub struct SelfTest {
     /// The checks, in the order they ran.
     pub checks: Vec<SelfTestCheck>,
+    /// When the last whole self-test ended, in Unix seconds; None before the first one, and from an engine that does
+    /// not say (EP-R19). Def: the desktop app's engine part, task 8. Use: the desktop app's engine part, task 11.
+    #[serde(default)]
+    pub finished_unix: Option<u64>,
 }
 
 /// One check of the self-test (spec 4.5). Def: T7. Use: T26, T28.
@@ -857,6 +862,19 @@ pub struct SelfTestCheck {
     pub found: Option<String>,
     /// Whether the check could not run because a job was using the resource.
     pub busy: bool,
+    /// The result in one word, `Other` from an engine that does not say; `check_text` makes the sentence. Def: the
+    /// desktop app's engine part, task 8. Use: the desktop app's engine part, task 9.
+    #[serde(default)]
+    pub code: CheckCode,
+    /// The computer the check is about, or None (EP-R15). Def and use: as `code`.
+    #[serde(default)]
+    pub host: Option<String>,
+    /// The version asked for, or None (EP-R15). Def and use: as `code`.
+    #[serde(default)]
+    pub minimum: Option<String>,
+    /// The free bytes of a checked folder, or None. Def and use: as `code`.
+    #[serde(default)]
+    pub free_bytes: Option<u64>,
 }
 
 /// Spec 12's notification: the event flattened (its `event` tag and fields) beside the job, the message and the time
@@ -1151,7 +1169,19 @@ mod tests {
         let Ok(Reply::Push(envelope)) = read_reply(&line) else { panic!("not a push") };
         assert_eq!((envelope.kind.as_str(), envelope.id), ("command_output", Some(9)));
         assert_eq!(push_line(&Push::SelftestResult(SelfTest::default()), Some(9)),
-            r#"{"v":1,"type":"selftest_result","id":null,"payload":{"checks":[]}}"#);
+            r#"{"v":1,"type":"selftest_result","id":null,"payload":{"checks":[],"finished_unix":null}}"#);
+    }
+
+    #[test]
+    fn a_check_writes_its_word_after_the_keys_of_before() {
+        let read: SelfTestCheck = serde_json::from_value(json!({"name": "staging_root", "ok": true, "detail": "fine",
+            "path": null, "version": null, "found": null, "busy": false})).unwrap();
+        let checked = SelfTestCheck { code: CheckCode::LittleRoom, host: Some("homeserver".to_string()),
+            free_bytes: Some(7), ..read };
+        let line = serde_json::to_string(&checked).unwrap();
+        assert!(line.ends_with(
+            r#""busy":false,"code":"little_room","host":"homeserver","minimum":null,"free_bytes":7}"#), "{line}");
+        assert_eq!(serde_json::from_str::<SelfTestCheck>(&line).unwrap(), checked);
     }
 
     #[test]
@@ -1400,6 +1430,7 @@ mod tests {
         value["discs_waiting"] = json!([]);
         value["engine"] = json!(EngineInfo::default());
         value["drives"] = json!([]);
+        value["selftest"]["finished_unix"] = json!(null);
         assert_eq!(serde_json::to_value(&older).unwrap(), value);
         value["keep_open"] = json!(Key::ALL.map(Key::as_str));
         value["discs_waiting"] = json!([

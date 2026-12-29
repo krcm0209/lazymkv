@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use lazymkv_clients::{authentication_url, user_agent, webhook_target, HttpTransport, TransportError, WebhookTarget};
+use lazymkv_core::check_text::CheckCode;
 use lazymkv_core::ipc::{OutputStream, SelfTest, SelfTestCheck, WEBHOOK_SECRETS};
 use lazymkv_core::job::{Event, State, Tool};
 use lazymkv_core::plan::{Kind, Mode};
@@ -216,9 +217,22 @@ fn shown_name(field: &str) -> Option<String> {
     Some(shown.to_string()).filter(|shown| !shown.is_empty())
 }
 
-/// A check with no path, version or place, not busy.
+/// A check with no path, version or place, not busy. Its word is `Other` until the desktop app's engine part, task 9,
+/// gives each row its own.
 pub(crate) fn check(name: &str, ok: bool, detail: String) -> SelfTestCheck {
-    SelfTestCheck { name: name.to_string(), ok, detail, path: None, version: None, found: None, busy: false }
+    SelfTestCheck {
+        name: name.to_string(),
+        ok,
+        detail,
+        path: None,
+        version: None,
+        found: None,
+        busy: false,
+        code: CheckCode::Other,
+        host: None,
+        minimum: None,
+        free_bytes: None,
+    }
 }
 
 /// The check of `name` before it ran (S80): not ok, not busy, every optional field None. Def: T26. Use: T26.
@@ -234,7 +248,7 @@ pub(crate) fn first_selftest(makemkv: SelfTestCheck) -> SelfTest {
     let roots = ["staging_root", "tuning_root", "movies_root", "tv_root"];
     let others = ["mkvmerge", "ffprobe", "ffmpeg", "java"].into_iter().chain(roots).chain(["tmdb_token"]);
     let names = others.chain(WEBHOOK_SECRETS).chain(MENU_CHECKS);
-    SelfTest { checks: std::iter::once(makemkv).chain(names.map(not_checked)).collect() }
+    SelfTest { checks: std::iter::once(makemkv).chain(names.map(not_checked)).collect(), finished_unix: None }
 }
 
 /// The serde spelling of `found`, as the check's `found` shows it (design part 9.2).
@@ -817,7 +831,7 @@ impl CheckEnv {
         } else {
             checks.extend(menu_checks(&self.agent, self.host.as_ref(), settings));
         }
-        SelfTest { checks }
+        SelfTest { checks, finished_unix: None }
     }
 
     /// AwaitingTool's re-check (Ruling S81): for a disc-phase return (or an extraction), `makemkvcon` and `mkvmerge`
@@ -1006,6 +1020,7 @@ fn space_freed(
 pub(crate) mod tests {
     use super::*;
     use lazymkv_clients::RecordedTransport;
+    use lazymkv_core::check_text::CHECK_ROWS;
     use lazymkv_core::testsupport::Scratch;
     use lazymkv_platform::fakes::FakeShares;
 
@@ -1014,7 +1029,8 @@ pub(crate) mod tests {
     const HOOK: &str = "http://ha.local:8123/api/webhook/hook-sentinel-7f3a";
 
     fn webhook_ok(name: &str, detail: &str, ok: bool) -> SelfTestCheck {
-        SelfTestCheck { name: name.to_string(), ok, detail: detail.to_string(), path: None, version: None, found: None, busy: false }
+        SelfTestCheck { name: name.to_string(), ok, detail: detail.to_string(), path: None, version: None, found: None,
+            busy: false, code: CheckCode::Other, host: None, minimum: None, free_bytes: None }
     }
 
     #[test]
@@ -1094,6 +1110,9 @@ pub(crate) mod tests {
         assert_eq!(names, ["makemkvcon", "mkvmerge", "ffprobe", "ffmpeg", "java", "staging_root", "tuning_root",
                            "movies_root", "tv_root", "tmdb_token", "ha_webhook_url", "webhook_url", "menu_runtime",
                            "menu_launcher", "menu_access", "menu_java"]);
+        // `check_text` knows the rows by the same names; two of them come with the app's engine part, task 10.
+        let known = CHECK_ROWS.into_iter().filter(|row| !matches!(*row, "drive" | "start_at_sign_in"));
+        assert_eq!(names, known.collect::<Vec<_>>());
         for check in &first.checks[1..] {
             assert_eq!((check.ok, check.detail.as_str()), (false, "not checked since the engine started"), "{}", check.name);
         }
