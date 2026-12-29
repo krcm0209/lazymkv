@@ -10,7 +10,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use common::{floor, hold_without_watchdogs, limits, lose_at_spawn, title, wait_taken, Client, ProbeHold, WAIT};
+use common::{
+    answer_number, change_answer, floor, hold_without_watchdogs, job_log, job_of, limits, lose_at_spawn, put, rips,
+    run_job, title, wait_taken, Client, ProbeHold, WAIT,
+};
 use lazymkv_core::ipc::Notification;
 use lazymkv_core::job::{Event, FailureClass, NotifyEvent, State, WaitReason};
 use lazymkv_core::plan::Kind;
@@ -101,61 +104,6 @@ fn spoil(tools: &Path, titles: &[(&str, Bad)]) {
         *rip = answer;
     }
     put(&tools.join("makemkvcon64.json"), &serde_json::to_vec(&scenario).unwrap());
-}
-
-/// Makes `change` to the answer of the scenario `file` in the tools folder whose needles are `needles`. A later `spoil`
-/// undoes a change of `makemkvcon64.json`.
-fn change_answer(h: &Harness, file: &str, needles: &[&str], change: impl FnOnce(&mut Value)) {
-    let path = h.tools().join(file);
-    let mut scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let mut answers = scenario["responses"].as_array_mut().unwrap().iter_mut();
-    let answer = answers.find(|answer| answer["args_contain"] == json!(needles));
-    change(answer.unwrap_or_else(|| panic!("no answer for {needles:?} in {file}")));
-    put(&path, &serde_json::to_vec(&scenario).unwrap());
-}
-
-/// The number by which `wait_taken` knows the answer of the stand-in makemkvcon's scenario whose needles are `needles`:
-/// its position in the file.
-fn answer_number(h: &Harness, needles: &[&str]) -> String {
-    let path = h.tools().join("makemkvcon64.json");
-    let scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let mut answers = scenario["responses"].as_array().unwrap().iter();
-    let position = answers.position(|answer| answer["args_contain"] == json!(needles));
-    position.unwrap_or_else(|| panic!("no answer for {needles:?}")).to_string()
-}
-
-/// Writes `bytes` to a file beside `path` that is then renamed over it. The engine may be running, and a stand-in that
-/// reads the file meanwhile gets the old one or the new one, never half of one (as `change_responses` does).
-fn put(path: &Path, bytes: &[u8]) {
-    let partial = path.with_extension("partial");
-    fs::write(&partial, bytes).unwrap();
-    fs::rename(&partial, path).unwrap();
-}
-
-/// The title key of every rip asked of makemkvcon, in order: the name of its last argument, the title folder
-/// `<staging>/<job>/rip/<key>`. It counts the rips of both drives and of both discs, whose keys are the same.
-fn rips(h: &Harness) -> Vec<String> {
-    let rips = h.spawns().into_iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "mkv"));
-    rips.map(|spawn| Path::new(spawn.args.last().unwrap()).file_name().unwrap().to_str().unwrap().to_string()).collect()
-}
-
-/// The first job of `disc`, in any drive.
-fn job_of(h: &Harness, disc: &str) -> String {
-    format!("{}-1", h.fingerprint(disc).to_ascii_lowercase())
-}
-
-/// Inserts `disc` in `drive`, waits until its job is Filed or Failed, and settles: the job's ID. It is for a disc's
-/// first insertion only: a job that has ended before is in such a state already, and the wait would return at once.
-fn run_job(h: &Harness, drive: &str, disc: &str) -> String {
-    h.insert(drive, disc);
-    let id = job_of(h, disc);
-    h.wait("the job ends", |h| ["Filed", "Failed"].contains(&h.state_of(&id).as_str()));
-    h.settle();
-    id
-}
-
-fn job_log(h: &Harness, id: &str) -> String {
-    fs::read_to_string(h.job_dir(id).join("job.log")).unwrap()
 }
 
 /// The job.log lines of sentence 7 for the title `key`, in order, each from the title's key on.

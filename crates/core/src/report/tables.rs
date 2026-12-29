@@ -402,6 +402,7 @@ const JOB: &[Row] = &[
     ("/titles/*/rip_started_ms", Time),
     ("/titles/*/copy_index", Number),
     ("/titles/*/read_failures", Number),
+    ("/titles/*/left_out", Sentence),
     ("/filed_unix", Time),
     // Paths in the library.
     ("/collisions", Blank),

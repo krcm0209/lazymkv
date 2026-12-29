@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use lazymkv_core::job::State;
-use lazymkv_core::record::{JobRecord, TuningCopy};
+use lazymkv_core::record::{JobRecord, TitleRecord, TuningCopy};
 use lazymkv_core::review_doc::RipCheck;
 use lazymkv_core::settings::configured_root;
 use lazymkv_platform::{Reach, ShareConnector};
@@ -62,7 +62,8 @@ pub(crate) fn retention_ended(record: &JobRecord, retention_days: u32, now_unix:
 /// value. A title folder that cannot be read or listed for any other reason is `Unanswered` with the error's text,
 /// `<folder>: <error>`. A folder that reads as not found is `Gone` only when `reach` of the staging root still
 /// answers, because Windows reports a dropped share as "not found" (T35-R15); otherwise it is `Unanswered` with the
-/// share's reason.
+/// share's reason. An extra's rip is not asked for: the movie is filed again without it (the what-to-keep design, part
+/// 9.5).
 /// Def: T33-12. Changed: T35-4, T35-10, T36-10.
 pub(crate) fn rip_state(job: &JobContext, shares: &dyn ShareConnector, now_unix: u64) -> RipState {
     if let Some(on_unix) = job.record.rip_deleted_unix {
@@ -75,7 +76,8 @@ pub(crate) fn rip_state(job: &JobContext, shares: &dyn ShareConnector, now_unix:
         return RipState::Unanswered(why);
     }
     let plan = job.record.plan.as_ref();
-    for title in job.record.titles.iter().filter(|title| has_staged_file(plan, title)) {
+    let is_main = |title: &&TitleRecord| !plan.is_some_and(|plan| plan.is_extra(&title.key));
+    for title in job.record.titles.iter().filter(is_main).filter(|title| has_staged_file(plan, title)) {
         let dir = staged_dir_of(root, &job.record.id, plan, title);
         let listed = match fs::symlink_metadata(&dir) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -126,7 +128,7 @@ mod tests {
     use lazymkv_clients::LookupBook;
     use lazymkv_core::job::{FailureClass, Held};
     use lazymkv_core::profile::JOB_PROFILE_FILE;
-    use lazymkv_core::record::{TitleRecord, JOB_FORMAT};
+    use lazymkv_core::record::JOB_FORMAT;
     use lazymkv_core::review::{Note, Noted};
     use lazymkv_core::settings::Settings;
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
@@ -144,6 +146,7 @@ mod tests {
             rip_started_ms: None,
             copy_index: None,
             read_failures: 0,
+            left_out: None,
         }
     }
 

@@ -1029,6 +1029,7 @@ fn held_for_a_commentary(id: &str, settings: &Settings) -> (lazymkv_core::record
         rip_started_ms: None,
         copy_index: None,
         read_failures: 0,
+        left_out: None,
     }];
     record.plan = Some(planned);
     (record, scan)

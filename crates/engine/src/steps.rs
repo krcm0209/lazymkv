@@ -71,6 +71,7 @@ use lazymkv_tools::{
 use serde_json::{json, Value};
 
 use crate::arrival::{chain_inputs, round_inputs};
+use crate::extras::{leave_out, left_out_by, left_out_line, open_extras};
 use crate::file_phase::{
     engine_decide_inputs, is_own, job_menu, job_passes, job_work, library_facts, library_unread, lookup_word,
     move_aside, own_files, partial_path, place_with, planned_again, put_back_landing, put_back_with, read_back_inputs,
@@ -86,8 +87,8 @@ use crate::review_store::{self, ReviewFile, Reviewed};
 use crate::room::{with_room, RoomDesk};
 use crate::selftest::{below_its_minimum, tool_version, version_args, JudgedTools, MakeMkv, VersionRun};
 use crate::space::{
-    extract_check, library_root, make_root, planned_check, refine_remux_promise, staged_bytes, staged_remux_check,
-    unreachable, volume_of, Promises, SpaceCheck,
+    extra_check, extract_check, library_root, make_root, planned_check, planned_remux_promise, refine_remux_promise,
+    staged_bytes, staged_remux_check, unreachable, volume_of, PromisedStep, Promises, SpaceCheck,
 };
 use crate::staged::{
     clear_incomplete, copy_checked, evidence_file, staged_state, tuning_dir, unit_outputs_left, work_dir, Staged,
@@ -241,6 +242,7 @@ fn new_title(planned: &PlannedTitle) -> TitleRecord {
         rip_started_ms: None,
         copy_index: None,
         read_failures: 0,
+        left_out: None,
     }
 }
 
@@ -324,11 +326,13 @@ pub(crate) fn staged_dir_of(staging: &str, id: &str, plan: Option<&Plan>, title:
     }
 }
 
-/// The titles of `plan` that have a staged file (T36-R29): in copy mode the wanted titles only, since a title that is
-/// not wanted was never extracted; in direct mode every title, whose rip is kept (T34-R5). Def: T36-10.
+/// The titles of `plan` whose staged file the passes read (T36-R29): in copy mode the main titles only, since a title
+/// that is not wanted was never extracted; in direct mode every title but the extras, a title that is not wanted among
+/// them, whose rip is kept (T34-R5). No pass runs for an extra (the what-to-keep design, part 9.5). Def: T36-10.
 fn staged_titles(plan: &Plan) -> impl Iterator<Item = &PlannedTitle> {
     let copy = plan.mode == Mode::Copy;
-    plan.titles.iter().filter(move |title| !copy || title.role != PlannedRole::NotWanted)
+    let main = plan.titles.iter().filter(|title| !title.role.is_extra());
+    main.filter(move |title| !copy || title.role != PlannedRole::NotWanted)
 }
 
 /// What one run of Decide finds of the job's menu map, over all its titles.
@@ -350,18 +354,20 @@ fn plan_of<'p>(decides: &'p Plan, plan: &'p Plan, key: &str) -> &'p Plan {
 }
 
 /// Whether the staged title `planned` gets decided: its role in `decides`, the plan that Decide would use, or its own
-/// where that plan has no such title.
+/// where that plan has no such title. An extra gets no decision (the what-to-keep design, part 9.5).
 fn gets_decided(decides: &Plan, planned: &PlannedTitle) -> bool {
     let title = decides.titles.iter().find(|title| title.key == planned.key);
-    title.unwrap_or(planned).role != PlannedRole::NotWanted
+    let role = &title.unwrap_or(planned).role;
+    *role != PlannedRole::NotWanted && !role.is_extra()
 }
 
-/// Whether `title` has a staged file: false only for a title `plan`, in copy mode, does not want and that was never
-/// extracted (its record has no `rip_index`, which the extraction posts, T36-E21); true with no plan. A title that was
-/// extracted and then answered as not wanted keeps its file under `extract/`, as a Direct job's unwanted title keeps
-/// its rip. Def: T36-10. Changed: Task 12 (T36-E21). Use: `rip_state`, `read_evidence`, `staged_keys`.
+/// Whether `title` has a staged file: false for an extra that is left out (the what-to-keep design, part 9.5), and for
+/// a title that `plan`, in copy mode, does not want or calls an extra and that was never extracted (its record has no
+/// `rip_index`, which the extraction posts, T36-E21); true with no plan. A title that was extracted and then answered
+/// as not wanted keeps its file under `extract/`, as a Direct job's unwanted title keeps its rip. Def: T36-10.
+/// Changed: Task 12 (T36-E21). Use: `rip_state`, `read_evidence`, `staged_keys`.
 pub(crate) fn has_staged_file(plan: Option<&Plan>, title: &TitleRecord) -> bool {
-    plan.is_none_or(|plan| {
+    title.left_out.is_none() && plan.is_none_or(|plan| {
         plan.mode != Mode::Copy
             || title.rip_index.is_some()
             || staged_titles(plan).any(|planned| planned.key == title.key)
@@ -369,13 +375,14 @@ pub(crate) fn has_staged_file(plan: Option<&Plan>, title: &TitleRecord) -> bool 
 }
 
 /// The keys of the titles the dataset copy takes: the plan's titles, in plan order, whose record title
-/// `has_staged_file`. A planned title with no record is left out, and a record with no plan has none. Def: phase 3
-/// pull request 7, Task 1b. Use: the owner's `start_copy`.
+/// `has_staged_file`. An extra has no dataset. A planned title with no record is left out, and a record with no plan
+/// has none. Def: phase 3 pull request 7, Task 1b. Use: the owner's `start_copy`.
 pub(crate) fn staged_keys(record: &JobRecord) -> Vec<String> {
     let Some(plan) = record.plan.as_ref() else { return Vec::new() };
     let recorded = |key: &str| record.titles.iter().find(|title| title.key == key);
     let staged = |key: &&str| recorded(key).is_some_and(|title| has_staged_file(Some(plan), title));
-    plan.titles.iter().map(|planned| planned.key.as_str()).filter(staged).map(str::to_string).collect()
+    let titles = plan.titles.iter().filter(|planned| !planned.role.is_extra());
+    titles.map(|planned| planned.key.as_str()).filter(staged).map(str::to_string).collect()
 }
 
 /// The failure an extraction feeds (T36-R5): ExtractFailed with `failure`, but never as MediaReadError, whose row
@@ -408,13 +415,14 @@ fn with_hash_errors(mut reviews: Vec<ReviewReason>, hash_errors: bool) -> Vec<Re
     sorted_unique(reviews)
 }
 
-/// The title ExtractTitle and VerifyFile in Extracting work on (T36-R29): the first title of `plan`, in plan order,
-/// that is wanted and not done (`is_done`), as its position in `titles` (found by its key), and whether it is the last,
-/// no other wanted title being left that is not done. None when every wanted title is done. A wanted title with no
-/// record is passed over. Def: T36-10.
+/// The title ExtractTitle and VerifyFile in Extracting work on (T36-R29): the first title of `plan`, in plan order and
+/// the extras after all main titles, that is wanted and not done (`is_done`), as its position in `titles` (found by its
+/// key), and whether it is the last, no other wanted title being left that is not done. None when every wanted title
+/// is done. A wanted title with no record is passed over. Def: T36-10.
 fn extraction_target(plan: &Plan, titles: &[TitleRecord]) -> Option<(usize, bool)> {
     let wanted: Vec<usize> = plan
-        .wanted_titles()
+        .main_titles()
+        .chain(plan.extras())
         .filter_map(|planned| titles.iter().position(|title| title.key == planned.key))
         .collect();
     let mut open = wanted.into_iter().filter(|at| !is_done(&titles[*at]));
@@ -550,9 +558,9 @@ fn scan_falls_back(failure: Failure) -> bool {
     matches!(failure.class, FailureClass::Unknown | FailureClass::MediaReadError)
 }
 
-/// `result` of RipTitle, or of VerifyFile in Ripping, for a job with the mark `unread` (PU5-R10): while a title is not
-/// done, TitleRipFailed of class Unknown (a silent drive listing, the drive missing from it, the index guard) is given
-/// as MediaReadError, so the disc put in again goes on with the job and starts no new one, and `; <sentence 1>`
+/// `result` of RipTitle, or of VerifyFile in Ripping, for a job with the mark `unread` (PU5-R10): while a main title is
+/// not done, TitleRipFailed of class Unknown (a silent drive listing, the drive missing from it, the index guard) is
+/// given as MediaReadError, so the disc put in again goes on with the job and starts no new one, and `; <sentence 1>`
 /// follows its message while a title is unread. Any other result is unchanged: a cancelled step's, another event or
 /// class, and any result in another state or without the mark. Def: PU5-T5. Use: `RealSteps::run`.
 fn kept_resumable(record: &JobRecord, result: StepResult) -> StepResult {
@@ -560,7 +568,9 @@ fn kept_resumable(record: &JobRecord, result: StepResult) -> StepResult {
         &result.event,
         Some(Event::TitleRipFailed { failure }) if failure.class == FailureClass::Unknown
     );
-    let marked = record.state == State::Ripping && record.unread && !record.titles.iter().all(is_done);
+    let is_extra = |title: &TitleRecord| record.plan.as_ref().is_some_and(|plan| plan.is_extra(&title.key));
+    let missing = record.titles.iter().any(|title| !is_done(title) && !is_extra(title));
+    let marked = record.state == State::Ripping && record.unread && missing;
     if !failed_unknown || !marked || result.message.as_deref() == Some(CANCELLED) {
         return result;
     }
@@ -1229,10 +1239,10 @@ impl StepRunner for RealSteps {
             (Action::EmptyCopyDirectory, _) => step.empty_copy_directory(),
             (Action::CheckSpace, State::Decided { .. }) => step.remux_space(),
             (Action::CheckSpace, State::Extracting) => step.extract_space(),
-            (Action::RipTitle, _) => resumable(step.rip_title()),
-            (Action::ExtractTitle, _) => step.extract_title(),
-            (Action::VerifyFile, State::Ripping) => resumable(step.verify_rip()),
-            (Action::VerifyFile, State::Extracting) => step.verify_extraction(),
+            (Action::RipTitle, _) => resumable(step.or_left_out(step.rip_title())),
+            (Action::ExtractTitle, _) => step.or_left_out(step.extract_title()),
+            (Action::VerifyFile, State::Ripping) => resumable(step.or_left_out(step.verify_rip())),
+            (Action::VerifyFile, State::Extracting) => step.or_left_out(step.verify_extraction()),
             (Action::VerifyFile, State::Remuxing) => step.verify_partial(),
             (Action::Eject, _) => step.eject(),
             (Action::EmptyTitleDirectory, _) => step.empty_title_directory(),
@@ -1449,10 +1459,11 @@ impl Step<'_> {
     /// Posts the edit that makes the title `key` done (`is_done`), unless the step was cancelled (R22.11). In Ripping
     /// the same edit counts the title in `titles_read` (PU5-R4): were it counted before the title is done, VerifyFile
     /// would not find the title just ripped (`next_title`). In Extracting the title was read from the copy, so it is
-    /// not counted. False when cancelled. Def: PU5-T5. Use: `verify_staged`, `verify_failed`.
+    /// not counted, and an extra never is (KP6-R6). False when cancelled. Def: PU5-T5. Use: `verify_staged`,
+    /// `verify_failed`.
     fn post_done(&self, key: &str, edit: impl FnOnce(&mut TitleRecord) + Send + 'static) -> bool {
+        let counted = self.job.record.state == State::Ripping && !self.is_extra(key);
         let key = key.to_string();
-        let counted = self.job.record.state == State::Ripping;
         self.post_edit(move |record| {
             if let Some(title) = record.titles.iter_mut().find(|title| title.key == key) {
                 edit(title);
@@ -1461,6 +1472,87 @@ impl Step<'_> {
                 }
             }
         })
+    }
+
+    /// Whether the job's plan calls the title `key` an extra.
+    fn is_extra(&self, key: &str) -> bool {
+        self.job.record.plan.as_ref().is_some_and(|plan| plan.is_extra(key))
+    }
+
+    /// `outcome` of the rip, the extraction or one of their two checks, turned into TitleVerified when it would stop
+    /// the job or try again because of an extra (the what-to-keep design, part 9.5): what `left_out_by` says of the
+    /// event is left out, the extra the step worked on and, when the next one would end the same way, all later ones.
+    /// Each gets its line in job.log, after the step's own message, and one posted edit sets `left_out` and adds the
+    /// notes. `last` is true when no title is open any more. Every other outcome is unchanged, and so is every outcome
+    /// of a main title. A refused post is the cancelled result. Def: what-to-keep plan 6, T5. Use: `RealSteps::run`.
+    fn or_left_out(&self, outcome: Outcome) -> Outcome {
+        let result = outcome.unwrap_or_else(|early| early);
+        let Some(leaves) = result.event.as_ref().and_then(left_out_by) else {
+            return Ok(result);
+        };
+        let record = &self.job.record;
+        let (plan, at) = if record.state == State::Extracting {
+            let plan = self.made_again().ok().map(|(plan, _)| plan);
+            let at = plan.as_ref().and_then(|plan| extraction_target(plan, &record.titles)).map(|(at, _)| at);
+            (plan, at)
+        } else {
+            (record.plan.clone(), next_title(record))
+        };
+        let (Some(plan), Some(at)) = (plan, at) else {
+            return Ok(result);
+        };
+        let key = record.titles[at].key.as_str();
+        if !plan.is_extra(key) {
+            return Ok(result);
+        }
+        // An extra is worked on only when every main title is done, so the open extras are all that is left.
+        let open = open_extras(&plan, &record.titles);
+        let left = if leaves.later_too { open.clone() } else { vec![key.to_string()] };
+        let last = open.iter().all(|key| left.contains(key));
+        // The space check and the verification have written their sentences themselves.
+        let written = matches!(result.event, Some(Event::SpaceShort | Event::TitleVerifyFailed { .. }));
+        if let Some(message) = result.message.filter(|_| !written) {
+            self.log(&format!("{key}: {message}"));
+        }
+        for key in &left {
+            self.log(&left_out_line(key, leaves.why));
+        }
+        if !self.post_edit(leave_out(left, leaves.why)) {
+            return Err(cancelled());
+        }
+        Ok(event(Event::TitleVerified { last }))
+    }
+
+    /// The check of the title `key` before its rip or its extraction when `plan` calls it an extra (the what-to-keep
+    /// design, part 9.5): the staging root is reached, then asked for the extra's size beside what the movie's remux
+    /// still needs there, when the library is on the same volume (`extra_check`, through `with_room`). Err is the
+    /// step's result: ShareLost, or SpaceShort, which `or_left_out` turns into an extra left out. Ok for a main title,
+    /// whose room the job's own check has asked for. Def: what-to-keep plan 6, T5. Use: `rip_title`, `extract_title`.
+    fn extra_space(&self, plan: Option<&Plan>, key: &str) -> Result<(), StepResult> {
+        let settings = &self.job.settings;
+        let (Some(plan), Some(staging)) = (plan, settings.staging_root.as_deref()) else {
+            return Ok(());
+        };
+        let Some(extra) = plan.extras().find(|planned| planned.key == key) else {
+            return Ok(());
+        };
+        let shares = self.steps.shares.as_ref();
+        let checked = match shares.reach(staging) {
+            Reach::Unreachable(why) => SpaceCheck::lost(unreachable(staging, &why)),
+            Reach::Reachable => {
+                let volume = volume_of(shares, staging);
+                let shared = library_root(plan, settings).is_some_and(|library| volume_of(shares, library) == volume);
+                let movie = if shared { planned_remux_promise(plan) } else { 0 };
+                let (bytes, promises) = (extra.size.unwrap_or(0), &self.steps.promises);
+                self.with_room(staging, &mut || {
+                    extra_check(bytes, movie, PromisedStep::Rip, staging, shares, promises, self.id)
+                })
+            }
+        };
+        match checked.event {
+            Event::SpaceOk => Ok(()),
+            _ => Err(self.space_result(checked)),
+        }
     }
 
     /// Err(cancelled) once the step's CancelToken is raised.
@@ -1987,7 +2079,8 @@ impl Step<'_> {
     /// mismatch; each stopped run but the last keeps its output under its own name (`keep_stopped`). With no title left
     /// to try, before any tool is looked for: DiscUnfinished while a title is not done (PU5-R1), else no event. No
     /// makemkvcon, then no mkvmerge, gives ToolMissing for that tool before any file is touched, so no title is ripped
-    /// that VerifyFile could not check (spec 10.2; review round 1, V8). A staging folder that cannot be emptied or made
+    /// that VerifyFile could not check (spec 10.2; review round 1, V8). Then an extra gets its own space check
+    /// (`extra_space`). A staging folder that cannot be emptied or made
     /// gives TitleRipFailed classed by the share check, `staging_write_failure` (review round 1, V5 and RR1-8), with
     /// `<folder>: <error>`. A rip that ended on read errors is `title_unread`'s, so the job goes on; a rip that failed
     /// with another class, and any failure of the rescan (PU5-R14), gives TitleRipFailed with its class. A drive the
@@ -2009,6 +2102,7 @@ impl Step<'_> {
         let rip_dir = self.rip_dir(key).ok_or_else(|| unknown(failed, "staging_root is unset"))?;
         let (_, typed) = self.planned_scan().map_err(|error| unknown(failed, error))?;
         let planned = typed.title(title.scan_title).map_err(|error| unknown(failed, error))?;
+        self.extra_space(record.plan.as_ref(), key)?;
         let key_dir = self.job.job_dir.join(key);
         if attempt_left(&key_dir, "rip.txt") {
             self.move_aside(&key_dir).map_err(|error| unknown(failed, error))?;
@@ -2099,13 +2193,20 @@ impl Step<'_> {
     /// be read (try <n>): <reason>`, n counted since the disc last went in, then the title's staging folder `rip_dir`
     /// emptied, since the job may wait for weeks (PU5-R8), with an error of that in job.log; then one posted edit that
     /// adds one to the title's `read_failures` and sets the job's mark `unread` (PU5-R10). Gives TitleUnreadable, whose
-    /// RipTitle takes the next title. A refused post is the cancelled result. Def: PU5-T5.
+    /// RipTitle takes the next title. A refused post is the cancelled result. An extra gets one try, so nothing is
+    /// counted or marked for it: its folder is emptied, and `or_left_out` leaves it out. Def: PU5-T5.
     fn title_unread(&self, title: &TitleRecord, rip_dir: &Path, reason: &str) -> Outcome {
         let key = title.key.clone();
+        let extra = self.is_extra(&key);
         let n = title.read_failures.saturating_add(1);
-        self.log(&format!("{key}: the title could not be read (try {n}): {reason}"));
+        if !extra {
+            self.log(&format!("{key}: the title could not be read (try {n}): {reason}"));
+        }
         if let Err(error) = empty_dir(rip_dir) {
             self.log(&shown(rip_dir, error));
+        }
+        if extra {
+            return Ok(with(Event::TitleUnreadable, reason));
         }
         if !self.post_edit(move |record| {
             record.unread = true;
@@ -2357,7 +2458,8 @@ impl Step<'_> {
     /// rip's verification failed: <message>`, and one posted edit of the title that counts it in `verify_failures`
     /// (review round 1, V12 and RR1-13) and, on the second failure, sets the reasons of `failure_reviews(report, true)`
     /// (verify_failed alone when no report was made) and the report's read errors, which makes the title done
-    /// (`post_done`). A refused post is the cancelled result. Changed: PU5-T5.
+    /// (`post_done`). An extra's failures are only counted: it gets no reason, and `or_left_out` leaves it out after
+    /// the second. A refused post is the cancelled result. Changed: PU5-T5.
     fn verify_failed(
         &self,
         key: &str,
@@ -2370,7 +2472,7 @@ impl Step<'_> {
         self.log(&format!("{key}: the rip's verification failed: {message}"));
         let had = |title: &TitleRecord| title.key == key && title.rip_reviews.contains(&ReviewReason::CopyHashErrors);
         let hash_errors = self.job.record.titles.iter().any(had);
-        let kept = second.then(|| {
+        let kept = (second && !self.is_extra(key)).then(|| {
             let reviews = match &report {
                 Some(report) => failure_reviews(report, true),
                 None => vec![ReviewReason::VerifyFailed],
@@ -2385,6 +2487,7 @@ impl Step<'_> {
                 title.rip_reviews = reviews;
             }
         };
+        // An extra is not counted as read, whichever of the two posts its edit (`post_done`).
         if !(if second { self.post_done(key, edit) } else { self.post_title(key, edit) }) {
             return Err(cancelled());
         }
@@ -2394,9 +2497,14 @@ impl Step<'_> {
     /// Eject (design part 5.6 step 8): Ok gives Ejected; Err gives EjectFailed with the ejector's message, also in
     /// job.log. In Ripping the disc has an unread title and none left to try, and in Copying its copy could not be read
     /// (PU5-R11): either event then carries `unfinished_text` or `uncopied_text`, the message of the job that fails
-    /// with it and waits for its disc, and the ejector's own message is in job.log alone. Changed: PU5-T5, PU5-T6.
+    /// with it and waits for its disc, and the ejector's own message is in job.log alone. With an extra left out and
+    /// the disc out of its drive there is nothing to eject, so it gives Ejected and does not call the ejector (the
+    /// what-to-keep design, part 9.5). Changed: PU5-T5, PU5-T6.
     fn eject(&self) -> Outcome {
         let record = &self.job.record;
+        if self.job.drive_root.is_none() && record.titles.iter().any(|title| title.left_out.is_some()) {
+            return Ok(event(Event::Ejected));
+        }
         let unread = |ejected| match record.state {
             State::Ripping => unfinished_text(record, ejected),
             State::Copying => Some(uncopied_text(ejected)),
@@ -2460,7 +2568,7 @@ impl Step<'_> {
     }
 
     /// CheckSpace in Extracting (spec 7, T36-R14): from the plan made again (`extraction_plan`), staging alone is
-    /// reached, made when only its last folder is missing (`make_root`), and asked for the wanted titles' sizes plus 5
+    /// reached, made when only its last folder is missing (`make_root`), and asked for the main titles' sizes plus 5
     /// percent (`extract_check`), promised as Rip; the library is neither reached nor checked. It runs through
     /// `with_room`, and its result through `space_result`, as the rip's check. An unset `staging_root` gives ShareLost
     /// saying so. Def: T36-10.
@@ -2492,6 +2600,7 @@ impl Step<'_> {
     /// ExtractTitle (spec 6.3 step 9, T36-R17): the title of `extraction_target` of the plan made again
     /// (`extraction_plan`), extracted from the copy with `mkv file:<copy> <copy_index> <folder>`:
     /// - No makemkvcon, then no mkvmerge, gives ToolMissing for that tool before any file is touched.
+    /// - An extra gets its own space check (`extra_space`).
     /// - Its earlier `<key>/extract.txt` is moved aside, then its folder `staged_dir`, `<staging>/<id>/extract/<key>`,
     ///   is emptied or made; one that cannot be is ExtractFailed classed by the share check. No other folder is
     ///   touched: the copy is read, never changed, and the drive is not listed.
@@ -2528,6 +2637,7 @@ impl Step<'_> {
         let copy = copy_dir(staging, self.id);
         let dir = staged_dir(staging, self.id, &plan, title);
         let mut source = self.copy_source(index).map_err(|error| unknown(failed, error))?;
+        self.extra_space(Some(&plan), key)?;
         let key_dir = self.job.job_dir.join(key);
         if attempt_left(&key_dir, EXTRACT_OUTPUT) {
             self.move_aside(&key_dir).map_err(|error| unknown(failed, error))?;
@@ -3011,14 +3121,24 @@ impl Step<'_> {
         Ok(verify_rip(title, &header, &selection, rip_log.as_deref(), typed.is_dvd))
     }
 
-    /// Probe (design part 5.7 step 9): `ffprobe` of each planned title's staged file, in plan order, recorded as
+    /// Probe (design part 5.7 step 9): first the staging folder of each extra that is left out is deleted, and what
+    /// cannot be is a job.log line (the what-to-keep design, part 9.5). Then `ffprobe` of each main title's staged
+    /// file, and in direct mode of each title not wanted, in plan order (`staged_titles`, T36-R29), recorded as
     /// `<key>/ffprobe-streams.json` and kept in memory for Decide. No ffprobe gives ToolMissing { Ffprobe }, so the
     /// file phase waits; a staged file that cannot be found or a probe that fails gives ProbeFailed classed by `reach`
-    /// of the staging root (`share_or_unknown`, T35-R14): Unknown with its sentence while it answers. A plan in copy
-    /// mode probes its wanted titles only, the titles that were extracted (`staged_titles`, T36-R29).
+    /// of the staging root (`share_or_unknown`, T35-R14): Unknown with its sentence while it answers.
     fn probe(&self) -> Outcome {
         let failed = |failure| Event::ProbeFailed { failure };
         let plan = self.job_plan(failed)?;
+        for title in self.job.record.titles.iter().filter(|title| title.left_out.is_some()) {
+            let Some(dir) = self.rip_dir(&title.key) else {
+                continue;
+            };
+            match fs::remove_dir_all(&dir) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => self.log(&shown(&dir, error)),
+                _ => {}
+            }
+        }
         let ffprobe = self.usable(Tool::Ffprobe)?;
         let staging = [self.job.settings.staging_root.as_deref()];
         let mut probed = Vec::new();
@@ -3051,10 +3171,10 @@ impl Step<'_> {
     }
 
     /// ExtractSubtitleEvidence (design part 5.7 steps 10 and 10a, PF-6; the what-to-keep design, part 10): what the
-    /// titles need measured, for each planned title (in copy mode each wanted title, `staged_titles`, T36-R29), in
-    /// plan order. First the passes of all of them are fixed (`title_runs`: `passes.json`, and by it and the job's own
-    /// `keep_tuning_evidence` the runs of `passes::runs`). Then the tools are asked for, each only where a title that
-    /// is not complete has a run that starts it (KP4-R8): a missing one gives ToolMissing (design part 5.7,
+    /// titles need measured, for each main title (in direct mode each title not wanted too, `staged_titles`, T36-R29),
+    /// in plan order. First the passes of all of them are fixed (`title_runs`: `passes.json`, and by it and the job's
+    /// own `keep_tuning_evidence` the runs of `passes::runs`). Then the tools are asked for, each only where a title
+    /// that is not complete has a run that starts it (KP4-R8): a missing one gives ToolMissing (design part 5.7,
     /// R5-code-28). Then the runs, a title's reading of step 10 finished before its decode of step 10a starts (design
     /// part 10.7). Step 10 is the worker check (`OCR_MISSING`), the evidence extraction (`step10::extract` over the
     /// staged file and `<key>/mkvmerge.json`) and `read_streams`. Step 10a is `run_pass`.
@@ -3612,7 +3732,7 @@ impl Step<'_> {
             let refreshed = refreshed_plan(&plan, &job.job_dir, &job.lookups, &job.settings);
             plan = refreshed.map_err(|error| unknown(failed, error))?;
         }
-        if plan.wanted_titles().next().is_none() {
+        if plan.main_titles().next().is_none() {
             return Ok(unknown(failed, NOTHING_WANTED));
         }
         if made_again || refreshed {
@@ -3624,7 +3744,7 @@ impl Step<'_> {
         let mut docs = Vec::new();
         // SC-8: one post of the note `menu_map_not_used` for the whole Decide run, from the map it used.
         let mut menu = MenuFound { not_used: NoteChange::Leave, is_due: None };
-        for planned in plan.wanted_titles() {
+        for planned in plan.main_titles() {
             let key = planned.key.as_str();
             let ran = self.job.job_dir.join(key).join(READING).join("summary.json").is_file();
             if let (true, Some(root)) = (ran, self.job.settings.staging_root.as_deref()) {
@@ -3772,7 +3892,7 @@ impl Step<'_> {
             refine_remux_promise(staged, library, shares, promises, self.id);
         }
         let (scan, typed) = self.planned_scan().map_err(|error| unknown(failed, error))?;
-        for planned in plan.wanted_titles() {
+        for planned in plan.main_titles() {
             let key = planned.key.as_str();
             let (decision, path) = self.decided(key).map_err(|error| unknown(failed, error))?;
             let root_lost = |why: &str| {
@@ -3833,7 +3953,7 @@ impl Step<'_> {
         Ok(event(Event::RemuxDone))
     }
 
-    /// VerifyFile in Remuxing (design part 5.7 step 14): for each wanted planned title (T34-R5), `mkvmerge -J` of its
+    /// VerifyFile in Remuxing (design part 5.7 step 14): for each main title of the plan (T34-R5), `mkvmerge -J` of its
     /// partial file, recorded as `<key>/partial-mkvmerge.json`, then `verify_final` against the decision's layout, the
     /// scan title and the staged file's report. The first title with a difference gives FileVerifyFailed { Unknown }
     /// with its mismatches joined by "; ", also in job.log; an ident error gives the same with its sentence, and it and
@@ -3847,7 +3967,7 @@ impl Step<'_> {
         let mkvmerge = self.usable(Tool::Mkvmerge)?;
         let (scan, typed) = self.planned_scan().map_err(|error| unknown(failed, error))?;
         let mut verified = Vec::new();
-        for planned in plan.wanted_titles() {
+        for planned in plan.main_titles() {
             let key = planned.key.as_str();
             let (decision, path) = self.decided(key).map_err(|error| unknown(failed, error))?;
             let partial = partial_path(&path.root, self.id, key);
@@ -3942,8 +4062,8 @@ impl Step<'_> {
     /// `old_file_kept` (`settle_earlier`), which never fails the step. An earlier file that is no longer there gets one
     /// job.log line and no note (ruling T33-E20).
     ///
-    /// T34-R15 (phase 3 pull request 4, Task 8): no earlier file at the final path of a wanted title in this run is
-    /// deleted (`settle_unless_filed_there`). Once every wanted title is filed and settled, each title the plan does
+    /// T34-R15 (phase 3 pull request 4, Task 8): no earlier file at the final path of a main title in this run is
+    /// deleted (`settle_unless_filed_there`). Once every main title is filed and settled, each title the plan does
     /// not want is settled by `settle_not_wanted`: its filed file deleted while it is still the job's own, or left
     /// with the note `old_file_kept`, its `filed` and `in_library` cleared, and its own partial file deleted.
     ///
@@ -3966,17 +4086,17 @@ impl Step<'_> {
         let review = review_store::read(&self.job.job_dir).map_err(|error| unknown(failed, error))?;
         let answers = review.as_ref().map(|file| file.overrides.clone()).unwrap_or_default();
         let own = own_files(&self.job.record);
-        // T34-R15: each wanted title's key and final path in this run. No settle deletes a file at one of them. A
-        // wanted title with no decision or no path fails the step here, before anything in the library is touched.
+        // T34-R15: each main title's key and final path in this run. No settle deletes a file at one of them. A main
+        // title with no decision or no path fails the step here, before anything in the library is touched.
         let finals = plan
-            .wanted_titles()
+            .main_titles()
             .map(|planned| {
                 let (_, path) = self.decided(&planned.key).map_err(|error| unknown(failed, error))?;
                 Ok((planned.key.clone(), path.path.clone()))
             })
             .collect::<Result<Vec<(String, String)>, StepResult>>()?;
         let mut job_root = None;
-        for planned in plan.wanted_titles() {
+        for planned in plan.main_titles() {
             let key = planned.key.as_str();
             let (_, path) = self.decided(key).map_err(|error| unknown(failed, error))?;
             job_root.get_or_insert(path.root.as_str());
@@ -4525,7 +4645,7 @@ impl Step<'_> {
         Ok(())
     }
 
-    /// DeletePartialFile (design part 5.2; 10.1 "Resuming after a restart"): each decided wanted title's partial file
+    /// DeletePartialFile (design part 5.2; 10.1 "Resuming after a restart"): each decided main title's partial file
     /// removed before the remux runs again, a missing one ignored and any other error logged; no event. Each title
     /// first asks `reach` of its library root (engine.md:590, design part 6.1); one that does not answer is skipped
     /// with the job.log line `<key>: the library share holding <root> does not answer (<why>); the partial file
@@ -4533,8 +4653,8 @@ impl Step<'_> {
     /// (`put_back_landing`) and its checked copy's partial, which a run stopped during a put-back across volumes
     /// leaves, go too (ruling T33-R9).
     fn delete_partial_file(&self) -> Outcome {
-        let wanted = self.job.record.plan.iter().flat_map(|plan| plan.wanted_titles());
-        let keys = wanted.map(|planned| planned.key.as_str());
+        let main = self.job.record.plan.iter().flat_map(|plan| plan.main_titles());
+        let keys = main.map(|planned| planned.key.as_str());
         for key in keys {
             let Ok((_, path)) = self.decided(key) else {
                 continue;
@@ -4923,6 +5043,7 @@ mod tests {
             key: "t00-00800".to_string(), scan_title: 0, rip_index: None, attempts: 1, verified: false,
             verify_failures: 0, read_errors: Vec::new(), rip_reviews: Vec::new(), decision: None, filed: None,
             in_library: None, rip_started_ms: Some(1_700_000_000_123), copy_index: None, read_failures: 0,
+            left_out: None,
         };
         assert_eq!(rip_started_text(&title, &host).as_deref(), Some("2023-11-14 22:13:20.123"));
         title.rip_started_ms = None;
@@ -4935,7 +5056,7 @@ mod tests {
         let title = |scan_title: u32, read_failures: u32, verified: bool| TitleRecord {
             key: format!("t{scan_title:02}-00800"), scan_title, rip_index: None, attempts: 1, verified,
             verify_failures: 0, read_errors: Vec::new(), rip_reviews: Vec::new(), decision: None, filed: None,
-            in_library: None, rip_started_ms: None, copy_index: None, read_failures,
+            in_library: None, rip_started_ms: None, copy_index: None, read_failures, left_out: None,
         };
         let unread = JobRecord {
             format: "x".to_string(), id: "abc-1".to_string(), fingerprint: "AAA".to_string(), disc_id: None,

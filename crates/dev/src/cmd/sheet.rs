@@ -616,6 +616,7 @@ SINFO:0,3,6,0,"PGS"
                 rip_started_ms: None,
                 copy_index: None,
                 read_failures: 0,
+                left_out: None,
             }],
             filed_unix: None,
             collisions: vec![],

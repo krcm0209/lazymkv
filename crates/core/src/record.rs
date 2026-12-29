@@ -211,6 +211,12 @@ pub struct TitleRecord {
     /// `unread::next_title`, PU5-T5.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub read_failures: u32,
+    /// Why this extra has no rip, such as "it could not be read" (the what-to-keep design, part 9.5): nothing about an
+    /// extra holds the movie, so what fails on one leaves it out. None for every other title. Absent when None, so a
+    /// record written before the key existed reads and writes byte-identical. Def: what-to-keep plan 6, T5. Use:
+    /// `unread::is_done`, `progress::overall`, the engine's steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<String>,
 }
 
 /// A filed file's exact path, size and modification time (design part 7.3). Def: T6. Use: T24.
@@ -359,6 +365,7 @@ mod tests {
             rip_started_ms: None,
             copy_index: None,
             read_failures: 0,
+            left_out: None,
         }
     }
 
@@ -421,6 +428,21 @@ mod tests {
         let text = serde_json::to_string(&record).unwrap();
         assert!(text.contains(r#""in_library":{"path":"/lib/a.mkv","size":16,"mtime_unix":8}"#), "{text}");
         assert_eq!(serde_json::from_str::<TitleRecord>(&text).unwrap(), record);
+    }
+
+    /// The what-to-keep design, part 9.5: a title written before `left_out` existed reads as None and writes back byte
+    /// for byte; a reason given is kept.
+    #[test]
+    fn a_title_record_without_left_out_reads_and_writes_back_unchanged() {
+        let text = serde_json::to_string(&title("t00-00800")).unwrap();
+        assert!(!text.contains("left_out"), "{text}");
+        let mut read: TitleRecord = serde_json::from_str(&text).unwrap();
+        assert_eq!(read.left_out, None);
+        assert_eq!(serde_json::to_string(&read).unwrap(), text);
+        read.left_out = Some("it could not be read".to_string());
+        let text = serde_json::to_string(&read).unwrap();
+        assert!(text.ends_with(r#""left_out":"it could not be read"}"#), "{text}");
+        assert_eq!(serde_json::from_str::<TitleRecord>(&text).unwrap(), read);
     }
 
     #[test]

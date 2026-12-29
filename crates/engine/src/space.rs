@@ -304,7 +304,7 @@ pub(crate) fn planned_check(
 }
 
 /// CheckSpace's check in Extracting, past staging's reach (T36-R14): staging alone is checked, for `extract_promise`,
-/// the wanted titles' sizes plus 5 percent, and that is promised as Rip; the library is not read and nothing is
+/// the main titles' sizes plus 5 percent, and that is promised as Rip; the library is not read and nothing is
 /// promised on it, as before the copy. Def: T36-10. Use: `extract_space`.
 pub(crate) fn extract_check(
     plan: &Plan,
@@ -316,9 +316,9 @@ pub(crate) fn extract_check(
     staging_check_reached(extract_promise(plan), staging, shares, promises, job)
 }
 
-/// The extraction's Rip promise on staging (T36-R14): `write_bytes_needed` of the wanted planned titles' sizes, the
-/// files the extraction writes, a title that is not wanted not counted. Def: T36-10. Use: `extract_check`,
-/// `rebuild_promise`.
+/// The extraction's Rip promise on staging (T36-R14): `write_bytes_needed` of the main titles' sizes, the files the
+/// extraction writes first, neither a title that is not wanted nor an extra counted (`extra_check`). Def: T36-10. Use:
+/// `extract_check`, `rebuild_promise`.
 pub(crate) fn extract_promise(plan: &Plan) -> u64 {
     planned_remux_promise(plan)
 }
@@ -348,16 +348,47 @@ fn staging_check_reached(
     }
 }
 
+/// The check of one extra before its rip or its extraction (the what-to-keep design, part 9.5), past the reach of
+/// `root`, the staging root: `root` must hold `write_bytes_needed(bytes)`, the extra's own size, plus what other jobs
+/// were promised on its volume, plus `movie`, what this job's film still needs there. With room, the job's promise of
+/// `step` there becomes this extra's, and the check gives SpaceOk; without it no promise changes. A `free_bytes` error
+/// gives ShareLost and a short volume SpaceShort with sentence 15. It reads `volume` and `free_bytes` before it locks
+/// `promises` (engine.md:584). Def: what-to-keep plan 6, T5. Use: the engine's RipTitle and ExtractTitle.
+pub(crate) fn extra_check(
+    bytes: u64,
+    movie: u64,
+    step: PromisedStep,
+    root: &str,
+    shares: &dyn ShareConnector,
+    promises: &Mutex<Promises>,
+    job: &str,
+) -> SpaceCheck {
+    let volume = volume_of(shares, root);
+    let free = shares.free_bytes(root);
+    let bytes = write_bytes_needed(bytes);
+    let mut promises = promises.lock().unwrap_or_else(PoisonError::into_inner);
+    let needs = bytes.saturating_add(movie).saturating_add(promises.promised(&volume, job));
+    match free {
+        Err(error) => SpaceCheck::lost(free_space_unread(root, &error)),
+        Ok(free) if free < needs => SpaceCheck::short(root, &volume, needs, free),
+        Ok(_) => {
+            promises.promise(job, step, &volume, bytes);
+            SpaceCheck::ok()
+        }
+    }
+}
+
 /// The Rip promise on staging: `staging_bytes_needed(plan, disc_size)` (plan/mod.rs; design part 5.8). Def: T23.
 /// Use: T23, T25.
 pub(crate) fn rip_promise(plan: &Plan, disc_size: u64) -> u64 {
     staging_bytes_needed(plan, disc_size)
 }
 
-/// The rip check's Remux promise on the library: `write_bytes_needed` of the wanted planned titles' sizes (S54, design
-/// part 5.8; a title that is not wanted is not remuxed, T34-R5). Def: T23. Use: T23, T25.
+/// The rip check's Remux promise on the library: `write_bytes_needed` of the main titles' sizes (S54, design part 5.8;
+/// a title that is not wanted is not remuxed, T34-R5, and an extra gets its room when its turn comes, `extra_check`).
+/// Def: T23. Use: T23, T25.
 pub(crate) fn planned_remux_promise(plan: &Plan) -> u64 {
-    write_bytes_needed(plan.wanted_titles().map(|title| title.size.unwrap_or(0)).fold(0, u64::saturating_add))
+    write_bytes_needed(plan.main_titles().map(|title| title.size.unwrap_or(0)).fold(0, u64::saturating_add))
 }
 
 /// The remux check's Remux promise: `write_bytes_needed(staged_bytes)`, the staged files' sizes (S54, design part
@@ -366,18 +397,18 @@ pub(crate) fn remux_promise(staged_bytes: u64) -> u64 {
     write_bytes_needed(staged_bytes)
 }
 
-/// The staged `.mkv` files' sizes summed: the files of each wanted planned title's staging folder, `staged_dir` of
-/// the title's record in `titles`, so `<staging>/<id>/extract/<title key>` for a title extracted from the copy and
+/// The staged `.mkv` files' sizes summed: the files of each main title's staging folder, `staged_dir` of the title's
+/// record in `titles`, so `<staging>/<id>/extract/<title key>` for a title extracted from the copy and
 /// `<staging>/<id>/rip/<title key>` otherwise, a title with no record included (design part 5.6 step 6, S54, T36-R18;
 /// a title that is not wanted is not remuxed, so its size is not counted, T34-R5, and in copy mode it was never
-/// extracted, T36-R29), listed with `mkv_files`. A folder that cannot be
-/// listed, a missing one included, or a file whose size cannot be read is an Err naming it (review round 1, V3;
-/// RR1-6(a)), never 0 bytes. It reads staging, so a caller computes it on its own thread before it locks the
-/// `Promises`, never on the owner thread (engine.md:585). Def: PR #6 review (V3). Use: `remux_space`, `space_freed`,
-/// `remux` (through `refine_remux_promise`, T3-17). Changed: T36-10 (`titles`).
+/// extracted, T36-R29; an extra is no part of the movie's remux and may have no file), listed with `mkv_files`. A
+/// folder that cannot be listed, a missing one included, or a file whose size cannot be read is an Err naming it
+/// (review round 1, V3; RR1-6(a)), never 0 bytes. It reads staging, so a caller computes it on its own thread before
+/// it locks the `Promises`, never on the owner thread (engine.md:585). Def: PR #6 review (V3). Use: `remux_space`,
+/// `space_freed`, `remux` (through `refine_remux_promise`, T3-17). Changed: T36-10 (`titles`).
 pub(crate) fn staged_bytes(staging: &str, id: &str, plan: &Plan, titles: &[TitleRecord]) -> Result<u64, String> {
     let mut total: u64 = 0;
-    for planned in plan.wanted_titles() {
+    for planned in plan.main_titles() {
         let dir = match titles.iter().find(|title| title.key == planned.key) {
             Some(title) => staged_dir(staging, id, plan, title),
             None => Path::new(staging).join(id).join("rip").join(&planned.key),
@@ -467,7 +498,7 @@ pub(crate) fn rebuild_promises(
 
 /// Ruling S75: `record`'s promise of `step` rebuilt from the job folder, through Task 23's functions. Rip is
 /// `rip_promise(plan, meta.json's total_bytes)` on `volume_of` the job's `staging_root`, and in Extracting
-/// `extract_promise(plan)`, the wanted titles' sizes, not the disc's (T36-R14); Remux is the rip check's
+/// `extract_promise(plan)`, the main titles' sizes, not the disc's (T36-R14); Remux is the rip check's
 /// estimate, `planned_remux_promise(plan)`, on `volume_of` the plan kind's library root (`movies_root` for a movie),
 /// read from no staged file, so the owner thread never lists staging (engine.md:585); the Remux step replaces it with
 /// `remux_promise` of the staged sizes (`refine_remux_promise`). Nothing is promised without a plan or those roots.
@@ -573,6 +604,7 @@ mod tests {
     use lazymkv_core::disc::disc;
     use lazymkv_core::job::FailureClass;
     use lazymkv_core::lookup::LookupInputs;
+    use lazymkv_core::plan::extras::ExtraKind;
     use lazymkv_core::plan::movie::LibraryFacts;
     use lazymkv_core::plan::{Mode, PlannedRole};
     use lazymkv_core::plan::{plan as make_plan, PlanInputs};
@@ -705,6 +737,7 @@ mod tests {
             verified: false, verify_failures: 0, read_errors: Vec::new(), rip_reviews: Vec::new(), decision: None,
             filed: None, in_library: None, rip_started_ms: None, copy_index: Some(plan.titles[at].title),
             read_failures: 0,
+            left_out: None,
         };
         let records = vec![record(0), record(1)];
         (plan, records)
@@ -908,6 +941,56 @@ mod tests {
         s.write("a-1/rip/t00-00800/title_t00.mkv", [0u8; 16]);
         s.write("a-1/rip/t01-00801/title_t01.mkv", [0u8; 5]);
         assert_eq!(staged_bytes(s.0.to_str().unwrap(), "a-1", &plan_again, &[]), Ok(16));
+    }
+
+    /// `movie_plan` with an extra of its size, `t01-00901`.
+    fn plan_with_an_extra() -> Plan {
+        let mut plan = movie_plan();
+        let mut extra = plan.titles[0].clone();
+        extra.key = "t01-00901".to_string();
+        extra.role = PlannedRole::Extra { kind: ExtraKind::Other, name: None };
+        plan.titles.push(extra);
+        plan
+    }
+
+    /// The what-to-keep design, part 9.5: an extra is remuxed after the movie is filed, so neither its planned size
+    /// nor its staged file is counted for the movie's remux.
+    #[test]
+    fn the_film_s_checks_count_no_extra() {
+        let s = Scratch::new("staged-bytes-extra");
+        let plan = plan_with_an_extra();
+        assert_eq!(planned_remux_promise(&plan), planned_remux_promise(&movie_plan()));
+        assert_eq!(extract_promise(&plan), extract_promise(&movie_plan()));
+        s.write("a-1/rip/t00-00800/title_t00.mkv", [0u8; 16]);
+        assert_eq!(staged_bytes(s.0.to_str().unwrap(), "a-1", &plan, &[]), Ok(16), "the extra has no folder");
+        s.write("a-1/rip/t01-00901/title_t01.mkv", [0u8; 5]);
+        assert_eq!(staged_bytes(s.0.to_str().unwrap(), "a-1", &plan, &[]), Ok(16));
+    }
+
+    /// The what-to-keep design, part 9.5: an extra gets room only beside what the movie still needs there and what
+    /// other jobs were promised. The job's own promise does not count, and with room it becomes the extra's. Without
+    /// room no promise changes.
+    #[test]
+    fn an_extra_gets_room_only_beside_what_the_film_needs() {
+        let shares = FakeShares::new();
+        shares.set_free("/s", 100);
+        let volume = volume_of(&shares, "/s");
+        let promises = Mutex::new(Promises::default());
+        promises.lock().unwrap().promise("a-1", PromisedStep::Rip, &volume, 70);
+        let check = |movie: u64| extra_check(40, movie, PromisedStep::Rip, "/s", &shares, &promises, "a-1");
+        let promised = || promises.lock().unwrap().promised(&volume, "other");
+        assert_eq!(check(60), SpaceCheck::short("/s", &volume, 102, 100));
+        assert_eq!(promised(), 70);
+        assert_eq!(check(50), SpaceCheck::ok());
+        assert_eq!(promised(), 42);
+        promises.lock().unwrap().promise("b-1", PromisedStep::Remux, &volume, 8);
+        assert_eq!(check(50), SpaceCheck::ok());
+        promises.lock().unwrap().promise("b-1", PromisedStep::Remux, &volume, 9);
+        assert_eq!(check(50), SpaceCheck::short("/s", &volume, 101, 100));
+        assert_eq!(promised(), 51);
+        shares.set_free_error("/s", "access is denied");
+        let lost = SpaceCheck::lost("the free space of /s could not be read: access is denied".to_string());
+        assert_eq!(check(0), lost);
     }
 
     /// Review round 1, V3 (RR1-6(b)): staged sizes that cannot be read give ShareLost only when staging does not

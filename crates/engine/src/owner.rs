@@ -52,7 +52,7 @@ use lazymkv_core::robot::parse;
 use lazymkv_core::settings::{configured_root, ChangeRefused, Messages, Settings, SettingsProblem};
 use lazymkv_core::snapshot::DiscMeta;
 use lazymkv_core::subtitle::text::READING;
-use lazymkv_core::unread::start_count_again;
+use lazymkv_core::unread::{next_title, start_count_again};
 use lazymkv_dev::cmd::sheet::{job_record, job_search};
 use lazymkv_platform::{
     AppProgram, DriveEvent, DriveWatcher, Ejector, Host, IpcStream, IpcTransport, KeepAwake, Platform, Reach,
@@ -68,6 +68,7 @@ use crate::arrival::{
 use crate::check_value::{caught, MADE_FOLDER};
 use crate::cleanup::{run_pass, without_roots, CleanupJob, PassDone};
 use crate::discard::spawn_preview;
+use crate::extras::{leave_out, left_out_line, open_extras, DISC_OUT};
 use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PARTIAL_FOLDER};
 use crate::identity::{spawn_fetch, spawn_search, take_record, Fetched};
 use crate::ipc_server::{
@@ -2327,7 +2328,8 @@ impl Owner {
     ///    seeded only with the planned holders whose state still holds a place and that `unpersisted` did not leave
     ///    with their persisted state (RR1-1, RR1-5), and the noted drives are recorded handled;
     /// 5. the resume actions are performed, each job left Ejected after its copy is fed the hold after the copy
-    ///    (`hold_after_copy`, T36-R24), the slot is granted, then the arrivals are routed as fresh insertions.
+    ///    (`hold_after_copy`, T36-R24), each job whose disc is out goes on when only extras still need it
+    ///    (`extras_without_disc`), the slot is granted, then the arrivals are routed as fresh insertions.
     fn restart(&mut self, present: Vec<(String, PathBuf)>) {
         let host = Arc::clone(&self.parts.host);
         let mut present = present;
@@ -2425,8 +2427,8 @@ impl Owner {
                 self.record_drive(drive, fingerprint, true);
             }
         }
-        for (id, actions) in resumed {
-            self.perform(&id, &actions, None);
+        for (id, actions) in &resumed {
+            self.perform(id, actions, None);
         }
         // T36-R24: a job left Ejected after its copy is fed the hold its EngineRestart does not give.
         for id in &plan.held_after_copy {
@@ -2435,6 +2437,15 @@ impl Owner {
             }
             if !self.kept.contains(id) {
                 self.hold_after_copy(id);
+            }
+        }
+        // The same for a job whose disc is out while only extras still need it.
+        for (id, actions) in &resumed {
+            if self.stopping {
+                return;
+            }
+            if !self.kept.contains(id) {
+                self.extras_without_disc(id, actions);
             }
         }
         // T35-R18: a restart loses every timer, so each loaded job that waits in one of the four states gets its timed
@@ -3528,6 +3539,7 @@ impl Owner {
         if transition.new == copied && transition.old.as_ref() != Some(&copied) {
             self.hold_after_copy(id);
         }
+        self.extras_without_disc(id, &transition.actions);
         true
     }
 
@@ -3540,6 +3552,42 @@ impl Owner {
         };
         let reasons = words::reasons_after_copy(&job.record);
         self.feed(id, Event::HoldForReview { reasons }, None);
+    }
+
+    /// The job goes on without its disc when only extras still need it (the what-to-keep design, part 9.5): no job
+    /// waits for a disc because of an extra. It acts when `actions`, those of the transition just persisted, tell the
+    /// job to wait for its disc:
+    /// - In Ripping, with extras as the only titles still open, those are left out, each with its line in job.log, and
+    ///   TitleVerified { last: true } is fed, whose Eject finds no disc (`Step::eject`).
+    /// - In RipVerified after a direct rip, with an extra left out, there is nothing more to read, so Ejected is fed.
+    ///
+    /// Def: what-to-keep plan 6, T5. Use: `commit`, `restart`.
+    fn extras_without_disc(&mut self, id: &str, actions: &[Action]) {
+        let Some(job) = self.jobs.get_mut(id).filter(|_| actions.contains(&Action::WaitForDisc)) else {
+            return;
+        };
+        let record = &job.record;
+        match (&record.state, &record.plan) {
+            (State::Ripping, Some(plan)) => {
+                // `next_title` gives an extra only when every main title is done.
+                if !next_title(record).is_some_and(|at| plan.is_extra(&record.titles[at].key)) {
+                    return;
+                }
+                let open = open_extras(plan, &record.titles);
+                let lines: Vec<String> = open.iter().map(|key| left_out_line(key, DISC_OUT)).collect();
+                job.edits.push(Box::new(leave_out(open, DISC_OUT)));
+                for line in lines {
+                    self.store.job_log(id, &line);
+                }
+                self.feed(id, Event::TitleVerified { last: true }, None);
+            }
+            (State::RipVerified { after_copy: false }, _)
+                if record.titles.iter().any(|title| title.left_out.is_some()) =>
+            {
+                self.feed(id, Event::Ejected, None);
+            }
+            _ => {}
+        }
     }
 
     /// A transition persisted before any of its actions runs (design part 7.3, R22.3, R24.2): the edits the job's step

@@ -1208,7 +1208,7 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
         Pass::Sentence,
         "/message /notes/*/detail /titles/*/read_errors/*/message /titles/*/decision/audio/notes/*/detail \
          /titles/*/decision/subtitles/notes/*/detail /titles/*/decision/notes/*/detail \
-         /titles/*/decision/read_errors/*/message /plan/notes/*/detail",
+         /titles/*/decision/read_errors/*/message /titles/*/left_out /plan/notes/*/detail",
     ),
     (
         "decide.json",

@@ -3588,6 +3588,7 @@ mod tests {
                 rip_started_ms: None,
                 copy_index: None,
                 read_failures: 0,
+                left_out: None,
             }],
             filed_unix: None,
             collisions: vec![],
@@ -7192,6 +7193,7 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
                 decision: None,
                 copy_index: Some(at as u32),
                 read_failures: 0,
+                left_out: None,
                 ..first.clone()
             })
             .collect();

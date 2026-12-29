@@ -1678,6 +1678,7 @@ mod tests {
                 rip_started_ms: None,
                 copy_index: None,
                 read_failures: 0,
+                left_out: None,
             })
             .collect();
         let _ = disc;

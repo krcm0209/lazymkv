@@ -1453,6 +1453,7 @@ mod tests {
             read_errors: vec![], rip_reviews: vec![], decision: None, filed: None, in_library, rip_started_ms: None,
             copy_index: None,
             read_failures: 0,
+            left_out: None,
         };
         let record = JobRecord {
             format: JOB_FORMAT.to_string(),

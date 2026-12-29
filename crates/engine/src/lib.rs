@@ -11,6 +11,7 @@ mod cleanup;
 /// The `discard_preview` request's worker, which counts a job's staging folder off the owner thread (phase 3 design,
 /// part 6.8; ruling T32-R7). Def: P3-T10. Use: P3-T15, P3-T16.
 mod discard;
+mod extras;
 mod file_phase;
 /// The `identity_search` request's worker, which asks TMDb for a name off the owner thread (ruling T34-R13). Def: phase
 /// 3 pull request 4, Task 10.

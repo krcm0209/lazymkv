@@ -541,7 +541,7 @@ mod tests {
             key: format!("t{at:02}-0080{at}"), scan_title: at as u32, rip_index: Some(0), attempts: 1, verified: true,
             verify_failures: 0, read_errors: vec![], rip_reviews: vec![], decision: None,
             filed: filed.map(|path| FiledFile { path: path.to_string(), size: 1, mtime_unix: 1 }), in_library: None,
-            rip_started_ms: None, copy_index: None, read_failures: 0,
+            rip_started_ms: None, copy_index: None, read_failures: 0, left_out: None,
         }
     }
 
