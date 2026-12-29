@@ -4,8 +4,8 @@
 use lazymkv_core::job::{Action, NotifyEvent, State};
 use lazymkv_core::review::Note;
 
-/// A step of a disc.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A step of a disc. The order of the variants counts: it is the order the steps come in, and [`step`] compares them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Step {
     /// The disc is read.
     Read,
@@ -29,11 +29,7 @@ pub enum Place {
 /// Where `action` belongs. Every action is named, so that a new one does not compile until somebody decides.
 pub fn place_of(action: &Action) -> Place {
     match action {
-        Action::Fingerprint
-        | Action::RunScan
-        | Action::Plan
-        | Action::RefreshIdentity
-        | Action::MakeMenuMap => Place::Step(Step::Read),
+        Action::Fingerprint | Action::RunScan | Action::Plan => Place::Step(Step::Read),
         Action::CheckSpace
         | Action::RipTitle
         | Action::CopyDisc
@@ -44,6 +40,8 @@ pub fn place_of(action: &Action) -> Place {
         | Action::ExtractTitle
         | Action::Probe
         | Action::ExtractSubtitleEvidence
+        | Action::RefreshIdentity
+        | Action::MakeMenuMap
         | Action::Decide => Place::Step(Step::Check),
         Action::Remux | Action::File | Action::DeletePartialFile | Action::DeleteJobData => Place::Step(Step::Library),
         Action::Notify { .. }
@@ -76,12 +74,15 @@ pub fn step_of_state(state: &State) -> Option<Step> {
     }
 }
 
-/// The step of a job in `state` whose running action is `action`, by its name on the pipe (SP-R14). The action's step
-/// wins; without one, with one beside the steps, or with a word of a newer engine it is the state's.
+/// The step of a job in `state` whose running action is `action`, by its name on the pipe (SP-R14). It is the later of
+/// the state's step and the action's, so that a disc never goes back a step (SP-E22): an action may run ahead of its
+/// state, and some run again in a later one. Without an action, with one beside the steps, or with a word of a newer
+/// engine it is the state's. A state without a step stays without one.
 pub fn step(state: &State, action: Option<&str>) -> Option<Step> {
+    let of_state = step_of_state(state)?;
     match action.and_then(action_named).map(|action| place_of(&action)) {
-        Some(Place::Step(step)) => Some(step),
-        Some(Place::Beside) | None => step_of_state(state),
+        Some(Place::Step(of_action)) => Some(of_state.max(of_action)),
+        Some(Place::Beside) | None => Some(of_state),
     }
 }
 
@@ -134,8 +135,8 @@ mod tests {
             (Action::Fingerprint, step(Read)),
             (Action::RunScan, step(Read)),
             (Action::Plan, step(Read)),
-            (Action::RefreshIdentity, step(Read)),
-            (Action::MakeMenuMap, step(Read)),
+            (Action::RefreshIdentity, step(Check)),
+            (Action::MakeMenuMap, step(Check)),
             (Action::CheckSpace, step(Copy)),
             (Action::RipTitle, step(Copy)),
             (Action::CopyDisc, step(Copy)),
@@ -170,12 +171,9 @@ mod tests {
         assert_eq!(actions.len(), 25);
         for (action, place) in &actions {
             assert_eq!(place_of(action), *place, "{action:?}");
-            // A discarded job has no step of its own, so what comes back is the word's.
-            let expected = match place {
-                Place::Step(step) => Some(*step),
-                Beside => None,
-            };
-            assert_eq!(step(&State::Discarded, Some(&word(action))), expected, "{action:?}");
+            // Asked of the table itself: `step` would hide a wrong word behind the state's step.
+            let found = action_named(&word(action)).map(|named| place_of(&named));
+            assert_eq!(found, Some(*place), "{action:?}");
         }
     }
 
@@ -191,6 +189,24 @@ mod tests {
         assert_eq!(step(&State::Inspecting, Some("SomethingNewer")), Some(Check));
         assert_eq!(step(&State::Inspecting, None), Some(Check));
         assert_eq!(step(&State::Discarded, None), None);
+    }
+
+    #[test]
+    fn a_disc_never_goes_back_a_step() {
+        let decided = || State::Decided { approved: None };
+        let cases = [
+            (State::Inspecting, Action::MakeMenuMap, Some(Check)),
+            (decided(), Action::CheckSpace, Some(Library)),
+            (State::Remuxing, Action::VerifyFile, Some(Library)),
+            (decided(), Action::RefreshIdentity, Some(Library)),
+            // An action that runs ahead of its state shows its own step.
+            (State::Inspecting, Action::Remux, Some(Library)),
+            // A discarded job stands nowhere, whatever still runs for it.
+            (State::Discarded, Action::DeleteJobData, None),
+        ];
+        for (state, action, expected) in cases {
+            assert_eq!(step(&state, Some(&word(&action))), expected, "{state:?} {action:?}");
+        }
     }
 
     #[test]
