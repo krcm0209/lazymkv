@@ -62,11 +62,11 @@ mod top_bar;
 pub mod links;
 
 /// The app's two tasks in Task Scheduler (its design, part 7.1; Ruling SH-R13): what is written into them, the order of
-/// the steps that make, remove and start them, and the check of the programs they start, compiled and tested on every
-/// system. `win::SchTasks` does it with Task Scheduler's own interface and Windows' schtasks.exe. Def: the desktop
-/// app's shell, task 5. Use: the same, task 9.
+/// the steps that make, remove, start and look them up, and the check of the programs they start, compiled and tested
+/// on every system. `win::SchTasks` does it with Task Scheduler's own interface and Windows' schtasks.exe. Def: the
+/// desktop app's shell, task 5. Use: the same, task 9.
 pub mod tasks;
-pub use tasks::{RunError, TaskKind, TaskSet, TaskSpec};
+pub use tasks::{RunError, TaskKind, TaskSet, TaskSpec, TaskState};
 
 /// The command line and the environment block of a Windows process start, compiled and tested on every system (SC-2).
 /// `win::user_start` passes them to `CreateProcessW`. Def: the engine step's task 3.
@@ -78,6 +78,11 @@ pub use plain::{is_plain_single, read_plain, PLAIN_MORE_THAN_ONE_LINK, PLAIN_NOT
 
 mod process;
 pub use process::StdProcessGuard;
+
+/// Work whose panics write nothing to standard error, because it holds a value that must not get there. Def: the
+/// desktop app's engine part, task 12. Use: the same.
+mod hush;
+pub use hush::{hushed, hushed_alike};
 
 /// The bound on every share call: `Bounded` around the share connector, and `within` for the two listings a step's
 /// verdict rests on (design part 9.3; T35-R16, T35-R17). Def: T35-6. Use: T35-6.
@@ -472,6 +477,29 @@ pub enum Reach {
     Unreachable(String),
 }
 
+/// Why a share or a drive did not open, in one word (EP-R16). Def: the desktop app's engine part, task 9. Use: the
+/// same, task 12.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoReach {
+    /// The computer, the share or the drive does not answer.
+    NoAnswer,
+    /// The computer answers, and nothing is shared there under this name.
+    NoShare,
+    /// The share asks for a login, and lazymkv can read none for it.
+    AsksLogin,
+    /// Windows refused lazymkv's stored login: its name or its password.
+    LoginRefused,
+    /// The computer knows the login's name, and its account may not be used now: it is locked, switched off or expired,
+    /// or it needs a new password.
+    LoginBlocked,
+    /// Windows is already connected to the computer under another name.
+    OtherLogin,
+    /// The login was taken, and the share still does not let it in.
+    NoAccess,
+    /// Windows could not use the login for another reason, which only its own text says.
+    Other,
+}
+
 /// Reaches the network shares the staging and library folders live on (spec 4.3, design part 4.2). Roots are the
 /// strings the owner's settings hold. Def: T8. Use: T23, T24.
 pub trait ShareConnector: Send + Sync {
@@ -489,14 +517,31 @@ pub trait ShareConnector: Send + Sync {
     fn access(&self, _root: &str) -> Option<&'static str> {
         None
     }
+    /// Why the last `reach` of the share holding `root` failed (EP-R16); None after one that got in, and for a
+    /// connector that does not say. It answers from what that `reach` left behind and never asks the share. Def: the
+    /// desktop app's engine part, task 9. Use: the same.
+    fn refusal(&self, _root: &str) -> Option<NoReach> {
+        None
+    }
+    /// Lets the next `reach` of the share holding `root` try the stored credential again where Windows refused the
+    /// account access or the account may not be used: someone may have put that right since. A name or a password that
+    /// Windows refused is not tried again. It asks no share. Def: the desktop app's engine part, task 9. Use: the
+    /// self-test's folder rows.
+    fn ask_again(&self, _root: &str) {}
+    /// One try of a login that is stored nowhere, at `share`, `\\server\share`. Err: why not, and the system's text for
+    /// it, which holds neither the name nor the password. The stored login, the memory of refused ones and what
+    /// `access` and `refusal` say stay as they are. Windows keeps a login that it took until the restart (EP-R22). Def:
+    /// the desktop app's engine part, task 12. Use: the same.
+    // `secret_half` is the password: CodeQL takes a parameter called `password` with a test's made-up value for a leak.
+    fn try_login(&self, share: &str, user: &str, secret_half: &str) -> Result<(), (NoReach, String)>;
     /// The bound of the two listings a step's verdict rests on (design part 9.3; T35-R17): `SHARE_CALL_LIMIT`, or
     /// the limit `Bounded` was given. Def: whole-branch review B1. Use: the engine's bounded listings.
     fn listing_limit(&self) -> Duration {
         SHARE_CALL_LIMIT
     }
-    /// Called on a bounded listing's own thread just before it lists `dir`. It does nothing here; a fake share may
-    /// hold the listing there, as a share that does not answer would. Def: whole-branch review B1. Use: the engine's
-    /// bounded listings.
+    /// Called on the own thread of bounded file calls just before their first one: a listing of `dir`, or the writes of
+    /// a check in it. It does nothing here; a fake share may hold the calls there, as a share that does not answer
+    /// would. Def: whole-branch review B1. Use: the engine's bounded listings, the self-test's folder rows.
     fn before_listing(&self, _dir: &Path) {}
 }
 
@@ -589,6 +634,11 @@ pub trait Autostart {
     /// Starts the task `kind` now. The app's any program of the user may start; the engine's needs raised rights, and
     /// `Failed` comes without them. Ok says that the start was accepted, not that the program runs.
     fn run(&self, kind: TaskKind) -> Result<(), RunError>;
+    /// Whether the task `kind` is there and switched on; for the engine's, the older task that the set replaces counts
+    /// too. It changes nothing. It may take as long as a few runs of a program, so no thread that must answer calls it.
+    /// An error says that it is not known, never that the task is missing.
+    /// Def: the desktop app's engine part, task 10. Use: the self-test's `start_at_sign_in`.
+    fn state(&self, kind: TaskKind) -> Result<TaskState, String>;
 }
 
 /// The desktop app as the engine sees it (its design, part 7.1). `win::DesktopApp` is the real one, `fakes::FakeApp` a
@@ -665,6 +715,8 @@ pub struct Platform {
     pub ipc: Arc<dyn IpcTransport>,
     /// The machine itself.
     pub host: Arc<dyn Host>,
+    /// The tasks that start the engine and the desktop app. The engine only asks how they stand.
+    pub autostart: Arc<dyn Autostart + Send + Sync>,
 }
 
 /// The suffix `write_atomic` adds to a file's name for the temporary file it writes beside it (design part 7.4, S13).

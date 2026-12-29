@@ -342,7 +342,7 @@ mod tests {
     use lazymkv_core::settings::EditionStyle;
     use lazymkv_core::testsupport::Scratch;
     use lazymkv_platform::fakes::FakeShares;
-    use lazymkv_platform::Bounded;
+    use lazymkv_platform::{Bounded, NoReach};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
@@ -869,6 +869,10 @@ mod tests {
             if dir == self.folder && !self.dropped.swap(true, Ordering::SeqCst) {
                 fs::rename(&self.folder, self.elsewhere()).unwrap();
             }
+        }
+
+        fn try_login(&self, share: &str, _: &str, _: &str) -> Result<(), (NoReach, String)> {
+            panic!("a login was tried at {share}")
         }
     }
 

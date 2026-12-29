@@ -13,8 +13,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use lazymkv_core::ipc::{
-    job_summary, parse_request, reply_error, JobSummary, SecretState, HISTORY_PAGE, LINE_TOO_LONG, MAX_LINE_BYTES,
-    SECRET_NAMES,
+    job_summary, parse_request, reply_error, JobSummary, SecretState, CHECKED_VALUES, HISTORY_PAGE, LINE_TOO_LONG,
+    MAX_LINE_BYTES, SECRET_NAMES,
 };
 use lazymkv_core::job::{reduce, Event, Failure, FailureClass, State};
 use lazymkv_core::lookup::stale::civil_date;
@@ -207,6 +207,13 @@ pub(crate) fn steps_running(ids: &[String]) -> String {
 /// A `secret_set` of a name `is_secret_name` refuses (Ruling S76). Def: T26. Use: T26.
 pub(crate) fn not_a_secret(name: &str) -> String {
     format!("{name} is not a secret name (design part 9.4)")
+}
+
+/// A `check_value` of a name `is_checked_value` refuses. The name is not said again: somebody may have put the value in
+/// its place. Def: the desktop app's engine part, task 12. Use: the same.
+pub(crate) fn not_a_checked_value() -> String {
+    let names = CHECKED_VALUES.join(", ");
+    format!(r"no value of that name can be checked; the names are {names} and share:\\server\share")
 }
 
 /// The answer to a `cancel` whose failure transition could not be persisted (S78 as amended at review round 1, V1,

@@ -177,6 +177,17 @@ fn a_folder_with_the_same_id_is_used_without_a_question() {
     assert_eq!(said(&h, &id), ["1 folder name read, 1 looks like this one", &format!("{folder} (the same ID)")]);
 }
 
+/// Asserts that the summary of the held job `id` tells a new client the message that the job sent when it was held, and
+/// returns that text.
+fn sentence_as_sent(h: &Harness, id: &str) -> String {
+    h.settle();
+    let sent = h.notifications().into_iter().rfind(|sent| sent.job_id.as_deref() == Some(id)).unwrap();
+    let snapshot = Client::open(h).snapshot();
+    let job = snapshot["jobs"].as_array().unwrap().iter().find(|job| job["id"] == json!(id)).unwrap();
+    assert_eq!(job["sentence"], json!(sent.message), "{:?}", sent.event);
+    sent.message
+}
+
 /// A folder with the film's title alone holds a job that would file itself, and the answer files it there (LF-R6).
 #[test]
 fn a_folder_with_the_same_title_holds_a_job_that_would_file_itself() {
@@ -186,6 +197,8 @@ fn a_folder_with_the_same_title_holds_a_job_that_would_file_itself() {
     let decision = h.record(&id).titles[0].decision.clone().unwrap();
     assert_eq!(PathBuf::from(decision.path.unwrap().path), h.library().join(FINAL), "the namer's own until then");
     assert_eq!((&folder_json(&h, &id)["open"], &folder_json(&h, &id)["using"]), (&json!(true), &Value::Null));
+    let sentence = sentence_as_sent(&h, &id);
+    assert!(sentence.contains("Your library already has a folder that looks like this one."), "{sentence}");
 
     approve_using(&h, &id, BY_HAND);
     wait_filed(&h, &id);
@@ -390,6 +403,8 @@ fn a_folder_renamed_during_the_remux_is_asked_about_again() {
     let decided = record.titles[0].decision.as_ref().unwrap().path.as_ref().unwrap();
     assert_eq!(decided.components[0], BY_HAND);
     assert_eq!(sheet(&h, &id, None).titles[0].final_path, None);
+    let sentence = sentence_as_sent(&h, &id);
+    assert!(sentence.contains("The folder this belongs in is not in your library any more."), "{sentence}");
 
     approve(&h, &id, json!({"folder": "new"}));
     wait_filed(&h, &id);
