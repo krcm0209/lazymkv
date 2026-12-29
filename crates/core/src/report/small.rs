@@ -376,7 +376,7 @@ fn tool(output: &str) -> &'static str {
         "scan.txt" | "copy-scan.txt" => "makemkv scan",
         "rip.txt" | "extract.txt" => "makemkv rip",
         "backup.txt" => "makemkv copy",
-        "mkvmerge.json" | "partial-mkvmerge.json" => "mkvmerge identify",
+        "mkvmerge.json" | "partial-mkvmerge.json" | "found-mkvmerge.json" => "mkvmerge identify",
         "remux-mkvmerge.txt" => "mkvmerge remux",
         "ffprobe-streams.json" => "ffprobe",
         "streamhash-ffmpeg.txt" => "ffmpeg",
@@ -1061,7 +1061,7 @@ mod tests {
     }
 
     /// The rows of `RULINGS` whose file is no output of a call: no exit file stands beside it.
-    const NO_CALLS: [&str; 33] = [
+    const NO_CALLS: [&str; 34] = [
         "settings.json",
         "state.json",
         "transitions.jsonl",
@@ -1094,6 +1094,7 @@ mod tests {
         "menu-map.json",
         "menu-off.tsv",
         "folder.json",
+        "filing.json",
         "copy-scan.txt.new",
     ];
 
@@ -1135,6 +1136,7 @@ mod tests {
             ("drive-list-12.txt", "makemkv drive list"),
             ("t00-00800/mkvmerge.json", "mkvmerge identify"),
             ("t00-00800/partial-mkvmerge.json", "mkvmerge identify"),
+            ("t01-00901/found-mkvmerge.json", "mkvmerge identify"),
             ("t00-00800/remux-mkvmerge.txt", "mkvmerge remux"),
             ("t00-00800/evidence-mkvmerge.txt", "mkvmerge evidence"),
             ("t00-00800/ffprobe-streams.json", "ffprobe"),

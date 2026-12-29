@@ -545,12 +545,19 @@ pub struct ShowDisc {
     pub disc: String,
 }
 
-/// An extra's file name without its ending. `number` counts the plan's extras without a name, from 1. TheDiscDB's
-/// name goes through `episode_title`; one that cleans to nothing counts as none, and the extra is then named by its
-/// number and its length, in minutes rounded to the nearest. In a show's folder the season stands before the name, and
-/// before a number the disc too. Def: what-to-keep plan 6, T4.
+/// TheDiscDB's name of an extra as it stands in a file name: without the marks that hide text (`is_hiding_mark`), then
+/// through `episode_title`. None for an extra without a name, and for a name of which nothing is left. Def:
+/// what-to-keep plan 6, T6. Use: `extra_name`, and the engine, which counts the extras without one.
+pub fn extra_title(name: Option<&str>) -> Option<String> {
+    let visible: String = name?.chars().filter(|c| !is_hiding_mark(*c)).collect();
+    Some(episode_title(&visible)).filter(|title| !title.is_empty())
+}
+
+/// An extra's file name without its ending. `number` counts the plan's extras without a name, from 1. An extra for
+/// which `extra_title` gives none is named by its number and its length, in minutes rounded to the nearest. In a show's
+/// folder the season stands before the name, and before a number the disc too. Def: what-to-keep plan 6, T4.
 pub fn extra_name(name: Option<&str>, number: usize, seconds: Option<u32>, show: Option<&ShowDisc>) -> String {
-    let named = name.map(episode_title).filter(|name| !name.is_empty());
+    let named = extra_title(name);
     let mut before = Vec::new();
     if let Some(show) = show {
         before.extend(show.season.map(|season| format!("Season {season:02}")));
@@ -1646,5 +1653,23 @@ mod tests {
         let file = long.components.last().expect("a file name");
         assert!(file.len() <= COMPONENT_MAX_BYTES, "{}", file.len());
         assert!(file.ends_with(" (2).mkv"), "{file}");
+
+        // Three bytes for each letter: the cut falls between two of them.
+        let long = extra_path(&film, ExtraKind::Other, &"\u{65e5}".repeat(120), Some(2));
+        let file = long.components.last().expect("a file name");
+        let letters = file.strip_suffix(" (2).mkv").unwrap_or_else(|| panic!("{file}"));
+        assert!(letters.chars().all(|letter| letter == '\u{65e5}'), "{letters}");
+        assert!((COMPONENT_MAX_BYTES - 2..=COMPONENT_MAX_BYTES).contains(&file.len()), "{}", file.len());
+    }
+
+    /// A name that cleans to nothing is none, and so is one of marks that nobody sees: both are named by their number.
+    #[test]
+    fn a_name_that_says_nothing_is_no_name() {
+        for name in [None, Some(""), Some("???"), Some("\u{200b}\u{200e}"), Some("\u{feff} ?")] {
+            assert_eq!(extra_title(name), None, "{name:?}");
+            assert_eq!(extra_name(name, 2, Some(300), None), "Extra 02 (5 min)", "{name:?}");
+        }
+        assert_eq!(extra_title(Some("Gag\u{200b} Reel?")).as_deref(), Some("Gag Reel"));
+        assert_eq!(extra_name(Some("\u{200e}Teaser"), 1, None, None), "Teaser");
     }
 }

@@ -87,7 +87,7 @@ const VERSION: &str = "0.1.0";
 static JOBS: LazyLock<Vec<Job>> = LazyLock::new(|| {
     let runs: [&[fn() -> Vec<Job>]; 3] = [
         &[filed, two_subtitles, discarded, unread_library, no_tools],
-        &[tv_season, collision, replaced],
+        &[tv_season, collision, replaced, extras],
         &[whole_copy, no_fingerprint, no_scan, no_rip, no_remux],
     ];
     let jobs: Vec<Job> = std::thread::scope(|scope| {
@@ -95,7 +95,7 @@ static JOBS: LazyLock<Vec<Job>> = LazyLock::new(|| {
         threads.into_iter().flat_map(|thread| thread.join().expect("a stand-in job")).collect()
     });
     let left_out = usize::from(NO_FINGERPRINT_LEFT_OUT.load(Ordering::Relaxed));
-    assert_eq!(jobs.len() + left_out, 14, "{:?}", jobs.iter().map(|job| job.name).collect::<Vec<_>>());
+    assert_eq!(jobs.len() + left_out, 15, "{:?}", jobs.iter().map(|job| job.name).collect::<Vec<_>>());
     jobs
 });
 
@@ -318,6 +318,29 @@ fn two_subtitles() -> Vec<Job> {
     ends(&h, &id, "Filed");
     h.wait_copy();
     vec![folders.read(&h, "two-subs", &id)]
+}
+
+/// A film with three extras. TheDiscDB names two of them, and the library has another file under the second one's name.
+fn extras() -> Vec<Job> {
+    let folders = Folders::make();
+    let mut titles = main_movie();
+    let more = [
+        json!({"index": 1, "source_file": "00901.mpls", "segment_map": "11", "duration": "0:12:00", "size": 2048,
+               "item": {"title": "How it was made", "type": "Featurette"}}),
+        json!({"index": 2, "source_file": "00902.mpls", "segment_map": "12", "duration": "0:03:00", "size": 512,
+               "item": {"title": "The first teaser", "type": "Trailer"}}),
+    ];
+    titles.as_array_mut().unwrap().extend(more);
+    let h = film_harness(&folders, &["movie-extras"], titles, json!({"keep": {"extras": "keep"}}));
+    let trailers = folders.film().parent().unwrap().join("Trailers");
+    fs::create_dir_all(&trailers).unwrap();
+    fs::write(trailers.join("The first teaser.mkv"), b"another trailer").unwrap();
+    let id = film_in(&h, "Filed");
+    assert!(trailers.join("The first teaser (2).mkv").is_file());
+    let job = folders.read(&h, "extras", &id);
+    let has = |name: &str| job.files.files.iter().any(|(file, _)| file == name);
+    assert!(has("filing.json") && has("t02-00902/found-mkvmerge.json"));
+    vec![job]
 }
 
 /// The two discs of one season, each held and answered. The second's files name the first disc.
@@ -2042,6 +2065,8 @@ fn what_a_replay_gives_for_each_stand_in_job() {
         ("library-folder", 0, SAME),
         // The library's file is moved aside, so the rules decide without it.
         ("replaced", 0, SAME),
+        // No extra is decided.
+        ("extras", 0, "The plan and 1 decision are the same as in the report. 3 titles have no decision to compare."),
         // These met the library, which is in no report.
         ("collision", 1, DIFFERS),
         ("discarded", 1, DIFFERS),

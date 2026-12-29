@@ -70,7 +70,7 @@ use crate::arrival::{
 use crate::check_value::{caught, MADE_FOLDER};
 use crate::cleanup::{run_pass, without_roots, CleanupJob, PassDone};
 use crate::discard::spawn_preview;
-use crate::extras::{leave_out, left_out_line, open_extras, DISC_OUT};
+use crate::extras::{leave_out, left_out_line, open_extras, stopped_lines, DISC_OUT};
 use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PARTIAL_FOLDER};
 use crate::identity::{spawn_fetch, spawn_search, take_record, Fetched};
 use crate::ipc_server::{
@@ -4676,28 +4676,34 @@ impl Owner {
     /// One worker's result. The result of a step the owner cancelled is dropped with what it posted, and the cancel's
     /// failure is fed with the message `cancelled by the owner`, then each waiting `cancel` gets its `ok` (design part
     /// 9.4, R-A7, S78), or, when that failure could not be persisted, the error `cancel_not_persisted` (review round 1,
-    /// V1, RR1-4). A stale one is dropped with what its step posted (R-A7), unless a newer step of the job runs,
-    /// whose posts it must not take. Otherwise each posted event is fed, then the result's event; a posted event whose
-    /// transition was accepted but could not be persisted ends the report there, and neither a later posted event nor
-    /// the result's event is fed (RR1-16; Ruling W23). The posted edits travel with them in `Job::edits` and land in
-    /// the write of the first transition the report feeds, the one they came with: `persist_transition` applies them to
-    /// its copy of the record, so they reach the job's record only with a persisted transition, and a transition that
-    /// could not be persisted drops them before `unpersisted` feeds the failure row (R22.3; the final review of review
-    /// round 1, S1, RR1-16). Edits no transition took, because every event was rejected or the step reported none, are
-    /// dropped, so a panic's failure carries none; an edit found after an event that was not rejected is not the
-    /// step's, but `start_or_wait`'s for a job that now waits (PU5-R5), and stays. A result with no event, from an
-    /// action other than those that report none, writes `<tag> returned no event` to job.log, followed by `: <message>`
-    /// when it has one; then, unless another step of the job's current generation runs (one a posted event handed out;
-    /// a stale step does not count), a step that panicked fails its job (`panic_failure`, design part 5.2) and any
-    /// other gives the token back, since no step of the job runs any more (L2).
+    /// V1, RR1-4). A filing that had the film in the library and only left out extras is not dropped (KP6-R7,
+    /// `ends_filed`): its edits and its FileDone are fed in place of the failure, and once they are persisted job.log
+    /// gets a line for each extra that was stopped. A stale one is dropped with what its step posted (R-A7), unless a
+    /// newer step of the job runs, whose posts it must not take. Otherwise each posted event is fed, then the result's
+    /// event; a posted event whose transition was accepted but could not be persisted ends the report there, and
+    /// neither a later posted event nor the result's event is fed (RR1-16; Ruling W23). The posted edits travel with
+    /// them in `Job::edits` and land in the write of the first transition the report feeds, the one they came with:
+    /// `persist_transition` applies them to its copy of the record, so they reach the job's record only with a
+    /// persisted transition, and a transition that could not be persisted drops them before `unpersisted` feeds the
+    /// failure row (R22.3; the final review of review round 1, S1, RR1-16). Edits no transition took, because every
+    /// event was rejected or the step reported none, are dropped, so a panic's failure carries none; an edit found
+    /// after an event that was not rejected is not the step's, but `start_or_wait`'s for a job that now waits (PU5-R5),
+    /// and stays. A result with no event, from an action other than those that report none, writes `<tag> returned no
+    /// event` to job.log, followed by `: <message>` when it has one; then, unless another step of the job's current
+    /// generation runs (one a posted event handed out; a stale step does not count), a step that panicked fails its job
+    /// (`panic_failure`, design part 5.2) and any other gives the token back, since no step of the job runs any more
+    /// (L2).
     fn step_done(&mut self, id: &str, generation: u64, result: StepResult) {
         self.log_panic(id, &result);
         let mut worker = self.finish_worker(id, generation);
         if let Some(cancelled) = worker.as_mut().and_then(|worker| worker.cancelled.take()) {
-            if !self.workers.iter().any(|worker| worker.job == id) {
-                drop(self.parts.outbox.take(id));
-            }
-            let persisted = self.feed(id, cancelled.event, Some(CANCELLED.to_string())) == Fed::Persisted;
+            let alone = !self.workers.iter().any(|worker| worker.job == id);
+            let posted = if alone { self.parts.outbox.take(id) } else { Posted::default() };
+            let persisted = if self.ends_filed(id, &result) {
+                self.feed_filed(id, posted)
+            } else {
+                self.feed(id, cancelled.event, Some(CANCELLED.to_string())) == Fed::Persisted
+            };
             for (client, request) in cancelled.replies {
                 let line = if persisted {
                     reply_ok(request, Value::Null)
@@ -4761,6 +4767,32 @@ impl Owner {
                 }
             }
         }
+    }
+
+    /// Whether the cancelled step of `id` ended with `result` once the film was in the library, so that the cancel only
+    /// left out extras (KP6-R7). A forced stop of the engine is no word about the extras: its step counts as cancelled.
+    fn ends_filed(&self, id: &str, result: &StepResult) -> bool {
+        let plan = self.jobs.get(id).and_then(|job| job.record.plan.as_ref());
+        let has_extras = plan.is_some_and(|plan| plan.extras().next().is_some());
+        self.quiet.is_none() && has_extras && result.event == Some(Event::FileDone)
+    }
+
+    /// Feeds FileDone of a cancelled filing with what it `posted`. True once it is persisted: then each extra that was
+    /// stopped gets its line in job.log.
+    fn feed_filed(&mut self, id: &str, posted: Posted) -> bool {
+        if let Some(job) = self.jobs.get_mut(id) {
+            job.edits = posted.edits;
+        }
+        let fed = self.feed(id, Event::FileDone, None);
+        if fed == Fed::Rejected {
+            self.drop_edits(id);
+        }
+        if fed == Fed::Persisted {
+            for line in self.jobs.get(id).map(|job| stopped_lines(&job.record)).unwrap_or_default() {
+                self.store.job_log(id, &line);
+            }
+        }
+        fed == Fed::Persisted
     }
 
     /// Drops the posted edits of `id` that no transition took (RR1-16): a step's edit lands only in the write of the

@@ -929,9 +929,11 @@ mod tests {
                 // MakeMKV removed it as empty, so the rip's report does not pair it.
                 stream(8, StreamKind::Subtitles, Some("spa"), PGS),
                 stream(9, StreamKind::Video, None, MVC),
+                // A second picture that is in the file.
+                stream(10, StreamKind::Video, None, AVC),
             ],
         );
-        let kept = keep_all(&title, &staged(&[0, 1, 2, 3, 4, 5, 7], &[6]));
+        let kept = keep_all(&title, &staged(&[0, 1, 2, 3, 4, 5, 7, 10], &[6]));
         let track = |stream: u32, kind, language: Option<&str>, default, forced| OutputTrack {
             stream,
             kind,
@@ -955,6 +957,7 @@ mod tests {
                     track(4, StreamKind::Subtitles, Some("eng"), false, false),
                     track(5, StreamKind::Subtitles, None, false, false),
                     track(7, StreamKind::Subtitles, Some("eng"), false, true),
+                    track(10, StreamKind::Video, None, false, false),
                 ],
                 chapters_kept: true,
             }
