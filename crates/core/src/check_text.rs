@@ -276,9 +276,9 @@ fn folder_text(check: &SelfTestCheck) -> Option<String> {
             _ => said("Choose a folder first."),
         },
         CheckCode::Missing => said("This folder does not exist. Choose another one, or make it first."),
-        CheckCode::NotAPath => {
-            said("This is not a full name of a folder. A full name starts with a drive letter or with two backslashes.")
-        }
+        CheckCode::NotAPath => said(
+            r"This is not a full name of a folder. A full name looks like D:\Movies or \\homeserver\media\Movies.",
+        ),
         CheckCode::NoAnswer => match host {
             Some(host) => Some(format!("The computer {host} does not answer. Is it switched on?")),
             None if unnamed_share => None,
@@ -464,7 +464,7 @@ mod tests {
             "No folder for TV shows yet. A disc with episodes waits until there is one."),
         (ROOTS_AND_LOGIN, CheckCode::Missing, "This folder does not exist. Choose another one, or make it first."),
         (FOLDERS, CheckCode::NotAPath,
-            "This is not a full name of a folder. A full name starts with a drive letter or with two backslashes."),
+            "This is not a full name of a folder. A full name looks like D:\\Movies or \\\\homeserver\\media\\Movies."),
         (REACHED, CheckCode::NoAnswer, "The computer homeserver does not answer. Is it switched on?"),
         (FOLDERS, CheckCode::AsksLogin, "This folder asks for a name and a password."),
         (REACHED, CheckCode::LoginRefused, "homeserver did not accept this name and password."),
@@ -632,6 +632,8 @@ mod tests {
                     let bare = SelfTestCheck { version: empty.clone(), found: empty.clone(), host: empty.clone(),
                         minimum: empty.clone(), free_bytes: None, ..full(row, code) };
                     let text = check_text(&bare);
+                    // The example of a folder's full name is the same for everybody.
+                    let shown = text.replace(r"\\homeserver\media\Movies", "");
                     if FOLDERS.contains(&row) && code == CheckCode::NoAnswer {
                         assert_eq!(text, unplugged, "{row}");
                     } else if FOLDERS.contains(&row) && code == CheckCode::NoAccess {
@@ -642,7 +644,7 @@ mod tests {
                         let whole = check_text(&full(row, code));
                         assert!(text == "engine text" || text == whole, "{row} {code:?}: {text}");
                         let taken = ["homeserver", "1.17", "2.0.0", "40 GB", "17", "One drive"];
-                        assert!(!taken.iter().any(|value| text.contains(value)), "{row} {code:?}: {text}");
+                        assert!(!taken.iter().any(|value| shown.contains(value)), "{row} {code:?}: {text}");
                     }
                 }
             }

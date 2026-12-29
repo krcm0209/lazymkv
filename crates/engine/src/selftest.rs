@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::panic;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -621,17 +621,32 @@ pub(crate) fn still_wanted(given_up: &dyn Fn() -> bool) -> Result<(), (CheckCode
 
 /// The write, rename and delete probe of spec 7 in `dir`: `lazymkv-selftest.probe` written, renamed with
 /// `rename_no_replace` and deleted; Err is the word and the sentence of the step that failed. Once `given_up` it writes
-/// and renames nothing more, and removes nothing but what it wrote itself. The files have the same names in every
-/// check, so only one may run in a folder (`Folders`).
+/// and renames nothing more, and removes nothing but what it wrote itself. A file that it could make and not write to
+/// the end, as on a full disk, is its own too. The files have the same names in every check, so only one may run in a
+/// folder (`Folders`).
 fn probe(dir: &Path, given_up: &dyn Fn() -> bool) -> Result<(), (CheckCode, String)> {
+    probe_with(dir, given_up, |file| file.write_all(b"lazymkv self-test\n"))
+}
+
+/// `probe` with the writing of its file, so that a test can have a full disk. Def: the desktop app's engine part, the
+/// fixes after the last review. Use: `probe`.
+fn probe_with(
+    dir: &Path,
+    given_up: &dyn Fn() -> bool,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> Result<(), (CheckCode, String)> {
     let at = |path: &Path, error: io::Error| (no_write(&error), format!("{}: {error}", path.display()));
     let (probe, renamed) = (dir.join(PROBE_FILE), dir.join(PROBE_RENAMED));
     still_wanted(given_up)?;
     // An earlier check may have been unable to remove it.
     let _ = fs::remove_file(&renamed);
     still_wanted(given_up)?;
-    fs::write(&probe, b"lazymkv self-test\n").map_err(|error| at(&probe, error))?;
-    let moved = still_wanted(given_up)
+    let mut file = fs::File::create(&probe).map_err(|error| at(&probe, error))?;
+    let written = write(&mut file).map_err(|error| at(&probe, error));
+    // Windows keeps the name of a removed file until the file is closed.
+    drop(file);
+    let moved = written
+        .and_then(|()| still_wanted(given_up))
         .and_then(|()| rename_no_replace(&probe, &renamed).map_err(|error| at(&renamed, error)));
     if let Err(refused) = moved {
         let _ = fs::remove_file(&probe);
@@ -975,13 +990,21 @@ fn transport_text(error: &TransportError) -> String {
     }
 }
 
+/// The detail of a token that no request can carry. Def: the desktop app's engine part, the fixes after the last
+/// review. Use: `token_check`.
+const UNSENDABLE_TOKEN: &str = "the token holds a line break or another character that no token has";
+
 /// GET authentication_url() with the bearer token; ok on 200 (design part 9.4, S53). Only 401 is TMDb's no to the
-/// token; any other answer is `Failed`, TMDb's own trouble. Def: T26. Use: T26.
+/// token; any other answer is `Failed`, TMDb's own trouble. A token with a control character is refused here, because
+/// no request can carry it. Def: T26. Use: T26.
 pub(crate) fn token_check(http: &dyn HttpTransport, token: Option<&str>) -> SelfTestCheck {
     const NAME: &str = "tmdb_token";
     let Some(token) = token else {
         return check(NAME, CheckCode::NotSet, "no tmdb_token is set".to_string());
     };
+    if token.contains(char::is_control) {
+        return check(NAME, CheckCode::KeyRefused, UNSENDABLE_TOKEN.to_string());
+    }
     let (bearer, agent) = (format!("Bearer {token}"), user_agent());
     match http.get(&authentication_url(), &[("Authorization", &bearer), ("User-Agent", &agent)]) {
         Ok(response) => {
@@ -1300,12 +1323,19 @@ impl CheckEnv {
         let tools = [Tool::Mkvmerge, Tool::Ffprobe, Tool::Ffmpeg, Tool::Java];
         made.extend(tools.into_iter().filter(|tool| wants(tool.as_str())).map(|tool| self.tool_check(settings, tool)));
         made.extend(self.folder_rows(settings, names));
+        // Each of these three can wait for the network, and the engine's stop waits for this thread.
+        let unless_cancelled = |name: &str, ask: &dyn Fn() -> SelfTestCheck| match self.cancel.is_cancelled() {
+            true => check(name, CheckCode::Cancelled, CANCELLED_UNRUN.to_string()),
+            false => ask(),
+        };
         if wants("tmdb_token") {
-            made.push(token_check(self.http.as_ref(), self.secrets.get("tmdb_token").as_deref()));
+            let ask = || token_check(self.http.as_ref(), self.secrets.get("tmdb_token").as_deref());
+            made.push(unless_cancelled("tmdb_token", &ask));
         }
         for name in WEBHOOK_SECRETS.into_iter().filter(|name| wants(name)) {
             made.push(if settings.messages.allows(name) {
-                webhook_check(self.http.as_ref(), name, self.secrets.get(name).as_deref())
+                let ask = || webhook_check(self.http.as_ref(), name, self.secrets.get(name).as_deref());
+                unless_cancelled(name, &ask)
             } else {
                 check(name, CheckCode::SwitchedOff, WEBHOOK_OFF.to_string())
             });
@@ -1612,7 +1642,7 @@ fn space_freed(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use lazymkv_clients::RecordedTransport;
+    use lazymkv_clients::{RecordedTransport, Response};
     use lazymkv_core::check_text::check_text;
     use lazymkv_core::testsupport::Scratch;
     use lazymkv_platform::fakes::{kill_handle, AutostartCall, FakeAutostart, FakeHost, FakeShares, MemorySecrets};
@@ -2167,6 +2197,31 @@ pub(crate) mod tests {
         }
     }
 
+    /// A full disk takes the file's name and not its text. The file is the check's own, so it goes away again, also
+    /// when the check was given up in the meantime, and nothing else in the folder does.
+    #[test]
+    fn a_probe_whose_text_cannot_be_written_leaves_no_file() {
+        for given_up_then in [false, true] {
+            let s = Scratch::new("full-disk");
+            fs::write(s.0.join("kept"), "the user's").unwrap();
+            let given_up = std::cell::Cell::new(false);
+            let written = probe_with(&s.0, &|| given_up.get(), |file| {
+                file.write_all(b"lazymkv").unwrap();
+                given_up.set(given_up_then);
+                Err(io::ErrorKind::StorageFull.into())
+            });
+            let detail = format!("{}: {}", s.0.join(PROBE_FILE).display(), io::Error::from(io::ErrorKind::StorageFull));
+            assert_eq!(written, Err((CheckCode::Failed, detail)), "{given_up_then}");
+            let left: Vec<_> = fs::read_dir(&s.0).unwrap().map(|file| file.unwrap().file_name()).collect();
+            assert_eq!(left, ["kept"], "{given_up_then}");
+        }
+        // What stands there and could not be opened was not written by this check.
+        let s = Scratch::new("probe-name-taken");
+        fs::create_dir(s.0.join(PROBE_FILE)).unwrap();
+        assert!(probe(&s.0, &|| false).is_err());
+        assert!(s.0.join(PROBE_FILE).is_dir());
+    }
+
     /// The next work in a folder waits, however the folder is spelled; one in the folder above does not.
     #[test]
     fn a_folder_has_one_line_however_it_is_spelled() {
@@ -2340,6 +2395,21 @@ pub(crate) mod tests {
         let check = token_check(&refused, Some("test-token"));
         assert!(!check.ok && check.detail.contains("401"));
         assert!(!token_check(&RecordedTransport::new(), None).ok);
+    }
+
+    /// No request can carry such a token, so TMDb is not asked, and the key is wrong, not TMDb silent. Nothing is cut
+    /// off it: what is tried and what is stored must be the same.
+    #[test]
+    fn a_token_with_a_line_break_is_refused_without_a_request() {
+        let tokens = ["test-token\n", "test-token\r\n", "\ntest-token", "test\ntoken", "test\ttoken",
+            "test\u{7f}token"];
+        for token in tokens {
+            let http = RecordedTransport::new();
+            http.answer(&authentication_url(), 200, b"");
+            let detail = "the token holds a line break or another character that no token has";
+            assert_eq!(token_check(&http, Some(token)), check("tmdb_token", CheckCode::KeyRefused, detail.to_string()));
+            assert!(http.requests().is_empty(), "{token:?}: TMDb was asked");
+        }
     }
 
     /// Only 401 is a no to the key. Every other answer is TMDb's own trouble, and no answer is no answer.
@@ -3190,8 +3260,10 @@ pub(crate) mod tests {
                 assert_ne!(row.code, CheckCode::Other, "{}: {}", row.name, row.detail);
             }
             let stopped = rows.iter().filter(|row| row.code == CheckCode::Cancelled).map(|row| row.name.as_str());
+            // `webhook_url` is switched off, so its row asks nobody anyway.
             let unrun = ["mkvmerge", "ffprobe", "ffmpeg", "java", "staging_root", "tuning_root", "movies_root",
-                "tv_root", "menu_runtime", "menu_launcher", "menu_access", "menu_java", "start_at_sign_in"];
+                "tv_root", "tmdb_token", "ha_webhook_url", "menu_runtime", "menu_launcher", "menu_access", "menu_java",
+                "start_at_sign_in"];
             let stopped: Vec<&str> = stopped.filter(|name| *name != "makemkvcon").collect();
             assert_eq!(stopped, if cancelled { unrun.to_vec() } else { Vec::new() });
         }
@@ -3199,6 +3271,48 @@ pub(crate) mod tests {
         let words: Vec<CheckCode> = first.checks.iter().map(|row| row.code).collect();
         assert_eq!(words[0], CheckCode::NotFound);
         assert!(words[1..].iter().all(|code| *code == CheckCode::NotChecked), "{words:?}");
+    }
+
+    /// The engine's stop waits for the self-test's thread, and each of the three can take its ten seconds. So once the
+    /// check is cancelled, also while TMDb is asked, nobody else on the network is.
+    #[test]
+    fn a_cancelled_selftest_asks_nobody_on_the_network() {
+        /// The check is cancelled while TMDb is asked.
+        struct Stops(CancelToken, Arc<RecordedTransport>);
+        impl HttpTransport for Stops {
+            fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<Response, TransportError> {
+                self.0.cancel();
+                self.1.get(url, headers)
+            }
+            fn post(&self, _: &str, _: &[(&str, &str)], _: &[u8]) -> Result<Response, TransportError> {
+                panic!("something was posted")
+            }
+            fn connect(&self, host: &str, port: u16) -> Result<(), TransportError> {
+                self.1.connect(host, port)
+            }
+        }
+        let s = Scratch::new("cancelled-network");
+        let names = ["tmdb_token", "ha_webhook_url", "webhook_url"].map(str::to_string);
+        for before in [true, false] {
+            let http = Arc::new(RecordedTransport::new());
+            http.answer(&authentication_url(), 200, b"");
+            http.connect_answer("ha.local", 8123, Ok(()));
+            let secrets = MemorySecrets::new().with("tmdb_token", "made-up").with("ha_webhook_url", HOOK);
+            let env = fake_env(&s.0);
+            let env = CheckEnv { http: Arc::new(Stops(env.cancel.clone(), Arc::clone(&http))),
+                secrets: Arc::new(secrets.with("webhook_url", HOOK)), ..env };
+            if before {
+                env.cancel.cancel();
+            }
+            let rows = env.selftest(&Settings::default(), false, &|| {}, &names, &SelfTest::default()).checks;
+            let unrun = |name: &String| check(name, CheckCode::Cancelled, CANCELLED_UNRUN.to_string());
+            let mut expected = names.each_ref().map(unrun);
+            if !before {
+                expected[0] = check("tmdb_token", CheckCode::Ok, "TMDb answered 200 to the token".to_string());
+            }
+            assert_eq!(rows, expected, "{before}");
+            assert_eq!((http.requests().len(), http.connects().len()), (usize::from(!before), 0), "{before}");
+        }
     }
 
     /// EP-R19: a row that is named alone asks for nothing but itself, and the others stay as they were. Only `drive`

@@ -369,6 +369,9 @@ fn a_key_an_address_and_a_login_are_tried() {
     assert!(headers.contains(&("Authorization".to_string(), "Bearer a-long-key".to_string())));
     h.http().answer(&authentication_url(), 401, b"{}");
     assert_eq!(tried_word(&mut c, "tmdb_token", "a-long-key"), "key_refused");
+    let before = asked();
+    assert_eq!(tried_word(&mut c, "tmdb_token", "a-long-\nkey"), "key_refused");
+    assert_eq!(asked(), before, "a key with a line break was sent");
 
     assert_eq!(tried_word(&mut c, "webhook_url", "homeserver/hook"), "not_an_address");
     assert_eq!(tried_word(&mut c, "webhook_url", ""), "not_set");
@@ -1056,4 +1059,30 @@ fn a_held_jobs_sentence_has_the_reasons_of_its_message() {
         let jobs = Client::open(&h).snapshot()["jobs"].clone();
         assert_eq!(sentence_of(&jobs, id), json!(sent.message), "{name}, after a restart");
     }
+}
+
+/// A job that waits for a lookup asks again each hour. When it then waits for another reason, its sentence says so,
+/// and nobody gets a message for that.
+#[test]
+fn the_sentence_follows_a_lookup_that_waits_for_another_reason() {
+    let h = stand_in(&[DISC, "movie-direct-lookup-partial"]);
+    h.scan_waits_for_lookups(false);
+    let (mut c, _) = opened(&h);
+    h.insert("tok0", DISC);
+    h.deliver();
+    let first = c.until_state(None, "AwaitingLookup");
+    let id = first["id"].as_str().unwrap();
+    let said = says_its_message(&h, &first).message;
+    assert!(said.contains("dischash: "), "{said}");
+    let sent = h.notifications();
+    // A client that has none of the first round's lines still to read.
+    let (mut c, _) = opened(&h);
+    h.fire_timers();
+    let second = c.until_state(Some(id), "AwaitingLookup");
+    let now = second["sentence"].as_str().unwrap();
+    // TheDiscDB answered in the second round, and TMDb did not.
+    assert!(now.contains("Details: ") && !now.contains("dischash: "), "{now}");
+    h.settle();
+    assert_eq!(h.notifications(), sent, "a message was sent about it");
+    assert_eq!(sentence_of(&Client::open(&h).snapshot()["jobs"], id), second["sentence"]);
 }
