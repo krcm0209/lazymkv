@@ -14,6 +14,7 @@ use lazymkv_core::testsupport::{Scratch, ScratchExt};
 use lazymkv_ctl::{run, Env};
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_engine::testkit::{patient_limits, Harness};
+use lazymkv_platform::SecretStore;
 use lazymkv_tools::Limits;
 use serde_json::{json, Value};
 use std::fs;
@@ -165,6 +166,56 @@ fn selftest_sends_run_selftest_and_prints_the_result() {
     }
     let makemkvcon = checks.iter().find(|check| check["name"] == "makemkvcon").unwrap();
     assert_eq!(makemkvcon["found"], "settings");
+}
+
+/// PU-3: `test-message` prints one line per channel and exits 0 only when the message arrived at one channel at least and
+/// at every one that is set and on; with none set it says how to set one. No part of a URL is printed.
+#[test]
+fn test_message_says_for_each_channel_whether_the_message_arrived() {
+    let (harness, _) = engine(false);
+    let ha = "http://ha.local:8123/api/webhook/hook-sentinel-7f3a";
+    let hook = "http://hooks.local/api/webhook/hook-sentinel-1c4b";
+
+    let (code, out, err) = ctl(&harness, &["test-message"], b"");
+    let lines = "Home Assistant: not set up.\n\
+                 webhook: not set up.\n\
+                 To set one up: lazymkvctl secret set ha_webhook_url\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (1, lines, ""));
+
+    harness.secrets().set("ha_webhook_url", ha).unwrap();
+    harness.http().answer(ha, 200, b"");
+    let (code, out, err) = ctl(&harness, &["test-message"], b"");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "Home Assistant: delivered.\nwebhook: not set up.\n", ""));
+
+    harness.secrets().set("webhook_url", hook).unwrap();
+    harness.http().answer(hook, 404, b"");
+    let (code, out, err) = ctl(&harness, &["test-message"], b"");
+    let lines = "Home Assistant: delivered.\n\
+                 webhook: not delivered. Details: webhook_url: HTTP 404 after 3 attempts\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (1, lines, ""));
+    for needle in ["hook-sentinel", "/api/webhook", "hooks.local", "ha.local"] {
+        assert!(!out.contains(needle), "{out}");
+    }
+
+    // A channel that is switched off gets nothing, and the line says how to switch it on.
+    let files = Scratch::new("ctl-test-message");
+    let switch = |messages: &str| {
+        let file = files.write_path("messages.json", &format!(r#"{{"messages": {messages}}}"#));
+        assert_eq!(ctl(&harness, &["settings", "set", file.to_str().unwrap()], b"").0, 0);
+    };
+    switch(r#"{"webhook": false}"#);
+    let (code, out, err) = ctl(&harness, &["test-message"], b"");
+    let off = "webhook: switched off. To switch it on, set messages.webhook to true in the settings.\n";
+    assert_eq!((code, out, err.as_str()), (0, format!("Home Assistant: delivered.\n{off}"), ""));
+    switch(r#"{"home_assistant": false, "webhook": false}"#);
+    let (code, out, err) = ctl(&harness, &["test-message"], b"");
+    let ha_off =
+        "Home Assistant: switched off. To switch it on, set messages.home_assistant to true in the settings.\n";
+    assert_eq!((code, out, err.as_str()), (1, format!("{ha_off}{off}"), ""));
+
+    let (code, out, err) = ctl(&harness, &["test-message", "now"], b"");
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(err.starts_with("usage: lazymkvctl test-message\n"), "{err}");
 }
 
 #[test]
@@ -891,4 +942,35 @@ fn the_second_disc_answered_with_enter_files_and_closes_the_session() {
     let numbers: Vec<u64> = assigned.iter().map(|entry| entry["episode"].as_u64().unwrap()).collect();
     assert_eq!(numbers, (1..=8).collect::<Vec<u64>>(), "{stored}");
     assert_eq!(stored["closed"], json!(true), "{stored}");
+}
+
+/// PU-15 over the test pipe: the season's second disc is put in first. `1` is typed at the season, since none is known,
+/// then `4` at the first episode, which asks the sheet again with it; then Enter at each of the four lines and `y`. The
+/// disc's titles are filed from episode 4 on.
+#[test]
+fn a_second_disc_put_in_first_is_asked_for_its_first_episode() {
+    let all = ["movie-direct", "tv-mapped-season", "tv-mapped-season-d2", "tv-unknown-season", "tv-unknown-season-d2"];
+    let harness = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &all, json!({}));
+    let record = fs::read(harness.tools().join("tmdb-tv-answer.json")).unwrap();
+    let season = fs::read(harness.tools().join("tmdb-season-answer.json")).unwrap();
+    harness.http().answer(&lazymkv_clients::record_url(STAND_IN_SHOW), 200, &record);
+    harness.http().answer(&lazymkv_clients::season_url(STAND_IN_SHOW.id, 1), 200, &season);
+    let search = fs::read_to_string(harness.tools().join("tmdb-search-show.json")).unwrap();
+    harness.miss_disc("stand-in_show_d2", &search);
+    common::answer_film_result(&harness);
+    harness.insert("tok1", "stand-in_show_d2");
+    let id = format!("{}-1", harness.fingerprint("stand-in_show_d2").to_ascii_lowercase());
+    harness.wait("the job is held", |h| h.state_of(&id) == "NeedsReview");
+    harness.settle();
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str()], b"1\n4\n\n\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.contains("The disc's name says disc 2, and no earlier disc of this season is known."), "{out}");
+    assert!(out.contains("First episode on this disc?  Type its number, or Enter"), "{out}");
+    assert!(out.contains("and start at episode 4, the first on this disc as you said."), "{out}");
+    assert!(out.ends_with("Accepted. The job is queued to file; watch it with: lazymkvctl watch\n"), "{out}");
+    filed(&harness, &id);
+    let named = |code: &str| format!("{STAND_IN_FOLDER}/Stand-in Show (2011) - {code}.mkv");
+    let wanted =
+        [named("S01E04 - Fourth"), named("S01E05-E06"), named("S01E07 - Seventh"), named("S01E08 - Eighth")];
+    assert_eq!(files_below(&harness.shows()), wanted);
 }

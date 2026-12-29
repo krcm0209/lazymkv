@@ -53,6 +53,9 @@ pub struct RunSummary {
     pub read_errors: bool,
     /// `MSG:2019` appeared.
     pub write_error: bool,
+    /// `MSG:3032` appeared: MakeMKV says the drive's region does not match the disc's. It prints that also for discs it
+    /// then reads, so it fails nothing: it only explains a scan that failed.
+    pub region_mismatch: bool,
     /// Every `MSG:4047`, a forced-track removal.
     pub removed: Vec<Message>,
     /// A `MSG:5005` or `MSG:5036` reported exactly one title saved.
@@ -91,6 +94,10 @@ pub const MESSAGE_CLASSES: [(u32, FailureClass); 5] = [
     (5055, FailureClass::Licence),
     (5095, FailureClass::Licence),
 ];
+
+/// The message that the drive's region does not match the disc's. It has no row in `MESSAGE_CLASSES`: MakeMKV prints
+/// it also for discs it then reads (`RunSummary::region_mismatch`).
+pub const REGION_MISMATCH: u32 = 3032;
 
 /// The class `MESSAGE_CLASSES` gives `code`, or None when the table does not name it (T35-R4). Def: T35. Use: T35.
 pub fn message_class(code: u32) -> Option<FailureClass> {
@@ -225,6 +232,7 @@ impl LineReader {
                 events.push(LineEvent::ReadError);
             }
             2019 => self.summary.write_error = true,
+            REGION_MISMATCH => self.summary.region_mismatch = true,
             4047 => self.summary.removed.push(message),
             5005 | 5036 => {
                 if message.params.first().map(String::as_str) == Some("1") {
@@ -463,6 +471,17 @@ mod tests {
         let line = msg(3344, "Using Java runtime from %1", &["/opt/java/bin/java"]);
         assert!(read(Call::Scan, &[line]).1.java);
         assert!(!read(Call::Scan, &[msg(1005, "x", &[])]).1.java);
+    }
+
+    #[test]
+    fn msg_3032_marks_the_region_and_has_no_class() {
+        let line = msg(3032, "Region setting of drive does not match the region of disc", &[]);
+        for call in [Call::Scan, rip_file(0), Call::Backup] {
+            let (events, summary) = read(call, &[line.clone()]);
+            assert!(events.is_empty());
+            assert_eq!(summary, RunSummary { region_mismatch: true, ..RunSummary::default() });
+        }
+        assert_eq!(message_class(REGION_MISMATCH), None);
     }
 
     #[test]

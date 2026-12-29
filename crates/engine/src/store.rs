@@ -943,6 +943,7 @@ mod tests {
             drive: "tok0".to_string(), created_unix: 7, updated_unix, state, message: None, rip_again: false,
             profile: "job.mmcp.xml".to_string(), plan: None, titles: Vec::new(), filed_unix: None,
             collisions: Vec::new(), notes: Vec::new(), tuning_copy: None, rip_deleted_unix: None, copy_read_failures: 0,
+            titles_read: 0, unread: false,
         }
     }
 
@@ -1045,7 +1046,7 @@ mod tests {
         let title = |key: &str| TitleRecord {
             key: key.to_string(), scan_title: 0, rip_index: None, attempts: 0, verified: false, verify_failures: 0,
             read_errors: Vec::new(), rip_reviews: Vec::new(), decision: None, filed: None,
-            in_library: None, rip_started_ms: None, copy_index: None,
+            in_library: None, rip_started_ms: None, copy_index: None, read_failures: 0,
         };
         let noted = |note: Note| Noted { note, stream: None, detail: "d".to_string() };
         let mut sorted = record(State::Detected, 7);

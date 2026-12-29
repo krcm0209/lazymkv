@@ -9,7 +9,8 @@ use lazymkv_engine::testkit::BusyRetry;
 use lazymkv_platform::StdProcessGuard;
 use lazymkv_core::ipc::CANCELLED;
 use lazymkv_tools::makemkv::{
-    Kill, COPY_SHARE_LOST, EXIT_WAIT_PASSED, LISTING_SILENT, RIP_SHARE_LOST, RIP_SILENT, SCAN_SILENT,
+    Kill, COPY_SHARE_LOST, EXIT_WAIT_PASSED, LISTING_SILENT, READ_ERRORS_PAST_LIMIT, RIP_SHARE_LOST, RIP_SILENT,
+    SCAN_SILENT,
 };
 use lazymkv_tools::{
     copy, list_drives, rip, scan, CancelToken, CopyOutcome, CopyRun, Limits, MakemkvFlags, RipOutcome, RipRun,
@@ -77,6 +78,7 @@ impl Env {
                 stall: Duration::from_secs(60),
                 no_line: Duration::from_secs(60),
                 read_error_rate: 20,
+                read_errors: Duration::from_secs(60),
             },
             cancel: CancelToken::default(),
             progress: Mutex::new(Vec::new()),
@@ -724,8 +726,9 @@ fn read_errors_at_the_rate_do_not_mark_it() {
 }
 
 /// Z14 (review focus 5): a `MSG:2003` line is a line, so a rip that prints only read errors for longer than the exit
-/// wait is never killed as silent. The shape of `movie-direct-read-errors-slow`: 30 read errors with 100 ms before
-/// each, then the same ending. The exit wait is 2 s, so a freshly copied stand-in's start stays well under it.
+/// wait is never killed as silent: such a run is ended by the read errors' own limit (PU5-R13), which this test leaves
+/// at 60 s. The shape of `movie-direct-read-errors-slow`: 30 read errors with 100 ms before each, then the same ending.
+/// The exit wait is 2 s, so a freshly copied stand-in's start stays well under it.
 #[test]
 fn a_rip_that_keeps_printing_read_errors_is_never_killed_as_silent() {
     let scratch = Scratch::new("rip-read-errors-slow");
@@ -754,6 +757,171 @@ fn a_write_error_fails_the_title_as_output() {
     let (ran, _, _) = rip_once(&scratch, &env, FAILED_RIP, &text, HEALTHY);
     let (failure, _) = rip_failure(&ran.outcome);
     assert_eq!(failure, Failure { class: FailureClass::Output, output: Some(OutputCause::WriteError) });
+}
+
+// ---- The limit on read errors without progress (PU5-R13) ----
+
+/// A call of `command` that replays `file` and exits with `exit_code`, with 100 ms before each of the `count` lines
+/// that follow the first `first`.
+fn slow_scenario(command: &str, file: &str, first: usize, count: usize, exit_code: i32) -> String {
+    let pauses: Vec<String> =
+        (first..first + count).map(|line| format!(r#"{{"after_line":{line},"ms":100}}"#)).collect();
+    format!(
+        r#"{{"responses":[{{"args_contain":["{command}","disc:0"],"stdout":"{file}","exit_code":{exit_code},
+            "pauses":[{}]}}]}}"#,
+        pauses.join(",")
+    )
+}
+
+/// 100 read errors, one every 100 ms: a run of 10 s that no progress moves. The stand-in left alone exits with 0.
+fn only_read_errors() -> (String, String) {
+    (slow_scenario("mkv", "rip.txt", 3, 100, 0), read_errors_text(100))
+}
+
+/// PU5-R13: a rip that only prints read errors is ended once `read_errors` has passed with no moved `PRGV`, and a
+/// healthy share classes it as `MediaReadError` with sentence 5.
+#[test]
+fn a_rip_that_only_prints_read_errors_is_ended_after_the_limit() {
+    let scratch = Scratch::new("rip-read-errors-limit");
+    let mut env = Env::new();
+    env.limits.read_errors = Duration::from_secs(1);
+    env.watchdog();
+    let (scenario, text) = only_read_errors();
+    let (ran, _, _) = rip_once(&scratch, &env, &scenario, &text, HEALTHY);
+    assert_eq!(rip_failure(&ran.outcome), (MEDIA_READ_ERROR, READ_ERRORS_PAST_LIMIT.to_string()));
+    assert_eq!(
+        READ_ERRORS_PAST_LIMIT,
+        "makemkvcon printed read errors with no progress for read_error_limit_min and was killed"
+    );
+    assert!(ran.run.timed_out);
+    assert!(!ran.run.cancelled);
+    assert_ne!(ran.run.exit_code, Some(0), "the stand-in was killed");
+}
+
+/// PU5-R13: a moved `PRGV` starts the limit again, so a rip that goes on between its read errors ends by itself,
+/// however long it takes. A `PRGV` comes first, so that a slow process start is not counted against the first error.
+#[test]
+fn progress_between_read_errors_starts_the_limit_again() {
+    let scratch = Scratch::new("rip-read-errors-progress");
+    let mut env = Env::new();
+    env.limits.read_errors = Duration::from_secs(4);
+    env.watchdog();
+    let pairs: String = [MOVED, PROGRESS].iter().cycle().take(40).map(|moved| format!("{READ_ERROR}{moved}")).collect();
+    let text = format!("{VERSION}{ADDED_0}{SAVING}{PROGRESS}{pairs}{SAVE_FAILED}{FAILED}");
+    let scenario = slow_scenario("mkv", "rip.txt", 4, 80, 1);
+    let started = Instant::now();
+    let (ran, _, _) = rip_once(&scratch, &env, &scenario, &text, HEALTHY);
+    assert!(started.elapsed() > env.limits.read_errors, "{:?}", started.elapsed());
+    assert!(!ran.run.timed_out);
+    assert_eq!(ran.run.exit_code, Some(1), "the run ended by itself");
+    assert_eq!(rip_failure(&ran.outcome).0, MEDIA_READ_ERROR);
+}
+
+/// PU5-R13: the limit has its own clock. The stall check starts its count again after each healthy answer, which does
+/// not start the limit again.
+#[test]
+fn the_stall_check_does_not_start_the_limit_again() {
+    let scratch = Scratch::new("rip-read-errors-stall");
+    let mut env = Env::new();
+    env.limits.read_errors = Duration::from_secs(1);
+    env.limits.stall = Duration::from_millis(100);
+    env.watchdog();
+    let marks = Marks::default();
+    let (scenario, text) = only_read_errors();
+    let (ran, _, _) = rip_watched(&scratch, &env, &scenario, &text, &|| HEALTHY, &marks);
+    assert_eq!(rip_failure(&ran.outcome), (MEDIA_READ_ERROR, READ_ERRORS_PAST_LIMIT.to_string()));
+    assert!(ran.run.timed_out);
+    let taken = marks.taken();
+    assert!(taken.contains(&Struggle::NoProgress), "{taken:?}");
+}
+
+/// PU5-R13: without a read error the limit ends nothing, however long the progress stands still.
+#[test]
+fn a_long_still_stretch_without_a_read_error_is_not_ended_by_the_limit() {
+    let scratch = Scratch::new("rip-read-errors-none");
+    let mut env = Env::new();
+    env.limits.read_errors = Duration::from_millis(100);
+    env.watchdog();
+    let (ran, dir, _) = rip_once(&scratch, &env, STALLED_RIP, &stalled_text(), HEALTHY);
+    assert_eq!(ran.outcome, RipOutcome::Ripped { file: dir.join("title_t00.mkv") });
+    assert!(!ran.run.timed_out);
+}
+
+/// PU5-R13: a read error counts only until the next moved `PRGV`, so a still stretch after that ends nothing. This is
+/// the shape of the harmless read errors of a good DVD rip. The first `PRGV` keeps a slow process start out of the
+/// test.
+#[test]
+fn an_early_read_error_followed_by_progress_does_not_count() {
+    let scratch = Scratch::new("rip-read-errors-early");
+    let mut env = Env::new();
+    env.limits.read_errors = Duration::from_secs(1);
+    env.watchdog();
+    let scenario = r#"{"responses":[{"args_contain":["mkv","disc:0"],"stdout":"rip.txt",
+        "pauses":[{"after_line":6,"ms":5000}],
+        "creates":[{"dir_arg_from_end":1,"name":"title_t00.mkv","copy_from":"placeholder.mkv"}]}]}"#;
+    let text = format!("{VERSION}{ADDED_0}{SAVING}{PROGRESS}{READ_ERROR}{MOVED}{SAVED}");
+    let (ran, dir, _) = rip_once(&scratch, &env, scenario, &text, HEALTHY);
+    assert_eq!(ran.outcome, RipOutcome::Ripped { file: dir.join("title_t00.mkv") });
+    assert!(!ran.run.timed_out);
+}
+
+/// PU5-R13: the limit holds only before the final message. A rip that read an error and then printed its saved message
+/// is left to the exit wait (S57), however long it takes to exit, though no `PRGV` moved after the error. The pause
+/// comes after the last line, and the first `PRGV` keeps a slow process start out of the test.
+#[test]
+fn a_rip_that_saved_its_title_is_not_ended_by_the_limit() {
+    let scratch = Scratch::new("rip-read-errors-saved");
+    let mut env = Env::new();
+    env.limits.read_errors = Duration::from_secs(1);
+    env.watchdog();
+    let scenario = r#"{"responses":[{"args_contain":["mkv","disc:0"],"stdout":"rip.txt",
+        "pauses":[{"after_line":6,"ms":5000}],
+        "creates":[{"dir_arg_from_end":1,"name":"title_t00.mkv","copy_from":"placeholder.mkv"}]}]}"#;
+    let text = format!("{VERSION}{ADDED_0}{SAVING}{PROGRESS}{READ_ERROR}{SAVED}");
+    let (ran, dir, _) = rip_once(&scratch, &env, scenario, &text, HEALTHY);
+    assert_eq!(ran.outcome, RipOutcome::Ripped { file: dir.join("title_t00.mkv") });
+    assert!(!ran.run.timed_out);
+}
+
+/// PU5-R13: the limit is a rip's and a copy's. A scan that read an error and then stood still is left to its own limits
+/// (T35-R9), and gives its normal result.
+#[test]
+fn a_scan_with_a_read_error_is_not_ended_by_the_limit() {
+    let scratch = Scratch::new("scan-read-errors");
+    let mut env = Env::new();
+    env.limits.read_errors = Duration::from_secs(1);
+    env.watchdog();
+    let text = format!("{VERSION}{ADDED_0}{TITLE}{READ_ERROR}{COMPLETE}");
+    let program = stand_in(&scratch,
+        r#"{"responses":[{"args_contain":["info","disc:0"],"stdout":"scan.txt",
+            "pauses":[{"after_line":5,"ms":5000}]}]}"#,
+        &[("scan.txt", text.as_bytes())]);
+    let out = scratch.0.join("job/scan.txt");
+    fs::create_dir_all(out.parent().unwrap()).unwrap();
+    let outcome = env.run(|ctx| scan(ctx, &program, &flags(&scratch), Source::Disc(0), &out)).unwrap();
+    match outcome {
+        ScanOutcome::Done { text: read, summary } => {
+            assert_eq!(read, text);
+            assert!(summary.scan_complete);
+        }
+        other => panic!("expected Done, got {other:?}"),
+    }
+}
+
+/// PU5-R13: the share is asked after the kill, so a lost share gives `Output` with `ShareUnreachable`, and the message
+/// says the share does not answer (OR-5).
+#[test]
+fn read_errors_past_the_limit_with_the_share_lost_are_output() {
+    let scratch = Scratch::new("rip-read-errors-limit-lost");
+    let mut env = Env::new();
+    env.limits.read_errors = Duration::from_secs(1);
+    env.watchdog();
+    let (scenario, text) = only_read_errors();
+    let (ran, _, _) = rip_once(&scratch, &env, &scenario, &text, lost());
+    let (failure, message) = rip_failure(&ran.outcome);
+    assert_eq!(failure, Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) });
+    assert_eq!(message, format!("{READ_ERRORS_PAST_LIMIT}; S does not answer (gone)"));
+    assert!(ran.run.timed_out);
 }
 
 /// T35-R9 and T35-E5: a scan that prints no line for `no_line` before its final message is killed and fails as
@@ -1048,6 +1216,21 @@ fn a_silent_copy_is_killed_and_fails_as_a_read_error() {
     assert_ne!(ran.run.exit_code, Some(0), "the stand-in was killed");
     assert!(ran.run.timed_out);
     assert!(!ran.run.cancelled);
+}
+
+/// PU5-R13: the limit holds for a copy as for a rip.
+#[test]
+fn a_copy_that_only_prints_read_errors_is_ended_after_the_limit() {
+    let scratch = Scratch::new("copy-read-errors-limit");
+    let mut env = Env::new();
+    env.limits.read_errors = Duration::from_secs(1);
+    env.watchdog();
+    let scenario = slow_scenario("backup", "copy.txt", 3, 100, 0);
+    let text = format!("{VERSION}{BACKING_UP}{PROGRESS}{}{COPY_DONE}", READ_ERROR.repeat(100));
+    let (ran, _, _) = copy_watched(&scratch, &env, &scenario, &text, &|| HEALTHY, &Marks::default());
+    assert_eq!(copy_failure(&ran.outcome), (MEDIA_READ_ERROR, READ_ERRORS_PAST_LIMIT.to_string()));
+    assert!(ran.run.timed_out);
+    assert_ne!(ran.run.exit_code, Some(0), "the stand-in was killed");
 }
 
 /// Spec 10.4, T35-R6 and sentence 3: a copy without progress is ended when the staging share stops answering, and

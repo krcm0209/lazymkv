@@ -21,11 +21,11 @@ use std::time::{Duration, Instant};
 use lazymkv_clients::{
     reason_text, webhook_target, HttpTransport, Lookup, LookupBook, LookupState, PendingReason, Seasons,
 };
-use lazymkv_core::disc::disc;
+use lazymkv_core::disc::{disc, Disc};
 use lazymkv_core::ipc::{
-    is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, ClientKind, DiscWaiting,
-    DriveState, DriveSummary, EngineInfo, JobSummary, JobUpdate, Notification, OutputStream, Overview, Progress, Push,
-    Request, SelfTest, Snapshot, StopReason, Stopping, CANCELLED, SECRET_NAMES, WEBHOOK_SECRETS,
+    is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, ChannelResult, ClientKind,
+    DiscWaiting, DriveState, DriveSummary, EngineInfo, JobSummary, JobUpdate, Notification, OutputStream, Overview,
+    Progress, Push, Request, SelfTest, Snapshot, StopReason, Stopping, CANCELLED, SECRET_NAMES, WEBHOOK_SECRETS,
 };
 use lazymkv_core::job::{
     job_id, job_lookup, new_job, reduce, Action, Event, FailureClass, Held, JobLookup, NotifyEvent, State, Tool,
@@ -43,11 +43,13 @@ use lazymkv_core::record::{
 };
 use lazymkv_core::remembered::{overrides_from_value, Overrides, Remembered, TitleRole};
 use lazymkv_core::review::{Note, Noted, ReviewReason};
+use lazymkv_core::review_cuts;
 use lazymkv_core::review_doc::{self, DocInputs, ReviewDoc, ReviewLabel, ReviewWith, RipCheck};
 use lazymkv_core::robot::parse;
 use lazymkv_core::settings::{configured_root, ChangeRefused, Messages, Settings, SettingsProblem};
 use lazymkv_core::snapshot::DiscMeta;
 use lazymkv_core::subtitle::text::READING;
+use lazymkv_core::unread::start_count_again;
 use lazymkv_dev::cmd::sheet::{job_record, job_search};
 use lazymkv_platform::{
     AppProgram, DriveEvent, DriveWatcher, Ejector, Host, IpcStream, IpcTransport, KeepAwake, Platform, Reach,
@@ -57,7 +59,9 @@ use lazymkv_tools::CancelToken;
 use serde_json::{json, Map, Value};
 
 use crate::app_run::{AppKeeper, AppStep, AppTimes};
-use crate::arrival::{read_arrival, spawn_arrival, spawn_recording, Arrival, FailedArrival, MenuKeeping};
+use crate::arrival::{
+    chain_inputs, read_arrival, spawn_arrival, spawn_recording, Arrival, FailedArrival, MenuKeeping,
+};
 use crate::cleanup::{run_pass, without_roots, CleanupJob};
 use crate::discard::spawn_preview;
 use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PARTIAL_FOLDER};
@@ -68,12 +72,12 @@ use crate::ipc_server::{
     no_running_step, no_session,
     not_a_review_action, not_a_secret, not_cancellable, not_filed, not_held, not_held_to_remember, nothing_to_refile,
     reviews_busy, rip_deleted, rip_deleted_early, rip_missing, rip_unchecked, secret_states, session_action_unknown,
-    session_rows, settings_refused, snapshot_jobs, spawn_reader, spawn_serve, staging_unset, steps_running, Clients,
-    ProgressGate, CLIENT_DRAIN,
+    session_rows, settings_refused, snapshot_jobs, spawn_reader, spawn_serve, staging_unset, steps_running,
+    waits_for_its_disc, Clients, ProgressGate, CLIENT_DRAIN,
     NO_CLIENT, SEARCH_NEEDS_A_NAME, STOPPING, UI_QUIT_REFUSED,
 };
 use crate::menu_map::{set_access_at_start, AgentSeam};
-use crate::notify::{self, spawn_notifier, NotifySink, NOTIFY_DRAIN_S};
+use crate::notify::{spawn_notifier, spawn_test, NotifySink, NOTIFY_DRAIN_S};
 use crate::relay::{
     child_words, command_answer, command_job, not_started, spawn_command_refetch, spawn_relay, spawn_retune_refetch,
     CommandJob, CommandRefetch, RetuneRefetch, RunningCommand, COMMAND_BUSY, COMMAND_FORMS, COMMAND_NO_CTL,
@@ -98,6 +102,7 @@ use crate::timers::Timers;
 use crate::tuning::{
     copy_dataset, pending_line, refresh_recordings, CopyEnd, CopyFn, TuningJob, COPIED, RECORDINGS,
 };
+use crate::words;
 use crate::{
     EngineConfig, SHARE_CHECK_MINUTES, SPACE_CHECK_MINUTES, TOOL_CHECK_MINUTES, WAIT_CHECK_MOST_MINUTES,
 };
@@ -119,8 +124,9 @@ const REFEED_MINUTES: u32 = 1;
 const WEBHOOK_VALUE_SHAPE: &str = "the value must be an http or https URL with a host";
 
 /// The most review workers that run at a time (T35-R28): `review`, `identity_search`, `discard_preview`, a
-/// `refinalise`'s check of the rip and an approval's fetch of its identity's record. A `score`'s worker is counted with
-/// them (LF-T8). Another such request is refused with sentence 4 while that many still run. Def: T35-15. Use: T35-15.
+/// `refinalise`'s check of the rip and an approval's fetch of its identity's record. A `score`'s worker and a
+/// `test_message`'s are counted with them (LF-T8, PU-3). Another such request is refused with sentence 4 while that
+/// many still run. Def: T35-15. Use: T35-15.
 pub(crate) const REVIEW_WORKERS_MOST: usize = 8;
 
 /// The actions whose step returns no event, so their result writes no `returned no event` line (design part 5.2, PF-6:
@@ -406,6 +412,9 @@ pub(crate) enum Msg {
     /// A cleanup pass found every root of the discarded job reached and nothing of the job left on it (T35-R29), so
     /// the later passes of this engine run ask no share for it. Def: T35-15. Use: T35-15.
     DiscardCleaned { job: String },
+    /// A `test_message` worker ended (PU-3): the answer to the request `id` of `client`, what each channel did with the
+    /// message, or why it could not be sent.
+    TestMessageSent { client: u64, id: Option<u64>, answer: Result<Value, String> },
 }
 
 /// How a self-test or a retry's re-check ended (design part 9.4, S81). Def: T26. Use: T26.
@@ -1092,6 +1101,8 @@ fn new_record(id: &str, meta: &DiscMeta, drive: &str, now: u64) -> JobRecord {
         tuning_copy: None,
         rip_deleted_unix: None,
         copy_read_failures: 0,
+        titles_read: 0,
+        unread: false,
     }
 }
 
@@ -1220,17 +1231,30 @@ fn held_for_its_numbers(record: &JobRecord) -> bool {
     (unmapped || misnumbered) && matches!(record.state, State::NeedsReview { .. })
 }
 
-/// The job's review document from local files only: the record and the job folder's `scan.txt` (read as
-/// `Step::planned_scan` reads it) and saved search (`job_search`; T34-R12), with `facts`, and no staged paths,
+/// The disc of the job folder's `scan.txt`, read as `Step::planned_scan` reads it.
+fn job_scan(job_dir: &Path) -> Result<Disc, String> {
+    let path = job_dir.join("scan.txt");
+    let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    disc(&parse(&String::from_utf8_lossy(&bytes))).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The line a `film_too_short` hold's message says of the film's length, as the sheet says it; None when no decision
+/// has the lengths or scan.txt cannot be read.
+fn short_film_line(record: &JobRecord, settings: &Settings, job_dir: &Path) -> Option<String> {
+    let short = record.titles.iter().find_map(|title| title.decision.as_ref()?.short)?;
+    let scanned = job_scan(job_dir).ok()?;
+    Some(review_cuts::held_short_line(record.plan.as_ref()?, &scanned, settings, short))
+}
+
+/// The job's review document from local files only: the record and the job folder's `scan.txt` (`job_scan`) and saved
+/// search (`job_search`; T34-R12), with `facts`, and no staged paths,
 /// subtitle lines, unread reasons, colliding files or empty paths, since the owner thread never reads a share; a
 /// collision item needs only the decision's path and its `path_collision` reason. It is the document to check answers
 /// against (`review_doc::build_to_check`), since the request does not say whether the sheet was asked for with `--all`.
 /// Def: P3-T8 (from `review_answers`). Use: phase 3 pull request 4, Task 7. Changed: phase 4 pull request 3, Tasks 4
 /// and 7.
 fn local_doc(record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<ReviewDoc, String> {
-    let path = job_dir.join("scan.txt");
-    let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let scanned = disc(&parse(&String::from_utf8_lossy(&bytes))).map_err(|error| format!("{}: {error}", path.display()))?;
+    let scanned = job_scan(job_dir)?;
     let (staged, collisions) = (BTreeMap::new(), BTreeMap::new());
     let (lines, unread) = (BTreeMap::new(), BTreeMap::new());
     let nothing_at = BTreeSet::new();
@@ -1257,9 +1281,10 @@ fn local_doc(record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<Rev
 }
 
 /// The identity and season a document checked against `answers` is built for (phase 4 design, part 8.6): the
-/// answers' own, each None standing as the job has it. Def: phase 4 pull request 3, Task 7.
+/// answers' own, each None standing as the job has it. The disc's first episode is no answer: the answers give each
+/// title its numbers (PU-15). Def: phase 4 pull request 3, Task 7.
 fn answered_with(answers: &Overrides) -> ReviewWith {
-    ReviewWith { identity: answers.identity, season: answers.season }
+    ReviewWith { identity: answers.identity, season: answers.season, first: None }
 }
 
 /// The reasons an approval or a re-filing approves (PU-1, PU-2): `shown`, the reasons of the sheet it answers, without
@@ -1558,12 +1583,15 @@ struct Job {
     settings: Settings,
     /// Bumped when the engine stops the job's running step, so its result is dropped (R-A7).
     generation: u64,
-    /// The drive holding the job's disc, None while it is out.
+    /// The drive holding the job's disc, None while it is out. It is also None from a successful eject that ends in
+    /// Failed until the drive reports the disc again (PU5-R12).
     disc: Option<String>,
     lookups: Arc<Mutex<LookupBook>>,
     /// The record edits the job's last step posted, held for the write of the transition they came with: the next
     /// `persist_transition` takes them, a successful persist installs them and a failed one drops them, and
-    /// `step_done` drops what no transition took (R22.3; the final review of review round 1, S1, RR1-16).
+    /// `step_done` drops what no transition took (R22.3; the final review of review round 1, S1, RR1-16). A waiting
+    /// job, which has no step, holds here what `start_or_wait` adds when its disc arrives, the count of tries started
+    /// again, until the job's next transition, its return, takes it (PU5-R5).
     edits: Vec<RecordEdit>,
 }
 
@@ -1574,6 +1602,16 @@ impl Job {
     fn note_disc(&mut self, drive: &str) {
         self.disc = Some(drive.to_string());
         self.record.drive = drive.to_string();
+    }
+
+    /// Whether the job failed on a read error in its disc phase and its disc is in no drive, so it waits for the disc,
+    /// which resumes it when it is put in again. A Retry could only put it into that disc-phase state with no disc,
+    /// which loses its message and leaves a job that cannot be discarded (PU5-R12). Def: PU5-T7. Use: `retry`,
+    /// `deliver`.
+    fn failed_with_its_disc_out(&self) -> bool {
+        self.disc.is_none()
+            && matches!(&self.record.state, State::Failed { class: FailureClass::MediaReadError, from }
+                if from.is_disc_phase())
     }
 }
 
@@ -2595,6 +2633,7 @@ impl Owner {
             Msg::RoomDone { volume, job, end } => self.room_done(volume, &job, end),
             Msg::RipsGone { jobs } => self.rips_gone(&jobs),
             Msg::DiscardCleaned { job } => self.cleaned.note(job),
+            Msg::TestMessageSent { client, id, answer } => self.reply(client, id, answer),
         }
     }
 
@@ -2663,6 +2702,8 @@ impl Owner {
             // The reports of the rooms are dropped like the asks, not the holds: a stop or a forced shutdown grants
             // nothing, and a restart forgets the holds (ruling T35-E32).
             Msg::RoomDone { .. } | Msg::RipsGone { .. } => {}
+            // A test message asked for before the shutdown began still answers its request.
+            Msg::TestMessageSent { client, id, answer } => self.reply(client, id, answer),
             // The forced shutdown cancelled every running rip and bumped its generation, so no mark is taken.
             Msg::Drive(_)
             | Msg::Struggling { .. }
@@ -3133,8 +3174,8 @@ impl Owner {
     fn on_arrival(&mut self, outcome: Result<Arrival, FailedArrival>) {
         self.note_walk(&outcome);
         match outcome {
-            Err(FailedArrival { drive, number, sentence }) => {
-                self.store.log(&format!("{drive}: {sentence}"));
+            Err(FailedArrival { drive, number, failure }) => {
+                self.store.log(&format!("{drive}: {}", failure.sentence));
                 let slot = self.drive(&drive);
                 if slot.number == number {
                     slot.waits = None;
@@ -3145,8 +3186,8 @@ impl Owner {
                     job_id: None,
                     fingerprint: None,
                     title: None,
+                    message: words::arrival_message(&drive, &failure),
                     drive: Some(drive),
-                    message: sentence,
                     time: self.parts.host.now_unix(),
                 });
             }
@@ -3183,7 +3224,7 @@ impl Owner {
                     job_id: None,
                     fingerprint,
                     title: None,
-                    message: notify::answers_wait(&drive),
+                    message: words::answers_wait(&drive),
                     drive: Some(drive),
                     time: self.parts.host.now_unix(),
                 });
@@ -3196,7 +3237,8 @@ impl Owner {
     /// The settings gate, then `job_lookup` over the jobs of the fingerprint; a disc that would start a new job asks
     /// `new_disc_waits` first, and asks it again when it comes from the token's queue. Some is why no job starts, for
     /// `Drive.waits`. A settings.json that cannot be read is named before the unset `staging_root` of its stand-in
-    /// defaults, as the snapshot names it (review round 1, V13).
+    /// defaults, as the snapshot names it (review round 1, V13). A job that waits gets no event for its disc, but its
+    /// count of tries starts again with its return (PU5-R5).
     fn start_or_wait(&mut self, arrival: Arrival) -> Option<String> {
         let drive = arrival.drive.clone();
         let (settings, problems) = match self.store.settings_file() {
@@ -3220,10 +3262,13 @@ impl Owner {
         match job_lookup(&earlier) {
             JobLookup::AlreadyRipped(id) => self.already_ripped(&id, &drive, fingerprint),
             JobLookup::Resume(id) if self.jobs.get(&id).is_some_and(|job| job.record.state.is_waiting()) => {
-                // A waiting job only has its disc noted: the reducer takes MediaArrived in no waiting state. The drive
-                // becomes its record's drive, which its return lists, rips and ejects (review round 1, V2).
+                // A waiting job is fed nothing: the reducer takes MediaArrived in no waiting state. Its disc is noted,
+                // and the drive becomes its record's drive, which its return lists, rips and ejects (review round 1,
+                // V2). The count of tries starts again in the write of its return (PU5-R5). `job_lookup` resumes only a
+                // wait that returns to the disc phase, so no job waiting in its file phase comes here.
                 if let Some(job) = self.jobs.get_mut(&id) {
                     job.note_disc(&drive);
+                    job.edits.push(Box::new(start_count_again));
                 }
                 self.record_drive(&drive, Some(fingerprint), true);
             }
@@ -3298,7 +3343,7 @@ impl Owner {
         if let Some(job) = self.jobs.get(id) {
             let event = NotifyEvent::AlreadyRipped;
             self.send(Notification {
-                message: notify::message(&event, Some(&job.record)),
+                message: self.job_message(&event, job, drive),
                 event,
                 job_id: Some(id.to_string()),
                 fingerprint: Some(job.record.fingerprint.clone()),
@@ -3439,20 +3484,23 @@ impl Owner {
         self.feed(id, Event::HoldForReview { reasons }, None);
     }
 
-    /// A transition persisted before any of its actions runs (design part 7.3, R22.3, R24.2): the edits the job's
-    /// step posted with it applied in order (`Job::edits`), then the record actions (RefreshIdentity's refreshed plan
-    /// among them, and DeleteJobData's pending dataset copy made `TuningCopy::Dropped`, phase 3 design, part 6.8), for
-    /// ReFinalise each title's `in_library` taken from its `filed` when it has none (ruling T33-R4), `filed_unix` on
-    /// entering Filed, `updated_unix`, the message, then `Store::persist`; then a gate's sessions written (T42-R8), the
-    /// promises released or rebuilt and the stop hook. None when it could not be persisted, or when the stop hook
-    /// stopped the engine. All of it is applied to a copy of the record, which becomes the job's record only once
-    /// persisted, so a transition that could not be persisted takes its posted edits with it (RR1-16). A transition
-    /// whose state.json was replaced but whose transitions line was lost counts as persisted, with the engine.log line
-    /// `<id>: the transitions line of <event> into <state> was lost: <error>` (review round 1, V1, RR1-3). One that
-    /// could not be persisted writes its engine.log line and gives the token back; a new job is then removed (S29), and
-    /// an existing one goes to `unpersisted`. A persisted transition takes the job's kept event out of `refeed`, unless
-    /// it leaves the state as it was and runs only ArmRipAgain or a RecordNote (review round 1 of pull request 3, V7):
-    /// a `rip_again` on an Ejected job whose FilePhaseSlot or LookupPending is kept leaves that event to its timer.
+    /// A transition persisted before any of its actions runs (design part 7.3, R22.3, R24.2): the edits the job's step
+    /// posted with it applied in order (`Job::edits`), then, for MediaArrived and for a Retry of a job that failed on a
+    /// read error, the count of tries started again while the record still holds its old state (`start_count_again`,
+    /// PU5-R5), then the record actions (RefreshIdentity's refreshed plan among them, and DeleteJobData's pending
+    /// dataset copy made `TuningCopy::Dropped`, phase 3 design, part 6.8), for ReFinalise each title's `in_library`
+    /// taken from its `filed` when it has none (ruling T33-R4), `filed_unix` on entering Filed, `updated_unix`, the
+    /// message, then `Store::persist`; then, when a successful eject ends in Failed, the job's disc noted as out, as
+    /// the drive reports it only later (PU5-R12); then a gate's sessions written (T42-R8), the promises released or
+    /// rebuilt and the stop hook. None when it could not be persisted, or when the stop hook stopped the engine. All of
+    /// it is applied to a copy of the record, which becomes the job's record only once persisted, so a transition that
+    /// could not be persisted takes its posted edits with it (RR1-16). A transition whose state.json was replaced but
+    /// whose transitions line was lost counts as persisted, with the engine.log line `<id>: the transitions line of
+    /// <event> into <state> was lost: <error>` (review round 1, V1, RR1-3). One that could not be persisted writes its
+    /// engine.log line and gives the token back; a new job is then removed (S29), and an existing one goes to
+    /// `unpersisted`. A persisted transition takes the job's kept event out of `refeed`, unless it leaves the state as
+    /// it was and runs only ArmRipAgain or a RecordNote (review round 1 of pull request 3, V7): a `rip_again` on an
+    /// Ejected job whose FilePhaseSlot or LookupPending is kept leaves that event to its timer.
     fn persist_transition(
         &mut self,
         id: &str,
@@ -3469,6 +3517,15 @@ impl Owner {
         let old = event.as_ref().map(|_| record.state.clone());
         for edit in edits {
             edit(&mut record);
+        }
+        // PU5-R5: read before the new state is set, since the mark `unread` can come from the old one.
+        let disc_tried_again = match event {
+            Some(Event::MediaArrived) => true,
+            Some(Event::Retry) => matches!(record.state, State::Failed { class: FailureClass::MediaReadError, .. }),
+            _ => false,
+        };
+        if disc_tried_again {
+            start_count_again(&mut record);
         }
         for action in &actions {
             match action {
@@ -3552,6 +3609,10 @@ impl Owner {
         lock(&self.shown).insert(id.to_string(), record.clone());
         if let Some(job) = self.jobs.get_mut(id) {
             job.record = record;
+            // PU5-R12: the disc is out before its drive reports it, so a `retry` in between is refused as one after it.
+            if transition.event == Some(Event::Ejected) && matches!(transition.new, State::Failed { .. }) {
+                job.disc = None;
+            }
         }
         // T42-R8 (phase 4 design, part 7.3, Z4-1): a job that leaves the gate towards filing writes its sessions
         // here, after its transition is persisted and before the stop hook or any of its actions.
@@ -3862,8 +3923,9 @@ impl Owner {
         rebuild_promises(&mut promises, shares, &job.record, &job.settings, &job_dir);
     }
 
-    /// Releases the token `id` holds although it cannot go on (its folder or a transition could not be written), so
-    /// it never holds every later disc behind it, and routes what waited.
+    /// Releases the token `id` holds although it cannot go on (its folder or a transition could not be written, or its
+    /// Retry was dropped because its disc is out, PU5-R12), so it never holds every later disc behind it, and routes
+    /// what waited.
     fn give_back(&mut self, id: &str) {
         let next = self.token.after(id, &State::Discarded, &[]);
         self.route_queue(next);
@@ -3932,9 +3994,39 @@ impl Owner {
             fingerprint: Some(job.record.fingerprint.clone()),
             title: title_of(&job.record),
             drive: Some(job.record.drive.clone()),
-            message: notify::message(event, Some(&job.record)),
+            message: self.job_message(event, job, &job.record.drive),
             time: self.parts.host.now_unix(),
         });
+    }
+
+    /// The words of a job's notification about the disc in `drive`, with what they need from the job folder's local
+    /// files: the disc's own name when the plan gives no sure title, and the line on the film's length for a
+    /// `film_too_short` hold. And from the job: whether its disc is in no drive, and whether its settings set no library
+    /// folder for the plan's kind.
+    fn job_message(&self, event: &NotifyEvent, job: &Job, drive: &str) -> String {
+        let record = &job.record;
+        let job_dir = self.store.job_dir(&record.id);
+        let unsure = words::sure_title(record).is_none();
+        let name = unsure.then(|| chain_inputs(&job_dir).ok()?.name).flatten();
+        let too_short = matches!(event, NotifyEvent::NeedsReview { reasons }
+            if reasons.contains(&ReviewReason::FilmTooShort));
+        let short_film = too_short.then(|| short_film_line(record, &job.settings, &job_dir)).flatten();
+        let no_folder = record.plan.as_ref().map(|plan| plan.kind).filter(|kind| {
+            let root = match kind {
+                Kind::Movie => &job.settings.movies_root,
+                Kind::Tv => &job.settings.tv_root,
+            };
+            configured_root(root.as_deref()).is_none()
+        });
+        let about = words::About {
+            record: Some(record),
+            disc_name: name.as_ref().map(|name| name.raw.as_str()),
+            drive: Some(drive),
+            short_film: short_film.as_deref(),
+            disc_out: job.disc.is_none(),
+            no_folder,
+        };
+        words::message(event, &about)
     }
 
     /// Tells every client of a notification, whatever the settings say, since only the desktop app shows Windows'
@@ -4206,6 +4298,31 @@ impl Owner {
         self.reviews.push(spawn_search(http, token, query, answer));
     }
 
+    /// `test_message` (PU-3): `spawn_test` sends one message of event `test`, of no job and no drive, on a thread of
+    /// its own, since a channel that does not answer takes its attempts and waits, kept in `reviews`, which a stop does
+    /// not wait for. Its answer, `{"channels": [..]}`, comes back as `Msg::TestMessageSent` and goes to `client` only.
+    fn test_message(&mut self, client: u64, id: Option<u64>) {
+        if let Err(busy) = self.review_room() {
+            return self.reply(client, id, Err(busy));
+        }
+        let message = Notification {
+            event: NotifyEvent::Test,
+            job_id: None,
+            fingerprint: None,
+            title: None,
+            drive: None,
+            message: words::TEST.to_string(),
+            time: self.parts.host.now_unix(),
+        };
+        let sender = self.sender.clone();
+        let answer = move |sent: Result<Vec<ChannelResult>, String>| {
+            let answer = sent.map(|channels| json!({ "channels": channels }));
+            let _ = sender.send(Msg::TestMessageSent { client, id, answer });
+        };
+        let (http, secrets) = (Arc::clone(&self.parts.http), Arc::clone(&self.parts.secrets));
+        self.reviews.push(spawn_test(http, secrets, message, Arc::clone(&self.store), answer));
+    }
+
     /// `discard_preview` (phase 3 design, parts 6.8, 11; ruling T32-R7): `no_job` for a job the owner does not hold;
     /// otherwise the job's staging folder is counted by `spawn_preview` on a thread of its own, since it reads the
     /// staging share the owner thread never reads, kept in `reviews` with the review workers, which a stop does not
@@ -4305,11 +4422,12 @@ impl Owner {
     /// its copy of the record, so they reach the job's record only with a persisted transition, and a transition that
     /// could not be persisted drops them before `unpersisted` feeds the failure row (R22.3; the final review of review
     /// round 1, S1, RR1-16). Edits no transition took, because every event was rejected or the step reported none, are
-    /// dropped, so a panic's failure carries none. A result with no event, from an action other than those that report
-    /// none, writes `<tag> returned no event` to job.log, followed by `: <message>` when it has one; then, unless
-    /// another step of the job's current generation runs (one a posted event handed out; a stale step does not count),
-    /// a step that panicked fails its job (`panic_failure`, design part 5.2) and any other gives the token back, since
-    /// no step of the job runs any more (L2).
+    /// dropped, so a panic's failure carries none; an edit found after an event that was not rejected is not the
+    /// step's, but `start_or_wait`'s for a job that now waits (PU5-R5), and stays. A result with no event, from an
+    /// action other than those that report none, writes `<tag> returned no event` to job.log, followed by `: <message>`
+    /// when it has one; then, unless another step of the job's current generation runs (one a posted event handed out;
+    /// a stale step does not count), a step that panicked fails its job (`panic_failure`, design part 5.2) and any
+    /// other gives the token back, since no step of the job runs any more (L2).
     fn step_done(&mut self, id: &str, generation: u64, result: StepResult) {
         self.log_panic(id, &result);
         let mut worker = self.finish_worker(id, generation);
@@ -4347,8 +4465,12 @@ impl Owner {
         }
         match result.event {
             Some(event) => {
-                self.feed(id, event, result.message);
-                self.drop_edits(id);
+                // Any answer but Rejected took the step's edits. What is there now came from `start_or_wait`: the
+                // transition freed the token, and the disc of this job, which now waits, was next in its queue
+                // (PU5-R5).
+                if self.feed(id, event, result.message) == Fed::Rejected {
+                    self.drop_edits(id);
+                }
             }
             None => {
                 self.drop_edits(id);
@@ -4379,8 +4501,9 @@ impl Owner {
         }
     }
 
-    /// Drops the posted edits of `id` that no transition took (RR1-16): an edit lands only in the write of the
-    /// transition it came with, never in a later one.
+    /// Drops the posted edits of `id` that no transition took (RR1-16): a step's edit lands only in the write of the
+    /// transition it came with, never in a later one. Not called once a transition took them, when an edit
+    /// `start_or_wait` left for a waiting job may be there (PU5-R5).
     fn drop_edits(&mut self, id: &str) {
         if let Some(job) = self.jobs.get_mut(id) {
             job.edits.clear();
@@ -4779,6 +4902,7 @@ impl Owner {
             Request::SessionAction { id: session, action } => self.session_action(&session, &action),
             Request::UiQuit => self.ui_quit(client),
             Request::Hello { client: kind, version } => Ok(self.hello(client, kind, &version)),
+            Request::TestMessage => return self.test_message(client, id),
         };
         self.reply(client, id, answer);
     }
@@ -5074,15 +5198,19 @@ impl Owner {
     }
 
     /// `retry` (design part 9.4, L3, S81). A failed job gets Retry: through the token's queue when its failed step is a
-    /// disc-phase step, through the slot's queue otherwise. A waiting job's condition is checked again: a lookup round
-    /// in AwaitingLookup, NetworkRetry in AwaitingNetwork, and a re-check (`CheckEnv::recheck`) for the others, whose
-    /// reply waits for it. Every other state is refused.
+    /// disc-phase step, through the slot's queue otherwise. A job that waits for its disc
+    /// (`Job::failed_with_its_disc_out`) is refused with that sentence, and nothing of it changes (PU5-R12). A waiting
+    /// job's condition is checked again: a lookup round in AwaitingLookup, NetworkRetry in AwaitingNetwork, and a
+    /// re-check (`CheckEnv::recheck`) for the others, whose reply waits for it. Every other state is refused.
     fn retry(&mut self, client: u64, id: Option<u64>, job_id: &str) {
         let Some(job) = self.jobs.get(job_id) else {
             return self.reply(client, id, Err(no_job(job_id)));
         };
         let state = job.record.state.clone();
         match &state {
+            State::Failed { .. } if job.failed_with_its_disc_out() => {
+                self.reply(client, id, Err(waits_for_its_disc(job_id)))
+            }
             State::Failed { from, .. } if reduce(&state, &Event::Retry).is_ok() => {
                 if from.is_disc_phase() {
                     self.deliver(job_id, Event::Retry);
@@ -5111,12 +5239,14 @@ impl Owner {
     /// part 5.4, way (d), L3). An event into a state that `needs_token`, a disc-phase state or Extracting (T36-R16),
     /// needs the disc phase's token: while another job holds it, it waits in the token's queue (once per job); with
     /// the token, a job whose disc is in no drive runs no disc-phase action (`without_disc`), and an event into
-    /// Extracting is fed, as an extraction reads the copy, not the disc. Any other event is fed at once. A job that
-    /// holds a place in the slot only for this event (`placed`) gives it back when the event is at last refused or its
-    /// transition cannot be persisted: it leaves the slot, job.log gets the line `grant_next` writes for such an event
-    /// (`<event> left the slot's queue: it is <state>`, or `<event> was not delivered: its transition could not be
-    /// persisted`), and the slot is granted again, so no place is held with nothing left to free it. Changed: phase 3
-    /// pull request 6, Task 11.
+    /// Extracting is fed, as an extraction reads the copy, not the disc. A Retry whose job waits for its disc by now
+    /// (`Job::failed_with_its_disc_out`: the disc was taken out while the Retry waited in the queue) is dropped:
+    /// job.log gets the sentence that refuses a `retry`, the job stays as it is, and the token goes to what waits next
+    /// (PU5-R12). Any other event is fed at once. A job that holds a place in the slot only for this event (`placed`)
+    /// gives it back when the event is at last refused or its transition cannot be persisted: it leaves the slot,
+    /// job.log gets the line `grant_next` writes for such an event (`<event> left the slot's queue: it is <state>`, or
+    /// `<event> was not delivered: its transition could not be persisted`), and the slot is granted again, so no place
+    /// is held with nothing left to free it. Changed: phase 3 pull request 6, Task 11; PU5-T7.
     fn deliver(&mut self, id: &str, event: Event) {
         let Some(job) = self.jobs.get(id) else {
             self.placed.remove(id);
@@ -5145,6 +5275,10 @@ impl Owner {
             }
             return;
         }
+        if event == Event::Retry && job.failed_with_its_disc_out() {
+            self.store.job_log(id, &waits_for_its_disc(id));
+            return self.give_back(id);
+        }
         if new.is_disc_phase() && job.disc.is_none() {
             return self.without_disc(id, event);
         }
@@ -5168,7 +5302,8 @@ impl Owner {
     }
 
     /// A Retry or return delivered while the job's disc is in no drive (design part 5.4): its transition is persisted
-    /// with only its notifications performed, then MediaRemoved is fed, whose WaitForDisc frees the token.
+    /// with only its notifications performed, then MediaRemoved is fed, whose WaitForDisc frees the token. The Retry of
+    /// a job that failed on a read error never comes here, since `deliver` drops it (PU5-R12).
     fn without_disc(&mut self, id: &str, event: Event) {
         let Some(job) = self.jobs.get(id) else {
             return;
@@ -5499,17 +5634,17 @@ impl Owner {
     /// `review.json` that does not read is refused), no file is written, as in phase 2, and the answer is None. Any
     /// other approval is checked against the job's review document built for the answers' identity and season with the
     /// record in hand (`review_answers`, `doc_facts`; design part 8.6), and a labels file that does not read is
-    /// refused; then the approval is Some, to be taken. A job held after its copy is held too (T36-R10): a label is
-    /// refused with sentence 15; then the answers are read as above and checked by `review_doc::check` against the
-    /// job's document built, as at the gate, for the answers' identity and season with the record in hand: a film's
-    /// copy sheet, or a show's (T44-R16), whose episode answers are checked as on the show's sheet at the gate
-    /// (T44-R20). It refuses no title answer (sentence 11), a track answer (sentence 15), answers that want no title
-    /// (sentence 12) and every refusal of a title answer, and the approval is Some, with no label entry. After this, as
-    /// at the gate, `review_action` asks `record_source` where the record the answers need comes from: a film's
-    /// identity is fetched each time, a show's when its record is not in hand. The answers kept are named for every
-    /// title by `take_approval` (`named_answers`): every title they do not name is not wanted (T44-R19). Def: phase 3
-    /// pull request 4, Task 11 (from `review_action`, T26, P3-T8). Changed: phase 3 pull request 6, Task 9; phase 4
-    /// pull request 3, Task 7; phase 4 pull request 4, Task 8; phase 4b, Tasks 5 and 8b.
+    /// refused; then the approval is Some, to be taken. A job held after its copy is held too (T36-R10): right after
+    /// the hold, a label is refused with sentence 15; then the answers are read as above and checked by
+    /// `review_doc::check` against the job's document built, as at the gate, for the answers' identity and season with
+    /// the record in hand: a film's copy sheet, or a show's (T44-R16), whose episode answers are checked as on the
+    /// show's sheet at the gate (T44-R20). It refuses no title answer (sentence 11), a track answer (sentence 15),
+    /// answers that want no title (sentence 12) and every refusal of a title answer, and the approval is Some, with no
+    /// label entry. After this, as at the gate, `review_action` asks `record_source` where the record the answers need
+    /// comes from: a film's identity is fetched each time, a show's when its record is not in hand. The answers kept
+    /// are named for every title by `take_approval` (`named_answers`): every title they do not name is not wanted
+    /// (T44-R19). Def: phase 3 pull request 4, Task 11 (from `review_action`, T26, P3-T8). Changed: phase 3 pull
+    /// request 6, Task 9; phase 4 pull request 3, Task 7; phase 4 pull request 4, Task 8; phase 4b, Tasks 5 and 8b.
     fn approval(
         &mut self,
         job_id: &str,

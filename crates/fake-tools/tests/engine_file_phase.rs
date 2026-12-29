@@ -2045,7 +2045,11 @@ fn an_unreadable_title_folder_fails_the_probe_with_its_error() {
     let message = record.message.unwrap_or_default();
     assert!(message.starts_with(&format!("{}: ", dir.display())) && !message.contains("holds 0"), "{message}");
     let failed = h.notifications().into_iter().last().unwrap();
-    assert_eq!((failed.event, failed.message), (NotifyEvent::Failed { class: FailureClass::Unknown }, message));
+    let told = format!(
+        "Synthetic Movie: something went wrong, and this disc is not filed. To try again: lazymkvctl retry {id}. \
+         Details: {message}"
+    );
+    assert_eq!((failed.event, failed.message), (NotifyEvent::Failed { class: FailureClass::Unknown }, told));
 }
 
 /// Review round 1, V3: the same for Remux, after a restart in Remuxing, whose promise rebuild falls back to the plan's
@@ -2094,7 +2098,8 @@ fn an_unreadable_title_folder_at_a_short_remux_check_waits_naming_only_the_short
     assert!(!message.contains("staged files"), "{message}");
     let waiting = h.notifications().into_iter().last().unwrap();
     assert_eq!(waiting.event, NotifyEvent::Waiting { reason: WaitReason::Space });
-    assert_eq!(waiting.message, format!("waiting: space: {message}"));
+    let told = "Synthetic Movie: there is not enough free space. Free some, and I go on by myself.";
+    assert_eq!(waiting.message, format!("{told} Details: {message}"));
     let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
     let line = format!("check space: the staged files could not be read: {}: ", dir.display());
     assert!(log.contains(&line), "{log}");
@@ -2826,6 +2831,49 @@ fn a_stale_copy_fetched_again_replaces_the_file_and_the_decision_uses_it() {
     assert!(fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap().contains("the TMDb copy tmdb-record.json was fetched again"));
 }
 
+/// PU-3: a job that waits for want of a TMDb token says how to set one, and goes on by itself once it is set: the
+/// lookup's timer reads the secret again.
+#[test]
+fn a_job_waiting_for_a_token_says_so_and_goes_on_once_it_is_set() {
+    let h = harness(&[], json!({}));
+    no_token(&h);
+    h.scan_waits_for_lookups(false);
+    let id = run_to(&h, "AwaitingLookup");
+    h.settle();
+    let waiting = NotifyEvent::Waiting { reason: WaitReason::Lookup };
+    let sent = h.notifications().into_iter().find(|n| n.event == waiting).expect("a waiting notification");
+    let told = "I need a working TMDb token. On the ripping PC: lazymkvctl secret set tmdb_token. I go on by myself \
+                within an hour after that. Details: ";
+    assert!(sent.message.contains(told), "{}", sent.message);
+    assert!(sent.message.contains("search: no tmdb_token is set"), "{}", sent.message);
+    h.secrets().set("tmdb_token", "test-token").unwrap();
+    h.fire_timers();
+    h.wait("Filed", |h| h.state_of(&id) == "Filed");
+}
+
+/// PU-3: a film held only because no Movies folder is set says so, and what the message says to do files it: a job
+/// keeps the settings it began with, so only a new job takes the folder.
+#[test]
+fn a_film_with_no_movies_folder_is_held_and_ripping_it_again_files_it() {
+    let h = harness(&[], json!({"movies_root": null}));
+    let id = run_to(&h, "NeedsReview");
+    h.settle();
+    let held = h.notifications().into_iter().find(|n| matches!(n.event, NotifyEvent::NeedsReview { .. }));
+    let told = format!(
+        "Synthetic Movie: no folder for films was set when this disc came in, so I could not file it. Set one, then: \
+         lazymkvctl rip-again {id}, and put the disc in again."
+    );
+    assert_eq!(held.expect("a held notification").message, told);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("settings_set", json!({"movies_root": h.library().to_str().unwrap()}));
+    assert_eq!(c.ok("rip_again", json!({"job": id})), Value::Null);
+    h.remove("tok0");
+    h.insert("tok0", "movie-direct");
+    let second = id.replace("-1", "-2");
+    h.wait("the second job Filed", |h| h.job_ids().contains(&second) && h.state_of(&second) == "Filed");
+}
+
 #[test]
 fn the_engine_never_reads_tmdb_token_from_its_environment() {
     let h = harness(&[], json!({}));
@@ -2873,6 +2921,14 @@ fn a_tv_disc_identified_through_its_seasons_is_held_with_no_path() {
     assert_eq!(record["seasons"][0]["episodes"], json!([{"episode_number": 1, "name": "Pilot", "runtime": 119}]));
     assert!(h.record(&id).titles.iter().all(|t| t.filed.is_none()));
     assert!(files_under(h.library()).is_empty(), "nothing is written under movies_root (A5, design part 6.6)");
+    h.settle();
+    let held = h.notifications().into_iter().find(|n| matches!(n.event, NotifyEvent::NeedsReview { .. }));
+    let message = held.expect("a held notification").message;
+    let told = format!(
+        ": no folder for shows was set when this disc came in, so I could not file it. Set one, then: lazymkvctl \
+         rip-again {id}, and put the disc in again."
+    );
+    assert!(message.ends_with(&told), "{message}");
 }
 
 /// C3 (notes lines 83 to 88): a re-run of steps 10, 10a and 11 after a Decide in Inspecting whose refetch failed.
