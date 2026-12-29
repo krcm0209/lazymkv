@@ -1,5 +1,8 @@
 //! lazymkv-tools: the makemkvcon, mkvmerge, ffprobe and ffmpeg drivers, their capture-style recorded runs under ProcessGuard, the tool lookup of design part 3.6, and the disc snapshot's file I/O moved from capture (design part 4.1, R-B2).
 
+/// The quick check of a finished file against its rip: the counts of the whole copy and three pieces compared packet by
+/// packet (FM-R16 to FM-R20). Def: FM-5. Use: FM-6, FM-13.
+pub mod copy_check;
 /// The ffmpeg driver: step 10a's argument lists and its runner (design parts 5.3, 5.7 step 10a; R5-code-27). Def:
 /// T5-13. Use: T5-17.
 pub mod ffmpeg;
@@ -36,6 +39,10 @@ pub mod track_copy;
 /// (GiB) (design part 5.3; notes A1, A2 and call 10; T6-R2). Def: T6-1. Use: T6-1.
 pub mod worker_limit;
 
+pub use copy_check::{
+    copy_counts, count_differences, piece_args, piece_differences, pieces, read_piece, CopyCounts, Piece, PieceListing,
+    TrackCount, TrackPair,
+};
 pub use ffmpeg::{ceiling_passed, layouts_args, pass_ceiling, run_ffmpeg, streamhash_args};
 pub use ffprobe::{header, header_args, packets, packets_args, probe, probe_args, proxy_check_args};
 pub use lookup::{exe_name, find_tool, Found, ToolLocation};

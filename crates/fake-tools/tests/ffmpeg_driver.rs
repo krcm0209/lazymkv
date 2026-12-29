@@ -1,5 +1,5 @@
-//! The ffmpeg driver against the stand-in (design parts 5.3, 5.7 step 10a; R5-code-27; Ruling S12), and the runs that
-//! copy a rip's tracks (FM-4).
+//! The ffmpeg driver against the stand-in (design parts 5.3, 5.7 step 10a; R5-code-27; Ruling S12), the runs that
+//! copy a rip's tracks (FM-4), and those that list a piece of a file for the check of the copy (FM-5).
 
 use std::fs;
 use std::io;
@@ -7,14 +7,16 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use lazymkv_core::disc::StreamKind;
 use lazymkv_core::ipc::{OutputStream, CANCELLED};
 use lazymkv_core::testsupport::{Scratch, ScratchExt};
 use lazymkv_engine::testkit::{ci_factor, BusyRetry};
 use lazymkv_platform::fakes::FakeHost;
 use lazymkv_platform::{GuardedChild, ProcessGuard, Spawn, StdProcessGuard};
 use lazymkv_tools::{
-    copy_final, copy_subtitles, evidence_args, layouts_args, proxy_check_args, run_ffmpeg, streamhash_args, with_suffix,
-    CancelToken, Limits, ToolCtx, COPY_STALLED,
+    copy_final, copy_subtitles, evidence_args, layouts_args, piece_args, piece_differences, proxy_check_args,
+    read_piece, run_ffmpeg, streamhash_args, with_suffix, CancelToken, Limits, Piece, PieceListing, ToolCtx, TrackPair,
+    COPY_STALLED,
 };
 
 const EXE: &str = std::env::consts::EXE_SUFFIX;
@@ -405,4 +407,121 @@ fn a_cancel_is_a_cancel() {
         assert_eq!(ended, Err(CANCELLED.to_string()), "film: {film}");
         assert!(started.elapsed() >= delay + Duration::from_millis(300), "film: {film}: no pause after the kill");
     }
+}
+
+// ---- a piece of a file, listed for the check of the copy (FM-5) ----
+
+/// What `ffprobe` 8.1.2 prints of a short film, shortened: a picture track, two sound tracks, side data behind a
+/// packet's fields, and a line of side data as other versions may print it.
+const PACKETS: &str = "0,0,N/A,41,3148,K__,murmur3:271e0bbf45f93081582bf25ba9229500\n\
+    1,-5,-5,32,768,K__,murmur3:945c2ee32e97d1fe62215719cf0b05f5,\n\
+    Skip Samples,0,312,0,0\n\
+    2,0,0,N/A,1213,K__,murmur3:d121b0638d5ba2514a9e8f4bf6775547\n\
+    0,42,42,41,17,___,murmur3:b69b634c57d9130d36481ae17ddb091a\n";
+
+/// The stand-in as `ffprobe`, which lists a piece of `library/film.mkv` with `answer`, a response without its
+/// `args_contain`.
+struct Listing { scratch: Scratch, program: PathBuf, limits: Limits, cancel: CancelToken, guard: Recording }
+
+impl Listing {
+    fn new(tag: &str, answer: &str, files: &[(&str, &[u8])]) -> Listing {
+        let scratch = Scratch::new(tag);
+        let scenario = format!(r#"{{"responses":[{{"args_contain":["-show_data_hash","film.mkv"],{answer}}}]}}"#);
+        let program = stand_in(&scratch, "ffprobe", &scenario, files);
+        Listing { scratch, program, limits: limits(), cancel: CancelToken::default(), guard: Recording::default() }
+    }
+
+    fn film(&self) -> PathBuf {
+        self.scratch.0.join("library").join("film.mkv")
+    }
+
+    fn out(&self) -> PathBuf {
+        self.scratch.0.join("job").join("t00").join("piece-1-file")
+    }
+
+    /// The tracks 0 and 1 of the short film.
+    fn run(&self) -> Result<PieceListing, String> {
+        run_within(&self.limits, &self.guard, &self.cancel, &|_| {}, |ctx| {
+            read_piece(ctx, &self.program, &self.film(), Piece::Whole, 30, &[0, 1], &self.out())
+        })
+        .unwrap()
+    }
+
+    fn cancel_after(&self, delay: Duration) {
+        let cancel = self.cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(delay);
+            cancel.cancel();
+        });
+    }
+}
+
+/// FM-R18, FM-R20: the run and what it lists. The listing itself is not stored.
+#[test]
+fn a_piece_is_listed_and_not_stored() {
+    let listed = |packets: &str| {
+        let listing = Listing::new("piece", r#""stdout":"packets.csv""#, &[("packets.csv", packets.as_bytes())]);
+        (listing.run().unwrap(), listing)
+    };
+    let (rip, listing) = listed(PACKETS);
+    let spawns = listing.guard.spawns.lock().unwrap();
+    assert_eq!(spawns.len(), 1);
+    assert_eq!(spawns[0].program, listing.program);
+    assert_eq!(spawns[0].args, piece_args(&listing.film(), Piece::Whole, 30));
+    assert!(spawns[0].below_normal);
+    let there = ["", ".timing.jsonl", ".stderr", ".exit.json"].map(|end| with_suffix(&listing.out(), end).is_file());
+    assert_eq!(there, [false, false, true, true]);
+    let pair = |track: u32, kind: StreamKind| TrackPair { rip: track, finished: track, kind };
+    let pairs = [pair(0, StreamKind::Video), pair(1, StreamKind::Audio), pair(2, StreamKind::Audio)];
+    let differences = |packets: &str| piece_differences(&pairs, Piece::Whole, 30, &rip, &listed(packets).0);
+    let not_asked = "track 3 (audio): its packets were not read";
+    assert_eq!(differences(PACKETS), [not_asked]);
+    let differs = "track 2 (audio): the packets at 0:00:00 differ";
+    assert_eq!(differences(&PACKETS.replace("945c", "945d")), [differs, not_asked]);
+}
+
+/// FM-R9: `ffprobe` may stop at a read error and still end with exit code 0. That comes before what it printed.
+#[test]
+fn a_piece_that_was_not_read_says_so() {
+    let error = "[matroska,webm @ 0x77c3038000] Read error\n";
+    let cut = format!("{PACKETS}0,84");
+    for (answer, said) in [
+        (r#""stdout":"packets.csv","exit_code":1"#, "ffprobe exited with code 1"),
+        (r#""stdout":"packets.csv","stderr":"error.txt","exit_code":1"#, "ffprobe exited with code 1"),
+        (r#""stdout":"packets.csv","stderr":"error.txt""#, "ffprobe could not read film.mkv to its end (Read error)"),
+        (r#""stdout":"cut.csv","stderr":"error.txt""#, "ffprobe could not read film.mkv to its end (Read error)"),
+        (r#""stdout":"cut.csv""#, "line 6 of what ffprobe printed for film.mkv does not read"),
+        (r#""stdout":"none.csv""#, "film.mkv holds no picture"),
+    ] {
+        let listing = Listing::new("piece-errors", answer, &[("packets.csv", PACKETS.as_bytes()),
+            ("cut.csv", cut.as_bytes()), ("none.csv", b""), ("error.txt", error.as_bytes())]);
+        assert_eq!(listing.run().unwrap_err(), said, "{answer}");
+    }
+}
+
+/// A listing has no time limit, but one that prints no packet for `stall_timeout_s` is killed. Side data is none.
+#[test]
+fn a_listing_that_stands_still_is_killed() {
+    let side_data = format!("{PACKETS}{}", "Skip Samples,0,312,0,0\n".repeat(100));
+    let pauses: Vec<String> = (6..100).map(|line| format!(r#"{{"after_line":{line},"ms":100}}"#)).collect();
+    let slow = format!(r#""stdout":"packets.csv","hang_after_line":105,"pauses":[{}]"#, pauses.join(","));
+    for answer in [r#""stdout":"packets.csv","hang_after_line":2"#, slow.as_str()] {
+        let mut listing = Listing::new("piece-still", answer, &[("packets.csv", side_data.as_bytes())]);
+        listing.limits.no_line = Duration::from_secs(1);
+        // Cancels after 30 s, so that a broken kill fails the test instead of hanging it.
+        listing.cancel_after(Duration::from_secs(30));
+        let started = Instant::now();
+        assert_eq!(listing.run().unwrap_err(), "ffprobe printed no packet for stall_timeout_s and was killed");
+        assert!(started.elapsed() >= Duration::from_millis(1300), "the driver returned before limits.after_kill (S56)");
+        assert!(started.elapsed() < Duration::from_secs(9), "the side data kept the run going");
+        assert!(!listing.cancel.is_cancelled(), "the stall rule killed the run, not the test's cancel");
+    }
+}
+
+#[test]
+fn a_cancelled_listing_is_cancelled() {
+    let answer = r#""stdout":"packets.csv","hang_after_line":2"#;
+    let listing = Listing::new("piece-cancel", answer, &[("packets.csv", PACKETS.as_bytes())]);
+    listing.cancel_after(Duration::from_millis(200) * ci_factor());
+    assert_eq!(listing.run().unwrap_err(), CANCELLED);
 }
