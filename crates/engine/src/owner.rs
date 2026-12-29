@@ -507,6 +507,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         makemkv: Arc::clone(&makemkv),
         cancel: CancelToken::default(),
         shares: Arc::clone(&platform.shares),
+        folders: Arc::default(),
         judged: Arc::clone(&judged),
         room: Arc::clone(&room),
         room_log,

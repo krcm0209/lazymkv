@@ -146,13 +146,13 @@ impl CheckEnv {
     }
 
     fn tried_folder(&self, settings: &Settings, own: &[PathBuf], name: &str, root: &str) -> SelfTestCheck {
-        let (shares, secrets) = (&self.shares, Arc::clone(&self.secrets));
+        let (shares, secrets, folders) = (&self.shares, Arc::clone(&self.secrets), Arc::clone(&self.folders));
         let Some(root) = configured_root(Some(root)) else {
             let (evidence, down) = (settings.keep_tuning_evidence, &mut Down::new());
             return match name {
-                "tuning_root" => tuning_root_check(None, evidence, shares, secrets.as_ref(), down),
-                "tv_root" => tv_root_check(None, shares, secrets.as_ref(), down),
-                _ => root_check(name, None, false, shares, secrets.as_ref(), down),
+                "tuning_root" => tuning_root_check(None, evidence, shares, secrets.as_ref(), &folders, down),
+                "tv_root" => tv_root_check(None, shares, secrets.as_ref(), &folders, down),
+                _ => root_check(name, None, false, shares, secrets.as_ref(), &folders, down),
             };
         };
         if let Some(refused) = refused_by_name(self, own, name, root) {
@@ -166,7 +166,7 @@ impl CheckEnv {
         self.limited(silent, move |settled| {
             let over = settled.clone();
             let over = move || over.is_settled();
-            folder_check(&name, &root, Place::Tried, &shares, secrets.as_ref(), &mut Down::new(), over)
+            folder_check(&name, &root, Place::Tried, &shares, secrets.as_ref(), &folders, &mut Down::new(), over)
         })
     }
 
@@ -240,11 +240,12 @@ impl CheckEnv {
             return refused;
         }
         let silent = folder_row(self.shares.as_ref(), MADE_FOLDER, path, CheckCode::NoAnswer, self.no_answer_of(path));
-        let (shares, path) = (Arc::clone(&self.shares), path.to_string());
+        let (shares, folders, path) = (Arc::clone(&self.shares), Arc::clone(&self.folders), path.to_string());
         self.limited(silent, move |settled| {
-            let (at, asked) = (path.clone(), settled.clone());
-            let made = in_folder(MADE_FOLDER, &path, &shares, &mut Down::new(), move |given_up| {
-                make_one(&at, &|| given_up() || asked.is_settled(), &|| asked.settle())
+            let (at, over, asked) = (path.clone(), settled.clone(), settled.clone());
+            let (over, down) = (move || over.is_settled(), &mut Down::new());
+            let made = in_folder(MADE_FOLDER, &path, &shares, &folders, down, over, move |given_up| {
+                make_one(&at, given_up, &|| asked.settle())
             });
             match made {
                 // From here on no late call can keep a folder.
@@ -315,6 +316,7 @@ impl CheckEnv {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::{Receiver, Sender};
     use std::time::Duration;
 
     use super::*;
@@ -414,6 +416,146 @@ mod tests {
                 assert_eq!(fs::read_dir(&films).unwrap().count(), 1, "{n} {stopped}: a file was left");
             }
         }
+    }
+
+    /// How long a test waits for something that comes.
+    fn long() -> Duration {
+        Duration::from_secs(20) * ci_factor()
+    }
+
+    /// Waits until `there` gives something.
+    fn until<T>(what: &str, there: impl Fn() -> Option<T>) -> T {
+        let deadline = Instant::now() + long();
+        loop {
+            if let Some(found) = there() {
+                return found;
+            }
+            assert!(Instant::now() < deadline, "{what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// `work` on a thread of its own, and where its answer comes.
+    fn aside<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+        let (sent, got) = channel();
+        thread::spawn(move || sent.send(work()));
+        got
+    }
+
+    /// A `make_folder` of `path` that is given up while the disk's call hangs: the folder is made, but the call does
+    /// not come back until something is sent. Then the answer of the whole work comes.
+    fn hanging_make(env: &CheckEnv, path: &Path) -> (Sender<()>, Receiver<Result<(), SelfTestCheck>>) {
+        let ((made, is_made), (let_go, held)) = (channel(), channel());
+        let (env, path, given_up) = (env.clone(), path.display().to_string(), Settled::default());
+        let (over, asked) = (given_up.clone(), given_up.clone());
+        let answer = aside(move || {
+            let (at, down) = (path.clone(), &mut Down::new());
+            let over = move || over.is_settled();
+            in_folder(MADE_FOLDER, &path, &env.shares, &env.folders, down, over, move |given_up| {
+                make_one(&at, given_up, &|| {
+                    made.send(()).unwrap();
+                    held.recv_timeout(long()).unwrap();
+                    asked.settle()
+                })
+            })
+        });
+        is_made.recv_timeout(long()).expect("the folder was not made");
+        assert!(given_up.settle());
+        (let_go, answer)
+    }
+
+    /// The first try hangs, its user hears "no answer" and asks again. The late end of the first must not take the
+    /// folder of the second away.
+    #[test]
+    fn a_folder_that_is_asked_for_again_stays() {
+        let s = Scratch::new("asked-again");
+        let env = env_of(&s, &Arc::new(FakeShares::new()), NEVER);
+        let new = s.0.join("new");
+        let (let_go, first) = hanging_make(&env, &new);
+        let (again, path) = (env.clone(), format!("{}/", new.display()));
+        let second = aside(move || again.make_folder(&[], &path));
+        // The second waits for the first, or else it has its answer already.
+        let early = until("the second did nothing", || match second.try_recv() {
+            Ok(row) => Some(Some(row)),
+            Err(_) => (env.folders.len() == 2).then_some(None),
+        });
+        let_go.send(()).unwrap();
+        assert!(first.recv_timeout(long()).unwrap().is_err(), "the first was given up");
+        let row = early.unwrap_or_else(|| second.recv_timeout(long()).unwrap());
+        assert_eq!((row.code, row.ok), (CheckCode::Ok, true), "{}", row.detail);
+        assert!(new.is_dir(), "the first took the folder away");
+        assert_eq!(env.folders.len(), 0, "a folder's name was kept");
+    }
+
+    /// The small file has the same name in every check. One that was given up between its write and its rename takes
+    /// its file away when it comes back, which must not be the file of a newer check.
+    #[test]
+    fn a_late_check_leaves_the_file_of_a_newer_one() {
+        let s = Scratch::new("late-check");
+        let env = env_of(&s, &Arc::new(FakeShares::new()), NEVER);
+        let films = s.0.join("films");
+        fs::create_dir(&films).unwrap();
+        let small = films.join("lazymkv-selftest.probe");
+        let tried = |over: Box<dyn Fn() -> bool + Send>| {
+            let (env, root) = (env.clone(), films.display().to_string());
+            aside(move || {
+                let (shares, secrets, down) = (&env.shares, env.secrets.as_ref(), &mut Down::new());
+                folder_check("movies_root", &root, Place::Tried, shares, secrets, &env.folders, down, over)
+            })
+        };
+        let ((written, is_written), (let_go, held)) = (channel(), channel::<()>());
+        let file = small.clone();
+        let first = tried(Box::new(move || {
+            let between = file.exists();
+            if between {
+                // So the newer check knows its own file from this one.
+                fs::write(&file, "of the first").unwrap();
+                written.send(()).unwrap();
+                held.recv_timeout(long()).unwrap();
+            }
+            between
+        }));
+        is_written.recv_timeout(long()).expect("the first wrote nothing");
+        let ((begun, has_begun), (over, is_over)) = (channel(), channel::<()>());
+        let file = small.clone();
+        let second = tried(Box::new(move || {
+            // Between its own write and its rename, the newer check waits until the first has ended.
+            if fs::read_to_string(&file).is_ok_and(|text| text != "of the first") {
+                begun.send(()).unwrap();
+                is_over.recv_timeout(long()).unwrap();
+            }
+            false
+        }));
+        until("the second did nothing", || (has_begun.try_recv().is_ok() || env.folders.len() == 2).then_some(()));
+        let_go.send(()).unwrap();
+        assert_eq!(first.recv_timeout(long()).unwrap().code, CheckCode::NoAnswer);
+        // It waits no more when its file was taken before it looked.
+        let _ = over.send(());
+        let row = second.recv_timeout(long()).unwrap();
+        assert_eq!((row.code, row.ok), (CheckCode::Ok, true), "{}", row.detail);
+        assert_eq!(fs::read_dir(&films).unwrap().count(), 0, "a file was left");
+        assert_eq!(env.folders.len(), 0, "a folder's name was kept");
+    }
+
+    /// Whoever asks for a folder that hangs hears "no answer" at their own limit. A check of another folder does not
+    /// wait.
+    #[test]
+    fn a_folder_that_hangs_holds_up_no_other() {
+        let s = Scratch::new("hangs-alone");
+        let shares = Arc::new(FakeShares::new());
+        let env = env_of(&s, &shares, NEVER);
+        let hurried = CheckEnv { folders: Arc::clone(&env.folders), ..env_of(&s, &shares, Duration::from_millis(200)) };
+        let (new, other) = (s.0.join("new"), s.0.join("other"));
+        let (let_go, first) = hanging_make(&env, &new);
+        let (elsewhere, path) = (env.clone(), other.display().to_string());
+        let row = aside(move || elsewhere.make_folder(&[], &path)).recv_timeout(long());
+        assert_eq!(row.map(|row| row.code), Ok(CheckCode::Ok), "another folder waited");
+        assert_eq!(hurried.make_folder(&[], new.to_str().unwrap()).code, CheckCode::NoAnswer);
+        let_go.send(()).unwrap();
+        first.recv_timeout(long()).unwrap().unwrap_err();
+        wait_for_the_late_threads(&hurried);
+        assert!(!new.exists() && other.is_dir(), "a folder that nobody was told of is there");
+        assert_eq!(env.folders.len(), 0, "a folder's name was kept");
     }
 
     /// The folder is made and the check is stopped at that very moment: the answer says that it is there.

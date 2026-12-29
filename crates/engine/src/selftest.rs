@@ -16,7 +16,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -26,7 +26,7 @@ use lazymkv_core::ipc::{share_credential, OutputStream, SelfTest, SelfTestCheck,
 use lazymkv_core::job::{Event, State, Tool};
 use lazymkv_core::plan::{Kind, Mode};
 use lazymkv_core::record::JobRecord;
-use lazymkv_core::settings::{version_triple, Settings};
+use lazymkv_core::settings::{same_path, version_triple, Settings};
 use lazymkv_core::toolver::{self, Standing};
 use lazymkv_platform::shares::{host_of, share_of, share_secret_name, SESSION_ACCESS};
 use lazymkv_platform::{
@@ -561,13 +561,15 @@ pub(crate) fn still_wanted(given_up: &dyn Fn() -> bool) -> Result<(), (CheckCode
 
 /// The write, rename and delete probe of spec 7 in `dir`: `lazymkv-selftest.probe` written, renamed with
 /// `rename_no_replace` and deleted; Err is the word and the sentence of the step that failed. Once `given_up` it writes
-/// and renames nothing more, and removes nothing but what it wrote itself.
+/// and renames nothing more, and removes nothing but what it wrote itself. The files have the same names in every
+/// check, so only one may run in a folder (`Folders`).
 fn probe(dir: &Path, given_up: &dyn Fn() -> bool) -> Result<(), (CheckCode, String)> {
     let at = |path: &Path, error: io::Error| (no_write(&error), format!("{}: {error}", path.display()));
     let (probe, renamed) = (dir.join(PROBE_FILE), dir.join(PROBE_RENAMED));
     still_wanted(given_up)?;
     // An earlier check may have been unable to remove it.
     let _ = fs::remove_file(&renamed);
+    still_wanted(given_up)?;
     fs::write(&probe, b"lazymkv self-test\n").map_err(|error| at(&probe, error))?;
     let moved = still_wanted(given_up)
         .and_then(|()| rename_no_replace(&probe, &renamed).map_err(|error| at(&renamed, error)));
@@ -619,6 +621,62 @@ fn write_in(
         }
     }
     probe(dir, given_up)
+}
+
+/// Who works on the files of which folder: one work at a time in one folder. A call that hangs outlives its limit and
+/// can come back while a newer check of the same folder is at work; without a turn of its own each would take away what
+/// the other has just made. Works in other folders never wait for each other. Every clone of `CheckEnv` shares one of
+/// these. Def: the desktop app's engine part, task 12. Use: `in_folder`.
+#[derive(Default)]
+pub(crate) struct Folders {
+    works: Mutex<Works>,
+    /// Told each time a work ends.
+    ended: Condvar,
+}
+
+/// The works that run or wait, in the order they came. An entry goes with its work, so no folder's name stays.
+#[derive(Default)]
+struct Works {
+    /// The number of the next work.
+    next: u64,
+    /// Each work's number and the name of its folder.
+    line: Vec<(u64, String)>,
+}
+
+/// A work's turn in its folder, until it is dropped.
+pub(crate) struct Turn<'a> {
+    folders: &'a Folders,
+    number: u64,
+}
+
+impl Folders {
+    /// Waits until every earlier work in the folder `name` has ended, for as long as that takes: only a thread that its
+    /// caller can leave behind may ask. Names are compared as `same_path` does. Def and use: as `Folders`.
+    pub(crate) fn turn(&self, name: &str) -> Turn<'_> {
+        let mut works = lock(&self.works);
+        let number = works.next;
+        works.next += 1;
+        works.line.push((number, name.to_string()));
+        let earlier = |works: &mut Works| {
+            let mut before = works.line.iter().take_while(|(other, _)| *other != number);
+            before.any(|(_, folder)| same_path(folder, name))
+        };
+        drop(self.ended.wait_while(works, earlier).unwrap_or_else(PoisonError::into_inner));
+        Turn { folders: self, number }
+    }
+
+    /// How many works run or wait.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        lock(&self.works).line.len()
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        lock(&self.folders.works).line.retain(|(number, _)| *number != self.number);
+        self.folders.ended.notify_all();
+    }
 }
 
 /// Why a share did not answer in this self-test, by its volume key: the text of `reach`, and the reason when the
@@ -675,32 +733,33 @@ pub(crate) fn root_check(
     library: bool,
     shares: &Arc<dyn ShareConnector>,
     secrets: &dyn SecretStore,
+    folders: &Arc<Folders>,
     down: &mut Down,
 ) -> SelfTestCheck {
     let Some(root) = root else {
         return check(name, CheckCode::NotSet, format!("{name} is unset"));
     };
     let place = if library { Place::Library } else { Place::Own };
-    folder_check(name, root, place, shares, secrets, down, || false)
+    folder_check(name, root, place, shares, secrets, folders, down, || false)
 }
 
-/// `root_check` of the folder `root`, with what `place` lets it make. `over` is asked beside the limit of the folder's
-/// file calls, right before each change: whether whoever asked for the whole check has given it up. Def: the desktop
-/// app's engine part, task 12. Use: `root_check`, `CheckEnv::check_value`.
+/// `root_check` of the folder `root`, with what `place` lets it make. `over` is `in_folder`'s. Def: the desktop app's
+/// engine part, task 12. Use: `root_check`, `CheckEnv::check_value`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn folder_check(
     name: &str,
     root: &str,
     place: Place,
     shares: &Arc<dyn ShareConnector>,
     secrets: &dyn SecretStore,
+    folders: &Arc<Folders>,
     down: &mut Down,
     over: impl Fn() -> bool + Send + 'static,
 ) -> SelfTestCheck {
     let dir = if place == Place::Library { Path::new(root).join(PARTIAL_FOLDER) } else { PathBuf::from(root) };
     let (at, to) = (root.to_string(), dir.clone());
-    let written = in_folder(name, root, shares, down, move |given_up| {
-        write_in(&at, &to, place, &|| given_up() || over())
-    });
+    let written =
+        in_folder(name, root, shares, folders, down, over, move |given_up| write_in(&at, &to, place, given_up));
     if let Err(row) = written {
         return row;
     }
@@ -732,14 +791,18 @@ pub(crate) fn folder_row(
 }
 
 /// `work` on the files of the folder `root`, once its share or its drive has answered: what every look at a folder has
-/// in common, as `root_check` says it, with `down` as there. `work` runs under the shares' limit and is given the
-/// question whether it was given up (`bounded_writes`). Err is the whole row of what failed. Def: the desktop app's
-/// engine part, task 12. Use: `folder_check`, `CheckEnv::make_folder`.
+/// in common, as `root_check` says it, with `down` as there. `work` runs under the shares' limit, in its turn among the
+/// works in this folder (`Folders`), and has the turn until it ends. It is given the question whether it was given up,
+/// to ask right before each change: by this limit (`bounded_writes`), or by whoever asked for the whole check (`over`).
+/// Err is the whole row of what failed. Def: the desktop app's engine part, task 12. Use: `folder_check`,
+/// `CheckEnv::make_folder`.
 pub(crate) fn in_folder(
     name: &str,
     root: &str,
     shares: &Arc<dyn ShareConnector>,
+    folders: &Arc<Folders>,
     down: &mut Down,
+    over: impl Fn() -> bool + Send + 'static,
     work: impl FnOnce(&dyn Fn() -> bool) -> Result<(), (CheckCode, String)> + Send + 'static,
 ) -> Result<(), SelfTestCheck> {
     let row = |code: CheckCode, detail: String| folder_row(shares.as_ref(), name, root, code, detail);
@@ -770,7 +833,14 @@ pub(crate) fn in_folder(
     if let Some(refused) = refused {
         return Err(closed(refused));
     }
-    match bounded_writes(shares, Path::new(root), root, move |given_up| Ok(work(given_up))) {
+    let (folders, at) = (Arc::clone(folders), root.to_string());
+    let in_turn = move |given_up: &dyn Fn() -> bool| {
+        let given_up = || given_up() || over();
+        let _turn = folders.turn(&at);
+        still_wanted(&given_up)?;
+        work(&given_up)
+    };
+    match bounded_writes(shares, Path::new(root), root, move |given_up| Ok(in_turn(given_up))) {
         Ok(Ok(())) => Ok(()),
         Ok(Err((code, detail))) => {
             let on_a_share = share_holding(shares.as_ref(), root).is_some();
@@ -797,10 +867,11 @@ pub(crate) fn tv_root_check(
     root: Option<&str>,
     shares: &Arc<dyn ShareConnector>,
     secrets: &dyn SecretStore,
+    folders: &Arc<Folders>,
     down: &mut Down,
 ) -> SelfTestCheck {
     match root {
-        Some(_) => root_check("tv_root", root, true, shares, secrets, down),
+        Some(_) => root_check("tv_root", root, true, shares, secrets, folders, down),
         None => check_passing("tv_root", CheckCode::NotSet, TV_ROOT_NOT_SET.to_string()),
     }
 }
@@ -816,13 +887,14 @@ pub(crate) fn tuning_root_check(
     evidence: bool,
     shares: &Arc<dyn ShareConnector>,
     secrets: &dyn SecretStore,
+    folders: &Arc<Folders>,
     down: &mut Down,
 ) -> SelfTestCheck {
     match root {
         None if !evidence => {
             check_passing("tuning_root", CheckCode::NotSet, TUNING_ROOT_NOT_NEEDED.to_string())
         }
-        _ => root_check("tuning_root", root, false, shares, secrets, down),
+        _ => root_check("tuning_root", root, false, shares, secrets, folders, down),
     }
 }
 
@@ -940,6 +1012,8 @@ pub(crate) struct CheckEnv {
     /// The shares: each root check asks `reach` before its probe (spec 13, Ruling W15), and a retry's re-check
     /// (`recheck`: share_back, space_freed) reads them (review round 1 of pull request 3, R53).
     pub(crate) shares: Arc<dyn ShareConnector>,
+    /// The turns of the works in the folders that are checked or made, the late ones of earlier checks included.
+    pub(crate) folders: Arc<Folders>,
     /// The engine's memory of judged tool files, shared with the steps (T35-R20, ruling T35-E11): the self-test's
     /// version runs fill it, and `tool_found` reads it or, in a re-check, runs the version again.
     pub(crate) judged: Arc<JudgedTools>,
@@ -1156,20 +1230,22 @@ impl CheckEnv {
         }
         let tools = [Tool::Mkvmerge, Tool::Ffprobe, Tool::Ffmpeg, Tool::Java];
         made.extend(tools.into_iter().filter(|tool| wants(tool.as_str())).map(|tool| self.tool_check(settings, tool)));
-        let (shares, secrets) = (&self.shares, self.secrets.as_ref());
+        let (shares, secrets, folders) = (&self.shares, self.secrets.as_ref(), &self.folders);
         let mut down = Down::new();
         if wants(WORK_FOLDER) {
-            made.push(root_check(WORK_FOLDER, settings.staging_root.as_deref(), false, shares, secrets, &mut down));
+            let staging = settings.staging_root.as_deref();
+            made.push(root_check(WORK_FOLDER, staging, false, shares, secrets, folders, &mut down));
         }
         if wants("tuning_root") {
             let (tuning, evidence) = (settings.tuning_root.as_deref(), settings.keep_tuning_evidence);
-            made.push(tuning_root_check(tuning, evidence, shares, secrets, &mut down));
+            made.push(tuning_root_check(tuning, evidence, shares, secrets, folders, &mut down));
         }
         if wants("movies_root") {
-            made.push(root_check("movies_root", settings.movies_root.as_deref(), true, shares, secrets, &mut down));
+            let movies = settings.movies_root.as_deref();
+            made.push(root_check("movies_root", movies, true, shares, secrets, folders, &mut down));
         }
         if wants("tv_root") {
-            made.push(tv_root_check(settings.tv_root.as_deref(), shares, secrets, &mut down));
+            made.push(tv_root_check(settings.tv_root.as_deref(), shares, secrets, folders, &mut down));
         }
         if wants("tmdb_token") {
             made.push(token_check(self.http.as_ref(), self.secrets.get("tmdb_token").as_deref()));
@@ -1443,7 +1519,7 @@ pub(crate) mod tests {
     /// `root_check` without a stored login.
     fn probed(name: &str, root: Option<&str>, library: bool, shares: &Arc<FakeShares>, down: &mut Down)
         -> SelfTestCheck {
-        root_check(name, root, library, &(Arc::clone(shares) as _), &MemorySecrets::new(), down)
+        root_check(name, root, library, &(Arc::clone(shares) as _), &MemorySecrets::new(), &Arc::default(), down)
     }
 
     #[test]
@@ -1536,7 +1612,7 @@ pub(crate) mod tests {
     #[test]
     fn an_unset_tv_root_passes_and_says_so() {
         let shares: Arc<dyn ShareConnector> = Arc::new(FakeShares::new());
-        let check = tv_root_check(None, &shares, &MemorySecrets::new(), &mut Down::new());
+        let check = tv_root_check(None, &shares, &MemorySecrets::new(), &Arc::default(), &mut Down::new());
         assert_eq!(check, check_passing("tv_root", CheckCode::NotSet, TV_ROOT_NOT_SET.to_string()));
         assert_eq!(TV_ROOT_NOT_SET, "tv_root is not set; a TV disc is held until it is");
     }
@@ -1548,7 +1624,7 @@ pub(crate) mod tests {
         let s = Scratch::new("probe-tv");
         let root = s.0.to_str().unwrap();
         let shares: Arc<dyn ShareConnector> = Arc::new(FakeShares::new());
-        let check = tv_root_check(Some(root), &shares, &MemorySecrets::new(), &mut Down::new());
+        let check = tv_root_check(Some(root), &shares, &MemorySecrets::new(), &Arc::default(), &mut Down::new());
         let partial = s.0.join(".lazymkv-partial");
         assert_eq!(check.name, "tv_root");
         assert!(check.ok, "{}", check.detail);
@@ -1618,7 +1694,8 @@ pub(crate) mod tests {
         let s = Scratch::new("probe-tuning");
         let shares = Arc::new(FakeShares::new());
         let row = |root: Option<&str>, evidence: bool| {
-            tuning_root_check(root, evidence, &(Arc::clone(&shares) as _), &MemorySecrets::new(), &mut Down::new())
+            let (secrets, folders) = (MemorySecrets::new(), Arc::default());
+            tuning_root_check(root, evidence, &(Arc::clone(&shares) as _), &secrets, &folders, &mut Down::new())
         };
         let said = "not set, and not needed: no tuning evidence is kept";
         assert_eq!(row(None, false), check_passing("tuning_root", CheckCode::NotSet, said.to_string()));
@@ -1768,7 +1845,7 @@ pub(crate) mod tests {
         }
         let shares: Arc<dyn ShareConnector> = Arc::new(Bounded::new(Arc::clone(&fake) as _, limit));
         let asked = (!matches!(case, Case::Unset)).then_some(root);
-        let row = root_check("staging_root", asked, false, &shares, &secrets, &mut Down::new());
+        let row = root_check("staging_root", asked, false, &shares, &secrets, &Arc::default(), &mut Down::new());
         drop(hold);
         assert_eq!(row.path.as_deref(), asked, "{case:?}");
         assert_eq!(row.host.as_deref(), asked.map(|_| "homeserver"), "{case:?}");
@@ -1838,7 +1915,8 @@ pub(crate) mod tests {
             }
         }
         let nowhere: Arc<dyn ShareConnector> = Arc::new(Nowhere);
-        let row = root_check("staging_root", Some("Movies"), false, &nowhere, &MemorySecrets::new(), &mut Down::new());
+        let (secrets, folders) = (MemorySecrets::new(), Arc::default());
+        let row = root_check("staging_root", Some("Movies"), false, &nowhere, &secrets, &folders, &mut Down::new());
         assert_eq!((row.code, row.ok), (CheckCode::NotAPath, false));
         let shares = Arc::new(FakeShares::new());
         shares.set_reach(r"\\homeserver\media", Reach::Unreachable("cable out".to_string()));
@@ -1868,9 +1946,10 @@ pub(crate) mod tests {
             let shares: Arc<dyn ShareConnector> = Arc::new(Bounded::new(Arc::clone(&fake) as _, limit));
             let mut down = Down::new();
             let code = if hangs { CheckCode::NoAnswer } else { CheckCode::LoginRefused };
-            let first = root_check("staging_root", Some(staging), false, &shares, &MemorySecrets::new(), &mut down);
+            let (secrets, folders) = (MemorySecrets::new(), Arc::default());
+            let first = root_check("staging_root", Some(staging), false, &shares, &secrets, &folders, &mut down);
             assert_eq!((first.code, first.ok), (code, false), "{}", first.detail);
-            let second = tv_root_check(Some(movies), &shares, &MemorySecrets::new(), &mut down);
+            let second = tv_root_check(Some(movies), &shares, &secrets, &folders, &mut down);
             assert_eq!((second.code, second.host.as_deref()), (code, Some("homeserver")), "{}", second.detail);
             assert!(second.detail.starts_with(&format!("{movies} is unreachable: ")), "{}", second.detail);
             assert_eq!(fake.reaches(movies), 0);
@@ -1916,7 +1995,8 @@ pub(crate) mod tests {
             let fake = Arc::new(FakeShares::new());
             let gate = fake.stall_listings(root);
             let shares: Arc<dyn ShareConnector> = Arc::new(Bounded::new(Arc::clone(&fake) as _, short_limit()));
-            let row = root_check("a_root", Some(root), library, &shares, &MemorySecrets::new(), &mut Down::new());
+            let (secrets, folders) = (MemorySecrets::new(), Arc::default());
+            let row = root_check("a_root", Some(root), library, &shares, &secrets, &folders, &mut Down::new());
             assert_eq!(row.code, CheckCode::NoAnswer, "{root}: {}", row.detail);
             gate.release();
             // The thread of the file calls keeps the connector until it ends.
@@ -1931,11 +2011,11 @@ pub(crate) mod tests {
         assert!(fs::read_dir(&movies).unwrap().next().is_none(), "something was made in the library");
     }
 
-    /// Given up before its first, second or third step, a check takes no further one, and what it wrote is removed.
+    /// Given up before any of its four steps, a check takes no further one, and what it wrote is removed.
     #[test]
     fn a_check_that_is_given_up_midway_removes_what_it_wrote() {
         for library in [false, true] {
-            for steps in 0..=3 {
+            for steps in 0..=4 {
                 let s = Scratch::new("given-up");
                 let root = s.0.join("root");
                 let dir = if library { root.join(PARTIAL_FOLDER) } else { root.clone() };
@@ -1949,13 +2029,35 @@ pub(crate) mod tests {
                 };
                 let place = if library { Place::Library } else { Place::Own };
                 let written = write_in(root.to_str().unwrap(), &dir, place, &given_up);
-                assert_eq!(written.is_ok(), steps == 3, "{library} {steps}: {written:?}");
-                assert_eq!(asked.get(), 3.min(steps + 1), "{library} {steps}: it went on");
+                assert_eq!(written.is_ok(), steps == 4, "{library} {steps}: {written:?}");
+                assert_eq!(asked.get(), 4.min(steps + 1), "{library} {steps}: it went on");
                 assert_eq!(dir.is_dir(), steps > 0, "{library} {steps}: the folder is made by the first step");
                 let left = fs::read_dir(&dir).map(|files| files.count()).unwrap_or(0);
                 assert_eq!(left, 0, "{library} {steps}: the probe's file is still there");
             }
         }
+    }
+
+    /// The next work in a folder waits, however the folder is spelled; one in the folder above does not.
+    #[test]
+    fn a_folder_has_one_line_however_it_is_spelled() {
+        let (folders, wait) = (Arc::new(Folders::default()), Duration::from_secs(20) * crate::testkit::ci_factor());
+        let first = folders.turn(r"\\homeserver\media\New");
+        let (line, ended) = (Arc::clone(&folders), Arc::new(AtomicBool::new(false)));
+        let first_ended = Arc::clone(&ended);
+        let next = thread::spawn(move || {
+            let _turn = line.turn("//HOMESERVER/media/new/");
+            first_ended.load(Ordering::SeqCst)
+        });
+        let deadline = std::time::Instant::now() + wait;
+        while folders.len() < 2 && !next.is_finished() && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        drop(folders.turn(r"\\homeserver\media"));
+        ended.store(true, Ordering::SeqCst);
+        drop(first);
+        assert!(next.join().unwrap(), "it did not wait");
+        assert_eq!(folders.len(), 0);
     }
 
     /// Given up before the probe, a check also leaves a file there that an earlier one could not remove.
@@ -1966,6 +2068,11 @@ pub(crate) mod tests {
         fs::write(&earlier, "of an earlier check").unwrap();
         assert!(probe(&s.0, &|| true).is_err());
         assert!(earlier.is_file(), "the earlier check's file was removed");
+        // The removal of the earlier file can be the call that hangs: nothing is written after it.
+        let small = s.0.join(PROBE_FILE);
+        fs::write(&small, "of a newer check").unwrap();
+        assert!(probe(&s.0, &|| !earlier.exists()).is_err());
+        assert_eq!(fs::read_to_string(&small).ok().as_deref(), Some("of a newer check"));
         assert_eq!(probe(&s.0, &|| false), Ok(()));
         assert!(fs::read_dir(&s.0).unwrap().next().is_none(), "a whole probe leaves nothing");
     }
@@ -2012,7 +2119,8 @@ pub(crate) mod tests {
         shares.set_access(root, SESSION_ACCESS);
         shares.set_free(root, 1_000);
         let row = |secrets: &MemorySecrets| {
-            root_check("staging_root", Some(root), false, &(Arc::clone(&shares) as _), secrets, &mut Down::new())
+            let (shares, folders) = (Arc::clone(&shares) as _, Arc::default());
+            root_check("staging_root", Some(root), false, &shares, secrets, &folders, &mut Down::new())
         };
         let none = MemorySecrets::new();
         assert_eq!((row(&none).code, row(&none).free_bytes), (CheckCode::SessionLogin, Some(1_000)));
@@ -2447,6 +2555,7 @@ pub(crate) mod tests {
             makemkv: Arc::new(MakeMkv::new(MakeMkvState { last: None, recorded: None, file: None })),
             cancel: CancelToken::default(),
             shares: Arc::new(FakeShares::new()),
+            folders: Arc::default(),
             judged: Arc::new(JudgedTools::default()),
             room: Arc::new(crate::room::NoRoom),
             room_log: Arc::new(|_, _| {}),
