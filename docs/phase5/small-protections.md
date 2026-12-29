@@ -38,6 +38,8 @@ name that only begins like lazymkv's, such as `C:\ProgramData\lazymkv-films`, is
 | `settings_set` | by name | `settings_set refused: <n> problems`, and nothing is written. The rule is asked only when the other rules find nothing (SP-R6) |
 | `settings.json`, each time it is read for a disc or a snapshot | by name | no disc starts, and the reason names the folder. A job in work goes on with its own settings |
 | the approval of a held job that takes the library folder it had none of | by name | the approval is refused, and nothing changes (SP-R7) |
+| the self-test's rows of the four folders | by name, before anything else | the row has one of the two words and fails, and the folder is not touched (SP-E6) |
+| the look at the folders after each start | the self-test's rows of `movies_root`, `tv_root` and `staging_root` | the one message about folders that lazymkv can't use names it, with the word's sentence |
 
 `holds_lazymkv` is new. Its sentence is "lazymkv itself is inside this folder. Please choose another one."
 
@@ -66,10 +68,20 @@ that moment, the line is added all the same, and the next line tries again.
   records come from, not the new one. `engine.log` names the file right after `engine started`.
 - **How many.** Three: the one just made and the newest two others by the date in the name. A file with another kind of
   name in `backups\` is never touched.
-- **If it fails,** the engine does not start and changes no record. The reason stands in `start-refused.json`. When only
-  `last-version.txt` can't be written, it is the same, and the new backup is taken away again.
+- **If it fails,** the engine does not start and changes no record. The reason stands in `start-refused.json`: "the
+  settings and records could not be backed up before the first start of version 0.2.0, and nothing was changed", then
+  the file and Windows' own words. When only `last-version.txt` can't be written, it is the same with "the version could
+  not be noted" at the start, and the new backup is taken away again.
+- **If it keeps failing,** free some room on the drive when the reason says that it is full. Or start without a backup:
+  write the new version's number, which the reason names, into `last-version.txt`, the way step 3 below writes the old
+  one and in the same kind of PowerShell. There is then no copy of the old version's records.
 - **A record that can't be read** is left out and named in `engine.log`, and the engine starts (the owner's first
   answer).
+- **A file that another program holds,** as a virus scanner does for a moment, is waited for on Windows: up to two
+  seconds to write the backup, two to write `last-version.txt`, and two for all files together that are read (SP-E7).
+  After that a record counts as one that can't be read.
+- **A half-written backup** that a crash left, with `.lazymkv-tmp` at the end of its name, is deleted before the new one
+  is written, which can need its room.
 
 Until release 0.1 every build is version `0.0.0`. So the first start of this build makes one backup, and the builds
 after it make none.
@@ -105,8 +117,12 @@ Good to know:
   Do not write the file with `>`: Windows PowerShell then uses a form that lazymkv can't read.
 - **Today's records are replaced** and are then in no backup. If you may want them back, copy the data folder first.
 - **A job that has gone on since the backup** is back at the step it had then, since the engine goes by `state.json`.
+- **A job that was filed since the backup** goes back to its old step too, while its rip may be deleted already. Then it
+  can't be filed again: you can only discard it or rip the disc again.
 - **What the backup does not hold stays as it is,** also the jobs, sessions and remembered decisions made since. If the
-  older version can't read one of those jobs, it leaves it alone and says so in `engine.log`.
+  older version can't read the `state.json` of one of those jobs, it leaves the job alone and says so in `engine.log`.
+- **A job's own settings.** If the older version can't read the `settings.json` of a job made since, because a key in it
+  is new, it goes on with that job under the engine's settings. Nothing says so.
 
 The tests unpack a backup with the system's own `tar` into an empty folder. The whole way back has not been tried.
 
@@ -120,28 +136,36 @@ SP-R1 to SP-R14 stand in the plan. These were made while it was built, and the o
 | SP-E2 | When `bin` is at the top of a drive or a share, `bin` itself is the program's folder (this amends SP-R1). Otherwise every folder of that drive would be refused. | What lies beside `bin` there, such as `resources`, is not guarded. |
 | SP-E3 | While a refused folder stands in the settings, a job's own disc that is put back in waits too, as with every other problem of the settings. The settings were always asked before the job is looked up. | Nothing is lost. The disc goes on once the folder is changed. |
 | SP-E4 | The backup just made always stays and counts as one of the three, even when its date is not the newest (this amends SP-R13). Otherwise a PC whose clock was set back would delete the copy it has just made. | An older copy with a later date goes in its place. |
-| SP-E5 | A job's `remembered.json` and `sessions.json` are not in the backup, as in the design's list. They are the job's own copies of what its plan was given. Unpacking leaves them in place, and a new version does not rewrite them by itself. | After going back, such a job is planned again without them. |
+| SP-E5 | A job's `remembered.json` and `sessions.json` are not in the backup, as in the design's list. They are the job's own copies of what its plan was given. The step that plans the job makes them afresh from `remembered\` and `sessions\`, which are in the backup, and unpacking leaves in place those that are there. | A job that is set back to a later step finds the copies of its last plan. When it was planned again since the backup, they can be newer than its step had, or gone. All are missing only if the backup is unpacked into an empty folder, and such a job goes on without them. |
+| SP-E6 | The self-test asks the rule too, by name, for its four rows of folders. Otherwise the row of a saved folder that is refused said `ok` while no disc started, and the small file was written in lazymkv's own folder. Folders that lie in each other (`overlaps`) are not asked there, as before. | A row fails for a folder that opens. Its sentence says why. |
+| SP-E7 | On Windows a start waits for a file that another program holds (errors 32 and 33, for a file that is written also 5): two seconds for each of the two it writes, and once two seconds for all it reads, `last-version.txt` among them. Otherwise a virus scanner that looks at a file for a moment kept the engine down until somebody started it again. | The first start of a new version takes up to about six seconds longer before it goes on or is refused, and any other start up to two, for `last-version.txt`. A record that is held for longer is left out of the backup and named in `engine.log`. |
 
 ## Known gaps
 
 - **Saved without a try.** `settings_set`, `settings.json` and `make_folder` are judged by name only. A junction, a
   short name or a `subst` drive that leads into lazymkv's own folders gets past there, above all one written into
-  `settings.json` by hand. The set-up is to try each folder with `check_value` before it saves it.
+  `settings.json` by hand. The self-test goes by the name too, so it does not find it later. The set-up is to try each
+  folder with `check_value` before it saves it.
 - **By way of the network.** A mapped drive or a share that leads back to this PC is not seen, not by `check_value`
   either.
 - **Three dots.** A name of three or more dots is dropped, while Windows takes it for a real name. After it a `..` takes
   one name too many away, as in `C:\Films\...\..`, so such a path can be judged wrongly.
-- **A relative `--data`** is not known by name, only by its real place in `check_value`.
 - **Two refused folders** have to be changed in one `settings_set`. Until then every other change is refused too, as
   with every problem of the settings.
-- **The self-test** does not ask the rule. A saved folder that is refused can have the word `ok` there. The reason is
-  among the `problems` of `lazymkvctl status`.
-- **A half-written backup** that a crash left, with `.lazymkv-tmp` at the end of its name, is deleted only after the
-  next backup is made.
 
 ## What CI measured
 
-Not run yet.
+Both Windows test jobs were green at 3ea52aa7, the commit that added the backup. Among the tests that passed there, and
+that need Windows to say anything:
+
+- Windows' own `tar` unpacks the backup.
+- A list of the files in something that is a file, not a folder, gives Windows' error 267, and the backup names it.
+- The reason of a failed backup stands in `start-refused.json`.
+- `check_value` sees through a junction.
+- A program whose `bin` is at the top of a drive claims only that `bin`.
+
+The numbers of the last head follow. The wait for a held file (SP-E7) and the full name of a relative `--data` came
+after that commit, and only a run on Windows tries them.
 
 ## What the next pull requests take
 

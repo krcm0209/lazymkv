@@ -307,8 +307,8 @@ Then:
   turn off.
 - **Tuning evidence.** The setting `keep_tuning_evidence` is off unless you turn it on. With it on, lazymkv also
   measures every audio track, which is what lets it ask about a likely commentary, and keeps what it measured so that
-  its rules can be tuned later. That needs a `tuning_root` folder outside staging and
-  the library, takes about 1.5 GB for a long film with six audio tracks, and is never cleaned up automatically.
+  its rules can be tuned later. That needs a `tuning_root` folder outside staging, the library and lazymkv's own
+  folders, takes about 1.5 GB for a long film with six audio tracks, and is never cleaned up automatically.
 
 ## Contributing
 

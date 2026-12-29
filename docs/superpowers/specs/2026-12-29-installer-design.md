@@ -222,7 +222,7 @@ The uninstaller has no line that deletes with a wildcard, and CI looks for one i
 - not one of lazymkv's own folders, not inside one, and none of them inside it. So `C:\` and `C:\Program Files` are refused too;
 - lazymkv's own folders are the program's folder with everything in it (today only `bin`), the data folder, and `C:\ProgramData\lazymkv-app`. An engine that does not stand in a folder `bin`, such as a build on a developer's PC, takes its own folder in place of the first.
 
-**Where.** The rule is one function over names, without a look at the disk. It is called in four places: `check_value` and `make_folder`, `settings_set`, the settings' problems that the engine asks for before each new disc, and the approval of a held job that takes the library folder it had none of (SP-R7). So a file edited by hand and settings from before an update meet it too. With such a problem no disc starts, and the reason is shown, as for every other problem of the settings.
+**Where.** The rule is one function over names, without a look at the disk. It is called in five places: `check_value` and `make_folder`, `settings_set`, the settings' problems that the engine asks for before each new disc, the approval of a held job that takes the library folder it had none of (SP-R7), and the self-test's rows of the four folders (SP-E6). So a file edited by hand and settings from before an update meet it too. With such a problem no disc starts, and the reason is shown, as for every other problem of the settings.
 
 **By name and by place.** Before names are compared, `.` and `..` are worked out, and dots and spaces at the end of a name are dropped, since Windows drops them. `check_value` alone, which touches the disk anyway and runs with a time limit, also asks a drive inside the PC for the folder's real place. That sees through a junction, a short name such as `PROGRA~1` and a drive letter made with `subst`. The app tries every folder there before it saves it. Somebody who writes a junction into `settings.json` by hand gets past, and so does a network path that leads back to this PC. Nothing is lost by it: the uninstaller deletes only by its list (IC-18).
 
@@ -509,7 +509,7 @@ The owner accepted all eight recommended answers on 2026-12-29.
 - **IC-24.** Setup shows no licence page, makes no icon on the desktop, and does not open the window itself.
 - **IC-25.** With the watcher the app no longer starts a dead engine by itself.
 
-The calls of pull request 1 are SP-R1 to SP-R14 in `docs/superpowers/plans/2026-12-29-installer-pr1-small-protections.md`. Those made while it was built are SP-E1 to SP-E5 in `docs/phase5/small-protections.md`.
+The calls of pull request 1 are SP-R1 to SP-R14 in `docs/superpowers/plans/2026-12-29-installer-pr1-small-protections.md`. Those made while it was built are SP-E1 to SP-E7 in `docs/phase5/small-protections.md`.
 
 ## 16. What the plans have to settle
 

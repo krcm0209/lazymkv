@@ -86,7 +86,7 @@ address that is switched off keeps `switched_off`.
 | `drive` | Windows has a disc drive that MakeMKV lists too. While MakeMKV gave no whole list, Windows' list alone counts | `no_drive`, `drive_unseen` |
 | `mkvmerge`, `ffprobe`, `ffmpeg` | the programs that come with lazymkv | `not_found`, `not_run`, `below_minimum`. `failed` in their place when `tool_paths` names the program |
 | `java` | a Java that MakeMKV can use | `not_found`, `not_run` |
-| `staging_root` | the folder for work in progress | `not_set`, `not_a_path`, `missing`, `no_answer`, `asks_login`, `login_refused`, `login_blocked`, `other_login`, `session_login`, `no_access`, `no_write`, `little_room`, `failed` |
+| `staging_root` | the folder for work in progress | `not_set`, `not_a_path`, `missing`, `no_answer`, `asks_login`, `login_refused`, `login_blocked`, `other_login`, `session_login`, `no_access`, `no_write`, `little_room`, `inside_lazymkv`, `holds_lazymkv`, `failed` |
 | `tuning_root`, `movies_root`, `tv_root` | the other three folders | the same without `little_room` |
 | `tmdb_token` | TMDb accepts the key | `not_set`, `key_refused`, `no_answer`, `failed` |
 | `ha_webhook_url`, `webhook_url` | something answers at the address | `not_set`, `switched_off`, `not_an_address`, `no_answer` |
@@ -97,7 +97,7 @@ Rows that only an answer has:
 
 | Row | Its other words |
 |---|---|
-| a folder in `check_value` | those of its row, and `inside_lazymkv`, `holds_lazymkv`, `overlaps` |
+| a folder in `check_value` | those of its row, and `overlaps` |
 | `tmdb_token` in `check_value` | those of its row, and `short_key` |
 | an address in `check_value` | those of its row without `switched_off`: it is tried also while its channel is off |
 | `share:\\server\share` in `check_value` | `not_set`, `failed` (the value is not two lines, or Windows could not use the login for a reason that only its own text says), `login_refused`, `login_blocked`, `other_login`, `no_answer`, `missing`, `no_access` |
