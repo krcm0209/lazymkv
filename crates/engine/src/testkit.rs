@@ -46,6 +46,7 @@ use lazymkv_core::record::{JobRecord, Transition, TuningCopy};
 use lazymkv_core::settings::Messages;
 use lazymkv_core::snapshot::{disc_meta, unit_key_file};
 use lazymkv_core::testsupport::{default_profile_xml, ustar_build};
+use lazymkv_core::VERSION;
 use lazymkv_platform::fakes::{
     CountingKeepAwake, DriveScript, FakeApp, FakeAutostart, FakeHost, FakeShares, MemoryConnector, MemoryIpc,
     MemorySecrets, RecordingEjector, ScriptedDrives,
@@ -71,6 +72,7 @@ use lazymkv_platform::win::{own_token, protect_data_folder, PipeConnector};
 #[cfg(windows)]
 use lazymkv_platform::{ConnectError, IpcConnector};
 
+use crate::backup::LAST_VERSION_FILE;
 use crate::file_phase::RenameFn;
 #[cfg(windows)]
 use crate::native::{run_with, NativeOptions};
@@ -1696,10 +1698,10 @@ impl Harness {
 impl Harness {
     /// A harness whose engine is the Windows binary's own start, `native::run_with`, on a thread (design parts 3.1
     /// to 3.8; Ruling W27). The stand-ins, scenarios and settings are `new`'s; the data folder is made again through
-    /// `protect_data_folder` with the same settings.json (Ruling T3-23-b). `run_with` gets `["--data", <data>]`, a
-    /// buffer of its own for standard error, and `NativeOptions { mutex: Global\<the pipe's name after
-    /// \\.\pipe\>, pipe, drives: the harness's SharedDrives, ejector: its RecordingEjector with removals, processes:
-    /// its TestGuard, secrets: its MemorySecrets, http: its recorded transport, console: its console buffer,
+    /// `protect_data_folder` with the same settings.json and last-version.txt (Ruling T3-23-b). `run_with` gets
+    /// `["--data", <data>]`, a buffer of its own for standard error, and `NativeOptions { mutex: Global\<the pipe's
+    /// name after \\.\pipe\>, pipe, drives: the harness's SharedDrives, ejector: its RecordingEjector with removals,
+    /// processes: its TestGuard, secrets: its MemorySecrets, http: its recorded transport, console: its console buffer,
     /// console_stop: a closure that keeps the handler, token: None, program_data_var: None, .. }`; `notify`: a
     /// `MemorySink` over the harness's list, so `notifications()` reads it; `cleanup_minutes`: None. It looks at its
     /// folders after the start, as the binary does. The real WinHost, WinKeepAwake and share connector run, and
@@ -1764,6 +1766,7 @@ impl Harness {
         let sid = own_token().expect("the harness reads its own token").user_sid;
         protect_data_folder(&harness.data, &sid).unwrap_or_else(|text| panic!("the harness's data folder: {text}"));
         fs::write(&settings_file, written).expect("the harness writes data/settings.json again");
+        note_version(&harness.data);
         let drives = SharedDrives { drives: Arc::clone(&harness.drives), script: harness.script.clone() };
         let kept = Arc::clone(&harness.console_handler);
         let console_stop = move |handler: Box<dyn Fn() + Send + Sync>| -> io::Result<()> {
@@ -1992,6 +1995,11 @@ impl Drop for Harness {
 /// The folder under the harness's root that stands for the one of lazymkv's program (`EngineConfig.own_folders`).
 const PROGRAM_FOLDER: &str = "program";
 
+/// Notes this version in `data` as the last one, so that the harness's engine makes no backup at its start.
+fn note_version(data: &Path) {
+    fs::write(data.join(LAST_VERSION_FILE), VERSION).expect("the harness writes data/last-version.txt");
+}
+
 /// The harness's scratch folders, `<temp>/engine-harness-<pid>-<n>/{data, program, staging, library/Movies, tuning,
 /// volumes}`, made empty (PF-2 names the root), and the path of the Shows folder `library/shows`, made only by
 /// `with_shows`.
@@ -2040,12 +2048,14 @@ impl Folders {
         })
     }
 
-    /// The harness over these folders, its `data/settings.json` holding `defaults` with `settings` merged in (R22.5).
+    /// The harness over these folders, its `data/settings.json` holding `defaults` with `settings` merged in (R22.5)
+    /// and its `data/last-version.txt` this version.
     fn harness(self, defaults: Value, settings: Value, runner: Runner) -> Harness {
         let mut merged = defaults;
         merge_settings(&mut merged, settings);
         let written = serde_json::to_vec_pretty(&merged).expect("the harness settings serialise");
         fs::write(self.data.join("settings.json"), written).expect("the harness writes data/settings.json");
+        note_version(&self.data);
         let (drives, script_end) = ScriptedDrives::new();
         let (ipc, connector) = MemoryIpc::new();
         let autostart = FakeAutostart::new();

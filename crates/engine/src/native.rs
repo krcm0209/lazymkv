@@ -673,6 +673,22 @@ mod tests {
         assert!(!data.join(format!("{START_REFUSED_FILE}{TEMP_SUFFIX}")).exists());
     }
 
+    /// An error of `start` itself, before the engine has written a line (SP-R12).
+    #[test]
+    fn a_failed_backup_leaves_its_reason() {
+        let scratch = Scratch::new("native-no-backup");
+        let data = scratch.0.join("data");
+        with_old_reason(&data);
+        fs::write(data.join("settings.json"), "{}").unwrap();
+        fs::write(data.join("backups"), "a file in the way").unwrap();
+        let (code, err) = ended(running(&data, test_options("native-no-backup")));
+        assert_eq!(code, 1, "{err}");
+        assert!(err.contains("could not be backed up"), "{err}");
+        let refused = read_start_refused(&data).expect("the reason");
+        assert_eq!(format!("{}\n", refused.message), err);
+        assert!(!data.join("engine.log").exists());
+    }
+
     #[test]
     fn a_start_leaves_no_old_reason() {
         let scratch = Scratch::new("native-started");

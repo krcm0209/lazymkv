@@ -4,6 +4,8 @@
 /// engine part, task 5.
 mod app_run;
 mod arrival;
+/// The backup of the settings and records before a new version's first start. Def: the installer's small protections.
+mod backup;
 /// A value that is tried before it is saved, and a folder that is made (`check_value`, `make_folder`). Def and use: the
 /// desktop app's engine part, task 12.
 mod check_value;

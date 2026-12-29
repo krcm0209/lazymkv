@@ -69,6 +69,7 @@ use crate::app_run::{AppKeeper, AppStep, AppTimes};
 use crate::arrival::{
     chain_inputs, read_arrival, spawn_arrival, spawn_recording, Arrival, FailedArrival, MenuKeeping,
 };
+use crate::backup;
 use crate::check_value::{caught, MADE_FOLDER};
 use crate::cleanup::{run_pass, without_roots, CleanupJob, PassDone};
 use crate::discard::spawn_preview;
@@ -456,17 +457,20 @@ pub fn start(config: EngineConfig, services: Services) -> io::Result<EngineHandl
     start_until(config, services, TestHooks::default())
 }
 
-/// `start` with the testkit's hooks: the stop hook, and the persist faults the store meets. It writes the engine.log
-/// line `engine started (lazymkv <version>)` and deletes `<data>\work\`, runs the MakeMKV check to its end (design
-/// part 3.7, S79, PF-28) and then the restart sequence (design part 5.10, Ruling S70; `Owner::load`) before it
-/// returns, so a restart's EngineRestart lines are persisted by then (design part 3.5); the IPC server's serve thread
-/// starts last (Task 26). With agent mode on, a thread of its own opens the release's menu runtime to the container
-/// (MR3-R10). With `services.steps` None it runs the real runner, `RealSteps` (Task 23), over the owner's Outbox, the
-/// space promises, the last scan's Java use and the MakeMKV state, which the owner keeps for the self-test. Def: T22.
-/// Use: T22.
+/// `start` with the testkit's hooks: the stop hook, and the persist faults the store meets. At a new version's first
+/// start it keeps the settings and records before anything else writes to the data folder (`backup::before_start`),
+/// and gives back that call's Err. It writes the engine.log line `engine started (lazymkv <version>)` with the backup's
+/// lines after it and deletes `<data>\work\`, runs the MakeMKV check to its end (design part 3.7, S79, PF-28) and then
+/// the restart sequence (design part 5.10, Ruling S70; `Owner::load`) before it returns, so a restart's EngineRestart
+/// lines are persisted by then (design part 3.5); the IPC server's serve thread starts last (Task 26). With agent mode
+/// on, a thread of its own opens the release's menu runtime to the container (MR3-R10). With `services.steps` None it
+/// runs the real runner, `RealSteps` (Task 23), over the owner's Outbox, the space promises, the last scan's Java use
+/// and the MakeMKV state, which the owner keeps for the self-test. Def: T22. Use: T22.
 pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: TestHooks) -> io::Result<EngineHandle> {
     let Services { platform, http, notify, timers, steps, app } = services;
     let clock = Arc::clone(&platform.host);
+    // Before the console's mirror and the store, so that nothing has written to the data folder yet.
+    let backup_lines = backup::before_start(&config.data, lazymkv_core::VERSION, &clock.local_time(clock.now_ms()))?;
     // Review round 1 of pull request 3 (V5): the console is written by a mirror thread of its own, so no engine
     // thread waits on a console that takes no output.
     let (console, mirror) = match config.console.take() {
@@ -491,6 +495,9 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
     let (file_rename, file_replace) = (hooks.file_rename, hooks.file_replace);
     let round_wait = hooks.round_wait;
     store.log(&format!("engine started (lazymkv {})", lazymkv_core::VERSION));
+    for line in backup_lines {
+        store.log(&line);
+    }
     remove_work_folder(&store, &config.data);
     let outbox = Outbox::default();
     let promises = Arc::new(Mutex::new(Promises::default()));

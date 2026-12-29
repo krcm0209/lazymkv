@@ -25,21 +25,21 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// The jobs folder under the data folder.
-const JOBS_DIR: &str = "jobs";
+pub(crate) const JOBS_DIR: &str = "jobs";
 /// A job's state, replaced on every transition (design part 7.3). `replay_options` hands it as `--again` (T34-R6).
 pub(crate) const STATE_FILE: &str = "state.json";
 /// A job's transition log, one line appended per transition (design part 7.3).
-const TRANSITIONS_FILE: &str = "transitions.jsonl";
+pub(crate) const TRANSITIONS_FILE: &str = "transitions.jsonl";
 /// The drives' records (design part 7.4).
-const DRIVES_FILE: &str = "drives.json";
+pub(crate) const DRIVES_FILE: &str = "drives.json";
 /// The library folder of each film and show that has been filed (LF-R12).
-const FOLDERS_FILE: &str = "folders.json";
+pub(crate) const FOLDERS_FILE: &str = "folders.json";
 /// The engine's settings (design parts 3.5, 7.4).
-const SETTINGS_FILE: &str = "settings.json";
+pub(crate) const SETTINGS_FILE: &str = "settings.json";
 /// The remembered decisions, one file per fingerprint (design part 7.4).
-const REMEMBERED_DIR: &str = "remembered";
+pub(crate) const REMEMBERED_DIR: &str = "remembered";
 /// The season sessions, one file per show and season, `<show>-s<NN>.json` (phase 4 design, part 7.3; T42-R10).
-const SESSIONS_DIR: &str = "sessions";
+pub(crate) const SESSIONS_DIR: &str = "sessions";
 /// The engine's own log (design part 3.5). At `ENGINE_LOG_LIMIT` bytes it becomes `ENGINE_LOG_PREVIOUS`.
 const ENGINE_LOG: &str = "engine.log";
 const ENGINE_LOG_PREVIOUS: &str = "engine.previous.log";
