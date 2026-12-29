@@ -4944,7 +4944,7 @@ impl Owner {
                 if is_checked_value(&name) {
                     return self.queue_value(client, id, CheckWork::Value { name, value });
                 }
-                Err(not_a_checked_value(&name))
+                Err(not_a_checked_value())
             }
             Request::MakeFolder { path } => return self.queue_value(client, id, CheckWork::Folder(path)),
             Request::Retry { job } => return self.retry(client, id, &job),

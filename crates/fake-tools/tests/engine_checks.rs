@@ -424,8 +424,13 @@ fn tries_a_value_that_nobody_may_see() {
         assert_eq!(answer["ok"], json!(false));
         assert!(!answer.to_string().contains(SENTINEL), "{answer}");
     }
-    let refused = c.err("check_value", json!({"name": "moon", "value": SENTINEL}));
-    assert_eq!(refused, "moon is not a value that can be checked");
+    // Somebody may have put the value where its name belongs, so a name that is none is not said again.
+    for name in ["moon", SENTINEL] {
+        let refused = c.err("check_value", json!({"name": name, "value": SENTINEL}));
+        assert_eq!(refused, "no value of that name can be checked; the names are staging_root, tuning_root, \
+                             movies_root, tv_root, tmdb_token, ha_webhook_url, webhook_url and \
+                             share:\\\\server\\share");
+    }
 
     h.http().panic_with_what_comes();
     h.shares().panic_with_what_comes();

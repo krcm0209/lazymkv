@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use lazymkv_clients::{reason_text, PendingReason};
-use lazymkv_core::check_text::check_text;
+use lazymkv_core::check_text::{check_text, CheckCode};
 use lazymkv_core::ipc::{job_summary, SelfTestCheck, CANCELLED};
 use lazymkv_core::job::{wait_reason, waiting_return, FailureClass, Held, NotifyEvent, State, WaitReason};
 use lazymkv_core::lookup::name::disc_name;
@@ -11,6 +11,7 @@ use lazymkv_core::plan::season::episodes_text;
 use lazymkv_core::plan::Kind;
 use lazymkv_core::record::JobRecord;
 use lazymkv_core::review::{sorted_unique, ReviewReason};
+use lazymkv_platform::shares::share_of;
 use lazymkv_tools::makemkv::WRONG_REGION;
 
 use crate::arrival::{ArrivalFailure, ArrivalFailureKind};
@@ -118,29 +119,73 @@ pub(crate) fn message(event: &NotifyEvent, about: &About<'_>) -> String {
     format!("{}: {said}", first_words(Some(event), about))
 }
 
-/// The message of `folders_closed`: which of the three folders lazymkv can't use, then what the self-test says of each
-/// of `rows`, the same text only once. The engine's own text has no full stop and gets one here. Def: the desktop app's
-/// engine part, task 13. Use: the same.
+/// The message of `folders_closed`: which of the three folders lazymkv can't use, then the reason of each of `rows`,
+/// the same text only once. A login has words of its own here, since the message can be read far from the ripping PC
+/// and the form's sentences speak of "this folder" and "here"; the commands that take it come last, one for each share.
+/// Any other reason is what the self-test says of the row, and Windows' own text for a check that failed follows
+/// `Details:`. Def: the desktop app's engine part, task 13. Use: the same.
 fn closed_text(rows: &[SelfTestCheck]) -> String {
     let names: Vec<&str> = rows.iter().map(|row| folder_name(&row.name)).collect();
-    let mut text = match names.split_last() {
+    let first = match names.split_last() {
         Some((last, first)) if !first.is_empty() => {
             format!("lazymkv can't use the folders for {} and {last}.", first.join(", "))
         }
         _ => format!("lazymkv can't use the folder for {}.", names.concat()),
     };
-    let mut said: Vec<String> = Vec::new();
-    for mut reason in rows.iter().map(check_text) {
-        if !reason.ends_with(['.', '?', '!']) {
-            reason.push('.');
-        }
+    let (failed, others): (Vec<_>, Vec<_>) = rows.iter().partition(|row| row.code == CheckCode::Failed);
+    let mut said = vec![first];
+    for row in others.into_iter().chain(failed) {
+        let reason = closed_reason(row);
         if !said.contains(&reason) {
-            text.push(' ');
-            text.push_str(&reason);
             said.push(reason);
         }
     }
-    text
+    let commands = login_commands(rows);
+    if !commands.is_empty() {
+        said.push(format!(
+            "Enter them on the ripping PC, in a Command Prompt that is not opened as administrator: {}",
+            commands.join(" and ")
+        ));
+    }
+    said.join(" ")
+}
+
+/// Why lazymkv can't use the folder of `row`, as `closed_text` says it. The engine's own text has no full stop and gets
+/// one here.
+fn closed_reason(row: &SelfTestCheck) -> String {
+    let mut reason = match (row.code, &row.host) {
+        (CheckCode::AsksLogin, Some(host)) => format!("{host} asks for a name and a password."),
+        (CheckCode::LoginRefused, Some(host)) => {
+            format!("{host} did not accept the name and password that lazymkv has.")
+        }
+        (CheckCode::OtherLogin, Some(host)) => {
+            format!("Windows is already connected to {host} under another name. Restart the ripping PC.")
+        }
+        (CheckCode::Failed, _) => format!("lazymkv could not check this folder. Details: {}", row.detail),
+        _ => check_text(row),
+    };
+    if !reason.ends_with(['.', '?', '!']) {
+        reason.push('.');
+    }
+    reason
+}
+
+/// The `lazymkvctl share-login` of each share whose computer wants a login that lazymkv does not have, once for each
+/// share, however its name is spelled. A share's name with a space stands in quotation marks, or the command would end
+/// at the space.
+fn login_commands(rows: &[SelfTestCheck]) -> Vec<String> {
+    let wanted = rows.iter().filter(|row| matches!(row.code, CheckCode::AsksLogin | CheckCode::LoginRefused));
+    let mut shares: Vec<String> = Vec::new();
+    for share in wanted.filter(|row| row.host.is_some()).filter_map(|row| share_of(row.path.as_deref()?)) {
+        if !shares.iter().any(|known| known.eq_ignore_ascii_case(&share)) {
+            shares.push(share);
+        }
+    }
+    let command = |share: String| match share.contains(' ') {
+        true => format!("lazymkvctl share-login \"{share}\""),
+        false => format!("lazymkvctl share-login {share}"),
+    };
+    shares.into_iter().map(command).collect()
 }
 
 /// What a message calls the folder of the setting `row`.
@@ -248,8 +293,8 @@ fn wait_words(reason: WaitReason) -> &'static str {
         }
         WaitReason::Lookup => "TheDiscDB or TMDb gave no usable answer. I try again by myself.",
         WaitReason::Tool => {
-            "a program I need is missing or too old. To see which one: lazymkvctl selftest. I go on by myself once it \
-             is there."
+            "a program I need is missing or too old. To see which one: lazymkvctl selftest --plain. I go on by myself \
+             once it is there."
         }
         WaitReason::Answers => ANSWERS,
     }
@@ -396,7 +441,7 @@ mod tests {
     use std::path::Path;
 
     use lazymkv_clients::{reason_text, PendingReason};
-    use lazymkv_core::check_text::CheckCode;
+    use lazymkv_core::check_text::{check_text, CheckCode};
     use lazymkv_core::disc::disc;
     use lazymkv_core::ipc::{SelfTestCheck, CANCELLED};
     use lazymkv_core::job::{FailureClass, Held, NotifyEvent, State, WaitReason};
@@ -409,11 +454,12 @@ mod tests {
     use lazymkv_core::robot::parse;
     use lazymkv_core::settings::Settings;
     use lazymkv_core::unread::unfinished_text;
+    use lazymkv_platform::fakes::FakeShares;
     use lazymkv_tools::makemkv::WRONG_REGION;
 
     use super::{answers_wait, arrival_message, event_of, message, About};
     use crate::arrival::{ArrivalFailure, ArrivalFailureKind};
-    use crate::selftest::check;
+    use crate::selftest::{check, folder_row};
 
     /// A job `abc-1` of the film "Casablanca", surely identified, made from movie-direct's plan, with no message.
     fn film_job() -> JobRecord {
@@ -550,8 +596,8 @@ mod tests {
             (WaitReason::Lookup, "Casablanca: TheDiscDB or TMDb gave no usable answer. I try again by myself."),
             (
                 WaitReason::Tool,
-                "Casablanca: a program I need is missing or too old. To see which one: lazymkvctl selftest. I go on by \
-                 myself once it is there.",
+                "Casablanca: a program I need is missing or too old. To see which one: lazymkvctl selftest --plain. I \
+                 go on by myself once it is there.",
             ),
         ] {
             assert_eq!(told(waiting(reason), &film_job()), text, "{reason:?}");
@@ -1134,18 +1180,87 @@ mod tests {
         );
     }
 
-    /// The engine's own text, which a row without a sentence shows, has no full stop.
+    /// The row of the folder `FOLDERS[at]`, as a check of `root` makes it.
+    fn closed_row(at: usize, root: &str, code: CheckCode) -> SelfTestCheck {
+        folder_row(&FakeShares::new(), FOLDERS[at], root, code, "the engine's own text".to_string())
+    }
+
+    const ENTER: &str = "Enter them on the ripping PC, in a Command Prompt that is not opened as administrator: \
+                         lazymkvctl share-login";
+    const ASKS: &str = "homeserver asks for a name and a password.";
+    const REFUSED: &str = "did not accept the name and password that lazymkv has.";
+
+    /// The message can be read far from the ripping PC, so it names the computer, and it says where the login goes.
     #[test]
-    fn each_reason_of_a_message_about_closed_folders_is_a_sentence() {
+    fn a_message_about_a_closed_folder_says_what_to_do_about_a_login() {
+        let share = r"\\homeserver\media";
+        for (code, said) in [
+            (CheckCode::AsksLogin, format!("{ASKS} {ENTER} {share}")),
+            (CheckCode::LoginRefused, format!("homeserver {REFUSED} {ENTER} {share}")),
+            // No login helps here.
+            (CheckCode::OtherLogin,
+                "Windows is already connected to homeserver under another name. Restart the ripping PC.".to_string()),
+        ] {
+            let row = closed_row(0, r"\\homeserver\media\Movies", code);
+            assert_eq!(closed(&[row.clone()]), format!("lazymkv can't use the folder for movies. {said}"));
+            // Without the computer's name there is only what the self-test says.
+            let unnamed = SelfTestCheck { host: None, ..row };
+            let sentence = check_text(&unnamed);
+            let full_stop = if sentence.ends_with('.') { "" } else { "." };
+            let said = format!("lazymkv can't use the folder for movies. {sentence}{full_stop}");
+            assert_eq!(closed(&[unnamed]), said, "{code:?}");
+        }
+    }
+
+    /// One login opens every folder of its share, and a login's command is the last thing said.
+    #[test]
+    fn a_message_about_closed_folders_has_one_command_for_each_share() {
+        let (asks, refused) = (CheckCode::AsksLogin, CheckCode::LoginRefused);
+        let movies = closed_row(0, r"\\homeserver\media\Movies", asks);
+        let (media, attic) = (r"\\homeserver\media", r"\\attic\shows");
+        for (rows, said) in [
+            (vec![movies.clone(), closed_row(1, "//homeserver/media/Shows", asks)], format!("{ASKS} {ENTER} {media}")),
+            // Windows takes both names for one share.
+            (vec![movies.clone(), closed_row(1, r"\\homeserver\Media\Shows", refused)],
+                format!("{ASKS} homeserver {REFUSED} {ENTER} {media}")),
+            (vec![movies.clone(), closed_row(1, attic, refused)],
+                format!("{ASKS} attic {REFUSED} {ENTER} {media} and lazymkvctl share-login {attic}")),
+            // Whatever else is wrong stands before the command, in whatever order the folders come.
+            (vec![movies.clone(), closed_row(1, attic, CheckCode::NoAnswer)],
+                format!("{ASKS} The computer attic does not answer. Is it switched on? {ENTER} {media}")),
+            (vec![closed_row(0, attic, CheckCode::Failed), closed_row(1, r"\\homeserver\media\Shows", asks)],
+                format!("{ASKS} lazymkv could not check this folder. Details: the engine's own text. {ENTER} {media}")),
+        ] {
+            assert_eq!(closed(&rows), format!("lazymkv can't use the folders for movies and TV shows. {said}"));
+        }
+        // A space would end the command's word.
+        let spaced = closed(&[closed_row(0, r"\\homeserver\my media\Movies", asks)]);
+        assert!(spaced.ends_with(r#"lazymkvctl share-login "\\homeserver\my media""#), "{spaced}");
+    }
+
+    /// Windows' own text for a folder that could not be checked, such as a full share, is told as details, after the
+    /// sentences. It has no full stop and gets one.
+    #[test]
+    fn a_folder_that_could_not_be_checked_has_details() {
         let row = |at: usize, code: CheckCode, detail: &str| check(FOLDERS[at], code, detail.to_string());
+        let full = r"\\homeserver\media\Movies: There is not enough space on the disk. (os error 112)";
+        assert_eq!(
+            closed(&[row(0, CheckCode::Failed, full)]),
+            format!("lazymkv can't use the folder for movies. lazymkv could not check this folder. Details: {full}.")
+        );
         let texts = [("it broke", "it broke."), ("It broke.", "It broke."), ("Why?", "Why?"), ("No!", "No!")];
         for (detail, said) in texts {
             assert_eq!(
                 closed(&[row(0, CheckCode::Failed, detail), row(1, CheckCode::Missing, "the engine's own text")]),
-                format!("lazymkv can't use the folders for movies and TV shows. {said} \
-                         This folder does not exist. Choose another one, or make it first.")
+                format!("lazymkv can't use the folders for movies and TV shows. This folder does not exist. Choose \
+                         another one, or make it first. lazymkv could not check this folder. Details: {said}")
             );
         }
+        // Any other row without a sentence shows the engine's own text as it is.
+        assert_eq!(
+            closed(&[row(0, CheckCode::LoginRefused, "it broke")]),
+            "lazymkv can't use the folder for movies. it broke."
+        );
         assert_eq!(
             closed(&[row(2, CheckCode::NoWrite, "the engine's own text")]),
             "lazymkv can't use the folder for work in progress. lazymkv can open this folder but can't save in it. On \

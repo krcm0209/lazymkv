@@ -261,6 +261,7 @@ fn folder_text(check: &SelfTestCheck) -> Option<String> {
     let unnamed_share = named(&check.path).is_some_and(|path| path.starts_with(r"\\") || path.starts_with("//"));
     match check.code {
         CheckCode::Ok => Some(match check.free_bytes {
+            Some(free) if free < 2 * GB => "lazymkv can save here, but less than 2 GB are free.".to_string(),
             Some(free) => format!("lazymkv can save here. {} free.", room(free)),
             None => "lazymkv can save here.".to_string(),
         }),
@@ -699,6 +700,14 @@ mod tests {
             (40_900_000_000, "40 GB")] {
             let folder = SelfTestCheck { free_bytes: Some(free), ..full("movies_root", CheckCode::Ok) };
             assert_eq!(check_text(&folder), format!("lazymkv can save here. {room} free."), "{free}");
+        }
+        for (free, sentence) in [(2_000_000_000, "lazymkv can save here. 2 GB free."),
+            (1_999_999_999, "lazymkv can save here, but less than 2 GB are free."),
+            (0, "lazymkv can save here, but less than 2 GB are free.")] {
+            for row in ROOTS {
+                let folder = SelfTestCheck { free_bytes: Some(free), ..full(row, CheckCode::Ok) };
+                assert_eq!(check_text(&folder), sentence, "{row} {free}");
+            }
         }
     }
 
