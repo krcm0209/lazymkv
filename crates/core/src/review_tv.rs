@@ -621,7 +621,7 @@ fn row_parts(title: &DocTitle, show: &DocShow) -> [String; 6] {
         // `show_block` sets `left_out` only on a line whose role does not stand, so this arm cannot shadow a standing
         // not wanted.
         (Some(why), _) => ("not wanted?".to_string(), tv::left_out_words(why).to_string()),
-        (None, NOT_WANTED) if line.episodes.is_empty() => ("not wanted".to_string(), names.join(" / ")),
+        (None, NOT_WANTED | EXTRA) if line.episodes.is_empty() => ("not wanted".to_string(), names.join(" / ")),
         (None, _) => (numbers_words(line, show), names.join(" / ")),
     };
     [shown, length(title.seconds), numbers, names, tmdb, mark]
@@ -4189,13 +4189,20 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         assert_eq!(check(&doc, &extras_alone), Err(refused.to_string()));
     }
 
-    /// Until the sheets know extras (what-to-keep plan 6, T7), one is suggested no episode number.
+    /// Until the sheets know extras (what-to-keep plan 6, T7), one stands as not wanted: it is suggested no episode
+    /// number and waits for no answer.
     #[test]
     fn an_extra_is_suggested_no_number() {
         let (disc, mut record) = three();
-        let extra = PlannedRole::Extra { kind: ExtraKind::Other, name: None };
-        record.plan.as_mut().unwrap().titles[1].role = extra;
+        let extra = &mut record.plan.as_mut().unwrap().titles[1];
+        (extra.role, extra.suggested) = (PlannedRole::Extra { kind: ExtraKind::Other, name: None }, false);
         let doc = sheet(&record, &disc, &Given::default());
+        let stands: Vec<&str> = doc.titles.iter().map(|title| title.items[0].stands.as_str()).collect();
+        assert_eq!(stands, ["", NOT_WANTED, ""]);
+        assert_eq!(row_parts(&doc.titles[1], doc.show.as_ref().unwrap())[2], "not wanted");
+        let named = answers_of(&doc, &words(&[("t00-00001 episode", "1"), ("t02-00003 episode", "2")])).unwrap();
+        assert_eq!(every_title_named(&doc, &named.overrides), Ok(()));
+        assert_eq!(check(&doc, &named.overrides), Ok(()));
         let numbers: Vec<usize> =
             doc.titles.iter().map(|title| title.episode.as_ref().map_or(0, |line| line.episodes.len())).collect();
         assert_eq!(numbers, [1, 0, 1]);

@@ -77,7 +77,7 @@ pub struct Settled<'a> {
 }
 
 /// What `select` found. Def: what-to-keep plan 6, T2.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Selected {
     /// In title order.
     pub extras: Vec<Extra>,
@@ -305,7 +305,7 @@ fn plays_all(seconds: u32, sum: u32) -> bool {
 }
 
 /// The sentence of the titles that are a loop (`Selected.loops`), for the note of a plan with extras; None without one.
-/// Def: what-to-keep plan 6, T3. Use: `plan::plan_with`.
+/// Def: what-to-keep plan 6, T3. Use: `plan::loops_note`.
 pub(super) fn loops_words(loops: &[u32]) -> Option<String> {
     const WHY: &str = "no sound, or one clip repeated";
     no_extra_titles(loops.iter().copied().collect(), WHY, WHY)

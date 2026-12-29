@@ -116,8 +116,8 @@ const FILM_SECONDS: u32 = 75 * 60;
 fn film_in_versions(plan: &Plan) -> bool {
     plan.kind == Kind::Tv
         && matches!(plan.kind_source, KindSource::Structure | KindSource::PlayAll)
-        && !plan.titles.is_empty()
-        && plan.titles.iter().all(|title| title.seconds.is_some_and(|seconds| seconds >= FILM_SECONDS))
+        && plan.main_titles().next().is_some()
+        && plan.main_titles().all(|title| title.seconds.is_some_and(|seconds| seconds >= FILM_SECONDS))
 }
 
 /// The scan titles `playlist` names: every title whose source file is `<playlist>.mpls`, ASCII case ignored; when there
@@ -491,6 +491,7 @@ mod tests {
     use crate::cmd::plan::{plan_doc, PlanOptions, PlanSource};
     use crate::evidence::resolve_recording;
     use crate::testutil::{call, printed, Scratch, ScratchExt};
+    use lazymkv_core::plan::{extras::ExtraKind, PlannedRole};
     use lazymkv_core::recording::text_mode;
     use lazymkv_core::robot::parse;
     use lazymkv_core::testsupport::scan_text;
@@ -683,6 +684,24 @@ mod tests {
         // A reason that is not about the titles does not.
         doc.plan.reviews = vec![lazymkv_core::review::ReviewReason::IdentityUnknown];
         assert_eq!(planner(&doc.plan, &doc.settings), Planner::Settled);
+    }
+
+    #[test]
+    fn an_extra_is_no_version_of_a_film() {
+        let tmp = Scratch::new("play-count-versions");
+        tmp.write("rec/scan.txt", scan_of(ONE_FILM));
+        let ctx = Ctx::for_test(&tmp.0);
+        let rec = resolve_recording(&ctx, None, "rec").unwrap();
+        let mut plan = plan_doc(&ctx, &PlanSource::Recording(&rec), &PlanOptions::default()).unwrap().plan;
+        (plan.kind, plan.kind_source) = (Kind::Tv, KindSource::Structure);
+        assert!(film_in_versions(&plan));
+        let mut extra = plan.titles[0].clone();
+        (extra.title, extra.seconds) = (1, Some(300));
+        extra.role = PlannedRole::Extra { kind: ExtraKind::Other, name: None };
+        plan.titles.push(extra);
+        assert!(film_in_versions(&plan));
+        plan.titles.remove(0);
+        assert!(!film_in_versions(&plan));
     }
 
     fn meta(id: &str) -> String {

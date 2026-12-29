@@ -2043,7 +2043,8 @@ const EPISODE_ANSWERS: [&str; 2] = ["episode", "not_wanted"];
 
 /// A show's title's episode item (T43-R7): `<key> episode`, its facts, its staged file to watch, and what its line
 /// stands as (`review_tv::line_word`).
-/// A title whose role stands as not wanted stands as `not_wanted`, the answer's own word, so nothing waits for it.
+/// A title whose role stands as not wanted stands as `not_wanted`, the answer's own word, so nothing waits for it. So
+/// does an extra until the sheets know extras (what-to-keep plan 6, T7).
 fn episode_item(
     key: &str,
     scanned: &Title,
@@ -2053,7 +2054,7 @@ fn episode_item(
     role: &str,
 ) -> Item {
     let stands = match role {
-        review_tv::NOT_WANTED if line.episodes.is_empty() => review_tv::NOT_WANTED.to_string(),
+        review_tv::NOT_WANTED | review_tv::EXTRA if line.episodes.is_empty() => review_tv::NOT_WANTED.to_string(),
         _ => review_tv::line_word(line, show.season),
     };
     Item {

@@ -1289,10 +1289,11 @@ fn plays_episodes_in_a_row(whole: &Group, groups: &[Group], dvd: bool) -> bool {
 
 /// The kept groups `below` the rival band, each held against the longest feature (the what-to-keep design, part 9.6).
 /// The versions go to `add_versions`. A part of the film is left out with a note, and where every version is wanted so
-/// is a title that counts as an extra, but not on a DVD, where nothing can be told. With the extras kept such a title
-/// is not left out, so the evidence says it and no note does (part 9.5). Where rule 3.1 reads the longest title as
-/// episodes in a row and is not asked, since someone calls the disc a film, a title that plays one stretch of it is a
-/// piece of it and no version, so a disc of episodes does not become a film with many versions.
+/// is a title that counts as an extra, but not on a DVD, where nothing can be told. With the extras kept the evidence
+/// says only that such a title is no version: whether it is an extra is decided later (`extras::select`). Where rule
+/// 3.1 reads the longest title as episodes in a row and is not asked, since someone calls the disc a film, a title that
+/// plays one stretch of it is a piece of it and no version, so a disc of episodes does not become a film with many
+/// versions.
 fn judge_shorter(
     disc: &Disc,
     groups: &[Group],
@@ -1322,16 +1323,15 @@ fn judge_shorter(
                 format!("title {title} is one clip of title {film}, so it is no version of its own")
             }
             Shorter::Other if cuts == Cuts::Every && !disc.is_dvd => {
-                let detail = format!(
-                    "title {title} is {} minutes long but shares too few clips with title {film} to be a version, so \
-                     it counts as an extra",
+                let few = format!(
+                    "title {title} is {} minutes long but shares too few clips with title {film}",
                     group.seconds / 60
                 );
                 if answers.keeps(Key::Extras) == Some(true) {
-                    found.evidence.push(detail);
+                    found.evidence.push(format!("{few}, so it is no version of the movie"));
                     continue;
                 }
-                detail
+                format!("{few} to be a version, so it counts as an extra")
             }
             Shorter::Other => continue,
         };
