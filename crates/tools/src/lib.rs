@@ -40,8 +40,8 @@ pub mod track_copy;
 pub mod worker_limit;
 
 pub use copy_check::{
-    copy_counts, count_differences, piece_args, piece_differences, pieces, read_piece, CopyCounts, Piece, PieceListing,
-    TrackCount, TrackPair,
+    copy_counts, count_differences, makemkv_count, piece_args, piece_differences, pieces, read_piece, CopyCounts,
+    MakeMkvCount, Piece, PieceListing, TrackCount, TrackPair,
 };
 pub use ffmpeg::{ceiling_passed, layouts_args, pass_ceiling, run_ffmpeg, streamhash_args};
 pub use ffprobe::{header, header_args, packets, packets_args, probe, probe_args, proxy_check_args};
@@ -60,7 +60,7 @@ pub use record::{
 };
 pub use run::{cut_short, mark_and_text, run_while_moving, Moving};
 pub use snapshot::{list_files, snapshot};
-pub use track_copy::{copied_bytes, copy_final, copy_subtitles, evidence_args, final_args, COPY_STALLED};
+pub use track_copy::{copied_bytes, copied_whole, copy_final, copy_subtitles, evidence_args, final_args, COPY_STALLED};
 pub use worker_limit::{read_frames, run_worker_limited, WORKER_MEMORY_LIMIT};
 
 #[cfg(test)]

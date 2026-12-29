@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use lazymkv_core::disc::StreamKind;
-use lazymkv_core::recording::files::MkvmergeIdent;
+use lazymkv_core::recording::files::{MkvTrack, MkvmergeIdent};
 use lazymkv_core::subtitle::align::is_text;
 
 use super::TrackPair;
@@ -74,6 +74,26 @@ fn whole_number(text: &str) -> Option<u64> {
     text.parse().ok()
 }
 
+/// What MakeMKV wrote of a track into the rip's header (FM-R16), None for a number that is missing or does not read.
+/// Def: FM-7. Use: FM-5, FM-7.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MakeMkvCount {
+    pub packets: Option<u64>,
+    pub bytes: Option<u64>,
+    /// The codec is one of text subtitles, for which the bytes are too high and are not to be compared.
+    pub text: bool,
+}
+
+/// MakeMKV's numbers in the tags of a track of the rip's header. Def: FM-7. Use: FM-5, FM-7.
+pub fn makemkv_count(track: &MkvTrack) -> MakeMkvCount {
+    let number = |tag: &str| whole_number(track.properties.get(tag)?.as_str()?);
+    MakeMkvCount {
+        packets: number("tag_number_of_frames"),
+        bytes: number("tag_number_of_bytes"),
+        text: is_text(Some(&track.codec)),
+    }
+}
+
 /// What the counts say against the finished file, at most one sentence for each pair (FM-R16): `ffmpeg's report does
 /// not name track 3 (audio)`, `track 3 (audio): 1200 packets in the rip, 1199 in the file`, or the same with bytes.
 /// `header` is the rip's. What FFmpeg wrote must equal what it read, and both must equal MakeMKV's numbers in the
@@ -89,12 +109,11 @@ fn count_difference(pair: &TrackPair, header: &MkvmergeIdent, counts: &CopyCount
         return Some(format!("ffmpeg's report does not name {name}"));
     };
     let track = header.tracks.iter().find(|track| track.id == i64::from(pair.rip));
-    let makemkvs = |tag: &str| whole_number(track?.properties.get(tag)?.as_str()?);
-    let text = pair.kind == StreamKind::Subtitles && track.is_some_and(|track| is_text(Some(&track.codec)));
-    let bytes = if text { None } else { makemkvs("tag_number_of_bytes") };
+    let makemkv = track.map(makemkv_count).unwrap_or_default();
+    let text = pair.kind == StreamKind::Subtitles && makemkv.text;
     for (what, makemkvs, read, written) in [
-        ("packets", makemkvs("tag_number_of_frames"), read.packets, written.packets),
-        ("bytes", bytes, read.bytes, written.bytes),
+        ("packets", makemkv.packets, read.packets, written.packets),
+        ("bytes", makemkv.bytes.filter(|_| !text), read.bytes, written.bytes),
     ] {
         // MakeMKV's number stands for the rip; FFmpeg's own only when that one is missing or says nothing against it.
         if let Some(rip) = makemkvs.into_iter().chain([read]).find(|rip| *rip != written) {
@@ -138,6 +157,21 @@ mod tests {
 [verbose] 
 [verbose] Exiting with exit code 0
 ";
+
+    /// MakeMKV's own numbers, and that the bytes of text are not to be compared.
+    #[test]
+    fn makemkvs_numbers_are_read_from_the_tags() {
+        let track = |kind: &str, codec: &str, tags: serde_json::Value| makemkv_count(&serde_json::from_value(
+            json!({"id": 1, "type": kind, "codec": codec, "properties": tags})).unwrap());
+        let count = |packets, bytes, text| MakeMkvCount { packets, bytes, text };
+        let both = json!({"tag_number_of_frames": "12", "tag_number_of_bytes": "345"});
+        assert_eq!(track("audio", "AC-3", both.clone()), count(Some(12), Some(345), false));
+        assert_eq!(track("subtitles", "SubRip/SRT", both.clone()), count(Some(12), Some(345), true));
+        assert_eq!(track("subtitles", "HDMV PGS", both), count(Some(12), Some(345), false));
+        let odd = json!({"tag_number_of_frames": "+12", "tag_number_of_bytes": 345});
+        assert_eq!(track("video", "VC-1", odd), count(None, None, false));
+        assert_eq!(track("video", "VC-1", json!({})), count(None, None, false));
+    }
 
     /// Tracks by their number: packets and bytes.
     fn tracks(counts: &[(u32, u64, u64)]) -> BTreeMap<u32, TrackCount> {

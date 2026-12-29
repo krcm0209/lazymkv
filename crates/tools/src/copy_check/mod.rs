@@ -8,7 +8,7 @@ mod pieces;
 
 use lazymkv_core::disc::StreamKind;
 
-pub use counts::{copy_counts, count_differences, CopyCounts, TrackCount};
+pub use counts::{copy_counts, count_differences, makemkv_count, CopyCounts, MakeMkvCount, TrackCount};
 pub use pieces::{piece_args, piece_differences, pieces, read_piece, Piece, PieceListing};
 
 /// A kept track in the rip and in the finished file. Def: FM-5. Use: FM-5, FM-6, FM-13.
