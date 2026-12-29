@@ -570,7 +570,9 @@ mod tests {
         for names in ["e001", "e009"] {
             let shut = work.join("run/j1/a").join(names).join("shut");
             fs::create_dir_all(&shut).unwrap();
-            let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(shut.join("link"))
+            // Put together from its parts: `mklink` reads a forward slash in the link's path as the start of a switch.
+            let link: PathBuf = shut.join("link").components().collect();
+            let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link)
                 .arg(scratch.0.join("outside")).output().unwrap();
             assert!(made.status.success(), "mklink /J failed");
             resist(&shut, Resists::Listing);

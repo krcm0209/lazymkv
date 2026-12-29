@@ -182,8 +182,10 @@ mod tests {
     use crate::win::read_path;
     use crate::win::resist::{as_ordinary_user, resist, Resists};
 
-    /// A junction at `at` to the folder `target`.
+    /// A junction at `at` to the folder `target`. `mklink` reads a forward slash in a path as the start of a switch, so
+    /// the path is put together again from its parts.
     fn junction(at: &Path, target: &Path) {
+        let at: PathBuf = at.components().collect();
         let made = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(target).output().unwrap();
         assert!(made.status.success(), "mklink /J failed");
     }
