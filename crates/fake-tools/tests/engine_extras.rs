@@ -1147,7 +1147,10 @@ fn a_file_that_was_replaced_is_read_again() {
         h.settle();
         assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, second, UNNAMED]), "{of_another_size}");
         recorded(&h, &id, FOLDER, [Some(MAKING), None, Some(UNNAMED)]);
-        assert_eq!(notes(&h, &id), [format!("t02-00902: left out: {}{THERE}", theirs.display())]);
+        let [note] = &notes(&h, &id)[..] else { panic!("{:?}", notes(&h, &id)) };
+        let shown = note.strip_prefix("t02-00902: left out: ").and_then(|rest| rest.strip_suffix(THERE));
+        // Compared as paths, since on Windows the note has other separators than TEASER.
+        assert_eq!(shown.map(Path::new), Some(theirs.as_path()), "{note}");
     }
 }
 
