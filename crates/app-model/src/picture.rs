@@ -1,0 +1,937 @@
+//! What the engine told, kept for the page (design parts 7.3 and 8; Rulings SP-R12, SP-R13, SP-R15, SP-R29, SP-E2,
+//! SP-E3, SP-E13 to SP-E15). No clock: the caller gives the time.
+//!
+//! Three things rest on the order in which the engine sends. The notice of a job comes before the `job_update` of the
+//! same step. An `overview` comes last and up to a second later, so a job can have its disc while the drive still
+//! counts as reading. And a drive shows `reading` for each disc that is put in, but not when the engine looks once more
+//! at a disc that lies in it, as it does after a change of the settings.
+
+use std::collections::BTreeMap;
+
+use lazymkv_core::ipc::{DriveState, DriveSummary, JobSummary, JobUpdate, Notification, Overview, Progress, Snapshot};
+use lazymkv_core::job::{waiting_return, NotifyEvent, State};
+use lazymkv_core::review::ReviewReason;
+
+use crate::incoming::{Incoming, Times};
+
+/// What the app knows of the engine, its drives and its jobs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Picture {
+    /// None without a connection.
+    overview: Option<Overview>,
+    /// By `created_unix`, then by ID.
+    jobs: Vec<KnownJob>,
+    /// The last progress of each job that the engine has not told of yet.
+    early: BTreeMap<String, Progress>,
+    /// When the app saw a drive take the state that `overview` gives it; without the drives that had it before the app
+    /// looked.
+    since: BTreeMap<String, u64>,
+    /// Kept over a loss, since the engine tells of such a disc only once.
+    aside: Vec<Aside>,
+    was_copying: Option<String>,
+}
+
+/// A job, and what the messages about it add up to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KnownJob {
+    /// The job as the engine told it last.
+    pub summary: JobSummary,
+    /// When its disc comes out and when it is in the library, as far as the engine has an estimate.
+    pub times: Times,
+    /// How far the whole disc is, from 0.0 to 1.0; None before the first share of the running step (SP-R15).
+    pub overall: Option<f64>,
+    /// The action that sent the last progress, by its name on the pipe; None before the first one in this state.
+    pub action: Option<String>,
+    /// When the job took its present state, in Unix seconds, as far as the app can tell (SP-E13).
+    pub since: u64,
+    /// The app saw the copy end, and the work without the disc goes on since then (SP-R12).
+    pub saw_copy_end: bool,
+}
+
+/// A disc that no job's state tells of. The engine only sends a message about it (SP-R13).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Aside {
+    /// The drive the disc is in, or came out of.
+    pub drive: String,
+    /// What is the matter with it.
+    pub kind: AsideKind,
+    /// The job of the message: the one that copied the disc.
+    pub job: Option<String>,
+    /// That job's title.
+    pub title: Option<String>,
+    /// The engine's words.
+    pub said: String,
+    /// When the engine said it, in Unix seconds.
+    pub at: u64,
+    /// The user chose "Copy it again", so the disc has to be put in once more (SP-E3).
+    pub copy_again_asked: bool,
+}
+
+/// What is the matter with an [`Aside`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AsideKind {
+    /// It was copied before, and comes out again.
+    CopiedBefore,
+    /// lazymkv could not read it, so it has no job.
+    NotCopied,
+    /// The drive did not let it go.
+    ByHand,
+}
+
+impl Picture {
+    /// The picture of an app that has heard nothing yet.
+    pub fn new() -> Picture {
+        Picture::default()
+    }
+
+    /// Adds what the engine says. A message of another version is not for here: the caller keeps it away.
+    pub fn take(&mut self, incoming: Incoming, now_unix: u64) {
+        match incoming {
+            Incoming::Snapshot(snapshot, times) => self.take_snapshot(*snapshot, times, now_unix),
+            Incoming::Overview(overview) => self.take_overview(*overview, now_unix),
+            Incoming::Job(update, times) => {
+                let JobUpdate { summary, .. } = *update;
+                self.take_job(summary, times);
+            }
+            Incoming::Progress(progress) => self.take_progress(progress),
+            Incoming::SelfTest(selftest) => {
+                if let Some(overview) = &mut self.overview {
+                    overview.selftest = selftest;
+                }
+            }
+            Incoming::Notice(notice) => self.take_notice(*notice),
+            Incoming::Answer { .. } | Incoming::Stopping(_) | Incoming::OtherVersion { .. } | Incoming::Unknown => {}
+        }
+    }
+
+    /// The connection was lost. Only [`Picture::was_copying`] still answers, until the next snapshot.
+    pub fn forget(&mut self) {
+        // A second loss without a snapshot between them knows of no job.
+        if let Some(title) = self.title_being_copied() {
+            self.was_copying = Some(title);
+        }
+        self.overview = None;
+        self.jobs.clear();
+        self.early.clear();
+        self.since.clear();
+    }
+
+    /// What the engine told last beside its jobs; None without a connection.
+    pub fn overview(&self) -> Option<&Overview> {
+        self.overview.as_ref()
+    }
+
+    /// The jobs, the oldest first.
+    pub fn jobs(&self) -> impl Iterator<Item = &KnownJob> {
+        self.jobs.iter()
+    }
+
+    /// Whether the disc of `job` is in its drive (SP-R29), for a job that needs it: one in the disc phase, or one that
+    /// waits or failed there. The engine does not say whose disc a drive holds. It is the one of the job, the message
+    /// or the waiting disc that came last.
+    pub fn disc_in(&self, job: &KnownJob) -> bool {
+        let JobSummary { id, drive, state, updated_unix, .. } = &job.summary;
+        let holds_a_disc = match self.drive(drive).map(|drive| drive.state) {
+            Some(DriveState::Disc) => true,
+            // Nobody knows yet whose disc that is, but for a job that the engine told of since then.
+            Some(DriveState::Reading) => self.since.get(drive).is_some_and(|since| since <= updated_unix),
+            Some(DriveState::Empty) | None => false,
+        };
+        // SP-E14: the work on a disc that came out goes on while its drive has the next one, so such a job claims none.
+        let of_another_job = |other: &JobSummary| {
+            other.id != *id && other.drive == *drive && needs_disc(&other.state) && other.updated_unix > *updated_unix
+        };
+        let of_no_job = |aside: &Aside| {
+            aside.drive == *drive && aside.job.as_ref() != Some(id) && aside.at > *updated_unix
+        };
+        holds_a_disc
+            && needs_disc(state)
+            && !self.overview.as_ref().is_some_and(|overview| waits_in(overview, drive))
+            && !self.jobs.iter().any(|other| of_another_job(&other.summary))
+            && !self.aside.iter().any(of_no_job)
+    }
+
+    /// When the app saw the last disc leave `drive`, in Unix seconds. None while a disc is in it, and when it was empty
+    /// before the app looked.
+    pub fn drive_empty_since(&self, drive: &str) -> Option<u64> {
+        self.since_in(DriveState::Empty, drive)
+    }
+
+    /// When the app saw `drive` begin to read a disc, in Unix seconds; None while it does not read (SP-E2).
+    pub fn drive_reading_since(&self, drive: &str) -> Option<u64> {
+        self.since_in(DriveState::Reading, drive)
+    }
+
+    /// The discs that no job's state tells of, at most one for each drive.
+    pub fn aside(&self) -> &[Aside] {
+        if self.overview.is_some() { &self.aside } else { &[] }
+    }
+
+    /// The engine agreed to copy the disc of `job` again (SP-E3).
+    pub fn copy_again_asked(&mut self, job: &str) {
+        for aside in self.aside.iter_mut().filter(|aside| aside.job.as_deref() == Some(job)) {
+            aside.copy_again_asked = true;
+        }
+    }
+
+    /// The title that was being copied when the connection was lost, if its disc was in the drive; None again from the
+    /// next snapshot on. Without a sure title it is the disc's own name.
+    pub fn was_copying(&self) -> Option<&str> {
+        self.was_copying.as_deref()
+    }
+
+    /// A connection begins. What the app has to have seen itself, such as the end of a copy, is not in a snapshot.
+    fn take_snapshot(&mut self, snapshot: Snapshot, mut times: BTreeMap<String, Times>, now_unix: u64) {
+        self.forget();
+        self.was_copying = None;
+        let Snapshot { jobs, overview } = snapshot;
+        self.aside.retain(|aside| aside.at >= overview.engine.started_unix);
+        self.take_overview(overview, now_unix);
+        for summary in jobs {
+            let times = times.remove(&summary.id).unwrap_or_default();
+            self.take_job(summary, times);
+        }
+    }
+
+    fn take_overview(&mut self, overview: Overview, now_unix: u64) {
+        let mut since = BTreeMap::new();
+        for DriveSummary { drive, state, .. } in &overview.drives {
+            let seen = match self.drive(drive).map(|before| before.state) {
+                Some(before) if before == *state => self.since.get(drive).copied(),
+                Some(_) => Some(now_unix),
+                // SP-E2: the time of a disc that is being read counts from here.
+                None => (*state == DriveState::Reading).then_some(now_unix),
+            };
+            since.extend(seen.map(|at| (drive.clone(), at)));
+        }
+        self.since = since;
+        self.aside.retain(|aside| still_counts(aside, &overview));
+        self.overview = Some(overview);
+    }
+
+    fn take_job(&mut self, summary: JobSummary, times: Times) {
+        let early = self.early.remove(&summary.id);
+        let known = self.jobs.iter().position(|job| job.summary.id == summary.id);
+        let before = known.map(|at| self.jobs.remove(at));
+        if summary.state == State::Discarded {
+            return;
+        }
+        // A job that works with the disc of a drive tells of it from now on.
+        self.aside.retain(|aside| {
+            aside.drive != summary.drive || !summary.state.is_disc_phase() || summary.updated_unix < aside.at
+        });
+        let job = match before {
+            Some(before) if before.summary.state == summary.state => KnownJob { summary, times, ..before },
+            before => {
+                let copy_ended = before.is_some_and(|job| job.summary.state.is_disc_phase() || job.saw_copy_end);
+                KnownJob {
+                    times,
+                    overall: None,
+                    action: None,
+                    since: summary.updated_unix,
+                    saw_copy_end: copy_ended && summary.state.is_file_phase(),
+                    summary,
+                }
+            }
+        };
+        let place = self.jobs.partition_point(|other| age(other) < age(&job));
+        self.jobs.insert(place, job);
+        if let Some(progress) = early {
+            self.take_progress(progress);
+        }
+    }
+
+    fn take_progress(&mut self, progress: Progress) {
+        let Some(job) = self.jobs.iter_mut().find(|job| job.summary.id == progress.job) else {
+            self.early.insert(progress.job.clone(), progress);
+            return;
+        };
+        if progress.overall.is_some() || job.action.as_ref() != Some(&progress.step) {
+            job.overall = progress.overall;
+        }
+        job.action = Some(progress.step);
+    }
+
+    fn take_notice(&mut self, notice: Notification) {
+        let kind = match notice.event {
+            NotifyEvent::AlreadyRipped => AsideKind::CopiedBefore,
+            NotifyEvent::Failed { .. } if notice.job_id.is_none() => AsideKind::NotCopied,
+            NotifyEvent::EjectFailed => AsideKind::ByHand,
+            // The state of a job tells of these, or they are about no disc.
+            NotifyEvent::DiscDone
+            | NotifyEvent::Filed
+            | NotifyEvent::NeedsReview { .. }
+            | NotifyEvent::Waiting { .. }
+            | NotifyEvent::Resumed
+            | NotifyEvent::Failed { .. }
+            | NotifyEvent::FoldersClosed { .. }
+            | NotifyEvent::Test => return,
+        };
+        let Some(drive) = notice.drive else { return };
+        // SP-E15: another look at the disc of a job can fail while the job copies from it. The job still has it.
+        let has_a_job = self.jobs.iter().any(|job| job.summary.drive == drive && self.disc_in(job));
+        if kind == AsideKind::NotCopied && has_a_job {
+            return;
+        }
+        self.aside.retain(|aside| aside.drive != drive);
+        self.aside.push(Aside {
+            drive,
+            kind,
+            job: notice.job_id,
+            title: notice.title,
+            said: notice.message,
+            at: notice.time,
+            copy_again_asked: false,
+        });
+    }
+
+    fn drive(&self, drive: &str) -> Option<&DriveSummary> {
+        self.overview.as_ref()?.drives.iter().find(|summary| summary.drive == drive)
+    }
+
+    fn since_in(&self, state: DriveState, drive: &str) -> Option<u64> {
+        self.drive(drive).filter(|drive| drive.state == state)?;
+        self.since.get(drive).copied()
+    }
+
+    /// What [`Picture::was_copying`] keeps. The engine copies one disc at a time.
+    fn title_being_copied(&self) -> Option<String> {
+        let copies = |state: &State| {
+            matches!(state, State::Planned { .. } | State::Ripping | State::Copying | State::RipVerified { .. })
+        };
+        let job = self.jobs.iter().find(|job| copies(&job.summary.state) && self.disc_in(job))?;
+        let JobSummary { title, review_reasons, drive, .. } = &job.summary;
+        let doubtful = [ReviewReason::IdentityUnknown, ReviewReason::IdentityAmbiguous];
+        let sure = title.clone().filter(|_| !review_reasons.iter().any(|reason| doubtful.contains(reason)));
+        sure.or_else(|| self.drive(drive)?.label.clone())
+    }
+}
+
+/// What the jobs are sorted by.
+fn age(job: &KnownJob) -> (u64, &str) {
+    (job.summary.created_unix, &job.summary.id)
+}
+
+/// Whether a job in `state` goes on only with its disc.
+fn needs_disc(state: &State) -> bool {
+    match state {
+        State::Failed { from, .. } => needs_disc(from),
+        _ => waiting_return(state).map_or(state.is_disc_phase(), needs_disc),
+    }
+}
+
+/// Whether the disc in `drive` waits without a job.
+fn waits_in(overview: &Overview, drive: &str) -> bool {
+    overview.discs_waiting.iter().any(|waiting| waiting.drive == drive)
+}
+
+/// Whether `aside` is still worth telling: no other disc came into its drive, and one to take out by hand is in there.
+fn still_counts(aside: &Aside, overview: &Overview) -> bool {
+    let drive = overview.drives.iter().find(|drive| drive.drive == aside.drive);
+    let alone = match drive.map(|drive| drive.state) {
+        Some(DriveState::Reading) => false,
+        Some(DriveState::Disc) => true,
+        Some(DriveState::Empty) | None => aside.kind != AsideKind::ByHand,
+    };
+    alone && !waits_in(overview, &aside.drive)
+}
+
+#[cfg(test)]
+mod tests {
+    use lazymkv_core::ipc::{DiscWaiting, DriveSummary, EngineInfo, SelfTest, StopReason};
+    use lazymkv_core::job::{FailureClass, Held, WaitReason};
+    use lazymkv_core::plan::Mode;
+    use lazymkv_core::settings::Settings;
+    use serde_json::Value;
+
+    use super::DriveState::{Disc, Empty, Reading};
+    use super::*;
+
+    /// When the engine of these tests started.
+    const STARTED: u64 = 10;
+    const E: &str = "E:";
+    const LIGHTHOUSE: &str = "The Paper Lighthouse";
+
+    /// An overview of an engine whose drive E: holds `drive`.
+    fn overview(drive: DriveState) -> Overview {
+        let label = (drive == Disc).then(|| "PAPER_LIGHTHOUSE".to_string());
+        Overview {
+            settings: Settings::default(),
+            problems: Vec::new(),
+            secrets: BTreeMap::new(),
+            selftest: SelfTest::default(),
+            keep_open: Vec::new(),
+            discs_waiting: Vec::new(),
+            engine: EngineInfo { version: "0.2.0".into(), started_unix: STARTED },
+            drives: vec![DriveSummary { drive: E.into(), name: None, state: drive, label }],
+        }
+    }
+
+    /// The job `id` on drive E:, whose record was last written at `updated`.
+    fn job(id: &str, state: State, updated: u64) -> JobSummary {
+        JobSummary {
+            id: id.into(),
+            state,
+            title: Some(LIGHTHOUSE.into()),
+            episodes: None,
+            fingerprint: "f".into(),
+            drive: E.into(),
+            created_unix: 20,
+            updated_unix: updated,
+            review_reasons: Vec::new(),
+            notes: Vec::new(),
+            class: None,
+            message: None,
+            struggling: false,
+            filed_unix: None,
+            sentence: None,
+        }
+    }
+
+    fn told_with(summary: JobSummary, times: Times) -> Incoming {
+        Incoming::Job(Box::new(JobUpdate { summary, plan: None, collisions: None }), times)
+    }
+
+    /// The `job_update` of `summary`.
+    fn told(summary: JobSummary) -> Incoming {
+        told_with(summary, Times::default())
+    }
+
+    fn drive(state: DriveState) -> Incoming {
+        Incoming::Overview(Box::new(overview(state)))
+    }
+
+    fn snapshot(overview: Overview, jobs: Vec<JobSummary>) -> Incoming {
+        Incoming::Snapshot(Box::new(Snapshot { jobs, overview }), BTreeMap::new())
+    }
+
+    fn progress(id: &str, step: &str, overall: Option<f64>) -> Incoming {
+        Incoming::Progress(Progress { job: id.into(), step: step.into(), title: None, fraction: 0.5, overall })
+    }
+
+    /// A message of the engine about the disc in drive E:.
+    fn notice(event: NotifyEvent, job: Option<&str>, time: u64) -> Incoming {
+        Incoming::Notice(Box::new(Notification {
+            event,
+            job_id: job.map(str::to_string),
+            fingerprint: None,
+            title: job.map(|_| LIGHTHOUSE.to_string()),
+            drive: Some(E.into()),
+            message: "What the engine says.".into(),
+            time,
+        }))
+    }
+
+    fn failed(class: FailureClass, from: State) -> State {
+        State::Failed { class, from: Box::new(from) }
+    }
+
+    fn failed_event() -> NotifyEvent {
+        NotifyEvent::Failed { class: FailureClass::Unknown }
+    }
+
+    /// A picture of an engine whose drive E: holds `state` at 50, with `jobs`.
+    fn picture(state: DriveState, jobs: Vec<JobSummary>) -> Picture {
+        let mut picture = Picture::new();
+        picture.take(snapshot(overview(state), jobs), 50);
+        picture
+    }
+
+    fn known<'a>(picture: &'a Picture, id: &str) -> &'a KnownJob {
+        picture.jobs().find(|job| job.summary.id == id).unwrap_or_else(|| panic!("no job {id}"))
+    }
+
+    fn ids(picture: &Picture) -> Vec<&str> {
+        picture.jobs().map(|job| job.summary.id.as_str()).collect()
+    }
+
+    fn disc_in(picture: &Picture, id: &str) -> bool {
+        picture.disc_in(known(picture, id))
+    }
+
+    fn kinds(picture: &Picture) -> Vec<AsideKind> {
+        picture.aside().iter().map(|aside| aside.kind).collect()
+    }
+
+    /// How far a job is, as (overall, action).
+    fn share<'a>(picture: &'a Picture, id: &str) -> (Option<f64>, Option<&'a str>) {
+        let job = known(picture, id);
+        (job.overall, job.action.as_deref())
+    }
+
+    #[test]
+    fn a_snapshot_replaces_everything() {
+        let mut picture = picture(Disc, vec![job("a", State::Filed, 30), job("b", State::Ripping, 40)]);
+        picture.take(notice(NotifyEvent::AlreadyRipped, Some("a"), 60), 60);
+        let times = Times { disc_out: Some(900), in_library: None };
+        let fresh = Snapshot { jobs: vec![job("b", State::Ripping, 40)], overview: overview(Disc) };
+        picture.take(Incoming::Snapshot(Box::new(fresh), BTreeMap::from([("b".to_string(), times)])), 70);
+        assert_eq!(ids(&picture), ["b"]);
+        assert_eq!(known(&picture, "b").times, times);
+        assert_eq!(kinds(&picture), [AsideKind::CopiedBefore]);
+
+        // An engine that started after the message knows nothing of that disc.
+        let mut later = overview(Disc);
+        later.engine.started_unix = 61;
+        picture.take(snapshot(later.clone(), Vec::new()), 80);
+        assert_eq!(picture.overview(), Some(&later));
+        assert_eq!((ids(&picture), picture.aside()), (vec![], &[][..]));
+    }
+
+    #[test]
+    fn the_jobs_come_oldest_first() {
+        let created = |id: &str, created_unix| JobSummary { created_unix, ..job(id, State::Filed, 40) };
+        let mut picture = picture(Empty, vec![created("c", 30), created("b", 30), created("d", 10)]);
+        picture.take(told(created("a", 20)), 50);
+        picture.take(told(created("d", 10)), 60);
+        assert_eq!(ids(&picture), ["d", "a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_progress_belongs_to_its_step() {
+        let mut picture = picture(Disc, vec![job("a", State::Ripping, 40)]);
+        assert_eq!(share(&picture, "a"), (None, None));
+        picture.take(progress("a", "RipTitle", Some(0.62)), 60);
+        assert_eq!(share(&picture, "a"), (Some(0.62), Some("RipTitle")));
+        picture.take(progress("a", "RipTitle", None), 61);
+        assert_eq!(share(&picture, "a"), (Some(0.62), Some("RipTitle")));
+        // The job is written again, and still copies.
+        picture.take(told(job("a", State::Ripping, 62)), 62);
+        assert_eq!(share(&picture, "a"), (Some(0.62), Some("RipTitle")));
+        picture.take(progress("a", "VerifyFile", None), 63);
+        assert_eq!(share(&picture, "a"), (None, Some("VerifyFile")));
+
+        picture.take(progress("a", "RipTitle", Some(1.0)), 64);
+        picture.take(told(job("a", State::RipVerified { after_copy: false }, 65)), 65);
+        assert_eq!(share(&picture, "a"), (None, None));
+    }
+
+    #[test]
+    fn a_progress_before_its_job_is_kept() {
+        let mut picture = picture(Disc, Vec::new());
+        picture.take(progress("a", "CopyDisc", Some(0.25)), 60);
+        assert_eq!(ids(&picture), [""; 0]);
+        picture.take(told(job("a", State::Copying, 60)), 61);
+        assert_eq!(share(&picture, "a"), (Some(0.25), Some("CopyDisc")));
+    }
+
+    #[test]
+    fn the_times_are_those_of_the_last_message() {
+        let mut picture = picture(Disc, vec![job("a", State::Ripping, 40)]);
+        let times = Times { disc_out: Some(900), in_library: Some(1900) };
+        picture.take(told_with(job("a", State::Ripping, 60), times), 60);
+        assert_eq!(known(&picture, "a").times, times);
+        picture.take(told(job("a", State::Ripping, 70)), 70);
+        assert_eq!(known(&picture, "a").times, Times::default());
+    }
+
+    #[test]
+    fn a_job_is_in_its_state_since_it_took_it() {
+        let mut picture = picture(Disc, vec![job("a", State::Ripping, 40)]);
+        assert_eq!(known(&picture, "a").since, 40);
+        picture.take(told(job("a", State::Ripping, 60)), 61);
+        assert_eq!((known(&picture, "a").since, known(&picture, "a").summary.updated_unix), (40, 60));
+        picture.take(told(job("a", State::RipVerified { after_copy: false }, 70)), 71);
+        assert_eq!(known(&picture, "a").since, 70);
+    }
+
+    #[test]
+    fn a_discarded_job_is_gone() {
+        let held = State::NeedsReview { held: Held::DispositionGate };
+        let mut picture = picture(Empty, vec![job("a", held, 40), job("b", State::Discarded, 40)]);
+        assert_eq!(ids(&picture), ["a"]);
+        picture.take(told(job("a", State::Discarded, 60)), 60);
+        assert_eq!(ids(&picture), [""; 0]);
+    }
+
+    #[test]
+    fn a_disc_copied_before_is_held_from_the_notice() {
+        let mut picture = picture(Reading, vec![job("a", State::Filed, 40)]);
+        picture.take(notice(NotifyEvent::AlreadyRipped, Some("a"), 60), 61);
+        let aside = Aside {
+            drive: E.into(),
+            kind: AsideKind::CopiedBefore,
+            job: Some("a".into()),
+            title: Some(LIGHTHOUSE.into()),
+            said: "What the engine says.".into(),
+            at: 60,
+            copy_again_asked: false,
+        };
+        assert_eq!(picture.aside(), [aside.clone()]);
+        // The engine tells of the drive after the notice, and then the disc comes out.
+        for state in [Disc, Empty] {
+            picture.take(drive(state), 62);
+            assert_eq!(picture.aside(), [aside.clone()], "{state:?}");
+        }
+        picture.take(drive(Reading), 90);
+        assert_eq!(picture.aside(), []);
+    }
+
+    /// SP-E3: nothing of the engine tells it.
+    #[test]
+    fn a_disc_to_be_copied_again_is_marked() {
+        let mut picture = picture(Disc, vec![job("a", State::Filed, 40)]);
+        picture.take(notice(NotifyEvent::AlreadyRipped, Some("a"), 60), 60);
+        picture.copy_again_asked("b");
+        assert!(!picture.aside()[0].copy_again_asked);
+        picture.copy_again_asked("a");
+        assert!(picture.aside()[0].copy_again_asked);
+        // It goes with the disc: the next one is another matter.
+        picture.take(drive(Reading), 70);
+        picture.take(notice(NotifyEvent::AlreadyRipped, Some("a"), 80), 80);
+        assert!(!picture.aside()[0].copy_again_asked);
+    }
+
+    #[test]
+    fn a_disc_that_no_job_takes() {
+        let mut picture = picture(Reading, Vec::new());
+        picture.take(notice(failed_event(), None, 60), 60);
+        picture.take(drive(Disc), 60);
+        let aside = &picture.aside()[0];
+        assert_eq!((aside.kind, aside.said.as_str()), (AsideKind::NotCopied, "What the engine says."));
+        assert_eq!((aside.job.as_deref(), aside.title.as_deref()), (None, None));
+
+        // One more look at the disc says the same again: there is still one disc in the drive.
+        picture.take(notice(failed_event(), None, 70), 70);
+        assert_eq!(picture.aside().iter().map(|aside| aside.at).collect::<Vec<_>>(), [70]);
+
+        picture.take(drive(Reading), 80);
+        picture.take(drive(Disc), 80);
+        picture.take(notice(NotifyEvent::EjectFailed, Some("a"), 90), 90);
+        assert_eq!(kinds(&picture), [AsideKind::ByHand]);
+        picture.take(drive(Disc), 95);
+        assert_eq!(kinds(&picture), [AsideKind::ByHand]);
+        picture.take(drive(Empty), 100);
+        assert_eq!(kinds(&picture), []);
+    }
+
+    /// After changed settings the engine looks at a disc again that lies in its drive, and the drive never shows
+    /// `reading` for that.
+    #[test]
+    fn a_disc_that_is_taken_after_all_is_no_aside() {
+        let refused = || {
+            let mut picture = picture(Reading, Vec::new());
+            picture.take(notice(failed_event(), None, 60), 60);
+            picture.take(drive(Disc), 60);
+            assert_eq!(kinds(&picture), [AsideKind::NotCopied]);
+            picture
+        };
+        let mut picture = refused();
+        picture.take(told(job("a", State::Detected, 70)), 70);
+        assert_eq!(kinds(&picture), []);
+        assert!(disc_in(&picture, "a"));
+
+        let mut picture = refused();
+        let waiting = DiscWaiting { drive: E.into(), label: None, reason: "a reason".into() };
+        let waits = Overview { discs_waiting: vec![waiting], ..overview(Disc) };
+        picture.take(Incoming::Overview(Box::new(waits)), 70);
+        assert_eq!(kinds(&picture), []);
+
+        // The drive did not let the disc go, and "Try again" copies from it once more.
+        let mut picture = refused();
+        picture.take(notice(NotifyEvent::EjectFailed, Some("a"), 80), 80);
+        picture.take(told(job("a", failed(FailureClass::MediaReadError, State::Ripping), 80)), 80);
+        assert_eq!(kinds(&picture), [AsideKind::ByHand]);
+        picture.take(told(job("a", State::Ripping, 90)), 90);
+        assert_eq!(kinds(&picture), []);
+    }
+
+    /// SP-E15: the same look at a disc that is being copied can fail. Its job goes on.
+    #[test]
+    fn a_failed_look_at_a_disc_in_work_changes_nothing() {
+        let mut picture = picture(Disc, vec![job("a", State::Ripping, 40)]);
+        picture.take(notice(failed_event(), None, 60), 60);
+        assert_eq!(kinds(&picture), []);
+        assert!(disc_in(&picture, "a"));
+    }
+
+    #[test]
+    fn only_a_disc_outside_the_jobs_is_an_aside() {
+        let mut picture = picture(Disc, vec![job("a", State::Inspecting, 40)]);
+        for event in [
+            NotifyEvent::DiscDone,
+            NotifyEvent::Filed,
+            NotifyEvent::NeedsReview { reasons: Vec::new() },
+            NotifyEvent::Waiting { reason: WaitReason::Space },
+            NotifyEvent::Resumed,
+            failed_event(),
+        ] {
+            picture.take(notice(event, Some("a"), 60), 60);
+        }
+        for event in [
+            NotifyEvent::Waiting { reason: WaitReason::Answers },
+            NotifyEvent::FoldersClosed { folders: Vec::new() },
+            NotifyEvent::Test,
+        ] {
+            picture.take(notice(event, None, 60), 60);
+        }
+        assert_eq!(kinds(&picture), []);
+    }
+
+    #[test]
+    fn the_title_survives_a_loss() {
+        let mut picture = picture(Disc, vec![job("a", State::Ripping, 40)]);
+        assert_eq!(picture.was_copying(), None);
+        picture.forget();
+        assert_eq!((picture.overview(), ids(&picture)), (None, vec![]));
+        assert_eq!(picture.was_copying(), Some(LIGHTHOUSE));
+        picture.forget();
+        assert_eq!(picture.was_copying(), Some(LIGHTHOUSE));
+        picture.take(snapshot(overview(Disc), vec![job("a", State::Ripping, 40)]), 90);
+        assert_eq!(picture.was_copying(), None);
+        // This time the disc was out when the engine went.
+        picture.take(told(job("a", State::Ejected { after_copy: false }, 100)), 100);
+        picture.forget();
+        assert_eq!(picture.was_copying(), None);
+    }
+
+    /// "Leave the disc in" is said only of a disc that is in, and by a name that is sure.
+    #[test]
+    fn a_disc_that_was_not_being_copied_leaves_no_title() {
+        let lost = |state: DriveState, job: JobSummary| {
+            let mut picture = picture(state, vec![job]);
+            picture.forget();
+            picture.was_copying().map(str::to_string)
+        };
+        let title = Some(LIGHTHOUSE.to_string());
+        assert_eq!(lost(Disc, job("a", State::Planned { mode: Mode::Direct }, 40)), title);
+        assert_eq!(lost(Disc, job("a", State::Copying, 40)), title);
+        assert_eq!(lost(Disc, job("a", State::RipVerified { after_copy: true }, 40)), title);
+        assert_eq!(lost(Empty, job("a", State::Ripping, 40)), None);
+        assert_eq!(lost(Disc, job("a", State::Scanned, 40)), None);
+        assert_eq!(lost(Disc, job("a", State::Inspecting, 40)), None);
+        let label = Some("PAPER_LIGHTHOUSE".to_string());
+        for reason in [ReviewReason::IdentityUnknown, ReviewReason::IdentityAmbiguous] {
+            let doubtful = JobSummary { review_reasons: vec![reason], ..job("a", State::Ripping, 40) };
+            assert_eq!(lost(Disc, doubtful), label, "{reason:?}");
+        }
+        assert_eq!(lost(Disc, JobSummary { title: None, ..job("a", State::Ripping, 40) }), label);
+    }
+
+    /// The engine does not tell again of a disc that no job has, so only the app can bring it back. What the app has to
+    /// have seen itself does not come back: it did not look for a while.
+    #[test]
+    fn a_loss_keeps_only_what_the_engine_does_not_say_again() {
+        let ejected = State::Ejected { after_copy: false };
+        let mut before = picture(Disc, vec![job("a", State::RipVerified { after_copy: false }, 40)]);
+        before.take(told(job("a", ejected.clone(), 55)), 55);
+        before.take(progress("b", "CopyDisc", Some(0.5)), 56);
+        before.take(drive(Empty), 57);
+        before.take(drive(Reading), 58);
+        before.take(notice(NotifyEvent::AlreadyRipped, Some("c"), 60), 60);
+        before.take(drive(Disc), 60);
+        before.take(drive(Empty), 65);
+        before.copy_again_asked("c");
+        before.forget();
+        assert_eq!((before.aside(), before.drive_empty_since(E)), (&[][..], None));
+
+        let after = |state: DriveState, jobs: Vec<JobSummary>| {
+            let mut picture = before.clone();
+            picture.take(snapshot(overview(state), jobs), 70);
+            picture
+        };
+        let elsewhere = JobSummary { drive: "F:".into(), ..job("b", State::Copying, 60) };
+        let same = after(Empty, vec![job("a", ejected.clone(), 55), elsewhere]);
+        assert_eq!(kinds(&same), [AsideKind::CopiedBefore]);
+        assert!(same.aside()[0].copy_again_asked);
+        assert!(!known(&same, "a").saw_copy_end);
+        assert_eq!(share(&same, "b"), (None, None));
+        assert_eq!(same.drive_empty_since(E), None);
+
+        // Another disc came meanwhile.
+        assert_eq!(kinds(&after(Reading, Vec::new())), []);
+        assert_eq!(kinds(&after(Disc, vec![job("d", State::Ripping, 66)])), []);
+        // A job that waited for its disc before that message has not got it.
+        assert_eq!(kinds(&after(Disc, vec![job("d", State::Ripping, 30)])), [AsideKind::CopiedBefore]);
+    }
+
+    #[test]
+    fn a_disc_that_left_is_not_in_work() {
+        let mut picture = picture(Disc, vec![job("a", State::Ripping, 40)]);
+        assert!(disc_in(&picture, "a"));
+        picture.take(drive(Empty), 60);
+        assert!(!disc_in(&picture, "a"));
+        picture.take(drive(Disc), 70);
+        assert!(disc_in(&picture, "a"));
+        picture.take(told(job("b", State::Ripping, 80)), 80);
+        assert_eq!((disc_in(&picture, "a"), disc_in(&picture, "b")), (false, true));
+        // The first disc is put in again.
+        picture.take(told(job("a", State::Ripping, 90)), 90);
+        assert_eq!((disc_in(&picture, "a"), disc_in(&picture, "b")), (true, false));
+
+        // A drive that the engine does not list, and no engine at all.
+        let elsewhere = JobSummary { drive: "F:".into(), ..job("c", State::Ripping, 95) };
+        picture.take(told(elsewhere), 95);
+        assert!(!disc_in(&picture, "c") && disc_in(&picture, "a"));
+        let a = known(&picture, "a").clone();
+        picture.forget();
+        assert!(!picture.disc_in(&a));
+    }
+
+    /// SP-E14: the work on a disc that is out goes on while the next one is copied from the same drive.
+    #[test]
+    fn the_job_of_an_earlier_disc_does_not_claim_the_next_one() {
+        let ripping = || job("b", State::Ripping, 40);
+        for state in [
+            State::Remuxing,
+            State::Filed,
+            State::NeedsReview { held: Held::DispositionGate },
+            State::AwaitingShare { return_to: Box::new(State::Remuxing) },
+            failed(FailureClass::Unknown, State::Verified),
+        ] {
+            let mut picture = picture(Disc, vec![ripping()]);
+            picture.take(told(job("a", state.clone(), 60)), 60);
+            assert_eq!((disc_in(&picture, "a"), disc_in(&picture, "b")), (false, true), "{state:?}");
+        }
+        // One that stopped with its disc in the drive has it still.
+        for state in [
+            State::AwaitingSpace { return_to: Box::new(State::Ripping) },
+            failed(FailureClass::Unknown, State::Ripping),
+        ] {
+            let mut picture = picture(Disc, vec![ripping()]);
+            picture.take(told(job("a", state.clone(), 60)), 60);
+            assert_eq!((disc_in(&picture, "a"), disc_in(&picture, "b")), (true, false), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_disc_that_no_job_has_is_not_in_work() {
+        let a = || job("a", State::Ripping, 40);
+        let mut told_later = picture(Disc, vec![a()]);
+        told_later.take(drive(Reading), 50);
+        told_later.take(notice(NotifyEvent::AlreadyRipped, Some("b"), 60), 60);
+        told_later.take(drive(Disc), 60);
+        assert!(!disc_in(&told_later, "a"));
+
+        let waiting = DiscWaiting { drive: E.into(), label: None, reason: "a reason".into() };
+        let waits = Overview { discs_waiting: vec![waiting], ..overview(Disc) };
+        let mut waiting = Picture::new();
+        waiting.take(snapshot(waits, vec![a()]), 60);
+        assert!(!disc_in(&waiting, "a"));
+
+        // The drive did not let go of the disc of the job that is asked for: it is in, so "Try again" works. The engine
+        // writes the job before it sends the message, so the message can be a second younger.
+        let mut by_hand = picture(Disc, vec![a()]);
+        by_hand.take(notice(NotifyEvent::EjectFailed, Some("a"), 61), 61);
+        by_hand.take(told(job("a", failed(FailureClass::MediaReadError, State::Ripping), 60)), 60);
+        assert_eq!((kinds(&by_hand), disc_in(&by_hand, "a")), (vec![AsideKind::ByHand], true));
+    }
+
+    /// The engine says that a job has the disc a moment before it says that the drive has read it.
+    #[test]
+    fn a_job_has_its_disc_before_the_drive_says_so() {
+        let mut picture = picture(Empty, vec![job("a", State::Ripping, 40)]);
+        picture.take(drive(Reading), 60);
+        assert!(!disc_in(&picture, "a"), "nobody knows yet which disc that is");
+        picture.take(told(job("b", State::Detected, 70)), 70);
+        assert_eq!((disc_in(&picture, "a"), disc_in(&picture, "b")), (false, true));
+        picture.take(drive(Disc), 71);
+        assert_eq!((disc_in(&picture, "a"), disc_in(&picture, "b")), (false, true));
+    }
+
+    #[test]
+    fn the_end_of_a_copy_is_seen_once() {
+        let held = || State::NeedsReview { held: Held::DispositionGate };
+        let decided = || State::Decided { approved: None };
+        // Whether the app says so after each of the states, the first of them in a snapshot.
+        let seen = |states: Vec<State>| {
+            let mut states = states.into_iter().map(|state| job("a", state, 40));
+            let mut picture = picture(Disc, vec![states.next().unwrap()]);
+            let mut seen = vec![known(&picture, "a").saw_copy_end];
+            for state in states {
+                picture.take(told(state), 60);
+                seen.push(known(&picture, "a").saw_copy_end);
+            }
+            seen
+        };
+        let verified = || State::RipVerified { after_copy: false };
+        let ejected = || State::Ejected { after_copy: false };
+        assert_eq!(
+            seen(vec![verified(), ejected(), ejected(), State::Inspecting, held(), decided(), State::Remuxing]),
+            [false, true, true, true, false, false, false]
+        );
+        assert_eq!(seen(vec![State::Inspecting, decided()]), [false, false]);
+        assert_eq!(seen(vec![decided(), held(), decided()]), [false, false, false]);
+        assert_eq!(seen(vec![verified(), ejected(), State::Filed]), [false, true, false]);
+        assert_eq!(seen(vec![State::Ripping, failed(FailureClass::Unknown, State::Ripping)]), [false, false]);
+    }
+
+    #[test]
+    fn a_notice_before_its_job_update() {
+        let mut picture = picture(Disc, vec![job("a", State::Ripping, 40)]);
+        picture.take(notice(failed_event(), Some("a"), 60), 60);
+        picture.take(notice(NotifyEvent::EjectFailed, Some("a"), 60), 60);
+        picture.take(told(job("a", failed(FailureClass::MediaReadError, State::Ripping), 60)), 60);
+        assert_eq!((ids(&picture), kinds(&picture)), (vec!["a"], vec![AsideKind::ByHand]));
+        assert_eq!(picture.aside()[0].job.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_drive_that_empties_is_remembered() {
+        let mut picture = picture(Empty, Vec::new());
+        assert_eq!(picture.drive_empty_since(E), None);
+        picture.take(drive(Disc), 90);
+        assert_eq!(picture.drive_empty_since(E), None);
+        picture.take(drive(Empty), 100);
+        picture.take(drive(Empty), 110);
+        assert_eq!(picture.drive_empty_since(E), Some(100));
+        assert_eq!(picture.drive_empty_since("F:"), None);
+        // A drive that is gone and comes back without a disc.
+        picture.take(Incoming::Overview(Box::new(Overview { drives: Vec::new(), ..overview(Empty) })), 120);
+        assert_eq!(picture.drive_empty_since(E), None);
+        picture.take(drive(Empty), 130);
+        assert_eq!(picture.drive_empty_since(E), None);
+    }
+
+    /// SP-E2: the engine sends no time for it.
+    #[test]
+    fn a_drive_reads_since_the_app_saw_it_begin() {
+        let mut picture = picture(Empty, Vec::new());
+        assert_eq!(picture.drive_reading_since(E), None);
+        picture.take(drive(Reading), 60);
+        picture.take(drive(Reading), 65);
+        assert_eq!((picture.drive_reading_since(E), picture.drive_empty_since(E)), (Some(60), None));
+        picture.take(drive(Disc), 80);
+        assert_eq!(picture.drive_reading_since(E), None);
+        // An app that starts in the middle counts from its own start.
+        picture.take(snapshot(overview(Reading), Vec::new()), 90);
+        assert_eq!(picture.drive_reading_since(E), Some(90));
+    }
+
+    #[test]
+    fn a_check_that_ended_is_the_last_one() {
+        let selftest = SelfTest { checks: Vec::new(), finished_unix: Some(60) };
+        let mut picture = Picture::new();
+        picture.take(Incoming::SelfTest(selftest.clone()), 40);
+        assert_eq!(picture.overview(), None);
+        picture.take(snapshot(overview(Empty), Vec::new()), 50);
+        picture.take(Incoming::SelfTest(selftest.clone()), 60);
+        assert_eq!(picture.overview(), Some(&Overview { selftest, ..overview(Empty) }));
+    }
+
+    #[test]
+    fn what_concerns_the_connection_changes_nothing() {
+        let mut picture = picture(Disc, vec![job("a", State::Ripping, 40)]);
+        let before = picture.clone();
+        for incoming in [
+            Incoming::Answer { id: 1, result: Ok(Value::Null) },
+            Incoming::Stopping(StopReason::Restart),
+            Incoming::OtherVersion { version: None, same_protocol: true, working: true },
+            Incoming::Unknown,
+        ] {
+            picture.take(incoming, 60);
+        }
+        assert_eq!(picture, before);
+    }
+
+    #[test]
+    fn a_clock_that_is_set_back_stops_nothing() {
+        let mut picture = picture(Disc, vec![job("a", State::Ripping, 40)]);
+        picture.take(progress("a", "RipTitle", Some(0.5)), 3);
+        picture.take(notice(NotifyEvent::EjectFailed, Some("a"), 2), 2);
+        picture.take(told(job("a", State::Ejected { after_copy: false }, 1)), 1);
+        picture.take(drive(Empty), 0);
+        assert_eq!((picture.drive_empty_since(E), known(&picture, "a").since), (Some(0), 1));
+        assert!(known(&picture, "a").saw_copy_end);
+    }
+}

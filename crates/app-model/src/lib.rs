@@ -9,6 +9,7 @@ pub mod kept;
 pub mod link;
 pub mod log;
 pub mod pages;
+pub mod picture;
 pub mod pipe;
 pub mod scale;
 pub mod shell;
