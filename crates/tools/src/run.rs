@@ -158,20 +158,7 @@ pub(crate) fn mark_and_text(line: &str) -> (Option<&str>, &str) {
 /// Only errors are searched (`cut_short_in`). An `<out>.stderr` that is missing or cannot be read gives `NO_RECORD`,
 /// never None. Def: FM-3. Use: FM-3.
 pub fn cut_short(out: &Path) -> Option<&'static str> {
-    let Ok(errors) = File::open(with_suffix(out, ".stderr")) else { return Some(NO_RECORD) };
-    let mut errors = BufReader::new(errors);
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        match errors.read_until(b'\n', &mut line) {
-            Ok(0) => return None,
-            Ok(_) => {}
-            Err(_) => return Some(NO_RECORD),
-        }
-        if let Some(seen) = cut_short_in(&String::from_utf8_lossy(&line)) {
-            return Some(seen);
-        }
-    }
+    first_said(out, cut_short_in).unwrap_or(Some(NO_RECORD))
 }
 
 /// The text of `CUT_SHORT` in one line of errors. Only an error counts: a line marked `[error]`, `[fatal]` or
@@ -183,6 +170,24 @@ pub(crate) fn cut_short_in(line: &str) -> Option<&'static str> {
         return None;
     }
     CUT_SHORT.into_iter().find(|seen| text.contains(seen))
+}
+
+/// What `said_in` gives for the first line of `<out>.stderr` for which it gives anything; None when it gives nothing
+/// for any line. `Err` when the record is missing or cannot be read, which says nothing of what it held. Def: FM-4.
+/// Use: FM-3, FM-4.
+pub(crate) fn first_said(
+    out: &Path,
+    said_in: impl Fn(&str) -> Option<&'static str>,
+) -> io::Result<Option<&'static str>> {
+    let mut errors = BufReader::new(File::open(with_suffix(out, ".stderr"))?);
+    let mut line = Vec::new();
+    while errors.read_until(b'\n', &mut line)? > 0 {
+        if let Some(said) = said_in(&String::from_utf8_lossy(&line)) {
+            return Ok(Some(said));
+        }
+        line.clear();
+    }
+    Ok(None)
 }
 
 /// The sentence for a run of `program` that ended with exit code 0 and of which `cut_short` says something:
@@ -223,6 +228,24 @@ mod tests {
             ("", None, ""),
         ] {
             assert_eq!(mark_and_text(line), (mark, text), "{line}");
+        }
+    }
+
+    /// A missing record is told apart from one in which no line says anything.
+    #[test]
+    fn the_first_line_that_says_something_is_found() {
+        let out = temp_dir("first-said").join("copy.txt");
+        let rule = |line: &str| ["one", "two"].into_iter().find(|said| line.contains(said));
+        assert_eq!(first_said(&out, rule).unwrap_err().kind(), io::ErrorKind::NotFound);
+        for (record, said) in [
+            (&b""[..], None),
+            (b"other\r\nlines\r\n", None),
+            (b"other\nline two\nline one\n", Some("two")),
+            // Not UTF-8, and no line break at the end.
+            (b"\xff\xfe\nline \xff one", Some("one")),
+        ] {
+            std::fs::write(with_suffix(&out, ".stderr"), record).unwrap();
+            assert_eq!(first_said(&out, rule).unwrap(), said, "{}", String::from_utf8_lossy(record));
         }
     }
 

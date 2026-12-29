@@ -318,7 +318,7 @@ const GUESS: &str = "[vost#0:0/copy @ 0x75d9080000] [warning] Invalid DTS: 82 PT
 const NON_MONOTONIC: &str = "[vost#0:0/copy @ 0x7492c78000] [warning] Non-monotonic DTS; previous: 875, current: 873; \
     changing to 875. This may result in incorrect timestamps in the output file.\n";
 
-/// The same as `NON_MONOTONIC` under `-xerror`, which ends the run with exit code 234 there.
+/// The same as `NON_MONOTONIC` under `-xerror`, which ends the run there with exit code 234, on Windows -22.
 const NON_MONOTONIC_ENDS: &str = "[vost#0:0/copy @ 0x759ecb8000] [error] Non-monotonic DTS; previous: -375, \
     current: -458; Error submitting a packet to the muxer: Invalid argument\n";
 

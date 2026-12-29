@@ -14,9 +14,9 @@ use lazymkv_core::tracks::layout::{Layout, OutputTrack};
 use lazymkv_core::verify::VerifyReport;
 
 use crate::ffmpeg::ceiling_passed;
-use crate::record::{with_suffix, Keep, LineAction, RunResult, ToolCtx};
+use crate::record::{Keep, LineAction, RunResult, ToolCtx};
 use crate::run::{
-    code_text, cut_short_in, mark_and_text, not_read_to_its_end, run_paused, run_while_moving, Moving,
+    code_text, cut_short_in, first_said, mark_and_text, not_read_to_its_end, run_paused, run_while_moving, Moving,
 };
 
 /// The message of a final file's copy killed because its size had not grown for `limits.no_line` (FM-R13). Def: FM-4.
@@ -32,9 +32,11 @@ const START: [&str; 14] = [
     "-progress", "pipe:1", "-fflags", "+noparse", "-i",
 ];
 
-/// The tracks as they are: their bytes, their times and their default marks.
-const AS_THEY_ARE: [&str; 7] =
-    ["-c", "copy", "-copyts", "-avoid_negative_ts", "disabled", "-default_mode", "passthrough"];
+/// The tracks as they are: all their packets with their bytes and times, and their default marks. Without `-copyinkf`
+/// FFmpeg leaves out every packet of a track before the first one marked as a place to start from, and ends with exit
+/// code 0 and no word of it (FM-R10).
+const AS_THEY_ARE: [&str; 8] =
+    ["-c", "copy", "-copyinkf", "-copyts", "-avoid_negative_ts", "disabled", "-default_mode", "passthrough"];
 
 /// How both copies end, up to the path of the new file. Without `-autobsf` FFmpeg's writer joins subtitle pictures
 /// that are spread over several blocks (FM-R10).
@@ -219,8 +221,8 @@ pub fn copy_subtitles(
 
 /// What both copies ask of a run that ended by itself: exit code 0, and that the rip, the argument after `-i`, was read
 /// to its end. Behind any other exit code stands the first reason in the record of errors, a read that stopped early
-/// (FM-R9) or a changed time (FM-R17): `ffmpeg exited with code 234 (Non-monotonic DTS)`. Without a reason, or without
-/// the record, the code stands alone.
+/// (FM-R9) or a changed time (FM-R17): `ffmpeg exited with code 234 (Non-monotonic DTS)`. That is FFmpeg's -22, and
+/// Windows shows it as -22. Without a reason, or without the record, the code stands alone.
 fn copied_whole(run: &RunResult, args: &[String], out: &Path) -> Result<(), String> {
     if run.exit_code != Some(0) {
         let failed = format!("ffmpeg exited with code {}", code_text(run.exit_code));
@@ -248,15 +250,10 @@ fn changed_time_in(line: &str) -> Option<&'static str> {
     CHANGED_TIMES.into_iter().find(|said| text.contains(said))
 }
 
-/// What `said_in` gives for the first line of `<out>.stderr` for which it gives anything.
-fn first_said(out: &Path, said_in: impl Fn(&str) -> Option<&'static str>) -> io::Result<Option<&'static str>> {
-    let errors = std::fs::read(with_suffix(out, ".stderr"))?;
-    Ok(String::from_utf8_lossy(&errors).lines().find_map(said_in))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::record::with_suffix;
     use crate::testutil::temp_dir;
     use lazymkv_core::recording::files::MkvTrack;
     use lazymkv_core::tracks::layout::OutputTrack;
@@ -317,8 +314,8 @@ mod tests {
             "-stats_period", "2", "-progress", "pipe:1",
             "-fflags", "+noparse", "-i", "raw.mkv",
             "-map", "0:0", "-map", "0:2", "-map", "0:1", "-map", "0:3",
-            "-c", "copy", "-copyts", "-avoid_negative_ts", "disabled", "-default_mode", "passthrough",
-            "-map_chapters", "0",
+            "-c", "copy", "-copyinkf", "-copyts", "-avoid_negative_ts", "disabled",
+            "-default_mode", "passthrough", "-map_chapters", "0",
             "-bsf:v", "setts=pts=PTS:dts=if(isnan(PREV_OUTDTS)\\,PTS-500\\,max(PREV_OUTDTS+1\\,PTS-500))",
             "-metadata:s:0", "language=und", "-metadata:s:0", "title=", "-disposition:0", "default",
             "-metadata:s:1", "language=fre", "-metadata:s:1", "title=DTS-HD MA 5.1",
@@ -397,8 +394,8 @@ mod tests {
             "-stats_period", "2", "-progress", "pipe:1",
             "-fflags", "+noparse", "-i", "raw.mkv",
             "-map", "0:4", "-map", "0:3",
-            "-c", "copy", "-copyts", "-avoid_negative_ts", "disabled", "-default_mode", "passthrough",
-            "-map_chapters", "-1",
+            "-c", "copy", "-copyinkf", "-copyts", "-avoid_negative_ts", "disabled",
+            "-default_mode", "passthrough", "-map_chapters", "-1",
             "-fflags", "-autobsf", "-f", "matroska", "t00.mks",
         ]);
     }
