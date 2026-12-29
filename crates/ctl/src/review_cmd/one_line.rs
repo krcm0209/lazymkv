@@ -1,5 +1,7 @@
 use lazymkv_core::lookup::tmdb::TmdbIdentity;
-use lazymkv_core::review_doc::{self, identity_row, Answers, IdentityCandidate, Item, ItemKind, IDENTITY_ID, SEASON_ID};
+use lazymkv_core::review_doc::{
+    self, identity_row, Answers, IdentityCandidate, Item, ItemKind, FOLDER_ID, IDENTITY_ID, SEASON_ID,
+};
 use lazymkv_core::review_tv;
 use serde_json::{json, Value};
 
@@ -11,8 +13,8 @@ use super::{Options, Session, NO_CHANGE, NO_CHANGE_FILED, NO_PLAIN_LINE};
 impl Session<'_> {
     /// `--answer` words, or `--yes`: no questions. When an identity or a season among them needs another sheet
     /// (`needs_sheet_again`), `review` is asked again with them first, and without `--yes` that sheet is printed
-    /// (design part 8.2). Without `--yes` the answers are then shown, with the one line that sends them, and nothing is
-    /// sent.
+    /// (design part 8.2). So it is for a folder given beside another film: its number is one of that film's sheet.
+    /// Without `--yes` the answers are then shown, with the one line that sends them, and nothing is sent.
     pub(super) fn on_the_command_line(mut self, options: &Options) -> i32 {
         let (identity, season) = match self.sheet_given(&options.answers, options.yes) {
             Ok(given) => given,
@@ -20,7 +22,9 @@ impl Session<'_> {
         };
         (self.picked, self.season_given) = (identity, season);
         let identity = identity.or(self.built.identity);
-        let asked_again = self.needs_sheet_again(identity, season);
+        let folder_given = options.answers.iter().any(|(id, _)| id == FOLDER_ID);
+        let its_folders = folder_given && identity != self.built.identity;
+        let asked_again = self.needs_sheet_again(identity, season) || its_folders;
         if asked_again {
             if let Err(code) = self.sheet_again(identity, season) {
                 return code;
@@ -114,9 +118,9 @@ impl Session<'_> {
                 return Err(review_doc::named_twice(id));
             }
             seen.push(id);
-            // The film or show and its season belong to no title: core refuses a word that is no answer, and a title
-            // key would not help.
-            if id == IDENTITY_ID || id == SEASON_ID {
+            // The film or show, its season and its folder belong to no title: core refuses a word that is no answer,
+            // and a title key would not help.
+            if [IDENTITY_ID, SEASON_ID, FOLDER_ID].contains(&id.as_str()) {
                 continue;
             }
             let keyed = self.doc.titles.iter().any(|title| id.starts_with(&format!("{} ", title.key)));
@@ -137,8 +141,8 @@ impl Session<'_> {
 
     /// The answers that change an item, before `FILE_IT_NOW` (ruling T32-E27; design part 6.3): `Your answers:` and
     /// one line per answer (`review_doc::answer_line`), under each title's line when the job has several titles; or
-    /// `NO_CHANGE` when none changes an item. A film picked at the identity question comes first, as `the film:
-    /// <film>`.
+    /// `NO_CHANGE` when none changes an item, unless the folder is left open: the job may then be held again. A film
+    /// picked at the identity question comes first, as `the film: <film>`, and then the folder (`folder_line`).
     pub(super) fn print_answers(&mut self, words: &[(String, String)], identity: Option<&str>) {
         let questions = self.questions();
         let changed: Vec<(&String, &Item, &str)> = questions
@@ -147,13 +151,19 @@ impl Session<'_> {
                 words.iter().find(|(id, _)| *id == item.id).map(|(_, word)| (key, item, word.as_str()))
             })
             .collect();
-        if changed.is_empty() && identity.is_none() {
-            let _ = writeln!(self.out, "{NO_CHANGE}");
+        let folder = self.folder_line();
+        if changed.is_empty() && identity.is_none() && folder.is_none() {
+            if !self.folder_is_open() {
+                let _ = writeln!(self.out, "{NO_CHANGE}");
+            }
             return;
         }
         let _ = writeln!(self.out, "Your answers:");
         if let Some(film) = identity {
             let _ = writeln!(self.out, "  the film: {film}");
+        }
+        if let Some(folder) = folder {
+            let _ = writeln!(self.out, "{folder}");
         }
         let mut named: Option<&str> = None;
         for (key, item, word) in changed {

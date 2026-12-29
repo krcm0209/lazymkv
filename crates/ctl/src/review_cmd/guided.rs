@@ -6,6 +6,7 @@ use lazymkv_core::review_tv;
 use crate::argument_error;
 
 use super::episodes::Stop;
+use super::folder::file_name;
 use super::identity::{kind_word, Identified};
 use super::one_line::one_line;
 use super::{
@@ -50,9 +51,11 @@ impl Session<'_> {
     /// only, which are its sheet's points, and no last question: with no title answered it gets `NO_TITLE_ANSWERED`
     /// (sentence 20) and nothing is sent, else its answers are sent (T36-R10). A show's copy hold is asked the show,
     /// the season and each line by `guided_show` (T44-R21), and a film picked there is asked the film's questions
-    /// below. On a film's sheet held at the gate, another film picked asks the sheet again for it before the next
-    /// question (`settle_the_sheet`; T44-E7, PU-1). A film held for its length whose identity is not asked is told
-    /// once, before the first question, how to name another (`say_how_to_name_another_film`).
+    /// below. On a film's sheet, except at that hold, another film picked asks the sheet again for it before the next
+    /// question (`settle_the_sheet`; T44-E7, PU-1); for a filed job that is a change, and one that cannot be filed
+    /// again by then is asked nothing more. The folder is asked before the titles (`folder_word`). A film held for its
+    /// length whose identity is not asked is told once, before the first question, how to name another
+    /// (`say_how_to_name_another_film`).
     pub(super) fn guided(mut self) -> i32 {
         self.print_sheet();
         if self.filed() && self.doc.cannot_refile.is_some() {
@@ -76,11 +79,20 @@ impl Session<'_> {
             }
         }
         // A show's sheet asks its season next, and is asked for again when either answer differs (design part 8.2).
-        match self.settle_the_sheet(picked) {
-            Ok(asked_again) if self.doc.show.is_some() => return self.guided_show(asked_again),
-            Ok(_) => {}
+        let asked_again = match self.settle_the_sheet(picked) {
+            Ok(asked_again) => asked_again,
             Err(Stop::Ended) => return self.nothing_changed(),
             Err(Stop::Failed(code)) => return code,
+        };
+        if self.filed() && self.doc.cannot_refile.is_some() {
+            return 0;
+        }
+        if self.doc.show.is_some() {
+            return self.guided_show(asked_again);
+        }
+        match self.folder_word() {
+            Some(word) => words.extend(word),
+            None => return self.nothing_changed(),
         }
         let mut named: Option<String> = None;
         // The titles the owner has said are not wanted: their tracks are not asked (T34-R17).
@@ -113,7 +125,7 @@ impl Session<'_> {
             }
         }
         // The one-line form's test (T33-R13): the job's own film typed again is no change either.
-        if self.filed() && self.changes_nothing(&words) {
+        if self.filed() && !asked_again && self.changes_nothing(&words) {
             let _ = writeln!(self.out, "{NO_CHANGE_FILED}");
             return 0;
         }
@@ -180,15 +192,15 @@ impl Session<'_> {
     }
 
     /// The line that names title `key` before its questions: the key the sheet's points are made from, and the file
-    /// name of the `Files as:` line the sheet shows for it.
+    /// name of the `Files as:` line the sheet shows for it. A film's file is named after its folder (LF-R9), so its
+    /// name is left out once a folder is answered that the sheet's paths are not in: another one than theirs, or one
+    /// for another film than the job's own, whose paths they are.
     pub(super) fn title_line(&self, key: &str) -> String {
-        let file = self
-            .doc
-            .titles
-            .iter()
-            .find(|title| title.key == key)
-            .and_then(|title| title.final_path.as_deref())
-            .and_then(|path| path.rsplit(['/', '\\']).next());
+        let another_film = self.folder.is_some() && self.built.identity != self.doc.identity.tmdb;
+        let renamed = self.doc.show.is_none() && (self.folder_moved() || another_film);
+        let title = self.doc.titles.iter().find(|title| title.key == key);
+        let path = title.and_then(|title| title.final_path.as_deref()).filter(|_| !renamed);
+        let file = path.map(file_name);
         match file {
             Some(file) => format!("Title {key} (files as {}):", review_doc::shown_text(file)),
             None => format!("Title {key}:"),

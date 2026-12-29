@@ -541,6 +541,55 @@ fn review_over_the_test_pipe_goes_on_when_tmdb_does_not_answer_for_a_picked_film
     assert_eq!(harness.state_of(&id), "NeedsReview");
 }
 
+/// The film's folder as a person makes it, and the one of `another_film`.
+const BY_HAND: &str = "Synthetic Movie (2001)";
+const ANOTHERS: &str = "Another Synthetic Movie (1999)";
+
+/// LF-R6 over the test pipe: a disc whose film has a folder made by hand is held for it alone. At a terminal, Enter
+/// takes the one folder and `y` files the job there, and no second folder is made.
+#[test]
+fn review_over_the_test_pipe_files_in_the_folder_that_is_there() {
+    let harness = engine_over(&["movie-direct"]);
+    fs::create_dir(harness.library().join(BY_HAND)).unwrap();
+    let id = common::held(&harness, "movie-direct");
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str()], b"\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.contains("\"new\".     [Enter = 1]\n"), "{out}");
+    assert!(out.contains(&format!("Your answers:\n  the folder: {BY_HAND}\nFile it now?")), "{out}");
+    assert!(out.contains(&format!("lazymkvctl review {id} --answer \"folder=1\" --yes\n")), "{out}");
+    assert!(out.ends_with("Accepted. The job is queued to file; watch it with: lazymkvctl watch\n"), "{out}");
+    filed(&harness, &id);
+    assert_eq!(library_folder(&harness, BY_HAND), [format!("{BY_HAND} - 1080p.mkv")]);
+    assert!(!harness.library().join(RIVALS).exists());
+    let review = json_of(&fs::read_to_string(harness.job_dir(&id).join("review.json")).unwrap());
+    assert_eq!(review["overrides"]["folder"], json!({"use": BY_HAND}), "{review}");
+}
+
+/// LF-R8, LF-R14 over the test pipe: a filed job is given another film at a terminal. The sheet is asked for again, so
+/// that film's folder is answered in the same go, and the job is filed there without a hold.
+#[test]
+fn review_over_the_test_pipe_gives_a_filed_job_another_film_and_its_folder() {
+    let harness = engine_over(&["movie-direct"]);
+    fs::create_dir(harness.library().join(ANOTHERS)).unwrap();
+    let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900002 };
+    let record = common::film_record(film.id, "Another Synthetic Movie", 119);
+    harness.http().answer(&lazymkv_clients::record_url(film), 200, &record);
+    harness.insert("tok0", "movie-direct");
+    let id = format!("{}-1", harness.fingerprint("movie-direct").to_ascii_lowercase());
+    filed(&harness, &id);
+    let argv = ["review", id.as_str(), "--all"];
+    let (code, out, err) = ctl_as(&harness, &argv, b"movie 900002\n\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(out.matches("Filed on").count(), 2, "the sheet is printed again: {out}");
+    let answers = format!("Your answers:\n  the film: TMDb 900002\n  the folder: {ANOTHERS}\nFile it again");
+    assert!(out.contains(&answers), "{out}");
+    assert_eq!(refiling_end(&harness, &id, 1), "Filed", "{:?}", harness.record(&id).message);
+    assert_eq!(library_folder(&harness, ANOTHERS), [format!("{ANOTHERS} - 1080p.mkv")]);
+    let review = json_of(&fs::read_to_string(harness.job_dir(&id).join("review.json")).unwrap());
+    assert_eq!(review["overrides"]["identity"], json!({"kind": "movie", "id": 900002}), "{review}");
+    assert_eq!(review["overrides"]["folder"], json!({"use": ANOTHERS}), "{review}");
+}
+
 /// Standard output shared with the test while `lazymkvctl watch` writes to it on its own thread.
 #[derive(Clone, Default)]
 struct SharedOut(Arc<Mutex<Vec<u8>>>);
