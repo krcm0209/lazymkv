@@ -24,6 +24,7 @@ season is asked first, as before. The sheet of a made-up disc, once the season i
    title 1   1:28:00   ?
    title 2   44:00     ?
    title 4   27:00     ?
+   Each title:  Enter = as shown   a number, or 12-13 for two   s2e5 for another season   n not wanted
 ```
 
 `lazymkvctl review` asks the question after the season. A number starts the suggestions there, and the sheet is printed
@@ -53,23 +54,30 @@ first episode typed, 999 are.
 
 - **R1.** The question is put only when a line wants a number, and not on a disc held for `episode_misnumbered`. A disc
   TheDiscDB maps has numbers, so the question would ask what the names already say.
+- **R2.** Beside `ask` the document's `start` is 1, and beside `given` it is the number given. No suggestion uses it
+  beside `ask`. The document's format stays as it is, and a reader that ignores `first` shows the earlier sentence.
+- **R3.** The one-line form sends no `first`. The plan puts the question in the guided form only; in the one-line form
+  each title is typed with its number anyway.
 - **R7.** While the question stands, the titles that want a number are listed in the order the numbers will follow, and
   the sheet says which order that is. The owner plays the first row to answer, and by scan title that row is another
   title on many Blu-rays.
+- **R8.** A `review` request that gives only `first` makes the engine fetch nothing from TMDb. Such a request is
+  fetched for only when it names an identity or a season, and a first episode names neither.
 - **R9.** A later disc is also asked when the session holds episodes of other discs but not episode 1. Without this, the
   disc after a set started from a later disc would be offered episode 1. This goes a little further than the words of C1
   and C4 as the owner approved them, and it was put to the owner with the pull request. The cost is one typed number on
   each further disc of such a set.
 - **R10.** When the first episode given is taken, the sheet says so and names the episode the numbers start at.
-- **R11.** With no season known, neither the sheet nor the plan says "of this season".
+- **R11.** With no season known, neither the sheet nor the plan says "of this season": there is no season that "this"
+  could name.
 - **R12.** TMDb's running times may still leave out the title listed first once the start is given, so the first number
   goes to the next title. The rule on running times is unchanged.
 - **R13.** When another disc holds a later episode, the sheet says `and start at episode 1, the first one that no other
   disc holds.` The older sentence, "start after episode N", would be untrue there, and putting disc 2 in first makes
   this state ordinary.
-- **R14.** On a sheet built with a given first episode, an answer for a group of tracks is written out for every title,
-  in the printed one-line form too. That form sends no `first`, so it must send by itself what the guided
-  run sent.
+- **R14.** On a sheet built with a given first episode, an answer for a group of tracks is written out for every wanted
+  title, in the printed one-line form too. That form sends no `first`, so it must send by itself what the guided run
+  sent.
 
 ## Not done
 
@@ -90,8 +98,7 @@ On the Mac, on stand-ins, with made-up discs:
 
 - Whole jobs with a later disc put in first are in `engine_tv_sheet.rs` and `ctl_engine.rs` of `lazymkv-fake-tools`.
   Passed: `engine_tv_sheet` 66, `ctl_engine` 27, `engine_tv` 25, `compare_job` 26, `report` 39.
-- `lazymkv-ctl`: 304 passed. `lazymkv-core`: 3,113 passed, and 1 and 6 in its other test files, before the question in
-  `lazymkvctl` was built. Its `review_tv` tests, 119, passed after it.
+- `lazymkv-ctl`: 304 passed. `lazymkv-core`: 3,114 passed, and 1 and 6 in its other test files.
 - `golden check` gave the same result before and after the plan change, and `episode-replay` over the public data
   printed the same lines. The goldens hold no plan, so the first of these does not see the rule.
 
