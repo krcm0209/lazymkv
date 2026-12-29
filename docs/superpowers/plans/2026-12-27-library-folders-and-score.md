@@ -186,11 +186,13 @@ Filing into an existing folder:
   counts only while its root is the current one. It is written once every title is filed, beside the remembered
   decision, and a failure is one job.log line. A job filed again under another identity removes the entries it wrote
   for the old one, so a film misread once leaves nothing behind. A `folder` answer alone writes no remembered decision
-  for the disc.
-- **LF-R13. Discs that wait together.** When a job has filed and wrote an entry, each job of that work that is held at
-  the gate for `folder_found` alone, and would file by itself without it (`disposition`), is decided again by itself:
-  `ReviewApproved` with no approved reason, through `wait_for_slot`, with no line in its `review.json`. Any other
-  reason holds it again.
+  for the disc. A job filed again in the folder it was in writes no entry, unless it was corrected to another film or
+  show: so an older disc takes back no newer choice, and a forgotten entry does not come back.
+- **LF-R13. Discs that wait together.** When a job has filed and `folders.json` has an entry of its work, whichever job
+  wrote it, each job of that work that is held at the gate for `folder_found` alone, and would file by itself without it
+  (`disposition`), is decided again by itself: `ReviewApproved` with the answers it has and no approved reason, through
+  `wait_for_slot`, with no line in its `review.json` and one in its job.log. Any other reason holds it again. A job
+  whose own folder answer names a folder that is gone is left as it is: its answer counts before the entry.
 - **LF-R14. How it is changed:** `lazymkvctl folders` lists the entries, `lazymkvctl folders forget ID` drops one, and
   a filed job takes `lazymkvctl review JOB --answer folder=2` or `folder=new` while its rip is kept, which files it
   again and deletes the job's own old file (section 7's existing rule, Z4-16 for a folder left empty). Its list is the
@@ -241,11 +243,13 @@ The reason's sentence, the point (label `Folder`), the question and the printed 
    marked one: `[Enter = leave it open]`. With no list: `Type "new" for a new folder, or give the old one its name
    back and answer later.     [Enter = leave it open]`. On a filed job: `[Enter = leave it as it is]`.
 4. Under "Your answers:": `  the folder: Synthetic Movie (2001)`, or `  the folder: a new one`.
-5. Refusals: `there is no folder 4 on this sheet: answer with a number from 1 to 2, or new`, and `"<word>" is not an
-   answer for folder (a number from the list, or new)`.
+5. Refusals: `there is no folder 4 on this sheet: answer with a number from 1 to 2, or new` (with one folder `answer
+   with 1 or new`, with none `answer with new`), and `"<word>" is not an answer for folder (a number from the list, or
+   new)`.
 6. job.log: `library folder: Synthetic Movie (2001) (the same ID)`, `(your answer)` or `(remembered)`; `library
    folder: 1812 folder names read in 0.4 s, 2 look like this one`; `library folder: Synthetic Movie (2001) is not
-   there any more`; `folders: <error>` when `folders.json` could not be read or written.
+   there any more`; `library folder: the folder of this film or show is known now, so the job is decided
+   again`; `folders: <error>` when `folders.json` could not be read or written.
 7. `lazymkvctl folders`: `movie-900001  Synthetic Movie  goes into  Synthetic Movie (2001)`, or `goes into  a folder
    of its own`; with none: `No folder is remembered.` `forget`: `Forgotten. The next disc of it is looked up again.`,
    or `no folder is remembered as movie-900001`.
@@ -352,7 +356,7 @@ What came to main after this plan was written, and what it changes here (Task 0,
   - `pub fn matches(names: &[String], record: &TmdbRecord, shared_root: bool) -> Matches`
   - `pub fn season_folders(names: &[String]) -> BTreeMap<u32, String>`
 
-- [ ] **Step 1: Failing tests** in `folders.rs`, over a made-up record: movie 900001, "The Synthetic Movie: Part &
+- [x] **Step 1: Failing tests** in `folders.rs`, over a made-up record: movie 900001, "The Synthetic Movie: Part &
   Parcel", original title "Película Sintética", 2001, `tt9000001`.
 
 ```rust
@@ -409,9 +413,9 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
   `matches_puts_each_name_in_one_list`; `season_folders_read_season_1_and_specials` (`Season 1`, `season 002`, `Season
   03 [tvdbid-5]`, `Season 00`, `Specials`, and `Season 01` over `Season 1`; `Season One`, `Extras` and `Season 1 -
   Bonus` give nothing).
-- [ ] **Step 2:** `CARGO test -p lazymkv-core --locked --offline folders`. Expected: FAIL, the module is missing.
-- [ ] **Step 3:** Implement LF-R5 and LF-R10's reading. The tag reader and `title_key` are private functions.
-- [ ] **Step 4:** Run it again. Expected: PASS. Commit: `library folders: which folder names look like a film or
+- [x] **Step 2:** `CARGO test -p lazymkv-core --locked --offline folders`. Expected: FAIL, the module is missing.
+- [x] **Step 3:** Implement LF-R5 and LF-R10's reading. The tag reader and `title_key` are private functions.
+- [x] **Step 4:** Run it again. Expected: PASS. Commit: `library folders: which folder names look like a film or
   show`.
 
 ### Task 2: The answer, the reason and the path in an existing folder (opus)
@@ -443,7 +447,7 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
     …)`, the rest as `movie_path` and `tv_path`, which call them with None
   - `DecisionInputs.folder: Option<&WorkFolder>`
 
-- [ ] **Step 1: Failing tests.**
+- [x] **Step 1: Failing tests.**
   - `naming.rs`: `a_film_in_an_existing_folder_is_named_after_it`: folder `Synthetic Movie (2001)`, `2160p`, edition
     `Long Cut`: `jellyfin` gives `Synthetic Movie (2001)` / `Synthetic Movie (2001) - 2160p Long Cut.mkv`; `combined`
     the same folder and `… - 2160p Long Cut {edition-Long Cut}.mkv`; `plex` the folder `Synthetic Movie (2001)
@@ -467,10 +471,10 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
   - `report/`: `a_folder_answer_stays_out_of_a_report`: a `review.json` and a `transitions.jsonl` line with `{"use":
     "Zq Folder (2001)"}` and with `"new"` lose the key `folder` whole, nothing is counted as unknown, and what is left
     still reads as `Overrides`.
-- [ ] **Step 2:** `CARGO test -p lazymkv-core --locked --offline`. Expected: FAIL to compile, then on the new tests.
-- [ ] **Step 3:** Implement LF-R6, LF-R8's first two sentences, LF-R9 and LF-R12's last sentence. `work_folder` is the
+- [x] **Step 2:** `CARGO test -p lazymkv-core --locked --offline`. Expected: FAIL to compile, then on the new tests.
+- [x] **Step 3:** Implement LF-R6, LF-R8's first two sentences, LF-R9 and LF-R12's last sentence. `work_folder` is the
   first component `movie_path` (without an edition) or `tv_path` builds.
-- [ ] **Step 4:** Run it again. Expected: PASS. Commit: `library folders: an answer names the folder and the namer
+- [x] **Step 4:** Run it again. Expected: PASS. Commit: `library folders: an answer names the folder and the namer
   files in it`.
 
 ### Task 3: The engine looks, and a replay follows (opus)
@@ -498,7 +502,7 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
   - `FakeShares::listings(&self, dir: &str) -> usize`, counted in `before_listing` for exactly that folder; the look's
     metadata reads pass the folder they ask about, never the root
 
-- [ ] **Step 1: Failing tests.** In `folders.rs` over a scratch root and `FakeShares`: each step of LF-R1 ends the
+- [x] **Step 1: Failing tests.** In `folders.rs` over a scratch root and `FakeShares`: each step of LF-R1 ends the
   look (the root's listing count is 0 for steps 1 to 4 and 1 for step 5); `found` is still there after an answer and
   after `new` (step 2); an earlier `folder.json` of another identity, or one with its question open, ends nothing; a
   named folder that is gone gives an open question with `gone`, with an empty list too, and is settled by exactly one
@@ -531,13 +535,13 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
   - In `report.rs`, a stand-in job held for `folder_found` and answered: no form of its report holds a folder's name
     (the list of what stays out names `folder.json`), and its replay says that the engine found something in the
     library.
-- [ ] **Step 2:** `CARGO test -p lazymkv-engine --locked --offline folders` and `CARGO test -p fake-tools --locked
+- [x] **Step 2:** `CARGO test -p lazymkv-engine --locked --offline folders` and `CARGO test -p fake-tools --locked
   --offline --test engine_library_folders -- --test-threads=2`. Expected: FAIL.
-- [ ] **Step 3:** Implement LF-R1 to R4, R7, R10, R11's last sentence and R15. The hold at filing shares
+- [x] **Step 3:** Implement LF-R1 to R4, R7, R10, R11's last sentence and R15. The hold at filing shares
   `collided_noting`'s steps with `folder_found` as its reason. `decide` calls `look` once, after the plan is settled
   and after the first `reach`; writes `folder.json` only after the second `reach`, before the first `decide.json`; and
   hands the `WorkFolder` to every `title_doc`. The entry names go to `core` as `Vec<String>`.
-- [ ] **Step 4:** Run both again, and `CARGO test -p fake-tools --locked --offline --test engine_file_phase --test
+- [x] **Step 4:** Run both again, and `CARGO test -p fake-tools --locked --offline --test engine_file_phase --test
   compare_job -- --test-threads=2`. Expected: PASS. Commit: `library folders: a new film or show is looked up once by
   its folder's name`.
 
@@ -554,7 +558,7 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
   Vec<FoundFolder>, using: Option<String>, new: String }`; `DocInputs.folder: Option<&WorkFolder>`;
   `review_doc::folder_question(doc: &ReviewDoc) -> String`; `answers_of` takes `folder` with a number or `new`.
 
-- [ ] **Step 1: Failing tests.** `review_doc.rs`: a job held for `folder_found` has one job-level point after the
+- [x] **Step 1: Failing tests.** `review_doc.rs`: a job held for `folder_found` has one job-level point after the
   identity point, with sentence 1 for one and for two folders and sentence 2's lines, a marked folder's among them;
   `folder` `2` gives `Use` of the second name, `new` gives `New`, `4`, `0` and `yes` are refused with sentence 5; a
   filed job with a list shows the point closed, says which folder is used, and takes the answer; the answer that
@@ -567,13 +571,13 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
   `engine_library_folders.rs`: `a_sheet_asked_again_for_another_film_looks_for_its_folder` (LF-R8: a `review` request
   with an identity holds that film's folder; with the share stalled it holds none and is still answered), and an
   approval with that identity and folder files without a second hold.
-- [ ] **Step 2:** `CARGO test -p lazymkv-core --locked --offline review`, and Task 3's test command. Expected: FAIL on
+- [x] **Step 2:** `CARGO test -p lazymkv-core --locked --offline review`, and Task 3's test command. Expected: FAIL on
   the new tests.
-- [ ] **Step 3:** Implement. `build_review` gives the job's `folder.json` for the job's own identity and never looks
+- [x] **Step 3:** Implement. `build_review` gives the job's `folder.json` for the job's own identity and never looks
   for it. For another identity, of a job held at the gate or filed, it calls `folders::look` with no answer and no
   `earlier`, after a `reach`, as `collision_files` does. It takes `&Arc<dyn ShareConnector>` in place of `&dyn
   ShareConnector`, since the bounded listing needs it.
-- [ ] **Step 4:** Run them again. Expected: PASS. Commit: `library folders: the review sheet lists the folders it
+- [x] **Step 4:** Run them again. Expected: PASS. Commit: `library folders: the review sheet lists the folders it
   found`.
 
 ### Task 5: lazymkvctl asks for the folder (sonnet)
@@ -587,16 +591,16 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
 - Produces: `Session::ask_folder(&mut self) -> Foldered` (`Word(String)`, `Enter`, `Ended`), called by `guided` and
   `guided_show` after the identity and the sheet asked again, before the titles.
 
-- [ ] **Step 1: Failing tests** in `tests.rs`: Enter with one folder sends it; Enter with two, or with one marked
+- [x] **Step 1: Failing tests** in `tests.rs`: Enter with one folder sends it; Enter with two, or with one marked
   folder, sends no folder and prints `Not answered: …`; a number and `new` are sent; a wrong word is asked again; an
   empty list asks for `new` alone; a filed job is asked with `Enter = leave it as it is` and sends nothing on Enter; a
   sheet without folders asks nothing new; the answers list has sentence 4; the printed one line holds `--answer
   folder=1`; `--answer folder=1` twice is refused; `refuse_given` lets `folder` through on a job with several titles.
   In `ctl_engine.rs`: one guided run over the test pipe, Enter at the folder and `File it now?`, ending in the
   existing folder.
-- [ ] **Step 2:** `CARGO test -p lazymkv-ctl --locked --offline review`. Expected: FAIL on the new tests.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run it and `CARGO test -p fake-tools --locked --offline --test ctl_engine -- --test-threads=2`.
+- [x] **Step 2:** `CARGO test -p lazymkv-ctl --locked --offline review`. Expected: FAIL on the new tests.
+- [x] **Step 3:** Implement.
+- [x] **Step 4:** Run it and `CARGO test -p fake-tools --locked --offline --test ctl_engine -- --test-threads=2`.
   Expected: PASS. Commit: `library folders: lazymkvctl review asks which folder`.
 
 ### Task 6: The folder is remembered and can be changed (opus)
@@ -611,7 +615,7 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
   (`folder_action`, `forget`), shaped as `Sessions` and `SessionAction`; an entry's ID `movie-<TMDb ID>` or `tv-<TMDb
   ID>`; `ENGINE_COMMANDS` gains `folders | folders forget ID`.
 
-- [ ] **Step 1: Failing tests.** Whole jobs: `the_second_disc_of_a_show_is_not_asked` (`tv-mapped-season`, then
+- [x] **Step 1: Failing tests.** Whole jobs: `the_second_disc_of_a_show_is_not_asked` (`tv-mapped-season`, then
   `tv-mapped-season-d2`: the root is listed once in all, and both discs are in one folder);
   `discs_that_wait_together_take_the_first_answer` (both held for `folder_found`, one answered: the other files by
   itself in the same folder, with no line in its `review.json`; with a second reason it stays held);
@@ -624,10 +628,10 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
   asked); a `folders.json` that cannot be read files the job and leaves `folders: …` in job.log. `ipc.rs`: both requests
   parse; an action other than `forget` is refused. `ctl_engine.rs`: `folders`, `folders forget movie-900001`, an unknown
   ID (exit 1) and a missing one (exit 2), with sentence 7.
-- [ ] **Step 2:** `CARGO test -p lazymkv-core --locked --offline ipc`, and Task 3's test command. Expected: FAIL on
+- [x] **Step 2:** `CARGO test -p lazymkv-core --locked --offline ipc`, and Task 3's test command. Expected: FAIL on
   the new tests.
-- [ ] **Step 3:** Implement LF-R12 to R14.
-- [ ] **Step 4:** Run them, and `--test ctl_engine --test engine_refile`. Expected: PASS. Commit: `library folders:
+- [x] **Step 3:** Implement LF-R12 to R14.
+- [x] **Step 4:** Run them, and `--test ctl_engine --test engine_refile`. Expected: PASS. Commit: `library folders:
   the folder of a film or show is remembered, listed and forgotten`.
 
 ### Task 7: What the score counts (sonnet)

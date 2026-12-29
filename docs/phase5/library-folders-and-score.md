@@ -1,13 +1,132 @@
 # Phase 5a, PU-7: the library folders and the score
 
-These are the notes of PU-7 (design, section 16.1), built on the branch `claude/library-folders-plan-e05fb9`. The
-plan is `docs/superpowers/plans/2026-12-27-library-folders-and-score.md` ("the plan"). PU-7 has two parts:
+These are the notes of PU-7 (design, section 16.1). The plan is
+`docs/superpowers/plans/2026-12-27-library-folders-and-score.md` ("the plan"). PU-7 has two parts:
 
-- **The score** (the plan's Tasks 7 and 8) is built. These notes are about it.
-- **The folder question** (Tasks 1 to 6) is not built. It changes the same code as phase 4b's guards, so it waits until
-  they are merged. Until then lazymkv never lists the library root, as before.
+- **The folder question** (Tasks 1 to 6), built on the branch `claude/library-folders` once phase 4b's guards PU-1 and
+  PU-2 were on main.
+- **The score** (Tasks 7 and 8), on main since krcm0209/lazymkv#97.
 
 Moving the owner's lazymkv to the real Movies and Shows folders is the owner's word later (Y4-2). Nothing here does it.
+
+# The folder question
+
+## What it does
+
+Before lazymkv makes a new folder for a film or show, it looks whether the library already has one under another name.
+It reads the names of the folders directly in the Movies or Shows folder, nothing else, and compares them with TMDb's
+title, original title and year.
+
+| What it finds | What happens |
+|---|---|
+| The folder it would make itself, or one it remembers | that folder is used, and the library is not listed |
+| Exactly one folder with the same TMDb, IMDb or TheTVDB ID in its name | it is used, with no question |
+| One or more folders with the same title, with no year or one at most a year away | the job is held with `folder_found` |
+| Nothing | a new folder with lazymkv's own name, as before |
+
+The sheet of a held job, with a made-up film:
+
+```
+1. Folder: your library already has a folder that looks like this one.
+
+   1  Synthetic Movie (2001)
+   new  a new folder, Synthetic Movie (2001) {tmdb-900001}
+
+   As it stands: not answered.
+```
+
+`lazymkvctl review` then asks:
+
+```
+Which folder should it go in? Type a number from the list, or "new".     [Enter = 1]
+```
+
+With several folders, or one that lazymkv uses for another film or show, Enter leaves the question open. In one line
+the answer is `--answer folder=1` or `--answer folder=new`.
+
+A film's files are named after the folder they go in, as Jellyfin and Plex want for versions: `Synthetic Movie
+(2001)/Synthetic Movie (2001) - 2160p.mkv`. A show's episodes keep lazymkv's names and go into the season folder that is
+there (`Season 1` for `Season 01`), else into a new one. No folder that is there is ever renamed or moved.
+
+## What it remembers
+
+- Once every title is filed, `folders.json` in lazymkv's data folder keeps the folder for that film or show. The next
+  disc of it is not asked, and neither is the library listed.
+- Discs that wait together for the same answer go on by themselves after the first of them is filed. One that also
+  waited for something else stays held, also when you have answered that part already: `lazymkvctl approve JOB` files
+  it then.
+- `lazymkvctl folders` lists what is remembered, and `lazymkvctl folders forget movie-900001` drops one entry. No file
+  is touched.
+- `lazymkvctl review JOB --answer folder=2` on a filed job files it again in the other folder while its rip is kept, and
+  deletes the job's own old file.
+- An older disc that is filed again does not take back a newer choice, and an entry that was forgotten does not come
+  back with it.
+- A film filed as the wrong one and corrected leaves no entry behind for the wrong one.
+
+## Decisions of the folder question
+
+The owner approved the plan on 2026-12-27 ("Yes, as recommended") and set its target: the layout that Jellyfin's
+documentation gives, not the names in the owner's own library. These were made while it was built, and the owner has not
+ruled on them:
+
+| Decision | Why | Cost if it is wrong |
+|---|---|---|
+| No problem report holds the found folders or the folder answer (LF-R22) | they are names from the user's library | the replay of such a job shows one explained difference |
+| A review that named only the folder is no remembered decision about the disc (LF-R23) | the folder belongs to the film, not to the disc | the disc's next job asks what it would have asked |
+| A picked folder that is gone when the file is to be put there holds the job again, also after a crash in between (LF-R11) | the job must not make a folder that the user removed | one question more |
+| A `folder.json` that does not read fails the filing | lazymkv cannot say which folder was meant | the file has to be mended or deleted |
+| One folder with the same ID is used also when it is remembered for another work | the ID says that it is this one | two works in one folder |
+| The answer that equals what stands is dropped only on a filed job | on a held job it may take back an earlier answer | job.log says "your answer" in place of "the same ID" |
+| Another film picked for a filed job asks the sheet again, with that film's folders | the film and its folder are answered in one go | one request more |
+| After another folder is picked for a show, the client names the file and the folder, not the full path | it does not know that folder's season folders | a shorter line |
+| A job filed again in the folder it was in writes no entry | an older job would take back a newer choice | the folder is asked for once more |
+| A job corrected to another film inside the same folder writes the entry of the new film | else the right film would have none | one entry |
+| `lazymkvctl folders` leaves out entries of another library root | they are not used while that root is not set | an entry is not seen until the root is set again |
+
+## Known limits of the folder question
+
+It finds no folder, and makes a new one, for:
+
+- a title in another language than TMDb's title and original title;
+- a film one level deeper, as in a folder for a collection, and a loose film file in the library's root;
+- a cut's own folder in Plex's layout (`{edition-…}`), which is one cut's and never offered;
+- a title that stands wholly in square brackets, and dotted initials that begin with A (`A.B.C.(2001)`).
+
+What is not matched is not in the list and cannot be picked. In some scripts the vowel signs are dropped when titles are
+compared, so a folder too many can be offered, never used unasked.
+
+Other limits:
+
+- A file you named by hand for the same film or episode is not noticed. The new file is filed beside it.
+- A library that never lists its folders within 30 seconds keeps the job waiting for the share. Making the film's own
+  folder by hand ends that.
+- A share that goes away and comes back within one look, and a folder renamed only in upper and lower case, are not
+  noticed.
+- A disc that had to be copied whole can ask twice in a row: first for its titles, then for the folder.
+- A show whose folder is renamed while one of its jobs has filed some episodes and not all fails until the old name is
+  back or the disc is ripped again.
+- With `jellyfin10_compat` on and no TMDb record in hand, a sheet can leave out a file's path.
+- A very long title is cut in the folder's name that the sheet shows after `new`, as it is on the disk.
+- A folder's number in the one-line form is that of the sheet as it is now. A number read on an earlier sheet can mean
+  another folder. Without `--yes` the folder's name is printed first and nothing is sent.
+- After another folder is picked, a file that was in the way at the old path is still named as unanswered.
+- In a job that was held at filing because its folder was gone, a replay shows the question while the recorded decision
+  does not, until the job is decided again.
+- A waiting disc can stay held although its folder is known by then: after a stop of the engine at that moment, or with
+  `file_phase_concurrency` above 1. Approving it as it stands files it, and so does the next filing of that film or show.
+- A disc that was put in before a library folder was changed in the settings, and is filed after that, can replace the
+  entry of the new library folder with one of the old. The next disc is then asked.
+- In two rare cases nothing is remembered and the next disc is asked: a film corrected inside the same folder after its
+  entry was forgotten or replaced, and a move to a new folder that was stopped just before the entry was written.
+
+## Tests of the folder question
+
+`crates/core/src/folders.rs` holds the matching's unit tests, `crates/core/src/review_doc/tests/folders.rs` the sheet's
+and `crates/ctl/src/review_cmd/tests.rs` the questions'. `crates/fake-tools/tests/engine_library_folders.rs` runs whole
+jobs with the stand-in tools, and `ctl_engine.rs` the commands against a real engine. No real disc and no real library
+was used.
+
+# The score
 
 ## What the score is
 
@@ -51,7 +170,7 @@ engine's answer: `since_unix`; the rows `without_question`, `after_question` and
   would seem to be for other folders. It does the same when the engine could not read the job folders when it started.
 - The answer holds counts and reasons only: no title, path or job ID.
 
-## Decisions
+## Decisions of the score
 
 The owner approved the plan on 2026-12-27 ("Yes, as recommended"), with its rulings LF-R16 to LF-R21 on the score. These
 were made while it was built, and the owner has not ruled on them:
@@ -67,7 +186,7 @@ were made while it was built, and the owner has not ruled on them:
 | An unreadable `settings.json`, or a jobs folder that could not be read at the start, refuses the request | the counts would be wrong, with a wrong reason | no counts until it is mended and, for the jobs folder, the engine is started again |
 | `None of the discs counted here has been filed yet.` when no counted disc is filed but some are left out | the approved sentence would be false: a film first ripped for a test library and ripped again for the real one is in the library, but not counted | one sentence |
 
-## Known limits
+## Known limits of the score
 
 - A file that is renamed, moved or replaced by hand is not seen. The command says so each time.
 - Two lines missing from a history, where the job returned to the state it left, are not noticed as a gap.
@@ -85,7 +204,7 @@ were made while it was built, and the owner has not ruled on them:
 - The score shares its workers with the review sheets. While eight of them are at work it is refused with the sentence
   they use, and can be asked again.
 
-## Tests
+## Tests of the score
 
 `crates/core/src/score.rs` holds the rules' unit tests. `crates/fake-tools/tests/engine_score.rs` runs whole jobs with
 the stand-in tools: filed at once, held and corrected, failed and retried, discarded, asked in the middle of a job, an

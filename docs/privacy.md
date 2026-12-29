@@ -199,7 +199,10 @@ more, and leaves out each part in which it still finds something.
   own folder on this PC and then deleted.
 - **What is in your library.** No request and no message holds a list of your films. Before it files a film, lazymkv
   looks into that one film's folder. If a file is already there, the message to your webhook says that the path is
-  taken.
+  taken. For a film or show that has no folder yet, lazymkv also reads the names of the folders in your Movies or
+  Shows folder, to find one that you named yourself. It keeps the ones that look like the film or show on this PC and
+  sends that list nowhere; no problem report holds it. The folder a film is filed in is part of its path, so a message
+  to your webhook can name that one.
 - **File paths.** Neither website is ever sent one. Your webhook can be, as shown above.
 - **Your MakeMKV key.** lazymkv reads it for one purpose: to remove it from the MakeMKV logs that it keeps.
 - **Your token, webhook addresses and share passwords.** They are kept in Windows Credential Manager. The token goes
