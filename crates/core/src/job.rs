@@ -530,8 +530,9 @@ pub enum Event {
     /// 6.4 step 14: the rename into the final path failed, with its 10.2 class.
     FileFailed { failure: Failure },
     /// 6.4 step 14: the rename met a file already at the final path (or a final folder the share reports and the engine
-    /// cannot open); `reasons` are the job's, with `path_collision`. Taken only in Verified: the job goes to NeedsReview
-    /// at the disposition gate, deleting the partial file, and notifies (spec 7: a file the job did not create is never
+    /// cannot open); `reasons` are the job's, with `path_collision`. Or the library folder that was picked for the film
+    /// or show is gone, with `folder_found` (LF-R11). Taken only in Verified: the job goes to NeedsReview at the
+    /// disposition gate, deleting the partial file, and notifies (spec 7: a file the job did not create is never
     /// overwritten). Phase 3 design, parts 6.7 and 6.8; spec 10.1. Def: P3-T3. Use: P3-T10, P3-T11.
     FileCollided { reasons: Vec<ReviewReason> },
     /// Spec 10.1 "share unreachable"; section 7.

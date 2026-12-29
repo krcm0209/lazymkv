@@ -1666,7 +1666,7 @@ fn a_masked_path_keeps_only_the_names_of_fields() {
 
 /// The jobs that only the replay's tests need.
 static REPLAYED: LazyLock<Vec<Job>> = LazyLock::new(|| {
-    let runs: [fn() -> Job; 5] = [no_evidence, late_lookup, mapped_menu, foreign_film, half_a_film];
+    let runs: [fn() -> Job; 6] = [no_evidence, late_lookup, mapped_menu, foreign_film, half_a_film, library_folder];
     std::thread::scope(|scope| {
         let threads = runs.map(|run| scope.spawn(run));
         threads.into_iter().map(|thread| thread.join().expect("a stand-in job")).collect()
@@ -1742,6 +1742,24 @@ fn long_record() -> Value {
     let mut record = film_record();
     record["runtime"] = json!(179);
     record
+}
+
+/// The folder that a person made for the film, in a spelling of its own.
+const BY_HAND: &str = "Zqtmdb Night of Glass (2001) [Zqshelf 7]";
+
+/// A film held for a folder of the library that looks like it, answered with that folder and filed there.
+fn library_folder() -> Job {
+    let folders = Folders::make();
+    let h = film_harness(&folders, &[], main_movie(), json!({}));
+    let by_hand = folders.home.join("Zq movies").join(BY_HAND);
+    fs::create_dir(&by_hand).unwrap();
+    let id = film_in(&h, "NeedsReview");
+    let decision = h.record(&id).titles[0].decision.clone().unwrap();
+    assert_eq!(decision.reviews, [ReviewReason::FolderFound]);
+    approve(&mut client(&h), &id, json!({"folder": {"use": BY_HAND}}));
+    ends(&h, &id, "Filed");
+    assert!(by_hand.join(format!("{BY_HAND} - 1080p.mkv")).is_file());
+    folders.read(&h, "library-folder", &id)
 }
 
 /// A stand-in job by its name.
@@ -1959,6 +1977,8 @@ fn what_a_replay_gives_for_each_stand_in_job() {
         ("foreign-film", 0, SAME),
         ("half-a-film", 0, SAME),
         ("mapped-menu", 0, SAME),
+        // The folder is answered for, and its name is cut on both sides.
+        ("library-folder", 0, SAME),
         // The library's file is moved aside, so the rules decide without it.
         ("replaced", 0, SAME),
         // These met the library, which is in no report.
@@ -2046,9 +2066,13 @@ fn a_job_that_met_the_library_or_a_menu_map_says_so() {
     let map = "The engine read a map of the disc's menu for this job";
     let never = "What the library held and the map of the disc's menu are in no report. Names, paths, typed names and \
                  what a sentence quotes are cut on both sides, so they are not compared.";
-    for (name, met_library, had_map) in
-        [("filed", false, false), ("collision", true, false), ("replaced", true, false), ("mapped-menu", false, true)]
-    {
+    for (name, met_library, had_map) in [
+        ("filed", false, false),
+        ("collision", true, false),
+        ("replaced", true, false),
+        ("library-folder", true, false),
+        ("mapped-menu", false, true),
+    ] {
         let out = replay(&report_of(job(name)), &tmdb(film_record())).out;
         assert!(out.contains(never), "{name}: {out}");
         assert_eq!((out.contains(library), out.contains(map)), (met_library, had_map), "{name}: {out}");
@@ -2056,6 +2080,22 @@ fn a_job_that_met_the_library_or_a_menu_map_says_so() {
     let out = replay(&report_of(job("collision")), &tmdb(film_record())).out;
     let reason = ReviewReason::PathCollision.as_str();
     assert!(differences(&out).iter().any(|line| line.contains("/reviews/") && line.contains(reason)), "{out}");
+}
+
+/// LF-R22: no form of a report holds the name of a folder of the library. The answer has it, and so has folder.json,
+/// which stays out whole.
+#[test]
+fn the_name_of_a_library_folder_is_in_no_report() {
+    let job = job("library-folder");
+    assert_eq!(job.json("folder.json")["using"], BY_HAND);
+    assert_eq!(job.json("review.json")["overrides"]["folder"]["use"], BY_HAND);
+    let small = write(&small_report(&job.files, &job.pc, VERSION).unwrap().report);
+    let full = report_of(job);
+    for text in [&small, &full] {
+        assert!(!holds_zq(text) && !text.contains("shelf 7"), "{:?}", lines_with_zq(text));
+    }
+    assert!(full.lines().any(|line| line.contains("the names of folders in the library")), "{full}");
+    assert!(!read(&full).unwrap().sections.iter().any(|part| part.name.ends_with("folder.json")));
 }
 
 /// A rule that decides otherwise shows: here the job's threshold is above every confidence.

@@ -314,7 +314,8 @@ impl Autostart for FakeAutostart {
 
 /// What a `FakeShares` has been told, keyed by the exact root string (Ruling T8-a): the free bytes, the reach, the
 /// volumes, each stalled root's gate (the same `Arc` its `StallGate` holds), the access `access` reports and the free
-/// space errors; and what it counted: the calls of `reach` and `free_bytes`, and the delayed reach answers.
+/// space errors; and what it counted: the calls of `reach`, `free_bytes` and `before_listing`, and the delayed reach
+/// answers.
 #[derive(Default)]
 struct SharesState {
     free: BTreeMap<String, u64>,
@@ -323,6 +324,8 @@ struct SharesState {
     stalls: BTreeMap<String, Gate>,
     /// Each root whose bounded listings `stall_listings` holds, with its gate. Def: whole-branch review B1.
     listing_stalls: BTreeMap<String, Gate>,
+    /// The `before_listing` calls of each folder, counted at entry, before a stall. Def: LF-T3.
+    listings: BTreeMap<PathBuf, usize>,
     access: BTreeMap<String, &'static str>,
     free_errors: BTreeMap<String, String>,
     /// The `reach` calls of each root, counted at entry, before a stall. Def: PR #14 review round 1 (R33).
@@ -351,7 +354,8 @@ type Gate = Arc<(Mutex<GateState>, Condvar)>;
 
 /// Fake shares (spec 4.3, design part 4.2, Ruling T8-a): every root is reachable, has `u64::MAX` free bytes, is its
 /// own volume, reports no access and answers at once until a test says otherwise. Roots are matched by their exact
-/// string, so no path rule runs. It counts each root's `reach` and `free_bytes` calls (`reaches`, `free_reads`).
+/// string, so no path rule runs. It counts each root's `reach` and `free_bytes` calls (`reaches`, `free_reads`), and
+/// each folder's bounded listings (`listings`).
 /// Def: T8, T3-17. Use: T22 to T29, T3-17.
 pub struct FakeShares {
     state: Mutex<SharesState>,
@@ -428,6 +432,12 @@ impl FakeShares {
     /// stall held it. Def: PR #14 review round 1 (R33). Use: PR #14 review round 1 (R33, R34, R11).
     pub fn free_reads(&self, root: &str) -> usize {
         lock(&self.state).free_reads.get(root).copied().unwrap_or(0)
+    }
+
+    /// How many times `before_listing(dir)` was called for exactly this folder, not for one below it, each counted as
+    /// the call came in, before a stall held it. Def: LF-T3.
+    pub fn listings(&self, dir: &str) -> usize {
+        lock(&self.state).listings.get(Path::new(dir)).copied().unwrap_or(0)
     }
 
     /// Lets the next `calls` calls of `reach(root)` answer as before; the call after them, and every later one, answers
@@ -560,6 +570,7 @@ impl ShareConnector for FakeShares {
     }
 
     fn before_listing(&self, dir: &Path) {
+        *lock(&self.state).listings.entry(dir.to_path_buf()).or_default() += 1;
         let gate = lock(&self.state).listing_stalls.iter().find(|(root, _)| dir.starts_with(root)).map(|(_, gate)| {
             Arc::clone(gate)
         });
@@ -1047,6 +1058,18 @@ mod tests {
         shares.before_listing(Path::new("/other/rip"));
         gate.release();
         got.recv_timeout(Duration::from_secs(5) * crate::testutil::ci_factor()).unwrap();
+    }
+
+    #[test]
+    fn listings_are_counted_for_exactly_their_folder() {
+        let shares = FakeShares::new();
+        let (root, film) = (Path::new("/m"), Path::new("/m").join("film"));
+        assert_eq!(shares.listings("/m"), 0);
+        shares.before_listing(&film);
+        assert_eq!(shares.listings("/m"), 0, "a folder below the root is not the root");
+        shares.before_listing(root);
+        shares.before_listing(root);
+        assert_eq!((shares.listings("/m"), shares.listings(film.to_str().unwrap())), (2, 1));
     }
 
     #[test]

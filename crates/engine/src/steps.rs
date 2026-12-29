@@ -24,6 +24,7 @@ use lazymkv_core::decision::{
     filed_role, remember, same_path_reviews, Disposition, FileDecision, Made, COPY_LABEL_MAX, KEEP_BOTH_COPY,
 };
 use lazymkv_core::disc::{disc, equal_titles, match_in_copy, same_scan_title, Disc, Title, TitleSource};
+use lazymkv_core::folders::{FolderHow, WorkFolder};
 use lazymkv_core::ipc::{job_summary, OutputStream, CANCELLED};
 use lazymkv_core::job::{decision_done, Action, Event, Failure, FailureClass, OutputCause, State, Tool};
 use lazymkv_core::lookup::tmdb::TmdbKind;
@@ -52,8 +53,11 @@ use lazymkv_core::ustar::{ustar_entry, DEFAULT_PROFILE_NAME};
 use lazymkv_core::verify::{
     failure_reviews, removed_scan_streams, rip_title, selected_streams, verify_final, verify_rip, VerifyReport,
 };
-use lazymkv_dev::cmd::decide::{decide_doc, DecideDoc, DecideInputs, DecisionEntry, EngineDecideDoc};
-use lazymkv_dev::evidence::Ctx;
+use lazymkv_dev::cmd::decide::{
+    decide_doc, read_work_folder, replay_answers, DecideDoc, DecideInputs, DecisionEntry, EngineDecideDoc,
+};
+use lazymkv_dev::cmd::plan::replay_overrides;
+use lazymkv_dev::evidence::{resolve_recording, Ctx};
 use lazymkv_dev::pyjson::{dumps, Style};
 use lazymkv_platform::{
     did_not_answer, rename_no_replace, rename_replacing, within, write_atomic, Ejector, Host, Platform, ProcessGuard,
@@ -71,9 +75,10 @@ use crate::arrival::{chain_inputs, round_inputs};
 use crate::file_phase::{
     engine_decide_inputs, is_own, job_menu, library_facts, library_unread, lookup_word, move_aside, own_files,
     partial_path, place_with, planned_again, put_back_landing, put_back_with, read_back_inputs, refetch_stale,
-    refreshed_plan, remove_emptied, replaced_dir, settle_earlier, settle_unless_filed_there, settle_unwanted,
-    staged_text, Earlier, NotPlaced, OwedCheck, Placed, Refetched, RenameFn,
+    refreshed_plan, remove_emptied, replaced_dir, replay_options, settle_earlier, settle_unless_filed_there,
+    settle_unwanted, staged_text, Earlier, NotPlaced, OwedCheck, Placed, Refetched, RenameFn,
 };
+use crate::folders::{is_there, look, Ask, Look, FOLDER_COPY};
 use crate::menu_keep::{apply_note, hand_over, keep_for_job, NoteChange};
 use crate::menu_map::{disc_id_of, make_for_job, AgentSeam};
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
@@ -108,6 +113,12 @@ const MENU_MAP_OTHER_DISC: &str = "the job's menu map is for another disc";
 /// The detail of the job's `menu_map_not_used` note, and of its job.log line after `menu map: not used: `: the job
 /// has no disc ID, so its menu map cannot act (SC-8).
 const MENU_MAP_NO_DISC_ID: &str = "the job has no disc ID, so its menu map cannot act";
+
+/// The head of each job.log line about the library folder of the job's film or show.
+const LIBRARY_FOLDER: &str = "library folder: ";
+
+/// The end of such a line, after the name of a folder that was picked and is gone.
+const IS_GONE: &str = " is not there any more";
 
 /// Ruling R23.6: a failed rip's staging is out of space below 1 MiB free, because design part 5.6 gives no number.
 const OUT_OF_SPACE: u64 = 1_048_576;
@@ -576,19 +587,39 @@ fn add_collision(record: &mut JobRecord, path: String) {
     }
 }
 
-/// The record edit of a collision found at filing (phase 3 design, part 6.7): `path_collision` added to the title
-/// `key`'s decision reviews, kept sorted and unique, its disposition NeedsReview as `same_path_reviews` makes it for a
-/// shared path, and `path` added to the record's collisions [ENG-22]. Every other field, a `filed` record included,
-/// is left as it is. Def: P3-T11. Use: P3-T16.
-fn hold_for_collision(record: &mut JobRecord, key: &str, path: String) {
+/// Why File holds a job instead of filing a title of it.
+#[derive(Clone, Debug)]
+enum HeldAtFiling {
+    /// Something is at the title's final path, which is this one (phase 3 design, part 6.7).
+    Collision(String),
+    /// The library folder that was picked for the film or show is gone (LF-R11).
+    FolderGone,
+}
+
+impl HeldAtFiling {
+    fn reason(&self) -> ReviewReason {
+        match self {
+            HeldAtFiling::Collision(_) => ReviewReason::PathCollision,
+            HeldAtFiling::FolderGone => ReviewReason::FolderFound,
+        }
+    }
+}
+
+/// The record edit of a job held at filing (phase 3 design, part 6.7): the reason of `why` added to the title `key`'s
+/// decision reviews, kept sorted and unique, its disposition NeedsReview as `same_path_reviews` makes it for a shared
+/// path, and a collision's path added to the record's collisions [ENG-22]. Every other field, a `filed` record
+/// included, is left as it is. Def: P3-T11. Use: P3-T16. Changed: LF-T3.
+fn hold_at_filing(record: &mut JobRecord, key: &str, why: HeldAtFiling) {
     let decision = record.titles.iter_mut().find(|title| title.key == key).and_then(|title| title.decision.as_mut());
     if let Some(decision) = decision {
         let mut reviews = std::mem::take(&mut decision.reviews);
-        reviews.push(ReviewReason::PathCollision);
+        reviews.push(why.reason());
         decision.reviews = sorted_unique(reviews);
         decision.disposition = Disposition::NeedsReview;
     }
-    add_collision(record, path);
+    if let HeldAtFiling::Collision(path) = why {
+        add_collision(record, path);
+    }
 }
 
 /// T36-R13 at the gate: each decision whose title's record keeps `copy_hash_errors` (the copy it was extracted from
@@ -3064,8 +3095,16 @@ impl Step<'_> {
     /// Ruling W22, or `free_copy`'s) or the decision could not be made; only a library listing that did not answer
     /// within the share limit is an Err with `timed_out` set (T35-E28). The library read is an episode's, of its final
     /// path alone, when the title is filed as an episode (`filed_role`, the owner's Assign titles counted; T42-R17).
-    /// `menu_note` gathers the change of the note `menu_map_not_used` (`read_job_menu`).
-    fn title_doc(&self, ctx: &Ctx, plan: &Plan, key: &str, menu_note: &mut NoteChange) -> Result<DecideDoc, Unlisted> {
+    /// `menu_note` gathers the change of the note `menu_map_not_used` (`read_job_menu`), and `folder` is what Decide's
+    /// one look at the library gave (`look_for_folder`).
+    fn title_doc(
+        &self,
+        ctx: &Ctx,
+        plan: &Plan,
+        key: &str,
+        folder: Option<&WorkFolder>,
+        menu_note: &mut NoteChange,
+    ) -> Result<DecideDoc, Unlisted> {
         let own = own_files(&self.job.record);
         let probes = lock(&self.steps.probes).get(&(self.id.to_string(), key.to_string())).cloned();
         let mut inputs = match &probes {
@@ -3079,6 +3118,7 @@ impl Step<'_> {
             }
         };
         self.read_job_menu(ctx, key, &mut inputs, menu_note);
+        inputs.folder = folder.cloned();
         let planned = plan.titles.iter().find(|title| title.key == key);
         let filed = planned.map(|planned| filed_role(planned, inputs.overrides.as_ref()));
         let episode = matches!(filed, Some(Ok(PlannedRole::Episode(_))));
@@ -3166,6 +3206,91 @@ impl Step<'_> {
         }
     }
 
+    /// The look at the library for the folder of the film or show of `plan` (LF-R1; `folders::look`) under `root`, the
+    /// library root of the plan's kind. None, with nothing read, when the job has no TMDb record of the plan's identity
+    /// (the one the title documents name the files with) or the root is blank, as no path is built then (LF-R7). A
+    /// file of remembered folders that does not read is the job.log line `folders: <error>`, and none is known then. So
+    /// is the job's own folder.json, which then counts as absent. Err as `folders::look`'s, or the refusal line of the
+    /// job's answers. Def: LF-T3.
+    fn look_for_folder(&self, ctx: &Ctx, plan: &Plan, root: Option<&str>) -> Result<Option<Look>, Unlisted> {
+        let Some((root, identity)) = configured_root(root).zip(plan.identity.tmdb) else { return Ok(None) };
+        let options = replay_options(&self.job.job_dir);
+        let recording = resolve_recording(ctx, None, &self.job.job_dir.display().to_string());
+        let answers = recording.ok().and_then(|recording| replay_answers(ctx, &recording, &options).ok());
+        let record = answers.and_then(|answers| answers.recorded).filter(|record| record.identity == identity);
+        let Some(record) = record.filter(|record| (record.identity.kind == TmdbKind::Tv) == (plan.kind == Kind::Tv))
+        else {
+            return Ok(None);
+        };
+        let overrides = replay_overrides(ctx, &options).map_err(|refused| refused.line)?;
+        let remembered = self.steps.store.folders().map(|file| file.folders).unwrap_or_else(|error| {
+            self.log(&format!("folders: {error}"));
+            Vec::new()
+        });
+        let ask = Ask {
+            root: root.to_string(),
+            settings: self.job.settings.clone(),
+            record,
+            answer: overrides.and_then(|overrides| overrides.folder),
+            earlier: self.job_folder(ctx),
+            remembered,
+        };
+        look(&self.steps.shares, &ask).map(Some)
+    }
+
+    /// The job's folder.json; None when there is none, or when it does not read, with the line `folders: <error>` in
+    /// job.log.
+    fn job_folder(&self, ctx: &Ctx) -> Option<WorkFolder> {
+        let path = self.job.job_dir.join(FOLDER_COPY);
+        if !path.is_file() {
+            return None;
+        }
+        read_work_folder(ctx, &path).map_err(|refused| self.log(&format!("folders: {}", refused.line))).ok()
+    }
+
+    /// Keeps `folder` as the job's folder.json, which a replay reads, and removes an older one when there is none
+    /// (LF-R15). Err is `<path>: <error>`.
+    fn keep_folder(&self, folder: Option<&WorkFolder>) -> Result<(), String> {
+        let path = self.job.job_dir.join(FOLDER_COPY);
+        let kept = match folder {
+            Some(folder) => serde_json::to_vec_pretty(folder).map_err(io::Error::from).and_then(|mut bytes| {
+                bytes.push(b'\n');
+                write_atomic(&path, &bytes)
+            }),
+            None => match fs::remove_file(&path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                removed => removed,
+            },
+        };
+        kept.map_err(|error| shown(&path, error))
+    }
+
+    /// What a look gave, in job.log.
+    fn log_look(&self, look: &Look) {
+        if let Some(gone) = look.folder.as_ref().and_then(|folder| folder.gone.as_ref()) {
+            self.log(&format!("{LIBRARY_FOLDER}{gone}{IS_GONE}"));
+        }
+        if let Some(listed) = look.listed {
+            let found = look.folder.as_ref().map_or(0, |folder| folder.found.len());
+            let (names, seconds) = (listed.names, listed.seconds);
+            let plural = if names == 1 { "" } else { "s" };
+            let looks = if found == 1 { "looks" } else { "look" };
+            self.log(&format!(
+                "{LIBRARY_FOLDER}{names} folder name{plural} read in {seconds:.1} s, {found} {looks} like this one"
+            ));
+        }
+        let Some(folder) = &look.folder else { return };
+        if let Some(name) = &folder.using {
+            let how = match folder.how {
+                Some(FolderHow::Id) => " (the same ID)",
+                Some(FolderHow::Answer) => " (your answer)",
+                Some(FolderHow::Remembered) => " (remembered)",
+                None => "",
+            };
+            self.log(&format!("{LIBRARY_FOLDER}{name}{how}"));
+        }
+    }
+
     /// `<key>/decide.json` (design part 7.1): the document with the audio rule's and lazymkv's versions as its last two
     /// keys, through `dumps` with `INDENT1_ASCII` and a newline, written with write_atomic.
     fn write_decide_json(&self, doc: DecideDoc) -> Result<(), String> {
@@ -3242,6 +3367,11 @@ impl Step<'_> {
     /// Decide's reads never reads as an empty library. An unset root asks nothing, as the namer then gives no path. A
     /// title document that cannot be built, a library read that fails included, is DecisionFailed classed by `reach` of
     /// that root (`share_or_unknown`, T35-R14): Unknown with its error while it answers.
+    ///
+    /// Before the first title it looks once for the library folder that the film or show has already
+    /// (`look_for_folder`), and gives what it found to every title's document. Once the second `reach` has answered, it
+    /// keeps that as the job's folder.json (`keep_folder`), before the first decide.json, and says in job.log what the
+    /// look gave. When Decide ends earlier, folder.json stays as it was (LF-R3, LF-R15).
     fn decide(&self) -> Outcome {
         let failed = |failure| Event::DecisionFailed { failure };
         let mut plan = self.job_plan(failed)?.clone();
@@ -3285,6 +3415,9 @@ impl Step<'_> {
         if let Err(error) = self.leave_out_not_wanted(&plan) {
             return Ok(unknown(failed, error));
         }
+        let look = self.look_for_folder(&ctx, &plan, library);
+        let look = look.map_err(|error| self.unlisted(failed, &[library], error))?;
+        let folder = look.as_ref().and_then(|look| look.folder.as_ref());
         let mut docs = Vec::new();
         // SC-8: one post of the note `menu_map_not_used` for the whole Decide run, from the map it used.
         let mut menu_note = NoteChange::Leave;
@@ -3298,7 +3431,7 @@ impl Step<'_> {
                     return Ok(self.unit_end(error));
                 }
             }
-            let doc = self.title_doc(&ctx, &plan, &planned.key, &mut menu_note);
+            let doc = self.title_doc(&ctx, &plan, &planned.key, folder, &mut menu_note);
             if doc.is_err() {
                 self.post_menu_note(&mut menu_note);
             }
@@ -3332,6 +3465,10 @@ impl Step<'_> {
             }
         }
         self.check_cancel()?;
+        self.keep_folder(folder).map_err(|error| unknown(failed, error))?;
+        if let Some(look) = &look {
+            self.log_look(look);
+        }
         for doc in docs {
             self.write_decide_json(doc).map_err(|error| unknown(failed, error))?;
         }
@@ -3581,6 +3718,10 @@ impl Step<'_> {
     /// `<partial> could not be renamed to <path>: <error>`; a replacing rename that fails, and every failure after a
     /// file was moved aside, stay Unknown.
     ///
+    /// LF-R11: the library folder that the job's folder.json names for the film or show is never made here. It gets one
+    /// metadata read right before `create_dir_all`, and when it is gone while the library root answers `reach`, the job
+    /// is held with `folder_gone`: FileCollided with `folder_found`, and the question open again.
+    ///
     /// Replace (phase 3 design, part 6.7; Def: P3-T11. Use: P3-T16): for a title whose final path has a `Replace`
     /// answer in the job's review.json, and only then, `replace_existing` moves the file found at exactly that path
     /// into the job's `replaced` folder just before the rename; a rename that still finds a file is a collision. A
@@ -3635,6 +3776,8 @@ impl Step<'_> {
                 Ok((planned.key.clone(), path.path.clone()))
             })
             .collect::<Result<Vec<(String, String)>, StepResult>>()?;
+        let picked = self.job_folder(&Ctx::from_process()).filter(|folder| Some(folder.identity) == plan.identity.tmdb);
+        let picked = picked.filter(|folder| !folder.open);
         let mut job_root = None;
         for planned in plan.wanted_titles() {
             let key = planned.key.as_str();
@@ -3707,6 +3850,17 @@ impl Step<'_> {
                         let message = format!("the partial file {gone} is gone and {shown} holds no file");
                         return Ok(unknown(failed, message));
                     }
+                }
+            }
+            // LF-R11: the folder that was picked is never made here.
+            if let Some((folder, name)) = picked.as_ref().and_then(|folder| Some((folder, folder.using.as_ref()?))) {
+                let there = is_there(&self.steps.shares, &Path::new(&path.root).join(name));
+                if !there.map_err(|error| self.unlisted(failed, &library, error))? {
+                    // A share that stopped answering since the first `reach` reports a missing path as NotFound.
+                    if let Reach::Unreachable(why) = self.steps.shares.reach(&path.root) {
+                        return Ok(with(Event::ShareLost, unanswered(&why)));
+                    }
+                    return self.folder_gone(key, folder, name);
                 }
             }
             if let Some(folder) = target.parent() {
@@ -3872,11 +4026,8 @@ impl Step<'_> {
         remember(fingerprint, &typed, plan, &decisions, &review.overrides, &made)
     }
 
-    /// A collision found at filing for the title `key` at `path` (phase 3 design, part 6.7; LIB-8 and L7): the job.log
-    /// line `<key>: <sentence>; the job is held for review with path_collision and its partial file is deleted`, then
-    /// `hold_for_collision`'s record edit posted with FileCollided, whose reasons are the job summary's review reasons
-    /// after that edit (the job's reasons with `path_collision`), sorted and unique. Titles renamed earlier in this run
-    /// keep their `filed` record. Err is the cancelled result. Def: P3-T11. Use: P3-T16.
+    /// A collision found at filing for the title `key` at `path` (phase 3 design, part 6.7; LIB-8 and L7): the job is
+    /// held as `held_at_filing` holds it, with `path_collision`. Def: P3-T11. Use: P3-T16.
     fn collided(&self, key: &str, path: &str, sentence: &str) -> Outcome {
         self.collided_noting(key, path, sentence, "")
     }
@@ -3893,19 +4044,58 @@ impl Step<'_> {
         let forgotten = review_store::forget_collisions(&self.job.job_dir, &|answer| !same_path(&answer.path, path))
             .map_err(|error| unknown(failed, format!("{key}: {error}")))?;
         let note = if note.is_empty() { String::new() } else { format!(". {note}") };
+        let forgotten = forgotten
+            .then(|| format!("{key}: the earlier answer for {path} is forgotten, so the sheet asks again"));
+        self.held_at_filing(key, HeldAtFiling::Collision(path.to_string()), sentence, &note, forgotten)
+    }
+
+    /// The library folder `name` of `folder`, the job's folder.json, was picked for the film or show and is gone when
+    /// the title `key` is to be filed in it (LF-R11): folder.json says so with its question open again, and the job is
+    /// held as `held_at_filing` holds it, with `folder_found`. A folder.json that cannot be written gives FileFailed
+    /// { Unknown } with `<key>: <path>: <error>`, and the job is not held. Def: LF-T3.
+    fn folder_gone(&self, key: &str, folder: &WorkFolder, name: &str) -> Outcome {
+        let asked = WorkFolder {
+            using: None,
+            how: None,
+            gone: Some(name.to_string()),
+            open: true,
+            seasons: BTreeMap::new(),
+            ..folder.clone()
+        };
+        let failed = |failure| Event::FileFailed { failure };
+        self.keep_folder(Some(&asked)).map_err(|error| unknown(failed, format!("{key}: {error}")))?;
+        let line = format!("{LIBRARY_FOLDER}{name}{IS_GONE}");
+        self.held_at_filing(key, HeldAtFiling::FolderGone, "its library folder is gone", "", Some(line))
+    }
+
+    /// Holds the job for review because of the title `key` (phase 3 design, part 6.7; LF-R11): the job.log line `<key>:
+    /// <sentence>; the job is held for review with <the reason of why> and its partial file is deleted<note>`, then
+    /// `line`, then the record edit `hold_at_filing` posted with FileCollided, whose reasons are the job summary's
+    /// review reasons after that edit (the job's reasons with that of `why`), sorted and unique. Titles renamed earlier
+    /// in this run keep their `filed` record. Err is the cancelled result.
+    fn held_at_filing(
+        &self,
+        key: &str,
+        why: HeldAtFiling,
+        sentence: &str,
+        note: &str,
+        line: Option<String>,
+    ) -> Outcome {
+        let reason = why.reason();
         self.log(&format!(
-            "{key}: {sentence}; the job is held for review with path_collision and its partial file is deleted{note}"
+            "{key}: {sentence}; the job is held for review with {} and its partial file is deleted{note}",
+            reason.as_str()
         ));
-        if forgotten {
-            self.log(&format!("{key}: the earlier answer for {path} is forgotten, so the sheet asks again"));
+        if let Some(line) = line {
+            self.log(&line);
         }
         let mut after = self.job.record.clone();
-        hold_for_collision(&mut after, key, path.to_string());
+        hold_at_filing(&mut after, key, why.clone());
         let mut reasons = job_summary(&after).review_reasons;
-        reasons.push(ReviewReason::PathCollision);
+        reasons.push(reason);
         let reasons = sorted_unique(reasons);
-        let (key, path) = (key.to_string(), path.to_string());
-        if !self.post_edit(move |record| hold_for_collision(record, &key, path)) {
+        let key = key.to_string();
+        if !self.post_edit(move |record| hold_at_filing(record, &key, why)) {
             return Err(cancelled());
         }
         Ok(event(Event::FileCollided { reasons }))

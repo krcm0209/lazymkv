@@ -21,6 +21,8 @@ pub const REMEMBERED_FORMAT: &str = "lazymkv remembered v1";
 pub const SESSION_FORMAT: &str = "lazymkv session v1";
 /// The job folder's `sessions.json` format (phase 4 design part 7.3, T42-R10). Def: phase 4 pull request 2.
 pub const SESSIONS_FILE_FORMAT: &str = "lazymkv sessions v1";
+/// folders.json's format: the library folder of each film and show that has been filed (LF-R12). Def: LF-T3.
+pub const FOLDERS_FORMAT: &str = "lazymkv folders v1";
 
 /// Ok when `document["format"]` is `expected` or a minor version of it (`<name> v<major>[.<minor>]`, same name and
 /// major); Err naming both strings otherwise (design part 7.4: refused, reported, never overwritten). Def: T6. Use: T21.
