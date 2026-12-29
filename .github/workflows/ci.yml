@@ -432,7 +432,7 @@ jobs:
         run: cargo install cargo-about --version "=$CARGO_ABOUT_VERSION" --locked --features cli
 
       - name: Save cargo-about
-        if: steps.about.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        if: steps.about.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.head_ref == 'claude/ci-speed-7b9a9a')
         uses: actions/cache/save@v4
         with:
           path: ~/.cargo/bin/cargo-about
