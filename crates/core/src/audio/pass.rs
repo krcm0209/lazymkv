@@ -253,20 +253,8 @@ pub fn graph(streams: &[PassStream], main: i64, cands: &[i64], layouts: &Layouts
         let n = s.index;
         let has_fc = centre(s, layouts).has_fc;
         let mut branches: Vec<String> = Vec::new();
-        let mut level = |branches: &mut Vec<String>, chain: &str, name: String| {
-            let raw = format!("raw-{name}.txt");
-            branches.push(format!("{chain},{TAIL}{raw}[o{}]", series.len()));
-            series.push(SeriesOut { name, raw });
-        };
         if levels {
-            if n == main {
-                level(&mut branches, "aformat=channel_layouts=mono", "main-mix".to_string());
-                if has_fc {
-                    level(&mut branches, "pan=mono|c0=FC", "main-fc".to_string());
-                }
-            } else if cands.contains(&n) {
-                level(&mut branches, "aformat=channel_layouts=mono", format!("cand-{n}"));
-            }
+            level_branches(n, has_fc, main, cands, &mut branches, &mut series);
         }
         let language = proxy_language(s.language.as_deref());
         let mut track = |branches: &mut Vec<String>, chain: &str, name: &str| {
@@ -282,32 +270,69 @@ pub fn graph(streams: &[PassStream], main: i64, cands: &[i64], layouts: &Layouts
         if s.channels == 2 {
             track(&mut branches, "pan=mono|c0=0.5*c0-0.5*c1", "side");
         }
-        if branches.len() == 1 {
-            parts.push(format!("[0:{n}]{}", branches[0]));
-        } else if branches.len() > 1 {
-            let labels: String = (0..branches.len()).map(|b| format!("[s{n}b{b}]")).collect();
-            parts.push(format!("[0:{n}]asplit={}{labels}", branches.len()));
-            for (b, branch) in branches.iter().enumerate() {
-                parts.push(format!("[s{n}b{b}]{branch}"));
-            }
-        }
+        stream_parts(n, &branches, &mut parts);
     }
     Graph { text: parts.join(";"), series, proxy }
+}
+
+/// Stream `n`'s level branches (audio-levels.ps1 lines 285 to 292): the mix and the centre of the main stream, the mix
+/// of a candidate, none of any other stream. Each adds its series.
+fn level_branches(
+    n: i64,
+    has_fc: bool,
+    main: i64,
+    cands: &[i64],
+    branches: &mut Vec<String>,
+    series: &mut Vec<SeriesOut>,
+) {
+    let mut level = |chain: &str, name: String| {
+        let raw = format!("raw-{name}.txt");
+        branches.push(format!("{chain},{TAIL}{raw}[o{}]", series.len()));
+        series.push(SeriesOut { name, raw });
+    };
+    if n == main {
+        level("aformat=channel_layouts=mono", "main-mix".to_string());
+        if has_fc {
+            level("pan=mono|c0=FC", "main-fc".to_string());
+        }
+    } else if cands.contains(&n) {
+        level("aformat=channel_layouts=mono", format!("cand-{n}"));
+    }
+}
+
+/// Stream `n`'s part of the graph: its one branch, or an asplit and each branch; nothing for no branch.
+fn stream_parts(n: i64, branches: &[String], parts: &mut Vec<String>) {
+    if branches.len() == 1 {
+        parts.push(format!("[0:{n}]{}", branches[0]));
+    } else if branches.len() > 1 {
+        let labels: String = (0..branches.len()).map(|b| format!("[s{n}b{b}]")).collect();
+        parts.push(format!("[0:{n}]asplit={}{labels}", branches.len()));
+        for (b, branch) in branches.iter().enumerate() {
+            parts.push(format!("[s{n}b{b}]{branch}"));
+        }
+    }
+}
+
+/// The graph of a pass that measures levels alone (design 10.1): `graph`'s level branches, so only `main` and `cands`
+/// are decoded, and `proxy` is empty.
+pub fn level_graph(streams: &[PassStream], main: i64, cands: &[i64], layouts: &Layouts) -> Graph {
+    let mut series: Vec<SeriesOut> = Vec::new();
+    let mut parts: Vec<String> = Vec::new();
+    for s in streams {
+        let mut branches: Vec<String> = Vec::new();
+        level_branches(s.index, centre(s, layouts).has_fc, main, cands, &mut branches, &mut series);
+        stream_parts(s.index, &branches, &mut parts);
+    }
+    Graph { text: parts.join(";"), series, proxy: Vec::new() }
 }
 
 /// ffmpeg's arguments after the program, run in the level folder (audio-levels.ps1 lines 314 to 328; R6-phase0-51).
 /// Def: T5-16. Use: T5-17.
 pub fn ffmpeg_args(file: &str, graph: &Graph, levels: bool, proxy_partial: Option<&str>) -> Vec<String> {
-    let mut args: Vec<String> =
-        ["-v", "warning", "-nostats", "-nostdin", "-i", file, "-/filter_complex", "graph.txt"].map(String::from).to_vec();
+    let mut args = input_args(file);
     if levels {
-        for k in 0..graph.series.len() {
-            args.extend(["-map".to_string(), format!("[o{k}]"), "-f".to_string(), "null".to_string(), format!("o{k}")]);
-        }
-        for t in graph.proxy.iter().filter(|t| t.series == "mix") {
-            args.extend(["-map".to_string(), format!("0:{}", t.stream)]);
-        }
-        args.extend(["-c", "copy", "-f", "streamhash", "-hash", "md5", "streamhash.txt"].map(String::from));
+        level_outputs(graph, &mut args);
+        hash_outputs(graph.proxy.iter().filter(|t| t.series == "mix").map(|t| t.stream), &mut args);
     }
     if let Some(partial) = proxy_partial {
         for k in 0..graph.proxy.len() {
@@ -327,6 +352,37 @@ pub fn ffmpeg_args(file: &str, graph: &Graph, levels: bool, proxy_partial: Optio
         args.extend(["-f".to_string(), "matroska".to_string(), partial.to_string()]);
     }
     args
+}
+
+/// Each series of `level_graph` to a null output; `hashes` adds `streamhash.txt` over those streams, copied. Run in
+/// the level folder, as `ffmpeg_args` is.
+pub fn level_args(file: &str, graph: &Graph, hashes: Option<&[PassStream]>) -> Vec<String> {
+    let mut args = input_args(file);
+    level_outputs(graph, &mut args);
+    if let Some(streams) = hashes {
+        hash_outputs(streams.iter().map(|s| s.index), &mut args);
+    }
+    args
+}
+
+/// A pass's arguments up to its graph.
+fn input_args(file: &str) -> Vec<String> {
+    ["-v", "warning", "-nostats", "-nostdin", "-i", file, "-/filter_complex", "graph.txt"].map(String::from).to_vec()
+}
+
+/// One null output for each level series.
+fn level_outputs(graph: &Graph, args: &mut Vec<String>) {
+    for k in 0..graph.series.len() {
+        args.extend(["-map".to_string(), format!("[o{k}]"), "-f".to_string(), "null".to_string(), format!("o{k}")]);
+    }
+}
+
+/// `streamhash.txt`: an MD5 of each of `streams`, copied.
+fn hash_outputs(streams: impl Iterator<Item = i64>, args: &mut Vec<String>) {
+    for n in streams {
+        args.extend(["-map".to_string(), format!("0:{n}")]);
+    }
+    args.extend(["-c", "copy", "-f", "streamhash", "-hash", "md5", "streamhash.txt"].map(String::from));
 }
 
 /// A manifest value without spaces: `-` when empty, each whitespace run as `_` (audio-levels.ps1 Get-Word).

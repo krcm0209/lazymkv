@@ -75,12 +75,12 @@ fn job_in(h: &Harness, state: &str) -> PathBuf {
     }
 }
 
-/// Starts the engine on movie-direct, inserts its disc in tok0, waits for the job's last notification and the
-/// keep-awake release (Ruling T29-a), and returns the harness with the job folder.
+/// Starts the engine on movie-direct with two unlike sound tracks, inserts its disc in tok0, waits for the job's last
+/// notification and the keep-awake release (Ruling T29-a), and returns the harness with the job folder.
 fn filed_job() -> (Harness, PathBuf) {
     let harness = Harness::new(
         Path::new(env!("CARGO_BIN_EXE_fake-tool")),
-        &["movie-direct"],
+        &["movie-direct", "movie-direct-two-audio"],
         json!({"keep_tuning_evidence": false, "drive_settle_s": 0, "drive_ready_timeout_s": 1}),
     );
     harness.insert("tok0", "movie-direct");
@@ -205,7 +205,14 @@ fn a_media_arrival_takes_a_synthetic_movie_disc_to_a_filed_placeholder() {
     ]);
     expected.insert(format!("{KEY}/rip-summary.json"));
     expected.insert(format!("{KEY}/decide.json"));
-    expected.insert(format!("{KEY}/streamhash.txt"));
+    // The title has two unlike sound tracks and no subtitles, so the sound levels are measured and nothing else.
+    expected.insert(format!("{KEY}/passes.json"));
+    for name in [
+        "cand-2.txt", "command.txt", "ffmpeg.txt", "ffprobe.txt", "graph.txt", "main-fc.txt", "main-mix.txt",
+        "manifest.txt", "streams.json",
+    ] {
+        expected.insert(format!("{KEY}/audio-levels-20ms-1-2/{name}"));
+    }
     // T35-R20: each judged tool's version run, once per engine run, in the first job that needs it.
     let mut runs: Vec<String> = vec!["drive-list.txt".into(), "scan.txt".into()];
     runs.extend(["mkvmerge-version.txt", "ffprobe-version.txt", "ffmpeg-version.txt"].map(String::from));
@@ -213,7 +220,6 @@ fn a_media_arrival_takes_a_synthetic_movie_disc_to_a_filed_placeholder() {
     for name in ["rip.txt", "mkvmerge.json", "ffprobe-streams.json", "remux-mkvmerge.txt", "partial-mkvmerge.json"] {
         runs.push(format!("{KEY}/{name}"));
     }
-    runs.push(format!("{KEY}/streamhash-ffmpeg.txt"));
     for run in &runs {
         for suffix in ["", ".stderr", ".timing.jsonl", ".exit.json"] {
             expected.insert(format!("{run}{suffix}"));
@@ -248,7 +254,10 @@ fn a_media_arrival_takes_a_synthetic_movie_disc_to_a_filed_placeholder() {
     // 8. Nothing written outside the scratch roots and the data folder.
     assert_eq!(files_under(&scenario_dir()), scenario_before);
     assert!(files_under(&tuning).is_empty());
-    assert_eq!(names_in(harness.data().as_ref()), set(&["drives.json", "engine.log", "jobs", "selftest", "settings.json", "work"]));
+    assert_eq!(
+        names_in(harness.data().as_ref()),
+        set(&["drives.json", "engine.log", "jobs", "last-version.txt", "selftest", "settings.json", "work"])
+    );
     assert!(names_in(&harness.data().join("work")).is_empty(), "the pass deletes its work folder");
     // The MakeMKV check at engine start (S79) and its recorded state (RP-9).
     assert_eq!(

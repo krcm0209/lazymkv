@@ -21,11 +21,14 @@ use std::time::{Duration, Instant};
 use lazymkv_clients::{
     reason_text, webhook_target, HttpTransport, Lookup, LookupBook, LookupState, PendingReason, Seasons,
 };
+use lazymkv_core::check_text::CHECK_ROWS;
+use lazymkv_core::decision::{disposition, Disposition, FileDecision};
 use lazymkv_core::disc::{disc, Disc};
 use lazymkv_core::ipc::{
-    is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, ChannelResult, ClientKind,
-    DiscWaiting, DriveState, DriveSummary, EngineInfo, JobSummary, JobUpdate, Notification, OutputStream, Overview,
-    Progress, Push, Request, SelfTest, Snapshot, StopReason, Stopping, CANCELLED, SECRET_NAMES, WEBHOOK_SECRETS,
+    is_checked_value, is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, ChannelResult,
+    ClientKind, DiscWaiting, DriveState, DriveSummary, EngineInfo, JobSummary, JobUpdate, Notification, OutputStream,
+    Overview, Progress, Push, Request, SelfTest, SelfTestCheck, Snapshot, StopReason, Stopping, Tried, CANCELLED,
+    SECRET_NAMES, WEBHOOK_SECRETS,
 };
 use lazymkv_core::job::{
     job_id, job_lookup, new_job, reduce, Action, Event, FailureClass, Held, JobLookup, NotifyEvent, State, Tool,
@@ -45,12 +48,16 @@ use lazymkv_core::remembered::{overrides_from_value, Overrides, Remembered, Titl
 use lazymkv_core::review::{Note, Noted, ReviewReason};
 use lazymkv_core::review_cuts;
 use lazymkv_core::review_doc::{self, DocInputs, ReviewDoc, ReviewLabel, ReviewWith, RipCheck};
+use lazymkv_core::review_tv;
 use lazymkv_core::robot::parse;
-use lazymkv_core::settings::{configured_root, ChangeRefused, Messages, Settings, SettingsProblem};
+use lazymkv_core::settings::{
+    configured_root, own_folder_problems, ChangeRefused, Messages, Settings, SettingsProblem,
+};
 use lazymkv_core::snapshot::DiscMeta;
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_core::unread::start_count_again;
-use lazymkv_dev::cmd::sheet::{job_record, job_search};
+use lazymkv_dev::cmd::sheet::{job_record, job_search, job_work_folder};
+use lazymkv_dev::evidence::Ctx;
 use lazymkv_platform::{
     AppProgram, DriveEvent, DriveWatcher, Ejector, Host, IpcStream, IpcTransport, KeepAwake, Platform, Reach,
     SecretStore, ShareConnector, Spawn,
@@ -62,14 +69,16 @@ use crate::app_run::{AppKeeper, AppStep, AppTimes};
 use crate::arrival::{
     chain_inputs, read_arrival, spawn_arrival, spawn_recording, Arrival, FailedArrival, MenuKeeping,
 };
-use crate::cleanup::{run_pass, without_roots, CleanupJob};
+use crate::backup;
+use crate::check_value::{caught, MADE_FOLDER};
+use crate::cleanup::{run_pass, without_roots, CleanupJob, PassDone};
 use crate::discard::spawn_preview;
 use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PARTIAL_FOLDER};
 use crate::identity::{spawn_fetch, spawn_search, take_record, Fetched};
 use crate::ipc_server::{
     already_answered, already_refiling, cancel_event, cancel_not_persisted, discard_not_persisted, discard_running,
-    failure_event, history_page, main_tag, no_discard, no_identity_to_remember, no_job, no_retry, no_rip_again,
-    no_running_step, no_session,
+    failure_event, folder_action_unknown, folder_rows, history_page, main_tag, no_discard, no_folder,
+    no_identity_to_remember, no_job, no_retry, no_rip_again, no_running_step, no_session, not_a_checked_value,
     not_a_review_action, not_a_secret, not_cancellable, not_filed, not_held, not_held_to_remember, nothing_to_refile,
     reviews_busy, rip_deleted, rip_deleted_early, rip_missing, rip_unchecked, secret_states, session_action_unknown,
     session_rows, settings_refused, snapshot_jobs, spawn_reader, spawn_serve, staging_unset, steps_running,
@@ -90,7 +99,8 @@ use crate::review_store::{self, label_entries, LabelEntry, Reviewed};
 use crate::room::{deleted_early, Ask, EngineDesk, RoomDesk, RoomEnd, RoomGrant};
 use crate::score::{spawn_score, HeldJob};
 use crate::selftest::{
-    first_selftest, not_checked, CheckEnv, JudgedTools, MakeMkv, MakeMkvState, RecheckJob, RoomLog,
+    first_selftest, folder_closed, has_row, not_checked, rows_list_drives, set_folders, CheckEnv, JudgedTools, MakeMkv,
+    MakeMkvState, RecheckJob, RoomLog,
 };
 use crate::space::{rebuild_promises, released_steps, volume_of, Promises, PromisedStep};
 use crate::staged;
@@ -104,7 +114,8 @@ use crate::tuning::{
 };
 use crate::words;
 use crate::{
-    EngineConfig, SHARE_CHECK_MINUTES, SPACE_CHECK_MINUTES, TOOL_CHECK_MINUTES, WAIT_CHECK_MOST_MINUTES,
+    EngineConfig, SECOND_LOOK_MINUTES, SHARE_CHECK_MINUTES, SPACE_CHECK_MINUTES, TOOL_CHECK_MINUTES,
+    WAIT_CHECK_MOST_MINUTES,
 };
 
 /// How long the drive thread waits for each drive event before it looks at its stop flag again.
@@ -218,7 +229,7 @@ pub struct JobContext {
     pub record: JobRecord,
     /// `<data>/jobs/<id>` (design part 7.1).
     pub job_dir: PathBuf,
-    /// The settings the job started with (ENG-19).
+    /// The job's own settings (ENG-19; `Job.settings`).
     pub settings: Settings,
     /// The volume root of the drive holding the job's disc, None while the disc is out.
     pub drive_root: Option<PathBuf>,
@@ -415,17 +426,27 @@ pub(crate) enum Msg {
     /// A `test_message` worker ended (PU-3): the answer to the request `id` of `client`, what each channel did with the
     /// message, or why it could not be sent.
     TestMessageSent { client: u64, id: Option<u64>, answer: Result<Value, String> },
+    /// The second look at the folders that were closed at the first one after the start is due (EP-R24). Def: the
+    /// desktop app's engine part, task 13. Use: the same.
+    FoldersAgain,
 }
 
-/// How a self-test or a retry's re-check ended (design part 9.4, S81). Def: T26. Use: T26.
+/// How a self-test, a re-check, a look at the folders or the check of a value ended (design part 9.4, S81). Def: T26.
+/// Use: T26.
 pub(crate) enum CheckOutcome {
-    /// The self-test's results.
-    Selftest(SelfTest),
+    /// The self-test's results, and the rows it was asked for (`CheckWork::Selftest`).
+    Selftest { names: Vec<String>, selftest: SelfTest },
     /// A waiting job's re-check, with the event its cleared condition gives.
     Recheck { job: String, event: Option<Event> },
     /// A waiting job's timed check, which answers no client (T35-R18), with the event its cleared condition gives, or
     /// the text of the panic that ended it. Def: T35-11. Use: T35-11.
     Timed { job: String, event: Result<Option<Event>, String> },
+    /// A look at `folders` (`set_folders`) after the start, which answers no client (`CheckWork::Folders`). Def: the
+    /// desktop app's engine part, task 13. Use: the same.
+    Folders { second: bool, folders: Vec<(String, String)>, selftest: SelfTest },
+    /// The row of a value that was tried or of a folder that was made, or the fixed text of a check that panicked. Def:
+    /// the desktop app's engine part, task 12. Use: the same.
+    Tried(Result<SelfTestCheck, String>),
     /// The check's thread panicked, with the panic's text.
     Panicked(String),
 }
@@ -436,17 +457,20 @@ pub fn start(config: EngineConfig, services: Services) -> io::Result<EngineHandl
     start_until(config, services, TestHooks::default())
 }
 
-/// `start` with the testkit's hooks: the stop hook, and the persist faults the store meets. It writes the engine.log
-/// line `engine started (lazymkv <version>)` and deletes `<data>\work\`, runs the MakeMKV check to its end (design
-/// part 3.7, S79, PF-28) and then the restart sequence (design part 5.10, Ruling S70; `Owner::load`) before it
-/// returns, so a restart's EngineRestart lines are persisted by then (design part 3.5); the IPC server's serve thread
-/// starts last (Task 26). With agent mode on, a thread of its own opens the release's menu runtime to the container
-/// (MR3-R10). With `services.steps` None it runs the real runner, `RealSteps` (Task 23), over the owner's Outbox, the
-/// space promises, the last scan's Java use and the MakeMKV state, which the owner keeps for the self-test. Def: T22.
-/// Use: T22.
+/// `start` with the testkit's hooks: the stop hook, and the persist faults the store meets. At a new version's first
+/// start it keeps the settings and records before anything else writes to the data folder (`backup::before_start`),
+/// and gives back that call's Err. It writes the engine.log line `engine started (lazymkv <version>)` with the backup's
+/// lines after it and deletes `<data>\work\`, runs the MakeMKV check to its end (design part 3.7, S79, PF-28) and then
+/// the restart sequence (design part 5.10, Ruling S70; `Owner::load`) before it returns, so a restart's EngineRestart
+/// lines are persisted by then (design part 3.5); the IPC server's serve thread starts last (Task 26). With agent mode
+/// on, a thread of its own opens the release's menu runtime to the container (MR3-R10). With `services.steps` None it
+/// runs the real runner, `RealSteps` (Task 23), over the owner's Outbox, the space promises, the last scan's Java use
+/// and the MakeMKV state, which the owner keeps for the self-test. Def: T22. Use: T22.
 pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: TestHooks) -> io::Result<EngineHandle> {
     let Services { platform, http, notify, timers, steps, app } = services;
     let clock = Arc::clone(&platform.host);
+    // Before the console's mirror and the store, so that nothing has written to the data folder yet.
+    let backup_lines = backup::before_start(&config.data, lazymkv_core::VERSION, &clock.local_time(clock.now_ms()))?;
     // Review round 1 of pull request 3 (V5): the console is written by a mirror thread of its own, so no engine
     // thread waits on a console that takes no output.
     let (console, mirror) = match config.console.take() {
@@ -456,7 +480,8 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         }
         None => (None, None),
     };
-    let store = Store::new(config.data.clone(), Arc::new(move || clock.now_unix()), console);
+    let store = Store::new(config.data.clone(), Arc::new(move || clock.now_unix()), console)
+        .with_own(&config.own_folders);
     #[cfg(any(test, feature = "testkit"))]
     let store = match hooks.persist_faults {
         Some(faults) => store.with_faults(faults),
@@ -470,6 +495,9 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
     let (file_rename, file_replace) = (hooks.file_rename, hooks.file_replace);
     let round_wait = hooks.round_wait;
     store.log(&format!("engine started (lazymkv {})", lazymkv_core::VERSION));
+    for line in backup_lines {
+        store.log(&line);
+    }
     remove_work_folder(&store, &config.data);
     let outbox = Outbox::default();
     let promises = Arc::new(Mutex::new(Promises::default()));
@@ -500,10 +528,13 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         makemkv: Arc::clone(&makemkv),
         cancel: CancelToken::default(),
         shares: Arc::clone(&platform.shares),
+        own: store.own().into(),
+        folders: Arc::default(),
         judged: Arc::clone(&judged),
         room: Arc::clone(&room),
         room_log,
         agent: agent.clone(),
+        autostart: Arc::clone(&platform.autostart),
     };
     let settings = store.settings().0;
     // MR3-R10: on a thread of its own, so the start neither waits for the access entry nor fails with it. A panic is
@@ -565,6 +596,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         env,
         clients: Arc::clone(&clients),
         ctl: config.ctl.clone(),
+        folders_at_start: config.folders_at_start,
         app,
         started_unix,
     };
@@ -1117,10 +1149,10 @@ fn is_empty_value(value: Option<&Value>) -> bool {
     }
 }
 
-/// What the owner thread hands `local_doc` besides the job's local files (phase 4 design, parts 8.2, 8.6): the
-/// settings the job started with, the identity and season the document is built for, the record in hand for that
-/// identity (`Owner::record_in_hand`), and the stored season sessions and show order, read from the engine's own data
-/// folder. Def: phase 4 pull request 3, Task 7.
+/// What the owner thread hands `local_doc` besides the job's local files (phase 4 design, parts 8.2, 8.6): the job's
+/// settings (`Owner::with_missing_folder`'s for a held job without its folder), the identity and season the document is
+/// built for, the record in hand for that identity (`Owner::record_in_hand`), and the stored season sessions and show
+/// order, read from the engine's own data folder. Def: phase 4 pull request 3, Task 7.
 struct DocFacts {
     settings: Settings,
     with: ReviewWith,
@@ -1171,9 +1203,11 @@ fn has_answers_on_what_to_keep(settings: &Settings) -> bool {
 /// What a review of `doc` records beside its answers (the what-to-keep design, plan 3, KP3-R9): the IDs that the sheet
 /// asked about (`review_doc::asked_items`), and `named` as the request gave it. `answers_of` reads `named` against the
 /// sheet and its refusal is the Err; the overrides it gives are not used, since a group's answer is repeated there also
-/// for a title that Enter answered. `named` says who decided, not what (KP3-E12): a word in it that contradicts the
-/// request's answers changes nothing, and of the words only "default" is read later (`decision::Made`). Both are empty
-/// for a job whose own settings have no answers on what to keep.
+/// for a title that Enter answered. The owner has no folder list for a film or show that is not the job's own, since it
+/// reads no share: the word for the folder is then checked for its shape alone (`review_doc::check_folder_word`), and
+/// Decide looks whether the folder that the answers name is there. `named` says who decided, not what (KP3-E12): a
+/// word in it that contradicts the request's answers changes nothing, and of the words only "default" is read later
+/// (`decision::Made`). Both are empty for a job whose own settings have no answers on what to keep.
 fn asked_and_named(
     doc: &ReviewDoc,
     settings: &Settings,
@@ -1182,8 +1216,11 @@ fn asked_and_named(
     if !has_answers_on_what_to_keep(settings) {
         return Ok(Default::default());
     }
-    let words: Vec<(String, String)> = named.clone().into_iter().collect();
-    review_doc::answers_of(doc, &words)?;
+    let mut words = named.clone();
+    if doc.folder.is_none() {
+        words.remove(review_doc::FOLDER_ID).map_or(Ok(()), |word| review_doc::check_folder_word(&word))?;
+    }
+    review_doc::answers_of(doc, &Vec::from_iter(words))?;
     Ok((review_doc::asked_items(doc).into_iter().collect(), named))
 }
 
@@ -1246,8 +1283,15 @@ fn short_film_line(record: &JobRecord, settings: &Settings, job_dir: &Path) -> O
     Some(review_cuts::held_short_line(record.plan.as_ref()?, &scanned, settings, short))
 }
 
-/// The job's review document from local files only: the record and the job folder's `scan.txt` (`job_scan`) and saved
-/// search (`job_search`; T34-R12), with `facts`, and no staged paths,
+/// Whether the job's folder.json says that a library folder that was picked for its film or show is gone; not when it
+/// does not read (`job_work_folder`).
+fn picked_folder_gone(job_dir: &Path) -> bool {
+    job_work_folder(&Ctx::from_process(), job_dir).is_some_and(|folder| folder.gone.is_some())
+}
+
+/// The job's review document from local files only: the record and the job folder's `scan.txt` (`job_scan`), saved
+/// search (`job_search`; T34-R12) and folder.json (`job_work_folder`, which says nothing on a document for another film
+/// or show than the job's own), with `facts`, and no staged paths,
 /// subtitle lines, unread reasons, colliding files or empty paths, since the owner thread never reads a share; a
 /// collision item needs only the decision's path and its `path_collision` reason. It is the document to check answers
 /// against (`review_doc::build_to_check`), since the request does not say whether the sheet was asked for with `--all`.
@@ -1259,6 +1303,7 @@ fn local_doc(record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<Rev
     let (lines, unread) = (BTreeMap::new(), BTreeMap::new());
     let nothing_at = BTreeSet::new();
     let search = job_search(job_dir);
+    let folder = job_work_folder(&Ctx::from_process(), job_dir);
     let inputs = DocInputs {
         record,
         disc: &scanned,
@@ -1273,6 +1318,7 @@ fn local_doc(record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<Rev
         with: facts.with.clone(),
         tmdb: facts.tmdb.as_ref(),
         tmdb_missing: None,
+        folder: folder.as_ref(),
         sessions: &facts.sessions,
         session_order: &facts.session_order,
         settings: &facts.settings,
@@ -1300,6 +1346,28 @@ fn approved_with(planned: Option<TmdbIdentity>, answers: &Overrides, shown: &[Re
     let another = answers.identity.is_some() && answers.identity != planned;
     let measured = [ReviewReason::FilmTooShort, ReviewReason::EpisodeLengthOff];
     shown.iter().copied().filter(|reason| !another || !measured.contains(reason)).collect()
+}
+
+/// The kind the job `record` files as with `identity` answered (`review_tv::sheet_kind`): the answer's, else its
+/// plan's. None with neither, for a job that is not planned.
+fn files_as(record: &JobRecord, identity: Option<TmdbIdentity>) -> Option<Kind> {
+    let with = ReviewWith { identity, ..ReviewWith::default() };
+    record.plan.as_ref().map(|plan| review_tv::sheet_kind(plan, &with))
+}
+
+/// What job.log says of a job that is decided again since the folder of its film or show is known (LF-R13).
+const FOLDER_KNOWN: &str =
+    "library folder: the folder of this film or show is known now, so the job is decided again";
+
+/// Whether `job` is held after its decisions for the library folder and for nothing else (LF-R13): that is its one
+/// review reason, and without it every title would have been filed (`decision::disposition`). A reason that the user
+/// approved while the folder was open is still in the decisions, so such a job waits for its own answer.
+fn waits_for_the_folder_alone(job: &Job) -> bool {
+    let is_held = matches!(job.record.state, State::NeedsReview { held: Held::DispositionGate });
+    let mut decisions = job.record.titles.iter().filter_map(|title| title.decision.as_ref());
+    let would_file =
+        |decision: &FileDecision| disposition(&decision.confidences, &[], &job.settings) == Disposition::AutoFile;
+    is_held && job_summary(&job.record).review_reasons == [ReviewReason::FolderFound] && decisions.all(would_file)
 }
 
 /// The film or show the job's plan names, as `approved_with` takes it. Def: phase 4b, Task 5.
@@ -1424,8 +1492,8 @@ fn remove_work_folder(store: &Store, data: &Path) {
     }
 }
 
-/// The settings a loaded job started with, from its own settings.json (ENG-19), else the engine's, and with them its
-/// answers on what to keep (KP3-R15).
+/// The settings a loaded job keeps, from its own settings.json (ENG-19), else the engine's, and with them its answers
+/// on what to keep (KP3-R15).
 fn job_settings(store: &Store, job_dir: &Path) -> Settings {
     fs::read_to_string(job_dir.join("settings.json"))
         .ok()
@@ -1572,6 +1640,9 @@ struct Parts {
     ctl: Option<PathBuf>,
     /// The desktop app and its times (`Services.app`); None starts none. Def: the desktop app's engine part, task 5.
     app: Option<(Arc<dyn AppProgram>, AppTimes)>,
+    /// Whether the engine looks at its folders after the start (`EngineConfig.folders_at_start`). Def: the desktop
+    /// app's engine part, task 13. Use: the same.
+    folders_at_start: bool,
     /// When the engine started, by the host's clock, which the overview shows (the desktop app's engine part, task 2).
     started_unix: u64,
 }
@@ -1579,7 +1650,7 @@ struct Parts {
 /// One job as the owner holds it.
 struct Job {
     record: JobRecord,
-    /// The settings the job started with (ENG-19).
+    /// The settings the job started with (ENG-19), and the library folder an approval took (`take_missing_folder`).
     settings: Settings,
     /// Bumped when the engine stops the job's running step, so its result is dropped (R-A7).
     generation: u64,
@@ -1888,7 +1959,7 @@ struct Cancelled {
     replies: Vec<(u64, Option<u64>)>,
 }
 
-/// A self-test or a retry's re-check waiting for its turn: they run one at a time.
+/// A self-test, a retry's re-check or a value to try waiting for its turn: they run one at a time.
 struct PendingCheck {
     client: u64,
     id: Option<u64>,
@@ -1897,13 +1968,22 @@ struct PendingCheck {
 
 /// What a check runs (design part 9.4, S81).
 enum CheckWork {
-    /// `run_selftest`.
-    Selftest,
+    /// `run_selftest`, of the rows `names`, or of all when there are none.
+    Selftest { names: Vec<String> },
     /// A `retry` of the waiting job.
     Recheck(String),
     /// A timed check of the waiting job, the re-check `retry` runs with no client to answer (T35-R18). Def: T35-11.
     /// Use: T35-11.
     Timed(String),
+    /// `check_value`: the value `name`, tried and stored nowhere. Def: the desktop app's engine part, task 12. Use: the
+    /// same.
+    Value { name: String, value: Tried },
+    /// `make_folder`: the folder of this name. Def and use: as `Value`.
+    Folder(String),
+    /// A look at the three folders after the start (EP-R24), answering no client: the first at all that are set, the
+    /// `second` at those of `Owner::closed_folders` that are set still. Def: the desktop app's engine part, task 13.
+    /// Use: the same.
+    Folders { second: bool },
 }
 
 /// A forced shutdown waiting for its steps to end (design part 3.8, S83): the `shutdown` request to answer, why, and
@@ -2123,6 +2203,9 @@ struct Owner {
     keeper: AppKeeper,
     /// The thread of the last start of the desktop app. Def: the desktop app's engine part, task 5.
     app_start: Option<JoinHandle<()>>,
+    /// The rows of the folders that were closed at the first look after the start, until the second begins. Kept in
+    /// memory only: a stop between the two ends it. Def: the desktop app's engine part, task 13.
+    closed_folders: Vec<String>,
 }
 
 impl Owner {
@@ -2265,6 +2348,7 @@ impl Owner {
             overview_line: None,
             keeper: AppKeeper::new(times, Instant::now()),
             app_start: None,
+            closed_folders: Vec::new(),
         };
         owner.restart(present);
         owner
@@ -2457,9 +2541,13 @@ impl Owner {
     /// changed MakeMKV version or key state is delivered (design part 3.7). While a forced shutdown waits for its
     /// steps, only `quiet_message` runs, and the shutdown ends once no step runs (design part 3.8). What is due at a
     /// time (`next_due`) runs when that time comes with no message, and after the first message that ends past it, so a
-    /// stream of messages never holds it up (EP-R3).
+    /// stream of messages never holds it up (EP-R3). Where the configuration says so, the first look at the folders
+    /// begins before the first message (EP-R24).
     fn run(mut self, inbox: Receiver<Msg>) {
         self.makemkv_changed();
+        if self.parts.folders_at_start && !self.stopping {
+            self.queue_check(NO_CLIENT, None, CheckWork::Folders { second: false });
+        }
         self.after_message();
         while !self.stopping {
             let received = match self.next_due() {
@@ -2634,6 +2722,7 @@ impl Owner {
             Msg::RipsGone { jobs } => self.rips_gone(&jobs),
             Msg::DiscardCleaned { job } => self.cleaned.note(job),
             Msg::TestMessageSent { client, id, answer } => self.reply(client, id, answer),
+            Msg::FoldersAgain => self.queue_check(NO_CLIENT, None, CheckWork::Folders { second: true }),
         }
     }
 
@@ -2658,8 +2747,8 @@ impl Owner {
                 self.checking = false;
                 self.check_cancel = None;
                 self.release_check_token();
-                // T35-R18: a timed check answers no client.
-                if !matches!(outcome, CheckOutcome::Timed { .. }) {
+                // T35-R18, EP-R24: a timed check and a look at the folders answer no client.
+                if !matches!(outcome, CheckOutcome::Timed { .. } | CheckOutcome::Folders { .. }) {
                     self.parts.clients.send(client, reply_error(id, STOPPING, &[]));
                 }
             }
@@ -2715,6 +2804,7 @@ impl Owner {
             | Msg::Cleanup
             | Msg::TuningCopy
             | Msg::Refresh { .. }
+            | Msg::FoldersAgain
             | Msg::Stop => {}
         }
     }
@@ -2735,7 +2825,9 @@ impl Owner {
     /// earlier pass of this engine run found cleaned (`cleaned`) is handed `without_roots`, so no share is asked for it
     /// and no root's line counts it as skipped; its TMDb copies still go (T35-R29). The pass sends `Msg::Refresh` for
     /// each job whose TMDb copy it deleted, `Msg::DiscardCleaned` for each discarded job it found cleaned and one
-    /// `Msg::RipsGone` for the marked jobs whose rip it found gone (T35-E32), all before `Msg::CleanupDone`.
+    /// `Msg::RipsGone` for the marked jobs whose rip it found gone (T35-E32), all before `Msg::CleanupDone`. A pass
+    /// that panics, as a call of a share can, writes the engine.log line `cleanup: the pass panicked: <text>` and ends
+    /// as one that found nothing (the desktop app's engine part, task 12).
     fn start_cleanup(&mut self) {
         self.start_copies();
         for id in std::mem::take(&mut self.refresh_failed) {
@@ -2780,7 +2872,11 @@ impl Owner {
         let sender = self.sender.clone();
         let stop = Arc::clone(&self.drive_stop);
         self.threads.push(thread::spawn(move || {
-            let done = run_pass(jobs, &data, shares.as_ref(), &today, now, &stop, &|line| store.log(&line));
+            let pass = || run_pass(jobs, &data, shares.as_ref(), &today, now, &stop, &|line| store.log(&line));
+            let done = panic::catch_unwind(AssertUnwindSafe(pass)).unwrap_or_else(|payload| {
+                store.log(&format!("cleanup: the pass panicked: {}", panic_text(&*payload)));
+                PassDone::default()
+            });
             // Design part 7.5: the owner reads every Refresh before the pass's end.
             for job in done.refreshed {
                 let _ = sender.send(Msg::Refresh { job });
@@ -2842,11 +2938,12 @@ impl Owner {
     /// Starts a refresh of `id`'s recordings on a thread of its own (design part 7.5), or marks one to run again when
     /// one runs. Nothing starts while the engine stops or a forced shutdown waits, for an unknown job, or for a job
     /// whose own settings do not keep tuning evidence or name no `tuning_root`. The thread, which `shut_down` joins,
-    /// asks the share of `tuning_root` and runs `refresh_recordings` into `<tuning_root>\recordings\<id>\`: a root
-    /// not reached or a failed refresh writes its job.log line, each deleted copy its engine.log line, and whatever
-    /// the end it sends `Msg::Refreshed`, saying whether it failed; a failed refresh is retried at the next cleanup
-    /// pass (`refresh_failed`). `refreshing` keeps one owner refresh per job; `refresh_recordings`' claim on its target
-    /// also orders it after a relayed retune's refresh of the same folder (T5-R67). Def: T5-20. Use: T5-20, T5-22.
+    /// asks the share of `tuning_root` and runs `refresh_recordings` into `<tuning_root>\recordings\<id>\`: a root not
+    /// reached or a failed refresh writes its job.log line, each deleted copy its engine.log line, and whatever the
+    /// end, a panic included, it sends `Msg::Refreshed`, saying whether it failed; a failed refresh is retried at the
+    /// next cleanup pass (`refresh_failed`). `refreshing` keeps one owner refresh per job; `refresh_recordings`' claim
+    /// on its target also orders it after a relayed retune's refresh of the same folder (T5-R67). Def: T5-20.
+    /// Use: T5-20, T5-22.
     fn request_refresh(&mut self, id: &str) {
         if self.stopping || self.quiet.is_some() {
             return;
@@ -2872,7 +2969,7 @@ impl Owner {
         let target = Path::new(&root).join(RECORDINGS).join(id);
         let job = id.to_string();
         self.threads.push(thread::spawn(move || {
-            let failed = match shares.reach(&root) {
+            let refresh = || match shares.reach(&root) {
                 Reach::Unreachable(why) => {
                     let line = format!("tuning recordings refresh failed: tuning_root was not reached: {why}");
                     store.job_log(&job, &line);
@@ -2893,6 +2990,11 @@ impl Owner {
                     }
                 },
             };
+            let failed = panic::catch_unwind(AssertUnwindSafe(refresh)).unwrap_or_else(|payload| {
+                let text = panic_text(&*payload);
+                store.job_log(&job, &format!("tuning recordings refresh failed: it panicked: {text}"));
+                true
+            });
             let _ = sender.send(Msg::Refreshed { job, failed });
         }));
     }
@@ -2920,9 +3022,10 @@ impl Owner {
     /// own settings name no `staging_root` or `tuning_root`, or a blank one (`configured_root`, as `Settings::validate`
     /// reads it), gets the job.log line `pending_line(retry, "<name> is unset")` and no thread. The thread, which
     /// `shut_down` joins, runs `copy_dataset` with the engine's stop flag and the testkit's `copy_with`, and sends
-    /// `Msg::TuningCopied`; it asks the shares, so the owner thread does not. The copy takes only the titles whose
-    /// record has a staged file (`staged_keys`, by `has_staged_file`, T36-E21), so a copy-mode title that is not wanted
-    /// and was never extracted keeps no copy pending (phase 3 pull request 7, Task 1b).
+    /// `Msg::TuningCopied`, for a copy that panicked too, which failed with the panic's text; it asks the shares, so
+    /// the owner thread does not. The copy takes only the titles whose record has a staged file (`staged_keys`, by
+    /// `has_staged_file`, T36-E21), so a copy-mode title that is not wanted and was never extracted keeps no copy
+    /// pending (phase 3 pull request 7, Task 1b).
     fn start_copy(&mut self, id: &str, retry: bool) {
         if self.stopping || self.quiet.is_some() || self.copies.contains(id) {
             return;
@@ -2947,7 +3050,8 @@ impl Owner {
         let sender = self.sender.clone();
         self.threads.push(thread::spawn(move || {
             let step = copy.as_ref().map(|copy| copy.as_ref() as &dyn Fn(&Path, &Path) -> io::Result<u64>);
-            let end = copy_dataset(&copy_job, shares.as_ref(), &stop, step);
+            let end = panic::catch_unwind(AssertUnwindSafe(|| copy_dataset(&copy_job, shares.as_ref(), &stop, step)))
+                .unwrap_or_else(|payload| CopyEnd::Failed(panic_text(&*payload)));
             let _ = sender.send(Msg::TuningCopied { job: copy_job.id, retry, end });
         }));
     }
@@ -3466,21 +3570,73 @@ impl Owner {
         if transition.new == copied && transition.old.as_ref() != Some(&copied) {
             self.hold_after_copy(id);
         }
+        if transition.new == State::Filed && transition.old.as_ref() != Some(&State::Filed) {
+            self.free_the_waiting_for_a_folder(id);
+        }
         true
     }
 
+    /// LF-R13: once `filed` is filed, the other jobs of its film or show that wait only for the answer about the
+    /// library folder are decided again when folders.json has that answer, whichever job wrote it. Each gets an
+    /// approval through the slot's queue, with the answers of its own review.json and no approved reason, so whatever
+    /// is left holds it again, a folder that is gone among it. Nobody reviewed the job, so review.json gets no line,
+    /// and job.log says why it goes on. A job that waits for the slot already has its own answer, and so has one whose
+    /// review.json names a folder or `new`: that answer counts before folders.json, whose entry can then not settle
+    /// the job's question, so the job would be held and announced once more. It waits for its own next answer. This
+    /// runs once for each filing, so a job that is held again waits for the next one. A folders.json or review.json
+    /// that does not read is one engine.log line and frees nothing. Use: `commit`.
+    fn free_the_waiting_for_a_folder(&mut self, filed: &str) {
+        let Some(work) = self.jobs.get(filed).and_then(|job| planned_film(&job.record)) else { return };
+        let waits = |id: &String, job: &Job| id != filed && planned_film(&job.record) == Some(work);
+        let waiting: Vec<String> = self
+            .jobs
+            .iter()
+            .filter(|(id, job)| waits(id, job) && waits_for_the_folder_alone(job))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if waiting.is_empty() {
+            return;
+        }
+        let entry = match self.store.folders() {
+            Ok(file) => file.folders.into_iter().find(|entry| entry.work() == work),
+            Err(error) => return self.store.log(&format!("folders: {error}")),
+        };
+        let Some(entry) = entry else { return };
+        for id in waiting {
+            // An approval fed for the job before can have run others, up to a stop of the engine.
+            let Some(job) = self.jobs.get(&id).filter(|job| !self.stopping && waits_for_the_folder_alone(job)) else {
+                continue;
+            };
+            let answered = self.slot_events.contains_key(&id)
+                || self.placed.contains(&id)
+                || self.answering.contains_key(&id);
+            // Decide goes by the job's own settings.
+            if answered || !entry.counts(&job.settings) {
+                continue;
+            }
+            let overrides = match review_store::saved(&self.store.job_dir(&id)) {
+                Ok(overrides) => overrides,
+                Err(error) => {
+                    self.store.log(&format!("{id}: {error}"));
+                    continue;
+                }
+            };
+            if overrides.folder.is_some() {
+                continue;
+            }
+            self.store.job_log(&id, FOLDER_KNOWN);
+            self.wait_for_slot(&id, Event::ReviewApproved { overrides, approved_reasons: Vec::new() });
+        }
+    }
+
     /// The hold after the copy (T36-R24; spec 6.3 step 7): HoldForReview fed to `id` when it is Ejected after its copy,
-    /// with the job summary's review reasons, or `title_ambiguous` when it has none, since a copy job always goes to
-    /// review. A hold whose transition cannot be persisted is kept and fed again (`kept_on_refusal`). Def: phase 3 pull
-    /// request 6, Task 9. Use: `commit`, `restart`.
+    /// with `words::reasons_after_copy`. A hold whose transition cannot be persisted is kept and fed again
+    /// (`kept_on_refusal`). Def: phase 3 pull request 6, Task 9. Use: `commit`, `restart`.
     fn hold_after_copy(&mut self, id: &str) {
         let Some(job) = self.jobs.get(id).filter(|job| job.record.state == State::Ejected { after_copy: true }) else {
             return;
         };
-        let mut reasons = job_summary(&job.record).review_reasons;
-        if reasons.is_empty() {
-            reasons.push(ReviewReason::TitleAmbiguous);
-        }
+        let reasons = words::reasons_after_copy(&job.record);
         self.feed(id, Event::HoldForReview { reasons }, None);
     }
 
@@ -3999,32 +4155,35 @@ impl Owner {
         });
     }
 
-    /// The words of a job's notification about the disc in `drive`, with what they need from the job folder's local
+    /// The words of a job's notification about the disc in `drive`, with what they need from the job folder: for a
+    /// `folder_found` hold, from its folder.json, whether a library folder that was picked is gone, and from its local
     /// files: the disc's own name when the plan gives no sure title, and the line on the film's length for a
-    /// `film_too_short` hold. And from the job: whether its disc is in no drive, and whether its settings set no library
-    /// folder for the plan's kind.
+    /// `film_too_short` hold. And from the job: whether its disc is in no drive, and, at the disposition gate, whether
+    /// its settings have no library folder for its kind and the engine's have one by now.
     fn job_message(&self, event: &NotifyEvent, job: &Job, drive: &str) -> String {
         let record = &job.record;
         let job_dir = self.store.job_dir(&record.id);
         let unsure = words::sure_title(record).is_none();
         let name = unsure.then(|| chain_inputs(&job_dir).ok()?.name).flatten();
+        let folder_gone = matches!(event, NotifyEvent::NeedsReview { reasons }
+            if reasons.contains(&ReviewReason::FolderFound))
+            && picked_folder_gone(&job_dir);
         let too_short = matches!(event, NotifyEvent::NeedsReview { reasons }
             if reasons.contains(&ReviewReason::FilmTooShort));
         let short_film = too_short.then(|| short_film_line(record, &job.settings, &job_dir)).flatten();
-        let no_folder = record.plan.as_ref().map(|plan| plan.kind).filter(|kind| {
-            let root = match kind {
-                Kind::Movie => &job.settings.movies_root,
-                Kind::Tv => &job.settings.tv_root,
-            };
-            configured_root(root.as_deref()).is_none()
-        });
+        let at_the_gate = record.state == (State::NeedsReview { held: Held::DispositionGate });
+        let no_folder = files_as(record, None)
+            .filter(|kind| at_the_gate && job.settings.library_root(*kind).is_none())
+            .map(|kind| words::NoFolder { kind, set_now: self.store.settings().0.library_root(kind).is_some() });
         let about = words::About {
             record: Some(record),
             disc_name: name.as_ref().map(|name| name.raw.as_str()),
             drive: Some(drive),
             short_film: short_film.as_deref(),
+            folder_gone,
             disc_out: job.disc.is_none(),
             no_folder,
+            folders: &[],
         };
         words::message(event, &about)
     }
@@ -4158,15 +4317,19 @@ impl Owner {
     /// `review` (phase 3 design, parts 6.2, 11; phase 4 design, part 8.2): `no_job` for a job the owner does not hold;
     /// otherwise the job's document is built by `spawn_review` on a thread of its own, since its reads touch shares the
     /// owner thread never reads and it may ask TMDb, kept in `reviews`, which a stop does not wait for. The worker is
-    /// given the identity and season the sheet is built for (`with`, Z4-31), the stored season sessions and show order
-    /// read here from the engine's own data folder (a folder that cannot be read gives none), and the record the job's
-    /// last sheet fetched (`sheet_records`). Its answer, serialised there, comes back as `Msg::ReviewBuilt` and goes to
-    /// `client` only (a client that has gone gets nothing). A job with nothing to review gets `review_doc::build`'s
-    /// refusal. Def: P3-T9. Use: P3-T13, P3-T14, P3-T16. Changed: phase 4 pull request 3, Task 7.
+    /// given the identity and season the sheet is built for (`with`, Z4-31), the stored season sessions, show order and
+    /// remembered folders read here from the engine's own data folder (one that cannot be read gives none), and the
+    /// record the job's last sheet fetched (`sheet_records`). Its answer, serialised there, comes back as
+    /// `Msg::ReviewBuilt` and goes to `client` only (a client that has gone gets nothing). A job with nothing to
+    /// review gets `review_doc::build`'s refusal. Def: P3-T9. Use: P3-T13, P3-T14, P3-T16. Changed: phase 4 pull
+    /// request 3, Task 7.
     fn review(&mut self, client: u64, id: Option<u64>, job_id: &str, all: bool, with: ReviewWith) {
-        let Some(context) = self.context(job_id) else {
+        let Some(mut context) = self.context(job_id) else {
             return self.reply(client, id, Err(no_job(job_id)));
         };
+        if let Some(settings) = self.with_missing_folder(job_id, with.identity) {
+            context.settings = settings;
+        }
         if let Err(busy) = self.review_room() {
             return self.reply(client, id, Err(busy));
         }
@@ -4182,6 +4345,8 @@ impl Owner {
             all,
             sessions: self.store.sessions().sessions,
             session_order: self.store.session_order(),
+            folders: self.store.folders().map(|file| file.folders).unwrap_or_default(),
+            now: self.store.settings().0,
             held: self.sheet_records.get(job_id).cloned(),
             http: Arc::clone(&self.parts.http),
             token: self.parts.secrets.get("tmdb_token"),
@@ -4227,16 +4392,58 @@ impl Owner {
         booked.filter(mine).or_else(|| held.filter(mine)).or_else(|| folder().filter(mine))
     }
 
-    /// What `local_doc` is given for the job `job_id` with `with` (phase 4 design, parts 8.2, 8.6): the job's
-    /// settings, the record in hand for the sheet's identity (`with`'s, else the plan's; `record_in_hand`), or `tmdb`
-    /// when given, and the stored sessions and show order of the engine's own data folder. None for a job the owner
-    /// does not hold. Def: phase 4 pull request 3, Task 7.
+    /// The settings of the job `job_id` with the library folder an approval of it takes (spec 4.5,
+    /// `Settings::with_missing_folder`): the engine's, for the kind the job files as with `identity` answered
+    /// (`files_as`). None when it takes none, and for a job that is not held: filing a filed job again keeps the job's
+    /// own settings. The job's sheet and the check of its answers are built with them, so both show what the approval
+    /// files.
+    fn with_missing_folder(&self, job_id: &str, identity: Option<TmdbIdentity>) -> Option<Settings> {
+        let job = self.jobs.get(job_id).filter(|job| matches!(job.record.state, State::NeedsReview { .. }))?;
+        job.settings.with_missing_folder(files_as(&job.record, identity)?, &self.store.settings().0)
+    }
+
+    /// An approval of the job `job_id` with `identity` answered, none for the plan's own, takes the library folder the
+    /// job began without (spec 4.5): its own `settings.json` first, so that a decision after a restart has it, then the
+    /// settings in hand, and a line in its job.log. A job that has its folder, or for whose kind none is set, is left
+    /// as it is. Err, with nothing changed, is the problem the folder makes for a folder of the job's own (its staging
+    /// folder inside a library folder; `Settings::validate`) or for one of lazymkv's own (SP-R7;
+    /// `own_folder_problems`), or the write's.
+    fn take_missing_folder(&mut self, job_id: &str, identity: Option<TmdbIdentity>) -> Result<(), String> {
+        let taken = self.with_missing_folder(job_id, identity);
+        let (Some(settings), Some(job)) = (taken, self.jobs.get_mut(job_id)) else {
+            return Ok(());
+        };
+        let own = self.store.own();
+        let problems = |settings: &Settings| [settings.validate(), own_folder_problems(settings, own)].concat();
+        let before = problems(&job.settings);
+        if let Some(made) = problems(&settings).into_iter().find(|problem| !before.contains(problem)) {
+            return Err(made.problem);
+        }
+        self.store.write_job_settings(job_id, &settings)?;
+        for (key, had, has) in [
+            ("movies_root", &job.settings.movies_root, &settings.movies_root),
+            ("tv_root", &job.settings.tv_root, &settings.tv_root),
+        ] {
+            if let Some(folder) = has.as_ref().filter(|_| had != has) {
+                let line = format!("{key} was not set when the job began; it files under {folder} now");
+                self.store.job_log(job_id, &line);
+            }
+        }
+        job.settings = settings;
+        Ok(())
+    }
+
+    /// What `local_doc` is given for the job `job_id` with `with` (phase 4 design, parts 8.2, 8.6): the job's settings,
+    /// with the folder an approval would take (`with_missing_folder`), the record in hand for the sheet's identity
+    /// (`with`'s, else the plan's; `record_in_hand`), or `tmdb` when given, and the stored sessions and show order of
+    /// the engine's own data folder. None for a job the owner does not hold. Def: phase 4 pull request 3, Task 7.
     fn doc_facts(&self, job_id: &str, with: ReviewWith, tmdb: Option<TmdbRecord>) -> Option<DocFacts> {
         let job = self.jobs.get(job_id)?;
         let identity = with.identity.or_else(|| job.record.plan.as_ref().and_then(|plan| plan.identity.tmdb));
         let tmdb = tmdb.or_else(|| self.record_in_hand(job_id, identity));
+        let settings = self.with_missing_folder(job_id, with.identity).unwrap_or_else(|| job.settings.clone());
         Some(DocFacts {
-            settings: job.settings.clone(),
+            settings,
             with,
             tmdb,
             sessions: self.store.sessions().sessions,
@@ -4734,8 +4941,22 @@ impl Owner {
         let held = matches!(record.state, State::NeedsReview { .. }) && !record.collisions.is_empty();
         let collisions = held.then(|| record.collisions.clone());
         let summary = JobSummary { struggling: self.struggling.has(id), ..job_summary(record) };
-        let update = JobUpdate { summary, plan: record.plan.clone(), collisions };
+        let update = JobUpdate { summary: self.with_sentence(summary), plan: record.plan.clone(), collisions };
         clients.broadcast(&push_line(&Push::JobUpdate(update), None));
+    }
+
+    /// `summary` with the `sentence` of its job: the message of the notification that tells of the job's state
+    /// (`words::event_of`), made by the same function from the record as it is now. So it can differ from the message
+    /// that was sent in three cases (S84): a file that was there already, or a library folder that was gone, at filing;
+    /// a lookup that is still pending an hour later for another reason; and a library folder that was set after the
+    /// message. Every summary that goes to a client passes here. Def: the desktop app's engine part, task 14. Use:
+    /// `publish`, the snapshot and `history`.
+    fn with_sentence(&self, summary: JobSummary) -> JobSummary {
+        let sentence = self.jobs.get(&summary.id).and_then(|job| {
+            let event = words::event_of(&job.record.state, &job.record)?;
+            Some(self.job_message(&event, job, &job.record.drive))
+        });
+        JobSummary { sentence, ..summary }
     }
 
     /// `Msg::Struggling` (design part 9.3; T35-R12, T35-E9): the job is marked when the mark comes from its running
@@ -4789,6 +5010,7 @@ impl Owner {
         let overview = self.overview();
         self.tell_overview(&overview);
         let jobs = snapshot_jobs(&self.records(), self.struggling.jobs());
+        let jobs = jobs.into_iter().map(|summary| self.with_sentence(summary)).collect();
         let client = clients.add(writer);
         clients.send(client, push_line(&Push::Snapshot(Snapshot { jobs, overview }), None));
         spawn_reader(client, reader, clients, self.sender.clone());
@@ -4799,10 +5021,10 @@ impl Owner {
         self.jobs.values().map(|job| job.record.clone()).collect()
     }
 
-    /// What a snapshot holds beside its jobs (design part 9.2, S77): the settings in force, `Settings::validate`'s
-    /// problems and the unset `staging_root`'s, the secrets' states, the last self-test, the open questions on what to
-    /// keep and the discs that wait, the engine's version and start, and the drives. Def: T26, as the snapshot's; the
-    /// desktop app's engine part, task 2.
+    /// What a snapshot holds beside its jobs (design part 9.2, S77): the settings in force, their problems
+    /// (`Store::settings`) and the unset `staging_root`'s, the secrets' states, the last self-test, the open questions
+    /// on what to keep and the discs that wait, the engine's version and start, and the drives. Def: T26, as the
+    /// snapshot's; the desktop app's engine part, task 2.
     fn overview(&self) -> Overview {
         let (settings, mut problems) = self.store.settings();
         if settings.staging_root.is_none() {
@@ -4872,14 +5094,26 @@ impl Owner {
     fn on_request(&mut self, client: u64, id: Option<u64>, request: Request) {
         let answer = match request {
             Request::SettingsSet { changes } => return self.settings_set(client, id, changes),
-            Request::SecretSet { name, value } => self.secret_set(&name, &value),
+            Request::SecretSet { name, value } => self.secret_set(&name, value.as_str()),
             Request::SecretUnset { name } => self.secret_unset(&name),
+            Request::SecretStored { name } => self.secret_stored(&name),
+            Request::CheckValue { name, value } => {
+                if is_checked_value(&name) {
+                    return self.queue_value(client, id, CheckWork::Value { name, value });
+                }
+                Err(not_a_checked_value())
+            }
+            Request::MakeFolder { path } => return self.queue_value(client, id, CheckWork::Folder(path)),
             Request::Retry { job } => return self.retry(client, id, &job),
             Request::Cancel { job } => return self.cancel(client, id, &job),
             Request::Discard { job, remember } => self.discard(&job, remember),
             Request::RipAgain { job } => self.rip_again(&job),
-            Request::RunSelftest => return self.queue_check(client, id, CheckWork::Selftest),
+            Request::RunSelftest { names } => match names.iter().find(|name| !CHECK_ROWS.contains(&name.as_str())) {
+                Some(name) => Err(format!("the self-test has no row \"{name}\"")),
+                None => return self.queue_check(client, id, CheckWork::Selftest { names }),
+            },
             Request::History { before } => history_page(&self.records(), self.struggling.jobs(), before.as_deref())
+                .map(|page| page.into_iter().map(|summary| self.with_sentence(summary)).collect::<Vec<_>>())
                 .map(|page| serde_json::to_value(page).unwrap_or(Value::Null)),
             Request::Shutdown { force, reason } => return self.shutdown(client, id, force, reason),
             Request::Command { words } => return self.command(client, id, words),
@@ -4900,6 +5134,8 @@ impl Owner {
             Request::Sessions => self.sessions(),
             Request::Score => return self.score(client, id),
             Request::SessionAction { id: session, action } => self.session_action(&session, &action),
+            Request::Folders => self.folders(),
+            Request::FolderAction { id: entry, action } => self.folder_action(&entry, &action),
             Request::UiQuit => self.ui_quit(client),
             Request::Hello { client: kind, version } => Ok(self.hello(client, kind, &version)),
             Request::TestMessage => return self.test_message(client, id),
@@ -5091,15 +5327,16 @@ impl Owner {
 
     /// `settings_set` (design part 9.4, ENG-19): the settings in force with `changes` (`Settings::changed`). An
     /// unreadable result is refused with its error, one with problems or a key that has left section 14 with
-    /// `settings_set refused: <n> problems` and the problems; then nothing changes. Otherwise settings.json is written,
+    /// `settings_set refused: <n> problems` and the problems; then nothing changes. With none of these, a folder in one
+    /// of lazymkv's own or around one is refused in the same way (SP-R6). Otherwise settings.json is written,
     /// the slot takes the new `file_phase_concurrency`, the reply carries the new settings, and every disc already in a
     /// drive is an arrival, but one whose drive record says it was handled (L1, L1a). A disc that waited for something
     /// that is settled now is listed no more, so the clients hear of that and of the changed settings in one `overview`
     /// (the what-to-keep design, part 8); its walk then says whether it waits for something else. Each job keeps its
-    /// own settings. A settings.json that cannot be read is refused with `settings_set refused: 1 problems` and the
-    /// store's `settings.json` problem, and is left as it is: nothing is merged or written, the slot keeps its capacity
-    /// and no disc becomes an arrival (review round 1, V13; design part 7.4: reported, never overwritten). The owner
-    /// fixes or removes the file by hand; an absent file is the defaults.
+    /// own settings (`take_missing_folder` is the one exception). A settings.json that cannot be read is refused with
+    /// `settings_set refused: 1 problems` and the store's `settings.json` problem, and is left as it is: nothing is
+    /// merged or written, the slot keeps its capacity and no disc becomes an arrival (review round 1, V13; design part
+    /// 7.4: reported, never overwritten). The owner fixes or removes the file by hand; an absent file is the defaults.
     fn settings_set(&mut self, client: u64, id: Option<u64>, changes: Map<String, Value>) {
         let current = match self.store.settings_file() {
             Ok((current, _)) => current,
@@ -5108,7 +5345,11 @@ impl Owner {
                 return self.parts.clients.send(client, line);
             }
         };
-        let line = match current.changed(changes) {
+        let changed = current.changed(changes).and_then(|settings| {
+            let problems = own_folder_problems(&settings, self.store.own());
+            if problems.is_empty() { Ok(settings) } else { Err(ChangeRefused::Problems(problems)) }
+        });
+        let line = match changed {
             Err(ChangeRefused::Unreadable(error)) => reply_error(id, &error, &[]),
             Err(ChangeRefused::Problems(problems)) => reply_error(id, &settings_refused(problems.len()), &problems),
             Ok(settings) => match self.store.write_settings(&settings) {
@@ -5193,6 +5434,27 @@ impl Owner {
         }
         self.parts.secrets.remove(name).map_err(|error| format!("{name} could not be removed: {error}"))?;
         self.share_secrets.remove(name);
+        self.mark_overview();
+        Ok(Value::Null)
+    }
+
+    /// `secret_stored`: a helper program with ordinary rights has stored the secret `name` (the desktop app's design,
+    /// part 9.9), so the overview lists it as set, as after `secret_set`. A webhook's address is looked at as
+    /// `secret_set` looks at it, and no answer holds the value. Def: the desktop app's engine part, task 12. Use: the
+    /// same.
+    fn secret_stored(&mut self, name: &str) -> Result<Value, String> {
+        if !is_secret_name(name) {
+            return Err(not_a_secret(name));
+        }
+        let Some(value) = self.parts.secrets.get(name) else {
+            return Err(format!("nothing is stored under the name {name}"));
+        };
+        if WEBHOOK_SECRETS.contains(&name) && webhook_target(&value).is_none() {
+            return Err(format!("{name} is stored, but {WEBHOOK_VALUE_SHAPE}"));
+        }
+        if !SECRET_NAMES.contains(&name) {
+            self.share_secrets.insert(name.to_string());
+        }
         self.mark_overview();
         Ok(Value::Null)
     }
@@ -5579,6 +5841,35 @@ impl Owner {
         }
     }
 
+    /// `folders` (LF-R14): `folder_rows` of folders.json under the current settings. The data folder is local, so it is
+    /// read here. Err is the file's path and what is wrong with it.
+    fn folders(&self) -> Result<Value, String> {
+        Ok(folder_rows(&self.store.folders()?.folders, &self.store.settings().0))
+    }
+
+    /// `folder_action` (LF-R14). An action other than `forget` is refused before the ID is looked at. `forget` removes
+    /// the entry with this ID, also one that `folders` leaves out, and touches no file in the library and no job. No
+    /// path is built from the request's text, so an ID of any other form is one that no entry has.
+    fn folder_action(&mut self, id: &str, action: &str) -> Result<Value, String> {
+        if action != "forget" {
+            return Err(folder_action_unknown(action));
+        }
+        let mut forgotten = false;
+        let written = self.store.update_folders(|entries| {
+            let before = entries.len();
+            entries.retain(|entry| entry.id() != id);
+            forgotten = entries.len() < before;
+        });
+        match written {
+            Ok(()) if forgotten => Ok(Value::Null),
+            Ok(()) => Err(no_folder(id)),
+            Err(error) => {
+                self.store.log(&format!("folders: {error}"));
+                Err(error.to_string())
+            }
+        }
+    }
+
     /// `rip_again` (design part 9.4): RipAgain for a job past its disc phase, which arms it; refused otherwise.
     fn rip_again(&mut self, job_id: &str) -> Result<Value, String> {
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
@@ -5687,7 +5978,9 @@ impl Owner {
             let about_tracks = review_store::ask_about_tracks(&reasons);
             let asked = |doc: &ReviewDoc| recorded && (about_tracks || !review_doc::asked_items(doc).is_empty());
             let Some(doc) = doc.filter(asked) else {
-                let approved_reasons = approved_with(planned_film(&record), &review_store::saved(&job_dir)?, &reasons);
+                let saved = review_store::saved(&job_dir)?;
+                self.take_missing_folder(job_id, saved.identity)?;
+                let approved_reasons = approved_with(planned_film(&record), &saved, &reasons);
                 self.wait_for_slot(job_id, Event::ReviewApproved { overrides: Overrides::default(), approved_reasons });
                 return Ok(None);
             };
@@ -5763,8 +6056,9 @@ impl Owner {
     /// still refuse runs first: a job the owner no longer holds (`no_job`), a job no longer held at the disposition
     /// gate (`not_held`, a job discarded while TMDb was asked among them), a labels file that does not read, and the
     /// answers checked again and named for every title with the record they need (`named_answers`), so an approval
-    /// that answers one title of a show's sheet files every wanted title. Then a record to save (`fetched`: one TMDb
-    /// was asked for now, or the one the job's last sheet fetched) is saved, its files and its lines in
+    /// that answers one title of a show's sheet files every wanted title. Then the job takes the library folder it
+    /// began without, at either hold (`take_missing_folder`, which can refuse too). Then a record to save (`fetched`:
+    /// one TMDb was asked for now, or the one the job's last sheet fetched) is saved, its files and its lines in
     /// `lookup-status.txt` written and the job's lookup book made again from the job folder (`take_record`, T34-E22),
     /// and the job's sheet record is dropped; then the review is recorded in `review.json` with what was asked and what
     /// the user named, also when there is no answer beside them (`review_store::record`), the labels appended to
@@ -5796,6 +6090,8 @@ impl Owner {
         }
         let PendingApproval { answers, entries, asked, named, reasons, time_unix, after_copy } = pending;
         let answers = self.named_answers(job_id, answers, fetched.as_ref().map(|fetched| fetched.record.clone()))?;
+        let saved = review_store::saved(&job_dir)?;
+        self.take_missing_folder(job_id, answers.identity.or(saved.identity))?;
         if let Some(fetched) = &fetched {
             take_record(&job_dir, fetched, &lookups, &self.parts.host.local_date())?;
         }
@@ -6116,17 +6412,29 @@ impl Owner {
         self.start_check();
     }
 
+    /// Queues a value that is tried or a folder that is made before the self-tests and re-checks that wait, since
+    /// somebody waits for its answer in front of a form, and after the others of its kind. Def: the desktop app's
+    /// engine part, task 12. Use: the same.
+    fn queue_value(&mut self, client: u64, id: Option<u64>, work: CheckWork) {
+        let tried = |check: &&PendingCheck| matches!(check.work, CheckWork::Value { .. } | CheckWork::Folder(_));
+        let ahead = self.checks.iter().take_while(tried).count();
+        self.checks.insert(ahead, PendingCheck { client, id, work });
+        self.start_check();
+    }
+
     /// Whether a `makemkvcon` runs for a job: a RunScan or RipTitle worker, whose listing is part of it (design part
     /// 3.7, S80).
     fn makemkv_busy(&self) -> bool {
         self.workers.iter().any(Worker::runs_makemkv)
     }
 
-    /// Whether `work` runs the MakeMKV check's drive listing: a self-test, or the re-check of a job in AwaitingMakeMkv
-    /// or in AwaitingTool returning to the disc phase or an extraction (Ruling S81).
+    /// Whether `work` runs the MakeMKV check's drive listing: a self-test with a row that needs it, or the re-check of
+    /// a job in AwaitingMakeMkv or in AwaitingTool returning to the disc phase or an extraction (Ruling S81).
     fn lists_drives(&self, work: &CheckWork) -> bool {
-        let (CheckWork::Recheck(job) | CheckWork::Timed(job)) = work else {
-            return true;
+        let job = match work {
+            CheckWork::Selftest { names } => return rows_list_drives(names),
+            CheckWork::Value { .. } | CheckWork::Folder(_) | CheckWork::Folders { .. } => return false,
+            CheckWork::Recheck(job) | CheckWork::Timed(job) => job,
         };
         match self.jobs.get(job).map(|job| &job.record.state) {
             Some(State::AwaitingMakeMkv { .. }) => true,
@@ -6142,7 +6450,8 @@ impl Owner {
     /// takes the disc-phase token for its MakeMKV check, so no step runs a `makemkvcon` beside it; while a job holds
     /// the token, or a `makemkvcon` runs for a job, it takes nothing and its MakeMKV check reports the last one marked
     /// busy (Ruling R26.c1, design part 3.7, S79). A self-test frees the token once its MakeMKV check has ended
-    /// (`Msg::CheckListed`); a re-check, when it ends. The check gets a CancelToken of its own (design part 5.3).
+    /// (`Msg::CheckListed`); a re-check, when it ends. Any other check takes no token, so no disc waits for it. The
+    /// check gets a CancelToken of its own (design part 5.3).
     fn start_check(&mut self) {
         if self.checking || self.quiet.is_some() {
             return;
@@ -6154,14 +6463,15 @@ impl Owner {
         let cancel = CancelToken::default();
         let env = CheckEnv { cancel: cancel.clone(), ..self.parts.env.clone() };
         let run: Box<dyn FnOnce() -> CheckOutcome + Send> = match work {
-            CheckWork::Selftest => {
-                let settings = self.store.settings().0;
+            CheckWork::Selftest { names } => {
+                let (settings, last) = (self.store.settings().0, self.selftest.clone());
                 let sender = self.sender.clone();
                 Box::new(move || {
                     let listed = move || {
                         let _ = sender.send(Msg::CheckListed);
                     };
-                    CheckOutcome::Selftest(env.selftest(&settings, busy, &listed))
+                    let selftest = env.selftest(&settings, busy, &listed, &names, &last);
+                    CheckOutcome::Selftest { names, selftest }
                 })
             }
             CheckWork::Recheck(job) => {
@@ -6188,6 +6498,31 @@ impl Owner {
                 Box::new(move || {
                     let checked = panic::catch_unwind(AssertUnwindSafe(|| env.recheck(&input, busy, &promises)));
                     CheckOutcome::Timed { job, event: checked.map_err(|payload| panic_text(&*payload)) }
+                })
+            }
+            // `caught`, not the catch below: a panic's text can hold the value.
+            CheckWork::Value { name, value } => {
+                let settings = self.store.settings().0;
+                Box::new(move || CheckOutcome::Tried(caught(&name, || env.check_value(&settings, &name, &value))))
+            }
+            CheckWork::Folder(path) => {
+                Box::new(move || CheckOutcome::Tried(caught(MADE_FOLDER, || env.make_folder(&path))))
+            }
+            CheckWork::Folders { second } => {
+                let (settings, last) = (self.store.settings().0, self.selftest.clone());
+                let mut folders = set_folders(&settings);
+                if second {
+                    let closed = std::mem::take(&mut self.closed_folders);
+                    folders.retain(|(name, _)| closed.contains(name));
+                }
+                let names: Vec<String> = folders.iter().map(|(name, _)| name.clone()).collect();
+                // A self-test of no named row would be one of all.
+                if names.is_empty() {
+                    return self.start_check();
+                }
+                Box::new(move || {
+                    let selftest = env.selftest(&settings, busy, &|| (), &names, &last);
+                    CheckOutcome::Folders { second, folders, selftest }
                 })
             }
         };
@@ -6222,19 +6557,22 @@ impl Owner {
 
     /// A check ended (design part 9.4, S78, S81). The disc-phase token it may still hold is freed first. A self-test
     /// becomes the last one, is pushed to every client as `selftest_result`, then answers its request with itself, and
-    /// every AwaitingTool job whose re-check passes gets ToolFound. A re-check's event is delivered, then its `retry`
-    /// gets `ok`. A timed check answers no client (`timed_checked`). The next check starts.
+    /// after one with the row `makemkvcon` every AwaitingTool job whose re-check passes gets ToolFound. A re-check's
+    /// event is delivered, then its `retry` gets `ok`. A timed check answers no client (`timed_checked`). A value that
+    /// was tried and a folder that was made answer their request with their row, and nobody else hears of them. A look
+    /// at the folders after the start becomes the last self-test as one that a client asked for does, and answers no
+    /// client (`folders_looked_at`). The next check starts.
     fn on_checked(&mut self, client: u64, id: Option<u64>, outcome: CheckOutcome) {
         self.checking = false;
         self.check_cancel = None;
         self.release_check_token();
         match outcome {
-            CheckOutcome::Selftest(selftest) => {
-                self.selftest = selftest.clone();
-                self.parts.clients.broadcast(&push_line(&Push::SelftestResult(selftest.clone()), None));
+            CheckOutcome::Selftest { names, selftest } => {
+                self.keep_selftest(&selftest);
                 self.reply(client, id, Ok(serde_json::to_value(&selftest).unwrap_or(Value::Null)));
-                self.mark_overview();
-                self.deliver_tool_found(&selftest);
+                if has_row(&names, Tool::Makemkvcon.as_str()) {
+                    self.deliver_tool_found(&selftest);
+                }
             }
             CheckOutcome::Recheck { job, event } => {
                 if let Some(event) = event {
@@ -6243,6 +6581,17 @@ impl Owner {
                 self.reply(client, id, Ok(Value::Null));
             }
             CheckOutcome::Timed { job, event } => self.timed_checked(&job, event),
+            CheckOutcome::Tried(answer) => {
+                if let Err(text) = &answer {
+                    self.store.log(text);
+                }
+                let answer = answer.map(|row| serde_json::to_value(row).unwrap_or(Value::Null));
+                self.reply(client, id, answer);
+            }
+            CheckOutcome::Folders { second, folders, selftest } => {
+                self.keep_selftest(&selftest);
+                self.folders_looked_at(second, folders);
+            }
             CheckOutcome::Panicked(text) => {
                 self.store.log(&format!("a check panicked: {text}"));
                 self.reply(client, id, Err(format!("the check panicked: {text}")));
@@ -6251,6 +6600,46 @@ impl Owner {
         if !self.stopping {
             self.start_check();
         }
+    }
+
+    /// Makes `selftest` the last one and tells every client, as `selftest_result` and in the next overview.
+    fn keep_selftest(&mut self, selftest: &SelfTest) {
+        self.selftest = selftest.clone();
+        self.parts.clients.broadcast(&push_line(&Push::SelftestResult(selftest.clone()), None));
+        self.mark_overview();
+    }
+
+    /// A look at `folders` after the start ended, and its rows are in the last self-test (EP-R24). When one of them is
+    /// closed, the first look has a second one follow after `SECOND_LOOK_MINUTES`, and the second sends the one message
+    /// about all that are closed still, without one that was changed meanwhile. There is no third. Def: the desktop
+    /// app's engine part, task 13. Use: the same.
+    fn folders_looked_at(&mut self, second: bool, mut folders: Vec<(String, String)>) {
+        if second {
+            let set = set_folders(&self.store.settings().0);
+            folders.retain(|folder| set.contains(folder));
+        }
+        let row = |(name, _): &(String, String)| self.selftest.checks.iter().find(|row| row.name == *name);
+        let rows: Vec<SelfTestCheck> =
+            folders.iter().filter_map(row).filter(|row| folder_closed(row)).cloned().collect();
+        if rows.is_empty() {
+            return;
+        }
+        let folders: Vec<String> = rows.iter().map(|row| row.name.clone()).collect();
+        if !second {
+            self.closed_folders = folders;
+            let sender = self.sender.clone();
+            self.parts.timers.start(
+                SECOND_LOOK_MINUTES,
+                Box::new(move || {
+                    let _ = sender.send(Msg::FoldersAgain);
+                }),
+            );
+            return;
+        }
+        let event = NotifyEvent::FoldersClosed { folders };
+        let message = words::message(&event, &words::About { folders: &rows, ..words::About::default() });
+        let time = self.parts.host.now_unix();
+        self.send(Notification { event, job_id: None, fingerprint: None, title: None, drive: None, message, time });
     }
 
     /// A timed check of `id` ended (T35-R18, T35-R19). A check that panicked writes the engine.log line `a check
@@ -6294,10 +6683,10 @@ impl Owner {
         }
     }
 
-    /// After a self-test, each AwaitingTool job whose re-check passes gets ToolFound (Ruling S81, design part 9.4): its
-    /// tools found with its own settings (the tools its return state's steps use, ffmpeg included for Inspecting),
-    /// none of them remembered below its minimum (T35-R20; no tool runs on this thread), and the self-test's MakeMKV
-    /// check for a disc-phase return.
+    /// After a self-test with the row `makemkvcon`, each AwaitingTool job whose re-check passes gets ToolFound (Ruling
+    /// S81, design part 9.4): its tools found with its own settings (the tools its return state's steps use, ffmpeg
+    /// included for Inspecting), none of them remembered below its minimum (T35-R20; no tool runs on this thread), and
+    /// the self-test's MakeMKV check for a disc-phase return.
     fn deliver_tool_found(&mut self, selftest: &SelfTest) {
         let makemkv = selftest.checks.iter().find(|check| check.name == Tool::Makemkvcon.as_str()).cloned();
         let waiting: Vec<(String, State, Settings)> = self

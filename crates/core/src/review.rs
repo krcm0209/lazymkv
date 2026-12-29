@@ -8,13 +8,15 @@
 //! which the owner confirmed (ruling OR8, 2026-10-17); the rulings plan adds a thirteenth, `unlisted_label_cut` (OR16),
 //! and phase 2 a fourteenth, `subtitle_text_unread` (design part 10.8, P19). The review reason
 //! `remembered_streams_differ` is spec 5's (the owner's ruling of 2026-12-01, the remembered-stream-list design), and
-//! `film_too_short` is PU-1's, `episode_misnumbered` and `episode_length_off` PU-2's (spec 16.1).
+//! `film_too_short` is PU-1's, `episode_misnumbered` and `episode_length_off` PU-2's (spec 16.1), and `folder_found`
+//! is the library folders plan's (LF-R6).
 //! Written from the spec (RP20); used by Tasks 4 to 18.
 
 /// A reason that holds a job for review: spec 8.8's table in its order, with 8.6 "Content"'s commentary_detected placed
-/// after audio_reference_unclear, PU-1's film_too_short after title_ambiguous and PU-2's episode_misnumbered and
-/// episode_length_off after episode_unlisted (the derived order, which `sorted_unique` sorts by). The serde and
-/// `as_str` spelling is the spec's snake_case string.
+/// after audio_reference_unclear, the library folders plan's folder_found after identity_ambiguous, PU-1's
+/// film_too_short after title_ambiguous and PU-2's episode_misnumbered and episode_length_off after episode_unlisted
+/// (the derived order, which `sorted_unique` sorts by). The serde and `as_str` spelling is the spec's snake_case
+/// string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewReason {
@@ -24,6 +26,9 @@ pub enum ReviewReason {
     /// check (0.50; rows 4 and 5 as amended by the owner's ruling A2 of 2026-11-23, pull request 7's notes), or a
     /// TMDb-only identification with `tmdb_only_autofile` off (capped at 0.84).
     IdentityAmbiguous,
+    /// The library folders plan (LF-R6): the library has a folder that looks like this film or show, or the folder
+    /// picked for it is gone, and the user has not said which folder it goes in.
+    FolderFound,
     /// Spec 8.3 rules 3.4, 3.5, 3.6 and 4: the feature cannot be told from its rivals, rule 3's lone feature is itself a
     /// play-all of other titles (3.5's hold, ruling G1), or its runtime is far from TMDb's.
     TitleAmbiguous,
@@ -69,11 +74,12 @@ pub enum ReviewReason {
 
 impl ReviewReason {
     /// Every review reason: spec 8.8's table in its order, with commentary_detected (8.6 "Content") after
-    /// audio_reference_unclear, film_too_short (PU-1) after title_ambiguous and episode_misnumbered and
-    /// episode_length_off (PU-2) after episode_unlisted. Spec 8.8.
-    pub const ALL: [ReviewReason; 20] = [
+    /// audio_reference_unclear, folder_found (LF-R6) after identity_ambiguous, film_too_short (PU-1) after
+    /// title_ambiguous and episode_misnumbered and episode_length_off (PU-2) after episode_unlisted. Spec 8.8.
+    pub const ALL: [ReviewReason; 21] = [
         ReviewReason::IdentityUnknown,
         ReviewReason::IdentityAmbiguous,
+        ReviewReason::FolderFound,
         ReviewReason::TitleAmbiguous,
         ReviewReason::FilmTooShort,
         ReviewReason::MultipleFeatures,
@@ -99,6 +105,7 @@ impl ReviewReason {
         match self {
             ReviewReason::IdentityUnknown => "identity_unknown",
             ReviewReason::IdentityAmbiguous => "identity_ambiguous",
+            ReviewReason::FolderFound => "folder_found",
             ReviewReason::TitleAmbiguous => "title_ambiguous",
             ReviewReason::FilmTooShort => "film_too_short",
             ReviewReason::MultipleFeatures => "multiple_features",
@@ -190,16 +197,24 @@ pub enum Note {
     /// Agent mode's engine step (SC-8): agent mode is on and the disc's menu map was not used, so the decision was made
     /// without it. The detail is the sentence that says why. It names no stream and the job goes on as it does today.
     MenuMapNotUsed,
+    /// The what-to-keep design, part 10 (KP4-R9): agent mode is on and no menu map was made, because nothing in the
+    /// disc's menu can change what is kept. The detail is the sentence that says so. It names no stream and holds no
+    /// job.
+    MenuMapNotNeeded,
     /// The what-to-keep design, parts 9.4 and 9.6 (KP2-R6): a version of the film, a variant of a cut or a long title
     /// that is left out. The detail is the sentence that names it and says why. It names no stream and never holds a
     /// job.
     TitleLeftOut,
+    /// The what-to-keep design, part 10 (KP4-R7): a measuring pass was due for the title and has no result, so what it
+    /// would have told is not known. The detail is the sentence that says what. It names no stream, and it goes with a
+    /// review reason.
+    PassMissing,
 }
 
 impl Note {
     /// Every note, in the order of the enum. Spec 8.6, 8.7, 8.9, 7, 8.3 rule 1 (OR5, OR16), design part 10.8, engine
-    /// menu maps design part 12, the what-to-keep design part 9.4.
-    pub const ALL: [Note; 19] = [
+    /// menu maps design part 12, the what-to-keep design parts 9.4 and 10.
+    pub const ALL: [Note; 21] = [
         Note::PossibleCommentary,
         Note::PossibleAudioDescription,
         Note::LosslessOriginalAvailable,
@@ -218,7 +233,9 @@ impl Note {
         Note::MenuReferenceConflict,
         Note::MenuFilesNotKept,
         Note::MenuMapNotUsed,
+        Note::MenuMapNotNeeded,
         Note::TitleLeftOut,
+        Note::PassMissing,
     ];
 
     /// The snake_case spelling, the same string serde writes. Spec 8.6, 8.7, 8.9, 7.
@@ -242,7 +259,9 @@ impl Note {
             Note::MenuReferenceConflict => "menu_reference_conflict",
             Note::MenuFilesNotKept => "menu_files_not_kept",
             Note::MenuMapNotUsed => "menu_map_not_used",
+            Note::MenuMapNotNeeded => "menu_map_not_needed",
             Note::TitleLeftOut => "title_left_out",
+            Note::PassMissing => "pass_missing",
         }
     }
 }
@@ -319,6 +338,7 @@ mod tests {
     round_trips!(reason_round_trips {
         review_reason_identity_unknown_round_trips: ReviewReason::IdentityUnknown => "identity_unknown",
         review_reason_identity_ambiguous_round_trips: ReviewReason::IdentityAmbiguous => "identity_ambiguous",
+        review_reason_folder_found_round_trips: ReviewReason::FolderFound => "folder_found",
         review_reason_title_ambiguous_round_trips: ReviewReason::TitleAmbiguous => "title_ambiguous",
         review_reason_film_too_short_round_trips: ReviewReason::FilmTooShort => "film_too_short",
         review_reason_multiple_features_round_trips: ReviewReason::MultipleFeatures => "multiple_features",
@@ -358,7 +378,9 @@ mod tests {
         note_menu_reference_conflict_round_trips: Note::MenuReferenceConflict => "menu_reference_conflict",
         note_menu_files_not_kept_round_trips: Note::MenuFilesNotKept => "menu_files_not_kept",
         note_menu_map_not_used_round_trips: Note::MenuMapNotUsed => "menu_map_not_used",
+        note_menu_map_not_needed_round_trips: Note::MenuMapNotNeeded => "menu_map_not_needed",
         note_title_left_out_round_trips: Note::TitleLeftOut => "title_left_out",
+        note_pass_missing_round_trips: Note::PassMissing => "pass_missing",
     });
 
     #[test]
@@ -369,6 +391,7 @@ mod tests {
             [
                 "identity_unknown",
                 "identity_ambiguous",
+                "folder_found",
                 "title_ambiguous",
                 "film_too_short",
                 "multiple_features",
@@ -397,7 +420,7 @@ mod tests {
         reason_round_trips(ReviewReason::EpisodeUnlisted, "episode_unlisted");
         let at = ReviewReason::ALL.iter().position(|reason| *reason == ReviewReason::EpisodeUnlisted).unwrap();
         assert_eq!(ReviewReason::ALL[at - 1], ReviewReason::TvUnmapped);
-        assert_eq!(ReviewReason::ALL.len(), 20);
+        assert_eq!(ReviewReason::ALL.len(), 21);
         let mixed = vec![
             ReviewReason::OriginalLanguageMissing,
             ReviewReason::EpisodeUnlisted,
@@ -421,7 +444,7 @@ mod tests {
     }
 
     #[test]
-    fn note_all_holds_nineteen_notes_with_subtitle_text_unread_after_subtitle_text_disagrees() {
+    fn note_all_holds_twenty_one_notes_with_subtitle_text_unread_after_subtitle_text_disagrees() {
         let spellings: Vec<&str> = Note::ALL.iter().map(|note| note.as_str()).collect();
         assert_eq!(
             spellings,
@@ -444,7 +467,9 @@ mod tests {
                 "menu_reference_conflict",
                 "menu_files_not_kept",
                 "menu_map_not_used",
+                "menu_map_not_needed",
                 "title_left_out",
+                "pass_missing",
             ]
         );
         assert!(Note::ALL.windows(2).all(|pair| pair[0] < pair[1]), "ALL is in the enum's order");

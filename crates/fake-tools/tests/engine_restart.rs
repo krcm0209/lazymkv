@@ -14,6 +14,7 @@ use lazymkv_core::job::{
 use lazymkv_core::record::{JobRecord, Transition};
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::ReviewDoc;
+use lazymkv_core::ustar::ustar_entry;
 use lazymkv_dev::cmd::decide::{decide_doc, read_decide_inputs, rec_folder};
 use lazymkv_dev::cmd::plan::PlanOptions;
 use lazymkv_dev::evidence::Ctx;
@@ -1065,7 +1066,7 @@ fn without_refreshed(doc: &str) -> String {
 }
 
 /// decide.json, the title's decision and the `subtitle_text_unread` notes once the job's DecisionDone is persisted,
-/// with the harness's scratch root shown as `<root>` and decide.json without `REFRESHED`.
+/// without the harness's own folder (`common::masked`) and decide.json without `REFRESHED`.
 fn decided(h: &Harness, id: &str) -> String {
     h.wait("DecisionDone", |h| {
         h.transitions(id).iter().any(|l| matches!(l.event, Some(Event::DecisionDone { .. })))
@@ -1082,10 +1083,7 @@ fn decided(h: &Harness, id: &str) -> String {
         serde_json::to_string(&unread).unwrap(),
     ]
     .join("\n");
-    let root = h.tools().parent().unwrap().display().to_string();
-    text.replace(&root.replace('\\', "\\\\"), "<root>")
-        .replace(&root.replace('\\', "/"), "<root>")
-        .replace(&root, "<root>")
+    common::masked(h, &text)
 }
 
 /// The decision of `scenarios` run straight through, with no failed refetch and no restart.
@@ -1809,4 +1807,125 @@ fn a_restart_after_the_gate_and_before_the_space_check_still_writes_the_session(
     let value: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(value["discs"], json!([h.fingerprint(DISC)]));
     assert_eq!(value["assigned"].as_array().map(Vec::len), Some(4), "{text}");
+}
+
+// What a restart finds of the measuring passes (the what-to-keep design, part 10).
+
+const LEVELS_ALONE: &str = "audio-levels-20ms-1-2";
+
+/// A job whose levels were measured, alone or with the `evidence`. It waits for TMDb, with its return to Inspecting.
+fn measured_and_waiting(evidence: bool) -> (Harness, String) {
+    let scenarios = [DISC, "movie-direct-two-audio", "movie-direct-two-subs-lookup-late"];
+    let mut settings = settings();
+    settings["keep_tuning_evidence"] = json!(evidence);
+    let h = harness(&scenarios, settings);
+    let id = format!("{}-1", h.fingerprint(DISC).to_ascii_lowercase());
+    let record = h.job_dir(&id).join("tmdb-record.json");
+    h.on_spawn(&["-show_streams"], move || {
+        let mut copy: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        copy["fetched_at"] = json!("2026-01-01");
+        fs::write(&record, copy.to_string()).unwrap();
+    });
+    h.insert("tok0", DISC);
+    h.run_until("AwaitingLookup");
+    assert!(h.job_dir(&id).join(KEY).join(LEVELS_ALONE).join("manifest.txt").is_file());
+    assert_eq!(h.staging().join(&id).join("tuning").exists(), evidence, "only the evidence is staged");
+    (h, id)
+}
+
+/// The decodes of the level pass.
+fn level_runs(h: &Harness) -> usize {
+    h.spawns().iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "-/filter_complex")).count()
+}
+
+/// Gives job.log once the job is decided.
+fn log_once_decided(h: &Harness, id: &str) -> String {
+    let decided = |line: &Transition| matches!(line.event, Some(Event::DecisionDone { .. }));
+    h.wait("DecisionDone", |h| h.transitions(id).iter().any(decided));
+    fs::read_to_string(h.job_dir(id).join("job.log")).unwrap()
+}
+
+/// Whether the evidence is measured too is fixed with the passes, so what the job's own setting says later changes
+/// nothing of a title that was measured.
+#[test]
+fn a_restart_follows_passes_json_not_the_setting() {
+    for (evidence, line) in [
+        (false, "t00-00800: the passes do not run again: what they found is there"),
+        (true, "t00-00800: steps 10 and 10a skipped: the staged tuning folder is complete"),
+    ] {
+        let (h, id) = measured_and_waiting(evidence);
+        let path = h.job_dir(&id).join("settings.json");
+        let mut own: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(own["keep_tuning_evidence"], json!(evidence));
+        own["keep_tuning_evidence"] = json!(!evidence);
+        fs::write(&path, own.to_string()).unwrap();
+        h.restart();
+        h.fire_timers();
+        let log = log_once_decided(&h, &id);
+        assert_eq!(level_runs(&h), 1, "the levels are not measured again: {evidence}\n{log}");
+        assert_eq!(log.matches(line).count(), 1, "{evidence}\n{log}");
+        assert_eq!(h.staging().join(&id).join("tuning").exists(), evidence);
+    }
+}
+
+#[test]
+fn a_stop_in_the_level_pass_measures_again() {
+    let (h, id) = measured_and_waiting(false);
+    let folder = h.job_dir(&id).join(KEY).join(LEVELS_ALONE);
+    fs::remove_file(folder.join("manifest.txt")).unwrap();
+    fs::write(folder.join("leftover.txt"), "x").unwrap();
+    h.restart();
+    h.fire_timers();
+    let log = log_once_decided(&h, &id);
+    assert_eq!(level_runs(&h), 2);
+    assert!(folder.join("manifest.txt").is_file() && !folder.join("leftover.txt").exists());
+    let line = "t00-00800: an earlier measure was not complete, so what it left was deleted and the passes run again";
+    assert_eq!(log.matches(line).count(), 1);
+}
+
+#[test]
+fn a_job_from_before_the_update_goes_on_as_it_began() {
+    let h = harness(&[DISC, "movie-direct-two-audio"], settings());
+    h.insert("tok0", DISC);
+    h.run_until("Ejected");
+    let id = only_job(&h);
+    let path = h.job_dir(&id).join("settings.json");
+    let mut own: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(own.as_object_mut().unwrap().remove("keep").is_some());
+    fs::write(&path, own.to_string()).unwrap();
+    h.restart();
+    let log = log_once_decided(&h, &id);
+    let label = h.job_dir(&id).join(KEY);
+    assert!(!label.join("passes.json").exists());
+    assert!(!log.contains(": due: ") && !log.contains(": skipped: "), "{log}");
+    assert_eq!(level_runs(&h), 0);
+    assert!(label.join("streamhash.txt").is_file());
+    assert!(h.staging().join(&id).join("tuning").join(KEY).join("streamhash.txt").is_file());
+    let doc: serde_json::Value = serde_json::from_slice(&fs::read(label.join("decide.json")).unwrap()).unwrap();
+    assert_eq!(doc.get("passes"), None);
+}
+
+#[test]
+fn a_new_versions_first_start_keeps_the_records_as_they_were() {
+    let h = harness(&["movie-direct"], settings());
+    let kept = || fs::read_dir(h.data().join("backups")).map_or(0, |dir| dir.count());
+    h.insert("tok0", DISC);
+    h.run_until("Ripping");
+    assert_eq!(kept(), 0, "the harness's version is the last one");
+    let dir = h.job_dir(&only_job(&h));
+    let before = fs::read(dir.join("transitions.jsonl")).unwrap();
+    fs::write(h.data().join("last-version.txt"), "0.0.9\n").unwrap();
+    h.restart();
+    h.run_until("Filed");
+    assert_ne!(fs::read(dir.join("transitions.jsonl")).unwrap(), before);
+    let file = fs::read_dir(h.data().join("backups")).unwrap().next().unwrap().unwrap();
+    assert!(file.file_name().to_str().unwrap().starts_with("0.0.9-"));
+    let archive = fs::read(file.path()).unwrap();
+    assert_eq!(ustar_entry(&archive, "transitions.jsonl"), Ok(Some(&before[..])));
+    let log = h.engine_log();
+    let this_start = log.rsplit_once("engine started (lazymkv ").unwrap().1;
+    let next = this_start.lines().nth(1).unwrap();
+    assert!(next.contains("the settings and records of version 0.0.9 are kept in backups/"), "{next}");
+    h.restart();
+    assert_eq!(kept(), 1);
 }

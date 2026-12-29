@@ -17,13 +17,14 @@ use lazymkv_core::ipc::{push_line, OutputStream, Push};
 use lazymkv_core::lookup::stale::TMDB_COPIES;
 use lazymkv_core::menu::FILE_NAME as MENU_MAP_FILE;
 use lazymkv_core::plan::Plan;
-use lazymkv_dev::cmd::decide::read_menu_pair;
+use lazymkv_dev::cmd::decide::{read_menu_pair, read_work_folder};
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_dev::forms::read_forms;
 use lazymkv_platform::{GuardedChild, KillHandle};
 use serde_json::{json, Value};
 
 use crate::file_phase::{refetch_stale, replay_options, stale_sentence, OwedCheck, Refetched};
+use crate::folders::FOLDER_COPY;
 use crate::ipc_server::{no_job, Clients};
 use crate::owner::Msg;
 use crate::staged::write_checked;
@@ -102,8 +103,9 @@ pub(crate) struct CommandJob {
 /// engine's Decide does, then the job's sessions.json as `--sessions` when it is there and reads (T42-R20), and last
 /// the job's state.json as `--planned` when it holds a plan, with or without answers (T44-R15). A `decide`
 /// gains the job's menu-map.json as `--menu` when the file is there, reads as Decide reads it (`read_menu_pair`) and
-/// the client's own words hold no `--menu`: a map that does not read is not used by the engine's Decide either. Def:
-/// T3-22, T5-22, P3-T7, phase 3 pull request 4 Task 14. Use: T3-22, T5-22, P3-T8.
+/// the client's own words hold no `--menu`: a map that does not read is not used by the engine's Decide either. In the
+/// same way it gains the job's folder.json as `--folder` (LF-R15), with the reader `read_work_folder`. Def: T3-22,
+/// T5-22, P3-T7, phase 3 pull request 4 Task 14. Use: T3-22, T5-22, P3-T8.
 pub(crate) fn child_words(
     words: &[String],
     job: &dyn Fn(&str) -> Option<CommandJob>,
@@ -163,8 +165,14 @@ pub(crate) fn child_words(
     // the relayed document reads the map the engine's Decide read.
     let map = folder.join(MENU_MAP_FILE);
     let reads = |map: &Path| read_menu_pair(&Ctx::from_process(), &map.display().to_string()).is_ok();
-    if decides && map.is_file() && !forms.words.iter().any(|word| word == "--menu") && reads(&map) {
+    let typed = |flag: &str| forms.words.iter().any(|word| word == flag);
+    if decides && map.is_file() && !typed("--menu") && reads(&map) {
         child.extend(["--menu".to_string(), word(&map)]);
+    }
+    // LF-R15: and the library folder that the engine's look found, which a replay does not look for.
+    let folder_copy = folder.join(FOLDER_COPY);
+    if decides && !typed("--folder") && read_work_folder(&Ctx::from_process(), &folder_copy).is_ok() {
+        child.extend(["--folder".to_string(), word(&folder_copy)]);
     }
     // Call 14 and T5-R14: the dataset copy landed under the job's own tuning_root, not the engine's (ENG-19). Call 9:
     // only a title whose subtitle text was read has text there.
@@ -668,6 +676,33 @@ mod tests {
         let mut plan_child = vec!["plan".to_string(), text(folder.clone())];
         plan_child.extend(settings_of(&folder));
         assert_eq!(plan, Ok(plan_child));
+    }
+
+    /// LF-R15: a job folder's folder.json goes to the relayed `decide` as `--folder`, as its menu map does.
+    #[test]
+    fn the_relay_names_the_jobs_folder_json() {
+        let s = Scratch::new("relay-folder");
+        let folder = s.0.join("a-1");
+        fs::create_dir_all(&folder).unwrap();
+        let job = rooted_job(folder.clone(), false, None);
+        let decide = words(&["decide", "--job", "a-1", "--title", "t00-00800"]);
+        let mut plain = vec!["decide".to_string(), "--rec".to_string(), text(folder.join("t00-00800"))];
+        plain.extend(settings_of(&folder));
+        assert_eq!(child_words(&decide, &job, None), Ok(plain.clone()));
+        s.write("a-1/folder.json", "{");
+        assert_eq!(child_words(&decide, &job, None), Ok(plain.clone()), "one that does not read is not named");
+        let kept = json!({"format": "lazymkv folder v1", "identity": {"kind": "movie", "id": 900001},
+            "using": "Synthetic Movie (2001)", "how": "answer", "open": false});
+        s.write("a-1/folder.json", kept.to_string());
+        let mut named = plain.clone();
+        named.extend(["--folder".to_string(), text(folder.join("folder.json"))]);
+        assert_eq!(child_words(&decide, &job, None), Ok(named));
+        let typed = words(&["decide", "--job", "a-1", "--title", "t00-00800", "--folder", "other.json"]);
+        plain.extend(words(&["--folder", "other.json"]));
+        assert_eq!(child_words(&typed, &job, None), Ok(plain));
+        let mut plan = vec!["plan".to_string(), text(folder.clone())];
+        plan.extend(settings_of(&folder));
+        assert_eq!(child_words(&words(&["plan", "--job", "a-1"]), &job, None), Ok(plan));
     }
 
     /// T42-R20: a job folder's sessions.json goes to the child as `--sessions`, after `--again`, and only when the

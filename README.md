@@ -165,6 +165,9 @@ Movies\
 Jellyfin shows these as one film with several versions. The setting `edition_style` chooses how cuts are named:
 `jellyfin` (above, the default), `plex` or `combined`. The Plex layouts follow Plex's naming rules but have not been
 tried on a Plex server yet. lazymkv never overwrites a file it did not write itself; a clash is put to you as a review.
+If your library already has a folder for the film or show under another name, lazymkv asks once whether to use it and
+remembers your answer. If exactly one folder has the same TMDb, IMDb or TheTVDB ID in its name, it is used without
+asking, unless your films and shows share one folder. This is tested on stand-in discs only.
 When two titles of a disc both look like the film and nothing names either, the review sheet shows how far each is
 from TMDb's running time and, when exactly one fits it, suggests that one as the film and the other as a cut whose
 name you type; this is tested on stand-in discs only.
@@ -175,7 +178,7 @@ name you type; this is tested on stand-in discs only.
 |---|---|
 | Films on UHD and Blu-ray | **Working.** Proven on real discs from insertion to a filed film, including a disc with two cuts, a disc TheDiscDB did not know and a network cable pulled mid-rip. |
 | DVD films | **Built, less proven.** DVDs go through the same steps, but none has been through a full acceptance run yet. |
-| TV discs | **Working, proven on four real discs.** A TV disc that TheDiscDB knows is filed episode by episode into `tv_root`; proven on one Blu-ray and one UHD. Any other TV disc is recognised and ripped, then held with a sheet that suggests an episode for each title (or, for a later disc put in first, asks which episode it starts with), and a title that looks like a special feature as not wanted; you confirm the show, the season and the episodes with `lazymkvctl review`, and it is filed; proven on the two UHD discs of one season. Changing an episode's number after filing is proven on a real disc too. **Tested on stand-in discs only:** two discs of a season ripped before you review either, a DVD season, a disc with a play-all title and no single episodes, two shows on one disc, and a TV disc where lazymkv finds no title it can plan, which is copied whole instead and answered on the same kind of sheet, with only the titles you name extracted (a DVD is never copied). |
+| TV discs | **Working, proven on four real discs.** A TV disc that TheDiscDB knows is filed episode by episode into `tv_root`; proven on one Blu-ray and one UHD. Any other TV disc is recognised and ripped, then held with a sheet that suggests an episode for each title (or, for a later disc put in first, asks which episode it starts with), and a title that looks like a special feature, or like a DVD's play-all of other titles, as not wanted; you confirm the show, the season and the episodes with `lazymkvctl review`, and it is filed; proven on the two UHD discs of one season. Changing an episode's number after filing is proven on a real disc too. **Tested on stand-in discs only:** two discs of a season ripped before you review either, a DVD season, a DVD whose play-all is found by its length, a disc with a play-all title and no single episodes, two shows on one disc, and a TV disc where lazymkv finds no title it can plan, which is copied whole instead and answered on the same kind of sheet, with only the titles you name extracted (a DVD is never copied). |
 | Desktop app | **Not yet;** its first version is planned, with an installer. Everything is done with `lazymkvctl`. |
 | Download | **Not yet.** No release has been published; the first test release is planned with the first version of the app. Until then you build the release zip yourself (below). |
 | Start at sign-in | **Not yet**, except through `scripts/engine-task.ps1`, which is written for the maintainer's machine ([Scripts you can ignore](CONTRIBUTING.md#scripts-you-can-ignore)). You start the engine after signing in. |
@@ -242,12 +245,16 @@ Then:
    Read-Host 'Webhook URL' | .\lazymkvctl.exe secret set ha_webhook_url
    ```
 
-7. **Check the setup.** The self-test looks for MakeMKV and the bundled tools, tries each folder, and tests the token
-   and the webhook:
+7. **Check the setup.** The self-test looks for MakeMKV, the disc drive and the bundled tools, tries each folder, and
+   tests the token and the webhook. Its last check, the start at sign-in, fails for now, since lazymkv does not set
+   that up yet:
 
    ```powershell
-   .\lazymkvctl.exe selftest
+   .\lazymkvctl.exe selftest --plain
    ```
+
+   After a change, check only what it concerns, by the name at the start of its line:
+   `.\lazymkvctl.exe selftest --plain tmdb_token`.
 
 8. **Insert a disc.** Follow along with `.\lazymkvctl.exe watch`, or walk away.
 
@@ -265,11 +272,15 @@ Then:
 | `lazymkvctl history` | Older finished jobs |
 | `lazymkvctl report JOB` | Write a text file about one job for a bug report, without your account's name and your folders; it is sent nowhere. `--small` leaves out which disc it is |
 | `lazymkvctl score` | How many discs were filed without a question, why the others asked, and how many were corrected later; the counts are sent nowhere |
+| `lazymkvctl folders` | The library folders lazymkv remembers for films and shows |
+| `lazymkvctl folders forget ID` | Forget one, so that the next disc of it is looked up again; no file of the library is touched |
 | `lazymkvctl sessions` | The seasons started from TV discs, with the episodes each has so far |
 | `lazymkvctl sessions close ID` | Mark a season as complete |
 | `lazymkvctl sessions forget ID` | Delete a season's record; no job and no file of the library is touched |
 | `lazymkvctl keep` | Say in plain words what is kept. `keep ask` asks the open questions, `keep ask --all` goes through all of them again |
 | `lazymkvctl settings get` | Show the settings |
+| `lazymkvctl selftest --plain` | Check the setup again and say the result in words. Add names, such as `tmdb_token movies_root`, to check only these; without `--plain` it prints JSON with every detail |
+| `lazymkvctl check-value NAME` | Try a folder, the TMDb token or a webhook's address before you save it, and say the result in words. NAME is as in the self-test, such as `movies_root`. The value is read from the prompt, as in step 6, and saved nowhere. For a folder with letters such as ü, first run `$OutputEncoding = [Text.UTF8Encoding]::new()` in the same window, because Windows PowerShell otherwise sends only plain English letters to a program |
 | `lazymkvctl test-message` | Send one test message to each webhook that is set and switched on, and say whether it arrived |
 | `lazymkvctl stop` | Shut the engine down |
 
@@ -297,14 +308,24 @@ Then:
   turn off.
 - **Tuning evidence.** The setting `keep_tuning_evidence` is off unless you turn it on. With it on, lazymkv also
   measures every audio track, which is what lets it ask about a likely commentary, and keeps what it measured so that
-  its rules can be tuned later. That needs a `tuning_root` folder outside staging and
-  the library, takes about 1.5 GB for a long film with six audio tracks, and is never cleaned up automatically.
+  its rules can be tuned later. That needs a `tuning_root` folder outside staging, the library and lazymkv's own
+  folders, takes about 1.5 GB for a long film with six audio tracks, and is never cleaned up automatically.
 
 ## Contributing
 
 Bug reports, problem reports about discs that lazymkv gets wrong, and code are all welcome.
 [CONTRIBUTING.md](CONTRIBUTING.md) covers building from source, the tests, the layout of the code and where the design
-is written down.
+is written down. Everybody who takes part follows the [code of conduct](CODE_OF_CONDUCT.md).
+
+## Help
+
+- **A question?** Ask in the [discussions](https://github.com/krcm0209/lazymkv/discussions/categories/q-a).
+- **Something went wrong,** or you have an idea? [Open an issue](https://github.com/krcm0209/lazymkv/issues/new/choose).
+- **Something is hard to use,** for example with a screen reader or by keyboard? [Accessibility](ACCESSIBILITY.md) says
+  what is known and how to tell us.
+- **You found a way to misuse lazymkv?** Please report it in private: [Security](SECURITY.md).
+
+One person looks after lazymkv in their free time, so an answer can take a while.
 
 ## Credits
 

@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 942" role="img" xml:space="preserve"><title>The review page: look it over</title>
+<defs><filter id="glow" x="-20%" y="-60%" width="140%" height="220%"><feGaussianBlur stdDeviation="8"/></filter></defs>
+<rect x="0" y="0" width="1280" height="941.8" rx="0" fill="#0e0b12"/>
+<text x="32" y="53.1" font-family="'Tilt Neon', 'Trebuchet MS', sans-serif" font-size="38" font-weight="400" textLength="136" lengthAdjust="spacingAndGlyphs" fill="#ff5a78" filter="url(#glow)" opacity=".8" aria-hidden="true">lazymkv</text>
+<text x="32" y="53.1" font-family="'Tilt Neon', 'Trebuchet MS', sans-serif" font-size="38" font-weight="400" textLength="136" lengthAdjust="spacingAndGlyphs" fill="#ff5a78">lazymkv</text>
+<line x1="200" x2="266.9" y1="62" y2="62" stroke="#ff5a78" stroke-width="4"/>
+<text x="206" y="45.2" font-family="Barlow, 'Segoe UI', sans-serif" font-size="19" font-weight="600" textLength="54.9" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Status</text>
+<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" x="1047.7" y="29" color="#3be3d0"><path d="M4 12.5l5.2 5.2L20 7"/></svg>
+<text x="1077.7" y="47" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="600" textLength="64.6" lengthAdjust="spacingAndGlyphs" fill="#3be3d0">Running</text>
+<rect x="1175.3" y="19" width="71.7" height="42" rx="7" fill="#0e0b12"/>
+<rect x="1175.3" y="19" width="71.7" height="42" rx="7" fill="none" stroke="#8a7f9c" stroke-width="2"/>
+<text x="1194.3" y="47" font-family="Barlow, 'Segoe UI', sans-serif" font-size="17" font-weight="600" textLength="33.7" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Help</text>
+<line x1="32" x2="176.7" y1="121" y2="121" stroke="#3be3d0" stroke-width="2"/>
+<text x="32" y="116" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="144.7" lengthAdjust="spacingAndGlyphs" fill="#3be3d0">Back to the status</text>
+<rect x="33" y="145.1" width="38" height="38" rx="5" fill="none" stroke="#3be3d0" stroke-width="2"/>
+<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" x="41" y="153.1" color="#3be3d0"><path d="M4 12.5l5.2 5.2L20 7"/></svg>
+<text x="86" y="161.5" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="118.2" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Which version?</text>
+<text x="86" y="181" font-family="Barlow, 'Segoe UI', sans-serif" font-size="15" font-weight="400" textLength="64.1" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">Answered</text>
+<rect x="33" y="203.1" width="38" height="38" rx="5" fill="none" stroke="#3be3d0" stroke-width="2"/>
+<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" x="41" y="211.1" color="#3be3d0"><path d="M4 12.5l5.2 5.2L20 7"/></svg>
+<text x="86" y="219.5" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="69.9" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Subtitles</text>
+<text x="86" y="239" font-family="Barlow, 'Segoe UI', sans-serif" font-size="15" font-weight="400" textLength="64.1" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">Answered</text>
+<rect x="32" y="260.1" width="40" height="40" rx="6" fill="#ffc53d"/>
+<text x="46.6" y="289.1" font-family="Anton, Impact, 'Arial Narrow', sans-serif" font-size="22" font-weight="700" textLength="10.9" lengthAdjust="spacingAndGlyphs" fill="#15101c">3</text>
+<text x="86" y="277.5" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="93.6" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Look it over</text>
+<text x="86" y="297" font-family="Barlow, 'Segoe UI', sans-serif" font-size="15" font-weight="400" textLength="28.8" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">Now</text>
+<rect x="304.4" y="92" width="941.6" height="144.2" rx="12" fill="none" stroke="#ff5a78" stroke-opacity="0.45" stroke-width="12" filter="url(#glow)"/>
+<rect x="304.4" y="92" width="941.6" height="144.2" rx="12" fill="none" stroke="#ff5a78" stroke-width="4"/>
+<rect x="312.4" y="100" width="925.6" height="128.2" rx="6" fill="#fff3d6"/>
+<line x1="338.4" x2="1212" y1="148.6" y2="148.6" stroke="#cdbe9c" stroke-width="2"/>
+<text x="338.4" y="135" font-family="Anton, Impact, 'Arial Narrow', sans-serif" font-size="23" font-weight="400" textLength="183.2" lengthAdjust="spacingAndGlyphs" fill="#b3122e">SEVEN QUIET KETTLES</text>
+<text x="338.4" y="205.6" font-family="Anton, Impact, 'Arial Narrow', sans-serif" font-size="44" font-weight="400" textLength="214.5" lengthAdjust="spacingAndGlyphs" fill="#15101c">LOOK IT OVER</text>
+<text x="302.4" y="279.2" font-family="Barlow, 'Segoe UI', sans-serif" font-size="19" font-weight="400" textLength="560.2" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">This goes to your library. Nothing is sent before you press the button.</text>
+<rect x="303.4" y="306.7" width="943.6" height="374.6" rx="11" fill="#1a1522"/>
+<rect x="303.4" y="306.7" width="943.6" height="374.6" rx="11" fill="none" stroke="#8a7f9c" stroke-width="2"/>
+<text x="328.4" y="351.7" font-family="Barlow, 'Segoe UI', sans-serif" font-size="24" font-weight="700" textLength="205.7" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Seven Quiet Kettles</text>
+<text x="538.9" y="351.7" font-family="Barlow, 'Segoe UI', sans-serif" font-size="24" font-weight="400" textLength="158.1" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">1994, 2 h 12 min</text>
+<line x1="328.4" x2="1222" y1="372.7" y2="372.7" stroke="#8a7f9c" stroke-width="2"/>
+<text x="328.4" y="405.7" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Folder</text>
+<text x="496.4" y="405.7" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="260.6" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Movies, Seven Quiet Kettles (1994)</text>
+<line x1="328.4" x2="1222" y1="426.8" y2="426.8" stroke="#8a7f9c" stroke-width="2"/>
+<text x="328.4" y="459.8" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="60.2" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Version</text>
+<text x="496.4" y="459.8" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="374.8" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">The movie. The short one of 1 h 58 min is left out.</text>
+<line x1="1162" x2="1222" y1="466.9" y2="466.9" stroke="#3be3d0" stroke-width="2"/>
+<text x="1162" y="459.8" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="60" lengthAdjust="spacingAndGlyphs" fill="#3be3d0">Change</text>
+<line x1="328.4" x2="1222" y1="482.9" y2="482.9" stroke="#8a7f9c" stroke-width="2"/>
+<text x="328.4" y="515.9" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="50.5" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Sound</text>
+<text x="496.4" y="515.9" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="278.7" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">English, for 8 speakers. It plays first.</text>
+<text x="496.4" y="542" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="176.7" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">French, for 6 speakers.</text>
+<line x1="328.4" x2="1222" y1="563.1" y2="563.1" stroke="#8a7f9c" stroke-width="2"/>
+<text x="328.4" y="596.1" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="72.1" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Subtitles</text>
+<text x="496.4" y="596.1" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="62" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">English.</text>
+<line x1="1162" x2="1222" y1="603.2" y2="603.2" stroke="#3be3d0" stroke-width="2"/>
+<text x="1162" y="596.1" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="60" lengthAdjust="spacingAndGlyphs" fill="#3be3d0">Change</text>
+<line x1="328.4" x2="1222" y1="619.2" y2="619.2" stroke="#8a7f9c" stroke-width="2"/>
+<text x="328.4" y="652.2" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="64" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Left out</text>
+<text x="496.4" y="652.2" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="400" textLength="629.2" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">1 sound track and 3 subtitle tracks in other languages, and 1 English subtitle track.</text>
+<text x="302.4" y="723.3" font-family="Barlow, 'Segoe UI', sans-serif" font-size="19" font-weight="400" textLength="380.2" lengthAdjust="spacingAndGlyphs" fill="#c9bfd6">lazymkv remembers your answers for this disc.</text>
+<rect x="303.4" y="750.8" width="89.9" height="46" rx="7" fill="#0e0b12"/>
+<rect x="303.4" y="750.8" width="89.9" height="46" rx="7" fill="none" stroke="#3be3d0" stroke-width="2"/>
+<text x="328.4" y="780.8" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="39.9" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Back</text>
+<rect x="409.3" y="750.8" width="177.5" height="46" rx="7" fill="#0e0b12"/>
+<rect x="409.3" y="750.8" width="177.5" height="46" rx="7" fill="none" stroke="#3be3d0" stroke-width="2"/>
+<text x="434.3" y="780.8" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="127.5" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Delete this copy</text>
+<rect x="886.7" y="750.8" width="151.3" height="46" rx="7" fill="#0e0b12"/>
+<rect x="886.7" y="750.8" width="151.3" height="46" rx="7" fill="none" stroke="#3be3d0" stroke-width="2"/>
+<text x="911.7" y="780.8" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="101.3" lengthAdjust="spacingAndGlyphs" fill="#f7f1e6">Answer later</text>
+<rect x="1054" y="750.8" width="193" height="46" rx="7" fill="#ffc53d"/>
+<rect x="1054" y="750.8" width="193" height="46" rx="7" fill="none" stroke="#ffc53d" stroke-width="2"/>
+<text x="1079" y="780.8" font-family="Barlow, 'Segoe UI', sans-serif" font-size="18" font-weight="700" textLength="143" lengthAdjust="spacingAndGlyphs" fill="#15101c">Put it in my library</text>
+<rect x="0" y="829.8" width="1280" height="112" fill="#0e0b12" opacity="1"/>
+<svg aria-hidden="true" width="1280" height="112" x="0" y="829.8" color="#f7f1e6"><defs><pattern id="carpet" width="420" height="112" patternUnits="userSpaceOnUse">
+<path d="M10 40c9-24 22-24 30 0s21 24 30 0" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#3BE3D0"/>
+<path d="M104 18l28 8-21 20Z" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FFC53D"/>
+<path d="M160 44l13-15 13 15 13-15 13 15" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FF5A78"/>
+<path d="M250 14c24-8 36 10 20 21s-6 27 17 22" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#9A7BFF"/>
+<circle cx="326" cy="28" r="12" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#3BE3D0"/>
+<path d="M372 16l17 17M389 16l-17 17" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FF5A78"/>
+<path d="M22 88l32-11" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FFC53D"/>
+<circle cx="84" cy="82" r="9" fill="#9A7BFF"/>
+<path d="M116 86c9-20 21-20 29 0s20 20 29 0" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#3BE3D0"/>
+<path d="M206 72l26 12-24 14Z" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FF5A78"/>
+<path d="M262 96l12-15 12 15 12-15 12 15" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#FFC53D"/>
+<circle cx="342" cy="82" r="11" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#9A7BFF"/>
+<path d="M378 74l24 20" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke="#3BE3D0"/>
+<circle cx="88" cy="52" r="5" fill="#FF5A78"/><circle cx="146" cy="60" r="4" fill="#3BE3D0"/><circle cx="190" cy="14" r="4" fill="#FFC53D"/><circle cx="232" cy="52" r="6" fill="#FFC53D"/><circle cx="302" cy="62" r="4" fill="#3BE3D0"/><circle cx="356" cy="50" r="5" fill="#FFC53D"/><circle cx="404" cy="54" r="5" fill="#9A7BFF"/>
+</pattern></defs><rect width="100%" height="112" fill="url(#carpet)"/></svg>
+</svg>

@@ -203,7 +203,9 @@ The elevated engine reads from `settings.json` which programs to run, and keeps 
 
 The owner's account keeps read access, so `lazymkv-dev` and a non-elevated terminal can read job records, which hold no secrets. The `--data` folder of a development run gets the same owner check and access list. The script gives `C:\lazymkv\run` the same access list (with read and execute for the owner's account instead of read since phase 3's acceptance, so that `lazymkvctl share-login` starts from a prompt that is not elevated: the owner's ruling on OR-3's whole-branch review, `docs/phase3/engine-start.md`), because the elevated task runs the program inside it, and a folder created under `C:\` otherwise lets every authenticated user write; this extends MISS-ARCH-18 from the data folder to the program the task runs (designer's call; no builder call).
 
-The engine writes its own log, `engine.log`, in the data folder; it is new in phase 2. It holds what belongs to no job: starts, stops, refused clients, arrivals that made no job (part 5.4) and undelivered notifications, which spec 12 says are logged. In a console run the same lines also go to standard error.
+The engine writes its own log, `engine.log`, in the data folder; it is new in phase 2. It holds what belongs to no job: starts, stops, refused clients, arrivals that made no job (part 5.4) and undelivered notifications, which spec 12 says are logged. In a console run the same lines also go to standard error. At 10 MB it becomes `engine.previous.log`, in place of the older one, and a new one begins (added 2026-12-29, `docs/phase5/small-protections.md`).
+
+The data folder also holds `last-version.txt`, the version that used it last, and `backups\`. At the first start of another version, before it writes anything else, the engine keeps the settings and records in one tar file in `backups\`; the newest three stay (added 2026-12-29, the same notes).
 
 The data folder also holds `work\`, the local work folders of spec 6.4 steps 10 and 10a: `work\ocr-<job id>-<title key>\`, where the OCR worker reads a local copy of the title's `evidence.mks` and writes each stream's output under `s<n>\` before the engine moves it into the staged tuning folder, and `work\levels-<job id>-<title key>\`, where step 10a's pass runs. The engine deletes a title's work folders once their files are copied out, and deletes `work\` at every start, so the time cap counts no share write (amended by pull request 5's notes, B1 (the worker's folder)).
 
@@ -372,7 +374,7 @@ A `CheckSpace` that finds a root unreachable feeds `ShareLost`, so the job waits
 ### 5.3 Rules every tool run follows
 
 - **One `makemkvcon` at a time.** Before each start the engine checks, with `platform`'s process snapshot, that no earlier `makemkvcon` is alive and that the MakeMKV GUI is not running (spec 10.4) [PIPE-3]. If either check fails, the step fails as `Unknown`, and the message names the process found.
-- **Flags fixed per job.** A job keeps the settings it started with [ENG-19], `minlength_s`, `cache_mb` and the job profile among them, so a disc's flags never change mid-job (spec 9.2).
+- **Flags fixed per job.** A job keeps the settings it started with [ENG-19], `minlength_s`, `cache_mb` and the job profile among them, so a disc's flags never change mid-job (spec 9.2). One exception came later: a held job without a library folder takes it at its approval (spec 4.5).
 - **Debug logging.** While `keep_tuning_evidence` is on, every `makemkvcon` call adds `--debug`, and part 7.2 keeps MakeMKV's log with the registration key removed [PIPE-9]. No setting is added.
 - **Reading `makemkvcon` output.** A pure line reducer in `core` reads the output one line at a time [PIPE-10]. It is told which call it reads: the drive listing; a scan; or a rip, with the planned title's index and either its source file or, on a DVD, its DVD title number. It reports the version (`MSG:1005`); a rejected profile (`1009`); Java in use (`3344`); the titles added (`3307`, `3308` or `3028`) and the index guard's verdict at the saving message (`5015`, else `5014`); progress (`PRGV`); read errors (`2003`) and write errors (`2019`); the licence messages of spec 9.4; forced-track removals (`4047`); each title's result (`5003`, `5004` and `5037`, `5005` and `5036`); and scan completion (`5011` followed by a `TCOUNT` line). `tools` only feeds lines, kills and lists folders. The reducer is tested on the recordings on CI's three systems. The whole-text parser `core::robot::parse` still reads the finished scan for the planner.
 - **Phase 0's conventions** [PIPE-14]. `MSG:5010` on the drive listing is ignored, because that call normally ends with it. After any kill the engine waits 10 s before the next `makemkvcon` call. `mkvmerge -J` passes on exit 0, or on exit 1 with its warnings logged. Tool output is decoded as UTF-8 with invalid bytes replaced. Phase 0's probe script also accepted exit 1 from the subtitle extraction and the remux; the engine does the same, and the verification of the output decides.
@@ -546,6 +548,9 @@ Spec 5's table gains one row, `<staging>\<job id>\tuning\<title key>\`, a title'
 | `%ProgramData%\lazymkv\settings.json` | Named by spec 4.5 |
 | `%ProgramData%\lazymkv\drives.json` | Named by spec 10.2; its format is in part 7.4 |
 | `%ProgramData%\lazymkv\engine.log` | New in phase 2 (part 3.5) |
+| `%ProgramData%\lazymkv\engine.previous.log` | The earlier part of `engine.log`, once that has reached 10 MB (part 3.5) (added 2026-12-29, `docs/phase5/small-protections.md`) |
+| `%ProgramData%\lazymkv\last-version.txt` | The version that used the data folder last (part 3.5) (added 2026-12-29, the same notes) |
+| `%ProgramData%\lazymkv\backups\` | The settings and records from before the first start of a new version, the newest three (part 3.5) (added 2026-12-29, the same notes) |
 | `%ProgramData%\lazymkv\work\` | The local work folders of steps 10 and 10a, deleted once their files are copied out and at every start (part 3.5) (amended by pull request 5's notes, B1 (the worker's folder)) |
 | `C:\lazymkv\run` | The development run folder the task runs from (part 3.1) |
 | `C:\lazymkv\dev\data` | The development data folder of console runs, which replaces `%ProgramData%\lazymkv` [DEV-16] |
@@ -616,11 +621,11 @@ The job folder `%ProgramData%\lazymkv\jobs\<job id>\` is a recording in phase 0'
 | `tmdb-search.json` | The TMDb search results the plan was given, with J8's two queries merged in spec 8.1's order [ENG-9], slimmed to the fields `core` reads, in `/search/multi`'s shape, with `fetched_at`; never a full answer (P29); deleted by the cleanup after six months and fetched again when next needed (part 8.4, R-B4) |
 | `tmdb-record.json` | The TMDb record the plan used, in phase 0's `tmdb.json` shape with the fields the plan uses that phase 0's file lacks, `kind` (new in phase 2: `movie` or `tv`), the runtime and, for a TV record, its seasons and episodes, and with `fetched_at`; never a full answer (P29); deleted by the cleanup after six months and fetched again when next needed (part 8.4, R-B4) |
 | `remembered.json` | A copy of the remembered decision the job applied; absent when there was none |
-| `settings.json` | The settings the job started with and keeps [ENG-19], in phase 1's settings-file shape |
+| `settings.json` | The settings the job started with and keeps [ENG-19], in phase 1's settings-file shape; written once more only when an approval takes a missing library folder (spec 4.5) |
 | `drive-list.txt` | The `info disc:9999` drive listing of this insertion's first call (part 5.4) |
 | `rescan-<n>.txt` | A scan run again by the index guard, numbered from 2; `scan.txt` stays the plan's scan |
 | `state.json`, `transitions.jsonl` | The job's state and its history (part 7.3) |
-| `job.log` | The engine's own lines about the job: each run started and ended, the share access used (part 6.1), a debug log not saved, a copy to `tuning_root` retried |
+| `job.log` | The engine's own lines about the job: each run started and ended, the share access used (part 6.1), a debug log not saved, a copy to `tuning_root` retried. At 5 MB one line says that the limit is reached, and nothing more is written (added 2026-12-29, `docs/phase5/small-protections.md`) |
 | `job.mmcp.xml` | The job profile, written at job start with `core::profile::make_job_profile`: MakeMKV's own default profile from `appdata.tar` with a name unique to the job and every `defaultSelection` attribute replaced by `+sel:all,-sel:mvcvideo,=100:all`, which the scan and every rip of the job name until a `MSG:1009` (part 5.4) |
 | `fallback.mmcp.xml` | Written only after a `MSG:1009` on the scan: MakeMKV's own default profile from `appdata.tar` with every `defaultSelection` attribute replaced by `+sel:all,-sel:mvcvideo`, which the second scan and every rip of the job name (part 5.4, K6, L4) |
 | `<tool>-version.txt` | New in phase 3 (T35-E11): a tool's version run judged for the job, with its run files |
@@ -796,7 +801,7 @@ The field names below are the interface; the plan's second pull request fixes th
 | `settings_set` | request | an object naming only the keys it changes, in `settings.json`'s shape |
 | `secret_set` | request | `name`, `value` |
 | `retry`, `cancel`, `discard`, `rip_again` | request | `job` |
-| `run_selftest` | request | none |
+| `run_selftest` | request | none; since phase 5a `names`, the rows to check (spec 4.5) |
 | `history` | request | `before` (a job ID, optional); `ok`'s `result` is a list of at most 50 summaries |
 | `shutdown` | request | `force` (true or false) |
 | `command` | request | `words`, the argument words; `ok`'s `result` is `{ exit_code }` |
@@ -856,7 +861,7 @@ The same dropping rule covers the kill on a removed disc, where the engine feeds
 
 **`rip_again`.** Names a job past its disc phase and delivers RipAgain; the next insertion of that disc starts a new job.
 
-**`run_selftest`.** Runs every check of spec 13's self-test that needs no disc; Java use comes from the last scan, and a `makemkvcon` already running makes the MakeMKV check report its last result, marked busy (part 3.7). The engine pushes `selftest_result` to every client, then replies. When a result changed, it also delivers ToolFound or MakeMkvChanged (part 3.7).
+**`run_selftest`.** Runs every check of spec 13's self-test that needs no disc; Java use comes from the last scan, and a `makemkvcon` already running makes the MakeMKV check report its last result, marked busy (part 3.7). The engine pushes `selftest_result` to every client, then replies. When a result changed, it also delivers ToolFound or MakeMkvChanged (part 3.7). Since 2026-12-29 (phase 5a, `docs/phase5/app-engine.md`) the request can name the rows to check, and the MakeMKV check fails while the `makemkvcon` that runs, or MakeMKV's window, is not the engine's own; it is still marked busy.
 
 **`shutdown`** follows part 3.8, and the engine sends its `ok` before it exits. **`command`** follows part 9.5.
 

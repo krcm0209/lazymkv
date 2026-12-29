@@ -3,7 +3,7 @@ use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{self, IdentityCandidate, PointKind, IDENTITY_ID};
 use serde_json::json;
 
-use crate::peer::{Failure, UNREADABLE_REPLY};
+use crate::peer::{ask, Failure, UNREADABLE_REPLY};
 
 use super::one_line::titled;
 use super::{Session, NOT_A_CHOICE, NUMBER_NAME};
@@ -108,7 +108,7 @@ impl Session<'_> {
     /// Ok(None) when there is no row to pick from: TMDb found nothing, or did not answer (sentence 8), which are said
     /// here. Err is the exit code of any other failure, which is reported on standard error.
     fn search(&mut self, text: &str) -> Result<Option<Vec<IdentityCandidate>>, i32> {
-        let reply = self.peer.ask("identity_search", json!({"job": self.job, "query": text}));
+        let reply = ask(self.connector, "identity_search", json!({"job": self.job, "query": text}));
         let result = match reply {
             Ok(result) => result,
             Err(Failure::Refused { message, .. }) if message.starts_with(TMDB_SILENT) => {

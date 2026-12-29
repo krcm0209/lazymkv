@@ -1,6 +1,6 @@
 //! `lazymkv-dev decide (<slug> <label> | --rec DIR) [--text DIR] [--selection all|eng] [--settings FILE]
 //! [--tmdb-search FILE] [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE] [--menu MAP]
-//! [--evidence DIR]`
+//! [--evidence DIR] [--sessions FILE] [--planned FILE] [--folder FILE]`
 //! (port spec 3.4; `--settings FILE`, spec 14's settings for the plan and decision sections and the subtitles section's
 //! event threshold, is phase 1's; the three replay flags are phase 2's; `--menu MAP` is menu maps increment 3's;
 //! `--overrides FILE` is phase 3's): the first
@@ -56,6 +56,10 @@
 //! title role, the plan section is the plan made again from the job's plan (`cmd::plan::PlanOptions.again`), and a
 //! title that is not wanted is skipped with decide's sentence. Phase 4 pull request 4 (T44-R15) adds `--planned FILE`,
 //! a job folder's state.json, read as plan's is (`cmd::plan::PlanOptions.planned`).
+//!
+//! The library folders plan (LF-R15) adds `--folder FILE`, a job folder's folder.json: the library folder that the
+//! engine's look found for the film or show, so that a replay, which never reads the library, builds the same path and
+//! raises the same reason (`DecideInputs.folder`). A file that `read_work_folder` refuses exits 2.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -66,18 +70,21 @@ use lazymkv_core::audio::levels::{parse_proxy, read_manifest};
 use lazymkv_core::audio::measures::Constants;
 use lazymkv_core::audio::pass::{parse_streamhash, pass_streams};
 use lazymkv_core::audio::report::{folder_json, FolderJson};
-use lazymkv_core::audio::rule::{results, Plain, Rule as AudioRule, Verdict};
-use lazymkv_core::decision::{decide as file_decision, same_path_reviews, DecisionInputs, FileDecision};
-use lazymkv_core::disc::{self, Disc, Title};
+use lazymkv_core::audio::rule::{results_of, AnalyseFn, Only, Plain, Rule as AudioRule, Verdict};
+use lazymkv_core::decision::{decide as file_decision, same_path_reviews, wanted_of, DecisionInputs, FileDecision};
+use lazymkv_core::disc::{self, Disc, StreamKind, Title};
+use lazymkv_core::folders::{usable, WorkFolder, WORK_FOLDER_FORMAT};
+use lazymkv_core::keep::{counted_events, Answers, FileTracks, PassesFile, TitleFacts};
+use lazymkv_core::lang::Wanted;
 use lazymkv_core::lookup::discdb::{match_titles, DiscDbRecord, DiscDbTitle};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbRecord};
-use lazymkv_core::menu::{self, DiscId, Identity, MenuBlock, MenuMap, OffDecisions, Playlist, RolesBlock};
+use lazymkv_core::menu::{self, AudioRole, DiscId, Identity, MenuBlock, MenuMap, OffDecisions, Playlist, RolesBlock};
 use lazymkv_core::plan::movie::LibraryFacts;
 use lazymkv_core::plan::{Plan, PlannedTitle};
 use lazymkv_core::recording::files::{rip_label, FfprobeStreams, MkvmergeIdent, OcrSummary, Selection, SubsIndexEntry};
 use lazymkv_core::recording::{py_repr_str, read_json, read_text, text_mode, Encoding, Errors, PathKey, Tree};
 use lazymkv_core::reconcile::{reconcile, Report, RipLog, RIP_LOG_NAMES};
-use lazymkv_core::remembered;
+use lazymkv_core::remembered::{self, AudioOverride, SubtitleOverride};
 use lazymkv_core::robot::Scan;
 use lazymkv_core::settings::{is_absolute_root, Settings};
 use lazymkv_core::subtitle::labels::{READING, TEXT_HINT};
@@ -90,6 +97,9 @@ use lazymkv_core::verify::{
 };
 
 use crate::cmd::menu::{disc_id_of, read_map, read_off, read_playlists};
+use crate::cmd::passes::{
+    leave_out_unread, missing, read_facts, read_passes, read_sections, title_passes, PassWords,
+};
 use crate::cmd::plan::{
     option_text, parse_record, plan_doc, recorded_answers, replay_overrides, PlanDoc, PlanOptions, PlanSource,
     RecordedAnswers,
@@ -103,14 +113,15 @@ const NAME: &str = "decide";
 /// The usage line, under the command's name: spec 3.4's synopsis with the --evidence flag every slug command takes.
 const USAGE: &str = "decide (<slug> <label> | --rec DIR) [--text DIR] [--selection all|eng] [--settings FILE] \
                      [--tmdb-search FILE] [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE] \
-                     [--menu MAP] [--evidence DIR] [--sessions FILE] [--planned FILE]";
+                     [--menu MAP] [--evidence DIR] [--sessions FILE] [--planned FILE] [--folder FILE]";
 /// decide's long flags, as `run` declares them; lazymkvctl reads a relayed decide's words with them (V10's ruling).
 /// `--overrides` is phase 3's (phase 3 design, part 6.4), `--again` pull request 4's (T34-R6) and `--sessions` phase
-/// 4's (T42-R20), `--planned` phase 4 pull request 4's (T44-R15). Def: PR #14 review round 1 (V10), P3-T7. Use: T19,
-/// PR #14 review round 1 (V10), menu maps increment 3 (`--menu`), P3-T8, P3-T12, P3-T16.
-pub const FLAGS: [&str; 13] = [
+/// 4's (T42-R20), `--planned` phase 4 pull request 4's (T44-R15), `--folder` the library folders plan's (LF-R15). Def:
+/// PR #14 review round 1 (V10), P3-T7. Use: T19, PR #14 review round 1 (V10), menu maps increment 3 (`--menu`), P3-T8,
+/// P3-T12, P3-T16.
+pub const FLAGS: [&str; 14] = [
     "--rec", "--text", "--selection", "--settings", "--tmdb-search", "--tmdb-record", "--remembered", "--overrides",
-    "--again", "--evidence", "--menu", "--sessions", "--planned",
+    "--again", "--evidence", "--menu", "--sessions", "--planned", "--folder",
 ];
 /// What -h prints after the usage line.
 const HELP: &str = "
@@ -119,7 +130,8 @@ the title and the selection from the rip's summary), audio (the content rule ove
 folder of the label, or why a folder was skipped), subtitles (the text rule over the title's OCR text, or why it
 was skipped), reviews (the review reasons they raise), plan (lazymkv-dev plan's document for the recording) and
 decision (the file phase of the label's title: tracks, layout, final path, confidences and disposition); either of
-the last two says why it was skipped when it was.
+the last two says why it was skipped when it was. With answers on what to keep in the settings, passes follows: what
+became of each measuring pass, whose results are read only when it is due.
 
 arguments:
   slug                  a recording: a folder under the evidence clone, or a recording folder's path
@@ -150,12 +162,14 @@ arguments:
                         match: planned with a lookup pending, no match is read and the plan says so; planned with a
                         match that fit, the match is read whatever is pending now; neither, no match is read (as
                         plan's; phase 4 design, part 10)
+  --folder FILE         a job's folder.json: the folder of the library that the film or show goes into, or the
+                        question about it (default: a folder with lazymkv's own name)
   --evidence DIR        the evidence clone (default: LAZYMKV_EVIDENCE, else corpus/owner)
 
 exit status: 0; 1 when a reconcile verdict is no; 2 for an argument error, an unreadable scan.txt or
-mkvmerge.json, a label that is not a rip label, a review file that cannot be read or is refused, a menu map that
-cannot be read or does not pass the format's rules, a menu-off.tsv beside it that cannot be read or parsed, or a
-library root in the settings file that is not absolute (a map never changes the exit code otherwise: with a
+mkvmerge.json, a label that is not a rip label, a review file or a folder file that cannot be read or is refused, a
+menu map that cannot be read or does not pass the format's rules, a menu-off.tsv beside it that cannot be read or
+parsed, or a library root in the settings file that is not absolute (a map never changes the exit code otherwise: with a
 meta.json that cannot be read the menu key says so and decide exits as without a map); 3 when the evidence clone is
 not there; 3 when a TMDb copy of the folder is more than six months old and cannot be fetched again (TMDB_TOKEN
 unset, or the fetch failed; design part 8.4, K15); an engine job folder is read as it is. A sessions file that is
@@ -173,7 +187,7 @@ const REVIEW_MARK: &str = "(review";
 /// The scan's sentence for a title it does not list (core::reconcile's), also used for a negative summary title.
 const NO_SUCH_TITLE: &str = "the scan lists no title ";
 /// Before the plan section's reason when the decision is skipped because the plan was (RP14).
-const NO_PLAN: &str = "no plan: ";
+pub(crate) const NO_PLAN: &str = "no plan: ";
 /// The decision section while decide_doc builds the document; decide_doc replaces it before it returns.
 const UNDECIDED: &str = "not decided yet";
 
@@ -193,12 +207,16 @@ pub struct DecideDoc {
     pub plan: PlanEntry,
     /// The file phase of the label's title, or why it was skipped (RP14, spec 6.4 step 11).
     pub decision: DecisionEntry,
-    /// The menu map of `--menu` for the label's title, or why it was skipped (menu maps design 5.4, 5.4a): the last key
-    /// and absent without a map (RP14's append-only precedent). Its confirmed roles change the `decision` key only;
-    /// every other key is the same with a map or without one. The engine sets it when the job's folder has a map
-    /// (`file_phase::job_menu`), so in decide.json it sits before `EngineDecideDoc`'s two keys.
+    /// The menu map of `--menu` for the label's title, or why it was skipped (menu maps design 5.4, 5.4a): after the
+    /// keys of phase 1 and absent without a map (RP14's append-only precedent). Its confirmed roles change the
+    /// `decision` key only; every other key is the same with a map or without one. The engine sets it when the job's
+    /// folder has a map (`file_phase::job_menu`), so in decide.json it sits before `EngineDecideDoc`'s two keys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub menu: Option<MenuEntry>,
+    /// What became of the measuring passes (the what-to-keep design, part 10.3): the last key, absent in the rules from
+    /// before the choices. In decide.json it sits before `EngineDecideDoc`'s two keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passes: Option<PassWords>,
 }
 
 /// A level folder's results (the same document as its audio-<folder>.json golden), or why it was skipped (the
@@ -405,6 +423,14 @@ pub struct DecideInputs {
     /// design 5.4, 5.4a): `read_decide_inputs` and the engine give None and `run` fills it, so R-B1 keeps one renderer
     /// and the engine's documents stay as they are.
     pub menu: Option<MenuInput>,
+    /// `passes::read_passes` of the label: which passes the title needed when it was measured. None in a recording.
+    pub measured: Result<Option<PassesFile>, String>,
+    /// `passes::title_passes` for `plan`: which it needs now (KP4-R7). None in the rules from before the choices, and
+    /// for a title that is not decided. `passes::read_sections` fills it, then `audio` and `subtitles` by it.
+    pub now: Option<PassesFile>,
+    /// The library folder of the film or show (LF-R15): `run` fills it from `--folder` and the engine from its look at
+    /// the library; the readers give None.
+    pub folder: Option<WorkFolder>,
 }
 
 /// `<title key>/decide.json` as the engine writes it (design part 7.1): decide's document, then the audio content
@@ -431,12 +457,34 @@ pub struct EngineDecideDoc {
 /// answers of `--overrides` (phase 3 design, part 6.4), whose refusal is the readers' (exit 2, naming the file), checked
 /// after the library roots. The subtitles section counts events at the plan
 /// section's `settings.sub_clear_max_bytes`, spec 14's 64 without `--settings` or when the plan is skipped (T5-R59 as
-/// amended at the review of pull request 16). Def: T19. Use: T19, T20, T25, T27.
+/// amended at the review of pull request 16). Both sections read what is due (`passes::read_sections`). Def: T19. Use:
+/// T19, T20, T25, T27.
 pub fn read_decide_inputs(
     ctx: &Ctx,
     rec: &Recording,
     label: &str,
     text: Option<&Path>,
+    selection: Option<Selection>,
+    options: &PlanOptions,
+) -> Result<DecideInputs, Refused> {
+    let mut inputs = read_without_sections(ctx, rec, label, selection, options)?;
+    let text = text.map(|dir| ctx.cwd.join(dir));
+    // T5-R59 as amended: the event threshold of decide's settings (the job's in the relayed form), so the text rule's
+    // events and the worker's records agree; spec 14's 64 without --settings or when the plan section is skipped.
+    let clear_max = match &inputs.plan {
+        PlanEntry::Results(found) => found.settings.sub_clear_max_bytes,
+        PlanEntry::Skipped { .. } => TextRule::default().CLEAR_MAX_BYTES,
+    };
+    read_sections(&mut inputs, rec, text.as_deref(), clear_max);
+    Ok(inputs)
+}
+
+/// `read_decide_inputs` without what `passes::read_sections` fills, for a caller that puts another plan in the place of
+/// the one read here first.
+pub fn read_without_sections(
+    ctx: &Ctx,
+    rec: &Recording,
+    label: &str,
     selection: Option<Selection>,
     options: &PlanOptions,
 ) -> Result<DecideInputs, Refused> {
@@ -455,19 +503,10 @@ pub fn read_decide_inputs(
         .map(|(path, text)| RipLogText { shown: tree.display(&path), text });
     let log = rip_log.as_ref().map(|log| RipLog { shown: log.shown.clone(), text: log.text.as_str() });
     let report = reconcile(&scan, title, &ident, selection, log).map_err(refused)?;
-    let audio = audio_section(rec, label);
-    let text = text.map(|dir| ctx.cwd.join(dir));
     let plan = match plan_doc(ctx, &PlanSource::Recording(rec), options) {
         Ok(found) => PlanEntry::Results(found),
         Err(refused) => PlanEntry::Skipped { skipped: refused.line },
     };
-    // T5-R59 as amended: the event threshold of decide's settings (the job's in the relayed form), so the text rule's
-    // events and the worker's records agree; spec 14's 64 without --settings or when the plan section is skipped.
-    let clear_max = match &plan {
-        PlanEntry::Results(found) => found.settings.sub_clear_max_bytes,
-        PlanEntry::Skipped { .. } => TextRule::default().CLEAR_MAX_BYTES,
-    };
-    let subtitles = subtitle_section(rec, label, text.as_deref(), clear_max);
     let answers = replay_answers(ctx, rec, options);
     let remembered = replay_remembered(ctx, options);
     let (index, packets) = read_subs(tree, &label_dir);
@@ -487,8 +526,8 @@ pub fn read_decide_inputs(
         ident,
         rip_log,
         reconcile: report,
-        audio,
-        subtitles,
+        audio: Vec::new(),
+        subtitles: no_text_entry(),
         plan,
         answers,
         remembered,
@@ -496,13 +535,17 @@ pub fn read_decide_inputs(
         library: LibraryFacts::default(),
         overrides,
         menu: None,
+        measured: read_passes(tree, &label_dir),
+        now: None,
+        folder: None,
     })
 }
 
 /// decide's inputs for the replay of a problem report (PU-11, PR-R9): `read_decide_inputs` over the opened report, with
 /// `Selection::All` as the engine decides, and with the `audio` and `subtitles` parts of `recorded`, the title's own
-/// decide.json, in the place of those read: a report has neither the sound's levels nor the subtitles' text. So
-/// `decide_doc` over them proves the rules and not the measuring. A part that does not read is
+/// decide.json, in the place of the sections: a report has neither the sound's levels nor the subtitles' text. So
+/// `decide_doc` over them proves the rules and not the measuring. Of the two parts only the results of the passes that
+/// are due now are read (`passes::leave_out_unread`), as they are of a title's files. A part that does not read is
 /// Refused { code: 2, line: "<label>/decide.json: /<part>: <error>" }.
 pub fn recorded_decide_inputs(
     ctx: &Ctx,
@@ -518,8 +561,14 @@ pub fn recorded_decide_inputs(
     let part = |name: &str| recorded[name].clone();
     let audio = serde_json::from_value(part("audio")).map_err(|error| refused("audio", error))?;
     let subtitles = serde_json::from_value(part("subtitles")).map_err(|error| refused("subtitles", error))?;
-    let inputs = read_decide_inputs(ctx, rec, label, None, Some(Selection::All), options)?;
-    Ok(DecideInputs { audio, subtitles, ..inputs })
+    let inputs = read_without_sections(ctx, rec, label, Some(Selection::All), options)?;
+    // As in `read_sections`: an Err stops the decision too.
+    let now = title_passes(&inputs).unwrap_or_default();
+    let mut inputs = DecideInputs { audio, subtitles, now, ..inputs };
+    if let Some(now) = inputs.now.clone() {
+        leave_out_unread(&mut inputs, &now);
+    }
+    Ok(inputs)
 }
 
 /// The answers decide's decision reads (S49): `recorded_answers(rec)`, its Refused.line held back as the Err, with
@@ -583,28 +632,10 @@ fn check_library_roots(ctx: &Ctx, options: &PlanOptions) -> Result<(), Refused> 
 /// decide's pure renderer (K5, R-B1). It reads no file and takes no Ctx or Tree. The reviews come from `inputs.audio`
 /// and `inputs.subtitles`. The decision is the private `decision_section` when the plan is in `Results`, else
 /// "no plan: <reason>". The menu section is `menu_section` of `inputs.menu`, None without a map, rendered last; the
-/// decision reads the same map's confirmed roles (`title_menu`, design 5.4a). Def: T19. Use: T19, T24, T25, T29.
+/// decision reads the same map's confirmed roles (`title_menu`, design 5.4a). `passes` is `PassWords::of` the inputs.
+/// Def: T19. Use: T19, T24, T25, T29.
 pub fn decide_doc(inputs: &DecideInputs) -> DecideDoc {
-    let mut reviews: BTreeSet<&'static str> = BTreeSet::new();
-    for entry in &inputs.audio {
-        if let AudioEntry::Results(folder) = entry {
-            reviews.extend(audio_reviews(folder));
-        }
-    }
-    if let SubtitleEntry::Results(subs) = &inputs.subtitles {
-        reviews.extend(subtitle_reviews(subs));
-    }
-    let mut doc = DecideDoc {
-        slug: inputs.slug.clone(),
-        label: inputs.label.clone(),
-        reconcile: inputs.reconcile.clone(),
-        audio: inputs.audio.clone(),
-        subtitles: inputs.subtitles.clone(),
-        reviews: reviews.into_iter().map(str::to_string).collect(),
-        plan: inputs.plan.clone(),
-        decision: DecisionEntry::Skipped { skipped: UNDECIDED.to_string() },
-        menu: None,
-    };
+    let mut doc = undecided(inputs);
     let decision = match &doc.plan {
         PlanEntry::Results(found) => match decision_section(inputs, found, &doc) {
             Ok(decided) => DecisionEntry::Results(decided),
@@ -614,7 +645,33 @@ pub fn decide_doc(inputs: &DecideInputs) -> DecideDoc {
     };
     doc.decision = decision;
     doc.menu = inputs.menu.as_ref().map(|given| menu_section(given, inputs));
+    doc.passes = PassWords::of(inputs);
     doc
+}
+
+/// The document of `inputs` before its title is decided: the decision reads the sections from it.
+pub(crate) fn undecided(inputs: &DecideInputs) -> DecideDoc {
+    let mut reviews: BTreeSet<&'static str> = BTreeSet::new();
+    for entry in &inputs.audio {
+        if let AudioEntry::Results(folder) = entry {
+            reviews.extend(audio_reviews(folder));
+        }
+    }
+    if let SubtitleEntry::Results(subs) = &inputs.subtitles {
+        reviews.extend(subtitle_reviews(subs));
+    }
+    DecideDoc {
+        slug: inputs.slug.clone(),
+        label: inputs.label.clone(),
+        reconcile: inputs.reconcile.clone(),
+        audio: inputs.audio.clone(),
+        subtitles: inputs.subtitles.clone(),
+        reviews: reviews.into_iter().map(str::to_string).collect(),
+        plan: inputs.plan.clone(),
+        decision: DecisionEntry::Skipped { skipped: UNDECIDED.to_string() },
+        menu: None,
+        passes: None,
+    }
 }
 
 /// The menu section of one rip label (menu maps design 5.3, 5.4, 5.4a): `title_menu`'s block with its roles, or
@@ -685,6 +742,20 @@ pub fn menu_input(rec: &Recording, map: MenuMap, off: OffDecisions, inputs: &Dec
     MenuInput { disc_id: disc_id_of(rec).map_err(|refused| refused.line), map, off, playlists }
 }
 
+/// `--folder FILE` (LF-R15): a job folder's folder.json, which the engine reads and hands on through the same function.
+/// Refused as `<file>: <sentence>` when it cannot be read, is of another format or is no `WorkFolder`, and when it
+/// names a folder that is never filed into (`folders::usable`), so no name in it leads out of the library.
+pub fn read_work_folder(ctx: &Ctx, path: &Path) -> Result<WorkFolder, Refused> {
+    let (shown, text) = option_text(ctx, path)?;
+    let refused = |why: String| Refused { code: 2, line: format!("{shown}: {why}") };
+    let folder: WorkFolder = serde_json::from_str(&text).map_err(|error| refused(error.to_string()))?;
+    if folder.format != WORK_FOLDER_FORMAT {
+        return Err(refused(format!("the format is \"{}\", not \"{WORK_FOLDER_FORMAT}\"", folder.format)));
+    }
+    folder.using.iter().chain(folder.seasons.values()).try_for_each(|name| usable(name)).map_err(refused)?;
+    Ok(folder)
+}
+
 /// mkvmerge.json: Err is the read or decode text, or "<shown>: <serde_json's message>" when it is not the JSON
 /// compare_tracks reads (as Task 3's command words it).
 fn read_ident(tree: &dyn Tree, path: &PathKey) -> Result<MkvmergeIdent, String> {
@@ -694,30 +765,45 @@ fn read_ident(tree: &dyn Tree, path: &PathKey) -> Result<MkvmergeIdent, String> 
 
 /// Every audio-levels-20ms-* folder of the label in PathKey order, as audio_dataset.measure reads them: a folder
 /// without manifest.txt but with streams.json is skipped with the "level files are not here" line; any other goes
-/// through results with the default rule and constants and no cache (Plain: every measure is computed), and its
-/// refusal or read error is its skip reason. Now pub for the engine's decision inputs (design part 5.7 step 11.3).
-/// Def: T19, T5-17. Use: T19, T5-17.
-pub fn audio_section(rec: &Recording, label: &str) -> Vec<AudioEntry> {
+/// through `results` with the default rule and constants and no cache (Plain: every measure is computed), and its
+/// refusal or read error is its skip reason. With `only`, the rule is given only what was asked for (`results_of`,
+/// KP4-R6). Now pub for the engine's decision inputs (design part 5.7 step 11.3). Def: T19, T5-17. Use: T19, T5-17,
+/// `passes::read_sections`.
+pub fn audio_section(rec: &Recording, label: &str, only: Option<&Only>) -> Vec<AudioEntry> {
+    audio_section_by(rec, label, only, &mut Plain { consts: &Constants::default() })
+}
+
+/// `audio_section` with `analyse_fn` in place of `Plain`, for the proof of the skipped passes, which asks for the same
+/// measures many times.
+pub(crate) fn audio_section_by(
+    rec: &Recording,
+    label: &str,
+    only: Option<&Only>,
+    analyse_fn: &mut dyn AnalyseFn,
+) -> Vec<AudioEntry> {
     let tree: &dyn Tree = &rec.tree;
     let rule = AudioRule::default();
     let consts = Constants::default();
     let mut out = Vec::new();
-    for folder in tree.glob(&rec.dir.join(label), LEVEL_FOLDERS) {
-        if !tree.is_dir(&folder) {
-            continue;
-        }
+    for folder in level_folders(rec, label) {
         let name = folder.name().to_string();
         if !tree.is_file(&folder.join("manifest.txt")) && tree.is_file(&folder.join("streams.json")) {
             let skipped = format!("{}/{}/{}: {}", rec.slug, label, name, LEVELS_NOT_HERE);
             out.push(AudioEntry::Skipped { folder: name, skipped });
             continue;
         }
-        match results(tree, &folder, &rule, &consts, &mut Plain { consts: &consts }) {
+        match results_of(tree, &folder, &rule, &consts, analyse_fn, only) {
             Ok(res) => out.push(AudioEntry::Results(folder_json(&res, &name, &rule))),
             Err(why) => out.push(AudioEntry::Skipped { folder: name, skipped: why }),
         }
     }
     out
+}
+
+/// The level folders of the label in PathKey order.
+pub(crate) fn level_folders(rec: &Recording, label: &str) -> Vec<PathKey> {
+    let tree: &dyn Tree = &rec.tree;
+    tree.glob(&rec.dir.join(label), LEVEL_FOLDERS).into_iter().filter(|folder| tree.is_dir(folder)).collect()
 }
 
 /// Where the OCR text of <slug>/<label> is, and the reading's name: <text>/<slug>/<label>/subs-ocr/ when it is a
@@ -863,6 +949,10 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
         Ok(value) => value,
         Err(message) => return usage_error(err, NAME, USAGE, &message),
     };
+    let folder = match parsed.flag("--folder") {
+        Ok(value) => value,
+        Err(message) => return usage_error(err, NAME, USAGE, &message),
+    };
     let words = match parsed.positionals() {
         Ok(words) => words,
         Err(message) => return usage_error(err, NAME, USAGE, &message),
@@ -918,6 +1008,13 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
             }
         },
     };
+    let folder = match folder.map(|path| read_work_folder(ctx, Path::new(&path))).transpose() {
+        Ok(folder) => folder,
+        Err(refused) => {
+            let _ = writeln!(err, "lazymkv-dev {}: error: {}", NAME, refused.line);
+            return refused.code;
+        }
+    };
     let text = ocr_text_dir(ctx, text.as_deref());
     let options = PlanOptions {
         settings: settings.map(PathBuf::from),
@@ -937,6 +1034,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
         }
     };
     inputs.menu = menu_given.map(|(map, off)| menu_input(&rec, map, off, &inputs));
+    inputs.folder = folder;
     let doc = decide_doc(&inputs);
     let value = match serde_json::to_value(&doc) {
         Ok(value) => value,
@@ -994,6 +1092,131 @@ struct ContentVerdicts {
 /// 5.4a, MR-5, MR-8); without a map, or where the block does not act or is skipped, both are empty and the decision
 /// is the one without a map. Err with the sentence of an input that could not be read, or decide's.
 fn decision_section(inputs: &DecideInputs, plan: &PlanDoc, doc: &DecideDoc) -> Result<DecisionDoc, String> {
+    let found = gathered(inputs, plan, doc)?;
+    let report = &found.report;
+    let (rip_reviews, read_errors) = (failure_reviews(report, !report.ok), report.read_errors.clone());
+    let facts = FactsSummary {
+        md5_streams: found.md5.keys().copied().collect(),
+        profile_streams: found.profiles.keys().copied().collect(),
+        event_streams: found.events.keys().copied().collect(),
+        verdict_streams: found.verdicts.by_stream.keys().copied().collect(),
+        verdict_reference: found.verdicts.reference,
+        text_streams: if step10_runs(&found.title, &found.removed) && found.unread.is_empty() {
+            found.text.keys().copied().collect()
+        } else {
+            Vec::new()
+        },
+        removed: found.removed.iter().copied().collect(),
+        menu_streams: found.menu.keys().copied().collect(),
+    };
+    let decision_inputs = DecisionInputs {
+        plan: &plan.plan,
+        disc: &found.typed,
+        planned: found.planned,
+        title: &found.title,
+        // `decide` takes the words of the review from `overrides`.
+        audio: AudioFacts { reviewed: None, ..found.audio() },
+        subtitles: SubtitleFacts { reviewed: None, ..found.subtitles() },
+        record: found.record.as_ref(),
+        library: &inputs.library,
+        rip_reviews,
+        read_errors,
+        overrides: inputs.overrides.as_ref(),
+        remembered_differs: found.remembered_differs,
+        missing: missing(inputs, &found),
+        folder: inputs.folder.as_ref(),
+        settings: &plan.settings,
+    };
+    // The job-level step after every title is decided (spec 7, 8.9): decide holds one title, so it never raises here.
+    let mut decisions = [file_decision(&decision_inputs)?];
+    same_path_reviews(&mut decisions);
+    let [decision] = decisions;
+    Ok(DecisionDoc { title_key: found.planned.key.clone(), verify: found.report, facts, decision })
+}
+
+/// What is known of the label's title, all by scan stream: the half of `decision_section` that reads the inputs, which
+/// `passes::title_passes` and the proof of the skipped passes read too (the what-to-keep design, part 10).
+pub(crate) struct Gathered<'a> {
+    pub planned: &'a PlannedTitle,
+    pub typed: Disc,
+    /// The title narrowed to the selected streams (`verify::rip_title`).
+    pub title: Title,
+    pub report: VerifyReport,
+    pub answers: Answers,
+    /// The languages of the work that the title is filed under (`decision::wanted_of`).
+    pub wanted: Wanted,
+    /// The film or show that names the file; None when it is not the plan's identity's.
+    pub record: Option<TmdbRecord>,
+    pub discdb: Option<&'a DiscDbTitle>,
+    remembered_audio: Option<Vec<remembered::AudioOverrideEntry>>,
+    remembered_subtitles: Option<Vec<remembered::SubtitleOverrideEntry>>,
+    remembered_differs: bool,
+    settled: bool,
+    reviewed_audio: Option<BTreeMap<u32, AudioOverride>>,
+    reviewed_subtitles: Option<BTreeMap<u32, SubtitleOverride>>,
+    pub removed: BTreeSet<u32>,
+    pub md5: BTreeMap<u32, String>,
+    pub profiles: BTreeMap<u32, String>,
+    pub events: BTreeMap<u32, Vec<f64>>,
+    /// `SubtitleFacts.counts` of every subtitle track in the file; empty in the rules from before the choices.
+    pub counts: BTreeMap<u32, Option<usize>>,
+    /// Every sound track of the file, for the table of the passes.
+    pub file: FileTracks,
+    verdicts: ContentVerdicts,
+    text: BTreeMap<u32, TextDecision>,
+    unread: BTreeMap<u32, String>,
+    menu: BTreeMap<u32, MenuConfirmation>,
+    menu_play: Option<u32>,
+}
+
+impl Gathered<'_> {
+    pub fn audio(&self) -> AudioFacts<'_> {
+        AudioFacts {
+            md5: self.md5.clone(),
+            ffprobe_profile: self.profiles.clone(),
+            discdb: self.discdb,
+            verdicts: self.verdicts.by_stream.clone(),
+            veto_holds: self.verdicts.veto_holds,
+            verdict_reference: self.verdicts.reference,
+            remembered: self.remembered_audio.as_deref(),
+            reviewed: self.reviewed_audio.as_ref(),
+            menu: self.menu.clone(),
+            menu_play: self.menu_play,
+        }
+    }
+
+    pub fn subtitles(&self) -> SubtitleFacts<'_> {
+        SubtitleFacts {
+            events: self.events.clone(),
+            counts: self.counts.clone(),
+            removed: self.removed.clone(),
+            discdb: self.discdb,
+            text: (!self.text.is_empty()).then_some(&self.text),
+            remembered: self.remembered_subtitles.as_deref(),
+            settled: self.settled,
+            reviewed: self.reviewed_subtitles.as_ref(),
+            unread: self.unread.clone(),
+        }
+    }
+
+    /// The sound tracks that the disc's menu calls a commentary or a track for blind viewers, each with what it is.
+    pub fn named_by_the_menu(&self) -> BTreeMap<u32, AudioRole> {
+        self.menu.iter().map(|(&stream, confirmation)| (stream, confirmation.role)).collect()
+    }
+
+    /// What the table of the passes reads of the title.
+    pub fn table(&self) -> TitleFacts {
+        TitleFacts::read(&self.title, &self.wanted, &self.audio(), &self.removed, &self.file, &self.answers)
+    }
+}
+
+/// Reads the facts of the label's title from the inputs, as `decision_section` says. The measured ones are those that
+/// the decision reads (`passes::read_facts`): with answers on what to keep, only the results of the due passes.
+pub(crate) fn gathered<'a>(
+    inputs: &'a DecideInputs,
+    plan: &'a PlanDoc,
+    doc: &DecideDoc,
+) -> Result<Gathered<'a>, String> {
     let number = doc.reconcile.title;
     let planned = planned_title(&plan.plan, number)?;
     let typed = disc::disc(&inputs.scan)?;
@@ -1003,32 +1226,32 @@ fn decision_section(inputs: &DecideInputs, plan: &PlanDoc, doc: &DecideDoc) -> R
     let report = verify_rip(scanned, &inputs.ident, &selection, rip_text, typed.is_dvd);
     let title = rip_title(scanned, &selection);
     let settings = &plan.settings;
-    let now = settings.answers()?;
-    let remembered = inputs.remembered.as_ref().map(|found| found.under(&now, &typed, &plan.plan.wanted));
+    let answers = settings.answers()?;
+    let remembered = inputs.remembered.as_ref().map(|found| found.under(&answers, &typed, &plan.plan.wanted));
     let (remembered_audio, remembered_subtitles, remembered_differs) =
         remembered_overrides(remembered.as_deref(), &typed, scanned, &title);
-    let settled = remembered.as_deref().is_some_and(|found| found.settles_subtitles(&now, &typed, number));
+    let settled = remembered.as_deref().is_some_and(|found| found.settles_subtitles(&answers, &typed, number));
     // MSG:4047's removals as decide's own reconcile section counted them (6.2 step 7): not computed a second time.
     let removed: BTreeSet<u32> = doc.reconcile.dropped.iter().map(|row| row.stream).collect();
-    let md5 = md5_by_stream(inputs.file.level_md5.as_ref().map_err(Clone::clone)?, &report);
-    let profiles = profiles_by_stream(inputs.file.probes.as_ref().map_err(Clone::clone)?.as_ref(), &report);
-    let events = match &inputs.file.subs_index {
+    let FileFacts { level_md5, probes, subs_index, packets, unread } = read_facts(inputs);
+    let md5 = md5_by_stream(&level_md5?, &report);
+    let profiles = profiles_by_stream(probes?.as_ref(), &report);
+    let events = match &subs_index {
         Err(error) => return Err(error.clone()),
         Ok(None) => BTreeMap::new(),
-        Ok(Some(index)) => subtitle_events_of(index, &inputs.file.packets, &report, settings.sub_clear_max_bytes)?,
+        Ok(Some(index)) => subtitle_events_of(index, &packets, &report, settings.sub_clear_max_bytes)?,
     };
     let verdicts = content_verdicts(&doc.audio, &report);
-    let text = text_decisions(&doc.subtitles, &inputs.file.subs_index, &report, settings)?;
-    let unread = unread_streams(&inputs.file.unread, &inputs.file.subs_index, &report)?;
+    let text = text_decisions(&doc.subtitles, &subs_index, &report, settings)?;
+    let unread = unread_streams(&unread, &subs_index, &report)?;
     // The lookup answers exactly as the plan section parsed them (a non-200 answer is left unparsed there).
-    let answers = inputs.answers.as_ref().map_err(Clone::clone)?;
-    let record = record_for_naming(plan.plan.identity.tmdb, answers.recorded.clone());
-    let (rip_reviews, read_errors) = (failure_reviews(&report, !report.ok), report.read_errors.clone());
+    let lookups = inputs.answers.as_ref().map_err(Clone::clone)?;
+    let record = record_for_naming(plan.plan.identity.tmdb, lookups.recorded.clone());
     // TheDiscDB's record as plan_doc chose it: the fingerprint's, else the first disc-ID record with titles.
-    let discdb = answers
+    let discdb = lookups
         .by_fingerprint
         .as_ref()
-        .or_else(|| answers.by_disc_id.iter().find(|record| !record.titles.is_empty()))
+        .or_else(|| lookups.by_disc_id.iter().find(|record| !record.titles.is_empty()))
         .and_then(|record| discdb_title(record, &typed, number));
     // Design 5.4a: the roles the menu section shows (`title_menu`, read against the scan's title, not the narrowed
     // one); a block that does not act (MR-5, MR-8) and a skipped one confirm nothing, so the decision is the one
@@ -1053,60 +1276,65 @@ fn decision_section(inputs: &DecideInputs, plan: &PlanDoc, doc: &DecideDoc) -> R
             Some((row.stream, MenuConfirmation { role, choices: row.choices.clone(), labels }))
         })
         .collect();
-    let facts = FactsSummary {
-        md5_streams: md5.keys().copied().collect(),
-        profile_streams: profiles.keys().copied().collect(),
-        event_streams: events.keys().copied().collect(),
-        verdict_streams: verdicts.by_stream.keys().copied().collect(),
-        verdict_reference: verdicts.reference,
-        text_streams: if step10_runs(&title, &removed) && unread.is_empty() {
-            text.keys().copied().collect()
-        } else {
-            Vec::new()
-        },
-        removed: removed.iter().copied().collect(),
-        menu_streams: menu.keys().copied().collect(),
+    let (file, counts) = if answers.before_choices {
+        (FileTracks::new(), BTreeMap::new())
+    } else {
+        counts_by_stream(&inputs.ident, &title, &report)
     };
-    let decision_inputs = DecisionInputs {
-        plan: &plan.plan,
-        disc: &typed,
+    let words = inputs.overrides.as_ref();
+    Ok(Gathered {
+        wanted: wanted_of(&plan.plan, record.as_ref()),
+        reviewed_audio: words.and_then(|words| words.audio_of(number)),
+        reviewed_subtitles: words.and_then(|words| words.subtitles_of(number)),
         planned,
-        title: &title,
-        audio: AudioFacts {
-            md5,
-            ffprobe_profile: profiles,
-            discdb,
-            verdicts: verdicts.by_stream,
-            veto_holds: verdicts.veto_holds,
-            verdict_reference: verdicts.reference,
-            remembered: remembered_audio.as_deref(),
-            reviewed: None,
-            menu,
-            menu_play,
-        },
-        subtitles: SubtitleFacts {
-            events,
-            removed,
-            discdb,
-            text: (!text.is_empty()).then_some(&text),
-            remembered: remembered_subtitles.as_deref(),
-            settled,
-            reviewed: None,
-            unread,
-        },
-        record: record.as_ref(),
-        library: &inputs.library,
-        rip_reviews,
-        read_errors,
-        overrides: inputs.overrides.as_ref(),
+        typed,
+        title,
+        report,
+        answers,
+        record,
+        discdb,
+        remembered_audio,
+        remembered_subtitles,
         remembered_differs,
-        settings,
-    };
-    // The job-level step after every title is decided (spec 7, 8.9): decide holds one title, so it never raises here.
-    let mut decisions = [file_decision(&decision_inputs)?];
-    same_path_reviews(&mut decisions);
-    let [decision] = decisions;
-    Ok(DecisionDoc { title_key: planned.key.clone(), verify: report, facts, decision })
+        settled,
+        removed,
+        md5,
+        profiles,
+        events,
+        counts,
+        file,
+        verdicts,
+        text,
+        unread,
+        menu,
+        menu_play,
+    })
+}
+
+/// What the file's own statistics say of its tracks, by scan stream: the format and the counts of the sound tracks, and
+/// how many events each subtitle track has (the what-to-keep design, part 10.2).
+fn counts_by_stream(
+    ident: &MkvmergeIdent,
+    title: &Title,
+    report: &VerifyReport,
+) -> (FileTracks, BTreeMap<u32, Option<usize>>) {
+    let (mut sound, mut events) = (FileTracks::new(), BTreeMap::new());
+    for track in &ident.tracks {
+        let number = stream_of_track(report, track.id);
+        let Some(stream) = title.streams.iter().find(|stream| Some(stream.number) == number) else {
+            continue;
+        };
+        match stream.kind {
+            StreamKind::Audio => {
+                sound.insert(stream.number, (track.codec.clone(), track.counts()));
+            }
+            StreamKind::Subtitles => {
+                events.insert(stream.number, counted_events(&stream.file_codec, track.counts()));
+            }
+            _ => {}
+        }
+    }
+    (sound, events)
 }
 
 /// The track overrides of the remembered title matched to the scan title `scanned` (spec 5, 6.1 step 2, 11
@@ -1162,7 +1390,7 @@ fn remembered_overrides(
 /// Spec 8.9 "Title and year always come from the same TMDb record as the ID": the record names the file only when it
 /// is the record of the plan's identity; a record of another identity, or one without an identity in hand, names
 /// nothing, so the decision is made without a path (`decision::decide` refuses a record of another identity).
-fn record_for_naming(identity: Option<TmdbIdentity>, record: Option<TmdbRecord>) -> Option<TmdbRecord> {
+pub fn record_for_naming(identity: Option<TmdbIdentity>, record: Option<TmdbRecord>) -> Option<TmdbRecord> {
     record.filter(|found| identity == Some(found.identity))
 }
 
@@ -2077,7 +2305,7 @@ SINFO:0,4,6,0,"PGS"
         let usage = "usage: lazymkv-dev decide (<slug> <label> | --rec DIR) [--text DIR] [--selection all|eng] \
                      [--settings FILE] [--tmdb-search FILE] [--tmdb-record FILE] [--remembered FILE] \
                      [--overrides FILE] [--again FILE] [--menu MAP] [--evidence DIR] [--sessions FILE] \
-                     [--planned FILE]\n";
+                     [--planned FILE] [--folder FILE]\n";
         let cases: [(&[&str], &str); 9] = [
             (&[], "the following arguments are required: slug, label"),
             (&["recs/disc-a"], "the following arguments are required: label"),
@@ -3807,6 +4035,55 @@ SINFO:0,4,6,0,"PGS"
         }
     }
 
+    /// LF-R15: `--folder` gives the path and the reason that the engine's look at the library gave, and a file that is
+    /// no folder.json exits 2, naming it.
+    #[test]
+    fn a_folder_file_gives_the_folder_and_the_question() {
+        let tmp = Scratch::new("decision-folder");
+        let root = tmp.0.clone();
+        disc_b(&root);
+        write(&root.join("recs/disc-b/thediscdb-hash.json"), discdb_answer());
+        write(&root.join("recs/disc-b/tmdb.json"), tmdb_answer(4242));
+        write(&root.join("settings.json"), json!({"movies_root": "/srv/media/Movies"}).to_string());
+        let words = ["recs/disc-b", "all-tracks", "--settings", "settings.json"];
+        let with = |folder: Value| {
+            write(&root.join("folder.json"), folder.to_string());
+            run_in(&root, &[&words[..], &["--folder", "folder.json"]].concat())
+        };
+        let decided = |(code, out, err): (i32, String, String)| {
+            assert_eq!((code, err.as_str()), (0, ""));
+            let doc: Value = serde_json::from_str(&out).unwrap();
+            let decision = &doc["decision"]["decision"];
+            (decision["path"]["components"][0].clone(), decision["reviews"].clone())
+        };
+        let namers = json!("Made Up Film (2001) {tmdb-4242}");
+        assert_eq!(decided(run_in(&root, &words)), (namers.clone(), json!([])));
+        let file = |using: Value, open: bool| {
+            json!({"format": "lazymkv folder v1", "identity": {"kind": "movie", "id": 4242}, "using": using,
+                   "found": [{"name": "Made Up Film (2001)"}], "open": open})
+        };
+        let by_hand = json!("Made Up Film (2001)");
+        assert_eq!(decided(with(file(by_hand.clone(), false))), (by_hand.clone(), json!([])));
+        assert_eq!(decided(with(file(Value::Null, true))), (namers.clone(), json!(["folder_found"])));
+        let mut another = file(by_hand, false);
+        another["identity"]["id"] = json!(9999);
+        assert_eq!(decided(with(another)), (namers, json!([])), "another film's file says nothing");
+
+        let refused = |folder: Value| {
+            let (code, out, err) = with(folder);
+            assert_eq!((code, out.as_str()), (2, ""));
+            err.strip_prefix("lazymkv-dev decide: error: folder.json: ").unwrap_or_else(|| panic!("{err}")).to_string()
+        };
+        let mut newer = file(Value::Null, true);
+        newer["format"] = json!("lazymkv folder v2");
+        assert_eq!(refused(newer), "the format is \"lazymkv folder v2\", not \"lazymkv folder v1\"\n");
+        assert_eq!(refused(file(json!("../out"), false)), "folder: \"../out\" is not the name of a folder\n");
+        let mut season = file(json!("Made Up Film (2001)"), false);
+        season["seasons"] = json!({"1": ".."});
+        assert_eq!(refused(season), "folder: \"..\" is not the name of a folder\n");
+        assert!(refused(json!({"format": "lazymkv folder v1"})).starts_with("missing field"));
+    }
+
     #[test]
     fn a_printed_document_reads_back_whole() {
         let tmp = Scratch::new("decision-read-back");
@@ -3837,7 +4114,7 @@ SINFO:0,4,6,0,"PGS"
             Some(
                 "(<slug> <label> | --rec DIR) [--text DIR] [--selection all|eng] [--settings FILE] [--tmdb-search FILE] \
                  [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE] [--menu MAP] \
-                 [--sessions FILE] [--planned FILE]"
+                 [--sessions FILE] [--planned FILE] [--folder FILE]"
             )
         );
     }

@@ -133,7 +133,10 @@ fn answer(sent: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result
 /// Runs `resolve`, the host name's lookup, on a helper thread and waits for it at most `timeout` (PR #15 review round
 /// 1, R5), so a slow resolver gives `Timeout` within the transport's timeout. A failed lookup, or a helper whose answer
 /// never comes, is `Unreachable(NO_HOST)`; a helper that cannot be started is `Unreachable(CONNECTION_FAILED)`. The
-/// lookup's own error text is never read. A timed-out helper is left to finish on its own; it holds only the name.
+/// lookup's own error text is never read. A timed-out helper is left to finish on its own; it holds only the name. That
+/// can be the host of an address that is only tried, whose panics are to stay unwritten (`hushed` in
+/// `lazymkv-platform`). This crate does not know that one, so the helper is not hushed: as far as is known no panic of
+/// a lookup prints the name, and none may be added here that does.
 fn resolve_within(
     resolve: impl FnOnce() -> io::Result<Vec<SocketAddr>> + Send + 'static,
     timeout: Duration,

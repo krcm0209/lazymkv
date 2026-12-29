@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use lazymkv_core::audio::levels::parse_levels;
 use lazymkv_core::audio::pass::{
-    centre, ffmpeg_args, graph, last_peak, parse_layouts, parse_streamhash, pass_streams, peak_clipped, proxy_check,
-    series_file, GAIN_FIRST_DB,
+    centre, ffmpeg_args, graph, last_peak, level_args, level_graph, parse_layouts, parse_streamhash, pass_streams,
+    peak_clipped, proxy_check, series_file, GAIN_FIRST_DB,
 };
 use lazymkv_core::disc::StreamKind;
 use lazymkv_core::ipc::OutputStream;
@@ -340,6 +340,49 @@ fn real_ffmpeg_step_10a_pass_writes_phase_0s_level_files_over_a_lavfi_file() {
     }
     let side = last_peak(&read(&work.join(&graph.proxy[3].peak))).unwrap();
     assert!(side.contains("inf"), "the side of two equal channels is silent: {side}");
+}
+
+#[test]
+fn the_level_pass_alone_writes_the_same_series_as_the_whole_pass() {
+    let Some(tools) = real_tools(&[FFMPEG, FFPROBE]) else { return };
+    let (ffmpeg, ffprobe) = (&tools[0], &tools[1]);
+    let scratch = Scratch::new("layer2-levels");
+    let env = Env::new();
+    let Some(source) = generator(ffmpeg) else { return };
+    let raw = lavfi_mkv(&source, &scratch.0, &[(SURROUND, "eng"), (STEREO, "spa"), (MONO, "eng")]);
+    let label = scratch.0.join("job/t00");
+    std::fs::create_dir_all(&label).unwrap();
+    let probed = env.run(|ctx| probe(ctx, ffprobe, &raw, &label.join("ffprobe-streams.json"))).unwrap().unwrap();
+    let audio = pass_streams(&probed.streams);
+    let (whole_work, alone_work) = (scratch.0.join("work/whole"), scratch.0.join("work/alone"));
+    std::fs::create_dir_all(&whole_work).unwrap();
+    std::fs::create_dir_all(&alone_work).unwrap();
+    let layouts_out = alone_work.join("ffmpeg-layouts.txt");
+    let listed = env.run(|ctx| run_ffmpeg(ctx, ffmpeg, &layouts_args(), &layouts_out, Some(&alone_work), CEILING));
+    let layouts = parse_layouts(&String::from_utf8_lossy(&listed.unwrap().unwrap().stdout)).unwrap();
+    let file = raw.display().to_string();
+    let whole = graph(&audio, 1, &[3], &layouts, true, GAIN_FIRST_DB);
+    let alone = level_graph(&audio, 1, &[3], &layouts);
+    let runs = [
+        (&whole_work, &whole, ffmpeg_args(&file, &whole, true, Some("audio-proxy.mka.partial"))),
+        (&alone_work, &alone, level_args(&file, &alone, Some(&audio))),
+    ];
+    for (work, graph, args) in &runs {
+        std::fs::write(work.join("graph.txt"), &graph.text).unwrap();
+        let pass = env.run(|ctx| run_ffmpeg(ctx, ffmpeg, args, &work.join("pass.txt"), Some(work), CEILING)).unwrap();
+        pass.unwrap_or_else(|why| panic!("{why}: {}", read(&work.join("pass.txt.stderr"))));
+    }
+    assert_eq!(alone.series, whole.series);
+    assert_eq!(alone.series.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["main-mix", "main-fc", "cand-3"]);
+    for s in &alone.series {
+        let raw = |work: &Path| read(&work.join(&s.raw));
+        assert_eq!(raw(&alone_work), raw(&whole_work), "{}", s.name);
+        let of = |work: &Path| series_file(&raw(work), &s.name, "raw.mkv").unwrap();
+        assert_eq!(of(&alone_work), of(&whole_work), "{}", s.name);
+    }
+    let hashes = |work: &Path| parse_streamhash(&read(&work.join("streamhash.txt")), audio.len()).unwrap();
+    assert_eq!(hashes(&alone_work), hashes(&whole_work));
+    assert!(!alone_work.join("audio-proxy.mka.partial").exists());
 }
 
 #[test]

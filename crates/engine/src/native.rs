@@ -31,13 +31,14 @@ use lazymkv_platform::security::{AppNames, TokenFacts};
 use lazymkv_platform::win::{
     fail_critical_errors, hide_console_window, on_console_stop, own_token, program_data, protect_data_folder,
     set_windows_folder_variables, share_connector, CredentialStore, DesktopApp, EngineMutex, MutexRefusal, PipeServer,
-    WinDrives, WinEjector, WinHost, WinKeepAwake,
+    SchTasks, WinDrives, WinEjector, WinHost, WinKeepAwake,
 };
 use lazymkv_platform::{
     native_guard, write_atomic, AppProgram, Bounded, DriveWatcher, Ejector, Host, Platform, ProcessGuard, SecretStore,
-    APP_PROGRAM, MUTEX_NAME, PIPE_NAME, QUIET_APP, SHARE_CALL_LIMIT,
+    TaskSet, APP_PROGRAM, MUTEX_NAME, PIPE_NAME, QUIET_APP, SHARE_CALL_LIMIT,
 };
 
+use crate::own_folders::own_folders;
 use crate::{
     start, start_args, AppTimes, EngineConfig, EngineHandle, NotifySink, Services, ShutdownHandle, StartArgs, StdTimers,
     WebhookSink, CLEANUP_MINUTES, LAUNCHER_NAME, USAGE,
@@ -246,7 +247,8 @@ fn start_engine(data: PathBuf, no_window: bool, options: NativeOptions) -> Resul
     // within 30 s, or counts as unreachable (T35-R16).
     let shares = Arc::new(Bounded::new(share_connector(Arc::clone(&secrets)), SHARE_CALL_LIMIT));
     let host: Arc<dyn Host> = Arc::new(WinHost::new());
-    let paths = std::env::current_exe().ok().map(|exe| binary_paths(&exe));
+    let exe = std::env::current_exe().ok();
+    let paths = exe.as_deref().map(binary_paths);
     let beside = |path: fn(&BinaryPaths) -> &PathBuf| paths.as_ref().map(|paths| path(paths).clone());
     let (app, no_app) = match desktop_app(no_window, app, beside(|paths| &paths.app), Arc::clone(&host)) {
         Ok(app) => (app, None),
@@ -260,6 +262,7 @@ fn start_engine(data: PathBuf, no_window: bool, options: NativeOptions) -> Resul
         shares,
         secrets,
         ipc: Arc::new(ipc),
+        autostart: Arc::new(scheduler(Arc::clone(&host))),
         host,
     };
     let app = app.map(|app| (app, AppTimes::default()));
@@ -268,7 +271,12 @@ fn start_engine(data: PathBuf, no_window: bool, options: NativeOptions) -> Resul
         Some(console) => console,
         None => Box::new(io::stderr()),
     };
+    // The desktop app keeps its own files beside the default data folder, whatever `--data` says.
+    let app_folder = program_data().map(|data| data.with_file_name("lazymkv-app"));
+    // A folder is compared by its full name, and `--data` can be a relative one.
+    let full_data = std::path::absolute(&data).unwrap_or_else(|_| data.clone());
     let config = EngineConfig {
+        own_folders: own_folders(exe.as_deref(), &full_data, app_folder),
         data,
         resources: beside(|paths| &paths.resources),
         limits_override: None,
@@ -282,6 +290,7 @@ fn start_engine(data: PathBuf, no_window: bool, options: NativeOptions) -> Resul
         menu: beside(|paths| &paths.menu),
         menu_launch: beside(|paths| &paths.menu_launch),
         menu_runtime: beside(|paths| &paths.menu_runtime),
+        folders_at_start: true,
     };
     let engine = start(config, services).map_err(|error| could_not_start(&error))?;
     if let Some(line) = no_app {
@@ -289,6 +298,19 @@ fn start_engine(data: PathBuf, no_window: bool, options: NativeOptions) -> Resul
     }
     *lock(&slot) = Some(engine.shutdown_handle());
     Ok(engine)
+}
+
+/// Windows' Task Scheduler, as the desktop app asks it (`start.rs` there). The engine makes, starts and removes no
+/// task: it only asks how the released app's stand, which needs no more than their names. Def: the desktop app's engine
+/// part, task 10. Use: the same.
+fn scheduler(host: Arc<dyn Host>) -> SchTasks {
+    let program = std::env::current_exe().unwrap_or_default();
+    SchTasks {
+        set: TaskSet::release(),
+        programs: program.parent().map(Path::to_path_buf).unwrap_or_default(),
+        app_arguments: "--elevated".to_string(),
+        host,
+    }
 }
 
 /// Leaves why this start failed in the data folder `data`, which `protect_data_folder` has checked, for a client that
@@ -651,6 +673,22 @@ mod tests {
         assert_eq!((refused.version.as_str(), format!("{}\n", refused.message)), (VERSION, err));
         assert!((before..=unix_now()).contains(&refused.time), "{}", refused.time);
         assert!(!data.join(format!("{START_REFUSED_FILE}{TEMP_SUFFIX}")).exists());
+    }
+
+    /// An error of `start` itself, before the engine has written a line (SP-R12).
+    #[test]
+    fn a_failed_backup_leaves_its_reason() {
+        let scratch = Scratch::new("native-no-backup");
+        let data = scratch.0.join("data");
+        with_old_reason(&data);
+        fs::write(data.join("settings.json"), "{}").unwrap();
+        fs::write(data.join("backups"), "a file in the way").unwrap();
+        let (code, err) = ended(running(&data, test_options("native-no-backup")));
+        assert_eq!(code, 1, "{err}");
+        assert!(err.contains("could not be backed up"), "{err}");
+        let refused = read_start_refused(&data).expect("the reason");
+        assert_eq!(format!("{}\n", refused.message), err);
+        assert!(!data.join("engine.log").exists());
     }
 
     #[test]

@@ -8,6 +8,7 @@
 //! answers on what to keep are one group of them, `keep` (the what-to-keep design, part 6).
 
 use crate::keep::{Answers, Keep, SET};
+use crate::lookup::Kind;
 use serde_json::{Map, Value};
 
 /// The edition layout of spec 8.9's table (setting `edition_style`, spec 14). The serde and `as_str` spelling is the
@@ -405,6 +406,93 @@ fn components(path: &str) -> Vec<&str> {
     path.split(|c: char| c == '/' || c == '\\').filter(|component| !component.is_empty()).collect()
 }
 
+/// Where a folder stands to lazymkv's own, each with that folder. Def: the installer's small protections. Use: the
+/// engine's checks of a folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnFolder {
+    /// The folder is lazymkv's own or lies in it.
+    Inside(String),
+    /// lazymkv's own folder lies in the folder.
+    Holds(String),
+}
+
+/// Whether `root` is in one of lazymkv's folders `own`, or holds one; None for neither. All are asked for "inside"
+/// before any is for "holds", and a folder itself counts as inside. By name only, no disk is asked: the names are
+/// compared as `path_inside` does, after `worked_out`. A path without a part is neither. Def: the installer's small
+/// protections. Use: the engine's checks of a folder.
+pub fn own_folder(root: &str, own: &[String]) -> Option<OwnFolder> {
+    let root = worked_out(root);
+    let within = |inner: &[&str], outer: &[&str]| {
+        !outer.is_empty()
+            && inner.len() >= outer.len()
+            && outer.iter().zip(inner).all(|(outer, inner)| outer.eq_ignore_ascii_case(inner))
+    };
+    if let Some(folder) = own.iter().find(|folder| within(&root, &worked_out(folder))) {
+        return Some(OwnFolder::Inside(folder.clone()));
+    }
+    let held = own.iter().find(|folder| !root.is_empty() && within(&worked_out(folder), &root));
+    held.map(|folder| OwnFolder::Holds(folder.clone()))
+}
+
+/// The parts of a path as Windows works them out, from the text alone. A leading `\\?\` or `\\.\` is taken off, also
+/// with `UNC\`. Empty parts and `.` are dropped, and the dots and spaces at a part's end. `..` takes the last part
+/// away, but never the first part, nor a share's computer and name.
+fn worked_out(path: &str) -> Vec<&str> {
+    let separator = |c: char| c == '/' || c == '\\';
+    let two = |text: &str| text.len() >= 2 && text.chars().take(2).all(separator);
+    let mut rest = path;
+    let mut share = two(path);
+    let bytes = path.as_bytes();
+    if share && bytes.len() >= 4 && matches!(bytes[2], b'?' | b'.') && separator(bytes[3] as char) {
+        rest = &path[4..];
+        let unc = rest.as_bytes();
+        share = unc.len() >= 4 && unc[..3].eq_ignore_ascii_case(b"UNC") && separator(unc[3] as char);
+        if share {
+            rest = &rest[4..];
+        }
+    }
+    // The parts `..` does not take away.
+    let kept = if share { 2 } else { 1 };
+    let mut parts = Vec::new();
+    for part in rest.split(separator) {
+        if part == ".." {
+            if parts.len() > kept {
+                parts.pop();
+            }
+            continue;
+        }
+        let part = part.trim_end_matches(['.', ' ']);
+        if !part.is_empty() {
+            parts.push(part);
+        }
+    }
+    parts
+}
+
+/// One problem for each folder of the settings that is in one of lazymkv's folders `own` or holds one (`own_folder`),
+/// in the settings' order. Def: the installer's small protections. Use: the engine's checks of its settings.
+pub fn own_folder_problems(settings: &Settings, own: &[String]) -> Vec<SettingsProblem> {
+    let roots = [
+        ("staging_root", &settings.staging_root),
+        ("movies_root", &settings.movies_root),
+        ("tv_root", &settings.tv_root),
+        ("tuning_root", &settings.tuning_root),
+    ];
+    let found = roots.into_iter().filter_map(|(key, root)| {
+        let root = root.as_deref()?;
+        let text = match own_folder(root, own)? {
+            OwnFolder::Inside(folder) => {
+                format!("{key} {root} is inside lazymkv's own folder {folder}: choose a folder outside it")
+            }
+            OwnFolder::Holds(folder) => {
+                format!("{key} {root} holds lazymkv's own folder {folder}: choose another folder")
+            }
+        };
+        Some(problem(key, text))
+    });
+    found.collect()
+}
+
 /// A root setting as a path: None when it is absent or blank (no path component once surrounding whitespace is set
 /// aside, such as "", "  " or "/"), which is a missing setting (spec 14), so no final path is ever built under it. The
 /// one test of a blank root: `validate`, `decision::decide`'s naming and the engine's dataset copy read it. Spec 7, 14.
@@ -457,6 +545,30 @@ fn problem(key: &str, text: impl Into<String>) -> SettingsProblem {
 }
 
 impl Settings {
+    /// The library folder titles of `kind` are filed under (`movies_root`, `tv_root`); None when it is not set
+    /// (`configured_root`).
+    pub fn library_root(&self, kind: Kind) -> Option<&str> {
+        let root = match kind {
+            Kind::Movie => &self.movies_root,
+            Kind::Tv => &self.tv_root,
+        };
+        configured_root(root.as_deref())
+    }
+
+    /// The one exception to a job keeping the settings it began with (spec 4.5): these settings with the library folder
+    /// for `kind` that `now` has, when they have none of their own; nothing else of `now` is taken. None when they have
+    /// one, which stays whatever `now` says, or when `now` has none either.
+    pub fn with_missing_folder(&self, kind: Kind, now: &Settings) -> Option<Settings> {
+        if self.library_root(kind).is_some() {
+            return None;
+        }
+        let folder = Some(now.library_root(kind)?.to_string());
+        Some(match kind {
+            Kind::Movie => Settings { movies_root: folder, ..self.clone() },
+            Kind::Tv => Settings { tv_root: folder, ..self.clone() },
+        })
+    }
+
     /// Every problem, in key order (spec 14's table order, which is the struct's): staging_root inside movies_root or
     /// tv_root, or equal to one (one problem per root, by `path_inside`); movies_root and tv_root, when set, blank
     /// (`configured_root`) or not absolute (`is_absolute_root`): a final path is never built under either (8.9);
@@ -780,6 +892,74 @@ mod tests {
     use super::*;
     use crate::keep::{todays_answers, FirstTrack, KeepOrLeave, Key, Language, SoundLanguages, SubtitleLanguages};
     use serde_json::json;
+
+    #[test]
+    fn a_folder_in_lazymkvs_own_or_around_it_is_known_by_name() {
+        let own = [r"C:\Program Files\lazymkv", r"C:\ProgramData\lazymkv", r"C:\ProgramData\lazymkv-app"]
+            .map(String::from);
+        let inside = |at: usize| Some(OwnFolder::Inside(own[at].clone()));
+        let holds = |at: usize| Some(OwnFolder::Holds(own[at].clone()));
+        for (root, found) in [
+            (r"C:\Program Files\lazymkv", inside(0)),
+            (r"c:/program files/LAZYMKV/bin/", inside(0)),
+            (r"C:\ProgramData\lazymkv\jobs", inside(1)),
+            (r"C:\ProgramData\lazymkv-app\x", inside(2)),
+            (r"C:\", holds(0)),
+            (r"C:\ProgramData", holds(1)),
+            // Worked out as Windows does.
+            (r"C:\Films\..\ProgramData\.\lazymkv\x", inside(1)),
+            (r"C:\..\..\ProgramData\lazymkv", inside(1)),
+            (r"C:\ProgramData\lazymkv. .\x", inside(1)),
+            (r"C:\ProgramData\lazymkv\..\Films", None),
+            (r"\\?\C:\ProgramData\lazymkv", inside(1)),
+            ("//?/C:/ProgramData/lazymkv/x", inside(1)),
+            (r"\\.\C:\ProgramData", holds(1)),
+            // Names that only begin alike, other drives and other computers.
+            (r"C:\ProgramData\lazymkv-films", None),
+            (r"C:\ProgramData\lazymkv2", None),
+            (r"D:\ProgramData\lazymkv", None),
+            (r"D:\", None),
+            (r"\\homeserver\C\ProgramData\lazymkv", None),
+            ("", None),
+            ("/", None),
+        ] {
+            assert_eq!(own_folder(root, &own), found, "{root}");
+        }
+        let shared = [r"\\homeserver\apps\lazymkv".to_string()];
+        let up = Some(OwnFolder::Holds(shared[0].clone()));
+        assert_eq!(own_folder(r"\\HOMESERVER\apps\films\..\..\..", &shared), up, "a share is the end of the way up");
+        assert_eq!(own_folder(r"\\?\UNC\homeserver\apps\films\..\..\..", &shared), up);
+        let within = Some(OwnFolder::Inside(shared[0].clone()));
+        for root in [r"\\?\UNC\homeserver\apps\lazymkv\x", r"\\?\unc\homeserver\apps\lazymkv\x"] {
+            assert_eq!(own_folder(root, &shared), within, "{root}");
+        }
+        // SP-R3: "inside" is asked of all before "holds" is of any, also when the one that is held stands first.
+        let nested = [r"C:\a\b\c", r"C:\a"].map(String::from);
+        assert_eq!(own_folder(r"C:\a\b", &nested), Some(OwnFolder::Inside(nested[1].clone())));
+    }
+
+    #[test]
+    fn each_folder_of_the_settings_is_held_to_the_rule() {
+        let own = [r"C:\ProgramData\lazymkv".to_string()];
+        let settings = Settings {
+            staging_root: Some(r"C:\ProgramData\lazymkv\work".into()),
+            movies_root: Some(r"D:\Movies".into()),
+            tv_root: Some(r"C:\ProgramData".into()),
+            tuning_root: Some(r"C:\ProgramData\lazymkv".into()),
+            ..Settings::default()
+        };
+        let found = own_folder_problems(&settings, &own);
+        let texts: Vec<(&str, &str)> = found.iter().map(|p| (p.key.as_str(), p.problem.as_str())).collect();
+        assert_eq!(texts, [
+            ("staging_root", concat!(r"staging_root C:\ProgramData\lazymkv\work is inside lazymkv's own folder ",
+                r"C:\ProgramData\lazymkv: choose a folder outside it")),
+            ("tv_root", concat!(r"tv_root C:\ProgramData holds lazymkv's own folder C:\ProgramData\lazymkv: ",
+                "choose another folder")),
+            ("tuning_root", concat!(r"tuning_root C:\ProgramData\lazymkv is inside lazymkv's own folder ",
+                r"C:\ProgramData\lazymkv: choose a folder outside it")),
+        ]);
+        assert_eq!(own_folder_problems(&settings, &[]), []);
+    }
 
     #[test]
     fn every_default_is_the_default_column_of_spec_14() {
@@ -1195,6 +1375,29 @@ mod tests {
         assert_eq!(configured_root(Some("/srv/media/Movies")), Some("/srv/media/Movies"));
         // An unset root is no problem here: the decision builds no path under it and holds the job (8.8).
         assert_eq!(Settings { movies_root: None, tv_root: None, ..valid() }.validate(), Vec::new());
+    }
+
+    /// Spec 4.5: a job takes the one library folder it has none of, and nothing else of the settings of the moment.
+    #[test]
+    fn a_missing_library_folder_is_the_one_thing_taken_from_the_settings_of_the_moment() {
+        let now = Settings {
+            movies_root: root("/films"),
+            tv_root: root("/shows"),
+            staging_root: root("/elsewhere"),
+            retention_days: 21,
+            ..Settings::default()
+        };
+        let own = Settings { staging_root: root("/staging"), ..Settings::default() };
+        let film = Settings { movies_root: root("/films"), ..own.clone() };
+        assert_eq!(own.with_missing_folder(Kind::Movie, &now), Some(film.clone()));
+        assert_eq!(own.with_missing_folder(Kind::Tv, &now), Some(Settings { tv_root: root("/shows"), ..own.clone() }));
+        // A blank one is one not set.
+        let blank = Settings { movies_root: root(" / "), ..own.clone() };
+        assert_eq!(blank.with_missing_folder(Kind::Movie, &now), Some(film.clone()));
+        assert_eq!(own.with_missing_folder(Kind::Movie, &blank), None);
+        // One of its own stays.
+        let moved = Settings { movies_root: root("/other films"), ..now };
+        assert_eq!(film.with_missing_folder(Kind::Movie, &moved), None);
     }
 
     #[test]

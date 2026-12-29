@@ -12,11 +12,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::disc::{Disc, Title};
-use crate::keep::{Answers, Keep};
-use crate::lang::wanted_languages;
+use crate::folders::WorkFolder;
+use crate::keep::{Answers, Keep, MissingPass, Pass};
+use crate::lang::{wanted_languages, Wanted};
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord, TmdbSeason};
 use crate::lookup::REMEMBERED_CONFIDENCE;
-use crate::naming::{edition_label, movie_path, resolution_label, tv_path, NamedPath};
+use crate::naming::{edition_label, movie_path_in, resolution_label, tv_path_in, NamedPath};
 use crate::plan::guards::{
     name_verdict, off_length, short_film, NameVerdict, OffLength, ShortFilm, EPISODE_LENGTH_BAND_PERCENT,
     FILM_SHARE_FLOOR_PERCENT,
@@ -29,7 +30,7 @@ use crate::remembered::{
     By, Collision, Overrides, Remembered, RememberedTitle, StreamSignature, SubtitleOverride, SubtitleOverrideEntry,
     TitleRole, TrackAnswers,
 };
-use crate::review::{sorted_unique, Noted, ReviewReason};
+use crate::review::{sorted_unique, Note, Noted, ReviewReason};
 use crate::settings::{answers_of, configured_root, same_path, Settings};
 use crate::tracks::audio::{decide_audio, AudioDecision, AudioDrop, AudioFacts};
 use crate::tracks::layout::{layout, Layout};
@@ -143,6 +144,14 @@ pub struct DecisionInputs<'a> {
     /// the remembered track overrides, whatever `audio.remembered` and `subtitles.remembered` hold, and raises
     /// `remembered_streams_differ`, so the title is held whatever its confidences are.
     pub remembered_differs: bool,
+    /// The measuring passes that were due for the title and have no result, as far as that leaves something to ask
+    /// (`keep::asked_about`). Each raises a review reason and the note pass_missing (KP4-R7). Empty in the rules from
+    /// before the choices. The what-to-keep design, part 10.
+    pub missing: Vec<MissingPass>,
+    /// What the look at the library gave (LF-R6, LF-R9): the folder the film or show is filed in, or the question that
+    /// is still open. One for another identity than the record's says nothing. None when there was no look, or no
+    /// folder that looks like the film or show: then the namer's own folder is used.
+    pub folder: Option<&'a WorkFolder>,
     /// Spec 14; `decide` reads auto_threshold, movies_root and tv_root, and hands the rest to the rules it calls.
     pub settings: &'a Settings,
 }
@@ -187,10 +196,15 @@ pub struct FileDecision {
     /// no key is written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub short: Option<ShortFilm>,
+    /// The due passes without a result that the title is held for (KP4-R7), each with the tracks it asks about: what
+    /// the sheet says then is not that lazymkv found a doubt (KP4-E18). Empty otherwise, and then no key is written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<MissingPass>,
     pub confidences: Confidences,
     /// Sorted and unique (`review::sorted_unique`).
     pub reviews: Vec<ReviewReason>,
-    /// The plan's notes, then the audio decision's, the subtitle decision's and the naming notes, in that order.
+    /// The plan's notes, then the audio decision's, the subtitle decision's, those of the missing passes and the naming
+    /// notes, in that order.
     pub notes: Vec<Noted>,
     /// The rip's read errors, carried unchanged (6.2 step 7).
     pub read_errors: Vec<ReadError>,
@@ -258,9 +272,10 @@ pub const COPY_LABEL_MAX: u32 = 99;
 /// subtitles' + rip_reviews + remembered_streams_differ when `remembered_differs` (spec 5: the facts' remembered
 /// overrides are then set aside before the two rules run, and only the owner's apply) + path_collision when
 /// library.path_collision (and no KeepBoth or Replace answer names the
-/// decision's plain final path, or no path is built) + read_errors
-/// exactly when `read_errors` is not empty, notes likewise, read_errors carried unchanged, disposition; NeedsReview
-/// whenever path is None. Verification lowers no
+/// decision's plain final path, or no path is built) + folder_found when a path is built and the question which folder
+/// of the library it goes in is open (LF-R6; `folder` of the record's own identity, whose folder in use the path is in,
+/// LF-R9) + read_errors exactly when `read_errors` is not empty + what each of `missing` raises (`missing_pass`), notes
+/// likewise, read_errors carried unchanged, disposition; NeedsReview whenever path is None. Verification lowers no
 /// confidence: a failed or read-error rip holds the job through its review reason, which has the same effect on the
 /// disposition as a confidence below auto_threshold (8.8). The owner's Assign titles, when it names any title, gives
 /// the role the title is filed under exactly as Task 7's re-plan applies it (Open point 32), and that role chooses
@@ -316,10 +331,7 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
     // language whenever the record is given. The plan's were computed at planning, when the record may not have been in
     // hand (a pending TMDb lookup gives English only) or named another work (the owner's Set identity); for a record
     // present at planning this is the same set (a re-plan with the same overrides computes it too, Open point 32).
-    let wanted = match record {
-        Some(record) => wanted_languages(record.original_language.as_deref()),
-        None => plan.wanted.clone(),
-    };
+    let wanted = wanted_of(plan, record);
     let answers = settings.answers()?;
     let audio = decide_audio(title, &wanted, &audio_facts, &answers);
     let subtitles = decide_subtitles(title, &wanted, &subtitle_facts, &answers, settings);
@@ -334,7 +346,8 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
     };
     // Spec 11's Resolve collision answers the plain final path the owner was shown: only an answer for this decision's
     // own plain path resolves its collision (spec 7).
-    let plain = filing(&role, record, resolution.as_deref(), edition.as_deref(), None, settings);
+    let folder = inputs.folder.filter(|folder| record.is_some_and(|record| record.identity == folder.identity));
+    let plain = filing(&role, record, folder, resolution.as_deref(), edition.as_deref(), None, settings);
     let answered_collision = match (&plain.path, overrides) {
         (Some(named), Some(given)) => given.collision_for(&named.path),
         _ => None,
@@ -344,7 +357,7 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
         if answered_collision == Some(Collision::KeepBoth) && inputs.library.path_collision {
             let label = KEEP_BOTH_COPY + inputs.library.copy_labels_taken;
             copy = Some(label);
-            filing(&role, record, resolution.as_deref(), edition.as_deref(), Some(label), settings)
+            filing(&role, record, folder, resolution.as_deref(), edition.as_deref(), Some(label), settings)
         } else {
             plain
         };
@@ -411,12 +424,23 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
     if inputs.library.path_collision && !resolved {
         reasons.push(ReviewReason::PathCollision);
     }
+    // LF-R6: only a title that would be filed asks for its folder.
+    if path.is_some() && folder.is_some_and(|folder| folder.open) {
+        reasons.push(ReviewReason::FolderFound);
+    }
     if !inputs.read_errors.is_empty() {
         reasons.push(ReviewReason::ReadErrors);
     }
+    let missing: Vec<MissingPass> =
+        inputs.missing.iter().filter(|missing| missing_pass(missing).is_some()).cloned().collect();
+    let unknown: Vec<(ReviewReason, &str)> = missing.iter().filter_map(missing_pass).collect();
+    reasons.extend(unknown.iter().map(|(reason, _)| *reason));
     let reviews = sorted_unique(reasons);
 
     let mut notes: Vec<Noted> = plan.notes.iter().chain(&audio.notes).chain(&subtitles.notes).cloned().collect();
+    let pass_missing =
+        |detail: &str| Noted { note: Note::PassMissing, stream: None, detail: detail.to_string() };
+    notes.extend(unknown.iter().map(|(_, detail)| pass_missing(detail)));
     notes.extend(path_notes);
 
     // 8.8's disposition; a job with no final path cannot be filed (Open point 38).
@@ -434,12 +458,66 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
         misnumbered,
         off_length: length_off,
         short,
+        missing,
         confidences,
         reviews,
         notes,
         read_errors: inputs.read_errors.clone(),
         disposition: outcome,
     })
+}
+
+/// The languages of the work that a title is filed under: from the original language of `record`, the TMDb record that
+/// names the file, else the plan's (R4, 8.6 "Languages"). The table of the measuring passes reads the same ones.
+pub fn wanted_of(plan: &Plan, record: Option<&TmdbRecord>) -> Wanted {
+    match record {
+        Some(record) => wanted_languages(record.original_language.as_deref()),
+        None => plan.wanted.clone(),
+    }
+}
+
+/// What a due pass without a result raises (KP4-R7): the review reason of its tracks and what nobody knows, as the note
+/// and the sheet (KP4-E18) say it. None for the menu map: one that is not made holds no job (KP4-R9).
+pub(crate) fn missing_pass(missing: &MissingPass) -> Option<(ReviewReason, &'static str)> {
+    match missing.pass {
+        Pass::Levels => Some((
+            ReviewReason::AudioReferenceUnclear,
+            "the sound levels were not measured for these tracks, so a commentary could pass for the movie's sound",
+        )),
+        Pass::Checksums if missing.both_named => Some((
+            ReviewReason::AudioReferenceUnclear,
+            "two sound tracks look the same and the disc's menu names them differently, but they were not compared, \
+             so each word could be about both",
+        )),
+        Pass::Checksums if missing.for_menu => Some((
+            ReviewReason::AudioReferenceUnclear,
+            "two sound tracks look the same and the disc's menu names one of them, but they were not compared, so its \
+             word could be about both",
+        )),
+        Pass::Checksums => Some((
+            ReviewReason::AudioReferenceUnclear,
+            "the sound tracks were not compared, so one of them could be there twice",
+        )),
+        Pass::Subtitles => Some((
+            ReviewReason::SubtitleAmbiguous,
+            "the subtitles were not timed and read, so only their number of lines says what they are",
+        )),
+        Pass::MenuMap => None,
+    }
+}
+
+/// Whether only passes without a result raised `reason` for this title. Then nobody found what the reason's own
+/// sentence says, so that one is not true. Without the pass of the subtitles no track was timed or read, so a doubt
+/// that the rules have then is that same one, and nobody found that two tracks do not match. A doubt of the levels or
+/// of the disc's menu about the sound is one that was found (KP4-E18, KP4-E27).
+pub fn only_unmeasured(reason: ReviewReason, decision: &FileDecision) -> bool {
+    let is_found = match reason {
+        ReviewReason::AudioReferenceUnclear => decision.audio.reviews.contains(&reason),
+        ReviewReason::SubtitleAmbiguous => false,
+        _ => true,
+    };
+    let mut raised = decision.missing.iter().filter_map(missing_pass);
+    !is_found && raised.any(|(raised, _)| raised == reason)
 }
 
 /// The job-level step after every title of one job is decided (6.4 step 11, before the disposition gate of 6.4 step
@@ -728,19 +806,24 @@ fn job_features(plan: &Plan, disc: &Disc, overrides: Option<&Overrides>) -> Vec<
 /// number; without the last two it is unmapped, 8.5). A blank root (no path component, `settings::configured_root`) is
 /// a root not set: no path is built, so the job is held rather than filed relative to the engine's working folder. A record of the other kind builds no path: TMDb's two kinds number
 /// their records separately (8.1), so a movie's ID would name a show folder, or a show's ID a movie folder (choice 1).
+/// `folder` is what the look at the library gave for the record's work: the path is in the folder in use, with a show's
+/// own season folder, and in the namer's own while the question is open or when the answer is a new one (LF-R6, LF-R9).
 fn filing(
     role: &PlannedRole,
     record: Option<&TmdbRecord>,
+    folder: Option<&WorkFolder>,
     resolution: Option<&str>,
     edition: Option<&str>,
     copy: Option<u32>,
     settings: &Settings,
 ) -> Filing {
     let unbuilt = |unmapped: bool| Filing { path: None, notes: Vec::new(), unmapped };
+    let in_use = folder.filter(|folder| !folder.open).and_then(|folder| Some((folder, folder.using.as_deref()?)));
     match role {
         PlannedRole::Feature { .. } => match (record, configured_root(settings.movies_root.as_deref()), resolution) {
             (Some(record), Some(root), Some(resolution)) if record.identity.kind == TmdbKind::Movie => {
-                let (path, notes) = movie_path(root, &record.work(), resolution, edition, copy, settings);
+                let folder = in_use.map(|(_, name)| name);
+                let (path, notes) = movie_path_in(folder, root, &record.work(), resolution, edition, copy, settings);
                 Filing { path: Some(path), notes, unmapped: false }
             }
             _ => unbuilt(false),
@@ -753,8 +836,11 @@ fn filing(
             match (record, configured_root(settings.tv_root.as_deref())) {
                 (Some(record), Some(root)) if record.identity.kind == TmdbKind::Tv => {
                     let name = episode_name(episode, season, record);
+                    let folder =
+                        in_use.map(|(folder, name)| (name, folder.seasons.get(&season).map(String::as_str)));
+                    let (work, episodes) = (record.work(), &episode.episodes);
                     let (path, notes) =
-                        tv_path(root, &record.work(), season, &episode.episodes, name.as_deref(), copy, settings);
+                        tv_path_in(folder, root, &work, season, episodes, name.as_deref(), copy, settings);
                     Filing { path: Some(path), notes, unmapped: false }
                 }
                 _ => unbuilt(false),
@@ -1095,6 +1181,7 @@ mod tests {
 
     use crate::codec::Family;
     use crate::disc::{disc, StreamKind};
+    use crate::folders::{FolderHow, FoundFolder, WORK_FOLDER_FORMAT};
     use crate::keep::{todays_answers, Keep, SubtitleLanguages};
     use crate::lookup::tmdb::{TmdbEpisode, TmdbSeason};
     use crate::lookup::{Identity, IdentityStep, Kind, RuntimeFacts};
@@ -1104,7 +1191,6 @@ mod tests {
         apply_audio, apply_subtitles, apply_titles, matched_titles, stream_list, AudioTrackOverride, CollisionAnswer,
         SubtitleTrackOverride, TitleOverrideEntry,
     };
-    use crate::review::Note;
     use crate::robot::parse;
     use crate::settings::EditionStyle;
     use crate::testsupport::scan_text;
@@ -1125,6 +1211,7 @@ mod tests {
             menu: Vec::new(),
             in_doubt: Vec::new(),
             remembered_by: Vec::new(),
+            doubted_by_menu: false,
         }
     }
 
@@ -1478,6 +1565,8 @@ mod tests {
             read_errors: Vec::new(),
             overrides: None,
             remembered_differs: false,
+            missing: Vec::new(),
+            folder: None,
             settings,
         }
     }
@@ -1527,6 +1616,66 @@ mod tests {
         assert!(decision.notes.is_empty(), "{:?}", decision.notes);
         assert!(decision.read_errors.is_empty());
         assert_eq!(decision.disposition, Disposition::AutoFile);
+    }
+
+    /// KP4-R7: a pass that was due and has no result is asked about, and its note says what nobody knows.
+    #[test]
+    fn a_missing_pass_is_a_question_and_a_note() {
+        let disc = film_disc();
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let library = LibraryFacts::default();
+        let settings = settings();
+        let without = |pass: Pass| MissingPass { pass, streams: vec![1, 2], for_menu: false, both_named: false };
+        let decided_without = |missing: Vec<MissingPass>| {
+            decide(&DecisionInputs { missing, ..inputs(&plan, &disc, 0, Some(&record), &library, &settings) }).unwrap()
+        };
+        let decided = |missing: &[Pass]| decided_without(missing.iter().map(|pass| without(*pass)).collect());
+        let nothing_missing = decided(&[]);
+        assert_eq!(nothing_missing.disposition, Disposition::AutoFile);
+        assert_eq!(serde_json::to_value(&nothing_missing).unwrap().get("missing"), None);
+        let levels = "the sound levels were not measured for these tracks, so a commentary could pass for the movie's \
+                      sound";
+        let checksums = "the sound tracks were not compared, so one of them could be there twice";
+        let subtitles = "the subtitles were not timed and read, so only their number of lines says what they are";
+        let cases = [
+            (Pass::Levels, ReviewReason::AudioReferenceUnclear, levels),
+            (Pass::Checksums, ReviewReason::AudioReferenceUnclear, checksums),
+            (Pass::Subtitles, ReviewReason::SubtitleAmbiguous, subtitles),
+        ];
+        let note = |detail: &str| Noted { note: Note::PassMissing, stream: None, detail: detail.to_string() };
+        for (pass, reason, detail) in cases {
+            let decision = decided(&[pass]);
+            assert_eq!(decision.reviews, [reason], "{pass:?}");
+            assert_eq!(decision.notes, [note(detail)], "{pass:?}");
+            assert_eq!(decision.missing, [without(pass)], "{pass:?}");
+            assert_eq!(decision.disposition, Disposition::NeedsReview, "{pass:?}");
+            assert_eq!((&decision.audio, &decision.subtitles), (&nothing_missing.audio, &nothing_missing.subtitles));
+            assert_eq!((&decision.layout, &decision.path), (&nothing_missing.layout, &nothing_missing.path));
+        }
+        let all = decided(&cases.map(|(pass, _, _)| pass));
+        assert_eq!(all.reviews, [ReviewReason::AudioReferenceUnclear, ReviewReason::SubtitleAmbiguous]);
+        assert_eq!(all.notes, cases.map(|(_, _, detail)| note(detail)));
+        // KP4-E21: checksums that only the menu's word on one of two tracks asks for say so, in the document too.
+        let for_menu = MissingPass { for_menu: true, ..without(Pass::Checksums) };
+        let decision = decided_without(vec![for_menu.clone()]);
+        let detail = "two sound tracks look the same and the disc's menu names one of them, but they were not \
+                      compared, so its word could be about both";
+        assert_eq!(decision.reviews, [ReviewReason::AudioReferenceUnclear]);
+        assert_eq!(decision.notes, [note(detail)]);
+        let written = |missing: &MissingPass| serde_json::to_value(missing).unwrap();
+        assert_eq!(written(&decision.missing[0]), json!({"pass": "checksums", "streams": [1, 2], "for_menu": true}));
+        assert_eq!(written(&without(Pass::Checksums)), json!({"pass": "checksums", "streams": [1, 2]}));
+        // The menu can also name both, each as something else (KP4-E24).
+        let both = MissingPass { both_named: true, ..for_menu };
+        let decision = decided_without(vec![both]);
+        let detail = "two sound tracks look the same and the disc's menu names them differently, but they were not \
+                      compared, so each word could be about both";
+        assert_eq!(decision.notes, [note(detail)]);
+        let as_json = json!({"pass": "checksums", "streams": [1, 2], "for_menu": true, "both_named": true});
+        assert_eq!(written(&decision.missing[0]), as_json);
+        // KP4-R9: a menu map that is not made holds no job.
+        assert_eq!(decided(&[Pass::MenuMap]), nothing_missing);
     }
 
     /// The answers are those of the settings, and an open question stops the decision (KP3-R1).
@@ -2010,6 +2159,172 @@ mod tests {
             decide(&input),
             Err("the owner discarded the job (spec 11 Resolve collision), so title 0 (t00-00800) is not decided".to_string())
         );
+    }
+
+    // ---- the folder that is already in the library (LF-R6, LF-R9) ----
+
+    /// What a look at the library gave for `identity`: one folder found, the folder in use, and whether the question
+    /// is still open.
+    fn looked_up(identity: TmdbIdentity, using: Option<&str>, open: bool) -> WorkFolder {
+        WorkFolder {
+            format: WORK_FOLDER_FORMAT.to_string(),
+            identity,
+            using: using.map(str::to_string),
+            how: using.map(|_| FolderHow::Answer),
+            found: vec![FoundFolder { name: "Old Name (2010)".to_string(), used_for: None }],
+            gone: None,
+            open,
+            seasons: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn a_film_is_filed_in_the_folder_in_use() {
+        let disc = film_disc();
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let library = LibraryFacts::default();
+        let settings = settings();
+        let folder = looked_up(FILM, Some("Old Name (2010)"), false);
+        for (edition, file) in
+            [(None, "Old Name (2010) - 2160p.mkv"), (Some("Unrated Cut"), "Old Name (2010) - 2160p Unrated Cut.mkv")]
+        {
+            let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(edition))]);
+            let mut input = inputs(&plan, &disc, 0, Some(&record), &library, &settings);
+            input.folder = Some(&folder);
+            let decision = decide(&input).unwrap();
+            let path = decision.path.unwrap();
+            assert_eq!(path.root, MOVIES);
+            assert_eq!(path.components, ["Old Name (2010)", file]);
+            assert_eq!((decision.reviews, decision.disposition), (Vec::new(), Disposition::AutoFile));
+        }
+    }
+
+    /// The collision and its answer are about the path in the folder in use.
+    #[test]
+    fn keep_both_in_the_folder_in_use_takes_the_copy_label_there() {
+        let disc = film_disc();
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let library = LibraryFacts { path_collision: true, ..LibraryFacts::default() };
+        let settings = settings();
+        let folder = looked_up(FILM, Some("Old Name (2010)"), false);
+        let mut input = inputs(&plan, &disc, 0, Some(&record), &library, &settings);
+        input.folder = Some(&folder);
+        let shown = decide(&input).unwrap();
+        assert_eq!(shown.reviews, vec![ReviewReason::PathCollision]);
+        let answers = answered(path_of(&shown), Collision::KeepBoth);
+        input.overrides = Some(&answers);
+        let decision = decide(&input).unwrap();
+        assert_eq!(decision.path.unwrap().components, ["Old Name (2010)", "Old Name (2010) - 2160p 2.mkv"]);
+        assert_eq!(decision.reviews, vec![]);
+        let of_the_own_path = answered(FILM_PATH, Collision::KeepBoth);
+        input.overrides = Some(&of_the_own_path);
+        assert_eq!(decide(&input).unwrap().reviews, vec![ReviewReason::PathCollision]);
+    }
+
+    #[test]
+    fn an_episode_is_filed_in_the_shows_folder_and_its_season_folder() {
+        let disc = office_disc();
+        let roles = [(0, episode_role(Some(3), &[15], None)), (1, episode_role(Some(4), &[1], None))];
+        let plan = plan_of(&disc, Kind::Tv, Some(OFFICE), &roles);
+        let record = office_record();
+        let library = LibraryFacts::default();
+        let settings = settings();
+        let seasons = BTreeMap::from([(3, "Season 3".to_string())]);
+        let folder = WorkFolder { seasons, ..looked_up(OFFICE, Some("Old Show"), false) };
+        for (number, season_folder) in [(0, "Season 3"), (1, "Season 04")] {
+            let mut input = inputs(&plan, &disc, number, Some(&record), &library, &settings);
+            let own = decide(&input).unwrap().path.unwrap().components;
+            input.folder = Some(&folder);
+            let path = decide(&input).unwrap().path.unwrap();
+            assert_eq!(path.components, ["Old Show", season_folder, own[2].as_str()]);
+        }
+    }
+
+    /// LF-R6: until the question is answered the path is the namer's own, whatever folder stood before.
+    #[test]
+    fn an_open_folder_question_holds_the_title_under_the_namers_own_path() {
+        let disc = film_disc();
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let library = LibraryFacts::default();
+        let settings = settings();
+        for using in [None, Some("Old Name (2010)")] {
+            let folder = looked_up(FILM, using, true);
+            let mut input = inputs(&plan, &disc, 0, Some(&record), &library, &settings);
+            input.folder = Some(&folder);
+            let decision = decide(&input).unwrap();
+            assert_eq!(path_of(&decision), FILM_PATH, "{using:?}");
+            assert_eq!(decision.reviews, vec![ReviewReason::FolderFound], "{using:?}");
+            assert_eq!(decision.disposition, Disposition::NeedsReview, "{using:?}");
+        }
+        // An episode: neither the show's folder in use nor its season folder is taken.
+        let disc = office_disc();
+        let plan = plan_of(&disc, Kind::Tv, Some(OFFICE), &[(0, episode_role(Some(3), &[15], None))]);
+        let record = office_record();
+        let mut input = inputs(&plan, &disc, 0, Some(&record), &library, &settings);
+        let own = decide(&input).unwrap();
+        assert_eq!(own.path.as_ref().unwrap().components[1], "Season 03");
+        assert_eq!(own.reviews, vec![]);
+        let seasons = BTreeMap::from([(3, "Season 3".to_string())]);
+        let folder = WorkFolder { seasons, ..looked_up(OFFICE, Some("Old Show"), true) };
+        input.folder = Some(&folder);
+        let decision = decide(&input).unwrap();
+        assert_eq!(decision.path, own.path);
+        assert_eq!(decision.reviews, vec![ReviewReason::FolderFound]);
+        assert_eq!(decision.disposition, Disposition::NeedsReview);
+    }
+
+    #[test]
+    fn a_folder_looked_up_for_another_work_is_ignored() {
+        let disc = film_disc();
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let library = LibraryFacts::default();
+        let settings = settings();
+        let decided = |folder: Option<&WorkFolder>| {
+            let input = DecisionInputs { folder, ..inputs(&plan, &disc, 0, Some(&record), &library, &settings) };
+            decide(&input).unwrap()
+        };
+        let show_of_that_number = TmdbIdentity { kind: TmdbKind::Tv, ..FILM };
+        for other in [TmdbIdentity { id: 54321, ..FILM }, show_of_that_number] {
+            for open in [false, true] {
+                let folder = looked_up(other, Some("Old Name (2010)"), open);
+                assert_eq!(decided(Some(&folder)), decided(None), "{other:?} {open}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_title_without_a_path_gets_no_folder_found() {
+        let disc = film_disc();
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let library = LibraryFacts::default();
+        let folder = looked_up(FILM, None, true);
+        let no_root = Settings { movies_root: None, ..settings() };
+        for (record, settings) in [(None, settings()), (Some(&record), no_root)] {
+            let mut input = inputs(&plan, &disc, 0, record, &library, &settings);
+            input.folder = Some(&folder);
+            let decision = decide(&input).unwrap();
+            assert_eq!((decision.path, decision.reviews), (None, Vec::new()));
+        }
+    }
+
+    /// A job without a folder, and one whose answer is a new folder, are decided as before there was a look.
+    #[test]
+    fn without_a_folder_no_byte_of_a_decision_changes() {
+        let disc = film_disc();
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let library = LibraryFacts::default();
+        let settings = settings();
+        let mut input = inputs(&plan, &disc, 0, Some(&record), &library, &settings);
+        let without = serde_json::to_string(&decide(&input).unwrap()).unwrap();
+        assert!(!without.contains("\"folder"), "{without}");
+        let new = looked_up(FILM, None, false);
+        input.folder = Some(&new);
+        assert_eq!(serde_json::to_string(&decide(&input).unwrap()).unwrap(), without);
     }
 
     #[test]

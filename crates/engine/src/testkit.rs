@@ -46,13 +46,14 @@ use lazymkv_core::record::{JobRecord, Transition, TuningCopy};
 use lazymkv_core::settings::Messages;
 use lazymkv_core::snapshot::{disc_meta, unit_key_file};
 use lazymkv_core::testsupport::{default_profile_xml, ustar_build};
+use lazymkv_core::VERSION;
 use lazymkv_platform::fakes::{
-    CountingKeepAwake, DriveScript, FakeApp, FakeHost, FakeShares, MemoryConnector, MemoryIpc, MemorySecrets,
-    RecordingEjector, ScriptedDrives,
+    CountingKeepAwake, DriveScript, FakeApp, FakeAutostart, FakeHost, FakeShares, MemoryConnector, MemoryIpc,
+    MemorySecrets, RecordingEjector, ScriptedDrives,
 };
 use lazymkv_platform::{
     native_guard, rename_no_replace, rename_replacing, Bounded, DriveEvent, DriveWatcher, GuardedChild, Platform,
-    ProcessGuard, ShareConnector, Spawn,
+    ProcessGuard, ShareConnector, Spawn, TaskState,
 };
 use lazymkv_tools::{exe_name, list_files, CancelToken, Limits};
 use serde_json::{json, Value};
@@ -71,6 +72,7 @@ use lazymkv_platform::win::{own_token, protect_data_folder, PipeConnector};
 #[cfg(windows)]
 use lazymkv_platform::{ConnectError, IpcConnector};
 
+use crate::backup::LAST_VERSION_FILE;
 use crate::file_phase::RenameFn;
 #[cfg(windows)]
 use crate::native::{run_with, NativeOptions};
@@ -554,6 +556,8 @@ pub struct Harness {
     share_limit: Mutex<Option<Duration>>,
     /// The `EngineConfig.cleanup_minutes` the next `start` passes; None until `schedule_cleanup` (design part 5.9).
     cleanup_minutes: Mutex<Option<u32>>,
+    /// The `EngineConfig.folders_at_start` the next `start` passes; false until `check_folders_at_start`.
+    folders_at_start: AtomicBool,
     /// The `TestHooks::cleanup_period` the next `start` passes (design part 5.9).
     cleanup_period: Mutex<Option<Duration>>,
     /// The running engine's cleanup ends, one `()` per pass (`TestHooks::cleanup_done`).
@@ -575,6 +579,8 @@ pub struct Harness {
     agent_seam: Mutex<Option<AgentSeam>>,
     /// The desktop app every engine gets from the next `start` on, with its times; None until `use_app`.
     app: Mutex<Option<(FakeApp, AppTimes)>>,
+    /// The tasks in Task Scheduler, shared by every engine the harness starts.
+    autostart: FakeAutostart,
     /// The native run's thread, which returns `run_with`'s exit code (`new_native`); None for every other harness and
     /// once `native_exit`, `stop` or the drop took it.
     #[cfg(windows)]
@@ -740,6 +746,7 @@ impl Harness {
             secrets: Arc::clone(&self.secrets) as _,
             ipc: ipc as _,
             host: Arc::clone(&self.host) as _,
+            autostart: Arc::new(self.autostart.clone()),
         };
         let mode = *lock(&self.services);
         let http: Arc<dyn HttpTransport> = match mode {
@@ -762,6 +769,7 @@ impl Harness {
         };
         let config = EngineConfig {
             data: self.data.clone(),
+            own_folders: vec![self.data.clone(), self.root.join(PROGRAM_FOLDER)],
             resources: None,
             limits_override: Some(*lock(&self.limits)),
             path_var: Some(OsString::new()),
@@ -774,6 +782,7 @@ impl Harness {
             menu: None,
             menu_launch: None,
             menu_runtime: None,
+            folders_at_start: self.folders_at_start.load(Ordering::SeqCst),
         };
         let hook = Arc::clone(&self.hook);
         let stop_after: StopAfter = Arc::new(move |transition: &Transition| {
@@ -1349,6 +1358,12 @@ impl Harness {
         &self.host
     }
 
+    /// The tasks in Task Scheduler, of which the engine's is there and switched on until a test says otherwise.
+    /// Def: the desktop app's engine part, task 10. Use: the same.
+    pub fn autostart(&self) -> &FakeAutostart {
+        &self.autostart
+    }
+
     /// The lookups' recorded transport (design part 8.1). Def: T22. Use: T22 to T29.
     pub fn http(&self) -> &RecordedTransport {
         self.deliver();
@@ -1547,6 +1562,12 @@ impl Harness {
         *lock(&self.cleanup_period) = Some(period);
     }
 
+    /// From the next `start`, `folders_at_start: true` (EP-R24): each engine looks at its folders after its start, as a
+    /// native one does. Def: the desktop app's engine part, task 13. Use: the same.
+    pub fn check_folders_at_start(&self) {
+        self.folders_at_start.store(true, Ordering::SeqCst);
+    }
+
     /// The running engine's busy flag (Ruling R24.c1; a running cleanup pass, dataset copy or recordings refresh
     /// counts, design parts 5.9 and 7.5); false when no engine runs. Def: T4-11. Use: T4-11.
     pub fn busy(&self) -> bool {
@@ -1677,18 +1698,19 @@ impl Harness {
 impl Harness {
     /// A harness whose engine is the Windows binary's own start, `native::run_with`, on a thread (design parts 3.1
     /// to 3.8; Ruling W27). The stand-ins, scenarios and settings are `new`'s; the data folder is made again through
-    /// `protect_data_folder` with the same settings.json (Ruling T3-23-b). `run_with` gets `["--data", <data>]`, a
-    /// buffer of its own for standard error, and `NativeOptions { mutex: Global\<the pipe's name after
-    /// \\.\pipe\>, pipe, drives: the harness's SharedDrives, ejector: its RecordingEjector with removals, processes:
-    /// its TestGuard, secrets: its MemorySecrets, http: its recorded transport, console: its console buffer,
+    /// `protect_data_folder` with the same settings.json and last-version.txt (Ruling T3-23-b). `run_with` gets
+    /// `["--data", <data>]`, a buffer of its own for standard error, and `NativeOptions { mutex: Global\<the pipe's
+    /// name after \\.\pipe\>, pipe, drives: the harness's SharedDrives, ejector: its RecordingEjector with removals,
+    /// processes: its TestGuard, secrets: its MemorySecrets, http: its recorded transport, console: its console buffer,
     /// console_stop: a closure that keeps the handler, token: None, program_data_var: None, .. }`; `notify`: a
-    /// `MemorySink` over the harness's list, so `notifications()` reads it; `cleanup_minutes`: None. The real WinHost,
-    /// WinKeepAwake and share connector run, so `host()`, `awake()` and `shares()` are not this engine's. It returns
-    /// once a client through `pipe_client()` has read its snapshot line (60 s cap, 240 s under continuous integration,
-    /// CI), and panics with `run_with`'s standard error when `run_with` returned first. `restart`, `run_until` and
-    /// `run_until_event` are not for it. Native harnesses of one test process run one at a time (`NativeSlot`): the
-    /// real WinHost shows S55 every running `makemkvcon64`, another native harness's stand-in included, so it first
-    /// waits until no other is alive.
+    /// `MemorySink` over the harness's list, so `notifications()` reads it; `cleanup_minutes`: None. It looks at its
+    /// folders after the start, as the binary does. The real WinHost, WinKeepAwake and share connector run, and
+    /// Windows' Task Scheduler is asked, so `host()`, `awake()`, `shares()` and `autostart()` are not this engine's. It
+    /// returns once a client through `pipe_client()` has read its snapshot line (60 s cap, 240 s under continuous
+    /// integration, CI), and panics with `run_with`'s standard error when `run_with` returned first. `restart`,
+    /// `run_until` and `run_until_event` are not for it. Native harnesses of one test process run one at a time
+    /// (`NativeSlot`): the real WinHost shows S55 every running `makemkvcon64`, another native harness's stand-in
+    /// included, so it first waits until no other is alive.
     /// Def: T3-23; T4-17. Use: T3-23, T4-17.
     pub fn new_native(fake_tool: &Path, scenarios: &[&str], settings: Value, pipe: &str) -> Harness {
         Harness::native_with(fake_tool, scenarios, settings, pipe, |_, _| {})
@@ -1744,6 +1766,7 @@ impl Harness {
         let sid = own_token().expect("the harness reads its own token").user_sid;
         protect_data_folder(&harness.data, &sid).unwrap_or_else(|text| panic!("the harness's data folder: {text}"));
         fs::write(&settings_file, written).expect("the harness writes data/settings.json again");
+        note_version(&harness.data);
         let drives = SharedDrives { drives: Arc::clone(&harness.drives), script: harness.script.clone() };
         let kept = Arc::clone(&harness.console_handler);
         let console_stop = move |handler: Box<dyn Fn() + Send + Sync>| -> io::Result<()> {
@@ -1969,8 +1992,17 @@ impl Drop for Harness {
     }
 }
 
-/// The harness's scratch folders, `<temp>/engine-harness-<pid>-<n>/{data, staging, library/Movies, tuning, volumes}`,
-/// made empty (PF-2 names the root), and the path of the Shows folder `library/shows`, made only by `with_shows`.
+/// The folder under the harness's root that stands for the one of lazymkv's program (`EngineConfig.own_folders`).
+const PROGRAM_FOLDER: &str = "program";
+
+/// Notes this version in `data` as the last one, so that the harness's engine makes no backup at its start.
+fn note_version(data: &Path) {
+    fs::write(data.join(LAST_VERSION_FILE), VERSION).expect("the harness writes data/last-version.txt");
+}
+
+/// The harness's scratch folders, `<temp>/engine-harness-<pid>-<n>/{data, program, staging, library/Movies, tuning,
+/// volumes}`, made empty (PF-2 names the root), and the path of the Shows folder `library/shows`, made only by
+/// `with_shows`.
 struct Folders {
     root: PathBuf,
     data: PathBuf,
@@ -1996,7 +2028,8 @@ impl Folders {
             volumes: root.join("volumes"),
             root,
         };
-        for dir in [&folders.data, &folders.staging, &folders.library, &folders.tuning, &folders.volumes] {
+        let program = folders.root.join(PROGRAM_FOLDER);
+        for dir in [&folders.data, &program, &folders.staging, &folders.library, &folders.tuning, &folders.volumes] {
             fs::create_dir_all(dir).expect("the harness makes its scratch folders");
         }
         folders
@@ -2015,14 +2048,18 @@ impl Folders {
         })
     }
 
-    /// The harness over these folders, its `data/settings.json` holding `defaults` with `settings` merged in (R22.5).
+    /// The harness over these folders, its `data/settings.json` holding `defaults` with `settings` merged in (R22.5)
+    /// and its `data/last-version.txt` this version.
     fn harness(self, defaults: Value, settings: Value, runner: Runner) -> Harness {
         let mut merged = defaults;
         merge_settings(&mut merged, settings);
         let written = serde_json::to_vec_pretty(&merged).expect("the harness settings serialise");
         fs::write(self.data.join("settings.json"), written).expect("the harness writes data/settings.json");
+        note_version(&self.data);
         let (drives, script_end) = ScriptedDrives::new();
         let (ipc, connector) = MemoryIpc::new();
+        let autostart = FakeAutostart::new();
+        autostart.set_state(Ok(TaskState::Ready));
         Harness {
             root: self.root,
             data: self.data,
@@ -2064,6 +2101,7 @@ impl Folders {
             limits: Mutex::new(patient_limits()),
             share_limit: Mutex::default(),
             cleanup_minutes: Mutex::default(),
+            folders_at_start: AtomicBool::new(false),
             cleanup_period: Mutex::default(),
             cleanup_done: Mutex::default(),
             copy_done: Mutex::default(),
@@ -2074,6 +2112,7 @@ impl Folders {
             replace_fault: Arc::default(),
             agent_seam: Mutex::default(),
             app: Mutex::default(),
+            autostart,
             #[cfg(windows)]
             native: Mutex::default(),
             #[cfg(windows)]
