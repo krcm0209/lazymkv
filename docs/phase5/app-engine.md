@@ -128,7 +128,7 @@ From the plan:
 - `lazymkv.exe` goes into the release, `packaging/release/tree.ps1` and `scripts/engine-task.ps1`.
 - The first real start of the app by the engine is looked at on the owner's PC.
 - The plain sentence for a waiting or failed disc and the test message, if the plain words for all messages (PU-3)
-  came late.
+  came late. PU-3 has the words and `test_message` for the webhooks; a test of Windows' own message is still to do.
 
 And what the app has to know:
 

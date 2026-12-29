@@ -168,8 +168,8 @@ fn selftest_sends_run_selftest_and_prints_the_result() {
     assert_eq!(makemkvcon["found"], "settings");
 }
 
-/// PU-3: `test-message` prints one line per channel and exits 0 only when at least one channel is set and every set one
-/// got the message; with none set it says how to set one. No part of a URL is printed.
+/// PU-3: `test-message` prints one line per channel and exits 0 only when the message arrived at one channel at least and
+/// at every one that is set and on; with none set it says how to set one. No part of a URL is printed.
 #[test]
 fn test_message_says_for_each_channel_whether_the_message_arrived() {
     let (harness, _) = engine(false);
