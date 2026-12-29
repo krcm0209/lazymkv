@@ -9,14 +9,18 @@ with fewer tracks, in another order, with other names and marks. That job needs 
 - the download shrinks by 10.6 MB, from 54.0 to about 43.5 MB, and nothing new is bundled;
 - both open licence questions about `mkvmerge` are gone too: libdvdcss, and OpenSSL beside the GPL 2.
 
-**It must first prove itself on real rips.** So far it was tried on made-up files only. The trial can be run with
-programs that are installed already, before anything in lazymkv is changed. If FFmpeg fails it on something real, a
-small copier of our own is the second choice. **If neither is proven when release 0.1 is due,** ship the official
-program once more, put its sources in a release of their own, and take Boost's smaller official archive. Then a
-lazymkv release attaches nothing of the 359 MB, and one page per MKVToolNix version holds about 212 MB.
+**It has passed its trial on real rips** (run with the owner's yes on 2026-12-28; the results are under option A). On
+13 ripped files FFmpeg's copy held the same packets with the same times as the rip, and five of them were copied
+whole. Three things are still open: how the files look in the owner's players, VC-1, which no rip at hand holds, and
+our own FFmpeg with the added part, which is not built yet.
 
-This is an evaluation of 2026-12-28. Nothing in lazymkv was changed and no winner was built. **It is a reading of
-licences and programs by a program. It is not legal advice.**
+If one of these fails, a small copier of our own is the second choice. **If neither is ready when release 0.1 is
+due,** ship the official program once more, put its sources in a release of their own, and take Boost's smaller
+official archive. Then a lazymkv release attaches nothing of the 359 MB, and one page per MKVToolNix version holds
+about 212 MB.
+
+This is an evaluation of 2026-12-28, with the trial of the same night. Nothing in lazymkv was changed and no winner
+was built. **It is a reading of licences and programs by a program. It is not legal advice.**
 
 **The owner's yardstick** (2026-12-28, while this was written): lazymkv bundles everything it needs, within reason
 (MakeMKV is not bundled), and nothing it does not need. A program with many features that lazymkv does not use, whose
@@ -38,7 +42,7 @@ together 370.6 MB. The last size column takes ten lazymkv releases over two MKVT
 | | Option | User's download (54.0 MB now) | Sources on each lazymkv release | Sources over ten releases | Licence position | Work and upkeep | Risk to rips | Fits the yardstick |
 |---|---|---|---|---|---|---|---|---|
 | 0 | As built: official program, all sources each time | 0 | 370.6 MB | 3,706 MB | Clear on the sources; libdvdcss and OpenSSL open | None now; the list at every MKVToolNix change | None new | No |
-| **A** | **The FFmpeg we ship already (recommended)** | **-10.6 MB** | **0** | **0** | **No GPL program left; both questions gone** | **Middle once, FFmpeg's proof again; then less than now** | **Real; needs a trial** | **Yes: nothing new** |
+| **A** | **The FFmpeg we ship already (recommended)** | **-10.6 MB** | **0** | **0** | **No GPL program left; both questions gone** | **Middle once, FFmpeg's proof again; then less than now** | **Small after the trial; players and VC-1 open** | **Yes: nothing new** |
 | **B** | **Our own small copier (if A fails)** | about -10 MB [G] | **0** | **0** | As A | The largest once, then small | Real; needs the same trial | Yes |
 | C | Our own slimmed `mkvmerge` | -3 to -5 MB [G] | 139 MB, or 61 MB repacked | 1,389 or 606 MB; 278 or 121 MB with D | libdvdcss and OpenSSL gone, the rest as now | Large, and again at every update | Small | No: Qt, Boost and GMP stay |
 | **D** | **Official program, sources in one release of their own (the fallback)** | 0 | **0** | 741 MB; **424 MB with E** | Good by the GPL's text and its FAQ; the two questions stay | Small | None | No |
@@ -112,9 +116,11 @@ made-up film with reordered pictures, Homebrew's FFmpeg 8.1.2 with all decoders 
 480 pictures, and of 309 when its picture parsers were off too, as they are in our build [M]. It warns of it, but ends
 as if all were well.
 
-The cure is FFmpeg's filter `setts`, which hands it an order that never forces a change, and three flags:
+The cure is FFmpeg's filter `setts`, which hands it an order that never forces a change, and four options. The first
+one stands before the input:
 
 ```text
+-fflags +noparse
 -copyts -avoid_negative_ts disabled -default_mode passthrough
 -bsf:v "setts=pts=PTS:dts=if(isnan(PREV_OUTDTS)\,PTS-500\,max(PREV_OUTDTS+1\,PTS-500))"
 ```
@@ -130,7 +136,45 @@ With it, and still without decoders and parsers, on made-up files [M]:
 - FFmpeg wrote the duration it had really written, new identity numbers and subtitles in the index, as `mkvmerge`
   does.
 
-**That is not a proof.** No file made by MakeMKV was tried, nor our own build of 9.0.2, Dolby Vision, VC-1 or VobSub.
+**The trial on real rips** (2026-12-28, on the owner's Windows machine, against the `mkvmerge` 104.0 that lazymkv
+ships) [M]. FFmpeg 9.0.2 was a full build, held to the decoders of ours and with its parsers off. The rips were only
+read, and every copy was deleted.
+
+| | What was copied | Result with FFmpeg |
+|---|---|---|
+| Whole files | Five rips of 2.2 to 29.2 GiB: two DVDs, two in HD, one in 4K with Dolby Vision and TrueHD Atmos; 38 tracks | All 8,201,816 packets the same in bytes, times and key marks; chapters and the file's title the same |
+| The first 60 to 120 seconds | Twelve rips, four of them among the five: DVD, HD, 4K with HDR10 and Dolby Vision, up to 49 tracks | The same |
+| The picture after a jump | Three places in each copy | The same picture every time |
+
+Between them the rips hold H.264, HEVC and MPEG-2; AC-3, E-AC-3, DTS, DTS-HD Master Audio, DTS:X, TrueHD and PCM; PGS,
+VobSub and text subtitles. Order, names, languages and marks came out as asked. One limit of the check: `ffprobe`
+gives no time for about a sixth of the TrueHD frames in a rip. There the copy's times lie within half a millisecond of
+an even spacing.
+
+What the trial taught:
+
+- **The filter is needed.** The `ffmpeg.exe` that lazymkv ships today has no `setts`. On six rips it changed the times
+  of more than half of the pictures, by up to 0.29 seconds. On five of them the jumps were tried too: 11 of 15 showed
+  another picture. It ended with success. Sound and subtitles were right.
+- **So is `-fflags +noparse`.** Without it FFmpeg works out TrueHD's times anew, up to 2 ms off, and marks only the
+  main frames as places to start from. `mkvmerge` does the same, up to 3 ms off.
+- **`mkvmerge` changes more than FFmpeg does.** It leaves 6 bytes out of every H.264 picture, moves DTS and TrueHD
+  times by up to 3 ms, regroups PCM and rewrites text subtitles. None of that is known to do harm.
+- **FFmpeg takes longer:** 1.2 to 1.5 times as long as `mkvmerge`, 22.5 against 18.4 minutes for the 29 GiB film. It
+  always ran first, so `mkvmerge` may have gained from data still in memory.
+- **The files grow a little,** since subtitles stay unpacked: 2 to 32 MB more than `mkvmerge`'s.
+- **Damage in the source passes in silence, in both.** With a made-up rip cut short, or with 20 kB of zeros in it,
+  both programs ended with success. A full disk stops FFmpeg with an error.
+
+**What differs in the header** [M, reasons R: `libavformat/matroskaenc.c`]:
+
+- The length of one sound frame is not written for DTS, E-AC-3, TrueHD and PCM. The field is optional.
+- AC-3, E-AC-3 and DTS get a sample size of 32 bits, where the rip states none.
+- A DVD's picture shape is written as "4x3" and not as "640x480". `ffprobe` reads the same shape from both.
+- One reserved bit in HEVC's set-up data is cleared, as the standard asks. `mkvmerge` leaves it as MakeMKV wrote it.
+  The rest of that data is the same.
+
+**What it costs and what it frees:**
 
 - **Size.** The download loses `mkvmerge.exe` (10,454,739 bytes in the zip) and two licence files (100,562 bytes) [M].
   The filter adds next to nothing [G]. The release page goes from 453.4 MB to about 72 MB [M].
@@ -140,36 +184,36 @@ With it, and still without decoders and parsers, on made-up files [M]:
   restrict running a program (section 0).
 - **Work.** `--enable-bsf=setts` changes the inputs of FFmpeg's build, so its proof on the Windows machine is owed
   again [R: phase 2 design, part 11.3]. The engine gets new arguments for the remux and the subtitle file, reads
-  headers from `ffprobe`, and reads FFmpeg's progress; in the small test only its count of bytes was usable, not its
-  clock [M]. About 15 engine test files and the stand-in tools speak `mkvmerge`'s options [R] and change with it. The
+  headers from `ffprobe`, and reads FFmpeg's progress. Our build cannot write that to a pipe, only to a file, unless
+  `--enable-protocol=pipe` is added too [M]. Its count of bytes is the better measure: the clock can run ahead of the
+  copy [M]. About 15 engine test files and the stand-in tools speak `mkvmerge`'s options [R] and change with it. The
   recorded jobs keep their `mkvmerge` answers, and replaying them needs only those files [R].
 - **Upkeep.** Less than now: no MKVToolNix pin, no list of 15 libraries, no recipes. A new FFmpeg version needs its
   proof, as today, with the remux in it.
 
-**What has to be true, and how to show it.**
+**What has to be true, and where it stands.**
 
-1. On ripped files of every kind lazymkv meets, the new file has the same packets with the same times as the rip:
-   H.264, HEVC with HDR and Dolby Vision, VC-1 and MPEG-2; every sound format; PGS, VobSub and text subtitles. Against
-   `mkvmerge` only the expected differences remain: it cleans up some picture data and works out some times anew.
+1. On ripped files of every kind lazymkv meets, the new file has the same packets with the same times as the rip.
+   **Shown,** but for VC-1, FLAC, MP2, AAC and DTS-HD High Resolution. The staging folder holds no VC-1 rip.
 2. Nothing that matters is missing from the header: colour, HDR and Dolby Vision settings, picture shape, chapters.
-   FFmpeg writes only what it knows.
-3. The finished files play, jump and show their tracks in the players the owner uses.
+   **Shown,** with the four differences above.
+3. The finished files play, jump and show their tracks in the players the owner uses. **Open.** Jumps were tried with
+   FFmpeg only. The DVD shape is the point to look at first.
 4. Every finished file is compared with the rip, packet by packet, before it is filed. **Today's check does not do
-   that.** It is new work, and it reads the finished file once more over the network. How long that takes is not
-   measured; the longest recorded remux took 47 minutes [M].
+   that; it is new work.** It reads the finished file once more over the network: 11.7 minutes for the 29 GiB film,
+   and 11.3 more if the rip is read again too [M].
+5. Our own FFmpeg, built with `setts`, gives the same result as the program of the trial. **Open;** it is part of that
+   build's proof.
 
 The rip is kept for `retention_days` (7 by default) after filing, so a fault found in that time can be undone [R].
-
-**The trial costs little.** Points 1 to 3 need ripped files, an FFmpeg and `mkvmerge`, all of them on the owner's
-Windows machine already, and no change to lazymkv. It is asked for by name.
 
 **What speaks against it.**
 
 - *`mkvmerge` was made for this, FFmpeg's program was not.* It has already shown one way to change a file while it
   ends as if all were well. That is why the packet comparison is a condition and not an extra. With it, the library is
   guarded better than it is today.
-- *Finished files are for keeps.* This is the strongest objection, and the reason for the trial.
-- *Subtitles stay unpacked,* so files grow a little. How much was not measured.
+- *Finished files are for keeps.* This is the strongest objection. It was the reason for the trial, and it is the
+  reason for the packet comparison.
 - *It is work before release 0.1,* more than D and E together. If the size of the release page were the only point, D
   with E would be the better answer. The yardstick, the smaller download and the two licence questions tip it.
 
@@ -191,7 +235,8 @@ disk, a lost share, cancelling, progress. lazymkv's own Matroska reader for subt
   does.
 - It must be written from the public Matroska standard, **not from MKVToolNix's source**, or it could fall under the
   GPL itself.
-- Size, licence, trial and packet comparison are as in A. So the work on those is not lost if A fails.
+- Size, licence and packet comparison are as in A, and it needs a trial of its own. So the work on those is not lost
+  if A fails.
 
 A small program on libEBML and libMatroska (LGPL, C++, without Qt and Boost) is possible too. It adds a second
 language and its build for something that 98 lines could sketch.
@@ -308,16 +353,16 @@ already looks in its usual folder [R].
   same for both.
 - **D with E** is the fallback: 0 MB on each lazymkv release, and 212 MB (200.6 and MKVToolNix's 11.2) once for each
   MKVToolNix version.
-- **C with D** is what is left if the lawyer says no to libdvdcss or OpenSSL, and A and B fail their trial.
+- **C with D** is what is left if the lawyer says no to libdvdcss or OpenSSL, and both A and B fail.
 - **Doing nothing (0)** is lawful as far as the sources go, and costs no more work. It fails the yardstick.
 
-**The order.** The trial of A comes first, since it needs no change to lazymkv. If it passes, D and E are never built.
-The reviewer would build D and E at once, so that release 0.1 waits for no trial. That is the safer order if 0.1 is
-near; if there is time for the trial, it is work for nothing.
+**The order.** The trial of A came first and passed. What follows is FFmpeg's build with `setts`, one finished file of
+each kind in the owner's players, then the engine's change with the packet comparison. D and E are built only if 0.1
+cannot wait for that.
 
 **What it means for pull request krcm0209/lazymkv#116.** It is the base of the fallback, and it is built and has run.
 With A decided it need not be merged. Without it, `main`'s release job refuses to publish, which is right as long as
-no release is due. It should stay open as a draft until the trial has an answer.
+no release is due. It should stay open as a draft until A is in lazymkv, since the fallback needs it.
 
 ## Dead ends
 
@@ -355,10 +400,12 @@ packages would stop carrying libdvdcss too.
 
 ## What was not checked
 
-- No file made by MakeMKV was copied, by FFmpeg or by the sketch, and nothing was played on a player.
-- The FFmpeg that lazymkv ships was not tried as a remuxer. Homebrew's 8.1.2 was, with decoders and picture parsers
-  switched off. The code that moves the times is the same in 9.0.2 [R].
-- Dolby Vision, VC-1 and VobSub were not tried with either.
+- Nothing was played on a player.
+- lazymkv's own FFmpeg with `setts` was not built. The trial's program was a full build of the same version, held to
+  the same decoders.
+- No VC-1, FLAC, MP2, AAC or DTS-HD High Resolution rip was at hand. FLAC was tried on made-up files only.
+- Eight of the 13 rips were copied for their first minute or two only, not whole.
+- The sketch of our own copier was not tried on a real rip.
 - No trial build of `mkvmerge` or Qt was made. Its sizes and times are guesses.
 - Boost's archive without documentation was not downloaded.
 - gnu.org could not be read; its text comes from a copy of unknown age.
