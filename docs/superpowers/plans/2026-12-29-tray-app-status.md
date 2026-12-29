@@ -61,7 +61,7 @@ You read all new sentences before each half is merged (TO-6). They are in this p
 4. **A long or foreign title, or a disc without a name.** Nothing is cut off, nothing is empty, and the sign still says what happens. (Tasks 5, 7)
 5. **Two messages wait in Windows' queue and the user clicks the older one.** The page opens at that one's job, not at the newest. (Task 12)
 
-## This plan's rulings (SP-R1 to SP-R32)
+## This plan's rulings (SP-R1 to SP-R33)
 
 Rulings made while building are SP-E1 onwards, in the ledger and the notes.
 
@@ -91,12 +91,13 @@ Rulings made while building are SP-E1 onwards, in the ledger and the notes.
 - **SP-R18. Free space is the smallest one** of the folders for work in progress, movies and TV shows, from the last check. Any of the three stops a disc when it is full.
 - **SP-R19. The last check has the picture's four lines.** Every row of `core::CHECK_ROWS` belongs to one of them or to a fifth, "Parts of lazymkv", which shows only when it has a problem. A test holds the whole list.
 - **SP-R20. Until the set-up exists (pull request 4)** the bar has no "Set-up", a failed check gets "Check again", and a disc that waits for the answers on what to keep gets "Answer", which opens `lazymkvctl keep ask` as SP-R22 opens the sheet. "Finish the set-up first" stands without a button. *Cost:* three places that pull request 4 changes.
-- **SP-R21. Questions before "Stop this copy" and "Set aside" are Windows' own boxes,** as for the icon. They work with every screen reader and contrast theme already. *Cost if wrong:* a dialog in our look, later.
+- **SP-R21. Questions before "Stop this copy" and "Delete this copy" are Windows' own boxes,** as for the icon. They work with every screen reader and contrast theme already. *Cost if wrong:* a dialog in our look, later.
 - **SP-R22. The sheet opens as `cmd.exe /d /c "title lazymkv & .\lazymkvctl.exe review <job> & pause"`** in the program's folder with a new console. Without `pause` the last line would vanish with the window. The folder's name is never on the command line, and a job's ID passes `job_id_shaped` first, so nothing in it needs quoting.
 - **SP-R23. The app's zoom is remembered,** in one small file beside `app-closed-once`. Whoever needs 150% needs it every day. *Cost:* one file.
 - **SP-R24. A new state is said once by an unseen line** with title and state, never the percentage. The sign alone would not do: two discs in a row both say "Reading the disc".
 - **SP-R29. A disc is in work only while it is in its drive.** A pulled disc, or an engine that starts without it, leaves the job in the state "copying" for good. So a job in the disc phase counts as in work only while its drive shows a disc and no other job, notice or waiting disc of that drive is newer. Otherwise it waits for its disc: an entry without a button, since the engine refuses all of them then.
-- **SP-R30. A button stands only where the engine takes it.** "Try again": every waiting job; a failed one unless its drive can't read such discs (`drive_incapable`), and for a step that needs the disc only while the disc is in. "Set aside": failed jobs, as the design has it. "Stop this copy": Ripping and Copying with the disc in. `Asks` still says a refusal in words (Review Focus 3).
+- **SP-R30. A button stands only where the engine takes it.** "Try again": every waiting job; a failed one unless its drive can't read such discs (`drive_incapable`), and for a step that needs the disc only while the disc is in. "Delete this copy": failed jobs, as the design has it. "Stop this copy": Ripping and Copying with the disc in. `Asks` still says a refusal in words (Review Focus 3).
+- **SP-R33. "Delete this copy" is the word for discard,** button and question alike, as the owner approved for the review page on 2026-12-29 (its design, RV-2 and 8.1). It replaces "Set aside" of the design's 8.1.
 - **SP-R31. Java never counts as a problem.** The design says it stops nothing. A PC without it would else say "Needs you" for ever.
 
 **The icon, the messages, the release**
@@ -193,15 +194,16 @@ New sentences, all mine unless the design or its pictures have them (marked D). 
 | … asked while a disc is in work | It restarts by itself when the disc in work is done. |
 | … nothing helps | Restart the PC to finish the update. |
 
-**Buttons:** Answer, Try again, Set aside, Stop this copy, Copy it again, Check again, Start lazymkv, Repair, Restart lazymkv, Restart when lazymkv is idle (D); Start again. While an answer is awaited: Stopping…, Checking…, Starting…, One moment….
+**Buttons:** Answer, Try again, Delete this copy, Stop this copy, Copy it again, Check again, Start lazymkv, Repair, Restart lazymkv, Restart when lazymkv is idle (D); Start again. While an answer is awaited: Stopping…, Checking…, Starting…, One moment….
 
 **Questions and boxes**
 
 | When | Text |
 |---|---|
 | Stop this copy | Stop copying {title}? You can start it again later. |
-| Set aside | Set {title} aside? This deletes what was copied from the disc, {48 GB}. Your library stays as it is. To get it back you have to copy the disc again. |
-| … the size is not known | … This deletes what was copied from the disc. lazymkv can't tell how much that is right now. … |
+| Delete this copy | Delete the copy of {title}? This frees {48 GB}. To have the movie, you need to put the disc in again and copy it once more. · for a show: To have the episodes, … |
+| … the size is not known, or nothing is there | the same without "This frees {48 GB}." |
+| … older files are kept | … {2} older files that lazymkv moved aside stay for now. |
 | the engine refuses | lazymkv could not do that. {its reason, below} |
 | the sheet does not open | lazymkv could not open the questions. |
 
@@ -461,8 +463,8 @@ pub fn samples() -> Vec<(&'static str, Status)>;          // samples.rs: one for
 | `without_times_it_says_so` | both rows "no estimate yet"; the note is the sentence without a time |
 | `trouble_leaves_the_times_out` | `struggling`: the note, and no row "Disc out" |
 | `the_four_steps_of_a_copy` | Done, Now, Next, "About 9:05 PM"; without a time "Later" |
-| `waiting_lists_the_oldest_first_with_its_buttons` | held: Answer; waiting: Try again; failed: Try again, Set aside; copied before: Copy it again; a failed check: Check again, after all jobs |
-| `a_button_stands_only_where_the_engine_takes_it` | SP-R30, one row each: `drive_incapable`: only Set aside; a read error with the disc out, and `unknown` from `Ripping` with the disc out: Set aside and "Put the disc in again."; the same with the disc in: both; `Ripping` with the disc out: no button; Stop in `Ripping` and `Copying`, not in `Planned` and `RipVerified` |
+| `waiting_lists_the_oldest_first_with_its_buttons` | held: Answer; waiting: Try again; failed: Try again, Delete this copy; copied before: Copy it again; a failed check: Check again, after all jobs |
+| `a_button_stands_only_where_the_engine_takes_it` | SP-R30, one row each: `drive_incapable`: only Delete this copy; a read error with the disc out, and `unknown` from `Ripping` with the disc out: Delete this copy and "Put the disc in again."; the same with the disc in: both; `Ripping` with the disc out: no button; Stop in `Ripping` and `Copying`, not in `Planned` and `RipVerified` |
 | `a_disc_that_waits_without_a_job` | each `DiscWaiting` is an entry with its reason; "Answer" only while `keep_open` has a key; each of `problems` is an entry "A setting" |
 | `a_disc_behind_another_is_not_nothing` | a drive `disc` that nothing tells of: never "Put a disc in" |
 | `java_needs_nobody` | the failed row `java`: no entry |
@@ -494,7 +496,7 @@ pub fn samples() -> Vec<(&'static str, Status)>;          // samples.rs: one for
 
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Press { Answer(String), AnswerKeep, TryAgain(String), SetAside(String), CopyAgain(String), Stop(String),
+pub enum Press { Answer(String), AnswerKeep, TryAgain(String), DeleteCopy(String), CopyAgain(String), Stop(String),
     CheckAgain(Option<String>), Link(LinkPress) }
 pub enum Do { Send { id: u64, kind: &'static str, payload: Value }, Ask { question: String, about: Press }, Open(Vec<String>), Tell(String) }
 pub struct Asks;
@@ -510,8 +512,8 @@ impl Asks { pub fn new() -> Asks; pub fn press(&mut self, press: Press, title: &
 | `try_again_sends_retry` | `retry {job}`; an ok sends nothing more |
 | `a_second_press_waits_for_the_first` | two presses, one `Send`; after the answer the next press sends again |
 | `stop_asks_first` | `Ask`; No: nothing is sent; Yes: `cancel {job}`, pending until its ok, which comes when the step has ended |
-| `set_aside_says_how_much` | `discard_preview`; 48_300_000_000 bytes: "48 GB" in the question; `unknown`: the other sentence; then Yes: `discard {job}` without `remember` |
-| `set_aside_of_little` | 0 bytes: the sentence without a size; under 1 GB: "less than 1 GB" |
+| `deleting_says_how_much` | `discard_preview`; 48_300_000_000 bytes: "This frees 48 GB."; `unknown`: without that sentence; `kept_files` 2 and 1: the sentence on older files, "1 older file … stays for now."; then Yes: `discard {job}` without `remember` |
+| `deleting_little` | 0 bytes: no size; under 1 GB: "This frees less than 1 GB." |
 | `a_refusal_is_said_with_its_reason` | `Err("text")`: `Tell` with the sentence and the text, and nothing pending |
 | `answer_opens_the_sheet` | `Open(["review", job])`; an ID that is not `job_id_shaped`: `Tell`, no `Open` |
 | `what_to_keep_opens_its_questions` | `Open(["keep", "ask"])` |
