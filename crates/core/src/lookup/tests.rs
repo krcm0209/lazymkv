@@ -2057,3 +2057,24 @@ fn a_title_with_a_tag_and_a_year_of_its_own_is_found_before_any_shorter_one() {
         assert_eq!(record_to_fetch(&inputs, None), Some(movie(1013)), "{raw}");
     }
 }
+
+// ---- a season number in words ----
+
+#[test]
+fn a_show_is_found_and_checked_by_the_season_that_its_name_has_in_words() {
+    let record = tv_record(2316, "Example Show", &[(1, &OFFICE_SEASON_1[..]), (3, &OFFICE_SEASON_3[..])]);
+    let results = search(&[("tv", 2316, "Example Show", "Example Show", "2005-03-24")]);
+    let found = |raw: &str| {
+        let name = disc_name(Some(raw), None).expect("a name");
+        let inputs = LookupInputs { name: Some(&name), search: Some(&results), record: Some(&record), ..LookupInputs::default() };
+        assert_eq!(search_queries(&inputs).len(), 1, "{raw}");
+        identify(&inputs, Kind::Tv, &episode_groups(&OFFICE_GROUPS_S), &Settings::default())
+    };
+    for raw in ["Example Show: Season Three - Disc 3", "Example Show: The Complete Third Season, Disc 3", "Example Show - Season 3: Disc 3"] {
+        let identity = found(raw);
+        assert_eq!((identity.step, identity.tmdb), (IdentityStep::TmdbOne, Some(tv(2316))), "{raw}");
+        assert_eq!(identity.runtime_check, Some(true), "{raw}");
+    }
+    // Its episodes are not as long as those of season 1.
+    assert_eq!(found("Example Show: Season One - Disc 3").runtime_check, Some(false));
+}

@@ -8,7 +8,8 @@ was built on the branch `claude/label-search-suggestions`, on top of the first. 
 name ends in marks for the edition and the part. It comes from finding H1 of phase 4b, a real 4K disc. The fourth part
 reads a disc number that is in brackets, a word or a Roman numeral. It was built on the branch
 `claude/disc-number-words`, on top of the third. The fifth part keeps a year that is the title's own. It was built on the
-branch `claude/title-year`, cut from main `9342b0a1`.
+branch `claude/title-year`, cut from main `9342b0a1`. The sixth part reads a season number that is in words. It was built
+on the branch `claude/season-words`, cut from main `d700e3ce`.
 
 ## What changed
 
@@ -226,7 +227,7 @@ request was sent to TMDb.
 - No name that was right before is lost, no season number changes, and no disc number that was read before changes.
 - The number equals the one in TheDiscDB's own entry in 217 of the 218 scans that have both.
 - The one other title is one show found in place of another. A show found by its name is held.
-- About 110 of the 145 that still find nothing write the season as a word (`Season One`). That is not part of this.
+- About 110 of the 145 that still find nothing write the season as a word (`Season One`). The sixth part reads those.
 - PU14-D5 finds two more scans, both of one film.
 - Why the hold: four scans of one film's bonus disc have a title as long as the film that is not the film. Their names
   are in the new spelling, so before the change they were held as unknown. The hold also stops two discs that hold no
@@ -276,6 +277,58 @@ TMDb.
 
 What this does not show: the data holds the titles, not TMDb's own answers.
 
+## The sixth part: a season number in words
+
+lazymkv read `Season 1` as a season number, but not `Season One` or `The Complete First Season`. Those words stayed in
+the name, so no show was equal to it, and the job was held as an unknown show with no season.
+
+The owner said yes to this on 2026-12-29 ("Yes, build it"):
+
+- **PU14-W1. The number after the word.** `season` or `series` and a number from `one` to `ninety-nine`, with a hyphen
+  or a space inside it (`Season Twenty-One`). A lone `S` needs digits. A Roman numeral is not read (`Series II`), and
+  neither is a word that a hyphen joins to more (`Mini-Series One`).
+- **PU14-W2. The number before the word.** `First Season`, `Fifteenth Season`, `Second Series`, from `first` to
+  `ninety-ninth`. `The`, `Complete` or both straight before it go with it: `EXAMPLE SHOW: The Complete First Season` is
+  searched as `EXAMPLE SHOW`. `The Final Season` has no number, so it stays.
+- **PU14-W3. A sign after the number.** A comma, a colon or a semicolon at the end of the season number goes with it:
+  `Season One: Disc One`. This holds for digits too. `EXAMPLE SHOW - Season 7, Disc 1` lost the word before, but not the
+  `7,`, so nothing was found.
+- **PU14-W4. Only after the show's name.** A name that begins with such words may be a title (`The First Season`), so it
+  stays as it was. For the same reason `Series 7: EXAMPLE` keeps its `7:`. A tag or a disc number is no show's name, so
+  `4K The First Season` stays too.
+- **PU14-W5. A title may end in such a word.** `SAFETY FIRST SEASON 2` is season 2 of `SAFETY FIRST`, not season 1 of
+  `SAFETY`: when another season number follows, the ordinal is the title's. After `Complete` it is the season's. `First
+  and Second Season` names no one season, so it stays.
+
+A name with two seasons is read as it was with digits. `Season One & Two` leaves `& Two` in the name, so the show is not
+found. `Season One & Season Two` is read as season 1, and so is `Season 1, Season 2` now that its comma goes. The disc is
+held, and the owner can give another season on the sheet.
+
+A show that is found by its name is never filed without the owner's episode numbers (section 8.5). What changes is the
+sheet: it now names the show and the season. Such a name also says that the disc is TV (section 8.2). In one case the
+season decides more, as with digits before: when TheDiscDB knows the disc and gives its episode numbers but no season,
+the season comes from the name, and the disc can file by itself.
+
+### The count
+
+Made on 2026-12-29 over the same 5,655 scans, by the disc's own name. No request was sent to TMDb.
+
+| Written as | Scans whose name changes | The right title now | Still nothing |
+|---|---|---|---|
+| `Season One` | 207 | 194 | 13 |
+| `The Complete First Season` | 90 | 80 | 10 |
+| `Season 7,` or `Season 1:` | 62 | 33 | 29 |
+| Together | 359 | 307 | 52 |
+
+- No name finds another title, none that was right before is lost, and no name of a film changes.
+- The season number is new in 297 of them. TheDiscDB's own entry gives a season in 294 of the 359, and the two agree in
+  every one.
+- The volume label changes in 55 scans: 33 find the right title now, and 22 still find nothing.
+- What still finds nothing has more words in the name (`The` at its end as in `EXAMPLE, The: Season 2`, `Side A`, a part
+  or a subtitle of the season), `&` where TMDb has `and`, or a show that TMDb lists under a longer title.
+
+What this does not show: the data holds the titles, not TMDb's own answers.
+
 ## The reviews
 
 **The first part.** One fresh reviewer read the whole change and ran about 150 difficult names through the old and the
@@ -307,6 +360,15 @@ never differ. One fault was found and fixed, test first: a title with a tag word
 2049`) was not compared whole (now in Y2). A name with a tag, then an edition or part mark, then a year can now find the
 title with the tag, where only the shorter one was compared before. It is held, as every film found without its marks.
 
+**The sixth part.** One fresh reviewer read the change, ran about 300 difficult and 300,000 generated names through the
+old and the new code, broke the code in 21 ways to see if the tests notice, and followed the season to the plan and the
+sheet. One real fault was found: an ordinal at the end of a title was taken as the season (now W5). Four smaller ones: a
+tag or a disc number counted as the show's name (now in W4), `First and Second Season` was read as season 2 (W5),
+`EXAMPLE, The - Second Season` was not read, and `Mini-Series One` was (now in W1). All are fixed, tests first. Two
+sentences of these notes said too much and were corrected: the one on two seasons and the one on filing. After the
+fixes, 60,000 new generated names kept every disc number and every season that they had, except names that hold two
+different season numbers.
+
 ## Tests
 
 **The first part.** Nine new tests: six in `name.rs`, two in `lookup/tests.rs` and one in `chain.rs`. No old test
@@ -336,6 +398,12 @@ the test of Y1. Of two old lines that pinned `BLADE_RUNNER_2049` without its yea
 names it. On the Mac, after the review's fix: all tests of `lazymkv-core` (3,394 unit tests) and `lazymkv-clients` (110)
 pass, 0 failed. The whole workspace was not run there. The pull request's CI does that.
 
+**The sixth part.** Six more tests than before: five in `name.rs` and one in `lookup/tests.rs`. One old test pinned that
+`Season One` is not read. It became the tests of the new rules, and what it says of brackets stayed. One line of an
+older test had `Season Three` as an example of a name that is not found, and has another example now. On the Mac, after
+the review's fixes: all tests of `lazymkv-core` (3,425 unit tests) and `lazymkv-clients` (110) pass, 0 failed. The whole
+workspace was not run there. The pull request's CI does that.
+
 ## Limits
 
 - A phrase in the middle of a name stays. Words that are not on the list stay too: `EXAMPLE FILM - Limited Edition
@@ -355,7 +423,15 @@ pass, 0 failed. The whole workspace was not run there. The pull request's CI doe
 - **Found, not changed:** when the disc has a name of its own with no disc number, and only the volume label says disc 2,
   the film is not held (D4 reads the name). One film disc of the data is like this, and its length does not fit.
 - An edition with no brackets stays in the name (`EXAMPLE FILM: Extended Edition`).
-- A season in words or in brackets stays in the name (`Season One`, `(Season 2)`), and so do `Disc A`, `Discs 1`, a disc
-  number above ten in words, and one in brackets with other words (`(Disc 1 of 2)`).
+- A season in brackets stays in the name (`(Season 2)`), and so do a season in Roman numerals (`Series II`), words that
+  name no season number (`The Final Season`, `The Complete Series`), `Disc A`, `Discs 1`, a disc number above ten in
+  words, and one in brackets with other words (`(Disc 1 of 2)`).
+- `1st Season` is not read either, nor is `SEASON-ONE` after a hyphen (`EXAMPLE-SEASON-ONE`). `Season One Hundred` is read
+  as season 1. `The Complete Season One` leaves `The Complete` in the name.
+- `Series Four Disc Set` is read as season 4, as `Series 4 Disc Set` was before.
+- A show whose title is only digits (`24: Season One`) leaves no letter when the season goes, so it is not searched. That
+  was so for `24: Season 1` too.
+- **Found, not changed:** a film whose title itself ends in a season number is taken for a show's disc. `Open Season 2`
+  is searched as `Open`, season 2, as before all six parts.
 - A job that was held as unknown before this change is installed has no record of the film. The owner names the film
   once more, or the disc is ripped again.
