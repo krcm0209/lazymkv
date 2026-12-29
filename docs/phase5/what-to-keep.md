@@ -808,7 +808,7 @@ the show's `Featurettes` and `Other`, and one of Dragnet (1951) in a season's `O
 a show. The owner is asked whether the movie still shows once with its two versions, whether its extras show and play,
 and whether a show's page shows its extras without a further season or episode. Plex was not tried.
 
-TODO-TRIAL
+The clips have been in place since 2026-12-29. The owner has not yet answered what Jellyfin shows of the extras.
 
 ### Rulings
 
@@ -872,7 +872,15 @@ fault and seven important ones, all fixed in one more round that was read again:
 
 ### The proof
 
-TODO-PROOF
+- **Extras left out change nothing.** 444 recorded decisions and plans were made by main (`d700e3ce`) and by this branch
+  on the Mac, 212 of them with a made-up answer on one track. All 444 files are the same, byte for byte. 48 of them are
+  refusals, worded the same.
+- **Extras kept change nothing else.** 26 recorded scans, 18 of movies and 8 of shows, were planned with extras left out
+  and with extras kept. The movies and episodes, the questions and the way of ripping are the same in all 26. 21 scans
+  gain 113 extras, 38 of them with a name from TheDiscDB. The longest is 114 minutes and named as an extra there.
+- **Tests, on the Mac**: 7,719 passed and none failed, with main `d700e3ce` merged in. The last fix came after that run;
+  the engine's unit tests, `engine_pace` and `engine_extras` ran again after it, with none failed. Nothing ran on Windows
+  or Linux before the pull request.
 
 A real disc with extras is still owed: after the merge and an install, one movie's disc with extras, seen in Jellyfin.
 
@@ -906,6 +914,8 @@ A real disc with extras is still owed: after the merge and an install, one movie
   changes nothing, and the answers have to be typed again.
 - What `lazymkvctl keep` says is not copied leaves out the clips under two minutes, which the question names.
 - A few sheets say "film" and "movie" side by side.
+- While a job is filed a second time, extras that are in their place already count as still to come, so its library time
+  is too late until they are passed over.
 - An extra's own time is worked out from the movies' speeds and leaves out the program's start for each, so a disc
   with many extras comes out some minutes later than said.
 
