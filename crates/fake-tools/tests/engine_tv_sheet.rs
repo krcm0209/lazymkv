@@ -10,13 +10,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::{
-    answer_film_result, answer_show, doc_title, episodes, not_wanted, numbers_on, two_discs, Client, SECOND, SHOW,
+    answer_film_result, answer_show, ctl_as, doc_title, episodes, not_wanted, numbers_on, two_discs, Client, SECOND,
+    SHOW,
 };
 use lazymkv_clients::{dischash_url, record_url, season_url, TransportError};
 use lazymkv_core::job::{Event, NotifyEvent};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::plan::tv::SeasonSession;
-use lazymkv_core::plan::PlannedRole;
+use lazymkv_core::lookup::Kind;
+use lazymkv_core::plan::{KindSource, PlannedRole};
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{FirstEpisode, PointKind, ReviewDoc};
 use lazymkv_engine::testkit::Harness;
@@ -2214,4 +2216,80 @@ fn the_next_disc_after_a_feature_starts_at_episode_4() {
     // The guided questions ask the feature first (`review_tv::line_order`).
     let titles = doc.points.iter().find(|point| point.kind == PointKind::Titles).expect("the episodes point");
     assert_eq!(titles.items.first().map(String::as_str), Some("t03-00801 episode"), "{:?}", titles.items);
+}
+
+// A DVD's play-all (PU-16): whole jobs on `tv-unknown-play-all-dvd`, a DVD stand-in of five titles. The first runs
+// 88 minutes, as long as the four of 22 minutes after it together. `SHOW`'s season 1 has episodes of 22 minutes there.
+
+/// `tv-unknown-season` with `tv-unknown-play-all-dvd`'s disc and season in its place.
+const PLAY_ALL: [&str; 4] = ["movie-direct", "tv-mapped-season", "tv-unknown-season", "tv-unknown-play-all-dvd"];
+
+/// Inserts the DVD and waits until its job is held: the job's ID. Its five titles are ripped, the play-all too.
+fn play_all_held(h: &Harness) -> String {
+    h.insert("tok0", DISC);
+    let id = format!("{}-1", h.fingerprint(DISC).to_ascii_lowercase());
+    ended_once(h, &id);
+    assert_eq!(h.state_of(&id), "NeedsReview", "{:?}", h.record(&id).message);
+    let record = h.record(&id);
+    assert!(record.titles.iter().all(|title| title.verified), "{:?}", record.titles);
+    let keys: Vec<&str> = record.titles.iter().map(|title| title.key.as_str()).collect();
+    assert_eq!(keys, ["t00-title01", "t01-title02", "t02-title03", "t03-title04", "t04-title05"]);
+    id
+}
+
+/// `lazymkvctl review JOB` at a terminal with `typed` as the answers: the job is filed. Gives what was printed.
+fn review_typed(h: &Harness, id: &str, typed: &[u8]) -> String {
+    let (code, out, err) = ctl_as(h, &["review", id], typed, true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.ends_with("Accepted. The job is queued to file; watch it with: lazymkvctl watch\n"), "{out}");
+    ended(h, id);
+    assert_eq!(h.state_of(id), "Filed", "{:?}", h.record(id).message);
+    out
+}
+
+/// The files of episodes 1 to 4.
+fn four_episodes() -> BTreeSet<String> {
+    let names = [("S01E01", "First"), ("S01E02", "Second"), ("S01E03", "Third"), ("S01E04", "Fourth")];
+    names.into_iter().map(|(code, name)| episode_file(code, Some(name))).collect()
+}
+
+/// PU-16: the job is held for `tv_unmapped` alone and the play-all's line has `left_out: play_all`. `1` is typed at
+/// the season, then Enter on every line and `y`: episodes 1 to 4 are filed and no fifth file.
+#[test]
+fn a_dvd_with_a_play_all_files_four_episodes_with_enter() {
+    let h = feature_harness(&PLAY_ALL);
+    let id = play_all_held(&h);
+    let (row, _) = rows_of(&h, &id);
+    assert_eq!(row["review_reasons"], json!(["tv_unmapped"]), "{row}");
+    let plan = h.record(&id).plan.expect("a plan");
+    assert_eq!((plan.kind, plan.kind_source), (Kind::Tv, KindSource::Structure));
+    let mut c = client(&h);
+    let doc = sheet(&mut c, &id, json!({"identity": SHOW, "season": 1}));
+    let line = doc.titles.iter().find(|title| title.key == "t00-title01").and_then(|title| title.episode.clone());
+    let line = line.expect("the play-all's line");
+    assert_eq!(serde_json::to_value(line.left_out).unwrap(), "play_all");
+    assert_eq!(numbers_on(&doc), [(0, vec![]), (1, vec![1]), (2, vec![2]), (3, vec![3]), (4, vec![4])]);
+    let text = lazymkv_core::review_doc::render(&doc);
+    let count = "   1 title looks like a play-all of other titles and is suggested as not wanted.\n";
+    assert!(text.contains(count), "{text}");
+    assert!(!text.contains("special feature"), "{text}");
+    let out = review_typed(&h, &id, b"1\n\n\n\n\n\ny\n");
+    assert!(out.contains("not wanted?   a play-all: as long as other titles in a row"), "{out}");
+    assert_eq!(files_under(&h.shows()), four_episodes());
+    let play_all = h.record(&id).titles.into_iter().find(|title| title.scan_title == 0).expect("the play-all");
+    assert_eq!(play_all.filed, None);
+}
+
+/// PU-16: the play-all is ripped, so `5` typed on its line, the first asked, files it as episode 5.
+#[test]
+fn a_play_all_can_still_be_filed() {
+    let h = feature_harness(&PLAY_ALL);
+    let id = play_all_held(&h);
+    review_typed(&h, &id, b"1\n5\n\n\n\n\ny\n");
+    let mut wanted = four_episodes();
+    wanted.insert(episode_file("S01E05", Some("Fifth")));
+    assert_eq!(files_under(&h.shows()), wanted);
+    let play_all = h.record(&id).titles.into_iter().find(|title| title.scan_title == 0).expect("the play-all");
+    let filed = play_all.filed.expect("the play-all is filed").path;
+    assert_eq!(Path::new(&filed), in_shows(&h, &episode_file("S01E05", Some("Fifth"))));
 }
