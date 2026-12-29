@@ -6,7 +6,8 @@ These are the notes of step 5 of shipping agent mode's menu runtime in a release
 `runtime-step-4-release.md`, beside this file; its list of words holds here too. "The Windows machine" is the one the
 earlier proofs ran on. A disc is named by its number in the owner's private list, `d01` to `d13`.
 
-The work goes on. This file says what was done so far, and each part is added when it is done.
+The proofs, the install and the clean-up are done. What is left of the plan is the merge and one look at `main` after
+it.
 
 ## The owner's answers
 
@@ -245,9 +246,27 @@ SHA-256 `cc65550c490de780c17e5e2980ecab0d3e72383365c27f3f39ced6cfa6374c03`.
   the sign-in.
 - **The self-test's** 16 rows pass; the four rows of the menu say that agent mode is off.
 - **What this `main` brings besides:** no new disc starts before the owner has answered the 18 questions on what to
-  keep. That belongs to another piece of work.
+  keep. That belongs to another piece of work. A few hours later no question was open any more.
 
-## Rulings made while building (MR5-E1 to MR5-E9), not yet ruled on by the owner
+**The clean-up.** Four things that the proofs had left were put to the owner by name, with what is lost for good, and
+the owner allowed all four. They went on 2026-12-29, after the install, in this order:
+
+1. **The disc's two held jobs,** discarded with `lazymkvctl discard`. The engine deleted both folders on the staging
+   share, each with a rip of 55.6 GB.
+2. **What agent mode had set up.** `lazymkvctl menu-remove`, without raised rights, took away the container's profile,
+   the lock file and the work folder. It names what it leaves, the runs' folders among them; the two of this step
+   were then deleted, 45 MB. lazymkv's own `run.lock` stays beside them.
+3. **The package in Program Files,** the second folder there with what the tables needed, and the one-off task that had
+   started the package's engine.
+4. **The proof's own folders,** one on the system drive and one of the user's. The tables' work folders, the file with
+   the values they were run with and the saved copy of the settings and records had lain in them until then.
+
+Each file that went by 2, 3 and 4 had its copy on the development machine first, equal by hash, 1,195 in all; only the
+three that the clean-up itself had written had none. Read back after it: the engine runs from the installed tree, whose
+31 files are still the package's; agent mode is off; the engine reports no problem; the other 23 jobs' records are
+unchanged; and no folder, one-off task or container profile of this step is left.
+
+## Rulings made while building (MR5-E1 to MR5-E10), not yet ruled on by the owner
 
 - **MR5-E1 (a run with a wrong input is set aside, and all four tables start again).** The first containment run had
   two inputs that were wrong for its rows; no other table had run yet. Why: a table counts as a whole, and the owner was
@@ -274,6 +293,9 @@ SHA-256 `cc65550c490de780c17e5e2980ecab0d3e72383365c27f3f39ced6cfa6374c03`.
 - **MR5-E9 (the packages of the two tests and of the install differ).** The proofs ran on the package of `1e36db3b`, and
   the installed build is `aaaea19d`'s. Why: the owner chose the newer `main`, and the inputs of the launcher and of the
   menu runtime are the same in both. If wrong: the older package is installed; both are kept.
+- **MR5-E10 (the one-off task went with the clean-up).** The plan let the task that started the package's engine go
+  as soon as the installed engine had passed its self-test. It stayed until its folder went. Why: the owner had been
+  told that everything the tests left is asked for. If wrong: a task that nothing starts lay there for a few hours.
 
 ## What was not shown
 
