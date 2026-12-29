@@ -138,6 +138,10 @@ pub struct EngineConfig {
     /// testkit harness until `Harness::check_folders_at_start`. Def: the desktop app's engine part, task 13. Use: the
     /// same.
     pub folders_at_start: bool,
+    /// The code with which the engine before this one ended by itself (`--restarted-after`), which this engine writes
+    /// to engine.log and tells of (WR-R10); None for every other start. Def: the installer's watcher, task 3. Use: the
+    /// same.
+    pub restarted_after: Option<String>,
 }
 
 /// The binary's usage line; `--no-window` and `--data` are both optional (design part 3.1; Ruling W1; OR-10).

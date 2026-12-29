@@ -565,6 +565,8 @@ pub struct Harness {
     cleanup_minutes: Mutex<Option<u32>>,
     /// The `EngineConfig.folders_at_start` the next `start` passes; false until `check_folders_at_start`.
     folders_at_start: AtomicBool,
+    /// The `EngineConfig.restarted_after` the next `start` passes and takes (`restarted_after`).
+    restarted_after: Mutex<Option<String>>,
     /// The `TestHooks::cleanup_period` the next `start` passes (design part 5.9).
     cleanup_period: Mutex<Option<Duration>>,
     /// The running engine's cleanup ends, one `()` per pass (`TestHooks::cleanup_done`).
@@ -799,6 +801,7 @@ impl Harness {
             menu_launch: None,
             menu_runtime: None,
             folders_at_start: self.folders_at_start.load(Ordering::SeqCst),
+            restarted_after: lock(&self.restarted_after).take(),
         };
         let hook = Arc::clone(&self.hook);
         let stop_after: StopAfter = Arc::new(move |transition: &Transition| {
@@ -1693,6 +1696,13 @@ impl Harness {
         lock(&self.engine).as_ref().is_none_or(|engine| engine.wait_for_exit(Some(timeout)))
     }
 
+    /// Makes the next `start`, and that one only, an engine that follows a crash with `code`
+    /// (`EngineConfig.restarted_after`). Def: the installer's watcher, task 3. Use: the same.
+    pub fn restarted_after(&self, code: &str) {
+        self.deliver();
+        *lock(&self.restarted_after) = Some(code.to_string());
+    }
+
     /// Makes the running engine's drives' thread panic at its next look, once. After it the engine ends by itself, so a
     /// test then calls `ended`, since `restart` and the drop take the panic for a failed test. Def: the installer's
     /// watcher, task 2. Use: the same, task 4.
@@ -2144,6 +2154,7 @@ impl Folders {
             share_limit: Mutex::default(),
             cleanup_minutes: Mutex::default(),
             folders_at_start: AtomicBool::new(false),
+            restarted_after: Mutex::new(None),
             cleanup_period: Mutex::default(),
             cleanup_done: Mutex::default(),
             copy_done: Mutex::default(),

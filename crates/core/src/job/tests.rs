@@ -342,6 +342,7 @@ fn the_notification_events_are_spec_12s_ten_with_their_fields() {
             r#"{"event":"folders_closed","folders":["movies_root","tv_root"]}"#,
         ),
         (NotifyEvent::Test, "test", r#"{"event":"test"}"#),
+        (NotifyEvent::EngineRestarted, "engine_restarted", r#"{"event":"engine_restarted"}"#),
     ];
     for (event, name, written) in cases {
         assert_eq!(event.as_str(), name);

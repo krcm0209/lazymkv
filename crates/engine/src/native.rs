@@ -229,7 +229,7 @@ impl From<String> for Failed {
 /// that succeeds removes what an earlier one left. What goes wrong after `start` has returned leaves nothing. A watched
 /// engine also turns off the window of a crash, which can hold it once it is dead (`hide_crash_window`).
 fn run(args: StartArgs, mut options: NativeOptions) -> Result<(), Failed> {
-    let StartArgs { data, no_window, watched, .. } = args;
+    let StartArgs { data, no_window, watched, restarted_after } = args;
     // Design part 3.2; Ruling W3: the check only reads the token, so it comes before the mutex, the first step with an
     // effect.
     let token = match options.token.take() {
@@ -250,7 +250,8 @@ fn run(args: StartArgs, mut options: NativeOptions) -> Result<(), Failed> {
         log_failed_parts(&data);
         not_hidden = hide_crash_window().err();
     }
-    let engine = start_engine(data.clone(), no_window, options).inspect_err(|text| leave_reason(&data, text))?;
+    let engine = start_engine(data.clone(), no_window, restarted_after, options)
+        .inspect_err(|text| leave_reason(&data, text))?;
     if let Some(error) = not_hidden {
         engine.log(&format!("Windows' window for a crash could not be turned off: {error}"));
     }
@@ -266,7 +267,12 @@ fn run(args: StartArgs, mut options: NativeOptions) -> Result<(), Failed> {
 
 /// The start in the data folder `data`, which `protect_data_folder` has checked, up to the return of `start`: the
 /// running engine, or the text of what was refused. `run` calls it once it holds the mutex.
-fn start_engine(data: PathBuf, no_window: bool, options: NativeOptions) -> Result<EngineHandle, String> {
+fn start_engine(
+    data: PathBuf,
+    no_window: bool,
+    restarted_after: Option<String>,
+    options: NativeOptions,
+) -> Result<EngineHandle, String> {
     let NativeOptions {
         pipe,
         drives,
@@ -362,6 +368,7 @@ fn start_engine(data: PathBuf, no_window: bool, options: NativeOptions) -> Resul
         menu_launch: beside(|paths| &paths.menu_launch),
         menu_runtime: beside(|paths| &paths.menu_runtime),
         folders_at_start: true,
+        restarted_after,
     };
     let engine = start(config, services).map_err(|error| could_not_start(&error))?;
     if let Some(line) = no_app {

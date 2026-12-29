@@ -547,6 +547,66 @@ fn the_message_of_a_waiting_disc_goes_to_the_clients_and_to_the_channels_that_ar
     assert_eq!(posted(&h), [(HOOK_URL.to_string(), notice)]);
 }
 
+// ---- The message after a crash (the installer's watcher, task 3) ----
+
+const RESTARTED: &str = "lazymkv stopped by itself and was started again. A disc in work repeats the step it was at. \
+                         If this happens often, please report it.";
+
+#[test]
+fn an_engine_that_crashed_tells_the_app_once_it_says_hello() {
+    let h = scripted(vec![]);
+    h.restarted_after("0xC0000005");
+    h.restart();
+    let line = "the engine before this one ended by itself with the code 0xC0000005";
+    assert!(h.engine_log().contains(line), "{}", h.engine_log());
+
+    // Another client gets nothing, and does not use the message up.
+    let (mut other, _) = opened(&h);
+    other.ok("hello", hello_as("else"));
+    let (mut app, _) = opened(&h);
+    app.ok("hello", hello_as("app"));
+    let notice = app.next_notice();
+    assert_eq!(notice["event"], "engine_restarted");
+    assert_eq!(notice["message"], RESTARTED);
+    for key in ["job_id", "fingerprint", "title", "drive"] {
+        assert_eq!(notice[key], Value::Null, "{key}");
+    }
+    // Once: not to a second hello, not to the next app, and not after the next start.
+    app.ok("hello", hello_as("app"));
+    let (mut next, _) = opened(&h);
+    next.ok("hello", hello_as("app"));
+    h.restart();
+    let (mut later, _) = opened(&h);
+    later.ok("hello", hello_as("app"));
+    h.restart();
+    for client in [&mut other, &mut app, &mut next, &mut later] {
+        let (_, news) = client.to_the_end();
+        assert!(news.iter().all(|envelope| envelope.kind != "notice"), "{news:?}");
+    }
+}
+
+#[test]
+fn the_message_of_a_crash_goes_to_the_webhooks_that_are_on_with_no_client() {
+    let (h, _) = with_webhooks();
+    h.restarted_after("3");
+    h.restart();
+    // A stop waits for the notifier, so no request can still come.
+    h.restart();
+    let both = posted(&h);
+    assert_eq!(both.iter().map(|(url, _)| url.as_str()).collect::<Vec<_>>(), [HA_URL, HOOK_URL]);
+    for (_, body) in &both {
+        assert_eq!((&body["event"], &body["message"]), (&json!("engine_restarted"), &json!(RESTARTED)));
+    }
+    let (mut c, _) = opened(&h);
+    c.ok("settings_set", json!({"messages": {"webhook": false}}));
+    h.restarted_after("3");
+    h.restart();
+    h.restart();
+    let after: Vec<(String, Value)> = posted(&h).split_off(2);
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_eq!((after[0].0.as_str(), &after[0].1["event"]), (HA_URL, &json!("engine_restarted")));
+}
+
 /// Its row passes and says so, and nobody is asked, also for an address that would not pass.
 #[test]
 fn the_selftest_asks_no_channel_that_is_switched_off() {

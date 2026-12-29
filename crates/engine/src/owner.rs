@@ -498,6 +498,9 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
     let (file_rename, file_replace) = (hooks.file_rename, hooks.file_replace);
     let round_wait = hooks.round_wait;
     store.log(&format!("engine started (lazymkv {})", lazymkv_core::VERSION));
+    if let Some(code) = &config.restarted_after {
+        store.log(&format!("the engine before this one ended by itself with the code {code}"));
+    }
     for line in backup_lines {
         store.log(&line);
     }
@@ -602,6 +605,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         clients: Arc::clone(&clients),
         ctl: config.ctl.clone(),
         folders_at_start: config.folders_at_start,
+        restarted: config.restarted_after.is_some(),
         app,
         started_unix,
     };
@@ -1695,6 +1699,9 @@ struct Parts {
     /// Whether the engine looks at its folders after the start (`EngineConfig.folders_at_start`). Def: the desktop
     /// app's engine part, task 13. Use: the same.
     folders_at_start: bool,
+    /// Whether this engine follows one that ended by itself (`EngineConfig.restarted_after`). Def: the installer's
+    /// watcher, task 3. Use: the same.
+    restarted: bool,
     /// When the engine started, by the host's clock, which the overview shows (the desktop app's engine part, task 2).
     started_unix: u64,
 }
@@ -2258,6 +2265,9 @@ struct Owner {
     /// The rows of the folders that were closed at the first look after the start, until the second begins. Kept in
     /// memory only: a stop between the two ends it. Def: the desktop app's engine part, task 13.
     closed_folders: Vec<String>,
+    /// The messages kept until the desktop app says `hello`, in their order (WR-R10, WR-R11), in memory only. Def: the
+    /// installer's watcher, task 3. Use: the same.
+    for_app: Vec<Notification>,
 }
 
 impl Owner {
@@ -2401,6 +2411,7 @@ impl Owner {
             keeper: AppKeeper::new(times, Instant::now()),
             app_start: None,
             closed_folders: Vec::new(),
+            for_app: Vec::new(),
         };
         owner.restart(present);
         owner
@@ -2595,9 +2606,21 @@ impl Owner {
     /// time (`next_due`) runs when that time comes with no message, and after the first message that ends past it, so a
     /// stream of messages never holds it up (EP-R3). Where the configuration says so, the first look at the folders
     /// begins before the first message (EP-R24). A part that failed also ends the loop, and the clients then hear that
-    /// the engine starts again (WR-R8).
+    /// the engine starts again (WR-R8). An engine that follows one that ended by itself says so before the first
+    /// message, so before any client is let in (WR-R10).
     fn run(mut self, inbox: Receiver<Msg>) {
         let mut reason = StopReason::Stop;
+        if self.parts.restarted {
+            self.send_and_keep(Notification {
+                event: NotifyEvent::EngineRestarted,
+                job_id: None,
+                fingerprint: None,
+                title: None,
+                drive: None,
+                message: words::RESTARTED.to_string(),
+                time: self.parts.host.now_unix(),
+            });
+        }
         self.makemkv_changed();
         if self.parts.folders_at_start && !self.stopping {
             self.queue_check(NO_CLIENT, None, CheckWork::Folders { second: false });
@@ -4266,6 +4289,25 @@ impl Owner {
         let _ = self.notifications.send(notification);
     }
 
+    /// Hands a notification to the notifier thread at once and keeps it for the desktop app (`send_kept`), for a time
+    /// when no app can be connected yet, since no client gets it now (WR-R10, WR-R11). Def: the installer's watcher,
+    /// task 3. Use: the same, and pull request 3's `new_version`.
+    fn send_and_keep(&mut self, notification: Notification) {
+        let _ = self.notifications.send(notification.clone());
+        self.for_app.push(notification);
+    }
+
+    /// Sends `client`, when it is the desktop app, the kept messages, each once. Def: the installer's watcher, task 3.
+    /// Use: `on_request`, after the `ok` of a `hello`.
+    fn send_kept(&mut self, client: u64) {
+        if !self.keeper.is_app(client) {
+            return;
+        }
+        for notification in std::mem::take(&mut self.for_app) {
+            self.parts.clients.send(client, push_line(&Push::Notice(notification), None));
+        }
+    }
+
     /// StartTimer (design part 5.2): the timer sends `Msg::Timer` for the job. A refeed timer is `start_refeed`'s.
     fn start_timer(&self, id: &str, minutes: u32) {
         let (sender, job) = (self.sender.clone(), id.to_string());
@@ -5207,7 +5249,11 @@ impl Owner {
             Request::Folders => self.folders(),
             Request::FolderAction { id: entry, action } => self.folder_action(&entry, &action),
             Request::UiQuit => self.ui_quit(client),
-            Request::Hello { client: kind, version } => Ok(self.hello(client, kind, &version)),
+            Request::Hello { client: kind, version } => {
+                let answer = Ok(self.hello(client, kind, &version));
+                self.reply(client, id, answer);
+                return self.send_kept(client);
+            }
             Request::TestMessage => return self.test_message(client, id),
         };
         self.reply(client, id, answer);
