@@ -909,8 +909,12 @@ pub(crate) fn show_rows(out: &mut String, indent: &str, doc: &ReviewDoc, show: &
                     }
                     None => format!("and start at episode {}, the first on this disc as you said.", show.start),
                 },
-                (None, Some(after)) => {
+                (None, Some(after)) if show.start > after => {
                     format!("and start after episode {after}, the last one taken by the disc before.")
+                }
+                // Another disc holds a later episode: this one was put in after it.
+                (None, Some(_)) => {
+                    format!("and start at episode {}, the first one that no other disc holds.", show.start)
                 }
                 (None, None) => "and start at episode 1: no earlier disc of this season is known.".to_string(),
             };
@@ -3002,6 +3006,31 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         assert_eq!(first_and_lines(&sheet_of("MADE_UP_S1_D1", None)), (None, vec![vec![1], vec![2], vec![3]]));
         let given = (Some(FirstEpisode::Given), vec![vec![7], vec![8], vec![9]]);
         assert_eq!(first_and_lines(&sheet_of("MADE_UP_S1_D3", Some(7))), given);
+    }
+
+    /// A disc that is asked nothing can start before an episode another disc holds. The sheet then does not say that it
+    /// starts after that one.
+    #[test]
+    fn a_disc_that_starts_before_a_taken_episode_says_so() {
+        let mut around = session(1, OTHER, 1..=3);
+        around.assigned.extend(session(1, "FP-THIRD", 7..=9).assigned);
+        let cases = [
+            ("MADE_UP_S1_D1", session(1, OTHER, 4..=6), 1, [1, 2, 3]),
+            ("MADE_UP_S1_D2", around, 4, [4, 5, 6]),
+        ];
+        for (name, held, start, numbers) in cases {
+            let (disc, record, given) = numberless(name);
+            let doc = sheet(&record, &disc, &Given { sessions: vec![held], ..given });
+            assert_eq!(first_and_lines(&doc), (None, numbers.map(|number| vec![number]).to_vec()), "{name}");
+            assert_eq!(doc.show.as_ref().unwrap().start, start, "{name}");
+            let text = render(&doc);
+            let said = format!(
+                "   The suggestions follow the order of the disc's playlists\n   and start at episode {start}, the \
+                 first one that no other disc holds.\n"
+            );
+            assert!(text.contains(&said), "{text}");
+            assert!(!text.contains("start after"), "{text}");
+        }
     }
 
     /// The numbers skip an episode another disc holds, so the sheet says where they start when that is the one given.
