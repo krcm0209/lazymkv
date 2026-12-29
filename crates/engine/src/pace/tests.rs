@@ -8,6 +8,7 @@ use lazymkv_core::keep::{
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::lookup::LookupInputs;
 use lazymkv_core::pace::{When, PACE_KEPT};
+use lazymkv_core::plan::extras::ExtraKind;
 use lazymkv_core::plan::movie::LibraryFacts;
 use lazymkv_core::plan::{plan as make_plan, Mode, PlanInputs, PlannedRole};
 use lazymkv_core::record::{TitleRecord, JOB_FORMAT};
@@ -274,6 +275,38 @@ fn three_titles(tag: &str) -> Case {
     plan.titles = (0..3).map(each).collect();
     case.record = record_of(plan);
     case
+}
+
+/// A movie, the first title of `three_titles`, and its other two as extras.
+fn movie_and_extras(tag: &str) -> Case {
+    let mut case = three_titles(tag);
+    let mut plan = case.record.plan.take().unwrap();
+    for title in &mut plan.titles[1..] {
+        title.role = PlannedRole::Extra { kind: ExtraKind::Other, name: None };
+    }
+    case.record = record_of(plan);
+    case
+}
+
+/// KP6-E24: an extra that is left out has no rip and no final file to come.
+#[test]
+fn an_extra_that_is_left_out_is_not_to_come() {
+    let mut case = movie_and_extras("pace-extra-left-out");
+    case.record.titles[1].left_out = Some("it could not be read".to_string());
+    let (rips, library) = case.to_come().unwrap();
+    assert_eq!(rips, [case.piece(Rip, 0), case.piece(Rip, 2)]);
+    assert_eq!(library, [case.piece(Levels, 0), case.piece(Remux, 0), case.piece(Remux, 2)]);
+    // While the movie is filed only the other extra is left.
+    let filing = case.line_in(&State::Verified, 0).to_come.unwrap().library;
+    assert_eq!(filing, Some(vec![case.piece(Remux, 2)]));
+}
+
+#[test]
+fn an_extra_that_cannot_be_read_does_not_take_the_library_time() {
+    let mut case = movie_and_extras("pace-extra-unread");
+    case.record.titles[1].read_failures = 2;
+    assert!(!is_lost(&case.record, &State::Ripping));
+    assert!(case.line(0).to_come.unwrap().library.is_some());
 }
 
 #[test]

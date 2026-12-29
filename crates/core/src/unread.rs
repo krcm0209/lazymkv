@@ -49,11 +49,12 @@ pub fn next_title(record: &JobRecord) -> Option<usize> {
 
 /// Whether `title` is given up for as long as the disc is in: it is not done, and no try of it can come any more. While
 /// `next_title` still has a title, that one can be read and so bring the others a second try. After a copy that failed
-/// on a read error nothing brings one. Use: the engine's expected times.
+/// on a read error nothing brings one. An extra is never given up: it is left out, and no job fails for one (KP6-E24).
+/// Use: the engine's expected times.
 pub fn is_given_up(record: &JobRecord, title: &TitleRecord) -> bool {
     let another_can_come = record.copy_read_failures == 0 && next_title(record).is_some();
     let tries = if another_can_come { 2 } else { tries(record) };
-    !is_done(title) && title.read_failures >= tries
+    !is_extra(record, title) && !is_done(title) && title.read_failures >= tries
 }
 
 /// The positions in `record.titles` of the unread titles, in the plan's order: those not done whose rip ended on read
@@ -556,6 +557,21 @@ mod tests {
         assert_eq!(next_title(&record), Some(2));
         record.titles[2].verified = true;
         assert_eq!(next_title(&record), None);
+    }
+
+    /// KP6-E24: an extra that cannot be read is left out, so no job fails for one and none is ever given up.
+    #[test]
+    fn an_extra_is_never_given_up() {
+        let given_up = |record: &JobRecord| -> Vec<bool> {
+            record.titles.iter().map(|title| is_given_up(record, title)).collect()
+        };
+        // Each extra has had all its tries, and the movie is still to be read.
+        let mut record = with(film_with_extras(), &[0, 2, 2], &[]);
+        assert_eq!(given_up(&record), [false; 3]);
+        // After a copy that failed on a read error nothing brings a try to any title.
+        record.copy_read_failures = 1;
+        record.titles[0].read_failures = 1;
+        assert_eq!(given_up(&record), [true, false, false]);
     }
 
     /// An extra is never named as missing, and the titles that are kept are the main ones.

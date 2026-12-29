@@ -1590,8 +1590,19 @@ impl Step<'_> {
         self.news(News::Began(work.clone()));
     }
 
-    /// Tells that `work` is done, in `ms` when that was measured.
+    /// Tells that `work` is done, in `ms` when that was measured. Its title's role is the record's plan's.
     fn is_over(&self, work: Work, ms: Option<u64>) {
+        self.is_over_by(self.job.record.plan.as_ref(), work, ms);
+    }
+
+    /// `is_over` for a step that works by `plan`, which in Extracting can be newer than the record's (`made_again`). Of
+    /// an extra's rip, extraction and final file no time is passed on (KP6-E25): an extra is small, mostly the
+    /// programs' start, and would say hours too much for a movie. The passes are never an extra's, also not while
+    /// Decide reads one that an answer made an episode, and the record's plan still calls an extra.
+    fn is_over_by(&self, plan: Option<&Plan>, work: Work, ms: Option<u64>) {
+        let of_its_file = matches!(work.kind, PaceKind::Rip | PaceKind::Extract | PaceKind::Remux);
+        let is_extra = |key: &String| plan.is_some_and(|plan| plan.is_extra(key));
+        let ms = ms.filter(|_| !(of_its_file && work.title.as_ref().is_some_and(is_extra)));
         self.news(News::Done { work, ms });
     }
 
@@ -2976,7 +2987,7 @@ impl Step<'_> {
                     }) {
                         return Err(cancelled());
                     }
-                    self.is_over(piece, Some(extracted.run.elapsed_ms));
+                    self.is_over_by(Some(&plan), piece, Some(extracted.run.elapsed_ms));
                     return Ok(event(Event::TitleExtracted));
                 }
                 RipOutcome::Licence { message } => {
@@ -4944,6 +4955,8 @@ impl Step<'_> {
             let mut made = None;
             let ended = self.file_extra(&mut work, extra, &path, named, &mut made);
             self.extra_ended(&work, &extra.key, ended, made.as_deref())?;
+            // Filed, found there already or left out: its final file is not to come any more (KP6-E24).
+            self.is_over(title_piece(PaceKind::Remux, Some(plan), &extra.key), None);
         }
         Ok(())
     }
@@ -5411,7 +5424,8 @@ impl Step<'_> {
     /// film or show. It gives an entry only when this job found the folder out: by an ID in its name, or by the user's
     /// `answer`. `filed` is the path of one of the job's files now. A job that was filed before, with every main title
     /// in the same folder, says nothing new. An extra does not count: one whose rip is gone stays where it was when its
-    /// movie is filed elsewhere. Err is the whole reason, with the file's path.
+    /// movie is filed elsewhere. With no earlier file of a main title the job was not filed there before. Err is the
+    /// whole reason, with the file's path.
     fn remember_folder(
         &self,
         plan: &Plan,
@@ -5439,8 +5453,10 @@ impl Step<'_> {
         });
         let record = &self.job.record;
         let main = record.titles.iter().filter(|title| !plan.is_extra(&title.key));
-        let mut earlier = main.filter_map(|title| title.in_library.as_ref());
-        let again = record.filed_unix.is_some() && earlier.all(|earlier| in_one_folder(root, &earlier.path, filed));
+        let mut earlier = main.filter_map(|title| title.in_library.as_ref()).peekable();
+        let again = record.filed_unix.is_some()
+            && earlier.peek().is_some()
+            && earlier.all(|earlier| in_one_folder(root, &earlier.path, filed));
         let work = plan.identity.tmdb;
         let written = self.steps.store.update_folders(|entries| note_filing(entries, self.id, work, found_out, again));
         written.map_err(|error| error.to_string())

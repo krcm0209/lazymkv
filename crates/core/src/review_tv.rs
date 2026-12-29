@@ -4850,6 +4850,20 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         assert!(text.contains("\n\n1 extra is filed too. It needs no answer.\n"), "{text}");
     }
 
+    /// With a row for another extra the count says "more". `build` gives a show's sheet a row for every extra or for
+    /// none, so one row is taken from the point by hand here.
+    #[test]
+    fn a_show_s_count_says_more_beside_a_row_for_another_extra() {
+        let (disc, record) = three_and_two_extras();
+        let mut doc = sheet(&record, &disc, &keeping_extras(Given::default()));
+        let point = doc.points.iter_mut().find(|point| point.kind == PointKind::Titles).unwrap();
+        let rows = point.items.len();
+        point.items.retain(|id| id != "t04-00005 episode");
+        assert_eq!(point.items.len(), rows - 1, "{:?}", point.items);
+        let text = render(&doc);
+        assert!(text.contains("\n1 more extra is filed too. It needs no answer.\n"), "{text}");
+    }
+
     /// While extras are kept, a title that looks like a special feature is suggested as an extra, with today's reason.
     #[test]
     fn a_title_that_looks_like_a_special_feature_is_suggested_as_an_extra() {
