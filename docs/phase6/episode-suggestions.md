@@ -84,7 +84,7 @@ first episode typed, 999 are.
 - No question for a disc with no number in its name (C3) or after a gap (C4).
 - The one-line form of `lazymkvctl review` sends no `first`: there each title is given its number.
 - `lazymkvctl score` does not count the question.
-- The desktop app's own form of the question is phase 5b.
+- The desktop app's own form of the question comes with its review page (phase 5a since 2026-12-29).
 - A disc that is not asked, with no season known, still reads "no earlier disc of this season is known".
 - The sentence on where the numbers start can name a number that the open lines skip, when a line of the same sheet
   already stands on it.
