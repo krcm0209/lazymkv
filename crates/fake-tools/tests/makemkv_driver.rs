@@ -199,6 +199,7 @@ fn a_drive_listing_finds_the_index_and_ignores_msg_5010() {
     assert_eq!(listing.summary.drives.len(), 2);
     assert_eq!(listing.run.exit_code, Some(0));
     assert_eq!(listing.kill, Kill::None);
+    assert!(listing.ended, "its final message came");
     assert_eq!(fs::read(&out).unwrap(), DRIVES.as_bytes());
     let other = env.run(|ctx| list_drives(ctx, &program, false, "tok1", &out, None)).unwrap();
     assert_eq!(other.index, None);
@@ -223,6 +224,7 @@ fn a_listing_with_a_limit_is_killed_when_it_hangs() {
     assert!(started.elapsed() >= Duration::from_secs(5), "{:?}", started.elapsed());
     assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
     assert_eq!(listing.kill, Kill::Limit);
+    assert!(!listing.ended, "its final message did not come");
     assert!(listing.run.timed_out);
     assert!(!listing.run.cancelled);
     assert_eq!(listing.index, Some(0));

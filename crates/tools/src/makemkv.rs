@@ -122,8 +122,8 @@ pub fn drive_index(drives: &[robot::Drive], drive: &str) -> Option<u32> {
 }
 
 /// One drive listing: the index for the drive id, the reducer's summary, the run and which kill ended it (design parts
-/// 3.7, 5.4; Ruling W20). Def: T13; T3-19 adds `past_limit`, which PR #14 review round 1 (R31) replaces with `kill`.
-/// Use: T23, T26, T3-19.
+/// 3.7, 5.4; Ruling W20). Def: T13; T3-19 adds `past_limit`, which PR #14 review round 1 (R31) replaces with `kill`;
+/// the desktop app's engine part, task 10, adds `ended`. Use: T23, T26, T3-19.
 #[derive(Clone, Debug)]
 pub struct DriveListing {
     /// The `disc:` index of the drive id, or None when no DRV line names it.
@@ -136,6 +136,8 @@ pub struct DriveListing {
     /// (Ruling W20), `Kill::ExitWait` when the exit wait did (S57), `Kill::Cancel` for the cancel, `Kill::None` when it
     /// ended by itself (review round 1 of pull request 3, R31).
     pub kill: Kill,
+    /// Whether its final message came, so that it named every drive.
+    pub ended: bool,
 }
 
 /// Runs and records the drive listing into `out` (design part 5.4 step 1). Another MakeMKV process running gives `Err`
@@ -156,8 +158,8 @@ pub fn list_drives(
     limit: Option<Duration>,
 ) -> io::Result<DriveListing> {
     let args = drive_list_args(debug);
-    let (run, summary, kill) = run_makemkv(ctx, program, &args, out, limit, Call::DriveList, None)?;
-    Ok(DriveListing { index: drive_index(&summary.drives, drive), summary, run, kill })
+    let (run, summary, kill, ended) = run_makemkv(ctx, program, &args, out, limit, Call::DriveList, None)?;
+    Ok(DriveListing { index: drive_index(&summary.drives, drive), summary, run, kill, ended })
 }
 
 /// How a scan ended (design part 5.4 step 4, L5). Def: T13. Use: T23.
@@ -189,7 +191,7 @@ pub fn scan(
     let failed = |failure, message: &str| ScanOutcome::Failed { failure, message: message.to_string() };
     let args = scan_args(flags, source);
     let ran = run_makemkv(ctx, program, &args, out, Some(ctx.limits.scan), Call::Scan, None);
-    let (run, summary, kill) = match ran {
+    let (run, summary, kill, _) = match ran {
         Ok(ran) => ran,
         Err(error) => return busy_message(error).map(|message| failed(UNKNOWN, &message)),
     };
@@ -322,7 +324,7 @@ pub fn rip(
 ) -> io::Result<RipRun> {
     let call = Call::Rip { index: title, source: planned };
     let args = rip_args(flags, source, title, dir);
-    let (run, summary, kill) = match run_makemkv(ctx, program, &args, out, None, call, Some(watch)) {
+    let (run, summary, kill, _) = match run_makemkv(ctx, program, &args, out, None, call, Some(watch)) {
         Ok(ran) => ran,
         Err(error) => {
             let message = busy_message(error)?;
@@ -390,7 +392,7 @@ pub fn copy(
     watch: &RipWatch<'_>,
 ) -> io::Result<CopyRun> {
     let args = backup_args(flags, drive, dir);
-    let (run, summary, kill) = match run_makemkv(ctx, program, &args, out, None, Call::Backup, Some(watch)) {
+    let (run, summary, kill, _) = match run_makemkv(ctx, program, &args, out, None, Call::Backup, Some(watch)) {
         Ok(ran) => ran,
         Err(error) => {
             let message = busy_message(error)?;
@@ -882,6 +884,8 @@ impl ReadErrorRate {
 /// healthy one gives `watch.struggling(NoProgress)` and starts the count again. A cancel raised during that check wins
 /// once the share has answered. In the line callback, more than `limits.read_error_rate` read errors within 60 s give
 /// `watch.struggling(ReadErrors)`, once per run. These kills also set `timed_out`.
+///
+/// The last value of the result says whether the final message came.
 fn run_makemkv(
     ctx: &ToolCtx,
     program: &Path,
@@ -890,7 +894,7 @@ fn run_makemkv(
     limit: Option<Duration>,
     call: Call,
     watch: Option<&RipWatch>,
-) -> io::Result<(RunResult, RunSummary, Kill)> {
+) -> io::Result<(RunResult, RunSummary, Kill, bool)> {
     if let Some(busy) = makemkv_among(ctx.host.running_processes()) {
         return Err(io::Error::new(io::ErrorKind::ResourceBusy, busy));
     }
@@ -1031,7 +1035,7 @@ fn run_makemkv(
     if kill != Kill::None {
         std::thread::sleep(ctx.limits.after_kill);
     }
-    Ok((run, reader.finish(), kill))
+    Ok((run, reader.finish(), kill, final_at.get().is_some()))
 }
 
 #[cfg(test)]

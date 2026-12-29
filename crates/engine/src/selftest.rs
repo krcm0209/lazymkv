@@ -315,11 +315,9 @@ fn drive_check(windows: &[String], makemkv: Option<&[String]>) -> SelfTestCheck 
 /// drives there are: it printed its final message and at least one drive line. A `makemkvcon` that was ended before,
 /// or that started and died, says nothing about the drives. Def: the desktop app's engine part, task 10. Use: the same.
 fn listed_letters(listing: &DriveListing) -> Option<Vec<String>> {
-    let printed = String::from_utf8_lossy(&listing.run.stdout);
-    let ended = printed.split(['\r', '\n']).any(|line| line.starts_with("MSG:5010,"));
     let drives = &listing.summary.drives;
     let letter = |fields: &Vec<String>| fields.get(6).filter(|drive| !drive.is_empty()).cloned();
-    (ended && !drives.is_empty()).then(|| drives.iter().filter_map(letter).collect())
+    (listing.ended && !drives.is_empty()).then(|| drives.iter().filter_map(letter).collect())
 }
 
 /// The self-test's `start_at_sign_in` row (EP-R18): how the engine's task stands in Windows' Task Scheduler. An answer
