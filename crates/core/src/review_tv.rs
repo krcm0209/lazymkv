@@ -643,7 +643,7 @@ fn to_play(title: &DocTitle) -> Option<&String> {
 
 /// The titles of a show's sheet in the order of their lines: first the titles suggested as not wanted, by scan title
 /// (the plan's "New sentences" sheet), then by season and first episode, then the titles with no episode by scan
-/// title. Def: phase 4 pull request 3, Task 4.
+/// title. Def: phase 4 pull request 3, Task 4. Use: `files_line`, `group_tracks`, `item_order`.
 pub(crate) fn line_order(titles: &[DocTitle]) -> Vec<&DocTitle> {
     let mut ordered: Vec<&DocTitle> = titles.iter().filter(|title| title.episode.is_some()).collect();
     ordered.sort_by_key(|title| {
@@ -651,6 +651,29 @@ pub(crate) fn line_order(titles: &[DocTitle]) -> Vec<&DocTitle> {
         let first = line.and_then(|line| line.episodes.iter().min().copied());
         let kept = line.is_none_or(|line| line.left_out.is_none());
         (kept, first.is_none(), line.and_then(|line| line.season), first, title.scan_title)
+    });
+    ordered
+}
+
+/// The titles of `show`'s sheet in the order their items are asked and listed: `line_order`'s, but beside the question
+/// for the first episode (PU-15) the titles that want a number follow the ones that have one or are suggested as not
+/// wanted, in the order `suggestions` numbers them, and the titles with no suggestion come last. So the first title
+/// that wants a number is the one the first episode is asked for.
+pub(crate) fn item_order<'a>(titles: &'a [DocTitle], show: Option<&DocShow>, disc: &Disc) -> Vec<&'a DocTitle> {
+    let mut ordered = line_order(titles);
+    let Some(show) = show.filter(|show| matches!(show.first, Some(FirstEpisode::Ask(_)))) else { return ordered };
+    let wants = |title: &DocTitle| title.episode.as_ref().is_some_and(wants_a_number);
+    let mut numbers: Vec<u32> = titles.iter().filter(|title| wants(title)).map(|title| title.scan_title).collect();
+    numbers.sort_unstable();
+    // Only the first title of a group is suggested, so each of these is a group of its own.
+    let found: Vec<Group> = groups(disc, &numbers);
+    let wanted = tv::in_order(&found.iter().collect::<Vec<&Group>>(), disc, show.order);
+    let place = |title: &DocTitle| wanted.iter().position(|group| group.titles.contains(&title.scan_title));
+    // The sort is stable: the titles of one class keep `line_order`'s order.
+    ordered.sort_by_key(|title| match title.episode.as_ref() {
+        Some(line) if wants_a_number(line) => (1, place(title)),
+        Some(line) if line.episodes.is_empty() && line.left_out.is_none() => (2, None),
+        _ => (0, None),
     });
     ordered
 }
@@ -825,11 +848,11 @@ fn sentence_lines(out: &mut String, indent: &str, text: &str) {
 
 /// The episodes point's rows on a show's sheet: where the season came from (sentence 6), what the suggestions follow
 /// and where they start (7, 8) when a line is a suggestion, but not on a point raised for episode_misnumbered, whose
-/// suggestions are the numbers the names fit (PU-2), or that the first episode is not known in place of both (PU-15),
-/// where to play a title (9), TMDb's silence (13), then the season (10), the question for the first episode (PU-15),
-/// each title's line in `items`' order with its columns aligned (11), and what a line takes (12) when
-/// the point can be answered; at a hold after the copy, each row followed by its file of the copy to play (T44-R22) and
-/// what a line takes there (T44-R19).
+/// suggestions are the numbers the names fit (PU-2), or in place of both that the first episode is not known and what
+/// order the titles are listed in (PU-15), where to play a title (9), TMDb's silence (13), then the season (10), the
+/// question for the first episode (PU-15), each title's line in `items`' order with its columns aligned (11), and what
+/// a line takes (12) when the point can be answered; at a hold after the copy, each row followed by its file of the
+/// copy to play (T44-R22) and what a line takes there (T44-R19).
 pub(crate) fn show_rows(out: &mut String, indent: &str, doc: &ReviewDoc, show: &DocShow, point: &Point) {
     let season_from = match (show.season_from, show.season) {
         (_, None) | (SeasonFrom::Unknown, _) => "The season is not known.".to_string(),
@@ -858,6 +881,11 @@ pub(crate) fn show_rows(out: &mut String, indent: &str, doc: &ReviewDoc, show: &
         if let Some(disc) = asked {
             let unknown = format!("The disc's name says disc {disc}, and no earlier disc of this season is known.");
             out.push_str(&format!("{indent}{unknown}\n"));
+            let listed = match show.order {
+                SuggestOrder::Source => "The titles are listed in the order of the disc's playlists.",
+                SuggestOrder::TitleNumber => "The titles are listed in MakeMKV's title order.",
+            };
+            out.push_str(&format!("{indent}{listed}\n"));
         } else {
             let order = match show.order {
                 SuggestOrder::Source => "The suggestions follow the order of the disc's playlists",
@@ -1011,8 +1039,8 @@ fn covered(titles: &[&DocTitle]) -> String {
 
 /// T43-R19: the audio and subtitle points of a show's sheet folded into groups. Not called when `all`. The titles of
 /// one group have equal `Likeness`; a group of two or more becomes one point that keeps its first title's
-/// `title_key`, `items`, reasons and evidence, lists every title's key in `group` (first title first, in the order of
-/// the sheet's episode lines, then the titles with no line by key), and says sentence 19. A group of one title keeps
+/// `title_key`, `items`, reasons and evidence, lists every title's key in `group` (first title first, in
+/// `line_order`'s order, then the titles with no line by key), and says sentence 19. A group of one title keeps
 /// its point as it was, and every other point is kept as it is. The points are returned unsorted. Def: phase 4 pull
 /// request 3, Task 6. Use: `review_doc::build`.
 pub fn group_tracks(points: Vec<Point>, titles: &[DocTitle], disc: &Disc) -> Vec<Point> {
@@ -2809,6 +2837,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         let expected = r#"Episodes: 3 titles are long enough to be episodes.
    The disc's name says season 1.
    The disc's name says disc 3, and no earlier disc of this season is known.
+   The titles are listed in the order of the disc's playlists.
    To check one, play it from: S:\staging\job-1\rip
 
    Season?     [Enter = 1]
@@ -2838,6 +2867,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         assert_eq!(first_and_lines(&doc), (Some(FirstEpisode::Ask(2)), vec![vec![]; 4]));
         let text = render(&doc);
         let expected = r#"   The disc's name says disc 2, and no earlier disc of this season is known.
+   The titles are listed in the order of the disc's playlists.
    1 title looks like a special feature and is suggested as not wanted.
    To check one, play it from: S:\staging\job-1\rip
 
@@ -2845,9 +2875,75 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
    First episode on this disc?  Type its number.
 "#;
         assert!(text.contains(expected), "{text}");
-        let rows: Vec<&str> = text.lines().filter(|line| line.starts_with("   title ")).map(str::trim).collect();
         let feature = "title 7   35:00   not wanted?     smaller picture than the other titles";
-        assert_eq!(rows, [feature, "title 1   42:00   ?", "title 2   33:20   ?", "title 8   5:00    no suggestion"]);
+        let others = ["title 1   42:00   ?", "title 2   33:20   ?", "title 8   5:00    no suggestion"];
+        assert_eq!(title_rows(&text)[0], feature);
+        assert_eq!(title_rows(&text)[1..], others);
+    }
+
+    /// The scan titles of the episodes point's items, in the items' order.
+    fn items_order(doc: &ReviewDoc) -> Vec<u32> {
+        let point = doc.points.iter().find(|point| point.kind == PointKind::Titles).expect("the episodes point");
+        let of = |id: &String| doc.titles.iter().find(|title| title.items.iter().any(|item| &item.id == id));
+        point.items.iter().map(|id| of(id).expect("the item's title").scan_title).collect()
+    }
+
+    /// The rows of the titles on the sheet `text`.
+    fn title_rows(text: &str) -> Vec<&str> {
+        text.lines().filter(|line| line.starts_with("   title ")).map(str::trim).collect()
+    }
+
+    /// Beside the question for the first episode the titles that want a number are listed in the order the numbers will
+    /// follow, before the title with no suggestion, so that the first of them is the one the answer is for.
+    #[test]
+    fn the_titles_that_want_a_number_are_listed_in_the_order_of_the_numbers() {
+        let disc = bluray(&[(0, "0:05:00", 804), (1, "0:44:10", 803), (2, "0:44:10", 801), (3, "0:44:10", 802)]);
+        let ripped: Vec<(u32, PlannedRole, bool)> =
+            (0..4).map(|number| (number, suggestion(Some(1), vec![]), true)).collect();
+        let mut planned = plan(&disc, Kind::Tv, &ripped, Some("MADE_UP_S1_D3"));
+        planned.reviews = vec![ReviewReason::TvUnmapped];
+        let record = held(&disc, planned);
+        let given = Given { tmdb: None, ..Given::default() };
+        let doc = sheet(&record, &disc, &given);
+        assert_eq!(first_and_lines(&doc).0, Some(FirstEpisode::Ask(3)));
+        assert_eq!(items_order(&doc), [2, 3, 1, 0]);
+        let text = render(&doc);
+        let rows = ["title 2   44:10   ?", "title 3   44:10   ?", "title 1   44:10   ?"];
+        assert_eq!(title_rows(&text)[..3], rows, "{text}");
+        assert_eq!(title_rows(&text)[3], "title 0   5:00    no suggestion");
+        // The first episode given goes to the title listed first.
+        let with = ReviewWith { first: Some(9), ..ReviewWith::default() };
+        let numbered = sheet(&record, &disc, &Given { with, tmdb: None, ..Given::default() });
+        assert_eq!(suggested(&numbered), vec![(1, vec![11]), (2, vec![9]), (3, vec![10])]);
+        assert_eq!(items_order(&numbered), items_order(&doc));
+        // On a DVD the numbers follow MakeMKV's titles, and so do the lines.
+        let disc = Disc { is_dvd: true, ..disc };
+        let doc = sheet(&record, &disc, &given);
+        assert_eq!(items_order(&doc), [1, 2, 3, 0]);
+        let said = "   The disc's name says disc 3, and no earlier disc of this season is known.\n   The titles are \
+                    listed in MakeMKV's title order.\n";
+        assert!(render(&doc).contains(said), "{}", render(&doc));
+    }
+
+    /// The other lines keep their places: a title that looks like a special feature first, then one whose number
+    /// stands, both before the titles that want a number.
+    #[test]
+    fn the_titles_that_want_a_number_come_after_the_ones_that_have_one() {
+        let looks = [
+            (0, "0:05:00", 805, VIDEO_UHD, "1000000000"),
+            (1, "0:42:00", 803, VIDEO_UHD, "1000000000"),
+            (2, "0:42:00", 801, VIDEO_UHD, "1000000000"),
+            (4, "0:42:00", 802, VIDEO_UHD, "1000000000"),
+            (7, "0:35:00", 804, VIDEO, "1000000000"),
+        ];
+        let (disc, mut record, given) = held_pictured(&looks);
+        let planned = record.plan.as_mut().unwrap();
+        planned.evidence.name = disc_name(None, Some("MADE_UP_S1_D2"));
+        let stands = planned.titles.iter_mut().find(|title| title.title == 4).unwrap();
+        (stands.role, stands.suggested) = (suggestion(Some(1), vec![8]), false);
+        let doc = sheet(&record, &disc, &given);
+        assert_eq!(first_and_lines(&doc).0, Some(FirstEpisode::Ask(2)));
+        assert_eq!(items_order(&doc), [7, 4, 2, 1, 0]);
     }
 
     #[test]
@@ -4623,6 +4719,9 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         assert_eq!(rows[1], format!("title 1   22:00   ?\nTo play: {}", stream_file(1)));
         assert_eq!(rows[3], format!("title 3   11:00   no suggestion\nTo play: {}", stream_file(3)));
         assert!(render(&doc).contains(FIRST_QUESTION));
+        // The titles are listed in the order the numbers follow, then those with no suggestion.
+        assert_eq!(items_order(&doc), [1, 2, 0, 3, 4, 5, 6, 7, 8]);
+        assert!(render(&doc).contains("\n   The titles are listed in the order of the disc's playlists.\n"));
         let mut given = season_1();
         given.with.first = Some(4);
         let doc = copy_sheet(&record, &given, &disc);

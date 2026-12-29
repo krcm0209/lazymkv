@@ -1870,7 +1870,10 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
     if !titles_raised.is_empty() || every || waiting || nowhere {
         // A film's title items in plan order; a show's episode items in the order of their lines.
         let ids: Vec<String> = match tv {
-            true => review_tv::line_order(&titles).iter().map(|title| format!("{} episode", title.key)).collect(),
+            true => {
+                let ordered = review_tv::item_order(&titles, show.as_ref(), inputs.disc);
+                ordered.iter().map(|title| format!("{} episode", title.key)).collect()
+            }
             false => plan
                 .titles
                 .iter()
@@ -2136,7 +2139,8 @@ fn after_copy(inputs: &DocInputs<'_>, plan: &Plan, to_keep: &WhatToKeep) -> Resu
         // A show's episode items in the order of their lines; the reasons' sentences but tv_unmapped's, which the
         // head line says, after sentence 5.
         true => {
-            let ids = review_tv::line_order(&titles).iter().map(|title| format!("{} episode", title.key)).collect();
+            let ordered = review_tv::item_order(&titles, show.as_ref(), inputs.disc);
+            let ids = ordered.iter().map(|title| format!("{} episode", title.key)).collect();
             let said = titles_raised
                 .iter()
                 .filter(|reason| **reason != ReviewReason::TvUnmapped)
