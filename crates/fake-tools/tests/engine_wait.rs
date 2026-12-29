@@ -259,8 +259,9 @@ fn one_that_came_to_its_end_goes_on_too() {
     assert_eq!(count(&h, "Plan"), 1, "only A's: {:?}", h.steps().calls());
     drop(c);
     wait_for_call(&h, "Plan", 2);
+    all_dealt_with(&mut other);
     assert_eq!(h.state_of(&a), "Remuxing");
-    assert_eq!(count(&h, "Remux"), 1);
+    assert_eq!((count(&h, "Remux"), count(&h, "Plan")), (1, 2), "{:?}", h.steps().calls());
 }
 
 /// WR-R14: the token of the disc phase is free, since only A's remux runs, and a new disc waits all the same.
@@ -354,6 +355,18 @@ fn a_second_asker_keeps_the_stop() {
     assert_eq!(h.steps().calls(), ["RunScan"]);
     assert!(!h.engine_log().contains(TAKEN_BACK), "{}", h.engine_log());
     assert_eq!(h.engine_log().matches(WAITS).count(), 1, "one wait: {}", h.engine_log());
+}
+
+/// WR-R16: the engine stops for the first of them that is still there.
+#[test]
+fn two_askers_both_hear_why_the_first_one_asked() {
+    let h = scripted(slow_at("RunScan", 0));
+    h.insert("tok0", DISC_A);
+    wait_for_call(&h, "RunScan", 1);
+    let (first, first_id) = waiting(&h);
+    let (second, second_id) = ask_for(&h, "restart");
+    stopped_for(first, first_id, "update");
+    stopped_for(second, second_id, "update");
 }
 
 #[test]
@@ -480,11 +493,15 @@ fn a_retry_given_while_it_waits_is_taken_when_the_stop_is_taken_back() {
     assert_eq!(h.state_of(&b), "Fingerprinted", "B's scan still runs");
 }
 
-/// A step that a pulled disc left behind is none that runs, so the stop follows; the engine still waits for its end,
-/// and drops its result.
+/// A step that a pulled disc left behind is none that runs, so the stop follows at once; the engine still waits for its
+/// end, and drops its result.
 #[test]
 fn a_disc_pulled_while_it_waits_ends_the_wait() {
-    let h = scripted(slow_at("RipTitle", 0));
+    let rip = slow_time() * 3;
+    let ripped = StepResult { event: Some(Event::TitleRipped), message: None };
+    let h = scripted(main_line_with("RipTitle", StepScript::After(rip, ripped)));
+    // The rip begins later than this, so it ends later than `rip` after it.
+    let before = Instant::now();
     h.insert("tok0", DISC_A);
     wait_for_call(&h, "RipTitle", 1);
     let job = id_of(&h, DISC_A);
@@ -492,6 +509,8 @@ fn a_disc_pulled_while_it_waits_ends_the_wait() {
     h.remove("tok0");
     h.deliver();
     stopped(c, id);
+    let answered = before.elapsed();
+    assert!(answered < rip, "the client waited for the step that the disc left behind: {answered:?}");
     assert!(h.ended().0);
     let last = h.transitions(&job).pop().unwrap();
     assert_eq!((last.event, last.new), (Some(Event::MediaRemoved), State::Ripping));

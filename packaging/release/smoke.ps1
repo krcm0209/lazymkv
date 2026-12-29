@@ -161,6 +161,19 @@ function Wait-Status([string]$Ctl, [System.Diagnostics.Process]$Started) {
     throw "lazymkvctl status did not answer within 60 s; it last exited $($last.Code): $($last.Err.Trim())"
 }
 
+# Asks lazymkvctl status until it says that no engine is running, for at most 30 s, and fails when it never does.
+function Wait-NoEngine([string]$Ctl) {
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $last = $null
+    while ($clock.Elapsed.TotalSeconds -lt 30) {
+        $last = Invoke-Program $Ctl 'status' 15
+        $said = ($last.Err.Trim() -split '\r?\n')[0]
+        if ($last.Code -eq 4 -and $said -eq 'lazymkvctl: no engine is running') { return }
+        Start-Sleep -Milliseconds 500
+    }
+    throw "an engine still ran 30 s after lazymkvctl stop; status last exited $($last.Code): $($last.Err.Trim())"
+}
+
 # The engines that $Parent started and that run, as process objects that hold their handles: each lazymkv-engine.exe
 # whose parent has its number and that began no earlier than $Since, its start. Windows' conhost.exe can be its child
 # too. The caller holds $Parent's handle, so no other process has had that number since.
@@ -442,6 +455,8 @@ try {
                 try {
                     $stopped = Invoke-Program $ctl 'stop' 60
                     if ($stopped.Code -eq 0) {
+                        # stop is answered while the engine still closes its files, some of them in -Data.
+                        Wait-NoEngine $ctl
                         Write-Line 'lazymkvctl stop worked'
                     } else {
                         Write-Line "lazymkvctl stop did not work: it exited $($stopped.Code): $($stopped.Err.Trim())"
