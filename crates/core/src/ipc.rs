@@ -13,6 +13,7 @@ use crate::check_text::CheckCode;
 use crate::job::{FailureClass, NotifyEvent, State};
 use crate::keep::Key;
 use crate::lookup::tmdb::TmdbIdentity;
+use crate::pace::PaceKind;
 use crate::plan::season::episodes_sentence;
 use crate::plan::Plan;
 use crate::record::JobRecord;
@@ -687,7 +688,8 @@ pub fn read_reply(line: &str) -> Result<Reply, String> {
 }
 
 /// A job as the job list shows it (design part 9.3). `state` nests as `State` serialises, a `{"state": ...}` object.
-/// Every `Option` serialises as `null` and is never omitted (Ruling T7-a), except `episodes` (T42-R18).
+/// Every `Option` serialises as `null` and is never omitted (Ruling T7-a), except `episodes` (T42-R18),
+/// `expected_disc_out_unix`, `expected_in_library_unix` and `expected`.
 /// Def: T7. Use: T26, T28.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JobSummary {
@@ -728,6 +730,15 @@ pub struct JobSummary {
     /// `docs/phase2/engine.md`). The words are the engine's, so `job_summary` gives None. Always written. Def: the
     /// desktop app's engine part, task 14. Use: the desktop app.
     pub sentence: Option<String>,
+    /// When the disc is expected to be out, in Unix seconds. Absent when that cannot be told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_disc_out_unix: Option<u64>,
+    /// When the film is expected to be in the library, in Unix seconds. Absent when that cannot be told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_in_library_unix: Option<u64>,
+    /// The expected times as one sentence in the engine's local time, or why there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<String>,
 }
 
 /// What the plan's notes say of titles: each title it left out (`title_left_out`), and each label that names a cut
@@ -746,8 +757,9 @@ pub(crate) fn notes_on_titles(plan: &Plan) -> Vec<Noted> {
 /// The summary of `record` (design part 9.3). `review_reasons` is `sorted_unique` over the plan's `reviews`, each
 /// title's `rip_reviews` and each title's `decision.reviews`; `class` and `message` are Some only when the state is
 /// `Failed` (Ruling T7-c); `title` is the plan's identity title (Ruling T7-d). `struggling` is false: the record
-/// does not hold the mark (T35-R12). `sentence` is None: its words are the engine's. `notes` are the record's, then
-/// `notes_on_titles`. Def: T7. Use: T26. Changed: T35-4; the what-to-keep design's plan 3, Task 7.
+/// does not hold the mark (T35-R12). `sentence` is None: its words are the engine's. So are the three expected keys,
+/// which take the measured speeds and a clock. `notes` are the record's, then `notes_on_titles`. Def: T7. Use: T26.
+/// Changed: T35-4; the what-to-keep design's plan 3, Task 7.
 pub fn job_summary(record: &JobRecord) -> JobSummary {
     let mut reasons: Vec<ReviewReason> = record.plan.iter().flat_map(|plan| plan.reviews.iter().copied()).collect();
     for title in &record.titles {
@@ -774,6 +786,9 @@ pub fn job_summary(record: &JobRecord) -> JobSummary {
         struggling: false,
         filed_unix: record.filed_unix,
         sentence: None,
+        expected_disc_out_unix: None,
+        expected_in_library_unix: None,
+        expected: None,
     }
 }
 
@@ -947,6 +962,12 @@ pub struct Progress {
     /// the desktop app's engine part, task 1. Use: the desktop app's engine part, task 3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overall: Option<f64>,
+    /// The piece of the step that runs, in a step that has several; `fraction` is then that piece's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<PaceKind>,
+    /// The step's time limit in seconds, in a step that reports no fraction of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_s: Option<u64>,
 }
 
 /// The self-test's result (spec 4.5; design part 9.3; Ruling S8): one check per required program and place. Def: T7.
@@ -1426,7 +1447,8 @@ mod tests {
     #[test]
     fn pushes_carry_a_null_id_except_command_output() {
         let progress = Push::Progress(Progress { job: "abc-1".to_string(), step: "RipTitle".to_string(),
-            title: Some("t00-00800".to_string()), fraction: 0.5, overall: None });
+            title: Some("t00-00800".to_string()), fraction: 0.5, overall: None, part: None,
+            limit_s: None });
         assert_eq!(push_line(&progress, Some(9)),
             r#"{"v":1,"type":"progress","id":null,"payload":{"job":"abc-1","step":"RipTitle","title":"t00-00800","fraction":0.5}}"#);
         let output = Push::CommandOutput { stream: OutputStream::Stderr, line: "plan: refused".to_string() };
@@ -1461,6 +1483,33 @@ mod tests {
             r#""struggling":false,"filed_unix":null,"sentence":null}"#));
         let running = job_summary(&record(State::Ripping, Some("ripping t00-00800")));
         assert_eq!((running.class, running.message), (None, None));
+    }
+
+    #[test]
+    fn a_summary_without_an_estimate_is_what_it_was() {
+        let text = concat!(
+            r#"{"id":"abc-1","state":{"state":"Failed","class":"Unknown","from":{"state":"Scanned"}},"title":null,"#,
+            r#""fingerprint":"ABC","drive":"tok0","created_unix":1800000000,"updated_unix":1800000060,"#,
+            r#""review_reasons":[],"notes":[],"class":"Unknown","message":"cancelled by the owner","#,
+            r#""struggling":false,"filed_unix":null,"sentence":null}"#);
+        let failed = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Scanned) };
+        let summary = job_summary(&record(failed, Some(CANCELLED)));
+        assert_eq!(serde_json::to_string(&summary).unwrap(), text);
+        let read: JobSummary = serde_json::from_str(text).unwrap();
+        assert_eq!((read.expected_disc_out_unix, read.expected_in_library_unix, read.expected), (None, None, None));
+    }
+
+    #[test]
+    fn a_summary_with_an_estimate_carries_three_keys() {
+        let mut summary = job_summary(&record(State::Ripping, None));
+        summary.expected_disc_out_unix = Some(1_800_003_600);
+        summary.expected_in_library_unix = Some(1_800_006_600);
+        summary.expected = Some("No estimate yet.".to_string());
+        let text = serde_json::to_string(&summary).unwrap();
+        assert!(text.ends_with(concat!(
+            r#""struggling":false,"filed_unix":null,"sentence":null,"expected_disc_out_unix":1800003600,"#,
+            r#""expected_in_library_unix":1800006600,"expected":"No estimate yet."}"#)), "{text}");
+        assert_eq!(serde_json::from_str::<JobSummary>(&text).unwrap(), summary);
     }
 
     /// T42-R18: a TV plan that names an episode adds the key `episodes` after `title`; `title` stays the show's.
@@ -1674,9 +1723,23 @@ mod tests {
     #[test]
     fn progress_writes_the_whole_discs_part_after_the_steps() {
         let progress = Progress { job: "abc-1".to_string(), step: "CopyDisc".to_string(), title: None, fraction: 0.5,
-            overall: Some(0.5) };
+            overall: Some(0.5), part: None, limit_s: None };
         let line = push_line(&Push::Progress(progress), None);
         assert!(line.ends_with(r#""title":null,"fraction":0.5,"overall":0.5}}"#), "{line}");
+    }
+
+    #[test]
+    fn progress_names_its_part_and_its_limit() {
+        let plain = Progress { job: "abc-1".to_string(), step: "ExtractSubtitleEvidence".to_string(), title: None,
+            fraction: 0.5, overall: None, part: Some(PaceKind::Reading), limit_s: None };
+        let text = serde_json::to_string(&plain).unwrap();
+        assert!(text.ends_with(r#""fraction":0.5,"part":"reading"}"#), "{text}");
+        assert_eq!(serde_json::from_str::<Progress>(&text).unwrap(), plain);
+        let limited = Progress { step: "MakeMenuMap".to_string(), fraction: 0.0, part: None, limit_s: Some(14_400),
+            ..plain };
+        let text = serde_json::to_string(&limited).unwrap();
+        assert!(text.ends_with(r#""fraction":0.0,"limit_s":14400}"#), "{text}");
+        assert_eq!(serde_json::from_str::<Progress>(&text).unwrap(), limited);
     }
 
     #[test]

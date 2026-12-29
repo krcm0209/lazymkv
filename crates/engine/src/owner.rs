@@ -4983,7 +4983,7 @@ impl Owner {
         let fraction = fraction.clamp(0.0, 1.0);
         let record = self.jobs.get(&job).map(|held| &held.record);
         let overall = record.and_then(|record| progress::overall(record, &step, title.as_deref(), fraction));
-        let progress = Progress { job, step, title, fraction, overall };
+        let progress = Progress { job, step, title, fraction, overall, part: None, limit_s: None };
         self.parts.clients.broadcast(&push_line(&Push::Progress(progress), None));
     }
 
