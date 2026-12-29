@@ -1,13 +1,15 @@
 //! A show's sheet in `lazymkvctl review` (phase 4 design, parts 8.2 to 8.5; rulings T43-R11, T43-R19, T43-R21,
-//! T43-R23): the sheet asked for again when the owner gives another show or season, the season question, one
-//! question per title's episode line, the grouped track points with the letter `e`, and each title's file before the
-//! last question. A show held after its copy (design part 11; T44-R21) is asked the show, the season and each line,
-//! with its file of the copy to play, and nothing else: the answers go once after the last line.
+//! T43-R23): the sheet asked for again when the owner gives another show or season, the season question, the question
+//! for the first episode of a later disc (PU-15), one question per title's episode line, the grouped track points with
+//! the letter `e`, and each title's file before the last question. A show held after its copy (design part 11;
+//! T44-R21) is asked the show, the season, the first episode where its sheet asks it, and each line, with its file of
+//! the copy to play, and nothing else: the answers go once after the last line.
 
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::remembered::{TitleOverrideEntry, TitleRole};
 use lazymkv_core::review_doc::{
-    self, DocShow, DocTitle, HeldAs, Item, ItemKind, Point, PointKind, IDENTITY_ID, SEASON_ID,
+    self, DocShow, DocTitle, EpisodeLine, FirstEpisode, HeldAs, Item, ItemKind, Point, PointKind, IDENTITY_ID,
+    SEASON_ID,
 };
 use lazymkv_core::review_tv;
 use serde_json::json;
@@ -27,10 +29,13 @@ const EACH_TITLE_AFTER_COPY: &str = "Each title:  Enter = as shown, or not wante
      or 12-13 for two   s2e5 for another season   n not wanted";
 /// Sentence 11's last form: Enter on a line with no suggestion.
 const NO_SUGGESTION: &str = "This title has no suggestion. Type a number, or n.";
+/// The question for the first episode of a later disc with no earlier one known (PU-15).
+const FIRST_EPISODE: &str =
+    "First episode on this disc?  Type its number, or Enter to type each title's number yourself.";
 /// The word an episode answer of `n` is sent as.
 const NOT_WANTED: &str = "not_wanted";
 
-/// Why the two steps before the episodes stopped.
+/// Why the steps before the episodes stopped.
 pub(super) enum Stop {
     /// The input ended: nothing was sent.
     Ended,
@@ -39,15 +44,17 @@ pub(super) enum Stop {
 }
 
 impl Session<'_> {
-    /// Design part 8.2's two steps, after the identity question (`picked` is its answer, None for Enter): when the
-    /// sheet is, or with `picked` becomes, a show's whose episodes point is open, the season is asked; then, when the
-    /// show or the season differs from what the document was built for, `review` is asked again with them and the new
-    /// sheet is printed. A film picked on a film's sheet is asked no season. A job held after its copy is asked the
-    /// same way: a show on its sheet, or picked, asks the season and the sheet again (T44-R16, T44-R21), and a film
-    /// picked on a show's copy sheet asks the sheet again for the film, whose copy questions follow. Another film
-    /// picked on a held film's sheet asks the sheet again too (`another_film`): one that asks its titles is printed
-    /// again whole (T44-E7), and of any other only how short the disc is for that film is said (`say_how_short`,
-    /// PU-1). Ok(true) when the sheet was asked for again.
+    /// Design part 8.2's two steps and the first episode's, after the identity question (`picked` is its answer, None
+    /// for Enter): when the sheet is, or with `picked` becomes, a show's whose episodes point is open, the season is
+    /// asked; then, when the show or the season differs from what the document was built for, `review` is asked again
+    /// with them and the new sheet is printed. A film picked on a film's sheet is asked no season. A job held after its
+    /// copy is asked the same way: a show on its sheet, or picked, asks the season and the sheet again (T44-R16,
+    /// T44-R21), and a film picked on a show's copy sheet asks the sheet again for the film, whose copy questions
+    /// follow. Another film picked on a held film's sheet asks the sheet again too (`another_film`): one that asks its
+    /// titles is printed again whole (T44-E7), and of any other only how short the disc is for that film is said
+    /// (`say_how_short`, PU-1). Then, when the sheet now in hand asks for the first episode (`asks_first`), that is
+    /// asked: a number asks `review` again with it and prints the new sheet (PU-15), and Enter sends nothing. Ok(true)
+    /// when the sheet was asked for again.
     pub(super) fn settle_the_sheet(&mut self, picked: Option<TmdbIdentity>) -> Result<bool, Stop> {
         self.picked = picked;
         let identity = picked.or(self.built.identity);
@@ -57,28 +64,65 @@ impl Session<'_> {
         }
         self.season_given = season;
         let another_film = self.another_film(identity);
-        if !self.needs_sheet_again(identity, season) && !another_film {
-            return Ok(false);
+        let again = another_film || self.needs_sheet_again(identity, season);
+        if again {
+            let quiet = another_film && !self.questions().iter().any(|(_, item)| item.kind == ItemKind::Title);
+            self.sheet_again(identity, season, None).map_err(Stop::Failed)?;
+            if quiet {
+                self.say_how_short();
+            } else {
+                let _ = writeln!(self.out);
+                self.print_sheet();
+            }
         }
-        let quiet = another_film && !self.questions().iter().any(|(_, item)| item.kind == ItemKind::Title);
-        self.sheet_again(identity, season).map_err(Stop::Failed)?;
-        if quiet {
-            self.say_how_short();
-        } else {
-            let _ = writeln!(self.out);
-            self.print_sheet();
+        if !self.asks_first() {
+            return Ok(again);
         }
+        let Some(first) = self.ask_first().ok_or(Stop::Ended)? else { return Ok(again) };
+        self.sheet_again(identity, season, Some(first)).map_err(Stop::Failed)?;
+        let _ = writeln!(self.out);
+        self.print_sheet();
         Ok(true)
+    }
+
+    /// Whether the first episode is asked (PU-15): the sheet in hand asks for it, and its episodes point takes answers.
+    fn asks_first(&self) -> bool {
+        let asks = self.doc.show.as_ref().is_some_and(|show| matches!(show.first, Some(FirstEpisode::Ask(_))));
+        asks && self.episodes_open()
+    }
+
+    /// Whether the sheet has an episodes point that takes answers.
+    fn episodes_open(&self) -> bool {
+        self.doc.points.iter().any(|point| point.kind == PointKind::Titles && point.answerable)
+    }
+
+    /// The first episode on the disc, until the owner types a number from 1 or presses Enter, which is Some(None):
+    /// each title's number is then typed at its line. A wrong answer says `review_tv::first_answer`'s sentence and
+    /// asks again. None when the input ended.
+    fn ask_first(&mut self) -> Option<Option<u32>> {
+        loop {
+            let _ = writeln!(self.out, "{FIRST_EPISODE}");
+            let _ = self.out.flush();
+            let typed = self.read_line()?;
+            if typed.is_empty() {
+                return Some(None);
+            }
+            match review_tv::first_answer(&typed) {
+                Ok(first) => return Some(Some(first)),
+                Err(refusal) => {
+                    let _ = writeln!(self.out, "{refusal}");
+                }
+            }
+        }
     }
 
     /// Whether the season is asked: `identity` is not a film, and the sheet is a show's with an episodes point that
     /// takes answers, or `identity` is a show given on a film's sheet, whose episodes point is not known yet. A film
     /// picked on a show's sheet (design part 8.4) is asked no season.
     fn asks_season(&self, identity: Option<TmdbIdentity>) -> bool {
-        let episodes_open = self.doc.points.iter().any(|point| point.kind == PointKind::Titles && point.answerable);
         let film = identity.is_some_and(|identity| identity.kind == TmdbKind::Movie);
         match &self.doc.show {
-            Some(_) => !film && episodes_open,
+            Some(_) => !film && self.episodes_open(),
             None => identity.is_some_and(|identity| identity.kind == TmdbKind::Tv),
         }
     }
@@ -130,16 +174,22 @@ impl Session<'_> {
         at_the_gate && film && identity != self.built.identity
     }
 
-    /// Asks `review` again with `identity` and `season` (each only when given) and `--all` as given, and takes its
-    /// document in place of the one in hand (design part 8.2). Err is the exit code: 1 for the engine's refusal, 4 for
-    /// a document this lazymkvctl does not read or a closed connection, each printed.
-    pub(super) fn sheet_again(&mut self, identity: Option<TmdbIdentity>, season: Option<u32>) -> Result<(), i32> {
+    /// Asks `review` again with `identity`, `season` and `first`, the first episode on the disc (each only when
+    /// given), and `--all` as given, and takes its document in place of the one in hand (design part 8.2; PU-15).
+    /// Err is the exit code: 1 for the engine's refusal, 4 for a document this lazymkvctl does not read or a closed
+    /// connection, each printed.
+    pub(super) fn sheet_again(&mut self, identity: Option<TmdbIdentity>, season: Option<u32>, first: Option<u32>)
+        -> Result<(), i32>
+    {
         let mut payload = json!({"job": self.job, "all": self.all});
         if let Some(identity) = identity {
             payload["identity"] = serde_json::to_value(identity).expect("an identity serialises");
         }
         if let Some(season) = season {
             payload["season"] = json!(season);
+        }
+        if let Some(first) = first {
+            payload["first"] = json!(first);
         }
         let document = self.peer.ask("review", payload).map_err(|failure| failure.report(self.err))?;
         let Some(doc) = readable(document) else {
@@ -294,10 +344,11 @@ impl Session<'_> {
     }
 
     /// One title's line (sentence 11) until the owner types an answer `review_tv::episode_answer` reads, or Enter on a
-    /// line that shows numbers or stands or is suggested as not wanted; Enter on a line with nothing says
-    /// `NO_SUGGESTION`, and a wrong answer its sentence, and the line is asked again. At a hold after the copy the
-    /// row is two lines (the second names the file to play) and Enter on a line with nothing shown is not wanted
-    /// (T44-R19). Some(None) for Enter on a line no word can write. None when the input ended.
+    /// line that shows numbers or stands or is suggested as not wanted; Enter on a line with nothing, or one that wants
+    /// a number (PU-15), says `NO_SUGGESTION`, and a wrong answer its sentence, and the line is asked again. At a hold
+    /// after the copy the row is two lines (the second names the file to play) and Enter on a line with nothing shown
+    /// is not wanted (T44-R19), unless the line wants a number. Some(None) for Enter on a line no word can write. None
+    /// when the input ended.
     fn ask_episode(&mut self, title: &DocTitle, item: &Item, show: &DocShow) -> Option<Option<String>> {
         loop {
             let _ = writeln!(self.out, "{}", review_tv::episode_row(title, show));
@@ -513,15 +564,20 @@ enum Shown {
     Word(String),
     /// Numbers that no answer word writes (not one run): nothing is sent for the line, which then stands as shown.
     Unwritten,
-    /// No numbers: Enter is no answer.
+    /// No numbers to take: Enter is no answer.
     Nothing,
 }
 
-/// Enter on `title`'s line (T43-R11): the line as shown. A line suggested as not wanted (`left_out`) gives what a
+/// Enter on `title`'s line (T43-R11): the line as shown. A line that wants a number (suggested, with no episodes and
+/// not left out; PU-15) gives nothing at either hold. A line suggested as not wanted (`left_out`) gives what a
 /// typed `n` gives (LO-R8), and at a hold after the copy (`after_copy`) so does a line that shows nothing: a title the
 /// answers do not name is not wanted there (T44-R19).
 fn as_shown(title: &DocTitle, item: &Item, show: &DocShow, after_copy: bool) -> Shown {
     let numbers = title.episode.as_ref().map(|line| line.episodes.as_slice()).unwrap_or_default();
+    let wants_a_number = |line: &EpisodeLine| line.suggested && line.episodes.is_empty() && line.left_out.is_none();
+    if title.episode.as_ref().is_some_and(wants_a_number) {
+        return Shown::Nothing;
+    }
     if numbers.is_empty() {
         let left_out = title.episode.as_ref().is_some_and(|line| line.left_out.is_some());
         let not_wanted = item.stands == NOT_WANTED || left_out || after_copy;

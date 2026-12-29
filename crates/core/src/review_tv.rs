@@ -1165,6 +1165,8 @@ const RANGE_MAX: u32 = 1000;
 
 /// Sentence 10's third form: a season answer that is not a whole number.
 const NOT_A_SEASON: &str = "Not a season. Type a number, or 0 for the specials.";
+/// The first episode on a disc is no whole number from 1 (PU-15).
+const NOT_A_FIRST: &str = "Not an episode number. Type a number from 1.";
 
 /// Sentence 26 for `word`.
 fn not_an_episode(word: &str) -> String {
@@ -1218,6 +1220,12 @@ pub fn episode_answer(id: &str, word: &str, season: Option<u32>) -> Result<Title
 /// phase 4 pull request 3, Task 5. Use: Tasks 7, 10.
 pub fn season_answer(word: &str) -> Result<u32, String> {
     whole(word.trim()).ok_or_else(|| NOT_A_SEASON.to_string())
+}
+
+/// The first episode on a disc (PU-15): a whole number from 1. Else what to type. Spaces around the word are not part
+/// of it.
+pub fn first_answer(word: &str) -> Result<u32, String> {
+    whole(word.trim()).filter(|number| *number >= 1).ok_or_else(|| NOT_A_FIRST.to_string())
 }
 
 /// Sentence 14, once for each answered episode that `show.listed` does not hold; empty when `listed` is empty. Only
@@ -3811,6 +3819,17 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         assert_eq!(season_answer(" 12 "), Ok(12));
         for word in ["", "x", "-1", "+1", "s3", "3.5", "99999999999"] {
             assert_eq!(season_answer(word), Err(SEASON_WORDS.to_string()), "{word:?}");
+        }
+    }
+
+    const FIRST_WORDS: &str = "Not an episode number. Type a number from 1.";
+
+    #[test]
+    fn a_first_episode_is_a_whole_number_from_1() {
+        assert_eq!(first_answer("1"), Ok(1));
+        assert_eq!(first_answer(" 90 "), Ok(90));
+        for word in ["", "0", "x", "-1", "+1", "e5", "9-10", "3.5", "99999999999"] {
+            assert_eq!(first_answer(word), Err(FIRST_WORDS.to_string()), "{word:?}");
         }
     }
 

@@ -3590,3 +3590,153 @@ fn the_tracks_of_a_title_left_out_with_enter_are_not_asked() {
     assert!(out.contains("Your answers:\nTitle t01-00802:\n  track 4: SDH\nTitle t02-00803:\n  track 4: SDH\n"),
             "{out}");
 }
+
+/// The question of a later disc with no earlier one known (PU-15).
+const FIRST_QUESTION: &str =
+    "First episode on this disc?  Type its number, or Enter to type each title's number yourself.";
+/// What a wrong answer to it says.
+const NOT_A_FIRST: &str = "Not an episode number. Type a number from 1.\n";
+
+/// `show_doc` for disc 2 of season 1 with no earlier disc known (PU-15): the season lists 12 episodes, every line
+/// wants a number, and the sheet asks which episode comes first.
+fn later_disc_doc() -> ReviewDoc {
+    use lazymkv_core::review_doc::{DocEpisode, FirstEpisode};
+    let mut doc = show_doc();
+    let show = doc.show.as_mut().unwrap();
+    (show.season, show.start, show.after) = (Some(1), 1, None);
+    show.first = Some(FirstEpisode::Ask(2));
+    show.listed = (1..=12).map(|number| DocEpisode { number, name: None, minutes: Some(22) }).collect();
+    for title in &mut doc.titles {
+        let line = title.episode.as_mut().unwrap();
+        (line.season, line.episodes, line.fits, line.file) = (Some(1), Vec::new(), None, None);
+    }
+    doc
+}
+
+/// `later_disc_doc` as the engine builds it with `first`: each title in the lines' order takes the next number.
+fn given_first_doc(first: u32) -> ReviewDoc {
+    let mut doc = later_disc_doc();
+    let show = doc.show.as_mut().unwrap();
+    (show.first, show.start) = (Some(lazymkv_core::review_doc::FirstEpisode::Given), first);
+    let show = show.clone();
+    for (title, number) in doc.titles.iter_mut().zip(first..) {
+        let line = title.episode.as_mut().unwrap();
+        line.episodes = vec![number];
+        line.fits = Some(true);
+        line.file = review_tv::episode_path(&show, Some(1), &[number]);
+    }
+    doc
+}
+
+/// The roles of the three lines of `given_first_doc(first)`, by scan title.
+fn from_first(first: u32) -> Vec<(u32, lazymkv_core::remembered::TitleRole)> {
+    vec![(1, episodes_of(1, &[first + 2])), (2, episodes_of(1, &[first + 1])), (3, episodes_of(1, &[first]))]
+}
+
+/// PU-15: the first episode is asked after the season; a number asks the sheet again with it, the new sheet is
+/// printed, and Enter takes its numbers. After another season it is asked of the sheet that season gave.
+#[test]
+fn the_first_episode_is_asked_after_the_season_and_the_sheet_comes_again() {
+    let doc = later_disc_doc();
+    let given = given_first_doc(9);
+    let then = vec![Say::Ok(value_of(&given)), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "\n1\n9\n\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(kinds(&requests), ["review", "review", "review_action"]);
+    let identity = json!({"kind": "tv", "id": 900401});
+    let asked = json!({"job": JOB, "all": false, "identity": identity, "season": 1, "first": 9});
+    assert_eq!(requests[1]["payload"], asked);
+    let printed = format!("{FIRST_QUESTION}\n\n{}\n", review_doc::render(&given));
+    assert!(out.contains("Season?     [Enter = 1]\n") && out.contains(&printed), "{out}");
+    assert_eq!(out.matches(FIRST_QUESTION).count(), 1, "{out}");
+    assert_eq!(episodes_in(&requests[2]), (Some(SHOW), Some(1), from_first(9)));
+
+    // Built for season 3: the sheet is asked again for season 1 before the first episode is asked.
+    let mut built = show_doc();
+    built.show.as_mut().unwrap().season = Some(3);
+    let then = vec![Say::Ok(value_of(&doc)), Say::Ok(value_of(&given)), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &built, then, "\n1\n9\n\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(kinds(&requests), ["review", "review", "review", "review_action"]);
+    assert_eq!(requests[1]["payload"], json!({"job": JOB, "all": false, "identity": identity, "season": 1}));
+    assert_eq!(requests[2]["payload"], asked);
+    assert_eq!(episodes_in(&requests[3]), (Some(SHOW), Some(1), from_first(9)));
+}
+
+/// An answer that is no number from 1 is said so and the question asked again. When the input ends there, nothing
+/// is sent.
+#[test]
+fn a_wrong_first_episode_is_asked_again() {
+    let doc = later_disc_doc();
+    let then = vec![Say::Ok(value_of(&given_first_doc(9))), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "\n\n0\nx\n9\n\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let refused = format!("{FIRST_QUESTION}\n{NOT_A_FIRST}");
+    assert!(out.contains(&format!("{refused}{refused}{FIRST_QUESTION}\n")), "{out}");
+    assert_eq!(out.matches(NOT_A_FIRST).count(), 2, "{out}");
+    assert_eq!(requests[1]["payload"]["first"], json!(9));
+
+    let (_, out, _, requests) = review(&["review", JOB], &doc, Vec::new(), "\n\n", true);
+    assert!(out.contains(FIRST_QUESTION), "{out}");
+    assert_eq!(kinds(&requests), ["review"], "{out}");
+}
+
+/// Enter asks no other sheet, and a line that wants a number has no Enter: each title is typed.
+#[test]
+fn enter_at_the_first_episode_asks_every_title() {
+    let doc = later_disc_doc();
+    let (code, out, err, requests) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\n\n4\n5\n6\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(kinds(&requests), ["review", "review_action"]);
+    let row = review_tv::episode_row(&doc.titles[0], doc.show.as_ref().unwrap());
+    let refused = format!("{row}\nThis title has no suggestion. Type a number, or n.\n{row}\n");
+    assert!(out.contains(&format!("{FIRST_QUESTION}\n")) && out.contains(&refused), "{out}");
+    assert_eq!(episodes_in(&requests[1]).2, from_first(4));
+}
+
+/// At a hold after the copy, Enter does not drop a title that wants a number; a line with nothing suggested still
+/// takes Enter as not wanted (T44-R19).
+#[test]
+fn at_a_copy_hold_enter_does_not_drop_a_title_that_wants_a_number() {
+    use lazymkv_core::remembered::TitleRole;
+    let doc = copied(later_disc_doc());
+    let (code, out, err, requests) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\n\n4\n\nn\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.contains(FIRST_QUESTION), "{out}");
+    assert_eq!(out.matches("This title has no suggestion. Type a number, or n.\n").count(), 2, "{out}");
+    let roles = vec![(1, TitleRole::Ignored), (2, TitleRole::Ignored), (3, episodes_of(1, &[4]))];
+    assert_eq!(episodes_in(&requests[1]).2, roles);
+}
+
+/// A first episode past the season's list is taken, and each file with no episode name is said before the last
+/// question.
+#[test]
+fn a_first_episode_past_the_season_is_shown_as_unlisted() {
+    let doc = later_disc_doc();
+    let then = vec![Say::Ok(value_of(&given_first_doc(90))), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "\n\n90\n\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let notes: String = (90..=92)
+        .map(|number| {
+            format!(
+                "Episode {number} is not in TMDb's list for season 1 (12 episodes), so its file will carry no \
+                 episode name.\n"
+            )
+        })
+        .collect();
+    assert!(out.contains(&format!("{notes}{FILE_IT_NOW_LINE}\n")), "{out}");
+    assert_eq!(episodes_in(&requests[2]).2, from_first(90));
+}
+
+/// The sheet of a disc whose earlier one is known asks no first episode.
+#[test]
+fn a_sheet_with_an_earlier_disc_known_asks_no_first_episode() {
+    let doc = show_doc();
+    let (code, out, err, requests) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(!out.contains("First episode on this disc?"), "{out}");
+    assert_eq!(kinds(&requests), ["review", "review_action"]);
+}
