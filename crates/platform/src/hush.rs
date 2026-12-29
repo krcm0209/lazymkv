@@ -16,7 +16,9 @@ static HOOK: Once = Once::new();
 
 /// Runs `call`; a panic in it writes nothing to standard error. Every other thread's panics are written as before. A
 /// thread that `call` starts is hushed only when it runs `hushed_alike`'s closure, as those of `within` and `Bounded`
-/// do. Def: the desktop app's engine part, task 12. Use: the same.
+/// do. One thread that holds a part of a tried value does not: `lazymkv-resolve` in `lazymkv-clients`, which does not
+/// know this crate. It holds the host of an address, and as far as is known no panic there prints it. Def: the desktop
+/// app's engine part, task 12. Use: the same.
 pub fn hushed<T>(call: impl FnOnce() -> T) -> T {
     /// Sets the thread back as it was, also when `call` panics.
     struct Before(bool);

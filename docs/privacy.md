@@ -8,9 +8,9 @@ code as it is today.
 | To whom | What | When | How to turn it off |
 |---|---|---|---|
 | [TheDiscDB](#thediscdb) | Two codes worked out from the disc | A new job for a disc | There is no switch today |
-| [TMDb](#tmdb) | Your TMDb token, the disc's name, what you type in a review | A new job, a review, a self-test | Remove the token; new discs are then ripped but not filed |
-| [Your webhook](#your-webhook) | A short message about each job, with the film's title or the disc's name, and at times a file's full path | Only if you set one | Switch it off or remove the webhook |
-| [Your network share](#your-own-storage) | The films, the rips and what was read from their subtitles; more with tuning evidence on | Only if you choose a share | Choose a local folder |
+| [TMDb](#tmdb) | Your TMDb token, the disc's name, what you type in a review | A new job, a review, an answer that is missing or out of date, a self-test, a token that you try | Remove the token; new discs are then ripped but not filed |
+| [Your webhook](#your-webhook) | A short message about each job, with the film's title or the disc's name, and at times a file's full path | Only if you set one; trying one makes a connection and sends no message | Switch it off or remove the webhook |
+| [Your network share](#your-own-storage) | The films, the rips and what was read from their subtitles; more with tuning evidence on | Only if you choose a share; trying one sends a small file or your login | Choose a local folder |
 | [MakeMKV's own servers](#makemkv) | What MakeMKV sends is not known to us | When MakeMKV runs | In MakeMKV's preferences |
 | [Your AI agent's service](#agent-mode) | Pictures and text from the disc's menu | Only in agent mode, which is off | Leave it off |
 
@@ -61,8 +61,9 @@ title, and the original language decides which audio is kept.
 film or a show in a review; when you approve a job or file it again; when you run the self-test or try a token; and when
 a saved answer is more than six months old and is needed again.
 
-**Turning it off:** run `lazymkvctl secret unset tmdb_token`. Without a token lazymkv asks TMDb nothing. It still rips
-a new disc and gives it back, but the job then waits, or is held for you, and is not filed until you set a token again.
+**Turning it off:** run `lazymkvctl secret unset tmdb_token`. Without a stored token lazymkv asks TMDb nothing, unless
+you try one with `lazymkvctl check-value`. It still rips a new disc and gives it back, but the job then waits, or is
+held for you, and is not filed until you set a token again.
 
 ## Your webhook
 
@@ -115,10 +116,14 @@ What goes there:
   MakeMKV's logs, the disc's file list, the websites' answers and your review answers. The setting is off unless you
   turn it on. That folder is for you alone, and lazymkv sends it nowhere else.
 
-The self-test also writes a small file in each of these folders and deletes it again. Apart from the tuning copy, the
-settings, logs and job records of lazymkv stay on this PC, in `C:\ProgramData\lazymkv`. If the engine cannot start, it
-may leave `start-refused.json` there too: the time, lazymkv's version and the reason. The next start that works removes
-it.
+The self-test also writes a small file in each of these folders and deletes it again. `lazymkvctl check-value` does the
+same in a folder that you type, before it is one of your settings. If you try a share's user name and password with it,
+they go to the computer with that share before they are saved. `lazymkvctl make-folder` makes one empty folder where you
+say.
+
+Apart from the tuning copy, the settings, logs and job records of lazymkv stay on this PC, in `C:\ProgramData\lazymkv`.
+If the engine cannot start, it may leave `start-refused.json` there too: the time, lazymkv's version and the reason. The
+next start that works removes it.
 
 ## MakeMKV
 
@@ -209,7 +214,8 @@ more, and leaves out each part in which it still finds something.
 - **File paths.** Neither website is ever sent one. Your webhook can be, as shown above.
 - **Your MakeMKV key.** lazymkv reads it for one purpose: to remove it from the MakeMKV logs that it keeps.
 - **Your token, webhook addresses and share passwords.** They are kept in Windows Credential Manager. The token goes
-  only to TMDb, a webhook address is used only to reach that webhook, and a password goes only to its share.
+  only to TMDb, a webhook address is used only to reach that webhook, and a password goes only to its share. One that
+  you only try goes to the same place and is not kept.
 
 lazymkv downloads no program, no update and no model while it runs, and it does not look for a new version of itself.
 Everything it needs is in the release zip, apart from MakeMKV, Java, and the two things agent mode needs: the menu
