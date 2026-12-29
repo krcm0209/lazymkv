@@ -424,7 +424,7 @@ not read for them (T45-E16).
 | 11 | Set identity takes a show; Assign titles takes episodes and the kind answers of part 8.4; a group's track answer; Enter takes what the line shows; what Discard and Re-finalise do for a TV job |
 | 12 | `filed` for a TV job |
 | 16, row 4 | points to this document; acceptance as part 15.2 |
-| 16, later-features item 2 | phase 4 designs TV; the suggestion comes from the titles' order and the session; the DVD guard it names is still open |
+| 16, later-features item 2 | phase 4 designs TV; the suggestion comes from the titles' order and the session; the DVD guard it names is still open (built since as PU-16) |
 
 ## 17. The designer's calls, for the owner to check
 
@@ -476,4 +476,4 @@ Left for later:
 
 - **The real libraries** (Y4-2): the move itself, LIB-7's question, and finding a film or show filed under another folder name.
 - **Phase 5:** the app's review screen over the same document; Preview that opens a player.
-- **No phase yet:** dialogue evidence and splitting a title at chapters (spec 16, later-features item 2), with the DVD play-all guard it names; filing sure episodes while others are held (approach B); versions of an episode; A2's second limit (Y4-7); new rows of the label table; a job that goes back to its disc to rip more titles; and the phase 3 design's "no phase yet" items, which phase 4 does not touch.
+- **No phase yet:** dialogue evidence and splitting a title at chapters (spec 16, later-features item 2), with the DVD play-all guard it names (the guard is since built as PU-16, `docs/phase6/episode-suggestions.md`); filing sure episodes while others are held (approach B); versions of an episode; A2's second limit (Y4-7); new rows of the label table; a job that goes back to its disc to rip more titles; and the phase 3 design's "no phase yet" items, which phase 4 does not touch.

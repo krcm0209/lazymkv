@@ -121,12 +121,16 @@ order. Only titles of episode length (15 to 120 minutes) count as parts, and the
 the shortest. The play-all itself may have any length. A Blu-ray or UHD is as before. A disc that TheDiscDB maps takes
 its episodes from TheDiscDB, as before.
 
-- Where it is on the sheet, it is suggested as not wanted, and the episode numbers go to the other titles.
+- Where one of at most 120 minutes is on the sheet, it is suggested as not wanted, and the episode numbers go to the
+  other titles.
+- A longer one is on a show's sheet only when the disc was planned as a film and it was ripped. Its line is empty, and
+  the owner types `n`.
+- The parts count also when they were not ripped, or when their numbers stand already (R28).
 - A title that one free episode of TMDb's season fits by itself (within 15% of its running time) is never suggested so.
-- It does not count when lazymkv decides from the titles' lengths whether the disc is TV, or compares them with a show's
-  running times. A DVD with a play-all is TV, unless the owner, TheDiscDB or a TMDb match says film.
-- The rule files nothing and drops no title from the plan. A play-all of at most 120 minutes is ripped, and a number
-  typed on its line files it.
+- A play-all does not count when lazymkv decides from the titles' lengths whether the disc is TV, or compares them with
+  a show's running times. A DVD with a play-all is TV, unless the owner, TheDiscDB or a TMDb match says film.
+- The rule files nothing. A play-all of at most 120 minutes is ripped, and a number typed on its line files it. A
+  longer one is not ripped from a TV disc no database knows, also when it is the rule that made the disc TV.
 
 The sheet of a made-up disc, once the season is given:
 
@@ -172,8 +176,8 @@ changed. Over the 604 DVDs it replays:
 | Titles right | 1,996 to 2,021 | 557 to 569 | 2,145 to 2,179 |
 | Discs right | 397 to 406 | 99 to 101 | 431 to 442 |
 
-So two numbers of PU-15's counts above are now a little better: with the first episode typed, 1,001 of the 1,452 later
-discs are right (999), and over every disc 1,820 (1,809).
+So two numbers of PU-15's counts are now a little better. With the first episode typed, 1,001 of the 1,452 later discs
+are right (999, above). Over every disc, 1,820 are (1,809, in `docs/phase6/episode-counts.md`).
 
 A further look over the public DVDs, with code that is not in the repository, at the discs with a play-all by length, by
 TheDiscDB's labels and with the season marker of the disc's name counted:
@@ -206,20 +210,25 @@ than 120 minutes.
 - **R20.** In the choices of what to keep, a play-all is no matter of taste: it repeats other titles.
 - **R22.** A DVD's play-alls are left out of the comparison with a show's running times too, in both places the plan
   makes it, as a Blu-ray's are.
-- **R24.** The sheet looks for a play-all only among the lines whose numbers do not stand yet. A sheet with its parts
-  numbered and the play-all open is not made in the ordinary course, since an approval must answer every title. At worst
-  a play-all is suggested as an episode there, on a job that is still held.
 - **R25.** A film whose only feature is a DVD's play-all by length is not held for it (8.3 rule 3.5 still reads segments
   only). So a DVD that the owner calls a film can file its longest title without a second question. A length is weaker
   proof than segments, and a film that only a TMDb match made a film is held anyway.
 - **R26.** None for the owner: only the order of a function's parameters.
-- **R27.** A play-all of at most 120 minutes is ripped and can be filed. A longer one is not ripped from a TV disc no
-  database knows, as before. **The approved plan was wrong here:** it said "On a DVD nothing is dropped, so the play-all
-  is ripped and the owner can still file it". That holds only up to 120 minutes. Ripping the longer ones too would copy
-  the whole disc a second time on 217 of the 601 public DVDs of episodes. This is put to the owner with the pull
-  request. The cost: a film whose halves are titles too is planned as TV without its long title. Answered as a film, the
-  sheet says to discard the job and remember the film, and the disc is ripped again. No such film is among the public
-  ones.
+- **R27.** What happens with a long play-all:
+  - A play-all of at most 120 minutes is ripped and can be filed. A longer one is not ripped from a TV disc no database
+    knows.
+  - **The approved plan was wrong here.** It said "On a DVD nothing is dropped, so the play-all is ripped and the owner
+    can still file it". That holds only up to 120 minutes. Ripping the longer ones too would copy the whole disc a
+    second time on 217 of the 601 public DVDs of episodes.
+  - The cost: on a disc that was TV already, this is as before. On a disc that the rule makes TV it is new, since the
+    long title was ripped there as a film before. That is 12 of the public DVDs of episodes (by TheDiscDB's labels) and
+    no film.
+  - A film whose halves are titles too is planned as TV without its long title. Answered as a film, the sheet says to
+    discard the job and remember the film, and the disc is ripped again. No such film is among the public ones.
+  - The owner was told on 2026-12-28, and the pull request says it.
+- **R28.** The plan and the sheet look for a play-all among all titles the plan considers (no menu loops, none too
+  short), also the ones that were not ripped or whose numbers stand. Before, a play-all ripped alone from a DVD taken
+  for a film was offered as episode 1 once the owner said it is a show.
 
 ### Not done, and what stays wrong
 
@@ -230,9 +239,13 @@ than 120 minutes.
 - C9's cost: a real play-all is offered an episode number when TMDb lists a free episode of about its length. The owner
   types `n`.
 - Without TMDb's season C9 cannot act: a double-length episode that is as long as two others is suggested as not wanted.
+- Also without TMDb's running times: episodes that are each as long as two other titles in a row, such as two
+  featurettes of half their length, are suggested as not wanted, and the featurettes get the numbers. No guard was
+  built: it would be a rule nobody has counted (R29).
 - A film DVD whose episode-length extras add up to the film, known to nothing but the disc, is now planned as TV. It is
   held, as every TV disc without a database is.
-- The sheet looks only at the lines whose numbers do not stand (R24).
+- A film DVD that a TMDb match names, with extras of episode length that add up to the film, used to file by itself. It
+  is now held for the owner's yes (T44-R13).
 - Nothing was tried on a real disc.
 
 ### How it was checked
@@ -240,10 +253,11 @@ than 120 minutes.
 On the Mac, on stand-ins, with made-up discs:
 
 - Whole jobs on a made-up DVD (`corpus/scenarios/tv-unknown-play-all-dvd`) are in `engine_tv_sheet.rs`: Enter files the
-  four episodes, and a number typed on the play-all's line files it. Passed: `engine_tv_sheet`,
-  `ctl_engine` and `engine_tv` of `lazymkv-fake-tools`, 120 together.
-- `lazymkv-core`: 3,184 passed. `lazymkv-ctl`: 305 passed. `lazymkv-core` and `lazymkv-dev` together after the kind
-  change: 3,924 passed. `engine_copy` 19 and `engine_disc_phase` 74 passed.
+  four episodes, and a number typed on the play-all's line files it.
+- Passed, after the last change to the code: `engine_tv_sheet` 68, `ctl_engine` 28, `engine_tv` 25, `compare_job` 26
+  and `report` 39 of `lazymkv-fake-tools`. `lazymkv-core`: 3,184, and 1 and 6 in its other test files. `lazymkv-ctl`:
+  305. `lazymkv-dev`: 743.
+- `engine_copy` 19 and `engine_disc_phase` 74 passed after the kind change.
 - `golden check` gave the same result as before: 49 pass, 0 fail, 24 skipped.
 
 The whole suite runs on CI.
