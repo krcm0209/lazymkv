@@ -222,8 +222,8 @@ pub fn copy_subtitles(
 /// What both copies ask of a run that ended by itself: exit code 0, and that the rip, the argument after `-i`, was read
 /// to its end. Behind any other exit code stands the first reason in the record of errors, a read that stopped early
 /// (FM-R9) or a changed time (FM-R17): `ffmpeg exited with code 234 (Non-monotonic DTS)`. That is FFmpeg's -22, and
-/// Windows shows it as -22. Without a reason, or without the record, the code stands alone. Def: FM-4. Use: FM-4, FM-7.
-pub fn copied_whole(run: &RunResult, args: &[String], out: &Path) -> Result<(), String> {
+/// Windows shows it as -22. Without a reason, or without the record, the code stands alone.
+fn copied_whole(run: &RunResult, args: &[String], out: &Path) -> Result<(), String> {
     if run.exit_code != Some(0) {
         let failed = format!("ffmpeg exited with code {}", code_text(run.exit_code));
         return Err(match first_said(out, |line| cut_short_in(line).or_else(|| changed_time_in(line))) {

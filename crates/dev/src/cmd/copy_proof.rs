@@ -2,12 +2,15 @@
 //! FFmpeg's copy and the quick check of a finished film on one real rip, before the engine uses them and again for each
 //! later build of FFmpeg (phase 2 design, part 11.3). Both are the code that ships, `lazymkv_tools`; this module only
 //! makes up a layout that changes as much as one can, and prints what they say, the times they take, and whether
-//! MakeMKV's own numbers in the rip's header hold (FM-R16). With `--reads` nothing is copied: FFmpeg reads the rip, and
-//! only those numbers are compared.
+//! MakeMKV's own numbers in the rip's header hold (FM-R16). It also compares the fields of `ffprobe`'s two answers that
+//! say how to decode and show the pictures and the sound, which the engine does not.
 //!
-//! It makes `<folder>/copy-proof.mkv` and its records in the folder `<folder>/copy-proof`, neither of which may be
-//! there before, and deletes both at its end unless `--keep` is given. A stop by Ctrl+C or by closing the window does
-//! the same on Windows; on other systems it ends the command at once and leaves them.
+//! With `--reads` the very same copy goes into the null device. So FFmpeg refuses what it refuses in a real one, and
+//! its numbers are compared, but no file is made whose header, set-up and pieces could be looked at.
+//!
+//! It makes `<folder>/copy-proof.mkv`, though not with `--reads`, and its records in the folder `<folder>/copy-proof`.
+//! What it makes may not be there before, and is deleted at its end unless `--keep` is given. A stop by Ctrl+C or by
+//! closing the window does the same on Windows; on other systems it ends the command at once and leaves them.
 //!
 //! Anyone may see what it prints: numbers, codecs, kinds, languages and words of its own. A line of FFmpeg's or an
 //! error goes through `Private` first. The last line is `RESULT ok` (exit code 0) or `RESULT FAILED: <first reason>`
@@ -24,17 +27,16 @@ use std::time::{Duration, Instant};
 use lazymkv_core::disc::{StreamKind, DURATION_MATCH_S};
 use lazymkv_core::ipc::{OutputStream, CANCELLED};
 use lazymkv_core::recording::files::{MkvTrack, MkvmergeIdent};
-use lazymkv_core::robot::duration_seconds;
 use lazymkv_core::settings::Settings;
 use lazymkv_core::tracks::layout::{Layout, OutputTrack};
 use lazymkv_core::verify::VerifyReport;
 use lazymkv_platform::{native_guard, Host, ProcessGuard};
 use lazymkv_tools::{
-    copied_whole, copy_counts, copy_final, count_differences, evidence_args, final_args, header, makemkv_count,
-    mark_and_text, piece_differences, pieces, read_piece, run_while_moving, with_suffix, CancelToken, CopyCounts, Keep,
-    Limits, MakeMkvCount, Moving, Piece, PieceListing, ToolCtx, TrackCount, TrackPair,
+    copy_counts, copy_final, count_differences, final_args, header, makemkv_count, mark_and_text, picture_seconds,
+    piece_differences, pieces, read_piece, with_suffix, CancelToken, CopyCounts, Limits, MakeMkvCount, Piece,
+    PieceListing, ToolCtx, TrackCount, TrackPair,
 };
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::menu_agent::system_host;
 use crate::evidence::Ctx;
@@ -44,6 +46,9 @@ const NAME: &str = "copy-proof";
 
 /// The arguments after the command's name. Def: FM-7. Use: FM-7.
 pub const SYNOPSIS: &str = "<rip.mkv> --to <folder> --ffmpeg <program> --ffprobe <program> [--keep] [--reads]";
+
+/// Where `--reads` copies to: the file of this system that keeps nothing. Def: FM-7. Use: FM-6, FM-7.
+pub const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 
 /// The most kinds of FFmpeg's lines that are shown.
 const KINDS: usize = 10;
@@ -247,22 +252,23 @@ impl Proof<'_> {
         ran.unwrap_or_else(|error| Err(format!("{program} could not run: {error}")))
     }
 
-    fn header(&self, file: &Path, out: &Path) -> Result<MkvmergeIdent, String> {
+    /// The header of a file, and the answer of `ffprobe` that it was read from, which stands in the record `out`.
+    fn header(&self, file: &Path, out: &Path) -> Result<(MkvmergeIdent, Value), String> {
+        const ODD: &str = "the header of a file does not read";
         let read = header(self.tools, &self.asked.ffprobe, file, out);
         // The sentence about an answer that does not read begins with its record, and may repeat a title from it.
         let private = |why: &String| why.starts_with(&out.display().to_string());
-        self.ended("ffprobe", read)
-            .map_err(|why| if private(&why) { "the header of a file does not read".to_string() } else { why })
+        let header =
+            self.ended("ffprobe", read).map_err(|why| if private(&why) { ODD.to_string() } else { why })?;
+        let answer = fs::read(out).map_err(|error| format!("the header of a file cannot be read again: {error}"))?;
+        Ok((header, serde_json::from_slice(&answer).map_err(|_| ODD)?))
     }
 
     /// The whole proof. `Err` holds why it could not go on; what else is wrong is in `fault`.
     fn run(&mut self) -> Result<(), String> {
         let bytes = fs::metadata(&self.asked.rip).map_err(|error| format!("<rip> cannot be read: {error}"))?.len();
-        let record = self.asked.records().join("rip-header.json");
-        let rip = self.header(&self.asked.rip, &record)?;
+        let (rip, answer) = self.header(&self.asked.rip, &self.asked.records().join("rip-header.json"))?;
         // Before anything of FFmpeg's is printed.
-        let answer = fs::read(&record).map_err(|error| format!("the rip's header cannot be read again: {error}"))?;
-        let answer: Value = serde_json::from_slice(&answer).map_err(|_| "the rip's header does not read again")?;
         self.private.learn(names_in(&answer));
         let seconds = picture_seconds(&rip);
         self.say(&format!("rip: {:.2} GiB, {} tracks, {} chapters, {seconds} s of pictures",
@@ -274,32 +280,43 @@ impl Proof<'_> {
             (attachments, others) =>
                 self.fault(&format!("streams that are no tracks: {attachments} attachments, {others} others")),
         }
-        if self.asked.reads { self.read(&rip) } else { self.copy(&rip, bytes, seconds) }
+        self.copy(&rip, &answer, bytes, seconds)
     }
 
-    /// The copy, and all that is compared.
-    fn copy(&mut self, rip: &MkvmergeIdent, bytes: u64, seconds: u64) -> Result<(), String> {
+    /// The copy, and all that is compared: with `--reads` its numbers alone, since it leaves no file. `answer` is what
+    /// `ffprobe` said of the rip.
+    fn copy(&mut self, rip: &MkvmergeIdent, answer: &Value, bytes: u64, seconds: u64) -> Result<(), String> {
         let (asked, layout) = (self.asked, layout(rip)?);
         let (copy, out) = (asked.copy(), asked.records().join("copy.txt"));
-        let args = final_args(&copy, &layout, &staged(&layout), rip, &asked.rip)?;
+        let (to, name) = if asked.reads { (Path::new(NULL_DEVICE), "read") } else { (copy.as_path(), "copy") };
+        let args = final_args(to, &layout, &staged(&layout), rip, &asked.rip)?;
         let started = Instant::now();
         let copied = copy_final(self.tools, &asked.ffmpeg, &args, bytes, &out);
-        self.say(&format!("copy: {}", since(started)));
+        self.say(&format!("{name}: {}", since(started)));
         let errors = errors(&out);
-        self.words(&errors);
-        self.ended("ffmpeg", copied)?;
-        let errors = errors.unwrap_or_default();
-
-        match self.header(&copy, &asked.records().join("copy-header.json")) {
-            Ok(finished) => self.compared("header", header_differences(&layout, rip, &finished)),
-            Err(why) if why == CANCELLED => return Err(why),
-            Err(why) => self.fault(&format!("header: {why}")),
+        for line in words(errors.as_deref(), &self.private) {
+            self.say(&line);
         }
-        let counts = copy_counts(&errors);
-        self.numbers(rip, &counts);
+        self.ended("ffmpeg", copied)?;
+
         let pairs: Vec<TrackPair> = (0..).zip(&layout.tracks)
             .map(|(finished, track)| TrackPair { rip: track.stream, finished, kind: track.kind }).collect();
+        if !asked.reads {
+            match self.header(&copy, &asked.records().join("copy-header.json")) {
+                Ok((finished, answer_of_copy)) => {
+                    self.compared("header", header_differences(&layout, rip, &finished));
+                    self.compared("set-up", set_up_differences(&pairs, answer, &answer_of_copy));
+                }
+                Err(why) if why == CANCELLED => return Err(why),
+                Err(why) => self.fault(&format!("header: {why}")),
+            }
+        }
+        let counts = copy_counts(&errors.unwrap_or_default());
+        self.numbers(rip, &counts);
         self.compared("counts", count_differences(&pairs, rip, &counts));
+        if asked.reads {
+            return Ok(());
+        }
 
         let in_rip: Vec<u32> = pairs.iter().map(|pair| pair.rip).collect();
         let in_copy: Vec<u32> = pairs.iter().map(|pair| pair.finished).collect();
@@ -336,56 +353,9 @@ impl Proof<'_> {
         }
     }
 
-    /// FFmpeg reads the rip as it does for a copy and writes nothing, for the numbers alone.
-    fn read(&mut self, rip: &MkvmergeIdent) -> Result<(), String> {
-        let (layout, out) = (layout(rip)?, self.asked.records().join("read.txt"));
-        let pictures = rip.tracks.iter().find(|track| track.r#type == "video");
-        let all = pictures.and_then(|track| makemkv_count(track).packets).unwrap_or(0);
-        let mut most = 0;
-        // `copy_final` would end this run, since it waits for a file to grow. Here the pictures say how far it is.
-        let mut moved = |line: &str| {
-            let frames = line.trim().strip_prefix("frame=").and_then(|frames| frames.trim().parse::<u64>().ok());
-            let Some(frames) = frames.filter(|frames| *frames > most) else { return false };
-            most = frames;
-            if all > 0 {
-                (self.tools.on_progress)((frames as f64 / all as f64).min(1.0));
-            }
-            true
-        };
-        let args = read_args(&self.asked.rip);
-        let started = Instant::now();
-        let ran = run_while_moving(self.tools, &self.asked.ffmpeg, &args, &out, Keep::All, &mut moved);
-        self.say(&format!("read: {}", since(started)));
-        let read = ran.map(|ended| match ended {
-            Moving::Cancelled => Err(CANCELLED.to_string()),
-            Moving::Stalled => Err("ffmpeg read no picture for stall_timeout_s and was killed".to_string()),
-            Moving::Ended(run) => copied_whole(&run, &args, &out),
-        });
-        let errors = errors(&out);
-        if let Err(why) = self.ended("ffmpeg", read) {
-            self.read_words(&errors);
-            return Err(why);
-        }
-        // What was read stands for what was written too, so the rule of the quick check compares it with MakeMKV's.
-        let read = copy_counts(errors.as_deref().unwrap_or_default()).read;
-        let counts = CopyCounts { written: read.clone(), read };
-        let mut hold = self.numbers(rip, &counts);
-        let pair = |track: &OutputTrack| TrackPair { rip: track.stream, finished: track.stream, kind: track.kind };
-        let pairs: Vec<TrackPair> = layout.tracks.iter().map(pair).collect();
-        let wrong = count_differences(&pairs, rip, &counts).len();
-        if wrong > 0 {
-            hold = false;
-            self.fault(&format!("MakeMKV's numbers do not hold for {wrong} of {} tracks", pairs.len()));
-        }
-        if !hold {
-            self.read_words(&errors);
-        }
-        Ok(())
-    }
-
     /// Prints MakeMKV's numbers of every track against FFmpeg's. A missing one is no failure for the engine (FM-R16),
-    /// but it is one here, since these numbers are what is to be proved: false then. The bytes of text prove nothing.
-    fn numbers(&mut self, rip: &MkvmergeIdent, counts: &CopyCounts) -> bool {
+    /// but it is one here, since these numbers are what is to be proved. The bytes of text prove nothing.
+    fn numbers(&mut self, rip: &MkvmergeIdent, counts: &CopyCounts) {
         for track in &rip.tracks {
             let read = u32::try_from(track.id).ok().and_then(|id| counts.read.get(&id));
             self.say(&numbers_line(track, read));
@@ -394,31 +364,6 @@ impl Proof<'_> {
         let missing = rip.tracks.iter().map(makemkv_count).filter(missing).count();
         if missing > 0 {
             self.fault(&format!("MakeMKV's numbers are missing for {missing} of {} tracks", rip.tracks.len()));
-        }
-        missing == 0
-    }
-
-    /// Prints what FFmpeg said, by the record of its errors.
-    fn words(&mut self, errors: &Option<String>) {
-        let lines = match errors {
-            Some(errors) => words(errors, &self.private),
-            None => vec!["the record of what ffmpeg said cannot be read".to_string()],
-        };
-        for line in lines {
-            self.say(&line);
-        }
-    }
-
-    /// The same for `--reads`, without the lines of the null muxer: it says of nearly each picture of some films that
-    /// the times go back, which is no fault of the read.
-    fn read_words(&mut self, errors: &Option<String>) {
-        let null = |line: &&str| line.starts_with("[null @ ");
-        let lines = errors.as_deref().unwrap_or_default().lines();
-        let left_out = lines.clone().filter(null).count();
-        let rest = lines.filter(|line| !null(line)).collect::<Vec<_>>().join("\n");
-        self.words(&errors.as_ref().map(|_| rest));
-        if left_out > 0 {
-            self.say(&format!("  {left_out} of the null muxer left out"));
         }
     }
 }
@@ -441,15 +386,6 @@ fn place(piece: Piece) -> &'static str {
         Piece::Middle => "middle",
         Piece::End => "end",
     }
-}
-
-/// The arguments of `--reads`: the copy's own up to the rip's path, then every track, to nowhere.
-fn read_args(rip: &Path) -> Vec<String> {
-    let mut args = evidence_args(Path::new("-"), &[], rip);
-    let input = args.iter().position(|arg| arg == "-i").map_or(args.len(), |at| at + 2);
-    args.truncate(input);
-    args.extend(["-map", "0", "-c", "copy", "-copyinkf", "-f", "null", "-"].map(String::from));
-    args
 }
 
 /// The layout that is tried: every track of the rip, the sound tracks in reversed order and the subtitle tracks too,
@@ -514,16 +450,6 @@ fn chapters(header: &MkvmergeIdent) -> i64 {
     header.chapters.first().map_or(0, |edition| edition.num_entries)
 }
 
-/// The length of the rip's pictures in whole seconds, by MakeMKV's own number, else that of the file (see `pieces`).
-fn picture_seconds(rip: &MkvmergeIdent) -> u64 {
-    let pictures = rip.tracks.iter().find(|track| track.r#type == "video");
-    let length = pictures.and_then(|track| track.properties.get("tag_duration")?.as_str()?.split('.').next());
-    match length.and_then(duration_seconds) {
-        Some(seconds) => seconds.into(),
-        None => u64::try_from(rip.container.properties.duration / 1_000_000_000).unwrap_or(0),
-    }
-}
-
 fn language(track: &MkvTrack) -> &str {
     track.properties.get("language").and_then(Value::as_str).unwrap_or("und")
 }
@@ -574,6 +500,39 @@ fn header_differences(layout: &Layout, rip: &MkvmergeIdent, finished: &MkvmergeI
     let [of_rip, of_copy] = [rip, finished].map(|header| header.container.properties.duration as f64 / 1e9);
     if (of_rip - of_copy).abs() > f64::from(DURATION_MATCH_S) {
         said.push(format!("length {of_rip:.1} s in the rip, {of_copy:.1} s in the copy"));
+    }
+    said
+}
+
+/// The fields of a track in `ffprobe`'s answer that are no part of its set-up: those that the copy changes on purpose,
+/// and those that only say where the track lies.
+const NO_SET_UP: [&str; 7] = ["index", "tags", "disposition", "start_pts", "start_time", "duration", "duration_ts"];
+
+/// The fields in which the two answers of `ffprobe` tell the set-up of the pictures and the sound differently: colour,
+/// HDR, Dolby Vision, shape, channels and all else that is not in `NO_SET_UP`, side data too. The names of the fields
+/// are `ffprobe`'s own; a value is never repeated. Subtitle tracks are left out, since `ffprobe` tells the size and the
+/// length of theirs otherwise for a good copy too.
+fn set_up_differences(pairs: &[TrackPair], rip: &Value, copy: &Value) -> Vec<String> {
+    fn track(answer: &Value, number: u32) -> Option<&Map<String, Value>> {
+        answer["streams"].as_array()?.iter().find(|stream| stream["index"] == number)?.as_object()
+    }
+    let mut said = Vec::new();
+    for pair in pairs.iter().filter(|pair| pair.kind != StreamKind::Subtitles) {
+        let name = format!("track {} ({})", pair.finished + 1, pair.kind.as_str());
+        let (Some(rip), Some(copy)) = (track(rip, pair.rip), track(copy, pair.finished)) else {
+            said.push(format!("{name}: not in both headers"));
+            continue;
+        };
+        let more = copy.keys().filter(|field| !rip.contains_key(*field));
+        for field in rip.keys().chain(more).filter(|field| !NO_SET_UP.contains(&field.as_str())) {
+            let how = match (rip.get(field), copy.get(field)) {
+                (Some(rip), Some(copy)) if rip == copy => continue,
+                (Some(_), Some(_)) => "differs",
+                (Some(_), None) => "is only in the rip",
+                (None, _) => "is only in the copy",
+            };
+            said.push(format!("{name}: {field} {how}"));
+        }
     }
     said
 }
@@ -647,9 +606,12 @@ fn names_in(header: &Value) -> Vec<String> {
     lines.map(String::from).collect()
 }
 
-/// What FFmpeg said: how many lines, and those marked as a warning or higher without their numbers, equal ones counted
-/// together, errors first.
-fn words(errors: &str, private: &Private) -> Vec<String> {
+/// What FFmpeg said, by the record of its errors: how many lines, and those marked as a warning or higher without their
+/// numbers, equal ones counted together, errors first.
+fn words(errors: Option<&str>, private: &Private) -> Vec<String> {
+    let Some(errors) = errors else {
+        return vec!["the record of what ffmpeg said cannot be read".to_string()];
+    };
     let mut kinds: Vec<(bool, String, usize)> = Vec::new();
     let (mut marked, mut left_out) = (0, 0);
     for line in errors.lines() {
@@ -705,9 +667,11 @@ mod tests {
     use super::*;
     use crate::testutil::{Scratch, ScratchExt};
     use lazymkv_core::recording::files::MkvChapters;
+    use lazymkv_core::recording::header::file_header;
     use lazymkv_platform::fakes::{kill_handle, FakeHost};
     use lazymkv_platform::{GuardedChild, KillHandle, Spawn};
-    use serde_json::{json, Map};
+    use lazymkv_tools::header_args;
+    use serde_json::json;
     use std::io::{Cursor, Read};
     use std::sync::Mutex;
 
@@ -789,18 +753,6 @@ mod tests {
     }
 
     #[test]
-    fn the_length_is_that_of_the_pictures() {
-        let mut rip = header_of(&[("audio", "AC-3", "eng"), ("video", "VC-1", "und")], 0);
-        rip.container.properties.duration = 7_201_900_000_000;
-        assert_eq!(picture_seconds(&rip), 7201);
-        for (length, seconds) in [("01:30:00.250000000", 5400), ("0:01:40", 100), ("odd", 7201)] {
-            rip.tracks[0].properties.insert("tag_duration".to_string(), json!("09:00:00.000000000"));
-            rip.tracks[1].properties.insert("tag_duration".to_string(), json!(length));
-            assert_eq!(picture_seconds(&rip), seconds, "{length}");
-        }
-    }
-
-    #[test]
     fn each_tenth_is_told_once() {
         let told = AtomicU32::new(0);
         let tenths: Vec<Option<u32>> =
@@ -834,14 +786,14 @@ mod tests {
 [in#0 @ 0x77] [error] Error opening input /films/Secret Film (2001)/secret_t00.mkv, not /out/copy-proof.mkv.
 not marked
 ";
-        assert_eq!(words(errors, &private()), [
+        assert_eq!(words(Some(errors), &private()), [
             "ffmpeg said 11 lines, 7 of them warnings or errors",
             "  1 x [in#N @ N] [error] Error opening input <rip>, not <copy>.",
             "  1 x [warning] odd in <folder>",
             "  2 x [vost#N:N/copy @ N] [matroska @ N] [warning] Invalid DTS: N PTS: N, replacing by guess",
             "  3 left out, since they may hold a name",
         ]);
-        assert_eq!(words("", &private()), ["ffmpeg said 0 lines, 0 of them warnings or errors"]);
+        assert_eq!(words(Some(""), &private()), ["ffmpeg said 0 lines, 0 of them warnings or errors"]);
     }
 
     /// A name may hold a path or a file name, which is replaced in the line before the name is looked for.
@@ -862,7 +814,7 @@ not marked
     fn only_ten_kinds_of_lines_are_shown() {
         let mut errors: String = ('a'..='k').map(|kind| format!("[warning] odd {kind}{kind}\n")).collect();
         errors.push_str("[fatal] the end\n");
-        let said = words(&errors, &private());
+        let said = words(Some(&errors), &private());
         assert_eq!(said.len(), 12, "{said:?}");
         assert_eq!(said[1], "  1 x [fatal] the end");
         assert_eq!((said[10].as_str(), said[11].as_str()), ("  1 x [warning] odd ii", "  and 2 other kinds"));
@@ -972,7 +924,8 @@ not marked
         }
     }
 
-    /// The rip: MakeMKV's numbers are right, but for the bytes of the text.
+    /// The rip: MakeMKV's numbers are right, but for the bytes of the text. Of the fields that say how to decode and
+    /// show a track there are a few.
     fn rip() -> Value {
         let track = |index: u64, kind: &str, codec: &str, bytes: u64, tags: Value| {
             let mut stream = json!({"index": index, "codec_type": kind, "codec_name": codec, "tags": tags});
@@ -980,7 +933,7 @@ not marked
             stream["tags"]["NUMBER_OF_BYTES-eng"] = json!(bytes.to_string());
             stream
         };
-        json!({
+        let mut film = json!({
             "streams": [
                 track(0, "video", "mpeg2video", 30, json!({"DURATION-eng": "00:01:40.000000000"})),
                 track(1, "audio", "ac3", 20, json!({"language": "fra", "title": "Night Commentary"})),
@@ -990,7 +943,13 @@ not marked
             ],
             "chapters": [{"tags": {"title": "The Harbour"}}, {"tags": {"title": "Dawn"}}],
             "format": {"duration": "100.500000", "tags": {"title": "Made Up Film"}}
-        })
+        });
+        let pictures = &mut film["streams"][0];
+        (pictures["width"], pictures["color_transfer"]) = (json!(3840), json!("smpte2084"));
+        pictures["side_data_list"] = json!([{"side_data_type": "DOVI configuration record", "dv_profile": 8}]);
+        film["streams"][1]["channels"] = json!(6);
+        film["streams"][4]["width"] = json!(1920);
+        film
     }
 
     fn film(path: &str) -> Value {
@@ -1016,7 +975,7 @@ not marked
         Answer::good(listing)
     }
 
-    /// The copy does what its arguments say, or only reads the rip.
+    /// The copy does what its arguments say. The null device keeps nothing of it.
     fn ffmpeg(args: &[String]) -> Answer {
         let after = |flag: &str| -> Vec<&str> {
             args.windows(2).filter(|pair| pair[0] == flag).map(|pair| pair[1].as_str()).collect()
@@ -1032,11 +991,6 @@ not marked
         let mut stderr = format!("[info] Input #0, matroska,webm, from '{path}':\n[info]     title : Made Up Film\n");
         stderr += &format!("[a @ 0x77] [warning] {path} is odd at 5\n[warning] Night Commentary is odd\n");
         stderr.extend(streams.iter().enumerate().map(|(at, stream)| line("Input", at, stream, "read")));
-        if args.last().unwrap() == "-" {
-            let null = "[null @ 0x77] [error] Application provided invalid, non monotonically increasing dts\n";
-            stderr.push_str(&null.repeat(2));
-            return Answer { stdout: "frame=1\nfps=0\nframe=1\nframe=3\n".to_string(), stderr, code: 0 };
-        }
         let mut copied = Vec::new();
         for (place, id) in after("-map").iter().enumerate() {
             let stream = &streams[id.strip_prefix("0:").unwrap().parse::<usize>().unwrap()];
@@ -1045,11 +999,14 @@ not marked
                 .map(|tag| tag.split_once('=').unwrap()).map(|(tag, text)| (tag.to_string(), json!(text))).collect();
             let marks: Map<String, Value> = after(&format!("-disposition:{place}"))[0].split('+')
                 .map(|mark| (mark.to_string(), json!(1))).collect();
-            copied.push(json!({"index": place, "codec_type": stream["codec_type"], "codec_name": stream["codec_name"],
-                "tags": tags, "disposition": marks}));
+            let mut stream = stream.clone();
+            (stream["index"], stream["tags"], stream["disposition"]) = (json!(place), json!(tags), json!(marks));
+            copied.push(stream);
         }
         let made = json!({"streams": copied, "chapters": rip["chapters"], "format": rip["format"]});
-        fs::write(args.last().unwrap(), made.to_string()).unwrap();
+        if args.last().unwrap() != NULL_DEVICE {
+            fs::write(args.last().unwrap(), made.to_string()).unwrap();
+        }
         let size = fs::metadata(path).unwrap().len();
         let (some, most) = (size / 4, size * 13 / 20);
         Answer { stdout: format!("total_size=N/A\ntotal_size={some}\ntotal_size={most}\n"), stderr, code: 0 }
@@ -1135,6 +1092,7 @@ not marked
             "  1 x [a @ N] [warning] <rip> is odd at N",
             "  1 left out, since they may hold a name",
             "header: no difference",
+            "set-up: no difference",
         ];
         expected.extend(NUMBERS);
         expected.extend([
@@ -1194,24 +1152,38 @@ not marked
         }
     }
 
+    /// The same with `--reads`. A sound packet that steps back in time ends the copy, so it has to end that run too.
     #[test]
     fn a_failed_copy_says_why_and_is_deleted() {
-        for (code, stderr, why) in [
-            (1, "[error] odd\n", "ffmpeg exited with code 1"),
+        let back = "[aost#0:1/copy @ 0x77] [error] Non-monotonic DTS; previous: 1243, current: 1242; \
+            Error submitting a packet to the muxer: Invalid argument\n";
+        for (code, stderr, why, line) in [
+            (1, "[error] odd\n", "ffmpeg exited with code 1", "[error] odd"),
             (0, "[error] Error during demuxing: odd\n",
-                "ffmpeg could not read <rip> to its end (Error during demuxing)"),
+                "ffmpeg could not read <rip> to its end (Error during demuxing)", "[error] Error during demuxing: odd"),
+            (234, back, "ffmpeg exited with code 234 (Non-monotonic DTS)",
+                "[aost#N:N/copy @ N] [error] Non-monotonic DTS; previous: N, current: N; \
+                    Error submitting a packet to the muxer: Invalid argument"),
         ] {
-            let trial = Trial::new();
-            let ended = trial.run(&|args| {
-                let mut answer = play(args);
-                if args.contains(&"-i".to_string()) {
-                    (answer.stderr, answer.code) = (stderr.to_string(), code);
-                }
-                answer
-            });
-            assert_eq!((ended.code, ended.lines.last().unwrap()), (1, &format!("RESULT FAILED: {why}")));
-            assert!(ended.lines.contains(&"ffmpeg said 1 lines, 1 of them warnings or errors".to_string()));
-            assert_eq!(trial.left(), [RIP]);
+            for reads in [false, true] {
+                let mut trial = Trial::new();
+                trial.asked.reads = reads;
+                let ended = trial.run(&|args| {
+                    let mut answer = play(args);
+                    if args.contains(&"-i".to_string()) {
+                        (answer.stderr, answer.code) = (stderr.to_string(), code);
+                    }
+                    answer
+                });
+                assert_eq!((ended.code, &ended.lines[2..]), (1, &[
+                    "ffmpeg said 1 lines, 1 of them warnings or errors".to_string(),
+                    format!("  1 x {line}"),
+                    why.to_string(),
+                    format!("RESULT FAILED: {why}"),
+                ][..]), "{reads}");
+                assert_eq!(ended.starts.len(), 2, "nothing is looked at after it");
+                assert_eq!(trial.left(), [RIP]);
+            }
         }
     }
 
@@ -1229,8 +1201,9 @@ not marked
     #[test]
     fn a_cancel_stops_the_run_and_deletes() {
         let has = |args: &[String], arg: &str| args.iter().any(|one| one == arg);
-        for (at, starts) in [("copy", 2), ("header", 3), ("piece", 4)] {
-            let trial = Trial::new();
+        for (at, reads, starts) in [("copy", false, 2), ("header", false, 3), ("piece", false, 4), ("copy", true, 2)] {
+            let mut trial = Trial::new();
+            trial.asked.reads = reads;
             let ended = trial.run(&|args| {
                 let good = play(args);
                 let step = if has(args, "-i") {
@@ -1292,10 +1265,13 @@ not marked
     fn a_missing_record_of_ffmpegs_words_is_said() {
         let trial = Trial::new();
         fs::create_dir(trial.asked.records()).unwrap();
-        let out = trial.asked.records().join("read.txt");
-        assert_eq!(errors(&out), None);
-        fs::write(with_suffix(&out, ".stderr"), b"odd \xff").unwrap();
-        assert_eq!(errors(&out).as_deref(), Some("odd \u{fffd}"));
+        let out = trial.asked.records().join("copy.txt");
+        let said = || words(errors(&out).as_deref(), &private());
+        assert_eq!(said(), ["the record of what ffmpeg said cannot be read"]);
+        fs::write(with_suffix(&out, ".stderr"), b"[info] odd \xff\n").unwrap();
+        assert_eq!(said(), ["ffmpeg said 1 lines, 0 of them warnings or errors"], "bytes that are no text do no harm");
+        fs::write(with_suffix(&out, ".stderr"), "").unwrap();
+        assert_eq!(said(), ["ffmpeg said 0 lines, 0 of them warnings or errors"]);
     }
 
     /// What the header leaves out is said: attachments are meant to stay behind (FM-R15), anything else is not.
@@ -1345,8 +1321,8 @@ not marked
         assert_eq!(tries.get(), 1);
     }
 
-    /// The copy has another language, name, mark and length, and a chapter and a packet too few: all is said, and the
-    /// first is the reason.
+    /// The copy has another language, name, mark, colour and length, and a chapter and a packet too few: all is said,
+    /// and the first is the reason.
     #[test]
     fn every_difference_is_said() {
         let trial = Trial::new();
@@ -1358,6 +1334,7 @@ not marked
                 copy["streams"][1]["tags"]["language"] = json!("fre");
                 copy["streams"][1]["tags"]["title"] = json!("Night Commentary");
                 copy["streams"][2]["disposition"] = json!({"forced": 1});
+                copy["streams"][0]["color_transfer"] = json!("Secret");
                 copy["chapters"].as_array_mut().unwrap().pop();
                 copy["format"]["duration"] = json!("103.000000");
                 fs::write(last, copy.to_string()).unwrap();
@@ -1376,6 +1353,7 @@ not marked
             "header: track 3 (audio): commentary mark yes in the layout, no in the copy",
             "header: chapters 2 in the rip, 1 in the copy",
             "header: length T s in the rip, T s in the copy",
+            "set-up: track 1 (video): color_transfer differs",
             "counts: track 1 (video): 3 packets in the rip, 2 in the file",
             "whole, rip: T s, packets by track 3 4 2 1 1",
             "whole, copy: T s, packets by track 3 4 2 1 1",
@@ -1383,6 +1361,48 @@ not marked
             "RESULT FAILED: header: track 2 (audio): language eng in the layout, fre in the copy",
         ]));
         assert_eq!(trial.left(), [RIP]);
+    }
+
+    /// How the pictures and the sound are to be decoded and shown, by the two answers of `ffprobe`. Only the fields'
+    /// names are said.
+    #[test]
+    fn another_set_up_is_a_difference() {
+        let rip = rip();
+        let pairs: Vec<TrackPair> = [(0, StreamKind::Video), (2, StreamKind::Audio), (1, StreamKind::Audio),
+            (4, StreamKind::Subtitles), (3, StreamKind::Subtitles)]
+            .into_iter().zip(0..).map(|((rip, kind), finished)| TrackPair { rip, finished, kind }).collect();
+        let copy = |change: &dyn Fn(&mut Value)| {
+            let mut copy = rip.clone();
+            copy["streams"] = pairs.iter().map(|pair| {
+                let mut stream = rip["streams"][pair.rip as usize].clone();
+                stream["index"] = json!(pair.finished);
+                stream
+            }).collect();
+            change(&mut copy["streams"]);
+            set_up_differences(&pairs, &rip, &copy)
+        };
+        assert_eq!(copy(&|_| {}), Vec::<String>::new());
+        // What the copy changes on purpose, and what only says where a track lies.
+        for field in ["tags", "disposition", "start_pts", "start_time", "duration", "duration_ts"] {
+            assert_eq!(copy(&|streams| streams[0][field] = json!("odd")), Vec::<String>::new(), "{field}");
+        }
+        let gone = |stream: &mut Value, field: &str| drop(stream.as_object_mut().unwrap().remove(field).unwrap());
+        let changes: [(&dyn Fn(&mut Value), &str); 7] = [
+            (&|streams| streams[0]["color_transfer"] = json!("bt709"), "track 1 (video): color_transfer differs"),
+            (&|streams| gone(&mut streams[0], "width"), "track 1 (video): width is only in the rip"),
+            (&|streams| streams[1]["profile"] = json!("odd"), "track 2 (audio): profile is only in the copy"),
+            (&|streams| streams[2]["channels"] = json!(2), "track 3 (audio): channels differs"),
+            (&|streams| streams[0]["side_data_list"][0]["dv_profile"] = json!(5),
+                "track 1 (video): side_data_list differs"),
+            (&|streams| gone(&mut streams[0], "side_data_list"), "track 1 (video): side_data_list is only in the rip"),
+            (&|streams| streams[2]["index"] = json!(9), "track 3 (audio): not in both headers"),
+        ];
+        for (change, said) in changes {
+            assert_eq!(copy(change), [said]);
+        }
+        // `ffprobe` tells the size of a subtitle track otherwise for a good copy.
+        assert_eq!(copy(&|streams| streams[3]["width"] = json!(720)), Vec::<String>::new());
+        assert_eq!(copy(&|streams| gone(&mut streams[3], "width")), Vec::<String>::new());
     }
 
     #[test]
@@ -1435,67 +1455,63 @@ not marked
         ]));
     }
 
-    /// `--reads`: FFmpeg reads the rip as the copy does and writes nothing.
+    /// `--reads`: the very same copy into the null device. So nothing is made but the records, and nothing is looked at
+    /// after it.
     #[test]
     fn a_rip_is_only_counted() {
         let mut trial = Trial::new();
         trial.asked.reads = true;
-        let ended = trial.run(&play);
-        let mut expected = vec!["rip: 0.00 GiB, 5 tracks, 2 chapters, 100 s of pictures", "read: T s"];
-        expected.extend(NUMBERS);
-        expected.push("RESULT ok");
-        assert_eq!((ended.code, ended.lines), (0, expected.iter().map(|line| line.to_string()).collect()));
-        assert_eq!(trial.left(), [RIP]);
-        assert_eq!(ended.tenths, [3, 10]);
-        let rip = trial.asked.rip.display().to_string();
-        assert_eq!(ended.starts[1], [
-            "-hide_banner", "-nostdin", "-y", "-xerror", "-loglevel", "level+verbose", "-nostats", "-stats_period", "2",
-            "-progress", "pipe:1", "-fflags", "+noparse", "-i", &rip, "-map", "0", "-c", "copy", "-copyinkf",
-            "-f", "null", "-",
-        ]);
-        assert_eq!(ended.starts.len(), 2);
-    }
-
-    /// The rule of the quick check decides, so the text's bytes are no failure but another track's are.
-    #[test]
-    fn a_rip_whose_numbers_do_not_hold_fails() {
-        let mut trial = Trial::new();
-        trial.asked.reads = true;
-        let read = |from: &'static str, to: &'static str, code: i32| {
-            trial.run(&move |args: &[String]| {
-                let good = play(args);
-                if args.contains(&"-i".to_string()) {
-                    Answer { stderr: good.stderr.replace(from, to), code, ..good }
-                } else {
-                    good
-                }
-            })
-        };
-        let ended = read("(40 bytes)", "(39 bytes)", 0);
-        assert_eq!((ended.code, ended.lines[4].as_str(), ended.lines[7].as_str()),
-            (1, "rip track 3 (audio, TrueHD, eng): packets equal (4), bytes 39 by ffmpeg, 40 by MakeMKV",
-                "MakeMKV's numbers do not hold for 1 of 5 tracks"));
-        // Then FFmpeg's words may say why, but not those of the null muxer.
-        let said = [
-            "ffmpeg said 9 lines, 2 of them warnings or errors",
+        let ended = trial.run(&|args| {
+            assert_eq!(trial.left(), ["copy-proof", RIP]);
+            play(args)
+        });
+        let mut expected = vec![
+            "rip: 0.00 GiB, 5 tracks, 2 chapters, 100 s of pictures",
+            "read: T s",
+            "ffmpeg said 14 lines, 2 of them warnings or errors",
             "  1 x [a @ N] [warning] <rip> is odd at N",
             "  1 left out, since they may hold a name",
-            "  2 of the null muxer left out",
-            "RESULT FAILED: MakeMKV's numbers do not hold for 1 of 5 tracks",
         ];
-        assert_eq!(ended.lines[8..], said);
-        let ended = read("[verbose]   Input", "[info] Input", 0);
-        assert_eq!((ended.code, ended.lines[6].as_str(), ended.lines[7].as_str()),
-            (1, "rip track 5 (subtitles, HDMV PGS, ger): not in ffmpeg's report",
-                "MakeMKV's numbers do not hold for 5 of 5 tracks"));
-        // A read that failed counts nothing, and FFmpeg's words say why.
-        let ended = read("[warning] Night", "[error] Read error in Night", 0);
-        assert_eq!(ended.lines.last().unwrap(), "RESULT FAILED: ffmpeg could not read <rip> to its end (Read error)");
-        assert_eq!(ended.lines[2], "ffmpeg said 9 lines, 2 of them warnings or errors");
-        let ended = read("", "", 234);
-        assert_eq!(ended.lines.last().unwrap(), "RESULT FAILED: ffmpeg exited with code 234");
-        let ended = read("[warning] Night", "[error] Read error in Night", 234);
-        assert_eq!(ended.lines.last().unwrap(), "RESULT FAILED: ffmpeg exited with code 234 (Read error)");
+        expected.extend(NUMBERS);
+        expected.extend(["counts: no difference", "RESULT ok"]);
+        assert_eq!((ended.code, ended.lines), (0, expected.iter().map(|line| line.to_string()).collect()));
         assert_eq!(trial.left(), [RIP]);
+        assert_eq!(ended.tenths, [2, 6]);
+        let header = file_header(rip().to_string().as_bytes()).unwrap();
+        let layout = layout(&header).unwrap();
+        let null = Path::new(if cfg!(windows) { "NUL" } else { "/dev/null" });
+        let copy = final_args(null, &layout, &staged(&layout), &header, &trial.asked.rip).unwrap();
+        assert_eq!(ended.starts, [header_args(&trial.asked.rip), copy]);
+    }
+
+    /// The rule of the quick check decides, so the text's bytes are no failure but another track's are, and what was
+    /// written counts too.
+    #[test]
+    fn a_rip_whose_numbers_do_not_hold_fails() {
+        for reads in [false, true] {
+            let mut trial = Trial::new();
+            trial.asked.reads = reads;
+            let read = |from: &'static str, to: &'static str| {
+                trial.run(&move |args: &[String]| {
+                    let good = play(args);
+                    let ffmpeg = args.contains(&"-i".to_string());
+                    if ffmpeg { Answer { stderr: good.stderr.replace(from, to), ..good } } else { good }
+                })
+            };
+            for (from, to, line, why) in [
+                ("(40 bytes)", "(39 bytes)",
+                    "rip track 3 (audio, TrueHD, eng): packets equal (4), bytes 39 by ffmpeg, 40 by MakeMKV",
+                    "counts: track 2 (audio): 40 bytes in the rip, 39 in the file"),
+                ("4 packets muxed", "3 packets muxed", NUMBERS[2],
+                    "counts: track 2 (audio): 4 packets in the rip, 3 in the file"),
+                ("[verbose]   Input", "[info] Input", "rip track 3 (audio, TrueHD, eng): not in ffmpeg's report",
+                    "counts: ffmpeg's report does not name track 1 (video)"),
+            ] {
+                let ended = read(from, to);
+                assert!(ended.lines.contains(&line.to_string()), "{reads}: {:?}", ended.lines);
+                assert_eq!((ended.code, ended.lines.last().unwrap()), (1, &format!("RESULT FAILED: {why}")), "{reads}");
+            }
+            assert_eq!(trial.left(), [RIP]);
+        }
     }
 }

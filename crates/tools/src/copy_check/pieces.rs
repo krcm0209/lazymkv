@@ -10,6 +10,8 @@ use std::path::Path;
 
 use lazymkv_core::disc::StreamKind;
 use lazymkv_core::ipc::CANCELLED;
+use lazymkv_core::recording::files::MkvmergeIdent;
+use lazymkv_core::robot::duration_seconds;
 
 use super::TrackPair;
 use crate::record::{Keep, ToolCtx};
@@ -36,11 +38,22 @@ pub enum Piece {
     End,
 }
 
-/// The pieces that are compared of a film of `seconds`. Here and in the functions below that is the length of the rip's
-/// pictures in whole seconds, for the finished file too: MakeMKV's own number for the video track, and the length of
-/// the file only where that is missing, since sound or subtitles may make the file longer. Each piece has to hold
-/// pictures, so the pictures say where the last one lies. Sound and subtitles that run on after the last picture are
-/// still read and compared, since `End` has no end. Def: FM-5. Use: FM-5, FM-6, FM-13.
+/// The length of the rip's pictures in whole seconds, by its header: MakeMKV's own number for the video track, and the
+/// length of the file only where that is missing, since sound or subtitles may make the file longer. Def: FM-7. Use:
+/// FM-7, FM-13.
+pub fn picture_seconds(rip: &MkvmergeIdent) -> u64 {
+    let pictures = rip.tracks.iter().find(|track| track.r#type == "video");
+    let length = pictures.and_then(|track| track.properties.get("tag_duration")?.as_str()?.split('.').next());
+    match length.and_then(duration_seconds) {
+        Some(seconds) => seconds.into(),
+        None => u64::try_from(rip.container.properties.duration / 1_000_000_000).unwrap_or(0),
+    }
+}
+
+/// The pieces that are compared of a film of `seconds`. Here and in the functions below that is `picture_seconds` of
+/// the rip, for the finished file too. Each piece has to hold pictures, so the pictures say where the last one lies.
+/// Sound and subtitles that run on after the last picture are still read and compared, since `End` has no end. Def:
+/// FM-5. Use: FM-5, FM-6, FM-13.
 pub fn pieces(seconds: u64) -> &'static [Piece] {
     if seconds < SHORT_FILM { &[Piece::Whole] } else { &[Piece::Start, Piece::Middle, Piece::End] }
 }
@@ -410,6 +423,7 @@ fn clock(time: Option<i64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// The made-up film: 300 seconds. So `Start` compares up to 50 s, `Middle` 130 s to 170 s, `End` from 250 s on.
     const SECONDS: u64 = 300;
@@ -534,6 +548,28 @@ mod tests {
         for (seconds, expected) in [(0, &whole[..]), (239, &whole), (240, &FILM), (7200, &FILM)] {
             assert_eq!(pieces(seconds), expected, "{seconds}");
         }
+    }
+
+    /// The pieces lie by MakeMKV's length of the pictures. Another track's does not count, and the file's stands in
+    /// where MakeMKV's is missing or does not read.
+    #[test]
+    fn the_length_is_that_of_the_pictures() {
+        let rip = |pictures: serde_json::Value| -> MkvmergeIdent {
+            let sound = json!({"tag_duration": "09:00:00.000000000"});
+            serde_json::from_value(json!({
+                "tracks": [
+                    {"id": 0, "type": "audio", "codec": "AC-3", "properties": sound},
+                    {"id": 1, "type": "video", "codec": "VC-1", "properties": pictures},
+                ],
+                "chapters": [], "container": {"properties": {"duration": 7_201_900_000_000_i64}}
+            }))
+            .unwrap()
+        };
+        assert_eq!(picture_seconds(&rip(json!({}))), 7201);
+        for (length, seconds) in [("01:30:00.250000000", 5400), ("0:01:40", 100), ("odd", 7201)] {
+            assert_eq!(picture_seconds(&rip(json!({"tag_duration": length}))), seconds, "{length}");
+        }
+        assert_eq!(picture_seconds(&MkvmergeIdent::default()), 0);
     }
 
     #[test]
