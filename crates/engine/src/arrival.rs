@@ -80,8 +80,7 @@ pub(crate) fn spawn_arrival(
             }
             thread::sleep(READY_POLL);
         }
-        let walked = read_arrival(&drive, &root, number, host.as_ref());
-        let _ = done.send(Msg::Arrival(walked.map_err(|sentence| FailedArrival { drive, number, sentence })));
+        let _ = done.send(Msg::Arrival(read_arrival(&drive, &root, number, host.as_ref())));
     });
 }
 
@@ -89,8 +88,11 @@ pub(crate) fn spawn_arrival(
 /// fingerprint could not be computed: <io error>`; a fingerprint of None gives `the disc's fingerprint could not be
 /// computed: the volume holds no BDMV/STREAM or VIDEO_TS files`. The label is the host's, else empty.
 /// Def: T22. Use: T22, T25.
-pub(crate) fn read_arrival(drive: &str, root: &Path, number: u64, host: &dyn Host) -> Result<Arrival, String> {
-    let unreadable = |reason: String| format!("the disc's fingerprint could not be computed: {reason}");
+pub(crate) fn read_arrival(drive: &str, root: &Path, number: u64, host: &dyn Host) -> Result<Arrival, FailedArrival> {
+    let unreadable = |reason: String| {
+        let sentence = format!("the disc's fingerprint could not be computed: {reason}");
+        FailedArrival { drive: drive.to_string(), number, sentence }
+    };
     let files = list_files(root).map_err(|error| unreadable(error.to_string()))?;
     let unit_key = unit_key_file(&files).and_then(|file| fs::read(root.join(&file.path)).ok());
     let label = host.volume_label(root).unwrap_or_default();

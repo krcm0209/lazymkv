@@ -114,7 +114,7 @@ fn made(ctx: &Ctx, request: &Request, data: &Path) -> Result<String, String> {
     let files = job_files(&folder, &|path| read_plain(path, FILE_MAX), &|| std::thread::sleep(PAUSE))
         .map_err(|error| fault(format_args!("could not read {}: {error}", folder.display())))?;
     let pc = this_pc(&ctx.env, data);
-    let version = env!("CARGO_PKG_VERSION");
+    let version = lazymkv_core::VERSION;
     let made = if request.small {
         small_report(&files, &pc, version)
     } else {

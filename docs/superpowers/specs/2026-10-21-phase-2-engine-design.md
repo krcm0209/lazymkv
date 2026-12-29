@@ -801,7 +801,7 @@ The field names below are the interface; the plan's second pull request fixes th
 | `shutdown` | request | `force` (true or false) |
 | `command` | request | `words`, the argument words; `ok`'s `result` is `{ exit_code }` |
 | `review_action` | request | `job`, `action` and `overrides`; phase 2 accepts only `approve` with `overrides` absent or empty (part 9.4) |
-| `ui_quit` | request | refused (part 9.4) |
+| `ui_quit` | request | refused (part 9.4); phase 5a accepts it from the desktop app (spec 4.5) |
 
 A job summary holds `id`, `state` (the `core::job::State` as it serialises), `title` when known, `fingerprint`, `drive`, `created_unix`, `updated_unix`, `review_reasons`, `notes`, and for a failed job its `class` and `message`.
 
@@ -820,7 +820,7 @@ A job summary holds `id`, `state` (the `core::job::State` as it serialises), `ti
 | `shutdown` | new in phase 2 | yes [ARCH-15] (part 3.8) |
 | `command` | new in phase 2 | yes (P23, part 9.5) |
 | `review_action` | spec 4.5 | `approve` with no changes only (P25); every other action refused with an error naming phase 3 (R-A8) |
-| `ui_quit` | spec 4.5 | refused with an error naming phase 5 (R-A8) |
+| `ui_quit` | spec 4.5 | refused with an error naming phase 5 (R-A8); phase 5a accepts it from the desktop app (spec 4.5) |
 
 **`settings_set`.** The payload names only the keys it changes [ENG-19]. The engine applies it to the current settings and reads the result through `Settings::from_json`. It refuses the whole request if the result is unreadable, has an unknown key or has any problem, listing them in the error, and nothing changes; otherwise it writes `settings.json` atomically and replies with the new settings. Each job keeps the settings it started with, copied into its job folder when it is created, so a disc's MakeMKV flags never change mid-job (spec 6.1 step 4) and the copy is spec 7's record of the thresholds in force. `settings.json` can still have a problem: the defaults have one until `tuning_root` is set, and a hand edit can add one. While it has a problem, or while `staging_root` is unset, which `Settings::validate` does not report because only the engine requires it, the engine starts no job (designer's call; no builder call). A disc that arrives then stays in the drive, `engine.log` says why, and the snapshot shows the problem. After a `settings_set` that leaves no problem, the engine treats every disc already in a drive as an arrival, by the one rule of part 5.4 (L1), except a disc whose drive record in `drives.json` says its arrival was already handled (L1a, part 5.10).
 

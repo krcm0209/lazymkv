@@ -61,7 +61,7 @@ pub(super) fn start_lowered<T>(
     let program = spawn.program.to_str().ok_or_else(|| invalid("the program's path is not Unicode"))?;
     let mut line: Vec<u16> = windows_command_line(program, &spawn.args).map_err(invalid)?.encode_utf16().collect();
     line.push(0);
-    let block = windows_env_block(&environment(&spawn.env)?).map_err(invalid)?;
+    let block = environment_block(&spawn.env).map_err(invalid)?;
     // SAFETY: GetCurrentProcess takes nothing and returns a pseudo handle that needs no closing.
     let (own, own_session) = facts_and_session(unsafe { GetCurrentProcess() }).map_err(UserStartError::Os)?;
     let check = |process: HANDLE| -> Result<(), UserStartError> {
@@ -114,18 +114,19 @@ pub(super) fn invalid(text: &'static str) -> UserStartError {
     UserStartError::Os(io::Error::new(io::ErrorKind::InvalidInput, text))
 }
 
-/// The variables of the new process: `child_environment` of the engine's own and `extra`, as text, with only the last
-/// of names equal without regard to ASCII case kept, so a name of `extra` replaces a kept one.
-fn environment(extra: &[(String, String)]) -> Result<Vec<(String, String)>, UserStartError> {
+/// The variables of a new process as the block CreateProcessW takes: `child_environment` of this process's own and
+/// `extra`, with only the last of names equal without regard to ASCII case kept, so a name of `extra` replaces a kept
+/// one. Def: the engine step's task 3. Use: `start_lowered`, `DesktopApp`.
+pub(super) fn environment_block(extra: &[(String, String)]) -> Result<Vec<u16>, &'static str> {
     let mut pairs: Vec<(String, String)> = Vec::new();
     for (name, value) in child_environment(std::env::vars_os(), extra) {
         let (Some(name), Some(value)) = (name.to_str(), value.to_str()) else {
-            return Err(invalid("a variable that is not Unicode"));
+            return Err("a variable that is not Unicode");
         };
         pairs.retain(|(kept, _)| !kept.eq_ignore_ascii_case(name));
         pairs.push((name.to_string(), value.to_string()));
     }
-    Ok(pairs)
+    windows_env_block(&pairs)
 }
 
 /// The desktop shell's process, opened for creating a process and reading its token; `NoDesktop` when no shell window

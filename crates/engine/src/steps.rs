@@ -1045,10 +1045,10 @@ pub(crate) struct RealSteps {
 /// Use: T35-9.
 pub(crate) type StruggleFn = Arc<dyn Fn(&str, u64) + Send + Sync>;
 
-/// What RunScan calls, for tests only, once it has started a job's first lookup round: the receiver gets one `()` when
-/// the round has ended, whether its lookups were answered or not, and RunScan goes on when the call returns. Def:
-/// R29.c2c. Use: testkit.
-pub(crate) type RoundWait = Arc<dyn Fn(&Receiver<()>) + Send + Sync>;
+/// What RunScan calls, for tests only, once it has started a job's first lookup round, with the job's folder: the
+/// receiver gets one `()` when the round has ended, whether its lookups were answered or not, and RunScan goes on when
+/// the call returns. Def: R29.c2c. Use: testkit.
+pub(crate) type RoundWait = Arc<dyn Fn(&Path, &Receiver<()>) + Send + Sync>;
 
 impl RealSteps {
     /// The runner over the engine's configuration and platform parts (design part 5.2). `java_in_use` holds the last
@@ -1424,6 +1424,10 @@ impl Step<'_> {
         self.check_cancel()?;
         let summary = &listing.summary;
         self.steps.makemkv.observe(summary.version.clone(), summary.licence.as_ref().map(|message| message.code));
+        // A listing killed at its limit or for silence can hold only some of the drives, so it names none.
+        if !matches!(listing.kill, Kill::Limit | Kill::NoLine) {
+            self.steps.makemkv.drives_listed(&summary.drives);
+        }
         match listing.kill {
             Kill::ExitWait => return Err(unknown(failed, EXIT_WAIT_PASSED)),
             Kill::Limit => return Err(unknown(failed, LISTING_PAST_LIMIT)),
@@ -1506,7 +1510,7 @@ impl Step<'_> {
                 }),
             );
             if let Some(wait) = &steps.round_wait {
-                wait(&end);
+                wait(&self.job.job_dir, &end);
             }
         }
     }
@@ -3170,7 +3174,7 @@ impl Step<'_> {
     /// keys, through `dumps` with `INDENT1_ASCII` and a newline, written with write_atomic.
     fn write_decide_json(&self, doc: DecideDoc) -> Result<(), String> {
         let path = self.job.job_dir.join(&doc.label).join("decide.json");
-        let version = env!("CARGO_PKG_VERSION").to_string();
+        let version = lazymkv_core::VERSION.to_string();
         let engine = EngineDecideDoc { doc, audio_rule_version: RULE_VERSION, lazymkv_version: version };
         let value = serde_json::to_value(&engine).map_err(|error| shown(&path, error))?;
         let text = format!("{}\n", dumps(&value, Style::INDENT1_ASCII));

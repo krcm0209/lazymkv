@@ -13,7 +13,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lazymkv_clients::{record_url, HttpTransport};
 use lazymkv_core::ipc::{read_reply, Envelope, Reply};
@@ -54,13 +54,29 @@ pub fn copy_settled(from: &str, to: &Path) {
     started.unwrap_or_else(|error| panic!("{}: {error}", to.display()));
 }
 
+/// The pushes that tell every client of a change nobody asked for (the desktop app's engine part, tasks 1 to 3). They
+/// may come between any two other lines, so `Client::line` keeps them apart.
+const NEWS: [&str; 3] = ["overview", "notice", "stopping"];
+
 /// One client over the harness's in-memory pipe: a reader thread hands each line the engine writes to `lines`; `next`
-/// is the id of the next request, and `pushes` keeps the pushes a read for a reply passed over.
+/// is the id of the next request, and `pushes` keeps the pushes a read for a reply passed over. `news` keeps the pushes
+/// of `NEWS`, in their order, which every read but those of the news steps over; `passed` keeps the other lines that a
+/// read of the news stepped over, for the next `line`.
 pub struct Client {
     pub lines: Receiver<String>,
     pub writer: Box<dyn Write + Send>,
     pub next: u64,
     pub pushes: VecDeque<Envelope>,
+    news: VecDeque<Envelope>,
+    passed: VecDeque<String>,
+}
+
+/// `line` as a push of `NEWS`; None for every other line.
+fn news_in(line: &str) -> Option<Envelope> {
+    match read_reply(line.trim_end()) {
+        Ok(Reply::Push(envelope)) if NEWS.contains(&envelope.kind.as_str()) => Some(envelope),
+        _ => None,
+    }
 }
 
 /// A `command_output` push's (stream, line) (design part 9.3).
@@ -83,17 +99,129 @@ impl Client {
                 Ok(_) => if send.send(line).is_err() { break },
             }
         });
-        Client { lines, writer: stream.writer, next: 1, pushes: VecDeque::new() }
+        let (news, passed) = (VecDeque::new(), VecDeque::new());
+        Client { lines, writer: stream.writer, next: 1, pushes: VecDeque::new(), news, passed }
     }
 
-    /// The next line, or None once the engine closed the connection.
+    /// The next line that is no push of `NEWS`, or None once the engine closed the connection. The news before it goes
+    /// to `news`.
     pub fn line(&mut self) -> Option<String> {
+        if let Some(line) = self.passed.pop_front() {
+            return Some(line);
+        }
         // 20 s, 80 s under CI (Ruling R29.c2).
         let wait = WAIT * ci_factor();
-        match self.lines.recv_timeout(wait) {
-            Ok(line) => Some(line),
-            Err(RecvTimeoutError::Disconnected) => None,
-            Err(RecvTimeoutError::Timeout) => panic!("no line from the engine within {wait:?}"),
+        let deadline = Instant::now() + wait;
+        loop {
+            match self.lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(line) => match news_in(&line) {
+                    Some(envelope) => self.news.push_back(envelope),
+                    None => return Some(line),
+                },
+                Err(RecvTimeoutError::Disconnected) => return None,
+                Err(RecvTimeoutError::Timeout) => panic!("no line from the engine within {wait:?}"),
+            }
+        }
+    }
+
+    /// The payload of the next push of `kind`, one of `NEWS`, that comes until `deadline`. The lines before it stay for
+    /// the reads they are for.
+    fn next_news(&mut self, kind: &str, deadline: Instant) -> Result<Value, RecvTimeoutError> {
+        loop {
+            if let Some(at) = self.news.iter().position(|envelope| envelope.kind == kind) {
+                return Ok(self.news.remove(at).expect("the position is in the queue").payload);
+            }
+            let line = self.lines.recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+            match news_in(&line) {
+                Some(envelope) => self.news.push_back(envelope),
+                None => self.passed.push_back(line),
+            }
+        }
+    }
+
+    /// The payload of the next `overview` push; a panic names the timeout (as `line`'s) or the closed connection.
+    pub fn next_overview(&mut self) -> Value {
+        self.until_overview(|_| true)
+    }
+
+    /// The payload of the next `overview` push, or None when none came within `wait`, which is not scaled: a test that
+    /// waits for something to happen multiplies by `ci_factor` itself. A closed connection is a panic, so that "none
+    /// came" never passes for an engine that died.
+    pub fn next_overview_within(&mut self, wait: Duration) -> Option<Value> {
+        match self.next_news("overview", Instant::now() + wait) {
+            Ok(overview) => Some(overview),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => panic!("the engine closed the connection"),
+        }
+    }
+
+    /// The payload of the next `notice` push; a panic names the timeout (as `line`'s) or the closed connection.
+    pub fn next_notice(&mut self) -> Value {
+        self.next_of("notice")
+    }
+
+    /// The payload of the next `stopping` push, as `next_notice`.
+    pub fn next_stopping(&mut self) -> Value {
+        self.next_of("stopping")
+    }
+
+    fn next_of(&mut self, kind: &str) -> Value {
+        let wait = WAIT * ci_factor();
+        self.next_news(kind, Instant::now() + wait).unwrap_or_else(|error| panic!("no {kind} within {wait:?}: {error}"))
+    }
+
+    /// Reads until the engine closes the connection: the last line it wrote when that is a push of `NEWS` that no read
+    /// had taken, else None, and every push of `NEWS` not yet read, in order.
+    pub fn to_the_end(&mut self) -> (Option<Envelope>, Vec<Envelope>) {
+        let wait = WAIT * ci_factor();
+        let deadline = Instant::now() + wait;
+        let mut last = None;
+        loop {
+            match self.lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(line) => {
+                    last = news_in(&line);
+                    self.news.extend(last.clone());
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => panic!("the connection did not end within {wait:?}"),
+            }
+        }
+        (last, self.news.drain(..).collect())
+    }
+
+    /// All that a client which has read nothing yet gets until the engine closes the connection: the type and the
+    /// payload of each line.
+    pub fn whole_connection(&mut self) -> Vec<(String, Value)> {
+        let wait = WAIT * ci_factor();
+        let deadline = Instant::now() + wait;
+        let mut lines = Vec::new();
+        loop {
+            match self.lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(line) => {
+                    let line: Value = serde_json::from_str(&line).unwrap();
+                    lines.push((line["type"].as_str().unwrap().to_string(), line["payload"].clone()));
+                }
+                Err(RecvTimeoutError::Disconnected) => return lines,
+                Err(RecvTimeoutError::Timeout) => panic!("the connection did not end within {wait:?}: {lines:?}"),
+            }
+        }
+    }
+
+    /// The payload of the first `overview` push that is `done`; the ones before it are dropped. A panic names the
+    /// timeout, over all of them, with the last one read, or the closed connection.
+    pub fn until_overview(&mut self, done: impl Fn(&Value) -> bool) -> Value {
+        let wait = WAIT * ci_factor();
+        let deadline = Instant::now() + wait;
+        let mut last = None;
+        loop {
+            match self.next_news("overview", deadline) {
+                Ok(overview) if done(&overview) => return overview,
+                Ok(overview) => last = Some(overview),
+                Err(RecvTimeoutError::Disconnected) => panic!("the engine closed the connection"),
+                Err(RecvTimeoutError::Timeout) => {
+                    panic!("no such overview from the engine within {wait:?}; the last one: {last:?}")
+                }
+            }
         }
     }
 

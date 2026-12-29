@@ -39,10 +39,10 @@ pub trait HttpTransport: Send + Sync {
 /// Every request times out after this many seconds, as spec 12's webhook does. Design part 8.1. Def: T15. Use: T16.
 pub const TIMEOUT_S: u64 = 10;
 
-/// The `User-Agent` every request carries: `lazymkv/` and the crate's version. Design part 8.1. Def: T15. Use: T16,
+/// The `User-Agent` every request carries: `lazymkv/` and lazymkv's version. Design part 8.1. Def: T15. Use: T16,
 /// T26.
 pub fn user_agent() -> String {
-    format!("lazymkv/{}", env!("CARGO_PKG_VERSION"))
+    format!("lazymkv/{}", lazymkv_core::VERSION)
 }
 
 /// Where a webhook URL connects: its scheme, host and port, nothing else (design part 8.6; Ruling T4-R14).
@@ -134,7 +134,7 @@ mod tests {
 
     #[test]
     fn the_user_agent_names_lazymkv_and_its_version() {
-        assert_eq!(user_agent(), format!("lazymkv/{}", env!("CARGO_PKG_VERSION")));
+        assert_eq!(user_agent(), format!("lazymkv/{}", lazymkv_core::VERSION));
         assert_eq!(TIMEOUT_S, 10);
     }
 

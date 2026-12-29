@@ -571,11 +571,12 @@ fn the_task_scripts_data_check_refuses_what_the_task_line_would_split_or_misplac
 }
 
 /// Review round 1 of pull request 3 (V15): when lazymkvctl status never answered, the text follows the task's state
-/// and last result: a running engine sends the reader to engine.log, an exit with 1 or 2 to the printed command, since
-/// a start-up refusal reaches only the task's console window, Task Scheduler's own codes (0x0004xxxx, 0x8004xxxx,
-/// 0x8007xxxx) to the owner's logon, and any other result, the engine's own exit code, to engine.log and the printed
-/// command (the round's final review (W11)). The results are given in decimal, since PowerShell reads 0xC0000005 as a
-/// negative Int32 and Task Scheduler's LastTaskResult is unsigned.
+/// and last result: a running engine sends the reader to engine.log, an exit with 1 or 2 to `start-refused.json`, which
+/// holds a start-up refusal once the data folder was checked, and to the printed command, since an earlier refusal
+/// reaches only the task's console window, Task Scheduler's own codes (0x0004xxxx, 0x8004xxxx, 0x8007xxxx) to the
+/// owner's logon, and any other result, the engine's own exit code, to engine.log and the printed command (the round's
+/// final review (W11)). The results are given in decimal, since PowerShell reads 0xC0000005 as a negative Int32 and
+/// Task Scheduler's LastTaskResult is unsigned.
 #[cfg(windows)]
 #[test]
 fn the_task_scripts_no_answer_text_follows_the_tasks_state_and_result() {
@@ -598,10 +599,11 @@ fn the_task_scripts_no_answer_text_follows_the_tasks_state_and_result() {
     let output = define_and_call(&path, &["Get-NoAnswerText"], &[], &call);
     let lines = output.lines().map(str::trim).collect::<Vec<_>>();
     assert_eq!(lines.len(), results.len(), "{output}");
-    let exited = |code: &'static str| vec![code, r"C:\x\engine.log", command, "hidden console window"];
+    let reason = r"C:\x\start-refused.json";
+    let exited = |code: &'static str| vec![code, r"C:\x\engine.log", reason, command, "hidden console window"];
     for (line, needles) in lines.iter().zip([
         vec![r"C:\x\engine.log", r"C:\x"],
-        vec![command, "hidden console window"],
+        vec![reason, command, "hidden console window"],
         vec!["0x00041303", "logged on"],
         exited("exited with 0x00000000"),
         exited("exited with 0xC0000005"),
@@ -2079,6 +2081,16 @@ fn the_smoke_run_asks_the_shipped_launcher() {
     ] {
         at(part);
     }
+}
+
+/// An engine that a start refused leaves its reason in the machine's data folder, and the status before the start
+/// then prints it as a second line. So only the first line is compared. Textual, on every system.
+#[test]
+fn the_smoke_run_takes_the_first_line_of_a_missing_engine() {
+    let path = release_file("smoke.ps1");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let part = "($before.Err.Trim() -split '\\r?\\n')[0] -ne 'lazymkvctl: no engine is running'";
+    assert!(code_lines(&text).join("\n").contains(part), "smoke.ps1 lacks {part}");
 }
 
 /// MR4-R12: the smoke run starts the engine on a fresh data folder, so agent mode is off and the menu rows pass either

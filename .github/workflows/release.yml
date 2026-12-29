@@ -3,7 +3,7 @@ name: Release
 # Builds lazymkv's Windows release as a dry run, and from a v<version> tag on, a draft release (design parts 11.4 and
 # 11.5, P24, P28; notes D1 and calls 6 to 8, 13 and 14; Rulings T6-R6 and T6-R9 to T6-R11).
 #
-# The ffmpeg job calls ffmpeg.yml for a fresh, twice-built minimal FFmpeg and its Windows smoke run; its artifact
+# The ffmpeg job calls ffmpeg.yml for a twice-built minimal FFmpeg and its Windows smoke run; its artifact
 # ffmpeg-windows-x64 feeds the package job. The menu-runtime job calls menu-runtime.yml for a twice-built menu
 # runtime; its artifact menu-runtime-windows-x64 feeds the package job too. menu-launch.yml is not called: it calls the
 # same workflow, and one run cannot upload the same artifact name twice (MR4-R6). The mkvmerge-libraries job calls
@@ -12,11 +12,11 @@ name: Release
 # design part 11.5's steps on windows-latest: it first builds the menu launcher, alone, with
 # packaging/menu-launch/build.sh (MR4-R4); step 1 then builds lazymkv-engine, lazymkv-ocr, lazymkvctl and the menu
 # tool's two programs (lazymkv-menu and lazymkv-menu-run) with --locked --release, with the OCR (optical character
-# recognition) model cache restored as in ffmpeg.yml; bash steps then run the release gate's self-test, check that the
-# inputs' digest computed here equals each artifact's inputs-sha256.txt (T6-R6), and run step 3: FFmpeg's two programs
-# and the menu runtime's three files must have the SHA-256 (Secure Hash Algorithm 256) values the manifest records, and
-# each of the three parts (the FFmpeg build, the menu runtime, the launcher) that is not verified on the target machine
-# is written as a warning. packaging/release/assemble.ps1 runs steps 2 and 4 to 6 and writes the zip and the assets;
+# recognition) model cache restored as in ffmpeg.yml; bash steps then check that the inputs' digest computed here
+# equals each artifact's inputs-sha256.txt (T6-R6), and run step 3: FFmpeg's two programs and the menu runtime's three
+# files must have the SHA-256 (Secure Hash Algorithm 256) values the manifest records, and each of the three parts (the
+# FFmpeg build, the menu runtime, the launcher) that is not verified on the target machine is written as a warning.
+# packaging/release/assemble.ps1 runs steps 2 and 4 to 6 and writes the zip and the assets;
 # packaging/release/smoke.ps1 extracts the zip into a folder only SYSTEM and Administrators can write, asks the shipped
 # launcher one question (MR4-R11), starts the engine and requires its self-test to find mkvmerge, ffprobe and ffmpeg in
 # resources (C1, call 13), and the menu runtime and the launcher where the release puts them (MR4-R12). The zip, the
@@ -79,6 +79,20 @@ jobs:
   mkvmerge-libraries:
     name: mkvmerge libraries
     uses: ./.github/workflows/mkvmerge-libraries.yml
+
+  # The gate's scripts judge the parts on Windows in the package job, so their self-test runs on Windows as well as in
+  # the two jobs above. It takes over four minutes there, nearly as long as the release build, so it has a runner of
+  # its own. The publish job waits for it too.
+  gate-selftest:
+    name: the release gate's self-test (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The release gate's self-test
+        shell: bash
+        run: bash packaging/release/gate-selftest.sh
 
   package:
     name: package (Windows, dry run)
@@ -160,10 +174,6 @@ jobs:
         with:
           name: mkvmerge-libraries
           path: ${{ runner.temp }}/mkvmerge-libraries
-
-      - name: The release gate's self-test
-        shell: bash
-        run: bash packaging/release/gate-selftest.sh
 
       # T6-R6: the digest of each artifact's inputs, computed on Windows, must equal the one its Linux build wrote, so
       # the gate below judges the artifact against this checkout's inputs. FFmpeg's inputs are the manifest's and
@@ -284,7 +294,7 @@ jobs:
     # the checkout does not keep the token in .git/config.
     name: publish (draft release)
     runs-on: ubuntu-24.04
-    needs: package
+    needs: [package, gate-selftest]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write

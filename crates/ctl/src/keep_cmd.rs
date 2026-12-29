@@ -203,11 +203,11 @@ fn connected(connector: Option<&dyn IpcConnector>, err: &mut dyn Write) -> Resul
         4
     })?;
     let snapshot = peer.snapshot().map_err(|failure| failure.report(err))?;
-    if let Some(unreadable) = snapshot.problems.iter().find(|problem| problem.key == SETTINGS_FILE) {
+    if let Some(unreadable) = snapshot.overview.problems.iter().find(|problem| problem.key == SETTINGS_FILE) {
         print_problem(err, unreadable);
         return Err(1);
     }
-    let Some(stands) = stands(snapshot.settings) else {
+    let Some(stands) = stands(snapshot.overview.settings) else {
         let _ = writeln!(err, "{OLDER_ENGINE}");
         return Err(1);
     };
