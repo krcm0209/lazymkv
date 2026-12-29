@@ -162,7 +162,8 @@ goes on, and each job tries again.
 `lazymkvctl selftest` has four rows about the runtime, just before its last row. They only look: no program is started
 and nothing is changed. With the mode off each of the four passes, and its detail begins `agent mode is off; `, followed
 by what was found; with the mode on a row fails when what it looks at is not in order. The runner, `lazymkv-menu` and
-`lazymkv-ocr` have no row here, although a job needs them.
+`lazymkv-ocr` have no row here, although a job needs them. `lazymkvctl selftest menu_java` checks one of them again; the
+four are made together, so it takes as long as all four.
 
 | Row | Details when it passes | Details when it fails |
 |---|---|---|

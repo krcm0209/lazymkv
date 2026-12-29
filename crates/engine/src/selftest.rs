@@ -287,6 +287,18 @@ pub(crate) fn first_selftest(makemkv: SelfTestCheck) -> SelfTest {
     SelfTest { checks: std::iter::once(makemkv).chain(others).collect(), finished_unix: None }
 }
 
+/// Whether a self-test of the rows `names` has `row`: without a name it has all. Def: the desktop app's engine part,
+/// task 11. Use: the same.
+pub(crate) fn has_row(names: &[String], row: &str) -> bool {
+    names.is_empty() || names.iter().any(|name| name == row)
+}
+
+/// Whether a self-test of the rows `names` runs MakeMKV's drive listing: `drive` is held against it. Def: the desktop
+/// app's engine part, task 11. Use: the same.
+pub(crate) fn rows_list_drives(names: &[String]) -> bool {
+    [Tool::Makemkvcon.as_str(), DRIVE_ROW].into_iter().any(|row| has_row(names, row))
+}
+
 /// The self-test's `drive` row (EP-R18): `windows` holds the letters of the optical drives as Windows lists them, and
 /// `makemkv` those that MakeMKV's drive listing named in the same self-test (`listed_letters`). One that both name is
 /// enough, since Windows also calls a mounted disc image a drive, and only those count then. Without a whole listing
@@ -1058,42 +1070,80 @@ impl CheckEnv {
     /// the MakeMKV check has ended, so the owner can free the disc-phase token the check holds (Ruling R26.c1). The
     /// root checks share one `down` map, made here, so a share that did not answer is asked once in this self-test;
     /// nothing is kept across self-tests or shared with jobs and re-checks (review round 1 of pull request 3, R36).
-    /// Def: T26. Use: T26.
-    pub(crate) fn selftest(&self, settings: &Settings, busy: bool, listed: &dyn Fn()) -> SelfTest {
-        let (makemkv, letters) = self.makemkv_and_drives(settings, busy);
-        listed();
-        let mut checks = vec![makemkv, drive_check(&self.host.optical_drives(), letters.as_deref())];
+    ///
+    /// With `names` only these rows are made, and `listed` runs only when one of them needs the drive listing
+    /// (`rows_list_drives`). The others are taken from `last`, the self-test before, and so is `finished_unix`, unless
+    /// all rows were asked for and the check was not cancelled (EP-R19; the desktop app's engine part, task 11). The
+    /// four of agent mode are made together, since each needs the hashes of the runtime's files. Def: T26. Use: T26.
+    pub(crate) fn selftest(
+        &self,
+        settings: &Settings,
+        busy: bool,
+        listed: &dyn Fn(),
+        names: &[String],
+        last: &SelfTest,
+    ) -> SelfTest {
+        let wants = |row: &str| has_row(names, row);
+        let mut made = Vec::new();
+        if rows_list_drives(names) {
+            let (makemkv, letters) = self.makemkv_and_drives(settings, busy);
+            listed();
+            if wants(Tool::Makemkvcon.as_str()) {
+                made.push(makemkv);
+            }
+            if wants(DRIVE_ROW) {
+                made.push(drive_check(&self.host.optical_drives(), letters.as_deref()));
+            }
+        }
         let tools = [Tool::Mkvmerge, Tool::Ffprobe, Tool::Ffmpeg, Tool::Java];
-        checks.extend(tools.map(|tool| self.tool_check(settings, tool)));
+        made.extend(tools.into_iter().filter(|tool| wants(tool.as_str())).map(|tool| self.tool_check(settings, tool)));
         let (shares, secrets) = (&self.shares, self.secrets.as_ref());
         let mut down = Down::new();
-        checks.push(root_check(WORK_FOLDER, settings.staging_root.as_deref(), false, shares, secrets, &mut down));
-        let (tuning, evidence) = (settings.tuning_root.as_deref(), settings.keep_tuning_evidence);
-        checks.push(tuning_root_check(tuning, evidence, shares, secrets, &mut down));
-        checks.push(root_check("movies_root", settings.movies_root.as_deref(), true, shares, secrets, &mut down));
-        checks.push(tv_root_check(settings.tv_root.as_deref(), shares, secrets, &mut down));
-        checks.push(token_check(self.http.as_ref(), self.secrets.get("tmdb_token").as_deref()));
-        for name in WEBHOOK_SECRETS {
-            checks.push(if settings.messages.allows(name) {
+        if wants(WORK_FOLDER) {
+            made.push(root_check(WORK_FOLDER, settings.staging_root.as_deref(), false, shares, secrets, &mut down));
+        }
+        if wants("tuning_root") {
+            let (tuning, evidence) = (settings.tuning_root.as_deref(), settings.keep_tuning_evidence);
+            made.push(tuning_root_check(tuning, evidence, shares, secrets, &mut down));
+        }
+        if wants("movies_root") {
+            made.push(root_check("movies_root", settings.movies_root.as_deref(), true, shares, secrets, &mut down));
+        }
+        if wants("tv_root") {
+            made.push(tv_root_check(settings.tv_root.as_deref(), shares, secrets, &mut down));
+        }
+        if wants("tmdb_token") {
+            made.push(token_check(self.http.as_ref(), self.secrets.get("tmdb_token").as_deref()));
+        }
+        for name in WEBHOOK_SECRETS.into_iter().filter(|name| wants(name)) {
+            made.push(if settings.messages.allows(name) {
                 webhook_check(self.http.as_ref(), name, self.secrets.get(name).as_deref())
             } else {
                 check(name, CheckCode::SwitchedOff, WEBHOOK_OFF.to_string())
             });
         }
-        // They hash the runtime's files, and the engine's stop waits for this thread.
-        if self.cancel.is_cancelled() {
-            checks.extend(MENU_CHECKS.map(|name| check(name, CheckCode::Cancelled, CANCELLED_UNRUN.to_string())));
-        } else {
-            checks.extend(menu_checks(&self.agent, self.host.as_ref(), settings));
+        if MENU_CHECKS.into_iter().any(wants) {
+            // They hash the runtime's files, and the engine's stop waits for this thread.
+            let four = if self.cancel.is_cancelled() {
+                MENU_CHECKS.map(|name| check(name, CheckCode::Cancelled, CANCELLED_UNRUN.to_string()))
+            } else {
+                menu_checks(&self.agent, self.host.as_ref(), settings)
+            };
+            made.extend(four.into_iter().filter(|row| wants(&row.name)));
         }
-        checks.push(self.start_row());
-        SelfTest { checks, finished_unix: None }
+        if wants(START_ROW) {
+            made.push(self.start_row());
+        }
+        let row = |name: &&str| made.iter().chain(&last.checks).find(|row| row.name == *name).cloned();
+        let checks = CHECK_ROWS.iter().filter_map(row).collect();
+        let whole = names.is_empty() && !self.cancel.is_cancelled();
+        SelfTest { checks, finished_unix: if whole { Some(self.host.now_unix()) } else { last.finished_unix } }
     }
 
     /// `start_check` on a thread of its own, since the engine's stop waits for this one and Windows' program for the
     /// tasks may take long: once the check's cancel token is raised, the row is `Cancelled` within `CANCEL_LOOK`. The
-    /// thread that is left then ends with its program, which only reads. Def: the desktop app's engine part, task 10.
-    /// Use: the same.
+    /// thread that is left then ends with its program or with the look at Task Scheduler, and both only read. Def: the
+    /// desktop app's engine part, task 10. Use: the same.
     fn start_row(&self) -> SelfTestCheck {
         if self.cancel.is_cancelled() {
             return check(START_ROW, CheckCode::Cancelled, CANCELLED_UNRUN.to_string());
@@ -1318,6 +1368,7 @@ pub(crate) mod tests {
     use lazymkv_platform::fakes::{kill_handle, AutostartCall, FakeAutostart, FakeHost, FakeShares, MemorySecrets};
     use lazymkv_platform::{Bounded, GuardedChild, KillHandle, RunError, Spawn};
     use lazymkv_tools::exe_name;
+    use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc::Sender;
 
     use crate::menu_runtime::testparts::bare_seam;
@@ -2563,7 +2614,7 @@ pub(crate) mod tests {
                 ..fake_env(&s.0) };
             // An earlier listing named only E:.
             env.makemkv.drives_listed(&[["0", "0", "999", "0", "ANOTHER", "", "E:"].map(str::to_string).to_vec()]);
-            let rows = env.selftest(&settings, busy, &|| {}).checks;
+            let rows = env.selftest(&settings, busy, &|| {}, &[], &SelfTest::default()).checks;
             word(rows.into_iter().find(|row| row.name == "drive").expect("a drive row"))
         };
         let said = |code: CheckCode, found: &str| (code, Some(found.to_string()));
@@ -2654,7 +2705,7 @@ pub(crate) mod tests {
         }
         let s = Scratch::new("start-row-panics");
         let env = CheckEnv { autostart: Arc::new(Broken), ..fake_env(&s.0) };
-        let rows = env.selftest(&Settings::default(), false, &|| {}).checks;
+        let rows = env.selftest(&Settings::default(), false, &|| {}, &[], &SelfTest::default()).checks;
         let row = rows.last().expect("a row");
         assert_eq!((row.name.as_str(), row.code, row.ok), ("start_at_sign_in", CheckCode::Failed, false));
         assert_eq!(row.detail, "the look at Windows' Task Scheduler ended without an answer");
@@ -2743,7 +2794,9 @@ pub(crate) mod tests {
             let limits = Limits { after_kill: Duration::ZERO, ..Limits::from_settings(settings) };
             let (host, limits_override) = (Arc::clone(&host) as _, Some(limits));
             let env = CheckEnv { host, cancel, limits_override, ..fake_env(&s.0) };
-            let rows = env.selftest(settings, busy, &|| {}).checks;
+            let last = SelfTest { checks: Vec::new(), finished_unix: Some(7) };
+            let SelfTest { checks: rows, finished_unix } = env.selftest(settings, busy, &|| {}, &[], &last);
+            assert_eq!(finished_unix, Some(if cancelled { 7 } else { 1_792_800_000 }));
             assert_eq!(rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), CHECK_ROWS);
             for row in &rows {
                 assert_ne!(row.code, CheckCode::Other, "{}: {}", row.name, row.detail);
@@ -2758,6 +2811,74 @@ pub(crate) mod tests {
         let words: Vec<CheckCode> = first.checks.iter().map(|row| row.code).collect();
         assert_eq!(words[0], CheckCode::NotFound);
         assert!(words[1..].iter().all(|code| *code == CheckCode::NotChecked), "{words:?}");
+    }
+
+    /// EP-R19: a row that is named alone asks for nothing but itself, and the others stay as they were. Only `drive`
+    /// needs more: MakeMKV's listing.
+    #[test]
+    fn a_named_row_asks_for_nothing_else() {
+        /// Counts the programs it is asked to start, and starts none.
+        #[derive(Default)]
+        struct Counted(AtomicUsize);
+        impl ProcessGuard for Counted {
+            fn spawn(&self, _: &Spawn) -> io::Result<Box<dyn GuardedChild>> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Err(io::ErrorKind::Unsupported.into())
+            }
+        }
+        let s = Scratch::new("named-rows");
+        let folder = |name: &str| {
+            fs::create_dir(s.0.join(name)).unwrap();
+            s.0.join(name).display().to_string()
+        };
+        let roots = ["staging", "tuning", "movies", "shows"].map(folder);
+        let [staging, tuning, movies, shows] = roots.clone().map(Some);
+        let mut settings = Settings { staging_root: staging, tuning_root: tuning, movies_root: movies, tv_root: shows,
+            ..Settings::default() };
+        fs::write(s.0.join("tool"), "a made-up tool\n").unwrap();
+        let (paths, tool) = (&mut settings.tool_paths, Some(s.0.join("tool").display().to_string()));
+        for path in [&mut paths.makemkvcon, &mut paths.mkvmerge, &mut paths.ffprobe, &mut paths.ffmpeg, &mut paths.java]
+        {
+            path.clone_from(&tool);
+        }
+        let limits = Limits { after_kill: Duration::ZERO, ..Limits::from_settings(&settings) };
+        let last = SelfTest {
+            checks: CHECK_ROWS.map(|name| check(name, CheckCode::Other, "the last check".to_string())).to_vec(),
+            finished_unix: Some(7),
+        };
+        for name in CHECK_ROWS {
+            let (programs, shares) = (Arc::new(Counted::default()), Arc::new(FakeShares::new()));
+            let (http, tasks, listed) = (Arc::new(RecordedTransport::new()), FakeAutostart::new(), AtomicUsize::new(0));
+            let secrets = MemorySecrets::new().with("tmdb_token", "made-up").with("ha_webhook_url", HOOK);
+            let env = CheckEnv { processes: Arc::clone(&programs) as _, shares: Arc::clone(&shares) as _,
+                http: Arc::clone(&http) as _, autostart: Arc::new(tasks.clone()), limits_override: Some(limits),
+                secrets: Arc::new(secrets.with("webhook_url", HOOK)), ..fake_env(&s.0) };
+            let count = || {
+                listed.fetch_add(1, Ordering::SeqCst);
+            };
+            let found = env.selftest(&settings, false, &count, &[name.to_string()], &last);
+            let asked = [
+                listed.load(Ordering::SeqCst),
+                programs.0.load(Ordering::SeqCst),
+                roots.iter().map(|root| shares.reaches(root)).sum(),
+                http.requests().len() + http.connects().len(),
+                tasks.calls().len(),
+            ];
+            let expected = match name {
+                "makemkvcon" | "drive" => [1, 1, 0, 0, 0],
+                "mkvmerge" | "ffprobe" | "ffmpeg" | "java" => [0, 1, 0, 0, 0],
+                "staging_root" | "tuning_root" | "movies_root" | "tv_root" => [0, 0, 1, 0, 0],
+                "tmdb_token" | "ha_webhook_url" | "webhook_url" => [0, 0, 0, 1, 0],
+                "start_at_sign_in" => [0, 0, 0, 0, 1],
+                _ => [0; 5],
+            };
+            assert_eq!(asked, expected, "{name}: listings, programs, shares, services, tasks");
+            assert_eq!(found.finished_unix, Some(7), "{name}");
+            assert_eq!(found.checks.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), CHECK_ROWS, "{name}");
+            for (row, before) in found.checks.iter().zip(&last.checks) {
+                assert_eq!(row == before, row.name != name, "{name}: {row:?}");
+            }
+        }
     }
 
     /// T35-R20: on the owner thread `tool_found` reads the memory of judged tools only. A needed tool remembered below

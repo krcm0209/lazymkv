@@ -5,8 +5,9 @@
 
 use std::io::{BufRead, Read, Write};
 
+use lazymkv_core::check_text::check_text;
 use lazymkv_core::ipc::{
-    read_reply, ChannelResult, Delivery, Envelope, OutputStream, Reply, StartRefused, MAX_LINE_BYTES,
+    read_reply, ChannelResult, Delivery, Envelope, OutputStream, Reply, SelfTest, StartRefused, MAX_LINE_BYTES,
     PROTOCOL_VERSION,
 };
 use lazymkv_core::lookup::stale::civil_date;
@@ -26,7 +27,7 @@ use crate::{argument_error, relayed_paths, retune_spec, Env, NOT_ELEVATED, NOT_R
 pub(crate) const ENGINE_COMMANDS: [(&str, &str); 17] = [
     ("status", "status"), ("watch", "watch"), ("history", "history [--before JOB]"),
     ("settings", "settings get | settings set FILE"), ("secret", "secret set NAME | secret unset NAME"),
-    ("selftest", "selftest"),
+    ("selftest", "selftest [--plain] [NAME ...]"),
     ("retry", "retry JOB"), ("cancel", "cancel JOB"), ("rip-again", "rip-again JOB"), ("approve", "approve JOB"),
     ("stop", "stop [--force] [--for restart|update]"),
     ("review", "review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]"),
@@ -45,6 +46,8 @@ pub(crate) const REQUEST_TOO_LONG: &str = "the request is longer than 4 MiB, the
 pub(crate) const CLOSED: &str = "lazymkvctl: the engine closed the connection before replying";
 /// The message of exit 1 when `selftest`'s `ok` came with no `selftest_result` push before it (T28-i).
 const NO_SELFTEST: &str = "lazymkvctl: the engine replied without a self-test result";
+/// The message of exit 4 when `selftest --plain` cannot read the self-test it got.
+const BAD_SELFTEST: &str = "lazymkvctl: the engine's reply is not a self-test result";
 /// The message of exit 4 when a relayed command's `ok` carries no integer `exit_code`.
 const NO_EXIT_CODE: &str = "lazymkvctl: the engine's reply has no exit_code";
 /// The message of exit 4 when a `command_output` push of the request lacks a known `stream` or a `line`.
@@ -146,8 +149,9 @@ enum Answer {
     Nothing,
     /// The reply's `result` (history, T28-a); exit 0.
     Result,
-    /// The last `selftest_result` push's payload, exit 0; without one NO_SELFTEST, exit 1 (T28-i).
-    Selftest,
+    /// The last `selftest_result` push's payload, exit 0; without one NO_SELFTEST, exit 1 (T28-i). With `names` only
+    /// these rows of it, also from an engine that checks them all; with `plain` a sentence for each row (EP-R25).
+    Selftest { names: Vec<String>, plain: bool },
     /// The relayed command's `exit_code`; an `error` reply exits 2 instead of 1 (RP24).
     ExitCode,
     /// The reply's `result` in words (`score_text`); exit 0, or NO_SCORE and exit 4.
@@ -182,8 +186,11 @@ fn exchange_of(name: &str, words: &[String], ctx: &Ctx, stdin: &mut dyn Read) ->
         "settings" => settings(words, ctx),
         "secret" => secret(words, stdin),
         "selftest" => {
-            nothing_left(Args::new(words, &[]))?;
-            Ok(Exchange::ask("run_selftest", Value::Null, Answer::Selftest))
+            let mut args = Args::new(words, &["--plain"]);
+            let plain = args.switch("--plain");
+            let names = args.positionals()?;
+            let payload = if names.is_empty() { Value::Null } else { json!({ "names": names }) };
+            Ok(Exchange::ask("run_selftest", payload, Answer::Selftest { names, plain }))
         }
         "retry" => job_request("retry"),
         "cancel" => job_request("cancel"),
@@ -451,8 +458,14 @@ fn answered(answer: &Answer, result: Value, selftest: Option<Value>, out: &mut d
             print_json(out, &result);
             0
         }
-        Answer::Selftest => match selftest {
-            Some(payload) => {
+        Answer::Selftest { names, plain } => match selftest {
+            Some(mut payload) => {
+                if let Some(rows) = payload.get_mut("checks").and_then(Value::as_array_mut) {
+                    rows.retain(|row| names.is_empty() || names.iter().any(|name| row["name"] == name.as_str()));
+                }
+                if *plain {
+                    return selftest_text(payload, out, err);
+                }
                 print_json(out, &payload);
                 0
             }
@@ -486,6 +499,19 @@ fn answered(answer: &Answer, result: Value, selftest: Option<Value>, out: &mut d
             }
         },
     }
+}
+
+/// `selftest --plain`: `<name>: <sentence>` for each row, in the words of the desktop app (`check_text`). Exit 0, also
+/// when a row failed; BAD_SELFTEST and exit 4 for a `payload` that is no self-test.
+fn selftest_text(payload: Value, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let Ok(selftest) = serde_json::from_value::<SelfTest>(payload) else {
+        let _ = writeln!(err, "{BAD_SELFTEST}");
+        return 4;
+    };
+    for row in &selftest.checks {
+        let _ = writeln!(out, "{}: {}", row.name, check_text(row));
+    }
+    0
 }
 
 /// `test-message` in words (PU-3): one line per channel, how to switch on one that is off, and with none set how to set
@@ -966,7 +992,8 @@ Why lazymkv asked (one disc can have several reasons):
             (vec!["secret", "set"], b"", "secret"),
             (vec!["secret", "set", "tmdb_token"], b"", "secret"),
             (vec!["secret", "unset"], b"", "secret"),
-            (vec!["selftest", "x"], b"", "selftest"),
+            (vec!["selftest", "--all"], b"", "selftest"),
+            (vec!["selftest", "--plain=yes"], b"", "selftest"),
             (vec!["retry"], b"", "retry"),
             (vec!["cancel", "a-1", "b-1"], b"", "cancel"),
             (vec!["approve"], b"", "approve"),
@@ -1034,6 +1061,10 @@ Why lazymkv asked (one disc can have several reasons):
             (vec!["history"], "history", json!({"before": null}), "[]\n"),
             (vec!["history", "--before", "a-1"], "history", json!({"before": "a-1"}), "[]\n"),
             (vec!["selftest"], "run_selftest", Value::Null, "{\n \"checks\": []\n}\n"),
+            (vec!["selftest", "--plain"], "run_selftest", Value::Null, ""),
+            (vec!["selftest", "drive", "java"], "run_selftest", json!({"names": ["drive", "java"]}),
+                "{\n \"checks\": []\n}\n"),
+            (vec!["selftest", "drive", "--plain", "java"], "run_selftest", json!({"names": ["drive", "java"]}), ""),
             (vec!["retry", "a-1"], "retry", json!({"job": "a-1"}), ""),
             (vec!["cancel", "a-1"], "cancel", json!({"job": "a-1"}), ""),
             (vec!["rip-again", "a-1"], "rip_again", json!({"job": "a-1"}), ""),
@@ -1057,6 +1088,63 @@ Why lazymkv asked (one disc can have several reasons):
             assert_eq!(request, json!({"v": 1, "type": kind, "id": 1, "payload": payload}), "{argv:?}");
             assert_eq!((code, out.as_str(), err.as_str()), (0, printed, ""), "{argv:?}");
         }
+    }
+
+    /// Runs `lazymkvctl <argv>` against a peer that answers a self-test with every row it has, as an engine does that
+    /// knows no names: a row that passed, one that failed and one of a newer engine.
+    fn selftested(argv: &[&str]) -> (i32, String, String) {
+        let row = |name: &str, code: &str, detail: &str| {
+            json!({"name": name, "ok": code == "ok", "detail": detail, "path": null, "version": null, "found": null,
+                   "busy": false, "code": code})
+        };
+        let rows = [row("tmdb_token", "ok", "TMDb answered 200 to the token"),
+            row("ffmpeg", "not_found", "ffmpeg was not found"), row("moon_phase", "eclipse", "the moon is gone")];
+        let push = json!({"v": 1, "type": "selftest_result", "id": null,
+                          "payload": {"checks": rows, "finished_unix": 1_792_800_000}});
+        let scratch = Scratch::new("ctl-selftest");
+        let (ipc, connector) = MemoryIpc::new();
+        let answer = vec![push.to_string(), reply_ok(Some(1), Value::Null)];
+        let server = peer(ipc, vec![SNAPSHOT.to_string()], Some(answer));
+        let printed = call(argv, Some(&connector), b"", &scratch.0);
+        finish(server, connector);
+        printed
+    }
+
+    /// EP-R25. A row that failed leaves the exit code 0.
+    #[test]
+    fn selftest_plain_prints_a_sentence_for_each_row() {
+        let token = "tmdb_token: TMDb accepts this key.\n";
+        let ffmpeg = "ffmpeg: A part of lazymkv is missing. Install lazymkv again. Your settings stay.\n";
+        let newer = "moon_phase: the moon is gone\n";
+        for (argv, printed) in [
+            (&["selftest", "--plain"][..], [token, ffmpeg, newer].concat()),
+            (&["selftest", "--plain", "tmdb_token"], token.to_string()),
+            (&["selftest", "moon_phase", "ffmpeg", "--plain"], [ffmpeg, newer].concat()),
+        ] {
+            assert_eq!(selftested(argv), (0, printed, String::new()), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn selftest_with_names_prints_only_these_rows() {
+        let names = |argv: &[&str]| -> Vec<String> {
+            let (code, out, err) = selftested(argv);
+            assert_eq!((code, err.as_str()), (0, ""), "{argv:?}");
+            let result: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(result["finished_unix"], json!(1_792_800_000));
+            result["checks"].as_array().unwrap().iter().map(|row| row["name"].as_str().unwrap().to_string()).collect()
+        };
+        assert_eq!(names(&["selftest"]), ["tmdb_token", "ffmpeg", "moon_phase"]);
+        assert_eq!(names(&["selftest", "ffmpeg"]), ["ffmpeg"]);
+    }
+
+    #[test]
+    fn selftest_says_its_usage() {
+        let scratch = Scratch::new("ctl-selftest-usage");
+        let (code, out, err) = call(&["selftest", "--all"], None, b"", &scratch.0);
+        assert_eq!((code, out.as_str()), (2, ""));
+        assert_eq!(err, "usage: lazymkvctl selftest [--plain] [NAME ...]\n\
+                         lazymkvctl selftest: error: unrecognized arguments: --all\n");
     }
 
     /// Sentence 10: the words of the two argument errors of `sessions`.

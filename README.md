@@ -246,8 +246,11 @@ Then:
    that up yet:
 
    ```powershell
-   .\lazymkvctl.exe selftest
+   .\lazymkvctl.exe selftest --plain
    ```
+
+   After a change, check only what it concerns, by the name at the start of its line:
+   `.\lazymkvctl.exe selftest --plain tmdb_token`.
 
 8. **Insert a disc.** Follow along with `.\lazymkvctl.exe watch`, or walk away.
 
@@ -270,6 +273,7 @@ Then:
 | `lazymkvctl sessions forget ID` | Delete a season's record; no job and no file of the library is touched |
 | `lazymkvctl keep` | Say in plain words what is kept. `keep ask` asks the open questions, `keep ask --all` goes through all of them again |
 | `lazymkvctl settings get` | Show the settings |
+| `lazymkvctl selftest --plain` | Check the setup again and say the result in words. Add names, such as `tmdb_token movies_root`, to check only these; without `--plain` it prints JSON with every detail |
 | `lazymkvctl test-message` | Send one test message to each webhook that is set and switched on, and say whether it arrived |
 | `lazymkvctl stop` | Shut the engine down |
 

@@ -136,8 +136,12 @@ pub enum Request {
         /// The job's ID.
         job: String,
     },
-    /// `run_selftest`: run the self-test again.
-    RunSelftest,
+    /// `run_selftest`: run the self-test again, or only some of its rows (EP-R19). Changed: the desktop app's engine
+    /// part, task 11.
+    RunSelftest {
+        /// The rows to check, each a name of `CHECK_ROWS`, which the engine looks at; empty for all.
+        names: Vec<String>,
+    },
     /// `history`: one page of finished jobs, newest first.
     History {
         /// The ID of the oldest job of the page before, or None for the first page.
@@ -290,6 +294,12 @@ struct HistoryPayload {
     before: Option<String>,
 }
 
+/// The payload of `run_selftest` when there is one: `names` is required, so that a misspelt key does not run it all.
+#[derive(serde::Deserialize)]
+struct RowsPayload {
+    names: Vec<String>,
+}
+
 /// The payload of `shutdown`: `force` is required (Ruling T7-i), `reason` is optional.
 #[derive(serde::Deserialize)]
 struct ShutdownPayload {
@@ -350,7 +360,8 @@ fn decode<T: serde::de::DeserializeOwned>(kind: &str, payload: Value) -> Result<
 /// Reads one request line (design parts 9.1, 9.3). Err is the error reply's line (without its newline), carrying the
 /// request's id when the line has a readable one. The checks run in this order: the length, JSON and an object, the
 /// id, the version, the type, then the payload. A `null` or absent payload reads as `{}` (Ruling T7-e), except for
-/// `settings_set`, whose payload is the object of changed keys. Unknown keys are ignored. Def: T7. Use: T26.
+/// `settings_set`, whose payload is the object of changed keys, and for `run_selftest`, where it means every row.
+/// Unknown keys are ignored. Def: T7. Use: T26.
 pub fn parse_request(line: &str) -> Result<(Option<u64>, Request), String> {
     if line.len() > MAX_LINE_BYTES {
         return Err(reply_error(None, LINE_TOO_LONG, &[]));
@@ -375,14 +386,14 @@ pub fn parse_request(line: &str) -> Result<(Option<u64>, Request), String> {
     };
     let payload = message.remove("payload").unwrap_or(Value::Null);
     let request = match kind.as_str() {
-        "run_selftest" => Request::RunSelftest,
+        "run_selftest" if payload.is_null() => Request::RunSelftest { names: Vec::new() },
         "ui_quit" => Request::UiQuit,
         "sessions" => Request::Sessions,
         "score" => Request::Score,
         "test_message" => Request::TestMessage,
         "settings_set" | "secret_set" | "secret_unset" | "retry" | "cancel" | "discard" | "rip_again" | "history"
-        | "shutdown" | "command" | "review_action" | "review" | "discard_preview" | "identity_search"
-        | "session_action" | "hello" => {
+        | "run_selftest" | "shutdown" | "command" | "review_action" | "review" | "discard_preview"
+        | "identity_search" | "session_action" | "hello" => {
             let payload = match payload {
                 Value::Null if kind != "settings_set" => Value::Object(Map::new()),
                 other => other,
@@ -416,6 +427,7 @@ fn decode_request(kind: &str, payload: Value) -> Result<Request, String> {
             Request::Discard { job, remember }
         }
         "rip_again" => Request::RipAgain { job: decode::<JobPayload>(kind, payload)?.job },
+        "run_selftest" => Request::RunSelftest { names: decode::<RowsPayload>(kind, payload)?.names },
         "history" => Request::History { before: decode::<HistoryPayload>(kind, payload)?.before },
         "shutdown" => {
             let ShutdownPayload { force, reason } = decode(kind, payload)?;
@@ -843,7 +855,7 @@ pub struct Progress {
 /// Use: T26, T28.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SelfTest {
-    /// The checks, in the order they ran.
+    /// The checks, in the order of `CHECK_ROWS`; each is of the last self-test that had its row (EP-R19).
     pub checks: Vec<SelfTestCheck>,
     /// When the last whole self-test ended, in Unix seconds; None before the first one, and from an engine that does
     /// not say (EP-R19). Def: the desktop app's engine part, task 8. Use: the desktop app's engine part, task 11.
@@ -1052,7 +1064,7 @@ mod tests {
         let short = r#"{"v":1,"type":"run_selftest","id":1,"payload":null}"#;
         let exact = format!("{short}{}", " ".repeat(MAX_LINE_BYTES - short.len()));
         assert_eq!(exact.len(), MAX_LINE_BYTES);
-        assert_eq!(parse_request(&exact), Ok((Some(1), Request::RunSelftest)));
+        assert_eq!(parse_request(&exact), Ok((Some(1), Request::RunSelftest { names: Vec::new() })));
     }
 
     #[test]
@@ -1134,7 +1146,7 @@ mod tests {
             (r#"{"v":1,"type":"discard","id":2,"payload":{"job":"a-1"}}"#,
                 Request::Discard { job: job(), remember: None }),
             (r#"{"v":1,"type":"rip_again","id":2,"payload":{"job":"a-1"}}"#, Request::RipAgain { job: job() }),
-            (r#"{"v":1,"type":"run_selftest","id":2,"payload":null}"#, Request::RunSelftest),
+            (r#"{"v":1,"type":"run_selftest","id":2,"payload":null}"#, Request::RunSelftest { names: Vec::new() }),
             (r#"{"v":1,"type":"history","id":2,"payload":{"before":"a-1"}}"#, Request::History { before: Some(job()) }),
             (r#"{"v":1,"type":"history","id":2,"payload":{}}"#, Request::History { before: None }),
             (r#"{"v":1,"type":"shutdown","id":2,"payload":{"force":true}}"#,
@@ -1198,6 +1210,33 @@ mod tests {
         assert_eq!(refused, Err(reply_error(Some(2), "a first episode is a number from 1", &[])));
         let refused = parse_request(&line("-1")).unwrap_err();
         assert!(refused.contains("the review payload does not fit: "), "{refused}");
+    }
+
+    /// EP-R19: `run_selftest` takes the names of rows. No payload and an empty list mean all of them; a payload that
+    /// means neither is refused, so that a misspelt key does not run the whole self-test.
+    #[test]
+    fn run_selftest_takes_names() {
+        let line = |payload: &str| format!(r#"{{"v":1,"type":"run_selftest","id":2,"payload":{payload}}}"#);
+        let rows = |names: &[&str]| {
+            Ok((Some(2), Request::RunSelftest { names: names.iter().map(|name| name.to_string()).collect() }))
+        };
+        assert_eq!(parse_request(&line("null")), rows(&[]));
+        assert_eq!(parse_request(r#"{"v":1,"type":"run_selftest","id":2}"#), rows(&[]));
+        assert_eq!(parse_request(&line(r#"{"names":[]}"#)), rows(&[]));
+        assert_eq!(parse_request(&line(r#"{"names":["drive","moon"]}"#)), rows(&["drive", "moon"]));
+        for payload in ["[]", "7", r#""drive""#] {
+            let refused = error(Some(2), "the run_selftest payload is not an object");
+            assert_eq!(refusal(&line(payload)), refused, "{payload}");
+        }
+        for payload in ["{}", r#"{"name":["drive"]}"#] {
+            let refused = error(Some(2), "the run_selftest payload does not fit: missing field `names`");
+            assert_eq!(refusal(&line(payload)), refused, "{payload}");
+        }
+        for payload in [r#"{"names":"drive"}"#, r#"{"names":null}"#, r#"{"names":["drive",7]}"#] {
+            let Reply::Error { id, message, .. } = refusal(&line(payload)) else { panic!("not an error reply") };
+            assert_eq!(id, Some(2));
+            assert!(message.starts_with("the run_selftest payload does not fit: "), "{payload}: {message}");
+        }
     }
 
     /// Phase 4 design, part 12 (T43-R18): `discard` takes an optional identity to remember; without it, it reads as

@@ -162,6 +162,7 @@ mod tests {
     use std::sync::Arc;
 
     use lazymkv_core::check_text::CheckCode;
+    use lazymkv_core::ipc::SelfTest;
     use lazymkv_core::job::Tool;
     use lazymkv_core::settings::AgentCommandSetting;
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
@@ -255,7 +256,7 @@ mod tests {
     }
 
     fn menu_rows(env: &CheckEnv, settings: &Settings) -> Vec<SelfTestCheck> {
-        let mut checks = env.selftest(settings, false, &|| {}).checks;
+        let mut checks = env.selftest(settings, false, &|| {}, &[], &SelfTest::default()).checks;
         checks.retain(|row| MENU_CHECKS.contains(&row.name.as_str()));
         checks
     }

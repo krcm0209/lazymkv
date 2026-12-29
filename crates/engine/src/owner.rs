@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use lazymkv_clients::{
     reason_text, webhook_target, HttpTransport, Lookup, LookupBook, LookupState, PendingReason, Seasons,
 };
+use lazymkv_core::check_text::CHECK_ROWS;
 use lazymkv_core::disc::{disc, Disc};
 use lazymkv_core::ipc::{
     is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, ChannelResult, ClientKind,
@@ -90,7 +91,8 @@ use crate::review_store::{self, label_entries, LabelEntry, Reviewed};
 use crate::room::{deleted_early, Ask, EngineDesk, RoomDesk, RoomEnd, RoomGrant};
 use crate::score::{spawn_score, HeldJob};
 use crate::selftest::{
-    first_selftest, not_checked, CheckEnv, JudgedTools, MakeMkv, MakeMkvState, RecheckJob, RoomLog,
+    first_selftest, has_row, not_checked, rows_list_drives, CheckEnv, JudgedTools, MakeMkv, MakeMkvState, RecheckJob,
+    RoomLog,
 };
 use crate::space::{rebuild_promises, released_steps, volume_of, Promises, PromisedStep};
 use crate::staged;
@@ -419,8 +421,8 @@ pub(crate) enum Msg {
 
 /// How a self-test or a retry's re-check ended (design part 9.4, S81). Def: T26. Use: T26.
 pub(crate) enum CheckOutcome {
-    /// The self-test's results.
-    Selftest(SelfTest),
+    /// The self-test's results, and the rows it was asked for (`CheckWork::Selftest`).
+    Selftest { names: Vec<String>, selftest: SelfTest },
     /// A waiting job's re-check, with the event its cleared condition gives.
     Recheck { job: String, event: Option<Event> },
     /// A waiting job's timed check, which answers no client (T35-R18), with the event its cleared condition gives, or
@@ -1898,8 +1900,8 @@ struct PendingCheck {
 
 /// What a check runs (design part 9.4, S81).
 enum CheckWork {
-    /// `run_selftest`.
-    Selftest,
+    /// `run_selftest`, of the rows `names`, or of all when there are none.
+    Selftest { names: Vec<String> },
     /// A `retry` of the waiting job.
     Recheck(String),
     /// A timed check of the waiting job, the re-check `retry` runs with no client to answer (T35-R18). Def: T35-11.
@@ -4879,7 +4881,10 @@ impl Owner {
             Request::Cancel { job } => return self.cancel(client, id, &job),
             Request::Discard { job, remember } => self.discard(&job, remember),
             Request::RipAgain { job } => self.rip_again(&job),
-            Request::RunSelftest => return self.queue_check(client, id, CheckWork::Selftest),
+            Request::RunSelftest { names } => match names.iter().find(|name| !CHECK_ROWS.contains(&name.as_str())) {
+                Some(name) => Err(format!("the self-test has no row \"{name}\"")),
+                None => return self.queue_check(client, id, CheckWork::Selftest { names }),
+            },
             Request::History { before } => history_page(&self.records(), self.struggling.jobs(), before.as_deref())
                 .map(|page| serde_json::to_value(page).unwrap_or(Value::Null)),
             Request::Shutdown { force, reason } => return self.shutdown(client, id, force, reason),
@@ -6123,11 +6128,12 @@ impl Owner {
         self.workers.iter().any(Worker::runs_makemkv)
     }
 
-    /// Whether `work` runs the MakeMKV check's drive listing: a self-test, or the re-check of a job in AwaitingMakeMkv
-    /// or in AwaitingTool returning to the disc phase or an extraction (Ruling S81).
+    /// Whether `work` runs the MakeMKV check's drive listing: a self-test with a row that needs it, or the re-check of
+    /// a job in AwaitingMakeMkv or in AwaitingTool returning to the disc phase or an extraction (Ruling S81).
     fn lists_drives(&self, work: &CheckWork) -> bool {
-        let (CheckWork::Recheck(job) | CheckWork::Timed(job)) = work else {
-            return true;
+        let job = match work {
+            CheckWork::Selftest { names } => return rows_list_drives(names),
+            CheckWork::Recheck(job) | CheckWork::Timed(job) => job,
         };
         match self.jobs.get(job).map(|job| &job.record.state) {
             Some(State::AwaitingMakeMkv { .. }) => true,
@@ -6143,7 +6149,8 @@ impl Owner {
     /// takes the disc-phase token for its MakeMKV check, so no step runs a `makemkvcon` beside it; while a job holds
     /// the token, or a `makemkvcon` runs for a job, it takes nothing and its MakeMKV check reports the last one marked
     /// busy (Ruling R26.c1, design part 3.7, S79). A self-test frees the token once its MakeMKV check has ended
-    /// (`Msg::CheckListed`); a re-check, when it ends. The check gets a CancelToken of its own (design part 5.3).
+    /// (`Msg::CheckListed`); a re-check, when it ends. Any other check takes no token, so no disc waits for it. The
+    /// check gets a CancelToken of its own (design part 5.3).
     fn start_check(&mut self) {
         if self.checking || self.quiet.is_some() {
             return;
@@ -6155,14 +6162,15 @@ impl Owner {
         let cancel = CancelToken::default();
         let env = CheckEnv { cancel: cancel.clone(), ..self.parts.env.clone() };
         let run: Box<dyn FnOnce() -> CheckOutcome + Send> = match work {
-            CheckWork::Selftest => {
-                let settings = self.store.settings().0;
+            CheckWork::Selftest { names } => {
+                let (settings, last) = (self.store.settings().0, self.selftest.clone());
                 let sender = self.sender.clone();
                 Box::new(move || {
                     let listed = move || {
                         let _ = sender.send(Msg::CheckListed);
                     };
-                    CheckOutcome::Selftest(env.selftest(&settings, busy, &listed))
+                    let selftest = env.selftest(&settings, busy, &listed, &names, &last);
+                    CheckOutcome::Selftest { names, selftest }
                 })
             }
             CheckWork::Recheck(job) => {
@@ -6223,19 +6231,22 @@ impl Owner {
 
     /// A check ended (design part 9.4, S78, S81). The disc-phase token it may still hold is freed first. A self-test
     /// becomes the last one, is pushed to every client as `selftest_result`, then answers its request with itself, and
-    /// every AwaitingTool job whose re-check passes gets ToolFound. A re-check's event is delivered, then its `retry`
-    /// gets `ok`. A timed check answers no client (`timed_checked`). The next check starts.
+    /// after one with the row `makemkvcon` every AwaitingTool job whose re-check passes gets ToolFound. A re-check's
+    /// event is delivered, then its `retry` gets `ok`. A timed check answers no client (`timed_checked`). The next
+    /// check starts.
     fn on_checked(&mut self, client: u64, id: Option<u64>, outcome: CheckOutcome) {
         self.checking = false;
         self.check_cancel = None;
         self.release_check_token();
         match outcome {
-            CheckOutcome::Selftest(selftest) => {
+            CheckOutcome::Selftest { names, selftest } => {
                 self.selftest = selftest.clone();
                 self.parts.clients.broadcast(&push_line(&Push::SelftestResult(selftest.clone()), None));
                 self.reply(client, id, Ok(serde_json::to_value(&selftest).unwrap_or(Value::Null)));
                 self.mark_overview();
-                self.deliver_tool_found(&selftest);
+                if has_row(&names, Tool::Makemkvcon.as_str()) {
+                    self.deliver_tool_found(&selftest);
+                }
             }
             CheckOutcome::Recheck { job, event } => {
                 if let Some(event) = event {
@@ -6295,10 +6306,10 @@ impl Owner {
         }
     }
 
-    /// After a self-test, each AwaitingTool job whose re-check passes gets ToolFound (Ruling S81, design part 9.4): its
-    /// tools found with its own settings (the tools its return state's steps use, ffmpeg included for Inspecting),
-    /// none of them remembered below its minimum (T35-R20; no tool runs on this thread), and the self-test's MakeMKV
-    /// check for a disc-phase return.
+    /// After a self-test with the row `makemkvcon`, each AwaitingTool job whose re-check passes gets ToolFound (Ruling
+    /// S81, design part 9.4): its tools found with its own settings (the tools its return state's steps use, ffmpeg
+    /// included for Inspecting), none of them remembered below its minimum (T35-R20; no tool runs on this thread), and
+    /// the self-test's MakeMKV check for a disc-phase return.
     fn deliver_tool_found(&mut self, selftest: &SelfTest) {
         let makemkv = selftest.checks.iter().find(|check| check.name == Tool::Makemkvcon.as_str()).cloned();
         let waiting: Vec<(String, State, Settings)> = self
