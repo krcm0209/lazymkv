@@ -1,9 +1,10 @@
 //! `lazymkvctl review` (phase 3 design, parts 6.3, 7 and 11; rulings T32-R1, T32-R3, T32-R6, T32-E15, T33-R13): the
-//! owner's command for settling a held job, and for changing a filed one. It opens one connection, asks the engine for
-//! the job's review document, prints the sheet (`review_doc::render`), asks one short question per open item (one
-//! letter, or Enter), and sends one `review_action` with the answers: `approve` for a held job, `refinalise` for a
-//! filed one. Standard error never holds a subtitle line: the owner's dialogue text goes to standard output
-//! only, as part of the sheet.
+//! owner's command for settling a held job, and for changing a filed one. It asks the engine for the job's
+//! review document, prints the sheet (`review_doc::render`), asks one short question per open item (one letter, or
+//! Enter), and sends one `review_action` with the answers: `approve` for a held job, `refinalise` for a filed one.
+//! Each request goes over a connection of its own (`peer::ask`), so an answer may take as long as the user needs.
+//! Standard error never holds a subtitle line: the owner's dialogue text goes to standard output only, as part of the
+//! sheet.
 
 mod discard;
 mod episodes;
@@ -23,10 +24,11 @@ use lazymkv_core::remembered::TitleRole;
 use lazymkv_core::review_doc::{self, Answers, DocTitle, HeldAs, Item, ItemKind, PointKind, ReviewDoc, IDENTITY_ID};
 use lazymkv_core::review_tv;
 use lazymkv_dev::Args;
+use lazymkv_platform::IpcConnector;
 use serde_json::json;
 
 use crate::engine_cmds::{ENGINE_COMMANDS, print_json};
-use crate::peer::Peer;
+use crate::peer::ask;
 use crate::{argument_error, Env};
 
 pub(crate) use discard::discard;
@@ -130,14 +132,14 @@ fn options(words: &[String]) -> Result<Options, String> {
     Ok(Options { job, all, json, answers, yes })
 }
 
-/// `lazymkvctl review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]` (`argv[0]` is `review`): one connection,
-/// where request 1 is `review`, then a second `review` for a show or a season the owner gave (phase 4 design, part 8.2)
-/// or for another film picked at the questions or given beside a folder, then `review_action` (or `discard_preview` and
-/// `discard`, or `discard` with an identity to remember). Exits 0 when the engine accepted, a filed job's `refinalise`
-/// included (`REFILED`), when the owner said "not yet" or the input ended, when only the sheet was printed, and when
-/// the answers to a filed job change nothing, so nothing is sent (`NO_CHANGE_FILED`); 1 when the engine refused; 2 for
-/// an argument error; 4 when no engine answered or it closed the connection, or its review document is not one this
-/// version reads.
+/// `lazymkvctl review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]` (`argv[0]` is `review`): request 1 is
+/// `review`, then comes a second `review` for a show or a season the owner gave (phase 4 design, part 8.2) or for
+/// another film picked at the questions or given beside a folder, then `review_action` (or `discard_preview` and
+/// `discard`, or `discard` with an identity to remember). Exits 0 when the engine accepted, a filed job's
+/// `refinalise` included (`REFILED`), when the owner said "not yet" or the input ended, when only the sheet was
+/// printed, and when the answers to a filed job change nothing, so nothing is sent (`NO_CHANGE_FILED`); 1 when the
+/// engine refused; 2 for an argument error; 4 when no engine answered or it closed the connection, or its review
+/// document is not one this version reads.
 pub(crate) fn run(argv: &[String], env: Env) -> i32 {
     let Env { connector, stdin, out, err, interactive, .. } = env;
     let options = match options(&argv[1..]) {
@@ -148,14 +150,7 @@ pub(crate) fn run(argv: &[String], env: Env) -> i32 {
             return argument_error(err, "review", &message);
         }
     };
-    let mut peer = match Peer::connect(connector) {
-        Ok(peer) => peer,
-        Err(message) => {
-            let _ = writeln!(err, "{message}");
-            return 4;
-        }
-    };
-    let document = match peer.ask("review", json!({"job": options.job, "all": options.all})) {
+    let document = match ask(connector, "review", json!({"job": options.job, "all": options.all})) {
         Ok(document) => document,
         Err(failure) => return failure.report(err),
     };
@@ -175,7 +170,7 @@ pub(crate) fn run(argv: &[String], env: Env) -> i32 {
     let (by_enter, confirmed) = (BTreeSet::new(), Vec::new());
     let all = options.all;
     let session =
-        Session { peer, doc, job, all, built, picked, season_given, folder, by_enter, confirmed, input, out, err };
+        Session { connector, doc, job, all, built, picked, season_given, folder, by_enter, confirmed, input, out, err };
     if options.yes || !options.answers.is_empty() {
         session.on_the_command_line(&options)
     } else if interactive {
@@ -198,9 +193,9 @@ struct Built {
     season: Option<u32>,
 }
 
-/// One review: the connection, the document, what it was built for, and the owner's streams.
+/// One review: the way to the engine, the document, what it was built for, and the owner's streams.
 struct Session<'a> {
-    peer: Peer,
+    connector: Option<&'a dyn IpcConnector>,
     doc: ReviewDoc,
     job: String,
     /// `--all`, which a `review` asked again keeps.
@@ -497,7 +492,7 @@ impl Session<'_> {
             .map(|folder| format!("Accepted. The job will be held again until a {folder} folder is set."));
         let held_again: Vec<String> =
             unanswered.iter().map(|what| self.accepted_without(what)).chain(no_folder).collect();
-        match self.peer.ask("review_action", approval(&self.job, answers, action)) {
+        match ask(self.connector, "review_action", approval(&self.job, answers, action)) {
             Ok(_) if held_again.is_empty() => {
                 let _ = writeln!(self.out, "{accepted}");
                 0

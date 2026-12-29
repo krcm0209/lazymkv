@@ -599,6 +599,7 @@ nothing; then one paid run, on the owner's word. Both parts of `verified` are re
 *The stop before it:* the install, and the paid run, each by name.
 *It ends with:* a map made by a job that was given nothing but the command, and the mode's entry in the spec's
 table changed from "installed by hand" to "shipped".
+*Done 2026-12-28 and 29:* `docs/menu-agent/runtime-step-5-acceptance.md` says what was run and what it showed.
 
 Java 11 and Java 17 are each a later step of the same shape as the Java table's part of step 2.
 
