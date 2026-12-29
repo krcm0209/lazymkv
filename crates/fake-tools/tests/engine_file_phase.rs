@@ -2746,6 +2746,39 @@ fn a_stale_copy_fetched_again_replaces_the_file_and_the_decision_uses_it() {
     assert!(fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap().contains("the TMDb copy tmdb-record.json was fetched again"));
 }
 
+/// PU-3: a job that waits for want of a TMDb token says how to set one, and goes on by itself once it is set: the
+/// lookup's timer reads the secret again.
+#[test]
+fn a_job_waiting_for_a_token_says_so_and_goes_on_once_it_is_set() {
+    let h = harness(&[], json!({}));
+    no_token(&h);
+    h.scan_waits_for_lookups(false);
+    let id = run_to(&h, "AwaitingLookup");
+    h.settle();
+    let waiting = NotifyEvent::Waiting { reason: WaitReason::Lookup };
+    let sent = h.notifications().into_iter().find(|n| n.event == waiting).expect("a waiting notification");
+    let told = "I need a working TMDb token. On the ripping PC: lazymkvctl secret set tmdb_token. I go on by myself \
+                within an hour after that. Details: ";
+    assert!(sent.message.contains(told), "{}", sent.message);
+    assert!(sent.message.contains("search: no tmdb_token is set"), "{}", sent.message);
+    h.secrets().set("tmdb_token", "test-token").unwrap();
+    h.fire_timers();
+    h.wait("Filed", |h| h.state_of(&id) == "Filed");
+}
+
+/// PU-3: a film held only because no Movies folder is set says so.
+#[test]
+fn a_film_with_no_movies_folder_is_held_saying_so() {
+    let h = harness(&[], json!({"movies_root": null}));
+    let id = run_to(&h, "NeedsReview");
+    h.settle();
+    let held = h.notifications().into_iter().find(|n| matches!(n.event, NotifyEvent::NeedsReview { .. }));
+    let told = format!(
+        "Synthetic Movie: no folder for films is set, so I could not file it. To see what to do: lazymkvctl review {id}"
+    );
+    assert_eq!(held.expect("a held notification").message, told);
+}
+
 #[test]
 fn the_engine_never_reads_tmdb_token_from_its_environment() {
     let h = harness(&[], json!({}));
@@ -2793,6 +2826,13 @@ fn a_tv_disc_identified_through_its_seasons_is_held_with_no_path() {
     assert_eq!(record["seasons"][0]["episodes"], json!([{"episode_number": 1, "name": "Pilot", "runtime": 119}]));
     assert!(h.record(&id).titles.iter().all(|t| t.filed.is_none()));
     assert!(files_under(h.library()).is_empty(), "nothing is written under movies_root (A5, design part 6.6)");
+    h.settle();
+    let held = h.notifications().into_iter().find(|n| matches!(n.event, NotifyEvent::NeedsReview { .. }));
+    let message = held.expect("a held notification").message;
+    let told = format!(
+        ": no folder for shows is set, so I could not file it. To see what to do: lazymkvctl review {id}"
+    );
+    assert!(message.ends_with(&told), "{message}");
 }
 
 /// C3 (notes lines 83 to 88): a re-run of steps 10, 10a and 11 after a Decide in Inspecting whose refetch failed.

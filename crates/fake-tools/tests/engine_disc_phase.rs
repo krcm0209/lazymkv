@@ -933,6 +933,24 @@ fn short_staging_space_waits_in_awaiting_space() {
     assert_eq!(waiting.expect("a waiting notification").message, format!("{told} Details: {message}"));
 }
 
+/// PU-3: a wait of the disc phase that ends while the job's disc is out asks for the disc again.
+#[test]
+fn a_wait_that_ends_without_the_disc_asks_for_it_again() {
+    let h = harness(&[], json!({}));
+    let staging = root(h.staging());
+    h.shares().set_reach(&staging, Reach::Unreachable("gone".into()));
+    run_to(&h, "AwaitingShare");
+    h.settle();
+    h.remove("tok0");
+    h.wait("removal seen", |h| h.drives_json()["drives"]["tok0"]["fingerprint"] == json!(null));
+    h.settle();
+    h.shares().set_reach(&staging, Reach::Reachable);
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    h.wait("resumed", |h| h.notifications().iter().any(|n| n.event == NotifyEvent::Resumed));
+    let resumed = h.notifications().into_iter().find(|n| n.event == NotifyEvent::Resumed).unwrap();
+    assert_eq!(resumed.message, "Synthetic Movie: I can go on. Put the disc in again.");
+}
+
 #[test]
 fn an_unreachable_root_at_check_space_feeds_share_lost() {
     let h = harness(&[], json!({}));

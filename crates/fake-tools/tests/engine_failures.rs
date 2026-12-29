@@ -165,6 +165,26 @@ fn id_of(update: &Value) -> String {
     update["id"].as_str().unwrap().to_string()
 }
 
+/// PU-3: a scan that prints MSG:3032 and ends early tells the owner that the drive's region is not the disc's.
+#[test]
+fn a_scan_that_ends_early_after_3032_says_that_the_region_is_wrong() {
+    let (h, _c) = watched_over(&[], patient_limits());
+    let line = "MSG:3032,0,0,\"Synthetic region line\",\"Synthetic region line\"\n";
+    fs::write(h.tools().join("scan-region.txt"), line).unwrap();
+    change_responses(&h, "makemkvcon64.json", |responses| {
+        for response in responses.iter_mut() {
+            if answers(response, "info") && answers(response, "disc:0") {
+                *response = json!({"args_contain": ["info", "disc:0"], "stdout": "scan-region.txt"});
+            }
+        }
+    });
+    insert(&h);
+    let sent = |h: &Harness| h.notifications().into_iter().find(|n| matches!(n.event, NotifyEvent::Failed { .. }));
+    h.wait("the failed notification", |h| sent(h).is_some());
+    let message = sent(&h).unwrap().message;
+    assert!(message.contains("the drive is set to another region than the disc"), "{message}");
+}
+
 /// Spec 10.4, T35-R12: a rip whose progress stands still while the staging share answers marks its drive. A
 /// `job_update` in Ripping shows the mark, a later one clears it, the rip goes on to Filed, job.log holds sentence 20
 /// once and no notification names the mark.

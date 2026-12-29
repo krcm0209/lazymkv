@@ -3726,7 +3726,8 @@ impl Owner {
 
     /// The words of a job's notification about the disc in `drive`, with what they need from the job folder's local
     /// files: the disc's own name when the plan gives no sure title, and the line on the film's length for a
-    /// `film_too_short` hold.
+    /// `film_too_short` hold. And from the job: whether its disc is in no drive, and whether its settings set no library
+    /// folder for the plan's kind.
     fn job_message(&self, event: &NotifyEvent, job: &Job, drive: &str) -> String {
         let record = &job.record;
         let job_dir = self.store.job_dir(&record.id);
@@ -3735,11 +3736,20 @@ impl Owner {
         let too_short = matches!(event, NotifyEvent::NeedsReview { reasons }
             if reasons.contains(&ReviewReason::FilmTooShort));
         let short_film = too_short.then(|| short_film_line(record, &job.settings, &job_dir)).flatten();
+        let no_folder = record.plan.as_ref().map(|plan| plan.kind).filter(|kind| {
+            let root = match kind {
+                Kind::Movie => &job.settings.movies_root,
+                Kind::Tv => &job.settings.tv_root,
+            };
+            configured_root(root.as_deref()).is_none()
+        });
         let about = words::About {
             record: Some(record),
             disc_name: name.as_ref().map(|name| name.raw.as_str()),
             drive: Some(drive),
             short_film: short_film.as_deref(),
+            disc_out: job.disc.is_none(),
+            no_folder,
         };
         words::message(event, &about)
     }
