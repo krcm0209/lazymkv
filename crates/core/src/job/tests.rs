@@ -316,7 +316,7 @@ fn the_waiting_reasons_are_spec_12s_six_in_its_order_and_the_open_answers() {
 }
 
 #[test]
-fn the_notification_events_are_spec_12s_nine_with_their_fields() {
+fn the_notification_events_are_spec_12s_ten_with_their_fields() {
     let cases = [
         (NotifyEvent::DiscDone, "disc_done", r#"{"event":"disc_done"}"#),
         (NotifyEvent::AlreadyRipped, "already_ripped", r#"{"event":"already_ripped"}"#),
@@ -334,6 +334,11 @@ fn the_notification_events_are_spec_12s_nine_with_their_fields() {
             r#"{"event":"failed","class":"MediaReadError"}"#,
         ),
         (NotifyEvent::EjectFailed, "eject_failed", r#"{"event":"eject_failed"}"#),
+        (
+            NotifyEvent::FoldersClosed { folders: vec!["movies_root".to_string(), "tv_root".to_string()] },
+            "folders_closed",
+            r#"{"event":"folders_closed","folders":["movies_root","tv_root"]}"#,
+        ),
         (NotifyEvent::Test, "test", r#"{"event":"test"}"#),
     ];
     for (event, name, written) in cases {

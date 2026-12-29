@@ -33,8 +33,12 @@ use crate::settings::{configured_root, Settings};
 pub(crate) const REMEMBER_THE_FILM: &str = "If the film is a title that was not ripped, discard the job and remember \
      the film: the disc is then planned as a film when you put it in again.";
 
-/// Sentence 28's first form: a show's sheet with no Shows folder set.
-const NO_SHOWS_FOLDER: &str = "Nothing was filed: no Shows folder is set. Set tv_root and file the job again.";
+/// Sentence 28's first form: a held show's sheet with no Shows folder set. An approval takes the folder that is set by
+/// then (design 4.5), so this review is where the job is filed.
+const NO_SHOWS_FOLDER: &str = "Nothing was filed: no Shows folder is set. Set tv_root, then answer this review.";
+
+/// `NO_SHOWS_FOLDER` for a held film's sheet with no Movies folder set.
+const NO_MOVIES_FOLDER: &str = "Nothing was filed: no Movies folder is set. Set movies_root, then answer this review.";
 
 /// The role word, and the answer word, of a title that is not wanted.
 pub(crate) const NOT_WANTED: &str = "not_wanted";
@@ -293,7 +297,6 @@ fn block_of(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, Vec<TmdbEpisode>, 
         after: session.as_ref().and_then(|session| session.assigned.iter().map(|entry| entry.episode).max()),
         play_from: None,
         naming: naming(inputs, plan, show),
-        no_shows_folder: no_shows_folder(inputs.settings),
     };
     (block, episodes, session)
 }
@@ -778,8 +781,8 @@ pub(crate) fn episodes_sentence(titles: &[DocTitle], more: &[String]) -> String 
 }
 
 /// What the episodes point says after the unlisted lines: sentence 15 on a film plan whose scan lists `not_ripped`
-/// titles of episode length (Z4-9), and sentence 28's first form with no Shows folder set.
-pub(crate) fn episodes_more(plan: &Plan, not_ripped: u32, settings: &Settings) -> Vec<String> {
+/// titles of episode length (Z4-9), and `no_folder`, `no_library_folder`'s sentence.
+pub(crate) fn episodes_more(plan: &Plan, not_ripped: u32, no_folder: Option<&'static str>) -> Vec<String> {
     let mut more = Vec::new();
     if plan.kind == Kind::Movie && not_ripped > 0 {
         let titles = match not_ripped {
@@ -792,16 +795,19 @@ pub(crate) fn episodes_more(plan: &Plan, not_ripped: u32, settings: &Settings) -
              again."
         ));
     }
-    if no_shows_folder(settings) {
-        more.push(NO_SHOWS_FOLDER.to_string());
-    }
+    more.extend(no_folder.map(str::to_string));
     more
 }
 
-/// Whether no Shows folder is set, so no episode can be filed and a held show's sheet shows its episodes point with
-/// sentence 28 (design part 8.6). Def: phase 4 pull request 3, Task 7.
-pub(crate) fn no_shows_folder(settings: &Settings) -> bool {
-    configured_root(settings.tv_root.as_deref()).is_none()
+/// What a held job's titles point says while `settings` name no library folder for `kind`, so that no title can be
+/// filed; None when they name one. Design part 8.6 (sentence 28), and 4.5 for both kinds. Def: phase 4 pull request 3,
+/// Task 7.
+pub(crate) fn no_library_folder(kind: Kind, settings: &Settings) -> Option<&'static str> {
+    let said = match kind {
+        Kind::Movie => NO_MOVIES_FOLDER,
+        Kind::Tv => NO_SHOWS_FOLDER,
+    };
+    settings.library_root(kind).is_none().then_some(said)
 }
 
 /// The head line's words after the date on a show's sheet (sentence 1): `A TV disc that TheDiscDB does not know.`
@@ -1790,7 +1796,11 @@ mod tests {
                 tmdb_missing: None,
                 sessions: vec![],
                 session_order: vec![],
-                settings: Settings { tv_root: Some(r"M:\Shows".to_string()), ..Settings::default() },
+                settings: Settings {
+                    movies_root: Some(r"M:\Movies".to_string()),
+                    tv_root: Some(r"M:\Shows".to_string()),
+                    ..Settings::default()
+                },
                 search: None,
                 nothing_at: BTreeSet::new(),
                 all: false,
@@ -2686,7 +2696,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         assert_eq!(show.naming, None);
         assert!(doc.titles.iter().all(|title| title.episode.as_ref().unwrap().file.is_none()));
         let text = render(&doc);
-        let why = "\n   Nothing was filed: no Shows folder is set.\n   Set tv_root and file the job again.\n";
+        let why = "\n   Nothing was filed: no Shows folder is set.\n   Set tv_root, then answer this review.\n";
         assert!(text.contains(why), "{text}");
         assert!(!text.contains("Files as:"), "{text}");
     }

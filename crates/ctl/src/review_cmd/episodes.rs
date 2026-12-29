@@ -242,6 +242,7 @@ impl Session<'_> {
         for what in &unanswered {
             let _ = writeln!(self.out, "Not answered: {what}. Filing now would hold the job again.");
         }
+        self.say_no_folder();
         match self.ask_file_it() {
             Verdict::File => {}
             Verdict::NotYet | Verdict::Ended => return self.nothing_changed(),

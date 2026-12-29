@@ -122,8 +122,8 @@ pub fn drive_index(drives: &[robot::Drive], drive: &str) -> Option<u32> {
 }
 
 /// One drive listing: the index for the drive id, the reducer's summary, the run and which kill ended it (design parts
-/// 3.7, 5.4; Ruling W20). Def: T13; T3-19 adds `past_limit`, which PR #14 review round 1 (R31) replaces with `kill`.
-/// Use: T23, T26, T3-19.
+/// 3.7, 5.4; Ruling W20). Def: T13; T3-19 adds `past_limit`, which PR #14 review round 1 (R31) replaces with `kill`;
+/// the desktop app's engine part, task 10, adds `ended`. Use: T23, T26, T3-19.
 #[derive(Clone, Debug)]
 pub struct DriveListing {
     /// The `disc:` index of the drive id, or None when no DRV line names it.
@@ -136,6 +136,8 @@ pub struct DriveListing {
     /// (Ruling W20), `Kill::ExitWait` when the exit wait did (S57), `Kill::Cancel` for the cancel, `Kill::None` when it
     /// ended by itself (review round 1 of pull request 3, R31).
     pub kill: Kill,
+    /// Whether its final message came, so that it named every drive.
+    pub ended: bool,
 }
 
 /// Runs and records the drive listing into `out` (design part 5.4 step 1). Another MakeMKV process running gives `Err`
@@ -156,8 +158,8 @@ pub fn list_drives(
     limit: Option<Duration>,
 ) -> io::Result<DriveListing> {
     let args = drive_list_args(debug);
-    let (run, summary, kill) = run_makemkv(ctx, program, &args, out, limit, Call::DriveList, None)?;
-    Ok(DriveListing { index: drive_index(&summary.drives, drive), summary, run, kill })
+    let (run, summary, kill, ended) = run_makemkv(ctx, program, &args, out, limit, Call::DriveList, None)?;
+    Ok(DriveListing { index: drive_index(&summary.drives, drive), summary, run, kill, ended })
 }
 
 /// How a scan ended (design part 5.4 step 4, L5). Def: T13. Use: T23.
@@ -189,7 +191,7 @@ pub fn scan(
     let failed = |failure, message: &str| ScanOutcome::Failed { failure, message: message.to_string() };
     let args = scan_args(flags, source);
     let ran = run_makemkv(ctx, program, &args, out, Some(ctx.limits.scan), Call::Scan, None);
-    let (run, summary, kill) = match ran {
+    let (run, summary, kill, _) = match ran {
         Ok(ran) => ran,
         Err(error) => return busy_message(error).map(|message| failed(UNKNOWN, &message)),
     };
@@ -322,7 +324,7 @@ pub fn rip(
 ) -> io::Result<RipRun> {
     let call = Call::Rip { index: title, source: planned };
     let args = rip_args(flags, source, title, dir);
-    let (run, summary, kill) = match run_makemkv(ctx, program, &args, out, None, call, Some(watch)) {
+    let (run, summary, kill, _) = match run_makemkv(ctx, program, &args, out, None, call, Some(watch)) {
         Ok(ran) => ran,
         Err(error) => {
             let message = busy_message(error)?;
@@ -390,7 +392,7 @@ pub fn copy(
     watch: &RipWatch<'_>,
 ) -> io::Result<CopyRun> {
     let args = backup_args(flags, drive, dir);
-    let (run, summary, kill) = match run_makemkv(ctx, program, &args, out, None, Call::Backup, Some(watch)) {
+    let (run, summary, kill, _) = match run_makemkv(ctx, program, &args, out, None, Call::Backup, Some(watch)) {
         Ok(ran) => ran,
         Err(error) => {
             let message = busy_message(error)?;
@@ -703,7 +705,9 @@ const READ_ERROR_WINDOW: Duration = Duration::from_secs(60);
 
 /// The process names, lower-cased and without `.exe`, that stop a call when running: the two command-line programs
 /// and the graphical one (S55).
-const MAKEMKV_PROCESSES: [&str; 3] = ["makemkvcon64", "makemkvcon", "makemkv"];
+const MAKEMKV_PROCESSES: [&str; 3] = ["makemkvcon64", "makemkvcon", MAKEMKV_WINDOW];
+/// The graphical one, whose window the user can close.
+const MAKEMKV_WINDOW: &str = "makemkv";
 
 /// The prefixes of a rip's final messages (S57).
 const RIP_ENDINGS: [&str; 4] = ["MSG:5004,", "MSG:5005,", "MSG:5036,", "MSG:5037,"];
@@ -738,17 +742,36 @@ pub enum Kill {
     ReadErrors,
 }
 
-/// S55's refusal, carried inside the `io::Error` so that `scan` and `rip` can tell it from any other error.
-#[derive(Debug)]
-struct Busy(String);
+/// Which MakeMKV kept a call from running (EP-R17). Def: the desktop app's engine part, task 9. Use: the self-test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BusyWith {
+    /// Its window is open.
+    Window,
+    /// Only its command line runs.
+    CommandLine,
+}
+
+/// S55's refusal, carried inside the `io::Error` so that `scan` and `rip` can tell it from any other error: the name of
+/// the first process found, for the text, and what runs.
+#[derive(Debug, PartialEq)]
+struct Busy {
+    name: String,
+    with: BusyWith,
+}
 
 impl fmt::Display for Busy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "another MakeMKV process is running: {}", self.0)
+        write!(f, "another MakeMKV process is running: {}", self.name)
     }
 }
 
 impl std::error::Error for Busy {}
+
+/// Which MakeMKV runs when `error` is S55's refusal, of kind `ResourceBusy`; None for any other error. Def: the desktop
+/// app's engine part, task 9. Use: the self-test.
+pub fn busy_with(error: &io::Error) -> Option<BusyWith> {
+    error.get_ref()?.downcast_ref::<Busy>().map(|busy| busy.with)
+}
 
 /// S55's message when `error` is the busy refusal, else `error` itself.
 fn busy_message(error: io::Error) -> io::Result<String> {
@@ -758,13 +781,17 @@ fn busy_message(error: io::Error) -> io::Result<String> {
     }
 }
 
-/// The first running process that is MakeMKV, named as the host reported it (S55).
-fn makemkv_running(host: &dyn Host) -> Option<String> {
-    host.running_processes().into_iter().find(|name| {
+/// S55's refusal when a MakeMKV is among the processes `running`, whose names are as the host reported them. The
+/// window can have a `makemkvcon` running beside it, so an open window counts wherever it stands in the list.
+fn makemkv_among(mut running: Vec<String>) -> Option<Busy> {
+    let stem = |name: &str| {
         let lower = name.to_lowercase();
-        let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
-        MAKEMKV_PROCESSES.contains(&stem)
-    })
+        lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
+    };
+    running.retain(|name| MAKEMKV_PROCESSES.contains(&stem(name).as_str()));
+    let open = running.iter().any(|name| stem(name) == MAKEMKV_WINDOW);
+    let with = if open { BusyWith::Window } else { BusyWith::CommandLine };
+    running.into_iter().next().map(|name| Busy { name, with })
 }
 
 /// The exit code for a message, or `none` when the process was killed or ended without one.
@@ -857,6 +884,8 @@ impl ReadErrorRate {
 /// healthy one gives `watch.struggling(NoProgress)` and starts the count again. A cancel raised during that check wins
 /// once the share has answered. In the line callback, more than `limits.read_error_rate` read errors within 60 s give
 /// `watch.struggling(ReadErrors)`, once per run. These kills also set `timed_out`.
+///
+/// The last value of the result says whether the final message came.
 fn run_makemkv(
     ctx: &ToolCtx,
     program: &Path,
@@ -865,9 +894,9 @@ fn run_makemkv(
     limit: Option<Duration>,
     call: Call,
     watch: Option<&RipWatch>,
-) -> io::Result<(RunResult, RunSummary, Kill)> {
-    if let Some(name) = makemkv_running(ctx.host) {
-        return Err(io::Error::new(io::ErrorKind::ResourceBusy, Busy(name)));
+) -> io::Result<(RunResult, RunSummary, Kill, bool)> {
+    if let Some(busy) = makemkv_among(ctx.host.running_processes()) {
+        return Err(io::Error::new(io::ErrorKind::ResourceBusy, busy));
     }
     let mut ending = Ending::of(&call);
     let mut reader = LineReader::new(call);
@@ -1006,7 +1035,7 @@ fn run_makemkv(
     if kill != Kill::None {
         std::thread::sleep(ctx.limits.after_kill);
     }
-    Ok((run, reader.finish(), kill))
+    Ok((run, reader.finish(), kill, final_at.get().is_some()))
 }
 
 #[cfg(test)]
@@ -1123,6 +1152,29 @@ mod tests {
         assert_eq!(drive_index(&drives, "D:"), Some(0));
         assert_eq!(drive_index(&drives, "D:\\"), None);
         assert_eq!(drive_index(&drives, "d:"), None);
+    }
+
+    /// EP-R17: the window is told from the command line. A `makemkvcon` can run beside an open window, so the window
+    /// counts wherever it stands in the list; the text names the first process, as before.
+    #[test]
+    fn makemkvs_window_is_told_from_its_command_line() {
+        for (running, name, with) in [
+            (&["makemkv.exe"][..], "makemkv.exe", BusyWith::Window),
+            (&["explorer.exe", "MakeMKV.exe"], "MakeMKV.exe", BusyWith::Window),
+            (&["makemkvcon64.exe"], "makemkvcon64.exe", BusyWith::CommandLine),
+            (&["makemkvcon.exe"], "makemkvcon.exe", BusyWith::CommandLine),
+            (&["makemkvcon64.exe", "makemkv.exe"], "makemkvcon64.exe", BusyWith::Window),
+            (&["makemkv", "makemkvcon"], "makemkv", BusyWith::Window),
+        ] {
+            let busy = makemkv_among(running.iter().map(|name| name.to_string()).collect()).unwrap();
+            assert_eq!(busy, Busy { name: name.to_string(), with }, "{running:?}");
+            let error = io::Error::new(io::ErrorKind::ResourceBusy, busy);
+            assert_eq!(error.to_string(), format!("another MakeMKV process is running: {name}"));
+            assert_eq!(busy_with(&error), Some(with), "{running:?}");
+        }
+        assert_eq!(makemkv_among(vec!["explorer.exe".to_string(), "makemkv-helper.exe".to_string()]), None);
+        assert_eq!(busy_with(&io::Error::from(io::ErrorKind::ResourceBusy)), None);
+        assert_eq!(busy_with(&io::Error::new(io::ErrorKind::ResourceBusy, "the file is in use")), None);
     }
 
     use lazymkv_core::job::Tool;

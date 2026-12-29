@@ -156,6 +156,23 @@ fn selftest_sends_run_selftest_and_prints_the_result() {
     assert_eq!(makemkvcon["found"], "settings");
 }
 
+/// Named rows only, in words with `--plain`; a row that failed changes no exit code, and an unknown one is refused.
+#[test]
+fn selftest_checks_the_named_rows_and_prints_only_these() {
+    let (harness, _) = engine(false);
+    harness.http().answer(&lazymkv_clients::authentication_url(), 401, b"{}");
+    let (code, out, err) = ctl(&harness, &["selftest", "tmdb_token"], b"");
+    assert_eq!((code, err.as_str()), (0, ""));
+    let result = json_of(&out);
+    let rows: Vec<&Value> = result["checks"].as_array().unwrap().iter().map(|row| &row["name"]).collect();
+    assert_eq!((rows, &result["finished_unix"]), (vec![&json!("tmdb_token")], &Value::Null));
+    let (code, out, err) = ctl(&harness, &["selftest", "tmdb_token", "--plain", "ffprobe"], b"");
+    let lines = "ffprobe: Ready.\ntmdb_token: TMDb does not accept this key. Copy it again, the whole text.\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (0, lines, ""));
+    let (code, out, err) = ctl(&harness, &["selftest", "moon"], b"");
+    assert_eq!((code, out.as_str(), err.as_str()), (1, "", "lazymkvctl: the self-test has no row \"moon\"\n"));
+}
+
 /// PU-3: `test-message` prints one line per channel and exits 0 only when the message arrived at one channel at least and
 /// at every one that is set and on; with none set it says how to set one. No part of a URL is printed.
 #[test]
