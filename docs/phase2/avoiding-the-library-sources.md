@@ -165,6 +165,9 @@ What the trial taught:
 - **The files grow a little,** since subtitles stay unpacked: 2 to 32 MB more than `mkvmerge`'s.
 - **Damage in the source passes in silence, in both.** With a made-up rip cut short, or with 20 kB of zeros in it,
   both programs ended with success. A full disk stops FFmpeg with an error.
+- **One option more, found on 2026-12-29 while building:** `-copyinkf`. Without it FFmpeg leaves out the packets of a
+  track before the first one marked as a place to start from, and ends with success. None of the trial's rips began
+  like that; two made-up films did, and lost up to 2 seconds [M].
 
 **What differs in the header** [M, reasons R: `libavformat/matroskaenc.c`]:
 
