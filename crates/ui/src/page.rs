@@ -15,7 +15,7 @@ use gpui_kit::{
 use lazymkv_app_model::focus::{Place, item, place_after, places};
 use lazymkv_app_model::layout;
 use lazymkv_app_model::pages::Page;
-use lazymkv_app_model::status::{Body, Card, Entry, PageButton, Press, Status};
+use lazymkv_app_model::status::{Body, Card, Entry, PageButton, Press, Status, news};
 use lazymkv_app_model::window_buttons::size_at;
 use lazymkv_app_model::words;
 
@@ -132,8 +132,8 @@ impl MainPage {
         if status == self.status {
             return;
         }
-        if status.said != self.status.said {
-            self.heard = SharedString::from(&status.said);
+        if let Some(news) = news(&self.status, &status, &self.heard) {
+            self.heard = news.into();
         }
         let before = mem::replace(&mut self.status, status);
         self.replaced.get_or_insert(before);

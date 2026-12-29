@@ -4,6 +4,7 @@
 use lazymkv_core::ipc::{DiscWaiting, DriveState, DriveSummary};
 use lazymkv_core::job::{wait_reason, State, WaitReason};
 
+use super::waiting::{key_of_aside, key_of_waiting};
 use super::{
     copied_before, is_read, job_of, was_stopped, waits_for, Bulbs, Digits, Now, Running, SignText, View, Work,
 };
@@ -28,6 +29,8 @@ pub(super) struct Front {
     pub(super) note: Option<String>,
     pub(super) running: Running,
     pub(super) said: String,
+    /// As [`super::Status::about`].
+    pub(super) about: Vec<String>,
     /// The sign names the first disc in work, so the first card need not.
     pub(super) shows_work: bool,
 }
@@ -42,6 +45,7 @@ impl Front {
             note: None,
             running: Running::Yes,
             said: new_state(title, line),
+            about: Vec::new(),
             shows_work: false,
         }
     }
@@ -121,9 +125,33 @@ enum Scene<'a> {
     NoDisc,
 }
 
+impl Scene<'_> {
+    /// The keys that entries about its disc have.
+    fn about(&self, view: &View) -> Vec<String> {
+        let of_job = |job: &KnownJob| {
+            let asides = view.picture.aside().iter().filter(|aside| aside.job.as_ref() == Some(&job.summary.id));
+            asides.map(|aside| key_of_aside(&aside.drive)).chain([job.summary.id.clone()]).collect()
+        };
+        match self {
+            Scene::Work(Work::Disc(job) | Work::Copy(job)) => of_job(job),
+            Scene::Failed(job) | Scene::DiscOut(job) | Scene::Waits(job, _) | Scene::DiscAgain(job) => of_job(job),
+            Scene::Aside(aside) => aside.job.iter().cloned().chain([key_of_aside(&aside.drive)]).collect(),
+            Scene::DiscWaits(disc) => vec![key_of_waiting(&disc.drive)],
+            // Nothing tells of these discs yet.
+            Scene::Work(Work::Reading(_)) | Scene::Nothing(_) | Scene::SetUp | Scene::NoDisc => Vec::new(),
+        }
+    }
+}
+
 /// The sign while the app is connected. `work` is [`View::in_work`].
 pub(super) fn live<'a>(view: &View<'a>, work: &[Work<'a>]) -> Front {
-    match scene(view, work) {
+    let scene = scene(view, work);
+    let about = scene.about(view);
+    Front { about, ..front(view, scene) }
+}
+
+fn front<'a>(view: &View<'a>, scene: Scene<'a>) -> Front {
+    match scene {
         Scene::SetUp => {
             let front = Front::of([words::SMALL_SET_UP, words::TITLE_SET_UP, words::LINE_SET_UP], words::DIGITS_SET_UP);
             with_drive_and_space(view, front)

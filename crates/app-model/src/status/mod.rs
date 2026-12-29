@@ -3,11 +3,14 @@
 //! from the last one, so all that is in it is what somebody can see or hear.
 //!
 //! The sign tells of one thing, the first of a fixed order ([`sign`]). All the rest is in the cards ([`cards`],
-//! [`waiting`]), so nothing is lost.
+//! [`waiting`]), so nothing is lost. [`news`] is what a screen reader says when one page takes the place of another.
 
 mod cards;
+mod news;
 mod sign;
 mod waiting;
+
+pub use news::news;
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -15,7 +18,7 @@ use std::collections::BTreeSet;
 use lazymkv_core::ipc::{DriveState, DriveSummary, Overview, CANCELLED};
 use lazymkv_core::job::{State, WaitReason};
 
-use crate::checks::Verdict;
+use crate::checks::{title_of_problem, Verdict};
 use crate::link::{Link, LinkPress};
 use crate::picture::{sure_title, Aside, AsideKind, KnownJob, Picture};
 use crate::times::{expected, Clock};
@@ -37,7 +40,21 @@ pub struct Status {
     /// What the window's bar says of the engine.
     pub running: Running,
     /// What a screen reader says once when it changes: the title and the state, never the percentage (SP-R24).
+    /// [`news`] adds what else is new.
     pub said: String,
+    /// The keys that entries about the sign's disc have, so that [`news`] does not tell of one disc twice.
+    pub about: Vec<String>,
+    /// The checks that the user asked for.
+    pub checked: Checked,
+}
+
+/// The checks that the user asked for in this app, and what came of the last check, for [`news`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Checked {
+    /// How many of them have ended. The last check's time does not tell that: it stays when only one row was checked.
+    pub times: u64,
+    /// [`Verdict::Problem`] while a row needs somebody, else [`Verdict::Ok`].
+    pub verdict: Verdict,
 }
 
 impl Status {
@@ -287,8 +304,12 @@ pub fn status(link: &Link, picture: &Picture, pending: &BTreeSet<Press>, clock: 
         (Link::Live, None) => (sign::away(&Link::Looking, clock), Vec::new()),
         _ => (sign::away(link, clock), cards::away(link, picture, pending)),
     };
-    let sign::Front { sign, digits, bulbs, note, running, said, shows_work: _ } = front;
-    Status { sign, digits, bulbs, note, cards, running, said }
+    let rows = picture.overview().map_or(&[][..], |overview| &overview.selftest.checks);
+    let problem = rows.iter().any(|check| title_of_problem(check).is_some());
+    let verdict = if problem { Verdict::Problem } else { Verdict::Ok };
+    let checked = Checked { times: picture.checks_ended(), verdict };
+    let sign::Front { sign, digits, bulbs, note, running, said, about, shows_work: _ } = front;
+    Status { sign, digits, bulbs, note, cards, running, said, about, checked }
 }
 
 /// What a question before a press says about its disc.

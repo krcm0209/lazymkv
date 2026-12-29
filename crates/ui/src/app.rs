@@ -444,7 +444,7 @@ impl Running {
                 session::Command::Do(Do::Open(arguments)) => threads::open_sheet(arguments),
                 session::Command::Do(Do::Tell(text)) => threads::say(text),
                 // The pipe has carried out the first, and the session keeps the others.
-                session::Command::Do(Do::Send { .. } | Do::CopiesAgain(_) | Do::TriesAgain(_)) => {}
+                session::Command::Do(Do::Send { .. } | Do::CopiesAgain(_) | Do::TriesAgain(_) | Do::Checked) => {}
                 session::Command::TakeNamesBack => {
                     if !self.take_names_back() {
                         return false;

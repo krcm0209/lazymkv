@@ -124,7 +124,7 @@ fn said_by_engine(job: &KnownJob) -> Option<String> {
 }
 
 /// Two sentences in a row. The engine's own does not always end with a full stop.
-fn followed_by(first: &str, second: &str) -> String {
+pub(super) fn followed_by(first: &str, second: &str) -> String {
     let first = first.trim_end();
     let stop = if first.ends_with(['.', '!', '?']) { "" } else { "." };
     format!("{first}{stop} {second}")
@@ -152,7 +152,17 @@ fn of_aside<'a>(view: &View<'a>, aside: &'a Aside) -> Entry {
     };
     let again = |id: &String| view.pending.button(words::BUTTON_COPY_AGAIN, Press::CopyAgain(id.clone()), false);
     let buttons = job.filter(can_again).map(again).into_iter().collect();
-    entry(format!("disc {}", aside.drive), view.title_of_aside(aside), said.into(), buttons)
+    entry(key_of_aside(&aside.drive), view.title_of_aside(aside), said.into(), buttons)
+}
+
+/// The key of the entry about a disc in `drive` that no job's state tells of.
+pub(super) fn key_of_aside(drive: &str) -> String {
+    format!("disc {drive}")
+}
+
+/// The key of the entry about a disc in `drive` that waits before it gets a job.
+pub(super) fn key_of_waiting(drive: &str) -> String {
+    format!("waiting {drive}")
 }
 
 /// The entry of a disc that waits before it gets a job.
@@ -162,7 +172,7 @@ fn of_disc(view: &View, disc: &DiscWaiting) -> Entry {
     let answer = open.then(|| view.pending.button(words::BUTTON_ANSWER, Press::AnswerKeep, true));
     let own_words = if open { words::WAITS_FOR_ANSWERS } else { words::WAITS_FOR_SETTING };
     let said = as_a_sentence(&disc.reason).unwrap_or_else(|| waiting_for(own_words));
-    entry(format!("waiting {}", disc.drive), label.unwrap_or(words::YOUR_DISC), said, answer.into_iter().collect())
+    entry(key_of_waiting(&disc.drive), label.unwrap_or(words::YOUR_DISC), said, answer.into_iter().collect())
 }
 
 /// The settings that are wrong. They have no button until the app has a page for them.

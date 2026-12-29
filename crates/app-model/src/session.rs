@@ -59,8 +59,8 @@ pub enum Command {
     /// Do what the connection needs. Never `SayHello`, `AskRestart` or `EndApp`: those come as [`Do::Send`] and
     /// [`Command::End`].
     Link(LinkCommand),
-    /// Do what a press needs, or send a request of the connection. Never `CopiesAgain` or `TriesAgain`, which only the
-    /// page needs.
+    /// Do what a press needs, or send a request of the connection. Never `CopiesAgain`, `TriesAgain` or `Checked`,
+    /// which only the page needs.
     Do(Do),
     /// Take the app's names back, which `RunApp` let go (SP-E61).
     TakeNamesBack,
@@ -290,6 +290,10 @@ impl Session {
                     self.picture.tries_again(job);
                     continue;
                 }
+                Do::Checked => {
+                    self.picture.check_ended();
+                    continue;
+                }
                 // The box that stands asks the same, and its answer counts for this question.
                 Do::Ask { id, about, .. } if self.boxes.insert(about.clone(), *id).is_some() => continue,
                 _ => {}
@@ -373,6 +377,7 @@ pub fn answer_without_work(command: LinkCommand) -> Option<LinkEvent> {
 
 #[cfg(test)]
 mod tests {
+    use lazymkv_core::check_text::CheckCode;
     use lazymkv_core::ipc::{
         parse_request, DriveState, Envelope, JobSummary, JobUpdate, Notification, Overview, Progress, Request, SelfTest,
         Snapshot, PROTOCOL_VERSION,
@@ -385,7 +390,7 @@ mod tests {
     use crate::samples::{
         all_well, at, drive, failed, filed, job, lighthouse, SampleClock, E, HARBOUR, KETTLES, LABEL, LIGHTHOUSE,
     };
-    use crate::status::{Body, Entry};
+    use crate::status::{news, Body, Entry};
     use crate::words;
 
     /// A session and the time.
@@ -960,6 +965,37 @@ mod tests {
         let asked = app.sends(Press::TryAgain("lighthouse".into()));
         app.came(answer(asked, Ok(Value::Null)));
         assert_eq!(app.page(), before);
+    }
+
+    /// SP-E74. The engine tells what it found, and then says that it is done. The time of the last check does not tell
+    /// that: it stays when only one row was checked.
+    #[test]
+    fn a_check_ends_with_the_answer_to_it() {
+        let folder = || Press::CheckAgain(Some("movies_root".into()));
+        let mut missing = all_well();
+        let row = missing.selftest.checks.iter_mut().find(|check| check.name == "movies_root").expect("its row");
+        (row.ok, row.code) = (false, CheckCode::Missing);
+        let mut app = App::connected(missing.clone(), Vec::new());
+        // The engine finds this, and answers so. What is said then of the page before the press, and of the one now.
+        let mut says = |press: Press, found: &Overview, result: Result<Value, &str>| {
+            let before = app.page();
+            let asked = app.sends(press);
+            app.came(Incoming::SelfTest(found.selftest.clone()));
+            assert_eq!(news(&before, &app.page(), ""), None);
+            app.came(answer(asked, result));
+            news(&before, &app.page(), "")
+        };
+        assert_eq!(says(folder(), &missing, Ok(Value::Null)).as_deref(), Some("Last check: Problem"));
+        assert_eq!(says(folder(), &missing, Err("no")), None);
+        assert_eq!(says(folder(), &all_well(), Ok(Value::Null)).as_deref(), Some("Last check: OK"));
+        assert_eq!(says(Press::CheckAgain(None), &all_well(), Ok(Value::Null)).as_deref(), Some("Last check: OK"));
+
+        // The connection goes before the check is done.
+        let before = app.page();
+        app.sends(Press::CheckAgain(None));
+        app.lost();
+        app.connects(all_well(), Vec::new());
+        assert_eq!(news(&before, &app.page(), ""), None);
     }
 
     /// SP-E61.

@@ -1537,6 +1537,7 @@ fn a_new_state_is_said_once() {
     let sixty_two = said(copied_to(0.62, EXPECTED));
     assert_eq!(sixty_two, "The Paper Lighthouse: Copying from the disc");
     assert_eq!(said(copied_to(0.63, EXPECTED)), sixty_two);
+    assert_eq!(heard_of(&[&copied_to(0.62, EXPECTED), &copied_to(0.63, EXPECTED)]), [None]);
     let second = |state: State| {
         let job = job("kettles", Some(KETTLES), at(20, 8), state);
         quiet().disc(at(20, 6), Some("KETTLES"), job.clone()).job(job)
@@ -1547,6 +1548,144 @@ fn a_new_state_is_said_once() {
     assert_eq!(first.page().sign, second.page().sign);
     assert_eq!(said(first), "The Paper Lighthouse: Take the disc out");
     assert_eq!(said(second), "Seven Quiet Kettles: Take the disc out");
+}
+
+/// What is said of each page when it takes the place of the one before it.
+fn heard(pages: &[Status]) -> Vec<Option<String>> {
+    let mut last = String::new();
+    let say = |two: &[Status]| {
+        let said = news(&two[0], &two[1], &last);
+        last = said.clone().unwrap_or(last.clone());
+        said
+    };
+    pages.windows(2).map(say).collect()
+}
+
+/// The same of the pages of an app that is connected.
+fn heard_of(stories: &[&Story]) -> Vec<Option<String>> {
+    heard(&stories.iter().map(|story| story.page()).collect::<Vec<_>>())
+}
+
+fn said(text: &str) -> Option<String> {
+    Some(text.into())
+}
+
+/// Another disc than the lighthouse's, of the drive F:.
+fn kettles(updated: u64, state: State) -> JobSummary {
+    JobSummary { drive: F.into(), ..job("kettles", Some(KETTLES), updated, state) }
+}
+
+/// SP-E74: whoever only hears the page would else not learn of it while the sign tells of another disc.
+#[test]
+fn what_comes_to_wait_for_the_user_is_said_once() {
+    let copying = copied_to(0.62, EXPECTED);
+    let held = kettles(at(20, 18), State::NeedsReview { held: Held::DispositionGate });
+    let comes = copying.clone().job(held.clone());
+    let goes_on = comes.clone().copied(NOW, "lighthouse", 0.63);
+    // Its text changes, then it goes, and then it comes once more. A line that stays the same is not said again.
+    let other_text = goes_on.clone().job(JobSummary { sentence: Some("Another question.".into()), ..held.clone() });
+    let goes = other_text.clone().job(kettles(at(20, 18), State::Remuxing));
+    let comes_again = goes.clone().job(held);
+    let first = said("Seven Quiet Kettles: Waiting for you");
+    let once_more = said("Seven Quiet Kettles: Waiting for you ");
+    let stories = [&copying, &comes, &goes_on, &other_text, &goes, &comes_again, &goes, &comes];
+    assert_eq!(heard_of(&stories), [first.clone(), None, None, None, once_more, None, first]);
+}
+
+#[test]
+fn all_that_comes_at_once_is_said_together() {
+    let copying = copied_to(0.62, EXPECTED);
+    let story = copying.clone().then(at(20, 18), |overview| {
+        overview.problems = vec![SettingsProblem { key: "tv_root".into(), problem: "is not set".into() }];
+        let label = Some("STATION_D2".into());
+        overview.discs_waiting = vec![DiscWaiting { drive: F.into(), label, reason: "its folder is closed".into() }];
+    });
+    let both = "STATION_D2: Waiting for you. A setting: Waiting for you";
+    assert_eq!(heard_of(&[&copying, &story]), [said(both)]);
+    // The sign's own news come first. The copy is good, so the sign goes on to the next disc (SP-E72).
+    let work = in_state(State::Verified, false, |_| {});
+    let fails = work.clone().job(lighthouse(NOW, failed(FailureClass::Unknown, State::Verified)));
+    let both = "Put a disc in: lazymkv does the rest. The Paper Lighthouse: Waiting for you";
+    assert_eq!(heard_of(&[&work, &fails]), [said(both)]);
+}
+
+#[test]
+fn a_disc_that_is_new_on_the_sign_is_not_said_twice() {
+    let copying = copied_to(0.62, EXPECTED);
+    let broken = lighthouse(NOW, failed(FailureClass::Unknown, State::Ripping));
+    let fails = copying.clone().job(broken.clone());
+    // Then the drive does not let the disc go, which is an entry of its own.
+    let stuck = fails.clone().notice(NOW, E, NotifyEvent::EjectFailed, Some(&broken), "Said.");
+    let not_copied = said("The Paper Lighthouse: Could not be copied");
+    let by_hand = said("The Paper Lighthouse: Take it out by hand");
+    assert_eq!(heard_of(&[&copying, &fails, &stuck]), [not_copied, by_hand]);
+
+    let reading = quiet().drive(at(20, 6), E, Reading, None);
+    let harbour = filed("harbour", HARBOUR, None, at(16, 12));
+    let before = reading.clone().notice(at(20, 7), E, NotifyEvent::AlreadyRipped, Some(&harbour), "Said.");
+    let waits = reading.clone().then(at(20, 7), |overview| {
+        overview.drives[0].state = Disc;
+        let label = Some("STATION_D2".into());
+        overview.discs_waiting = vec![DiscWaiting { drive: E.into(), label, reason: "its folder is closed".into() }];
+    });
+    let already = said("Winter at Tin Harbour: You already have this one. The disc comes out.");
+    assert_eq!(heard_of(&[&reading, &before]), [already]);
+    assert_eq!(heard_of(&[&reading, &waits]), [said("STATION_D2: Waiting for a setting")]);
+
+    // Discs of one show: an entry has a longer title than the sign (SP-E52). The sign says the same of the last two.
+    let disc = |id: &str, episodes: &str, updated, state: State| JobSummary {
+        episodes: Some(format!("{STATION}, season 1, episodes {episodes}")),
+        ..job(id, Some(STATION), updated, state)
+    };
+    let waits = || State::AwaitingShare { return_to: boxed(State::Remuxing) };
+    let one = quiet().job(disc("one", "1 to 3", at(20, 1), State::NeedsReview { held: Held::DispositionGate }));
+    let two = one.clone().job(disc("two", "4 to 6", at(20, 9), waits()));
+    let three = two.clone().job(disc("three", "7 to 9", at(20, 12), waits()));
+    assert_eq!(entries(&two.page())[1].title, "Marmalade Station, season 1, episodes 4 to 6");
+    let expected = [
+        said("Marmalade Station: Waiting for you"),
+        said("Marmalade Station: Waiting for the network folder"),
+        said("Marmalade Station, season 1, episodes 7 to 9: Waiting for you"),
+    ];
+    assert_eq!(heard_of(&[&quiet(), &one, &two, &three]), expected);
+}
+
+/// SP-E74: also while a disc has the card of the last check, and for a check of one row.
+#[test]
+fn a_check_that_ended_is_said() {
+    let problem = |overview: &mut Overview| {
+        overview.selftest.checks.retain(|check| check.name != "movies_root");
+        overview.selftest.checks.push(check("movies_root", CheckCode::Missing, false));
+    };
+    let ended = |story: &Story| {
+        let mut story = story.clone();
+        story.picture.check_ended();
+        story
+    };
+    for story in [quiet(), copied_to(0.62, EXPECTED)] {
+        let well = ended(&story);
+        let again = ended(&well);
+        assert_eq!(heard_of(&[&story, &well, &again]), [said("Last check: OK"), said("Last check: OK ")]);
+        // The rows come before the answer. An engine that looks by itself ends no check of the user.
+        let found = again.clone().then(NOW, problem);
+        let told = ended(&found);
+        let expected = [said("Folder for movies: Waiting for you"), said("Last check: Problem")];
+        assert_eq!(heard_of(&[&again, &found, &told]), expected);
+        let both = "Folder for movies: Waiting for you. Last check: Problem";
+        assert_eq!(heard_of(&[&again, &told]), [said(both)]);
+    }
+}
+
+/// Whoever starts lazymkv reads the page. Else all that waits since yesterday would be read out.
+#[test]
+fn the_first_page_of_a_connection_says_only_the_sign() {
+    let looking = page_of(&Link::Looking, &Picture::new());
+    let held = kettles(at(20, 18), State::NeedsReview { held: Held::DispositionGate });
+    let mut story = copied_to(0.62, EXPECTED).job(held);
+    story.picture.check_ended();
+    let copying = said("The Paper Lighthouse: Copying from the disc");
+    let looks = said("lazymkv: Checking what your discs are doing");
+    assert_eq!(heard(&[looking.clone(), story.page(), looking, story.page()]), [copying.clone(), looks, copying]);
 }
 
 #[test]

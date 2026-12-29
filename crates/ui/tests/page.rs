@@ -1488,9 +1488,10 @@ fn lead_to_shows_the_job(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_state_is_announced_without_its_share(cx: &mut TestAppContext) {
     start(cx);
-    let (page, mut cx) = open_state(cx, (1280.0, 700.0), 100, sample("no_disc"), |_| ());
+    let (page, mut cx) = open_state(cx, (1280.0, 700.0), 100, sample("looking"), |_| ());
     // Whoever opens the window reads the page.
     assert_eq!(told_by_itself(&mut cx), "");
+    // A disc has waited all along, and the first page of a connection does not tell of it (SP-E74).
     show(&mut cx, &page, sample("copying"));
     let line = told_by_itself(&mut cx);
     assert_eq!(line, "The Paper Lighthouse: Copying from the disc");
@@ -1500,6 +1501,23 @@ fn a_state_is_announced_without_its_share(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.click(words::PAGE_HELP, cx));
     show(&mut cx, &page, sample("disc_out"));
     assert_eq!(told_by_itself(&mut cx), "The Paper Lighthouse: Take the disc out");
+}
+
+/// SP-E74: what comes into "Waiting for you" while the sign goes on with its disc.
+#[gpui_kit::test]
+fn an_entry_that_comes_is_announced(cx: &mut TestAppContext) {
+    start(cx);
+    let lighthouse = ("lighthouse", "The Paper Lighthouse");
+    let before = with_entries([lighthouse]);
+    let after = with_entries([lighthouse, ("kettles", "Seven Quiet Kettles")]);
+    let (page, mut cx) = open_state(cx, (1280.0, 700.0), 100, before.clone(), |_| ());
+    show(&mut cx, &page, after.clone());
+    assert_eq!(told_by_itself(&mut cx), "Seven Quiet Kettles: Waiting for you");
+    // The line stays when the entry goes. A screen reader hears it once more only when it changes.
+    show(&mut cx, &page, before);
+    assert_eq!(told_by_itself(&mut cx), "Seven Quiet Kettles: Waiting for you");
+    show(&mut cx, &page, after);
+    assert_eq!(told_by_itself(&mut cx), "Seven Quiet Kettles: Waiting for you ");
 }
 
 /// While lazymkv does not run, the name and the line below "Status" are as grey as the tubes of the sign.

@@ -1,5 +1,5 @@
 //! What the engine told, kept for the page (design parts 7.3 and 8; Rulings SP-R12, SP-R13, SP-R15, SP-R29, SP-E2,
-//! SP-E3, SP-E13 to SP-E16, SP-E18, SP-E19). No clock: the caller gives the time.
+//! SP-E3, SP-E13 to SP-E16, SP-E18, SP-E19, SP-E68). No clock: the caller gives the time.
 //!
 //! The engine never says whose disc a drive holds, so the app has to tell it from what came last
 //! ([`Picture::disc_in`]). For that and the rest three things in the order of the engine's messages matter. The notice
@@ -30,6 +30,7 @@ pub struct Picture {
     /// Kept over a loss, since the engine tells of such a disc only once.
     aside: Vec<Aside>,
     was_copying: Option<String>,
+    checks_ended: u64,
 }
 
 /// A job, and what the messages about it add up to.
@@ -209,6 +210,16 @@ impl Picture {
         for known in self.jobs.iter_mut().filter(|known| known.summary.id == job) {
             known.waits_its_turn = matches!(known.summary.state, State::Failed { .. });
         }
+    }
+
+    /// The engine has made a check that the user asked for. It told what it found before that answer (SP-E74).
+    pub fn check_ended(&mut self) {
+        self.checks_ended += 1;
+    }
+
+    /// How many checks that the user asked for have ended since the app started.
+    pub fn checks_ended(&self) -> u64 {
+        self.checks_ended
     }
 
     /// The title that was being copied when the connection was lost, if its disc was in the drive; None again from the

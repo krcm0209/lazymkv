@@ -1,6 +1,6 @@
 //! What a press on a button of the status page does (design 8.1; Rulings SP-R20 to SP-R22, SP-R30, SP-R33, SP-E3,
-//! SP-E34 to SP-E41, SP-E68 and SP-E70): a request to the engine, a question to the user before it, or a program to
-//! open. Nothing is sent, asked or opened here. The caller does that, and tells what came of it.
+//! SP-E34 to SP-E41, SP-E68, SP-E70 and SP-E74): a request to the engine, a question to the user before it, or a
+//! program to open. Nothing is sent, asked or opened here. The caller does that, and tells what came of it.
 //!
 //! A job can change between the look at the page and the press, so the engine may refuse every request. Then the user
 //! reads why, and the button works again.
@@ -48,6 +48,8 @@ pub enum Do {
     /// The engine goes on with this job, at once or when the work before it is done, which `Picture::tries_again` has
     /// to know (SP-E68).
     TriesAgain(String),
+    /// The check that the user asked for has ended, which `Picture::check_ended` has to know (SP-E74).
+    Checked,
 }
 
 /// In how many seconds the same "Answer" opens its questions once. Nothing tells when they are open, and a double click
@@ -147,6 +149,7 @@ impl Asks {
             (Ok(found), Some(disc), press) => self.ask(id, before_deleting(&disc, &found), press),
             (Ok(_), None, Press::CopyAgain(job)) => vec![Do::CopiesAgain(job)],
             (Ok(_), None, Press::TryAgain(job)) => vec![Do::TriesAgain(job)],
+            (Ok(_), None, Press::CheckAgain(_)) => vec![Do::Checked],
             (Ok(_), None, _) => Vec::new(),
         }
     }
@@ -552,8 +555,9 @@ mod tests {
         let one = Press::CheckAgain(Some("movies_root".into()));
         assert_eq!(page.press(one.clone()), send(2, "run_selftest", json!({ "names": ["movies_root"] })));
         assert_eq!(page.pending(), [Press::CheckAgain(None), one.clone()]);
-        assert_eq!(page.ok(1), []);
+        assert_eq!(page.ok(1), [Do::Checked]);
         assert_eq!(page.pending(), [one]);
+        assert_eq!(page.ok(2), [Do::Checked]);
     }
 
     #[test]
