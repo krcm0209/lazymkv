@@ -52,7 +52,12 @@ This is the first piece of phase 5a. Moving the owner's lazymkv to the real Movi
 **Answered 2026-12-27:** "Yes, as recommended". So 2 to 8 stand as recommended, and the plan is built by subagents,
 one per task, with a review after each. Question 1 the same day: "Don't go based off how mine are named right now,
 target what Jellyfin recommends". So the folder part is built for the layout of Jellyfin's documentation (LF-R0), not
-for one library. Phase 4b was not merged that day, so Tasks 7 and 8 are built first (question 8).
+for one library. Phase 4b was not merged that day, so Tasks 7 and 8 were built first (question 8), and are on main as
+33eaf2c3 (krcm0209/lazymkv#97).
+
+**2026-12-28:** phase 4b's rules are on main (krcm0209/lazymkv#111 and krcm0209/lazymkv#119), so Tasks 1 to 6 are built
+from main 871a29a1 on the branch `claude/library-folders`. The names below are corrected for it: see "Corrected for
+main 871a29a1".
 
 Each has a recommendation; "Yes, as recommended" takes 2 to 8. Question 1 needs your own words.
 
@@ -290,17 +295,41 @@ These counts stay on this computer.
 - `is_empty` of the answers decides whether a remembered decision is written; LF-R12 needs it asked without the
   folder.
 
+## Corrected for main 871a29a1
+
+What came to main after this plan was written, and what it changes here (Task 0, step 2):
+
+- **LF-R22. The problem report (PU-11) never holds a folder's name.** Its tables need a ruling for every file and every
+  value of a job folder. `folder.json` stays out, as "the names of folders in the library". The answer `folder` in
+  `review.json` and `transitions.jsonl` stays out with all it holds. The word a user gave for it (`named`, `1` or
+  `new`) passes as every answer's word does. A replay of a report decides without the folder, so `folder_found` counts
+  as "something found in the library" there (`met_library` in `crates/dev/src/cmd/report.rs`).
+- **LF-R23. A review that named only the folder is no answer about the disc.** Since the what-to-keep questions, a
+  remembered decision is also written when a review asked about an item or the user named one (`remember_answers`). The
+  ID `folder` counts for neither, so LF-R12's last sentence still holds.
+- There are 20 review reasons now, so 21 with `folder_found`. It stands right after `identity_ambiguous`, as planned.
+- `approved_with` (`owner.rs`) needs nothing: an approval never clears `folder_found` (LF-R6).
+- `DecisionInputs` is now built in `decision.rs`, four times in `plan/mod.rs`, twice in `review_doc/tests/choices.rs`,
+  in `engine/src/owner/tests.rs` and in `dev/src/cmd/decide.rs`. Each commit leaves the whole workspace compiling, so
+  Task 2 gives all of them the new field.
+- `DocInputs` is built in `owner.rs`, `review_build.rs` and `dev/src/cmd/sheet.rs`, and in the tests of `review_doc.rs`,
+  `review_doc/tests/choices.rs`, `review_tv.rs` and `sheet.rs`.
+- The sheet is asked again for another film by `settle_the_sheet` and `sheet_again` in `ctl/src/review_cmd/episodes.rs`,
+  also for a film held as too short.
+- Phase 4b's PU-3 is being built: every notification's text moves to `crates/engine/src/words.rs`. Whoever is second on
+  main adds the row for `folder_found` there.
+
 ---
 
 ### Task 0: The start (controller)
 
-- [ ] **Step 1:** `git fetch origin` and bring the branch to `origin/main`. Write the owner's answers to the questions
+- [x] **Step 1:** `git fetch origin` and bring the branch to `origin/main`. Write the owner's answers to the questions
   into this plan, in the owner's words, and commit it. An answer that differs from its recommendation changes its
   rulings first.
-- [ ] **Step 2: Phase 4b.** If it is merged, read its notes and what it changed in `decision.rs`, `review.rs`,
+- [x] **Step 2: Phase 4b.** If it is merged, read its notes and what it changed in `decision.rs`, `review.rs`,
   `review_doc.rs`, `steps.rs` and `review_cmd/`, and correct the names in this plan. If it is not, do Tasks 7 and 8
   first and **stop** before Task 1 (question 8).
-- [ ] **Step 3: Baseline.** Record the counts of main's last CI run per system. No local whole run.
+- [x] **Step 3: Baseline.** Record the counts of main's last CI run per system. No local whole run.
 
 ### Task 1: Which folder names look like the work (opus)
 
@@ -384,8 +413,9 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
 
 **Files:**
 - Modify: `crates/core/src/folders.rs`, `naming.rs`, `remembered.rs`, `review.rs`, `decision.rs`, `job.rs`,
-  `job/tests.rs`, `plan/mod.rs` (its two `DecisionInputs`), `review_doc.rs` (the two exhaustive matches: sentence 1
-  and `PointKind::Folder`, whose items Task 4 builds)
+  `job/tests.rs`, `review_doc.rs` (the exhaustive matches: sentence 1 and `PointKind::Folder`, whose point Task 4
+  builds), `report/tables.rs` (`overrides!`, LF-R22), and the field `folder: None` where `DecisionInputs` is built
+  elsewhere (listed in "Corrected for main 871a29a1")
 
 **Interfaces:**
 - Consumes: Task 1.
@@ -423,12 +453,15 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
     later answers give none; replaced when the later answers bring a folder); `change_the_plan` is false for a folder
     alone; `about_the_disc` of a folder alone `is_empty`; an old `review.json` without the key loads.
     `an_unknown_key_in_the_answers_is_refused_naming_it` names seven keys.
-  - `review.rs`: `folder_found` reads and writes as its word, and the count of reasons is 18.
+  - `review.rs`: `folder_found` reads and writes as its word, and the count of reasons is 21.
   - `decision.rs`: `using` gives the path in that folder and no reason; `open` gives the namer's own path,
     `folder_found` and NeedsReview; an identity that is not the record's is ignored; a title with no path gets no
     `folder_found`; None changes no byte of a decision.
   - `job/tests.rs`: `an_approval_does_not_clear_folder_found` (Decided with it approved, DecisionDone with it: held
     again).
+  - `report/`: `a_folder_answer_stays_out_of_a_report`: a `review.json` and a `transitions.jsonl` line with `{"use":
+    "Zq Folder (2001)"}` and with `"new"` lose the key `folder` whole, nothing is counted as unknown, and what is left
+    still reads as `Overrides`.
 - [ ] **Step 2:** `CARGO test -p lazymkv-core --locked --offline`. Expected: FAIL to compile, then on the new tests.
 - [ ] **Step 3:** Implement LF-R6, LF-R8's first two sentences, LF-R9 and LF-R12's last sentence. `work_folder` is the
   first component `movie_path` (without an edition) or `tv_path` builds.
@@ -442,7 +475,8 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
 - Create: `crates/fake-tools/tests/engine_library_folders.rs`
 - Modify: `crates/engine/src/lib.rs`, `steps.rs` (`decide`, `title_doc`), `store.rs`, `file_phase.rs`
   (`engine_decide_inputs`), `relay.rs`; `crates/dev/src/cmd/decide.rs` (`--folder FILE`, `DecideInputs.folder`);
-  `crates/platform/src/fakes.rs`
+  `crates/dev/src/cmd/report.rs` (`met_library`), `crates/core/src/report/full.rs` (`RULINGS`) and
+  `crates/fake-tools/tests/report.rs` (LF-R22); `crates/platform/src/fakes.rs`
 
 **Interfaces:**
 - Consumes: Tasks 1 and 2; `bounded_listing`, `Unlisted`, `space::library_root`.
@@ -489,6 +523,9 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
   - `a_show_uses_the_season_folder_that_is_there`: `Stand-in Show (2011)` with `Season 1` inside; answered; the three
     episodes are in `Season 1`, and there is no `Season 01`.
   - `a_replay_builds_the_same_path`: the relayed `decide` words hold `--folder`; `compare-job` finds no difference.
+  - In `report.rs`, a stand-in job held for `folder_found` and answered: no form of its report holds a folder's name
+    (the list of what stays out names `folder.json`), and its replay says that the engine found something in the
+    library.
 - [ ] **Step 2:** `CARGO test -p lazymkv-engine --locked --offline folders` and `CARGO test -p fake-tools --locked
   --offline --test engine_library_folders -- --test-threads=2`. Expected: FAIL.
 - [ ] **Step 3:** Implement LF-R1 to R4, R7, R10, R11's last sentence and R15. The hold at filing shares
@@ -576,11 +613,12 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
   `a_film_filed_again_as_another_leaves_no_folder_behind` (Review Focus 4: answered, filed, corrected to another film:
   the first film's entry is gone, an entry another job wrote stays); a same-ID folder is remembered as `id`; a job
   that fails before every title is filed remembers nothing; a `folder` answer alone writes no
-  `remembered/<fingerprint>.json`; `a_filed_film_moves_to_a_new_folder_when_told` (`refinalise` with `"new"`: the file
-  is in the new folder, the old file is gone, a hand-made file beside it stays with its folder, and the entry says
-  `new`, so the next disc of it is not asked); a `folders.json` that cannot be read files the job and leaves `folders:
-  …` in job.log. `ipc.rs`: both requests parse; an action other than `forget` is refused. `ctl_engine.rs`: `folders`,
-  `folders forget movie-900001`, an unknown ID (exit 1) and a missing one (exit 2), with sentence 7.
+  `remembered/<fingerprint>.json`, also when the approval names it in `named` (LF-R23);
+  `a_filed_film_moves_to_a_new_folder_when_told` (`refinalise` with `"new"`: the file is in the new folder, the old file
+  is gone, a hand-made file beside it stays with its folder, and the entry says `new`, so the next disc of it is not
+  asked); a `folders.json` that cannot be read files the job and leaves `folders: …` in job.log. `ipc.rs`: both requests
+  parse; an action other than `forget` is refused. `ctl_engine.rs`: `folders`, `folders forget movie-900001`, an unknown
+  ID (exit 1) and a missing one (exit 2), with sentence 7.
 - [ ] **Step 2:** `CARGO test -p lazymkv-core --locked --offline ipc`, and Task 3's test command. Expected: FAIL on
   the new tests.
 - [ ] **Step 3:** Implement LF-R12 to R14.
@@ -606,7 +644,7 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
     ripped_again }`), `reasons: Vec<(ReviewReason, u32)>` (most first, then the table's order), `waiting`, `failed`,
     `at_work`, `discarded` (discs never filed), `gaps`, `elsewhere`
 
-- [ ] **Step 1: Failing tests**, with transitions made by `job::reduce` from event lists, so they stay what the engine
+- [x] **Step 1: Failing tests**, with transitions made by `job::reduce` from event lists, so they stay what the engine
   writes: a disc filed at once; held once with two reasons and filed; held twice for one reason, which counts once;
   held after the copy; failed, `Retry`, filed; held and retried, which is "after a question";
   `a_disc_put_in_again_after_a_failure_is_not_without_a_question` (Review Focus 5: `MediaReadError` and `MediaArrived`
@@ -619,9 +657,9 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
   disc one; two filed jobs of one fingerprint are one disc in the first one's row, `ripped_again`; a first job with
   `here` false puts the disc in `elsewhere` alone, whatever its later jobs are; every disc is in one row, one of the
   not-filed counts, `gaps` or `elsewhere` (`elsewhere` before `gaps`), and these add up.
-- [ ] **Step 2:** `CARGO test -p lazymkv-core --locked --offline score`. Expected: FAIL, the module is missing.
-- [ ] **Step 3:** Implement LF-R16 to R19.
-- [ ] **Step 4:** Run it again. Expected: PASS. Commit: `score: discs filed without a question, with one, and after a
+- [x] **Step 2:** `CARGO test -p lazymkv-core --locked --offline score`. Expected: FAIL, the module is missing.
+- [x] **Step 3:** Implement LF-R16 to R19.
+- [x] **Step 4:** Run it again. Expected: PASS. Commit: `score: discs filed without a question, with one, and after a
   failure`.
 
 ### Task 8: lazymkvctl score (sonnet)
@@ -639,16 +677,16 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
   not parse; a last line without its newline is dropped); `job::job_number` becomes `pub`; `ENGINE_COMMANDS` gains
   `score | score --json`.
 
-- [ ] **Step 1: Failing tests** in `engine_score.rs`: a filed disc, a held one and a corrected one give the rows of
+- [x] **Step 1: Failing tests** in `engine_score.rs`: a filed disc, a held one and a corrected one give the rows of
   LF-R17 to R19; an engine restarted in the middle of a job leaves no gap; a job whose `transitions.jsonl` has a line
   cut out is one gap; after `settings_set` of another `movies_root` the filed discs are `elsewhere`; the answer holds
   no title, path or job ID. In `engine_cmds.rs`: the text of sentence 8 for a made-up `Score` and for an empty one,
   and `--json`; the day is written as the review sheet's `day_month` writes it, in UTC, with the year.
-- [ ] **Step 2:** `CARGO test -p fake-tools --locked --offline --test engine_score -- --test-threads=2` and `CARGO
+- [x] **Step 2:** `CARGO test -p fake-tools --locked --offline --test engine_score -- --test-threads=2` and `CARGO
   test -p lazymkv-ctl --locked --offline score`. Expected: FAIL.
-- [ ] **Step 3:** Implement LF-R20 and R21. The files are read on a thread of its own, as `spawn_review` does, never
+- [x] **Step 3:** Implement LF-R20 and R21. The files are read on a thread of its own, as `spawn_review` does, never
   on the owner's thread.
-- [ ] **Step 4:** Run them again. Expected: PASS. **Stop** if a healthy job shows a gap: an engine path that changes a
+- [x] **Step 4:** Run them again. Expected: PASS. **Stop** if a healthy job shows a gap: an engine path that changes a
   state without a line is a finding for the owner, not a case to allow for. Commit: `score: lazymkvctl prints the
   counts`.
 
@@ -667,11 +705,13 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
   > another folder name; in a show's folder that is then used, the names of its season folders are read too.
 
   Also: section 5's table and data files (`folder.json`, `folders.json`), 8.8's table (`folder_found`), 8.9 (a path in
-  an existing folder), 11 (the folder answer, `folders`, `score`), line 253's "Planned" sentence, D25's list of
-  decisions that hold until built, and PU-7 (what is built, and that the move is still the owner's word).
+  an existing folder), 11 (the folder answer, `folders`, `score`), section 7's "Planned" sentence on PU-7, D25's list of
+  decisions that hold until built, and PU-7 (what is built, and that the move is still the owner's word). Also
+  `docs/privacy.md`, "What is in your library": lazymkv now also reads the names of the folders in your Movies or Shows
+  folder, keeps the ones that look like the film or show on this PC, and sends them nowhere; no report holds them.
 - [ ] **Step 2: The whole-branch review** (opus, split by the two parts) and one fix wave with the crates' tests.
 - [ ] **Step 3: The notes:** how each part looks, with the stand-in sheets and a made-up score; the rulings LF-R0 to
-  R21 and those of the build, each with its cost if wrong; the known limits: a title in another language than TMDb's
+  R23 and those of the build, each with its cost if wrong; the known limits: a title in another language than TMDb's
   title and original title, a film one level deeper, a loose file in the root, a cut's own folder, a hand-named copy
   of the same film or episode in the folder, a root that never lists within 30 s, a folder that is not matched and so
   cannot be picked, two questions in a row for a disc that had to be copied whole, and edits made by hand, which the
