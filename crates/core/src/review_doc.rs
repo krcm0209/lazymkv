@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::decision::{FileDecision, MisnumberedEpisode, UnlistedEpisode};
 use crate::disc::{Disc, Stream, Title};
+use crate::folders::{FolderAnswer, FoundFolder, WorkFolder};
 use crate::ipc::{job_summary, notes_on_titles};
 use crate::job::{Held, State};
 use crate::keep::{self, Key, Languages, SubtitleLanguages};
@@ -16,7 +17,7 @@ use crate::lookup::name::{evenly_equal, DiscName};
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord, TmdbSearch, TmdbSearchResult};
 use crate::lookup::{DescriptionKind, Kind};
 use crate::menu::AudioRole;
-use crate::naming::{cut_name, edition_label, is_hiding_mark, EDITION_MAX_CHARS};
+use crate::naming::{cut_name, edition_label, is_hiding_mark, work_folder, EDITION_MAX_CHARS};
 use crate::plan::guards::{OffLength, ShortFilm};
 use crate::plan::movie::is_theatrical;
 use crate::plan::season::episode_numbers_text;
@@ -47,6 +48,14 @@ pub const SEASON_ID: &str = "season";
 /// The ID the identity point lists in its `items` (T34-R11): the identity is no `Item`, since an item belongs to a
 /// title; what it offers is `DocIdentity`'s. Def: phase 3 pull request 4, Task 5.
 pub const IDENTITY_ID: &str = "identity";
+
+/// The ID that answers which folder of the library the film or show goes in (LF-R6): a number of `DocFolder.found`, or
+/// `FOLDER_NEW`. As the identity, it is no `Item`: the folder is the job's, and what it offers is `DocFolder`'s. Def:
+/// the library folders plan, Task 4. Use: Task 5.
+pub const FOLDER_ID: &str = "folder";
+
+/// The answer that takes the namer's own folder.
+const FOLDER_NEW: &str = "new";
 
 /// The most results of the saved search the identity's list shows when none of them is plausible (T34-R12).
 const CANDIDATES_MAX: usize = 5;
@@ -158,6 +167,25 @@ pub struct ReviewDoc {
     /// is saved as before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub with_choices: bool,
+    /// The folders of the library that look like the film or show the sheet is built for; None when there is none to
+    /// choose, and at a hold after the copy. Left out when None, so the document of any other job is saved as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<DocFolder>,
+}
+
+/// The library's folders for the film or show of a sheet (LF-R6, LF-R14), from what a look at the library gave
+/// (`folders::WorkFolder`). The names are the folders' own; the sheet cleans what it prints (`shown_text`). Def: the
+/// library folders plan, Task 4. Use: Task 5.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DocFolder {
+    /// The question's list, without a folder that is gone. The number that answers a folder is its place here, from 1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub found: Vec<FoundFolder>,
+    /// The folder of the list that is used. None is the namer's own, or an open question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub using: Option<String>,
+    /// The name of the namer's own folder (`naming::work_folder`), which the answer `new` takes.
+    pub new: String,
 }
 
 /// Whether `n` is 0, so that a count of nothing is left out of the JSON.
@@ -404,8 +432,8 @@ pub struct DocEpisode {
     pub minutes: Option<u32>,
 }
 
-/// What `naming::tv_path` takes for the show (T43-R21): the Shows folder, the show's title, year and TMDb ID, and
-/// the compatibility setting. Def: phase 4 pull request 3, Task 4.
+/// What `naming::tv_path_in` takes for the show (T43-R21): the Shows folder, the show's title, year and TMDb ID, the
+/// compatibility setting, and the folder it is filed in when one is there already. Def: phase 4 pull request 3, Task 4.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DocNaming {
     pub root: String,
@@ -418,6 +446,13 @@ pub struct DocNaming {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tvdb: Option<i64>,
     pub jellyfin10_compat: bool,
+    /// The folder of the library that the show is filed in, exactly as it is called there (LF-R9); None is the namer's
+    /// own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// The season folders in `folder`, by season (LF-R10).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub season_folders: BTreeMap<u32, String>,
 }
 
 /// One ripped title's line on a show's sheet (sentence 11). Def: phase 4 pull request 3, Task 4.
@@ -538,6 +573,9 @@ pub struct DocInputs<'a> {
     pub tmdb: Option<&'a TmdbRecord>,
     /// Why TMDb did not answer for that record, when it did not (sentence 13).
     pub tmdb_missing: Option<&'a str>,
+    /// What a look at the library gave: the job's folder.json, or for a sheet built for another film or show a look for
+    /// that one (LF-R8). One that is about another than the sheet's says nothing.
+    pub folder: Option<&'a WorkFolder>,
     /// The stored season sessions (design part 7.3).
     pub sessions: &'a [SeasonSession],
     /// Show IDs by their newest session file, newest first (T43-R10).
@@ -602,14 +640,17 @@ const IDENTITY_UNKNOWN: &str =
 const IDENTITY_AMBIGUOUS: &str = "lazymkv is not sure which film this disc holds. More than one film fits what it read, \
      or the one it found was matched by its name alone.";
 const FOLDER_FOUND: &str = "Your library already has a folder that looks like this one.";
+/// After "The folder <name>", of a folder that was picked and is no longer there; `FOLDER_FOUND` follows when there is
+/// a list.
+const FOLDER_GONE: &str = " is not in your library any more.";
 const TITLE_AMBIGUOUS: &str = "lazymkv cannot tell which title on the disc is the film. Several titles look alike, or \
      the likeliest one runs far from the film's length.";
 /// For a decision without the lengths; with them the titles point says `short_film_line` or `longer_title_line`.
 const FILM_TOO_SHORT: &str = "this disc holds far less than the whole film. It may be one of two discs.";
 /// After a held film's `short_film_line` or `longer_title_line` on its titles point, but not when the job holds
-/// path_collision or a decision of it has no final path: approving such a job as it stands holds it again
-/// (`job::blocks_filing`). Nor when a wanted title would have no sound of its own, since that approval is refused
-/// (`check_sound`, KP3-E36).
+/// path_collision, a decision of it has no final path or its folder question is open (LF-R6): approving such a job as
+/// it stands holds it again (`job::blocks_filing`). Nor when a wanted title would have no sound of its own, since that
+/// approval is refused (`check_sound`, KP3-E36).
 const FILES_AS_IT_STANDS: &str = "Approving files it as it stands.";
 const MULTIPLE_FEATURES: &str =
     "the disc holds more than one title that looks like the film, and their contents differ. They may be different cuts.";
@@ -620,7 +661,8 @@ const TV_UNMAPPED: &str = "this looks like a TV disc, and no database says which
 const EPISODE_UNLISTED: &str = "TheDiscDB gives an episode number that TMDb's season does not list. Filed under that \
      number, a media server that reads TMDb may not find the episode. The number can be changed on this sheet, and \
      approving files it as it stands.";
-/// `EPISODE_UNLISTED` on a sheet with a title that waits for an answer: `approve` is refused there.
+/// `EPISODE_UNLISTED` on a sheet with a title that waits for an answer, where `approve` is refused, or with an open
+/// folder question, which an approval alone does not settle (LF-R6).
 const EPISODE_UNLISTED_WAITING: &str = "TheDiscDB gives an episode number that TMDb's season does not list. Filed \
      under that number, a media server that reads TMDb may not find the episode. The number can be changed on this \
      sheet.";
@@ -673,10 +715,14 @@ const BY_LABEL: &str = "<- found by the disc's label";
 /// 6.7: the folder the share could not open clears by itself, and the only answer is to try again).
 pub const NOTHING_AT_PATH: &str =
     "A folder the share could not open clears by itself within minutes, so approving tries to file again.";
+/// The same while the folder question is open, since an approval alone files nothing then (LF-R6).
+const FOLDER_CLEARS: &str = "A folder the share could not open clears by itself within minutes.";
 /// A point that no reason raised (`all`, or a filed job).
 const NOTHING_OPEN: &str = "nothing is open here, and each track can still be changed.";
 /// An identity point that no reason raised.
 const IDENTITY_NOT_OPEN: &str = "nothing is open here, and the film can still be changed.";
+/// A folder point that no reason raised.
+const FOLDER_NOT_OPEN: &str = "nothing is open here, and the folder can still be changed.";
 /// A titles point that no reason raised.
 const TITLES_NOT_OPEN: &str = "nothing is open here, and each title can still be changed.";
 /// The titles point of a hold after the copy (sentence 16), after the point's reasons.
@@ -842,6 +888,7 @@ fn point_sentence_with(
     if parts.is_empty() {
         let not_open = match kind {
             PointKind::Identity => IDENTITY_NOT_OPEN,
+            PointKind::Folder => FOLDER_NOT_OPEN,
             PointKind::Titles => TITLES_NOT_OPEN,
             _ => NOTHING_OPEN,
         };
@@ -1629,8 +1676,11 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// then always shown, says so. In doubt (`Item.in_doubt`) are the items that a reason of their point is about: a track
 /// the decision has in doubt (`tracks_asked_about`), and the titles of a titles point that a reason raised
 /// (`ask_about_titles`). For a job with the answers on what to keep `all` also lists the sound tracks left out for
-/// their language (KP3-E24). Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7
-/// and 11; pull request 4, Task 1; phase 4b, PU-1 and PU-2.
+/// their language (KP3-E24). The folder point (LF-R6) is the job's, from `inputs.folder`'s look at the library for the
+/// sheet's film or show (`folder_point`): open while that look has no answer or a title is held for folder_found, on a
+/// sheet built for another film or show for the look alone; else shown closed, with `all` or for a filed job, when it
+/// has a folder to choose. Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7
+/// and 11; pull request 4, Task 1; phase 4b, PU-1 and PU-2; the library folders plan, Task 4.
 pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     document(inputs, inputs.all)
 }
@@ -1675,6 +1725,16 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
     // sheet speaks of that path. Decide looks at the path of the number the title is given.
     let misnumbered = review_tv::misnumbered(inputs, plan);
     let moved = |key: &str| misnumbered.iter().any(|(title, _)| title.key == key);
+    // PU-1, PU-2, LF-R8: a sheet built for another film or show than the job's own says nothing of what is open about
+    // the job's own.
+    let other = inputs.with.identity.filter(|named| Some(*named) != plan.identity.tmdb);
+    let library = library_folder(inputs, plan);
+    // LF-R6: whether the folder is still to be answered: an approval alone then holds the job again. On a sheet for
+    // another film or show the look for that one says it, whatever the job's own state.
+    let folder_open = match other {
+        Some(_) => library.is_some_and(|folder| folder.open),
+        None => !filed && (library.is_some_and(|folder| folder.open) || asks_for_the_folder(record)),
+    };
     // No reason raises a point on a filed job, so a shared path is the titles point's only on a held one.
     let shared = if filed { Vec::new() } else { shared_paths(record, plan, moved) };
 
@@ -1754,7 +1814,10 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
                 continue;
             }
             let sentence = match (&nothing_at, kind) {
-                (Some(path), PointKind::Collision) => format!("Nothing is at {path} now. {NOTHING_AT_PATH}"),
+                (Some(path), PointKind::Collision) => {
+                    let what_clears = if folder_open { FOLDER_CLEARS } else { NOTHING_AT_PATH };
+                    format!("Nothing is at {path} now. {what_clears}")
+                }
                 _ => point_sentence_with(kind, &raised, &[], |reason| match (reason, &title.decision) {
                     (ReviewReason::NoWantedAudio, Some(decision)) => to_keep.missing_sound(&decision.audio, scanned),
                     _ => sentence(reason),
@@ -1805,7 +1868,6 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
     // enough for that film, since that title may be the whole film. The job's film_too_short is about its own film and
     // its episode_misnumbered and episode_length_off about its own show's names and lengths (PU-2), so none of them
     // raises anything there.
-    let other = inputs.with.identity.filter(|named| Some(*named) != plan.identity.tmdb);
     let measured = other.filter(|_| !filed && not_ripped == 0);
     let runtime = review_cuts::film_runtime(inputs.tmdb, measured)
         .filter(|minutes| review_cuts::long_enough(inputs.disc, inputs.settings, *minutes).is_empty());
@@ -1841,6 +1903,10 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
             items: vec![IDENTITY_ID.to_string()],
             group: Vec::new(),
         });
+    }
+    let folder = library.and_then(|folder| doc_folder(inputs, plan, folder, folder_open));
+    if folder_open || (every && folder.is_some()) {
+        points.push(folder_point(library, folder.as_ref(), folder_open));
     }
     let mut titles_raised = raised(PointKind::Titles);
     if !shared.is_empty() {
@@ -1896,7 +1962,7 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
                     .iter()
                     .filter(|reason| !matches!(reason, ReviewReason::TvUnmapped | ReviewReason::PathCollision))
                     .map(|reason| match reason {
-                        ReviewReason::EpisodeUnlisted if waiting => EPISODE_UNLISTED_WAITING.to_string(),
+                        ReviewReason::EpisodeUnlisted if waiting || folder_open => EPISODE_UNLISTED_WAITING.to_string(),
                         _ => capitalised(sentence(*reason)),
                     });
                 let mut all: Vec<String> = said.chain(more).collect();
@@ -1927,7 +1993,8 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
                     let every_path = decisions.all(|decision| decision.path.is_some());
                     let silent = |title: &DocTitle| is_wanted(title, &[]) && without_own_sound(title, &[]);
                     let refused = to_keep.given() && titles.iter().any(silent);
-                    if every_path && !refused && !job_reasons.contains(&ReviewReason::PathCollision) {
+                    let collides = job_reasons.contains(&ReviewReason::PathCollision);
+                    if every_path && !refused && !collides && !folder_open {
                         line = format!("{line} {FILES_AS_IT_STANDS}");
                     }
                     let advised = more.iter().any(|said| said == review_tv::REMEMBER_THE_FILM);
@@ -1969,7 +2036,58 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
         show,
         not_ripped,
         with_choices: to_keep.given(),
+        folder,
     })
+}
+
+/// What a look at the library gave for the film or show the sheet is built for; None when there was no look, or one for
+/// another film or show (LF-R8).
+pub(crate) fn library_folder<'a>(inputs: &DocInputs<'a>, plan: &Plan) -> Option<&'a WorkFolder> {
+    let identity = inputs.with.identity.or(plan.identity.tmdb)?;
+    inputs.folder.filter(|folder| folder.identity == identity)
+}
+
+/// Whether a title of the job is held for the folder (LF-R6).
+fn asks_for_the_folder(record: &JobRecord) -> bool {
+    record.titles.iter().any(|title| title_reasons(title).contains(&ReviewReason::FolderFound))
+}
+
+/// The document's folders from the look `folder`: a folder that is gone is not one to choose. None when there is
+/// nothing to choose, which is so once the question is closed and has no list, and when the name of the namer's own
+/// folder is not known.
+fn doc_folder(inputs: &DocInputs<'_>, plan: &Plan, folder: &WorkFolder, open: bool) -> Option<DocFolder> {
+    let there = |found: &&FoundFolder| Some(&found.name) != folder.gone.as_ref();
+    let found: Vec<FoundFolder> = folder.found.iter().filter(there).cloned().collect();
+    if found.is_empty() && !open {
+        return None;
+    }
+    let work = review_tv::work_of(inputs, plan, folder.identity)?;
+    Some(DocFolder { found, using: folder.using.clone(), new: work_folder(&work, inputs.settings) })
+}
+
+/// The job's folder point (LF-R6), with sentence 1 of the library folders plan while the question is open: the folder
+/// that is gone, then how many look like the film or show. `folder` is what the sheet can offer; without it, as when a
+/// job's folder.json cannot be read, the point takes no answer, and an approval makes the look again.
+fn folder_point(library: Option<&WorkFolder>, folder: Option<&DocFolder>, open: bool) -> Point {
+    let mut said: Vec<String> = Vec::new();
+    if open {
+        let gone = library.and_then(|library| library.gone.as_deref());
+        said.extend(gone.map(|name| format!("The folder {}{FOLDER_GONE}", shown_text(name))));
+        match folder.map_or(1, |folder| folder.found.len()) {
+            0 if gone.is_some() => {}
+            0 | 1 => said.push(FOLDER_FOUND.to_string()),
+            several => said.push(format!("Your library already has {several} folders that look like this one.")),
+        }
+    }
+    Point {
+        kind: PointKind::Folder,
+        sentence: point_sentence(PointKind::Folder, &[], &said),
+        reasons: if open { vec![ReviewReason::FolderFound] } else { Vec::new() },
+        title_key: None,
+        answerable: folder.is_some(),
+        items: folder.iter().map(|_| FOLDER_ID.to_string()).collect(),
+        group: Vec::new(),
+    }
 }
 
 /// The notes of a job's document: the record's, then, for a job with answers on what to keep, the plan's on its titles.
@@ -2164,6 +2282,7 @@ fn after_copy(inputs: &DocInputs<'_>, plan: &Plan, to_keep: &WhatToKeep) -> Resu
         show,
         not_ripped: 0,
         with_choices: to_keep.given(),
+        folder: None,
     })
 }
 
@@ -2296,7 +2415,8 @@ fn standing_role(item: &Item) -> Result<TitleRole, String> {
 /// other titles are named by `naming_every_title`. A word equal to the item's `stands` gives nothing, and so does an
 /// episode answer whose role is the one its line stands as, but beside a season answer of another season, where it
 /// is kept so that `review_tv::check_episodes` does not take the title as left out (T43-E62); a later pair for the
-/// same item replaces an earlier one.
+/// same item replaces an earlier one. On a sheet with folders `FOLDER_ID` takes a number of `DocFolder.found`, counted
+/// from 1, or `new` into `Overrides.folder` (`folder_answer`).
 /// Err `no item "<id>" on this sheet`, `"<word>" is not an answer for <id> (<the item's words>)`, or the episode or
 /// season answer's refusal. An answer to an item of a grouped track point's first title is first repeated for the
 /// group's other titles (`review_tv::expand_groups`, T43-R19), and everything above runs over the repeated answers.
@@ -2324,6 +2444,7 @@ pub fn answers_given(
     let mut chosen: BTreeMap<&str, &str> = BTreeMap::new();
     let mut identity: Option<TmdbIdentity> = None;
     let mut season: Option<u32> = None;
+    let mut library_folder: Option<FolderAnswer> = None;
     for (id, word) in words {
         if id == IDENTITY_ID {
             identity = Some(identity_of(doc, word)?);
@@ -2331,6 +2452,10 @@ pub fn answers_given(
         }
         if id == SEASON_ID && doc.show.is_some() {
             season = Some(review_tv::season_answer(word)?);
+            continue;
+        }
+        if let Some(folder) = doc.folder.as_ref().filter(|_| id == FOLDER_ID) {
+            library_folder = folder_answer(doc, folder, word)?;
             continue;
         }
         let item = items_of(doc).find(|item| item.id == *id).ok_or_else(|| format!("no item \"{id}\" on this sheet"))?;
@@ -2341,7 +2466,7 @@ pub fn answers_given(
     }
     // An episode answer with no season of its own is of the answered season, else of the sheet's.
     let read_in = season.or(doc.show.as_ref().and_then(|show| show.season));
-    let mut overrides = Overrides { identity, season, ..Overrides::default() };
+    let mut overrides = Overrides { identity, season, folder: library_folder, ..Overrides::default() };
     let mut labels = Vec::new();
     let mut named: BTreeSet<u32> = BTreeSet::new();
     for (title, item) in doc.titles.iter().flat_map(|title| title.items.iter().map(move |item| (title, item))) {
@@ -2420,6 +2545,57 @@ pub fn answers_given(
     overrides.subtitles.sort_by_key(|entry| (entry.title, entry.stream));
     overrides.collision.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(Answers { overrides, labels, named: of_the_user })
+}
+
+/// What `word` answers for the folder: `new`, or the place of a folder in the list, from 1. None when it is what stands
+/// already, which is so only once the question is closed: the folder that is used, or on a filed job the namer's own.
+fn folder_answer(doc: &ReviewDoc, folder: &DocFolder, word: &str) -> Result<Option<FolderAnswer>, String> {
+    let answer = if word == FOLDER_NEW {
+        FolderAnswer::New
+    } else if is_number(word) {
+        let place = word.parse::<usize>().ok().and_then(|number| number.checked_sub(1));
+        let found = place.and_then(|place| folder.found.get(place));
+        FolderAnswer::Use(found.ok_or_else(|| no_such_folder(word, folder.found.len()))?.name.clone())
+    } else {
+        return Err(no_folder_answer(word));
+    };
+    let stands = match &answer {
+        FolderAnswer::Use(name) => folder.using.as_ref() == Some(name),
+        FolderAnswer::New => folder.using.is_none() && doc.held == HeldAs::Filed,
+    };
+    Ok(Some(answer).filter(|_| folder_is_open(doc) || !stands))
+}
+
+/// Err unless `word` can be an answer for the folder: a number from 1, or `new`. For a reader without the list the word
+/// was picked from, as the engine's when it has built no sheet for the film or show that a request names: whether the
+/// list has that number cannot be told there. Def: the library folders plan, Task 4. Use: the engine's owner.
+pub fn check_folder_word(word: &str) -> Result<(), String> {
+    let from_one = is_number(word) && word.bytes().any(|digit| digit != b'0');
+    if word == FOLDER_NEW || from_one { Ok(()) } else { Err(no_folder_answer(word)) }
+}
+
+fn is_number(word: &str) -> bool {
+    !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// The refusals of a word for the folder (sentence 5 of the library folders plan).
+fn no_folder_answer(word: &str) -> String {
+    format!("\"{word}\" is not an answer for {FOLDER_ID} (a number from the list, or {FOLDER_NEW})")
+}
+
+/// `listed` is how many folders the sheet lists.
+fn no_such_folder(number: &str, listed: usize) -> String {
+    let answers = match listed {
+        0 => FOLDER_NEW.to_string(),
+        1 => format!("1 or {FOLDER_NEW}"),
+        last => format!("a number from 1 to {last}, or {FOLDER_NEW}"),
+    };
+    format!("there is no folder {number} on this sheet: answer with {answers}")
+}
+
+/// Whether the folder is still to be answered on `doc`.
+fn folder_is_open(doc: &ReviewDoc) -> bool {
+    doc.points.iter().any(|point| point.kind == PointKind::Folder && !point.reasons.is_empty())
 }
 
 /// The id a track override names: its title's key when the sheet shows the title, else the scan number.
@@ -2923,6 +3099,29 @@ pub fn identity_question(default: Option<usize>) -> String {
     )
 }
 
+/// The folder that Enter takes for an open question: the place in `DocFolder.found` of the only one, when it is not
+/// remembered for another film or show (LF-R4); else Enter leaves the question open. Def: the library folders plan,
+/// Task 4. Use: Task 5.
+pub fn folder_by_enter(doc: &ReviewDoc) -> Option<usize> {
+    let only = matches!(doc.folder.as_ref()?.found.as_slice(), [only] if only.used_for.is_none());
+    (only && folder_is_open(doc)).then_some(0)
+}
+
+/// The folder question (sentence 3 of the library folders plan): a number of the list or `new`, and what Enter does.
+/// With no list it asks for `new` alone. Def: the library folders plan, Task 4. Use: Task 5.
+pub fn folder_question(doc: &ReviewDoc) -> String {
+    let asked = match doc.folder.as_ref().is_some_and(|folder| !folder.found.is_empty()) {
+        true => "Which folder should it go in? Type a number from the list, or \"new\".",
+        false => "Type \"new\" for a new folder, or give the old one its name back and answer later.",
+    };
+    let enter = match folder_by_enter(doc) {
+        Some(at) => (at + 1).to_string(),
+        None if folder_is_open(doc) => "leave it open".to_string(),
+        None => "leave it as it is".to_string(),
+    };
+    format!("{asked}     [Enter = {enter}]")
+}
+
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// `23 Nov`, in UTC. Use: the review sheet, `lazymkvctl score`.
@@ -3043,6 +3242,17 @@ fn sentences(text: &str) -> Vec<&str> {
     found
 }
 
+/// A point's sentence cut after its first one when that names a path or a folder, which may hold ". " ("Dr. X"): the
+/// sentence that is kept whole, and the rest. Any later sentence that holds such a name must be added here, or it is
+/// split at a ". " in the name.
+fn named_first(body: &str) -> (&str, &str) {
+    let cut = |start: &str, end: &str| {
+        let at = body.rfind(end).filter(|_| body.starts_with(start))? + end.len();
+        Some((&body[..at], body[at..].trim_start()))
+    };
+    cut("Nothing is at ", " now.").or_else(|| cut("Folder: the folder ", FOLDER_GONE)).unwrap_or(("", body))
+}
+
 /// The sheet of a review document (phase 3 design, part 6.3), without the questions: the head line, each point with
 /// its sentence, its rows and what stands, and the path each title files as. Every point is shown in the document's
 /// order, numbered from 1. An identity point's rows are the identity's list (sentence 3), a titles point's are its
@@ -3051,8 +3261,8 @@ fn sentences(text: &str) -> Vec<&str> {
 /// open whatever its reasons. A show's sheet (phase 4 design, part 8.1) has sentence 1's head line, the identity's
 /// list with its marks and no line of what stands, the show block and one line per title on its episodes point
 /// (`review_tv::show_rows`), and sentence 18's `Files as:` line. Before the paths stand the notes on titles that were
-/// left out (`is_on_the_sheet`), each as a sentence. Def: P3-T5. Use: P3-T9, P3-T13, P3-T14. Changed:
-/// phase 4 pull request 3, Task 4.
+/// left out (`is_on_the_sheet`), each as a sentence. A folder point's rows are the library's folders (`folder_rows`).
+/// Def: P3-T5. Use: P3-T9, P3-T13, P3-T14. Changed: phase 4 pull request 3, Task 4.
 pub fn render(doc: &ReviewDoc) -> String {
     let when = day_month(doc.since_unix);
     let since = if doc.held == HeldAs::Filed { format!("Filed on {when}.") } else { format!("Held since {when}.") };
@@ -3090,13 +3300,8 @@ pub fn render(doc: &ReviewDoc) -> String {
         let label = format!("{}. ", number + 1);
         let indent = " ".repeat(label.len());
         let body = point.sentence.as_str();
-        // One sentence per line; `sentences` keeps each sentence's own full stop. The nothing-at-the-path sentence
-        // holds a path, which may hold ". " ("Dr. X"), so its path part is kept whole and only its fixed part is split off.
-        // Any later sentence that holds a path must be added to this guard, or its path is split at a ". " in it.
-        let (whole, rest) = match body.strip_suffix(NOTHING_AT_PATH) {
-            Some(path_part) if path_part.starts_with("Nothing is at ") => (path_part.trim_end(), NOTHING_AT_PATH),
-            _ => ("", body),
-        };
+        // One sentence per line; `sentences` keeps each sentence's own full stop.
+        let (whole, rest) = named_first(body);
         let lines = Some(whole).filter(|text| !text.is_empty()).into_iter().chain(sentences(rest));
         for (at, text) in lines.enumerate() {
             out.push_str(if at == 0 { &label } else { &indent });
@@ -3107,6 +3312,7 @@ pub fn render(doc: &ReviewDoc) -> String {
         match (point.kind, &doc.show) {
             (PointKind::Identity, Some(_)) => review_tv::identity_rows(&mut out, &indent, &doc.identity),
             (PointKind::Identity, None) => identity_rows(&mut out, &indent, &doc.identity),
+            (PointKind::Folder, _) => folder_rows(&mut out, &indent, doc),
             (PointKind::Titles, Some(show)) => review_tv::show_rows(&mut out, &indent, doc, show, point),
             (PointKind::Titles, None) => title_rows(&mut out, &indent, &items, doc),
             _ => track_rows(&mut out, &indent, &items, doc, point),
@@ -3207,6 +3413,29 @@ fn identity_rows(out: &mut String, indent: &str, identity: &DocIdentity) {
     out.push_str(&format!("{indent}As it stands: {}.\n", identity_standing(identity)));
 }
 
+/// The folder point's rows (sentence 2 of the library folders plan): the list numbered from 1, each folder with the
+/// other film or show it is used for, then the namer's own as `new`; then the folder as it stands. A sheet that has
+/// no folders to offer has none.
+fn folder_rows(out: &mut String, indent: &str, doc: &ReviewDoc) {
+    let Some(folder) = &doc.folder else { return };
+    out.push('\n');
+    for (at, found) in folder.found.iter().enumerate() {
+        out.push_str(&format!("{indent}{}  {}", at + 1, shown_text(&found.name)));
+        if let Some(title) = &found.used_for {
+            out.push_str(&format!("  (used for {})", shown_text(title)));
+        }
+        out.push('\n');
+    }
+    let its_own = format!("a new folder, {}", shown_text(&folder.new));
+    out.push_str(&format!("{indent}{FOLDER_NEW}  {its_own}\n\n"));
+    let stands = match &folder.using {
+        _ if folder_is_open(doc) => "not answered".to_string(),
+        Some(name) => format!("the folder {}", shown_text(name)),
+        None => its_own,
+    };
+    out.push_str(&format!("{indent}As it stands: {stands}.\n"));
+}
+
 /// A titles point's rows (sentence 1): each title's key, facts and role (`the film?` or `a named cut?` for a proposal),
 /// TMDb's difference when it has one, and its path to watch; then the roles as they stand. A point with no title item
 /// has none. At a hold after the copy, where nothing stands, a title's row gives its segment map and sentence 17 where
@@ -3258,6 +3487,7 @@ fn title_rows(out: &mut String, indent: &str, items: &[&Item], doc: &ReviewDoc) 
 #[cfg(test)]
 mod tests {
     mod choices;
+    mod folders;
 
     use super::*;
 
@@ -3545,6 +3775,7 @@ mod tests {
             with: ReviewWith::default(),
             tmdb: None,
             tmdb_missing: None,
+            folder: None,
             sessions: &[],
             session_order: &[],
             settings: &shows_folder(),
@@ -3568,6 +3799,7 @@ mod tests {
             with: ReviewWith::default(),
             tmdb: None,
             tmdb_missing: None,
+            folder: None,
             sessions: &[],
             session_order: &[],
             settings: &Settings::default(),
@@ -4075,6 +4307,7 @@ mod tests {
             with: ReviewWith::default(),
             tmdb: None,
             tmdb_missing: None,
+            folder: None,
             sessions: &[],
             session_order: &[],
             settings: &Settings::default(),
@@ -4150,6 +4383,7 @@ mod tests {
             with: ReviewWith::default(),
             tmdb: None,
             tmdb_missing: None,
+            folder: None,
             sessions: &[],
             session_order: &[],
             settings: &Settings::default(),
@@ -4501,6 +4735,7 @@ mod tests {
             with: ReviewWith::default(),
             tmdb: None,
             tmdb_missing: None,
+            folder: None,
             sessions: &[],
             session_order: &[],
             settings: &Settings { keep: Some(crate::keep::todays_answers()), ..shows_folder() },
@@ -4944,6 +5179,7 @@ mod tests {
             with: ReviewWith::default(),
             tmdb: None,
             tmdb_missing: None,
+            folder: None,
             sessions: &[],
             session_order: &[],
             settings: &Settings::default(),
@@ -5210,6 +5446,7 @@ Held since 15 Jan. A TV disc that TheDiscDB does not know. One point needs your 
             with: ReviewWith::default(),
             tmdb: None,
             tmdb_missing: None,
+            folder: None,
             sessions: &[],
             session_order: &[],
             settings: &shows_folder(),
@@ -6382,6 +6619,7 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
             with,
             tmdb,
             tmdb_missing: None,
+            folder: None,
             sessions: &[],
             session_order: &[],
             settings: &shows_folder(),
@@ -6999,6 +7237,7 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
             with: ReviewWith::default(),
             tmdb: None,
             tmdb_missing: None,
+            folder: None,
             sessions: &[],
             session_order: &[],
             settings: &Settings::default(),

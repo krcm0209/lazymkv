@@ -9,10 +9,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::{files_under, logged_state, stopped_after, wait_filed, Client, FINAL};
+use lazymkv_clients::record_url;
 use lazymkv_core::ipc::{Reply, CANCELLED};
 use lazymkv_core::job::{Event, FailureClass, State};
+use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::review::ReviewReason;
-use lazymkv_core::review_doc::ReviewDoc;
+use lazymkv_core::review_doc::{self, ReviewDoc};
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_engine::testkit::Harness;
 use lazymkv_platform::Reach;
@@ -597,4 +599,93 @@ fn a_replay_builds_the_same_path() {
     let code = lazymkv_dev::dispatch(&ctx, &argv, &mut out, &mut err);
     let (out, err) = (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap());
     assert_eq!((code, out.as_str(), err.as_str()), (0, "compare-job: no difference\n", ""));
+}
+
+/// Another film than the disc's, which the user names on the sheet, and its folder in the library.
+const ANOTHER: TmdbIdentity = TmdbIdentity { kind: TmdbKind::Movie, id: 900002 };
+const ANOTHERS: &str = "Another Synthetic Movie (1999)";
+
+/// The job of movie-direct held for the folder, with `ANOTHERS` in the library too and TMDb's record of that film.
+fn held_beside_another_film() -> (Harness, String) {
+    let h = movies_with(&[], &[BY_HAND, ANOTHERS]);
+    h.http().answer(&record_url(ANOTHER), 200, &common::film_record(ANOTHER.id, "Another Synthetic Movie", 119));
+    let id = held_for_the_folder(&h);
+    (h, id)
+}
+
+/// The job's sheet, built for `identity` or for the job's own film.
+fn sheet(h: &Harness, id: &str, identity: Option<TmdbIdentity>) -> ReviewDoc {
+    let mut c = Client::open(h);
+    c.snapshot();
+    let request = match identity {
+        Some(identity) => json!({"job": id, "identity": identity}),
+        None => json!({"job": id}),
+    };
+    serde_json::from_value(c.ok("review", request)).unwrap()
+}
+
+/// The names in the sheet's folder list; None when it has none.
+fn listed(doc: &ReviewDoc) -> Option<Vec<&str>> {
+    doc.folder.as_ref().map(|folder| folder.found.iter().map(|found| found.name.as_str()).collect())
+}
+
+fn asks_for_the_folder(doc: &ReviewDoc) -> bool {
+    doc.points.iter().any(|point| point.reasons == [ReviewReason::FolderFound])
+}
+
+/// LF-R8: the sheet asked again for another film lists that film's folders, so both are answered in one go and the job
+/// files without a second hold. The sheet for the job's own film lists what its folder.json holds and never looks.
+#[test]
+fn a_sheet_asked_again_for_another_film_looks_for_its_folder() {
+    let (h, id) = held_beside_another_film();
+    let before = folder_json(&h, &id);
+    let own = sheet(&h, &id, None);
+    assert_eq!((listed(&own), asks_for_the_folder(&own)), (Some(vec![BY_HAND]), true));
+    assert_eq!(sheet(&h, &id, Some(TmdbIdentity { id: 900001, ..ANOTHER })).folder, own.folder);
+    assert_eq!(h.shares().listings(&library_text(&h)), 1, "the first decision's");
+
+    let doc = sheet(&h, &id, Some(ANOTHER));
+    assert_eq!((listed(&doc), asks_for_the_folder(&doc)), (Some(vec![ANOTHERS]), true));
+    assert_eq!(doc.folder.as_ref().unwrap().new, "Another Synthetic Movie (1999) {tmdb-900002}");
+    assert_eq!(h.shares().listings(&library_text(&h)), 2);
+    assert_eq!(folder_json(&h, &id), before, "a sheet writes nothing");
+
+    let words = [("identity", "movie 900002"), ("folder", "1")].map(|(id, word)| (id.to_string(), word.to_string()));
+    let answers = review_doc::answers_of(&doc, &words).unwrap().overrides;
+    approve(&h, &id, serde_json::to_value(answers).unwrap());
+    assert_eq!(stopped_after(&h, &id, 2), "Filed", "{:?}", h.record(&id).message);
+    h.settle();
+    assert_eq!(fs::read(film_in(&h, ANOTHERS)).unwrap(), FILM);
+    assert_eq!(movies(&h), set(&[BY_HAND, ANOTHERS]));
+    let kept = folder_json(&h, &id);
+    assert_eq!((&kept["using"], &kept["how"]), (&json!(ANOTHERS), &json!("answer")));
+    assert_eq!(kept["found"], json!([{"name": ANOTHERS}]), "the folder in use is in its own list");
+    // The sheet of the filed job says so and offers the namer's own.
+    let filed = sheet(&h, &id, None);
+    assert!(!asks_for_the_folder(&filed));
+    let text = review_doc::render(&filed);
+    assert!(text.contains(&format!("As it stands: the folder {ANOTHERS}.")), "{text}");
+}
+
+/// LF-R8: a library that does not answer gives the sheet for another film without the folder point, and Decide asks
+/// later.
+#[test]
+fn a_sheet_for_another_film_is_answered_while_the_library_is_not() {
+    let (h, id) = held_beside_another_film();
+    let library = library_text(&h);
+    h.set_share_limit(Duration::from_millis(300));
+    h.restart();
+    let gate = h.shares().stall_listings(&library);
+    let stalled = sheet(&h, &id, Some(ANOTHER));
+    assert_eq!((listed(&stalled), asks_for_the_folder(&stalled)), (None, false));
+    gate.release();
+    assert_eq!(listed(&sheet(&h, &id, Some(ANOTHER))), Some(vec![ANOTHERS]));
+
+    h.shares().set_reach(&library, Reach::Unreachable("cable out".into()));
+    let asked = h.shares().listings(&library);
+    let unreachable = sheet(&h, &id, Some(ANOTHER));
+    assert_eq!((listed(&unreachable), asks_for_the_folder(&unreachable)), (None, false));
+    assert_eq!(h.shares().listings(&library), asked, "a library that does not answer is not listed");
+    let own = sheet(&h, &id, None);
+    assert_eq!((listed(&own), asks_for_the_folder(&own)), (Some(vec![BY_HAND]), true), "its own needs no share");
 }

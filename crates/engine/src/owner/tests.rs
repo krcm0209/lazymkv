@@ -947,6 +947,55 @@ fn held_for_a_commentary(id: &str, settings: &Settings) -> (lazymkv_core::record
     (record, scan)
 }
 
+/// The library folders plan, Task 4: the word that a request names for the folder is read against the list of the job's
+/// folder.json. A request that names another film was answered on a sheet whose list the owner does not have, since it
+/// reads no share: there only the word's shape is checked.
+#[test]
+fn a_folder_that_a_request_names_is_checked_against_the_list_or_for_its_shape() {
+    use lazymkv_core::keep::todays_answers;
+    use lazymkv_core::testsupport::Scratch;
+    let settings = Settings { keep: Some(todays_answers()), ..Settings::default() };
+    let (mut record, scan) = held_for_a_commentary("a-1", &settings);
+    let film = |id| TmdbIdentity { kind: TmdbKind::Movie, id };
+    let identity = &mut record.plan.as_mut().unwrap().identity;
+    (identity.tmdb, identity.title) = (Some(film(900001)), Some("Synthetic Movie".to_string()));
+    let job = Scratch::new("named-folder");
+    fs::write(job.0.join("scan.txt"), scan).unwrap();
+    let folder = json!({"format": "lazymkv folder v1", "identity": film(900001), "using": null,
+                        "found": [{"name": "Synthetic Movie (2001)"}], "open": true});
+    fs::write(job.0.join("folder.json"), folder.to_string()).unwrap();
+    let taken = |identity: Option<TmdbIdentity>, word: &str| {
+        let facts = DocFacts {
+            settings: settings.clone(),
+            with: ReviewWith { identity, season: None },
+            tmdb: None,
+            sessions: Vec::new(),
+            session_order: Vec::new(),
+        };
+        let doc = local_doc(&record, &job.0, &facts).unwrap();
+        let another = identity.map(|identity| ("identity".to_string(), format!("movie {}", identity.id)));
+        let named = BTreeMap::from_iter(another.into_iter().chain([("folder".to_string(), word.to_string())]));
+        let kept = asked_and_named(&doc, &settings, named.clone())?.1;
+        assert_eq!(kept, named, "the words are kept as they were given");
+        Ok(())
+    };
+    let no_answer = |word: &str| {
+        Err(format!("\"{word}\" is not an answer for folder (a number from the list, or new)"))
+    };
+    for identity in [None, Some(film(900001))] {
+        assert_eq!((taken(identity, "1"), taken(identity, "new")), (Ok(()), Ok(())));
+        assert_eq!(taken(identity, "yes"), no_answer("yes"));
+        let refused = "there is no folder 2 on this sheet: answer with 1 or new".to_string();
+        assert_eq!(taken(identity, "2"), Err(refused));
+    }
+    for word in ["1", "2", "new"] {
+        assert_eq!(taken(Some(film(900002)), word), Ok(()), "{word}");
+    }
+    for word in ["0", "yes"] {
+        assert_eq!(taken(Some(film(900002)), word), no_answer(word));
+    }
+}
+
 /// Writes the folder of `held_for_a_commentary`'s job, whose own settings.json is `own`: a job of the next restart.
 fn write_held_for_a_commentary(h: &Harness, id: &str, own: &serde_json::Value) {
     let (settings, _) = Settings::from_json(&own.to_string()).unwrap();

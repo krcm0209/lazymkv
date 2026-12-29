@@ -47,7 +47,8 @@ use lazymkv_core::robot::parse;
 use lazymkv_core::settings::{configured_root, ChangeRefused, Settings, SettingsProblem};
 use lazymkv_core::snapshot::DiscMeta;
 use lazymkv_core::subtitle::text::READING;
-use lazymkv_dev::cmd::sheet::{job_record, job_search};
+use lazymkv_dev::cmd::sheet::{job_record, job_search, job_work_folder};
+use lazymkv_dev::evidence::Ctx;
 use lazymkv_platform::{
     DriveEvent, DriveWatcher, Ejector, Host, IpcStream, IpcTransport, KeepAwake, Platform, Reach, SecretStore,
     ShareConnector, Spawn,
@@ -1114,9 +1115,11 @@ fn has_answers_on_what_to_keep(settings: &Settings) -> bool {
 /// What a review of `doc` records beside its answers (the what-to-keep design, plan 3, KP3-R9): the IDs that the sheet
 /// asked about (`review_doc::asked_items`), and `named` as the request gave it. `answers_of` reads `named` against the
 /// sheet and its refusal is the Err; the overrides it gives are not used, since a group's answer is repeated there also
-/// for a title that Enter answered. `named` says who decided, not what (KP3-E12): a word in it that contradicts the
-/// request's answers changes nothing, and of the words only "default" is read later (`decision::Made`). Both are empty
-/// for a job whose own settings have no answers on what to keep.
+/// for a title that Enter answered. The owner has no folder list for a film or show that is not the job's own, since it
+/// reads no share: the word for the folder is then checked for its shape alone (`review_doc::check_folder_word`), and
+/// Decide looks whether the folder that the answers name is there. `named` says who decided, not what (KP3-E12): a
+/// word in it that contradicts the request's answers changes nothing, and of the words only "default" is read later
+/// (`decision::Made`). Both are empty for a job whose own settings have no answers on what to keep.
 fn asked_and_named(
     doc: &ReviewDoc,
     settings: &Settings,
@@ -1125,8 +1128,11 @@ fn asked_and_named(
     if !has_answers_on_what_to_keep(settings) {
         return Ok(Default::default());
     }
-    let words: Vec<(String, String)> = named.clone().into_iter().collect();
-    review_doc::answers_of(doc, &words)?;
+    let mut words = named.clone();
+    if doc.folder.is_none() {
+        words.remove(review_doc::FOLDER_ID).map_or(Ok(()), |word| review_doc::check_folder_word(&word))?;
+    }
+    review_doc::answers_of(doc, &Vec::from_iter(words))?;
     Ok((review_doc::asked_items(doc).into_iter().collect(), named))
 }
 
@@ -1175,7 +1181,8 @@ fn held_for_its_numbers(record: &JobRecord) -> bool {
 }
 
 /// The job's review document from local files only: the record and the job folder's `scan.txt` (read as
-/// `Step::planned_scan` reads it) and saved search (`job_search`; T34-R12), with `facts`, and no staged paths,
+/// `Step::planned_scan` reads it), saved search (`job_search`; T34-R12) and folder.json (`job_work_folder`, which says
+/// nothing on a document for another film or show than the job's own), with `facts`, and no staged paths,
 /// subtitle lines, unread reasons, colliding files or empty paths, since the owner thread never reads a share; a
 /// collision item needs only the decision's path and its `path_collision` reason. It is the document to check answers
 /// against (`review_doc::build_to_check`), since the request does not say whether the sheet was asked for with `--all`.
@@ -1189,6 +1196,7 @@ fn local_doc(record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<Rev
     let (lines, unread) = (BTreeMap::new(), BTreeMap::new());
     let nothing_at = BTreeSet::new();
     let search = job_search(job_dir);
+    let folder = job_work_folder(&Ctx::from_process(), job_dir);
     let inputs = DocInputs {
         record,
         disc: &scanned,
@@ -1203,6 +1211,7 @@ fn local_doc(record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<Rev
         with: facts.with.clone(),
         tmdb: facts.tmdb.as_ref(),
         tmdb_missing: None,
+        folder: folder.as_ref(),
         sessions: &facts.sessions,
         session_order: &facts.session_order,
         settings: &facts.settings,
@@ -3826,11 +3835,12 @@ impl Owner {
     /// `review` (phase 3 design, parts 6.2, 11; phase 4 design, part 8.2): `no_job` for a job the owner does not hold;
     /// otherwise the job's document is built by `spawn_review` on a thread of its own, since its reads touch shares the
     /// owner thread never reads and it may ask TMDb, kept in `reviews`, which a stop does not wait for. The worker is
-    /// given the identity and season the sheet is built for (`with`, Z4-31), the stored season sessions and show order
-    /// read here from the engine's own data folder (a folder that cannot be read gives none), and the record the job's
-    /// last sheet fetched (`sheet_records`). Its answer, serialised there, comes back as `Msg::ReviewBuilt` and goes to
-    /// `client` only (a client that has gone gets nothing). A job with nothing to review gets `review_doc::build`'s
-    /// refusal. Def: P3-T9. Use: P3-T13, P3-T14, P3-T16. Changed: phase 4 pull request 3, Task 7.
+    /// given the identity and season the sheet is built for (`with`, Z4-31), the stored season sessions, show order and
+    /// remembered folders read here from the engine's own data folder (one that cannot be read gives none), and the
+    /// record the job's last sheet fetched (`sheet_records`). Its answer, serialised there, comes back as
+    /// `Msg::ReviewBuilt` and goes to `client` only (a client that has gone gets nothing). A job with nothing to
+    /// review gets `review_doc::build`'s refusal. Def: P3-T9. Use: P3-T13, P3-T14, P3-T16. Changed: phase 4 pull
+    /// request 3, Task 7.
     fn review(&mut self, client: u64, id: Option<u64>, job_id: &str, all: bool, with: ReviewWith) {
         let Some(context) = self.context(job_id) else {
             return self.reply(client, id, Err(no_job(job_id)));
@@ -3850,6 +3860,7 @@ impl Owner {
             all,
             sessions: self.store.sessions().sessions,
             session_order: self.store.session_order(),
+            folders: self.store.folders().map(|file| file.folders).unwrap_or_default(),
             held: self.sheet_records.get(job_id).cloned(),
             http: Arc::clone(&self.parts.http),
             token: self.parts.secrets.get("tmdb_token"),

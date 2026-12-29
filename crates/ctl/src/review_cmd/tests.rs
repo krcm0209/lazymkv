@@ -115,6 +115,7 @@ fn doc_of(points: Vec<Point>, items: Vec<Item>) -> ReviewDoc {
         show: None,
         not_ripped: 0,
         with_choices: false,
+        folder: None,
     }
 }
 
@@ -2368,6 +2369,8 @@ fn show_block() -> lazymkv_core::review_doc::DocShow {
         tmdb: SHOW.id,
         tvdb: None,
         jellyfin10_compat: false,
+        folder: None,
+        season_folders: Default::default(),
     };
     DocShow {
         season: Some(3),

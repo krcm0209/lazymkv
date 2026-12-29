@@ -132,12 +132,13 @@ impl Ask {
         }
     }
 
-    /// The picked folder `name`, which is there, with the list the user was asked with. One that is remembered was
-    /// never asked about in this job, so without such a list it is the list (LF-R14).
+    /// The picked folder `name`, which is there, with the list the user was asked with. The folder that is used is
+    /// always in the list (LF-R15), as its first when the job was not asked with it: one that is remembered, or one
+    /// picked on a sheet built for another film.
     fn uses(&self, name: String, how: Option<FolderHow>, seasons: BTreeMap<u32, String>) -> WorkFolder {
         let mut folder = WorkFolder { using: Some(name.clone()), how, seasons, ..self.its_own() };
-        if how == Some(FolderHow::Remembered) && folder.found.is_empty() {
-            folder.found = vec![FoundFolder { name, used_for: None }];
+        if !folder.found.iter().any(|found| found.name == name) {
+            folder.found.insert(0, self.found(name));
         }
         folder
     }
@@ -405,6 +406,27 @@ mod tests {
         let its_own = earlier(None, &[BY_HAND, "Synthetic Movie"], false);
         assert_eq!(library.look(&new), Look { folder: Some(its_own), listed: None });
         assert_eq!(library.listings(), 0);
+    }
+
+    /// LF-R15: a folder that is used is always in the list. An answer can name one that the job was not asked with, as
+    /// when it was picked on a sheet built for another film.
+    #[test]
+    fn a_folder_that_is_used_is_always_in_the_list() {
+        let library = Library::with(&[BY_HAND]);
+        let answered = Ask { answer: use_folder(BY_HAND), ..library.film() };
+        assert_eq!(library.folder(&answered), earlier(Some((BY_HAND, FolderHow::Answer)), &[BY_HAND], false));
+        let using = Some((BY_HAND, FolderHow::Answer));
+        for (asked_with, list) in [
+            (vec!["Synthetic Movie", SAME_ID], vec![BY_HAND, "Synthetic Movie", SAME_ID]),
+            (vec!["Synthetic Movie", BY_HAND], vec!["Synthetic Movie", BY_HAND]),
+        ] {
+            let ask = Ask { earlier: Some(earlier(None, &asked_with, true)), ..answered.clone() };
+            assert_eq!(library.folder(&ask), earlier(using, &list, false), "{asked_with:?}");
+        }
+        // One that is remembered for another film keeps its mark there (LF-R4).
+        let another = library.entry(900002, "Another Synthetic Movie", Some(BY_HAND));
+        let marked = library.folder(&Ask { remembered: vec![another], ..answered });
+        assert_eq!(marked.found[0].used_for.as_deref(), Some("Another Synthetic Movie"));
     }
 
     /// A film that is filed already and answered for again moves: step 1 comes before step 2.

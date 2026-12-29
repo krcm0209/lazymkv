@@ -1,0 +1,529 @@
+//! Tests of the question which folder of the library the film goes in (the library folders plan, Task 4: LF-R6, LF-R8
+//! and LF-R14).
+
+use super::*;
+use crate::folders::{FolderAnswer, FolderHow, FoundFolder, WorkFolder, WORK_FOLDER_FORMAT};
+
+/// The film's folder as a person makes it, and the namer's own.
+const BY_HAND: &str = "Synthetic Movie (2001)";
+const NAMERS: &str = "Synthetic Movie (2001) {tmdb-900001}";
+/// A second folder that looks like the film.
+const A_YEAR_OFF: &str = "Synthetic Movie (2002)";
+/// Sentence 1 for one folder and for two.
+const ONE: &str = "Your library already has a folder that looks like this one.";
+const TWO: &str = "Your library already has 2 folders that look like this one.";
+
+fn film(id: i64) -> TmdbIdentity {
+    TmdbIdentity { kind: TmdbKind::Movie, id }
+}
+
+/// The fixture's job as Synthetic Movie, held for the folder alone.
+fn held_for_the_folder(disc: &Disc) -> JobRecord {
+    let mut held = record(disc);
+    let identity = &mut held.plan.as_mut().unwrap().identity;
+    identity.tmdb = Some(film(900001));
+    (identity.title, identity.year) = (Some("Synthetic Movie".to_string()), Some(2001));
+    decided(&mut held).reviews = vec![ReviewReason::FolderFound];
+    held
+}
+
+/// The same job once it is filed.
+fn filed_job(disc: &Disc) -> JobRecord {
+    let mut filed = held_for_the_folder(disc);
+    (filed.state, filed.filed_unix) = (State::Filed, Some(1_800_001_000));
+    decided(&mut filed).reviews = vec![];
+    filed
+}
+
+/// A job's folder.json with its question open, and these folders in its list.
+fn asked_with(found: &[&str]) -> WorkFolder {
+    WorkFolder {
+        format: WORK_FOLDER_FORMAT.to_string(),
+        identity: film(900001),
+        using: None,
+        how: None,
+        found: found.iter().map(|name| FoundFolder { name: name.to_string(), used_for: None }).collect(),
+        gone: None,
+        open: true,
+        seasons: BTreeMap::new(),
+    }
+}
+
+/// The same once it is answered: with the folder `using`, or with `new`.
+fn answered(using: Option<&str>, found: &[&str]) -> WorkFolder {
+    let how = using.map(|_| FolderHow::Answer);
+    WorkFolder { using: using.map(str::to_string), how, open: false, ..asked_with(found) }
+}
+
+/// One that was picked and is gone, with its question open.
+fn gone(name: &str, found: &[&str]) -> WorkFolder {
+    WorkFolder { gone: Some(name.to_string()), ..asked_with(found) }
+}
+
+/// The document of `record` with `folder`, built for `with`, with `--all` or without it.
+fn built_with(
+    record: &JobRecord,
+    disc: &Disc,
+    folder: Option<&WorkFolder>,
+    with: ReviewWith,
+    all: bool,
+) -> Result<ReviewDoc, String> {
+    let none = BTreeMap::new();
+    build(&DocInputs {
+        record,
+        disc,
+        staged: &none,
+        lines: &BTreeMap::new(),
+        unread: &BTreeMap::new(),
+        collisions: &none,
+        nothing_at: &BTreeSet::new(),
+        all,
+        rip: RipCheck::Kept,
+        search: None,
+        with,
+        tmdb: None,
+        tmdb_missing: None,
+        folder,
+        sessions: &[],
+        session_order: &[],
+        settings: &shows_folder(),
+    })
+}
+
+/// The document of `record` for its own film.
+fn doc_of(record: &JobRecord, disc: &Disc, folder: Option<&WorkFolder>) -> ReviewDoc {
+    built_with(record, disc, folder, ReviewWith::default(), false).unwrap()
+}
+
+/// The document of the job held for the folder.
+fn held_doc(folder: &WorkFolder) -> ReviewDoc {
+    let disc = film_disc();
+    doc_of(&held_for_the_folder(&disc), &disc, Some(folder))
+}
+
+/// The document of the filed job.
+fn filed_doc(folder: &WorkFolder) -> ReviewDoc {
+    let disc = film_disc();
+    doc_of(&filed_job(&disc), &disc, Some(folder))
+}
+
+fn folder_point(doc: &ReviewDoc) -> Option<&Point> {
+    doc.points.iter().find(|point| point.kind == PointKind::Folder)
+}
+
+/// What the answer `word` for the folder gives on `doc`.
+fn answer(doc: &ReviewDoc, word: &str) -> Result<Option<FolderAnswer>, String> {
+    answers_of(doc, &words(&[(FOLDER_ID, word)])).map(|answers| answers.overrides.folder)
+}
+
+fn using(name: &str) -> Result<Option<FolderAnswer>, String> {
+    Ok(Some(FolderAnswer::Use(name.to_string())))
+}
+
+/// The last words of the question's line.
+fn enter(doc: &ReviewDoc) -> String {
+    folder_question(doc).rsplit_once("     ").unwrap().1.to_string()
+}
+
+#[test]
+fn a_job_held_for_the_folder_asks_which_one() {
+    let doc = held_doc(&asked_with(&[BY_HAND]));
+    let point = folder_point(&doc).unwrap();
+    assert_eq!((point.title_key.as_deref(), point.answerable), (None, true));
+    assert_eq!(point.reasons, [ReviewReason::FolderFound]);
+    assert_eq!(point.items, [FOLDER_ID]);
+    let text = render(&doc);
+    let expected = "\
+Held since 15 Jan. Identified by TMDb (0.90). One point needs your answer.
+
+1. Folder: your library already has a folder that looks like this one.
+
+   1  Synthetic Movie (2001)
+   new  a new folder, Synthetic Movie (2001) {tmdb-900001}
+
+   As it stands: not answered.
+
+Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
+";
+    assert_eq!(text, expected, "\n{text}");
+}
+
+#[test]
+fn two_folders_are_counted_and_one_of_another_film_is_marked() {
+    let mut two = asked_with(&[BY_HAND, A_YEAR_OFF]);
+    two.found[1].used_for = Some("Another Synthetic Movie".to_string());
+    let doc = held_doc(&two);
+    assert_eq!(folder_point(&doc).unwrap().sentence, format!("Folder: {}", lower_first(TWO)));
+    let rows = "
+   1  Synthetic Movie (2001)
+   2  Synthetic Movie (2002)  (used for Another Synthetic Movie)
+   new  a new folder, Synthetic Movie (2001) {tmdb-900001}
+";
+    let text = render(&doc);
+    assert!(text.contains(rows), "{text}");
+}
+
+/// The point stands between the film's and the titles', once for the job whatever its titles.
+#[test]
+fn the_folder_is_one_point_between_the_film_and_its_titles() {
+    let disc = rival_disc();
+    let mut two = rivals(&disc);
+    let plan = two.plan.as_mut().unwrap();
+    plan.identity.tmdb = Some(film(900001));
+    plan.reviews = vec![ReviewReason::IdentityAmbiguous, ReviewReason::TitleAmbiguous];
+    for title in &mut two.titles {
+        title.decision.as_mut().unwrap().reviews = vec![ReviewReason::FolderFound, ReviewReason::SubtitleAmbiguous];
+    }
+    let doc = doc_of(&two, &disc, Some(&asked_with(&[BY_HAND])));
+    let kinds: Vec<PointKind> = doc.points.iter().map(|point| point.kind).collect();
+    assert_eq!(kinds[..3], [PointKind::Identity, PointKind::Folder, PointKind::Titles], "{kinds:?}");
+    assert_eq!(kinds.iter().filter(|kind| **kind == PointKind::Folder).count(), 1);
+}
+
+#[test]
+fn a_number_picks_a_folder_and_new_the_namers_own() {
+    let doc = held_doc(&asked_with(&[BY_HAND, A_YEAR_OFF]));
+    assert_eq!(answer(&doc, "1"), using(BY_HAND));
+    assert_eq!(answer(&doc, "2"), using(A_YEAR_OFF));
+    assert_eq!(answer(&doc, "new"), Ok(Some(FolderAnswer::New)));
+    let not_there = |number: &str| {
+        Err(format!("there is no folder {number} on this sheet: answer with a number from 1 to 2, or new"))
+    };
+    for number in ["4", "0", "99999999999999999999999"] {
+        assert_eq!(answer(&doc, number), not_there(number));
+    }
+    for word in ["yes", "-1", "+1", "", "New folder"] {
+        let refused = format!("\"{word}\" is not an answer for folder (a number from the list, or new)");
+        assert_eq!(answer(&doc, word), Err(refused));
+    }
+    let given = answers_of(&doc, &words(&[(FOLDER_ID, "1"), (FOLDER_ID, "2")])).unwrap();
+    assert_eq!(given.overrides, Overrides { folder: using(A_YEAR_OFF).unwrap(), ..Overrides::default() });
+    assert_eq!(given.named, BTreeMap::from([(FOLDER_ID.to_string(), "2".to_string())]));
+    // With one folder there is no range to name.
+    let one = held_doc(&asked_with(&[BY_HAND]));
+    assert_eq!(answer(&one, "2"), Err("there is no folder 2 on this sheet: answer with 1 or new".to_string()));
+}
+
+#[test]
+fn a_filed_job_shows_its_list_closed_and_takes_an_answer() {
+    let doc = filed_doc(&answered(Some(BY_HAND), &[BY_HAND, A_YEAR_OFF]));
+    let point = folder_point(&doc).unwrap();
+    assert!(point.answerable && point.reasons.is_empty(), "{point:?}");
+    let text = render(&doc);
+    assert!(text.starts_with("Filed on 15 Jan. Identified by TMDb (0.90). Nothing is open.\n"), "{text}");
+    let block = "
+2. Folder: nothing is open here, and the folder can still be changed.
+
+   1  Synthetic Movie (2001)
+   2  Synthetic Movie (2002)
+   new  a new folder, Synthetic Movie (2001) {tmdb-900001}
+
+   As it stands: the folder Synthetic Movie (2001).
+";
+    assert!(text.contains(block), "{text}");
+    assert_eq!(answer(&doc, "2"), using(A_YEAR_OFF));
+    let in_its_own = filed_doc(&answered(None, &[BY_HAND]));
+    let text = render(&in_its_own);
+    assert!(text.contains(&format!("\n   As it stands: a new folder, {NAMERS}.\n")), "{text}");
+}
+
+#[test]
+fn the_answer_that_stands_changes_nothing() {
+    let doc = filed_doc(&answered(Some(BY_HAND), &[BY_HAND, A_YEAR_OFF]));
+    assert_eq!(answer(&doc, "1"), Ok(None));
+    assert_eq!(answer(&doc, "new"), Ok(Some(FolderAnswer::New)));
+    let in_its_own = filed_doc(&answered(None, &[BY_HAND]));
+    assert_eq!(answer(&in_its_own, "new"), Ok(None));
+    assert_eq!(answer(&in_its_own, "1"), using(BY_HAND));
+    // Nothing stands while the question is open, so `new` is an answer.
+    assert_eq!(answer(&held_doc(&asked_with(&[BY_HAND])), "new"), Ok(Some(FolderAnswer::New)));
+}
+
+/// LF-R14: the engine lists the folder that a job was filed in without a question.
+#[test]
+fn a_folder_used_without_a_question_can_be_left_for_a_new_one() {
+    let doc = filed_doc(&answered(Some(BY_HAND), &[BY_HAND]));
+    assert_eq!(folder_point(&doc).map(|point| point.answerable), Some(true));
+    assert_eq!(answer(&doc, "new"), Ok(Some(FolderAnswer::New)));
+}
+
+/// A folder.json with no folder in it, the answer `new` of another disc, leaves nothing to choose on a filed job.
+#[test]
+fn a_filed_job_with_no_folder_to_choose_has_no_point() {
+    let disc = film_disc();
+    let docs = [doc_of(&filed_job(&disc), &disc, None), filed_doc(&answered(None, &[]))];
+    for doc in docs {
+        assert_eq!((folder_point(&doc), &doc.folder), (None, &None));
+        assert_eq!(answer(&doc, "new"), Err("no item \"folder\" on this sheet".to_string()));
+    }
+}
+
+/// A held job whose folder is settled shows it with `--all` only, and its list takes an answer all the same.
+#[test]
+fn a_settled_folder_of_a_held_job_is_shown_with_all() {
+    let disc = film_disc();
+    let settled = answered(Some(BY_HAND), &[BY_HAND, A_YEAR_OFF]);
+    let mut held = held_for_the_folder(&disc);
+    decided(&mut held).reviews = vec![ReviewReason::SubtitleAmbiguous];
+    let doc = doc_of(&held, &disc, Some(&settled));
+    assert_eq!(folder_point(&doc), None);
+    assert_eq!(answer(&doc, "2"), using(A_YEAR_OFF));
+    let all = built_with(&held, &disc, Some(&settled), ReviewWith::default(), true).unwrap();
+    assert!(folder_point(&all).unwrap().reasons.is_empty());
+    assert_eq!(enter(&all), "[Enter = leave it as it is]");
+}
+
+/// A held job with no final path yet has no reason for the folder (LF-R6), and its folder.json is open all the same:
+/// the Decide after the answers would hold it again, so its sheet asks at once.
+#[test]
+fn a_job_without_a_path_yet_is_asked_for_the_folder_too() {
+    let disc = film_disc();
+    let mut held = held_for_the_folder(&disc);
+    let decision = decided(&mut held);
+    (decision.reviews, decision.path) = (vec![ReviewReason::UnnamedCut], None);
+    let doc = doc_of(&held, &disc, Some(&asked_with(&[BY_HAND])));
+    assert_eq!(folder_point(&doc).unwrap().reasons, [ReviewReason::FolderFound]);
+    assert_eq!(doc.reasons, [ReviewReason::UnnamedCut], "the job's own reasons are as they were");
+    assert!(render(&doc).contains(" 2 points need your answer.\n"), "{}", render(&doc));
+}
+
+#[test]
+fn a_picked_folder_that_is_gone_is_said_first() {
+    let doc = held_doc(&gone(BY_HAND, &[]));
+    let said = "Folder: the folder Synthetic Movie (2001) is not in your library any more.";
+    assert_eq!(folder_point(&doc).unwrap().sentence, said);
+    let text = render(&doc);
+    let block = "
+1. Folder: the folder Synthetic Movie (2001) is not in your library any more.
+
+   new  a new folder, Synthetic Movie (2001) {tmdb-900001}
+
+   As it stands: not answered.
+";
+    assert!(text.contains(block), "{text}");
+    assert_eq!(answer(&doc, "new"), Ok(Some(FolderAnswer::New)));
+    assert_eq!(answer(&doc, "1"), Err("there is no folder 1 on this sheet: answer with new".to_string()));
+    let with_two = held_doc(&gone(BY_HAND, &["Synthetic Movie", A_YEAR_OFF]));
+    assert_eq!(folder_point(&with_two).unwrap().sentence, format!("{said} {TWO}"));
+    let with_one = held_doc(&gone(BY_HAND, &[A_YEAR_OFF]));
+    assert_eq!(folder_point(&with_one).unwrap().sentence, format!("{said} {ONE}"));
+}
+
+#[test]
+fn a_folder_that_is_gone_is_never_offered() {
+    let doc = held_doc(&gone(BY_HAND, &[BY_HAND, A_YEAR_OFF]));
+    let listed: Vec<&str> = doc.folder.as_ref().unwrap().found.iter().map(|found| found.name.as_str()).collect();
+    assert_eq!(listed, [A_YEAR_OFF]);
+    assert_eq!(answer(&doc, "1"), using(A_YEAR_OFF));
+    assert!(render(&doc).contains("\n   1  Synthetic Movie (2002)\n"));
+}
+
+/// A name with a full stop and a space in it, or with the sentence's own end, stays in one line.
+#[test]
+fn the_sheet_keeps_the_name_of_a_folder_that_is_gone_in_one_piece() {
+    for name in ["Dr. Synthetic (2001)", "It is not in your library any more. Again"] {
+        let text = render(&held_doc(&gone(name, &[A_YEAR_OFF])));
+        let lines = format!("\n1. Folder: the folder {name} is not in your library any more.\n   {ONE}\n");
+        assert!(text.contains(&lines), "{text}");
+    }
+}
+
+/// A folder's name comes from a share, and a title from TMDb: neither moves the cursor nor hides text on the sheet.
+/// The answer still names the folder as it is.
+#[test]
+fn control_and_hiding_characters_of_a_name_are_not_printed() {
+    let disc = film_disc();
+    let hiding = "Synthetic\u{202e} Movie (2001)";
+    let mut asked = gone("Old\u{1b}[2J Name\u{200b}", &[hiding]);
+    asked.found[0].used_for = Some("Another\u{7}\u{202e} Film".to_string());
+    let doc = doc_of(&held_for_the_folder(&disc), &disc, Some(&asked));
+    let text = render(&doc);
+    assert!(text.chars().all(|c| c == '\n' || !(c.is_control() || is_hiding_mark(c))), "{text:?}");
+    assert!(text.contains("the folder Old[2J Name is not in your library"), "{text}");
+    assert!(text.contains("   1  Synthetic Movie (2001)  (used for Another Film)\n"), "{text}");
+    assert_eq!(answer(&doc, "1"), using(hiding));
+}
+
+/// A document of a job without a folder has no such key, and reads and prints as before.
+#[test]
+fn a_document_without_the_folder_is_as_before() {
+    let disc = film_disc();
+    for record in [record(&disc), filed_record(&disc)] {
+        let doc = sheet(&record, &disc, true);
+        let saved = serde_json::to_value(&doc).unwrap();
+        assert_eq!(saved.get("folder"), None);
+        assert!(folder_point(&doc).is_none());
+        let read: ReviewDoc = serde_json::from_value(saved).unwrap();
+        assert_eq!((render(&read), &read), (render(&doc), &doc));
+    }
+    let doc = held_doc(&asked_with(&[BY_HAND]));
+    let saved = serde_json::to_value(&doc).unwrap();
+    assert_eq!(saved["folder"], serde_json::json!({"found": [{"name": BY_HAND}], "new": NAMERS}));
+    assert_eq!(serde_json::from_value::<ReviewDoc>(saved).unwrap(), doc);
+}
+
+/// Decide looks whether the folder is there; the check reads no share and takes any name, with the list or without it.
+#[test]
+fn check_takes_a_folder_without_a_list() {
+    let disc = film_disc();
+    let held = held_for_the_folder(&disc);
+    for folder in [None, Some(&asked_with(&[BY_HAND]))] {
+        let doc = doc_of(&held, &disc, folder);
+        for given in [FolderAnswer::New, FolderAnswer::Use("Another Name (2001)".to_string())] {
+            assert_eq!(check(&doc, &Overrides { folder: Some(given), ..Overrides::default() }), Ok(()));
+        }
+    }
+}
+
+/// The word that a request names on a sheet built for another film, whose list the engine does not have.
+#[test]
+fn a_word_for_a_list_that_is_not_in_hand_is_checked_for_its_shape() {
+    for word in ["1", "12", "new"] {
+        assert_eq!(check_folder_word(word), Ok(()));
+    }
+    for word in ["0", "00", "yes", "", "-1", "1 2", "NEW"] {
+        let refused = format!("\"{word}\" is not an answer for folder (a number from the list, or new)");
+        assert_eq!(check_folder_word(word), Err(refused));
+    }
+}
+
+/// The reason without a folder.json that says why: the point is open and has nothing to pick, and Decide asks again.
+#[test]
+fn a_reason_without_its_list_is_a_point_without_an_answer() {
+    let disc = film_disc();
+    let doc = doc_of(&held_for_the_folder(&disc), &disc, None);
+    let point = folder_point(&doc).unwrap();
+    assert!(!point.answerable && point.items.is_empty(), "{point:?}");
+    assert_eq!(point.sentence, format!("Folder: {}", lower_first(ONE)));
+    let text = render(&doc);
+    assert!(text.contains("One point needs your answer.\n") && !text.contains("As it stands"), "{text}");
+}
+
+/// LF-R8: the sheet built for another film has that film's folders, or nothing about any folder. The question about the
+/// job's own film is not said there.
+#[test]
+fn a_sheet_for_another_film_has_that_films_folders() {
+    let disc = film_disc();
+    let own = asked_with(&[BY_HAND]);
+    let others = WorkFolder { identity: film(1), ..asked_with(&["F (2000)"]) };
+    let record_of_it = film_of(119);
+    let with = || ReviewWith { identity: Some(film(1)), season: None };
+    for job in [held_for_the_folder(&disc), filed_job(&disc)] {
+        for folder in [None, Some(&own)] {
+            let doc = built_with(&job, &disc, folder, with(), false).unwrap();
+            assert_eq!((folder_point(&doc), &doc.folder), (None, &None), "{folder:?}");
+        }
+        let none = BTreeMap::new();
+        let doc = build(&DocInputs {
+            record: &job,
+            disc: &disc,
+            staged: &none,
+            lines: &BTreeMap::new(),
+            unread: &BTreeMap::new(),
+            collisions: &none,
+            nothing_at: &BTreeSet::new(),
+            all: false,
+            rip: RipCheck::Kept,
+            search: None,
+            with: with(),
+            tmdb: Some(&record_of_it),
+            tmdb_missing: None,
+            folder: Some(&others),
+            sessions: &[],
+            session_order: &[],
+            settings: &shows_folder(),
+        })
+        .unwrap();
+        // The question is open for that film, also on a job that is filed as its own.
+        assert_eq!(folder_point(&doc).unwrap().reasons, [ReviewReason::FolderFound]);
+        assert_eq!(doc.folder.as_ref().unwrap().new, "F (2000) {tmdb-1}");
+        assert_eq!(answer(&doc, "1"), using("F (2000)"));
+        assert_eq!(answer(&doc, "new"), Ok(Some(FolderAnswer::New)));
+        assert_eq!(enter(&doc), "[Enter = 1]");
+        assert!(render(&doc).contains("One point needs your answer.\n"), "{}", render(&doc));
+    }
+}
+
+/// LF-R7: nothing is asked at a hold after the copy.
+#[test]
+fn a_job_held_after_its_copy_is_not_asked_for_the_folder() {
+    let disc = copy_disc();
+    let mut held = copy_hold(&disc);
+    held.plan.as_mut().unwrap().identity.tmdb = Some(film(900001));
+    let doc = built_with(&held, &disc, Some(&asked_with(&[BY_HAND])), ReviewWith::default(), true).unwrap();
+    assert_eq!((folder_point(&doc), &doc.folder), (None, &None));
+}
+
+/// Sentence 3, each form.
+#[test]
+fn the_folder_question_is_sentence_3() {
+    let asked = "Which folder should it go in? Type a number from the list, or \"new\".";
+    let question = |folder: &WorkFolder| folder_question(&held_doc(folder));
+    assert_eq!(question(&asked_with(&[BY_HAND])), format!("{asked}     [Enter = 1]"));
+    let open = format!("{asked}     [Enter = leave it open]");
+    assert_eq!(question(&asked_with(&[BY_HAND, A_YEAR_OFF])), open);
+    let mut marked = asked_with(&[A_YEAR_OFF]);
+    marked.found[0].used_for = Some("Another Synthetic Movie".to_string());
+    assert_eq!(question(&marked), open);
+    assert_eq!(
+        question(&gone(BY_HAND, &[])),
+        "Type \"new\" for a new folder, or give the old one its name back and answer later.     [Enter = leave it open]"
+    );
+    let filed = filed_doc(&answered(Some(BY_HAND), &[BY_HAND]));
+    assert_eq!(folder_question(&filed), format!("{asked}     [Enter = leave it as it is]"));
+}
+
+/// LF-R6: an approval alone never files a job with the question open, so no sentence of the sheet says that it does.
+#[test]
+fn no_sentence_says_that_approving_files_a_job_that_is_asked_for_the_folder() {
+    let disc = film_disc();
+    let mut short = only_short(&disc);
+    short.plan.as_mut().unwrap().identity.tmdb = Some(film(900001));
+    let mut unlisted = unlisted_tv(&disc, UnlistedEpisode { season: 1, episodes: vec![4], listed: Some(3) });
+    let show = TmdbIdentity { kind: TmdbKind::Tv, id: 900201 };
+    unlisted.plan.as_mut().unwrap().identity.tmdb = Some(show);
+    for (mut held, identity) in [(short, film(900001)), (unlisted, show)] {
+        let asked = WorkFolder { identity, ..asked_with(&[BY_HAND]) };
+        let before = titles_point(&doc_of(&held, &disc, None)).sentence.clone();
+        assert!(before.to_lowercase().contains("approving files it as it stands."), "{before}");
+        decided(&mut held).reviews.push(ReviewReason::FolderFound);
+        let doc = doc_of(&held, &disc, Some(&asked));
+        assert!(folder_point(&doc).is_some());
+        let after = &titles_point(&doc).sentence;
+        assert!(!after.to_lowercase().contains("approving"), "{after}");
+    }
+    // Nor that it tries to file again, where nothing is at a final path any more.
+    let mut nothing = record(&disc);
+    decided(&mut nothing).reviews = vec![ReviewReason::FolderFound, ReviewReason::PathCollision];
+    let doc = nothing_at_the_path_of(&nothing, &disc);
+    let collision = doc.points.iter().find(|point| point.kind == PointKind::Collision).unwrap();
+    let said = format!("Nothing is at {FINAL} now. A folder the share could not open clears by itself within minutes.");
+    assert_eq!(collision.sentence, said);
+    let text = render(&doc);
+    assert!(text.contains(&said.replace(" now. ", " now.\n   ")), "{text}");
+}
+
+/// The document of `record` with nothing at its final path.
+fn nothing_at_the_path_of(record: &JobRecord, disc: &Disc) -> ReviewDoc {
+    let none = BTreeMap::new();
+    build(&DocInputs {
+        record,
+        disc,
+        staged: &none,
+        lines: &BTreeMap::new(),
+        unread: &BTreeMap::new(),
+        collisions: &none,
+        nothing_at: &only_the_final_path(),
+        all: false,
+        rip: RipCheck::Kept,
+        search: None,
+        with: ReviewWith::default(),
+        tmdb: None,
+        tmdb_missing: None,
+        folder: None,
+        sessions: &[],
+        session_order: &[],
+        settings: &shows_folder(),
+    })
+    .unwrap()
+}

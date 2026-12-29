@@ -8,9 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::decision::MisnumberedEpisode;
 use crate::disc::{Disc, StreamKind};
 use crate::job::State;
-use crate::lookup::tmdb::{TmdbEpisode, TmdbIdentity, TmdbKind, Work};
+use crate::lookup::tmdb::{TmdbEpisode, TmdbIdentity, TmdbKind, TmdbRecord, Work};
 use crate::lookup::{IdentityStep, Kind};
-use crate::naming::tv_path;
+use crate::naming::tv_path_in;
 use crate::plan::season::episode_numbers_text;
 use crate::plan::kind::{candidate_filter, groups, is_episode_length, Group, EPISODE_MAX_S, EPISODE_MIN_S};
 use crate::plan::tv::{self, Found, SeasonSession, SuggestOrder};
@@ -19,9 +19,9 @@ use crate::record::TitleRecord;
 use crate::remembered::{signature, Overrides, StreamSignature, TitleOverrideEntry, TitleRole};
 use crate::review::ReviewReason;
 use crate::review_doc::{
-    did_not_rip, identity_standing, label_unanswered_line, listed_row, named_twice, not_in_copy, not_offered,
-    shown_text, DocEpisode, DocIdentity, DocInputs, DocNaming, DocShow, DocTitle, EpisodeLine, HeldAs, Item,
-    ItemKind, Point, PointKind, ReviewDoc, ReviewWith, SeasonFrom, NOTHING_TO_EXTRACT, NOT_IN_COPY,
+    did_not_rip, identity_standing, label_unanswered_line, library_folder, listed_row, named_twice, not_in_copy,
+    not_offered, shown_text, DocEpisode, DocIdentity, DocInputs, DocNaming, DocShow, DocTitle, EpisodeLine, HeldAs,
+    Item, ItemKind, Point, PointKind, ReviewDoc, ReviewWith, SeasonFrom, NOTHING_TO_EXTRACT, NOT_IN_COPY,
 };
 use crate::settings::{configured_root, Settings};
 
@@ -205,29 +205,34 @@ fn play_from(inputs: &DocInputs<'_>) -> Option<String> {
     found
 }
 
-/// What `naming::tv_path` needs for `show` under the Shows folder: its title, year and TVDB ID from `record` when it is
-/// the show's (as filing takes them, `TmdbRecord::work`), else the title and year from the plan's identity when that is
-/// the show, with no TVDB ID; None with no Shows folder, no show, or neither.
+/// The film or show `identity` as filing names it: from TMDb's record in hand when it is that one's
+/// (`TmdbRecord::work`), else from the title and year of the plan's identity when that is the one, with no other
+/// site's ID; None with neither.
+pub(crate) fn work_of(inputs: &DocInputs<'_>, plan: &Plan, identity: TmdbIdentity) -> Option<Work> {
+    let from_plan = || {
+        let title = plan.identity.title.clone().filter(|_| plan.identity.tmdb == Some(identity))?;
+        let (kind, tmdb_id, year) = (identity.kind, identity.id, plan.identity.year);
+        Some(Work { kind, tmdb_id, title, year, imdb_id: None, tvdb_id: None })
+    };
+    inputs.tmdb.filter(|record| record.identity == identity).map(TmdbRecord::work).or_else(from_plan)
+}
+
+/// What `naming::tv_path_in` needs for `show` under the Shows folder: its title, year and TVDB ID (`work_of`), and the
+/// folder of the library it is filed in once that is settled (LF-R9); None with no Shows folder, no show, or no title.
 fn naming(inputs: &DocInputs<'_>, plan: &Plan, show: Option<TmdbIdentity>) -> Option<DocNaming> {
     let root = configured_root(inputs.settings.tv_root.as_deref())?;
     let show = show?;
-    let shows = inputs.tmdb.filter(|record| record.identity == show);
-    let from_record = shows.map(|record| {
-        let work = record.work();
-        (work.title, work.year, work.tvdb_id)
-    });
-    let from_plan = || {
-        let title = plan.identity.title.clone().filter(|_| plan.identity.tmdb == Some(show))?;
-        Some((title, plan.identity.year, None))
-    };
-    let (title, year, tvdb) = from_record.or_else(from_plan)?;
+    let work = work_of(inputs, plan, show)?;
+    let folder = library_folder(inputs, plan).filter(|folder| !folder.open && folder.using.is_some());
     Some(DocNaming {
         root: root.to_string(),
-        title,
-        year,
+        title: work.title,
+        year: work.year,
         tmdb: show.id,
-        tvdb,
+        tvdb: work.tvdb_id,
         jellyfin10_compat: inputs.settings.jellyfin10_compat,
+        folder: folder.and_then(|folder| folder.using.clone()),
+        season_folders: folder.map(|folder| folder.seasons.clone()).unwrap_or_default(),
     })
 }
 
@@ -453,17 +458,17 @@ fn listed(show: &DocShow, number: u32) -> Option<&DocEpisode> {
     show.listed.iter().find(|episode| episode.number == number)
 }
 
-/// The file a title would be filed as (T43-R21), through `naming::tv_path`: one episode of the sheet's season takes
+/// The file a title would be filed as (T43-R21), through `naming::tv_path_in`: one episode of the sheet's season takes
 /// TMDb's name of it, as a decision names it (`decision::episode_name`); several, or another season's, take none.
 /// None with no naming, no season or no episode. Def: phase 4 pull request 3, Task 4. Use: Tasks 7, 10.
 pub fn episode_path(show: &DocShow, season: Option<u32>, episodes: &[u32]) -> Option<String> {
     named_path(show, season, episodes, None)
 }
 
-/// The path `naming::tv_path` gives for `episodes` of `season`, named as `decision::episode_name` names a filed title:
-/// `own` (the plan's own episode name) first, else TMDb's name when the title holds one episode of the sheet's season;
-/// none otherwise. The show's TVDB ID goes into the `Work` as filing's does (T43-E18). None with no naming, no season
-/// or no episode.
+/// The path `naming::tv_path_in` gives for `episodes` of `season`, named as `decision::episode_name` names a filed
+/// title: `own` (the plan's own episode name) first, else TMDb's name when the title holds one episode of the sheet's
+/// season; none otherwise. The show's TVDB ID goes into the `Work` as filing's does (T43-E18). None with no naming, no
+/// season or no episode.
 fn named_path(show: &DocShow, season: Option<u32>, episodes: &[u32], own: Option<&str>) -> Option<String> {
     let naming = show.naming.as_ref()?;
     let season = season?;
@@ -484,7 +489,9 @@ fn named_path(show: &DocShow, season: Option<u32>, episodes: &[u32], own: Option
         _ => None,
     };
     let name = own.map(str::to_string).or_else(tmdbs);
-    let (path, _) = tv_path(&naming.root, &work, season, episodes, name.as_deref(), None, &settings);
+    let season_folder = naming.season_folders.get(&season).map(String::as_str);
+    let folder = naming.folder.as_deref().map(|folder| (folder, season_folder));
+    let (path, _) = tv_path_in(folder, &naming.root, &work, season, episodes, name.as_deref(), None, &settings);
     Some(path.path)
 }
 
@@ -1372,8 +1379,9 @@ mod tests {
 
     use crate::decision::{Confidences, Disposition, FileDecision, MisnumberedEpisode, UnlistedEpisode};
     use crate::disc::{disc, Disc, StreamKind};
+    use crate::folders::{FolderHow, FoundFolder, WorkFolder, WORK_FOLDER_FORMAT};
     use crate::job::{Held, State};
-    use crate::naming::NamedPath;
+    use crate::naming::{tv_path, NamedPath};
     use crate::tracks::audio::{AudioDecision, AudioTrack, LangGroup};
     use crate::tracks::layout::Layout;
     use crate::tracks::subtitle::{SubtitleCase, SubtitleDecision, SubtitleDrop, SubtitleTrack};
@@ -1649,6 +1657,7 @@ mod tests {
         with: ReviewWith,
         tmdb: Option<TmdbRecord>,
         tmdb_missing: Option<String>,
+        folder: Option<WorkFolder>,
         sessions: Vec<SeasonSession>,
         session_order: Vec<i64>,
         settings: Settings,
@@ -1663,6 +1672,7 @@ mod tests {
                 with: ReviewWith::default(),
                 tmdb: Some(show_record(3)),
                 tmdb_missing: None,
+                folder: None,
                 sessions: vec![],
                 session_order: vec![],
                 settings: Settings { tv_root: Some(r"M:\Shows".to_string()), ..Settings::default() },
@@ -1705,6 +1715,7 @@ mod tests {
             with: given.with.clone(),
             tmdb: given.tmdb.as_ref(),
             tmdb_missing: given.tmdb_missing.as_deref(),
+            folder: given.folder.as_ref(),
             sessions: &given.sessions,
             session_order: &given.session_order,
             settings: &given.settings,
@@ -2540,6 +2551,55 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         // Another season's episode carries no name: the sheet holds only its own season's list.
         let other = r"M:\Shows\Made Up (2005) {tmdb-900401}\Season 02\Made Up (2005) - S02E05.mkv";
         assert_eq!(episode_path(show, Some(2), &[5]).as_deref(), Some(other));
+    }
+
+    /// LF-R9, LF-R10: the files of a show that is filed in a folder that is there already are in that folder and in its
+    /// own season folder, else in `Season NN` there. Until the folder is answered they are in the namer's own.
+    #[test]
+    fn the_files_of_a_show_are_in_the_folder_that_is_used() {
+        let (disc, record) = three();
+        let folder = WorkFolder {
+            format: WORK_FOLDER_FORMAT.to_string(),
+            identity: show_identity(),
+            using: Some("Made Up".to_string()),
+            how: Some(FolderHow::Answer),
+            found: vec![FoundFolder { name: "Made Up".to_string(), used_for: None }],
+            gone: None,
+            open: false,
+            seasons: BTreeMap::from([(3, "season 3".to_string())]),
+        };
+        let with = |folder: WorkFolder| sheet(&record, &disc, &Given { folder: Some(folder), ..Given::default() });
+        let doc = with(folder.clone());
+        let file = |name: &str| format!(r"M:\Shows\Made Up\season 3\Made Up (2005) - {name}.mkv");
+        assert_eq!(doc.titles[0].episode.as_ref().unwrap().file, Some(file("S03E01 - Made Up 1")));
+        let text = render(&doc);
+        assert!(text.contains(r"Files as: M:\Shows\Made Up\season 3\"), "{text}");
+        assert!(!text.contains("{tmdb-900401}\\"), "{text}");
+        let show = doc.show.as_ref().unwrap();
+        assert_eq!(episode_path(show, Some(3), &[12, 13]), Some(file("S03E12-E13")));
+        let other = r"M:\Shows\Made Up\Season 02\Made Up (2005) - S02E05.mkv";
+        assert_eq!(episode_path(show, Some(2), &[5]).as_deref(), Some(other));
+        // The document reads back as it was, and one without the folder has no key for it.
+        let saved = serde_json::to_value(&doc).unwrap();
+        assert_eq!(serde_json::from_value::<ReviewDoc>(saved).unwrap(), doc);
+        let plain = serde_json::to_value(sheet(&record, &disc, &Given::default())).unwrap();
+        let keys: Vec<&String> = plain["show"]["naming"].as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["root", "title", "year", "tmdb", "jellyfin10_compat"]);
+        // The question is open, or the folder is another show's.
+        let open = WorkFolder { using: None, how: None, open: true, seasons: BTreeMap::new(), ..folder.clone() };
+        let others = WorkFolder { identity: TmdbIdentity { kind: TmdbKind::Tv, id: 900402 }, ..folder };
+        for elsewhere in [open.clone(), others] {
+            let line = with(elsewhere).titles[0].episode.clone().unwrap();
+            assert_eq!(line.file, Some(shows_path("S03E01 - Made Up 1")));
+        }
+        // The question stands between the show and its episodes, and names the show's own folder as the new one.
+        let asked = with(open);
+        let kinds: Vec<PointKind> = asked.points.iter().map(|point| point.kind).collect();
+        let folder = kinds.iter().position(|kind| *kind == PointKind::Folder);
+        assert_eq!(folder.map(|at| at + 1), kinds.iter().position(|kind| *kind == PointKind::Titles), "{kinds:?}");
+        let rows = "\n   1  Made Up\n   new  a new folder, Made Up (2005) {tmdb-900401}\n\n   As it stands: not \
+                    answered.\n";
+        assert!(render(&asked).contains(rows), "{}", render(&asked));
     }
 
     /// A decision for scan title `number` of `disc` whose final path is `path`, with no track.
@@ -4268,6 +4328,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
             with: given.with.clone(),
             tmdb: given.tmdb.as_ref(),
             tmdb_missing: given.tmdb_missing.as_deref(),
+            folder: given.folder.as_ref(),
             sessions: &given.sessions,
             session_order: &given.session_order,
             settings: &given.settings,
