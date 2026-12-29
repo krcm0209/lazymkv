@@ -12,14 +12,14 @@ use std::time::{Duration, Instant, SystemTime};
 
 use lazymkv_core::folders::FolderHow;
 use lazymkv_core::job::State;
-use lazymkv_core::lookup::tmdb::TmdbKind;
+use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::plan::tv::SeasonSession;
 use lazymkv_core::record::{
     check_format, DrivesFile, JobRecord, Transition, DRIVES_FORMAT, FOLDERS_FORMAT, JOB_FORMAT, REMEMBERED_FORMAT,
     SESSION_FORMAT,
 };
 use lazymkv_core::remembered::Remembered;
-use lazymkv_core::settings::{Settings, SettingsProblem};
+use lazymkv_core::settings::{configured_root, same_path, Settings, SettingsProblem};
 use lazymkv_platform::write_atomic;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -116,6 +116,27 @@ pub(crate) struct StoredFolder {
     /// The ID of the job that wrote the entry.
     pub(crate) job: String,
     pub(crate) time_unix: u64,
+}
+
+impl StoredFolder {
+    /// The film or show it is for.
+    pub(crate) fn work(&self) -> TmdbIdentity {
+        TmdbIdentity { kind: self.kind, id: self.tmdb_id }
+    }
+
+    /// Its ID for the user, `movie-<TMDb ID>` or `tv-<TMDb ID>` (LF-R14).
+    pub(crate) fn id(&self) -> String {
+        format!("{}-{}", self.kind.as_str(), self.tmdb_id)
+    }
+
+    /// Whether it is for the library root that `settings` give its kind. An entry for another says nothing (LF-R12).
+    pub(crate) fn counts(&self, settings: &Settings) -> bool {
+        let root = match self.kind {
+            TmdbKind::Movie => &settings.movies_root,
+            TmdbKind::Tv => &settings.tv_root,
+        };
+        configured_root(root.as_deref()).is_some_and(|root| same_path(root, &self.root))
+    }
 }
 
 /// What `Store::sessions` read (phase 4 design, part 7.3; T42-R11). Def: phase 4 pull request 2, Task 7.
@@ -326,15 +347,19 @@ impl Store {
     }
 
     /// Replaces `<data>/folders.json` with its entries after `change`, read and written under one lock, so that no
-    /// other job's entry is lost. A file that `folders` does not read is `ErrorKind::InvalidData` and stays as it is.
-    /// Def: LF-T3.
-    #[cfg_attr(not(test), allow(dead_code))] // Filing writes the entries, which is the plan's Task 6.
+    /// other job's entry is lost. A change that leaves every entry as it was writes nothing. A file that `folders` does
+    /// not read is `ErrorKind::InvalidData` and stays as it is. Each error names the file. Def: LF-T3.
     pub(crate) fn update_folders(&self, change: impl FnOnce(&mut Vec<StoredFolder>)) -> io::Result<()> {
         let _writing = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut file = self.folders().map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let before = file.folders.clone();
         change(&mut file.folders);
-        fs::create_dir_all(&self.data)?;
-        write_atomic(&self.data.join(FOLDERS_FILE), &pretty(&file)?)
+        if file.folders == before {
+            return Ok(());
+        }
+        let path = self.data.join(FOLDERS_FILE);
+        let written = fs::create_dir_all(&self.data).and_then(|()| write_atomic(&path, &pretty(&file)?));
+        written.map_err(|error| located(&path, error))
     }
 
     /// `<data>/remembered/<fingerprint>.json` through `remembered_file` (design part 7.4), with the file's bytes for
@@ -1239,6 +1264,21 @@ mod tests {
             json!({"kind": "movie", "tmdb_id": 900001, "title": "Synthetic Movie", "root": "/srv/media/Movies",
                    "folder": "Synthetic Movie (2001)", "how": "answer", "job": "abc-1", "time_unix": 7})
         );
+    }
+
+    #[test]
+    fn a_change_that_changes_no_entry_writes_nothing() {
+        let tmp = Temp::new("folders-same");
+        let (store, path) = (store_in(&tmp.0), tmp.0.join("folders.json"));
+        store.update_folders(|_| {}).unwrap();
+        assert!(!path.exists());
+        let entry = serde_json::to_value(stored_folder(900001, None)).unwrap();
+        let by_hand = json!({"format": "lazymkv folders v1", "folders": [entry]}).to_string();
+        fs::write(&path, &by_hand).unwrap();
+        store.update_folders(|folders| folders.retain(|entry| entry.tmdb_id == 900001)).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), by_hand);
+        store.update_folders(Vec::clear).unwrap();
+        assert_eq!(store.folders().unwrap().folders, []);
     }
 
     #[test]

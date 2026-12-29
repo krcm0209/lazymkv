@@ -7,7 +7,7 @@ use std::io::{BufRead, Read, Write};
 
 use lazymkv_core::ipc::{read_reply, Envelope, OutputStream, Reply, MAX_LINE_BYTES, PROTOCOL_VERSION};
 use lazymkv_core::lookup::stale::civil_date;
-use lazymkv_core::review_doc::day_month;
+use lazymkv_core::review_doc::{day_month, shown_text};
 use lazymkv_core::score::{Row, Score};
 use lazymkv_core::settings::SettingsProblem;
 use lazymkv_dev::evidence::Ctx;
@@ -20,7 +20,7 @@ use crate::{argument_error, relayed_paths, retune_spec, Env, NOT_ELEVATED, NOT_R
 
 /// Design part 9.6's engine commands as (name, synopsis after "usage: lazymkvctl "), in its table order.
 /// Def: T28. Use: T28.
-pub(crate) const ENGINE_COMMANDS: [(&str, &str); 16] = [
+pub(crate) const ENGINE_COMMANDS: [(&str, &str); 17] = [
     ("status", "status"), ("watch", "watch"), ("history", "history [--before JOB]"),
     ("settings", "settings get | settings set FILE"), ("secret", "secret set NAME | secret unset NAME"),
     ("selftest", "selftest"),
@@ -28,6 +28,7 @@ pub(crate) const ENGINE_COMMANDS: [(&str, &str); 16] = [
     ("stop", "stop [--force]"), ("review", "review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]"),
     ("discard", "discard JOB [--yes] [--remember \"KIND ID\"]"),
     ("sessions", "sessions | sessions close ID | sessions forget ID"),
+    ("folders", "folders | folders forget ID"),
     ("score", "score | score --json"),
     ("keep", "keep [--json] | keep ask [--all] | keep set \"KEY=VALUE\" ... (\"KEY=\" opens the question again)"),
 ];
@@ -46,6 +47,8 @@ const NO_EXIT_CODE: &str = "lazymkvctl: the engine's reply has no exit_code";
 const BAD_OUTPUT: &str = "lazymkvctl: the engine's command_output has no stream and line";
 /// The message of exit 4 when `score`'s `ok` carries no counts.
 const NO_SCORE: &str = "lazymkvctl: the engine's reply is not a score";
+/// The message of exit 4 when `folders`' `ok` carries no rows of folders.
+const NO_FOLDERS: &str = "lazymkvctl: the engine's reply is not a list of folders";
 
 /// Runs one engine command of design part 9.6; argv[0] is an ENGINE_COMMANDS name. Exits 0 on `ok`, 1 on `error`,
 /// 2 on an argument error, 4 when no engine answered (T28-d). Def: T28. Use: T28.
@@ -144,6 +147,10 @@ enum Answer {
     ExitCode,
     /// The reply's `result` in words (`score_text`); exit 0, or NO_SCORE and exit 4.
     Score,
+    /// The reply's `result` in words (`folders_text`); exit 0, or NO_FOLDERS and exit 4.
+    Folders,
+    /// That the folder is forgotten; exit 0.
+    Forgotten,
 }
 
 /// The checked exchange of engine command `name` over `words` (design part 9.6's table). Every check, the settings
@@ -189,6 +196,7 @@ fn exchange_of(name: &str, words: &[String], ctx: &Ctx, stdin: &mut dyn Read) ->
             Ok(Exchange::ask("shutdown", json!({ "force": force }), Answer::Nothing))
         }
         "sessions" => sessions(words),
+        "folders" => folders(words),
         "score" => {
             let mut args = Args::new(words, &["--json"]);
             let answer = if args.switch("--json") { Answer::Result } else { Answer::Score };
@@ -238,6 +246,21 @@ fn sessions(words: &[String]) -> Result<Exchange, String> {
     let (id, rest) = rest.split_first().ok_or("the following arguments are required: ID")?;
     unrecognized(rest)?;
     Ok(Exchange::ask("session_action", json!({ "id": id, "action": action }), Answer::Nothing))
+}
+
+/// `folders` asks for the remembered library folders and says where the next disc of each film and show goes, and
+/// `folders forget ID` drops one entry (LF-R14, sentence 7). The action is checked here, as `sessions`' is.
+fn folders(words: &[String]) -> Result<Exchange, String> {
+    let words = Args::new(words, &[]).positionals()?;
+    let Some((action, rest)) = words.split_first() else {
+        return Ok(Exchange::ask("folders", Value::Null, Answer::Folders));
+    };
+    if action != "forget" {
+        return Err(format!("invalid choice: '{action}' (choose from 'forget')"));
+    }
+    let (id, rest) = rest.split_first().ok_or("the following arguments are required: ID")?;
+    unrecognized(rest)?;
+    Ok(Exchange::ask("folder_action", json!({ "id": id, "action": action }), Answer::Forgotten))
 }
 
 /// `settings get` waits for the snapshot's `settings`; `settings set FILE` sends FILE's object as `settings_set`.
@@ -440,7 +463,36 @@ fn answered(answer: &Answer, result: Value, selftest: Option<Value>, out: &mut d
                 4
             }
         },
+        Answer::Folders => match folders_text(&result) {
+            Some(text) => {
+                let _ = write!(out, "{text}");
+                0
+            }
+            None => {
+                let _ = writeln!(err, "{NO_FOLDERS}");
+                4
+            }
+        },
+        Answer::Forgotten => {
+            let _ = writeln!(out, "Forgotten. The next disc of it is looked up again.");
+            0
+        }
     }
+}
+
+/// The rows of `folders` in words, a line for each, in the engine's order (sentence 7). A row without a folder is a
+/// film or show that goes into the namer's own. None when `rows` is no such list.
+fn folders_text(rows: &Value) -> Option<String> {
+    let line = |row: &Value| {
+        let text = |key: &str| row.get(key)?.as_str().map(shown_text);
+        let folder = match row.get("folder")? {
+            Value::Null => "a folder of its own".to_string(),
+            _ => text("folder")?,
+        };
+        Some(format!("{}  {}  goes into  {folder}\n", text("id")?, text("title")?))
+    };
+    let lines: String = rows.as_array()?.iter().map(line).collect::<Option<_>>()?;
+    Some(if lines.is_empty() { "No folder is remembered.\n".to_string() } else { lines })
 }
 
 /// `score` in words (PU-7, design 16.1): the filed discs by row, why lazymkv asked, the discs not filed and those left
@@ -858,6 +910,10 @@ Why lazymkv asked (one disc can have several reasons):
             (vec!["sessions", "frob", "X"], b"", "sessions"),
             (vec!["sessions", "close", "A", "B"], b"", "sessions"),
             (vec!["sessions", "x"], b"", "sessions"),
+            (vec!["folders", "forget"], b"", "folders"),
+            (vec!["folders", "frob", "X"], b"", "folders"),
+            (vec!["folders", "forget", "A", "B"], b"", "folders"),
+            (vec!["folders", "--json"], b"", "folders"),
         ];
         for (argv, stdin, name) in cases {
             let (code, out, err) = call(&argv, Some(&connector), stdin, &scratch.0);
@@ -924,6 +980,10 @@ Why lazymkv asked (one disc can have several reasons):
                 json!({"id": "900201-s01", "action": "close"}), ""),
             (vec!["sessions", "forget", "900201-s01"], "session_action",
                 json!({"id": "900201-s01", "action": "forget"}), ""),
+            (vec!["folders"], "folders", Value::Null, "No folder is remembered.\n"),
+            (vec!["folders", "forget", "movie-900001"], "folder_action",
+                json!({"id": "movie-900001", "action": "forget"}),
+                "Forgotten. The next disc of it is looked up again.\n"),
         ];
         for (argv, kind, payload, printed) in cases {
             let (ipc, connector) = MemoryIpc::new();
@@ -950,6 +1010,64 @@ Why lazymkv asked (one disc can have several reasons):
             let (code, out, err) = call(&argv, Some(&connector), b"", &scratch.0);
             assert_eq!((code, out.as_str()), (2, ""), "{argv:?}");
             assert_eq!(err, format!("{usage}\nlazymkvctl sessions: error: {last}\n"), "{argv:?}");
+        }
+    }
+
+    /// Runs `lazymkvctl folders` against a peer that answers with `rows`; returns the exit code and the output.
+    fn folders_listed(rows: Value) -> (i32, String, String) {
+        let scratch = Scratch::new("ctl-folders");
+        let (ipc, connector) = MemoryIpc::new();
+        let server = peer(ipc, vec![SNAPSHOT.to_string()], Some(vec![reply_ok(Some(1), rows)]));
+        let ran = call(&["folders"], Some(&connector), b"", &scratch.0);
+        finish(server, connector);
+        ran
+    }
+
+    /// Sentence 7 of the library folders plan, in the engine's order.
+    #[test]
+    fn folders_prints_a_line_for_each_entry() {
+        let row = |id: &str, title: &str, folder: Value| {
+            json!({"id": id, "kind": "movie", "title": title, "folder": folder})
+        };
+        let rows = json!([
+            row("movie-900001", "Synthetic Movie", json!("Synthetic Movie (2001)")),
+            row("tv-900201", "Stand-in Show", Value::Null),
+        ]);
+        let text = "movie-900001  Synthetic Movie  goes into  Synthetic Movie (2001)\n\
+                    tv-900201  Stand-in Show  goes into  a folder of its own\n";
+        assert_eq!(folders_listed(rows), (0, text.to_string(), String::new()));
+    }
+
+    /// A title is TMDb's and a folder's name is whatever the share holds: neither can move the cursor or hide a word.
+    #[test]
+    fn folders_prints_titles_and_names_without_hiding_characters() {
+        let rows = json!([{"id": "movie-900001", "kind": "movie", "title": "Synth\u{1b}[2Ketic\u{202e}",
+                           "folder": "By\r\nHand\u{200b}"}]);
+        let text = "movie-900001  Synth[2Ketic  goes into  ByHand\n";
+        assert_eq!(folders_listed(rows), (0, text.to_string(), String::new()));
+    }
+
+    #[test]
+    fn a_folders_reply_that_is_no_list_of_folders_exits_4() {
+        for rows in [Value::Null, json!([1]), json!([{"id": "movie-900001"}])] {
+            let said = "lazymkvctl: the engine's reply is not a list of folders\n";
+            assert_eq!(folders_listed(rows), (4, String::new(), said.to_string()));
+        }
+    }
+
+    #[test]
+    fn the_folders_argument_errors_name_what_is_wrong() {
+        let scratch = Scratch::new("ctl-folders-args");
+        let connector = MemoryConnector::failing(ConnectError::NotRunning);
+        for (argv, last) in [
+            (vec!["folders", "close", "X"], "invalid choice: 'close' (choose from 'forget')"),
+            (vec!["folders", "forget"], "the following arguments are required: ID"),
+            (vec!["folders", "forget", "A", "B"], "unrecognized arguments: B"),
+        ] {
+            let (code, out, err) = call(&argv, Some(&connector), b"", &scratch.0);
+            assert_eq!((code, out.as_str()), (2, ""), "{argv:?}");
+            let usage = "usage: lazymkvctl folders | folders forget ID";
+            assert_eq!(err, format!("{usage}\nlazymkvctl folders: error: {last}\n"), "{argv:?}");
         }
     }
 

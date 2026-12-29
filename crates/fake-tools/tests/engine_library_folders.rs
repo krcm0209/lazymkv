@@ -10,9 +10,11 @@ use std::time::Duration;
 
 use common::{files_under, logged_state, stopped_after, wait_filed, Client, FINAL};
 use lazymkv_clients::record_url;
+use lazymkv_core::folders::FolderAnswer;
 use lazymkv_core::ipc::{Reply, CANCELLED};
 use lazymkv_core::job::{Event, FailureClass, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::remembered::Overrides;
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{self, ReviewDoc};
 use lazymkv_dev::evidence::Ctx;
@@ -113,6 +115,33 @@ fn library_text(h: &Harness) -> String {
     h.library().to_str().unwrap().to_string()
 }
 
+/// The path of folders.json, the folders that films and shows were filed in.
+fn remembered(h: &Harness) -> PathBuf {
+    h.data().join("folders.json")
+}
+
+/// What each entry of folders.json says: its kind, its ID, its folder (null for the namer's own), how that was found
+/// and the job that wrote it.
+fn entries(h: &Harness) -> Vec<Value> {
+    let Ok(bytes) = fs::read(remembered(h)) else { return Vec::new() };
+    let file: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(file["format"], "lazymkv folders v1");
+    let keys = ["kind", "tmdb_id", "folder", "how", "job"];
+    let says = |entry: &Value| Value::from_iter(keys.map(|key| entry[key].clone()));
+    file["folders"].as_array().unwrap().iter().map(says).collect()
+}
+
+/// An entry of folders.json that the job `another-1` wrote.
+fn by_another(root: &Path, kind: &str, id: i64, folder: Value) -> Value {
+    json!({"kind": kind, "tmdb_id": id, "title": "Synthetic Movie", "root": root.to_str().unwrap(), "folder": folder,
+           "how": "answer", "job": "another-1", "time_unix": 1})
+}
+
+fn write_entries(h: &Harness, entries: &[Value]) {
+    let file = json!({"format": "lazymkv folders v1", "folders": entries});
+    fs::write(remembered(h), file.to_string()).unwrap();
+}
+
 /// A film of which the library has no folder is filed as before, after one listing, and nothing of it is kept.
 #[test]
 fn a_film_with_no_other_folder_files_as_before() {
@@ -123,6 +152,7 @@ fn a_film_with_no_other_folder_files_as_before() {
     assert_eq!(fs::read(h.library().join(FINAL)).unwrap(), FILM);
     assert_eq!(movies(&h), set(&["Another Film (1999)", NAMERS]));
     assert_eq!(folder_json(&h, &id), Value::Null);
+    assert!(!remembered(&h).exists());
     assert_eq!(h.shares().listings(&library_text(&h)), 1);
     assert_eq!(said(&h, &id), ["1 folder name read, 0 look like this one"]);
 }
@@ -210,8 +240,7 @@ fn a_question_that_fell_away_leaves_no_file() {
 #[test]
 fn a_file_that_does_not_read_is_a_line_and_the_look_goes_on() {
     let h = movies_with(&[], &[BY_HAND]);
-    let remembered = h.data().join("folders.json");
-    fs::write(&remembered, "{").unwrap();
+    fs::write(remembered(&h), "{").unwrap();
     let id = held_for_the_folder(&h);
     fs::write(h.job_dir(&id).join("folder.json"), "{").unwrap();
     approve_using(&h, &id, BY_HAND);
@@ -219,11 +248,13 @@ fn a_file_that_does_not_read_is_a_line_and_the_look_goes_on() {
     h.settle();
     assert_eq!(fs::read(film_in(&h, BY_HAND)).unwrap(), FILM);
     assert_eq!(folder_json(&h, &id)["using"], BY_HAND);
-    assert_eq!(fs::read_to_string(&remembered).unwrap(), "{");
+    assert_eq!(fs::read_to_string(remembered(&h)).unwrap(), "{");
     let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
     let lines: Vec<&str> = log.lines().filter(|line| line.contains("folders: ")).collect();
     let of = |name: &str| lines.iter().filter(|line| line.contains(name)).count();
-    assert_eq!((lines.len(), of("folders.json"), of("folder.json")), (3, 2, 1), "{lines:?}");
+    // Each of the two decisions says it of folders.json, and so does File, which could not write its entry.
+    assert_eq!((lines.len(), of("folders.json"), of("folder.json")), (4, 3, 1), "{lines:?}");
+    assert!(lines.last().unwrap().contains(&format!("folders: {}: ", remembered(&h).display())), "{lines:?}");
 }
 
 /// Review Focus 3: the folder is renamed before the answer is used, so the job asks again and makes neither folder.
@@ -484,10 +515,8 @@ fn a_correction_of_one_track_stays_in_the_jobs_folder() {
     h.settle();
     let film = film_in(&h, folder);
     assert_eq!(h.record(&id).titles[0].in_library.as_ref().map(|filed| PathBuf::from(&filed.path)), Some(film.clone()));
-    let entry = json!({"kind": "movie", "tmdb_id": 900001, "title": "Synthetic Movie", "root": library_text(&h),
-        "folder": other, "how": "answer", "job": "another-1", "time_unix": 1});
-    let remembered = json!({"format": "lazymkv folders v1", "folders": [entry]});
-    fs::write(h.data().join("folders.json"), remembered.to_string()).unwrap();
+    assert_eq!(entries(&h), [json!(["movie", 900001, folder, "id", id])]);
+    write_entries(&h, &[by_another(h.library(), "movie", 900001, json!(other))]);
 
     let mut c = Client::open(&h);
     c.snapshot();
@@ -502,6 +531,7 @@ fn a_correction_of_one_track_stays_in_the_jobs_folder() {
     let kept = folder_json(&h, &id);
     assert_eq!((&kept["using"], &kept["how"]), (&json!(folder), &json!("id")));
     assert_eq!(h.shares().listings(&library_text(&h)), 1, "the correction listed nothing");
+    assert_eq!(entries(&h), [json!(["movie", 900001, other, "answer", "another-1"])], "the newer entry stays");
 }
 
 /// Review Focus 2: a library that stops answering during the look makes the job wait for its share. Nothing is written,
@@ -692,4 +722,548 @@ fn a_sheet_for_another_film_is_answered_while_the_library_is_not() {
     assert_eq!(h.shares().listings(&library), asked, "a library that does not answer is not listed");
     let own = sheet(&h, &id, None);
     assert_eq!((listed(&own), asks_for_the_folder(&own)), (Some(vec![BY_HAND]), true), "its own needs no share");
+}
+
+/// LF-R12: a folder is remembered once every title is filed, with all that `folders.json` says of it.
+#[test]
+fn the_folder_of_a_filed_film_is_remembered() {
+    let same_id = "Old Name (2001) {tmdb-900001}";
+    for (folder, how) in [(BY_HAND, "answer"), (same_id, "id")] {
+        let h = movies_with(&[], &[folder]);
+        let (id, state) = first_stop(&h);
+        if how == "answer" {
+            assert_eq!((state.as_str(), remembered(&h).exists()), ("NeedsReview", false));
+            approve_using(&h, &id, folder);
+            wait_filed(&h, &id);
+            h.settle();
+        }
+        let file: Value = serde_json::from_slice(&fs::read(remembered(&h)).unwrap()).unwrap();
+        let entry = json!({"kind": "movie", "tmdb_id": 900001, "title": "Synthetic Movie", "root": library_text(&h),
+            "folder": folder, "how": how, "job": id, "time_unix": 1_792_800_000});
+        assert_eq!(file, json!({"format": "lazymkv folders v1", "folders": [entry]}));
+    }
+}
+
+/// LF-R12: an entry that a disc went by stays as it is, with the job that wrote it, a folder or the namer's own.
+#[test]
+fn a_disc_that_goes_by_an_entry_leaves_it_as_it_is() {
+    let other = "Another Place";
+    for folder in [json!(other), Value::Null] {
+        let h = movies_with(&[], &[BY_HAND, other]);
+        write_entries(&h, &[by_another(h.library(), "movie", 900001, folder.clone())]);
+        let before = fs::read(remembered(&h)).unwrap();
+        let (id, state) = first_stop(&h);
+        assert_eq!(state, "Filed", "{:?}", h.record(&id).message);
+        assert_eq!(fs::read(film_in(&h, folder.as_str().unwrap_or(NAMERS))).unwrap(), FILM);
+        assert_eq!(fs::read(remembered(&h)).unwrap(), before);
+        assert_eq!(h.shares().listings(&library_text(&h)), 0);
+    }
+}
+
+/// LF-R12: an entry that is forgotten after a disc was decided by it does not come back when that disc is filed.
+#[test]
+fn an_entry_forgotten_before_the_disc_is_filed_stays_forgotten() {
+    for folder in [json!(BY_HAND), Value::Null] {
+        let h = movies_with(&[], &[BY_HAND]);
+        write_entries(&h, &[by_another(h.library(), "movie", 900001, folder.clone())]);
+        h.stop_at_event(|event| matches!(event, Event::FileVerified));
+        h.insert("tok0", "movie-direct");
+        h.stopped_at_event("FileVerified");
+        write_entries(&h, &[]);
+        h.restart();
+        let id = format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase());
+        wait_filed(&h, &id);
+        h.settle();
+        assert!(film_in(&h, folder.as_str().unwrap_or(NAMERS)).is_file());
+        assert_eq!(entries(&h), Vec::<Value>::new());
+    }
+}
+
+/// LF-R12: only one entry of a film is kept. One for a library folder that is not the current one says nothing, and the
+/// film's next filing replaces it.
+#[test]
+fn an_entry_under_another_root_is_not_used_and_is_replaced() {
+    let h = movies_with(&[], &[BY_HAND]);
+    let elsewhere = h.library().parent().unwrap().join("Old Movies");
+    let of_another_film = by_another(&elsewhere, "movie", 900003, Value::Null);
+    write_entries(&h, &[by_another(&elsewhere, "movie", 900001, json!("Another Place")), of_another_film]);
+    let id = held_for_the_folder(&h);
+    approve_using(&h, &id, BY_HAND);
+    wait_filed(&h, &id);
+    h.settle();
+    let stays = json!(["movie", 900003, null, "answer", "another-1"]);
+    assert_eq!(entries(&h), [stays, json!(["movie", 900001, BY_HAND, "answer", id])]);
+}
+
+/// LF-R12, LF-R23: the disc's remembered decision never holds a folder. An approval that gave a word for the folder
+/// alone writes none, and one that gave a word for something else too writes that without the folder.
+#[test]
+fn a_folder_answer_is_no_decision_about_the_disc() {
+    let h = movies_with(&["movie-direct-two-subs"], &[BY_HAND]);
+    h.insert("tok0", "movie-direct");
+    let id = format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase());
+    assert_eq!(stopped_after(&h, &id, 1), "NeedsReview");
+    h.settle();
+    let about_the_disc = h.data().join("remembered").join(format!("{}.json", h.fingerprint("movie-direct")));
+    let doc = sheet(&h, &id, None);
+    let subtitle = common::subtitle_item_id(&doc, common::first_kept_subtitle(&h, &id));
+    common::file_with_both_subtitles(&h, &id);
+    let named = json!({"folder": "1", subtitle: "regular"});
+    let answer = json!({"job": id, "action": "approve", "overrides": {"folder": {"use": BY_HAND}}, "named": named});
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", answer);
+    wait_filed(&h, &id);
+    h.settle();
+    let written = fs::read_to_string(&about_the_disc).unwrap();
+    assert!(!written.contains("folder") && !written.contains(BY_HAND), "{written}");
+
+    let h = movies_with(&[], &[BY_HAND]);
+    let id = held_for_the_folder(&h);
+    let answer = json!({"job": id, "action": "approve", "overrides": {"folder": {"use": BY_HAND}},
+                        "named": {"folder": "1"}});
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", answer);
+    wait_filed(&h, &id);
+    h.settle();
+    let review: Value = serde_json::from_slice(&fs::read(h.job_dir(&id).join("review.json")).unwrap()).unwrap();
+    let reviewed = &review["reviews"][0];
+    assert_eq!(reviewed["named"], json!({"folder": "1"}));
+    assert!(!h.data().join("remembered").exists(), "nothing about the disc was answered");
+    assert_eq!(entries(&h).len(), 1);
+}
+
+/// The label of the season's second disc, in tok1: episodes 5 to 8 (engine_tv.rs).
+const SECOND: &str = "standin-second";
+
+/// The show's two discs, and `SHOW` in the Shows folder. TheDiscDB's answer for the second one goes through `changed`.
+fn two_discs_and_a_folder(changed: impl Fn(String) -> String) -> Harness {
+    let h = Harness::with_shows(fake_tool(), &["movie-direct", "tv-mapped-season", "tv-mapped-season-d2"], json!({}));
+    h.answer_disc(SECOND, &changed(fs::read_to_string(h.tools().join("thediscdb-season-d2.json")).unwrap()));
+    fs::create_dir(h.shows().join(SHOW)).unwrap();
+    h
+}
+
+/// Puts the show's second disc in and waits until its first decision has held, filed or failed it: the job's ID and
+/// that state.
+fn second_stop(h: &Harness) -> (String, String) {
+    h.insert("tok1", SECOND);
+    let id = format!("{}-1", h.fingerprint(SECOND).to_ascii_lowercase());
+    let state = stopped_after(h, &id, 1);
+    h.settle();
+    (id, state)
+}
+
+/// The ID of the job of the show's second disc, which is held for `folder_found` alone.
+fn second_held_for_the_folder(h: &Harness) -> String {
+    let (id, state) = second_stop(h);
+    assert_eq!(state, "NeedsReview", "{:?}", h.record(&id).message);
+    assert_eq!(common::decided_reasons(h, &id), [[ReviewReason::FolderFound]]);
+    id
+}
+
+/// The names of the episodes below the show's folder `name`.
+fn episodes_in(h: &Harness, name: &str) -> BTreeSet<String> {
+    files_under(&h.shows().join(name)).iter().map(|file| file.rsplit(['/', '\\']).next().unwrap().to_string()).collect()
+}
+
+/// The file names of the episodes `codes`.
+fn episodes(codes: &[&str]) -> BTreeSet<String> {
+    codes.iter().map(|code| format!("{SHOW} - {code}.mkv")).collect()
+}
+
+const FIRST_DISC: [&str; 3] = ["S01E01 - First", "S01E02-E03 - Second and Third", "S01E04 - Fourth"];
+const SECOND_DISC: [&str; 3] = ["S01E05 - Fifth", "S01E06-E07 - Sixth and Seventh", "S01E08 - Eighth"];
+
+/// What job.log says when the engine decides a waiting job again by itself (LF-R13).
+const KNOWN_NOW: &str = "the folder of this film or show is known now, so the job is decided again";
+
+/// The approvals the job was given, as its transitions have them: the answers and the approved reasons.
+fn approvals(h: &Harness, id: &str) -> Vec<(Overrides, Vec<ReviewReason>)> {
+    let approval = |event| match event {
+        Some(Event::ReviewApproved { overrides, approved_reasons }) => Some((overrides, approved_reasons)),
+        _ => None,
+    };
+    h.transitions(id).into_iter().filter_map(|line| approval(line.event)).collect()
+}
+
+/// LF-R12: the folder that the first disc of a show was given is the next one's, with no question and no listing.
+#[test]
+fn the_second_disc_of_a_show_is_not_asked() {
+    let h = two_discs_and_a_folder(|answer| answer);
+    let shows = h.shows().to_str().unwrap().to_string();
+    let first = show_filed_by_hand(&h, "Season 1");
+    assert_eq!(h.shares().listings(&shows), 1);
+    let (second, state) = second_stop(&h);
+    assert_eq!(state, "Filed", "{:?}", h.record(&second).message);
+    assert_eq!(names_in(&h.shows()), set(&[SHOW]));
+    assert_eq!(names_in(&h.shows().join(SHOW)), set(&["Season 1"]));
+    assert_eq!(episodes_in(&h, SHOW), &episodes(&FIRST_DISC) | &episodes(&SECOND_DISC));
+    assert_eq!(h.shares().listings(&shows), 1, "the second disc listed nothing");
+    assert_eq!(said(&h, &second), [format!("{SHOW} (remembered)")]);
+    assert_eq!(entries(&h), [json!(["tv", 900201, SHOW, "answer", first])]);
+}
+
+/// LF-R13: two discs of a show wait for the same answer. The first one's answer files both, and the second one's
+/// review.json gets no line, since nobody reviewed it.
+#[test]
+fn discs_that_wait_together_take_the_first_answer() {
+    let h = two_discs_and_a_folder(|answer| answer);
+    let (first, second) = (held_for_the_folder(&h), second_held_for_the_folder(&h));
+    let sent = h.notifications().len();
+    approve_using(&h, &first, SHOW);
+    wait_filed(&h, &first);
+    assert_eq!(stopped_after(&h, &second, 2), "Filed", "{:?}", h.record(&second).message);
+    h.settle();
+    assert_eq!(names_in(&h.shows()), set(&[SHOW]));
+    assert_eq!(episodes_in(&h, SHOW), &episodes(&FIRST_DISC) | &episodes(&SECOND_DISC));
+    assert!(!h.job_dir(&second).join("review.json").exists());
+    assert_eq!(approvals(&h, &second), [(Overrides::default(), vec![])]);
+    assert_eq!(said(&h, &second)[1..], [KNOWN_NOW.to_string(), format!("{SHOW} (remembered)")]);
+    assert_eq!(entries(&h), [json!(["tv", 900201, SHOW, "answer", first])]);
+    assert_eq!(h.notifications().len(), sent + 2, "one for each filed job: {:?}", h.notifications());
+    assert!(!said(&h, &first).contains(&KNOWN_NOW.to_string()));
+}
+
+/// LF-R13: a disc that something else holds too waits for its answer, also when that was approved before. That approval
+/// is not lost: the next one needs no word about the folder.
+#[test]
+fn a_disc_with_a_second_reason_stays_held() {
+    // TheDiscDB gives the title of 44 minutes two episodes, and the one of 88 minutes one.
+    let h = two_discs_and_a_folder(|answer| {
+        let changed = answer.replace(r#""episode":"5""#, r#""episode":"5-6""#);
+        let changed = changed.replace(r#""episode":"6-7""#, r#""episode":"7""#);
+        assert_eq!((changed.matches("5-6").count(), changed.matches("6-7").count()), (1, 0), "{answer}");
+        changed
+    });
+    let first = held_for_the_folder(&h);
+    let (second, state) = second_stop(&h);
+    assert_eq!(state, "NeedsReview", "{:?}", h.record(&second).message);
+    let both = vec![ReviewReason::FolderFound, ReviewReason::EpisodeLengthOff];
+    assert_eq!(common::decided_reasons(&h, &second), [both.clone()]);
+    approve(&h, &second, json!({}));
+    assert_eq!(stopped_after(&h, &second, 2), "NeedsReview", "{:?}", h.record(&second).message);
+    h.settle();
+    let lines = h.transitions(&second).len();
+    approve_using(&h, &first, SHOW);
+    wait_filed(&h, &first);
+    h.settle();
+    assert_eq!((logged_state(&h, &second).as_str(), h.transitions(&second).len()), ("NeedsReview", lines));
+    assert!(!said(&h, &second).contains(&KNOWN_NOW.to_string()));
+    approve(&h, &second, json!({}));
+    assert_eq!(stopped_after(&h, &second, 3), "Filed", "{:?}", h.record(&second).message);
+    assert_eq!(approvals(&h, &second), [(Overrides::default(), both.clone()), (Overrides::default(), both)]);
+    assert_eq!(names_in(&h.shows()), set(&[SHOW]));
+}
+
+/// LF-R13: what the user said earlier of a waiting disc holds when the engine decides it again by itself.
+#[test]
+fn a_freed_disc_keeps_its_earlier_answers() {
+    let h = two_discs_and_a_folder(|answer| answer);
+    let (first, second) = (held_for_the_folder(&h), second_held_for_the_folder(&h));
+    let without_the_last = json!({"titles": [common::not_wanted(2)]});
+    approve(&h, &second, without_the_last);
+    assert_eq!(stopped_after(&h, &second, 2), "NeedsReview", "{:?}", h.record(&second).message);
+    h.settle();
+    assert_eq!(common::decided_reasons(&h, &second)[1], [ReviewReason::FolderFound]);
+    let review = fs::read(h.job_dir(&second).join("review.json")).unwrap();
+    approve_using(&h, &first, SHOW);
+    wait_filed(&h, &first);
+    assert_eq!(stopped_after(&h, &second, 3), "Filed", "{:?}", h.record(&second).message);
+    h.settle();
+    assert_eq!(episodes_in(&h, SHOW), &episodes(&FIRST_DISC) | &episodes(&SECOND_DISC[..2]));
+    assert_eq!(fs::read(h.job_dir(&second).join("review.json")).unwrap(), review, "no line for a review nobody made");
+    let given = approvals(&h, &second);
+    assert!(given.len() == 2 && !given[0].0.titles.is_empty(), "{given:?}");
+    assert_eq!(given[1], (given[0].0.clone(), vec![]), "the same answers, and no reason that nobody approved");
+}
+
+/// Two answers one after the other: the second disc's own answer waits for its turn while the first is filed. It
+/// counts, not the first one's folder, and as the newest it is what is remembered.
+#[test]
+fn a_disc_that_was_answered_already_keeps_its_own_answer() {
+    let h = two_discs_and_a_folder(|answer| answer);
+    let (first, second) = (held_for_the_folder(&h), second_held_for_the_folder(&h));
+    let namers = format!("{SHOW} {{tmdb-900201}}");
+    let hold = common::ProbeHold::on(&h, &["-J", ".partial"]);
+    approve_using(&h, &first, SHOW);
+    assert!(hold.wait_reached(), "the first disc's partial file is never checked");
+    approve(&h, &second, json!({"folder": "new"}));
+    hold.release();
+    wait_filed(&h, &first);
+    wait_filed(&h, &second);
+    h.settle();
+    assert_eq!((episodes_in(&h, SHOW), episodes_in(&h, &namers)), (episodes(&FIRST_DISC), episodes(&SECOND_DISC)));
+    assert!(!said(&h, &second).contains(&KNOWN_NOW.to_string()));
+    let own = Overrides { folder: Some(FolderAnswer::New), ..Overrides::default() };
+    assert_eq!(approvals(&h, &second), [(own, vec![ReviewReason::FolderFound])]);
+    assert_eq!(entries(&h), [json!(["tv", 900201, null, "answer", second])]);
+}
+
+/// Files the show's job again without the title `title`, and waits for the end of its `rounds`-th re-filing.
+fn filed_again_without(h: &Harness, id: &str, title: u32, rounds: usize) {
+    let mut c = Client::open(h);
+    c.snapshot();
+    let overrides = json!({"titles": [common::not_wanted(title)]});
+    c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": overrides}));
+    assert_eq!(common::refiling_end(h, id, rounds), "Filed", "{:?}", h.record(id).message);
+}
+
+/// LF-R12: the folder answer stays in review.json, so a job that is filed again for another answer comes with it once
+/// more. It takes back nothing that was said since: an entry that was forgotten stays forgotten, and that of another
+/// job stays.
+#[test]
+fn a_job_filed_again_in_its_folder_writes_no_entry() {
+    let h = Harness::with_shows(fake_tool(), &["movie-direct", "tv-mapped-season"], json!({}));
+    let id = show_filed_by_hand(&h, "Season 1");
+    assert_eq!(entries(&h).len(), 1);
+    write_entries(&h, &[]);
+    filed_again_without(&h, &id, 2, 1);
+    h.settle();
+    assert_eq!(episodes_in(&h, SHOW), episodes(&FIRST_DISC[..2]));
+    assert_eq!(entries(&h), Vec::<Value>::new(), "an entry that was forgotten does not come back");
+
+    write_entries(&h, &[by_another(&h.shows(), "tv", 900201, Value::Null)]);
+    let before = fs::read(remembered(&h)).unwrap();
+    filed_again_without(&h, &id, 1, 2);
+    h.settle();
+    assert_eq!(episodes_in(&h, SHOW), episodes(&FIRST_DISC[..1]));
+    assert_eq!(fs::read(remembered(&h)).unwrap(), before, "the newer entry of another job stays");
+}
+
+/// LF-R13: an entry whose folder is gone frees a waiting job as well, once for each filing. Its decision then asks
+/// again and says which folder is gone, and nothing goes round. The filing did not write that entry itself.
+#[test]
+fn an_entry_whose_folder_is_gone_frees_a_job_once_for_each_filing() {
+    let h = two_discs_and_a_folder(|answer| answer);
+    let first = show_filed_by_hand(&h, "Season 1");
+    write_entries(&h, &[]);
+    let second = second_held_for_the_folder(&h);
+    write_entries(&h, &[by_another(&h.shows(), "tv", 900201, json!(RENAMED))]);
+    for round in 1..=2 {
+        filed_again_without(&h, &first, 3 - round as u32, round);
+        assert_eq!(stopped_after(&h, &second, round + 1), "NeedsReview", "{:?}", h.record(&second).message);
+        h.settle();
+        assert_eq!(common::decided_reasons(&h, &second), vec![[ReviewReason::FolderFound]; round + 1]);
+        let kept = folder_json(&h, &second);
+        assert_eq!((&kept["gone"], &kept["open"], &kept["using"]), (&json!(RENAMED), &json!(true), &Value::Null));
+        assert_eq!(said(&h, &second).iter().filter(|line| *line == KNOWN_NOW).count(), round);
+    }
+    assert_eq!(names_in(&h.shows()), set(&[SHOW]));
+}
+
+/// The show's job, answered with its folder and stopped when the partial files are checked, before File.
+fn show_stopped_before_filing() -> (Harness, String) {
+    let h = Harness::with_shows(fake_tool(), &["movie-direct", "tv-mapped-season"], json!({}));
+    fs::create_dir(h.shows().join(SHOW)).unwrap();
+    let id = held_for_the_folder(&h);
+    h.stop_at_event(|event| matches!(event, Event::FileVerified));
+    approve_using(&h, &id, SHOW);
+    h.stopped_at_event("FileVerified");
+    assert_eq!(files_under(&h.shows().join(".lazymkv-partial")).len(), 3);
+    (h, id)
+}
+
+/// LF-R12: a job that fails after its first title is filed remembers nothing.
+#[test]
+fn a_job_that_fails_between_two_titles_remembers_nothing() {
+    let (h, id) = show_stopped_before_filing();
+    let partials = h.shows().join(".lazymkv-partial");
+    let second = h.record(&id).titles[1].key.clone();
+    let of_the_second = files_under(&partials).into_iter().find(|file| file.contains(&second)).unwrap();
+    fs::remove_file(partials.join(of_the_second)).unwrap();
+    h.restart();
+    h.wait("Failed or Filed", |h| ["Failed", "Filed"].contains(&logged_state(h, &id).as_str()));
+    h.settle();
+    assert_eq!(logged_state(&h, &id), "Failed");
+    assert_eq!(episodes_in(&h, SHOW), episodes(&FIRST_DISC[..1]));
+    assert!(!remembered(&h).exists());
+}
+
+/// LF-R12: a first filing that was cut short after its first title goes on later. That title is then in the folder
+/// already, and the folder is remembered all the same.
+#[test]
+fn a_first_filing_that_was_cut_short_is_remembered_when_it_goes_on() {
+    let (h, id) = show_stopped_before_filing();
+    let shows = h.shows().to_str().unwrap().to_string();
+    h.shares().set_reach_after(&shows, 1, Reach::Unreachable("cable out".into()));
+    h.restart();
+    h.wait("AwaitingShare", |h| logged_state(h, &id) == "AwaitingShare");
+    h.settle();
+    let in_library = |h: &Harness| h.record(&id).titles.iter().filter(|title| title.in_library.is_some()).count();
+    assert_eq!((in_library(&h), remembered(&h).exists()), (1, false));
+    h.shares().set_reach(&shows, Reach::Reachable);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("retry", json!({"job": id}));
+    wait_filed(&h, &id);
+    h.settle();
+    assert_eq!(in_library(&h), 3);
+    assert_eq!(entries(&h), [json!(["tv", 900201, SHOW, "answer", id])]);
+}
+
+/// Files movie-direct's job again with `overrides` and waits for its end, which must be Filed.
+fn filed_again(h: &Harness, id: &str, overrides: Value) {
+    let mut c = Client::open(h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": overrides}));
+    assert_eq!(common::refiling_end(h, id, 1), "Filed", "{:?}", h.record(id).message);
+    h.settle();
+}
+
+/// Review Focus 4: the user picks a folder, then corrects the film. What the job remembered of the wrong film goes,
+/// also when nothing is remembered of the right one. An entry that another job wrote stays.
+#[test]
+fn a_film_filed_again_as_another_leaves_no_folder_behind() {
+    for with_a_folder in [true, false] {
+        let folders = if with_a_folder { vec![BY_HAND, ANOTHERS] } else { vec![BY_HAND] };
+        let h = movies_with(&[], &folders);
+        h.http().answer(&record_url(ANOTHER), 200, &common::film_record(ANOTHER.id, "Another Synthetic Movie", 119));
+        let id = held_for_the_folder(&h);
+        approve_using(&h, &id, BY_HAND);
+        wait_filed(&h, &id);
+        h.settle();
+        assert_eq!(entries(&h), [json!(["movie", 900001, BY_HAND, "answer", id])]);
+        let file: Value = serde_json::from_slice(&fs::read(remembered(&h)).unwrap()).unwrap();
+        write_entries(&h, &[file["folders"][0].clone(), by_another(h.library(), "movie", 900003, json!("Third"))]);
+
+        let mut overrides = json!({"identity": ANOTHER});
+        if with_a_folder {
+            overrides["folder"] = json!({"use": ANOTHERS});
+        }
+        filed_again(&h, &id, overrides);
+        assert_eq!(h.record(&id).plan.unwrap().identity.tmdb, Some(ANOTHER));
+        let mut left = vec![json!(["movie", 900003, "Third", "answer", "another-1"])];
+        if with_a_folder {
+            left.push(json!(["movie", 900002, ANOTHERS, "answer", id]));
+        }
+        assert_eq!(entries(&h), left, "with a folder of the other film: {with_a_folder}");
+    }
+}
+
+/// The same when the user keeps the film in the folder they had picked: that is the other film's folder from now on.
+#[test]
+fn a_film_corrected_within_its_folder_is_remembered_as_the_other_film() {
+    let h = movies_with(&[], &[BY_HAND]);
+    h.http().answer(&record_url(ANOTHER), 200, &common::film_record(ANOTHER.id, "Another Synthetic Movie", 119));
+    let id = held_for_the_folder(&h);
+    approve_using(&h, &id, BY_HAND);
+    wait_filed(&h, &id);
+    h.settle();
+    filed_again(&h, &id, json!({"identity": ANOTHER, "folder": {"use": BY_HAND}}));
+    assert_eq!(movies(&h), set(&[BY_HAND]));
+    assert_eq!(entries(&h), [json!(["movie", 900002, BY_HAND, "answer", id])]);
+}
+
+/// LF-R14: `folder=new` on a filed job files it in the namer's folder and deletes the job's own old file. A file that a
+/// person put beside it stays, with its folder, and a folder that is left empty goes. The next disc is not asked.
+#[test]
+fn a_filed_film_moves_to_a_new_folder_when_told() {
+    for beside in [true, false] {
+        let h = movies_with(&[], &[BY_HAND]);
+        let id = held_for_the_folder(&h);
+        approve_using(&h, &id, BY_HAND);
+        wait_filed(&h, &id);
+        h.settle();
+        if beside {
+            fs::write(h.library().join(BY_HAND).join("notes.txt"), b"by hand").unwrap();
+        }
+        filed_again(&h, &id, json!({"folder": "new"}));
+        assert_eq!(fs::read(h.library().join(FINAL)).unwrap(), FILM);
+        assert!(!film_in(&h, BY_HAND).exists());
+        if beside {
+            assert_eq!(movies(&h), set(&[BY_HAND, NAMERS]));
+            assert_eq!(names_in(&h.library().join(BY_HAND)), set(&["notes.txt"]));
+        } else {
+            assert_eq!(movies(&h), set(&[NAMERS]));
+        }
+        assert_eq!(entries(&h), [json!(["movie", 900001, null, "answer", id])]);
+        if !beside {
+            continue;
+        }
+        let mut c = Client::open(&h);
+        c.snapshot();
+        c.ok("rip_again", json!({"job": id}));
+        h.remove("tok0");
+        h.insert("tok0", "movie-direct");
+        h.deliver();
+        let next = id.replace("-1", "-2");
+        assert_eq!(stopped_after(&h, &next, 1), "NeedsReview", "{:?}", h.record(&next).message);
+        h.settle();
+        assert_eq!(common::decided_reasons(&h, &next), [[ReviewReason::PathCollision]], "not asked for the folder");
+        assert_eq!(h.shares().listings(&library_text(&h)), 1, "only the first decision listed the library");
+    }
+}
+
+/// LF-R14: `folders` lists the entries that count, by title and then ID, and `folder_action` forgets one, listed or
+/// not. An ID that no entry has is refused as it was given, and nothing but the entry changes.
+#[test]
+fn the_remembered_folders_are_listed_and_forgotten() {
+    let h = Harness::with_shows(fake_tool(), &["movie-direct", "tv-mapped-season"], json!({}));
+    let mut c = Client::open(&h);
+    c.snapshot();
+    assert_eq!(c.ok("folders", Value::Null), json!([]));
+    let refused = |id: &str| format!("no folder is remembered as {id}");
+    let forget = |id: &str| json!({"id": id, "action": "forget"});
+    assert_eq!(c.err("folder_action", forget("movie-900001")), refused("movie-900001"));
+    assert!(!remembered(&h).exists(), "a refusal writes nothing");
+
+    let elsewhere = h.library().parent().unwrap().join("Old Movies");
+    let titled = |title: &str, mut entry: Value| {
+        entry["title"] = json!(title);
+        entry
+    };
+    fs::create_dir(h.library().join("Beta by Hand")).unwrap();
+    write_entries(&h, &[
+        titled("Beta", by_another(h.library(), "movie", 900010, json!("Beta by Hand"))),
+        titled("Alpha", by_another(&h.shows(), "tv", 900001, json!("Alpha by Hand"))),
+        titled("Gamma", by_another(&elsewhere, "movie", 900003, json!("Gamma by Hand"))),
+        // The root of the other kind is not the current one of this kind.
+        titled("Delta", by_another(&h.shows(), "movie", 900004, json!("Delta by Hand"))),
+        titled("Alpha", by_another(h.library(), "movie", 900002, Value::Null)),
+    ]);
+    let rows = json!([
+        {"id": "movie-900002", "kind": "movie", "title": "Alpha", "folder": null},
+        {"id": "tv-900001", "kind": "tv", "title": "Alpha", "folder": "Alpha by Hand"},
+        {"id": "movie-900010", "kind": "movie", "title": "Beta", "folder": "Beta by Hand"},
+    ]);
+    assert_eq!(c.ok("folders", Value::Null), rows);
+
+    let other = c.err("folder_action", json!({"id": "movie-900010", "action": "close"}));
+    assert_eq!(other, "folder_action takes forget, not close");
+    let other = c.err("folder_action", json!({"id": "nothing", "action": "Forget"}));
+    assert_eq!(other, "folder_action takes forget, not Forget");
+    for id in ["movie-900001", "tv-900010", "900010", "movie-0900010", "MOVIE-900010", "movie-900010 ", "../x", ""] {
+        assert_eq!(c.err("folder_action", forget(id)), refused(id));
+    }
+    assert_eq!(entries(&h).len(), 5);
+    for id in ["movie-900010", "movie-900003"] {
+        assert_eq!(c.ok("folder_action", forget(id)), Value::Null);
+        assert_eq!(c.err("folder_action", forget(id)), refused(id));
+    }
+    assert_eq!(c.ok("folders", Value::Null), json!([rows[0], rows[1]]));
+    let ids: Vec<Value> = entries(&h).iter().map(|entry| entry[1].clone()).collect();
+    assert_eq!(ids, [900001, 900004, 900002]);
+    assert!(h.library().join("Beta by Hand").is_dir(), "forgetting touches no folder");
+
+    fs::write(remembered(&h), "{").unwrap();
+    for said in [c.err("folders", Value::Null), c.err("folder_action", forget("movie-900002"))] {
+        assert!(said.starts_with(&format!("{}: ", remembered(&h).display())), "{said}");
+    }
+    assert_eq!(fs::read_to_string(remembered(&h)).unwrap(), "{");
+}
+
+/// LF-R14: after `forget` the film's next disc is looked up again, and the filed job is as it was.
+#[test]
+fn a_forgotten_folder_is_looked_up_again() {
+    let h = two_discs_and_a_folder(|answer| answer);
+    let first = show_filed_by_hand(&h, "Season 1");
+    let state = fs::read(h.job_dir(&first).join("state.json")).unwrap();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    assert_eq!(c.ok("folder_action", json!({"id": "tv-900201", "action": "forget"})), Value::Null);
+    second_held_for_the_folder(&h);
+    assert_eq!(episodes_in(&h, SHOW), episodes(&FIRST_DISC));
+    assert_eq!(fs::read(h.job_dir(&first).join("state.json")).unwrap(), state);
 }

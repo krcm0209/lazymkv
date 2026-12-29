@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use lazymkv_clients::{
     reason_text, webhook_target, HttpTransport, Lookup, LookupBook, LookupState, PendingReason, Seasons,
 };
+use lazymkv_core::decision::{disposition, Disposition, FileDecision};
 use lazymkv_core::disc::disc;
 use lazymkv_core::ipc::{
     is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, DiscWaiting, JobSummary,
@@ -63,8 +64,8 @@ use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PA
 use crate::identity::{spawn_fetch, spawn_search, take_record, Fetched};
 use crate::ipc_server::{
     already_answered, already_refiling, cancel_event, cancel_not_persisted, discard_not_persisted, discard_running,
-    failure_event, history_page, main_tag, no_discard, no_identity_to_remember, no_job, no_retry, no_rip_again,
-    no_running_step, no_session,
+    failure_event, folder_action_unknown, folder_rows, history_page, main_tag, no_discard, no_folder,
+    no_identity_to_remember, no_job, no_retry, no_rip_again, no_running_step, no_session,
     not_a_review_action, not_a_secret, not_cancellable, not_filed, not_held, not_held_to_remember, nothing_to_refile,
     reviews_busy, rip_deleted, rip_deleted_early, rip_missing, rip_unchecked, secret_states, session_action_unknown,
     session_rows, settings_refused, snapshot_jobs, spawn_reader, spawn_serve, staging_unset, steps_running, Clients,
@@ -1238,6 +1239,21 @@ fn approved_with(planned: Option<TmdbIdentity>, answers: &Overrides, shown: &[Re
     let another = answers.identity.is_some() && answers.identity != planned;
     let measured = [ReviewReason::FilmTooShort, ReviewReason::EpisodeLengthOff];
     shown.iter().copied().filter(|reason| !another || !measured.contains(reason)).collect()
+}
+
+/// What job.log says of a job that is decided again since the folder of its film or show is known (LF-R13).
+const FOLDER_KNOWN: &str =
+    "library folder: the folder of this film or show is known now, so the job is decided again";
+
+/// Whether `job` is held after its decisions for the library folder and for nothing else (LF-R13): that is its one
+/// review reason, and without it every title would have been filed (`decision::disposition`). A reason that the user
+/// approved while the folder was open is still in the decisions, so such a job waits for its own answer.
+fn waits_for_the_folder_alone(job: &Job) -> bool {
+    let is_held = matches!(job.record.state, State::NeedsReview { held: Held::DispositionGate });
+    let mut decisions = job.record.titles.iter().filter_map(|title| title.decision.as_ref());
+    let would_file =
+        |decision: &FileDecision| disposition(&decision.confidences, &[], &job.settings) == Disposition::AutoFile;
+    is_held && job_summary(&job.record).review_reasons == [ReviewReason::FolderFound] && decisions.all(would_file)
 }
 
 /// The film or show the job's plan names, as `approved_with` takes it. Def: phase 4b, Task 5.
@@ -3193,7 +3209,58 @@ impl Owner {
         if transition.new == copied && transition.old.as_ref() != Some(&copied) {
             self.hold_after_copy(id);
         }
+        if transition.new == State::Filed && transition.old.as_ref() != Some(&State::Filed) {
+            self.free_the_waiting_for_a_folder(id);
+        }
         true
+    }
+
+    /// LF-R13: once `filed` is filed, the other jobs of its film or show that wait only for the answer about the
+    /// library folder are decided again when folders.json has that answer, whichever job wrote it. Each gets an
+    /// approval through the slot's queue, with the answers of its own review.json and no approved reason, so whatever
+    /// is left holds it again, a folder that is gone among it. Nobody reviewed the job, so review.json gets no line,
+    /// and job.log says why it goes on. A job that waits for the slot already has its own answer. This runs once for
+    /// each filing, so a job that is held again waits for the next one. A folders.json or review.json that does not
+    /// read is one engine.log line and frees nothing. Use: `commit`.
+    fn free_the_waiting_for_a_folder(&mut self, filed: &str) {
+        let Some(work) = self.jobs.get(filed).and_then(|job| planned_film(&job.record)) else { return };
+        let waits = |id: &String, job: &Job| id != filed && planned_film(&job.record) == Some(work);
+        let waiting: Vec<String> = self
+            .jobs
+            .iter()
+            .filter(|(id, job)| waits(id, job) && waits_for_the_folder_alone(job))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if waiting.is_empty() {
+            return;
+        }
+        let entry = match self.store.folders() {
+            Ok(file) => file.folders.into_iter().find(|entry| entry.work() == work),
+            Err(error) => return self.store.log(&format!("folders: {error}")),
+        };
+        let Some(entry) = entry else { return };
+        for id in waiting {
+            // An approval fed for the job before can have run others, up to a stop of the engine.
+            let Some(job) = self.jobs.get(&id).filter(|job| !self.stopping && waits_for_the_folder_alone(job)) else {
+                continue;
+            };
+            let answered = self.slot_events.contains_key(&id)
+                || self.placed.contains(&id)
+                || self.answering.contains_key(&id);
+            // Decide goes by the job's own settings.
+            if answered || !entry.counts(&job.settings) {
+                continue;
+            }
+            let overrides = match review_store::saved(&self.store.job_dir(&id)) {
+                Ok(overrides) => overrides,
+                Err(error) => {
+                    self.store.log(&format!("{id}: {error}"));
+                    continue;
+                }
+            };
+            self.store.job_log(&id, FOLDER_KNOWN);
+            self.wait_for_slot(&id, Event::ReviewApproved { overrides, approved_reasons: Vec::new() });
+        }
     }
 
     /// The hold after the copy (T36-R24; spec 6.3 step 7): HoldForReview fed to `id` when it is Ejected after its copy,
@@ -4495,6 +4562,8 @@ impl Owner {
             Request::Sessions => self.sessions(),
             Request::Score => return self.score(client, id),
             Request::SessionAction { id: session, action } => self.session_action(&session, &action),
+            Request::Folders => self.folders(),
+            Request::FolderAction { id: entry, action } => self.folder_action(&entry, &action),
             Request::UiQuit => Err(UI_QUIT_REFUSED.to_string()),
         };
         self.reply(client, id, answer);
@@ -5158,6 +5227,35 @@ impl Owner {
                 }
             },
             other => Err(session_action_unknown(other)),
+        }
+    }
+
+    /// `folders` (LF-R14): `folder_rows` of folders.json under the current settings. The data folder is local, so it is
+    /// read here. Err is the file's path and what is wrong with it.
+    fn folders(&self) -> Result<Value, String> {
+        Ok(folder_rows(&self.store.folders()?.folders, &self.store.settings().0))
+    }
+
+    /// `folder_action` (LF-R14). An action other than `forget` is refused before the ID is looked at. `forget` removes
+    /// the entry with this ID, also one that `folders` leaves out, and touches no file in the library and no job. No
+    /// path is built from the request's text, so an ID of any other form is one that no entry has.
+    fn folder_action(&mut self, id: &str, action: &str) -> Result<Value, String> {
+        if action != "forget" {
+            return Err(folder_action_unknown(action));
+        }
+        let mut forgotten = false;
+        let written = self.store.update_folders(|entries| {
+            let before = entries.len();
+            entries.retain(|entry| entry.id() != id);
+            forgotten = entries.len() < before;
+        });
+        match written {
+            Ok(()) if forgotten => Ok(Value::Null),
+            Ok(()) => Err(no_folder(id)),
+            Err(error) => {
+                self.store.log(&format!("folders: {error}"));
+                Err(error.to_string())
+            }
         }
     }
 

@@ -12,9 +12,9 @@ use std::time::Instant;
 use lazymkv_core::folders::{
     matches, season_folders, usable, FolderAnswer, FolderHow, FoundFolder, WorkFolder, WORK_FOLDER_FORMAT,
 };
-use lazymkv_core::lookup::tmdb::{TmdbKind, TmdbRecord};
+use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
 use lazymkv_core::naming::work_folder;
-use lazymkv_core::settings::{configured_root, same_path, Settings};
+use lazymkv_core::settings::{configured_root, path_inside, same_path, Settings};
 use lazymkv_platform::{did_not_answer, ShareConnector};
 
 use crate::file_phase::folder_unread;
@@ -250,6 +250,43 @@ impl Library {
     }
 }
 
+/// What filing `job`, a disc of `work`, says of the remembered folders `entries` (LF-R12). An entry that the job wrote
+/// for another film or show, which it was corrected from, goes. `entry` is the folder the job was filed in when that is
+/// to be remembered; it takes the place of the work's one entry, whatever root that was for. With `again` the job was
+/// filed in that folder before, so what was remembered or forgotten since is newer and stays, unless the job said it of
+/// the other work until now. An entry that already says `new` stays with the job that wrote it.
+pub(crate) fn note_filing(
+    entries: &mut Vec<StoredFolder>,
+    job: &str,
+    work: Option<TmdbIdentity>,
+    entry: Option<StoredFolder>,
+    again: bool,
+) {
+    let before = entries.len();
+    entries.retain(|entry| entry.job != job || Some(entry.work()) == work);
+    let corrected = entries.len() < before;
+    let Some(entry) = entry.filter(|_| corrected || !again) else { return };
+    let says_new = |old: &StoredFolder| old.folder.is_none() && same_path(&old.root, &entry.root);
+    if entry.folder.is_none() && entries.iter().any(|old| old.work() == entry.work() && says_new(old)) {
+        return;
+    }
+    entries.retain(|old| old.work() != entry.work());
+    entries.push(entry);
+}
+
+/// Whether the files `a` and `b` are in one work's folder under `root`. A share takes a name in any case. In the Plex
+/// style an edition has a folder of its own beside the work's, `<folder> {edition-<Ed>}`, which counts as the work's.
+pub(crate) fn in_one_folder(root: &str, a: &str, b: &str) -> bool {
+    let parts = |path: &str| -> Vec<String> {
+        path.split(['/', '\\']).filter(|part| !part.is_empty()).map(str::to_lowercase).collect()
+    };
+    let folder = |path: &str| {
+        let below = path_inside(path, root).then(|| parts(path).into_iter().nth(parts(root).len()))??;
+        below.split(" {edition-").next().map(str::to_string)
+    };
+    folder(a).is_some_and(|a| Some(a) == folder(b))
+}
+
 /// Whether the library's folder `path` is there, asked for within the limit of a listing. Err as `look`'s.
 pub(crate) fn is_there(shares: &Arc<dyn ShareConnector>, path: &Path) -> Result<bool, Unlisted> {
     let folder = path.to_path_buf();
@@ -268,7 +305,6 @@ fn is_folder(path: &Path) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lazymkv_core::lookup::tmdb::TmdbIdentity;
     use lazymkv_core::settings::EditionStyle;
     use lazymkv_core::testsupport::Scratch;
     use lazymkv_platform::fakes::FakeShares;
@@ -745,5 +781,78 @@ mod tests {
         let gate = library.shares.stall_listings(show.to_str().unwrap());
         assert_eq!(look(&bounded(&library), &library.show()), Err(named(show)));
         gate.release();
+    }
+
+    /// The film's entry by the job `job`.
+    fn by(job: &str, id: i64, folder: Option<&str>) -> StoredFolder {
+        StoredFolder { job: job.to_string(), ..Library::with(&[]).entry(id, "Synthetic Movie", folder) }
+    }
+
+    fn work(id: i64) -> Option<TmdbIdentity> {
+        Some(TmdbIdentity { kind: TmdbKind::Movie, id })
+    }
+
+    /// LF-R12: one entry for each film, whatever library root the old one is for.
+    #[test]
+    fn a_filing_replaces_the_entry_of_its_film_alone() {
+        let other = by("def-1", 900002, Some("Another"));
+        let show = StoredFolder { kind: TmdbKind::Tv, ..by("def-1", 900001, Some("Stand-in Show")) };
+        let elsewhere = StoredFolder { root: "/srv/other".to_string(), ..by("def-1", 900001, None) };
+        for old in [by("def-1", 900001, Some(SAME_ID)), by("def-1", 900001, None), elsewhere] {
+            let mut entries = vec![old, other.clone(), show.clone()];
+            let new = by("abc-1", 900001, Some(BY_HAND));
+            note_filing(&mut entries, "abc-1", work(900001), Some(new.clone()), false);
+            assert_eq!(entries, [other.clone(), show.clone(), new]);
+        }
+    }
+
+    #[test]
+    fn an_entry_that_says_new_already_stays_with_its_job() {
+        let root = Library::with(&[]).root();
+        let said = StoredFolder { root: root.clone(), ..by("def-1", 900001, None) };
+        let new = StoredFolder { root, ..by("abc-1", 900001, None) };
+        let mut entries = vec![said.clone()];
+        note_filing(&mut entries, "abc-1", work(900001), Some(new.clone()), false);
+        assert_eq!(entries, [said]);
+        let elsewhere = StoredFolder { root: "/srv/other".to_string(), ..by("def-1", 900001, None) };
+        let mut entries = vec![elsewhere];
+        note_filing(&mut entries, "abc-1", work(900001), Some(new.clone()), false);
+        assert_eq!(entries, [new], "under another root it says nothing");
+    }
+
+    /// Filed again where it was: what was said or forgotten since stays. Unless the job was another film's until now:
+    /// that entry of its own goes, and this film's takes its place.
+    #[test]
+    fn a_job_filed_again_says_nothing_new_unless_it_was_corrected() {
+        let own = by("abc-1", 900001, Some(BY_HAND));
+        for since in [vec![], vec![by("def-1", 900001, None)]] {
+            let mut entries = since.clone();
+            note_filing(&mut entries, "abc-1", work(900001), Some(own.clone()), true);
+            assert_eq!(entries, since);
+        }
+        let of_the_other_film = by("abc-1", 900002, Some(BY_HAND));
+        for (corrected_to, entry, left) in [
+            (work(900001), Some(own.clone()), vec![own.clone()]),
+            (work(900001), None, vec![]),
+            (None, None, vec![]),
+        ] {
+            let mut entries = vec![of_the_other_film.clone()];
+            note_filing(&mut entries, "abc-1", corrected_to, entry, true);
+            assert_eq!(entries, left);
+        }
+    }
+
+    #[test]
+    fn two_files_are_in_one_folder_as_a_share_takes_names() {
+        let root = r"\\media-host\share\Movies";
+        let same = |a: &str, b: &str| in_one_folder(root, &format!(r"{root}\{a}"), &format!(r"{root}\{b}"));
+        assert!(same(r"Synthetic Movie (2001)\a.mkv", r"synthetic movie (2001)\b.mkv"));
+        assert!(same(r"Stand-in Show\Season 01\a.mkv", r"Stand-in Show\Specials\b.mkv"));
+        assert!(same(r"Synthetic Movie\a.mkv", r"Synthetic Movie {edition-Long Cut}\b.mkv"));
+        assert!(!same(r"Synthetic Movie (2001)\a.mkv", r"Synthetic Movie\a.mkv"));
+        let path = |root: &str| format!("{root}/Synthetic Movie/a.mkv");
+        assert!(in_one_folder("/srv/media/Movies/", &path("/srv/media/Movies"), &path("/srv/media/Movies")));
+        assert!(!in_one_folder("/srv/media/Movies", &path("/srv/old"), &path("/srv/media/Movies")));
+        assert!(!in_one_folder("/srv/media/Movies", &path("/srv/old"), &path("/srv/old")), "neither is under the root");
     }
 }

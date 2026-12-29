@@ -201,6 +201,15 @@ pub enum Request {
         /// `close` or `forget`; the engine refuses any other word.
         action: String,
     },
+    /// `folders`: the library folders that the next disc of a film or show goes into, as rows (LF-R14).
+    Folders,
+    /// `folder_action`: forget one remembered library folder (LF-R14).
+    FolderAction {
+        /// The entry's ID, `movie-<TMDb ID>` or `tv-<TMDb ID>`.
+        id: String,
+        /// `forget`; the engine refuses any other word.
+        action: String,
+    },
     /// `ui_quit`: the UI closed its window.
     UiQuit,
 }
@@ -219,9 +228,9 @@ struct DiscardPayload {
     remember: Option<TmdbIdentity>,
 }
 
-/// The payload of `session_action`.
+/// The payload of `session_action` and `folder_action`.
 #[derive(serde::Deserialize)]
-struct SessionActionPayload {
+struct EntryActionPayload {
     id: String,
     action: String,
 }
@@ -326,9 +335,10 @@ pub fn parse_request(line: &str) -> Result<(Option<u64>, Request), String> {
         "ui_quit" => Request::UiQuit,
         "sessions" => Request::Sessions,
         "score" => Request::Score,
+        "folders" => Request::Folders,
         "settings_set" | "secret_set" | "secret_unset" | "retry" | "cancel" | "discard" | "rip_again" | "history"
         | "shutdown" | "command" | "review_action" | "review" | "discard_preview" | "identity_search"
-        | "session_action" => {
+        | "session_action" | "folder_action" => {
             let payload = match payload {
                 Value::Null if kind != "settings_set" => Value::Object(Map::new()),
                 other => other,
@@ -379,8 +389,12 @@ fn decode_request(kind: &str, payload: Value) -> Result<Request, String> {
             Request::IdentitySearch { job, query }
         }
         "session_action" => {
-            let SessionActionPayload { id, action } = decode(kind, payload)?;
+            let EntryActionPayload { id, action } = decode(kind, payload)?;
             Request::SessionAction { id, action }
+        }
+        "folder_action" => {
+            let EntryActionPayload { id, action } = decode(kind, payload)?;
+            Request::FolderAction { id, action }
         }
         _ => return Err(format!("unknown message type \"{kind}\"")),
     })
@@ -817,6 +831,16 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_action_missing_a_key_is_an_error_reply_naming_the_type() {
+        let (no_id, no_action) = (r#"{"action":"forget"}"#, r#"{"id":"movie-900001"}"#);
+        for (payload, missing) in [(no_id, "id"), (no_action, "action"), ("null", "id")] {
+            let line = format!(r#"{{"v":1,"type":"folder_action","id":4,"payload":{payload}}}"#);
+            let said = format!("the folder_action payload does not fit: missing field `{missing}`");
+            assert_eq!(refusal(&line), error(Some(4), &said));
+        }
+    }
+
+    #[test]
     fn a_session_action_missing_its_id_is_an_error_reply_naming_the_type() {
         assert_eq!(refusal(r#"{"v":1,"type":"session_action","id":4,"payload":{"action":"close"}}"#),
             error(Some(4), "the session_action payload does not fit: missing field `id`"));
@@ -896,6 +920,9 @@ mod tests {
             (r#"{"v":1,"type":"score","id":2,"payload":null}"#, Request::Score),
             (r#"{"v":1,"type":"session_action","id":2,"payload":{"id":"900201-s01","action":"close"}}"#,
                 Request::SessionAction { id: "900201-s01".to_string(), action: "close".to_string() }),
+            (r#"{"v":1,"type":"folders","id":2,"payload":null}"#, Request::Folders),
+            (r#"{"v":1,"type":"folder_action","id":2,"payload":{"id":"movie-900001","action":"forget"}}"#,
+                Request::FolderAction { id: "movie-900001".to_string(), action: "forget".to_string() }),
             (r#"{"v":1,"type":"ui_quit","id":2,"payload":null}"#, Request::UiQuit),
         ];
         for (line, expected) in cases {
