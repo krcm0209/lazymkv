@@ -801,7 +801,10 @@ mod tests {
     #[test]
     fn a_folder_answer_that_is_no_folders_name_is_refused() {
         let long = "F".repeat(crate::folders::FOLDER_MAX_BYTES + 1);
-        for name in ["", ".", "..", "a/b", "a\\b", "C:", "Synthetic Movie ", "Synthetic Movie.", long.as_str()] {
+        for name in [
+            "", ".", "..", ".lazymkv-partial", "a/b", "a\\b", "C:", "Synthetic Movie ", "Synthetic Movie.",
+            long.as_str(),
+        ] {
             let refused = overrides_from_value(&serde_json::json!({"folder": {"use": name}})).unwrap_err();
             assert_eq!(refused, format!("folder: \"{name}\" is not the name of a folder"));
         }

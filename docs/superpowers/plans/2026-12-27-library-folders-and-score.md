@@ -119,11 +119,12 @@ The look:
   - A named folder of steps 1 to 3 gets one metadata read. When it is no longer a folder, step 5 follows, and unless
     that finds exactly one folder with the same ID, the question is asked, with an empty list too. A film with an
     edition in the `plex` style is looked up by its folder without the edition tag.
-- **LF-R2. What is never read:** a file's name is dropped as it is listed, no metadata is asked for any listed entry,
-  no folder is opened but the picked show's (LF-R10), and a link is not followed or offered. Left out are a name that
-  starts with `.` (so `.lazymkv-partial`), one that is not valid Unicode, and one that `folders::usable` refuses:
-  empty, over `FOLDER_MAX_BYTES` (160), with `/`, `\`, `:` or a control character, or ending in a space or a period.
-  160 leaves room for the longest ` - 2160p 99 <edition> {edition-<edition>}.mkv` in plain letters within 255 bytes.
+- **LF-R2. What is never read:** a file's name is dropped as it is listed, no metadata is asked for any listed entry, no
+  folder is opened but the picked show's (LF-R10), and a link is not followed or offered. Left out are a name that is
+  not valid Unicode and one that `folders::usable` refuses, in the look and in an answer alike: empty, over
+  `FOLDER_MAX_BYTES` (160), starting with `.` (so `.lazymkv-partial`), with `/`, `\`, `:` or a control character, or
+  ending in a space or a period. 160 leaves room for the longest ` - 2160p 99 <edition> {edition-<edition>}.mkv` in
+  plain letters within 255 bytes.
 - **LF-R3. A share that is away or slow is never "no folder".** All reads of LF-R1 and LF-R10 run in `bounded_listing`
   (30 s for the whole listing; T35-R17). No answer in time waits for the share, as the film folder's listing does
   today (T35-E28), and the second `reach` of Decide covers a share that went away during the look: nothing is written

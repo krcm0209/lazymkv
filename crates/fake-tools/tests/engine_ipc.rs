@@ -1793,7 +1793,7 @@ fn a_misspelt_key_is_refused_naming_it() {
     let (h, mut c, id, _) = held_two_subs();
     let before = h.transitions(&id).len();
     assert_eq!(c.err("review_action", json!({"job": id, "action": "approve", "overrides": {"subtitle": []}})),
-               "overrides: unknown key \"subtitle\" (identity, season, titles, audio, subtitles, collision)");
+               "overrides: unknown key \"subtitle\" (identity, season, titles, audio, subtitles, collision, folder)");
     assert_unchanged(&h, &id, before);
 }
 

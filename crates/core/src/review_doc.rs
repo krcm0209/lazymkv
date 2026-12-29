@@ -4843,6 +4843,17 @@ mod tests {
         }
     }
 
+    /// The library folders plan's sentence 1, for one folder, and the label of its point.
+    #[test]
+    fn the_folder_question_has_its_sentence_and_its_label() {
+        let said = "Your library already has a folder that looks like this one.";
+        assert_eq!(sentence(ReviewReason::FolderFound), said);
+        let kind = kind_of(ReviewReason::FolderFound);
+        assert_eq!(kind, PointKind::Folder);
+        let point = point_sentence(kind, &[ReviewReason::FolderFound], &[]);
+        assert_eq!(point, "Folder: your library already has a folder that looks like this one.");
+    }
+
     fn event(start: f64, text: &[&str]) -> (f64, Vec<String>) {
         (start, text.iter().map(|line| line.to_string()).collect())
     }

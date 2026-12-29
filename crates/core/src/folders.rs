@@ -75,12 +75,14 @@ pub struct WorkFolder {
     pub seasons: BTreeMap<u32, String>,
 }
 
-/// Err when a folder called `name` is never filed into (LF-R2): the name is empty, longer than `FOLDER_MAX_BYTES`, or
+/// Err when a folder called `name` is never filed into (LF-R2): the name is empty or longer than `FOLDER_MAX_BYTES`, it
+/// starts with a period (a hidden folder, and `.lazymkv-partial`, where files are written before they are filed) or
 /// ends in a space or a period, or it holds `/`, `\`, `:` or a control character. So it is always one folder directly
 /// under a library's root. The refusal shows the name as `shown_text` does.
 pub fn usable(name: &str) -> Result<(), String> {
     let refused = name.is_empty()
         || name.len() > FOLDER_MAX_BYTES
+        || name.starts_with('.')
         || name.ends_with([' ', '.'])
         || name.chars().any(|c| matches!(c, '/' | '\\' | ':') || c.is_control());
     if refused {
@@ -614,8 +616,8 @@ mod tests {
     fn a_name_is_usable_when_it_is_one_folders_own_name() {
         let longest = "F".repeat(FOLDER_MAX_BYTES);
         let good = [
-            "Synthetic Movie (2001)", "Synthetic  Movie", " Synthetic Movie", ".Synthetic Movie", "Pel\u{301}icula",
-            "字幕", "Synthetic Movie? [2001] {tmdb-900001}", "S.H", longest.as_str(),
+            "Synthetic Movie (2001)", "Synthetic  Movie", " Synthetic Movie", "Pel\u{301}icula", "字幕",
+            "Synthetic Movie? [2001] {tmdb-900001}", "S.H", longest.as_str(),
         ];
         for name in good {
             assert_eq!(usable(name), Ok(()), "{name}");
@@ -624,8 +626,8 @@ mod tests {
         // 54 letters of three bytes each: the limit counts bytes.
         let wide = "字".repeat(54);
         let bad = [
-            "", ".", "..", "Synthetic/Movie", "Synthetic\\Movie", "C:", "Synthetic Movie ", "Synthetic Movie.", " ",
-            long.as_str(), wide.as_str(),
+            "", ".", "..", ".Synthetic Movie", ".lazymkv-partial", "Synthetic/Movie", "Synthetic\\Movie", "C:",
+            "Synthetic Movie ", "Synthetic Movie.", " ", long.as_str(), wide.as_str(),
         ];
         for name in bad {
             assert_eq!(usable(name), Err(format!("folder: \"{name}\" is not the name of a folder")));

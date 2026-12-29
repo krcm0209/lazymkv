@@ -2130,6 +2130,21 @@ mod tests {
             assert_eq!(decision.reviews, vec![ReviewReason::FolderFound], "{using:?}");
             assert_eq!(decision.disposition, Disposition::NeedsReview, "{using:?}");
         }
+        // An episode: neither the show's folder in use nor its season folder is taken.
+        let disc = office_disc();
+        let plan = plan_of(&disc, Kind::Tv, Some(OFFICE), &[(0, episode_role(Some(3), &[15], None))]);
+        let record = office_record();
+        let mut input = inputs(&plan, &disc, 0, Some(&record), &library, &settings);
+        let own = decide(&input).unwrap();
+        assert_eq!(own.path.as_ref().unwrap().components[1], "Season 03");
+        assert_eq!(own.reviews, vec![]);
+        let seasons = BTreeMap::from([(3, "Season 3".to_string())]);
+        let folder = WorkFolder { seasons, ..looked_up(OFFICE, Some("Old Show"), true) };
+        input.folder = Some(&folder);
+        let decision = decide(&input).unwrap();
+        assert_eq!(decision.path, own.path);
+        assert_eq!(decision.reviews, vec![ReviewReason::FolderFound]);
+        assert_eq!(decision.disposition, Disposition::NeedsReview);
     }
 
     #[test]

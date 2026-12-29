@@ -2006,7 +2006,8 @@ mod tests {
             ),
             (
                 serde_json::json!({"format": REVIEW_FORMAT, "overrides": {"subtitle": []}}).to_string(),
-                "review.json: overrides: unknown key \"subtitle\" (identity, season, titles, audio, subtitles, collision)"
+                "review.json: overrides: unknown key \"subtitle\" \
+                 (identity, season, titles, audio, subtitles, collision, folder)"
                     .to_string(),
             ),
         ];
