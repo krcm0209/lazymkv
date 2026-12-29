@@ -980,3 +980,93 @@ mod results_contract {
         assert_eq!(measured.measures.error(), Some("too short"));
     }
 }
+
+/// The rule over the tracks asked for alone (the design's skipped passes), and a copy's verdict beside it (KP4-E16).
+mod only {
+    use super::{centre, comment, mix};
+    use crate::audio::measures::Constants;
+    use crate::audio::rule::{results, results_of, FolderResults, Only, Plain, Rule, Verdict, OTHER_MAIN};
+    use crate::recording::{MemTree, PathKey};
+    use crate::testsupport::level_file_text;
+
+    /// A level folder of main stream `main` (checksum aa) and the candidates `(stream, levels, checksum)`.
+    fn folder(tree: &mut MemTree, dir: &str, main: i64, cands: &[(i64, &[f64], &str)]) -> PathKey {
+        tree.insert_file(&format!("{dir}/main-mix.txt"), level_file_text(mix()));
+        tree.insert_file(&format!("{dir}/main-fc.txt"), level_file_text(centre()));
+        let mut lines = vec![
+            "# lazymkv audio-levels v2 (experiment 13)".to_string(),
+            "file=x.mkv bytes=1 seconds=1 frame_ms=20 band_hz=300-3400".to_string(),
+            format!("main={main} codec=dts profile=DTS-HD_MA channels=6 layout=5.1(side) language=eng fc=yes frames=1 md5=aa"),
+        ];
+        for &(n, values, md5) in cands {
+            tree.insert_file(&format!("{dir}/cand-{n}.txt"), level_file_text(values));
+            lines.push(format!("cand={n} codec=ac3 profile=- channels=2 layout=stereo language=eng frames=1 md5={md5}"));
+        }
+        tree.insert_file(&format!("{dir}/manifest.txt"), lines.join("\n") + "\n");
+        PathKey::new(dir)
+    }
+
+    fn run(tree: &MemTree, dir: &PathKey, only: Option<&Only>) -> Result<FolderResults, String> {
+        let consts = Constants::default();
+        results_of(tree, dir, &Rule::default(), &consts, &mut Plain { consts: &consts }, only)
+    }
+
+    fn verdicts(res: &FolderResults) -> Vec<Verdict> {
+        res.candidates.iter().map(|c| c.verdict).collect()
+    }
+
+    fn copies(res: &FolderResults) -> Vec<Option<&str>> {
+        res.candidates.iter().map(|c| c.duplicate_of.as_deref()).collect()
+    }
+
+    #[test]
+    fn the_rule_reads_only_the_asked_candidates() {
+        let copy: Vec<f64> = mix().iter().map(|v| v - 6.0).collect();
+        let mut tree = MemTree::new(".", "lazymkv-test");
+        let all = folder(&mut tree, "all", 1, &[(2, comment(), "bb"), (3, &copy[..], "cc"), (4, comment(), "cc")]);
+        let alone = folder(&mut tree, "alone", 1, &[(3, &copy[..], "cc")]);
+        let only = |main, cands: &[i64], md5| Only { main, cands: cands.to_vec(), md5 };
+        let one = run(&tree, &all, Some(&only(1, &[3], true))).expect("analysed");
+        let made = run(&tree, &alone, None).expect("analysed");
+        assert_eq!(one.candidates.len(), 1);
+        assert_eq!(format!("{:?}", one.candidates), format!("{:?}", made.candidates));
+        // 4 has the checksum of 3: without checksums it is measured like any other
+        let both = only(1, &[3, 4], false);
+        let res = run(&tree, &all, Some(&both)).expect("analysed");
+        assert_eq!(copies(&res), [None, None]);
+        assert!(!verdicts(&res).contains(&Verdict::Duplicate), "{:?}", verdicts(&res));
+        // a track that is not asked for is no twin
+        let res = run(&tree, &all, Some(&only(1, &[4], true))).expect("analysed");
+        assert_eq!(copies(&res), [None]);
+        assert_eq!(run(&tree, &all, Some(&only(2, &[3], true))), Err(OTHER_MAIN.to_string()));
+    }
+
+    #[test]
+    fn a_copy_has_the_verdict_of_its_twin() {
+        let mut tree = MemTree::new(".", "lazymkv-test");
+        // 4 is a copy of 3, 5 is a copy of the main track
+        let dir = folder(&mut tree, "d", 2, &[(3, comment(), "cc"), (4, comment(), "cc"), (5, mix(), "aa")]);
+        let only = Only { main: 2, cands: vec![3, 4, 5], md5: true };
+        let res = run(&tree, &dir, Some(&only)).expect("analysed");
+        assert_eq!(verdicts(&res), [Verdict::Commentary, Verdict::Commentary, Verdict::Keep]);
+        assert_eq!(copies(&res), [None, Some("3"), Some("2")]);
+        let consts = Constants::default();
+        let plain = results(&tree, &dir, &Rule::default(), &consts, &mut Plain { consts: &consts }).expect("analysed");
+        assert_eq!(verdicts(&plain), [Verdict::Commentary, Verdict::Duplicate, Verdict::Duplicate]);
+        // the veto: stream 1, a 5.1 stream of the same language, comes before the reference
+        let streams: Vec<_> = [(1, 6), (2, 6), (3, 2), (4, 2), (5, 6)]
+            .iter()
+            .map(|&(index, channels)| serde_json::json!({
+                "index": index, "codec_type": "audio", "codec_name": "ac3", "channels": channels,
+                "tags": {"language": "eng"}
+            }))
+            .collect();
+        tree.insert_file("d/streams.json", serde_json::json!({"streams": streams}).to_string());
+        let res = run(&tree, &dir, Some(&only)).expect("analysed");
+        assert_eq!(res.veto.holds, Some(true));
+        assert_eq!(verdicts(&res), [Verdict::ReferenceUnclear, Verdict::ReferenceUnclear, Verdict::Keep]);
+        assert_eq!(copies(&res), [None, Some("3"), Some("2")]);
+        let plain = run(&tree, &dir, None).expect("analysed");
+        assert_eq!(verdicts(&plain), [Verdict::ReferenceUnclear, Verdict::Duplicate, Verdict::Duplicate]);
+    }
+}

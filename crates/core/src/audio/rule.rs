@@ -552,11 +552,53 @@ pub fn results(
     consts: &Constants,
     analyse_fn: &mut dyn AnalyseFn,
 ) -> Result<FolderResults, String> {
+    results_of(tree, folder, rule, consts, analyse_fn, None)
+}
+
+/// What the rule may read of a level folder (design 10.1): a folder can hold more tracks than were asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Only {
+    /// The stream the candidates must have been measured against.
+    pub main: i64,
+    /// The candidates to judge.
+    pub cands: Vec<i64>,
+    /// Whether checksums count.
+    pub md5: bool,
+}
+
+/// `results_of`'s Err for a folder measured against another main stream than `Only::main`.
+pub const OTHER_MAIN: &str = "measured against another track than the one asked for";
+
+/// `results`, given only what `only` names; None is `results`. Err `OTHER_MAIN` when the folder's main is another one.
+/// A candidate that is not asked for is neither a twin nor a peer. With `only`, a copy has its twin's verdict, `Keep`
+/// for a copy of the main track (KP4-E16): the decision reads `Duplicate` as nothing against the track.
+pub fn results_of(
+    tree: &dyn Tree,
+    folder: &PathKey,
+    rule: &Rule,
+    consts: &Constants,
+    analyse_fn: &mut dyn AnalyseFn,
+    only: Option<&Only>,
+) -> Result<FolderResults, String> {
     let why = refusal(tree, folder)?;
     if !why.is_empty() {
         return Err(why);
     }
-    let manifest: Manifest = read_manifest(tree, folder)?;
+    let mut manifest: Manifest = read_manifest(tree, folder)?;
+    if let Some(only) = only {
+        let measured = manifest.main.as_ref().and_then(|m| m.get("main"));
+        if int_text(measured.map(String::as_str))? != only.main {
+            return Err(OTHER_MAIN.to_string());
+        }
+        let mut asked = Vec::new();
+        for c in std::mem::take(&mut manifest.cands) {
+            if only.cands.contains(&int_text(c.get("cand").map(String::as_str))?) {
+                asked.push(c);
+            }
+        }
+        manifest.cands = asked;
+    }
+    let md5_counts = only.map_or(true, |only| only.md5);
     let main = read_levels(tree, &folder.join("main-mix.txt"))?;
     let fc_path = folder.join("main-fc.txt");
     let mut fc = if tree.exists(&fc_path) { read_levels(tree, &fc_path)? } else { Vec::new() };
@@ -575,7 +617,7 @@ pub fn results(
     };
     let dialogue: Option<&[f64]> = if fc.is_empty() { None } else { Some(fc.as_slice()) };
     let mut seen: BTreeMap<String, String> = BTreeMap::new();
-    if let Some(md5) = mainfo.get("md5").filter(|md5| !md5.is_empty()) {
+    if let Some(md5) = mainfo.get("md5").filter(|md5| md5_counts && !md5.is_empty()) {
         seen.insert(md5.clone(), mainfo.get("main").cloned().unwrap_or_else(|| "?".to_string()));
     }
     let mut candidates: Vec<CandidateResult> = Vec::new();
@@ -594,7 +636,7 @@ pub fn results(
             peer: None,
             before_veto: None,
         };
-        let md5 = c.get("md5");
+        let md5 = c.get("md5").filter(|_| md5_counts);
         match md5.and_then(|md5| seen.get(md5)).cloned() {
             Some(first) => r.duplicate_of = Some(first),
             None => {
@@ -647,6 +689,14 @@ pub fn results(
         for r in candidates.iter_mut().filter(|r| r.duplicate_of.is_none()) {
             r.before_veto = Some(r.verdict);
             r.verdict = Verdict::ReferenceUnclear;
+        }
+    }
+    if only.is_some() {
+        for i in 0..candidates.len() {
+            let Some(first) = &candidates[i].duplicate_of else { continue };
+            // A twin is never a copy itself; what is no candidate is the main stream.
+            let twin = candidates.iter().find(|c| c.stream == *first);
+            candidates[i].verdict = twin.map_or(Verdict::Keep, |twin| twin.verdict);
         }
     }
     Ok(FolderResults {

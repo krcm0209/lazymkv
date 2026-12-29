@@ -492,3 +492,46 @@ fn audio_proxy_json_without_a_proxy_records_both_gains_and_parses_with_dev() {
     assert_eq!(kept.encoding.get("read").and_then(|r| r.as_str()),
                Some("add 18 dB in float, convert to the source stream's sample_fmt, then measure (lazymkv-dev levels-from-proxy)"));
 }
+
+/// Four mono and surround streams: a 5.1 main, then three candidates.
+const FOUR: &str = r#"{"streams": [
+  {"index": 1, "codec_type": "audio", "codec_name": "truehd", "channels": 6, "channel_layout": "5.1(side)", "tags": {"language": "eng"}},
+  {"index": 2, "codec_type": "audio", "codec_name": "ac3", "channels": 2, "channel_layout": "stereo", "tags": {"language": "eng"}},
+  {"index": 3, "codec_type": "audio", "codec_name": "ac3", "channels": 1, "channel_layout": "mono", "tags": {"language": "spa"}},
+  {"index": 4, "codec_type": "audio", "codec_name": "ac3", "channels": 6, "channel_layout": "5.1(side)", "tags": {"language": "eng"}}]}"#;
+
+#[test]
+fn the_level_graph_decodes_only_the_asked_streams() {
+    let g = level_graph(&streams(FOUR), 1, &[3], &layouts());
+    let expected = [
+        "[0:1]asplit=2[s1b0][s1b1]".to_string(),
+        format!("[s1b0]aformat=channel_layouts=mono,{TAIL}raw-main-mix.txt[o0]"),
+        format!("[s1b1]pan=mono|c0=FC,{TAIL}raw-main-fc.txt[o1]"),
+        format!("[0:3]aformat=channel_layouts=mono,{TAIL}raw-cand-3.txt[o2]"),
+    ];
+    assert_eq!(g.text, expected.join(";"));
+    assert!(!g.text.contains("peak-"), "{}", g.text);
+    let series: Vec<(&str, &str)> = g.series.iter().map(|x| (x.name.as_str(), x.raw.as_str())).collect();
+    assert_eq!(series, vec![("main-mix", "raw-main-mix.txt"), ("main-fc", "raw-main-fc.txt"),
+                            ("cand-3", "raw-cand-3.txt")]);
+    assert!(g.proxy.is_empty());
+}
+
+#[test]
+fn the_level_arguments_write_checksums_only_when_asked() {
+    let s = streams(FOUR);
+    let g = level_graph(&s, 1, &[3], &layouts());
+    let mut want: Vec<String> =
+        ["-v", "warning", "-nostats", "-nostdin", "-i", "title_t00.mkv", "-/filter_complex", "graph.txt"].map(String::from).to_vec();
+    for k in 0..3 {
+        want.extend(["-map".to_string(), format!("[o{k}]"), "-f".to_string(), "null".to_string(), format!("o{k}")]);
+    }
+    let bare = level_args("title_t00.mkv", &g, None);
+    assert_eq!(bare, want);
+    assert!(!bare.iter().any(|a| a.contains("streamhash") || a.contains("flac")), "{bare:?}");
+    for n in 1..=4 {
+        want.extend(["-map".to_string(), format!("0:{n}")]);
+    }
+    want.extend(["-c", "copy", "-f", "streamhash", "-hash", "md5", "streamhash.txt"].map(String::from));
+    assert_eq!(level_args("title_t00.mkv", &g, Some(&s)), want);
+}
