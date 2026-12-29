@@ -1971,3 +1971,89 @@ fn a_film_with_an_edition_mark_and_a_disc_number_in_brackets_is_found_and_held()
         );
     }
 }
+
+// ---- a bare year at the end of the name that is the title's own ----
+
+/// The identity of a disc named `raw` whose search answer lists the film `Example` and the later film `Example 2000`,
+/// nearly of one length, and whose one feature runs as long as the later one.
+fn later_film(raw: &str) -> Identity {
+    let name = disc_name(Some(raw), None).expect("a name");
+    let results = search(&[
+        ("movie", 1020, "Example", "Example", "1981-08-07"),
+        ("movie", 1021, "Example 2000", "Example 2000", "2000-07-14"),
+    ]);
+    let search_only = LookupInputs { name: Some(&name), search: Some(&results), ..LookupInputs::default() };
+    let record = match record_to_fetch(&search_only, None).expect("one film").id {
+        1020 => movie_record(1020, "Example", "1981-08-07", Some(90)),
+        _ => movie_record(1021, "Example 2000", "2000-07-14", Some(88)),
+    };
+    let inputs = LookupInputs { record: Some(&record), ..search_only };
+    identify(&inputs, Kind::Movie, &features(&[88 * 60]), &Settings::default())
+}
+
+#[test]
+fn a_title_that_ends_in_a_year_is_not_taken_for_the_shorter_title() {
+    for raw in ["EXAMPLE_2000", "Example 2000 Disc 1", "EXAMPLE_2000_D1", "EXAMPLE_2000_UHD", "Example 2000 (Disc 1)"] {
+        let identity = later_film(raw);
+        assert_eq!((identity.step, identity.tmdb), (IdentityStep::TmdbOne, Some(movie(1021))), "{raw}");
+        assert_eq!(identity.plausible, [movie(1021)], "{raw}");
+        assert!(identity.evidence.iter().any(|sentence| sentence.contains("by the name with its year kept")), "{raw}");
+    }
+    // A year in brackets is the release's.
+    assert_eq!(later_film("Example (2000)").tmdb, Some(movie(1020)));
+}
+
+#[test]
+fn a_name_with_a_bare_year_is_searched_with_it_and_without_it() {
+    let queries = |raw: &str| {
+        let name = disc_name(Some(raw), None).expect("a name");
+        search_queries(&LookupInputs { name: Some(&name), ..LookupInputs::default() })
+    };
+    assert_eq!(queries("EXAMPLE_2000_D1"), ["EXAMPLE", "EXAMPLE 2000"]);
+    assert_eq!(queries("Example (2000)"), ["Example"]);
+    // Two searches at most: a tag that may be the title's own keeps its search.
+    assert_eq!(queries("EXAMPLE_3D_2010"), ["EXAMPLE", "EXAMPLE 3D"]);
+}
+
+#[test]
+fn a_release_year_at_the_end_of_the_name_still_finds_the_film() {
+    let identity = fitting_film("EXAMPLE_FILM_1986", &[FILM_A], &Settings::default());
+    assert_eq!((identity.step, identity.tmdb), (IdentityStep::TmdbOne, Some(movie(1001))));
+    assert_eq!(
+        identity.evidence,
+        sentences(&[
+            "name 'EXAMPLE_FILM_1986' cleaned to 'EXAMPLE FILM'",
+            "1 of 1 search results are plausible: movie 1001",
+            "the runtime check passes",
+        ])
+    );
+}
+
+#[test]
+fn a_release_year_does_not_hide_a_tag_of_the_titles_own() {
+    let results = search(&[
+        ("movie", 1010, "Example", "Example", "1978-05-09"),
+        ("movie", 1012, "Example 2010", "Example 2010", "2011-05-09"),
+        ("movie", 1011, "Example 3D", "Example 3D", "2010-05-09"),
+    ]);
+    for raw in ["EXAMPLE_3D_2010", "Example 3D 2010 (Disc 1)", "Example 3D 2010 - Blu-ray™"] {
+        let name = disc_name(Some(raw), None).expect("a name");
+        let inputs = LookupInputs { name: Some(&name), search: Some(&results), ..LookupInputs::default() };
+        assert_eq!(record_to_fetch(&inputs, None), Some(movie(1011)), "{raw}");
+    }
+}
+
+#[test]
+fn a_title_with_a_tag_and_a_year_of_its_own_is_found_before_any_shorter_one() {
+    let results = search(&[
+        ("movie", 1010, "Example", "Example", "1978-05-09"),
+        ("movie", 1011, "Example US", "Example US", "2010-05-09"),
+        ("movie", 1012, "Example 2049", "Example 2049", "2011-05-09"),
+        ("movie", 1013, "Example US 2049", "Example US 2049", "2012-05-09"),
+    ]);
+    for raw in ["EXAMPLE_US_2049", "Example US 2049 (Disc 1)", "Example US 2049 - Ultra HD™"] {
+        let name = disc_name(Some(raw), None).expect("a name");
+        let inputs = LookupInputs { name: Some(&name), search: Some(&results), ..LookupInputs::default() };
+        assert_eq!(record_to_fetch(&inputs, None), Some(movie(1013)), "{raw}");
+    }
+}
