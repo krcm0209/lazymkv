@@ -635,12 +635,12 @@ mod tests {
         }
     }
 
-    /// The app gave the connection up after ten seconds, and its snapshot was in the channel already.
+    /// The app gave the connection up after half a minute, and its snapshot was in the channel already.
     #[test]
     fn a_snapshot_of_a_connection_that_was_given_up_changes_nothing() {
         let mut app = App::starts();
         app.on(Event::Pipe(PipeEvent::Connected));
-        app.now += 10;
+        app.now += 30;
         assert!(app.on(Event::Tick).contains(&Command::Link(LinkCommand::Disconnect)));
         app.came(Incoming::Snapshot(Box::new(Snapshot { jobs: Vec::new(), overview: all_well() })));
         assert_eq!(app.page().sign.title, words::TITLE_UNREACHABLE);
@@ -1103,10 +1103,10 @@ mod tests {
             app.lost();
             (moment, app)
         });
-        // The app gave it up, since it said nothing for ten seconds.
+        // The app gave it up, since it said nothing for half a minute.
         let mut silent = App::starts();
         silent.on(Event::Pipe(PipeEvent::Connected));
-        silent.now += 10;
+        silent.now += 30;
         assert!(silent.on(Event::Tick).contains(&Command::Link(LinkCommand::Disconnect)));
         for (moment, mut app) in [("the first look", App::starts()), ("given up", silent)].into_iter().chain(lost) {
             assert_eq!(app.on(Event::Close), [Command::End], "{moment}");

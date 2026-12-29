@@ -10,7 +10,9 @@ use lazymkv_core::toolver::{standing, Standing};
 use lazymkv_platform::{ConnectError, RunError, TaskState};
 
 /// How long an open connection may go without a snapshot that this app can read; then it counts as refused (SP-R2).
-const SILENCE_S: u64 = 10;
+/// An engine opens its pipe first and answers after MakeMKV's first look at the drives, which took 5 to 12 seconds in
+/// 80 recorded starts. Told earlier, the user of a slow PC would read that somebody else runs it (SP-E69).
+const SILENCE_S: u64 = 30;
 /// How long an engine gets to come up, or to come back, before the page says that it did not. For as long the app looks
 /// for it every second.
 const COMES_UP_S: u64 = 30;
@@ -829,12 +831,35 @@ mod tests {
 
     #[test]
     fn a_pipe_that_says_nothing() {
-        let steps = [all_at(0, [Tick, Connected]), ticks(1..=9)].concat();
+        let steps = [all_at(0, [Tick, Connected]), ticks(1..=29)].concat();
         assert_eq!(run(&steps), (vec![(Connect, 0), (SayHello, 0)], Link::Looking));
-        let steps = [steps, ticks(10..=15)].concat();
+        let steps = [steps, ticks(30..=35)].concat();
         let (commands, link) = run(&steps);
-        assert_eq!(commands[2..], [(Disconnect, 10), (Connect, 15)]);
+        assert_eq!(commands[2..], [(Disconnect, 30), (Connect, 35)]);
         assert_eq!(link, Link::Unreachable);
+    }
+
+    /// SP-E69: an engine opens its pipe before MakeMKV's first look at the drives, and answers after it. Until then the
+    /// page says what it said before, and does not blame another Windows user.
+    #[test]
+    fn an_engine_that_starts_slowly_changes_nothing_until_it_speaks() {
+        let started = [none_there(0), all_at(0, [Pressed(LinkPress::Start), EngineRun(Ok(()))])].concat();
+        for (way, before) in [
+            (Vec::new(), Link::Looking),
+            ([live(0), all_at(0, [Lost])].concat(), Link::Looking),
+            ([live(0), all_at(0, [stopping(StopReason::Restart), Lost])].concat(), Link::Starting),
+            (started, Link::Starting),
+            (none_there(0), not_running(None, TaskState::Ready, None)),
+        ] {
+            let opened = [way, all_at(1, [Tick, Connected])].concat();
+            let slow = [opened, ticks(2..=30)].concat();
+            for second in 2..=30 {
+                let until = slow.iter().filter(|(_, at)| *at <= second).cloned().collect::<Vec<_>>();
+                assert_eq!(link(&until), before, "second {second}");
+            }
+            assert_eq!(link(&[slow.clone(), all_at(30, [Came(Heard::Snapshot)])].concat()), Link::Live);
+            assert_eq!(link(&[slow, ticks(31..=31)].concat()), Link::Unreachable);
+        }
     }
 
     #[test]
@@ -934,11 +959,11 @@ mod tests {
     #[test]
     fn an_engine_that_comes_late_may_still_say_its_first_word() {
         let pressed = [none_there(0), all_at(0, [Pressed(LinkPress::Start)]), nobody(1..=27)].concat();
-        let steps = [pressed, all_at(28, [Tick, Connected]), ticks(29..=37)].concat();
+        let steps = [pressed, all_at(28, [Tick, Connected]), ticks(29..=57)].concat();
         assert_eq!(seconds_of(RunEngine, &steps), [0, 5, 10, 15, 20, 25]);
         assert_eq!(link(&steps), Link::Starting);
-        assert_eq!(link(&[steps.clone(), all_at(37, [Came(Heard::Snapshot)])].concat()), Link::Live);
-        assert_eq!(link(&[steps, ticks(38..=38)].concat()), Link::Unreachable);
+        assert_eq!(link(&[steps.clone(), all_at(57, [Came(Heard::Snapshot)])].concat()), Link::Live);
+        assert_eq!(link(&[steps, ticks(58..=58)].concat()), Link::Unreachable);
     }
 
     #[test]
@@ -1280,9 +1305,9 @@ mod tests {
             }
         }
         // A connection's that was closed for its silence.
-        let silent = [all_at(0, [Tick, Connected]), ticks(1..=10)].concat();
+        let silent = [all_at(0, [Tick, Connected]), ticks(1..=30)].concat();
         for event in [Came(Heard::Snapshot), Lost, stopping(StopReason::Update)] {
-            assert_eq!(link(&[silent.clone(), all_at(10, [event])].concat()), Link::Unreachable);
+            assert_eq!(link(&[silent.clone(), all_at(30, [event])].concat()), Link::Unreachable);
         }
     }
 
