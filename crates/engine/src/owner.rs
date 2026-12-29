@@ -348,6 +348,9 @@ pub(crate) enum Msg {
     CheckListed,
     /// `EngineHandle::stop`.
     Stop,
+    /// A thread that the engine is of no use without panicked (WR-R8): "the drives' thread" or "the clients' thread",
+    /// as `spawn_part` was told. Def: the installer's watcher, task 2. Use: the same.
+    PartFailed(&'static str),
     /// A line for engine.log from a thread that holds no store: the serve thread's refusals and failed accepts (design
     /// part 3.5; Ruling W10).
     Log(String),
@@ -580,6 +583,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
     let notifications = spawn_notifier(Box::new(Delivered { sink: notify, _done: delivered }), Arc::clone(&store));
     let shown = Arc::new(Mutex::new(BTreeMap::new()));
     let busy = Arc::new(AtomicBool::new(false));
+    let asked = Arc::new(AtomicBool::new(false));
     let clients = Arc::new(Clients::new());
     let parts = Parts {
         host,
@@ -593,6 +597,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         secrets,
         shares,
         busy: Arc::clone(&busy),
+        asked: Arc::clone(&asked),
         env,
         clients: Arc::clone(&clients),
         ctl: config.ctl.clone(),
@@ -649,6 +654,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         notify_stop,
         #[cfg(any(test, feature = "testkit"))]
         busy,
+        asked,
         store,
         jobs: shown,
         serve,
@@ -685,6 +691,8 @@ pub struct EngineHandle {
     /// The owner's `busy`, set after each message it handles.
     #[cfg(any(test, feature = "testkit"))]
     busy: Arc<AtomicBool>,
+    /// The owner's `Parts::asked`.
+    asked: Arc<AtomicBool>,
     /// The data folder's store, for the `engine stopped` line.
     store: Arc<Store>,
     /// The owner's records, replaced after each persisted transition.
@@ -774,10 +782,11 @@ impl EngineHandle {
         ShutdownHandle { sender: self.sender.clone() }
     }
 
-    /// True once the owner thread has left its loop, after a `shutdown` request or a stop; false when `timeout` passed
-    /// first; None waits without a limit (engine.md:581 (b)). It waits on `owner_done`, which the owner thread's end
-    /// closes, a panic included, so it wakes once, when the thread ends, and never polls (review round 1 of pull
-    /// request 3, R35). Def: T3-10, PR #14 review round 1 (R35). Use: T3-10, T3-23.
+    /// True once the owner thread has left its loop, after a `shutdown` request, a stop or a part that failed
+    /// (`Msg::PartFailed`); false when `timeout` passed first; None waits without a limit (engine.md:581 (b)). It waits
+    /// on `owner_done`, which the owner thread's end closes, a panic included, so it wakes once, when the thread ends,
+    /// and never polls (review round 1 of pull request 3, R35). Def: T3-10, PR #14 review round 1 (R35). Use: T3-10,
+    /// T3-23.
     pub fn wait_for_exit(&self, timeout: Option<Duration>) -> bool {
         match timeout {
             None => {
@@ -786,6 +795,13 @@ impl EngineHandle {
             }
             Some(timeout) => !matches!(self.owner_done.recv_timeout(timeout), Err(RecvTimeoutError::Timeout)),
         }
+    }
+
+    /// Whether the owner took a stop that somebody asked for (WR-R7): a `shutdown` request, or `ShutdownHandle`'s. Read
+    /// it once `wait_for_exit` has returned. False then means that the engine ended by itself. Def: the installer's
+    /// watcher, task 2. Use: `native::run_with`.
+    pub fn stop_asked(&self) -> bool {
+        self.asked.load(Ordering::SeqCst)
     }
 
     /// Cancels every running step's CancelToken (CheckSpace and Eject included), drops their results, writes the
@@ -1563,6 +1579,32 @@ fn spawn_cleanup_schedule(sender: Sender<Msg>, stop: Receiver<()>, period: Durat
     })
 }
 
+/// Runs `run` on a thread of its own, for a part that the engine is of no use without: when it panics, `owner` gets
+/// `Msg::PartFailed` with `part` (WR-R8). A thread that ends by itself sends nothing. Def: the installer's watcher,
+/// task 2. Use: `spawn_drive_thread`, `ipc_server::spawn_serve`.
+pub(crate) fn spawn_part(
+    part: &'static str,
+    owner: Sender<Msg>,
+    run: impl FnOnce() + Send + 'static,
+) -> JoinHandle<()> {
+    struct Told {
+        part: &'static str,
+        owner: Sender<Msg>,
+    }
+    impl Drop for Told {
+        fn drop(&mut self) {
+            if thread::panicking() {
+                let _ = self.owner.send(Msg::PartFailed(self.part));
+            }
+        }
+    }
+    let told = Told { part, owner };
+    thread::spawn(move || {
+        let _told = told;
+        run()
+    })
+}
+
 /// The drive thread (design part 4.4): it hands each drive event to the owner until `stop` is raised, and the list of
 /// optical drives at its start and whenever it has changed since, asked for every `OPTICAL_EVERY`. Def: T22. Changed:
 /// the desktop app's engine part, task 2 (the list).
@@ -1572,7 +1614,7 @@ fn spawn_drive_thread(
     sender: Sender<Msg>,
     stop: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
-    thread::spawn(move || {
+    spawn_part("the drives' thread", sender.clone(), move || {
         let mut told: Option<Vec<String>> = None;
         let mut asked: Option<Instant> = None;
         while !stop.load(Ordering::SeqCst) {
@@ -1631,6 +1673,9 @@ struct Parts {
     /// Whether a step, a lookup round or a check is outstanding, set after each message and cleared at shutdown
     /// (`EngineHandle::busy`, Ruling R24.c1).
     busy: Arc<AtomicBool>,
+    /// Whether a stop that somebody asked for was taken (WR-R7), set by `Owner::shutdown` and read through
+    /// `EngineHandle::stop_asked`. Def: the installer's watcher, task 2. Use: the same.
+    asked: Arc<AtomicBool>,
     /// What the self-test and the re-checks run with, the last scan's Java use and the MakeMKV state among it (design
     /// part 9.4).
     env: CheckEnv,
@@ -2542,8 +2587,10 @@ impl Owner {
     /// steps, only `quiet_message` runs, and the shutdown ends once no step runs (design part 3.8). What is due at a
     /// time (`next_due`) runs when that time comes with no message, and after the first message that ends past it, so a
     /// stream of messages never holds it up (EP-R3). Where the configuration says so, the first look at the folders
-    /// begins before the first message (EP-R24).
+    /// begins before the first message (EP-R24). A part that failed also ends the loop, and the clients then hear that
+    /// the engine starts again (WR-R8).
     fn run(mut self, inbox: Receiver<Msg>) {
+        let mut reason = StopReason::Stop;
         self.makemkv_changed();
         if self.parts.folders_at_start && !self.stopping {
             self.queue_check(NO_CLIENT, None, CheckWork::Folders { second: false });
@@ -2556,6 +2603,11 @@ impl Owner {
             };
             let message = match received {
                 Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(Msg::PartFailed(part)) if self.quiet.is_none() => {
+                    self.store.log(&format!("{part} failed, so the engine ends"));
+                    reason = StopReason::Restart;
+                    break;
+                }
                 Ok(message) => message,
                 Err(RecvTimeoutError::Timeout) => {
                     self.on_due(Instant::now());
@@ -2580,7 +2632,7 @@ impl Owner {
                 self.on_due(now);
             }
         }
-        self.shut_down(&inbox);
+        self.shut_down(&inbox, reason);
     }
 
     /// When `on_due` has something to do next; None while nothing waits for a time, and while the engine stops, so the
@@ -2669,7 +2721,8 @@ impl Owner {
     /// One message, outside a forced shutdown.
     fn on_message(&mut self, message: Msg) {
         match message {
-            Msg::Stop => {}
+            // `run` takes both.
+            Msg::Stop | Msg::PartFailed(_) => {}
             Msg::Drive(DriveEvent::Arrived { drive, root }) => self.on_arrived(drive, root),
             Msg::Drive(DriveEvent::Removed { drive }) => self.on_removed(&drive),
             Msg::Arrival(outcome) => self.on_arrival(outcome),
@@ -2758,6 +2811,8 @@ impl Owner {
                 self.turn_away(stream, reason);
             }
             Msg::Log(line) => self.store.log(&line),
+            // The engine ends anyway, as somebody asked.
+            Msg::PartFailed(part) => self.store.log(&format!("{part} failed while the engine stops")),
             Msg::Gone { client } => self.kill_command_of(client),
             Msg::CommandDone { .. } | Msg::CommandRefetched { .. } => {}
             Msg::CleanupDone => self.cleanup_ended(),
@@ -3165,11 +3220,12 @@ impl Owner {
     /// and for a start of the desktop app, writing the engine.log lines that come while a step or an eject still runs,
     /// then releases KeepAwake and closes every client. An overview that is still owed goes out first, and `stopping`
     /// last, unless `close_and_stop` sent both. A client that connects while all this lasts is told `stopping` too
-    /// (`turn_away`); one that comes after the last look at `inbox` is not.
-    fn shut_down(&mut self, inbox: &Receiver<Msg>) {
+    /// (`turn_away`); one that comes after the last look at `inbox` is not. `reason` is what they are told when no
+    /// `shutdown` gave one.
+    fn shut_down(&mut self, inbox: &Receiver<Msg>, reason: StopReason) {
         // The reason the clients were told stays, and a stop while a forced shutdown waits keeps that shutdown's.
         let waiting = self.quiet.as_ref().map(|quiet| quiet.reason);
-        let reason = self.said_stopping.or(waiting).unwrap_or_default();
+        let reason = self.said_stopping.or(waiting).unwrap_or(reason);
         self.push_overview();
         self.stop_command(NO_CLIENT, reason);
         self.drive_stop.store(true, Ordering::SeqCst);
@@ -6737,7 +6793,8 @@ impl Owner {
     /// is let finish, and a running check is cancelled; the owner then waits for every step (`quiet_message`) and ends
     /// in `finish_shutdown`. A pulled disc's killed step is not a running step (M3, `is_running_step`; review round 1,
     /// V4, RR1-10): it is neither counted nor cancelled, so its job keeps waiting for its disc, and the owner still
-    /// waits for it and drops its result (`step_done`, `shut_down`).
+    /// waits for it and drops its result (`step_done`, `shut_down`). A stop that is taken is noted as asked for
+    /// (WR-R7).
     fn shutdown(&mut self, client: u64, id: Option<u64>, force: bool, reason: StopReason) {
         // Read before the loop below bumps the generations, which would make a second worker of a job look stale.
         let running_step: Vec<bool> = self.workers.iter().map(|worker| self.is_running_step(worker)).collect();
@@ -6750,12 +6807,13 @@ impl Owner {
             .collect();
         running.sort();
         running.dedup();
+        if !running.is_empty() && !force {
+            return self.reply(client, id, Err(steps_running(&running)));
+        }
+        self.parts.asked.store(true, Ordering::SeqCst);
         if running.is_empty() {
             self.reply(client, id, Ok(Value::Null));
             return self.close_and_stop(client, reason);
-        }
-        if !force {
-            return self.reply(client, id, Err(steps_running(&running)));
         }
         self.push_overview();
         self.stop_command(client, reason);

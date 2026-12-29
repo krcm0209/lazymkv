@@ -631,6 +631,28 @@ impl Store {
     }
 }
 
+/// From here on, a panic on any thread of this process also adds a line to the engine.log in `data`, after the hook
+/// that was there before has run (WR-R9). The line says where in the source it was, so that a report says something of
+/// the cause: the file without its folder, which can name the user of the PC that built the program, and not the
+/// panic's own text, which can hold a path. A panic that is caught gives the line too. It does not go through
+/// `Store::log`, whose lock the thread that panics may hold. The hook is the whole process's, so only an engine that a
+/// watcher started sets it. Def: the installer's watcher, task 2. Use: `native::run_with`.
+#[cfg(any(windows, test))]
+pub(crate) fn log_failed_parts(data: &Path) {
+    let (file, previous) = (data.join(ENGINE_LOG), data.join(ENGINE_LOG_PREVIOUS));
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        before(panic);
+        let now = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs());
+        let place = panic.location().map_or(String::new(), |place| {
+            let source = place.file().rsplit(['/', '\\']).next().unwrap_or_default();
+            format!(" at {source}:{}", place.line())
+        });
+        let line = format!("{now} a part of lazymkv failed{place}\n");
+        let _ = append_rotated(&file, &previous, ENGINE_LOG_LIMIT, line.as_bytes());
+    }));
+}
+
 /// The writing end of a console mirror (`console_mirror`): it queues each write for the mirror thread and never
 /// blocks (review round 1 of pull request 3, V5). Def: PR #14 review round 1 (V5). Use: owner.rs.
 pub(crate) struct ConsoleMirror {
@@ -1068,6 +1090,44 @@ mod tests {
         assert_eq!(fs::read_to_string(tmp.0.join("engine.log")).unwrap(), "7 new\n");
         let kept = fs::metadata(tmp.0.join("engine.previous.log")).unwrap().len();
         assert_eq!(kept, 9_999_999 + "7 fits\n".len() as u64);
+    }
+
+    /// What the next test runs as a program of its own, since the hook is the whole process's. The thread fails while
+    /// it holds the log's own lock. Without LAZYMKV_TEST_DATA it returns at once.
+    #[test]
+    #[ignore = "a_failed_part_is_a_line_in_engine_log starts it"]
+    fn a_thread_fails() {
+        let Some(data) = std::env::var_os("LAZYMKV_TEST_DATA").map(PathBuf::from) else {
+            return;
+        };
+        log_failed_parts(&data);
+        let store = store_in(&data);
+        let failing = thread::spawn(move || {
+            let _held = store.console.lock().unwrap();
+            panic!("said-1c7a")
+        });
+        let deadline = Instant::now() + Duration::from_secs(10) * ci_factor();
+        while !failing.is_finished() {
+            assert!(Instant::now() < deadline, "the hook waits for the log's lock");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_failed_part_is_a_line_in_engine_log() {
+        let tmp = Temp::new("log-failed");
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "store::tests::a_thread_fails", "--ignored", "--nocapture"])
+            .env("LAZYMKV_TEST_DATA", &tmp.0)
+            .output()
+            .unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        assert!(run.status.success(), "{said}");
+        assert!(said.contains("said-1c7a"), "the hook before it still runs: {said}");
+        let log = fs::read_to_string(tmp.0.join("engine.log")).unwrap();
+        let line = log.strip_suffix('\n').and_then(|line| line.split_once(" a part of lazymkv failed at store.rs:"));
+        let (time, row) = line.unwrap_or_else(|| panic!("{log}"));
+        assert!(time.parse::<u64>().is_ok() && row.parse::<u32>().is_ok(), "{log}");
     }
 
     #[test]

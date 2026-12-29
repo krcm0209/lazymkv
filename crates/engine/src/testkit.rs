@@ -436,10 +436,15 @@ fn read_record(job_dir: &Path) -> Option<JobRecord> {
 struct SharedDrives {
     drives: Arc<Mutex<ScriptedDrives>>,
     script: DriveScript,
+    /// `Harness::fail_drives`: the next look panics, once.
+    fail: Arc<AtomicBool>,
 }
 
 impl DriveWatcher for SharedDrives {
     fn next(&mut self, timeout: Duration) -> Option<DriveEvent> {
+        if self.fail.swap(false, Ordering::SeqCst) {
+            panic!("the test makes the drives' thread fail");
+        }
         lock(&self.drives).next(timeout)
     }
 
@@ -520,6 +525,8 @@ pub struct Harness {
     scripted: bool,
     script: DriveScript,
     drives: Arc<Mutex<ScriptedDrives>>,
+    /// Raised by `fail_drives`, taken back by the look that fails.
+    drives_fail: Arc<AtomicBool>,
     queued: Mutex<Vec<Queued>>,
     ejector: Arc<RecordingEjector>,
     processes: Arc<dyn ProcessGuard>,
@@ -731,6 +738,15 @@ impl Harness {
         folders.harness(defaults, settings, runner)
     }
 
+    /// The drive watcher every engine of this harness gets.
+    fn shared_drives(&self) -> SharedDrives {
+        SharedDrives {
+            drives: Arc::clone(&self.drives),
+            script: self.script.clone(),
+            fail: Arc::clone(&self.drives_fail),
+        }
+    }
+
     /// Starts an engine with `start_until` and the stop hook over the harness's data folder and fakes, on a fresh
     /// `MemoryIpc`, so a restarted engine never meets the transport its predecessor's stop closed.
     fn start(&self) {
@@ -738,7 +754,7 @@ impl Harness {
         let ipc = Arc::new(ipc);
         *lock(&self.ipc) = (Arc::clone(&ipc), connector);
         let platform = Platform {
-            drives: Box::new(SharedDrives { drives: Arc::clone(&self.drives), script: self.script.clone() }),
+            drives: Box::new(self.shared_drives()),
             ejector: Arc::clone(&self.ejector) as _,
             processes: Arc::clone(&self.processes),
             awake: Arc::clone(&self.awake) as _,
@@ -1677,6 +1693,25 @@ impl Harness {
         lock(&self.engine).as_ref().is_none_or(|engine| engine.wait_for_exit(Some(timeout)))
     }
 
+    /// Makes the running engine's drives' thread panic at its next look, once. After it the engine ends by itself, so a
+    /// test then calls `ended`, since `restart` and the drop take the panic for a failed test. Def: the installer's
+    /// watcher, task 2. Use: the same, task 4.
+    pub fn fail_drives(&self) {
+        self.deliver();
+        self.drives_fail.store(true, Ordering::SeqCst);
+    }
+
+    /// Waits until the running engine has ended without `EngineHandle::stop` (20 s cap, 80 s under CI), then gives its
+    /// `stop_asked` and what `stop` gave. No engine runs after it. Def: the installer's watcher, task 2. Use: the same,
+    /// task 4.
+    pub fn ended(&self) -> (bool, Result<(), String>) {
+        let cap = 2 * WAIT_CAP * ci_factor();
+        assert!(self.wait_for_exit(cap), "the engine did not end within {cap:?}");
+        let engine = lock(&self.engine).take().expect("an engine ran");
+        let asked = engine.stop_asked();
+        (asked, engine.stop().map_err(|error| error.to_string()))
+    }
+
     /// Registers `action` to run once, before the first spawn whose arguments hold every one of `needles`, each as a
     /// substring of some argument (as the stand-ins match theirs), and then lets that spawn go ahead (design part
     /// 12.2). Only `new`'s `TestGuard` runs the actions. Def: T24. Use: T24.
@@ -1767,7 +1802,7 @@ impl Harness {
         protect_data_folder(&harness.data, &sid).unwrap_or_else(|text| panic!("the harness's data folder: {text}"));
         fs::write(&settings_file, written).expect("the harness writes data/settings.json again");
         note_version(&harness.data);
-        let drives = SharedDrives { drives: Arc::clone(&harness.drives), script: harness.script.clone() };
+        let drives = harness.shared_drives();
         let kept = Arc::clone(&harness.console_handler);
         let console_stop = move |handler: Box<dyn Fn() + Send + Sync>| -> io::Result<()> {
             *lock(&kept) = Some(handler);
@@ -2081,6 +2116,7 @@ impl Folders {
             ejector: Arc::new(RecordingEjector::new().with_removals(script_end.clone())),
             script: script_end,
             drives: Arc::new(Mutex::new(drives)),
+            drives_fail: Arc::default(),
             queued: Mutex::default(),
             processes: runner.processes,
             awake: Arc::new(CountingKeepAwake::new()),

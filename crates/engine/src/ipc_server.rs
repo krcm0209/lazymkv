@@ -24,7 +24,7 @@ use lazymkv_core::settings::{Settings, SettingsProblem};
 use lazymkv_platform::{IpcTransport, SecretStore};
 use serde_json::{json, Value};
 
-use crate::owner::{Msg, NO_EVENT_ACTIONS};
+use crate::owner::{spawn_part, Msg, NO_EVENT_ACTIONS};
 use crate::store::{StoredFolder, StoredSessions};
 
 /// One client's queue length; a full queue drops the client (design part 4.4, S52). Def: T26. Use: T26.
@@ -676,13 +676,13 @@ pub(crate) fn secret_states(secrets: &dyn SecretStore, shares: &BTreeSet<String>
 /// refused client, is logged as `refused a pipe client: <error>` and the next accept follows at once; any other kind
 /// is logged as `the pipe could not accept a client: <error>` and the next accept follows after `ACCEPT_PAUSE`. The
 /// thread also ends when the owner is gone, or when a stream comes after `stop` was raised: `EngineHandle::stop` raises
-/// it, then closes the transport. Def: T26, T3-10. Use: T26, T3-10.
+/// it, then closes the transport. When it panics the engine ends (`spawn_part`). Def: T26, T3-10. Use: T26, T3-10.
 pub(crate) fn spawn_serve(
     transport: Arc<dyn IpcTransport>,
     stop: Arc<AtomicBool>,
     owner: Sender<Msg>,
 ) -> JoinHandle<()> {
-    thread::spawn(move || loop {
+    spawn_part("the clients' thread", owner.clone(), move || loop {
         match transport.accept() {
             Ok(stream) => {
                 if stop.load(Ordering::SeqCst) || owner.send(Msg::Connect(stream)).is_err() {
@@ -895,6 +895,23 @@ mod tests {
             let _ = done.send(serve.join().is_ok());
         });
         assert_eq!(ended.recv_timeout(Duration::from_secs(5)), Ok(true));
+    }
+
+    /// WR-R8: the engine would run on and let nobody in.
+    #[test]
+    fn a_serve_thread_that_fails_tells_the_owner() {
+        struct Failing;
+        impl IpcTransport for Failing {
+            fn accept(&self) -> io::Result<IpcStream> {
+                panic!("the transport of a test fails")
+            }
+            fn close(&self) {}
+        }
+        let (owner, inbox) = channel();
+        let serve = spawn_serve(Arc::new(Failing), Arc::new(AtomicBool::new(false)), owner);
+        assert!(serve.join().is_err());
+        let sent: Vec<Msg> = inbox.try_iter().collect();
+        assert!(matches!(&sent[..], [Msg::PartFailed("the clients' thread")]));
     }
 
     /// PR #14 review round 1 (R54): `take_one` takes one while the count is above 0 and leaves 0 alone.

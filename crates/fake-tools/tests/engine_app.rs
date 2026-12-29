@@ -313,7 +313,7 @@ fn a_stop_says_why() {
         h.insert("tok0", DISC_A);
         h.wait("the scan runs", |h| h.steps().calls() == ["RunScan"]);
     }
-    let ways: [(&str, &str, fn(&Harness, &mut Client)); 6] = [
+    let ways: [(&str, &str, fn(&Harness, &mut Client)); 7] = [
         ("shutdown for an update", "update", |_, c| ok(c, json!({"force": false, "reason": "update"}))),
         ("shutdown with no reason", "stop", |_, c| ok(c, json!({"force": false}))),
         ("force while a step runs", "stop", |h, c| {
@@ -326,6 +326,10 @@ fn a_stop_says_why() {
         }),
         ("the shutdown handle", "stop", |h, _| h.shutdown_handle().shutdown(false)),
         ("the end of the program", "stop", |h, _| h.restart()),
+        ("a part that fails", "restart", |h, _| {
+            h.fail_drives();
+            let _ = h.ended();
+        }),
     ];
     for (way, reason, stop) in ways {
         let h = scripted(vec![("RunScan", StepScript::Hang)]);
@@ -336,6 +340,49 @@ fn a_stop_says_why() {
         assert_eq!((last.kind.as_str(), &last.payload), ("stopping", &json!({"reason": reason})), "{way}");
         assert_eq!(news.iter().filter(|envelope| envelope.kind == "stopping").count(), 1, "{way}: {news:?}");
     }
+}
+
+/// WR-R8: without its drives' thread the engine would run on and see no disc.
+#[test]
+fn a_part_that_fails_ends_the_engine_unasked() {
+    let h = scripted(vec![]);
+    h.fail_drives();
+    let (asked, stopped) = h.ended();
+    assert!(!asked);
+    assert_eq!(stopped, Err("lazymkv-engine: an engine thread panicked".to_string()));
+    assert!(h.engine_log().contains("the drives' thread failed, so the engine ends"), "{}", h.engine_log());
+}
+
+#[test]
+fn a_stop_that_was_asked_for_is_known_as_one() {
+    let h = scripted(vec![]);
+    let (mut c, _) = opened(&h);
+    c.ok("shutdown", json!({"force": false}));
+    assert_eq!(h.ended(), (true, Ok(())));
+}
+
+/// Else the watcher would start an engine again that somebody stopped. The step goes on after its cancel, so the forced
+/// shutdown still waits for it when the thread fails.
+#[test]
+fn a_part_that_fails_during_an_asked_stop_leaves_it_one() {
+    let slow = StepResult { event: None, message: None };
+    let h = scripted(vec![("RunScan", StepScript::After(Duration::from_secs(3) * ci_factor(), slow))]);
+    let (mut c, _) = opened(&h);
+    h.insert("tok0", DISC_A);
+    h.wait("the scan runs", |h| h.steps().calls() == ["RunScan"]);
+    c.send("shutdown", json!({"force": true}));
+    // A request is refused only while the forced shutdown waits.
+    assert_eq!(c.err("history", json!({})), STOPPING);
+    h.fail_drives();
+    h.wait("the line of the failure", |h| {
+        h.engine_log().contains("the drives' thread failed while the engine stops")
+    });
+    assert_eq!(c.err("history", json!({})), STOPPING, "the shutdown still waited");
+    let (asked, stopped) = h.ended();
+    assert!(asked && stopped.is_err(), "{asked}, {stopped:?}");
+    let (last, news) = c.to_the_end();
+    let last = last.unwrap_or_else(|| panic!("the last line is no push of the news: {news:?}"));
+    assert_eq!((last.kind.as_str(), &last.payload), ("stopping", &json!({"reason": "stop"})));
 }
 
 /// The step goes on after its cancel, so the forced shutdown still waits for it when the program stops the engine.

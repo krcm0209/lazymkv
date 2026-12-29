@@ -120,7 +120,9 @@ fn schtasks(arguments: &[&str]) -> Result<Ended, String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::fs;
+    use std::io::Write;
     use std::process::Command;
+    use std::time::Instant;
 
     use lazymkv_core::testsupport::Scratch;
     use windows_sys::Win32::Foundation::{GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ};
@@ -477,6 +479,74 @@ pub(crate) mod tests {
         for (kind, name) in TASKS {
             assert_eq!(trial.tasks.state(kind), Ok(TaskState::Missing), "{name}");
         }
+    }
+
+    /// What runs of the next test's two programs, one `<program> <process id>` for each, in small letters. Its count of
+    /// pings tells them from every other program. The question needs no module of PowerShell, whose folders the program
+    /// that runs the tests may have changed.
+    fn waiting_and_waited_for() -> Result<Vec<String>, String> {
+        let script = "([wmisearcher]'SELECT Name, ProcessId FROM Win32_Process WHERE CommandLine LIKE ''%-n 4321 %'' \
+                      AND (Name = ''cmd.exe'' OR Name = ''ping.exe'')').Get() | \
+                      ForEach-Object { '{0} {1}' -f $_.Name, $_.ProcessId }";
+        let powershell = r"WindowsPowerShell\v1.0\powershell.exe";
+        let said = output_of(powershell, &["-NoProfile", "-NonInteractive", "-Command", script])?.to_lowercase();
+        let found: Vec<String> = said.lines().map(|line| line.trim().to_string()).collect();
+        let known = |line: &String| line.starts_with("cmd.exe ") || line.starts_with("ping.exe ");
+        if found.iter().all(known) { Ok(found) } else { Err(said) }
+    }
+
+    /// Ends what is left of the next test's two programs. It ignores every error, as `Trial`'s drop does.
+    struct EndsBoth;
+
+    impl Drop for EndsBoth {
+        fn drop(&mut self) {
+            for program in waiting_and_waited_for().unwrap_or_default() {
+                if let Some((_, id)) = program.split_once(' ') {
+                    let _ = output_of("taskkill.exe", &["/F", "/PID", id]);
+                }
+            }
+        }
+    }
+
+    /// Whether "End" in Task Scheduler ends the engine too or only the watcher that waits for it, shown with two
+    /// programs of Windows. It is not known yet (the installer design, part 16), so this only prints what it finds,
+    /// until a first run on CI has told.
+    #[test]
+    fn what_the_end_of_a_task_ends() {
+        let trial = Trial::protected();
+        let spec = TaskSpec {
+            program: system_folder().unwrap().join("cmd.exe"),
+            arguments: "/d /c ping.exe -n 4321 127.0.0.1".to_string(),
+            ..trial.tasks.spec(TaskKind::Engine, &trial.user)
+        };
+        let engine = trial.name("engine");
+        let made = register(&engine, &task_xml(&spec), &task_sddl(TaskKind::Engine, &trial.user));
+        assert_eq!(made, Ok(()));
+        let _ends_both = EndsBoth;
+        assert_eq!(trial.tasks.run(TaskKind::Engine), Ok(()));
+        let begun = Instant::now();
+        loop {
+            let running = waiting_and_waited_for().unwrap();
+            if running.len() == 2 {
+                break;
+            }
+            assert!(begun.elapsed() < Duration::from_secs(60), "{running:?} runs: {}", trial.state("engine"));
+            std::thread::sleep(Duration::from_millis(200));
+        }
+
+        let ended = schtasks(&["/End", "/TN", &engine]).unwrap();
+        assert_eq!(ended.code, Some(0), "{}", ended.said);
+        let begun = Instant::now();
+        let left = loop {
+            let left = waiting_and_waited_for().unwrap();
+            if left.is_empty() || begun.elapsed() >= Duration::from_secs(10) {
+                break left;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        let line = format!("{:.1?} after a task was ended, this was left of its programs: {left:?}\n", begun.elapsed());
+        // Past the harness, which shows what a test prints only when it fails.
+        let _ = std::io::stderr().write_all(line.as_bytes());
     }
 
     #[test]
