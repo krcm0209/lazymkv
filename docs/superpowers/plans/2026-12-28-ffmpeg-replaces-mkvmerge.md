@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** written on 2026-12-28 on the owner's "Yes, plan it". Not approved. Nothing is built.
+**Status:** written on 2026-12-28 on the owner's "Yes, plan it"; approved the same day ("Approve, subagents"): questions 1 to 5 as recommended, a fresh subagent for each task and a review after each.
 
 **Goal:** lazymkv makes, reads and checks its `.mkv` files with the FFmpeg it ships, compares every finished file with the rip before it is filed, and no longer ships or needs MKVToolNix.
 
