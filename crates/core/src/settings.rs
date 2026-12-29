@@ -825,7 +825,8 @@ impl Settings {
     /// deep, so an object such as `tool_paths` or `keep` changes only the keys it names, and null in place of the group
     /// opens every question. Err changes nothing: for a key that has left section 14, for a result that does not read
     /// and for one with a problem. `keep.asked` is set here, whatever `changes` say of it: to `SET` once every question
-    /// is answered, else it stays as it was, and a fresh group has none (the what-to-keep design, parts 6 and 9.7).
+    /// is answered, else it stays as it was, and a fresh group has none (the what-to-keep design, parts 6 and 9.7). A
+    /// higher number, which a newer lazymkv wrote, stays too.
     /// Null for `setup_done` leaves it as it was (KP3-E9).
     pub fn changed(&self, changes: Map<String, Value>) -> Result<Settings, ChangeRefused> {
         let old: Vec<SettingsProblem> = OLD_KEYS
@@ -859,7 +860,7 @@ impl Settings {
         if let Some(keep) = &mut settings.keep {
             keep.asked = asked;
             if keep.open().is_empty() && keep.unasked().is_empty() {
-                keep.asked = Some(SET);
+                keep.asked = asked.max(Some(SET));
             }
         }
         Ok(settings)
@@ -1854,7 +1855,7 @@ mod tests {
         }
 
         let asked = old.for_installation();
-        assert_eq!(asked.keep.as_ref().unwrap().open(), Key::ALL[..18]);
+        assert_eq!(asked.keep.as_ref().unwrap().open(), Key::ALL[..19]);
         let written = serde_json::to_value(&asked).unwrap();
         for key in ["prefer_most_channels", "original_language_first"] {
             assert_eq!(written.get(key), None, "{key}");
@@ -1931,9 +1932,14 @@ mod tests {
         assert_eq!(but_one.keep, Some(Keep { cuts: None, asked: None, ..todays_answers() }));
         let last = but_one.changed(changes(json!({"keep": {"cuts": "every", "asked": null}}))).unwrap();
         assert_eq!(last.keep, Some(Keep { asked: Some(SET), ..todays_answers() }));
-        assert_eq!(SET, 1);
+        assert_eq!(SET, 2);
         let opened = last.changed(changes(json!({"keep": {"cuts": null}}))).unwrap();
-        assert_eq!(opened.keep, Some(Keep { cuts: None, asked: Some(1), ..todays_answers() }));
+        assert_eq!(opened.keep, Some(Keep { cuts: None, asked: Some(2), ..todays_answers() }));
+
+        // A newer lazymkv asked more, and its number is not lowered: that one would ask again what is answered.
+        let newer = Settings { keep: Some(Keep { asked: Some(SET + 1), ..todays_answers() }), ..before.clone() };
+        let changed = newer.changed(changes(json!({"keep": {"commentaries": "keep"}}))).unwrap();
+        assert_eq!(changed.keep.unwrap().asked, Some(SET + 1));
 
         // What is wrong is refused, and the other objects are merged one level deep too.
         assert_eq!(

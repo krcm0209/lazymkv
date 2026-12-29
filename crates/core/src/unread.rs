@@ -8,11 +8,16 @@ use crate::plan::{PlannedRole, PlannedTitle};
 use crate::record::{JobRecord, TitleRecord};
 use crate::review::ReviewReason;
 
-/// Whether a title is done with the disc phase: verified, or kept after its second failed verification (design part
-/// 5.6 step 7). What is not done is what is missing (PU5-R7). Def: the engine's steps, moved here by PU5-T2 (PU5-E1).
-/// Use: this module, the engine's steps.
+/// Whether a title is done with the disc phase: verified, kept after its second failed verification (design part 5.6
+/// step 7), or an extra that is left out (the what-to-keep design, part 9.5). What is not done is what is missing
+/// (PU5-R7). Def: the engine's steps, moved here by PU5-T2 (PU5-E1). Use: this module, the engine's steps.
 pub fn is_done(title: &TitleRecord) -> bool {
-    title.verified || title.rip_reviews.contains(&ReviewReason::VerifyFailed)
+    title.verified || title.rip_reviews.contains(&ReviewReason::VerifyFailed) || title.left_out.is_some()
+}
+
+/// Whether `title` is an extra of the job's plan. A title that the plan does not hold counts as a main one.
+fn is_extra(record: &JobRecord, title: &TitleRecord) -> bool {
+    record.plan.as_ref().is_some_and(|plan| plan.is_extra(&title.key))
 }
 
 /// How many times a title may fail on read errors while the disc is in (PU5-R4): twice when at least one other title
@@ -28,35 +33,39 @@ fn tries(record: &JobRecord) -> u32 {
 
 /// The position in `record.titles` of the title RipTitle and VerifyFile work on (PU5-R3): of the titles not done and
 /// with tries left, the one with the fewest read failures, then the first in the plan's order. So all titles are tried
-/// once before an unread one is tried again. None when no title is left to try. Def: PU5-T2. Use: PU5-T5.
+/// once before an unread one is tried again. When every main title is done, and only then, it is the first extra that
+/// is not (the what-to-keep design, part 9.5): no extra is read before the movie, or in place of a part of it that
+/// could not be read. None when no title is left to try. Def: PU5-T2. Use: PU5-T5.
 pub fn next_title(record: &JobRecord) -> Option<usize> {
     let tries = tries(record);
-    record
-        .titles
-        .iter()
-        .enumerate()
-        .filter(|(_, title)| !is_done(title) && title.read_failures < tries)
-        .min_by_key(|(at, title)| (title.read_failures, *at))
-        .map(|(at, _)| at)
+    let open = record.titles.iter().enumerate().filter(|(_, title)| !is_done(title));
+    let (extras, main): (Vec<_>, Vec<_>) = open.partition(|(_, title)| is_extra(record, title));
+    if main.is_empty() {
+        return extras.first().map(|(at, _)| *at);
+    }
+    let left = main.into_iter().filter(|(_, title)| title.read_failures < tries);
+    left.min_by_key(|(at, title)| (title.read_failures, *at)).map(|(at, _)| at)
 }
 
 /// Whether `title` is given up for as long as the disc is in: it is not done, and no try of it can come any more. While
 /// `next_title` still has a title, that one can be read and so bring the others a second try. After a copy that failed
-/// on a read error nothing brings one. Use: the engine's expected times.
+/// on a read error nothing brings one. An extra is never given up: it is left out, and no job fails for one (KP6-E24).
+/// Use: the engine's expected times.
 pub fn is_given_up(record: &JobRecord, title: &TitleRecord) -> bool {
     let another_can_come = record.copy_read_failures == 0 && next_title(record).is_some();
     let tries = if another_can_come { 2 } else { tries(record) };
-    !is_done(title) && title.read_failures >= tries
+    !is_extra(record, title) && !is_done(title) && title.read_failures >= tries
 }
 
 /// The positions in `record.titles` of the unread titles, in the plan's order: those not done whose rip ended on read
-/// errors since the disc last went in (PU5-R7). Def: PU5-T2. Use: `unread_text`, PU5-T5.
+/// errors since the disc last went in (PU5-R7). An extra is none: it is left out (the what-to-keep design, part 9.5).
+/// Def: PU5-T2. Use: `unread_text`, PU5-T5.
 pub fn unread_titles(record: &JobRecord) -> Vec<usize> {
     record
         .titles
         .iter()
         .enumerate()
-        .filter(|(_, title)| !is_done(title) && title.read_failures > 0)
+        .filter(|(_, title)| !is_done(title) && title.read_failures > 0 && !is_extra(record, title))
         .map(|(at, _)| at)
         .collect()
 }
@@ -106,16 +115,17 @@ fn episode_text(planned: &PlannedTitle) -> Option<String> {
 }
 
 /// The message of a job whose disc came out with titles unread (PU5-R11): `unread_text`, how many of the disc's titles
-/// are kept (left out for a disc of one title), and what to do with the disc. `ejected` is false when the eject failed.
-/// None with no unread title. Def: PU5-T2. Use: the engine's Eject in Ripping, PU5-T5.
+/// are kept (left out for a disc of one title), and what to do with the disc. The extras are not counted. `ejected` is
+/// false when the eject failed. None with no unread title. Def: PU5-T2. Use: the engine's Eject in Ripping, PU5-T5.
 pub fn unfinished_text(record: &JobRecord, ejected: bool) -> Option<String> {
     let unread = unread_text(record)?;
     let disc = disc_text(ejected);
-    let planned = record.titles.len();
+    let main: Vec<&TitleRecord> = record.titles.iter().filter(|title| !is_extra(record, title)).collect();
+    let planned = main.len();
     if planned == 1 {
         return Some(format!("{unread}; {disc}"));
     }
-    let kept = match record.titles.iter().filter(|title| is_done(title)).count() {
+    let kept = match main.iter().filter(|title| is_done(title)).count() {
         0 => "no title is kept".to_string(),
         1 => format!("1 of {planned} titles is kept"),
         kept => format!("{kept} of {planned} titles are kept"),
@@ -161,6 +171,7 @@ mod tests {
     use super::*;
     use crate::lang::wanted_languages;
     use crate::lookup::{Identity, IdentityStep, RuntimeFacts};
+    use crate::plan::extras::ExtraKind;
     use crate::plan::tv::Episode;
     use crate::plan::{Kind, KindSource, Mode, Plan, PlanEvidence};
     use crate::record::JOB_FORMAT;
@@ -190,6 +201,7 @@ mod tests {
             reviews: Vec::new(),
             notes: Vec::new(),
             versions_left_out: Vec::new(),
+            disc_number: None,
             wanted: wanted_languages(None),
             session: None,
             evidence: PlanEvidence {
@@ -244,6 +256,7 @@ mod tests {
                 rip_started_ms: None,
                 copy_index: None,
                 read_failures: 0,
+                left_out: None,
             })
             .collect();
         JobRecord {
@@ -519,6 +532,58 @@ mod tests {
                  ejected; take it out by hand, clean it and put it in again"
             )
         );
+    }
+
+    /// The disc of `film` with two extras of 5 and 3 minutes.
+    fn film_with_extras() -> JobRecord {
+        let extra = || PlannedRole::Extra { kind: ExtraKind::Other, name: None };
+        record_of(vec![
+            planned(0, 7_980, PlannedRole::Feature { edition: None, theatrical: true }),
+            planned(1, 300, extra()),
+            planned(2, 180, extra()),
+        ])
+    }
+
+    /// The what-to-keep design, part 9.5: an extra is ripped only when every main title is done, so a movie that could
+    /// not be read ends the disc phase and no extra is read before it.
+    #[test]
+    fn an_extra_is_next_only_when_every_main_title_is_done() {
+        assert_eq!(next_title(&film_with_extras()), Some(0));
+        assert_eq!(next_title(&with(film_with_extras(), &[1, 0, 0], &[])), None);
+        let mut record = with(film_with_extras(), &[0, 0, 0], &[0]);
+        assert_eq!(next_title(&record), Some(1));
+        record.titles[1].left_out = Some("it could not be read".to_string());
+        assert!(is_done(&record.titles[1]));
+        assert_eq!(next_title(&record), Some(2));
+        record.titles[2].verified = true;
+        assert_eq!(next_title(&record), None);
+    }
+
+    /// KP6-E24: an extra that cannot be read is left out, so no job fails for one and none is ever given up.
+    #[test]
+    fn an_extra_is_never_given_up() {
+        let given_up = |record: &JobRecord| -> Vec<bool> {
+            record.titles.iter().map(|title| is_given_up(record, title)).collect()
+        };
+        // Each extra has had all its tries, and the movie is still to be read.
+        let mut record = with(film_with_extras(), &[0, 2, 2], &[]);
+        assert_eq!(given_up(&record), [false; 3]);
+        // After a copy that failed on a read error nothing brings a try to any title.
+        record.copy_read_failures = 1;
+        record.titles[0].read_failures = 1;
+        assert_eq!(given_up(&record), [true, false, false]);
+    }
+
+    /// An extra is never named as missing, and the titles that are kept are the main ones.
+    #[test]
+    fn the_sentence_names_and_counts_no_extra() {
+        assert_eq!(
+            unfinished_text(&with(film_with_extras(), &[1, 0, 0], &[]), true).as_deref(),
+            Some("title 0 (133 min) could not be read; the disc was ejected; clean it and put it in again")
+        );
+        let record = with(film_with_extras(), &[0, 1, 0], &[0]);
+        assert_eq!(unread_titles(&record), Vec::<usize>::new());
+        assert_eq!(unfinished_text(&record, true), None);
     }
 
     #[test]

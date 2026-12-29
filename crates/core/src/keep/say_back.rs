@@ -59,7 +59,7 @@ pub fn say_back(answers: &Answers, retention_days: u32) -> Vec<String> {
     let paragraphs = [
         sound(answers),
         subtitles(answers),
-        versions(answers).to_string(),
+        versions(answers),
         left_out(answers, retention_days),
         not_copied(answers),
     ];
@@ -89,10 +89,10 @@ fn sound(answers: &Answers) -> String {
             language => format!("{} plays first.", name(language)),
         });
     }
-    // A roughly stored track does not come first for its speakers (KP3-E32).
+    // A very heavily compressed track does not come first for its speakers (KP3-E32).
     let (better, unless) = match answers.first_track {
-        FirstTrack::Speakers => ("the one for more speakers", ", unless it is stored very roughly"),
-        FirstTrack::Quality => ("the one stored more exactly", ""),
+        FirstTrack::Speakers => ("the one for more speakers", ", unless it is very heavily compressed"),
+        FirstTrack::Quality => ("the less compressed one", ""),
     };
     // With one track for each language the other one is not there to play second.
     let stays = if one_track { "is kept" } else { "plays first" };
@@ -132,12 +132,18 @@ fn subtitles(answers: &Answers) -> String {
     said.join(" ")
 }
 
-fn versions(answers: &Answers) -> &'static str {
-    match answers.cuts {
+/// The paragraph on what of the disc's titles is kept: the versions of a movie, and the extras where they are kept.
+fn versions(answers: &Answers) -> String {
+    let versions = match answers.cuts {
         Cuts::Every => "You get every version of a movie that lazymkv finds.",
         Cuts::Longest => "If a movie has more than one version, you get the longest.",
         Cuts::Cinema => "If a movie has more than one version, you get the cinema version.",
-    }
+    };
+    let extras = match answers.extras {
+        KeepOrLeave::Keep => " You get the extras of a disc, each as a file of its own beside the movie.",
+        KeepOrLeave::LeaveOut => "",
+    };
+    format!("{versions}{extras}")
 }
 
 fn left_out(answers: &Answers, retention_days: u32) -> String {
@@ -263,7 +269,7 @@ fn with_commas(items: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keep::{questions, todays_answers, Keep, Offer, INTRO};
+    use crate::keep::{questions, todays_answers, Keep, News, Offer, INTRO};
     use std::collections::BTreeSet;
 
     /// The owner's answers with some of them changed.
@@ -338,6 +344,7 @@ mod tests {
             texts.extend(["maybe", ""].into_iter().filter_map(|text| Keep::default().set(key, Some(text)).err()));
         }
         texts.extend(one_answer_changed().iter().flat_map(said));
+        texts.extend([News::Extras, News::ExtrasByEverything].map(|news| news.text().to_string()));
         for text in &texts {
             for word in REFUSED {
                 assert!(!holds(text, word), "{word}: {text}");
@@ -361,7 +368,7 @@ mod tests {
             [
                 "You get the sound in the movie's own language and in German, every ordinary track of them. German \
                  plays first. Of two tracks in one language, the one for more speakers plays first, unless it is \
-                 stored very roughly. Tracks on which the makers talk over the movie are kept.",
+                 very heavily compressed. Tracks on which the makers talk over the movie are kept.",
                 "You get subtitles in German. They show by themselves when a movie plays in another language. If a \
                  language has ordinary ones and ones for the deaf and hard of hearing, you get both. Subtitles for the \
                  parts in another language are kept.",
@@ -383,8 +390,8 @@ mod tests {
             said(&todays_with(&[(Key::Scope, "everything")])),
             [
                 "You get the sound in every language on the disc, every track of it. The movie's own language plays \
-                 first. Of two tracks in one language, the one for more speakers plays first, unless it is stored \
-                 very roughly. Tracks on which the makers talk over the movie are kept. Tracks on which a voice \
+                 first. Of two tracks in one language, the one for more speakers plays first, unless it is very \
+                 heavily compressed. Tracks on which the makers talk over the movie are kept. Tracks on which a voice \
                  describes the picture for blind viewers are kept. Tracks with only music, or only music and effects, \
                  are kept. The sound of a small second picture is kept. Simpler copies are kept. Second copies of a \
                  track are kept.",
@@ -392,8 +399,9 @@ mod tests {
                  plays in another language. If a language has ordinary ones and ones for the deaf and hard of \
                  hearing, you get both. Subtitles for the parts in another language are kept. Subtitles that are no \
                  dialogue are kept. Further subtitles are kept.",
-                "You get every version of a movie that lazymkv finds.",
-                "Not copied at all: extras and the 3D picture. They can be had again only from the disc.",
+                "You get every version of a movie that lazymkv finds. You get the extras of a disc, each as a file of \
+                 its own beside the movie.",
+                "Not copied at all: the 3D picture. It can be had again only from the disc.",
             ]
         );
     }
@@ -414,8 +422,8 @@ mod tests {
         assert_eq!(
             said(&one_of_each),
             [
-                "You get the sound in German, one track. Of two tracks in one language, the one stored more exactly \
-                 is kept. Tracks on which the makers talk over the movie are kept.",
+                "You get the sound in German, one track. Of two tracks in one language, the less compressed one is \
+                 kept. Tracks on which the makers talk over the movie are kept.",
                 "You get subtitles in German, in French, and in the movie's own language. None show by themselves. If \
                  a language has ordinary ones and ones for the deaf and hard of hearing, you get the ordinary ones.",
                 "If a movie has more than one version, you get the longest.",
@@ -434,15 +442,38 @@ mod tests {
         assert_eq!(
             several[0],
             "You get the sound in the movie's own language and in English, one track for each language. English plays \
-             first. Of two tracks in one language, the one for more speakers is kept, unless it is stored very roughly."
+             first. Of two tracks in one language, the one for more speakers is kept, unless it is very heavily \
+             compressed."
         );
         let one_language = said(&todays_with(&[(Key::SoundLanguages, "own"), (Key::Cuts, "cinema")]));
         assert_eq!(
             one_language[0],
             "You get the sound in the movie's own language, every ordinary track of it. Of two tracks in one language, \
-             the one for more speakers plays first, unless it is stored very roughly."
+             the one for more speakers plays first, unless it is very heavily compressed."
         );
         assert_eq!(one_language[2], "If a movie has more than one version, you get the cinema version.");
+    }
+
+    /// The extras stand in the paragraph on the versions, and are no longer among what is not copied.
+    #[test]
+    fn saying_back_names_the_extras() {
+        let extras = "You get the extras of a disc, each as a file of its own beside the movie.";
+        let kept = said(&todays_with(&[(Key::Extras, "keep")]));
+        assert_eq!(kept[2], format!("You get every version of a movie that lazymkv finds. {extras}"));
+        assert_eq!(kept.last().unwrap(), "Not copied at all: the 3D picture. It can be had again only from the disc.");
+        let longest = said(&todays_with(&[(Key::Extras, "keep"), (Key::Cuts, "longest")]));
+        assert_eq!(longest[2], format!("If a movie has more than one version, you get the longest. {extras}"));
+        assert_eq!(
+            longest.last().unwrap(),
+            "Not copied at all: the other versions of a movie and the 3D picture. They can be had again only from the \
+             disc."
+        );
+        let left_out = said(&todays_answers());
+        assert_eq!(left_out[2], "You get every version of a movie that lazymkv finds.");
+        assert_eq!(
+            left_out.last().unwrap(),
+            "Not copied at all: extras and the 3D picture. They can be had again only from the disc."
+        );
     }
 
     /// KP3-E32: a player can show the subtitles for the parts in another language by itself, whatever the file says.
@@ -457,11 +488,11 @@ mod tests {
         assert!(left_out.starts_with(&format!("{none}. If a language has")), "{left_out}");
     }
 
-    /// Everything but what is named, by the answers and not by `scope`.
+    /// Everything but what is named, by the answers and not by `scope`. A question that is not shown is not answered.
     fn all_but(left_out: &[(Key, &str)]) -> Vec<String> {
         let mut keep = todays_with(&[(Key::SoundLanguages, "every"), (Key::SubtitleLanguages, "every")]);
         for key in Key::ALL {
-            if keep.answers().unwrap().keeps(key) == Some(false) {
+            if keep.shown().contains(&key) && keep.answers().unwrap().keeps(key) == Some(false) {
                 keep.set(key, Some("keep")).unwrap();
             }
         }
@@ -544,7 +575,7 @@ mod tests {
     #[test]
     fn every_answer_is_said_back() {
         let changed = one_answer_changed();
-        assert_eq!(changed.len(), 26);
+        assert_eq!(changed.len(), 27);
         let mut different: BTreeSet<Vec<String>> = changed.iter().map(said).collect();
         different.insert(said(&todays_answers()));
         assert_eq!(different.len(), changed.len() + 1);

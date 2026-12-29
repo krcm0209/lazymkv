@@ -1075,6 +1075,63 @@ pub fn doc_title(doc: &ReviewDoc, key: &str) -> u32 {
     doc.titles.iter().find(|title| title.key == key).map(|title| title.scan_title).expect("the title on the sheet")
 }
 
+/// Makes `change` to the answer of the scenario `file` in the tools folder whose needles are `needles`. Used by
+/// engine_unread.rs, whose `spoil` undoes a change of `makemkvcon64.json`, and engine_extras.rs, as are the six helpers
+/// after it.
+pub fn change_answer(h: &Harness, file: &str, needles: &[&str], change: impl FnOnce(&mut Value)) {
+    let path = h.tools().join(file);
+    let mut scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut answers = scenario["responses"].as_array_mut().unwrap().iter_mut();
+    let answer = answers.find(|answer| answer["args_contain"] == json!(needles));
+    change(answer.unwrap_or_else(|| panic!("no answer for {needles:?} in {file}")));
+    put(&path, &serde_json::to_vec(&scenario).unwrap());
+}
+
+/// The number by which `wait_taken` knows the answer of the stand-in makemkvcon's scenario whose needles are `needles`:
+/// its position in the file.
+pub fn answer_number(h: &Harness, needles: &[&str]) -> String {
+    let path = h.tools().join("makemkvcon64.json");
+    let scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut answers = scenario["responses"].as_array().unwrap().iter();
+    let position = answers.position(|answer| answer["args_contain"] == json!(needles));
+    position.unwrap_or_else(|| panic!("no answer for {needles:?}")).to_string()
+}
+
+/// Writes `bytes` to a file beside `path` that is then renamed over it. The engine may be running, and a stand-in that
+/// reads the file meanwhile gets the old one or the new one, never half of one (as `change_responses` does).
+pub fn put(path: &Path, bytes: &[u8]) {
+    let partial = path.with_extension("partial");
+    fs::write(&partial, bytes).unwrap();
+    fs::rename(&partial, path).unwrap();
+}
+
+/// The title key of every rip asked of makemkvcon, in order: the name of its last argument, the title folder
+/// `<staging>/<job>/rip/<key>`. It counts the rips of both drives and of both discs, whose keys are the same.
+pub fn rips(h: &Harness) -> Vec<String> {
+    let rips = h.spawns().into_iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "mkv"));
+    rips.map(|spawn| Path::new(spawn.args.last().unwrap()).file_name().unwrap().to_str().unwrap().to_string()).collect()
+}
+
+/// The first job of `disc`, in any drive.
+pub fn job_of(h: &Harness, disc: &str) -> String {
+    format!("{}-1", h.fingerprint(disc).to_ascii_lowercase())
+}
+
+/// Inserts `disc` in `drive`, waits until its job is Filed or Failed, and settles: the job's ID. It is for a disc's
+/// first insertion only: a job that has ended before is in such a state already, and the wait would return at once.
+pub fn run_job(h: &Harness, drive: &str, disc: &str) -> String {
+    h.insert(drive, disc);
+    let id = job_of(h, disc);
+    h.wait("the job ends", |h| ["Filed", "Failed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    id
+}
+
+/// The text of the job's job.log.
+pub fn job_log(h: &Harness, id: &str) -> String {
+    fs::read_to_string(h.job_dir(id).join("job.log")).unwrap()
+}
+
 /// `lazymkvctl` over the harness's test pipe with `stdin` as its input: the exit code, standard output and standard
 /// error. At a terminal when `interactive`, so `review` asks its questions and reads the answers from `stdin`.
 pub fn ctl_as(harness: &Harness, argv: &[&str], stdin: &[u8], interactive: bool) -> (i32, String, String) {

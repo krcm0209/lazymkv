@@ -34,7 +34,7 @@ use lazymkv_core::job::{
     job_id, job_lookup, new_job, reduce, Action, Event, FailureClass, Held, JobLookup, NotifyEvent, State, Tool,
     WaitReason,
 };
-use lazymkv_core::keep::Key;
+use lazymkv_core::keep::{Keep, Key, News as KeepNews, SET};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
 use lazymkv_core::pace::{estimate, moved, sentence, stage, Expected, JobLine, Pace, Stage, When};
 use lazymkv_core::plan::season::{episode_numbers_text, plan_seasons, sessions_in_force};
@@ -56,7 +56,7 @@ use lazymkv_core::settings::{
 };
 use lazymkv_core::snapshot::DiscMeta;
 use lazymkv_core::subtitle::text::READING;
-use lazymkv_core::unread::start_count_again;
+use lazymkv_core::unread::{next_title, start_count_again};
 use lazymkv_dev::cmd::sheet::{job_record, job_search, job_work_folder};
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_platform::{
@@ -74,6 +74,7 @@ use crate::backup;
 use crate::check_value::{caught, MADE_FOLDER};
 use crate::cleanup::{run_pass, without_roots, CleanupJob, PassDone};
 use crate::discard::spawn_preview;
+use crate::extras::{leave_out, left_out_line, open_extras, stopped_lines, DISC_OUT};
 use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PARTIAL_FOLDER};
 use crate::identity::{spawn_fetch, spawn_search, take_record, Fetched};
 use crate::ipc_server::{
@@ -94,7 +95,7 @@ use crate::relay::{
     CommandJob, CommandRefetch, RetuneRefetch, RunningCommand, COMMAND_BUSY, COMMAND_FORMS, COMMAND_NO_CTL,
     COMMAND_WRITABLE, STALE_EXIT,
 };
-use crate::refile::{checked_rip, retention_ended, spawn_check, RipState};
+use crate::refile::{checked_rip, named_main, retention_ended, spawn_check, RipState};
 use crate::restart::{holds_slot, plan_restart, reads_drive, rebuild_book};
 use crate::review_build::{spawn_review, Built, ReviewJob};
 use crate::review_store::{self, label_entries, LabelEntry, Reviewed};
@@ -951,6 +952,24 @@ impl Outbox {
         lock(&self.0).entry(job.to_string()).or_default().edits.push(Box::new(edit));
     }
 
+    /// `edit` for a step with the token `cancel`: posts nothing and gives false once it is cancelled (R22.11). The
+    /// token is read under the outbox's lock, so after a cancel one `take` has every edit that the step ever posts
+    /// through here. `edit` and `feed_first` do not ask for the token, so what they post can come after that `take`.
+    /// Def: what-to-keep plan 6, T5. Use: steps.rs.
+    pub(crate) fn edit_unless(
+        &self,
+        cancel: &CancelToken,
+        job: &str,
+        edit: impl FnOnce(&mut JobRecord) + Send + 'static,
+    ) -> bool {
+        let mut posted = lock(&self.0);
+        if cancel.is_cancelled() {
+            return false;
+        }
+        posted.entry(job.to_string()).or_default().edits.push(Box::new(edit));
+        true
+    }
+
     /// Posts an event fed before the step's result (design part 5.2). Def: T22. Use: T23, T24.
     pub(crate) fn feed_first(&self, job: &str, event: Event) {
         lock(&self.0).entry(job.to_string()).or_default().first.push(event);
@@ -1556,6 +1575,11 @@ fn setup_open(settings: &Settings) -> Option<WhyItWaits> {
 /// The open questions of an installation's settings: every one that a fresh installation has when there is no group.
 fn open_questions(settings: &Settings) -> Vec<Key> {
     settings.keep.clone().unwrap_or_default().open()
+}
+
+/// What an update changed about what is kept under these settings (`Keep::news`); None without a group.
+fn news_of(settings: &Settings) -> Option<KeepNews> {
+    settings.keep.as_ref().and_then(Keep::news)
 }
 
 /// The plan's identity title, the `title` of a job's notifications (S42).
@@ -2439,7 +2463,8 @@ impl Owner {
             Err(error) => {
                 store.log(&format!("drives.json is refused, so the drives are kept in memory only: {error}"));
                 let format = DRIVES_FORMAT.to_string();
-                (DrivesFile { format, drives: BTreeMap::new(), drive_incapable: Vec::new() }, false)
+                let (drives, drive_incapable) = (BTreeMap::new(), Vec::new());
+                (DrivesFile { format, drives, drive_incapable, told_questions: None }, false)
             }
         };
         let speeds = store.pace().unwrap_or_else(|error| {
@@ -2517,6 +2542,7 @@ impl Owner {
             closed_folders: Vec::new(),
             for_app: Vec::new(),
         };
+        owner.tell_news();
         owner.restart(present);
         owner
     }
@@ -2536,7 +2562,8 @@ impl Owner {
     ///    seeded only with the planned holders whose state still holds a place and that `unpersisted` did not leave
     ///    with their persisted state (RR1-1, RR1-5), and the noted drives are recorded handled;
     /// 5. the resume actions are performed, each job left Ejected after its copy is fed the hold after the copy
-    ///    (`hold_after_copy`, T36-R24), the slot is granted, then the arrivals are routed as fresh insertions;
+    ///    (`hold_after_copy`, T36-R24), each job whose disc is out goes on when only extras still need it
+    ///    (`extras_without_disc`), the slot is granted, then the arrivals are routed as fresh insertions;
     /// 6. the answers that waited when the engine stopped are given again (`give_kept_answers`, WR-R18).
     fn restart(&mut self, present: Vec<(String, PathBuf)>) {
         let host = Arc::clone(&self.parts.host);
@@ -2635,8 +2662,8 @@ impl Owner {
                 self.record_drive(drive, fingerprint, true);
             }
         }
-        for (id, actions) in resumed {
-            self.perform(&id, &actions, None);
+        for (id, actions) in &resumed {
+            self.perform(id, actions, None);
         }
         // T36-R24: a job left Ejected after its copy is fed the hold its EngineRestart does not give.
         for id in &plan.held_after_copy {
@@ -2645,6 +2672,15 @@ impl Owner {
             }
             if !self.kept.contains(id) {
                 self.hold_after_copy(id);
+            }
+        }
+        // The same for a job whose disc is out while only extras still need it.
+        for (id, actions) in &resumed {
+            if self.stopping {
+                return;
+            }
+            if !self.kept.contains(id) {
+                self.extras_without_disc(id, actions);
             }
         }
         // T35-R18: a restart loses every timer, so each loaded job that waits in one of the four states gets its timed
@@ -3527,11 +3563,36 @@ impl Owner {
     /// Rewrites `drive`'s record in drives.json (design part 7.4, L1a), unless drives.json was refused.
     fn record_drive(&mut self, drive: &str, fingerprint: Option<String>, handled: bool) {
         self.drive_records.drives.insert(drive.to_string(), DriveRecord { fingerprint, handled });
+        self.write_drives();
+    }
+
+    /// Rewrites drives.json from the records, unless it was refused.
+    fn write_drives(&self) {
         if self.drives_writable {
             if let Err(error) = self.store.write_drives(&self.drive_records) {
                 self.store.log(&format!("drives.json could not be written: {error}"));
             }
         }
+    }
+
+    /// Tells of what an update changed about what is kept, once (the what-to-keep design, part 9.7): a notification of
+    /// no job while `Keep::news` has something to say and drives.json does not yet hold this set of questions as told,
+    /// which it is then made to. Where drives.json was refused that cannot be written, so the snapshot alone says it
+    /// (`Overview::keep_news`). Def: what-to-keep plan 6, Task 8.
+    fn tell_news(&mut self) {
+        let told = self.drive_records.told_questions.is_some_and(|set| set >= SET);
+        if told || !self.drives_writable {
+            return;
+        }
+        let Some(news) = news_of(&self.store.settings().0) else {
+            return;
+        };
+        let event = NotifyEvent::NewQuestion;
+        let message = words::message(&event, &words::About { news: Some(news), ..words::About::default() });
+        let time = self.parts.host.now_unix();
+        self.send(Notification { event, job_id: None, fingerprint: None, title: None, drive: None, message, time });
+        self.drive_records.told_questions = Some(SET);
+        self.write_drives();
     }
 
     /// Design part 5.4's arrival: a new arrival number, a stale queued arrival of the drive dropped, and the
@@ -3886,6 +3947,7 @@ impl Owner {
         if transition.new == copied && transition.old.as_ref() != Some(&copied) {
             self.hold_after_copy(id);
         }
+        self.extras_without_disc(id, &transition.actions);
         if transition.new == State::Filed && transition.old.as_ref() != Some(&State::Filed) {
             self.free_the_waiting_for_a_folder(id);
         }
@@ -3954,6 +4016,46 @@ impl Owner {
         };
         let reasons = words::reasons_after_copy(&job.record);
         self.feed(id, Event::HoldForReview { reasons }, None);
+    }
+
+    /// The job goes on without its disc when only extras still need it (the what-to-keep design, part 9.5): no job
+    /// waits for a disc because of an extra. It acts when `actions`, those of the transition just persisted, tell the
+    /// job to wait for its disc, and the disc is out:
+    /// - In Ripping, with extras as the only titles still open, those are left out, each with its line in job.log, and
+    ///   TitleVerified { last: true } is fed, whose Eject finds no disc (`Step::eject`). What the step stopped by the
+    ///   removal had posted is dropped first: its own report comes while the Eject runs, which would take it over
+    ///   (`step_done`). So an extra is left out, and its file deleted, even when its check passed at that moment.
+    /// - In RipVerified after a direct rip, with an extra left out, there is nothing more to read, so Ejected is fed.
+    ///
+    /// Def: what-to-keep plan 6, T5. Use: `commit`, `restart`.
+    fn extras_without_disc(&mut self, id: &str, actions: &[Action]) {
+        let waits = |job: &&mut Job| job.disc.is_none() && actions.contains(&Action::WaitForDisc);
+        let Some(job) = self.jobs.get_mut(id).filter(waits) else {
+            return;
+        };
+        let record = &job.record;
+        match (&record.state, &record.plan) {
+            (State::Ripping, Some(plan)) => {
+                // `next_title` gives an extra only when every main title is done.
+                if !next_title(record).is_some_and(|at| plan.is_extra(&record.titles[at].key)) {
+                    return;
+                }
+                let open = open_extras(plan, &record.titles);
+                let lines: Vec<String> = open.iter().map(|key| left_out_line(key, DISC_OUT)).collect();
+                drop(self.parts.outbox.take(id));
+                job.edits.push(Box::new(leave_out(open, DISC_OUT)));
+                for line in lines {
+                    self.store.job_log(id, &line);
+                }
+                self.feed(id, Event::TitleVerified { last: true }, None);
+            }
+            (State::RipVerified { after_copy: false }, _)
+                if record.titles.iter().any(|title| title.left_out.is_some()) =>
+            {
+                self.feed(id, Event::Ejected, None);
+            }
+            _ => {}
+        }
     }
 
     /// A transition persisted before any of its actions runs (design part 7.3, R22.3, R24.2): the edits the job's step
@@ -4181,7 +4283,7 @@ impl Owner {
         let (Some(job), Some(plan)) = (self.jobs.get(id), record.plan.as_ref()) else {
             return;
         };
-        match refreshed_plan(plan, &self.store.job_dir(id), &job.lookups, &job.settings) {
+        match refreshed_plan(plan, record, &self.store.job_dir(id), &job.lookups, &job.settings) {
             Ok(refreshed) => record.plan = Some(refreshed),
             Err(error) => self.store.job_log(id, &format!("the identity was not refreshed: {error}")),
         }
@@ -4506,6 +4608,7 @@ impl Owner {
             disc_out: job.disc.is_none(),
             no_folder,
             folders: &[],
+            news: None,
         };
         words::message(event, &about)
     }
@@ -4972,29 +5075,35 @@ impl Owner {
     /// One worker's result. The result of a step the owner cancelled is dropped with what it posted, and the cancel's
     /// failure is fed with the message `cancelled by the owner`, then each waiting `cancel` gets its `ok` (design part
     /// 9.4, R-A7, S78), or, when that failure could not be persisted, the error `cancel_not_persisted` (review round 1,
-    /// V1, RR1-4). A stale one is dropped with what its step posted (R-A7), unless a newer step of the job runs,
-    /// whose posts it must not take. Otherwise each posted event is fed, then the result's event; a posted event whose
-    /// transition was accepted but could not be persisted ends the report there, and neither a later posted event nor
-    /// the result's event is fed (RR1-16; Ruling W23). The posted edits travel with them in `Job::edits` and land in
-    /// the write of the first transition the report feeds, the one they came with: `persist_transition` applies them to
-    /// its copy of the record, so they reach the job's record only with a persisted transition, and a transition that
-    /// could not be persisted drops them before `unpersisted` feeds the failure row (R22.3; the final review of review
-    /// round 1, S1, RR1-16). Edits no transition took, because every event was rejected or the step reported none, are
-    /// dropped, so a panic's failure carries none; an edit found after an event that was not rejected is not the
-    /// step's, but `start_or_wait`'s for a job that now waits (PU5-R5), and stays. A result with no event, from an
-    /// action other than those that report none, writes `<tag> returned no event` to job.log, followed by `: <message>`
-    /// when it has one; then, unless another step of the job's current generation runs or is held back (`holds_step`),
-    /// one a posted event handed out (a stale step does not count), a step that panicked fails its job
-    /// (`panic_failure`, design part 5.2) and any other gives the token back, since no step of the job runs any more
-    /// (L2).
+    /// V1, RR1-4). A filing that had the film in the library and only left out extras is not dropped (KP6-R7,
+    /// `ends_filed`): its edits and its FileDone are fed in place of the failure, and once they are persisted job.log
+    /// gets a line for each extra that was stopped. A stale one is dropped with what its step posted (R-A7), unless a
+    /// newer step of the job runs, whose posts it must not take. Otherwise each posted event is fed, then the result's
+    /// event; a posted event whose transition was accepted but could not be persisted ends the report there, and
+    /// neither a later posted event nor the result's event is fed (RR1-16; Ruling W23). The posted edits travel with
+    /// them in `Job::edits` and land in the write of the first transition the report feeds, the one they came with:
+    /// `persist_transition` applies them to its copy of the record, so they reach the job's record only with a
+    /// persisted transition, and a transition that could not be persisted drops them before `unpersisted` feeds the
+    /// failure row (R22.3; the final review of review round 1, S1, RR1-16). Edits no transition took, because every
+    /// event was rejected or the step reported none, are dropped, so a panic's failure carries none; an edit found
+    /// after an event that was not rejected is not the step's, but `start_or_wait`'s for a job that now waits (PU5-R5),
+    /// and stays. A result with no event, from an action other than those that report none, writes `<tag> returned no
+    /// event` to job.log, followed by `: <message>` when it has one; then, unless another step of the job's current
+    /// generation runs or is held back (`holds_step`), one a posted event handed out (a stale step does not count), a
+    /// step that panicked fails its job (`panic_failure`, design part 5.2) and any other gives the token back, since no
+    /// step of the job runs any more (L2).
     fn step_done(&mut self, id: &str, generation: u64, result: StepResult) {
         self.log_panic(id, &result);
         let mut worker = self.finish_worker(id, generation);
         if let Some(cancelled) = worker.as_mut().and_then(|worker| worker.cancelled.take()) {
-            if !self.workers.iter().any(|worker| worker.job == id) {
-                drop(self.parts.outbox.take(id));
-            }
-            let persisted = self.feed(id, cancelled.event, Some(CANCELLED.to_string())) == Fed::Persisted;
+            let alone = !self.workers.iter().any(|worker| worker.job == id);
+            let posted = if alone { self.parts.outbox.take(id) } else { Posted::default() };
+            // Without what the step posted the record would not say where the film is.
+            let persisted = if alone && self.ends_filed(id, &result) {
+                self.feed_filed(id, posted)
+            } else {
+                self.feed(id, cancelled.event, Some(CANCELLED.to_string())) == Fed::Persisted
+            };
             for (client, request) in cancelled.replies {
                 let line = if persisted {
                     reply_ok(request, Value::Null)
@@ -5060,6 +5169,32 @@ impl Owner {
                 }
             }
         }
+    }
+
+    /// Whether the cancelled step of `id` ended with `result` once the film was in the library, so that the cancel only
+    /// left out extras (KP6-R7). A forced stop of the engine is no word about the extras: its step counts as cancelled.
+    fn ends_filed(&self, id: &str, result: &StepResult) -> bool {
+        let plan = self.jobs.get(id).and_then(|job| job.record.plan.as_ref());
+        let has_extras = plan.is_some_and(|plan| plan.extras().next().is_some());
+        self.quiet.is_none() && has_extras && result.event == Some(Event::FileDone)
+    }
+
+    /// Feeds FileDone of a cancelled filing with what it `posted`. True once it is persisted: then each extra that was
+    /// stopped gets its line in job.log.
+    fn feed_filed(&mut self, id: &str, posted: Posted) -> bool {
+        if let Some(job) = self.jobs.get_mut(id) {
+            job.edits = posted.edits;
+        }
+        let fed = self.feed(id, Event::FileDone, None);
+        if fed == Fed::Rejected {
+            self.drop_edits(id);
+        }
+        if fed == Fed::Persisted {
+            for line in self.jobs.get(id).map(|job| stopped_lines(&job.record)).unwrap_or_default() {
+                self.store.job_log(id, &line);
+            }
+        }
+        fed == Fed::Persisted
     }
 
     /// Drops the posted edits of `id` that no transition took (RR1-16): a step's edit lands only in the write of the
@@ -5575,7 +5710,8 @@ impl Owner {
         let secrets = secret_states(self.parts.secrets.as_ref(), &self.share_secrets);
         let (keep_open, discs_waiting) = (open_questions(&settings), self.discs_waiting());
         let (selftest, engine, drives) = (self.selftest.clone(), self.engine_info(), self.drive_summaries());
-        Overview { settings, problems, secrets, selftest, keep_open, discs_waiting, engine, drives }
+        let keep_news = news_of(&settings).map(|news| news.text().to_string());
+        Overview { settings, problems, secrets, selftest, keep_open, keep_news, discs_waiting, engine, drives }
     }
 
     /// The engine's version and start, for the overview and the answer to `hello`.
@@ -5913,6 +6049,7 @@ impl Owner {
                     }
                     self.grant_next();
                     self.present_discs_arrive(&settings);
+                    self.tell_news();
                     self.mark_overview();
                     return;
                 }
@@ -6672,11 +6809,12 @@ impl Owner {
     /// and a labels file that does not read. Then the re-filing is kept in `refiles` and its rip is checked on a thread
     /// of its own, kept in `reviews`, which a stop does not wait for: by `spawn_check`, or, when the answers hold an
     /// identity, by the worker of `spawn_fetch`, which fetches the film's record first and checks the rip
-    /// (`checked_rip`) only when the fetch succeeded (ruling T34-R11). The request is answered when the worker ends
-    /// (`refile_checked`). Nothing is written before the file-phase slot is granted to the job (`save_refile`, ruling
-    /// T33-E19): the fetched record waits in the pending re-filing. The reasons are the filed job's summary's, which
-    /// its filed decision approved; `refile_kept` takes the reasons about lengths out of what is approved when another
-    /// film or show is named (`approved_with`, PU-1, PU-2). Def: T33-12. Changed: phase 3 pull request 4, Task 11.
+    /// (`checked_rip`) only when the fetch succeeded (ruling T34-R11). Either asks also for the rip of an extra that
+    /// the answers make a main title (`named_main`). The request is answered when the worker ends (`refile_checked`).
+    /// Nothing is written before the file-phase slot is granted to the job (`save_refile`, ruling T33-E19): the fetched
+    /// record waits in the pending re-filing. The reasons are the filed job's summary's, which its filed decision
+    /// approved; `refile_kept` takes the reasons about lengths out of what is approved when another film or show is
+    /// named (`approved_with`, PU-1, PU-2). Def: T33-12. Changed: phase 3 pull request 4, Task 11.
     fn refinalise(
         &mut self,
         client: u64,
@@ -6694,6 +6832,7 @@ impl Owner {
             return self.reply(client, id, Err(busy));
         }
         let source = self.record_source(job_id, &pending.answers);
+        let main = named_main(&pending.answers);
         self.refiles.insert(job_id.to_string(), pending);
         let sender = self.sender.clone();
         let job = job_id.to_string();
@@ -6708,11 +6847,11 @@ impl Owner {
                 let reply = move |rip: RipState| {
                     let _ = sender.send(Msg::RefileChecked { client, id, job, checked: Ok((rip, held)) });
                 };
-                return self.reviews.push(spawn_check(context, shares, now, reply));
+                return self.reviews.push(spawn_check(context, main, shares, now, reply));
             }
         };
         let reply = move |fetched: Result<Fetched, String>| {
-            let checked = fetched.map(|fetched| (checked_rip(&context, shares.as_ref(), now), Some(fetched)));
+            let checked = fetched.map(|fetched| (checked_rip(&context, &main, shares.as_ref(), now), Some(fetched)));
             let _ = sender.send(Msg::RefileChecked { client, id, job, checked });
         };
         let (http, token) = (Arc::clone(&self.parts.http), self.parts.secrets.get("tmdb_token"));

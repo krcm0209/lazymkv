@@ -342,6 +342,7 @@ fn every_notification_event_has_its_name_and_fields() {
             r#"{"event":"folders_closed","folders":["movies_root","tv_root"]}"#,
         ),
         (NotifyEvent::Test, "test", r#"{"event":"test"}"#),
+        (NotifyEvent::NewQuestion, "new_question", r#"{"event":"new_question"}"#),
         (NotifyEvent::EngineRestarted, "engine_restarted", r#"{"event":"engine_restarted"}"#),
     ];
     for (event, name, written) in cases {

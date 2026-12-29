@@ -198,7 +198,8 @@ file untouched.
 6. Each answer fits the filed job's document, and the job's labels file can be read.
 
 Then a worker thread checks the rip (`refile::rip_state`): it reaches the staging share and looks for exactly one ripped
-`.mkv` in `<staging>/<job id>/rip/<key>/` for each title. The owner thread reads no share. When the check answers:
+`.mkv` in `<staging>/<job id>/rip/<key>/` for each title. The owner thread reads no share. (Since 2026-12-29 an extra's
+rip is asked for only when the answers make it the movie, a version or an episode.) When the check answers:
 
 - the staging share did not answer, or a title folder could not be read (T33-E22), or the check itself panicked
   (T33-E16): `the staging share did not answer (<why>), so the rip of job <id> could not be checked; nothing was

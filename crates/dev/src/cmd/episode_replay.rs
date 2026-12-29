@@ -95,7 +95,7 @@ pub fn suggested_numbers(
 ) -> Vec<(u32, Vec<u32>)> {
     let start = start.or(session.map(SeasonSession::next_unassigned)).unwrap_or(1);
     let order = suggest_order(disc_format(scanned));
-    let found = unmapped(&suggested_groups(scanned), scanned, order, Some(season), Some(start), None, session);
+    let found = unmapped(&suggested_groups(scanned), scanned, order, Some(season), Some(start), None, session, false);
     found.episodes.into_iter().map(|suggested| (suggested.title, suggested.episode.episodes)).collect()
 }
 

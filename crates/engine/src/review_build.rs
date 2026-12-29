@@ -364,7 +364,7 @@ fn read_evidence(job: &JobContext, scanned: &Disc, shares: &dyn ShareConnector, 
             read.retention_ended = retention_ended(&job.record, job.settings.retention_days, now_unix);
         }
         if read.retention_ended.is_none() {
-            read.rip = Some(rip_state(job, shares, now_unix));
+            read.rip = Some(rip_state(job, &[], shares, now_unix));
         }
     }
     read
@@ -531,7 +531,7 @@ mod tests {
         TitleRecord {
             key: key.to_string(), scan_title, rip_index: None, attempts: 0, verified: false, verify_failures: 0,
             read_errors: vec![], rip_reviews: vec![], decision: None, filed: None, in_library: None,
-            rip_started_ms: None, copy_index: Some(scan_title), read_failures: 0,
+            rip_started_ms: None, copy_index: Some(scan_title), read_failures: 0, left_out: None,
         }
     }
 

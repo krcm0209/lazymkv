@@ -10,7 +10,9 @@ use std::path::Path;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
-use common::{Client, WAIT};
+use common::{
+    answer_number, change_answer, hold_without_watchdogs, rips, wait_filed, wait_taken, Client, ProbeHold, FINAL, WAIT,
+};
 use lazymkv_core::decision::Disposition;
 use lazymkv_core::ipc::{Reply, CANCELLED};
 use lazymkv_core::job::{Event, Failure, FailureClass, State};
@@ -521,6 +523,81 @@ fn a_disc_pulled_while_it_waits_ends_the_wait() {
     let last = h.transitions(&job).pop().unwrap();
     assert_eq!((last.event, last.new), (Some(Event::MediaRemoved), State::Ripping));
     assert_eq!(count(&h, "VerifyFile"), 0);
+}
+
+/// The film of `DISC_A` over the stand-in tools, and its extras.
+const FILM: &str = "t00-00800";
+const EXTRAS: [&str; 3] = ["t01-00901", "t02-00902", "t03-00903"];
+
+/// `DISC_A` over the stand-in tools, for a user who keeps extras.
+fn keeping_extras() -> Harness {
+    let settings = json!({"keep": {"extras": "keep"}});
+    Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &["movie-direct", "movie-extras"], settings)
+}
+
+/// The film of `job` is ripped and its disc has left: the job is Ejected, with all extras left out because of that.
+fn film_goes_on_alone(h: &Harness, job: &str) {
+    let record = h.record(job);
+    assert_eq!(record.state, State::Ejected { after_copy: false }, "{:?}", record.message);
+    let left_out = record.titles.iter().filter_map(|title| Some((title.key.as_str(), title.left_out.as_deref()?)));
+    assert_eq!(left_out.collect::<Vec<_>>(), EXTRAS.map(|key| (key, "the disc was taken out")));
+}
+
+/// No job waits for a disc because of an extra, also when a stop waits: the eject that ends the disc's part belongs to
+/// the step before it, and the next engine files the film.
+#[test]
+fn a_disc_pulled_in_an_extra_s_rip_while_it_waits_lets_the_film_go_on() {
+    let h = keeping_extras();
+    hold_without_watchdogs(&h);
+    let needles = ["mkv", "disc:0", EXTRAS[0]];
+    change_answer(&h, "makemkvcon64.json", &needles, |rip| rip["hang_after_line"] = json!(3));
+    h.insert("tok0", DISC_A);
+    wait_taken(&h, &answer_number(&h, &needles));
+    let job = id_of(&h, DISC_A);
+    let (c, id) = waiting(&h);
+    h.remove("tok0");
+    h.deliver();
+    stopped(c, id);
+    film_goes_on_alone(&h, &job);
+    h.restart();
+    wait_filed(&h, &job);
+    h.settle();
+    assert!(h.library().join(FINAL).is_file());
+    assert_eq!(rips(&h), [FILM, EXTRAS[0]]);
+}
+
+/// The same when the stop has held the first extra's rip back, while the step of another job runs: here the first job
+/// of the same disc, whose film the next engine files before it looks at this one's.
+#[test]
+fn a_disc_pulled_before_an_extra_s_held_rip_lets_the_film_go_on() {
+    let h = keeping_extras();
+    let probe = ProbeHold::new(&h);
+    h.insert("tok0", DISC_A);
+    h.deliver();
+    assert!(probe.wait_reached(), "the first job never reached its Probe");
+    let (first, film) = (id_of(&h, DISC_A), ProbeHold::on(&h, &["mkv", "disc:0", FILM]));
+    let mut other = client(&h);
+    other.ok("rip_again", json!({"job": first}));
+    h.remove("tok0");
+    h.insert("tok0", DISC_A);
+    h.deliver();
+    assert!(film.wait_reached(), "the second job never ripped the film");
+    let second = first.replace("-1", "-2");
+    let (c, id) = waiting(&h);
+    film.release();
+    let checked = Some(Event::TitleVerified { last: false });
+    h.wait("the film's rip is checked", |h| h.transitions(&second).last().is_some_and(|line| line.event == checked));
+    all_dealt_with(&mut other);
+    h.remove("tok0");
+    h.wait("the second job is done with its disc", |h| h.state_of(&second) == "Ejected");
+    film_goes_on_alone(&h, &second);
+    probe.release();
+    stopped(c, id);
+    assert_eq!(rips(&h), [FILM, EXTRAS[0], EXTRAS[1], EXTRAS[2], FILM]);
+    h.restart();
+    wait_filed(&h, &first);
+    // The library has this film by now, so the second job asks.
+    h.wait("the second job was decided", |h| h.state_of(&second) == "NeedsReview");
 }
 
 /// WR-R14: the check gets the token that no job gets, so its row of MakeMKV is not one that only says it was busy.

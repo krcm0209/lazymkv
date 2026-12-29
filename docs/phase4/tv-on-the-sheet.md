@@ -1003,7 +1003,8 @@ discs are pull request 5's (design part 15.2). The scans captured for the menu w
      - `Accepted. The job is queued to file again; watch it with: lazymkvctl watch`
      - `Nothing was changed.`
    - **Refusals of an answer** (sentences 20 to 26):
-     - `job <job>: title 3 has no episode. Give every title an episode number, or mark it not wanted.`
+     - `job <job>: title 3 has no episode. Give every title an episode number, or mark it not wanted.` (Since
+       2026-12-29, while extras are kept, it ends `or mark it an extra or not wanted.`)
      - `job <job>: titles 2 and 5 both name season 3 episode 14. One episode is one file.`
      - `job <job>: the answers mix film roles and episodes. A disc is filed as a film or as a show.`
      - `job <job>: a show's titles take episode numbers, not film roles.`
