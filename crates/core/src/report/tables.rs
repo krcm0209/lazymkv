@@ -584,6 +584,10 @@ const SETTINGS: &[Row] = &[
     ("/menu_agent_command", Out),
     ("/menu_agent_env", Out),
     ("/tool_paths", Out),
+    // Which channels get messages, on or off. The addresses are secrets, which no file of a job holds.
+    ("/messages/windows", Word),
+    ("/messages/home_assistant", Word),
+    ("/messages/webhook", Word),
 ];
 
 /// `cmd::decide::EngineDecideDoc` of `lazymkv-dev`, but for its decision and the groups of rows above.

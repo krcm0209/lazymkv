@@ -133,6 +133,11 @@
     "ffmpeg": null,
     "java": null,
     "menu_runtime": null
+   },
+   "messages": {
+    "windows": true,
+    "home_assistant": true,
+    "webhook": true
    }
   },
   "settings_problems": [],

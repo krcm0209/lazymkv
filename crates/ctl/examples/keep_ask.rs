@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, IsTerminal, Write};
 use std::thread;
 
-use lazymkv_core::ipc::{parse_request, push_line, reply_error, reply_ok, Push, Request, SelfTest, Snapshot};
+use lazymkv_core::ipc::{
+    parse_request, push_line, reply_error, reply_ok, EngineInfo, Overview, Push, Request, SelfTest, Snapshot,
+};
 use lazymkv_core::settings::{ChangeRefused, Settings};
 use lazymkv_ctl::{run, Env};
 use lazymkv_dev::evidence::Ctx;
@@ -36,15 +38,17 @@ fn main() {
 fn engine(ipc: &MemoryIpc) {
     let mut settings = Settings { setup_done: Some(true), ..Settings::default().for_installation() };
     while let Ok(IpcStream { mut reader, mut writer }) = ipc.accept() {
-        let snapshot = Snapshot {
-            jobs: Vec::new(),
+        let overview = Overview {
             settings: settings.clone(),
             problems: Vec::new(),
             secrets: BTreeMap::new(),
             selftest: SelfTest::default(),
             keep_open: settings.keep.clone().unwrap_or_default().open(),
             discs_waiting: Vec::new(),
+            engine: EngineInfo::default(),
+            drives: Vec::new(),
         };
+        let snapshot = Snapshot { jobs: Vec::new(), overview };
         // A write fails only when lazymkvctl has gone, and then the next read ends this connection.
         let _ = writeln!(writer, "{}", push_line(&Push::Snapshot(snapshot), None));
         let mut line = String::new();

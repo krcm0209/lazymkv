@@ -33,6 +33,9 @@ pub const HISTORY_PAGE: usize = 50;
 pub const CANCELLED: &str = "cancelled by the owner";
 /// The names `secret_set` takes besides a share's (design part 9.4). Def: T7. Use: T26.
 pub const SECRET_NAMES: [&str; 3] = ["tmdb_token", "ha_webhook_url", "webhook_url"];
+/// The file in the data folder that says why an engine did not start (a `StartRefused`). Def: the desktop app's
+/// engine part, task 1. Use: the desktop app's engine part, task 6.
+pub const START_REFUSED_FILE: &str = "start-refused.json";
 
 /// The two secrets that hold a webhook URL, in the order the notifier delivers and the self-test checks them (design
 /// part 8.6, S77). Def: T4-6. Use: T4-6, T4-12, T4-13.
@@ -143,6 +146,9 @@ pub enum Request {
     Shutdown {
         /// Whether to stop with a job still running.
         force: bool,
+        /// Why the engine is stopped, from the optional payload key `reason`; `stop` without it. Def: the desktop
+        /// app's engine part, task 1. Use: the desktop app's engine part, task 3.
+        reason: StopReason,
     },
     /// `command`: run an ordinary `lazymkvctl` command in the engine.
     Command {
@@ -203,6 +209,40 @@ pub enum Request {
     },
     /// `ui_quit`: the UI closed its window.
     UiQuit,
+    /// `hello`: a client says what it is, and its version. Def: the desktop app's engine part, task 1. Use: the
+    /// desktop app's engine part, task 5.
+    Hello {
+        /// The kind of client.
+        client: ClientKind,
+        /// The client's version.
+        version: String,
+    },
+}
+
+/// Why a `shutdown` stops the engine, so that the app knows a stop on purpose from a crash. Def: the desktop app's
+/// engine part, task 1. Use: the desktop app's engine part, task 3.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StopReason {
+    /// The engine is to stay stopped.
+    #[default]
+    Stop,
+    /// The engine starts again.
+    Restart,
+    /// The engine is replaced by another version.
+    Update,
+}
+
+/// What a client of `hello` is. A word this engine does not know is `Other`. Def: the desktop app's engine part,
+/// task 1. Use: the desktop app's engine part, task 5.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClientKind {
+    /// The desktop app.
+    App,
+    /// Any other client.
+    #[serde(other)]
+    Other,
 }
 
 /// The payload of `retry`, `cancel`, `discard_preview` and `rip_again`.
@@ -246,10 +286,19 @@ struct HistoryPayload {
     before: Option<String>,
 }
 
-/// The payload of `shutdown`: `force` is required (Ruling T7-i).
+/// The payload of `shutdown`: `force` is required (Ruling T7-i), `reason` is optional.
 #[derive(serde::Deserialize)]
 struct ShutdownPayload {
     force: bool,
+    #[serde(default)]
+    reason: StopReason,
+}
+
+/// The payload of `hello`: both keys are required.
+#[derive(serde::Deserialize)]
+struct HelloPayload {
+    client: ClientKind,
+    version: String,
 }
 
 /// The payload of `command`.
@@ -328,7 +377,7 @@ pub fn parse_request(line: &str) -> Result<(Option<u64>, Request), String> {
         "score" => Request::Score,
         "settings_set" | "secret_set" | "secret_unset" | "retry" | "cancel" | "discard" | "rip_again" | "history"
         | "shutdown" | "command" | "review_action" | "review" | "discard_preview" | "identity_search"
-        | "session_action" => {
+        | "session_action" | "hello" => {
             let payload = match payload {
                 Value::Null if kind != "settings_set" => Value::Object(Map::new()),
                 other => other,
@@ -363,7 +412,14 @@ fn decode_request(kind: &str, payload: Value) -> Result<Request, String> {
         }
         "rip_again" => Request::RipAgain { job: decode::<JobPayload>(kind, payload)?.job },
         "history" => Request::History { before: decode::<HistoryPayload>(kind, payload)?.before },
-        "shutdown" => Request::Shutdown { force: decode::<ShutdownPayload>(kind, payload)?.force },
+        "shutdown" => {
+            let ShutdownPayload { force, reason } = decode(kind, payload)?;
+            Request::Shutdown { force, reason }
+        }
+        "hello" => {
+            let HelloPayload { client, version } = decode(kind, payload)?;
+            Request::Hello { client, version }
+        }
         "command" => Request::Command { words: decode::<CommandPayload>(kind, payload)?.words },
         "review_action" => {
             let ReviewPayload { job, action, overrides, labels, named } = decode(kind, payload)?;
@@ -418,7 +474,7 @@ pub enum OutputStream {
 #[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)] // built, written and dropped at once; the sheet fixes the unboxed variants
 pub enum Push {
-    /// `snapshot`: everything a client shows, sent when it connects and when what waits for the user changes.
+    /// `snapshot`: everything a client shows, sent when it connects.
     Snapshot(Snapshot),
     /// `job_update`: a job changed.
     JobUpdate(JobUpdate),
@@ -433,6 +489,15 @@ pub enum Push {
         /// The line, without its newline.
         line: String,
     },
+    /// `overview`: the snapshot without its jobs, sent when any of it changed. Def: the desktop app's engine part,
+    /// task 1. Use: the desktop app's engine part, task 2.
+    Overview(Overview),
+    /// `notice`: a notification, the object the webhooks get. Def: the desktop app's engine part, task 1. Use: the
+    /// desktop app's engine part, task 3.
+    Notice(Notification),
+    /// `stopping`: the engine stops on purpose. Def: the desktop app's engine part, task 1. Use: the desktop app's
+    /// engine part, task 3.
+    Stopping(Stopping),
 }
 
 /// The line of `push`, without its newline (Ruling T7-h). `id` is the request's id for `CommandOutput` and is ignored
@@ -449,6 +514,9 @@ pub fn push_line(push: &Push, id: Option<u64>) -> String {
         Push::CommandOutput { stream, line } => {
             envelope_line("command_output", id, json!({"stream": stream, "line": line}))
         }
+        Push::Overview(overview) => envelope_line("overview", None, payload(overview)),
+        Push::Notice(notification) => envelope_line("notice", None, payload(notification)),
+        Push::Stopping(stopping) => envelope_line("stopping", None, payload(stopping)),
     }
 }
 
@@ -540,6 +608,9 @@ pub struct JobSummary {
     /// Whether the drive of the job's running step is struggling (T35-R12). It is kept in the owner thread's memory,
     /// never in the record, so `job_summary` gives false. Always written. Def: T35-4. Use: T35-9.
     pub struggling: bool,
+    /// When the job was filed, in Unix seconds, or None. Def: the desktop app's engine part, task 1. Use: the
+    /// desktop app.
+    pub filed_unix: Option<u64>,
 }
 
 /// What the plan's notes say of titles: each title it left out (`title_left_out`), and each label that names a cut
@@ -584,6 +655,7 @@ pub fn job_summary(record: &JobRecord) -> JobSummary {
         class,
         message,
         struggling: false,
+        filed_unix: record.filed_unix,
     }
 }
 
@@ -600,12 +672,21 @@ pub struct JobUpdate {
     pub collisions: Option<Vec<String>>,
 }
 
-/// The `snapshot` push (design part 9.3): everything a client shows when it connects. It is sent again to every client
-/// when `keep_open` or `discs_waiting` changes. Def: T7. Use: T26, T28.
+/// The `snapshot` push (design part 9.3): everything a client shows when it connects. What changes later in all but its
+/// jobs, `keep_open` and `discs_waiting` too, goes to every client as `overview`. Def: T7. Use: T26, T28.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
     /// The jobs, as summaries.
     pub jobs: Vec<JobSummary>,
+    /// Everything else, whose keys sit at the top level.
+    #[serde(flatten)]
+    pub overview: Overview,
+}
+
+/// The snapshot without its jobs, and the `overview` push. Unknown keys are ignored, so that a client reads what a
+/// newer engine adds here. Def: the desktop app's engine part, task 1. Use: the desktop app's engine part, task 2.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Overview {
     /// The settings in force.
     pub settings: Settings,
     /// The problems `Settings::validate` finds in them, then the engine's own when `staging_root` is unset (design
@@ -621,6 +702,55 @@ pub struct Snapshot {
     /// The discs that wait in a drive without a job, by drive (the what-to-keep design, part 8).
     #[serde(default)]
     pub discs_waiting: Vec<DiscWaiting>,
+    /// The engine itself; empty from an engine that does not say.
+    #[serde(default)]
+    pub engine: EngineInfo,
+    /// The optical drives; empty from an engine that does not say.
+    #[serde(default)]
+    pub drives: Vec<DriveSummary>,
+}
+
+/// The engine that answers. Def: the desktop app's engine part, task 1. Use: the desktop app's engine part, task 2.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EngineInfo {
+    /// The engine's version.
+    pub version: String,
+    /// When the engine started, in Unix seconds.
+    pub started_unix: u64,
+}
+
+/// `engine.version` of a `snapshot` or `overview` payload, read before anything else of it: the rest of a newer
+/// engine's payload may not fit this program's types. None from an engine that does not say. Def: the desktop app's
+/// engine part, task 1. Use: the desktop app.
+pub fn engine_version(payload: &Value) -> Option<&str> {
+    payload.get("engine")?.get("version")?.as_str()
+}
+
+/// What an optical drive holds. Def: the desktop app's engine part, task 1. Use: the desktop app's engine part,
+/// task 2.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DriveState {
+    /// No disc.
+    #[default]
+    Empty,
+    /// A disc that is being read, with no job yet.
+    Reading,
+    /// A disc.
+    Disc,
+}
+
+/// One optical drive. Def: the desktop app's engine part, task 1. Use: the desktop app's engine part, task 2.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DriveSummary {
+    /// The drive's ID, as a job's `drive`.
+    pub drive: String,
+    /// The drive's name, or None.
+    pub name: Option<String>,
+    /// What the drive holds.
+    pub state: DriveState,
+    /// The disc's label, or None.
+    pub label: Option<String>,
 }
 
 /// A disc that is in a drive and starts no job (the what-to-keep design, part 8).
@@ -632,6 +762,45 @@ pub struct DiscWaiting {
     pub label: Option<String>,
     /// Why it waits, a sentence for the user.
     pub reason: String,
+}
+
+/// The `stopping` push. Def: the desktop app's engine part, task 1. Use: the desktop app's engine part, task 3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Stopping {
+    /// Why the engine stops. A word this program does not know reads as `Stop` (EP-E14).
+    #[serde(deserialize_with = "reason_or_stop")]
+    pub reason: StopReason,
+}
+
+/// Reads the reason of `Stopping`. The engine can be newer than the program that hears it, and a stop on purpose must
+/// not look like a crash. A `shutdown` with an unknown reason is still refused. Def: the desktop app's engine part, the
+/// final fixes. Use: `Stopping`.
+fn reason_or_stop<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<StopReason, D::Error> {
+    let word = <String as serde::Deserialize>::deserialize(reader)?;
+    Ok(serde_json::from_value(Value::String(word)).unwrap_or_default())
+}
+
+/// Why an engine did not start, as `START_REFUSED_FILE` holds it. Def: the desktop app's engine part, task 1. Use:
+/// the desktop app's engine part, task 6.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StartRefused {
+    /// When the start was refused, in Unix seconds.
+    pub time: u64,
+    /// The version of the engine that did not start.
+    pub version: String,
+    /// The refusal's text.
+    pub message: String,
+}
+
+impl StartRefused {
+    /// `bytes` as `START_REFUSED_FILE` holds them, or None when they are not that. The two texts come from a file, so
+    /// each control character becomes a space, and they are safe to show on one line. Def: the desktop app's engine
+    /// part, task 6. Use: the same, `platform::read_start_refused`.
+    pub fn read(bytes: &[u8]) -> Option<StartRefused> {
+        let one_line = |text: String| text.replace(char::is_control, " ");
+        let StartRefused { time, version, message } = serde_json::from_slice(bytes).ok()?;
+        Some(StartRefused { time, version: one_line(version), message: one_line(message) })
+    }
 }
 
 /// Whether a secret is set, and for a webhook URL its host, never the secret itself (design parts 9.3, 9.4).
@@ -656,6 +825,10 @@ pub struct Progress {
     pub title: Option<String>,
     /// How far the step is, from 0.0 to 1.0.
     pub fraction: f64,
+    /// How far the whole disc is, from 0.0 to 1.0, when it can be told (`progress::overall`); absent when not. Def:
+    /// the desktop app's engine part, task 1. Use: the desktop app's engine part, task 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overall: Option<f64>,
 }
 
 /// The self-test's result (spec 4.5; design part 9.3; Ruling S8): one check per required program and place. Def: T7.
@@ -719,6 +892,24 @@ mod tests {
     use crate::record::{JobRecord, TitleRecord, JOB_FORMAT};
     use crate::review::ReviewReason;
     use crate::settings::{Settings, SettingsProblem};
+
+    #[test]
+    fn a_refused_start_has_three_keys() {
+        let refused = StartRefused { time: 1_767_225_600, version: "0.1.0".to_string(), message: "no".to_string() };
+        let text = r#"{"time":1767225600,"version":"0.1.0","message":"no"}"#;
+        assert_eq!(serde_json::to_string(&refused).unwrap(), text);
+    }
+
+    #[test]
+    fn a_refused_start_is_read_back_as_one_line_without_control_characters() {
+        let bytes = br#"{"time":1,"version":"0.1.0\n","message":"first\r\nsecond\u001b[31m\ttext\u009b"}"#;
+        let read = StartRefused::read(bytes).expect("a refused start");
+        let seen = (read.time, read.version.as_str(), read.message.as_str());
+        assert_eq!(seen, (1, "0.1.0 ", "first  second [31m text "));
+        for other in [&b""[..], b"not json", b"[]", br#"{"time":1,"version":"0.1.0"}"#] {
+            assert_eq!(StartRefused::read(other), None);
+        }
+    }
 
     #[test]
     fn the_webhook_secrets_are_secret_names_in_channel_order() {
@@ -876,7 +1067,8 @@ mod tests {
             (r#"{"v":1,"type":"run_selftest","id":2,"payload":null}"#, Request::RunSelftest),
             (r#"{"v":1,"type":"history","id":2,"payload":{"before":"a-1"}}"#, Request::History { before: Some(job()) }),
             (r#"{"v":1,"type":"history","id":2,"payload":{}}"#, Request::History { before: None }),
-            (r#"{"v":1,"type":"shutdown","id":2,"payload":{"force":true}}"#, Request::Shutdown { force: true }),
+            (r#"{"v":1,"type":"shutdown","id":2,"payload":{"force":true}}"#,
+                Request::Shutdown { force: true, reason: StopReason::Stop }),
             (r#"{"v":1,"type":"command","id":2,"payload":{"words":["plan","--job","a-1"]}}"#,
                 Request::Command { words: vec!["plan".to_string(), "--job".to_string(), job()] }),
             (r#"{"v":1,"type":"review_action","id":2,"payload":{"job":"a-1","action":"approve"}}"#,
@@ -952,7 +1144,7 @@ mod tests {
     #[test]
     fn pushes_carry_a_null_id_except_command_output() {
         let progress = Push::Progress(Progress { job: "abc-1".to_string(), step: "RipTitle".to_string(),
-            title: Some("t00-00800".to_string()), fraction: 0.5 });
+            title: Some("t00-00800".to_string()), fraction: 0.5, overall: None });
         assert_eq!(push_line(&progress, Some(9)),
             r#"{"v":1,"type":"progress","id":null,"payload":{"job":"abc-1","step":"RipTitle","title":"t00-00800","fraction":0.5}}"#);
         let output = Push::CommandOutput { stream: OutputStream::Stderr, line: "plan: refused".to_string() };
@@ -972,7 +1164,7 @@ mod tests {
             r#"{"id":"abc-1","state":{"state":"Failed","class":"Unknown","from":{"state":"Scanned"}},"title":null,"#,
             r#""fingerprint":"ABC","drive":"tok0","created_unix":1800000000,"updated_unix":1800000060,"#,
             r#""review_reasons":[],"notes":[],"class":"Unknown","message":"cancelled by the owner","#,
-            r#""struggling":false}"#));
+            r#""struggling":false,"filed_unix":null}"#));
         let running = job_summary(&record(State::Ripping, Some("ripping t00-00800")));
         assert_eq!((running.class, running.message), (None, None));
     }
@@ -993,7 +1185,7 @@ mod tests {
             r#"{"id":"abc-1","state":{"state":"Filed"},"title":"Stand-in Show","#,
             r#""episodes":"Stand-in Show (2011), season 1, episodes 1 to 4","#,
             r#""fingerprint":"ABC","drive":"tok0","created_unix":1800000000,"updated_unix":1800000060,"#,
-            r#""review_reasons":[],"notes":[],"class":null,"message":null,"struggling":false}"#));
+            r#""review_reasons":[],"notes":[],"class":null,"message":null,"struggling":false,"filed_unix":null}"#));
         assert_eq!(serde_json::from_str::<JobSummary>(&serde_json::to_string(&summary).unwrap()).unwrap(), summary);
     }
 
@@ -1022,15 +1214,16 @@ mod tests {
 
     /// T35-R12: `struggling` is always written, after `message`, and reads back.
     #[test]
-    fn the_summary_writes_struggling_as_its_last_key() {
+    fn the_summary_writes_struggling_after_message() {
         let mut summary = job_summary(&record(State::Ripping, None));
         for struggling in [false, true] {
             summary.struggling = struggling;
             let value = serde_json::to_value(&summary).unwrap();
             let keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
-            assert_eq!(keys.last(), Some(&"struggling"), "{value}");
+            assert_eq!(keys[keys.len() - 2..], ["struggling", "filed_unix"], "{value}");
             let text = serde_json::to_string(&summary).unwrap();
-            assert!(text.ends_with(&format!(r#""message":null,"struggling":{struggling}}}"#)), "{text}");
+            let end = format!(r#""message":null,"struggling":{struggling},"filed_unix":null}}"#);
+            assert!(text.ends_with(&end), "{text}");
             assert_eq!(serde_json::from_str::<JobSummary>(&text).unwrap(), summary);
         }
     }
@@ -1052,24 +1245,151 @@ mod tests {
         let value = serde_json::to_value(&update).unwrap();
         let keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(keys, ["id", "state", "title", "fingerprint", "drive", "created_unix", "updated_unix",
-            "review_reasons", "notes", "class", "message", "struggling", "plan", "collisions"]);
+            "review_reasons", "notes", "class", "message", "struggling", "filed_unix", "plan", "collisions"]);
         assert_eq!(serde_json::from_value::<JobUpdate>(value).unwrap(), update);
     }
 
-    #[test]
-    fn a_snapshot_push_has_its_seven_keys_in_order() {
-        let snapshot = Snapshot { jobs: vec![job_summary(&record(State::Filed, None))], settings: Settings::default(),
+    /// Settings and the rest as a client is told them, with a drive that reads and an empty one.
+    fn overview() -> Overview {
+        let drive = |drive: &str, name: Option<&str>, state, label: Option<&str>| DriveSummary {
+            drive: drive.to_string(),
+            name: name.map(str::to_string),
+            state,
+            label: label.map(str::to_string),
+        };
+        Overview {
+            settings: Settings::default(),
             problems: Settings::default().validate(),
             secrets: BTreeMap::from([("tmdb_token".to_string(), SecretState { set: false, host: None })]),
-            selftest: SelfTest::default(), keep_open: vec![Key::Cuts],
-            discs_waiting: vec![DiscWaiting { drive: "tok0".to_string(), label: None, reason: "why".to_string() }] };
-        let Ok(Reply::Push(envelope)) = read_reply(&push_line(&Push::Snapshot(snapshot.clone()), Some(1))) else {
-            panic!("not a push")
-        };
-        assert_eq!((envelope.kind.as_str(), envelope.id), ("snapshot", None));
+            selftest: SelfTest::default(),
+            keep_open: vec![Key::Cuts],
+            discs_waiting: vec![DiscWaiting { drive: "D:".to_string(), label: None, reason: "why".to_string() }],
+            engine: EngineInfo { version: "0.1.0".to_string(), started_unix: 1_800_000_000 },
+            drives: vec![
+                drive("D:", Some("Made-up Drive"), DriveState::Disc, Some("MADE_UP_FILM")),
+                drive("E:", None, DriveState::Empty, None),
+            ],
+        }
+    }
+
+    #[test]
+    fn the_overview_is_the_snapshot_without_its_jobs() {
+        let snapshot = Snapshot { jobs: vec![], overview: overview() };
+        let mut whole = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(serde_json::from_value::<Snapshot>(whole.clone()).unwrap(), snapshot);
+        assert_eq!(whole.as_object_mut().unwrap().remove("jobs"), Some(json!([])));
+        assert_eq!(whole, serde_json::to_value(overview()).unwrap());
+    }
+
+    #[test]
+    fn the_snapshot_keeps_its_keys_in_order() {
+        let line = push_line(&Push::Snapshot(Snapshot { jobs: vec![], overview: overview() }), None);
+        let Ok(Reply::Push(envelope)) = read_reply(&line) else { panic!("not a push: {line}") };
         let keys: Vec<&str> = envelope.payload.as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(keys, ["jobs", "settings", "problems", "secrets", "selftest", "keep_open", "discs_waiting"]);
-        assert_eq!(serde_json::from_value::<Snapshot>(envelope.payload).unwrap(), snapshot);
+        assert_eq!(keys, ["jobs", "settings", "problems", "secrets", "selftest", "keep_open", "discs_waiting", "engine",
+            "drives"]);
+    }
+
+    #[test]
+    fn a_snapshot_of_an_older_engine_reads_with_no_version() {
+        let mut old = serde_json::to_value(Snapshot { jobs: vec![], overview: overview() }).unwrap();
+        for key in ["keep_open", "discs_waiting", "engine", "drives"] {
+            old.as_object_mut().unwrap().remove(key);
+        }
+        let Overview { keep_open, discs_waiting, engine, drives, .. } =
+            serde_json::from_value::<Snapshot>(old).unwrap().overview;
+        assert_eq!((keep_open, discs_waiting), (vec![], vec![]));
+        assert_eq!((engine, drives), (EngineInfo::default(), vec![]));
+    }
+
+    #[test]
+    fn the_version_of_a_newer_engine_is_read_although_its_settings_are_not() {
+        let mut new = serde_json::to_value(Snapshot { jobs: vec![], overview: overview() }).unwrap();
+        new["settings"]["a_key_of_tomorrow"] = json!(1);
+        new["engine"]["version"] = json!("9.0.0");
+        // `Settings` refuses unknown keys, as today.
+        assert!(serde_json::from_value::<Snapshot>(new.clone()).is_err());
+        assert_eq!(engine_version(&new), Some("9.0.0"));
+        assert_eq!(engine_version(&json!({"jobs": []})), None);
+    }
+
+    #[test]
+    fn hello_and_the_reason_of_a_stop_are_read() {
+        let read = |line: &str| parse_request(line).unwrap().1;
+        assert_eq!(read(r#"{"v":1,"type":"hello","id":1,"payload":{"client":"app","version":"0.1.0"}}"#),
+            Request::Hello { client: ClientKind::App, version: "0.1.0".into() });
+        assert_eq!(read(r#"{"v":1,"type":"hello","id":1,"payload":{"client":"else","version":""}}"#),
+            Request::Hello { client: ClientKind::Other, version: "".into() });
+        assert_eq!(read(r#"{"v":1,"type":"shutdown","id":2,"payload":{"force":false}}"#),
+            Request::Shutdown { force: false, reason: StopReason::Stop });
+        assert_eq!(read(r#"{"v":1,"type":"shutdown","id":2,"payload":{"force":false,"reason":"update"}}"#),
+            Request::Shutdown { force: false, reason: StopReason::Update });
+        // An unknown reason is an error, as an unknown value is everywhere else.
+        let lunch = r#"{"v":1,"type":"shutdown","id":2,"payload":{"force":false,"reason":"lunch"}}"#;
+        assert!(parse_request(lunch).is_err());
+    }
+
+    #[test]
+    fn the_overview_the_notice_and_stopping_are_pushed_with_a_null_id() {
+        let pushed = |push: Push| {
+            let Ok(Reply::Push(envelope)) = read_reply(&push_line(&push, Some(9))) else { panic!("not a push") };
+            assert_eq!(envelope.id, None, "{}", envelope.kind);
+            (envelope.kind, envelope.payload)
+        };
+        let (kind, payload) = pushed(Push::Overview(overview()));
+        let read: Overview = serde_json::from_value(payload.clone()).unwrap();
+        assert_eq!((kind.as_str(), read), ("overview", overview()));
+        assert_eq!(engine_version(&payload), Some("0.1.0"));
+        assert_eq!(payload["drives"][0]["state"], json!("disc"));
+        assert_eq!(payload["drives"][1], json!({"drive": "E:", "name": null, "state": "empty", "label": null}));
+        assert_eq!(serde_json::to_value(DriveState::Reading).unwrap(), json!("reading"));
+        let notice = Notification { event: NotifyEvent::Failed { class: FailureClass::Unknown }, job_id: None,
+            fingerprint: None, title: None, drive: None, message: "made up".to_string(), time: 1 };
+        assert_eq!(pushed(Push::Notice(notice.clone())),
+            ("notice".to_string(), serde_json::to_value(&notice).unwrap()));
+        let reasons = [(StopReason::Stop, "stop"), (StopReason::Restart, "restart"), (StopReason::Update, "update")];
+        for (reason, word) in reasons {
+            assert_eq!(pushed(Push::Stopping(Stopping { reason })), ("stopping".to_string(), json!({"reason": word})));
+        }
+    }
+
+    /// The app can be older than the engine that says why it stops (EP-E14).
+    #[test]
+    fn a_stop_for_a_reason_of_tomorrow_reads_as_a_stop() {
+        let read = |payload: Value| serde_json::from_value::<Stopping>(payload).map(|stopping| stopping.reason);
+        for (word, reason) in [("stop", StopReason::Stop), ("restart", StopReason::Restart),
+            ("update", StopReason::Update), ("lunch", StopReason::Stop)] {
+            assert_eq!(read(json!({"reason": word})).unwrap(), reason, "{word}");
+        }
+        // Only a word can be one of tomorrow.
+        assert!(read(json!({"reason": 7})).is_err());
+        assert!(read(json!({})).is_err());
+    }
+
+    #[test]
+    fn a_snapshot_with_a_job_is_pushed_with_a_null_id_and_reads_back_equal() {
+        let sent = Snapshot { jobs: vec![job_summary(&record(State::Ripping, None))], overview: overview() };
+        let line = push_line(&Push::Snapshot(sent.clone()), Some(9));
+        let Ok(Reply::Push(envelope)) = read_reply(&line) else { panic!("not a push: {line}") };
+        assert_eq!((envelope.kind.as_str(), envelope.id), ("snapshot", None));
+        assert_eq!(serde_json::from_value::<Snapshot>(envelope.payload).unwrap(), sent);
+    }
+
+    #[test]
+    fn progress_writes_the_whole_discs_part_after_the_steps() {
+        let progress = Progress { job: "abc-1".to_string(), step: "CopyDisc".to_string(), title: None, fraction: 0.5,
+            overall: Some(0.5) };
+        let line = push_line(&Push::Progress(progress), None);
+        assert!(line.ends_with(r#""title":null,"fraction":0.5,"overall":0.5}}"#), "{line}");
+    }
+
+    #[test]
+    fn a_filed_job_says_when() {
+        let mut filed = record(State::Filed, None);
+        filed.filed_unix = Some(7);
+        assert_eq!(job_summary(&filed).filed_unix, Some(7));
+        let value = serde_json::to_value(job_summary(&record(State::Ripping, None))).unwrap();
+        assert_eq!(value.get("filed_unix"), Some(&serde_json::Value::Null));
     }
 
     /// The what-to-keep design, part 8. An engine from before it sends neither key.
@@ -1080,6 +1400,8 @@ mod tests {
         let older: Snapshot = serde_json::from_value(value.clone()).unwrap();
         value["keep_open"] = json!([]);
         value["discs_waiting"] = json!([]);
+        value["engine"] = json!(EngineInfo::default());
+        value["drives"] = json!([]);
         assert_eq!(serde_json::to_value(&older).unwrap(), value);
         value["keep_open"] = json!(Key::ALL.map(Key::as_str));
         value["discs_waiting"] = json!([

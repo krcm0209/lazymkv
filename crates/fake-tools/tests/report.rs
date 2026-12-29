@@ -1323,7 +1323,8 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /keep/sound_for_blind /keep/music_only /keep/picture_in_picture /keep/simpler_copy /keep/same_track_twice \
          /keep/first_language /keep/first_track /keep/first_subtitles /keep/subtitle_languages \
          /keep/subtitle_languages/* /keep/subtitles_for_deaf /keep/foreign_parts /keep/special_subtitles \
-         /keep/further_subtitles /keep/cuts /keep/extras /keep/picture_3d",
+         /keep/further_subtitles /keep/cuts /keep/extras /keep/picture_3d \
+         /messages/windows /messages/home_assistant /messages/webhook",
     ),
     ("meta.json", Pass::Word, "/format /fingerprint /disc_id"),
     (

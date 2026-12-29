@@ -20,7 +20,7 @@ use lazymkv_engine::testkit::{ci_factor, Harness, MemorySink};
 use lazymkv_platform::security::{test_name, TokenFacts};
 use lazymkv_platform::fakes::{MemorySecrets, RecordingEjector, ScriptedDrives};
 use lazymkv_platform::win::{own_token, program_data, EngineMutex, PipeServer, WinHost};
-use lazymkv_platform::{Host, SecretStore, StdProcessGuard};
+use lazymkv_platform::{AppProgram, Host, SecretStore, StdProcessGuard};
 use serde_json::{json, Value};
 
 const KEY: &str = "t00-00800";
@@ -75,6 +75,7 @@ fn options(mutex: &str, pipe: &str) -> NativeOptions {
         program_data_var: None,
         cleanup_minutes: None,
         hide_window: None,
+        app: None,
     }
 }
 
@@ -321,6 +322,35 @@ fn the_native_engines_log_lines_reach_its_console_writer() {
     h.wait("the console writer to hold every engine.log line", |h| {
         h.engine_log().contains(" engine started (lazymkv ") && h.console_text() == h.engine_log()
     });
+}
+
+/// What engine.log says of the desktop app, without the times.
+fn app_lines(h: &Harness) -> Vec<String> {
+    let said = |line: &str| line.split_once(' ').map(|(_, said)| said.to_string());
+    h.engine_log().lines().filter_map(said).filter(|said| said.contains("the desktop app")).collect()
+}
+
+#[test]
+fn a_background_engine_starts_the_app_beside_it() {
+    let pipe = format!(r"\\.\pipe\{}", test_name("native-app"));
+    let (h, app) = Harness::new_native_with_app(fake_tool(), &["movie-direct"], settings(), &pipe, true);
+    h.wait("the app is started", |h| app_lines(h) == ["the desktop app was started"]);
+    assert!(app.runs());
+    assert_eq!(ctl(&h, &["stop"]), (0, String::new(), String::new()));
+    assert_eq!(h.native_exit(), 0);
+    assert_eq!(app.starts(), 1);
+}
+
+/// The first look for the app would be over once the engine has answered: it is due at the start.
+#[test]
+fn an_engine_with_a_window_starts_none() {
+    let pipe = format!(r"\\.\pipe\{}", test_name("native-no-app"));
+    let (h, app) = Harness::new_native_with_app(fake_tool(), &["movie-direct"], settings(), &pipe, false);
+    assert_eq!(ctl(&h, &["status"]).0, 0);
+    assert_eq!(ctl(&h, &["stop"]), (0, String::new(), String::new()));
+    assert_eq!(h.native_exit(), 0);
+    assert_eq!(app.starts(), 0);
+    assert_eq!(app_lines(&h), [""; 0]);
 }
 
 #[test]
