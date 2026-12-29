@@ -210,6 +210,9 @@ What the trial taught:
 4. Every finished file is compared with the rip, packet by packet, before it is filed. **Today's check does not do
    that; it is new work.** It reads the finished file once more over the network: 11.7 minutes for the 29 GiB film,
    and 11.3 more if the rip is read again too [M].
+   **Changed on 2026-12-29:** the owner chose a quick check in its place. It takes MakeMKV's own count of each track's
+   packets, FFmpeg's report of what it copied, its warnings about changed times, and three pieces of a minute from both
+   files (the plan, FM-R16 to FM-R20). The full comparison stays for the proof of our own build.
 5. Our own FFmpeg, built with `setts`, gives the same result as the program of the trial. **Open;** it is part of that
    build's proof.
 
@@ -218,11 +221,11 @@ The rip is kept for `retention_days` (7 by default) after filing, so a fault fou
 **What speaks against it.**
 
 - *`mkvmerge` was made for this, FFmpeg's program was not.* It has already shown one way to change a file while it
-  ends as if all were well. That is why the packet comparison is a condition and not an extra. With it, the library is
+  ends as if all were well. That is why a check against the rip is a condition and not an extra. With it, the library is
   guarded better than it is today. There is a second way: after a read error in the middle of a file FFmpeg and
   `ffprobe` stop early and still end with success [M]. Their error lines have to be searched for it.
 - *Finished files are for keeps.* This is the strongest objection. It was the reason for the trial, and it is the
-  reason for the packet comparison.
+  reason for the check against the rip.
 - *It is work before release 0.1,* more than D and E together. If the size of the release page were the only point, D
   with E would be the better answer. The yardstick, the smaller download and the two licence questions tip it.
 
@@ -366,7 +369,7 @@ already looks in its usual folder [R].
 - **Doing nothing (0)** is lawful as far as the sources go, and costs no more work. It fails the yardstick.
 
 **The order.** The trial of A came first and passed. What follows is FFmpeg's build with `setts`, one finished file of
-each kind in the owner's players, then the engine's change with the packet comparison. D and E are built only if 0.1
+each kind in the owner's players, then the engine's change with the check against the rip. D and E are built only if 0.1
 cannot wait for that.
 
 **What it means for pull request krcm0209/lazymkv#116.** It is the base of the fallback, and it is built and has run.
