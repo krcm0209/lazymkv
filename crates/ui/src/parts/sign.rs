@@ -203,8 +203,9 @@ mod tests {
         assert!(!glows(false, Some(&DARK_THEME)));
     }
 
-    /// The size of the title's letters, in pixels at 100%, and how many lines it has. Its height tells both: at each
-    /// size a line has another height, and no two of them have so few lines in common.
+    /// The size of the title's letters, in pixels at 100%, and how many lines it has. Its height tells both, but for
+    /// one case: two lines of 72 px are as high as three of 48. The larger size is taken then, which is right, since
+    /// only the smallest letters may have more than two lines.
     fn title_lines(cx: &mut VisualTestContext, height: f32) -> (f32, usize) {
         let found = [72.0, 60.0, 48.0, 38.0].into_iter().find_map(|size: f32| {
             let line = cx.update(|window, _| f32::from(window.pixel_snap(px(size * 1.08))));

@@ -1,6 +1,8 @@
 //! A made-up page for every state, for the tests, the trial program and the pictures of `crates/ui`. Each is made by
-//! [`status`] from the messages that a real engine sends in that state, so a sample cannot show what the app never
-//! would. All titles, names and times are made up.
+//! [`status`] from messages of the kinds and in the order in which an engine sends them, so a sample cannot show a
+//! state that the app never would. The engine's sentences in them are those planned for its messages in parts. Until it
+//! sends those, a real entry shows its whole message, which is longer: with the title once more, and with commands to
+//! type. All titles, names and times are made up.
 
 use std::collections::{BTreeMap, BTreeSet};
 
