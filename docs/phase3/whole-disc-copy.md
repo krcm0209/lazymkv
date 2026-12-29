@@ -40,7 +40,8 @@ In more detail:
   verification against the disc's scan. It runs `makemkvcon`, so it takes the disc phase's turn while it runs.
 - **The fallback.** A copy whose scan fails or matches no offered title, a copy that fails a second time on a read
   error, and a DVD in copy mode go to direct mode for the plan's first `direct_candidates_max` titles, with the note
-  `direct_mode_fallback`. With nothing to fall back to, the job fails with the disc left in.
+  `direct_mode_fallback`. With nothing to fall back to, the job fails with the disc left in (after a read error the
+  disc is ejected since PU-5, `docs/phase5/unreadable-title.md`).
 - **Every other end:** a lost share, short space, a licence message, a cancel, a restart at each point, a second disc
   meanwhile, fix-after and cleanup of a job that was copied.
 - **The five tests** that used the old failure of a plan in copy mode now use copy mode as built (T36-R26).
@@ -162,6 +163,10 @@ The IDs, keys and paths below are made up. `S:\staging` stands for the staging r
     after the copy) and the early deletion of pull request 5 delete everything in it but the `replaced` folder.
 
 ### When something goes wrong
+
+Changed 2026-12-28 by PU-5 (`docs/phase5/unreadable-title.md`): at a first read failure, and at every one with nothing to fall
+back to, the partial copy is deleted at once and the disc is ejected before the job fails, and the message says to
+clean the disc and put it in again. The first two points below tell it as this pull request built it.
 
 - **A read failure.** A copy that ends with `MSG:5069` after read errors, on a healthy share, fails the job as
   `MediaReadError` from Copying with `the copy failed (MSG:5069): <text>`, and the disc is left in. The record counts

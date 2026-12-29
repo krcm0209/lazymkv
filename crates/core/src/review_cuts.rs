@@ -147,6 +147,16 @@ pub(crate) fn as_filed(plan: &Plan, short: ShortFilm) -> ShortFilm {
     ShortFilm { seconds: filed.filter_map(|title| title.seconds).max().unwrap_or(short.seconds), ..short }
 }
 
+/// The line on a held film's length, as the sheet and the `needs_review` message say it: `short_film_line`, or
+/// `longer_title_line` when the scan has a title long enough to be the film. Def: phase 4b, Task 10. Use: `review_doc`,
+/// the engine's messages.
+pub fn held_short_line(plan: &Plan, disc: &Disc, settings: &Settings, short: ShortFilm) -> String {
+    match long_enough(disc, settings, short.runtime_min).is_empty() {
+        true => short_film_line(&short),
+        false => longer_title_line(&as_filed(plan, short)),
+    }
+}
+
 /// Whether a title of `seconds` is long enough to be a film that runs `runtime_min`: alone it is no `short_film`.
 fn reaches(seconds: u32, runtime_min: u32) -> bool {
     short_film(&[Some(seconds)], Some(runtime_min), FILM_SHARE_FLOOR_PERCENT).is_none()
@@ -364,6 +374,31 @@ mod tests {
         // To the nearest minute.
         assert_eq!((line(6330).as_str(), line(6389).as_str()), (said, said));
         assert!(line(6390).starts_with("This disc holds 1 h 47 min of "), "{}", line(6390));
+    }
+
+    /// The line the sheet and the `needs_review` message share: the longer title's when the scan has one long enough to
+    /// be the film.
+    #[test]
+    fn the_held_films_line_names_a_longer_title_when_the_scan_has_one() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let scan = manifest.join("../../corpus/scenarios/movie-direct/scan.txt");
+        let typed = crate::disc::disc(&crate::robot::parse(&std::fs::read_to_string(scan).unwrap())).unwrap();
+        let settings = Settings::default();
+        let plan = crate::plan::plan(&crate::plan::PlanInputs {
+            disc: &typed, fingerprint: Some("AAA"), disc_id: None, lookups: Default::default(), remembered: None,
+            overrides: None, earlier: None, sessions: &[], library: &Default::default(), settings: &settings,
+        })
+        .unwrap();
+        // The scan's one title runs 1 h 59 min: too short for a film of 2 h 59 min, long enough for one of 1 h 59 min.
+        let line = |runtime_min| {
+            held_short_line(&plan, &typed, &settings, ShortFilm { seconds: 3600, runtime_min })
+        };
+        assert_eq!(line(179), "This disc holds 1 h of a film that runs 2 h 59 min. It may be one of two discs.");
+        assert_eq!(
+            line(119),
+            "The title filed as the film runs 1 h, and the film runs 1 h 59 min. Another title on this disc is long \
+             enough to be the film."
+        );
     }
 
     /// PU-1 for a film the owner names: only the ripped titles that are wanted count, whatever they stand as.

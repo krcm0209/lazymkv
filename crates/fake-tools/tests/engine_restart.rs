@@ -1727,6 +1727,8 @@ fn a_restart_during_an_extraction_empties_the_title_and_extracts_it_again() {
     });
     assert_eq!(extractions.count(), 2);
     assert_eq!(fs::read(&copied).unwrap(), copy, "the copy was not kept");
+    // PU5-R4: a title verified in Extracting was read from the copy, so it is not counted as read from the disc.
+    assert_eq!(h.record(&id).titles_read, 0);
 }
 
 /// T42-R15 (design part 7.4, Review Focus 5): a TV disc whose name a film shares waits in `AwaitingLookup` for the
