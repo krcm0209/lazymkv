@@ -344,7 +344,7 @@ The design covers the questions as they are after these:
 | Change | State on 2026-12-29 | What the page takes from it |
 |---|---|---|
 | krcm0209/lazymkv#135, the library folder | in main | 6.3 |
-| krcm0209/lazymkv#132, skipped passes | open | more sentences for 6.5 and 6.6: what the disc's menu says of the main track, and what nobody measured. Tracks of such a pass are in doubt |
+| krcm0209/lazymkv#132, skipped passes | in main | more sentences for 6.5 and 6.6: what the disc's menu says of the main track, and what nobody measured. Tracks of such a pass are in doubt |
 | krcm0209/lazymkv#134, a DVD's play-all | open | the second half of the line above the rows in 6.2 |
 | the extras (`claude/keep-choices-6-extras`) | being built | "An extra" in 6.2, the line in 6.4, and a video of the disc that was not copied and can't take a number |
 

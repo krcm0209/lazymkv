@@ -3,7 +3,8 @@
 //! review overrides need before the subtitle rule exists; Tasks 8, 9 and 11 add `pub mod audio;`,
 //! `pub mod subtitle;` and `pub mod layout;`. Written from the spec (RP20); `SubtitleRole` is used by Tasks 6, 10,
 //! 11, 13 and 18. `subtitle_name` names a subtitle track by its language and its role, and `SoundKind` says what a kept
-//! audio track is when it is not the film's own sound (the what-to-keep design, parts 9.2 and 9.4).
+//! audio track is when it is not the film's own sound (the what-to-keep design, parts 9.2 and 9.4). `Counts` is what
+//! the file itself says of one track (the same design, part 10.2).
 
 pub mod audio;
 pub mod layout;
@@ -128,6 +129,14 @@ impl SoundKind {
             SoundKind::SimplerCopy => Key::SimplerCopy,
         }
     }
+}
+
+/// What the file says of one track: how many frames and bytes it has; None where the file does not say. MakeMKV writes
+/// both, and `mkvmerge -J` reads them (`MkvTrack::counts`). The what-to-keep design, part 10.2.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Counts {
+    pub frames: Option<u64>,
+    pub bytes: Option<u64>,
 }
 
 #[cfg(test)]

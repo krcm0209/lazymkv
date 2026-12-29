@@ -27,6 +27,7 @@ use lazymkv_core::disc::{disc, equal_titles, match_in_copy, same_scan_title, Dis
 use lazymkv_core::folders::{FolderAnswer, FolderHow, WorkFolder};
 use lazymkv_core::ipc::{job_summary, OutputStream, CANCELLED};
 use lazymkv_core::job::{decision_done, Action, Event, Failure, FailureClass, OutputCause, State, Tool};
+use lazymkv_core::keep::{menu_languages, Pass, PassesFile, PASSES_FILE};
 use lazymkv_core::lookup::tmdb::TmdbKind;
 use lazymkv_core::menu::{identity, DiscId, Identity};
 use lazymkv_core::naming::NamedPath;
@@ -58,6 +59,7 @@ use lazymkv_core::verify::{
 use lazymkv_dev::cmd::decide::{
     decide_doc, read_work_folder, replay_answers, DecideDoc, DecideInputs, DecisionEntry, EngineDecideDoc,
 };
+use lazymkv_dev::cmd::passes::{nothing_due, title_passes};
 use lazymkv_dev::cmd::plan::replay_overrides;
 use lazymkv_dev::evidence::{resolve_recording, Ctx};
 use lazymkv_dev::pyjson::{dumps, Style};
@@ -75,15 +77,16 @@ use serde_json::{json, Value};
 
 use crate::arrival::{chain_inputs, round_inputs};
 use crate::file_phase::{
-    engine_decide_inputs, is_own, job_menu, library_facts, library_unread, lookup_word, move_aside, own_files,
-    partial_path, place_with, planned_again, put_back_landing, put_back_with, read_back_inputs, refetch_stale,
-    refreshed_plan, remove_emptied, replaced_dir, replay_options, settle_earlier, settle_unless_filed_there,
-    settle_unwanted, staged_text, Earlier, NotPlaced, OwedCheck, Placed, Refetched, RenameFn,
+    engine_decide_inputs, is_own, job_menu, job_passes, job_work, library_facts, library_unread, lookup_word,
+    move_aside, own_files, partial_path, place_with, planned_again, put_back_landing, put_back_with, read_back_inputs,
+    refetch_stale, refreshed_plan, remove_emptied, replaced_dir, replay_options, settle_earlier,
+    settle_unless_filed_there, settle_unwanted, staged_text, Earlier, NotPlaced, OwedCheck, Placed, Refetched, RenameFn,
 };
 use crate::folders::{in_one_folder, is_there, look, note_filing, Ask, Look, FOLDER_COPY};
 use crate::menu_keep::{apply_note, hand_over, keep_for_job, NoteChange};
-use crate::menu_map::{disc_id_of, make_for_job, AgentSeam};
+use crate::menu_map::{after_an_answer, disc_id_of, has_mark, make_for_job, AgentSeam, MapNotes, MapWanted};
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
+use crate::passes::{self, Runs};
 use crate::restart::READ_BACK_LINE;
 use crate::review_store::{self, ReviewFile, Reviewed};
 use crate::room::{with_room, RoomDesk};
@@ -94,11 +97,11 @@ use crate::space::{
 };
 use crate::staged::{
     clear_incomplete, copy_checked, evidence_file, staged_state, tuning_dir, unit_outputs_left, work_dir, Staged,
-    UnitError, CLEARED_INCOMPLETE, SKIPPED_COMPLETE, WORK,
+    UnitError, CLEARED_INCOMPLETE, CLEARED_STOPPED, WORK,
 };
 use crate::step10;
 use crate::step10::{read_streams, stream_cap, OCR_MISSING};
-use crate::step10a::{has_audio, run_pass, PassEnd, PassInputs, NO_AUDIO, WORK_KIND};
+use crate::step10a::{has_audio, probed, run_pass, PassEnd, PassInputs, NO_AUDIO, WORK_KIND};
 use crate::store::{remembered_file, Store, StoredFolder};
 use crate::EngineConfig;
 
@@ -338,6 +341,31 @@ pub(crate) fn staged_dir_of(staging: &str, id: &str, plan: Option<&Plan>, title:
 fn staged_titles(plan: &Plan) -> impl Iterator<Item = &PlannedTitle> {
     let copy = plan.mode == Mode::Copy;
     plan.titles.iter().filter(move |title| !copy || title.role != PlannedRole::NotWanted)
+}
+
+/// What one run of Decide finds of the job's menu map, over all its titles.
+struct MenuFound {
+    /// The change of the note `menu_map_not_used`, from the map that Decide used. Leave where the job has none.
+    not_used: NoteChange,
+    /// Whether a map is due for a title now, in a job that has none. Known only after an answer in review.
+    is_due: Option<bool>,
+}
+
+/// The plan that says what the title `key` is: `decides`, the one that Decide would use, or `plan` where that one has
+/// no such title.
+fn plan_of<'p>(decides: &'p Plan, plan: &'p Plan, key: &str) -> &'p Plan {
+    if decides.titles.iter().any(|title| title.key == key) {
+        decides
+    } else {
+        plan
+    }
+}
+
+/// Whether the staged title `planned` gets decided: its role in `decides`, the plan that Decide would use, or its own
+/// where that plan has no such title.
+fn gets_decided(decides: &Plan, planned: &PlannedTitle) -> bool {
+    let title = decides.titles.iter().find(|title| title.key == planned.key);
+    title.unwrap_or(planned).role != PlannedRole::NotWanted
 }
 
 /// Whether `title` has a staged file: false only for a title `plan`, in copy mode, does not want and that was never
@@ -1304,6 +1332,16 @@ struct Step<'a> {
     cancel: CancelToken,
     limits: Limits,
     progress: &'a (dyn Fn(Option<&str>, f64) + Sync),
+}
+
+/// One title of ExtractSubtitleEvidence, before anything of it runs.
+struct TitleRuns<'a> {
+    planned: &'a PlannedTitle,
+    /// The staged file.
+    raw: PathBuf,
+    runs: Runs,
+    /// What an earlier run of the step left.
+    state: Staged,
 }
 
 impl Step<'_> {
@@ -3044,65 +3082,56 @@ impl Step<'_> {
         Ok(event(Event::ProbeDone))
     }
 
-    /// ExtractSubtitleEvidence (design part 5.7 steps 10 and 10a, PF-6): steps 10 and 10a for each planned title (in
-    /// copy mode each wanted title, `staged_titles`, T36-R29), in plan order, step 10's reading finished before step
-    /// 10a's decode starts (design part 10.7); no ffmpeg or ffprobe gives ToolMissing first (design part 5.7,
-    /// R5-code-28). Step 10 runs where `needs_step10` holds: no mkvmerge gives ToolMissing, then the worker check
-    /// (`OCR_MISSING`), the evidence extraction (`step10::extract` over the staged file and `<key>/mkvmerge.json`)
-    /// and `read_streams`. Step 10a is `run_pass` with the job's own `keep_tuning_evidence` (R5-code-33), or, for a
-    /// title whose probe lists no audio stream (`has_audio`), no pass and an empty streamhash.txt, its marker under
-    /// either setting (T5-R66). On a re-run of the unit (a retry after a
-    /// Decide whose refetch failed, a restart), a title whose staged tuning folder is complete (`staged_state`) skips
-    /// both steps with the job.log line `<key>: steps 10 and 10a skipped: the staged tuning folder is complete`, and
-    /// Decide reads what the first run left in the job folder and the staged folder (design part 5.10); an incomplete
-    /// folder and the job folder's outputs of the two steps are deleted first (`clear_incomplete`) and both steps run
-    /// again (notes C3; T5-R12, T5-R13), and when either is there (`unit_outputs_left`), a staging share that does not
-    /// answer gives the staging failure before anything is deleted. Their errors feed DecisionFailed, a staging write
-    /// classed by the share check (`unit_result`, T5-R56); a cancelled step posts nothing. It returns no event when
-    /// every title is done. A staged file that cannot be found and every other unit failure (a tool's error, a kill by
-    /// `STALLED` or by the ceiling, a file error) are classed by `reach` of the staging root (T35-R14): Unknown while
-    /// it answers, else Output with ShareUnreachable and `; ` and sentence 13 after the sentence.
+    /// ExtractSubtitleEvidence (design part 5.7 steps 10 and 10a, PF-6; the what-to-keep design, part 10): what the
+    /// titles need measured, for each planned title (in copy mode each wanted title, `staged_titles`, T36-R29), in
+    /// plan order. First the passes of all of them are fixed (`title_runs`: `passes.json`, and by it and the job's own
+    /// `keep_tuning_evidence` the runs of `passes::runs`). Then the tools are asked for, each only where a title that
+    /// is not complete has a run that starts it (KP4-R8): a missing one gives ToolMissing (design part 5.7,
+    /// R5-code-28). Then the runs, a title's reading of step 10 finished before its decode of step 10a starts (design
+    /// part 10.7). Step 10 is the worker check (`OCR_MISSING`), the evidence extraction (`step10::extract` over the
+    /// staged file and `<key>/mkvmerge.json`) and `read_streams`. Step 10a is `run_pass`.
+    /// On a re-run of the unit (a retry after a Decide whose refetch failed, a restart), a title whose files are all
+    /// there (`staged_state`) runs nothing, with a job.log line, `<key>: ` and `Runs::skipped_line`, and Decide reads
+    /// what the first run left in the job folder and the staged folder (design part 5.10). Of any other title what is
+    /// left is deleted first (`clear_measured`) and all its runs start again (notes C3; T5-R12, T5-R13). Their errors
+    /// feed DecisionFailed, a staging write classed by the share check (`unit_result`, T5-R56); a cancelled step posts
+    /// nothing. It returns no event when every title is done. A staged file that cannot be found and every other unit
+    /// failure (a tool's error, a kill by `STALLED` or by the ceiling, a file error) are classed by `reach` of the
+    /// staging root (T35-R14): Unknown while it answers, else Output with ShareUnreachable and `; ` and sentence 13
+    /// after the sentence.
     fn extract_subtitle_evidence(&self) -> Outcome {
         let failed = |failure| Event::DecisionFailed { failure };
         let plan = self.job_plan(failed)?;
         let (scan, typed) = self.planned_scan().map_err(|error| unknown(failed, error))?;
-        let ffmpeg = self.usable(Tool::Ffmpeg)?;
-        let ffprobe = self.usable(Tool::Ffprobe)?;
         let staging = self.job.settings.staging_root.as_deref().ok_or_else(|| unknown(failed, "staging_root is unset"))?;
+        let decides = self.plan_to_decide_with(plan);
+        let mut titles = Vec::new();
         for planned in staged_titles(plan) {
+            titles.push(self.title_runs(&scan, &typed, plan, &decides, planned, staging)?);
+        }
+        let due = |tool: Tool| titles.iter().any(|title| title.state != Staged::Complete && title.runs.need(tool));
+        // A tool is asked for only where a title still has a run that starts it (KP4-R8).
+        let asked = |tool: Tool| if due(tool) { self.usable(tool) } else { Ok(PathBuf::new()) };
+        let (ffmpeg, ffprobe, mkvmerge) = (asked(Tool::Ffmpeg)?, asked(Tool::Ffprobe)?, asked(Tool::Mkvmerge)?);
+        for TitleRuns { planned, raw, runs, state } in &titles {
             let key = planned.key.as_str();
-            let raw = self.staged_file(key).map_err(|error| self.unlisted(failed, &[Some(staging)], error))?;
             let label_dir = self.job.job_dir.join(key);
             let tuning = tuning_dir(staging, self.id, key);
-            let step10 = self.needs_step10(&scan, &typed, planned).map_err(|error| unknown(failed, error))?;
             // T35-R11: each run of step 10a and each packet listing gets the longer of the exit wait and the title.
             let title_seconds = typed.title(planned.title).ok().and_then(|title| title.seconds).map_or(0, u64::from);
             let ceiling = pass_ceiling(&self.limits, title_seconds);
-            let audio = match has_audio(&label_dir) {
-                Ok(audio) => audio,
-                Err(error) => return Ok(self.unit_end(error)),
-            };
-            let state = staged_state(&tuning, self.job.settings.keep_tuning_evidence, audio, step10);
-            if state == Staged::Complete {
-                self.log(&format!("{key}: {SKIPPED_COMPLETE}"));
+            if *state == Staged::Complete {
+                if let Some(line) = runs.skipped_line() {
+                    self.log(&format!("{key}: {line}"));
+                }
                 continue;
             }
-            if state == Staged::Incomplete || unit_outputs_left(&label_dir) {
-                if let Reach::Unreachable(why) = self.steps.shares.reach(staging) {
-                    let error = UnitError::Staging(format!("{}: {why}", tuning.display()));
-                    return Ok(self.unit_end(error));
-                }
+            self.clear_measured(staging, key)?;
+            if *state == Staged::Incomplete {
+                let line = if runs.staged() { CLEARED_INCOMPLETE } else { CLEARED_STOPPED };
+                self.log(&format!("{key}: {line}"));
             }
-            if let Err(error) = clear_incomplete(&tuning, &label_dir) {
-                let message =
-                    format!("{}: the incomplete staged tuning folder could not be deleted: {error}", tuning.display());
-                return Ok(self.unit_end(UnitError::Staging(message)));
-            }
-            if state == Staged::Incomplete {
-                self.log(&format!("{key}: {CLEARED_INCOMPLETE}"));
-            }
-            if step10 {
-                let mkvmerge = self.usable(Tool::Mkvmerge)?;
+            if runs.step10 {
                 let Some(worker) = self.steps.ocr.clone().filter(|path| path.is_file()) else {
                     return Ok(unknown(failed, OCR_MISSING));
                 };
@@ -3110,7 +3139,7 @@ impl Step<'_> {
                 let evidence = evidence_file(staging, self.id, key);
                 let extracted = self.ctx(&no_progress, |ctx| {
                     let log = |line: &str| self.log(line);
-                    step10::extract(ctx, &mkvmerge, &ffprobe, &raw, &ident, &evidence, &label_dir, ceiling, &log)
+                    step10::extract(ctx, &mkvmerge, &ffprobe, raw, &ident, &evidence, &label_dir, ceiling, &log)
                 });
                 self.check_cancel()?;
                 let extracted = match extracted {
@@ -3132,14 +3161,13 @@ impl Step<'_> {
             }
             let title_work = work_dir(&self.steps.work_root, WORK_KIND, self.id, key);
             let inputs = PassInputs {
-                raw: &raw,
+                raw,
                 job_id: self.id,
                 key,
                 label_dir: &label_dir,
                 tuning: &tuning,
                 title_work: &title_work,
-                keep: self.job.settings.keep_tuning_evidence, // the job's own settings (R5-code-33)
-                audio,
+                run: &runs.audio,
                 ceiling,
             };
             let log = |line: &str| self.log(line);
@@ -3152,28 +3180,222 @@ impl Step<'_> {
                 Ok(PassEnd::Levels { folder, proxy_kept: false }) => {
                     self.log(&format!("{key}: step 10a wrote {folder}, no proxy kept"))
                 }
+                Ok(PassEnd::LevelsAlone { folder }) => self.log(&format!("{key}: step 10a wrote {folder}")),
                 Ok(PassEnd::Streamhash) => self.log(&format!("{key}: step 10a wrote streamhash.txt")),
                 Ok(PassEnd::NoAudio) => self.log(&format!("{key}: {NO_AUDIO}")),
+                Ok(PassEnd::Nothing) => {}
                 Err(error) => return Ok(self.unit_end(error)),
             }
         }
         Ok(StepResult { event: None, message: None })
     }
 
+    /// The plan that Decide would use now: `plan` made again when the saved answers change it (`planned_again`), and
+    /// refreshed while a lookup is pending (`refreshed_plan`). Where one of the two fails, the plan as it was before:
+    /// Decide then stops with the reason.
+    fn plan_to_decide_with(&self, plan: &Plan) -> Plan {
+        let job = self.job;
+        let again = planned_again(&Ctx::from_process(), &job.job_dir).ok().flatten();
+        let plan = again.unwrap_or_else(|| plan.clone());
+        if !plan.identity.lookup_pending {
+            return plan;
+        }
+        refreshed_plan(&plan, &job.job_dir, &job.lookups, &job.settings).unwrap_or(plan)
+    }
+
+    /// What runs for the title `planned` of `plan`, and what an earlier run of the step left of it. Its passes are
+    /// fixed for `decides`, or for `plan` when that one has no such title.
+    fn title_runs<'a>(
+        &self,
+        scan: &Scan,
+        typed: &Disc,
+        plan: &Plan,
+        decides: &Plan,
+        planned: &'a PlannedTitle,
+        staging: &str,
+    ) -> Result<TitleRuns<'a>, StepResult> {
+        let failed = |failure| Event::DecisionFailed { failure };
+        let key = planned.key.as_str();
+        let raw = self.staged_file(key).map_err(|error| self.unlisted(failed, &[Some(staging)], error))?;
+        let label_dir = self.job.job_dir.join(key);
+        let today = self.needs_step10(scan, typed, planned).map_err(|error| unknown(failed, error))?;
+        let probe = probed(&label_dir).map_err(|error| self.unit_end(error))?;
+        let evidence = self.job.settings.keep_tuning_evidence; // the job's own settings (R5-code-33)
+        let passes = if self.job.settings.answers().is_ok_and(|answers| answers.before_choices) {
+            None
+        } else if gets_decided(decides, planned) {
+            self.fix_passes(plan_of(decides, plan, key), key, &probe, staging, evidence)?
+        } else {
+            // Nobody decides it, so nothing of it is needed, and it has no table that could stop the job.
+            Some(PassesFile { evidence, ..nothing_due("the title is not wanted") })
+        };
+        let evidence = passes.as_ref().map_or(evidence, |passes| passes.evidence);
+        let runs = passes::runs(passes.as_ref(), evidence, has_audio(&probe), today);
+        let state = staged_state(&tuning_dir(staging, self.id, key), &label_dir, &runs);
+        Ok(TitleRuns { planned, raw, runs, state })
+    }
+
+    /// Fixes the passes of the title `key` in its passes.json before anything of it is measured, and says each of them
+    /// in job.log (the what-to-keep design, part 10; KP4-R7). The table is made for what is known now, and `evidence`
+    /// says whether the tuning evidence is measured too. When the file there covers the table, that one stays, with
+    /// what was measured by it, and only its menu map is written anew. Otherwise the title is measured again, which
+    /// job.log says with the first pass that asks for more: what is left of the earlier measure is deleted, and then
+    /// the new table is written. None in a job from before the choices, which gets no file. The table's error is the
+    /// one that Decide would give.
+    fn fix_passes(
+        &self,
+        plan: &Plan,
+        key: &str,
+        probe: &FfprobeStreams,
+        staging: &str,
+        evidence: bool,
+    ) -> Result<Option<PassesFile>, StepResult> {
+        let failed = |failure| Event::DecisionFailed { failure };
+        let stopped = |error: String| self.share_or_unknown(failed, &[Some(staging)], error);
+        let (now, inputs) = self.passes_now(plan, key, probe).map_err(stopped)?;
+        let Some(now) = now else {
+            return Ok(None);
+        };
+        let (passes, written) = match inputs.measured {
+            Ok(Some(measured)) if measured.covers(&now) => {
+                let written = measured.menu_map == now.menu_map;
+                (PassesFile { menu_map: now.menu_map, ..measured }, written)
+            }
+            measured => {
+                match measured {
+                    Ok(Some(measured)) => {
+                        let asks_more = |pass: &Pass| !measured.covers_pass(*pass, &now);
+                        if let Some(pass) = Pass::ALL.into_iter().find(asks_more) {
+                            self.log(&format!("{key}: measured again: {}: {}", pass.name(), now.why(pass)));
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(reason) => self.log(&format!(
+                        "{key}: passes.json does not read, so this title is measured again: {reason}"
+                    )),
+                }
+                self.clear_measured(staging, key)?;
+                (PassesFile { evidence, ..now }, false)
+            }
+        };
+        if !written {
+            let path = self.job.job_dir.join(key).join(PASSES_FILE);
+            let bytes = serde_json::to_vec_pretty(&passes).map_err(io::Error::from).map(|mut bytes| {
+                bytes.push(b'\n');
+                bytes
+            });
+            let write = bytes.and_then(|bytes| write_atomic(&path, &bytes));
+            write.map_err(|error| unknown(failed, shown(&path, error)))?;
+        }
+        for line in passes::lines(key, &passes) {
+            self.log(&line);
+        }
+        Ok(Some(passes))
+    }
+
+    /// The table of the passes of the title `key` of `plan` for what is known now (`title_passes`), and what it was
+    /// made from.
+    fn passes_now(
+        &self,
+        plan: &Plan,
+        key: &str,
+        probe: &FfprobeStreams,
+    ) -> Result<(Option<PassesFile>, DecideInputs), String> {
+        let inputs = engine_decide_inputs(&Ctx::from_process(), self.job, plan, key, probe, LibraryFacts::default())?;
+        Ok((title_passes(&inputs)?, inputs))
+    }
+
+    /// Deletes what steps 10 and 10a left of the title `key`, in the staged tuning folder and the job folder
+    /// (`clear_incomplete`), before they run, so no old result stands beside a new one. While something of it is there,
+    /// a staging share that does not answer gives the staging failure and nothing is deleted.
+    fn clear_measured(&self, staging: &str, key: &str) -> Result<(), StepResult> {
+        let label_dir = self.job.job_dir.join(key);
+        let tuning = tuning_dir(staging, self.id, key);
+        if tuning.is_dir() || unit_outputs_left(&label_dir) {
+            if let Reach::Unreachable(why) = self.steps.shares.reach(staging) {
+                return Err(self.unit_end(UnitError::Staging(format!("{}: {why}", tuning.display()))));
+            }
+        }
+        clear_incomplete(&tuning, &label_dir).map_err(|error| {
+            let message =
+                format!("{}: the incomplete staged tuning folder could not be deleted: {error}", tuning.display());
+            self.unit_end(UnitError::Staging(message))
+        })
+    }
+
     /// MakeMenuMap (agent mode's engine step, SC-6 to SC-8): has the disc's menu map made, after
-    /// ExtractSubtitleEvidence and before Decide, through `menu_map::make_for_job` with this step's job.log, and posts
-    /// the change of the note `menu_map_not_used` unless the step was cancelled. It never fails and never holds the
-    /// job: it always returns no event.
+    /// ExtractSubtitleEvidence and before Decide, through `menu_map::make_for_job` with this step's job.log, when one
+    /// of the job's titles needs it (`map_wanted`), and posts the changes of the notes `menu_map_not_used` and
+    /// `menu_map_not_needed` unless the step was cancelled. It never fails and never holds the job.
+    ///
+    /// Before a run could be started, the job's stale TMDb copies are fetched again, as Decide does it. While one
+    /// cannot be, the film's name is owed, and nobody knows the languages of the player, of which a job has only one:
+    /// the step gives LookupPending, and Inspecting comes back to it once the name is there (KP4-E24). In every other
+    /// case it returns no event.
     fn make_menu_map(&self) -> Outcome {
         let (steps, job) = (self.steps, self.job);
+        let is_on = !job.settings.menu_agent_command.is_off();
+        let mut was_fetched = false;
+        if is_on && !has_mark(&job.job_dir) {
+            let copies = self.refetch_copies(job.record.plan.as_ref());
+            if let Err(reason) = copies.for_decide() {
+                return Ok(with(Event::LookupPending, reason));
+            }
+            was_fetched = !copies.log_lines().is_empty();
+        }
+        let wanted = if is_on { self.map_wanted(was_fetched) } else { None };
         let mut log = |line: &str| self.log(line);
         let host = steps.host.as_ref();
-        let change =
-            make_for_job(&steps.agent, host, &job.job_dir, &job.record, &job.settings, &self.cancel, &mut log);
-        if change != NoteChange::Leave {
-            self.post_edit(move |record| apply_note(record, Note::MenuMapNotUsed, change));
-        }
+        let (record, settings) = (&job.record, &job.settings);
+        let notes = make_for_job(
+            &steps.agent,
+            host,
+            &job.job_dir,
+            record,
+            settings,
+            wanted.as_ref(),
+            &self.cancel,
+            &mut log,
+        );
+        self.post_map_notes(notes);
         Ok(StepResult { event: None, message: None })
+    }
+
+    /// Posts the changes of the notes `menu_map_not_used` and `menu_map_not_needed`.
+    fn post_map_notes(&self, notes: MapNotes) {
+        for (note, change) in [(Note::MenuMapNotUsed, notes.not_used), (Note::MenuMapNotNeeded, notes.not_needed)] {
+            if change != NoteChange::Leave {
+                self.post_edit(move |record| apply_note(record, note, change));
+            }
+        }
+    }
+
+    /// What the player of the disc's menu needs to know, when the passes.json of one of the titles that get decided
+    /// says that the menu can change what is kept of it (the what-to-keep design, part 10; KP4-R9). None when that is
+    /// so of no title. A title whose file is not there or does not read could need the map. When a TMDb copy
+    /// `was_fetched` since the files were written, a table made now says it instead. A job from before the choices
+    /// makes its map as it did, with an English player.
+    fn map_wanted(&self, was_fetched: bool) -> Option<MapWanted> {
+        let english = || MapWanted { audio_lang: "eng".to_string(), pg_lang: "eng".to_string() };
+        let answers = self.job.settings.answers().ok().filter(|answers| !answers.before_choices);
+        let (Some(answers), Some(plan)) = (answers, &self.job.record.plan) else {
+            return Some(english());
+        };
+        let (ctx, job_dir) = (Ctx::from_process(), &self.job.job_dir);
+        let decides = self.plan_to_decide_with(plan);
+        let made_now = |key: &str| {
+            let probe = probed(&job_dir.join(key)).ok()?;
+            self.passes_now(plan_of(&decides, plan, key), key, &probe).ok()?.0
+        };
+        let needs_it = |planned: &&PlannedTitle| {
+            let key = &planned.key;
+            let passes = if was_fetched { made_now(key) } else { job_passes(&ctx, job_dir, key).ok().flatten() };
+            passes.is_none_or(|passes| passes.menu_map.due)
+        };
+        let mut decided = staged_titles(plan).filter(|planned| gets_decided(&decides, planned));
+        let planned = decided.find(needs_it)?;
+        let (audio_lang, pg_lang) = menu_languages(&answers, &job_work(&ctx, job_dir, &decides, &planned.key));
+        Some(MapWanted { audio_lang, pg_lang })
     }
 
     /// Whether step 10 runs for the planned title (design part 5.7 step 10): `step10_runs` over the scan title narrowed
@@ -3199,15 +3421,15 @@ impl Step<'_> {
     /// Ruling W22, or `free_copy`'s) or the decision could not be made; only a library listing that did not answer
     /// within the share limit is an Err with `timed_out` set (T35-E28). The library read is an episode's, of its final
     /// path alone, when the title is filed as an episode (`filed_role`, the owner's Assign titles counted; T42-R17).
-    /// `menu_note` gathers the change of the note `menu_map_not_used` (`read_job_menu`), and `folder` is what Decide's
-    /// one look at the library gave (`look_for_folder`).
+    /// `menu` gathers what is said of the job's menu map (`read_job_menu`), and `folder` is what Decide's one look at
+    /// the library gave (`look_for_folder`).
     fn title_doc(
         &self,
         ctx: &Ctx,
         plan: &Plan,
         key: &str,
         folder: Option<&WorkFolder>,
-        menu_note: &mut NoteChange,
+        menu: &mut MenuFound,
     ) -> Result<DecideDoc, Unlisted> {
         let own = own_files(&self.job.record);
         let probes = lock(&self.steps.probes).get(&(self.id.to_string(), key.to_string())).cloned();
@@ -3221,7 +3443,7 @@ impl Step<'_> {
                 inputs
             }
         };
-        self.read_job_menu(ctx, key, &mut inputs, menu_note);
+        self.read_job_menu(ctx, key, &mut inputs, menu);
         inputs.folder = folder.cloned();
         let planned = plan.titles.iter().find(|title| title.key == key);
         let filed = planned.map(|planned| filed_role(planned, inputs.overrides.as_ref()));
@@ -3260,14 +3482,16 @@ impl Step<'_> {
     }
 
     /// Sets `inputs.menu` from the job folder's `menu-map.json`, in the one place every document of the title goes
-    /// through (`title_doc`, so `plain_path_of` and `free_copy` too), and gathers into `note` the change of the note
-    /// `menu_map_not_used` from the map Decide used (SC-8): No file: nothing changes, no line, the note is left. A map
-    /// that does not read leaves `inputs.menu` None, writes `menu map: not used: <line>` to job.log for each problem
-    /// line and sets the note with `MENU_MAP_NOT_READ`. A map that reads is used, and its identity against the job's
-    /// disc ID (as the step reads it) gives the note: it matches, the note is removed; it names another disc, or the
-    /// job has no disc ID, the note is set with `MENU_MAP_OTHER_DISC` or `MENU_MAP_NO_DISC_ID`, written once a run as
-    /// `menu map: not used: <sentence>`. A set note is not changed by a later title's removal.
-    fn read_job_menu(&self, ctx: &Ctx, key: &str, inputs: &mut DecideInputs, note: &mut NoteChange) {
+    /// through (`title_doc`, so `plain_path_of` and `free_copy` too), and gathers into `found` the change of the note
+    /// `menu_map_not_used` from the map Decide used (SC-8): No file: nothing changes, no line, the note is left. After
+    /// an answer in review `found` then says whether a map is due for this title now. A map that does not read leaves
+    /// `inputs.menu` None, writes `menu map: not used: <line>` to job.log for each problem line and sets the note with
+    /// `MENU_MAP_NOT_READ`. A map that reads is used, and its identity against the job's disc ID (as the step reads it)
+    /// gives the note: it matches, the note is removed; it names another disc, or the job has no disc ID, the note is
+    /// set with `MENU_MAP_OTHER_DISC` or `MENU_MAP_NO_DISC_ID`, written once a run as `menu map: not used: <sentence>`.
+    /// A set note is not changed by a later title's removal.
+    fn read_job_menu(&self, ctx: &Ctx, key: &str, inputs: &mut DecideInputs, found: &mut MenuFound) {
+        let note = &mut found.not_used;
         let set = |note: &mut NoteChange, sentence: &str| {
             let first = !matches!(note, NoteChange::Set(_));
             if first {
@@ -3276,7 +3500,9 @@ impl Step<'_> {
             first
         };
         match job_menu(ctx, &self.job.job_dir, key, inputs) {
-            None => {}
+            None if found.is_due == Some(true) || !self.is_after_an_answer() => {}
+            // Where the table has an error, Decide stops with it.
+            None => found.is_due = Some(matches!(title_passes(inputs), Ok(Some(now)) if now.menu_map.due)),
             Some(Ok(menu)) => {
                 let sentence = match disc_id_of(&self.job.record) {
                     None => Some(MENU_MAP_NO_DISC_ID),
@@ -3302,11 +3528,18 @@ impl Step<'_> {
         }
     }
 
-    /// Posts the gathered change of the note `menu_map_not_used` (`read_job_menu`) once, and leaves `note` as Leave.
+    /// Whether this is the Decide of a job in agent mode that an answer in review started. It runs alone. In Inspecting
+    /// MakeMenuMap has just run and said what it had to.
+    fn is_after_an_answer(&self) -> bool {
+        !self.job.settings.menu_agent_command.is_off() && self.job.record.state != State::Inspecting
+    }
+
+    /// Posts the gathered change of the note `menu_map_not_used` (`read_job_menu`) once, and leaves `note` as Leave. A
+    /// change means that the job has a map, so the note `menu_map_not_needed`, that none was made, goes with it.
     fn post_menu_note(&self, note: &mut NoteChange) {
-        let change = std::mem::replace(note, NoteChange::Leave);
-        if change != NoteChange::Leave {
-            self.post_edit(move |record| apply_note(record, Note::MenuMapNotUsed, change));
+        let not_used = std::mem::replace(note, NoteChange::Leave);
+        if not_used != NoteChange::Leave {
+            self.post_map_notes(MapNotes { not_used, not_needed: NoteChange::Remove });
         }
     }
 
@@ -3527,7 +3760,7 @@ impl Step<'_> {
         let folder = look.as_ref().and_then(|look| look.folder.as_ref());
         let mut docs = Vec::new();
         // SC-8: one post of the note `menu_map_not_used` for the whole Decide run, from the map it used.
-        let mut menu_note = NoteChange::Leave;
+        let mut menu = MenuFound { not_used: NoteChange::Leave, is_due: None };
         for planned in plan.wanted_titles() {
             let key = planned.key.as_str();
             let ran = self.job.job_dir.join(key).join(READING).join("summary.json").is_file();
@@ -3538,13 +3771,17 @@ impl Step<'_> {
                     return Ok(self.unit_end(error));
                 }
             }
-            let doc = self.title_doc(&ctx, &plan, &planned.key, folder, &mut menu_note);
+            let doc = self.title_doc(&ctx, &plan, &planned.key, folder, &mut menu);
             if doc.is_err() {
-                self.post_menu_note(&mut menu_note);
+                self.post_menu_note(&mut menu.not_used);
             }
             docs.push(doc.map_err(|error| self.unlisted(failed, &[library], error))?);
         }
-        self.post_menu_note(&mut menu_note);
+        self.post_menu_note(&mut menu.not_used);
+        if let Some(due) = menu.is_due {
+            let notes = after_an_answer(&self.job.record, due, &mut |line: &str| self.log(line));
+            self.post_map_notes(notes);
+        }
         if let Some(root) = library {
             if let Reach::Unreachable(why) = self.steps.shares.reach(root) {
                 let head = library_unanswered(root, &why);
