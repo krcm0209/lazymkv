@@ -1,6 +1,6 @@
-//! What a press on a button of the status page does (design 8.1; Rulings SP-R20 to SP-R22, SP-R30, SP-R33, SP-E3 and
-//! SP-E34 to SP-E41): a request to the engine, a question to the user before it, or a program to open. Nothing is sent,
-//! asked or opened here. The caller does that, and tells what came of it.
+//! What a press on a button of the status page does (design 8.1; Rulings SP-R20 to SP-R22, SP-R30, SP-R33, SP-E3,
+//! SP-E34 to SP-E41, SP-E68 and SP-E70): a request to the engine, a question to the user before it, or a program to
+//! open. Nothing is sent, asked or opened here. The caller does that, and tells what came of it.
 //!
 //! A job can change between the look at the page and the press, so the engine may refuse every request. Then the user
 //! reads why, and the button works again.
@@ -50,6 +50,10 @@ pub enum Do {
     TriesAgain(String),
 }
 
+/// In how many seconds the same "Answer" opens its questions once. Nothing tells when they are open, and a double click
+/// would open them twice (SP-E70).
+const OPENS_ONCE_IN_S: u64 = 2;
+
 /// The presses of the page that are not done yet.
 #[derive(Debug, Default)]
 pub struct Asks {
@@ -59,6 +63,8 @@ pub struct Asks {
     sent: BTreeMap<u64, Sent>,
     /// Those whose question is on the screen (SP-E35), by the numbers of the questions.
     asked: BTreeMap<u64, Press>,
+    /// Those that opened a program within the last [`OPENS_ONCE_IN_S`], with the Unix time of the press.
+    opened: BTreeMap<Press, u64>,
 }
 
 /// A request that has no answer yet.
@@ -76,20 +82,26 @@ impl Asks {
         Asks::default()
     }
 
-    /// What a press on a button does; nothing while the same press waits for an answer of the engine or the user.
-    /// `disc` is what `status::disc_of` gives for it.
+    /// What a press on a button does at `now_unix`; nothing while the same press waits for an answer of the engine or
+    /// the user, or has just opened its questions. `disc` is what `status::disc_of` gives for it.
     ///
     /// Only for a press that `Status::offers` at that moment (SP-E38): after a loss a request goes nowhere, and its
     /// button would wait for the answer until the next [`Asks::lost`].
-    pub fn press(&mut self, press: Press, disc: &PressedDisc, ids: &mut Ids) -> Vec<Do> {
-        if self.pending.contains(&press) || self.asked.values().any(|asked| *asked == press) {
+    pub fn press(&mut self, press: Press, disc: &PressedDisc, ids: &mut Ids, now_unix: u64) -> Vec<Do> {
+        // The difference and not the order: the PC's clock can be set back.
+        self.opened.retain(|_, at| now_unix.abs_diff(*at) < OPENS_ONCE_IN_S);
+        let under_way = self.pending.contains(&press) || self.asked.values().any(|asked| *asked == press);
+        if under_way || self.opened.contains_key(&press) {
             return Vec::new();
         }
         match &press {
-            Press::Answer(job) if job_id_shaped(job) => vec![Do::Open(vec!["review".into(), job.clone()])],
+            Press::Answer(job) if job_id_shaped(job) => {
+                let arguments = vec!["review".into(), job.clone()];
+                self.open(arguments, press, now_unix)
+            }
             // The arguments go through a command line, so nothing else may stand there (SP-R22).
             Press::Answer(_) => vec![Do::Tell(words::SHEET_NOT_OPENED.into())],
-            Press::AnswerKeep => vec![Do::Open(vec!["keep".into(), "ask".into()])],
+            Press::AnswerKeep => self.open(vec!["keep".into(), "ask".into()], press, now_unix),
             Press::TryAgain(job) => self.send("retry", json!({ "job": job }), press, ids),
             Press::DeleteCopy(job) => {
                 let payload = json!({ "job": job });
@@ -164,6 +176,11 @@ impl Asks {
         vec![Do::Send { id, kind, payload }]
     }
 
+    fn open(&mut self, arguments: Vec<String>, press: Press, now_unix: u64) -> Vec<Do> {
+        self.opened.insert(press, now_unix);
+        vec![Do::Open(arguments)]
+    }
+
     fn ask(&mut self, id: u64, question: String, about: Press) -> Vec<Do> {
         self.asked.insert(id, about.clone());
         vec![Do::Ask { id, question, about }]
@@ -207,12 +224,13 @@ mod tests {
     struct Page {
         asks: Asks,
         ids: Ids,
+        now: u64,
     }
 
     impl Page {
         /// A press on a button of the lighthouse, a movie.
         fn press(&mut self, press: Press) -> Vec<Do> {
-            self.asks.press(press, &movie(LIGHTHOUSE), &mut self.ids)
+            self.asks.press(press, &movie(LIGHTHOUSE), &mut self.ids, self.now)
         }
 
         fn confirmed(&mut self, id: u64, yes: bool) -> Vec<Do> {
@@ -272,7 +290,7 @@ mod tests {
     /// The question before the copy of `disc` is deleted, once the engine has answered `found`.
     fn question(disc: PressedDisc, found: Value) -> String {
         let mut page = Page::default();
-        page.asks.press(delete(), &disc, &mut page.ids);
+        page.asks.press(delete(), &disc, &mut page.ids, 0);
         match page.asks.answered(1, Ok(found)).as_slice() {
             [Do::Ask { question, about, .. }] if *about == delete() => question.clone(),
             other => panic!("not the question: {other:?}"),
@@ -485,6 +503,7 @@ mod tests {
         assert_eq!(page.press(answer.clone()), open(&["review", JOB]));
         assert_eq!(page.pending(), []);
         // The sheet can be closed without an answer, so the button opens it again.
+        page.now += 2;
         assert_eq!(page.press(answer), open(&["review", JOB]));
         for id in ["", "a & b", "0123456789abcdef0123456789abcdef-1 & b", "0123456789ABCDEF0123456789ABCDEF-1"] {
             let said = tell("lazymkv could not open the questions.");
@@ -498,6 +517,32 @@ mod tests {
         let mut page = Page::default();
         assert_eq!(page.press(Press::AnswerKeep), open(&["keep", "ask"]));
         assert_eq!(page.pending(), []);
+    }
+
+    /// SP-E70: a double click would open two consoles with the same questions.
+    #[test]
+    fn the_same_answer_counts_once_in_two_seconds() {
+        let answer = Press::Answer(JOB.into());
+        for (press, opens) in [(answer.clone(), open(&["review", JOB])), (Press::AnswerKeep, open(&["keep", "ask"]))] {
+            let mut page = Page { now: 10_000, ..Page::default() };
+            assert_eq!(page.press(press.clone()), opens);
+            assert_eq!(page.press(press.clone()), []);
+            page.now += 1;
+            assert_eq!(page.press(press.clone()), []);
+            // The press that did nothing does not count.
+            page.now += 1;
+            assert_eq!(page.press(press.clone()), opens);
+            // The PC's clock is set back by hours.
+            page.now -= 9_000;
+            assert_eq!(page.press(press), opens);
+        }
+        // The questions about another disc open at once.
+        let mut page = Page::default();
+        let other = "0123456789abcdef0123456789abcdef-2";
+        assert_eq!(page.press(answer.clone()), open(&["review", JOB]));
+        assert_eq!(page.press(Press::Answer(other.into())), open(&["review", other]));
+        assert_eq!(page.press(Press::AnswerKeep), open(&["keep", "ask"]));
+        assert_eq!(page.press(answer), []);
     }
 
     #[test]

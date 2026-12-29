@@ -261,7 +261,7 @@ impl Session {
             return self.link(LinkEvent::Pressed(press), now_unix);
         }
         let disc = disc_of(&press, &self.picture);
-        let asked = self.asks.press(press, &disc, &mut self.ids);
+        let asked = self.asks.press(press, &disc, &mut self.ids, now_unix);
         self.for_page(asked)
     }
 

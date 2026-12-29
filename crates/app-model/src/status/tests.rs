@@ -979,7 +979,7 @@ fn a_press_knows_what_is_in_the_library() {
 /// The question before `press`, where the engine found 48 GB to delete.
 fn asks_about(story: &Story, press: Press) -> String {
     let (mut asks, mut ids) = (Asks::new(), Ids::new());
-    let mut done = asks.press(press.clone(), &disc_of(&press, &story.picture), &mut ids);
+    let mut done = asks.press(press.clone(), &disc_of(&press, &story.picture), &mut ids, NOW);
     if matches!(press, Press::DeleteCopy(_)) {
         done = asks.answered(1, Ok(serde_json::json!({ "bytes": 48_300_000_000_u64, "files": 1 })));
     }
