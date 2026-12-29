@@ -12,8 +12,8 @@ use super::focused::can_have_focus;
 use crate::skin::{Skin, color, rem};
 
 /// An entry of the card "Waiting for you": what it is about, what there is to say, and its buttons, which the page
-/// makes. The page can give it the focus.
-pub fn entry(entry: &Entry, buttons: Vec<Button>, focus: &FocusHandle, skin: &Skin) -> Stateful<Div> {
+/// makes. The page can give it the focus, and says with `led` that it has led the user here.
+pub fn entry(entry: &Entry, buttons: Vec<Button>, focus: &FocusHandle, led: bool, skin: &Skin) -> Stateful<Div> {
     let title = SharedString::from(&entry.title);
     let said = SharedString::from(&entry.said);
     let heading = div()
@@ -34,7 +34,7 @@ pub fn entry(entry: &Entry, buttons: Vec<Button>, focus: &FocusHandle, skin: &Sk
         .aria_label(title)
         // A message leads the user here, and a screen reader then says why, not only which disc it is.
         .aria_description(said.clone());
-    can_have_focus(group, focus, 2.0, skin)
+    can_have_focus(group, focus, led, 2.0, skin)
         .flex()
         .flex_col()
         .gap(rem(14.0))
@@ -45,6 +45,9 @@ pub fn entry(entry: &Entry, buttons: Vec<Button>, focus: &FocusHandle, skin: &Sk
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
     use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{IntoElement as _, MouseButton, TestAppContext, VisualTestContext, point, px};
     use lazymkv_app_model::colors::{Rgb, look};
@@ -65,13 +68,14 @@ mod tests {
             details: None,
             buttons: Vec::new(),
         };
-        let tracked = focus.clone();
+        let led = Rc::new(Cell::new(false));
+        let (tracked, leads) = (focus.clone(), led.clone());
         let mut look = look(None);
         look.palette.ring = Rgb(1, 2, 3); // nothing else in the window has this color
         let mut cx = open(cx, (400.0, 300.0), Skin::new(look, 100), move |skin| {
             let labels = [words::BUTTON_TRY_AGAIN, words::BUTTON_DELETE_COPY];
             let buttons = labels.map(|label| button(label, ButtonKind::Second, label, skin, |_, _| ()));
-            entry(&shown, buttons.into(), &tracked, skin).into_any_element()
+            entry(&shown, buttons.into(), &tracked, leads.get(), skin).into_any_element()
         });
         let is_focused = |cx: &mut VisualTestContext, label: &str| {
             cx.update(|window, _| window.find_by_label(label).focused() == Some(true))
@@ -93,8 +97,15 @@ mod tests {
             });
             assert_eq!(entry_has(&mut cx), (false, false), "{pressed:?}");
         }
-        // The page's doing, and the mouse was what the user used last.
+        // The page's doing, and the mouse was what the user used last. The ring is there if the page led the user here.
         cx.update(|window, cx| focus.focus(window, cx));
+        assert_eq!(entry_has(&mut cx), (true, false));
+        led.set(true);
+        assert_eq!(entry_has(&mut cx), (true, true));
+        led.set(false);
+        assert_eq!(entry_has(&mut cx), (true, false));
+        // After a key, whichever it is, it is there as a button's is.
+        cx.update(|window, cx| window.press("x", cx));
         assert_eq!(entry_has(&mut cx), (true, true));
         for label in [words::BUTTON_TRY_AGAIN, words::BUTTON_DELETE_COPY, words::BUTTON_TRY_AGAIN] {
             cx.update(|window, cx| window.press("tab", cx));

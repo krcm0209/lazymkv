@@ -1,7 +1,7 @@
 //! Which parts of the status page can have the focus, and which one has it after the page has changed. A part goes by
 //! what it is about and never by where it stands, so the focus stays with a job when an entry above it goes.
 
-use crate::status::{Body, PageButton, Press, Status};
+use crate::status::{Body, Card, PageButton, Press, Status};
 
 /// A part of the status page that can have the focus. The Tab key stops at buttons only. The others have it when the
 /// page gives it to them: when it leads the user there, or when what had it is gone.
@@ -51,30 +51,47 @@ pub fn item(status: &Status, key: &str) -> Option<Place> {
     places(status).into_iter().find(|place| matches!(place, Place::Item(_, other) if other == key))
 }
 
-/// Which part has the focus after `had` had it and the page `before` became `now`: the same one, or else what it was
-/// in, so that the Tab key goes on from there and not from the top of the window. In the place of a card that is gone
-/// it is the one that stands there now.
+/// Which part has the focus after `had` had it and the page `before` became `now`: the same one, or else one near it,
+/// so that the Tab key goes on from there and not from the top of the window. A button that is gone gives the focus to
+/// what it was in, and an entry or a ticket to the one that now stands in its place (SP-E50).
 pub fn place_after(had: &Place, before: &Status, now: &Status) -> Place {
-    let there = places(now);
-    let mut place = had.clone();
-    while !there.contains(&place) {
-        place = match place {
-            Place::Button(around, _) => *around,
-            Place::Item(card, _) => Place::Card(card),
-            Place::Card(id) => {
-                let at = before.cards.iter().position(|card| card.id == id);
-                let card = at.and_then(|at| now.cards.get(at)).or(now.cards.last());
-                card.map_or(Place::Sign, |card| Place::Card(card.id))
-            }
-            Place::Sign => return Place::Sign, // every page has it
-        };
+    if places(now).contains(had) {
+        return had.clone();
     }
-    place
+    match had {
+        Place::Button(around, _) => place_after(around, before, now),
+        Place::Item(card, _) => {
+            let (then, left) = (items(before, card), items(now, card));
+            let above = then.iter().take_while(|item| *item != had);
+            // Others can have gone with it, so its place is the one after the nearest that is still there.
+            let nearest = above.filter_map(|item| left.iter().position(|other| other == item)).last();
+            let next = left.get(nearest.map_or(0, |nearest| nearest + 1)).or(left.last());
+            next.cloned().unwrap_or_else(|| place_after(&Place::Card(card), before, now))
+        }
+        Place::Card(id) => {
+            let is_left = |card: &Card| now.cards.iter().any(|other| other.id == card.id);
+            // With none of its cards left the page is about something else, and the sign says what (SP-E51).
+            if !before.cards.iter().any(is_left) {
+                return Place::Sign;
+            }
+            let at = before.cards.iter().position(|card| card.id == *id);
+            let card = at.and_then(|at| now.cards.get(at)).or(now.cards.last());
+            card.map_or(Place::Sign, |card| Place::Card(card.id))
+        }
+        Place::Sign => Place::Sign, // every page has it
+    }
+}
+
+/// The entries or the tickets of the card with this id, from the top.
+fn items(status: &Status, card: &str) -> Vec<Place> {
+    let of_card = |place: &Place| matches!(place, Place::Item(id, _) if *id == card);
+    places(status).into_iter().filter(of_card).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::link::LinkPress;
     use crate::samples::samples;
     use crate::status::{Entry, Ticket};
 
@@ -166,18 +183,11 @@ mod tests {
     }
 
     #[test]
-    fn what_a_part_was_in_has_the_focus_after_it() {
+    fn what_a_button_was_in_has_the_focus_after_it() {
         let before = with_entries(vec![entry("a", &[try_again("a"), Press::AnswerKeep]), entry("b", &[])]);
         let had = button(of_waiting("a"), try_again("a"));
-        // The button is gone, then its entry too.
         let now = with_entries(vec![entry("a", &[Press::AnswerKeep]), entry("b", &[])]);
         assert_eq!(place_after(&had, &before, &now), of_waiting("a"));
-        let now = with_entries(vec![entry("b", &[])]);
-        assert_eq!(place_after(&had, &before, &now), Place::Card("waiting"));
-        assert_eq!(place_after(&of_waiting("a"), &before, &now), Place::Card("waiting"));
-        // Nothing waits any more, and the card says so.
-        let now = sample("no_disc");
-        assert_eq!(place_after(&had, &before, &now), Place::Card("waiting"));
         // The copy is over, and its button with it.
         let (before, now) = (sample("copying"), sample("disc_out"));
         let stop = button(Place::Card("disc"), Press::Stop("lighthouse".into()));
@@ -185,21 +195,81 @@ mod tests {
         assert_eq!(place_after(&stop, &before, &now), Place::Card("disc"));
     }
 
+    /// SP-E50: the user goes through the list, and what is done with leaves it.
+    #[test]
+    fn the_entry_in_the_place_of_one_that_is_gone_has_the_focus() {
+        let page = |keys: &[&str]| with_entries(keys.iter().map(|key| entry(key, &[try_again(key)])).collect());
+        let before = page(&["a", "b", "c", "d", "e"]);
+        for (gone, left, expected) in [
+            ("a", &["b", "c", "d", "e"][..], "b"),
+            ("c", &["a", "b", "d", "e"], "d"),
+            // The last one.
+            ("e", &["a", "b", "c", "d"], "d"),
+            // Several at once: the next one that is left, wherever it stands now.
+            ("c", &["b", "d", "e"], "d"),
+            ("c", &["a", "e"], "e"),
+            ("c", &["a", "b"], "b"),
+            ("c", &["d", "e"], "d"),
+            // A new one came to the end meanwhile, then into its place.
+            ("c", &["a", "b", "d", "e", "f"], "d"),
+            ("e", &["a", "b", "c", "d", "f"], "f"),
+            // Nothing is left of the list.
+            ("c", &["f", "g"], "f"),
+        ] {
+            for had in [of_waiting(gone), button(of_waiting(gone), try_again(gone))] {
+                assert_eq!(place_after(&had, &before, &page(left)), of_waiting(expected), "{had:?}, then {left:?}");
+            }
+        }
+        // The only one: nothing waits any more, and the card says so.
+        let (only, now) = (page(&["a"]), sample("no_disc"));
+        for had in [of_waiting("a"), button(of_waiting("a"), try_again("a"))] {
+            assert_eq!(place_after(&had, &only, &now), Place::Card("waiting"));
+        }
+    }
+
+    #[test]
+    fn a_ticket_that_is_gone_gives_the_focus_to_the_next_one() {
+        let (before, mut now) = (sample("no_disc"), sample("no_disc"));
+        let ticket = |key: &str| Place::Item("done", key.into());
+        for card in &mut now.cards {
+            if let Body::Tickets(tickets) = &mut card.body {
+                tickets.remove(0);
+            }
+        }
+        assert!(places(&before).contains(&ticket("harbour")) && !places(&now).contains(&ticket("harbour")));
+        assert_eq!(place_after(&ticket("harbour"), &before, &now), ticket("station"));
+    }
+
     #[test]
     fn the_card_in_the_place_of_one_that_is_gone_has_the_focus() {
-        let live = sample("copying");
-        let away = sample("not_running");
+        let (before, now) = (sample("copying"), sample("no_disc"));
         let ids = |status: &Status| status.cards.iter().map(|card| card.id).collect::<Vec<_>>();
-        assert_eq!(ids(&live), ["disc", "waiting", "done"]);
-        assert_eq!(ids(&away), ["start", "in-drive", "stops-again"]);
-        for (had, expected) in [("disc", "start"), ("waiting", "in-drive"), ("done", "stops-again")] {
-            assert_eq!(place_after(&Place::Card(had), &live, &away), Place::Card(expected), "{had}");
-        }
+        assert_eq!(ids(&before), ["disc", "waiting", "done"]);
+        assert_eq!(ids(&now), ["check", "waiting", "done"]);
+        assert_eq!(place_after(&Place::Card("disc"), &before, &now), Place::Card("check"));
         // There are fewer now: the last one.
-        let two = sample("not_running_with_a_reason");
-        assert_eq!(ids(&two).len(), 2);
-        assert_eq!(place_after(&Place::Card("done"), &live, &two), Place::Card(ids(&two)[1]));
-        // There is none.
-        assert_eq!(place_after(&Place::Card("done"), &live, &sample("looking")), Place::Sign);
+        let mut fewer = now.clone();
+        fewer.cards.truncate(2);
+        assert_eq!(place_after(&Place::Card("done"), &before, &fewer), Place::Card("waiting"));
+    }
+
+    /// SP-E51: the page is about something else now, which the sign tells first.
+    #[test]
+    fn the_sign_has_the_focus_when_all_cards_are_gone() {
+        let live = sample("copying");
+        let stop = button(Place::Card("disc"), Press::Stop("lighthouse".into()));
+        let entry = of_waiting("kettles");
+        assert!(places(&live).contains(&stop) && places(&live).contains(&entry));
+        for state in ["not_running", "not_running_with_a_reason", "looking", "starting"] {
+            let away = sample(state);
+            for had in [&stop, &entry, &Place::Card("waiting"), &Place::Item("done", "station".into())] {
+                assert_eq!(place_after(had, &live, &away), Place::Sign, "{state}: {had:?}");
+            }
+        }
+        let start = button(Place::Card("start"), Press::Link(LinkPress::Start));
+        let away = sample("not_running");
+        assert!(places(&away).contains(&start));
+        assert_eq!(place_after(&start, &away, &sample("starting")), Place::Sign);
+        assert_eq!(place_after(&start, &away, &live), Place::Sign);
     }
 }

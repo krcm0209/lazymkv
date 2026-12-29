@@ -22,8 +22,9 @@ const TORN_AT: f32 = 70.0;
 const CORNER: f32 = 6.0;
 
 /// The ticket: gold for a movie and teal for episodes. Its words say which it is, too. In a contrast theme it is a
-/// frame in the color of the text on the window's own ground. The page can give it the focus.
-pub fn ticket(ticket: &Ticket, focus: &FocusHandle, skin: &Skin) -> Stateful<Div> {
+/// frame in the color of the text on the window's own ground. The page can give it the focus, and says with `led` that
+/// it has led the user here.
+pub fn ticket(ticket: &Ticket, focus: &FocusHandle, led: bool, skin: &Skin) -> Stateful<Div> {
     let (ground, ink) = colors(ticket.show, &skin.look);
     let card = color(skin.look.palette.card);
     let title = SharedString::from(&ticket.title);
@@ -70,7 +71,7 @@ pub fn ticket(ticket: &Ticket, focus: &FocusHandle, skin: &Skin) -> Stateful<Div
             ticket.child(hole().top(rem(-HOLE / 2.0))).child(hole().bottom(rem(-HOLE / 2.0)))
         })
         .when(!skin.look.decorated, |ticket| ticket.border(rem(2.0)).border_color(color(ink)));
-    can_have_focus(group, focus, CORNER, skin).child(stub)
+    can_have_focus(group, focus, led, CORNER, skin).child(stub)
 }
 
 /// The color of a ticket's ground, and that of all that is on it.

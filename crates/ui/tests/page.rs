@@ -1244,6 +1244,84 @@ fn a_button_that_goes_leaves_the_focus_in_its_card(cx: &mut TestAppContext) {
     assert_eq!(has_focus(&mut cx), part_of("Group", "lazymkv is starting", ""));
 }
 
+/// The app's own look, but with a focus ring in a color that nothing else on the page has.
+fn with_marked_ring() -> Look {
+    let mut marked = look(None);
+    marked.palette.ring = Rgb(1, 2, 3);
+    marked
+}
+
+/// Whether anything has the focus ring, in a page `with_marked_ring`.
+fn has_ring(cx: &mut VisualTestContext) -> bool {
+    let ring = hsla(Rgb(1, 2, 3));
+    cx.update(|window, _| window.painted_quads().iter().any(|quad| quad.border_color == ring))
+}
+
+/// Presses the button with this name with the mouse.
+fn click(cx: &mut VisualTestContext, name: &str) {
+    let button = controls(cx).into_iter().find(|control| control.label() == Some(name));
+    let middle = button.unwrap_or_else(|| panic!("no button {name}")).bounds().center();
+    move_mouse(cx, middle);
+    cx.update(|window, cx| window.pointer_down(middle, MouseButton::Left, cx));
+    cx.update(|window, cx| window.pointer_up(middle, MouseButton::Left, cx));
+    draw(cx);
+}
+
+/// A press of the mouse gives a button the focus too. When the button goes, a card or the sign has it, and a ring
+/// around that would tell a user of the mouse nothing.
+#[gpui_kit::test]
+fn a_card_has_the_ring_only_after_a_key(cx: &mut TestAppContext) {
+    start(cx);
+    for (before, button, after, has) in [
+        ("copying", words::BUTTON_STOP, "disc_out", "The Paper Lighthouse"),
+        ("not_running", words::BUTTON_START, "starting", "lazymkv is starting"),
+    ] {
+        for by_keyboard in [false, true] {
+            let at = format!("{before}, by keyboard: {by_keyboard}");
+            // High enough that no button is below its edge.
+            let skin = Skin::new(with_marked_ring(), 100);
+            let (page, mut cx) = open_at(cx, (1280.0, 2000.0), skin, sample(before), |_| (), |page, _| page.into());
+            if by_keyboard {
+                go_to(&mut cx, button);
+                press(&mut cx, "enter");
+            } else {
+                click(&mut cx, button);
+            }
+            assert_eq!(focused_label(&mut cx).as_deref(), Some(button), "{at}");
+            assert_eq!(has_ring(&mut cx), by_keyboard, "{at}");
+            show(&mut cx, &page, sample(after));
+            assert_eq!(has_focus(&mut cx), part_of("Group", has, ""), "{at}");
+            assert_eq!(has_ring(&mut cx), by_keyboard, "{at}");
+        }
+    }
+}
+
+/// Whoever clicks on a message has to see what it was about.
+#[gpui_kit::test]
+fn what_the_page_led_to_has_the_ring_until_the_focus_moves_on(cx: &mut TestAppContext) {
+    start(cx);
+    let status = with_entries([("kettles", "Seven Quiet Kettles"), ("harbour", "Winter at Tin Harbour")]);
+    // High enough that nothing is below its edge.
+    let skin = Skin::new(with_marked_ring(), 100);
+    let (page, mut cx) = open_at(cx, (1280.0, 2000.0), skin, status, |_| (), |page, _| page.into());
+    // An entry and a ticket, each time after the mouse was used.
+    for (key, title) in [("harbour", "Winter at Tin Harbour"), ("station", "Marmalade Station")] {
+        click(&mut cx, words::PAGE_HELP);
+        assert!(!has_ring(&mut cx), "{key}");
+        cx.update(|window, cx| page.update(cx, |page, cx| page.lead_to(key, window, cx)));
+        draw(&mut cx);
+        let [role, name, _] = has_focus(&mut cx);
+        assert_eq!((role.as_str(), name.as_str()), ("Group", title));
+        assert!(has_ring(&mut cx), "{key}");
+        move_mouse(&mut cx, point(px(1.0), px(1.0)));
+        draw(&mut cx);
+        assert!(has_ring(&mut cx), "{key}");
+        click(&mut cx, words::PAGE_STATUS);
+        assert_eq!(focused_label(&mut cx).as_deref(), Some(words::PAGE_STATUS), "{key}");
+        assert!(!has_ring(&mut cx), "{key}");
+    }
+}
+
 /// GPUI draws the window again when the page says that it has changed.
 #[gpui_kit::test]
 fn nothing_is_drawn_for_an_equal_status(cx: &mut TestAppContext) {
@@ -1284,33 +1362,64 @@ fn a_zoom_keeps_the_focus_in_view(cx: &mut TestAppContext) {
     let (_, mut cx) = open_state(cx, (640.0, 360.0), 100, sample("could_not_be_copied"), |_| ());
     let name = "Try again, The Paper Lighthouse";
     go_to(&mut cx, name);
-    for key in ["ctrl-+", "ctrl-+", "ctrl-+", "ctrl--", "ctrl--", "ctrl--", "ctrl--"] {
+    for key in ["ctrl-+", "ctrl-+", "ctrl-+", "ctrl--", "ctrl--", "ctrl--"] {
         press(&mut cx, key);
         let button = focused(&mut cx);
         assert_eq!(button.label(), Some(name), "{key}");
         assert!(is_in_page(&mut cx, button.bounds()), "{key}: {button:?}");
     }
-    // Whoever scrolled away from it wants to see something else.
+    // Whoever scrolled away from it wants to see something else. The larger text also gives the page its second row.
     press(&mut cx, "home");
     press(&mut cx, "ctrl-+");
+    assert!(cx.debug_bounds("second-row").is_some());
     let button = focused(&mut cx).bounds();
     assert!(!is_in_page(&mut cx, button), "{button:?}");
     assert!(is_at_the_top(&mut cx));
 }
 
-/// Whether the page is shown from its top, in a window with one row at its own.
+/// Whether the page is shown from its top. It begins with the second row where there is one.
 fn is_at_the_top(cx: &mut VisualTestContext) -> bool {
-    let below_the_bar = part(cx, "main").top() - part(cx, "page").top();
+    let first = if cx.debug_bounds("second-row").is_some() { "second-row" } else { "main" };
+    let below_the_bar = part(cx, first).top() - part(cx, "page").top();
     f32::from(below_the_bar).abs() <= 0.5
+}
+
+/// The state in which twelve entries wait, but for those with these numbers.
+fn twelve_without(gone: &[u32]) -> Status {
+    let left = (1..=12).filter(|number| !gone.contains(number));
+    let entries = left.map(|number| (format!("job {number}"), format!("Marmalade Station {number}")));
+    let entries: Vec<_> = entries.collect();
+    with_entries(entries.iter().map(|(key, title)| (key.as_str(), title.as_str())))
+}
+
+/// Whoever goes through a long list, by keyboard or with the mouse, stays where they are when an entry is done with.
+#[gpui_kit::test]
+fn the_page_does_not_jump_when_an_entry_goes(cx: &mut TestAppContext) {
+    start(cx);
+    for by_mouse in [false, true] {
+        let (page, mut cx) = open_state(cx, (1280.0, 700.0), 100, twelve_without(&[]), |_| ());
+        let button = "Try again, Marmalade Station 8";
+        go_to(&mut cx, button);
+        if by_mouse {
+            click(&mut cx, button);
+        }
+        assert_eq!(focused_label(&mut cx).as_deref(), Some(button));
+        assert!(!is_at_the_top(&mut cx));
+        let before = part(&mut cx, "main").top();
+        show(&mut cx, &page, twelve_without(&[8]));
+        draw(&mut cx);
+        let after = part(&mut cx, "main").top();
+        assert!(f32::from(after - before).abs() <= 1.0, "by mouse: {by_mouse}, {before:?}, then {after:?}");
+        assert_eq!(has_focus(&mut cx), part_of("Group", "Marmalade Station 9", words::DISC_FIRST));
+        press(&mut cx, "tab");
+        assert_eq!(focused_label(&mut cx).as_deref(), Some("Try again, Marmalade Station 9"));
+    }
 }
 
 #[gpui_kit::test]
 fn lead_to_shows_the_job(cx: &mut TestAppContext) {
     start(cx);
-    let entries = (1..=12).map(|number| (format!("job {number}"), format!("Marmalade Station {number}")));
-    let entries: Vec<_> = entries.collect();
-    let many = with_entries(entries.iter().map(|(key, title)| (key.as_str(), title.as_str())));
-    let (page, mut cx) = open_state(cx, (1280.0, 700.0), 100, many, |_| ());
+    let (page, mut cx) = open_state(cx, (1280.0, 700.0), 100, twelve_without(&[]), |_| ());
     let lead_to = |cx: &mut VisualTestContext, key: &str| {
         cx.update(|window, cx| page.update(cx, |page, cx| page.lead_to(key, window, cx)));
         draw(cx);

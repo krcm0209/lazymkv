@@ -75,6 +75,8 @@ pub struct MainPage {
     in_view: InView,
     /// Whether the next drawing goes to what has the focus, wherever that is.
     lead: bool,
+    /// The entry or the ticket that the page has led the user to, for as long as that has the focus.
+    led_to: Option<Place>,
     name: Picture,
     name_off: Picture,
     carpet: Picture,
@@ -115,6 +117,7 @@ impl MainPage {
             in_view: InView::new(&scroll),
             scroll,
             lead: false,
+            led_to: None,
             name: Picture::new(include_bytes!("../assets/name.svg")),
             name_off: Picture::new(include_bytes!("../assets/name-off.svg")),
             carpet: Picture::new(include_bytes!("../assets/carpet.svg")),
@@ -137,14 +140,15 @@ impl MainPage {
         cx.notify();
     }
 
-    /// Shows the status page at the entry or the ticket with this key, which gets the focus. When there is none, the
-    /// page is shown from its top.
+    /// Shows the status page at the entry or the ticket with this key, which gets the focus and the focus ring, also
+    /// for whoever uses the mouse. When there is none, the page is shown from its top.
     pub fn lead_to(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(place) = item(&self.status, key) else {
             return self.show(Page::Status, cx);
         };
-        let focus = self.places.entry(place).or_insert_with(|| cx.focus_handle()).clone();
+        let focus = self.places.entry(place.clone()).or_insert_with(|| cx.focus_handle()).clone();
         focus.focus(window, cx);
+        self.led_to = Some(place);
         self.page = Page::Status;
         self.lead = true;
         cx.notify();
@@ -165,6 +169,8 @@ impl MainPage {
             let focus = before.remove(&place).unwrap_or_else(|| cx.focus_handle());
             self.places.insert(place, focus);
         }
+        let has_focus = |place: &Place| self.places.get(place).is_some_and(|focus| focus.is_focused(window));
+        self.led_to = self.led_to.take().filter(has_focus);
         let (Some(replaced), Some(had)) = (self.replaced.take(), had) else {
             return false;
         };
@@ -314,7 +320,7 @@ impl MainPage {
         }
     }
 
-    /// The sign. It has the focus when what had it is gone and no card is left.
+    /// The sign. It has the focus when what had it is gone with all the cards that there were.
     fn sign(&self, skin: &Skin, window: &Window) -> Stateful<Div> {
         let Status { sign: text, digits, bulbs, note, .. } = &self.status;
         let group = div().id("the-sign").role(Role::Group).aria_label(SharedString::from(&text.title));
@@ -351,8 +357,9 @@ impl MainPage {
                 card.child(entries).children(below.iter().map(|text| aside(("below", 0), text)))
             }
             Body::Tickets(tickets) => card.children(tickets.iter().map(|shown_ticket| {
-                let focus = &self.places[&Place::Item(shown.id, shown_ticket.key.clone())];
-                self.in_view.watched(ticket(shown_ticket, focus, skin), focus, skin, window)
+                let place = Place::Item(shown.id, shown_ticket.key.clone());
+                let (focus, led) = (&self.places[&place], self.led_to.as_ref() == Some(&place));
+                self.in_view.watched(ticket(shown_ticket, focus, led, skin), focus, skin, window)
             })),
         };
         let asks = shown.body.button().map(|asks| button_row(vec![self.button(&place, None, asks, skin, window)]));
@@ -367,8 +374,8 @@ impl MainPage {
         let place = Place::Item(card, shown.key.clone());
         let title = Some(shown.title.as_str());
         let buttons = shown.buttons.iter().map(|asks| self.button(&place, title, asks, skin, window)).collect();
-        let focus = &self.places[&place];
-        self.in_view.watched(entry(shown, buttons, focus, skin), focus, skin, window)
+        let (focus, led) = (&self.places[&place], self.led_to.as_ref() == Some(&place));
+        self.in_view.watched(entry(shown, buttons, focus, led, skin), focus, skin, window)
     }
 
     /// A button of the status page. `around` is the card or the entry it is in, and `title` that of the entry.
@@ -397,7 +404,7 @@ impl MainPage {
         self.in_view.watched(drawn.track_focus(focus), focus, skin, window)
     }
 
-    /// `part` as one that the page can give the focus, with the focus ring around its corners.
+    /// The sign or a card as a part that the page can give the focus, with the focus ring around its corners.
     fn with_focus(
         &self,
         place: &Place,
@@ -407,7 +414,7 @@ impl MainPage {
         window: &Window,
     ) -> Stateful<Div> {
         let focus = &self.places[place];
-        self.in_view.watched(can_have_focus(part, focus, corner, skin), focus, skin, window)
+        self.in_view.watched(can_have_focus(part, focus, false, corner, skin), focus, skin, window)
     }
 }
 
