@@ -20,7 +20,7 @@ The protocol's version stays 1. Fields were added; none was renamed, moved or ta
 | `overview` | new: the snapshot without its jobs. It is sent when something in it changed, at most once a second. A new client and a stop do not wait for the second |
 | `notice` | new: the object that the webhooks get, sent to every client for each notification, whatever the settings say |
 | `progress` | `overall`, how far the whole disc is. It is there while a title is ripped or a disc is copied and the sizes are known |
-| `stopping` | new: `reason` is `stop`, `restart` or `update`. It is the last line before a connection ends because the engine stops. Windows ending the engine at sign-out sends none |
+| `stopping` | new: `reason` is `stop`, `restart` or `update`. It is the last line before a connection ends because the engine stops. A client that connects while the engine stops gets this line alone, with the same `reason`, and then the end; its requests are not read. In the last moment before the pipe closes, the end can still come without the line. Windows ending the engine at sign-out sends none |
 | `shutdown` | takes an optional `reason`. `lazymkvctl stop --for restart` or `--for update` sets it |
 | `hello` | new: `client` and `version`. The reply holds the engine's `version` and `started_unix`. A client that says `app` is taken for the desktop app |
 | `ui_quit` | accepted from a client that said `hello` as the app: the engine does not start the app again. From any other client: `ui_quit is for the desktop app, after its hello` |
@@ -37,6 +37,8 @@ read a `settings.json` that has this key.
 looks at once and then as follows:
 
 - An app runs that has not said `hello`: look again after 10 seconds. None runs: start one.
+- The second look in a row that finds such an app writes one line to `engine.log`, once in the engine's run:
+  `the desktop app runs, but it has not reported to the engine`. A start that is still under way does not count.
 - A connected app went away: look after 2 seconds.
 - After the first app, started or found open, the engine makes at most 3 starts in 10 minutes. Then one line goes to
   `engine.log`, and nothing more is started until the engine's next start.
@@ -120,3 +122,7 @@ And what the app has to know:
 - It reads `engine.version` first (`core::ipc::engine_version`), since the rest of another version's line may not fit.
 - `start-refused.json` can be older than the last refusal (EP-E13). Its `time` says which start it speaks of.
 - After the engine gave up starting the app, that holds until the engine's next start.
+- `overall` can fall back or be missing within one disc: a whole-disc copy that cannot be used is followed by a rip that
+  starts near 0, and taking titles out of a good copy has no `overall`.
+- An app that needs more than 10 seconds from its start until it holds its mutex is started again, so the first real
+  start is to be timed.
