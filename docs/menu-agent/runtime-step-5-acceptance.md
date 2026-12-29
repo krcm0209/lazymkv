@@ -78,7 +78,7 @@ one-off task of the signed-in user without raised rights (`elevated=0`), on Temu
 | Containment, held window station | 132 | 119 | 0 | 0 | 13 | 0 | 296 |
 | Java, held window station | 21 | 18 | 0 | 0 | 3 | 0 | 76 |
 
-- No row was skipped, so the 14 rows that a hosted runner cannot show were all shown here.
+- No row was skipped, so the 15 rows that a hosted runner cannot show (14 and 1) were all shown here.
 - In all four tables every launch joined the sign-in's window station. The Java table's highest memory was 303 MiB.
 - **The replay of `d08`:** `REPLAY ok entries=7 equal=7`. Each of the seven sessions ended with `cause=exit rc=0`, in 33
   to 49 seconds and with 332 to 343 MiB at most; 262 seconds together.
@@ -121,18 +121,19 @@ of them away at the first try. No other command was needed, so none was tried.
 
 ### What was removed
 
-After the fetch the proof's work folders were removed, and `lazymkvctl menu-remove` took away the container's profile,
-the menu work folder and the lock file. The installed engine ran on throughout and was not touched.
+After the fetch the folders of that last try were removed, and `lazymkvctl menu-remove` took away the container's
+profile, the menu work folder and the lock file. The installed engine ran on throughout and was not touched.
 
 ## The engine from the package
 
 **One disc went through the whole of lazymkv from Program Files, and it passed: 19 checks of 19** (2026-12-28 and 29,
 UTC). It was `d08` once more, in the drive, with the stand-in agent, so nothing was paid.
 
-**The change of engines.** The settings, the remembered shows, the sessions and the 22 jobs' records were copied into a
-closed folder first, 34 files, each equal by hash. The installed engine was stopped with `lazymkvctl stop` and its task
-disabled. A one-off task without a trigger started `lazymkv-engine.exe --no-window` from the extracted package. No
-engine ran for 5.4 seconds; the 22 records and all 31 settings were unchanged.
+**The change of engines.** The settings, the remembered shows, the sessions and the 22 jobs' records were copied first,
+34 files, each equal by hash, into a folder that the user can read and not write ("the closed folder" below). The
+installed engine was stopped with `lazymkvctl stop` and its task disabled. A one-off task without a trigger started
+`lazymkv-engine.exe --no-window` from the extracted package. No engine ran for 5.4 seconds; the 22 records and all 31
+settings were unchanged.
 
 **The self-test,** 16 rows each time:
 
@@ -145,12 +146,12 @@ engine ran for 5.4 seconds; the 22 records and all 31 settings were unchanged.
 The rows name the launcher and the runtime of the package under Program Files, and Temurin 8, though no setting names
 any of them: `tool_paths.menu_runtime` and `tool_paths.java` were empty throughout.
 
-**The disc.** The job took 1 hour 38 minutes: 52 minutes for the rip, 45 for the subtitle evidence, the menu map and the
-decision. Agent mode went off again seven seconds after the job was there, as soon as the job had settings of its own.
-The job went on with the agent, and no other job began.
+**The disc.** The job took 1 hour 38 minutes: 52 minutes for the rip, 45 for measuring the sound tracks, the menu map
+and the decision. Agent mode went off again seven seconds after the job was there, as soon as the job had settings of
+its own. The job went on with the agent, and no other job began.
 
-- **The menu run:** `menu map: made in 1733 s`. The end record says `ok` at `finish`, and the mark says ended with a
-  map.
+- **The menu run:** `menu map: made in 1733 s`. The run's own last record says `ok` at `finish`, and the
+  file that lazymkv keeps about the run in the job's folder says that it ended with a map.
 - **The sessions:** 46, each with its script, its log and the launcher's line. All ended with `cause=exit` and joined
   the sign-in's window station, with 345 MiB at most. The explorer had 30, Play's check 1, the checker 3 and the
   replays 12.
@@ -162,8 +163,8 @@ The job went on with the agent, and no other job began.
 - **What the run made:** the container's profile, the menu work folder and the lock file were not there before it. They
   are there after it, and the work folder is the user's own.
 - **What it left:** no program, disc tree, session folder, `kept`, `uncleaned.txt` or stop file.
-- **The other jobs:** 21 records unchanged. In one the entries of a tuning copy that was still owed changed, and nothing
-  else.
+- **The other jobs:** 21 records unchanged. One was still waiting for its tuning copy, the copy of a job's evidence that
+  lazymkv puts on the share. It was made meanwhile, and only the record's entries about it changed.
 
 All 638 files of the job, the run, the work folder and the engine's log were fetched and are equal on both ends.
 
@@ -175,7 +176,8 @@ on 2026-12-29 (UTC), and the owner's yes was for one run. The set-up was the one
 its permission files at a new place. Nothing else was set. The self-test's 16 rows passed first, and agent mode went off
 again seven seconds after the disc's job was there.
 
-**Against the key map,** which holds 3 audio and 3 subtitle choices of this disc:
+**Against the key map,** the answer key for this disc, which was made before agent mode was built and holds 3 audio and
+3 subtitle choices:
 
 | | Count |
 |---|---|
@@ -199,8 +201,8 @@ this is its count of the work, drawn from the plan's allowance, and not a charge
 
 **The checks:** 15 of 15 hold.
 
-- **The job** took 1 hour 34 minutes: 52 minutes for the rip, 17 for the subtitle evidence, 24 for the menu map (`menu
-  map: made in 1431 s`).
+- **The job** took 1 hour 33 minutes: 52 minutes for the rip, 17 for measuring the sound tracks, 24 for the menu map
+  (`menu map: made in 1431 s`).
 - **The sessions:** 34, the explorer's 18, Play's check 1, the checker's 3 and the replays 12. All ended with
   `cause=exit` and joined the sign-in's window station, with 344 MiB at most. No reader was started, since no reading
   was disputed.
@@ -208,8 +210,7 @@ this is its count of the work, drawn from the plan's allowance, and not a charge
   choices. The menu says that one audio track is a commentary, so it is dropped with the reason `menu` and nobody
   is asked. The job is held for `path_collision` alone.
 - **What it left:** nothing beyond what the job before it had left.
-- **The other jobs:** 22 records unchanged. In one the entries of a tuning copy that was still owed changed, and nothing
-  else.
+- **The other jobs:** 22 records unchanged. One got its tuning copy meanwhile, and only its entries about it changed.
 - All 523 files were fetched and are equal on both ends.
 
 **The audit of each role's record,** with the earlier run's rules:
@@ -239,7 +240,8 @@ SHA-256 `cc65550c490de780c17e5e2980ecab0d3e72383365c27f3f39ced6cfa6374c03`.
   first install of a package that brings the menu runtime with it. The settings and records were copied first, 67 files,
   each equal by hash. No engine ran for 13.7 seconds.
 - **After it** the installed tree's 31 files have the hashes they have in the zip, the run folder holds this build
-  alone, and the 24 jobs' records and the settings file are unchanged. The engine's task is on again and starts it at
+  alone, and the 24 jobs' records and the settings file are unchanged. Six settings read differently under the new
+  build, as its own changes say: four are new and two are gone. The engine's task is on again and starts it at
   the sign-in.
 - **The self-test's** 16 rows pass; the four rows of the menu say that agent mode is off.
 - **What this `main` brings besides:** no new disc starts before the owner has answered the 18 questions on what to
@@ -248,8 +250,8 @@ SHA-256 `cc65550c490de780c17e5e2980ecab0d3e72383365c27f3f39ced6cfa6374c03`.
 ## Rulings made while building (MR5-E1 to MR5-E9), not yet ruled on by the owner
 
 - **MR5-E1 (a run with a wrong input is set aside, and all four tables start again).** The first containment run had
-  two inputs that were wrong for its rows. Why: a table counts as a whole, and the owner was asked before the second
-  run. If wrong: ten minutes of the machine's time were not needed.
+  two inputs that were wrong for its rows; no other table had run yet. Why: a table counts as a whole, and the owner was
+  asked before the second run. If wrong: about five minutes of the machine's time were not needed.
 - **MR5-E2 (two Java folders).** The containment tables get the kit's own folder, as in CI. The Java tables and the
   replay get the folder `jre`, which lazymkv takes. Why: one row reads a file that only the kit's own folder has. If
   wrong: no containment row speaks for the access list of the folder `jre`; the Java table runs from it.

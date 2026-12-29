@@ -125,7 +125,7 @@ It creates a draft release only for a pushed `v<version>` tag. `packaging/releas
 - while the sources of the libraries inside `mkvmerge.exe` are not listed (`library_sources` in `packaging/tools.json`).
   A list alone is not enough: `assemble.ps1` fails on one until it attaches what is listed.
 
-Today all three hold, so no release can be published yet.
+Today the first and the third hold, so no release can be published yet.
 
 ### Scripts you can ignore
 

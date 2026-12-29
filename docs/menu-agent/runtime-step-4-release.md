@@ -370,8 +370,9 @@ raised rights.
 
 ## What was not proven
 
-*Note of 2026-12-28:* step 5 has since shown the first two points on the Windows machine, with a package of `main`
-(`runtime-step-5-acceptance.md`). The others stand as they are written here.
+*Note of 2026-12-29:* step 5 has since shown three of these points on the Windows machine, with packages of `main`: the
+first two, and the one about `engine-task.ps1` (`runtime-step-5-acceptance.md`). The others stand as they are written
+here.
 
 - **Nothing ran on the Windows machine.** No build with the launcher's digest of today has run there, the seven rows
   neither. Both `verified` records are empty.
@@ -421,6 +422,9 @@ FFmpeg and the models only; "The release's runtime" in `step-5-engine-step.md`; 
 `mkvmerge.exe`, with a plan of its own. And the workspace version, `0.0.0` today: changing it voids no proof.
 
 ## Open with the owner
+
+*Note of 2026-12-29:* the owner has answered the last two points in step 5 (`runtime-step-5-acceptance.md`, "The owner's
+answers"): the launcher stays as it is, and the runner learns the other ways before release 0.1.
 
 - The plan's rulings MR4-R1 to MR4-R15, beyond the seven answers.
 - libdvdcss inside `mkvmerge.exe` (answer 4): whether to ask a lawyer before release 0.1.
