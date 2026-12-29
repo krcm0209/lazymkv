@@ -218,6 +218,9 @@ pub enum Request {
     Shutdown {
         /// Whether to stop with a job still running.
         force: bool,
+        /// Whether to stop once the running steps have ended, from the optional payload key `wait`; false without it.
+        /// `force` counts before it. Def and use: the installer's watcher, task 4.
+        wait: bool,
         /// Why the engine is stopped, from the optional payload key `reason`; `stop` without it. Def: the desktop
         /// app's engine part, task 1. Use: the desktop app's engine part, task 3.
         reason: StopReason,
@@ -382,10 +385,12 @@ struct RowsPayload {
     names: Vec<String>,
 }
 
-/// The payload of `shutdown`: `force` is required (Ruling T7-i), `reason` is optional.
+/// The payload of `shutdown`: `force` is required (Ruling T7-i), `wait` and `reason` are optional.
 #[derive(serde::Deserialize)]
 struct ShutdownPayload {
     force: bool,
+    #[serde(default)]
+    wait: bool,
     #[serde(default)]
     reason: StopReason,
 }
@@ -519,8 +524,8 @@ fn decode_request(kind: &str, payload: Value) -> Result<Request, String> {
         "run_selftest" => Request::RunSelftest { names: decode::<RowsPayload>(kind, payload)?.names },
         "history" => Request::History { before: decode::<HistoryPayload>(kind, payload)?.before },
         "shutdown" => {
-            let ShutdownPayload { force, reason } = decode(kind, payload)?;
-            Request::Shutdown { force, reason }
+            let ShutdownPayload { force, wait, reason } = decode(kind, payload)?;
+            Request::Shutdown { force, wait, reason }
         }
         "hello" => {
             let HelloPayload { client, version } = decode(kind, payload)?;
@@ -1293,7 +1298,7 @@ mod tests {
             (r#"{"v":1,"type":"history","id":2,"payload":{"before":"a-1"}}"#, Request::History { before: Some(job()) }),
             (r#"{"v":1,"type":"history","id":2,"payload":{}}"#, Request::History { before: None }),
             (r#"{"v":1,"type":"shutdown","id":2,"payload":{"force":true}}"#,
-                Request::Shutdown { force: true, reason: StopReason::Stop }),
+                Request::Shutdown { force: true, wait: false, reason: StopReason::Stop }),
             (r#"{"v":1,"type":"command","id":2,"payload":{"words":["plan","--job","a-1"]}}"#,
                 Request::Command { words: vec!["plan".to_string(), "--job".to_string(), job()] }),
             (r#"{"v":1,"type":"review_action","id":2,"payload":{"job":"a-1","action":"approve"}}"#,
@@ -1706,12 +1711,26 @@ mod tests {
         assert_eq!(read(r#"{"v":1,"type":"hello","id":1,"payload":{"client":"else","version":""}}"#),
             Request::Hello { client: ClientKind::Other, version: "".into() });
         assert_eq!(read(r#"{"v":1,"type":"shutdown","id":2,"payload":{"force":false}}"#),
-            Request::Shutdown { force: false, reason: StopReason::Stop });
+            Request::Shutdown { force: false, wait: false, reason: StopReason::Stop });
         assert_eq!(read(r#"{"v":1,"type":"shutdown","id":2,"payload":{"force":false,"reason":"update"}}"#),
-            Request::Shutdown { force: false, reason: StopReason::Update });
+            Request::Shutdown { force: false, wait: false, reason: StopReason::Update });
         // An unknown reason is an error, as an unknown value is everywhere else.
         let lunch = r#"{"v":1,"type":"shutdown","id":2,"payload":{"force":false,"reason":"lunch"}}"#;
         assert!(parse_request(lunch).is_err());
+    }
+
+    #[test]
+    fn a_shutdown_waits_only_when_it_says_so() {
+        let read = |payload: &str| {
+            parse_request(&format!(r#"{{"v":1,"type":"shutdown","id":2,"payload":{payload}}}"#)).map(|(_, read)| read)
+        };
+        let update = |wait| Request::Shutdown { force: false, wait, reason: StopReason::Update };
+        assert_eq!(read(r#"{"force":false,"reason":"update"}"#).unwrap(), update(false));
+        assert_eq!(read(r#"{"force":false,"wait":false,"reason":"update"}"#).unwrap(), update(false));
+        assert_eq!(read(r#"{"force":false,"wait":true,"reason":"update"}"#).unwrap(), update(true));
+        // Taken for a plain one, it would be refused where it was to wait.
+        assert!(read(r#"{"force":false,"wait":"yes","reason":"update"}"#).is_err());
+        assert!(read(r#"{"force":false,"wait":null,"reason":"update"}"#).is_err());
     }
 
     #[test]

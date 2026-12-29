@@ -98,9 +98,14 @@ fn reasons_at_the_gate(record: &JobRecord) -> Vec<ReviewReason> {
 /// The message of `lazymkvctl test-message`, which is about no job and no drive.
 pub(crate) const TEST: &str = "This is a test message from lazymkv. If you can read it, messages reach you here.";
 
+/// The message after a crash (WR-R10), which is about no job and no drive. Def: the installer's watcher, task 3. Use:
+/// the same.
+pub(crate) const RESTARTED: &str = "lazymkv stopped by itself and was started again. A disc in work repeats the step \
+it was at. If this happens often, please report it.";
+
 /// The message of `event` (spec 12's `message`): the first words, a colon, then what happened and what to do. The
-/// record's message, the technical sentence, follows `Details:` where it helps. A test message is `TEST` alone, and one
-/// about closed folders is `closed_text` alone, since neither is about a disc.
+/// record's message, the technical sentence, follows `Details:` where it helps. A test message is `TEST` alone, the one
+/// after a crash `RESTARTED` alone, and one about closed folders `closed_text` alone, since none is about a disc.
 pub(crate) fn message(event: &NotifyEvent, about: &About<'_>) -> String {
     let record = about.record;
     // Every event that names the job's number has a job.
@@ -130,6 +135,7 @@ pub(crate) fn message(event: &NotifyEvent, about: &About<'_>) -> String {
         NotifyEvent::FoldersClosed { .. } => return closed_text(about.folders),
         NotifyEvent::Test => return TEST.to_string(),
         NotifyEvent::NewQuestion => return about.news.map_or_else(String::new, |news| news.text().to_string()),
+        NotifyEvent::EngineRestarted => return RESTARTED.to_string(),
     };
     format!("{}: {said}", first_words(Some(event), about))
 }
@@ -1371,6 +1377,16 @@ mod tests {
             let about = About { news: Some(news), ..About::default() };
             assert_eq!(message(&NotifyEvent::NewQuestion, &about), text);
         }
+    }
+
+    /// The message after a crash (the installer's watcher, task 3) is about no job and no drive, so it stands alone.
+    #[test]
+    fn the_message_after_a_crash_has_no_first_words() {
+        assert_eq!(
+            message(&NotifyEvent::EngineRestarted, &About::default()),
+            "lazymkv stopped by itself and was started again. A disc in work repeats the step it was at. If this \
+             happens often, please report it."
+        );
     }
 
     /// The message about the folders of `rows`, which has no first words.

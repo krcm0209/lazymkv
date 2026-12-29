@@ -259,7 +259,7 @@ fn numbered(error: io::Error) -> io::Error {
 
 /// The error of the failed `result`: the Windows error number it was made from (`HRESULT_FROM_WIN32`, 0x8007....), or
 /// `result` itself when it holds none.
-fn hresult_error(result: HRESULT) -> io::Error {
+pub(super) fn hresult_error(result: HRESULT) -> io::Error {
     let bits = result as u32;
     if bits & 0xFFFF_0000 == 0x8007_0000 {
         windows_error(bits & 0xFFFF)
