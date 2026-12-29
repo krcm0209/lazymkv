@@ -22,7 +22,7 @@ use lazymkv_core::audio::pass::{
 use lazymkv_core::disc::StreamKind;
 use lazymkv_core::ipc::OutputStream;
 use lazymkv_core::job::Tool;
-use lazymkv_core::recording::files::{MkvmergeIdent, PacketsFile};
+use lazymkv_core::recording::files::{MkvTrack, MkvmergeIdent, PacketsFile};
 use lazymkv_core::subtitle::bitmap::mkv::read_stream;
 use lazymkv_core::subtitle::bitmap::CODEC_PGS;
 use lazymkv_core::testsupport::mks::{mks, pgs_display_set, MksBlock, MksEncoding, MksShape, MksTrack};
@@ -59,8 +59,8 @@ const MONO: &str = "aevalsrc=0.1*sin(2*PI*500*t):c=mono:s=48000:d=3";
 
 /// What the tests hand a driver: a fake host, the give-up bounds and a cancel token, as
 /// `mkvmerge_ffprobe_driver.rs` builds them. The guard is `StdProcessGuard` itself, since a real tool is not a freshly
-/// copied stand-in and has nothing to retry, and the progress fraction is ignored. The 120 s header bound is a
-/// give-up bound, not a wait, so it does not scale by `ci_factor()`.
+/// copied stand-in and has nothing to retry. The progress fraction is ignored but in `run_telling`. The 120 s header
+/// bound is a give-up bound, not a wait, so it does not scale by `ci_factor()`.
 struct Env { host: FakeHost, limits: Limits, cancel: CancelToken }
 
 impl Env {
@@ -534,8 +534,8 @@ fn real_mkvmerge_writes_a_second_remux_that_replaces_the_first() {
 /// A rip and its copies in one test: the programs under test, the FFmpeg that makes the rip, and the test's folder.
 struct Copying { ffmpeg: PathBuf, ffprobe: PathBuf, full: PathBuf, env: Env, scratch: Scratch }
 
-/// One packet as ffprobe lists it for the quick check, read here without the check's own code. A picture without a
-/// showing time has its decoding time.
+/// One packet as ffprobe lists it for the quick check, read here without the check's own code. `time` is its showing
+/// time, or its decoding time when it has none, in every track; the check itself does so for pictures alone.
 struct Listed { track: u32, time: Option<i64>, size: u64, starts: bool }
 
 /// The rip's text subtitles, the last of its five tracks.
@@ -705,15 +705,19 @@ fn pairs(layout: &Layout) -> Vec<TrackPair> {
 const NONE: [&str; 0] = [];
 
 /// FM-R10: pictures that are not stored in the order they are shown in keep their times, and nothing is left out before
-/// the first packet that is marked as a place to start from. The second film begins with pictures and TrueHD packets
-/// that are not.
+/// the first packet that is marked as a place to start from. The first film begins at 2 s, which FFmpeg would move to 0
+/// without `-copyts`. The second begins with pictures and TrueHD packets that are not marked.
 #[test]
 fn real_ffmpeg_keeps_every_time_of_reordered_pictures() {
     let Some(copying) = Copying::new("layer2-times") else { return };
     let unmarked = ["-bsf:v", r"noise=drop=lt(n\,4)", "-c:a:0", "truehd", "-bsf:a:0", r"noise=drop=lt(n\,5)"];
-    for (marked, options) in [(true, Vec::new()), (false, unmarked.map(String::from).to_vec())] {
-        let raw = copying.rip(&options);
+    // The AC-3 begins a few milliseconds before the rest, by the delay of FFmpeg's encoder.
+    let late = ["-output_ts_offset", "2"];
+    for (marked, options, begins) in [(true, &late[..], 1_900..=2_000), (false, &unmarked[..], -100..=0)] {
+        let raw = copying.rip(&options.iter().map(|option| option.to_string()).collect::<Vec<_>>());
         let packets = copying.listed(&raw, Piece::Whole, 3);
+        let first = packets.iter().filter_map(|p| p.time).min().unwrap();
+        assert!(begins.contains(&first), "marked: {marked}: the film begins at {first} ms");
         assert!(!Copying::picture_times(&packets).is_sorted(), "the pictures are not stored as they are shown");
         for track in [0, 1] {
             assert_eq!(packets.iter().find(|p| p.track == track).unwrap().starts, marked, "track {track}");
@@ -735,6 +739,25 @@ fn real_ffmpeg_writes_the_layout_and_ffprobe_reads_it_back() {
         "-disposition:2", "comment+visual_impaired", "-disposition:4", "default+original",
     ];
     let raw = copying.film(3, 25, &own.map(String::from));
+    // The number, the codec, the language, the name, the marks and the channels of each track.
+    let facts = |header: &MkvmergeIdent| -> Vec<serde_json::Value> {
+        let fact = |track: &MkvTrack| {
+            let marks: Vec<&str> = ["default_track", "forced_track", "flag_hearing_impaired", "flag_original",
+                "flag_commentary", "flag_visual_impaired"]
+                .into_iter().filter(|mark| track.properties[*mark] == json!(true)).collect();
+            json!([track.id, track.codec, track.properties["language"], track.properties.get("track_name"), marks,
+                track.properties.get("audio_channels")])
+        };
+        header.tracks.iter().map(fact).collect()
+    };
+    // What must not be left over is really there before the copy.
+    assert_eq!(facts(&copying.header(&raw)), [
+        json!([0, "MPEG-1/2", "und", "Left over", ["forced_track", "flag_original"], null]),
+        json!([1, "AC-3", "fre", "Left over", ["default_track", "forced_track", "flag_hearing_impaired"], 2]),
+        json!([2, "FLAC", "eng", null, ["flag_commentary", "flag_visual_impaired"], 1]),
+        json!([3, "AC-3", "spa", null, [], 1]),
+        json!([4, "SubRip/SRT", "eng", "Left over", ["default_track", "flag_original"], null]),
+    ]);
     let named = |track: OutputTrack, language: &str, name: &str| {
         OutputTrack { language: Some(language.to_string()), name: Some(name.to_string()), ..track }
     };
@@ -746,18 +769,7 @@ fn real_ffmpeg_writes_the_layout_and_ffprobe_reads_it_back() {
     *text = OutputTrack { forced: true, hearing_impaired: true, ..named(text.clone(), "eng", "English (Forced)") };
     assert_eq!(copying.copy(&raw, &copying.args(&raw, &layout)).0, Ok(()));
     let finished = copying.header(&copying.path("film.mkv.partial"));
-    let facts: Vec<serde_json::Value> = finished
-        .tracks
-        .iter()
-        .map(|track| {
-            let marks: Vec<&str> = ["default_track", "forced_track", "flag_hearing_impaired", "flag_original",
-                "flag_commentary", "flag_visual_impaired"]
-                .into_iter().filter(|mark| track.properties[*mark] == json!(true)).collect();
-            json!([track.id, track.codec, track.properties["language"], track.properties.get("track_name"), marks,
-                track.properties.get("audio_channels")])
-        })
-        .collect();
-    assert_eq!(facts, [
+    assert_eq!(facts(&finished), [
         json!([0, "MPEG-1/2", "und", null, [], null]),
         json!([1, "FLAC", "eng", "Main = Stereo", ["default_track", "flag_original"], 1]),
         json!([2, "AC-3", "fre", "Commentary", ["flag_commentary", "flag_visual_impaired"], 2]),
@@ -905,16 +917,22 @@ fn real_ffprobe_reads_the_same_pieces_of_both_files() {
     assert_eq!(copying.copy(&raw, &copying.args(&raw, &layout)).0, Ok(()));
     assert_eq!(copying.compared(&raw, &pairs(&layout), 300), NONE);
     assert_eq!(pieces(300), [Piece::Start, Piece::Middle, Piece::End]);
-    // Where the first and the last picture of each piece may lie, in seconds.
-    for (piece, first, last) in [
-        (Piece::Start, 0..=0, 50..=61),
-        (Piece::Middle, 110..=120, 175..=181),
-        (Piece::End, 230..=240, 299..=300),
+    // Where the first and the last picture of each piece may lie, and the part that is compared, in seconds.
+    for (piece, first, last, part) in [
+        (Piece::Start, 0..=0, 50..=61, 0..50),
+        (Piece::Middle, 110..=120, 175..=181, 130..170),
+        (Piece::End, 230..=240, 299..=300, 250..300),
     ] {
-        for file in [&raw, &copying.path("film.mkv.partial")] {
-            let times = Copying::picture_times(&copying.listed(file, piece, 300));
+        for (file, tracks) in [(&raw, [0, 2, 1, TEXT]), (&copying.path("film.mkv.partial"), [0, 1, 2, 3])] {
+            let packets = copying.listed(file, piece, 300);
+            let times = Copying::picture_times(&packets);
             let (from, to) = (times.iter().min().unwrap() / 1000, times.iter().max().unwrap() / 1000);
             assert!(first.contains(&from) && last.contains(&to), "{piece:?} holds {from} s to {to} s");
+            // No difference in a track says nothing when there was nothing of it to compare.
+            for track in tracks {
+                let compared = |p: &Listed| p.track == track && p.time.is_some_and(|ms| part.contains(&(ms / 1000)));
+                assert!(packets.iter().any(compared), "{piece:?} compares nothing of track {track}");
+            }
         }
     }
 }
