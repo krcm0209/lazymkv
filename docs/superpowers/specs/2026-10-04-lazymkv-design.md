@@ -257,7 +257,7 @@ job. Steps 13 and 14 file the movie or the episodes first, then each extra by it
 check and a free name (8.9). What fails leaves that extra out of this filing with the note `extra_left_out`; a library
 folder that does not answer makes the job wait, as for any title. `filed` is sent once, after the last one.
 
-**Expected times (PU-8, 2026-12-29).** Steps 10 and 10a report their progress: `mkvmerge`'s and `ffmpeg`'s own, and the subtitles read of all. The menu step says that it runs, with its time limit. Each piece of work that ended well leaves its kind, size and time in `pace.json` (section 5), ten of each kind; the rip and the disc copy also their drive and kind of disc. From these, the running piece's own speed, the passes that are due and the jobs ahead in the file phase, status says when the disc is expected out and when the movie is expected in the library, to five minutes, and "No estimate yet." where something is not known. The sentences are in `docs/phase5/what-to-keep.md`, pull request 5.
+**Expected times (PU-8, 2026-12-29).** Steps 10 and 10a report their progress: `mkvmerge`'s and `ffmpeg`'s own, and the subtitles read of all. The menu step says that it runs, with its time limit. Each piece of work that ended well leaves its kind, size and time in `pace.json` (section 5), ten of each kind; the rip and the disc copy also their drive and kind of disc. From these, the running piece's own speed, the passes that are due and the jobs ahead in the file phase, status says when the disc is expected out and when the movie is expected in the library, extras counted in both, to five minutes, and "No estimate yet." where something is not known. The sentences are in `docs/phase5/what-to-keep.md`, pull request 5.
 
 ## 7. Storage
 
