@@ -277,9 +277,9 @@ to work on a rule, keep those recordings out of the repository too.
 Changing a pin is more than an edit. For each of the last three the manifest also records a check on a real Windows
 machine (`verified`), and that record lapses when any input changes: a pin, a build script, the driver's source, the
 launcher's source. `bash packaging/release/gate.sh status` says where things stand, one line for each, and a release
-cannot be published until all three have been checked. FFmpeg has been. **The menu runtime and the launcher have not:**
-their records are empty until the maintainer has run the launcher's tables and a disc's menu with a package's own
-programs.
+cannot be published until all three have been checked. All three have been: the menu runtime and the launcher on
+2026-12-28, when the maintainer ran the launcher's tables and a disc's menu with a package's own programs
+([the notes](docs/menu-agent/runtime-step-5-acceptance.md)).
 
 So a change to the launcher's code, or to anything the menu driver is built from, asks for that check again, on a
 Windows machine with a disc's menu files. The two `inputs-digest.sh` scripts in `packaging/menu-launch/` and

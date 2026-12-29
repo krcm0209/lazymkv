@@ -337,6 +337,9 @@ digest.
 
 ## What the four tries gave so far
 
+*Note of 2026-12-28:* the Windows machine has answered all seven rows since, and both folder rows count there: `x=list`
+and `x=named` (`runtime-step-5-acceptance.md`, "The answers of the seven new rows").
+
 The launcher's notes named four things that a disc's program could do with the access list of its own files, from memory
 and not tried. An access list says who may do what with a file. The rows ran on a hosted runner, whose account has
 raised rights.
@@ -366,6 +369,9 @@ raised rights.
   closed: jobs go on without a menu map.
 
 ## What was not proven
+
+*Note of 2026-12-28:* step 5 has since shown the first two points on the Windows machine, with a package of `main`
+(`runtime-step-5-acceptance.md`). The others stand as they are written here.
 
 - **Nothing ran on the Windows machine.** No build with the launcher's digest of today has run there, the seven rows
   neither. Both `verified` records are empty.

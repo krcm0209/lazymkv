@@ -309,6 +309,6 @@ not part of this repository and is never shipped with lazymkv.
 
 ## Licence
 
-MIT; see [`LICENSE`](LICENSE). The release bundles mkvmerge and a minimal FFmpeg build under their own licences, and
-the ocrs OCR models, which are CC-BY-SA-4.0. `lazymkvctl licenses` prints every notice, and
-`lazymkvctl export-models` writes the model files out.
+MIT; see [`LICENSE`](LICENSE). The release bundles mkvmerge, a minimal FFmpeg build, and libbluray and FreeType in
+agent mode's menu runtime, each under its own licence, and the ocrs OCR models, which are CC-BY-SA-4.0.
+`lazymkvctl licenses` prints every notice, and `lazymkvctl export-models` writes the model files out.
