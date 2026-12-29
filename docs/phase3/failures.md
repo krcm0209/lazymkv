@@ -27,7 +27,8 @@ yet.
 A job that stalls, loses a share, runs out of room or hits read errors now ends where spec 10 says, and comes back by
 itself when the cause is gone, with no command from the owner.
 
-In more detail:
+In more detail, as built by this pull request (what a rip does after a read error or a silent run was changed by PU-5,
+`docs/phase5/unreadable-title.md`):
 
 - **The watchdogs of `makemkvcon`.** A rip whose progress stands still for `stall_timeout_s` (300) has its staging
   share asked. When the share does not answer, the rip is ended and the job waits in AwaitingShare. When it answers,
@@ -145,10 +146,14 @@ The names, IDs, hosts, paths, sizes and times below are made up. `S:\staging` st
 `lazymkvctl status` prints the engine's snapshot as JSON with one space of indent per level; each job is one entry of
 its `jobs` list, shown here on its own. An entry carries `message` only for a failed job (phase 2's ruling T7-c), so a
 waiting job's sentence is read in the `waiting` notification and in the job's record (`state.json`), not in `status`.
+Since 2026-12-29 (phase 5a, krcm0209/lazymkv#128) an entry ends with `sentence`, the text of that notification, for a
+job that waits, is held or failed.
 `lazymkvctl watch` prints the same entry in each `job_update` push, one JSON line each. A notification is the JSON
 object the engine posts to each webhook: `event`, then `reason` or `class` where the event has one, `job_id`,
 `fingerprint`, `title`, `drive`, `message` and `time`. Below, only its `event` and `message` are shown. A message is one
 line; it is wrapped here.
+
+The message texts quoted here are those of the time; today's are in `crates/engine/src/words.rs`.
 
 ### A stall
 
@@ -292,6 +297,10 @@ job fails as `MediaReadError` from `Ripping`:
 event: failed
 message: MakeMKV reported the title failed (exit code 1); try the other drive
 ```
+
+Changed 2026-12-28 by PU-5 (`docs/phase5/unreadable-title.md`): the job no longer stops at the first such title. The other titles
+are ripped, the disc is ejected and the message names what is missing. Read errors with no progress for
+`read_error_limit_min` (15) now end a rip. As built by this pull request:
 
 Read errors alone never end a rip; only the mark is set. A rip that printed no line at all for `exit_wait_min` is killed
 and fails the same way with `makemkvcon printed no line for exit_wait_min and was killed: process did not exit`.
@@ -470,7 +479,8 @@ stands. Where one ruling amends another, it is marked. The owner has ruled on T3
   record, `status` and the `waiting` notification show it (design part 9.5). This reverses the final review's N1 of
   pull request 3, which kept the notification at "waiting: space". Sizes are decimal gigabytes with one decimal, the
   missing amount rounded up. If wrong: one notification text. As built, `status` does not show it: a summary carries
-  `message` only for a failed job (phase 2's T7-c). The record and the notification do.
+  `message` only for a failed job (phase 2's T7-c). The record and the notification do. Since 2026-12-29 (phase 5a)
+  `status` shows it too, at the end of the job's `sentence`.
 - **T35-R27 (`secret unset`).** `secret unset` of a name that is not stored is `ok`. An unknown name is refused, as
   `secret set` refuses it. If wrong: a typing error in a known name is not noticed; `status` shows which secrets are
   set.
@@ -914,7 +924,9 @@ in: a stall with the share lost and back (`a_share_dropped_mid_rip_and_back_file
    - T35-E34: "a job ends" is read as Filed, NeedsReview, Failed or Discarded.
 3. **`status` does not show a waiting job's message.** T35-R26 and the plan's list of sentences say `status` shows the
    missing room. It does not: a summary carries `message` only for a failed job (phase 2's T7-c). The `waiting`
-   notification and the record do. Changing it would widen T7-c.
+   notification and the record do. Changing it would widen T7-c. Closed on 2026-12-29 (phase 5a): the new key
+   `sentence` holds the text of the notification, the missing room included, and `message` stays as T7-c has it. The
+   amount is the one from when the job began to wait.
 4. **Sentences chosen by the builders, not by the owner:**
    - `One point is open and cannot be answered yet.`, `<n> points are open and cannot be answered yet.` and
      `<...> <n> more cannot be answered yet.` on the sheet's head line (T35-R2);

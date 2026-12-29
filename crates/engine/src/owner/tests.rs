@@ -3,6 +3,7 @@
 use super::*;
 use crate::testkit::{Harness, StepScript};
 use crate::StepResult;
+use lazymkv_core::folders::FolderAnswer;
 use lazymkv_core::job::{Action, Event, Failure, FailureClass, NotifyEvent, State, WaitReason};
 use lazymkv_core::plan::Mode;
 use serde_json::json;
@@ -90,12 +91,37 @@ fn already_ripped_sends_already_ripped_and_ejects_outside_the_reducer() {
     let done = &sent[0];
     assert_eq!((done.job_id.as_deref(), done.drive.as_deref()), (Some(id.as_str()), Some("tok0")));
     assert_eq!(done.fingerprint.as_deref(), Some(h.fingerprint("disc-a").as_str()));
-    assert_eq!(done.message, "the disc phase is done and the disc was ejected");
-    assert_eq!(sent[1].message, format!("the disc was already ripped as job {id} and was ejected"));
+    // The scripted steps make no plan, so both messages name the disc by its own name.
+    assert_eq!(done.message, "The disc \"DISC-A\": the disc is out. You can put in the next one.");
+    let again = format!(
+        "The disc \"DISC-A\": this disc was ripped before, so it comes out again. To rip it once more: lazymkvctl \
+         rip-again {id}"
+    );
+    assert_eq!(sent[1].message, again);
     assert_eq!(h.ejector().calls(), vec!["tok0".to_string()]);
     assert_eq!(h.transitions(&id).len(), lines);
     assert_eq!(h.job_ids(), vec![id]);
     assert_eq!(h.drives_json()["drives"]["tok0"], json!({"fingerprint": null, "handled": false}));
+}
+
+/// The disc's own name is read from the job folder's local files; with a meta.json that cannot be read, the drive
+/// names the disc.
+#[test]
+fn a_job_whose_meta_json_cannot_be_read_is_named_by_its_drive() {
+    let h = Harness::new_scripted(disc_phase(), json!({}));
+    h.insert("tok0", "disc-a");
+    let id = id_of(&h, "disc-a");
+    h.wait("Ejected", |h| reached(h, &id, "Ejected"));
+    h.remove("tok0");
+    h.settle();
+    std::fs::write(h.job_dir(&id).join("meta.json"), "not json").unwrap();
+    h.insert("tok0", "disc-a");
+    h.wait("already_ripped", |h| h.notifications().iter().any(|n| n.event == NotifyEvent::AlreadyRipped));
+    let again = format!(
+        "The disc in drive tok0: this disc was ripped before, so it comes out again. To rip it once more: \
+         lazymkvctl rip-again {id}"
+    );
+    assert_eq!(h.notifications().last().map(|sent| sent.message.clone()), Some(again));
 }
 
 #[test]
@@ -326,6 +352,7 @@ fn an_unreadable_volume_sends_failed_with_a_null_job_id() {
     assert_eq!(sent[0].event, NotifyEvent::Failed { class: FailureClass::Unknown });
     assert_eq!((sent[0].job_id.clone(), sent[0].fingerprint.clone()), (None, None));
     assert_eq!(sent[0].drive.as_deref(), Some("tok0"));
+    assert_eq!(sent[0].message, "The disc in drive tok0: this is no Blu-ray or DVD film disc, so I leave it alone.");
     assert!(h.engine_log().contains(
         "tok0: the disc's fingerprint could not be computed: the volume holds no BDMV/STREAM or VIDEO_TS files"));
     assert_eq!(std::fs::read_dir(h.data().join("jobs")).map(|d| d.count()).unwrap_or(0), 0);
@@ -348,6 +375,11 @@ fn a_disc_removed_during_its_fingerprint_walk_sends_one_failed_with_a_null_job_i
     assert_eq!(sent.len(), 1);
     assert_eq!((sent[0].event.clone(), sent[0].job_id.clone()), (NotifyEvent::Failed { class: FailureClass::Unknown }, None));
     assert_eq!(h.engine_log().matches("tok0: the disc's fingerprint could not be computed: ").count(), 1);
+    // The message ends with the sentence that engine.log has.
+    let log = h.engine_log();
+    let logged = log.lines().find_map(|line| line.split_once("tok0: ")).expect("the walk's line").1;
+    let told = "The disc in drive tok0: I could not read its list of files. Take it out, clean it and put it in again.";
+    assert_eq!(sent[0].message, format!("{told} Details: {logged}"));
     assert_eq!(std::fs::read_dir(h.data().join("jobs")).map(|d| d.count()).unwrap_or(0), 0);
     assert_eq!(h.drives_json()["drives"]["tok0"], json!({"fingerprint": null, "handled": false}));
     assert!(h.ejector().calls().is_empty(), "the disc stays in (design part 5.4 step 2)");
@@ -364,8 +396,29 @@ fn a_volume_that_never_appears_fails_after_drive_ready_timeout_s() {
     assert_eq!(sent.len(), 1);
     assert_eq!((sent[0].event.clone(), sent[0].job_id.clone()), (NotifyEvent::Failed { class: FailureClass::Unknown }, None));
     assert_eq!(h.engine_log().matches("tok0: the volume did not appear within drive_ready_timeout_s (1 s)").count(), 1);
+    assert_eq!(
+        sent[0].message,
+        "The disc in drive tok0: the drive shows no files on it. Take it out, clean it and put it in again. Details: \
+         the volume did not appear within drive_ready_timeout_s (1 s)"
+    );
     assert_eq!(std::fs::read_dir(h.data().join("jobs")).map(|d| d.count()).unwrap_or(0), 0);
     assert!(h.ejector().calls().is_empty());
+}
+
+/// A hold's message says that a library folder is gone only when the job's folder.json says so. One that is not there
+/// or does not read says nothing, so the message is the one for a folder that was found.
+#[test]
+fn a_folder_json_that_does_not_read_names_no_folder_as_gone() {
+    use lazymkv_core::testsupport::Scratch;
+    let s = Scratch::new("picked-folder-gone");
+    let asked = json!({"format": "lazymkv folder v1", "identity": {"kind": "movie", "id": 900001}, "open": true});
+    let mut gone = asked.clone();
+    gone["gone"] = json!("Synthetic Movie (2001)");
+    assert!(!picked_folder_gone(&s.0), "no folder.json");
+    for (text, expected) in [(asked.to_string(), false), (gone.to_string(), true), ("{".to_string(), false)] {
+        std::fs::write(s.0.join("folder.json"), &text).unwrap();
+        assert_eq!(picked_folder_gone(&s.0), expected, "{text}");
+    }
 }
 
 /// KP3-R15: a job whose own settings.json is gone or does not read has the installation's answers; one that reads has
@@ -673,7 +726,12 @@ fn a_panicking_space_check_before_the_rip_waits_for_the_share_and_gives_the_toke
     let share = NotifyEvent::Waiting { reason: WaitReason::Share };
     h.wait("the waiting notification", |h| h.notifications().iter().any(|n| n.event == share));
     let waiting = h.notifications().into_iter().find(|n| n.event == share).unwrap();
-    assert_eq!(waiting.message, "waiting: share: the step panicked: scripted space check panic");
+    assert_eq!(
+        waiting.message,
+        "The disc \"DISC-A\": I cannot reach the network share or write to it. Check that the storage is on. I try \
+         again by myself. \
+         Details: the step panicked: scripted space check panic"
+    );
     h.insert("tok1", "disc-b");
     h.wait("disc-b scanning", |h| h.steps().calls().len() == 4);
     assert_eq!(h.steps().calls(), ["RunScan", "Plan", "CheckSpace", "RunScan"]);
@@ -966,6 +1024,8 @@ fn held_for_a_commentary(id: &str, settings: &Settings) -> (lazymkv_core::record
         read_errors: vec![],
         overrides: None,
         remembered_differs: false,
+        missing: Vec::new(),
+        folder: None,
         settings,
     });
     let decision = decision.unwrap();
@@ -986,9 +1046,59 @@ fn held_for_a_commentary(id: &str, settings: &Settings) -> (lazymkv_core::record
         in_library: None,
         rip_started_ms: None,
         copy_index: None,
+        read_failures: 0,
     }];
     record.plan = Some(planned);
     (record, scan)
+}
+
+/// The library folders plan, Task 4: the word that a request names for the folder is read against the list of the job's
+/// folder.json. A request that names another film was answered on a sheet whose list the owner does not have, since it
+/// reads no share: there only the word's shape is checked.
+#[test]
+fn a_folder_that_a_request_names_is_checked_against_the_list_or_for_its_shape() {
+    use lazymkv_core::keep::todays_answers;
+    use lazymkv_core::testsupport::Scratch;
+    let settings = Settings { keep: Some(todays_answers()), ..Settings::default() };
+    let (mut record, scan) = held_for_a_commentary("a-1", &settings);
+    let film = |id| TmdbIdentity { kind: TmdbKind::Movie, id };
+    let identity = &mut record.plan.as_mut().unwrap().identity;
+    (identity.tmdb, identity.title) = (Some(film(900001)), Some("Synthetic Movie".to_string()));
+    let job = Scratch::new("named-folder");
+    fs::write(job.0.join("scan.txt"), scan).unwrap();
+    let folder = json!({"format": "lazymkv folder v1", "identity": film(900001), "using": null,
+                        "found": [{"name": "Synthetic Movie (2001)"}], "open": true});
+    fs::write(job.0.join("folder.json"), folder.to_string()).unwrap();
+    let taken = |identity: Option<TmdbIdentity>, word: &str| {
+        let facts = DocFacts {
+            settings: settings.clone(),
+            with: ReviewWith { identity, ..ReviewWith::default() },
+            tmdb: None,
+            sessions: Vec::new(),
+            session_order: Vec::new(),
+        };
+        let doc = local_doc(&record, &job.0, &facts).unwrap();
+        let another = identity.map(|identity| ("identity".to_string(), format!("movie {}", identity.id)));
+        let named = BTreeMap::from_iter(another.into_iter().chain([("folder".to_string(), word.to_string())]));
+        let kept = asked_and_named(&doc, &settings, named.clone())?.1;
+        assert_eq!(kept, named, "the words are kept as they were given");
+        Ok(())
+    };
+    let no_answer = |word: &str| {
+        Err(format!("\"{word}\" is not an answer for folder (a number from the list, or new)"))
+    };
+    for identity in [None, Some(film(900001))] {
+        assert_eq!((taken(identity, "1"), taken(identity, "new")), (Ok(()), Ok(())));
+        assert_eq!(taken(identity, "yes"), no_answer("yes"));
+        let refused = "there is no folder 2 on this sheet: answer with 1 or new".to_string();
+        assert_eq!(taken(identity, "2"), Err(refused));
+    }
+    for word in ["1", "2", "new"] {
+        assert_eq!(taken(Some(film(900002)), word), Ok(()), "{word}");
+    }
+    for word in ["0", "yes"] {
+        assert_eq!(taken(Some(film(900002)), word), no_answer(word));
+    }
 }
 
 /// Writes the folder of `held_for_a_commentary`'s job, whose own settings.json is `own`: a job of the next restart.
@@ -1317,6 +1427,129 @@ fn a_rooms_hold_keeps_its_two_facts_apart() {
     assert_eq!(hold.floor, Some(9));
 }
 
+/// LF-R13: which jobs a filing decides again, all in one. `busy` keeps the slot until every answer waits for it: that
+/// of the job that is filed, then `granted`'s and `queued`'s own. `picked` and `new` were answered before and asked
+/// again since.
+#[test]
+fn a_filing_frees_the_jobs_that_wait_for_the_folder_alone() {
+    let found = vec![ReviewReason::FolderFound];
+    let decided = |disposition, reasons: &Vec<ReviewReason>| {
+        ok(Event::DecisionDone { disposition, reasons: reasons.clone(), has_path: true })
+    };
+    let held_again = || decided(Disposition::NeedsReview, &found);
+    let h = Harness::new_scripted(
+        vec![
+            ("Decide", StepScript::Hang),
+            ("Decide", decided(Disposition::AutoFile, &vec![])),
+            ("CheckSpace", ok(Event::SpaceOk)),
+            ("Remux", ok(Event::RemuxDone)),
+            ("VerifyFile", ok(Event::FileVerified)),
+            ("File", ok(Event::FileDone)),
+            ("Decide", held_again()),
+            ("Decide", held_again()),
+            ("Decide", held_again()),
+        ],
+        json!({}),
+    );
+    let own: serde_json::Value =
+        serde_json::from_slice(&fs::read(h.data().join("settings.json")).unwrap()).unwrap();
+    // The folder is asked about for `film`, with `also` as a second reason and `sure` as the confidence in the title.
+    let write = |id: &str, film: i64, also: Option<ReviewReason>, sure: f64, own: &serde_json::Value| {
+        write_held_for_a_commentary(&h, id, own);
+        let mut record = h.record(id);
+        let plan = record.plan.as_mut().unwrap();
+        plan.identity.tmdb = Some(TmdbIdentity { kind: TmdbKind::Movie, id: film });
+        plan.reviews.clear();
+        let decision = record.titles[0].decision.as_mut().unwrap();
+        decision.reviews = found.iter().copied().chain(also).collect();
+        decision.confidences = lazymkv_core::decision::Confidences { identity: 1.0, title: sure, track: 1.0 };
+        fs::write(h.job_dir(id).join("state.json"), serde_json::to_string(&record).unwrap()).unwrap();
+    };
+    for id in ["busy-1", "filed-1", "granted-1", "queued-1", "waits-1", "unread-1", "picked-1", "new-1"] {
+        write(id, 900001, None, 1.0, &own);
+    }
+    for (id, folder) in [("picked-1", json!({"use": "Renamed Since"})), ("new-1", json!("new"))] {
+        let review = json!({"format": "lazymkv review v1", "overrides": {"folder": folder}, "reviews": []});
+        fs::write(h.job_dir(id).join("review.json"), review.to_string()).unwrap();
+    }
+    write("doubt-1", 900001, Some(ReviewReason::CommentaryDetected), 1.0, &own);
+    write("unsure-1", 900001, None, 0.5, &own);
+    write("another-1", 900002, None, 1.0, &own);
+    let mut elsewhere = own.clone();
+    elsewhere["movies_root"] = json!(h.library().parent().unwrap().join("Old Movies"));
+    write("elsewhere-1", 900001, None, 1.0, &elsewhere);
+    fs::write(h.job_dir("unread-1").join("review.json"), "{").unwrap();
+    let entry = json!({"kind": "movie", "tmdb_id": 900001, "title": "Synthetic Movie", "root": own["movies_root"],
+                       "folder": null, "how": "answer", "job": "earlier-1", "time_unix": 1});
+    let entries = json!({"format": "lazymkv folders v1", "folders": [entry]});
+    fs::write(h.data().join("folders.json"), entries.to_string()).unwrap();
+    h.restart();
+
+    for id in ["busy-1", "filed-1", "granted-1", "queued-1"] {
+        let answer = json!({"job": id, "action": "approve", "overrides": {"folder": "new"}});
+        let taken = request(&h, "review_action", answer);
+        assert_eq!(taken["type"], "ok", "{id}: {taken}");
+    }
+    assert_eq!(request(&h, "cancel", json!({"job": "busy-1"}))["type"], "ok");
+    let decisions = |id: &str| {
+        h.transitions(id).iter().filter(|line| matches!(line.event, Some(Event::DecisionDone { .. }))).count()
+    };
+    h.wait("the last of the three decided again", |_| decisions("waits-1") == 1);
+    h.settle();
+
+    let known_now = |id: &str| {
+        let log = fs::read_to_string(h.job_dir(id).join("job.log")).unwrap_or_default();
+        log.matches("library folder: the folder of this film or show is known now, so the job is decided again").count()
+    };
+    let approvals = |id: &str| -> Vec<(Option<FolderAnswer>, Vec<ReviewReason>)> {
+        let events = h.transitions(id).into_iter().filter_map(|line| line.event);
+        let approval = |event| match event {
+            Event::ReviewApproved { overrides, approved_reasons } => Some((overrides.folder, approved_reasons)),
+            _ => None,
+        };
+        events.filter_map(approval).collect()
+    };
+    assert_eq!(h.record("filed-1").state, State::Filed);
+    for id in ["granted-1", "queued-1"] {
+        assert_eq!((approvals(id), known_now(id)), (vec![(Some(FolderAnswer::New), found.clone())], 0), "{id}");
+    }
+    assert_eq!((approvals("waits-1"), known_now("waits-1")), (vec![(None, vec![])], 1));
+    for id in ["doubt-1", "unsure-1", "another-1", "elsewhere-1", "unread-1", "picked-1", "new-1"] {
+        assert_eq!((approvals(id), known_now(id), decisions(id)), (vec![], 0, 0), "{id}");
+    }
+    let said = h.engine_log();
+    let unread = format!("unread-1: {}: ", h.job_dir("unread-1").join("review.json").display());
+    assert_eq!(said.matches(&unread).count(), 1, "{said}");
+}
+
+/// LF-R13: a folders.json that does not read frees no job, and the engine's log says so once for the filing.
+#[test]
+fn a_folders_json_that_does_not_read_frees_no_job() {
+    let filing = vec![("File", ok(Event::FileDone))];
+    let h = Harness::new_scripted(filing, json!({}));
+    let own: serde_json::Value =
+        serde_json::from_slice(&fs::read(h.data().join("settings.json")).unwrap()).unwrap();
+    for (id, state) in [("filed-1", State::Verified), ("waits-1", State::NeedsReview { held: Held::DispositionGate })] {
+        write_held_for_a_commentary(&h, id, &own);
+        let mut record = h.record(id);
+        let plan = record.plan.as_mut().unwrap();
+        plan.identity.tmdb = Some(TmdbIdentity { kind: TmdbKind::Movie, id: 900001 });
+        plan.reviews.clear();
+        let decision = record.titles[0].decision.as_mut().unwrap();
+        decision.reviews = vec![ReviewReason::FolderFound];
+        decision.confidences = lazymkv_core::decision::Confidences { identity: 1.0, title: 1.0, track: 1.0 };
+        record.state = state;
+        fs::write(h.job_dir(id).join("state.json"), serde_json::to_string(&record).unwrap()).unwrap();
+    }
+    let path = h.data().join("folders.json");
+    fs::write(&path, "{").unwrap();
+    h.restart();
+    h.wait("the job filed", |h| h.record("filed-1").state == State::Filed);
+    h.settle();
+    assert_eq!(h.transitions("waits-1").len(), 0);
+    assert_eq!(h.engine_log().matches(&format!("folders: {}: ", path.display())).count(), 1, "{}", h.engine_log());
+}
+
 /// A job as the owner holds it, with a record in `state` and `rip_deleted_unix` as given.
 fn held_job(id: &str, state: State, rip_deleted_unix: Option<u64>) -> Job {
     let record = lazymkv_core::record::JobRecord {
@@ -1339,6 +1572,8 @@ fn held_job(id: &str, state: State, rip_deleted_unix: Option<u64>) -> Job {
         tuning_copy: None,
         rip_deleted_unix,
         copy_read_failures: 0,
+        titles_read: 0,
+        unread: false,
     };
     Job {
         record,
@@ -1395,6 +1630,122 @@ fn copy_phase() -> Vec<(&'static str, StepScript)> {
         ("CopyDisc", ok(Event::CopyDone { scan_listed_titles: true, hash_errors: false })),
         ("Eject", ok(Event::Ejected)),
     ]
+}
+
+/// PU5-R11, design part 5.2: the eject after a copy's first read failure panics. The job does not stay in Copying with
+/// no step: it fails as MediaReadError, as after any failed eject there, gives the token back, and its disc put in
+/// again copies again.
+#[test]
+fn a_panicking_eject_after_an_unread_copy_leaves_the_job_to_its_disc() {
+    let class = FailureClass::MediaReadError;
+    let mut script = copy_phase();
+    script[3] = ("CopyDisc", ok(Event::CopyFailed { failure: failure(class), second: false }));
+    script[4] = ("Eject", StepScript::Panic("scripted eject panic"));
+    script.push(("RunScan", StepScript::Hang));
+    script.push(("CopyDisc", StepScript::Hang));
+    let h = Harness::new_scripted(script, json!({}));
+    h.insert("tok0", "disc-a");
+    let a = id_of(&h, "disc-a");
+    h.wait("Failed", |h| reached(h, &a, "Failed"));
+    h.settle();
+    let record = h.record(&a);
+    assert_eq!(record.state, State::Failed { class, from: Box::new(State::Copying) });
+    assert_eq!(record.message.as_deref(), Some("the step panicked: scripted eject panic"));
+    let sent: Vec<NotifyEvent> = h.notifications().into_iter().map(|sent| sent.event).collect();
+    assert_eq!(sent, [NotifyEvent::Failed { class }, NotifyEvent::EjectFailed]);
+    h.insert("tok1", "disc-b");
+    h.wait("disc-b scanning", |h| h.steps().calls().last().map(String::as_str) == Some("RunScan"));
+    h.remove("tok1");
+    h.remove("tok0");
+    h.insert("tok0", "disc-a");
+    h.wait("the copy again", |h| h.steps().calls().last().map(String::as_str) == Some("CopyDisc"));
+    assert_eq!(h.record(&a).state, State::Copying);
+}
+
+/// PU5-R12, for a job that cannot read a title and for one whose copy cannot be read: a successful eject takes the disc
+/// from the job at once. The scripted eject reports no removal, so the `retry` is sent before the drive says the disc
+/// is gone, and it is refused. The report that comes later is not fed to the job, and the disc put in again is new to
+/// it.
+#[test]
+fn a_retry_between_the_eject_and_the_drives_removal_is_refused() {
+    let class = FailureClass::MediaReadError;
+    let mut ripping = disc_phase();
+    ripping[3] = ("RipTitle", ok(Event::TitleUnreadable));
+    ripping[4] = ("RipTitle", ok(Event::DiscUnfinished));
+    ripping.push(("RipTitle", StepScript::Hang));
+    let mut copying = copy_phase();
+    copying[3] = ("CopyDisc", ok(Event::CopyFailed { failure: failure(class), second: false }));
+    copying.push(("CopyDisc", StepScript::Hang));
+    for (script, from, again) in [(ripping, State::Ripping, "RipTitle"), (copying, State::Copying, "CopyDisc")] {
+        let h = Harness::new_scripted(script, json!({}));
+        h.insert("tok0", "disc-a");
+        let a = id_of(&h, "disc-a");
+        h.wait("Failed", |h| reached(h, &a, "Failed"));
+        h.settle();
+        let fingerprint = h.fingerprint("disc-a");
+        assert_eq!(h.drives_json()["drives"]["tok0"]["fingerprint"], json!(fingerprint), "no removal is reported yet");
+        let failed = State::Failed { class, from: Box::new(from.clone()) };
+        let lines = h.transitions(&a).len();
+        let reply = request(&h, "retry", json!({"job": a}));
+        assert_eq!(reply["type"], json!("error"), "{from:?}: {reply}");
+        assert!(reply.to_string().contains(&waits_for_its_disc(&a)), "{reply}");
+        h.remove("tok0");
+        h.wait("tok0 emptied", |h| h.drives_json()["drives"]["tok0"]["fingerprint"].is_null());
+        h.settle();
+        assert_eq!((h.record(&a).state, h.transitions(&a).len()), (failed, lines));
+        h.insert("tok0", "disc-a");
+        h.wait("the step again", |h| h.steps().calls().last().map(String::as_str) == Some(again));
+        assert_eq!(line_of(&h, &a, &Event::MediaArrived).new, from);
+        assert_eq!(h.job_ids(), [a]);
+    }
+}
+
+/// PU5-R12 and PU5-R14: a job whose scan failed on a read error waits for its disc like one that cannot read a title.
+/// With the disc out, `retry` is refused, and the disc put in again scans under the same job.
+#[test]
+fn a_retry_of_an_unscanned_disc_that_is_out_is_refused() {
+    let class = FailureClass::MediaReadError;
+    let script = vec![("RunScan", ok(Event::ScanFailed { failure: failure(class) })), ("RunScan", StepScript::Hang)];
+    let h = Harness::new_scripted(script, json!({}));
+    h.insert("tok0", "disc-a");
+    let a = id_of(&h, "disc-a");
+    h.wait("Failed", |h| reached(h, &a, "Failed"));
+    h.settle();
+    let failed = State::Failed { class, from: Box::new(State::Fingerprinted) };
+    assert_eq!(h.record(&a).state, failed);
+    h.remove("tok0");
+    h.wait("tok0 emptied", |h| h.drives_json()["drives"]["tok0"]["fingerprint"].is_null());
+    h.settle();
+    let lines = h.transitions(&a).len();
+    let reply = request(&h, "retry", json!({"job": a}));
+    assert_eq!(reply["type"], json!("error"), "{reply}");
+    assert!(reply.to_string().contains(&waits_for_its_disc(&a)), "{reply}");
+    assert_eq!((h.record(&a).state, h.transitions(&a).len()), (failed, lines));
+    h.insert("tok0", "disc-a");
+    h.wait("the scan again", |h| h.steps().calls() == ["RunScan", "RunScan"]);
+    assert_eq!(line_of(&h, &a, &Event::MediaArrived).new, State::Fingerprinted);
+    assert_eq!(h.job_ids(), [a]);
+}
+
+/// PU5-R12: a slot-loading drive may report no removal after an eject, only the arrival of the disc put in again. The
+/// job, which took the disc as out at its eject, goes on with it.
+#[test]
+fn an_arrival_without_a_removal_after_the_eject_resumes_the_job() {
+    let mut script = disc_phase();
+    script[3] = ("RipTitle", ok(Event::TitleUnreadable));
+    script[4] = ("RipTitle", ok(Event::DiscUnfinished));
+    script.push(("RipTitle", StepScript::Hang));
+    let h = Harness::new_scripted(script, json!({}));
+    h.insert("tok0", "disc-a");
+    let a = id_of(&h, "disc-a");
+    h.wait("Failed", |h| reached(h, &a, "Failed"));
+    h.settle();
+    h.insert("tok0", "disc-a");
+    h.wait("the rip again", |h| h.transitions(&a).last().unwrap().event == Some(Event::MediaArrived));
+    h.settle();
+    assert_eq!(h.record(&a).state, State::Ripping);
+    assert_eq!(h.steps().calls().last().map(String::as_str), Some("RipTitle"));
+    assert_eq!(h.job_ids(), [a]);
 }
 
 /// The hold after the copy: the job's transition HoldForReview from Ejected after the copy.

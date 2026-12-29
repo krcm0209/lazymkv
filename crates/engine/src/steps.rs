@@ -24,8 +24,10 @@ use lazymkv_core::decision::{
     filed_role, remember, same_path_reviews, Disposition, FileDecision, Made, COPY_LABEL_MAX, KEEP_BOTH_COPY,
 };
 use lazymkv_core::disc::{disc, equal_titles, match_in_copy, same_scan_title, Disc, Title, TitleSource};
+use lazymkv_core::folders::{FolderAnswer, FolderHow, WorkFolder};
 use lazymkv_core::ipc::{job_summary, OutputStream, CANCELLED};
 use lazymkv_core::job::{decision_done, Action, Event, Failure, FailureClass, OutputCause, State, Tool};
+use lazymkv_core::keep::{menu_languages, Pass, PassesFile, PASSES_FILE};
 use lazymkv_core::lookup::tmdb::TmdbKind;
 use lazymkv_core::menu::{identity, DiscId, Identity};
 use lazymkv_core::naming::NamedPath;
@@ -42,18 +44,24 @@ use lazymkv_core::record::{FiledFile, JobRecord, TitleRecord, SESSIONS_FILE_FORM
 use lazymkv_core::recording::files::{FfprobeStreams, MkvmergeIdent, Selection};
 use lazymkv_core::remembered::{Collision, Remembered};
 use lazymkv_core::review::{sorted_unique, Note, Noted, ReviewReason};
+use lazymkv_core::review_doc::FOLDER_ID;
 use lazymkv_core::robot::lines::{Call, LineReader, RunSummary};
 use lazymkv_core::robot::{parse, Scan};
 use lazymkv_core::settings::{configured_root, path_inside, same_path, version_triple};
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_core::toolver;
 use lazymkv_core::tracks::subtitle::step10_runs;
+use lazymkv_core::unread::{is_done, next_title, uncopied_text, unfinished_text, unread_text};
 use lazymkv_core::ustar::{ustar_entry, DEFAULT_PROFILE_NAME};
 use lazymkv_core::verify::{
     failure_reviews, removed_scan_streams, rip_title, selected_streams, verify_final, verify_rip, VerifyReport,
 };
-use lazymkv_dev::cmd::decide::{decide_doc, DecideDoc, DecideInputs, DecisionEntry, EngineDecideDoc};
-use lazymkv_dev::evidence::Ctx;
+use lazymkv_dev::cmd::decide::{
+    decide_doc, read_work_folder, replay_answers, DecideDoc, DecideInputs, DecisionEntry, EngineDecideDoc,
+};
+use lazymkv_dev::cmd::passes::{nothing_due, title_passes};
+use lazymkv_dev::cmd::plan::replay_overrides;
+use lazymkv_dev::evidence::{resolve_recording, Ctx};
 use lazymkv_dev::pyjson::{dumps, Style};
 use lazymkv_platform::{
     did_not_answer, rename_no_replace, rename_replacing, within, write_atomic, Ejector, Host, Platform, ProcessGuard,
@@ -69,14 +77,16 @@ use serde_json::{json, Value};
 
 use crate::arrival::{chain_inputs, round_inputs};
 use crate::file_phase::{
-    engine_decide_inputs, is_own, job_menu, library_facts, library_unread, lookup_word, move_aside, own_files,
-    partial_path, place_with, planned_again, put_back_landing, put_back_with, read_back_inputs, refetch_stale,
-    refreshed_plan, remove_emptied, replaced_dir, settle_earlier, settle_unless_filed_there, settle_unwanted,
-    staged_text, Earlier, NotPlaced, OwedCheck, Placed, Refetched, RenameFn,
+    engine_decide_inputs, is_own, job_menu, job_passes, job_work, library_facts, library_unread, lookup_word,
+    move_aside, own_files, partial_path, place_with, planned_again, put_back_landing, put_back_with, read_back_inputs,
+    refetch_stale, refreshed_plan, remove_emptied, replaced_dir, replay_options, settle_earlier,
+    settle_unless_filed_there, settle_unwanted, staged_text, Earlier, NotPlaced, OwedCheck, Placed, Refetched, RenameFn,
 };
+use crate::folders::{in_one_folder, is_there, look, note_filing, Ask, Look, FOLDER_COPY};
 use crate::menu_keep::{apply_note, hand_over, keep_for_job, NoteChange};
-use crate::menu_map::{disc_id_of, make_for_job, AgentSeam};
+use crate::menu_map::{after_an_answer, disc_id_of, has_mark, make_for_job, AgentSeam, MapNotes, MapWanted};
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
+use crate::passes::{self, Runs};
 use crate::restart::READ_BACK_LINE;
 use crate::review_store::{self, ReviewFile, Reviewed};
 use crate::room::{with_room, RoomDesk};
@@ -87,12 +97,12 @@ use crate::space::{
 };
 use crate::staged::{
     clear_incomplete, copy_checked, evidence_file, staged_state, tuning_dir, unit_outputs_left, work_dir, Staged,
-    UnitError, CLEARED_INCOMPLETE, SKIPPED_COMPLETE, WORK,
+    UnitError, CLEARED_INCOMPLETE, CLEARED_STOPPED, WORK,
 };
 use crate::step10;
 use crate::step10::{read_streams, stream_cap, OCR_MISSING};
-use crate::step10a::{has_audio, run_pass, PassEnd, PassInputs, NO_AUDIO, WORK_KIND};
-use crate::store::{remembered_file, Store};
+use crate::step10a::{has_audio, probed, run_pass, PassEnd, PassInputs, NO_AUDIO, WORK_KIND};
+use crate::store::{remembered_file, Store, StoredFolder};
 use crate::EngineConfig;
 
 /// What job.log says before each problem line of a job's menu map that does not read (`Step::read_job_menu`).
@@ -108,6 +118,12 @@ const MENU_MAP_OTHER_DISC: &str = "the job's menu map is for another disc";
 /// The detail of the job's `menu_map_not_used` note, and of its job.log line after `menu map: not used: `: the job
 /// has no disc ID, so its menu map cannot act (SC-8).
 const MENU_MAP_NO_DISC_ID: &str = "the job has no disc ID, so its menu map cannot act";
+
+/// The head of each job.log line about the library folder of the job's film or show.
+const LIBRARY_FOLDER: &str = "library folder: ";
+
+/// The end of such a line, after the name of a folder that was picked and is gone.
+const IS_GONE: &str = " is not there any more";
 
 /// Ruling R23.6: a failed rip's staging is out of space below 1 MiB free, because design part 5.6 gives no number.
 const OUT_OF_SPACE: u64 = 1_048_576;
@@ -201,8 +217,8 @@ fn killed_scan(message: &str) -> bool {
 
 /// The head of every sentence about a library share that does not answer: `the library share holding <root> does not
 /// answer (<why>)` (design part 6.1; review round 1's V7, the round of pull request 2). Each site adds its own tail.
-/// Def: PR #14 review round 1 (R52). Use: decide, remux, file, delete_partial_file.
-fn library_unanswered(root: &str, why: &str) -> String {
+/// Def: PR #14 review round 1 (R52). Use: decide, remux, file, delete_partial_file, `folders::look`.
+pub(crate) fn library_unanswered(root: &str, why: &str) -> String {
     format!("the library share holding {root} does not answer ({why})")
 }
 
@@ -236,6 +252,7 @@ fn new_title(planned: &PlannedTitle) -> TitleRecord {
         in_library: None,
         rip_started_ms: None,
         copy_index: None,
+        read_failures: 0,
     }
 }
 
@@ -324,6 +341,31 @@ pub(crate) fn staged_dir_of(staging: &str, id: &str, plan: Option<&Plan>, title:
 fn staged_titles(plan: &Plan) -> impl Iterator<Item = &PlannedTitle> {
     let copy = plan.mode == Mode::Copy;
     plan.titles.iter().filter(move |title| !copy || title.role != PlannedRole::NotWanted)
+}
+
+/// What one run of Decide finds of the job's menu map, over all its titles.
+struct MenuFound {
+    /// The change of the note `menu_map_not_used`, from the map that Decide used. Leave where the job has none.
+    not_used: NoteChange,
+    /// Whether a map is due for a title now, in a job that has none. Known only after an answer in review.
+    is_due: Option<bool>,
+}
+
+/// The plan that says what the title `key` is: `decides`, the one that Decide would use, or `plan` where that one has
+/// no such title.
+fn plan_of<'p>(decides: &'p Plan, plan: &'p Plan, key: &str) -> &'p Plan {
+    if decides.titles.iter().any(|title| title.key == key) {
+        decides
+    } else {
+        plan
+    }
+}
+
+/// Whether the staged title `planned` gets decided: its role in `decides`, the plan that Decide would use, or its own
+/// where that plan has no such title.
+fn gets_decided(decides: &Plan, planned: &PlannedTitle) -> bool {
+    let title = decides.titles.iter().find(|title| title.key == planned.key);
+    title.unwrap_or(planned).role != PlannedRole::NotWanted
 }
 
 /// Whether `title` has a staged file: false only for a title `plan`, in copy mode, does not want and that was never
@@ -519,15 +561,26 @@ fn scan_falls_back(failure: Failure) -> bool {
     matches!(failure.class, FailureClass::Unknown | FailureClass::MediaReadError)
 }
 
-/// Whether a title is done with the disc phase: verified, or kept after its second failed verification (design part
-/// 5.6 step 7).
-fn is_done(title: &TitleRecord) -> bool {
-    title.verified || title.rip_reviews.contains(&ReviewReason::VerifyFailed)
-}
-
-/// The position in `record.titles` of the first title not done, the one RipTitle and VerifyFile work on.
-fn current_title(record: &JobRecord) -> Option<usize> {
-    record.titles.iter().position(|title| !is_done(title))
+/// `result` of RipTitle, or of VerifyFile in Ripping, for a job with the mark `unread` (PU5-R10): while a title is not
+/// done, TitleRipFailed of class Unknown (a silent drive listing, the drive missing from it, the index guard) is given
+/// as MediaReadError, so the disc put in again goes on with the job and starts no new one, and `; <sentence 1>`
+/// follows its message while a title is unread. Any other result is unchanged: a cancelled step's, another event or
+/// class, and any result in another state or without the mark. Def: PU5-T5. Use: `RealSteps::run`.
+fn kept_resumable(record: &JobRecord, result: StepResult) -> StepResult {
+    let failed_unknown = matches!(
+        &result.event,
+        Some(Event::TitleRipFailed { failure }) if failure.class == FailureClass::Unknown
+    );
+    let marked = record.state == State::Ripping && record.unread && !record.titles.iter().all(is_done);
+    if !failed_unknown || !marked || result.message.as_deref() == Some(CANCELLED) {
+        return result;
+    }
+    let message = match (result.message, unread_text(record)) {
+        (Some(message), Some(unread)) => Some(format!("{message}; {unread}")),
+        (message, unread) => message.or(unread),
+    };
+    let failure = Failure { class: FailureClass::MediaReadError, output: None };
+    StepResult { event: Some(Event::TitleRipFailed { failure }), message }
 }
 
 /// `<stem>-<n>.txt`'s highest n in `dir`, 0 when there is none.
@@ -576,19 +629,39 @@ fn add_collision(record: &mut JobRecord, path: String) {
     }
 }
 
-/// The record edit of a collision found at filing (phase 3 design, part 6.7): `path_collision` added to the title
-/// `key`'s decision reviews, kept sorted and unique, its disposition NeedsReview as `same_path_reviews` makes it for a
-/// shared path, and `path` added to the record's collisions [ENG-22]. Every other field, a `filed` record included,
-/// is left as it is. Def: P3-T11. Use: P3-T16.
-fn hold_for_collision(record: &mut JobRecord, key: &str, path: String) {
+/// Why File holds a job instead of filing a title of it.
+#[derive(Clone, Debug)]
+enum HeldAtFiling {
+    /// Something is at the title's final path, which is this one (phase 3 design, part 6.7).
+    Collision(String),
+    /// The library folder that was picked for the film or show is gone (LF-R11).
+    FolderGone,
+}
+
+impl HeldAtFiling {
+    fn reason(&self) -> ReviewReason {
+        match self {
+            HeldAtFiling::Collision(_) => ReviewReason::PathCollision,
+            HeldAtFiling::FolderGone => ReviewReason::FolderFound,
+        }
+    }
+}
+
+/// The record edit of a job held at filing (phase 3 design, part 6.7): the reason of `why` added to the title `key`'s
+/// decision reviews, kept sorted and unique, its disposition NeedsReview as `same_path_reviews` makes it for a shared
+/// path, and a collision's path added to the record's collisions [ENG-22]. Every other field, a `filed` record
+/// included, is left as it is. Def: P3-T11. Use: P3-T16. Changed: LF-T3.
+fn hold_at_filing(record: &mut JobRecord, key: &str, why: HeldAtFiling) {
     let decision = record.titles.iter_mut().find(|title| title.key == key).and_then(|title| title.decision.as_mut());
     if let Some(decision) = decision {
         let mut reviews = std::mem::take(&mut decision.reviews);
-        reviews.push(ReviewReason::PathCollision);
+        reviews.push(why.reason());
         decision.reviews = sorted_unique(reviews);
         decision.disposition = Disposition::NeedsReview;
     }
-    add_collision(record, path);
+    if let HeldAtFiling::Collision(path) = why {
+        add_collision(record, path);
+    }
 }
 
 /// T36-R13 at the gate: each decision whose title's record keeps `copy_hash_errors` (the copy it was extracted from
@@ -651,8 +724,9 @@ pub(crate) fn mkv_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// A bounded listing's error (design part 9.3; T35-E28): its sentence, and whether it is the listing that did not
-/// answer within the share limit. Such a listing is a lost share at once; any other error is classed by `reach` as
-/// before. A plain sentence converts to one that did not time out. Def: whole-branch review B1.
+/// answer within the share limit, or one of `folders::look` that found nothing while the share did not answer. Such a
+/// listing is a lost share at once; any other error is classed by `reach` as before. A plain sentence converts to one
+/// that did not time out. Def: whole-branch review B1.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Unlisted {
     pub(crate) message: String,
@@ -667,7 +741,7 @@ impl From<String> for Unlisted {
 
 /// `list` of the folder `dir` bounded by `shares.listing_limit()`, with `shares.before_listing(dir)` called first on
 /// the listing's own thread (T35-R17). No answer within the limit is sentence 17 for `name` with `timed_out` set
-/// (T35-E28). Def: whole-branch review B1. Use: `step_mkv_files`, `file_phase::library_facts`.
+/// (T35-E28). Def: whole-branch review B1. Use: `step_mkv_files`, `file_phase::library_facts`, `bounded_writes`.
 pub(crate) fn bounded_listing<T: Send + 'static>(
     shares: &Arc<dyn ShareConnector>,
     dir: &Path,
@@ -683,6 +757,25 @@ pub(crate) fn bounded_listing<T: Send + 'static>(
         Some(listed) => listed.map_err(Unlisted::from),
         None => Err(Unlisted { message: did_not_answer(name, limit), timed_out: true }),
     }
+}
+
+/// `write`, which makes, writes or renames something in the folder `dir`, bounded as `bounded_listing` bounds a
+/// listing. A call that hangs on a share can come back long after its limit, when nobody waits for it any more. So
+/// `write` is given a question, whether it was given up, and asks it before each step that changes something; a step
+/// that has begun may still end. Def: the desktop app's engine part, task 9. Use: the self-test's folders.
+pub(crate) fn bounded_writes<T: Send + 'static>(
+    shares: &Arc<dyn ShareConnector>,
+    dir: &Path,
+    name: &str,
+    write: impl FnOnce(&dyn Fn() -> bool) -> Result<T, String> + Send + 'static,
+) -> Result<T, Unlisted> {
+    let given_up = Arc::new(AtomicBool::new(false));
+    let asked = Arc::clone(&given_up);
+    let written = bounded_listing(shares, dir, name, move || write(&|| asked.load(Ordering::SeqCst)));
+    if written.as_ref().is_err_and(|error| error.timed_out) {
+        given_up.store(true, Ordering::SeqCst);
+    }
+    written
 }
 
 /// `mkv_files` of a title folder a step's verdict rests on (VerifyFile in Ripping and `Step::staged_file`), bounded
@@ -1157,6 +1250,8 @@ impl StepRunner for RealSteps {
     ) -> StepResult {
         let limits = self.limits_override.unwrap_or_else(|| Limits::from_settings(&job.settings));
         let step = Step { steps: self, job, id: &job.record.id, cancel, limits, progress };
+        // PU5-R10: the one place where both steps are called, so no way out of them is missed.
+        let resumable = |outcome: Outcome| Ok(kept_resumable(&job.record, outcome.unwrap_or_else(|early| early)));
         let outcome = match (action, &job.record.state) {
             (Action::Fingerprint, _) => step.fingerprint(),
             (Action::RunScan, _) => step.run_scan(),
@@ -1166,9 +1261,9 @@ impl StepRunner for RealSteps {
             (Action::EmptyCopyDirectory, _) => step.empty_copy_directory(),
             (Action::CheckSpace, State::Decided { .. }) => step.remux_space(),
             (Action::CheckSpace, State::Extracting) => step.extract_space(),
-            (Action::RipTitle, _) => step.rip_title(),
+            (Action::RipTitle, _) => resumable(step.rip_title()),
             (Action::ExtractTitle, _) => step.extract_title(),
-            (Action::VerifyFile, State::Ripping) => step.verify_rip(),
+            (Action::VerifyFile, State::Ripping) => resumable(step.verify_rip()),
             (Action::VerifyFile, State::Extracting) => step.verify_extraction(),
             (Action::VerifyFile, State::Remuxing) => step.verify_partial(),
             (Action::Eject, _) => step.eject(),
@@ -1237,6 +1332,16 @@ struct Step<'a> {
     cancel: CancelToken,
     limits: Limits,
     progress: &'a (dyn Fn(Option<&str>, f64) + Sync),
+}
+
+/// One title of ExtractSubtitleEvidence, before anything of it runs.
+struct TitleRuns<'a> {
+    planned: &'a PlannedTitle,
+    /// The staged file.
+    raw: PathBuf,
+    runs: Runs,
+    /// What an earlier run of the step left.
+    state: Staged,
 }
 
 impl Step<'_> {
@@ -1373,6 +1478,23 @@ impl Step<'_> {
         })
     }
 
+    /// Posts the edit that makes the title `key` done (`is_done`), unless the step was cancelled (R22.11). In Ripping
+    /// the same edit counts the title in `titles_read` (PU5-R4): were it counted before the title is done, VerifyFile
+    /// would not find the title just ripped (`next_title`). In Extracting the title was read from the copy, so it is
+    /// not counted. False when cancelled. Def: PU5-T5. Use: `verify_staged`, `verify_failed`.
+    fn post_done(&self, key: &str, edit: impl FnOnce(&mut TitleRecord) + Send + 'static) -> bool {
+        let key = key.to_string();
+        let counted = self.job.record.state == State::Ripping;
+        self.post_edit(move |record| {
+            if let Some(title) = record.titles.iter_mut().find(|title| title.key == key) {
+                edit(title);
+                if counted {
+                    record.titles_read = record.titles_read.saturating_add(1);
+                }
+            }
+        })
+    }
+
     /// Err(cancelled) once the step's CancelToken is raised.
     fn check_cancel(&self) -> Result<(), StepResult> {
         if self.cancel.is_cancelled() {
@@ -1432,8 +1554,8 @@ impl Step<'_> {
             Kill::ExitWait => return Err(unknown(failed, EXIT_WAIT_PASSED)),
             Kill::Limit => return Err(unknown(failed, LISTING_PAST_LIMIT)),
             Kill::NoLine => return Err(unknown(failed, LISTING_SILENT)),
-            // Only a rip is killed for silence or a lost share.
-            Kill::None | Kill::LineKill | Kill::Cancel | Kill::Silence | Kill::ShareLost => {}
+            // Only a rip and a copy are killed for silence, a lost share or read errors.
+            Kill::None | Kill::LineKill | Kill::Cancel | Kill::Silence | Kill::ShareLost | Kill::ReadErrors => {}
         }
         match listing.index {
             Some(index) => {
@@ -1892,19 +2014,23 @@ impl Step<'_> {
         unit_result(error, || self.staging_health(), || self.lost_root(&[staging]))
     }
 
-    /// RipTitle (design part 5.6 step 6): the first title not done, its earlier attempt moved aside, its staging folder
-    /// emptied, then the listing and the rip, with the index guard's rescan and remap up to the third mismatch; each
-    /// stopped run but the last keeps its output under its own name (`keep_stopped`). No makemkvcon, then no mkvmerge,
-    /// gives ToolMissing for that tool before any file is touched, so no title is ripped that VerifyFile could not
-    /// check (spec 10.2; review round 1, V8). A staging folder that cannot be emptied or made gives TitleRipFailed
-    /// classed by the share check, `staging_write_failure` (review round 1, V5 and RR1-8), with `<folder>: <error>`. A
-    /// drive the rip marks as struggling writes sentence 20 or 21 to job.log and is told to the owner thread, once per
-    /// kind and run (T35-R12).
+    /// RipTitle (design part 5.6 step 6): the title `next_title` gives (PU5-R3), its earlier attempt moved aside, its
+    /// staging folder emptied, then the listing and the rip, with the index guard's rescan and remap up to the third
+    /// mismatch; each stopped run but the last keeps its output under its own name (`keep_stopped`). With no title left
+    /// to try, before any tool is looked for: DiscUnfinished while a title is not done (PU5-R1), else no event. No
+    /// makemkvcon, then no mkvmerge, gives ToolMissing for that tool before any file is touched, so no title is ripped
+    /// that VerifyFile could not check (spec 10.2; review round 1, V8). A staging folder that cannot be emptied or made
+    /// gives TitleRipFailed classed by the share check, `staging_write_failure` (review round 1, V5 and RR1-8), with
+    /// `<folder>: <error>`. A rip that ended on read errors is `title_unread`'s, so the job goes on; a rip that failed
+    /// with another class, and any failure of the rescan (PU5-R14), gives TitleRipFailed with its class. A drive the
+    /// rip marks as struggling writes sentence 20 or 21 to job.log and is told to the owner thread, once per kind and
+    /// run (T35-R12).
     fn rip_title(&self) -> Outcome {
         let failed = |failure| Event::TitleRipFailed { failure };
         let record = &self.job.record;
-        let Some(at) = current_title(record) else {
-            return Ok(none("every planned title is ripped"));
+        let Some(at) = next_title(record) else {
+            let ripped = record.titles.iter().all(is_done);
+            return Ok(if ripped { none("every planned title is ripped") } else { event(Event::DiscUnfinished) });
         };
         let title = &record.titles[at];
         let key = title.key.as_str();
@@ -1986,6 +2112,9 @@ impl Step<'_> {
                     return Ok(event(Event::TitleRipped));
                 }
                 RipOutcome::Licence { message } => return Ok(with(Event::LicenceMessage, message)),
+                RipOutcome::Failed { failure, message } if failure.class == FailureClass::MediaReadError => {
+                    return self.title_unread(title, &rip_dir, &message);
+                }
                 RipOutcome::Failed { failure, message } => return Ok(with(failed(failure), message)),
                 RipOutcome::IndexMismatch => {
                     moved += 1;
@@ -1996,6 +2125,29 @@ impl Step<'_> {
                 }
             }
         }
+    }
+
+    /// A rip of `title` that ended on read errors with `reason` (PU5-R1): the job.log line `<key>: the title could not
+    /// be read (try <n>): <reason>`, n counted since the disc last went in, then the title's staging folder `rip_dir`
+    /// emptied, since the job may wait for weeks (PU5-R8), with an error of that in job.log; then one posted edit that
+    /// adds one to the title's `read_failures` and sets the job's mark `unread` (PU5-R10). Gives TitleUnreadable, whose
+    /// RipTitle takes the next title. A refused post is the cancelled result. Def: PU5-T5.
+    fn title_unread(&self, title: &TitleRecord, rip_dir: &Path, reason: &str) -> Outcome {
+        let key = title.key.clone();
+        let n = title.read_failures.saturating_add(1);
+        self.log(&format!("{key}: the title could not be read (try {n}): {reason}"));
+        if let Err(error) = empty_dir(rip_dir) {
+            self.log(&shown(rip_dir, error));
+        }
+        if !self.post_edit(move |record| {
+            record.unread = true;
+            if let Some(title) = record.titles.iter_mut().find(|title| title.key == key) {
+                title.read_failures = title.read_failures.saturating_add(1);
+            }
+        }) {
+            return Err(cancelled());
+        }
+        Ok(event(Event::TitleUnreadable))
     }
 
     /// After an index mismatch (design part 5.6 step 6): the listing, a rescan saved as `rescan-<n>.txt` (n from 2),
@@ -2108,8 +2260,10 @@ impl Step<'_> {
         }
     }
 
-    /// VerifyFile in Ripping (design part 5.6 step 7, spec 6.2 step 7): the title folder listed once, rip-summary.json
-    /// written from it, `mkvmerge -J` of the title's one file, then `verify_rip` with `Selection::All`.
+    /// VerifyFile in Ripping (design part 5.6 step 7, spec 6.2 step 7), of the title RipTitle just ripped, which is
+    /// still the one `next_title` gives: the title folder listed once, rip-summary.json written from it, `mkvmerge -J`
+    /// of the title's one file, then `verify_rip` with `Selection::All`. `last` is true when every other title is done,
+    /// whatever its place, since an unread title before this one may still be missing (PU5-R3).
     /// - A pass gives TitleVerified { last }.
     /// - A mismatch, or a folder without exactly one `.mkv`, gives TitleVerifyFailed { second, last }, counted in the
     ///   title's `verify_failures`; the title's earlier count makes it the second (review round 1, V12 and RR1-13). The
@@ -2126,10 +2280,10 @@ impl Step<'_> {
     ///   once, with sentence 17 and no `reach` asked (T35-E28).
     fn verify_rip(&self) -> Outcome {
         let record = &self.job.record;
-        let Some(at) = current_title(record) else {
+        let Some(at) = next_title(record) else {
             return Ok(none("every planned title is verified"));
         };
-        let last = record.titles[at + 1..].iter().all(is_done);
+        let last = record.titles.iter().enumerate().all(|(other, title)| other == at || is_done(title));
         self.verify_staged(&record.titles[at], last)
     }
 
@@ -2147,8 +2301,9 @@ impl Step<'_> {
     }
 
     /// The verification of `title`'s staged file, VerifyFile's work in Ripping and in Extracting, `last` saying whether
-    /// it is the last title to verify. A title that had `copy_hash_errors` keeps it among its reasons (T36-R13). Its
-    /// failures are `unverified_event` of the job's state. Def: `verify_rip`'s body, made its own in T36-10.
+    /// it is the last title to verify. A title that had `copy_hash_errors` keeps it among its reasons (T36-R13). A pass
+    /// makes the title done (`post_done`). Its failures are `unverified_event` of the job's state. Def: `verify_rip`'s
+    /// body, made its own in T36-10. Changed: PU5-T5.
     fn verify_staged(&self, title: &TitleRecord, last: bool) -> Outcome {
         let failed = unverified_event(&self.job.record.state);
         let key = title.key.as_str();
@@ -2212,7 +2367,7 @@ impl Step<'_> {
         }
         let reviews = with_hash_errors(failure_reviews(&report, false), hash_errors);
         let read_errors = report.read_errors;
-        if !self.post_title(key, move |title| {
+        if !self.post_done(key, move |title| {
             title.verified = true;
             title.read_errors = read_errors;
             title.rip_reviews = reviews;
@@ -2233,8 +2388,8 @@ impl Step<'_> {
     /// A failed verification of the title `key` (design part 5.6 step 7, spec 6.2 step 7): the job.log line `<key>: the
     /// rip's verification failed: <message>`, and one posted edit of the title that counts it in `verify_failures`
     /// (review round 1, V12 and RR1-13) and, on the second failure, sets the reasons of `failure_reviews(report, true)`
-    /// (verify_failed alone when no report was made) and the report's read errors. A refused post is the cancelled
-    /// result.
+    /// (verify_failed alone when no report was made) and the report's read errors, which makes the title done
+    /// (`post_done`). A refused post is the cancelled result. Changed: PU5-T5.
     fn verify_failed(
         &self,
         key: &str,
@@ -2255,32 +2410,43 @@ impl Step<'_> {
             let reviews = with_hash_errors(reviews, hash_errors);
             (reviews, report.map(|report| report.read_errors).unwrap_or_default())
         });
-        if !self.post_title(key, move |title| {
+        let edit = move |title: &mut TitleRecord| {
             title.verify_failures = title.verify_failures.saturating_add(1);
             if let Some((reviews, read_errors)) = kept {
                 title.read_errors = read_errors;
                 title.rip_reviews = reviews;
             }
-        }) {
+        };
+        if !(if second { self.post_done(key, edit) } else { self.post_title(key, edit) }) {
             return Err(cancelled());
         }
         Ok(with(Event::TitleVerifyFailed { second, last }, message))
     }
 
-    /// Eject (design part 5.6 step 8): Ok gives Ejected; Err gives EjectFailed with its message, also in job.log.
+    /// Eject (design part 5.6 step 8): Ok gives Ejected; Err gives EjectFailed with the ejector's message, also in
+    /// job.log. In Ripping the disc has an unread title and none left to try, and in Copying its copy could not be read
+    /// (PU5-R11): either event then carries `unfinished_text` or `uncopied_text`, the message of the job that fails
+    /// with it and waits for its disc, and the ejector's own message is in job.log alone. Changed: PU5-T5, PU5-T6.
     fn eject(&self) -> Outcome {
-        match self.steps.ejector.eject(&self.job.record.drive) {
-            Ok(()) => Ok(event(Event::Ejected)),
+        let record = &self.job.record;
+        let unread = |ejected| match record.state {
+            State::Ripping => unfinished_text(record, ejected),
+            State::Copying => Some(uncopied_text(ejected)),
+            _ => None,
+        };
+        match self.steps.ejector.eject(&record.drive) {
+            Ok(()) => Ok(StepResult { event: Some(Event::Ejected), message: unread(true) }),
             Err(message) => {
                 self.log(&format!("the eject failed: {message}"));
-                Ok(with(Event::EjectFailed, message))
+                Ok(with(Event::EjectFailed, unread(false).unwrap_or(message)))
             }
         }
     }
 
-    /// EmptyTitleDirectory (design part 5.2): the staging folder of the first title not done, emptied; no event. In
-    /// Extracting it is the extraction folder of the title ExtractTitle takes next (`extraction_target` of the plan
-    /// made again, which this step does not post), and nothing else on staging is touched. Changed: T36-10.
+    /// EmptyTitleDirectory (design part 5.2): the staging folder of the title RipTitle takes next (`next_title`),
+    /// emptied, or nothing when no title is left to try; no event. In Extracting it is the extraction folder of the
+    /// title ExtractTitle takes next (`extraction_target` of the plan made again, which this step does not post), and
+    /// nothing else on staging is touched. Changed: T36-10, PU5-T5.
     fn empty_title_directory(&self) -> Outcome {
         let record = &self.job.record;
         let key = if record.state == State::Extracting {
@@ -2288,7 +2454,7 @@ impl Step<'_> {
             let at = plan.ok().and_then(|plan| extraction_target(&plan, &record.titles)).map(|(at, _)| at);
             at.map(|at| record.titles[at].key.clone())
         } else {
-            current_title(record).map(|at| record.titles[at].key.clone())
+            next_title(record).map(|at| record.titles[at].key.clone())
         };
         if let Some(dir) = key.and_then(|key| self.rip_dir(&key)) {
             if let Err(error) = empty_dir(&dir) {
@@ -2555,8 +2721,8 @@ impl Step<'_> {
     ///    A `BDMV` not found is believed only when the share answers again right after (T36-E26); else the copy is
     ///    left as it is, classed by that second answer.
     /// 3. Otherwise, an incomplete copy or a `BDMV` not found on a share that answered, the disc is copied whole
-    ///    (`copy_whole`) into `<staging>/<id>/backup`. A copy that fails on a read error is counted, and the second
-    ///    one falls back (`read_failure`).
+    ///    (`copy_whole`) into `<staging>/<id>/backup`. A copy that fails on a read error is counted and deleted; the
+    ///    first one ejects the disc, and the second one falls back (`read_failure`).
     /// 4. The copy is scanned with the disc scan's flags into `<job dir>/copy-scan.txt` (T36-E10), while the disc is
     ///    still in. A scan that fails is `scan_unusable`'s: with the staging share lost the job waits for it, a failure
     ///    of a class that waits is the step's own, and any other takes the fallback with sentence 5.
@@ -2737,22 +2903,20 @@ impl Step<'_> {
         Ok(())
     }
 
-    /// A copy that failed on a read error, with `failure` and the driver's `message` (T36-R15): the record's
-    /// `copy_read_failures` goes up by one. The first such failure, or any with nothing to fall back to, gives
-    /// CopyFailed { second: false }, so the job fails as MediaReadError with the disc left in and copies again when it
-    /// is inserted again. A later one with a fallback deletes the failed copy's folder `dir` (a copy whose `backup.txt`
-    /// says complete is never deleted, T36-R11), posts the fallback with sentence 7 and gives CopyFailed { second:
-    /// true }, which the reducer answers with Planned { Direct }. Def: T36-8.
-    fn read_failure(&self, plan: &Plan, failure: Failure, message: String, dir: &Path) -> StepResult {
+    /// A copy that failed on a read error, with `failure` and the driver's `message` (T36-R15): `message` goes to
+    /// job.log as `the copy failed on a read error: <message>`, the record's `copy_read_failures` goes up by one, and
+    /// the failed copy's folder `dir` is deleted, since the job may wait for weeks (PU5-R8); a copy whose `backup.txt`
+    /// says complete is never deleted (T36-R11). The first such failure, or any with nothing to fall back to, gives
+    /// CopyFailed { second: false }, which the reducer answers with Eject (PU5-R11), so the job fails as MediaReadError
+    /// after the eject and copies again when the disc is inserted again. A later one with a fallback posts the fallback
+    /// with sentence 7 and gives CopyFailed { second: true }, which the reducer answers with Planned { Direct }.
+    /// Neither answer keeps a message, so the event carries none. Def: T36-8. Changed: PU5-T6.
+    fn read_failure(&self, plan: &Plan, failure: Failure, message: &str, dir: &Path) -> StepResult {
+        self.log(&format!("the copy failed on a read error: {message}"));
         let before = self.job.record.copy_read_failures;
         if !self.post_edit(|record| record.copy_read_failures = record.copy_read_failures.saturating_add(1)) {
             return cancelled();
         }
-        let max = self.job.settings.direct_candidates_max;
-        let fallback = if before == 0 { None } else { direct_fallback(plan, max, FallBack::SecondReadError) };
-        let Some((fallen, line)) = fallback else {
-            return with(Event::CopyFailed { failure, second: false }, message);
-        };
         if !copy_is_complete(&self.job.job_dir) {
             match fs::remove_dir_all(dir) {
                 Ok(()) => self.log(&format!("the copy in {} failed and is deleted", dir.display())),
@@ -2760,10 +2924,15 @@ impl Step<'_> {
                 Err(error) => self.log(&shown(dir, error)),
             }
         }
+        let max = self.job.settings.direct_candidates_max;
+        let fallback = if before == 0 { None } else { direct_fallback(plan, max, FallBack::SecondReadError) };
+        let Some((fallen, line)) = fallback else {
+            return event(Event::CopyFailed { failure, second: false });
+        };
         if let Err(result) = self.post_fallback(fallen, &line) {
             return result;
         }
-        with(Event::CopyFailed { failure, second: true }, message)
+        event(Event::CopyFailed { failure, second: true })
     }
 
     /// The whole-disc copy of CopyDisc (spec 6.3): `backup.txt` removed, then the copy folder `dir` emptied or made,
@@ -2772,9 +2941,9 @@ impl Step<'_> {
     /// drive written to job.log as `the copy: the drive is struggling: <why>` and told to the owner thread, once per
     /// kind (T35-R12). Ok with whether the copy had hash errors (`MSG:5079`); Err with the step's result otherwise: a
     /// folder that cannot be emptied or made is classed by the share check (`staging_write_failure`), a licence
-    /// message gives LicenceMessage, a copy that failed on a read error is `read_failure`'s, and any other failed copy
-    /// gives CopyFailed { second: false } with its class and sentence (a lost staging share's sends the job to
-    /// AwaitingShare). Def: T36-7; `read_failure` since T36-8.
+    /// message gives LicenceMessage, a copy that failed on a read error is `read_failure`'s, which deletes it, and any
+    /// other failed copy gives CopyFailed { second: false } with its class and sentence (a lost staging share's sends
+    /// the job to AwaitingShare) and leaves the folder. Def: T36-7; `read_failure` since T36-8.
     fn copy_whole(&self, plan: &Plan, program: &Path, flags: &MakemkvFlags, dir: &Path) -> Result<bool, StepResult> {
         let failed = |failure| Event::CopyFailed { failure, second: false };
         let out = self.job.job_dir.join(COPY_OUTPUT);
@@ -2823,7 +2992,7 @@ impl Step<'_> {
             CopyOutcome::Copied { hash_errors } => Ok(hash_errors),
             CopyOutcome::Licence { message } => Err(with(Event::LicenceMessage, message)),
             CopyOutcome::Failed { failure, message } if failure.class == FailureClass::MediaReadError => {
-                Err(self.read_failure(plan, failure, message, dir))
+                Err(self.read_failure(plan, failure, &message, dir))
             }
             CopyOutcome::Failed { failure, message } => Err(with(failed(failure), message)),
         }
@@ -2913,65 +3082,56 @@ impl Step<'_> {
         Ok(event(Event::ProbeDone))
     }
 
-    /// ExtractSubtitleEvidence (design part 5.7 steps 10 and 10a, PF-6): steps 10 and 10a for each planned title (in
-    /// copy mode each wanted title, `staged_titles`, T36-R29), in plan order, step 10's reading finished before step
-    /// 10a's decode starts (design part 10.7); no ffmpeg or ffprobe gives ToolMissing first (design part 5.7,
-    /// R5-code-28). Step 10 runs where `needs_step10` holds: no mkvmerge gives ToolMissing, then the worker check
-    /// (`OCR_MISSING`), the evidence extraction (`step10::extract` over the staged file and `<key>/mkvmerge.json`)
-    /// and `read_streams`. Step 10a is `run_pass` with the job's own `keep_tuning_evidence` (R5-code-33), or, for a
-    /// title whose probe lists no audio stream (`has_audio`), no pass and an empty streamhash.txt, its marker under
-    /// either setting (T5-R66). On a re-run of the unit (a retry after a
-    /// Decide whose refetch failed, a restart), a title whose staged tuning folder is complete (`staged_state`) skips
-    /// both steps with the job.log line `<key>: steps 10 and 10a skipped: the staged tuning folder is complete`, and
-    /// Decide reads what the first run left in the job folder and the staged folder (design part 5.10); an incomplete
-    /// folder and the job folder's outputs of the two steps are deleted first (`clear_incomplete`) and both steps run
-    /// again (notes C3; T5-R12, T5-R13), and when either is there (`unit_outputs_left`), a staging share that does not
-    /// answer gives the staging failure before anything is deleted. Their errors feed DecisionFailed, a staging write
-    /// classed by the share check (`unit_result`, T5-R56); a cancelled step posts nothing. It returns no event when
-    /// every title is done. A staged file that cannot be found and every other unit failure (a tool's error, a kill by
-    /// `STALLED` or by the ceiling, a file error) are classed by `reach` of the staging root (T35-R14): Unknown while
-    /// it answers, else Output with ShareUnreachable and `; ` and sentence 13 after the sentence.
+    /// ExtractSubtitleEvidence (design part 5.7 steps 10 and 10a, PF-6; the what-to-keep design, part 10): what the
+    /// titles need measured, for each planned title (in copy mode each wanted title, `staged_titles`, T36-R29), in
+    /// plan order. First the passes of all of them are fixed (`title_runs`: `passes.json`, and by it and the job's own
+    /// `keep_tuning_evidence` the runs of `passes::runs`). Then the tools are asked for, each only where a title that
+    /// is not complete has a run that starts it (KP4-R8): a missing one gives ToolMissing (design part 5.7,
+    /// R5-code-28). Then the runs, a title's reading of step 10 finished before its decode of step 10a starts (design
+    /// part 10.7). Step 10 is the worker check (`OCR_MISSING`), the evidence extraction (`step10::extract` over the
+    /// staged file and `<key>/mkvmerge.json`) and `read_streams`. Step 10a is `run_pass`.
+    /// On a re-run of the unit (a retry after a Decide whose refetch failed, a restart), a title whose files are all
+    /// there (`staged_state`) runs nothing, with a job.log line, `<key>: ` and `Runs::skipped_line`, and Decide reads
+    /// what the first run left in the job folder and the staged folder (design part 5.10). Of any other title what is
+    /// left is deleted first (`clear_measured`) and all its runs start again (notes C3; T5-R12, T5-R13). Their errors
+    /// feed DecisionFailed, a staging write classed by the share check (`unit_result`, T5-R56); a cancelled step posts
+    /// nothing. It returns no event when every title is done. A staged file that cannot be found and every other unit
+    /// failure (a tool's error, a kill by `STALLED` or by the ceiling, a file error) are classed by `reach` of the
+    /// staging root (T35-R14): Unknown while it answers, else Output with ShareUnreachable and `; ` and sentence 13
+    /// after the sentence.
     fn extract_subtitle_evidence(&self) -> Outcome {
         let failed = |failure| Event::DecisionFailed { failure };
         let plan = self.job_plan(failed)?;
         let (scan, typed) = self.planned_scan().map_err(|error| unknown(failed, error))?;
-        let ffmpeg = self.usable(Tool::Ffmpeg)?;
-        let ffprobe = self.usable(Tool::Ffprobe)?;
         let staging = self.job.settings.staging_root.as_deref().ok_or_else(|| unknown(failed, "staging_root is unset"))?;
+        let decides = self.plan_to_decide_with(plan);
+        let mut titles = Vec::new();
         for planned in staged_titles(plan) {
+            titles.push(self.title_runs(&scan, &typed, plan, &decides, planned, staging)?);
+        }
+        let due = |tool: Tool| titles.iter().any(|title| title.state != Staged::Complete && title.runs.need(tool));
+        // A tool is asked for only where a title still has a run that starts it (KP4-R8).
+        let asked = |tool: Tool| if due(tool) { self.usable(tool) } else { Ok(PathBuf::new()) };
+        let (ffmpeg, ffprobe, mkvmerge) = (asked(Tool::Ffmpeg)?, asked(Tool::Ffprobe)?, asked(Tool::Mkvmerge)?);
+        for TitleRuns { planned, raw, runs, state } in &titles {
             let key = planned.key.as_str();
-            let raw = self.staged_file(key).map_err(|error| self.unlisted(failed, &[Some(staging)], error))?;
             let label_dir = self.job.job_dir.join(key);
             let tuning = tuning_dir(staging, self.id, key);
-            let step10 = self.needs_step10(&scan, &typed, planned).map_err(|error| unknown(failed, error))?;
             // T35-R11: each run of step 10a and each packet listing gets the longer of the exit wait and the title.
             let title_seconds = typed.title(planned.title).ok().and_then(|title| title.seconds).map_or(0, u64::from);
             let ceiling = pass_ceiling(&self.limits, title_seconds);
-            let audio = match has_audio(&label_dir) {
-                Ok(audio) => audio,
-                Err(error) => return Ok(self.unit_end(error)),
-            };
-            let state = staged_state(&tuning, self.job.settings.keep_tuning_evidence, audio, step10);
-            if state == Staged::Complete {
-                self.log(&format!("{key}: {SKIPPED_COMPLETE}"));
+            if *state == Staged::Complete {
+                if let Some(line) = runs.skipped_line() {
+                    self.log(&format!("{key}: {line}"));
+                }
                 continue;
             }
-            if state == Staged::Incomplete || unit_outputs_left(&label_dir) {
-                if let Reach::Unreachable(why) = self.steps.shares.reach(staging) {
-                    let error = UnitError::Staging(format!("{}: {why}", tuning.display()));
-                    return Ok(self.unit_end(error));
-                }
+            self.clear_measured(staging, key)?;
+            if *state == Staged::Incomplete {
+                let line = if runs.staged() { CLEARED_INCOMPLETE } else { CLEARED_STOPPED };
+                self.log(&format!("{key}: {line}"));
             }
-            if let Err(error) = clear_incomplete(&tuning, &label_dir) {
-                let message =
-                    format!("{}: the incomplete staged tuning folder could not be deleted: {error}", tuning.display());
-                return Ok(self.unit_end(UnitError::Staging(message)));
-            }
-            if state == Staged::Incomplete {
-                self.log(&format!("{key}: {CLEARED_INCOMPLETE}"));
-            }
-            if step10 {
-                let mkvmerge = self.usable(Tool::Mkvmerge)?;
+            if runs.step10 {
                 let Some(worker) = self.steps.ocr.clone().filter(|path| path.is_file()) else {
                     return Ok(unknown(failed, OCR_MISSING));
                 };
@@ -2979,7 +3139,7 @@ impl Step<'_> {
                 let evidence = evidence_file(staging, self.id, key);
                 let extracted = self.ctx(&no_progress, |ctx| {
                     let log = |line: &str| self.log(line);
-                    step10::extract(ctx, &mkvmerge, &ffprobe, &raw, &ident, &evidence, &label_dir, ceiling, &log)
+                    step10::extract(ctx, &mkvmerge, &ffprobe, raw, &ident, &evidence, &label_dir, ceiling, &log)
                 });
                 self.check_cancel()?;
                 let extracted = match extracted {
@@ -3001,14 +3161,13 @@ impl Step<'_> {
             }
             let title_work = work_dir(&self.steps.work_root, WORK_KIND, self.id, key);
             let inputs = PassInputs {
-                raw: &raw,
+                raw,
                 job_id: self.id,
                 key,
                 label_dir: &label_dir,
                 tuning: &tuning,
                 title_work: &title_work,
-                keep: self.job.settings.keep_tuning_evidence, // the job's own settings (R5-code-33)
-                audio,
+                run: &runs.audio,
                 ceiling,
             };
             let log = |line: &str| self.log(line);
@@ -3021,28 +3180,222 @@ impl Step<'_> {
                 Ok(PassEnd::Levels { folder, proxy_kept: false }) => {
                     self.log(&format!("{key}: step 10a wrote {folder}, no proxy kept"))
                 }
+                Ok(PassEnd::LevelsAlone { folder }) => self.log(&format!("{key}: step 10a wrote {folder}")),
                 Ok(PassEnd::Streamhash) => self.log(&format!("{key}: step 10a wrote streamhash.txt")),
                 Ok(PassEnd::NoAudio) => self.log(&format!("{key}: {NO_AUDIO}")),
+                Ok(PassEnd::Nothing) => {}
                 Err(error) => return Ok(self.unit_end(error)),
             }
         }
         Ok(StepResult { event: None, message: None })
     }
 
+    /// The plan that Decide would use now: `plan` made again when the saved answers change it (`planned_again`), and
+    /// refreshed while a lookup is pending (`refreshed_plan`). Where one of the two fails, the plan as it was before:
+    /// Decide then stops with the reason.
+    fn plan_to_decide_with(&self, plan: &Plan) -> Plan {
+        let job = self.job;
+        let again = planned_again(&Ctx::from_process(), &job.job_dir).ok().flatten();
+        let plan = again.unwrap_or_else(|| plan.clone());
+        if !plan.identity.lookup_pending {
+            return plan;
+        }
+        refreshed_plan(&plan, &job.job_dir, &job.lookups, &job.settings).unwrap_or(plan)
+    }
+
+    /// What runs for the title `planned` of `plan`, and what an earlier run of the step left of it. Its passes are
+    /// fixed for `decides`, or for `plan` when that one has no such title.
+    fn title_runs<'a>(
+        &self,
+        scan: &Scan,
+        typed: &Disc,
+        plan: &Plan,
+        decides: &Plan,
+        planned: &'a PlannedTitle,
+        staging: &str,
+    ) -> Result<TitleRuns<'a>, StepResult> {
+        let failed = |failure| Event::DecisionFailed { failure };
+        let key = planned.key.as_str();
+        let raw = self.staged_file(key).map_err(|error| self.unlisted(failed, &[Some(staging)], error))?;
+        let label_dir = self.job.job_dir.join(key);
+        let today = self.needs_step10(scan, typed, planned).map_err(|error| unknown(failed, error))?;
+        let probe = probed(&label_dir).map_err(|error| self.unit_end(error))?;
+        let evidence = self.job.settings.keep_tuning_evidence; // the job's own settings (R5-code-33)
+        let passes = if self.job.settings.answers().is_ok_and(|answers| answers.before_choices) {
+            None
+        } else if gets_decided(decides, planned) {
+            self.fix_passes(plan_of(decides, plan, key), key, &probe, staging, evidence)?
+        } else {
+            // Nobody decides it, so nothing of it is needed, and it has no table that could stop the job.
+            Some(PassesFile { evidence, ..nothing_due("the title is not wanted") })
+        };
+        let evidence = passes.as_ref().map_or(evidence, |passes| passes.evidence);
+        let runs = passes::runs(passes.as_ref(), evidence, has_audio(&probe), today);
+        let state = staged_state(&tuning_dir(staging, self.id, key), &label_dir, &runs);
+        Ok(TitleRuns { planned, raw, runs, state })
+    }
+
+    /// Fixes the passes of the title `key` in its passes.json before anything of it is measured, and says each of them
+    /// in job.log (the what-to-keep design, part 10; KP4-R7). The table is made for what is known now, and `evidence`
+    /// says whether the tuning evidence is measured too. When the file there covers the table, that one stays, with
+    /// what was measured by it, and only its menu map is written anew. Otherwise the title is measured again, which
+    /// job.log says with the first pass that asks for more: what is left of the earlier measure is deleted, and then
+    /// the new table is written. None in a job from before the choices, which gets no file. The table's error is the
+    /// one that Decide would give.
+    fn fix_passes(
+        &self,
+        plan: &Plan,
+        key: &str,
+        probe: &FfprobeStreams,
+        staging: &str,
+        evidence: bool,
+    ) -> Result<Option<PassesFile>, StepResult> {
+        let failed = |failure| Event::DecisionFailed { failure };
+        let stopped = |error: String| self.share_or_unknown(failed, &[Some(staging)], error);
+        let (now, inputs) = self.passes_now(plan, key, probe).map_err(stopped)?;
+        let Some(now) = now else {
+            return Ok(None);
+        };
+        let (passes, written) = match inputs.measured {
+            Ok(Some(measured)) if measured.covers(&now) => {
+                let written = measured.menu_map == now.menu_map;
+                (PassesFile { menu_map: now.menu_map, ..measured }, written)
+            }
+            measured => {
+                match measured {
+                    Ok(Some(measured)) => {
+                        let asks_more = |pass: &Pass| !measured.covers_pass(*pass, &now);
+                        if let Some(pass) = Pass::ALL.into_iter().find(asks_more) {
+                            self.log(&format!("{key}: measured again: {}: {}", pass.name(), now.why(pass)));
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(reason) => self.log(&format!(
+                        "{key}: passes.json does not read, so this title is measured again: {reason}"
+                    )),
+                }
+                self.clear_measured(staging, key)?;
+                (PassesFile { evidence, ..now }, false)
+            }
+        };
+        if !written {
+            let path = self.job.job_dir.join(key).join(PASSES_FILE);
+            let bytes = serde_json::to_vec_pretty(&passes).map_err(io::Error::from).map(|mut bytes| {
+                bytes.push(b'\n');
+                bytes
+            });
+            let write = bytes.and_then(|bytes| write_atomic(&path, &bytes));
+            write.map_err(|error| unknown(failed, shown(&path, error)))?;
+        }
+        for line in passes::lines(key, &passes) {
+            self.log(&line);
+        }
+        Ok(Some(passes))
+    }
+
+    /// The table of the passes of the title `key` of `plan` for what is known now (`title_passes`), and what it was
+    /// made from.
+    fn passes_now(
+        &self,
+        plan: &Plan,
+        key: &str,
+        probe: &FfprobeStreams,
+    ) -> Result<(Option<PassesFile>, DecideInputs), String> {
+        let inputs = engine_decide_inputs(&Ctx::from_process(), self.job, plan, key, probe, LibraryFacts::default())?;
+        Ok((title_passes(&inputs)?, inputs))
+    }
+
+    /// Deletes what steps 10 and 10a left of the title `key`, in the staged tuning folder and the job folder
+    /// (`clear_incomplete`), before they run, so no old result stands beside a new one. While something of it is there,
+    /// a staging share that does not answer gives the staging failure and nothing is deleted.
+    fn clear_measured(&self, staging: &str, key: &str) -> Result<(), StepResult> {
+        let label_dir = self.job.job_dir.join(key);
+        let tuning = tuning_dir(staging, self.id, key);
+        if tuning.is_dir() || unit_outputs_left(&label_dir) {
+            if let Reach::Unreachable(why) = self.steps.shares.reach(staging) {
+                return Err(self.unit_end(UnitError::Staging(format!("{}: {why}", tuning.display()))));
+            }
+        }
+        clear_incomplete(&tuning, &label_dir).map_err(|error| {
+            let message =
+                format!("{}: the incomplete staged tuning folder could not be deleted: {error}", tuning.display());
+            self.unit_end(UnitError::Staging(message))
+        })
+    }
+
     /// MakeMenuMap (agent mode's engine step, SC-6 to SC-8): has the disc's menu map made, after
-    /// ExtractSubtitleEvidence and before Decide, through `menu_map::make_for_job` with this step's job.log, and posts
-    /// the change of the note `menu_map_not_used` unless the step was cancelled. It never fails and never holds the
-    /// job: it always returns no event.
+    /// ExtractSubtitleEvidence and before Decide, through `menu_map::make_for_job` with this step's job.log, when one
+    /// of the job's titles needs it (`map_wanted`), and posts the changes of the notes `menu_map_not_used` and
+    /// `menu_map_not_needed` unless the step was cancelled. It never fails and never holds the job.
+    ///
+    /// Before a run could be started, the job's stale TMDb copies are fetched again, as Decide does it. While one
+    /// cannot be, the film's name is owed, and nobody knows the languages of the player, of which a job has only one:
+    /// the step gives LookupPending, and Inspecting comes back to it once the name is there (KP4-E24). In every other
+    /// case it returns no event.
     fn make_menu_map(&self) -> Outcome {
         let (steps, job) = (self.steps, self.job);
+        let is_on = !job.settings.menu_agent_command.is_off();
+        let mut was_fetched = false;
+        if is_on && !has_mark(&job.job_dir) {
+            let copies = self.refetch_copies(job.record.plan.as_ref());
+            if let Err(reason) = copies.for_decide() {
+                return Ok(with(Event::LookupPending, reason));
+            }
+            was_fetched = !copies.log_lines().is_empty();
+        }
+        let wanted = if is_on { self.map_wanted(was_fetched) } else { None };
         let mut log = |line: &str| self.log(line);
         let host = steps.host.as_ref();
-        let change =
-            make_for_job(&steps.agent, host, &job.job_dir, &job.record, &job.settings, &self.cancel, &mut log);
-        if change != NoteChange::Leave {
-            self.post_edit(move |record| apply_note(record, Note::MenuMapNotUsed, change));
-        }
+        let (record, settings) = (&job.record, &job.settings);
+        let notes = make_for_job(
+            &steps.agent,
+            host,
+            &job.job_dir,
+            record,
+            settings,
+            wanted.as_ref(),
+            &self.cancel,
+            &mut log,
+        );
+        self.post_map_notes(notes);
         Ok(StepResult { event: None, message: None })
+    }
+
+    /// Posts the changes of the notes `menu_map_not_used` and `menu_map_not_needed`.
+    fn post_map_notes(&self, notes: MapNotes) {
+        for (note, change) in [(Note::MenuMapNotUsed, notes.not_used), (Note::MenuMapNotNeeded, notes.not_needed)] {
+            if change != NoteChange::Leave {
+                self.post_edit(move |record| apply_note(record, note, change));
+            }
+        }
+    }
+
+    /// What the player of the disc's menu needs to know, when the passes.json of one of the titles that get decided
+    /// says that the menu can change what is kept of it (the what-to-keep design, part 10; KP4-R9). None when that is
+    /// so of no title. A title whose file is not there or does not read could need the map. When a TMDb copy
+    /// `was_fetched` since the files were written, a table made now says it instead. A job from before the choices
+    /// makes its map as it did, with an English player.
+    fn map_wanted(&self, was_fetched: bool) -> Option<MapWanted> {
+        let english = || MapWanted { audio_lang: "eng".to_string(), pg_lang: "eng".to_string() };
+        let answers = self.job.settings.answers().ok().filter(|answers| !answers.before_choices);
+        let (Some(answers), Some(plan)) = (answers, &self.job.record.plan) else {
+            return Some(english());
+        };
+        let (ctx, job_dir) = (Ctx::from_process(), &self.job.job_dir);
+        let decides = self.plan_to_decide_with(plan);
+        let made_now = |key: &str| {
+            let probe = probed(&job_dir.join(key)).ok()?;
+            self.passes_now(plan_of(&decides, plan, key), key, &probe).ok()?.0
+        };
+        let needs_it = |planned: &&PlannedTitle| {
+            let key = &planned.key;
+            let passes = if was_fetched { made_now(key) } else { job_passes(&ctx, job_dir, key).ok().flatten() };
+            passes.is_none_or(|passes| passes.menu_map.due)
+        };
+        let mut decided = staged_titles(plan).filter(|planned| gets_decided(&decides, planned));
+        let planned = decided.find(needs_it)?;
+        let (audio_lang, pg_lang) = menu_languages(&answers, &job_work(&ctx, job_dir, &decides, &planned.key));
+        Some(MapWanted { audio_lang, pg_lang })
     }
 
     /// Whether step 10 runs for the planned title (design part 5.7 step 10): `step10_runs` over the scan title narrowed
@@ -3068,8 +3421,16 @@ impl Step<'_> {
     /// Ruling W22, or `free_copy`'s) or the decision could not be made; only a library listing that did not answer
     /// within the share limit is an Err with `timed_out` set (T35-E28). The library read is an episode's, of its final
     /// path alone, when the title is filed as an episode (`filed_role`, the owner's Assign titles counted; T42-R17).
-    /// `menu_note` gathers the change of the note `menu_map_not_used` (`read_job_menu`).
-    fn title_doc(&self, ctx: &Ctx, plan: &Plan, key: &str, menu_note: &mut NoteChange) -> Result<DecideDoc, Unlisted> {
+    /// `menu` gathers what is said of the job's menu map (`read_job_menu`), and `folder` is what Decide's one look at
+    /// the library gave (`look_for_folder`).
+    fn title_doc(
+        &self,
+        ctx: &Ctx,
+        plan: &Plan,
+        key: &str,
+        folder: Option<&WorkFolder>,
+        menu: &mut MenuFound,
+    ) -> Result<DecideDoc, Unlisted> {
         let own = own_files(&self.job.record);
         let probes = lock(&self.steps.probes).get(&(self.id.to_string(), key.to_string())).cloned();
         let mut inputs = match &probes {
@@ -3082,7 +3443,8 @@ impl Step<'_> {
                 inputs
             }
         };
-        self.read_job_menu(ctx, key, &mut inputs, menu_note);
+        self.read_job_menu(ctx, key, &mut inputs, menu);
+        inputs.folder = folder.cloned();
         let planned = plan.titles.iter().find(|title| title.key == key);
         let filed = planned.map(|planned| filed_role(planned, inputs.overrides.as_ref()));
         let episode = matches!(filed, Some(Ok(PlannedRole::Episode(_))));
@@ -3120,14 +3482,16 @@ impl Step<'_> {
     }
 
     /// Sets `inputs.menu` from the job folder's `menu-map.json`, in the one place every document of the title goes
-    /// through (`title_doc`, so `plain_path_of` and `free_copy` too), and gathers into `note` the change of the note
-    /// `menu_map_not_used` from the map Decide used (SC-8): No file: nothing changes, no line, the note is left. A map
-    /// that does not read leaves `inputs.menu` None, writes `menu map: not used: <line>` to job.log for each problem
-    /// line and sets the note with `MENU_MAP_NOT_READ`. A map that reads is used, and its identity against the job's
-    /// disc ID (as the step reads it) gives the note: it matches, the note is removed; it names another disc, or the
-    /// job has no disc ID, the note is set with `MENU_MAP_OTHER_DISC` or `MENU_MAP_NO_DISC_ID`, written once a run as
-    /// `menu map: not used: <sentence>`. A set note is not changed by a later title's removal.
-    fn read_job_menu(&self, ctx: &Ctx, key: &str, inputs: &mut DecideInputs, note: &mut NoteChange) {
+    /// through (`title_doc`, so `plain_path_of` and `free_copy` too), and gathers into `found` the change of the note
+    /// `menu_map_not_used` from the map Decide used (SC-8): No file: nothing changes, no line, the note is left. After
+    /// an answer in review `found` then says whether a map is due for this title now. A map that does not read leaves
+    /// `inputs.menu` None, writes `menu map: not used: <line>` to job.log for each problem line and sets the note with
+    /// `MENU_MAP_NOT_READ`. A map that reads is used, and its identity against the job's disc ID (as the step reads it)
+    /// gives the note: it matches, the note is removed; it names another disc, or the job has no disc ID, the note is
+    /// set with `MENU_MAP_OTHER_DISC` or `MENU_MAP_NO_DISC_ID`, written once a run as `menu map: not used: <sentence>`.
+    /// A set note is not changed by a later title's removal.
+    fn read_job_menu(&self, ctx: &Ctx, key: &str, inputs: &mut DecideInputs, found: &mut MenuFound) {
+        let note = &mut found.not_used;
         let set = |note: &mut NoteChange, sentence: &str| {
             let first = !matches!(note, NoteChange::Set(_));
             if first {
@@ -3136,7 +3500,9 @@ impl Step<'_> {
             first
         };
         match job_menu(ctx, &self.job.job_dir, key, inputs) {
-            None => {}
+            None if found.is_due == Some(true) || !self.is_after_an_answer() => {}
+            // Where the table has an error, Decide stops with it.
+            None => found.is_due = Some(matches!(title_passes(inputs), Ok(Some(now)) if now.menu_map.due)),
             Some(Ok(menu)) => {
                 let sentence = match disc_id_of(&self.job.record) {
                     None => Some(MENU_MAP_NO_DISC_ID),
@@ -3162,11 +3528,106 @@ impl Step<'_> {
         }
     }
 
-    /// Posts the gathered change of the note `menu_map_not_used` (`read_job_menu`) once, and leaves `note` as Leave.
+    /// Whether this is the Decide of a job in agent mode that an answer in review started. It runs alone. In Inspecting
+    /// MakeMenuMap has just run and said what it had to.
+    fn is_after_an_answer(&self) -> bool {
+        !self.job.settings.menu_agent_command.is_off() && self.job.record.state != State::Inspecting
+    }
+
+    /// Posts the gathered change of the note `menu_map_not_used` (`read_job_menu`) once, and leaves `note` as Leave. A
+    /// change means that the job has a map, so the note `menu_map_not_needed`, that none was made, goes with it.
     fn post_menu_note(&self, note: &mut NoteChange) {
-        let change = std::mem::replace(note, NoteChange::Leave);
-        if change != NoteChange::Leave {
-            self.post_edit(move |record| apply_note(record, Note::MenuMapNotUsed, change));
+        let not_used = std::mem::replace(note, NoteChange::Leave);
+        if not_used != NoteChange::Leave {
+            self.post_map_notes(MapNotes { not_used, not_needed: NoteChange::Remove });
+        }
+    }
+
+    /// The look at the library for the folder of the film or show of `plan` (LF-R1; `folders::look`) under `root`, the
+    /// library root of the plan's kind. None, with nothing read, when the job has no TMDb record of the plan's identity
+    /// (the one the title documents name the files with) or the root is blank, as no path is built then (LF-R7). A
+    /// file of remembered folders that does not read is the job.log line `folders: <error>`, and none is known then. So
+    /// is the job's own folder.json, which then counts as absent. Err as `folders::look`'s, or the refusal line of the
+    /// job's answers. Def: LF-T3.
+    fn look_for_folder(&self, ctx: &Ctx, plan: &Plan, root: Option<&str>) -> Result<Option<Look>, Unlisted> {
+        let Some((root, identity)) = configured_root(root).zip(plan.identity.tmdb) else { return Ok(None) };
+        let options = replay_options(&self.job.job_dir);
+        let recording = resolve_recording(ctx, None, &self.job.job_dir.display().to_string());
+        let answers = recording.ok().and_then(|recording| replay_answers(ctx, &recording, &options).ok());
+        let record = answers.and_then(|answers| answers.recorded).filter(|record| record.identity == identity);
+        let Some(record) = record.filter(|record| (record.identity.kind == TmdbKind::Tv) == (plan.kind == Kind::Tv))
+        else {
+            return Ok(None);
+        };
+        let overrides = replay_overrides(ctx, &options).map_err(|refused| refused.line)?;
+        let remembered = self.steps.store.folders().map(|file| file.folders).unwrap_or_else(|error| {
+            self.log(&format!("folders: {error}"));
+            Vec::new()
+        });
+        let ask = Ask {
+            root: root.to_string(),
+            settings: self.job.settings.clone(),
+            now: self.steps.store.settings().0,
+            record,
+            answer: overrides.and_then(|overrides| overrides.folder),
+            earlier: self.job_folder(ctx).unwrap_or_else(|error| {
+                self.log(&format!("folders: {error}"));
+                None
+            }),
+            remembered,
+        };
+        look(&self.steps.shares, &ask).map(Some)
+    }
+
+    /// The job's folder.json; None when there is none. Err is `read_work_folder`'s sentence, which names the file.
+    fn job_folder(&self, ctx: &Ctx) -> Result<Option<WorkFolder>, String> {
+        let path = self.job.job_dir.join(FOLDER_COPY);
+        match fs::metadata(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            _ => read_work_folder(ctx, &path).map(Some).map_err(|refused| refused.line),
+        }
+    }
+
+    /// Keeps `folder` as the job's folder.json, which a replay reads, and removes an older one when there is none
+    /// (LF-R15). Err is `<path>: <error>`.
+    fn keep_folder(&self, folder: Option<&WorkFolder>) -> Result<(), String> {
+        let path = self.job.job_dir.join(FOLDER_COPY);
+        let kept = match folder {
+            Some(folder) => serde_json::to_vec_pretty(folder).map_err(io::Error::from).and_then(|mut bytes| {
+                bytes.push(b'\n');
+                write_atomic(&path, &bytes)
+            }),
+            None => match fs::remove_file(&path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                removed => removed,
+            },
+        };
+        kept.map_err(|error| shown(&path, error))
+    }
+
+    /// What a look gave, in job.log.
+    fn log_look(&self, look: &Look) {
+        if let Some(gone) = look.folder.as_ref().and_then(|folder| folder.gone.as_ref()) {
+            self.log(&format!("{LIBRARY_FOLDER}{gone}{IS_GONE}"));
+        }
+        if let Some(listed) = look.listed {
+            let found = look.folder.as_ref().map_or(0, |folder| folder.found.len());
+            let (names, seconds) = (listed.names, listed.seconds);
+            let plural = if names == 1 { "" } else { "s" };
+            let looks = if found == 1 { "looks" } else { "look" };
+            self.log(&format!(
+                "{LIBRARY_FOLDER}{names} folder name{plural} read in {seconds:.1} s, {found} {looks} like this one"
+            ));
+        }
+        let Some(folder) = &look.folder else { return };
+        if let Some(name) = &folder.using {
+            let how = match folder.how {
+                Some(FolderHow::Id) => " (the same ID)",
+                Some(FolderHow::Answer) => " (your answer)",
+                Some(FolderHow::Remembered) => " (remembered)",
+                None => "",
+            };
+            self.log(&format!("{LIBRARY_FOLDER}{name}{how}"));
         }
     }
 
@@ -3246,6 +3707,11 @@ impl Step<'_> {
     /// Decide's reads never reads as an empty library. An unset root asks nothing, as the namer then gives no path. A
     /// title document that cannot be built, a library read that fails included, is DecisionFailed classed by `reach` of
     /// that root (`share_or_unknown`, T35-R14): Unknown with its error while it answers.
+    ///
+    /// Before the first title it looks once for the library folder that the film or show has already
+    /// (`look_for_folder`), and gives what it found to every title's document. Once the second `reach` has answered, it
+    /// keeps that as the job's folder.json (`keep_folder`), before the first decide.json, and says in job.log what the
+    /// look gave. When Decide ends earlier, folder.json stays as it was (LF-R3, LF-R15).
     fn decide(&self) -> Outcome {
         let failed = |failure| Event::DecisionFailed { failure };
         let mut plan = self.job_plan(failed)?.clone();
@@ -3289,9 +3755,12 @@ impl Step<'_> {
         if let Err(error) = self.leave_out_not_wanted(&plan) {
             return Ok(unknown(failed, error));
         }
+        let look = self.look_for_folder(&ctx, &plan, library);
+        let look = look.map_err(|error| self.unlisted(failed, &[library], error))?;
+        let folder = look.as_ref().and_then(|look| look.folder.as_ref());
         let mut docs = Vec::new();
         // SC-8: one post of the note `menu_map_not_used` for the whole Decide run, from the map it used.
-        let mut menu_note = NoteChange::Leave;
+        let mut menu = MenuFound { not_used: NoteChange::Leave, is_due: None };
         for planned in plan.wanted_titles() {
             let key = planned.key.as_str();
             let ran = self.job.job_dir.join(key).join(READING).join("summary.json").is_file();
@@ -3302,13 +3771,17 @@ impl Step<'_> {
                     return Ok(self.unit_end(error));
                 }
             }
-            let doc = self.title_doc(&ctx, &plan, &planned.key, &mut menu_note);
+            let doc = self.title_doc(&ctx, &plan, &planned.key, folder, &mut menu);
             if doc.is_err() {
-                self.post_menu_note(&mut menu_note);
+                self.post_menu_note(&mut menu.not_used);
             }
             docs.push(doc.map_err(|error| self.unlisted(failed, &[library], error))?);
         }
-        self.post_menu_note(&mut menu_note);
+        self.post_menu_note(&mut menu.not_used);
+        if let Some(due) = menu.is_due {
+            let notes = after_an_answer(&self.job.record, due, &mut |line: &str| self.log(line));
+            self.post_map_notes(notes);
+        }
         if let Some(root) = library {
             if let Reach::Unreachable(why) = self.steps.shares.reach(root) {
                 let head = library_unanswered(root, &why);
@@ -3336,6 +3809,10 @@ impl Step<'_> {
             }
         }
         self.check_cancel()?;
+        self.keep_folder(folder).map_err(|error| unknown(failed, error))?;
+        if let Some(look) = &look {
+            self.log_look(look);
+        }
         for doc in docs {
             self.write_decide_json(doc).map_err(|error| unknown(failed, error))?;
         }
@@ -3568,7 +4045,8 @@ impl Step<'_> {
     /// the final path holds a file of the verified size (the title's `filed` size, RP-7). A partial file that is gone
     /// with any other file at the final path (another size, or no verified size recorded) is a collision and holds the
     /// job with `collided` (Ruling T32-E8: the row deletes the partial file anyway and the approval remuxes again); a
-    /// partial file that is gone with nothing at the final path gives FileFailed { Unknown }. Off Windows, where
+    /// partial file that is gone with nothing at the final path gives FileFailed { Unknown }, unless the folder that
+    /// was picked is gone too (LF-R11, below). Off Windows, where
     /// `rename_no_replace` is a hard link then a remove (S13), a rename stopped between the two leaves both names on
     /// one file (`one_file`): its partial name is then removed and the rename taken as done, and a remove that fails
     /// after the link gives FileFailed { Unknown } with a message saying the final path holds the file. On Windows
@@ -3584,6 +4062,15 @@ impl Step<'_> {
     /// Unknown while it answers. A rename that fails with nothing moved aside is classed the same way, with
     /// `<partial> could not be renamed to <path>: <error>`; a replacing rename that fails, and every failure after a
     /// file was moved aside, stay Unknown.
+    ///
+    /// LF-R11: the library folder that the job's folder.json names for the film or show is never made here. It gets one
+    /// metadata read right before `create_dir_all`, and when it is gone while the library root answers `reach`, the job
+    /// is held with `folder_gone`: FileCollided with `folder_found`, and the question open again. Decide lets no job
+    /// with an open question come this far, so an open folder.json is such a hold that a crash or a stop cut short: the
+    /// job is held again, before any title is looked at. A folder.json that does not read cannot say which folder was
+    /// picked: a title that is still to be filed gives FileFailed { Unknown } with `<key>: <its sentence>`. A title
+    /// that is in no place, neither as a partial file nor at its final path, asks for the folder too: a title that was
+    /// filed before the job was cut short went away with it, and the job is held in the same way.
     ///
     /// Replace (phase 3 design, part 6.7; Def: P3-T11. Use: P3-T16): for a title whose final path has a `Replace`
     /// answer in the job's review.json, and only then, `replace_existing` moves the file found at exactly that path
@@ -3639,6 +4126,8 @@ impl Step<'_> {
                 Ok((planned.key.clone(), path.path.clone()))
             })
             .collect::<Result<Vec<(String, String)>, StepResult>>()?;
+        let folder = self.job_folder(&Ctx::from_process());
+        let folder = folder.map(|folder| folder.filter(|folder| Some(folder.identity) == plan.identity.tmdb));
         let mut job_root = None;
         for planned in plan.wanted_titles() {
             let key = planned.key.as_str();
@@ -3658,6 +4147,11 @@ impl Step<'_> {
             };
             if let Reach::Unreachable(why) = self.steps.shares.reach(&path.root) {
                 return Ok(with(Event::ShareLost, unanswered(&why)));
+            }
+            if let Ok(Some(folder)) = &folder {
+                if folder.open {
+                    return self.folder_gone(key, folder);
+                }
             }
             let library = [Some(path.root.as_str())];
             let present = match fs::metadata(&partial) {
@@ -3707,11 +4201,21 @@ impl Step<'_> {
                         if let Reach::Unreachable(why) = self.steps.shares.reach(&path.root) {
                             return Ok(with(Event::ShareLost, unanswered(&why)));
                         }
+                        // LF-R11: a title filed before the job was cut short went away with its folder.
+                        let folder = folder.as_ref().ok().and_then(Option::as_ref);
+                        if let Some(ended) = self.without_its_folder(key, folder, path, &unanswered) {
+                            return ended;
+                        }
                         let (gone, shown) = (partial.display(), &path.path);
                         let message = format!("the partial file {gone} is gone and {shown} holds no file");
                         return Ok(unknown(failed, message));
                     }
                 }
+            }
+            // LF-R11: the folder that was picked is never made here.
+            let folder = folder.as_ref().map_err(|error| unknown(failed, format!("{key}: {error}")))?;
+            if let Some(ended) = self.without_its_folder(key, folder.as_ref(), path, &unanswered) {
+                return ended;
             }
             if let Some(folder) = target.parent() {
                 match fs::create_dir_all(folder) {
@@ -3815,6 +4319,12 @@ impl Step<'_> {
         if let Some(review) = &review {
             self.remember_answers(plan, review);
         }
+        if let (Some(root), Some((_, filed))) = (job_root, finals.first()) {
+            let answer = review.as_ref().and_then(|review| review.overrides.folder.as_ref());
+            if let Err(error) = folder.and_then(|folder| self.remember_folder(plan, folder, answer, root, filed)) {
+                self.log(&format!("folders: {error}"));
+            }
+        }
         // T33-R7: a replace answer is used once; keep-both answers stay, so a re-filing keeps the copy label.
         match review_store::forget_collisions(&self.job.job_dir, &|answer| answer.action != Collision::Replace) {
             Ok(true) => self.log("the replace answers of this filing are used and forgotten"),
@@ -3824,6 +4334,44 @@ impl Step<'_> {
         Ok(event(Event::FileDone))
     }
 
+    /// LF-R12: once every title is filed, `<data>/folders.json` says which folder under `root` the next disc of the
+    /// film or show goes into (`folders::note_filing`). `folder` is the job's folder.json, when it is of the plan's
+    /// film or show. It gives an entry only when this job found the folder out: by an ID in its name, or by the user's
+    /// `answer`. `filed` is the path of one of the job's files now. A job that was filed before, with every file in
+    /// the same folder, says nothing new. Err is the whole reason, with the file's path.
+    fn remember_folder(
+        &self,
+        plan: &Plan,
+        folder: Option<WorkFolder>,
+        answer: Option<&FolderAnswer>,
+        root: &str,
+        filed: &str,
+    ) -> Result<(), String> {
+        let found_out = folder.filter(|folder| !folder.open).and_then(|folder| {
+            let how = match (&folder.using, folder.how) {
+                (Some(_), how) => how.filter(|how| *how != FolderHow::Remembered)?,
+                // An entry that says `new` leaves the same folder.json as the answer does.
+                (None, _) => answer.filter(|answer| **answer == FolderAnswer::New).map(|_| FolderHow::Answer)?,
+            };
+            Some(StoredFolder {
+                kind: folder.identity.kind,
+                tmdb_id: folder.identity.id,
+                title: plan.identity.title.clone().unwrap_or_default(),
+                root: root.to_string(),
+                folder: folder.using,
+                how,
+                job: self.id.to_string(),
+                time_unix: self.steps.host.now_unix(),
+            })
+        });
+        let record = &self.job.record;
+        let mut earlier = record.titles.iter().filter_map(|title| title.in_library.as_ref());
+        let again = record.filed_unix.is_some() && earlier.all(|earlier| in_one_folder(root, &earlier.path, filed));
+        let work = plan.identity.tmdb;
+        let written = self.steps.store.update_folders(|entries| note_filing(entries, self.id, work, found_out, again));
+        written.map_err(|error| error.to_string())
+    }
+
     /// Phase 3 design, part 6.6 (Def: P3-T12): once every title is filed, the answers of the job's `review` (any answer
     /// at all, a collision answer included: ruling T32-E14) become the disc's remembered decision,
     /// `<data>/remembered/<fingerprint>.json`, which a later job of the same disc applies. `remember` of the plan, the
@@ -3831,15 +4379,19 @@ impl Step<'_> {
     /// builds it (T33-R12), `Store::write_remembered` replaces the file, never one of a newer format.
     /// No answer writes nothing, unless a review of the job asked something or the user named something in it: what
     /// was asked and left as it stood is decided too (the what-to-keep design, plan 3, KP3-R9). For a job with a group
-    /// of answers a question about tracks counts also when it named none (`ask_about_tracks`). An Err of either is
+    /// of answers a question about tracks counts also when it named none (`ask_about_tracks`). The library folder is
+    /// no decision about the disc: neither its answer nor its ID counts, or is remembered (LF-R12). An Err of either is
     /// the one job.log line `remember: <error>` and nothing else: the job is filed whether or not the file is written,
     /// and no event or record edit follows from it.
     fn remember_answers(&self, plan: &Plan, review: &ReviewFile) {
         let has_group = self.job.settings.keep.is_some();
         let about_tracks = |each: &Reviewed| has_group && review_store::ask_about_tracks(&each.reasons);
-        let is_decided = |each: &Reviewed| !each.asked.is_empty() || !each.named.is_empty() || about_tracks(each);
+        let about_the_disc = |id: &String| id != FOLDER_ID;
+        let is_decided = |each: &Reviewed| {
+            each.asked.iter().any(about_the_disc) || each.named.keys().any(about_the_disc) || about_tracks(each)
+        };
         let decided = review.reviews.iter().any(is_decided);
-        if review.overrides.is_empty() && !decided {
+        if review.overrides.about_the_disc().is_empty() && !decided {
             return;
         }
         let built = self.remembered_decision(plan, review);
@@ -3873,14 +4425,13 @@ impl Step<'_> {
             made.asked.extend(each.asked.iter().cloned());
             made.named.extend(each.named.clone());
         }
-        remember(fingerprint, &typed, plan, &decisions, &review.overrides, &made)
+        made.asked.remove(FOLDER_ID);
+        made.named.remove(FOLDER_ID);
+        remember(fingerprint, &typed, plan, &decisions, &review.overrides.about_the_disc(), &made)
     }
 
-    /// A collision found at filing for the title `key` at `path` (phase 3 design, part 6.7; LIB-8 and L7): the job.log
-    /// line `<key>: <sentence>; the job is held for review with path_collision and its partial file is deleted`, then
-    /// `hold_for_collision`'s record edit posted with FileCollided, whose reasons are the job summary's review reasons
-    /// after that edit (the job's reasons with `path_collision`), sorted and unique. Titles renamed earlier in this run
-    /// keep their `filed` record. Err is the cancelled result. Def: P3-T11. Use: P3-T16.
+    /// A collision found at filing for the title `key` at `path` (phase 3 design, part 6.7; LIB-8 and L7): the job is
+    /// held as `held_at_filing` holds it, with `path_collision`. Def: P3-T11. Use: P3-T16.
     fn collided(&self, key: &str, path: &str, sentence: &str) -> Outcome {
         self.collided_noting(key, path, sentence, "")
     }
@@ -3897,19 +4448,94 @@ impl Step<'_> {
         let forgotten = review_store::forget_collisions(&self.job.job_dir, &|answer| !same_path(&answer.path, path))
             .map_err(|error| unknown(failed, format!("{key}: {error}")))?;
         let note = if note.is_empty() { String::new() } else { format!(". {note}") };
+        let forgotten = forgotten
+            .then(|| format!("{key}: the earlier answer for {path} is forgotten, so the sheet asks again"));
+        self.held_at_filing(key, HeldAtFiling::Collision(path.to_string()), sentence, &note, forgotten)
+    }
+
+    /// How File ends at the title `key`, whose final path is `path`, when the library folder that `folder`, the job's
+    /// folder.json, names for the film or show is not there (LF-R11): `folder_gone`, or ShareLost with `unanswered`'s
+    /// sentence while the library root does not answer. A read of the folder that fails or gives no answer is
+    /// `unlisted`'s. None when the folder is there, and when folder.json names none.
+    fn without_its_folder(
+        &self,
+        key: &str,
+        folder: Option<&WorkFolder>,
+        path: &NamedPath,
+        unanswered: &dyn Fn(&str) -> String,
+    ) -> Option<Outcome> {
+        let folder = folder?;
+        match is_there(&self.steps.shares, &Path::new(&path.root).join(folder.using.as_ref()?)) {
+            Ok(true) => None,
+            Ok(false) => Some(match self.steps.shares.reach(&path.root) {
+                // A share that stopped answering since the first `reach` reports a missing path as NotFound.
+                Reach::Unreachable(why) => Ok(with(Event::ShareLost, unanswered(&why))),
+                Reach::Reachable => self.folder_gone(key, folder),
+            }),
+            Err(error) => {
+                let failed = |failure| Event::FileFailed { failure };
+                Some(Ok(self.unlisted(failed, &[Some(path.root.as_str())], error)))
+            }
+        }
+    }
+
+    /// The library folder that `folder`, the job's folder.json, names for the film or show is gone when the title `key`
+    /// is to be filed in it (LF-R11): folder.json says so with its question open again and without that folder in its
+    /// list, and the job is held as `held_at_filing` holds it, with `folder_found`. With an open `folder` this is the
+    /// hold that did not land, and the folder is the one its `gone` names; only a hand can have left that out, and then
+    /// the lines say no more than that the question is open. A folder.json that cannot be written gives FileFailed
+    /// { Unknown } with `<key>: <path>: <error>`, and the job is not held. Err is the cancelled result too, with
+    /// nothing written. Def: LF-T3.
+    fn folder_gone(&self, key: &str, folder: &WorkFolder) -> Outcome {
+        self.check_cancel()?;
+        let gone = if folder.open { folder.gone.clone() } else { folder.using.clone() };
+        let mut asked = WorkFolder {
+            using: None,
+            how: None,
+            gone: gone.clone(),
+            open: true,
+            seasons: BTreeMap::new(),
+            ..folder.clone()
+        };
+        asked.found.retain(|found| Some(&found.name) != gone.as_ref());
+        let failed = |failure| Event::FileFailed { failure };
+        self.keep_folder(Some(&asked)).map_err(|error| unknown(failed, format!("{key}: {error}")))?;
+        let sentence = match gone {
+            Some(_) => "its library folder is gone",
+            None => "the question about its library folder is open",
+        };
+        let line = gone.map(|name| format!("{LIBRARY_FOLDER}{name}{IS_GONE}"));
+        self.held_at_filing(key, HeldAtFiling::FolderGone, sentence, "", line)
+    }
+
+    /// Holds the job for review because of the title `key` (phase 3 design, part 6.7; LF-R11): the job.log line `<key>:
+    /// <sentence>; the job is held for review with <the reason of why> and its partial file is deleted<note>`, then
+    /// `line`, then the record edit `hold_at_filing` posted with FileCollided, whose reasons are the job summary's
+    /// review reasons after that edit (the job's reasons with that of `why`), sorted and unique. Titles renamed earlier
+    /// in this run keep their `filed` record. Err is the cancelled result.
+    fn held_at_filing(
+        &self,
+        key: &str,
+        why: HeldAtFiling,
+        sentence: &str,
+        note: &str,
+        line: Option<String>,
+    ) -> Outcome {
+        let reason = why.reason();
         self.log(&format!(
-            "{key}: {sentence}; the job is held for review with path_collision and its partial file is deleted{note}"
+            "{key}: {sentence}; the job is held for review with {} and its partial file is deleted{note}",
+            reason.as_str()
         ));
-        if forgotten {
-            self.log(&format!("{key}: the earlier answer for {path} is forgotten, so the sheet asks again"));
+        if let Some(line) = line {
+            self.log(&line);
         }
         let mut after = self.job.record.clone();
-        hold_for_collision(&mut after, key, path.to_string());
+        hold_at_filing(&mut after, key, why.clone());
         let mut reasons = job_summary(&after).review_reasons;
-        reasons.push(ReviewReason::PathCollision);
+        reasons.push(reason);
         let reasons = sorted_unique(reasons);
-        let (key, path) = (key.to_string(), path.to_string());
-        if !self.post_edit(move |record| hold_for_collision(record, &key, path)) {
+        let key = key.to_string();
+        if !self.post_edit(move |record| hold_at_filing(record, &key, why)) {
             return Err(cancelled());
         }
         Ok(event(Event::FileCollided { reasons }))
@@ -4586,11 +5212,53 @@ mod tests {
         let mut title = TitleRecord {
             key: "t00-00800".to_string(), scan_title: 0, rip_index: None, attempts: 1, verified: false,
             verify_failures: 0, read_errors: Vec::new(), rip_reviews: Vec::new(), decision: None, filed: None,
-            in_library: None, rip_started_ms: Some(1_700_000_000_123), copy_index: None,
+            in_library: None, rip_started_ms: Some(1_700_000_000_123), copy_index: None, read_failures: 0,
         };
         assert_eq!(rip_started_text(&title, &host).as_deref(), Some("2023-11-14 22:13:20.123"));
         title.rip_started_ms = None;
         assert_eq!(rip_started_text(&title, &host), None);
+    }
+
+    /// PU5-R10: which results of RipTitle and VerifyFile `kept_resumable` changes, and which it leaves alone.
+    #[test]
+    fn only_an_unknown_failure_of_a_job_with_unread_titles_is_made_a_read_error() {
+        let title = |scan_title: u32, read_failures: u32, verified: bool| TitleRecord {
+            key: format!("t{scan_title:02}-00800"), scan_title, rip_index: None, attempts: 1, verified,
+            verify_failures: 0, read_errors: Vec::new(), rip_reviews: Vec::new(), decision: None, filed: None,
+            in_library: None, rip_started_ms: None, copy_index: None, read_failures,
+        };
+        let unread = JobRecord {
+            format: "x".to_string(), id: "abc-1".to_string(), fingerprint: "AAA".to_string(), disc_id: None,
+            drive: "tok0".to_string(), created_unix: 1, updated_unix: 1, state: State::Ripping, message: None,
+            rip_again: false, profile: "job.mmcp.xml".to_string(), plan: None,
+            titles: vec![title(0, 1, false), title(1, 0, true)], filed_unix: None, collisions: Vec::new(),
+            notes: Vec::new(), tuning_copy: None, rip_deleted_unix: None, copy_read_failures: 0, titles_read: 1,
+            unread: true,
+        };
+        let failed = |class| Event::TitleRipFailed { failure: Failure { class, output: None } };
+        let read_error = failed(FailureClass::MediaReadError);
+        let unknown = || with(failed(FailureClass::Unknown), "no drive".to_string());
+        let changed = kept_resumable(&unread, unknown());
+        assert_eq!(changed.event, Some(read_error.clone()));
+        assert_eq!(changed.message.as_deref(), Some("no drive; title 0 could not be read"));
+        // The count was started again: the mark still says it, and no title is unread now.
+        let again = JobRecord { titles: vec![title(0, 0, false), title(1, 0, true)], ..unread.clone() };
+        let changed = kept_resumable(&again, unknown());
+        assert_eq!((changed.event, changed.message.as_deref()), (Some(read_error), Some("no drive")));
+
+        let same = |record: &JobRecord, result: fn() -> StepResult| {
+            let (before, after) = (result(), kept_resumable(record, result()));
+            assert_eq!((after.event, after.message), (before.event, before.message));
+        };
+        let no_drive = || with(Event::TitleRipFailed { failure: UNKNOWN }, "no drive".to_string());
+        same(&JobRecord { unread: false, ..unread.clone() }, no_drive);
+        same(&JobRecord { titles: vec![title(0, 1, true), title(1, 0, true)], ..unread.clone() }, no_drive);
+        same(&JobRecord { state: State::Extracting, ..unread.clone() }, no_drive);
+        same(&unread, || with(Event::TitleRipFailed { failure: UNKNOWN }, CANCELLED.to_string()));
+        same(&unread, || with(Event::TitleRipFailed { failure: SHARE_LOST }, "S does not answer".to_string()));
+        same(&unread, cancelled);
+        same(&unread, || event(Event::DiscUnfinished));
+        same(&unread, || with(Event::TitleVerifyFailed { second: false, last: false }, "short".to_string()));
     }
 
     /// T36-R11: whether the copy is complete is read from the job folder's `backup.txt` with the line reader: a copy

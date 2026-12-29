@@ -1,8 +1,15 @@
-//! The app's small log: this run's `app.log` and the last run's `app.previous.log`, one line for each entry.
+//! The app's small log: this run's `app.log` and the last run's `app.previous.log`, one line for each entry. A run
+//! whose `app.log` reaches 2 MB turns it over into `app.previous.log` and goes on in a new one.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
+
+use lazymkv_platform::append_rotated;
+
+/// The log that is not being written.
+const PREVIOUS: &str = "app.previous.log";
+/// The size at which `app.log` is turned over.
+const LIMIT: u64 = 2_000_000;
 
 /// The app's log in one folder. Each entry opens the file, appends and closes it, with no lock and no kept handle, so
 /// that a panic hook can use it.
@@ -19,17 +26,17 @@ impl AppLog {
     pub fn start(folder: &Path, now: &str) -> AppLog {
         let log = AppLog { file: folder.join("app.log") };
         // Fails when there is no last log. If it fails for another reason, the entries follow the old ones.
-        let _ = fs::rename(&log.file, folder.join("app.previous.log"));
+        let _ = fs::rename(&log.file, folder.join(PREVIOUS));
         log.line(now, "started");
         log
     }
 
-    /// Adds `now` and `text` as one line; line breaks in `text` become spaces.
+    /// Adds `now` and `text` as one line; line breaks in `text` become spaces. A log of 2 MB or more becomes
+    /// `app.previous.log` first.
     pub fn line(&self, now: &str, text: &str) {
         let text = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
-        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&self.file) {
-            let _ = file.write_all(format!("{now} {text}\n").as_bytes());
-        }
+        let entry = format!("{now} {text}\n");
+        let _ = append_rotated(&self.file, &self.file.with_file_name(PREVIOUS), LIMIT, entry.as_bytes());
     }
 }
 
@@ -57,6 +64,8 @@ pub fn window_failed(reason: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::OpenOptions;
+
     use super::*;
 
     fn folder(tag: &str) -> PathBuf {
@@ -89,6 +98,22 @@ mod tests {
         AppLog::start(&dir, "t1").line("t2", "a");
         AppLog::start(&dir, "t3").line("t4", "b");
         assert_eq!(fs::read_to_string(dir.join("app.log")).unwrap(), "t1 started\nt2 a\nt3 started\nt4 b\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_full_log_is_kept_aside() {
+        let dir = folder("full");
+        fs::create_dir_all(&dir).unwrap();
+        let log = AppLog::start(&dir, "t1");
+        let file = OpenOptions::new().write(true).open(dir.join("app.log")).unwrap();
+        file.set_len(1_999_999).unwrap();
+        log.line("t2", "fits");
+        assert!(!dir.join("app.previous.log").exists());
+        log.line("t3", "new");
+        assert_eq!(fs::read_to_string(dir.join("app.log")).unwrap(), "t3 new\n");
+        let kept = fs::metadata(dir.join("app.previous.log")).unwrap().len();
+        assert_eq!(kept, 1_999_999 + "t2 fits\n".len() as u64);
         fs::remove_dir_all(&dir).unwrap();
     }
 

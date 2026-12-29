@@ -392,13 +392,15 @@ Left as they are:
   caught.** The owner types `n` on its line, and the lines after it still need their numbers typed. Suggestions that
   move up after a typed `n` are left for later (question 5).
 - **On a DVD nothing is left out by picture or data rate.** Only the running-time rule can act there.
+  (Since PU-16 the play-all rule acts there too: `docs/phase6/episode-suggestions.md`.)
 - **The running-time rule was not measured on public data,** which holds no TMDb running times. It is checked on
   stand-ins only.
 - **Every episode-length title is still ripped,** a feature too. Leaving a title out of the rip is a change of its own.
 - **A job held by the earlier build** shows the new suggestions: the sheet is built again from the scan, and nothing
   stored changes (Review Focus 2, pinned by a test with a record made by the old plan).
 - **`status` names no episode for a held unknown disc,** a suggestion never being listed there (T42-E20, as before).
-  `history` has no row for a held job, and the held notification reads `held for review: tv_unmapped`.
+  `history` has no row for a held job, and the held notification reads `held for review: tv_unmapped`
+  (the text of that time; today's messages are in `crates/engine/src/words.rs`).
 - **No real job was answered on this pull request's build yet.** The owner read the held job's sheet as this code
   builds it (question 4), but the job is still held on the mini PC, which runs a build without this change.
 

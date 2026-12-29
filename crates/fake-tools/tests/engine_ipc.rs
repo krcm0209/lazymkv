@@ -22,7 +22,7 @@ use lazymkv_core::review::ReviewReason;
 use lazymkv_engine::testkit::{ci_factor, Harness, StepScript};
 use lazymkv_engine::StepResult;
 use lazymkv_engine::NOTIFY_DRAIN_S;
-use lazymkv_platform::{IpcConnector, Reach, SecretStore};
+use lazymkv_platform::{IpcConnector, Reach, SecretStore, TaskState};
 use lazymkv_tools::makemkv::{EXIT_WAIT_PASSED, LISTING_PAST_LIMIT};
 use serde_json::{json, Value};
 
@@ -171,6 +171,8 @@ fn seed(h: &Harness, n: u64, state: State) -> String {
         plan: None, titles: vec![], filed_unix: None, collisions: vec![], notes: vec![], tuning_copy: None,
         rip_deleted_unix: None,
         copy_read_failures: 0,
+        titles_read: 0,
+        unread: false,
     };
     let dir = h.data().join("jobs").join(&id);
     fs::create_dir_all(&dir).unwrap();
@@ -250,6 +252,40 @@ fn settings_set_with_a_problem_changes_nothing_and_lists_problems() {
     }
     match c.request("settings_set", json!({"nope": 1})) {
         Reply::Error { problems, .. } => assert!(problems.is_empty()),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(fs::read(h.data().join("settings.json")).unwrap(), before);
+}
+
+/// No folder of the settings may lie in lazymkv's own folders, or hold one.
+#[test]
+fn settings_set_refuses_a_folder_in_lazymkvs_own_and_one_around_it() {
+    let h = Harness::new_scripted(vec![], json!({"movies_root": null, "tuning_root": null}));
+    let root = h.data().parent().unwrap().to_path_buf();
+    let before = fs::read(h.data().join("settings.json")).unwrap();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    for (key, value) in [
+        ("tv_root", h.data().join("films")),
+        ("tuning_root", h.data().to_path_buf()),
+        ("staging_root", root.join("program")),
+        ("staging_root", root),
+    ] {
+        match c.request("settings_set", json!({key: value.display().to_string()})) {
+            Reply::Error { message, problems, .. } => {
+                assert_eq!((message.as_str(), problems.len()), ("settings_set refused: 1 problems", 1));
+                assert_eq!(problems[0].key, key);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    // SP-R6: the rule is asked only when the other rules find nothing.
+    let both = json!({"file_phase_concurrency": 0, "tv_root": h.data().join("films").display().to_string()});
+    match c.request("settings_set", both) {
+        Reply::Error { message, problems, .. } => {
+            assert_eq!((message.as_str(), problems.len()), ("settings_set refused: 1 problems", 1));
+            assert_eq!(problems[0].key, "file_phase_concurrency");
+        }
         other => panic!("{other:?}"),
     }
     assert_eq!(fs::read(h.data().join("settings.json")).unwrap(), before);
@@ -1793,7 +1829,7 @@ fn a_misspelt_key_is_refused_naming_it() {
     let (h, mut c, id, _) = held_two_subs();
     let before = h.transitions(&id).len();
     assert_eq!(c.err("review_action", json!({"job": id, "action": "approve", "overrides": {"subtitle": []}})),
-               "overrides: unknown key \"subtitle\" (identity, season, titles, audio, subtitles, collision)");
+               "overrides: unknown key \"subtitle\" (identity, season, titles, audio, subtitles, collision, folder)");
     assert_unchanged(&h, &id, before);
 }
 
@@ -2237,6 +2273,20 @@ fn held_half_film() -> (Harness, Client, String) {
     let mut c = Client::open(&h);
     c.snapshot();
     (h, c, id)
+}
+
+/// The hold's message says how much of the film the disc holds, as the sheet does, from the job folder's scan.
+#[test]
+fn a_held_half_films_message_says_how_much_of_the_film_the_disc_holds() {
+    let (h, _c, id) = held_half_film();
+    h.settle();
+    let held = h.notifications().into_iter().filter(|sent| matches!(sent.event, NotifyEvent::NeedsReview { .. }));
+    let held: Vec<String> = held.map(|sent| sent.message).collect();
+    let told = format!(
+        "Synthetic Movie: This disc holds 1 h 59 min of a film that runs 2 h 59 min. It may be one of two discs. \
+         Answer with: lazymkvctl review {id}"
+    );
+    assert_eq!(held, [told]);
 }
 
 /// PU-1: the length of a film the owner names in review is checked too. The job is held once more, and a plain
@@ -2978,9 +3028,9 @@ fn the_engine_runs_the_makemkv_check_at_start_into_the_snapshot() {
     assert_eq!(makemkv["found"], json!("settings"));
     assert_eq!(makemkv["busy"], json!(false));
     let names: Vec<&str> = snapshot["selftest"]["checks"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["makemkvcon", "mkvmerge", "ffprobe", "ffmpeg", "java", "staging_root", "tuning_root",
+    assert_eq!(names, ["makemkvcon", "drive", "mkvmerge", "ffprobe", "ffmpeg", "java", "staging_root", "tuning_root",
                        "movies_root", "tv_root", "tmdb_token", "ha_webhook_url", "webhook_url", "menu_runtime",
-                       "menu_launcher", "menu_access", "menu_java"]);
+                       "menu_launcher", "menu_access", "menu_java", "start_at_sign_in"]);
     assert!(h.http().connects().is_empty(), "a start opens no connection (S80)");
 }
 
@@ -3088,12 +3138,15 @@ fn a_selftest_while_makemkvcon_runs_reports_the_last_check_marked_busy() {
     let busy = check(&result, "makemkvcon");
     assert_eq!(busy["busy"], json!(true));
     assert_eq!((busy["ok"].clone(), busy["version"].clone()), (at_start["ok"].clone(), at_start["version"].clone()));
+    // EP-R17: the engine's own run says nothing against MakeMKV.
+    assert_eq!((&busy["ok"], &busy["code"]), (&json!(true), &json!("ok")));
     c.ok("cancel", json!({"job": id}));
 }
 
 #[test]
 fn each_tool_check_reports_the_version_its_stand_in_prints() {
     let h = stand_in(&["movie-direct"], settings());
+    h.host().set_optical_drives(&["tok0"]);
     let mut c = Client::open(&h);
     let at_start = c.snapshot();
     assert_eq!(check(&at_start["selftest"], "mkvmerge")["detail"], json!("not checked since the engine started"));
@@ -3106,6 +3159,41 @@ fn each_tool_check_reports_the_version_its_stand_in_prints() {
             assert!(h.data().join(format!("selftest/{tool}-version.txt{suffix}")).is_file(), "{tool}{suffix}");
         }
     }
+    // EP-R14: over the pipe each row has a word of its own, and one that did not run yet says that.
+    let words = |selftest: &Value| -> Vec<String> {
+        selftest["checks"].as_array().unwrap().iter().map(|row| row["code"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(words(&at_start["selftest"])[1..], vec!["not_checked"; 17]);
+    assert_eq!(words(&result)[..6], ["ok"; 6]);
+    assert!(words(&result).iter().all(|word| word != "other" && word != "not_checked"), "{:?}", words(&result));
+    let minimum = lazymkv_core::settings::Settings::default().makemkv_min_version;
+    assert_eq!(check(&result, "makemkvcon")["minimum"], json!(minimum));
+    assert!(check(&result, "staging_root")["free_bytes"].is_u64(), "{result}");
+}
+
+/// EP-R18: the drives as Windows lists them, held against the stand-in's own drive listing, which names tok0, and the
+/// engine's task in Task Scheduler.
+#[test]
+fn a_selftest_looks_for_the_drive_and_for_the_start_at_sign_in() {
+    let h = stand_in(&["movie-direct"], settings());
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let mut seen = |drives: &[&str], task: Result<TaskState, String>| {
+        h.host().set_optical_drives(drives);
+        h.autostart().set_state(task);
+        let result = c.ok("run_selftest", Value::Null);
+        let (drive, start) = (check(&result, "drive"), check(&result, "start_at_sign_in"));
+        assert_eq!((&drive["ok"], &start["ok"]), (&json!(drive["code"] == "ok"), &json!(start["code"] == "ok")));
+        (drive["code"].clone(), drive["found"].clone(), start["code"].clone(), start["detail"].clone())
+    };
+    let (drive, found, start, _) = seen(&["tok0", "tok1"], Ok(TaskState::Ready));
+    assert_eq!((drive, found, start), (json!("ok"), json!("tok0"), json!("ok")));
+    let (drive, found, start, _) = seen(&["tok1"], Ok(TaskState::Off));
+    assert_eq!((drive, found, start), (json!("drive_unseen"), json!("tok1"), json!("task_off")));
+    let (drive, found, start, _) = seen(&[], Ok(TaskState::Missing));
+    assert_eq!((drive, found, start), (json!("no_drive"), Value::Null, json!("no_task")));
+    let (_, _, start, detail) = seen(&[], Err("no answer".to_string()));
+    assert_eq!((start, detail), (json!("failed"), json!("no answer")));
 }
 
 /// S80 as amended by call 9 of pull request 6's notes (decision E1, Ruling T6-R5): mkvmerge 64.0 and ffmpeg
@@ -3300,7 +3388,7 @@ fn a_hanging_start_check_ends_at_the_header_limit_and_the_engine_serves() {
     let mut c = Client::open(&h);
     let makemkv = check(&c.snapshot()["selftest"], "makemkvcon").clone();
     assert_eq!((&makemkv["ok"], &makemkv["busy"], &makemkv["version"]), (&json!(false), &json!(false), &Value::Null));
-    assert_eq!(makemkv["detail"], json!(LISTING_PAST_LIMIT));
+    assert_eq!((&makemkv["code"], &makemkv["detail"]), (&json!("not_run"), &json!(LISTING_PAST_LIMIT)));
     assert_eq!(LISTING_PAST_LIMIT, "makemkvcon did not finish the drive listing within the header limit and was killed");
     assert_eq!(recorded(&h), json!({"version": "2.0.0", "licence": null}), "a listing the limit killed is not observed");
     assert!(c.ok("history", json!({})).as_array().unwrap().is_empty());
@@ -3337,8 +3425,8 @@ fn a_hanging_self_test_listing_frees_the_disc_phase_token_at_the_limit() {
     };
     assert!(started.elapsed() >= Duration::from_secs(10), "{:?}", started.elapsed());
     let makemkv = check(&selftest, "makemkvcon");
-    assert_eq!((&makemkv["ok"], &makemkv["busy"], &makemkv["detail"]),
-               (&json!(false), &json!(false), &json!(LISTING_PAST_LIMIT)));
+    assert_eq!((&makemkv["ok"], &makemkv["busy"], &makemkv["code"], &makemkv["detail"]),
+               (&json!(false), &json!(false), &json!("not_run"), &json!(LISTING_PAST_LIMIT)));
     let id = c.until_state(None, "Scanned")["id"].as_str().unwrap().to_string();
     assert!(h.job_dir(&id).join("drive-list.txt").is_file());
 }
@@ -3357,8 +3445,8 @@ fn a_check_killed_by_the_exit_wait_is_not_ok() {
     let result = c.ok("run_selftest", Value::Null);
     assert!(started.elapsed() >= Duration::from_secs(10), "{:?}", started.elapsed());
     let makemkv = check(&result, "makemkvcon");
-    assert_eq!((&makemkv["ok"], &makemkv["busy"], &makemkv["detail"]),
-               (&json!(false), &json!(false), &json!(EXIT_WAIT_PASSED)));
+    assert_eq!((&makemkv["ok"], &makemkv["busy"], &makemkv["code"], &makemkv["detail"]),
+               (&json!(false), &json!(false), &json!("not_run"), &json!(EXIT_WAIT_PASSED)));
     assert_eq!(makemkv["version"], json!("2.0.0"));
 }
 
@@ -3498,6 +3586,75 @@ fn stop_returns_within_the_drain_bound_while_a_webhook_hangs() {
     let took = started.elapsed();
     gate.open();
     // The span holds the old engine's stop and the new engine's start; unscaled, it proves the stop gives up in time.
+    assert!(took < Duration::from_secs(NOTIFY_DRAIN_S + 10), "{took:?}");
+}
+
+// ---- test_message ----
+
+const HOOK_URL: &str = "http://hooks.local/api/webhook/hook-sentinel-1c4b";
+
+/// `test_message` (PU-3) sends one message of event `test`, of no job, to each set channel, and answers what each did:
+/// delivered, not set, or failed with a reason. No part of a URL is in the reply or in engine.log.
+#[test]
+fn test_message_sends_one_message_and_says_what_each_channel_did() {
+    let h = stand_in(&[DISC_A], settings());
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let not_set = |name: &str| json!({"name": name, "result": "not_set"});
+    assert_eq!(c.ok("test_message", Value::Null),
+        json!({"channels": [not_set("ha_webhook_url"), not_set("webhook_url")]}));
+    assert!(h.http().posts().is_empty());
+
+    h.secrets().set("ha_webhook_url", HA_URL).unwrap();
+    h.http().answer(HA_URL, 200, b"");
+    let delivered = json!({"name": "ha_webhook_url", "result": "delivered"});
+    assert_eq!(c.ok("test_message", Value::Null), json!({"channels": [delivered, not_set("webhook_url")]}));
+    let posts = h.http().posts();
+    assert_eq!(posts.iter().map(|(url, _, _)| url.as_str()).collect::<Vec<_>>(), [HA_URL]);
+    let mut body: Value = serde_json::from_slice(&posts[0].2).unwrap();
+    assert!(body.as_object_mut().unwrap().remove("time").is_some_and(|time| time.is_u64()));
+    assert_eq!(body, json!({"event": "test", "job_id": null, "fingerprint": null, "title": null, "drive": null,
+        "message": "This is a test message from lazymkv. If you can read it, messages reach you here."}));
+    assert!(!h.engine_log().contains("was not delivered"), "{}", h.engine_log());
+
+    h.secrets().set("webhook_url", HOOK_URL).unwrap();
+    h.http().answer(HOOK_URL, 404, b"");
+    let reply = c.ok("test_message", Value::Null);
+    assert_eq!(reply, json!({"channels": [delivered,
+        {"name": "webhook_url", "result": "failed", "reason": "webhook_url: HTTP 404 after 3 attempts"}]}));
+    h.wait("the refusal's line", |h| h.engine_log().contains(
+        "notification test for no job was not delivered: webhook_url: HTTP 404 after 3 attempts"));
+    for needle in ["hook-sentinel", "/api/webhook", "hooks.local", "ha.local"] {
+        assert!(!reply.to_string().contains(needle), "{reply}");
+        assert!(!h.engine_log().contains(needle), "{}", h.engine_log());
+    }
+}
+
+/// The message is sent on a thread of its own: the engine answers other requests while a webhook hangs, and a stop does
+/// not wait for it.
+#[test]
+fn test_message_neither_blocks_the_engine_nor_its_stop() {
+    let h = stand_in(&[DISC_A], settings());
+    h.secrets().set("ha_webhook_url", HA_URL).unwrap();
+    h.http().answer(HA_URL, 200, b"");
+    let gate = h.http().gate(HA_URL);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let test = c.send("test_message", Value::Null);
+    h.wait("a held POST", |h| !h.http().posts().is_empty());
+    // `history` is answered while the POST hangs: its reply comes first.
+    assert_eq!(c.ok("history", json!({})), json!([]));
+    gate.open();
+    let (_, reply) = c.reply_to(test);
+    assert!(matches!(reply, Reply::Ok { .. }), "{reply:?}");
+
+    let gate = h.http().gate(HA_URL);
+    c.send("test_message", Value::Null);
+    h.wait("a second held POST", |h| h.http().posts().len() == 2);
+    let started = Instant::now();
+    h.restart();
+    let took = started.elapsed();
+    gate.open();
     assert!(took < Duration::from_secs(NOTIFY_DRAIN_S + 10), "{took:?}");
 }
 
@@ -3815,7 +3972,12 @@ fn a_media_read_error_failure_message_says_try_the_other_drive() {
     h.wait("the failed notification", failed_sent);
     let failed = h.notifications().pop().unwrap();
     assert_eq!(failed.event, NotifyEvent::Failed { class: FailureClass::MediaReadError });
-    assert!(failed.message.ends_with("; try the other drive"), "{}", failed.message);
+    // The scripted steps make no plan, so the message names the disc by its own name.
+    assert_eq!(
+        failed.message,
+        "The disc \"MOVIE-DIRECT\": the drive could not read the whole disc. Clean the disc and put it in again, \
+         and I go on where I stopped. If that does not help, try the other drive."
+    );
 }
 
 // ---- Share work off the owner thread and the share checks (engine.md:584 to :590; Rulings W15, W21) ----

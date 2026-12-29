@@ -482,10 +482,12 @@ fn no_rip() -> Vec<Job> {
     vec![folders.read(&h, "no-rip", &id)]
 }
 
-/// A remux that fails.
+/// A remux that fails. The film has two sound tracks that look the same, so their levels and their checksums are
+/// measured.
 fn no_remux() -> Vec<Job> {
     let folders = Folders::make();
-    let h = film_harness(&folders, &["movie-direct-remux-error"], main_movie(), json!({}));
+    let variants = ["movie-direct-two-audio-alike", "movie-direct-remux-error"];
+    let h = film_harness(&folders, &variants, main_movie(), json!({}));
     let id = film_in(&h, "Failed");
     vec![folders.read(&h, "no-remux", &id)]
 }
@@ -1226,12 +1228,18 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /audio/*/candidates/*/reverse/error /audio/*/candidates/*/reverse/rev_error \
          /audio/*/candidates/*/swapped/error /audio/*/candidates/*/swapped/rev_error \
          /audio/*/candidates/*/peer/measures/error /audio/*/candidates/*/peer/measures/rev_error \
-         /decision/decision/subtitles/set_aside/*/1",
+         /decision/decision/subtitles/set_aside/*/1 /passes/levels /passes/checksums /passes/subtitles",
+    ),
+    ("passes.json", Pass::Rule, "/levels/why /checksums/why /subtitles/why /menu_map/why"),
+    (
+        "passes.json",
+        Pass::Word,
+        "/form /evidence /levels/due /checksums/due /checksums/only_for_menu /subtitles/due /menu_map/due",
     ),
     (
         "state.json",
         Pass::Word,
-        "/format /id /fingerprint /disc_id /rip_again /profile /titles/*/key /titles/*/verified \
+        "/format /id /fingerprint /disc_id /rip_again /unread /profile /titles/*/key /titles/*/verified \
          /state/state /state/mode /state/after_copy /state/approved/* /state/held /state/class /state/from/state \
          /state/from/mode /state/from/after_copy /state/from/approved/* /state/from/held /state/from/class \
          /state/return_to/state /state/return_to/mode /state/return_to/after_copy /state/return_to/approved/* \
@@ -1245,6 +1253,7 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /titles/*/decision/audio/dropped/*/1/role /titles/*/decision/audio/reviews/* \
          /titles/*/decision/audio/description_alignment /titles/*/decision/audio/menu/*/role \
          /titles/*/decision/audio/menu/*/outcome /titles/*/decision/audio/remembered_by/*/1 \
+         /titles/*/decision/audio/doubted_by_menu \
          /titles/*/decision/subtitles/remembered_by/*/1 /titles/*/decision/subtitles/kept/*/role \
          /titles/*/decision/subtitles/kept/*/name /titles/*/decision/subtitles/kept/*/forced \
          /titles/*/decision/subtitles/kept/*/hearing_impaired /titles/*/decision/subtitles/kept/*/default \
@@ -1264,7 +1273,9 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /titles/*/decision/audio/kept/*/codec/lossless /titles/*/decision/audio/kept/*/file_codec/family \
          /titles/*/decision/audio/kept/*/file_codec/display /titles/*/decision/audio/kept/*/file_codec/object \
          /titles/*/decision/audio/kept/*/file_codec/lossless /titles/*/decision/audio/notes/*/note \
-         /titles/*/decision/subtitles/notes/*/note /titles/*/decision/notes/*/note /plan/identity/step \
+         /titles/*/decision/subtitles/notes/*/note /titles/*/decision/notes/*/note \
+         /titles/*/decision/missing/*/pass /titles/*/decision/missing/*/for_menu \
+         /titles/*/decision/missing/*/both_named /plan/identity/step \
          /plan/identity/tmdb/kind /plan/identity/review /plan/identity/plausible/*/kind /plan/identity/runtime_check \
          /plan/identity/lookup_pending /plan/kind /plan/kind_source /plan/titles/*/key /plan/titles/*/role/role \
          /plan/titles/*/role/theatrical /plan/titles/*/source_file /plan/titles/*/suggested /plan/titles/*/remembered \
@@ -1352,7 +1363,8 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
         "/tracks/*/type /tracks/*/codec /tracks/*/properties/language /tracks/*/properties/default_track \
          /tracks/*/properties/forced_track /tracks/*/properties/flag_hearing_impaired \
          /tracks/*/properties/flag_commentary /tracks/*/properties/flag_visual_impaired \
-         /tracks/*/properties/flag_original",
+         /tracks/*/properties/flag_original /tracks/*/properties/tag_number_of_bytes \
+         /tracks/*/properties/tag_number_of_frames",
     ),
     (
         "ffprobe-streams.json",
@@ -1390,6 +1402,7 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /decision/decision/audio/reviews/* /decision/decision/audio/description_alignment \
          /decision/decision/audio/menu/*/role /decision/decision/audio/menu/*/outcome \
          /decision/decision/audio/remembered_by/*/1 /decision/decision/subtitles/remembered_by/*/1 \
+         /decision/decision/audio/doubted_by_menu \
          /decision/decision/subtitles/kept/*/role /decision/decision/subtitles/kept/*/name \
          /decision/decision/subtitles/kept/*/forced /decision/decision/subtitles/kept/*/hearing_impaired \
          /decision/decision/subtitles/kept/*/default /decision/decision/subtitles/kept/*/closed_captions \
@@ -1409,7 +1422,8 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /decision/decision/audio/kept/*/file_codec/family /decision/decision/audio/kept/*/file_codec/display \
          /decision/decision/audio/kept/*/file_codec/object /decision/decision/audio/kept/*/file_codec/lossless \
          /decision/decision/audio/notes/*/note /decision/decision/subtitles/notes/*/note \
-         /decision/decision/notes/*/note",
+         /decision/decision/notes/*/note /decision/decision/missing/*/pass /decision/decision/missing/*/for_menu \
+         /decision/decision/missing/*/both_named",
     ),
     ("subs/index.json", Pass::Word, "/*/language /*/codec /*/forced /*/default"),
     ("subs-ocr/summary.json", Pass::Word, "/streams/*/codec /streams/*/read"),
@@ -1667,7 +1681,8 @@ fn a_masked_path_keeps_only_the_names_of_fields() {
 
 /// The jobs that only the replay's tests need.
 static REPLAYED: LazyLock<Vec<Job>> = LazyLock::new(|| {
-    let runs: [fn() -> Job; 5] = [no_evidence, late_lookup, mapped_menu, foreign_film, half_a_film];
+    let runs: [fn() -> Job; 7] =
+        [no_evidence, late_lookup, mapped_menu, foreign_film, half_a_film, counted, library_folder];
     std::thread::scope(|scope| {
         let threads = runs.map(|run| scope.spawn(run));
         threads.into_iter().map(|thread| thread.join().expect("a stand-in job")).collect()
@@ -1743,6 +1758,66 @@ fn long_record() -> Value {
     let mut record = film_record();
     record["runtime"] = json!(179);
     record
+}
+
+/// A film whose tracks only the file's counts tell apart: two sound tracks of one format and different size, and a long
+/// and a short subtitle track in German. No pass is due for them, so the decision reads the counts.
+fn counted() -> Job {
+    let folders = Folders::make();
+    let settings = json!({"keep": {"commentaries": "keep", "subtitle_languages": "every"}});
+    let h = film_harness(&folders, &["movie-direct-two-audio-alike"], main_movie(), settings);
+    let german = |id: u32, more: Value| {
+        let mut properties = json!({"language": "ger"});
+        properties.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!({"id": id, "type": "subtitles", "codec": "HDMV PGS", "properties": properties})
+    };
+    let with_german = |file: &str, tracks: [Value; 2]| {
+        let mut ident: Value = serde_json::from_slice(&fs::read(h.tools().join(file)).unwrap()).unwrap();
+        ident["tracks"].as_array_mut().unwrap().extend(tracks);
+        ident
+    };
+    let frames = |frames: &str| json!({"tag_number_of_frames": frames});
+    let mut raw = with_german("ident-raw.json", [german(3, frames("3000")), german(4, frames("60"))]);
+    raw["tracks"][2]["properties"]["tag_number_of_bytes"] = json!("1900000000");
+    let short = json!({"track_name": "German (Forced)", "forced_track": true});
+    let made = with_german("partial-ident.json", [german(3, short), german(4, json!({"track_name": "German"}))]);
+    for (file, ident) in [("ident-raw.json", raw), ("partial-ident.json", made)] {
+        fs::write(h.tools().join(file), ident.to_string()).unwrap();
+    }
+    let mut scan = fs::read_to_string(h.tools().join("scan.txt")).unwrap();
+    for stream in [3, 4] {
+        for (field, text) in [
+            ("1,6203", "Subtitles"), ("3,0", "ger"), ("4,0", "German"), ("5,0", "S_HDMV/PGS"), ("6,0", "PGS"),
+            ("7,0", "HDMV PGS Subtitles"), ("22,0", "0"), ("33,0", "90"),
+        ] {
+            scan.push_str(&format!("SINFO:0,{stream},{field},\"{text}\"\n"));
+        }
+    }
+    fs::write(h.tools().join("scan.txt"), scan).unwrap();
+    let id = film_in(&h, "Filed");
+    let decision = h.record(&id).titles[0].decision.clone().unwrap();
+    let names: Vec<(u32, &str)> =
+        decision.subtitles.kept.iter().map(|track| (track.stream, track.name.as_str())).collect();
+    assert_eq!(names, [(4, "German (Forced)"), (3, "German")]);
+    folders.read(&h, "counted", &id)
+}
+
+/// The folder that a person made for the film, in a spelling of its own.
+const BY_HAND: &str = "Zqtmdb Night of Glass (2001) [Zqshelf 7]";
+
+/// A film held for a folder of the library that looks like it, answered with that folder and filed there.
+fn library_folder() -> Job {
+    let folders = Folders::make();
+    let h = film_harness(&folders, &[], main_movie(), json!({}));
+    let by_hand = folders.home.join("Zq movies").join(BY_HAND);
+    fs::create_dir(&by_hand).unwrap();
+    let id = film_in(&h, "NeedsReview");
+    let decision = h.record(&id).titles[0].decision.clone().unwrap();
+    assert_eq!(decision.reviews, [ReviewReason::FolderFound]);
+    approve(&mut client(&h), &id, json!({"folder": {"use": BY_HAND}}));
+    ends(&h, &id, "Filed");
+    assert!(by_hand.join(format!("{BY_HAND} - 1080p.mkv")).is_file());
+    folders.read(&h, "library-folder", &id)
 }
 
 /// A stand-in job by its name.
@@ -1891,6 +1966,7 @@ fn differences(out: &str) -> Vec<&str> {
 fn a_filed_film_replays_the_same() {
     let names = [
         "filed", "tv", "tv-second", "copy", "two-subs", "no-evidence", "late-lookup", "foreign-film", "half-a-film",
+        "counted",
     ];
     let wrong = all_of(&names, |name| {
         let job = job(name);
@@ -1960,6 +2036,9 @@ fn what_a_replay_gives_for_each_stand_in_job() {
         ("foreign-film", 0, SAME),
         ("half-a-film", 0, SAME),
         ("mapped-menu", 0, SAME),
+        ("counted", 0, SAME),
+        // The folder is answered for, and its name is cut on both sides.
+        ("library-folder", 0, SAME),
         // The library's file is moved aside, so the rules decide without it.
         ("replaced", 0, SAME),
         // These met the library, which is in no report.
@@ -2047,9 +2126,13 @@ fn a_job_that_met_the_library_or_a_menu_map_says_so() {
     let map = "The engine read a map of the disc's menu for this job";
     let never = "What the library held and the map of the disc's menu are in no report. Names, paths, typed names and \
                  what a sentence quotes are cut on both sides, so they are not compared.";
-    for (name, met_library, had_map) in
-        [("filed", false, false), ("collision", true, false), ("replaced", true, false), ("mapped-menu", false, true)]
-    {
+    for (name, met_library, had_map) in [
+        ("filed", false, false),
+        ("collision", true, false),
+        ("replaced", true, false),
+        ("library-folder", true, false),
+        ("mapped-menu", false, true),
+    ] {
         let out = replay(&report_of(job(name)), &tmdb(film_record())).out;
         assert!(out.contains(never), "{name}: {out}");
         assert_eq!((out.contains(library), out.contains(map)), (met_library, had_map), "{name}: {out}");
@@ -2057,6 +2140,22 @@ fn a_job_that_met_the_library_or_a_menu_map_says_so() {
     let out = replay(&report_of(job("collision")), &tmdb(film_record())).out;
     let reason = ReviewReason::PathCollision.as_str();
     assert!(differences(&out).iter().any(|line| line.contains("/reviews/") && line.contains(reason)), "{out}");
+}
+
+/// LF-R22: no form of a report holds the name of a folder of the library. The answer has it, and so has folder.json,
+/// which stays out whole.
+#[test]
+fn the_name_of_a_library_folder_is_in_no_report() {
+    let job = job("library-folder");
+    assert_eq!(job.json("folder.json")["using"], BY_HAND);
+    assert_eq!(job.json("review.json")["overrides"]["folder"]["use"], BY_HAND);
+    let small = write(&small_report(&job.files, &job.pc, VERSION).unwrap().report);
+    let full = report_of(job);
+    for text in [&small, &full] {
+        assert!(!holds_zq(text) && !text.contains("shelf 7"), "{:?}", lines_with_zq(text));
+    }
+    assert!(full.lines().any(|line| line.contains("the names of folders in the library")), "{full}");
+    assert!(!read(&full).unwrap().sections.iter().any(|part| part.name.ends_with("folder.json")));
 }
 
 /// A rule that decides otherwise shows: here the job's threshold is above every confidence.
@@ -2167,7 +2266,9 @@ fn a_report_with_a_section_deleted_says_what_it_lacks() {
     says("lookup-status.txt", 1, "lookup-status.txt is not here: nothing says which lookups were made.");
     says("thediscdb-hash.json", 1, "thediscdb-hash.json is not here: TheDiscDB's answer is missing.");
     let used = |part: &str| format!("{t}/{part} is not here: the decision used it.");
-    says(&format!("{t}/streamhash.txt"), 1, &used("streamhash.txt"));
+    says_of(&report_of(job("no-remux")), &format!("{t}/streamhash.txt"), 1, &used("streamhash.txt"));
+    // All that was due was measured here, which is what a replay takes without this file. So only the line says it.
+    says(&format!("{t}/passes.json"), 0, &used("passes.json"));
     says(&format!("{t}/ffprobe-streams.json"), 1, &used("ffprobe-streams.json"));
     says(&format!("{t}/subs/"), 1, &used("subs/index.json"));
     // A title without these cannot be decided again; the plan is still compared.

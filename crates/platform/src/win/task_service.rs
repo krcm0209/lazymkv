@@ -1,7 +1,7 @@
-//! Task Scheduler's own interface, as far as making a task needs it (the desktop app's design, part 7.1; Rulings SH-E18
-//! and SH-E23). Its `RegisterTask` can be told to refuse a name that is taken and to add nothing to the access list,
-//! and it takes the XML without a file. windows-sys has no COM interfaces, so the tables of the two that are needed
-//! stand here, as in Microsoft's taskschd.h.
+//! Task Scheduler's own interface, as far as making a task and asking for an answer need it (the desktop app's design,
+//! part 7.1; Rulings SH-E18 and SH-E23). Its `RegisterTask` can be told to refuse a name that is taken and to add
+//! nothing to the access list, and it takes the XML without a file. windows-sys has no COM interfaces, so the tables of
+//! the two that are needed stand here, as in Microsoft's taskschd.h.
 
 use std::ffi::c_void;
 use std::mem::offset_of;
@@ -88,27 +88,11 @@ const _: () = {
 /// HKEY_CLASSES_ROOT" of one with User Account Control off. Err names the step and its HRESULT.
 /// Def: the desktop app's shell, task 5. Use: `SchTasks`.
 pub(crate) fn register_task(path: &str, xml: &str, sddl: &str) -> Result<(), String> {
-    let (root, path, xml, sddl) = (Text::new(r"\")?, Text::new(path)?, Text::new(xml)?, Text::new(sddl)?);
+    let (path, xml, sddl) = (Text::new(path)?, Text::new(xml)?, Text::new(sddl)?);
     let nothing = VARIANT::default();
     // Dropped after the objects below, which need it.
-    let _com = Com::start()?;
-    // SAFETY: both GUIDs outlive the call, and no outer object is given. On success the call writes an ITaskService,
-    // whose table begins as `ServiceTable`, and leaves it to this function.
-    let service: Object<ServiceTable> = unsafe {
-        object("CoCreateInstance", |made| {
-            CoCreateInstance(&TASK_SCHEDULER, null_mut(), CLSCTX_INPROC_SERVER, &TASK_SERVICE, made)
-        })?
-    };
-    // SAFETY: `service` is a live ITaskService. Four empty VARIANTs, which own nothing, stand for this computer and
-    // this process's own token.
-    let code = unsafe { (service.table().connect)(service.raw(), nothing, nothing, nothing, nothing) };
-    if code != S_OK {
-        return Err(step_failed("Connect", code));
-    }
-    // SAFETY: `service` is a live ITaskService and `root` a live BSTR, which the call only reads. On success it writes
-    // an ITaskFolder, whose table begins as `FolderTable`, and leaves it to this function.
-    let folder: Object<FolderTable> =
-        unsafe { object("GetFolder", |made| (service.table().get_folder)(service.raw(), root.0, made))? };
+    let com = Com::start()?;
+    let folder = root_folder(&com)?;
     // SAFETY: `folder` is a live ITaskFolder. The three texts are live BSTRs, which the call only reads, the one in the
     // VARIANT too; the empty VARIANTs own nothing and stand for the user in the XML and no password. On success it
     // writes an IRegisteredTask, whose table begins with IDispatch's entries, and leaves it to this function.
@@ -128,6 +112,36 @@ pub(crate) fn register_task(path: &str, xml: &str, sddl: &str) -> Result<(), Str
         })?
     };
     Ok(())
+}
+
+/// Asks Task Scheduler for its own folder, and so says whether it answers. It changes nothing. As `register_task` it is
+/// called on a thread of its own, and has no limit of its own. Err names the step and its HRESULT.
+/// Def: the desktop app's engine part, task 10. Use: `SchTasks`.
+pub(crate) fn reach() -> Result<(), String> {
+    let com = Com::start()?;
+    root_folder(&com).map(drop)
+}
+
+/// Task Scheduler's own folder `\`, which every other one is in, with the rights of this process. It must be dropped
+/// before `_com`. Err names the step and its HRESULT.
+fn root_folder(_com: &Com) -> Result<Object<FolderTable>, String> {
+    let (root, nothing) = (Text::new(r"\")?, VARIANT::default());
+    // SAFETY: both GUIDs outlive the call, and no outer object is given. On success the call writes an ITaskService,
+    // whose table begins as `ServiceTable`, and leaves it to this function.
+    let service: Object<ServiceTable> = unsafe {
+        object("CoCreateInstance", |made| {
+            CoCreateInstance(&TASK_SCHEDULER, null_mut(), CLSCTX_INPROC_SERVER, &TASK_SERVICE, made)
+        })?
+    };
+    // SAFETY: `service` is a live ITaskService. Four empty VARIANTs, which own nothing, stand for this computer and
+    // this process's own token.
+    let code = unsafe { (service.table().connect)(service.raw(), nothing, nothing, nothing, nothing) };
+    if code != S_OK {
+        return Err(step_failed("Connect", code));
+    }
+    // SAFETY: `service` is a live ITaskService and `root` a live BSTR, which the call only reads. On success it writes
+    // an ITaskFolder, whose table begins as `FolderTable`, and leaves it to this function.
+    unsafe { object("GetFolder", |made| (service.table().get_folder)(service.raw(), root.0, made)) }
 }
 
 /// COM on this thread, until the drop.

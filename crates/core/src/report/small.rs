@@ -537,6 +537,8 @@ mod tests {
             tuning_copy: None,
             rip_deleted_unix: None,
             copy_read_failures: 0,
+            titles_read: 0,
+            unread: false,
         }
     }
 
@@ -556,6 +558,7 @@ mod tests {
             in_library: None,
             rip_started_ms: None,
             copy_index: None,
+            read_failures: 0,
         }
     }
 
@@ -853,7 +856,7 @@ mod tests {
         "AwaitingSpace", "AwaitingMakeMkv", "AwaitingNetwork", "AwaitingLookup", "AwaitingTool", "Failed",
         "Discarded",
     ];
-    const EVENTS: [&str; 51] = [
+    const EVENTS: [&str; 53] = [
         "MediaArrived", "MediaRemoved", "FingerprintDone", "FingerprintFailed", "ScanDone", "ScanFailed", "PlanDone",
         "PlanFailed", "SpaceOk", "SpaceShort", "SpaceFreed", "TitleRipped", "TitleRipFailed", "TitleVerified",
         "TitleVerifyFailed", "CopyDone", "CopyFailed", "TitleExtracted", "ExtractFailed", "Ejected", "EjectFailed",
@@ -861,7 +864,7 @@ mod tests {
         "RemuxFailed", "FileVerified", "FileVerifyFailed", "FileDone", "FileFailed", "FileCollided", "ShareLost",
         "ShareBack", "LicenceMessage", "VersionMessage", "MakeMkvChanged", "NetworkNeeded", "NetworkRetry",
         "LookupPending", "LookupAnswered", "ToolMissing", "ToolFound", "ReviewApproved", "ReviewDiscarded", "Retry",
-        "RipAgain", "ReFinalise", "EngineRestart",
+        "RipAgain", "ReFinalise", "EngineRestart", "TitleUnreadable", "DiscUnfinished",
     ];
 
     #[test]
@@ -1020,7 +1023,7 @@ mod tests {
     }
 
     /// The rows of `RULINGS` whose file is no output of a call: no exit file stands beside it.
-    const NO_CALLS: [&str; 31] = [
+    const NO_CALLS: [&str; 33] = [
         "settings.json",
         "state.json",
         "transitions.jsonl",
@@ -1034,6 +1037,7 @@ mod tests {
         "sessions.json",
         "review.json",
         "<t>/rip-summary.json",
+        "<t>/passes.json",
         "<t>/decide.json",
         "<t>/subs/index.json",
         "<t>/subs-ocr/summary.json",
@@ -1051,6 +1055,7 @@ mod tests {
         "menu-agent.stop",
         "menu-map.json",
         "menu-off.tsv",
+        "folder.json",
         "copy-scan.txt.new",
     ];
 

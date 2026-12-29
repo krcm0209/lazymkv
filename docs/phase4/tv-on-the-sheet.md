@@ -207,7 +207,10 @@ How to read it:
   of a TV plan: `If the film is a title that was not ripped, discard the job and remember the film: the disc is then
   planned as a film when you put it in again.`
 - **No Shows folder.** A held show with no `tv_root` shows its episodes point with `Nothing was filed: no Shows folder
-  is set. Set tv_root and file the job again.` The point cannot be answered on the sheet, and the head line says so.
+  is set. Set tv_root, then answer this review.` The point cannot be answered on the sheet, and the head line says so.
+  Once the folder is set, approving the review files the show (spec 4.5 and 11). Until 2026-12-28 the sentence ended
+  with `Set tv_root and file the job again.`, and the job could never be filed, because it kept its own settings. A
+  film's sheet says the same of `movies_root` on its titles point.
 
 ### The guided questions
 
@@ -982,8 +985,8 @@ discs are pull request 5's (design part 15.2). The scans captured for the menu w
      is a title that was not ripped, discard the job and remember the film: ...`.
    - **A grouped track point.** `N. Subtitles, episodes 12 to 19 (7 titles with the same tracks): <sentence>`, its other
      forms (T43-E30), and the choice `e each title by itself`.
-   - **No Shows folder.** `Nothing was filed: no Shows folder is set. Set tv_root and file the job again.` Only this
-     first form of the plan's sentence 28 is built.
+   - **No Shows folder.** `Nothing was filed: no Shows folder is set. Set tv_root, then answer this review.` (the end
+     changed on 2026-12-28) Only this first form of the plan's sentence 28 is built.
    - **The guided flow.**
      - `Season?     [Enter = 3]`
      - `Season?  Type a number, or 0 for the specials.`

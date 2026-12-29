@@ -24,8 +24,11 @@ use lazymkv_core::plan::{Kind, KindSource, Mode, PlannedRole};
 use lazymkv_core::record::{JobRecord, TitleRecord};
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{answers_of, Item, ItemKind, ReviewDoc};
+use lazymkv_core::testsupport::Scratch;
 use lazymkv_core::tracks::subtitle::SubtitleTrack;
 use lazymkv_core::tracks::SubtitleRole;
+use lazymkv_ctl::{run, Env};
+use lazymkv_dev::evidence::Ctx;
 use lazymkv_engine::testkit::{ci_factor, patient_limits, retry_busy, Harness};
 use lazymkv_platform::{IpcConnector, Reach, Spawn};
 use lazymkv_tools::Limits;
@@ -632,12 +635,32 @@ pub fn hanging(h: &Harness, needle: &str, lines: u64) -> String {
     answers.to_string()
 }
 
+/// The harness's own limits with `change` made. Moved here from engine_failures.rs, with `floor`, by Task 5 of the
+/// unreadable-title plan, whose own tests need both.
+pub fn limits(change: impl FnOnce(&mut Limits)) -> Limits {
+    let mut limits = patient_limits();
+    change(&mut limits);
+    limits
+}
+
+/// The floor of a limit a healthy run must stay under in a whole-job test (T35-E5).
+pub fn floor() -> Duration {
+    Duration::from_secs(2) * ci_factor()
+}
+
 /// The harness's limits, but long enough that a run a test holds on purpose is never ended by a watchdog before the
 /// test stops the engine; set and started by a restart before any disc goes in. Moved here from engine_disc_phase.rs
 /// by Task 10 of phase 3's pull request 6, which holds an extraction.
 pub fn hold_without_watchdogs(h: &Harness) {
     let held = Duration::from_secs(600);
-    h.set_limits(Limits { scan: held, exit_wait: held, stall: held, no_line: held, ..patient_limits() });
+    h.set_limits(Limits {
+        scan: held,
+        exit_wait: held,
+        stall: held,
+        no_line: held,
+        read_errors: held,
+        ..patient_limits()
+    });
     h.restart();
 }
 
@@ -849,6 +872,20 @@ pub fn extracted_keys(h: &Harness) -> Vec<String> {
     keys
 }
 
+/// `text` with the harness's own folder, which differs from one harness to the next, written as `<harness>`, so that
+/// two harnesses compare.
+pub fn masked(h: &Harness, text: &str) -> String {
+    without_folder(text, &h.data().parent().unwrap().display().to_string())
+}
+
+/// `text` with the folder `root` written as `<harness>`, in each form decide.json writes a folder of Windows: with
+/// JSON's doubled backslashes, with forward slashes, and as `Path::display` gives it.
+pub fn without_folder(text: &str, root: &str) -> String {
+    text.replace(&root.replace('\\', "\\\\"), "<harness>")
+        .replace(&root.replace('\\', "/"), "<harness>")
+        .replace(root, "<harness>")
+}
+
 /// Every file below `dir`, its parts joined with '/', sorted.
 pub fn files_under(dir: &Path) -> BTreeSet<String> {
     fn walk(root: &Path, dir: &Path, found: &mut BTreeSet<String>) {
@@ -988,4 +1025,19 @@ pub fn numbers_on(doc: &ReviewDoc) -> Vec<(u32, Vec<u32>)> {
 /// The scan title of `key` on the sheet.
 pub fn doc_title(doc: &ReviewDoc, key: &str) -> u32 {
     doc.titles.iter().find(|title| title.key == key).map(|title| title.scan_title).expect("the title on the sheet")
+}
+
+/// `lazymkvctl` over the harness's test pipe with `stdin` as its input: the exit code, standard output and standard
+/// error. At a terminal when `interactive`, so `review` asks its questions and reads the answers from `stdin`.
+pub fn ctl_as(harness: &Harness, argv: &[&str], stdin: &[u8], interactive: bool) -> (i32, String, String) {
+    let scratch = Scratch::new("ctl-engine");
+    let ctx = Ctx::for_test(&scratch.0);
+    let connector = harness.client();
+    let mut input = stdin;
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
+    let (stdin, out_to, err_to) = (&mut input, &mut out, &mut err);
+    let env = Env { ctx: &ctx, connector: Some(&connector), stdin, out: out_to, err: err_to, interactive };
+    let code = run(&argv, env);
+    (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
 }

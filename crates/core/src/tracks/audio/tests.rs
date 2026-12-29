@@ -572,6 +572,7 @@ fn knowings_feature_keeps_its_english_5_1_and_drops_the_flagged_commentary_and_t
             menu: Vec::new(),
             in_doubt: Vec::new(),
             remembered_by: Vec::new(),
+            doubted_by_menu: false,
         }
     );
 }
@@ -656,6 +657,7 @@ fn smiles_feature_keeps_truehd_atmos_7_1_then_dolby_digital_5_1() {
             menu: Vec::new(),
             in_doubt: Vec::new(),
             remembered_by: Vec::new(),
+            doubted_by_menu: false,
         }
     );
 }
@@ -748,6 +750,7 @@ fn an_exact_duplicate_by_md5_is_dropped_and_the_first_copy_kept() {
             menu: Vec::new(),
             in_doubt: Vec::new(),
             remembered_by: Vec::new(),
+            doubted_by_menu: false,
         }
     );
     // At planning time no MD5 is known: both lossless copies are kept.

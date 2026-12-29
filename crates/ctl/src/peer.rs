@@ -1,11 +1,11 @@
-//! One connection to the engine for a command that asks it more than one thing, or reads its snapshot: `review`,
-//! `discard` and `keep`.
+//! A connection to the engine for a command that asks it more than one thing, or reads its snapshot: `keep`, and
+//! `review` and `discard`, which send each request over a connection of its own (`ask`).
 
 use std::io::{BufRead, Write};
 
 use lazymkv_core::ipc::{read_reply, Envelope, Reply, Snapshot, PROTOCOL_VERSION};
 use lazymkv_core::settings::SettingsProblem;
-use lazymkv_platform::IpcStream;
+use lazymkv_platform::{IpcConnector, IpcStream};
 use serde_json::Value;
 
 use crate::engine_cmds::{open, print_refusal, CLOSED};
@@ -47,9 +47,16 @@ impl Failure {
     }
 }
 
+/// Sends one request over a connection of its own and returns the `result` of the engine's `ok` to it. For a command
+/// that waits for the user between two requests: the engine drops a client that does not read its pushes for some
+/// minutes, as an answer may take, so no connection is held meanwhile.
+pub(crate) fn ask(connector: Option<&dyn IpcConnector>, kind: &str, payload: Value) -> Result<Value, Failure> {
+    Peer::connect(connector).map_err(Failure::Gone)?.ask(kind, payload)
+}
+
 impl Peer {
     /// Connects; Err is the message of exit 4 when there is no engine to reach.
-    pub(crate) fn connect(connector: Option<&dyn lazymkv_platform::IpcConnector>) -> Result<Peer, String> {
+    pub(crate) fn connect(connector: Option<&dyn IpcConnector>) -> Result<Peer, String> {
         let IpcStream { reader, writer } = open(connector)?;
         Ok(Peer { reader, writer, next_id: 1 })
     }

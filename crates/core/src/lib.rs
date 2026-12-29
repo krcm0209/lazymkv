@@ -3,10 +3,12 @@
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod audio;
+pub mod check_text;
 pub mod codec;
 pub mod decision;
 pub mod disc;
 pub mod fingerprint;
+pub mod folders;
 pub mod ipc;
 pub mod job;
 pub mod keep;
@@ -33,6 +35,7 @@ pub mod snapshot;
 pub mod subtitle;
 pub mod toolver;
 pub mod tracks;
+pub mod unread;
 pub mod ustar;
 pub mod verify;
 #[cfg(any(test, feature = "testsupport"))]

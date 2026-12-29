@@ -442,7 +442,7 @@ mod refresh {
     use lazymkv_core::decision::Disposition;
     use lazymkv_core::job::{Event, Failure, FailureClass};
     use lazymkv_core::plan::Mode;
-    use lazymkv_core::record::JobRecord;
+    use lazymkv_core::record::{JobRecord, TuningCopy};
     use lazymkv_core::review::ReviewReason;
     use lazymkv_engine::testkit::{Harness, StepScript};
     use lazymkv_engine::StepResult;
@@ -616,6 +616,71 @@ mod refresh {
         h.wait("a refresh ended and none runs", |h| h.refreshes(&id) > before && !h.busy());
         let job = fs::read(h.job_dir(&id).join("state.json")).unwrap();
         assert_eq!(fs::read(mirror(&h, &id).join("state.json")).unwrap(), job);
+    }
+
+    /// A held job whose copy is pending and whose refresh failed, since no share answered, with nothing running. From
+    /// now on every call of a share panics.
+    fn job_over_panicking_shares() -> (Harness, String) {
+        let h = Harness::new_scripted(line_to("Decide", held()), keeping());
+        for root in [h.staging(), h.tuning()] {
+            let root = root.display().to_string();
+            h.shares().set_reach(&root, Reach::Unreachable("the share did not answer".into()));
+        }
+        let id = job_in(&h, "NeedsReview");
+        refreshed(&h, &id, 1);
+        h.wait("the failed refreshes ended", |h| !h.busy());
+        assert_eq!(h.record(&id).tuning_copy, Some(TuningCopy::Pending));
+        h.shares().panic_with_what_comes();
+        (h, id)
+    }
+
+    /// How many lines of `text` hold `said` and the fake shares' own panic.
+    fn panics_in(text: &str, said: &str) -> usize {
+        text.lines().filter(|line| line.contains(said) && line.contains("the fake was made to panic at ")).count()
+    }
+
+    /// A panic of a share's call ends the refresh as a failed one: it does not run again by itself, and the next
+    /// cleanup pass tries it again.
+    #[test]
+    fn a_refresh_that_panics_ends_and_is_tried_again_at_the_next_pass() {
+        let (h, id) = job_over_panicking_shares();
+        let before = h.refreshes(&id);
+        for n in 1..=2 {
+            h.run_cleanup();
+            refreshed(&h, &id, before + n);
+            h.wait("nothing runs", |h| !h.busy());
+            assert_eq!(h.refreshes(&id), before + n, "it ran again by itself");
+            let job_log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
+            assert_eq!(panics_in(&job_log, "tuning recordings refresh failed: "), n, "{job_log}");
+        }
+        assert_eq!(h.state_of(&id), "NeedsReview");
+    }
+
+    /// The same of the dataset copy, which stays pending.
+    #[test]
+    fn a_copy_that_panics_ends_and_is_tried_again() {
+        let (h, id) = job_over_panicking_shares();
+        for n in 1..=2 {
+            assert_eq!(h.run_copies(), [id.clone()]);
+            h.wait("nothing runs", |h| !h.busy());
+            let job_log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
+            assert_eq!(panics_in(&job_log, "tuning copy retried: still pending: "), n, "{job_log}");
+            assert_eq!(h.record(&id).tuning_copy, Some(TuningCopy::Pending));
+        }
+    }
+
+    /// The same of the cleanup pass, which asks the staging share for a discarded job.
+    #[test]
+    fn a_cleanup_pass_that_panics_ends_and_a_later_one_runs() {
+        let (h, id) = job_over_panicking_shares();
+        let mut c = Client::open(&h);
+        c.snapshot();
+        c.ok("discard", json!({"job": id}));
+        let passes = |h: &Harness| panics_in(&h.engine_log(), "cleanup: the pass panicked: ");
+        h.wait("the discard's pass ended", |h| passes(h) == 1 && !h.busy());
+        h.run_cleanup();
+        h.wait("nothing runs", |h| !h.busy());
+        assert_eq!(passes(&h), 2, "{}", h.engine_log());
     }
 
     #[test]

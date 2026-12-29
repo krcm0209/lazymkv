@@ -1,0 +1,11 @@
+MSG:1005,0,1,"MakeMKV v2.0.0 win(x64-release) started","%1 started","MakeMKV v2.0.0 win(x64-release)"
+MSG:3028,0,3,"Title #1 was added (10 cell(s), 1:28:00)","Title #%1 was added (%2 cell(s), %3)","1","10","1:28:00"
+MSG:3028,0,3,"Title #2 was added (3 cell(s), 0:22:00)","Title #%1 was added (%2 cell(s), %3)","2","3","0:22:00"
+MSG:3028,0,3,"Title #3 was added (3 cell(s), 0:22:00)","Title #%1 was added (%2 cell(s), %3)","3","3","0:22:00"
+MSG:3028,0,3,"Title #4 was added (3 cell(s), 0:22:00)","Title #%1 was added (%2 cell(s), %3)","4","3","0:22:00"
+MSG:3028,0,3,"Title #5 was added (3 cell(s), 0:22:00)","Title #%1 was added (%2 cell(s), %3)","5","3","0:22:00"
+MSG:5015,0,0,"Saving 1 titles into directory","Saving %1 titles into directory %2","1","file://title"
+PRGV:0,32768,65536
+PRGV:0,65536,65536
+MSG:5005,0,1,"1 titles saved","%1 titles saved","1"
+MSG:5036,260,1,"Copy complete. 1 titles saved.","Copy complete. %1 titles saved.","1"

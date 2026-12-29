@@ -5,14 +5,15 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::panic;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::mpsc::{channel, RecvTimeoutError};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use crate::{Reach, ShareConnector};
+use crate::hush::hushed_alike;
+use crate::{NoReach, Reach, ShareConnector};
 
 /// The bound on every share call the engine makes, and on its two bounded listings (design part 9.3; T35-R16,
 /// T35-R17). Def: T35-6. Use: T35-6.
@@ -40,10 +41,11 @@ pub fn seconds_text(duration: Duration) -> String {
 }
 
 /// `call`'s value, or None when it has not returned within `limit` (T35-R17). It runs on a thread of its own, which
-/// is left to end by itself when the limit passes. A panic of `call` is this caller's panic. None too when no thread
-/// could be started. Def: T35-6. Use: T35-6.
+/// is left to end by itself when the limit passes. A panic of `call` is this caller's panic, and hushed when this
+/// caller is (`hushed`). None too when no thread could be started. Def: T35-6. Use: T35-6.
 pub fn within<T: Send + 'static>(limit: Duration, call: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (sent, got) = channel();
+    let call = hushed_alike(call);
     let worker = thread::Builder::new()
         .name("lazymkv-bounded".to_string())
         .spawn(move || {
@@ -68,12 +70,18 @@ enum Kind {
     FreeBytes,
 }
 
-/// A call's answer. An `io::Error` is not `Clone`, so a failed `free_bytes` is kept as its kind and text.
+/// A call's answer. A `reach` that failed has the inner connector's reason beside it. An `io::Error` is not `Clone`, so
+/// a failed `free_bytes` is kept as its kind and text. Of a call that panicked only that is kept.
 #[derive(Clone)]
 enum Answer {
-    Reach(Reach),
+    Reach(Reach, Option<NoReach>),
     FreeBytes(Result<u64, (io::ErrorKind, String)>),
+    Panicked,
 }
+
+/// The panic of every caller whose call panicked. The call's own text can hold what it was given, so it is not
+/// repeated.
+const CALL_PANICKED: &str = "a call to a share failed inside lazymkv";
 
 /// One running call: its answer once it came, and the condition its callers wait on.
 type Pending = Arc<(Mutex<Option<Answer>>, Condvar)>;
@@ -86,26 +94,37 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A share connector whose `reach` and `free_bytes` answer within a limit (design part 9.3; T35-R16). Each call runs
-/// on a thread of its own. No answer within the limit is `Reach::Unreachable` with sentence 17, or an `io::Error` of
-/// kind `TimedOut` with the same text. While a call of one root and kind has not returned, another caller of it waits
-/// for that call's answer, up to the limit, and starts none. `volume` and `access` go straight through, since neither
-/// does any input or output. Def: T35-6. Use: T35-6.
+/// A share connector whose `reach` and `free_bytes` answer within a limit (design part 9.3; T35-R16). Each call runs on
+/// a thread of its own. No answer within the limit is `Reach::Unreachable` with sentence 17, or an `io::Error` of kind
+/// `TimedOut` with the same text. While a call of one root and kind has not returned, another caller of it waits for
+/// that call's answer, up to the limit, and starts none. The panic of a call is a panic of each caller that waits for
+/// it, at once and with `CALL_PANICKED`. `volume`, `access` and `ask_again` go straight through, since none does any
+/// input or output. `refusal` belongs to the last answer a caller of `reach` got: the inner connector's reason, or
+/// `NoReach::NoAnswer` past the limit (the desktop app's engine part, task 9). `try_login` has the same limit, with
+/// sentence 17 as its text past it, and is always a call of its own, since each login is another one (task 12). Def:
+/// T35-6. Use: T35-6.
 pub struct Bounded {
     inner: Arc<dyn ShareConnector>,
     limit: Duration,
     running: Arc<Running>,
+    /// Why the last `reach` of a volume failed, by volume.
+    refusals: Mutex<BTreeMap<String, NoReach>>,
 }
 
 impl Bounded {
     /// `inner`, each `reach` and `free_bytes` of it bounded by `limit` (T35-R16). The engine gives
     /// `SHARE_CALL_LIMIT`. Def: T35-6. Use: T35-6.
     pub fn new(inner: Arc<dyn ShareConnector>, limit: Duration) -> Bounded {
-        Bounded { inner, limit, running: Arc::default() }
+        Bounded { inner, limit, running: Arc::default(), refusals: Mutex::default() }
+    }
+
+    /// The volume of `root`, or `root` itself when it has none.
+    fn volume_or_root(&self, root: &str) -> String {
+        self.inner.volume(root).unwrap_or_else(|| root.to_string())
     }
 
     /// The answer of the running call of `root` and `kind`, started now when none runs; None when it has not come
-    /// within the limit.
+    /// within the limit. Panics when the call did, so `Answer::Panicked` is never given.
     fn ask(&self, root: &str, kind: Kind) -> Option<Answer> {
         let pending = {
             let mut running = lock(&self.running);
@@ -127,31 +146,38 @@ impl Bounded {
         let (answer, answered) = &*pending;
         let waited = answered.wait_timeout_while(lock(answer), self.limit, |answer| answer.is_none());
         let (answer, _) = waited.unwrap_or_else(PoisonError::into_inner);
-        answer.clone()
+        let heard = answer.clone();
+        drop(answer);
+        assert!(!matches!(heard, Some(Answer::Panicked)), "{CALL_PANICKED}");
+        heard
     }
 
     /// Starts the call of `key` on a thread of its own. The thread keeps the connector, so a call that returns after
-    /// the engine stopped still has it; it keeps the running calls only weakly, so it holds nothing else alive.
+    /// the engine stopped still has it; it keeps the running calls only weakly, so it holds nothing else alive. Its
+    /// panic is hushed when the caller's would be.
     fn start(&self, key: (String, Kind), pending: Pending) -> io::Result<()> {
         let inner = Arc::clone(&self.inner);
         let running = Arc::downgrade(&self.running);
-        thread::Builder::new().name("lazymkv-share-call".to_string()).spawn(move || {
-            // Dropped once the call has returned, and when it panics, so the root is then free for a new call.
-            let ended = Ended { running, key: key.clone(), pending: Arc::clone(&pending) };
+        thread::Builder::new().name("lazymkv-share-call".to_string()).spawn(hushed_alike(move || {
             let (root, kind) = &key;
-            let answer = match kind {
-                Kind::Reach => Answer::Reach(inner.reach(root)),
+            let asked = panic::catch_unwind(AssertUnwindSafe(|| match kind {
+                Kind::Reach => match inner.reach(root) {
+                    Reach::Reachable => Answer::Reach(Reach::Reachable, None),
+                    unreachable => Answer::Reach(unreachable, inner.refusal(root)),
+                },
                 Kind::FreeBytes => {
                     Answer::FreeBytes(inner.free_bytes(root).map_err(|error| (error.kind(), error.to_string())))
                 }
-            };
+            }));
             // The call leaves the running calls before its answer is published: whoever asks after hearing that
             // answer starts a call of their own, and is never handed an answer from before they asked.
-            drop(ended);
+            if let Some(running) = running.upgrade() {
+                ended(&running, &key, &pending);
+            }
             let (slot, answered) = &*pending;
-            *lock(slot) = Some(answer);
+            *lock(slot) = Some(asked.unwrap_or(Answer::Panicked));
             answered.notify_all();
-        })?;
+        }))?;
         Ok(())
     }
 }
@@ -160,36 +186,33 @@ impl Bounded {
 fn unstarted(root: &str, kind: Kind, error: &io::Error) -> Answer {
     let text = format!("{root} could not be asked: {error}");
     match kind {
-        Kind::Reach => Answer::Reach(Reach::Unreachable(text)),
+        // The share was not asked, so there is no reason of its own.
+        Kind::Reach => Answer::Reach(Reach::Unreachable(text), None),
         Kind::FreeBytes => Answer::FreeBytes(Err((io::ErrorKind::Other, text))),
     }
 }
 
 /// Removes a call from the running calls once it has returned or panicked, unless a later call has taken its place.
-struct Ended {
-    running: Weak<Running>,
-    key: (String, Kind),
-    pending: Pending,
-}
-
-impl Drop for Ended {
-    fn drop(&mut self) {
-        let Some(running) = self.running.upgrade() else {
-            return;
-        };
-        let mut running = lock(&running);
-        if running.get(&self.key).is_some_and(|pending| Arc::ptr_eq(pending, &self.pending)) {
-            running.remove(&self.key);
-        }
+fn ended(running: &Running, key: &(String, Kind), call: &Pending) {
+    let mut running = lock(running);
+    if running.get(key).is_some_and(|pending| Arc::ptr_eq(pending, call)) {
+        running.remove(key);
     }
 }
 
 impl ShareConnector for Bounded {
     fn reach(&self, root: &str) -> Reach {
-        match self.ask(root, Kind::Reach) {
-            Some(Answer::Reach(reach)) => reach,
-            _ => Reach::Unreachable(did_not_answer(root, self.limit)),
-        }
+        let (reach, why) = match self.ask(root, Kind::Reach) {
+            Some(Answer::Reach(reach, why)) => (reach, why),
+            _ => (Reach::Unreachable(did_not_answer(root, self.limit)), Some(NoReach::NoAnswer)),
+        };
+        let volume = self.volume_or_root(root);
+        let mut refusals = lock(&self.refusals);
+        match why {
+            Some(why) => refusals.insert(volume, why),
+            None => refusals.remove(&volume),
+        };
+        reach
     }
 
     fn free_bytes(&self, root: &str) -> io::Result<u64> {
@@ -208,6 +231,22 @@ impl ShareConnector for Bounded {
         self.inner.access(root)
     }
 
+    fn refusal(&self, root: &str) -> Option<NoReach> {
+        let volume = self.volume_or_root(root);
+        lock(&self.refusals).get(&volume).copied()
+    }
+
+    fn ask_again(&self, root: &str) {
+        self.inner.ask_again(root);
+    }
+
+    fn try_login(&self, share: &str, user: &str, secret_half: &str) -> Result<(), (NoReach, String)> {
+        let (inner, asked) = (Arc::clone(&self.inner), share.to_string());
+        let (user, secret_half) = (user.to_string(), secret_half.to_string());
+        within(self.limit, move || inner.try_login(&asked, &user, &secret_half))
+            .unwrap_or_else(|| Err((NoReach::NoAnswer, did_not_answer(share, self.limit))))
+    }
+
     fn listing_limit(&self) -> Duration {
         self.limit
     }
@@ -223,12 +262,18 @@ mod tests {
 
     use super::*;
     use crate::fakes::FakeShares;
+    use crate::hush::{hushed, is_hushed};
     use crate::testutil::ci_factor;
 
     const LIMIT: Duration = Duration::from_millis(200);
 
     fn bounded(shares: &Arc<FakeShares>) -> Bounded {
         Bounded::new(Arc::clone(shares) as _, LIMIT)
+    }
+
+    /// `bounded` with a limit that a call which answers keeps on a slow runner too, for tests that name no limit.
+    fn bounded_for_ci(shares: &Arc<FakeShares>) -> Bounded {
+        Bounded::new(Arc::clone(shares) as _, LIMIT * ci_factor())
     }
 
     #[test]
@@ -343,6 +388,22 @@ mod tests {
         assert_eq!(caller.join().unwrap(), Reach::Unreachable("/s did not answer within 0.2 s".into()));
     }
 
+    /// The inner connector is asked again while a call of the same root still hangs.
+    #[test]
+    fn asking_again_goes_to_the_inner_connector_and_never_waits() {
+        let shares = Arc::new(FakeShares::new());
+        let wait = Duration::from_secs(5) * ci_factor();
+        let bounded = Arc::new(Bounded::new(Arc::clone(&shares) as _, wait * 2));
+        let gate = shares.stall("/s");
+        let stalled = Arc::clone(&bounded);
+        let caller = std::thread::spawn(move || stalled.reach("/s"));
+        assert!(gate.wait_for_caller(wait));
+        bounded.ask_again("/s");
+        assert_eq!((shares.asked_again("/s"), shares.reaches("/s")), (1, 1));
+        gate.release();
+        assert_eq!(caller.join().unwrap(), Reach::Reachable);
+    }
+
     #[test]
     fn volume_and_access_never_wait() {
         let shares = Arc::new(FakeShares::new());
@@ -356,6 +417,168 @@ mod tests {
         assert_eq!(bounded.volume("/s"), Some("/a".to_string()));
         assert_eq!(bounded.access("/s"), Some("local folder"));
         caller.join().unwrap();
+    }
+
+    /// Every word of the inner connector comes through, for each folder of the share, and ends with the next answer.
+    #[test]
+    fn the_inner_connectors_reason_is_passed_through() {
+        let shares = Arc::new(FakeShares::new());
+        let bounded = bounded_for_ci(&shares);
+        shares.same_volume("/s", "/s/other");
+        assert_eq!(bounded.refusal("/s"), None);
+        for why in [NoReach::NoAnswer, NoReach::NoShare, NoReach::AsksLogin, NoReach::LoginRefused,
+            NoReach::LoginBlocked, NoReach::OtherLogin, NoReach::NoAccess, NoReach::Other] {
+            shares.refuse("/s", why);
+            assert!(matches!(bounded.reach("/s"), Reach::Unreachable(_)), "{why:?}");
+            assert_eq!([bounded.refusal("/s"), bounded.refusal("/s/other")], [Some(why); 2]);
+        }
+        assert_eq!(bounded.refusal("/m"), None, "another volume was not asked");
+        // A connector that does not say why, then one that got in.
+        shares.set_reach("/s", Reach::Unreachable("cable out".into()));
+        bounded.reach("/s");
+        assert_eq!(bounded.refusal("/s"), None);
+        shares.refuse("/s", NoReach::AsksLogin);
+        bounded.reach("/s");
+        shares.set_reach("/s", Reach::Reachable);
+        assert_eq!((bounded.reach("/s"), bounded.refusal("/s")), (Reach::Reachable, None));
+    }
+
+    /// A call past its limit is no answer, whatever the inner connector said before, and `refusal` waits for no call.
+    #[test]
+    fn a_call_past_its_limit_is_no_answer_and_refusal_never_waits() {
+        let shares = Arc::new(FakeShares::new());
+        shares.refuse("/s", NoReach::LoginRefused);
+        let bounded = Arc::new(bounded_for_ci(&shares));
+        bounded.reach("/s");
+        let gate = shares.stall("/s");
+        let stalled = Arc::clone(&bounded);
+        let caller = std::thread::spawn(move || stalled.reach("/s"));
+        assert!(gate.wait_for_caller(Duration::from_secs(5) * ci_factor()));
+        // The call still runs, so the answer before it stands.
+        assert_eq!(bounded.refusal("/s"), Some(NoReach::LoginRefused));
+        caller.join().unwrap();
+        assert_eq!(bounded.refusal("/s"), Some(NoReach::NoAnswer));
+        // The late answer of the slow call changes nothing until the share is asked again.
+        gate.release();
+        let deadline = Instant::now() + Duration::from_secs(5) * ci_factor();
+        while !lock(&bounded.running).is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(bounded.refusal("/s"), Some(NoReach::NoAnswer));
+        bounded.reach("/s");
+        assert_eq!(bounded.refusal("/s"), Some(NoReach::LoginRefused));
+    }
+
+    /// A call that panics ends at once for every caller that waits for it, in words that hold nothing of its own text.
+    /// Then the root is free for a new call.
+    #[test]
+    fn a_call_that_panics_is_the_panic_of_every_caller() {
+        let wait = Duration::from_secs(5) * ci_factor();
+        for kind in [Kind::Reach, Kind::FreeBytes] {
+            let shares = Arc::new(FakeShares::new());
+            shares.panic_with_what_comes();
+            // This test never sees the limit pass.
+            let bounded = Arc::new(Bounded::new(Arc::clone(&shares) as _, Duration::from_secs(3600)));
+            let (sent, got) = channel();
+            let ask = || {
+                let (bounded, sent) = (Arc::clone(&bounded), sent.clone());
+                std::thread::spawn(move || {
+                    let asked = panic::catch_unwind(AssertUnwindSafe(|| match kind {
+                        Kind::Reach => drop(bounded.reach("/s")),
+                        Kind::FreeBytes => drop(bounded.free_bytes("/s")),
+                    }));
+                    sent.send(asked.map_err(|panicked| match panicked.downcast_ref::<&str>() {
+                        Some(text) => Some(text.to_string()),
+                        None => panicked.downcast_ref::<String>().cloned(),
+                    }))
+                });
+            };
+            let failed = Ok(Err(Some("a call to a share failed inside lazymkv".to_string())));
+            let gate = shares.stall("/s");
+            ask();
+            assert!(gate.wait_for_caller(wait), "{kind:?}");
+            let pending = Arc::clone(lock(&bounded.running).get(&("/s".to_string(), kind)).expect("a running call"));
+            let holders = Arc::strong_count(&pending);
+            ask();
+            let deadline = Instant::now() + wait;
+            while Arc::strong_count(&pending) == holders && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(Arc::strong_count(&pending) > holders, "{kind:?}: the second caller did not join the call");
+            gate.release();
+            assert_eq!([got.recv_timeout(wait), got.recv_timeout(wait)], [failed.clone(), failed.clone()], "{kind:?}");
+            let calls = || shares.reaches("/s") + shares.free_reads("/s");
+            assert_eq!(calls(), 1, "{kind:?}");
+            ask();
+            assert_eq!((got.recv_timeout(wait), calls()), (failed, 2), "{kind:?}: the root was not free");
+        }
+    }
+
+    /// A tried login has the inner connector's word and text, and past the limit those of `Bounded`. `refusal` is not
+    /// about it.
+    #[test]
+    fn a_login_is_tried_within_the_limit() {
+        let shares = Arc::new(FakeShares::new());
+        let bounded = Arc::new(bounded_for_ci(&shares));
+        shares.accept_login("/s", "someone", "right");
+        assert_eq!(bounded.try_login("/s", "someone", "right"), Ok(()));
+        let refused = |why: NoReach| Err((why, format!("the fake refused it: {why:?}")));
+        assert_eq!(bounded.try_login("/s", "someone", "wrong"), refused(NoReach::LoginRefused));
+        shares.refuse("/s", NoReach::OtherLogin);
+        assert_eq!(bounded.try_login("/s", "someone", "right"), refused(NoReach::OtherLogin));
+        assert_eq!(shares.logins(), 3);
+        let gate = shares.stall("/s");
+        let (sent, got) = channel();
+        let asking = Arc::clone(&bounded);
+        std::thread::spawn(move || sent.send(asking.try_login("/s", "someone", "right")));
+        let answer = got.recv_timeout(Duration::from_secs(5) * ci_factor());
+        gate.release();
+        let late = did_not_answer("/s", bounded.listing_limit());
+        assert_eq!(answer, Ok(Err((NoReach::NoAnswer, late))), "no answer came at the limit");
+        assert_eq!(bounded.refusal("/s"), None);
+    }
+
+    /// A share call runs on a thread of its own, whose panic is hushed when its caller is.
+    #[test]
+    fn the_calls_of_a_hushed_caller_are_hushed_too() {
+        /// Counts its calls and the hushed ones.
+        #[derive(Default)]
+        struct Listens(Mutex<(usize, usize)>);
+        impl Listens {
+            fn heard(&self) {
+                let mut heard = lock(&self.0);
+                *heard = (heard.0 + 1, heard.1 + usize::from(is_hushed()));
+            }
+        }
+        impl ShareConnector for Listens {
+            fn reach(&self, _: &str) -> Reach {
+                self.heard();
+                Reach::Reachable
+            }
+            fn free_bytes(&self, _: &str) -> io::Result<u64> {
+                self.heard();
+                Ok(0)
+            }
+            fn volume(&self, _: &str) -> Option<String> {
+                None
+            }
+            fn try_login(&self, _: &str, _: &str, _: &str) -> Result<(), (NoReach, String)> {
+                self.heard();
+                Ok(())
+            }
+        }
+        for (hush, count) in [(false, 0), (true, 4)] {
+            let inner = Arc::new(Listens::default());
+            let (bounded, late) = (Bounded::new(Arc::clone(&inner) as _, SHARE_CALL_LIMIT), Arc::clone(&inner));
+            let calls = || {
+                bounded.reach("/s");
+                bounded.free_bytes("/s").unwrap();
+                bounded.try_login("/s", "someone", "half").unwrap();
+                within(SHARE_CALL_LIMIT, move || late.heard()).unwrap();
+            };
+            if hush { hushed(calls) } else { calls() }
+            assert_eq!(*lock(&inner.0), (4, count), "{hush}");
+        }
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! failure outcomes, the resume rules, one test per row of the reducer table (Shared interfaces, `core::job`), the job
 //! ID and the job lookup. Every input is built here; nothing is read from a file.
 
+use crate::folders::FolderAnswer;
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use crate::remembered::{
     AudioOverride, AudioTrackOverride, Collision, CollisionAnswer, SubtitleOverride, SubtitleTrackOverride, TitleOverrideEntry,
@@ -94,8 +95,8 @@ fn sample_states() -> Vec<State> {
 }
 
 /// Overrides with an entry in every list: Set identity (a show), the season, Assign titles (episodes, a named cut, an
-/// ignored title), Override tracks (a kept audio track, a commentary one, a subtitle kept as forced, a dropped one) and
-/// one Resolve collision answer per `Collision` value.
+/// ignored title), Override tracks (a kept audio track, a commentary one, a subtitle kept as forced, a dropped one),
+/// one Resolve collision answer per `Collision` value and the folder.
 fn full_overrides() -> Overrides {
     Overrides {
         identity: Some(TmdbIdentity { kind: TmdbKind::Tv, id: 2316 }),
@@ -118,13 +119,14 @@ fn full_overrides() -> Overrides {
             CollisionAnswer { path: r"\\nas\media\Movies\Film\Film.mkv".to_string(), action: Collision::KeepBoth },
             CollisionAnswer { path: r"\\nas\media\Movies\Other\Other.mkv".to_string(), action: Collision::Discard },
         ],
+        folder: Some(FolderAnswer::Use("Example Show (2005)".to_string())),
     }
 }
 
 /// One event of every variant, with every value of each boolean, mode, disposition and tool field, the failure events
 /// with a MediaReadError failure (CopyFailed also with Unknown), DecisionDone also with a path collision and with no
 /// final path, and ReviewApproved also with entries in the lists of `Overrides` and with the entries of
-/// `full_overrides` (75 events).
+/// `full_overrides` (78 events).
 fn sample_events() -> Vec<Event> {
     let read = failure(FailureClass::MediaReadError);
     let mut events = vec![
@@ -142,6 +144,8 @@ fn sample_events() -> Vec<Event> {
         Event::SpaceFreed,
         Event::TitleRipped,
         Event::TitleRipFailed { failure: read },
+        Event::TitleUnreadable,
+        Event::DiscUnfinished,
     ];
     for last in [false, true] {
         events.push(Event::TitleVerified { last });
@@ -314,7 +318,7 @@ fn the_waiting_reasons_are_spec_12s_six_in_its_order_and_the_open_answers() {
 }
 
 #[test]
-fn the_notification_events_are_spec_12s_eight_with_their_fields() {
+fn the_notification_events_are_spec_12s_ten_with_their_fields() {
     let cases = [
         (NotifyEvent::DiscDone, "disc_done", r#"{"event":"disc_done"}"#),
         (NotifyEvent::AlreadyRipped, "already_ripped", r#"{"event":"already_ripped"}"#),
@@ -332,6 +336,12 @@ fn the_notification_events_are_spec_12s_eight_with_their_fields() {
             r#"{"event":"failed","class":"MediaReadError"}"#,
         ),
         (NotifyEvent::EjectFailed, "eject_failed", r#"{"event":"eject_failed"}"#),
+        (
+            NotifyEvent::FoldersClosed { folders: vec!["movies_root".to_string(), "tv_root".to_string()] },
+            "folders_closed",
+            r#"{"event":"folders_closed","folders":["movies_root","tv_root"]}"#,
+        ),
+        (NotifyEvent::Test, "test", r#"{"event":"test"}"#),
     ];
     for (event, name, written) in cases {
         assert_eq!(event.as_str(), name);
@@ -505,6 +515,7 @@ fn an_event_is_written_with_its_name_under_event_and_its_fields_beside_it() {
                 action: SubtitleOverride::Keep { role: SubtitleRole::Forced },
             }],
             collision: vec![CollisionAnswer { path: "Film.mkv".to_string(), action: Collision::KeepBoth }],
+            folder: None,
         },
         approved_reasons: vec![ReviewReason::TvUnmapped],
     };
@@ -1048,6 +1059,7 @@ fn title_decision(disposition: Disposition, reviews: Vec<ReviewReason>, path: bo
             menu: Vec::new(),
             in_doubt: Vec::new(),
             remembered_by: Vec::new(),
+            doubted_by_menu: false,
         },
         subtitles: SubtitleDecision {
             kept: Vec::new(),
@@ -1079,6 +1091,7 @@ fn title_decision(disposition: Disposition, reviews: Vec<ReviewReason>, path: bo
         misnumbered: None,
         off_length: None,
         short: None,
+        missing: Vec::new(),
         confidences: Confidences { identity: 0.95, title: 0.98, track: 0.95 },
         reviews,
         notes: Vec::new(),
@@ -1264,7 +1277,6 @@ fn a_copy_ejected_sends_disc_done_and_waits_to_be_held() {
         step(&State::RipVerified { after_copy: true }, &Event::Ejected),
         (State::Ejected { after_copy: true }, vec![notify(NotifyEvent::DiscDone)])
     );
-    assert!(rejects(&State::Copying, &Event::Ejected));
 }
 
 #[test]
@@ -1303,13 +1315,35 @@ fn a_copy_whose_scan_failed_switches_to_direct_mode_with_a_note_and_checks_space
 }
 
 #[test]
-fn a_first_read_failure_of_the_copy_fails_the_job_with_media_read_error() {
+fn a_first_read_failure_of_the_copy_ejects_the_disc() {
     assert_eq!(
         step(&State::Copying, &Event::CopyFailed { failure: failure(FailureClass::MediaReadError), second: false }),
-        (
-            State::Failed { class: FailureClass::MediaReadError, from: boxed(State::Copying) },
-            vec![notify(NotifyEvent::Failed { class: FailureClass::MediaReadError })]
-        )
+        (State::Copying, vec![Action::Eject])
+    );
+}
+
+#[test]
+fn a_copy_that_cannot_be_read_is_ejected_and_waits_for_its_disc() {
+    let class = FailureClass::MediaReadError;
+    let unread = Event::CopyFailed { failure: failure(class), second: false };
+    let failed = notify(NotifyEvent::Failed { class });
+    for (ejected, told) in [
+        (Event::Ejected, vec![failed.clone()]),
+        (Event::EjectFailed, vec![failed, notify(NotifyEvent::EjectFailed)]),
+    ] {
+        let (end, actions) = walk(State::Copying, &[unread.clone(), ejected]);
+        assert_eq!(end, State::Failed { class, from: boxed(State::Copying) });
+        assert_eq!(actions, [vec![Action::Eject], told]);
+    }
+}
+
+/// T36-R22: `cancel` gives class Unknown, and only a read error ejects.
+#[test]
+fn a_cancelled_copy_leaves_the_disc_in() {
+    let class = FailureClass::Unknown;
+    assert_eq!(
+        step(&State::Copying, &Event::CopyFailed { failure: failure(class), second: false }),
+        (State::Failed { class, from: boxed(State::Copying) }, vec![notify(NotifyEvent::Failed { class })])
     );
 }
 
@@ -1549,6 +1583,25 @@ fn an_approved_job_whose_decision_made_again_raises_path_collision_is_held_at_th
     }
 }
 
+/// LF-R6: an approval without an answer to the question would file into a second folder of the same work.
+#[test]
+fn an_approval_does_not_clear_folder_found() {
+    let reasons = vec![ReviewReason::FolderFound];
+    let (end, actions) = walk(
+        State::NeedsReview { held: Held::DispositionGate },
+        &[
+            Event::ReviewApproved { overrides: Overrides::default(), approved_reasons: reasons.clone() },
+            Event::DecisionDone { disposition: Disposition::NeedsReview, reasons: reasons.clone(), has_path: true },
+        ],
+    );
+    assert_eq!(end, State::NeedsReview { held: Held::DispositionGate });
+    assert_eq!(actions, [vec![Action::Decide], vec![notify(NotifyEvent::NeedsReview { reasons })]]);
+    // With the question answered the decision no longer has the reason.
+    let approved = State::Decided { approved: Some(vec![ReviewReason::FolderFound]) };
+    let answered = Event::DecisionDone { disposition: Disposition::AutoFile, reasons: Vec::new(), has_path: true };
+    assert_eq!(step(&approved, &answered), (approved.clone(), vec![Action::CheckSpace]));
+}
+
 #[test]
 fn an_approved_job_whose_decision_made_again_has_no_final_path_is_held_at_the_gate() {
     // Open point 38: `decide` gives NeedsReview whenever the path is None; `has_path` false says so, with any reasons.
@@ -1576,10 +1629,12 @@ fn an_approved_job_whose_decision_made_again_is_held_only_by_a_low_confidence_go
 }
 
 #[test]
-fn an_approved_job_goes_on_for_every_review_reason_the_owner_approved_but_path_collision() {
-    // 8.8: the owner approved the reasons the job carried; only path_collision (and a missing path) still blocks the file.
+fn an_approved_job_goes_on_for_every_review_reason_the_owner_approved_but_path_collision_and_folder_found() {
+    // 8.8: the owner approved the reasons the job carried; only path_collision, folder_found (LF-R6) and a missing path
+    // still block the file.
     let approved = State::Decided { approved: Some(ReviewReason::ALL.to_vec()) };
-    for reason in ReviewReason::ALL.into_iter().filter(|reason| *reason != ReviewReason::PathCollision) {
+    let blocks = [ReviewReason::PathCollision, ReviewReason::FolderFound];
+    for reason in ReviewReason::ALL.into_iter().filter(|reason| !blocks.contains(reason)) {
         assert_eq!(
             step(&approved, &Event::DecisionDone { disposition: Disposition::NeedsReview, reasons: vec![reason], has_path: true }),
             (approved.clone(), vec![Action::CheckSpace]),
@@ -2248,16 +2303,60 @@ fn reinserting_the_disc_resumes_only_a_media_read_error() {
 fn reinserting_the_disc_after_a_copy_read_failure_restarts_the_copy_from_scratch() {
     let (end, actions) = walk(
         State::Copying,
-        &[Event::CopyFailed { failure: failure(FailureClass::MediaReadError), second: false }, Event::MediaArrived],
+        &[
+            Event::CopyFailed { failure: failure(FailureClass::MediaReadError), second: false },
+            Event::Ejected,
+            Event::MediaArrived,
+        ],
     );
     assert_eq!(end, State::Copying);
     assert_eq!(
         actions,
         [
+            vec![Action::Eject],
             vec![notify(NotifyEvent::Failed { class: FailureClass::MediaReadError })],
             vec![Action::EmptyCopyDirectory, Action::CopyDisc, notify(NotifyEvent::Resumed)],
         ]
     );
+}
+
+// `reduce`: a title that cannot be read is put off, and a disc with no title left to try comes out (PU5-R1, PU5-R11).
+
+#[test]
+fn an_unreadable_title_goes_on_to_the_next_one() {
+    assert_eq!(step(&State::Ripping, &Event::TitleUnreadable), (State::Ripping, vec![Action::RipTitle]));
+}
+
+#[test]
+fn an_unfinished_disc_is_ejected_and_the_job_waits_for_it() {
+    let (failed, actions) = walk(State::Ripping, &[Event::DiscUnfinished, Event::Ejected]);
+    let class = FailureClass::MediaReadError;
+    assert_eq!(failed, State::Failed { class, from: boxed(State::Ripping) });
+    assert_eq!(actions, [vec![Action::Eject], vec![notify(NotifyEvent::Failed { class })]]);
+    assert_eq!(
+        step(&failed, &Event::MediaArrived),
+        (State::Ripping, vec![Action::EmptyTitleDirectory, Action::RipTitle, notify(NotifyEvent::Resumed)])
+    );
+}
+
+#[test]
+fn an_unfinished_disc_that_cannot_be_ejected_says_both() {
+    let (failed, actions) = walk(State::Ripping, &[Event::DiscUnfinished, Event::EjectFailed]);
+    let class = FailureClass::MediaReadError;
+    assert_eq!(failed, State::Failed { class, from: boxed(State::Ripping) });
+    assert_eq!(
+        actions,
+        [vec![Action::Eject], vec![notify(NotifyEvent::Failed { class }), notify(NotifyEvent::EjectFailed)]]
+    );
+}
+
+#[test]
+fn only_ripping_takes_the_two_new_events() {
+    for state in sample_states().into_iter().filter(|state| *state != State::Ripping) {
+        for event in [Event::TitleUnreadable, Event::DiscUnfinished] {
+            assert!(rejects(&state, &event), "{state:?} + {event:?}");
+        }
+    }
 }
 
 #[test]

@@ -1,12 +1,14 @@
 //! `lazymkvctl review` (phase 3 design, parts 6.3, 7 and 11; rulings T32-R1, T32-R3, T32-R6, T32-E15, T33-R13): the
-//! owner's command for settling a held job, and for changing a filed one. It opens one connection, asks the engine for
-//! the job's review document, prints the sheet (`review_doc::render`), asks one short question per open item (one
-//! letter, or Enter), and sends one `review_action` with the answers: `approve` for a held job, `refinalise` for a
-//! filed one. Standard error never holds a subtitle line: the owner's dialogue text goes to standard output
-//! only, as part of the sheet.
+//! owner's command for settling a held job, and for changing a filed one. It asks the engine for the job's
+//! review document, prints the sheet (`review_doc::render`), asks one short question per open item (one letter, or
+//! Enter), and sends one `review_action` with the answers: `approve` for a held job, `refinalise` for a filed one.
+//! Each request goes over a connection of its own (`peer::ask`), so an answer may take as long as the user needs.
+//! Standard error never holds a subtitle line: the owner's dialogue text goes to standard output only, as part of the
+//! sheet.
 
 mod discard;
 mod episodes;
+mod folder;
 mod guided;
 mod identity;
 mod one_line;
@@ -16,15 +18,17 @@ mod tests;
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
 
+use lazymkv_core::folders::FolderAnswer;
 use lazymkv_core::lookup::tmdb::TmdbIdentity;
 use lazymkv_core::remembered::TitleRole;
 use lazymkv_core::review_doc::{self, Answers, DocTitle, HeldAs, Item, ItemKind, PointKind, ReviewDoc, IDENTITY_ID};
 use lazymkv_core::review_tv;
 use lazymkv_dev::Args;
+use lazymkv_platform::IpcConnector;
 use serde_json::json;
 
 use crate::engine_cmds::{ENGINE_COMMANDS, print_json};
-use crate::peer::Peer;
+use crate::peer::ask;
 use crate::{argument_error, Env};
 
 pub(crate) use discard::discard;
@@ -77,6 +81,8 @@ const TITLES_UNANSWERED: &str = "which title is the film";
 /// What is left unanswered when the open identity is left as it is and a wanted title has no final path (ruling
 /// T34-E30).
 const IDENTITY_UNANSWERED: &str = "which film this is";
+/// What is left unanswered when the folder question is open and no folder is given.
+const FOLDER_UNANSWERED: &str = "which folder it goes in";
 /// Sentence 6: asked after `c` at a title's question, until the typed name is one a cut can have (T34-R8).
 const CUT_NAME: &str =
     "Name of this cut, 1 to 32 characters, for example Extended Cut or Director's Cut. Enter goes back:";
@@ -126,13 +132,14 @@ fn options(words: &[String]) -> Result<Options, String> {
     Ok(Options { job, all, json, answers, yes })
 }
 
-/// `lazymkvctl review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]` (`argv[0]` is `review`): one connection,
-/// where request 1 is `review`, then a second `review` for a show or a season the owner gave (phase 4 design, part 8.2)
-/// or for another film picked at the questions, then `review_action` (or `discard_preview` and `discard`, or `discard`
-/// with an identity to remember). Exits 0 when the engine accepted, a filed job's `refinalise` included (`REFILED`),
-/// when the owner said "not yet" or the input ended, when only the sheet was printed, and when the answers to a filed
-/// job change nothing, so nothing is sent (`NO_CHANGE_FILED`); 1 when the engine refused; 2 for an argument error; 4
-/// when no engine answered or it closed the connection, or its review document is not one this version reads.
+/// `lazymkvctl review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]` (`argv[0]` is `review`): request 1 is
+/// `review`, then comes a second `review` for a show or a season the owner gave (phase 4 design, part 8.2) or for
+/// another film picked at the questions or given beside a folder, then `review_action` (or `discard_preview` and
+/// `discard`, or `discard` with an identity to remember). Exits 0 when the engine accepted, a filed job's
+/// `refinalise` included (`REFILED`), when the owner said "not yet" or the input ended, when only the sheet was
+/// printed, and when the answers to a filed job change nothing, so nothing is sent (`NO_CHANGE_FILED`); 1 when the
+/// engine refused; 2 for an argument error; 4 when no engine answered or it closed the connection, or its review
+/// document is not one this version reads.
 pub(crate) fn run(argv: &[String], env: Env) -> i32 {
     let Env { connector, stdin, out, err, interactive, .. } = env;
     let options = match options(&argv[1..]) {
@@ -143,14 +150,7 @@ pub(crate) fn run(argv: &[String], env: Env) -> i32 {
             return argument_error(err, "review", &message);
         }
     };
-    let mut peer = match Peer::connect(connector) {
-        Ok(peer) => peer,
-        Err(message) => {
-            let _ = writeln!(err, "{message}");
-            return 4;
-        }
-    };
-    let document = match peer.ask("review", json!({"job": options.job, "all": options.all})) {
+    let document = match ask(connector, "review", json!({"job": options.job, "all": options.all})) {
         Ok(document) => document,
         Err(failure) => return failure.report(err),
     };
@@ -166,11 +166,11 @@ pub(crate) fn run(argv: &[String], env: Env) -> i32 {
     let built = Built { identity: doc.identity.tmdb, season: doc.show.as_ref().and_then(|show| show.season) };
     let job = options.job.clone();
     let input = BufReader::new(stdin);
-    let (picked, season_given) = (None, None);
+    let (picked, season_given, folder) = (None, None, None);
     let (by_enter, confirmed) = (BTreeSet::new(), Vec::new());
     let all = options.all;
     let session =
-        Session { peer, doc, job, all, built, picked, season_given, by_enter, confirmed, input, out, err };
+        Session { connector, doc, job, all, built, picked, season_given, folder, by_enter, confirmed, input, out, err };
     if options.yes || !options.answers.is_empty() {
         session.on_the_command_line(&options)
     } else if interactive {
@@ -193,9 +193,9 @@ struct Built {
     season: Option<u32>,
 }
 
-/// One review: the connection, the document, what it was built for, and the owner's streams.
+/// One review: the way to the engine, the document, what it was built for, and the owner's streams.
 struct Session<'a> {
-    peer: Peer,
+    connector: Option<&'a dyn IpcConnector>,
     doc: ReviewDoc,
     job: String,
     /// `--all`, which a `review` asked again keeps.
@@ -207,6 +207,9 @@ struct Session<'a> {
     /// The season the owner answered in this run (the season question, Enter on its standing season included, or
     /// `--answer season=`): what a show's approval carries (T43-E47).
     season_given: Option<u32>,
+    /// The folder the owner answered in this run, at the folder question (Enter on the one it takes included) or with
+    /// `--answer folder=`; None also for the folder a filed job is in.
+    folder: Option<FolderAnswer>,
     /// The IDs whose word Enter gave, or the sheet without a question: they are sent as answers, and the user named
     /// nothing by them (KP3-E1).
     by_enter: BTreeSet<String>,
@@ -241,41 +244,67 @@ impl Session<'_> {
         let _ = writeln!(self.out, "{}", review_doc::render(&self.doc));
     }
 
-    /// No terminal and no answers: the sheet, and how to answer it.
+    /// No terminal and no answers: the sheet, and how to answer it. The ID of the folder is named where the sheet asks
+    /// for one.
     fn sheet_only(mut self) -> i32 {
         self.print_sheet();
+        let folder = self.asks_folder();
         if self.filed() {
             // A sheet that ends with why the job cannot be filed again says nothing more.
             if self.doc.cannot_refile.is_none() {
+                let ids = match folder {
+                    true => "\"identity\" for the film, and \"folder\" for the folder in your library.",
+                    false => "and \"identity\" for the film.",
+                };
                 let _ = writeln!(
                     self.out,
                     "To change it, run lazymkvctl review {} at a terminal, or give --answer ID=WORD and --yes. \
-                     An ID is \"sub 9\" or \"audio 2\" for a track, \"title\" for a title, and \"identity\" for the \
-                     film.",
+                     An ID is \"sub 9\" or \"audio 2\" for a track, \"title\" for a title, {ids}",
                     self.job_again()
                 );
             }
             return 0;
         }
+        let ids = match folder {
+            true => {
+                "\"collision\" for a file already in the library, and \"folder\" for the folder in your library."
+            }
+            false => "and \"collision\" for a file already in the library.",
+        };
         let _ = writeln!(
             self.out,
             "To answer it, run lazymkvctl review {} at a terminal, or give --answer ID=WORD and --yes. \
-             An ID is \"sub 9\" or \"audio 2\" for a track, \"title\" for a title, \"identity\" for the film, and \
-             \"collision\" for a file already in the library.",
+             An ID is \"sub 9\" or \"audio 2\" for a track, \"title\" for a title, \"identity\" for the film, {ids}",
             self.job_again()
         );
         0
     }
 
+    /// The library folder that is not set, so that no answer files the job; None for a job that has it.
+    fn missing_folder(&self) -> Option<&'static str> {
+        let folder = if self.doc.tv { "Shows" } else { "Movies" };
+        self.doc.no_library_folder.then_some(folder)
+    }
+
+    /// Says before the last question that filing now would hold the job again for want of a library folder.
+    fn say_no_folder(&mut self) {
+        if let Some(folder) = self.missing_folder() {
+            let _ = writeln!(self.out, "No {folder} folder is set. Filing now would hold the job again.");
+        }
+    }
+
     /// Ruling T34-E30, read from the document and `words` only: `IDENTITY_UNANSWERED` when the identity point is open
-    /// (answerable, with a reason), `words` give no identity and a wanted title has no final path; then
+    /// (answerable, with a reason), the job names no film, `words` give none and a wanted title has no final path (one
+    /// of a known film may have none for want of a library folder, or while its folder is open or gone); then
+    /// `FOLDER_UNANSWERED` when `words` leave the folder open (`folder_left_open`); then
     /// `TITLES_UNANSWERED` when `words` give no title answer and two or more wanted titles share a final path. The
     /// engine holds such a job again.
     fn unanswered_points(&self, words: &[(String, String)]) -> Vec<String> {
+        let folder = self.folder_left_open(words).then(|| FOLDER_UNANSWERED.to_string());
         // A show's sheet names every title and its identity in the answers it sends (T43-R11): the engine says what
-        // is still missing when it holds the job again (design part 8.6).
+        // is still missing when it holds the job again (design part 8.6), but for the folder, which has a question.
         if self.doc.show.is_some() {
-            return Vec::new();
+            return folder.into_iter().collect();
         }
         let wanted: Vec<&DocTitle> = self.doc.titles.iter().filter(|title| title.role != "not_wanted").collect();
         let mut unanswered = Vec::new();
@@ -285,10 +314,11 @@ impl Session<'_> {
                 && !point.reasons.is_empty()
                 && point.items.iter().any(|id| id == IDENTITY_ID)
         });
-        let identity_given = words.iter().any(|(id, _)| id == IDENTITY_ID);
-        if identity_open && !identity_given && wanted.iter().any(|title| title.final_path.is_none()) {
+        let known = self.doc.identity.tmdb.is_some() || words.iter().any(|(id, _)| id == IDENTITY_ID);
+        if identity_open && !known && wanted.iter().any(|title| title.final_path.is_none()) {
             unanswered.push(IDENTITY_UNANSWERED.to_string());
         }
+        unanswered.extend(folder);
         let items = self.doc.titles.iter().flat_map(|title| &title.items);
         let title_ids: Vec<&String> = items.filter(|item| item.kind == ItemKind::Title).map(|item| &item.id).collect();
         let titles_given = words.iter().any(|(id, _)| title_ids.contains(&id));
@@ -300,16 +330,48 @@ impl Session<'_> {
         unanswered
     }
 
-    /// The path of each collision item the sheet asks about that `words` leave unanswered: approving without an
-    /// answer for it holds the job again (ruling T32-E26).
+    /// The path, as the terminal shows it, of each collision item the sheet asks about that `words` leave unanswered:
+    /// approving without an answer for it holds the job again (ruling T32-E26). None once a folder is answered that
+    /// the sheet's paths are not in (`leaves_its_paths`): nothing is filed at them then.
     fn unanswered_collisions(&self, words: &[(String, String)]) -> Vec<String> {
+        if self.leaves_its_paths() {
+            return Vec::new();
+        }
         let answered = |item: &Item| words.iter().any(|(id, _)| *id == item.id);
         let dropped = self.not_wanted_keys(words);
         self.questions()
             .into_iter()
             .filter(|(key, item)| item.kind == ItemKind::Collision && !answered(item) && !dropped.contains(key))
-            .map(|(_, item)| item.path.clone().unwrap_or(item.describe))
+            .map(|(_, item)| review_doc::shown_path(&item))
             .collect()
+    }
+
+    /// The line before the last question for `what`, which is left unanswered: filing now holds the job, "again" when
+    /// it is held now. For the folder while one that was picked is gone (`DocFolder.gone`), the engine looks for that
+    /// one first.
+    fn not_answered(&self, what: &str) -> String {
+        let again = if self.filed() { "" } else { " again" };
+        let then = match self.looks_for_the_old_folder(what) {
+            true => format!("looks for the old folder again, and holds the job{again} if it is still gone"),
+            false => format!("would hold the job{again}"),
+        };
+        format!("Not answered: {what}. Filing now {then}.")
+    }
+
+    /// The line in place of the accepted line for `what`, which was left unanswered: `not_answered`'s, once the engine
+    /// has accepted.
+    fn accepted_without(&self, what: &str) -> String {
+        let again = if self.filed() { "" } else { " again" };
+        let then = match self.looks_for_the_old_folder(what) {
+            true => format!("lazymkv looks for the old folder again, and holds the job{again} if it is still gone"),
+            false => format!("The job will be held{again} until {what} is answered"),
+        };
+        format!("Accepted. {then}.")
+    }
+
+    /// Whether `what` is the folder question and a folder that was picked is gone.
+    fn looks_for_the_old_folder(&self, what: &str) -> bool {
+        what == FOLDER_UNANSWERED && self.doc.folder.as_ref().is_some_and(|folder| folder.gone.is_some())
     }
 
     /// `id` as the document names an item: whole, or without its title key when the job has one title.
@@ -322,7 +384,7 @@ impl Session<'_> {
     }
 
     /// `words` in the order of the document's items, so the line that gives them again reads as the sheet does; an id
-    /// that is no item's (the identity's) comes first.
+    /// that is no item's (the identity's, the season's and the folder's) comes first.
     fn in_document_order(&self, mut words: Vec<(String, String)>) -> Vec<(String, String)> {
         let ids: Vec<&String> = self.doc.titles.iter().flat_map(|title| &title.items).map(|item| &item.id).collect();
         words.sort_by_key(|(id, _)| ids.iter().position(|each| *each == id).map_or(0, |at| at + 1));
@@ -412,10 +474,12 @@ impl Session<'_> {
     /// Sends the owner's answers as `review_action`'s `approve` (`refinalise` for a filed job), and says how to watch
     /// the job when the engine accepts (ruling T32-R6); it does not wait for the remux. The accepted line is `ACCEPTED`
     /// for a held job and `REFILED` for a filed job. With something left `unanswered` the engine holds the job again,
-    /// so each gets `Accepted. The job will be held again until <what> is answered.` in place of the accepted line:
+    /// so each gets a line that says so (`accepted_without`) in place of the accepted line:
     /// `the file at <path>` for a collision (ruling T32-E26), `TITLES_UNANSWERED` or `IDENTITY_UNANSWERED` (ruling
-    /// T34-E30). A job held after its copy gets `EXTRACTED` (sentence 19), and nothing is said to be left unanswered:
-    /// the engine refuses answers that give no title a role, and holds the extracted job again for what it still needs.
+    /// T34-E30), `FOLDER_UNANSWERED`; and with no library folder set, `Accepted. The job will be held again until a
+    /// <kind> folder is set.` A job held after its copy gets `EXTRACTED` (sentence 19), and nothing is said to be left
+    /// unanswered: the engine refuses answers that give no title a role, and holds the extracted job again for what it
+    /// still needs.
     fn send(&mut self, answers: &Answers, unanswered: &[String]) -> i32 {
         let (action, accepted) = match self.doc.held {
             HeldAs::Filed => ("refinalise", REFILED),
@@ -423,14 +487,18 @@ impl Session<'_> {
             HeldAs::Gate => ("approve", ACCEPTED),
         };
         let unanswered = if self.after_copy() { &[] } else { unanswered };
-        match self.peer.ask("review_action", approval(&self.job, answers, action)) {
-            Ok(_) if unanswered.is_empty() => {
+        let no_folder = self
+            .missing_folder()
+            .map(|folder| format!("Accepted. The job will be held again until a {folder} folder is set."));
+        let held_again: Vec<String> =
+            unanswered.iter().map(|what| self.accepted_without(what)).chain(no_folder).collect();
+        match ask(self.connector, "review_action", approval(&self.job, answers, action)) {
+            Ok(_) if held_again.is_empty() => {
                 let _ = writeln!(self.out, "{accepted}");
                 0
             }
             Ok(_) => {
-                for what in unanswered {
-                    let said = format!("Accepted. The job will be held again until {what} is answered.");
+                for said in held_again {
                     let _ = writeln!(self.out, "{said}");
                 }
                 0

@@ -1,9 +1,12 @@
 use lazymkv_core::lookup::tmdb::TmdbIdentity;
-use lazymkv_core::review_doc::{self, identity_row, Answers, IdentityCandidate, Item, ItemKind, IDENTITY_ID, SEASON_ID};
+use lazymkv_core::review_doc::{
+    self, identity_row, Answers, IdentityCandidate, Item, ItemKind, FOLDER_ID, IDENTITY_ID, SEASON_ID,
+};
 use lazymkv_core::review_tv;
 use serde_json::{json, Value};
 
 use crate::argument_error;
+use crate::engine_cmds::print_refusal;
 
 use super::identity::kind_word;
 use super::{Options, Session, NO_CHANGE, NO_CHANGE_FILED, NO_PLAIN_LINE};
@@ -11,8 +14,11 @@ use super::{Options, Session, NO_CHANGE, NO_CHANGE_FILED, NO_PLAIN_LINE};
 impl Session<'_> {
     /// `--answer` words, or `--yes`: no questions. When an identity or a season among them needs another sheet
     /// (`needs_sheet_again`), `review` is asked again with them first, and without `--yes` that sheet is printed
-    /// (design part 8.2). Without `--yes` the answers are then shown, with the one line that sends them, and nothing is
-    /// sent.
+    /// (design part 8.2). So it is for a folder given beside another film: its number is one of that film's sheet. A
+    /// filed job whose new sheet says that it cannot be filed again is sent nothing: that sentence is the answer, with
+    /// the exit code of a re-filing that the engine refuses. Without `--yes` the one line that sends the answers is
+    /// then shown, and nothing is sent. A folder answered is named first in both forms (`folder_line`): its number
+    /// does not say which one it is.
     pub(super) fn on_the_command_line(mut self, options: &Options) -> i32 {
         let (identity, season) = match self.sheet_given(&options.answers, options.yes) {
             Ok(given) => given,
@@ -20,13 +26,22 @@ impl Session<'_> {
         };
         (self.picked, self.season_given) = (identity, season);
         let identity = identity.or(self.built.identity);
-        let asked_again = self.needs_sheet_again(identity, season);
+        let folder_given = options.answers.iter().any(|(id, _)| id == FOLDER_ID);
+        let its_folders = folder_given && identity != self.built.identity;
+        let asked_again = self.needs_sheet_again(identity, season) || its_folders;
         if asked_again {
-            if let Err(code) = self.sheet_again(identity, season) {
+            if let Err(code) = self.sheet_again(identity, season, None) {
                 return code;
             }
             if !options.yes {
                 self.print_sheet();
+            }
+            if let Some(reason) = self.doc.cannot_refile.as_deref().filter(|_| self.filed()) {
+                // The sheet that was just printed ends with it.
+                if options.yes {
+                    print_refusal(self.err, reason, &[]);
+                }
+                return 1;
             }
         }
         // An identity given as a number of the list is sent as the film or show it named on the first sheet.
@@ -43,7 +58,12 @@ impl Session<'_> {
             Ok(answers) => answers,
             Err(message) => return argument_error(self.err, "review", &message),
         };
+        self.folder = answers.overrides.folder.clone();
+        let folder = self.folder_line();
         if !options.yes {
+            if let Some(folder) = &folder {
+                let _ = writeln!(self.out, "{folder}");
+            }
             match one_line(&self.job_again(), &words) {
                 Some(line) => {
                     let _ = writeln!(self.out, "Nothing was sent. To send these answers, add --yes:");
@@ -63,6 +83,9 @@ impl Session<'_> {
         }
         let mut unanswered = self.unanswered_points(&words);
         unanswered.extend(self.unanswered_collisions(&words).iter().map(|path| format!("the file at {path}")));
+        if let Some(folder) = &folder {
+            let _ = writeln!(self.out, "{folder}");
+        }
         self.send(&answers, &unanswered)
     }
 
@@ -114,9 +137,9 @@ impl Session<'_> {
                 return Err(review_doc::named_twice(id));
             }
             seen.push(id);
-            // The film or show and its season belong to no title: core refuses a word that is no answer, and a title
-            // key would not help.
-            if id == IDENTITY_ID || id == SEASON_ID {
+            // The film or show, its season and its folder belong to no title: core refuses a word that is no answer,
+            // and a title key would not help.
+            if [IDENTITY_ID, SEASON_ID, FOLDER_ID].contains(&id.as_str()) {
                 continue;
             }
             let keyed = self.doc.titles.iter().any(|title| id.starts_with(&format!("{} ", title.key)));
@@ -137,8 +160,9 @@ impl Session<'_> {
 
     /// The answers that change an item, before `FILE_IT_NOW` (ruling T32-E27; design part 6.3): `Your answers:` and
     /// one line per answer (`review_doc::answer_line`), under each title's line when the job has several titles; or
-    /// `NO_CHANGE` when none changes an item. A film picked at the identity question comes first, as `the film:
-    /// <film>`.
+    /// `NO_CHANGE` when none changes an item (nothing while the folder is left open or no library folder is set: the
+    /// job may then be held again). A film picked at the identity question comes first, as `the film: <film>`, and then
+    /// the folder (`folder_line`).
     pub(super) fn print_answers(&mut self, words: &[(String, String)], identity: Option<&str>) {
         let questions = self.questions();
         let changed: Vec<(&String, &Item, &str)> = questions
@@ -147,13 +171,20 @@ impl Session<'_> {
                 words.iter().find(|(id, _)| *id == item.id).map(|(_, word)| (key, item, word.as_str()))
             })
             .collect();
-        if changed.is_empty() && identity.is_none() {
-            let _ = writeln!(self.out, "{NO_CHANGE}");
+        let folder = self.folder_line();
+        if changed.is_empty() && identity.is_none() && folder.is_none() {
+            // With no library folder the job does not file as it stands: `say_no_folder` says so.
+            if !self.folder_is_open() && !self.doc.no_library_folder {
+                let _ = writeln!(self.out, "{NO_CHANGE}");
+            }
             return;
         }
         let _ = writeln!(self.out, "Your answers:");
         if let Some(film) = identity {
             let _ = writeln!(self.out, "  the film: {film}");
+        }
+        if let Some(folder) = folder {
+            let _ = writeln!(self.out, "{folder}");
         }
         let mut named: Option<&str> = None;
         for (key, item, word) in changed {

@@ -23,9 +23,9 @@ Some words, as they are used here:
   building are LS-E1 to LS-E9.
 
 **The result.** The list is filled, a script checks it and writes the two files, the release workflow calls it, and the
-assembly attaches them. **All of it but the publish job ran in CI on 2026-12-28,** on Ubuntu and Windows; no macOS test
-ran. The test package was looked at file by file. There is no tag and no release. See "What was not proven" and "The
-first run in CI".
+assembly attaches them. **All of it but the publish job ran in CI on 2026-12-28,** on Ubuntu and Windows; the macOS
+tests ran later the same day and passed. The test package was looked at file by file. There is no tag and no release.
+See "What was not proven" and "The first run in CI".
 
 ## What was built
 
@@ -302,8 +302,9 @@ the branch's newest one. No check reads a licence, so a changed licence, a new n
 ## What was not proven
 
 - **No macOS test ran on the first commit in CI.** GitHub gave the job no machine, and the owner chose to go on without
-  it. By hand, on the development machine with macOS's bash 3.2 and BSD tools, the self-test, `check` and `bundle` passed,
-  and so did `fetch` without Boost, Qt and OpenSSL.
+  it. They passed on a later commit, `82cb6e70` ([CI](https://github.com/krcm0209/lazymkv/actions/runs/52410428993)).
+  Before that, by hand, on the development machine with macOS's bash 3.2 and BSD tools, the self-test, `check` and
+  `bundle` passed, and so did `fetch` without Boost, Qt and OpenSSL.
 - **The cache has not been used yet.** Only a run on `main` fills it. The first run fetched everything.
 - **No check reads a licence line.** The texts of all 26 blocks were held to their archives, byte for byte. That a
   `Licence:` line names the right licence is a reading.
@@ -337,7 +338,7 @@ the branch's newest one. No check reads a licence, so a changed licence, a new n
 | `mkvmerge-104.0-library-sources.tar`; `mkvmerge-libraries.txt` | 359,372,800 bytes; 501,829 bytes |
 | The two artifacts, `lazymkv-release-dry-run` and `lazymkv-release-library-sources` | 93,094,599 bytes; 359,372,982 bytes |
 | The release zip | 54,045,399 bytes, 32 files |
-| Tests | Windows: 6674 passed, 17 ignored. Ubuntu: 6471 passed, 6 ignored. None failed. macOS: not run |
+| Tests | Windows: 6674 passed, 17 ignored. Ubuntu: 6471 passed, 6 ignored. None failed. macOS: not run on this commit |
 | The two self-tests | 165 passed (this work's), 104 passed (the gate's) |
 | The smoke run's last line | `SMOKE-DONE status=ok` |
 

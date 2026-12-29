@@ -342,6 +342,9 @@ digest.
 
 ## What the four tries gave so far
 
+*Note of 2026-12-28:* the Windows machine has answered all seven rows since, and both folder rows count there: `x=list`
+and `x=named` (`runtime-step-5-acceptance.md`, "The answers of the seven new rows").
+
 The launcher's notes named four things that a disc's program could do with the access list of its own files, from memory
 and not tried. An access list says who may do what with a file. The rows ran on a hosted runner, whose account has
 raised rights.
@@ -371,6 +374,10 @@ raised rights.
   closed: jobs go on without a menu map.
 
 ## What was not proven
+
+*Note of 2026-12-29:* step 5 has since shown three of these points on the Windows machine, with packages of `main`: the
+first two, and the one about `engine-task.ps1` (`runtime-step-5-acceptance.md`). The others stand as they are written
+here.
 
 - **Nothing ran on the Windows machine.** No build with the launcher's digest of today has run there, the seven rows
   neither. Both `verified` records are empty.
@@ -422,6 +429,9 @@ of the two was built on 2026-12-28, and replaced the refusal of MR4-E6
 ([the notes of the libraries' sources](../phase2/mkvmerge-library-sources.md), which say what has not run yet).
 
 ## Open with the owner
+
+*Note of 2026-12-29:* the owner has answered the last two points in step 5 (`runtime-step-5-acceptance.md`, "The owner's
+answers"): the launcher stays as it is, and the runner learns the other ways before release 0.1.
 
 - The plan's rulings MR4-R1 to MR4-R15, beyond the seven answers.
 - libdvdcss inside `mkvmerge.exe` (answer 4): whether to ask a lawyer before release 0.1. Answered on 2026-12-28: yes,

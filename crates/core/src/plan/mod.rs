@@ -279,9 +279,12 @@ pub struct PlanInputs<'a> {
 /// without 3.1 over every group, `movie::by_structure_as_movie`, so a play-all-shaped group is an ordinary rival; a
 /// play-all of shorter parts, such as an extras playlist or a feature and its 10-minute credits clip, is not rule 3.1's
 /// play-all title, and rule 3 runs directly, as TheDiscDB's movie kind would make it anyway; every play-all group of
-/// any parts is left out of the episode-length groups, 8.5 "play all titles are dropped", OR15; when TheDiscDB does not
-/// state the kind and rule 3 plans exactly one feature that is one of those play-all titles, the plan is held at 0.60
-/// with title_ambiguous and an evidence sentence for review, 8.3 rule 3.5 under ruling G1); identify (8.1) over
+/// any parts is left out of the episode-length groups, 8.5 "play all titles are dropped", OR15; on a DVD rule 3.1's
+/// play-all is one by length, and those are left out of 8.2's test and the episodes' running times; the rule drops no
+/// title, though one longer than an episode can be is no candidate of a TV plan no database maps (TheDiscDB's map can
+/// hold a longer one), PU-16; when TheDiscDB does not state
+/// the kind and rule 3 plans exactly one feature that is one of those play-all titles, the plan is held at 0.60 with
+/// title_ambiguous and an evidence sentence for review, 8.3 rule 3.5 under ruling G1); identify (8.1) over
 /// `inputs.lookups` with `remembered` set to `inputs.remembered.map(|r| r.tmdb)` and `reviewed` to
 /// `inputs.overrides.and_then(|o| o.identity)`, after `record_to_fetch` is asked again with the planned kind (T42-R14):
 /// when the kind changes its choice and a record of another identity than the chosen one is in hand, that record is
@@ -367,8 +370,10 @@ fn plan_with(inputs: &PlanInputs<'_>, answers: &Answers) -> Result<Plan, String>
         .map(|tmdb| tmdb.kind);
     // 8.5 "play all titles are dropped" (OR15: any parts): no play-all group is an episode, so each is left out until none is.
     let (episode_groups, play_all_titles) = tv::without_play_all(&groups, disc.is_dvd);
-    let episode_seconds: Vec<u32> =
-        kind::episode_length_groups(&episode_groups).iter().map(|group| group.seconds).collect();
+    // PU-16: a DVD's play-alls by length are no episodes either, so the running times leave them out. The rule drops no
+    // title: the plan's groups keep them, and only 8.2's episode length says whether one is a candidate.
+    let timed = kind::without_play_all_by_length(&episode_groups, disc.is_dvd);
+    let episode_seconds: Vec<u32> = kind::episode_length_groups(&timed).iter().map(|group| group.seconds).collect();
     // Phase 4 design part 10, source 3 (T44-R10 to R12, T44-E2): the one fitting TMDb match, read only without the
     // owner's kind. A plan made again follows the earlier plan's record of it, a replay the record it is given, so
     // making a plan again from its own result gives the same plan.
@@ -388,13 +393,13 @@ fn plan_with(inputs: &PlanInputs<'_>, answers: &Answers) -> Result<Plan, String>
         }
     };
     let kind_match_fit = tmdb_match.is_some();
-    let (mut planned_kind, mut kind_source) = kind::disc_kind(owner, discdb, tmdb_match, &groups, name);
+    let (mut planned_kind, mut kind_source) = kind::disc_kind(owner, discdb, tmdb_match, &groups, disc.is_dvd, name);
     sentences.push(format!("the disc is {}: {}", kind_words(planned_kind), kind_source_words(kind_source)));
     // Z4-34 (T44-R13): a film only the match made a film, where structure or the name would have made the disc TV (or,
     // below, rule 3.1's play-all), is held whatever rule 3 finds.
     let mut held_by_match = kind_source == KindSource::TmdbMatch
         && planned_kind == Kind::Movie
-        && kind::disc_kind(owner, discdb, None, &groups, name).0 == Kind::Tv;
+        && kind::disc_kind(owner, discdb, None, &groups, disc.is_dvd, name).0 == Kind::Tv;
 
     // 8.3 rules 1 to 3 with English only (the original language comes with the identity), or 8.5's map.
     let english = wanted_languages(None);
@@ -534,15 +539,16 @@ fn plan_with(inputs: &PlanInputs<'_>, answers: &Answers) -> Result<Plan, String>
         (Some(found), _) => Planned::Movie(found),
         (None, Some(found)) => Planned::Tv(found),
         (None, None) => {
+            let disc_number = name.and_then(|name| name.disc);
             let (season, start, found) = match show.map(|show| tv::find(sessions, show.id, season_hint)) {
                 Some(Found::Session(session)) | Some(Found::SingleOpen(session)) => {
-                    sentences.push(format!(
-                        "season session {} gives season {} and starts the suggestions at episode {}",
-                        session.file_name(),
-                        session.season,
-                        session.next_unassigned()
-                    ));
-                    (Some(session.season), session.next_unassigned(), Some(session))
+                    let gives = format!("season session {} gives season {}", session.file_name(), session.season);
+                    let next = session.next_unassigned();
+                    sentences.push(match tv::first_unknown(disc_number, Some(session)) {
+                        Some(_) => gives,
+                        None => format!("{gives} and starts the suggestions at episode {next}"),
+                    });
+                    (Some(session.season), next, Some(session))
                 }
                 Some(Found::Ambiguous) => {
                     sentences.push("the show has several open season sessions: review asks for the season (8.5)".to_string());
@@ -565,6 +571,10 @@ fn plan_with(inputs: &PlanInputs<'_>, answers: &Answers) -> Result<Plan, String>
             let episodes = record.and_then(|record| season.and_then(|season| record.season(season)));
             // T43-R4: the suggestions follow the order measured for the disc's format.
             let order = tv::suggest_order(tv::disc_format(disc));
+            // PU-15: a later disc is suggested no episode number when no known disc holds episode 1.
+            let unknown = tv::first_unknown(disc_number, found);
+            sentences.extend(unknown.map(|disc_number| first_episode_asked(disc_number, season, found)));
+            let start = Some(start).filter(|_| unknown.is_none());
             Planned::Tv(tv::unmapped(&episode_groups, disc, order, season, start, episodes, found))
         }
     };
@@ -735,6 +745,17 @@ fn hold_a_play_all_feature(found: &mut MoviePlan, kind_source: KindSource, play_
 /// released: they do not count as taken, so the suggestions start where they began. Def: phase 4 pull request 2.
 pub fn own_entries_do_not_count(session_file: &str) -> String {
     format!("this disc's own entries in season session {session_file} do not count as taken (8.5)")
+}
+
+/// The evidence sentence of a disc whose first episode is not known (`tv::first_unknown`, PU-15): `disc_number` is its
+/// number, `season` its season when it is known, and `session` that season's session, without the disc's own entries.
+fn first_episode_asked(disc_number: u32, season: Option<u32>, session: Option<&SeasonSession>) -> String {
+    let why = match (season, session) {
+        (None, _) => "its season is not known",
+        (Some(_), Some(session)) if !session.assigned.is_empty() => "no known disc of the season holds episode 1",
+        (Some(_), _) => "no earlier disc of the season is known",
+    };
+    format!("the disc's name says disc {disc_number} and {why}: review asks for its first episode (8.5)")
 }
 
 /// The evidence sentence of a plan made again after the rip (T34-R6). Def: phase 3 pull request 4.
@@ -2702,7 +2723,7 @@ mod tests {
         planned.sort();
         let groups = kind::groups(&disc, &kind::candidate_filter(&disc, &settings));
         let order = tv::suggest_order(tv::disc_format(&disc));
-        let mut expected: Vec<(u32, Vec<u32>)> = tv::unmapped(&groups, &disc, order, Some(2), 1, None, None)
+        let mut expected: Vec<(u32, Vec<u32>)> = tv::unmapped(&groups, &disc, order, Some(2), Some(1), None, None)
             .episodes
             .into_iter()
             .map(|item| (item.title, item.episode.episodes))
@@ -2932,7 +2953,7 @@ mod tests {
 
     #[test]
     fn without_a_season_or_a_session_the_suggestions_have_no_season_and_keep_title_order() {
-        let disc = episodes_disc("SHOW_D2", false);
+        let disc = episodes_disc("SHOW_D1", false);
         let name = disc_name(None, disc.volume_label.as_deref());
         let (settings, library) = (Settings::default(), LibraryFacts::default());
         let lookups = LookupInputs { name: name.as_ref(), ..LookupInputs::default() };
@@ -2951,7 +2972,7 @@ mod tests {
 
     #[test]
     fn with_several_open_sessions_and_no_parsed_season_review_asks_for_the_season() {
-        let disc = episodes_disc("SHOW_D2", false);
+        let disc = episodes_disc("SHOW_D1", false);
         let name = disc_name(None, disc.volume_label.as_deref());
         let search = show_search();
         let record = show_record(3);
@@ -2977,6 +2998,94 @@ mod tests {
             .evidence
             .sentences
             .contains(&"the show has several open season sessions: review asks for the season (8.5)".to_string()));
+        // PU-15: disc 2 goes on neither session, so it is suggested no number, and no word is said of earlier discs.
+        let name = disc_name(None, Some("SHOW_D2"));
+        planned_inputs.lookups.name = name.as_ref();
+        let plan = run(&planned_inputs);
+        assert_eq!(episode_numbers(&plan), vec![Vec::<u32>::new(); 3]);
+        let asked = "the disc's name says disc 2 and its season is not known: review asks for its first episode (8.5)";
+        let sentences = &plan.evidence.sentences;
+        assert!(sentences.contains(&asked.to_string()), "{sentences:?}");
+        assert!(!sentences.contains(&FIRST_EPISODE_ASKED.to_string()), "{sentences:?}");
+    }
+
+    /// The plan of a disc named `label` that no database knows: three titles of 44 minutes of the show 99, whose season
+    /// 1 TMDb lists with episodes of 44 minutes, with `sessions` stored.
+    fn three_of_season_1(label: &str, sessions: &[SeasonSession]) -> Plan {
+        let titles = [
+            made(1, "0:44:00", "5", "00001.mpls", "1", "8000000000", "", ENG),
+            made(2, "0:44:10", "5", "00002.mpls", "2", "8000000000", "", ENG),
+            made(3, "0:44:20", "5", "00003.mpls", "3", "8000000000", "", ENG),
+        ];
+        let disc = made_disc(false, label, &titles);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let results = [("tv", 99, "Made Up", "Made Up", "2010-01-01")];
+        let search = parse_search(&search_json(&results), "search.json").unwrap();
+        let names = ["One", "Two", "Three", "Four", "Five", "Six"];
+        let episodes: Vec<(u32, &str, Option<u32>)> =
+            (1..).zip(names).map(|(number, name)| (number, name, Some(44))).collect();
+        let show = tmdb_tv_json(99, "Made Up", "2010-01-01", "en", &[(1, episodes.as_slice())]);
+        let record = parse_tv(&show, "tv.json").unwrap();
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let mut planned_inputs = inputs(&disc, searched(name.as_ref(), &search, Some(&record)), &settings, &library);
+        planned_inputs.sessions = sessions;
+        run(&planned_inputs)
+    }
+
+    /// PU-15's evidence sentence for disc 2.
+    const FIRST_EPISODE_ASKED: &str = "the disc's name says disc 2 and no earlier disc of the season is known: review \
+         asks for its first episode (8.5)";
+
+    #[test]
+    fn a_disc_that_says_disc_2_with_no_earlier_disc_is_planned_with_no_numbers() {
+        let plan = three_of_season_1("MADE_UP_S1_D2", &[]);
+        assert_eq!((plan.kind, plan.reviews.as_slice()), (Kind::Tv, &[ReviewReason::TvUnmapped][..]));
+        assert_eq!(episode_numbers(&plan), vec![Vec::<u32>::new(); 3]);
+        assert!(plan.titles.iter().all(|title| title.suggested && title.role == episode(Some(1), &[], None)));
+        let sentences = &plan.evidence.sentences;
+        assert!(sentences.iter().any(|sentence| sentence == FIRST_EPISODE_ASKED), "{sentences:?}");
+        assert!(!sentences.iter().any(|sentence| sentence.contains("suggested")), "{sentences:?}");
+        // The same disc as disc 1 is suggested episodes 1 to 3.
+        let plan = three_of_season_1("MADE_UP_S1_D1", &[]);
+        assert_eq!((plan.kind, plan.reviews.as_slice()), (Kind::Tv, &[ReviewReason::TvUnmapped][..]));
+        assert_eq!(episode_numbers(&plan), vec![vec![1], vec![2], vec![3]]);
+        assert!(!plan.evidence.sentences.iter().any(|sentence| sentence.contains("first episode")));
+    }
+
+    #[test]
+    fn a_session_starts_disc_2_only_when_it_holds_episode_1() {
+        // The disc before is known by its show and season alone: no answer gave its episodes yet.
+        let attached = session_with(99, 1, None, "EARLIER", &[]);
+        let plan = three_of_season_1("MADE_UP_S1_D2", &[attached]);
+        assert_eq!(episode_numbers(&plan), vec![Vec::<u32>::new(); 3]);
+        let sentences = &plan.evidence.sentences;
+        assert!(sentences.contains(&FIRST_EPISODE_ASKED.to_string()), "{sentences:?}");
+        assert!(sentences.contains(&"season session 99-s01.json gives season 1".to_string()), "{sentences:?}");
+        let holding = session_with(99, 1, None, "EARLIER", &[(1, 7), (2, 8), (3, 9)]);
+        let plan = three_of_season_1("MADE_UP_S1_D2", &[holding]);
+        assert_eq!(episode_numbers(&plan), vec![vec![4], vec![5], vec![6]]);
+        let sentences = &plan.evidence.sentences;
+        assert!(!sentences.contains(&FIRST_EPISODE_ASKED.to_string()), "{sentences:?}");
+        let starts = "season session 99-s01.json gives season 1 and starts the suggestions at episode 4".to_string();
+        assert!(sentences.contains(&starts), "{sentences:?}");
+    }
+
+    /// A disc put in after a later one: the episodes that one holds say nothing of where this one starts (PU-15).
+    #[test]
+    fn a_later_disc_is_planned_with_no_numbers_when_no_disc_holds_episode_1() {
+        let sessions = [session_with(99, 1, None, "ANOTHER", &[(4, 7), (5, 8), (6, 9)])];
+        let plan = three_of_season_1("MADE_UP_S1_D3", &sessions);
+        assert_eq!(episode_numbers(&plan), vec![Vec::<u32>::new(); 3]);
+        let sentences = &plan.evidence.sentences;
+        let asked = "the disc's name says disc 3 and no known disc of the season holds episode 1: review asks for its \
+                     first episode (8.5)";
+        assert!(sentences.contains(&asked.to_string()), "{sentences:?}");
+        assert!(sentences.contains(&"season session 99-s01.json gives season 1".to_string()), "{sentences:?}");
+        assert!(!sentences.iter().any(|sentence| sentence.contains("starts the suggestions")), "{sentences:?}");
+        // The same disc as disc 1 is suggested episodes 1 to 3.
+        let plan = three_of_season_1("MADE_UP_S1_D1", &sessions);
+        assert_eq!(episode_numbers(&plan), vec![vec![1], vec![2], vec![3]]);
+        assert!(!plan.evidence.sentences.iter().any(|sentence| sentence.contains("first episode")));
     }
 
     #[test]
@@ -3367,6 +3476,8 @@ mod tests {
             read_errors: Vec::new(),
             overrides: None,
             remembered_differs: false,
+            missing: Vec::new(),
+            folder: None,
             settings: &settings,
         })
         .unwrap();
@@ -3438,6 +3549,8 @@ mod tests {
             read_errors: Vec::new(),
             overrides: None,
             remembered_differs: false,
+            missing: Vec::new(),
+            folder: None,
             settings: &settings,
         })
         .unwrap();
@@ -4085,7 +4198,7 @@ mod tests {
 
     #[test]
     fn the_reviewed_season_fills_planned_episodes_without_one() {
-        let disc = episodes_disc("SHOW_D2", false);
+        let disc = episodes_disc("SHOW_D1", false);
         let name = disc_name(None, disc.volume_label.as_deref());
         let (settings, library) = (Settings::default(), LibraryFacts::default());
         let overrides = Overrides { season: Some(5), ..Overrides::default() };
@@ -4615,6 +4728,105 @@ mod tests {
         // Rule 3.5 is unchanged: the only feature is a play-all of other titles, so the plan is held for review.
         assert_eq!(plan.title_confidence, 0.60);
         assert!(plan.reviews.contains(&ReviewReason::TitleAmbiguous), "{:?}", plan.reviews);
+    }
+
+    /// A made-up DVD named `label`, title `n` (from 1) lasting `minutes[n - 1]` minutes as DVD title `n`.
+    fn dvd_minutes_disc(label: &str, minutes: &[u32]) -> Disc {
+        let facts: Vec<(String, String, String)> = minutes
+            .iter()
+            .enumerate()
+            .map(|(at, length)| {
+                let number = at + 1;
+                let duration = format!("{}:{:02}:00", length / 60, length % 60);
+                (duration, format!("{number:02}"), format!("{number}000000000"))
+            })
+            .collect();
+        let attrs: Vec<[(u32, &str); 5]> = facts
+            .iter()
+            .map(|(duration, number, size)| {
+                [(8, "8"), (9, duration.as_str()), (11, size.as_str()), (24, number.as_str()), (26, "1-8")]
+            })
+            .collect();
+        let streams: &[(u32, &[(u32, &str)])] = &[(0, DVD_VIDEO), (1, ENG_AC3)];
+        let rows: Vec<(u32, &[(u32, &str)], &[(u32, &[(u32, &str)])])> =
+            (1..).zip(&attrs).map(|(number, list)| (number, list.as_slice(), streams)).collect();
+        let cinfo = [DVD, &[(2, label), (32, label)]].concat();
+        disc_of(&scan_text(&cinfo, &rows))
+    }
+
+    #[test]
+    fn two_episodes_and_their_play_all_on_a_dvd_are_tv_by_rule_3_1() {
+        let disc = dvd_minutes_disc("MADE_UP", &[45, 45, 90]);
+        let plan = plan_with(&disc, LookupInputs::default());
+        assert_eq!((plan.kind, plan.kind_source), (Kind::Tv, KindSource::PlayAll));
+        let roles: Vec<(u32, PlannedRole)> =
+            plan.titles.iter().map(|planned| (planned.title, planned.role.clone())).collect();
+        let numbered = |title: u32, numbers: &[u32]| (title, episode(None, numbers, None));
+        assert_eq!(roles, [numbered(1, &[1]), numbered(2, &[2]), numbered(3, &[])]);
+        assert_eq!(plan.reviews, vec![ReviewReason::IdentityUnknown, ReviewReason::TvUnmapped]);
+    }
+
+    #[test]
+    fn a_dvds_play_all_longer_than_an_episode_can_be_is_not_ripped() {
+        // 140 minutes is no episode (8.2), so the TV plan of a disc no database knows does not hold it (PU-16).
+        let disc = dvd_minutes_disc("MADE_UP", &[70, 70, 140]);
+        let plan = plan_with(&disc, LookupInputs::default());
+        assert_eq!((plan.kind, plan.kind_source), (Kind::Tv, KindSource::PlayAll));
+        let roles: Vec<(u32, PlannedRole)> =
+            plan.titles.iter().map(|planned| (planned.title, planned.role.clone())).collect();
+        assert_eq!(roles, [(1, episode(None, &[1], None)), (2, episode(None, &[2], None))]);
+        assert_eq!(plan.reviews, vec![ReviewReason::IdentityUnknown, ReviewReason::TvUnmapped]);
+    }
+
+    #[test]
+    fn a_dvd_a_database_calls_a_film_stays_a_film() {
+        // PU-16: a kind from TheDiscDB or the owner stands above the rule, as on a Blu-ray.
+        let disc = dvd_minutes_disc("MADE_UP", &[45, 45, 90]);
+        let record: DiscDbRecord = serde_json::from_value(json!({
+            "media": {"title": "Film", "year": 2010, "type": "Movie", "external_ids": {"tmdb": "77"}},
+            "titles": []
+        }))
+        .unwrap();
+        let lookups = LookupInputs { discdb_by_fingerprint: Some(&record), ..LookupInputs::default() };
+        let known = plan_with(&disc, lookups);
+        let owned = with_identity_only(&disc, movie_id(900402));
+        for (plan, source, whose) in [
+            (known, KindSource::Discdb, "TheDiscDB states the disc is a movie (8.2)"),
+            (owned, KindSource::Owner, "the owner's identity is a film (phase 4 design, part 10)"),
+        ] {
+            assert_eq!((plan.kind, plan.kind_source), (Kind::Movie, source));
+            assert_eq!(plan.titles.iter().map(|planned| planned.title).collect::<Vec<_>>(), [3]);
+            assert_eq!(plan.evidence.title_rule, Some(TitleRule::Structure));
+            let without_3_1 = format!("8.3 rule 3.1: group 03:1-8 is play-all shaped, but {whose}");
+            assert!(
+                plan.evidence.sentences.iter().any(|sentence| sentence.starts_with(&without_3_1)),
+                "{:?}",
+                plan.evidence.sentences
+            );
+        }
+    }
+
+    #[test]
+    fn a_film_dvd_only_tmdb_knows_whose_extras_make_a_play_all_is_held() {
+        let disc = dvd_minutes_disc("MADE_UP_FILM", &[90, 30, 30, 30]);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let (search, record) = (made_up_film_search(), made_up_film(Some(90)));
+        let plan = plan_with(&disc, searched(name.as_ref(), &search, Some(&record)));
+        assert_eq!((plan.kind, plan.kind_source), (Kind::Movie, KindSource::TmdbMatch));
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
+        assert!(plan.reviews.contains(&ReviewReason::TitleAmbiguous), "{:?}", plan.reviews);
+        assert!(plan.evidence.sentences.contains(&HELD_BY_TMDB_MATCH.to_string()), "{:?}", plan.evidence.sentences);
+        assert_eq!(plan.titles.first().map(|planned| planned.title), Some(1));
+    }
+
+    #[test]
+    fn a_dvds_play_alls_do_not_count_against_a_shows_running_times() {
+        // Two episodes of 22 minutes and their play-all twice: with the play-alls the middle length would be 33.
+        let disc = dvd_minutes_disc("SHOW", &[22, 22, 44, 44]);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let (search, record) = (show_search(), show_of(&[Some(22), Some(22)]));
+        let plan = plan_with(&disc, searched(name.as_ref(), &search, Some(&record)));
+        assert_eq!((plan.kind, plan.kind_source), (Kind::Tv, KindSource::TmdbMatch));
     }
 
     #[test]
@@ -5328,9 +5540,10 @@ mod tests {
     #[test]
     fn firefly_disc_1_without_thediscdb_and_a_tv_search_identity_is_held() {
         // Firefly disc 1 (DVD) with TheDiscDB answering no record: the double-length pilot defeats 8.2's 15% spread,
-        // there is no season marker and a DVD has no play-all rule, so structure says movie. TMDb's one plausible
-        // result is the show, whose episodes last about 43 minutes and fit the disc's episode-length groups: the match
-        // makes the disc TV (T44-R14), an unmapped plan held with tv_unmapped whose episode-length titles are ripped.
+        // there is no season marker and no title is a play-all by length (PU-16), so structure says movie. TMDb's one
+        // plausible result is the show, whose episodes last about 43 minutes and fit the disc's episode-length groups:
+        // the match makes the disc TV (T44-R14), an unmapped plan held with tv_unmapped whose episode-length titles are
+        // ripped.
         let log = pinned_log(FIREFLY_1, FIREFLY_1_API);
         let text = search_json(&[("tv", 1437, "Firefly", "Firefly", "2002-09-20")]);
         let search = parse_search(&text, "search.json").unwrap();
@@ -5589,6 +5802,8 @@ mod tests {
                 read_errors: Vec::new(),
                 overrides: Some(answers),
                 remembered_differs: false,
+                missing: Vec::new(),
+                folder: None,
                 settings: &settings,
             })
             .unwrap();
@@ -5662,6 +5877,8 @@ mod tests {
             read_errors: Vec::new(),
             overrides: answers,
             remembered_differs: false,
+            missing: Vec::new(),
+            folder: None,
             settings,
         })
         .unwrap();

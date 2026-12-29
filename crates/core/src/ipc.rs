@@ -5,9 +5,11 @@
 //! read and write one JSON shape.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use serde_json::{json, Map, Value};
 
+use crate::check_text::CheckCode;
 use crate::job::{FailureClass, NotifyEvent, State};
 use crate::keep::Key;
 use crate::lookup::tmdb::TmdbIdentity;
@@ -51,6 +53,52 @@ pub fn is_secret_name(name: &str) -> bool {
     name.strip_prefix(r"share:\\")
         .and_then(|rest| rest.split_once('\\'))
         .is_some_and(|(server, share)| !server.is_empty() && !share.is_empty() && !share.contains('\\'))
+}
+
+/// The values `check_value` tries, by the names of their settings and secrets: the four folders, then `SECRET_NAMES`. A
+/// share's name and password count too, under their secret's name (`is_checked_value`). Def: the desktop app's engine
+/// part, task 12. Use: the same.
+pub const CHECKED_VALUES: [&str; 7] =
+    ["staging_root", "tuning_root", "movies_root", "tv_root", "tmdb_token", "ha_webhook_url", "webhook_url"];
+
+/// Whether `check_value` knows how to try the value called `name`: one of `CHECKED_VALUES`, or a share's secret
+/// (`is_secret_name`). Def: the desktop app's engine part, task 12. Use: the same.
+pub fn is_checked_value(name: &str) -> bool {
+    CHECKED_VALUES.contains(&name) || is_secret_name(name)
+}
+
+/// A value that a client sends to be tried or stored: a key, an address, a login or a folder. Its `Debug` prints `…`,
+/// and a payload that holds something else in its place is refused without it, so that no log, no error and no panic
+/// text gets it by the way. Def: the desktop app's engine part, task 12. Use: the same.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Tried(String);
+
+impl Tried {
+    /// `value`, held back from now on.
+    pub fn new(value: impl Into<String>) -> Tried {
+        Tried(value.into())
+    }
+
+    /// The value itself, for the one place that tries or stores it.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Tried {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("…")
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Tried {
+    /// serde's own error would print a number or a yes that stands where the text belongs.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Tried, D::Error> {
+        match Value::deserialize(deserializer)? {
+            Value::String(value) => Ok(Tried(value)),
+            _ => Err(serde::de::Error::custom("the value is not a text")),
+        }
+    }
 }
 
 /// The text `secret_set` refuses a share credential's value with when it is not two lines (design parts 6.1, 9.4;
@@ -103,12 +151,31 @@ pub enum Request {
         /// The secret's name.
         name: String,
         /// The secret's value.
-        value: String,
+        value: Tried,
     },
     /// `secret_unset`: remove a stored secret (a name accepted by `is_secret_name`). It carries no value.
     SecretUnset {
         /// The secret's name.
         name: String,
+    },
+    /// `secret_stored`: a helper program with ordinary rights stored the secret, so the engine reads it and lists it
+    /// (the desktop app's design, part 9.9). It carries no value. Def: the desktop app's engine part, task 12.
+    SecretStored {
+        /// The secret's name.
+        name: String,
+    },
+    /// `check_value`: try a folder, a key, an address or a share's login before it is saved. Def: the desktop app's
+    /// engine part, task 12.
+    CheckValue {
+        /// The value's name (a name accepted by `is_checked_value`).
+        name: String,
+        /// The value.
+        value: Tried,
+    },
+    /// `make_folder`: make one folder, if the folder above it is there. Def: the desktop app's engine part, task 12.
+    MakeFolder {
+        /// The folder's full name.
+        path: String,
     },
     /// `retry`: run a failed or waiting job again.
     Retry {
@@ -135,8 +202,12 @@ pub enum Request {
         /// The job's ID.
         job: String,
     },
-    /// `run_selftest`: run the self-test again.
-    RunSelftest,
+    /// `run_selftest`: run the self-test again, or only some of its rows (EP-R19). Changed: the desktop app's engine
+    /// part, task 11.
+    RunSelftest {
+        /// The rows to check, each a name of `CHECK_ROWS`, which the engine looks at; empty for all.
+        names: Vec<String>,
+    },
     /// `history`: one page of finished jobs, newest first.
     History {
         /// The ID of the oldest job of the page before, or None for the first page.
@@ -176,9 +247,9 @@ pub enum Request {
         job: String,
         /// Whether the document lists every item, not only those awaiting an answer (phase 3 design, part 11).
         all: bool,
-        /// The identity and the season to build the sheet for, from the optional payload keys `identity` and
-        /// `season` (phase 4 design, part 8.2, Z4-31); each absent stands as the job has it. Def: phase 4 pull
-        /// request 3, Task 7.
+        /// The identity, the season and the disc's first episode to build the sheet for, from the optional payload
+        /// keys `identity`, `season` (phase 4 design, part 8.2, Z4-31) and `first` (PU-15); each absent stands as the
+        /// job has it. Def: phase 4 pull request 3, Task 7.
         with: ReviewWith,
     },
     /// `discard_preview`: asks how much data a discard would delete (phase 3 design, part 11). Def: P3-T6. Use:
@@ -207,6 +278,15 @@ pub enum Request {
         /// `close` or `forget`; the engine refuses any other word.
         action: String,
     },
+    /// `folders`: the library folders that the next disc of a film or show goes into, as rows (LF-R14).
+    Folders,
+    /// `folder_action`: forget one remembered library folder (LF-R14).
+    FolderAction {
+        /// The entry's ID, `movie-<TMDb ID>` or `tv-<TMDb ID>`.
+        id: String,
+        /// `forget`; the engine refuses any other word.
+        action: String,
+    },
     /// `ui_quit`: the UI closed its window.
     UiQuit,
     /// `hello`: a client says what it is, and its version. Def: the desktop app's engine part, task 1. Use: the
@@ -217,6 +297,9 @@ pub enum Request {
         /// The client's version.
         version: String,
     },
+    /// `test_message`: sends one test message to each webhook that is set and switched on, and answers what each
+    /// channel did (PU-3, design 16.1).
+    TestMessage,
 }
 
 /// Why a `shutdown` stops the engine, so that the app knows a stop on purpose from a crash. Def: the desktop app's
@@ -259,24 +342,30 @@ struct DiscardPayload {
     remember: Option<TmdbIdentity>,
 }
 
-/// The payload of `session_action`.
+/// The payload of `session_action` and `folder_action`.
 #[derive(serde::Deserialize)]
-struct SessionActionPayload {
+struct EntryActionPayload {
     id: String,
     action: String,
 }
 
-/// The payload of `secret_set`.
+/// The payload of `secret_set` and `check_value`.
 #[derive(serde::Deserialize)]
-struct SecretPayload {
+struct NamedValuePayload {
     name: String,
-    value: String,
+    value: Tried,
 }
 
-/// The payload of `secret_unset`.
+/// The payload of `secret_unset` and `secret_stored`.
 #[derive(serde::Deserialize)]
 struct SecretNamePayload {
     name: String,
+}
+
+/// The payload of `make_folder`.
+#[derive(serde::Deserialize)]
+struct FolderPayload {
+    path: String,
 }
 
 /// The payload of `history`.
@@ -284,6 +373,12 @@ struct SecretNamePayload {
 struct HistoryPayload {
     #[serde(default)]
     before: Option<String>,
+}
+
+/// The payload of `run_selftest` when there is one: `names` is required, so that a misspelt key does not run it all.
+#[derive(serde::Deserialize)]
+struct RowsPayload {
+    names: Vec<String>,
 }
 
 /// The payload of `shutdown`: `force` is required (Ruling T7-i), `reason` is optional.
@@ -321,7 +416,7 @@ struct ReviewPayload {
 }
 
 /// The payload of `review`: `all` is optional and reads as false (phase 3 design, part 11); `identity` and `season`
-/// are optional (phase 4 design, part 8.2).
+/// are optional (phase 4 design, part 8.2), and so is `first`, a number from 1 (PU-15).
 #[derive(serde::Deserialize)]
 struct ReviewDocPayload {
     job: String,
@@ -346,7 +441,8 @@ fn decode<T: serde::de::DeserializeOwned>(kind: &str, payload: Value) -> Result<
 /// Reads one request line (design parts 9.1, 9.3). Err is the error reply's line (without its newline), carrying the
 /// request's id when the line has a readable one. The checks run in this order: the length, JSON and an object, the
 /// id, the version, the type, then the payload. A `null` or absent payload reads as `{}` (Ruling T7-e), except for
-/// `settings_set`, whose payload is the object of changed keys. Unknown keys are ignored. Def: T7. Use: T26.
+/// `settings_set`, whose payload is the object of changed keys, and for `run_selftest`, where it means every row.
+/// Unknown keys are ignored. Def: T7. Use: T26.
 pub fn parse_request(line: &str) -> Result<(Option<u64>, Request), String> {
     if line.len() > MAX_LINE_BYTES {
         return Err(reply_error(None, LINE_TOO_LONG, &[]));
@@ -371,13 +467,15 @@ pub fn parse_request(line: &str) -> Result<(Option<u64>, Request), String> {
     };
     let payload = message.remove("payload").unwrap_or(Value::Null);
     let request = match kind.as_str() {
-        "run_selftest" => Request::RunSelftest,
+        "run_selftest" if payload.is_null() => Request::RunSelftest { names: Vec::new() },
         "ui_quit" => Request::UiQuit,
         "sessions" => Request::Sessions,
         "score" => Request::Score,
-        "settings_set" | "secret_set" | "secret_unset" | "retry" | "cancel" | "discard" | "rip_again" | "history"
-        | "shutdown" | "command" | "review_action" | "review" | "discard_preview" | "identity_search"
-        | "session_action" | "hello" => {
+        "folders" => Request::Folders,
+        "test_message" => Request::TestMessage,
+        "settings_set" | "secret_set" | "secret_unset" | "secret_stored" | "check_value" | "make_folder" | "retry"
+        | "cancel" | "discard" | "rip_again" | "history" | "run_selftest" | "shutdown" | "command" | "review_action"
+        | "review" | "discard_preview" | "identity_search" | "session_action" | "folder_action" | "hello" => {
             let payload = match payload {
                 Value::Null if kind != "settings_set" => Value::Object(Map::new()),
                 other => other,
@@ -400,10 +498,16 @@ fn decode_request(kind: &str, payload: Value) -> Result<Request, String> {
             _ => return Err(format!("the {kind} payload is not an object")),
         },
         "secret_set" => {
-            let SecretPayload { name, value } = decode(kind, payload)?;
+            let NamedValuePayload { name, value } = decode(kind, payload)?;
             Request::SecretSet { name, value }
         }
         "secret_unset" => Request::SecretUnset { name: decode::<SecretNamePayload>(kind, payload)?.name },
+        "secret_stored" => Request::SecretStored { name: decode::<SecretNamePayload>(kind, payload)?.name },
+        "check_value" => {
+            let NamedValuePayload { name, value } = decode(kind, payload)?;
+            Request::CheckValue { name, value }
+        }
+        "make_folder" => Request::MakeFolder { path: decode::<FolderPayload>(kind, payload)?.path },
         "retry" => Request::Retry { job: decode::<JobPayload>(kind, payload)?.job },
         "cancel" => Request::Cancel { job: decode::<JobPayload>(kind, payload)?.job },
         "discard" => {
@@ -411,6 +515,7 @@ fn decode_request(kind: &str, payload: Value) -> Result<Request, String> {
             Request::Discard { job, remember }
         }
         "rip_again" => Request::RipAgain { job: decode::<JobPayload>(kind, payload)?.job },
+        "run_selftest" => Request::RunSelftest { names: decode::<RowsPayload>(kind, payload)?.names },
         "history" => Request::History { before: decode::<HistoryPayload>(kind, payload)?.before },
         "shutdown" => {
             let ShutdownPayload { force, reason } = decode(kind, payload)?;
@@ -427,6 +532,9 @@ fn decode_request(kind: &str, payload: Value) -> Result<Request, String> {
         }
         "review" => {
             let ReviewDocPayload { job, all, with } = decode(kind, payload)?;
+            if with.first == Some(0) {
+                return Err("a first episode is a number from 1".to_string());
+            }
             Request::Review { job, all, with }
         }
         "discard_preview" => Request::DiscardPreview { job: decode::<JobPayload>(kind, payload)?.job },
@@ -435,8 +543,12 @@ fn decode_request(kind: &str, payload: Value) -> Result<Request, String> {
             Request::IdentitySearch { job, query }
         }
         "session_action" => {
-            let SessionActionPayload { id, action } = decode(kind, payload)?;
+            let EntryActionPayload { id, action } = decode(kind, payload)?;
             Request::SessionAction { id, action }
+        }
+        "folder_action" => {
+            let EntryActionPayload { id, action } = decode(kind, payload)?;
+            Request::FolderAction { id, action }
         }
         _ => return Err(format!("unknown message type \"{kind}\"")),
     })
@@ -611,6 +723,11 @@ pub struct JobSummary {
     /// When the job was filed, in Unix seconds, or None. Def: the desktop app's engine part, task 1. Use: the
     /// desktop app.
     pub filed_unix: Option<u64>,
+    /// What a job that waits, is held or failed needs, in the words of its notification; None in every other state. It
+    /// is made from the record as it is now, so in three cases it can differ from the notification that was sent (S84 in
+    /// `docs/phase2/engine.md`). The words are the engine's, so `job_summary` gives None. Always written. Def: the
+    /// desktop app's engine part, task 14. Use: the desktop app.
+    pub sentence: Option<String>,
 }
 
 /// What the plan's notes say of titles: each title it left out (`title_left_out`), and each label that names a cut
@@ -629,8 +746,8 @@ pub(crate) fn notes_on_titles(plan: &Plan) -> Vec<Noted> {
 /// The summary of `record` (design part 9.3). `review_reasons` is `sorted_unique` over the plan's `reviews`, each
 /// title's `rip_reviews` and each title's `decision.reviews`; `class` and `message` are Some only when the state is
 /// `Failed` (Ruling T7-c); `title` is the plan's identity title (Ruling T7-d). `struggling` is false: the record
-/// does not hold the mark (T35-R12). `notes` are the record's, then `notes_on_titles`. Def: T7. Use: T26. Changed:
-/// T35-4; the what-to-keep design's plan 3, Task 7.
+/// does not hold the mark (T35-R12). `sentence` is None: its words are the engine's. `notes` are the record's, then
+/// `notes_on_titles`. Def: T7. Use: T26. Changed: T35-4; the what-to-keep design's plan 3, Task 7.
 pub fn job_summary(record: &JobRecord) -> JobSummary {
     let mut reasons: Vec<ReviewReason> = record.plan.iter().flat_map(|plan| plan.reviews.iter().copied()).collect();
     for title in &record.titles {
@@ -656,6 +773,7 @@ pub fn job_summary(record: &JobRecord) -> JobSummary {
         message,
         struggling: false,
         filed_unix: record.filed_unix,
+        sentence: None,
     }
 }
 
@@ -835,8 +953,12 @@ pub struct Progress {
 /// Use: T26, T28.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SelfTest {
-    /// The checks, in the order they ran.
+    /// The checks, in the order of `CHECK_ROWS`; each is of the last self-test that had its row (EP-R19).
     pub checks: Vec<SelfTestCheck>,
+    /// When the last whole self-test ended, in Unix seconds; None before the first one, and from an engine that does
+    /// not say (EP-R19). Def: the desktop app's engine part, task 8. Use: the desktop app's engine part, task 11.
+    #[serde(default)]
+    pub finished_unix: Option<u64>,
 }
 
 /// One check of the self-test (spec 4.5). Def: T7. Use: T26, T28.
@@ -852,11 +974,25 @@ pub struct SelfTestCheck {
     pub path: Option<String>,
     /// The version found, or None.
     pub version: Option<String>,
-    /// Where the tool was found: `settings`, `resources`, `install_folder` or `path` (design parts 3.6, 9.2); None for
-    /// a check that is not a tool's, or a tool that was not found.
+    /// Where the tool was found: `settings`, `resources`, `install_folder` or `path` (design parts 3.6, 9.2). For the
+    /// row `drive` the letters of the drives, as `D:, E:` (EP-R18). None for a tool or a drive that was not found, and
+    /// for every other check.
     pub found: Option<String>,
     /// Whether the check could not run because a job was using the resource.
     pub busy: bool,
+    /// The result in one word, `Other` from an engine that does not say; `check_text` makes the sentence. Def: the
+    /// desktop app's engine part, task 8. Use: the desktop app's engine part, task 9.
+    #[serde(default)]
+    pub code: CheckCode,
+    /// The computer the check is about, or None (EP-R15). Def and use: as `code`.
+    #[serde(default)]
+    pub host: Option<String>,
+    /// The version asked for, or None (EP-R15). Def and use: as `code`.
+    #[serde(default)]
+    pub minimum: Option<String>,
+    /// The free bytes of a checked folder, or None. Def and use: as `code`.
+    #[serde(default)]
+    pub free_bytes: Option<u64>,
 }
 
 /// Spec 12's notification: the event flattened (its `event` tag and fields) beside the job, the message and the time
@@ -879,6 +1015,33 @@ pub struct Notification {
     pub message: String,
     /// When the event happened, in Unix seconds.
     pub time: u64,
+}
+
+/// What one channel did with a notification: one row of `test_message`'s answer, `{"channels": [..]}` (PU-3).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ChannelResult {
+    /// The channel's secret, one of `WEBHOOK_SECRETS`.
+    pub name: String,
+    /// The outcome, its `result` tag and fields written beside `name`.
+    #[serde(flatten)]
+    pub result: Delivery,
+}
+
+/// Whether a notification arrived at one channel.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", tag = "result")]
+pub enum Delivery {
+    /// A 2xx answered.
+    Delivered,
+    /// The channel's URL is not set, so nothing was sent.
+    NotSet,
+    /// The setting `messages` has the channel switched off, so nothing was sent.
+    Off,
+    /// No attempt was answered with a 2xx.
+    Failed {
+        /// Why, naming the channel and never its URL.
+        reason: String,
+    },
 }
 
 #[cfg(test)]
@@ -917,6 +1080,23 @@ mod tests {
         assert!(WEBHOOK_SECRETS.iter().all(|name| SECRET_NAMES.contains(name) && is_secret_name(name)));
     }
 
+    /// `test_message`'s answer: each channel's name and result, and the reason only of one that failed.
+    #[test]
+    fn a_channels_result_is_written_beside_its_name() {
+        let cases = [
+            (Delivery::Delivered, json!({"name": "webhook_url", "result": "delivered"})),
+            (Delivery::NotSet, json!({"name": "webhook_url", "result": "not_set"})),
+            (Delivery::Off, json!({"name": "webhook_url", "result": "off"})),
+            (Delivery::Failed { reason: "why".to_string() },
+                json!({"name": "webhook_url", "result": "failed", "reason": "why"})),
+        ];
+        for (result, written) in cases {
+            let channel = ChannelResult { name: "webhook_url".to_string(), result };
+            assert_eq!(serde_json::to_value(&channel).unwrap(), written);
+            assert_eq!(serde_json::from_value::<ChannelResult>(written).unwrap(), channel);
+        }
+    }
+
     fn record(state: State, message: Option<&str>) -> JobRecord {
         JobRecord {
             format: JOB_FORMAT.to_string(),
@@ -938,6 +1118,8 @@ mod tests {
             tuning_copy: None,
             rip_deleted_unix: None,
             copy_read_failures: 0,
+            titles_read: 0,
+            unread: false,
         }
     }
 
@@ -945,7 +1127,7 @@ mod tests {
         TitleRecord { key: key.to_string(), scan_title: 0, rip_index: Some(0), attempts: 2, verified: true,
             verify_failures: 0, read_errors: vec![], rip_reviews, decision: None, filed: None,
             in_library: None, rip_started_ms: None,
-            copy_index: None }
+            copy_index: None, read_failures: 0 }
     }
 
     /// The error reply `parse_request` refused `line` with, read back.
@@ -980,7 +1162,7 @@ mod tests {
         let short = r#"{"v":1,"type":"run_selftest","id":1,"payload":null}"#;
         let exact = format!("{short}{}", " ".repeat(MAX_LINE_BYTES - short.len()));
         assert_eq!(exact.len(), MAX_LINE_BYTES);
-        assert_eq!(parse_request(&exact), Ok((Some(1), Request::RunSelftest)));
+        assert_eq!(parse_request(&exact), Ok((Some(1), Request::RunSelftest { names: Vec::new() })));
     }
 
     #[test]
@@ -1005,6 +1187,16 @@ mod tests {
             error(Some(4), "the retry payload does not fit: missing field `job`"));
         assert_eq!(refusal(r#"{"v":1,"type":"settings_set","id":2,"payload":[1]}"#),
             error(Some(2), "the settings_set payload is not an object"));
+    }
+
+    #[test]
+    fn a_folder_action_missing_a_key_is_an_error_reply_naming_the_type() {
+        let (no_id, no_action) = (r#"{"action":"forget"}"#, r#"{"id":"movie-900001"}"#);
+        for (payload, missing) in [(no_id, "id"), (no_action, "action"), ("null", "id")] {
+            let line = format!(r#"{{"v":1,"type":"folder_action","id":4,"payload":{payload}}}"#);
+            let said = format!("the folder_action payload does not fit: missing field `{missing}`");
+            assert_eq!(refusal(&line), error(Some(4), &said));
+        }
     }
 
     #[test]
@@ -1054,7 +1246,13 @@ mod tests {
         };
         let cases: Vec<(&str, Request)> = vec![
             (r#"{"v":1,"type":"secret_set","id":2,"payload":{"name":"tmdb_token","value":"t0k"}}"#,
-                Request::SecretSet { name: "tmdb_token".to_string(), value: "t0k".to_string() }),
+                Request::SecretSet { name: "tmdb_token".to_string(), value: Tried::new("t0k") }),
+            (r#"{"v":1,"type":"check_value","id":2,"payload":{"name":"movies_root","value":"D:\\Movies"}}"#,
+                Request::CheckValue { name: "movies_root".to_string(), value: Tried::new(r"D:\Movies") }),
+            (r#"{"v":1,"type":"make_folder","id":2,"payload":{"path":"D:\\Movies"}}"#,
+                Request::MakeFolder { path: r"D:\Movies".to_string() }),
+            (r#"{"v":1,"type":"secret_stored","id":2,"payload":{"name":"tmdb_token"}}"#,
+                Request::SecretStored { name: "tmdb_token".to_string() }),
             (r#"{"v":1,"type":"secret_unset","id":2,"payload":{"name":"tmdb_token"}}"#,
                 Request::SecretUnset { name: "tmdb_token".to_string() }),
             (r#"{"v":1,"type":"retry","id":2,"payload":{"job":"a-1"}}"#, Request::Retry { job: job() }),
@@ -1062,7 +1260,7 @@ mod tests {
             (r#"{"v":1,"type":"discard","id":2,"payload":{"job":"a-1"}}"#,
                 Request::Discard { job: job(), remember: None }),
             (r#"{"v":1,"type":"rip_again","id":2,"payload":{"job":"a-1"}}"#, Request::RipAgain { job: job() }),
-            (r#"{"v":1,"type":"run_selftest","id":2,"payload":null}"#, Request::RunSelftest),
+            (r#"{"v":1,"type":"run_selftest","id":2,"payload":null}"#, Request::RunSelftest { names: Vec::new() }),
             (r#"{"v":1,"type":"history","id":2,"payload":{"before":"a-1"}}"#, Request::History { before: Some(job()) }),
             (r#"{"v":1,"type":"history","id":2,"payload":{}}"#, Request::History { before: None }),
             (r#"{"v":1,"type":"shutdown","id":2,"payload":{"force":true}}"#,
@@ -1088,7 +1286,11 @@ mod tests {
             (r#"{"v":1,"type":"score","id":2,"payload":null}"#, Request::Score),
             (r#"{"v":1,"type":"session_action","id":2,"payload":{"id":"900201-s01","action":"close"}}"#,
                 Request::SessionAction { id: "900201-s01".to_string(), action: "close".to_string() }),
+            (r#"{"v":1,"type":"folders","id":2,"payload":null}"#, Request::Folders),
+            (r#"{"v":1,"type":"folder_action","id":2,"payload":{"id":"movie-900001","action":"forget"}}"#,
+                Request::FolderAction { id: "movie-900001".to_string(), action: "forget".to_string() }),
             (r#"{"v":1,"type":"ui_quit","id":2,"payload":null}"#, Request::UiQuit),
+            (r#"{"v":1,"type":"test_message","id":2,"payload":null}"#, Request::TestMessage),
         ];
         for (line, expected) in cases {
             assert_eq!(parse_request(line), Ok((Some(2), expected)), "{line}");
@@ -1103,7 +1305,7 @@ mod tests {
         let line =
             r#"{"v":1,"type":"review","id":2,"payload":{"job":"j","identity":{"kind":"tv","id":900401},"season":3}}"#;
         let show = TmdbIdentity { kind: TmdbKind::Tv, id: 900401 };
-        let with = ReviewWith { identity: Some(show), season: Some(3) };
+        let with = ReviewWith { identity: Some(show), season: Some(3), ..ReviewWith::default() };
         assert_eq!(parse_request(line), Ok((Some(2), Request::Review { job: "j".to_string(), all: false, with })));
         let line = r#"{"v":1,"type":"review","id":2,"payload":{"job":"j"}}"#;
         let with = ReviewWith::default();
@@ -1111,6 +1313,88 @@ mod tests {
         let line = r#"{"v":1,"type":"review","id":2,"payload":{"job":"j","identity":"x"}}"#;
         let refused = parse_request(line).unwrap_err();
         assert!(refused.contains("the review payload does not fit: "), "{refused}");
+    }
+
+    /// PU-15: `review` takes an optional first episode of the disc, a number from 1.
+    #[test]
+    fn review_takes_a_first_episode() {
+        let line = |first: &str| format!(r#"{{"v":1,"type":"review","id":2,"payload":{{"job":"j","first":{first}}}}}"#);
+        let review = |with: ReviewWith| Ok((Some(2), Request::Review { job: "j".to_string(), all: false, with }));
+        let given = ReviewWith { first: Some(9), ..ReviewWith::default() };
+        assert_eq!(parse_request(&line("9")), review(given));
+        assert_eq!(parse_request(&line("null")), review(ReviewWith::default()));
+        let refused = parse_request(&line("0"));
+        assert_eq!(refused, Err(reply_error(Some(2), "a first episode is a number from 1", &[])));
+        let refused = parse_request(&line("-1")).unwrap_err();
+        assert!(refused.contains("the review payload does not fit: "), "{refused}");
+    }
+
+    /// EP-R19: `run_selftest` takes the names of rows. No payload and an empty list mean all of them; a payload that
+    /// means neither is refused, so that a misspelt key does not run the whole self-test.
+    #[test]
+    fn run_selftest_takes_names() {
+        let line = |payload: &str| format!(r#"{{"v":1,"type":"run_selftest","id":2,"payload":{payload}}}"#);
+        let rows = |names: &[&str]| {
+            Ok((Some(2), Request::RunSelftest { names: names.iter().map(|name| name.to_string()).collect() }))
+        };
+        assert_eq!(parse_request(&line("null")), rows(&[]));
+        assert_eq!(parse_request(r#"{"v":1,"type":"run_selftest","id":2}"#), rows(&[]));
+        assert_eq!(parse_request(&line(r#"{"names":[]}"#)), rows(&[]));
+        assert_eq!(parse_request(&line(r#"{"names":["drive","moon"]}"#)), rows(&["drive", "moon"]));
+        for payload in ["[]", "7", r#""drive""#] {
+            let refused = error(Some(2), "the run_selftest payload is not an object");
+            assert_eq!(refusal(&line(payload)), refused, "{payload}");
+        }
+        for payload in ["{}", r#"{"name":["drive"]}"#] {
+            let refused = error(Some(2), "the run_selftest payload does not fit: missing field `names`");
+            assert_eq!(refusal(&line(payload)), refused, "{payload}");
+        }
+        for payload in [r#"{"names":"drive"}"#, r#"{"names":null}"#, r#"{"names":["drive",7]}"#] {
+            let Reply::Error { id, message, .. } = refusal(&line(payload)) else { panic!("not an error reply") };
+            assert_eq!(id, Some(2));
+            assert!(message.starts_with("the run_selftest payload does not fit: "), "{payload}: {message}");
+        }
+    }
+
+    #[test]
+    fn the_values_that_can_be_tried_are_the_folders_and_the_secrets() {
+        assert_eq!(CHECKED_VALUES[..4], ["staging_root", "tuning_root", "movies_root", "tv_root"]);
+        assert_eq!(CHECKED_VALUES[4..], SECRET_NAMES);
+        assert!(CHECKED_VALUES.iter().all(|name| crate::check_text::CHECK_ROWS.contains(name)));
+        assert!(CHECKED_VALUES.into_iter().chain([r"share:\\homeserver\media"]).all(is_checked_value));
+        for other in ["", "moon", "cache_mb", "folder", "share:homeserver", r"share:\\homeserver\media\Movies"] {
+            assert!(!is_checked_value(other), "{other}");
+        }
+    }
+
+    /// A value that is tried or stored is not in the text of its request, which a log or a panic could print.
+    #[test]
+    fn a_request_does_not_print_its_value() {
+        for kind in ["secret_set", "check_value"] {
+            let line = format!(
+                r#"{{"v":1,"type":"{kind}","id":2,"payload":{{"name":"tmdb_token","value":"sentinel-5d1e"}}}}"#
+            );
+            let (_, request) = parse_request(&line).unwrap();
+            let shown = format!("{request:?}");
+            assert!(shown.contains("tmdb_token") && shown.contains('…'), "{shown}");
+            assert!(!shown.contains("5d1e"), "{shown}");
+        }
+    }
+
+    /// serde's own error would print a number or a yes that stands where a text belongs.
+    #[test]
+    fn a_value_that_is_no_text_is_refused_without_it() {
+        for kind in ["secret_set", "check_value"] {
+            for value in ["50115011", "true", r#"["50115011"]"#, r#"{"50115011":1}"#, "null"] {
+                let payload = format!(r#"{{"name":"tmdb_token","value":{value}}}"#);
+                let line = format!(r#"{{"v":1,"type":"{kind}","id":2,"payload":{payload}}}"#);
+                let refused = format!("the {kind} payload does not fit: the value is not a text");
+                assert_eq!(refusal(&line), error(Some(2), &refused), "{value}");
+            }
+            let line = format!(r#"{{"v":1,"type":"{kind}","id":2,"payload":{{"name":"tmdb_token"}}}}"#);
+            let refused = format!("the {kind} payload does not fit: missing field `value`");
+            assert_eq!(refusal(&line), error(Some(2), &refused));
+        }
     }
 
     /// Phase 4 design, part 12 (T43-R18): `discard` takes an optional identity to remember; without it, it reads as
@@ -1151,7 +1435,19 @@ mod tests {
         let Ok(Reply::Push(envelope)) = read_reply(&line) else { panic!("not a push") };
         assert_eq!((envelope.kind.as_str(), envelope.id), ("command_output", Some(9)));
         assert_eq!(push_line(&Push::SelftestResult(SelfTest::default()), Some(9)),
-            r#"{"v":1,"type":"selftest_result","id":null,"payload":{"checks":[]}}"#);
+            r#"{"v":1,"type":"selftest_result","id":null,"payload":{"checks":[],"finished_unix":null}}"#);
+    }
+
+    #[test]
+    fn a_check_writes_its_word_after_the_keys_of_before() {
+        let read: SelfTestCheck = serde_json::from_value(json!({"name": "staging_root", "ok": true, "detail": "fine",
+            "path": null, "version": null, "found": null, "busy": false})).unwrap();
+        let checked = SelfTestCheck { code: CheckCode::LittleRoom, host: Some("homeserver".to_string()),
+            free_bytes: Some(7), ..read };
+        let line = serde_json::to_string(&checked).unwrap();
+        assert!(line.ends_with(
+            r#""busy":false,"code":"little_room","host":"homeserver","minimum":null,"free_bytes":7}"#), "{line}");
+        assert_eq!(serde_json::from_str::<SelfTestCheck>(&line).unwrap(), checked);
     }
 
     #[test]
@@ -1162,7 +1458,7 @@ mod tests {
             r#"{"id":"abc-1","state":{"state":"Failed","class":"Unknown","from":{"state":"Scanned"}},"title":null,"#,
             r#""fingerprint":"ABC","drive":"tok0","created_unix":1800000000,"updated_unix":1800000060,"#,
             r#""review_reasons":[],"notes":[],"class":"Unknown","message":"cancelled by the owner","#,
-            r#""struggling":false,"filed_unix":null}"#));
+            r#""struggling":false,"filed_unix":null,"sentence":null}"#));
         let running = job_summary(&record(State::Ripping, Some("ripping t00-00800")));
         assert_eq!((running.class, running.message), (None, None));
     }
@@ -1183,7 +1479,8 @@ mod tests {
             r#"{"id":"abc-1","state":{"state":"Filed"},"title":"Stand-in Show","#,
             r#""episodes":"Stand-in Show (2011), season 1, episodes 1 to 4","#,
             r#""fingerprint":"ABC","drive":"tok0","created_unix":1800000000,"updated_unix":1800000060,"#,
-            r#""review_reasons":[],"notes":[],"class":null,"message":null,"struggling":false,"filed_unix":null}"#));
+            r#""review_reasons":[],"notes":[],"class":null,"message":null,"struggling":false,"filed_unix":null,"#,
+            r#""sentence":null}"#));
         assert_eq!(serde_json::from_str::<JobSummary>(&serde_json::to_string(&summary).unwrap()).unwrap(), summary);
     }
 
@@ -1218,9 +1515,9 @@ mod tests {
             summary.struggling = struggling;
             let value = serde_json::to_value(&summary).unwrap();
             let keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
-            assert_eq!(keys[keys.len() - 2..], ["struggling", "filed_unix"], "{value}");
+            assert_eq!(keys[keys.len() - 3..], ["struggling", "filed_unix", "sentence"], "{value}");
             let text = serde_json::to_string(&summary).unwrap();
-            let end = format!(r#""message":null,"struggling":{struggling},"filed_unix":null}}"#);
+            let end = format!(r#""message":null,"struggling":{struggling},"filed_unix":null,"sentence":null}}"#);
             assert!(text.ends_with(&end), "{text}");
             assert_eq!(serde_json::from_str::<JobSummary>(&text).unwrap(), summary);
         }
@@ -1243,7 +1540,8 @@ mod tests {
         let value = serde_json::to_value(&update).unwrap();
         let keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(keys, ["id", "state", "title", "fingerprint", "drive", "created_unix", "updated_unix",
-            "review_reasons", "notes", "class", "message", "struggling", "filed_unix", "plan", "collisions"]);
+            "review_reasons", "notes", "class", "message", "struggling", "filed_unix", "sentence", "plan",
+            "collisions"]);
         assert_eq!(serde_json::from_value::<JobUpdate>(value).unwrap(), update);
     }
 
@@ -1390,6 +1688,16 @@ mod tests {
         assert_eq!(value.get("filed_unix"), Some(&serde_json::Value::Null));
     }
 
+    /// The words of the messages are the engine's, so a summary made here has none, whatever the job's state.
+    #[test]
+    fn a_summary_of_core_has_no_sentence_and_one_from_an_older_engine_reads() {
+        let failed = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Scanned) };
+        let summary = job_summary(&record(failed, Some(CANCELLED)));
+        let mut value = serde_json::to_value(&summary).unwrap();
+        assert_eq!(value.as_object_mut().unwrap().remove("sentence"), Some(serde_json::Value::Null));
+        assert_eq!(serde_json::from_value::<JobSummary>(value).unwrap(), summary);
+    }
+
     /// The what-to-keep design, part 8. An engine from before it sends neither key.
     #[test]
     fn a_snapshot_names_the_open_questions_and_the_discs_that_wait() {
@@ -1400,6 +1708,7 @@ mod tests {
         value["discs_waiting"] = json!([]);
         value["engine"] = json!(EngineInfo::default());
         value["drives"] = json!([]);
+        value["selftest"]["finished_unix"] = json!(null);
         assert_eq!(serde_json::to_value(&older).unwrap(), value);
         value["keep_open"] = json!(Key::ALL.map(Key::as_str));
         value["discs_waiting"] = json!([

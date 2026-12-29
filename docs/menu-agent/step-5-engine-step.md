@@ -185,7 +185,8 @@ another way than the ruling's text, the entry says what and why. The code is the
   made: the job kept no menu files` and no note and no mark.
 - **SC-10 (the profile).** As written: region `A`, country `us` and `eng` for the menu, the audio and the subtitles, as
   one function of the engine's step. If wrong: a disc whose menu differs by region or language is explored as an
-  American English player sees it.
+  American English player sees it. (Since 2026-12-28 the sound and the subtitles are in the languages that the user has
+  first; region, country and the menu stay.)
 - **SC-11 (the names).** As written: the slug, the disc tree's name and the run's job name are the job's ID. Addition
   from the build: the runner refuses an ID that is not a plain name, or whose first session's name (`<ID>.first`) would
   not be one, which is an ID of more than 58 characters, with `the job's name is refused` (exit code 11).
@@ -321,6 +322,18 @@ from the runner's own list).
 Note of 2026-12-27: since step 3 of the menu runtime the fourth line of the table is no longer written. With no runtime
 named and none beside the engine the line is `menu map: not made: no menu runtime was found`, and there are new lines
 for the launcher, Java and the runtime's folder. Every line as it is now is in `docs/menu-agent/agent-harness.md`.
+
+Note of 2026-12-28 (what to keep, pull request 4): there are two more lines, and a second note, `menu_map_not_needed`.
+Both notes hold the whole line. The job has at most one of the two.
+
+- `menu map: not made: nothing in the disc's menu can change what you keep`. It comes after the look for a mark and
+  before every other check, and sets `menu_map_not_needed`.
+- `menu map: not made: the disc's menu can now change what you keep, but its map is made only right after the rip`.
+  Decide writes it after an answer in review, and it puts `menu_map_not_used` in the place of `menu_map_not_needed`.
+  When a later answer takes the use away again, the first note comes back.
+
+While the film's name is owed the step writes nothing of its own and starts nothing. The job waits for the lookup and
+comes back to the step.
 
 | Line | When | Note |
 |---|---|---|
@@ -816,7 +829,9 @@ owner's to answer.
 
 ## What no step holds yet
 
-- **The release's runtime**, its design and its licences.
+- *Note of 2026-12-28:* the first item here was "The release's runtime, its design and its licences". It is done: the
+  release package carries the runtime, and a job of the package's engine has made a map with it
+  (`docs/menu-agent/runtime-step-5-acceptance.md`).
 - **A user's own languages, region and country** for the player's profile (SC-10).
 - **The owner's rulings still open from the earlier steps** (T5-3 first), which this pull request does not need.
 - **A measurement of menu sessions while a rip runs at the same time.** The first time both can happen is the proof on

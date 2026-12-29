@@ -1480,7 +1480,7 @@ For step 4:
 *Note of 2026-12-28:* step 4 took this list. The gate goes by the inputs' digest, the launcher is built in a call of its
 own by one script, `release.yml` does not call `menu-launch.yml`, and the tries are rows. The proof on the Windows
 machine and the two `verified` records went on to step 5 (`runtime-step-4-release.md`, "What step 5 takes from this
-one").
+one"), which passed the proof and filled both records the same day (`runtime-step-5-acceptance.md`, "The owed proof").
 
 **Open with the owner:**
 

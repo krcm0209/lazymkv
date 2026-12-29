@@ -4,11 +4,19 @@
 /// engine part, task 5.
 mod app_run;
 mod arrival;
+/// The backup of the settings and records before a new version's first start. Def: the installer's small protections.
+mod backup;
+/// A value that is tried before it is saved, and a folder that is made (`check_value`, `make_folder`). Def and use: the
+/// desktop app's engine part, task 12.
+mod check_value;
 mod cleanup;
 /// The `discard_preview` request's worker, which counts a job's staging folder off the owner thread (phase 3 design,
 /// part 6.8; ruling T32-R7). Def: P3-T10. Use: P3-T15, P3-T16.
 mod discard;
 mod file_phase;
+/// The look at the library for a folder that the job's film or show already has (the library folders plan, LF-R1 to
+/// LF-R4). Def: LF-T3.
+mod folders;
 /// The `identity_search` request's worker, which asks TMDb for a name off the owner thread (ruling T34-R13). Def: phase
 /// 3 pull request 4, Task 10.
 mod identity;
@@ -25,7 +33,10 @@ mod menu_runtime;
 #[cfg(windows)]
 pub mod native;
 mod notify;
+/// lazymkv's own folders, which no folder of the settings may lie in or hold (the installer's small protections).
+mod own_folders;
 mod owner;
+mod passes;
 /// The check a `refinalise` runs: whether a filed job's rip is still there to be filed again (phase 3 design, part 7;
 /// ruling T33-R3). Def: T33-12.
 mod refile;
@@ -53,6 +64,8 @@ mod store;
 pub mod testkit;
 mod timers;
 mod tuning;
+/// The words of the owner's messages (spec 12); `notify` delivers them.
+mod words;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -75,6 +88,10 @@ pub use timers::{StdTimers, Timers};
 pub struct EngineConfig {
     /// The data folder (`--data DIR`, design part 3.5).
     pub data: PathBuf,
+    /// lazymkv's own folders, in which no folder of the settings may lie and which none may hold (SP-R1):
+    /// `own_folders::own_folders` in a native run, the data folder and a made-up program folder in the testkit harness.
+    /// Def and use: the installer's small protections.
+    pub own_folders: Vec<PathBuf>,
     /// The resources folder the tool lookup reads second (design part 3.6).
     pub resources: Option<PathBuf>,
     /// Limits that replace `Limits::from_settings`, for tests only.
@@ -112,6 +129,10 @@ pub struct EngineConfig {
     /// The release's runtime file, `menu-runtime/runtime.json` beside the engine's folder (MR3-R4), whether it is there
     /// or not; None in the testkit harness. Def: menu runtime step 3, Task 9.
     pub menu_runtime: Option<PathBuf>,
+    /// Whether the engine looks at its three folders after the start (EP-R24): true in a native run, false in the
+    /// testkit harness until `Harness::check_folders_at_start`. Def: the desktop app's engine part, task 13. Use: the
+    /// same.
+    pub folders_at_start: bool,
 }
 
 /// The binary's usage line; `--no-window` and `--data` are both optional (design part 3.1; Ruling W1; OR-10).
@@ -134,6 +155,10 @@ pub const TOOL_CHECK_MINUTES: u32 = 60;
 /// The longest period of a timed check, however often a timed check returned the job (T35-R19). Def: T35-11.
 /// Use: T35-11.
 pub const WAIT_CHECK_MOST_MINUTES: u32 = 60;
+
+/// How long after the first look at the folders after a start the second one comes (EP-R24): the network of a PC that
+/// has just started may need that long. Def: the desktop app's engine part, task 13. Use: the same.
+pub const SECOND_LOOK_MINUTES: u32 = 2;
 
 /// The lazymkv-engine binary's run (design parts 3.1, 4.2, 4.6; S28; Rulings W1, W2). On Windows it is
 /// `native::run_with(args, err, NativeOptions::production())`. Elsewhere it reads the arguments with `start_args`: a

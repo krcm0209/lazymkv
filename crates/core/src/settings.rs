@@ -8,6 +8,7 @@
 //! answers on what to keep are one group of them, `keep` (the what-to-keep design, part 6).
 
 use crate::keep::{Answers, Keep, SET};
+use crate::lookup::Kind;
 use serde_json::{Map, Value};
 
 /// The edition layout of spec 8.9's table (setting `edition_style`, spec 14). The serde and `as_str` spelling is the
@@ -281,6 +282,8 @@ pub struct Settings {
     pub read_error_rate: u32,
     /// 30: minutes to wait for a stuck makemkvcon to exit (10.4).
     pub exit_wait_min: u32,
+    /// 15: minutes a rip or a copy that has printed a read error may go without progress before it is ended (PU5-R13).
+    pub read_error_limit_min: u32,
     /// "2.0.0": the lowest supported MakeMKV (9.1); `version_triple` reads it.
     pub makemkv_min_version: String,
     /// Empty (off): the agent mode's own and only switch (KF-1, design AD-2). A list: the program, then its
@@ -364,6 +367,7 @@ impl Default for Settings {
             stall_timeout_s: 300,
             read_error_rate: 20,
             exit_wait_min: 30,
+            read_error_limit_min: 15,
             makemkv_min_version: "2.0.0".to_string(),
             menu_agent_command: AgentCommandSetting::default(),
             menu_agent_env: Vec::new(),
@@ -400,6 +404,93 @@ pub fn same_path(a: &str, b: &str) -> bool {
 /// A path's components: split on '/' and '\\', empty ones dropped.
 fn components(path: &str) -> Vec<&str> {
     path.split(|c: char| c == '/' || c == '\\').filter(|component| !component.is_empty()).collect()
+}
+
+/// Where a folder stands to lazymkv's own, each with that folder. Def: the installer's small protections. Use: the
+/// engine's checks of a folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnFolder {
+    /// The folder is lazymkv's own or lies in it.
+    Inside(String),
+    /// lazymkv's own folder lies in the folder.
+    Holds(String),
+}
+
+/// Whether `root` is in one of lazymkv's folders `own`, or holds one; None for neither. All are asked for "inside"
+/// before any is for "holds", and a folder itself counts as inside. By name only, no disk is asked: the names are
+/// compared as `path_inside` does, after `worked_out`. A path without a part is neither. Def: the installer's small
+/// protections. Use: the engine's checks of a folder.
+pub fn own_folder(root: &str, own: &[String]) -> Option<OwnFolder> {
+    let root = worked_out(root);
+    let within = |inner: &[&str], outer: &[&str]| {
+        !outer.is_empty()
+            && inner.len() >= outer.len()
+            && outer.iter().zip(inner).all(|(outer, inner)| outer.eq_ignore_ascii_case(inner))
+    };
+    if let Some(folder) = own.iter().find(|folder| within(&root, &worked_out(folder))) {
+        return Some(OwnFolder::Inside(folder.clone()));
+    }
+    let held = own.iter().find(|folder| !root.is_empty() && within(&worked_out(folder), &root));
+    held.map(|folder| OwnFolder::Holds(folder.clone()))
+}
+
+/// The parts of a path as Windows works them out, from the text alone. A leading `\\?\` or `\\.\` is taken off, also
+/// with `UNC\`. Empty parts and `.` are dropped, and the dots and spaces at a part's end. `..` takes the last part
+/// away, but never the first part, nor a share's computer and name.
+fn worked_out(path: &str) -> Vec<&str> {
+    let separator = |c: char| c == '/' || c == '\\';
+    let two = |text: &str| text.len() >= 2 && text.chars().take(2).all(separator);
+    let mut rest = path;
+    let mut share = two(path);
+    let bytes = path.as_bytes();
+    if share && bytes.len() >= 4 && matches!(bytes[2], b'?' | b'.') && separator(bytes[3] as char) {
+        rest = &path[4..];
+        let unc = rest.as_bytes();
+        share = unc.len() >= 4 && unc[..3].eq_ignore_ascii_case(b"UNC") && separator(unc[3] as char);
+        if share {
+            rest = &rest[4..];
+        }
+    }
+    // The parts `..` does not take away.
+    let kept = if share { 2 } else { 1 };
+    let mut parts = Vec::new();
+    for part in rest.split(separator) {
+        if part == ".." {
+            if parts.len() > kept {
+                parts.pop();
+            }
+            continue;
+        }
+        let part = part.trim_end_matches(['.', ' ']);
+        if !part.is_empty() {
+            parts.push(part);
+        }
+    }
+    parts
+}
+
+/// One problem for each folder of the settings that is in one of lazymkv's folders `own` or holds one (`own_folder`),
+/// in the settings' order. Def: the installer's small protections. Use: the engine's checks of its settings.
+pub fn own_folder_problems(settings: &Settings, own: &[String]) -> Vec<SettingsProblem> {
+    let roots = [
+        ("staging_root", &settings.staging_root),
+        ("movies_root", &settings.movies_root),
+        ("tv_root", &settings.tv_root),
+        ("tuning_root", &settings.tuning_root),
+    ];
+    let found = roots.into_iter().filter_map(|(key, root)| {
+        let root = root.as_deref()?;
+        let text = match own_folder(root, own)? {
+            OwnFolder::Inside(folder) => {
+                format!("{key} {root} is inside lazymkv's own folder {folder}: choose a folder outside it")
+            }
+            OwnFolder::Holds(folder) => {
+                format!("{key} {root} holds lazymkv's own folder {folder}: choose another folder")
+            }
+        };
+        Some(problem(key, text))
+    });
+    found.collect()
 }
 
 /// A root setting as a path: None when it is absent or blank (no path component once surrounding whitespace is set
@@ -454,6 +545,30 @@ fn problem(key: &str, text: impl Into<String>) -> SettingsProblem {
 }
 
 impl Settings {
+    /// The library folder titles of `kind` are filed under (`movies_root`, `tv_root`); None when it is not set
+    /// (`configured_root`).
+    pub fn library_root(&self, kind: Kind) -> Option<&str> {
+        let root = match kind {
+            Kind::Movie => &self.movies_root,
+            Kind::Tv => &self.tv_root,
+        };
+        configured_root(root.as_deref())
+    }
+
+    /// The one exception to a job keeping the settings it began with (spec 4.5): these settings with the library folder
+    /// for `kind` that `now` has, when they have none of their own; nothing else of `now` is taken. None when they have
+    /// one, which stays whatever `now` says, or when `now` has none either.
+    pub fn with_missing_folder(&self, kind: Kind, now: &Settings) -> Option<Settings> {
+        if self.library_root(kind).is_some() {
+            return None;
+        }
+        let folder = Some(now.library_root(kind)?.to_string());
+        Some(match kind {
+            Kind::Movie => Settings { movies_root: folder, ..self.clone() },
+            Kind::Tv => Settings { tv_root: folder, ..self.clone() },
+        })
+    }
+
     /// Every problem, in key order (spec 14's table order, which is the struct's): staging_root inside movies_root or
     /// tv_root, or equal to one (one problem per root, by `path_inside`); movies_root and tv_root, when set, blank
     /// (`configured_root`) or not absolute (`is_absolute_root`): a final path is never built under either (8.9);
@@ -462,10 +577,10 @@ impl Settings {
     /// an open question is none; subs_diff_max above subs_same_min; tuning_root
     /// absent or blank (no path component, so it is inside nothing) while keep_tuning_evidence is on; a set tuning_root
     /// inside staging_root or a library root, whatever keep_tuning_evidence says (one problem per root);
-    /// file_phase_concurrency 0; scan_timeout_min, stall_timeout_s or exit_wait_min 0 (T35-R13); makemkv_min_version
-    /// not `N.N.N` (`version_triple`); menu_agent_command set (a list, or `explorer`) with a blank first
-    /// item, the program (KF-1). Empty when valid, as `Settings::default().validate()` is; `lazymkv-dev plan` prints
-    /// the problems and plans with them. Spec 7, 14, Open point 21.
+    /// file_phase_concurrency 0; scan_timeout_min, stall_timeout_s, exit_wait_min (T35-R13) or read_error_limit_min
+    /// (PU5-R13) 0; makemkv_min_version not `N.N.N` (`version_triple`); menu_agent_command set (a list, or `explorer`)
+    /// with a blank first item, the program (KF-1). Empty when valid, as `Settings::default().validate()` is;
+    /// `lazymkv-dev plan` prints the problems and plans with them. Spec 7, 14, Open point 21.
     pub fn validate(&self) -> Vec<SettingsProblem> {
         let mut problems = Vec::new();
         if let Some(staging) = &self.staging_root {
@@ -568,6 +683,7 @@ impl Settings {
             ("scan_timeout_min", self.scan_timeout_min),
             ("stall_timeout_s", self.stall_timeout_s),
             ("exit_wait_min", self.exit_wait_min),
+            ("read_error_limit_min", self.read_error_limit_min),
         ];
         for (key, value) in watchdog {
             if value == 0 {
@@ -778,6 +894,74 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_folder_in_lazymkvs_own_or_around_it_is_known_by_name() {
+        let own = [r"C:\Program Files\lazymkv", r"C:\ProgramData\lazymkv", r"C:\ProgramData\lazymkv-app"]
+            .map(String::from);
+        let inside = |at: usize| Some(OwnFolder::Inside(own[at].clone()));
+        let holds = |at: usize| Some(OwnFolder::Holds(own[at].clone()));
+        for (root, found) in [
+            (r"C:\Program Files\lazymkv", inside(0)),
+            (r"c:/program files/LAZYMKV/bin/", inside(0)),
+            (r"C:\ProgramData\lazymkv\jobs", inside(1)),
+            (r"C:\ProgramData\lazymkv-app\x", inside(2)),
+            (r"C:\", holds(0)),
+            (r"C:\ProgramData", holds(1)),
+            // Worked out as Windows does.
+            (r"C:\Films\..\ProgramData\.\lazymkv\x", inside(1)),
+            (r"C:\..\..\ProgramData\lazymkv", inside(1)),
+            (r"C:\ProgramData\lazymkv. .\x", inside(1)),
+            (r"C:\ProgramData\lazymkv\..\Films", None),
+            (r"\\?\C:\ProgramData\lazymkv", inside(1)),
+            ("//?/C:/ProgramData/lazymkv/x", inside(1)),
+            (r"\\.\C:\ProgramData", holds(1)),
+            // Names that only begin alike, other drives and other computers.
+            (r"C:\ProgramData\lazymkv-films", None),
+            (r"C:\ProgramData\lazymkv2", None),
+            (r"D:\ProgramData\lazymkv", None),
+            (r"D:\", None),
+            (r"\\homeserver\C\ProgramData\lazymkv", None),
+            ("", None),
+            ("/", None),
+        ] {
+            assert_eq!(own_folder(root, &own), found, "{root}");
+        }
+        let shared = [r"\\homeserver\apps\lazymkv".to_string()];
+        let up = Some(OwnFolder::Holds(shared[0].clone()));
+        assert_eq!(own_folder(r"\\HOMESERVER\apps\films\..\..\..", &shared), up, "a share is the end of the way up");
+        assert_eq!(own_folder(r"\\?\UNC\homeserver\apps\films\..\..\..", &shared), up);
+        let within = Some(OwnFolder::Inside(shared[0].clone()));
+        for root in [r"\\?\UNC\homeserver\apps\lazymkv\x", r"\\?\unc\homeserver\apps\lazymkv\x"] {
+            assert_eq!(own_folder(root, &shared), within, "{root}");
+        }
+        // SP-R3: "inside" is asked of all before "holds" is of any, also when the one that is held stands first.
+        let nested = [r"C:\a\b\c", r"C:\a"].map(String::from);
+        assert_eq!(own_folder(r"C:\a\b", &nested), Some(OwnFolder::Inside(nested[1].clone())));
+    }
+
+    #[test]
+    fn each_folder_of_the_settings_is_held_to_the_rule() {
+        let own = [r"C:\ProgramData\lazymkv".to_string()];
+        let settings = Settings {
+            staging_root: Some(r"C:\ProgramData\lazymkv\work".into()),
+            movies_root: Some(r"D:\Movies".into()),
+            tv_root: Some(r"C:\ProgramData".into()),
+            tuning_root: Some(r"C:\ProgramData\lazymkv".into()),
+            ..Settings::default()
+        };
+        let found = own_folder_problems(&settings, &own);
+        let texts: Vec<(&str, &str)> = found.iter().map(|p| (p.key.as_str(), p.problem.as_str())).collect();
+        assert_eq!(texts, [
+            ("staging_root", concat!(r"staging_root C:\ProgramData\lazymkv\work is inside lazymkv's own folder ",
+                r"C:\ProgramData\lazymkv: choose a folder outside it")),
+            ("tv_root", concat!(r"tv_root C:\ProgramData holds lazymkv's own folder C:\ProgramData\lazymkv: ",
+                "choose another folder")),
+            ("tuning_root", concat!(r"tuning_root C:\ProgramData\lazymkv is inside lazymkv's own folder ",
+                r"C:\ProgramData\lazymkv: choose a folder outside it")),
+        ]);
+        assert_eq!(own_folder_problems(&settings, &[]), []);
+    }
+
+    #[test]
     fn every_default_is_the_default_column_of_spec_14() {
         let settings = Settings::default();
         assert_eq!(settings.staging_root, None);
@@ -807,6 +991,7 @@ mod tests {
         assert_eq!(settings.stall_timeout_s, 300);
         assert_eq!(settings.read_error_rate, 20);
         assert_eq!(settings.exit_wait_min, 30);
+        assert_eq!(settings.read_error_limit_min, 15);
         assert_eq!(settings.makemkv_min_version, "2.0.0");
         assert!(settings.menu_agent_command.is_off());
         assert!(settings.menu_agent_env.is_empty());
@@ -829,7 +1014,8 @@ mod tests {
                 r#""subs_same_min":0.7,"subs_diff_max":0.3,"sub_clear_max_bytes":64,"edition_style":"jellyfin","#,
                 r#""jellyfin10_compat":false,"retention_days":7,"keep_tuning_evidence":false,"tuning_root":null,"#,
                 r#""file_phase_concurrency":1,"drive_settle_s":10,"drive_ready_timeout_s":120,"scan_timeout_min":30,"#,
-                r#""stall_timeout_s":300,"read_error_rate":20,"exit_wait_min":30,"makemkv_min_version":"2.0.0","#,
+                r#""stall_timeout_s":300,"read_error_rate":20,"exit_wait_min":30,"read_error_limit_min":15,"#,
+                r#""makemkv_min_version":"2.0.0","#,
                 r#""menu_agent_command":[],"menu_agent_env":[],"#,
                 r#""tool_paths":{"makemkvcon":null,"mkvmerge":null,"ffprobe":null,"ffmpeg":null,"java":null,"#,
                 r#""menu_runtime":null},"#,
@@ -1191,6 +1377,29 @@ mod tests {
         assert_eq!(Settings { movies_root: None, tv_root: None, ..valid() }.validate(), Vec::new());
     }
 
+    /// Spec 4.5: a job takes the one library folder it has none of, and nothing else of the settings of the moment.
+    #[test]
+    fn a_missing_library_folder_is_the_one_thing_taken_from_the_settings_of_the_moment() {
+        let now = Settings {
+            movies_root: root("/films"),
+            tv_root: root("/shows"),
+            staging_root: root("/elsewhere"),
+            retention_days: 21,
+            ..Settings::default()
+        };
+        let own = Settings { staging_root: root("/staging"), ..Settings::default() };
+        let film = Settings { movies_root: root("/films"), ..own.clone() };
+        assert_eq!(own.with_missing_folder(Kind::Movie, &now), Some(film.clone()));
+        assert_eq!(own.with_missing_folder(Kind::Tv, &now), Some(Settings { tv_root: root("/shows"), ..own.clone() }));
+        // A blank one is one not set.
+        let blank = Settings { movies_root: root(" / "), ..own.clone() };
+        assert_eq!(blank.with_missing_folder(Kind::Movie, &now), Some(film.clone()));
+        assert_eq!(own.with_missing_folder(Kind::Movie, &blank), None);
+        // One of its own stays.
+        let moved = Settings { movies_root: root("/other films"), ..now };
+        assert_eq!(film.with_missing_folder(Kind::Movie, &moved), None);
+    }
+
     #[test]
     fn a_staging_root_inside_the_movies_root_is_refused() {
         let settings = Settings {
@@ -1382,7 +1591,7 @@ mod tests {
         assert_eq!(Settings { makemkv_min_version: "2.1.0".to_string(), ..valid() }.validate(), Vec::new());
     }
 
-    /// T35-R13: a watchdog limit of 0 would end every run at once, so each of the three is a problem with sentence 5,
+    /// T35-R13: a watchdog limit of 0 would end every run at once, so each of the four is a problem with sentence 5,
     /// in spec 14's key order. `read_error_rate` may be 0.
     #[test]
     fn a_watchdog_setting_of_0_is_a_problem() {
@@ -1391,14 +1600,21 @@ mod tests {
             Settings { scan_timeout_min: 0, ..valid() },
             Settings { stall_timeout_s: 0, ..valid() },
             Settings { exit_wait_min: 0, ..valid() },
+            Settings { read_error_limit_min: 0, ..valid() },
         ];
-        for (settings, key) in zero.into_iter().zip(["scan_timeout_min", "stall_timeout_s", "exit_wait_min"]) {
+        let limit_keys = ["scan_timeout_min", "stall_timeout_s", "exit_wait_min", "read_error_limit_min"];
+        for (settings, key) in zero.into_iter().zip(limit_keys) {
             assert_eq!(settings.validate(), vec![problem_of(key, &format!("{key} is 0: it must be at least 1"))]);
         }
         assert_eq!(Settings { read_error_rate: 0, ..valid() }.validate(), Vec::new());
-        let all = Settings { scan_timeout_min: 0, stall_timeout_s: 0, exit_wait_min: 0, ..valid() };
-        let all = all.validate();
-        assert_eq!(keys(&all), ["scan_timeout_min", "stall_timeout_s", "exit_wait_min"]);
+        let all = Settings {
+            scan_timeout_min: 0,
+            stall_timeout_s: 0,
+            exit_wait_min: 0,
+            read_error_limit_min: 0,
+            ..valid()
+        };
+        assert_eq!(keys(&all.validate()), limit_keys);
         // Read from a file, a 0 is still read, with its problem.
         let (read, problems) = Settings::from_json(r#"{"stall_timeout_s": 0}"#).unwrap();
         assert_eq!(read.stall_timeout_s, 0);

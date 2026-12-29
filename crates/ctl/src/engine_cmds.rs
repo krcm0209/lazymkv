@@ -5,11 +5,13 @@
 
 use std::io::{BufRead, Read, Write};
 
+use lazymkv_core::check_text::check_text;
 use lazymkv_core::ipc::{
-    read_reply, Envelope, OutputStream, Reply, StartRefused, MAX_LINE_BYTES, PROTOCOL_VERSION,
+    read_reply, ChannelResult, Delivery, Envelope, OutputStream, Reply, SelfTest, SelfTestCheck, StartRefused,
+    MAX_LINE_BYTES, PROTOCOL_VERSION,
 };
 use lazymkv_core::lookup::stale::civil_date;
-use lazymkv_core::review_doc::day_month;
+use lazymkv_core::review_doc::{day_month, shown_text};
 use lazymkv_core::score::{Row, Score};
 use lazymkv_core::settings::SettingsProblem;
 use lazymkv_dev::evidence::Ctx;
@@ -22,17 +24,21 @@ use crate::{argument_error, relayed_paths, retune_spec, Env, NOT_ELEVATED, NOT_R
 
 /// Design part 9.6's engine commands as (name, synopsis after "usage: lazymkvctl "), in its table order.
 /// Def: T28. Use: T28.
-pub(crate) const ENGINE_COMMANDS: [(&str, &str); 16] = [
+pub(crate) const ENGINE_COMMANDS: [(&str, &str); 20] = [
     ("status", "status"), ("watch", "watch"), ("history", "history [--before JOB]"),
-    ("settings", "settings get | settings set FILE"), ("secret", "secret set NAME | secret unset NAME"),
-    ("selftest", "selftest"),
+    ("settings", "settings get | settings set FILE"),
+    ("secret", "secret set NAME | secret unset NAME | secret stored NAME"),
+    ("check-value", "check-value NAME [--json]"), ("make-folder", "make-folder PATH"),
+    ("selftest", "selftest [--plain] [NAME ...]"),
     ("retry", "retry JOB"), ("cancel", "cancel JOB"), ("rip-again", "rip-again JOB"), ("approve", "approve JOB"),
     ("stop", "stop [--force] [--for restart|update]"),
     ("review", "review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]"),
     ("discard", "discard JOB [--yes] [--remember \"KIND ID\"]"),
     ("sessions", "sessions | sessions close ID | sessions forget ID"),
+    ("folders", "folders | folders forget ID"),
     ("score", "score | score --json"),
     ("keep", "keep [--json] | keep ask [--all] | keep set \"KEY=VALUE\" ... (\"KEY=\" opens the question again)"),
+    ("test-message", "test-message"),
 ];
 
 /// The argument error of a request whose line, newline excluded, is longer than MAX_LINE_BYTES (engine.md "Pull
@@ -43,15 +49,26 @@ pub(crate) const REQUEST_TOO_LONG: &str = "the request is longer than 4 MiB, the
 pub(crate) const CLOSED: &str = "lazymkvctl: the engine closed the connection before replying";
 /// The message of exit 1 when `selftest`'s `ok` came with no `selftest_result` push before it (T28-i).
 const NO_SELFTEST: &str = "lazymkvctl: the engine replied without a self-test result";
+/// The message of exit 4 when `selftest --plain` cannot read the self-test it got.
+const BAD_SELFTEST: &str = "lazymkvctl: the engine's reply is not a self-test result";
 /// The message of exit 4 when a relayed command's `ok` carries no integer `exit_code`.
 const NO_EXIT_CODE: &str = "lazymkvctl: the engine's reply has no exit_code";
 /// The message of exit 4 when a `command_output` push of the request lacks a known `stream` or a `line`.
 const BAD_OUTPUT: &str = "lazymkvctl: the engine's command_output has no stream and line";
 /// The message of exit 4 when `score`'s `ok` carries no counts.
 const NO_SCORE: &str = "lazymkvctl: the engine's reply is not a score";
+/// The message of exit 4 when `folders`' `ok` carries no rows of folders.
+const NO_FOLDERS: &str = "lazymkvctl: the engine's reply is not a list of folders";
+/// The argument error of `check-value` with a word too many, which can be the value.
+const NO_VALUE_WORD: &str = "it takes one NAME, and reads the value from standard input";
+/// The message of exit 4 when `check-value`'s or `make-folder`'s `ok` carries no check.
+const NO_CHECK: &str = "lazymkvctl: the engine's reply is not a check";
+/// The message of exit 4 when `test-message`'s `ok` carries no channels.
+const NO_CHANNELS: &str = "lazymkvctl: the engine's reply names no channels";
 
 /// Runs one engine command of design part 9.6; argv[0] is an ENGINE_COMMANDS name. Exits 0 on `ok`, 1 on `error`,
-/// 2 on an argument error, 4 when no engine answered (T28-d). Def: T28. Use: T28.
+/// 2 on an argument error, 4 when no engine answered (T28-d); `test-message` also exits 1 when its message did not
+/// arrive (`sent`), and `check-value` and `make-folder` when their check did not pass. Def: T28. Use: T28.
 pub(crate) fn run(argv: &[String], env: Env) -> i32 {
     let name = argv[0].as_str();
     match exchange_of(name, &argv[1..], env.ctx, &mut *env.stdin).and_then(within_line_limit) {
@@ -141,12 +158,23 @@ enum Answer {
     Nothing,
     /// The reply's `result` (history, T28-a); exit 0.
     Result,
-    /// The last `selftest_result` push's payload, exit 0; without one NO_SELFTEST, exit 1 (T28-i).
-    Selftest,
+    /// The last `selftest_result` push's payload, exit 0; without one NO_SELFTEST, exit 1 (T28-i). With `names` only
+    /// these rows of it, also from an engine that checks them all, and one stderr line for each that the engine did not
+    /// send; with `plain` a sentence for each row (EP-R25).
+    Selftest { names: Vec<String>, plain: bool },
     /// The relayed command's `exit_code`; an `error` reply exits 2 instead of 1 (RP24).
     ExitCode,
     /// The reply's `result` in words (`score_text`); exit 0, or NO_SCORE and exit 4.
     Score,
+    /// The reply's `result` in words (`folders_text`); exit 0, or NO_FOLDERS and exit 4.
+    Folders,
+    /// That the folder is forgotten; exit 0.
+    Forgotten,
+    /// The reply's `channels`, one line each (`sent`); exit 0 or 1, or NO_CHANNELS and exit 4.
+    TestMessage,
+    /// The reply's row, as its sentence (`check_text`) or, with `json`, as it came; exit 0 when it passed, else 1, or
+    /// NO_CHECK and exit 4.
+    Check { json: bool },
 }
 
 /// The checked exchange of engine command `name` over `words` (design part 9.6's table). Every check, the settings
@@ -154,7 +182,7 @@ enum Answer {
 /// too (Ruling T4-R18); Err is the argument error's text.
 fn exchange_of(name: &str, words: &[String], ctx: &Ctx, stdin: &mut dyn Read) -> Result<Exchange, String> {
     let job_request = |kind: &'static str| -> Result<Exchange, String> {
-        let job = one_job(words)?;
+        let job = one_word(words, "JOB")?;
         Ok(Exchange::ask(kind, json!({ "job": job }), Answer::Nothing))
     };
     match name {
@@ -174,15 +202,23 @@ fn exchange_of(name: &str, words: &[String], ctx: &Ctx, stdin: &mut dyn Read) ->
         }
         "settings" => settings(words, ctx),
         "secret" => secret(words, stdin),
+        "check-value" => check_value(words, stdin),
+        "make-folder" => {
+            let path = one_word(words, "PATH")?;
+            Ok(Exchange::ask("make_folder", json!({ "path": path }), Answer::Check { json: false }))
+        }
         "selftest" => {
-            nothing_left(Args::new(words, &[]))?;
-            Ok(Exchange::ask("run_selftest", Value::Null, Answer::Selftest))
+            let mut args = Args::new(words, &["--plain"]);
+            let plain = args.switch("--plain");
+            let names = args.positionals()?;
+            let payload = if names.is_empty() { Value::Null } else { json!({ "names": names }) };
+            Ok(Exchange::ask("run_selftest", payload, Answer::Selftest { names, plain }))
         }
         "retry" => job_request("retry"),
         "cancel" => job_request("cancel"),
         "rip-again" => job_request("rip_again"),
         "approve" => {
-            let job = one_job(words)?;
+            let job = one_word(words, "JOB")?;
             Ok(Exchange::ask("review_action", json!({ "job": job, "action": "approve" }), Answer::Nothing))
         }
         "stop" => {
@@ -201,11 +237,16 @@ fn exchange_of(name: &str, words: &[String], ctx: &Ctx, stdin: &mut dyn Read) ->
             Ok(Exchange::ask("shutdown", payload, Answer::Nothing))
         }
         "sessions" => sessions(words),
+        "folders" => folders(words),
         "score" => {
             let mut args = Args::new(words, &["--json"]);
             let answer = if args.switch("--json") { Answer::Result } else { Answer::Score };
             nothing_left(args)?;
             Ok(Exchange::ask("score", Value::Null, answer))
+        }
+        "test-message" => {
+            nothing_left(Args::new(words, &[]))?;
+            Ok(Exchange::ask("test_message", Value::Null, Answer::TestMessage))
         }
         _ => Err(format!("{name} is not an engine command")),
     }
@@ -225,15 +266,16 @@ pub(crate) fn unrecognized(left: &[String]) -> Result<(), String> {
     }
 }
 
-/// The one JOB of `retry`, `cancel`, `rip-again` and `approve`.
-fn one_job(words: &[String]) -> Result<String, String> {
+/// The one word that is all a command takes, called `what` in its usage: the JOB of `retry`, `cancel`, `rip-again` and
+/// `approve`, and the PATH of `make-folder`.
+fn one_word(words: &[String], what: &str) -> Result<String, String> {
     let mut left = Args::new(words, &[]).positionals()?;
     if left.is_empty() {
-        return Err("the following arguments are required: JOB".to_string());
+        return Err(format!("the following arguments are required: {what}"));
     }
-    let job = left.remove(0);
+    let word = left.remove(0);
     unrecognized(&left)?;
-    Ok(job)
+    Ok(word)
 }
 
 /// `sessions` asks for the stored season sessions and prints the rows as `history` does. `sessions close ID` and
@@ -250,6 +292,21 @@ fn sessions(words: &[String]) -> Result<Exchange, String> {
     let (id, rest) = rest.split_first().ok_or("the following arguments are required: ID")?;
     unrecognized(rest)?;
     Ok(Exchange::ask("session_action", json!({ "id": id, "action": action }), Answer::Nothing))
+}
+
+/// `folders` asks for the remembered library folders and says where the next disc of each film and show goes, and
+/// `folders forget ID` drops one entry (LF-R14, sentence 7). The action is checked here, as `sessions`' is.
+fn folders(words: &[String]) -> Result<Exchange, String> {
+    let words = Args::new(words, &[]).positionals()?;
+    let Some((action, rest)) = words.split_first() else {
+        return Ok(Exchange::ask("folders", Value::Null, Answer::Folders));
+    };
+    if action != "forget" {
+        return Err(format!("invalid choice: '{action}' (choose from 'forget')"));
+    }
+    let (id, rest) = rest.split_first().ok_or("the following arguments are required: ID")?;
+    unrecognized(rest)?;
+    Ok(Exchange::ask("folder_action", json!({ "id": id, "action": action }), Answer::Forgotten))
 }
 
 /// `settings get` waits for the snapshot's `settings`; `settings set FILE` sends FILE's object as `settings_set`.
@@ -280,26 +337,47 @@ fn settings_file(ctx: &Ctx, file: &str) -> Result<Value, String> {
     }
 }
 
-/// `secret unset NAME` sends NAME as `secret_unset` and reads no standard input. `secret set NAME` sends NAME and
-/// standard input's value (T28-f) as `secret_set`. The owner types `tmdb_token` (the TMDb token the lookups and the
-/// self-test's token check send, design part 8.1) and the two webhook URLs this way only, never as an argument, at
-/// the elevated console (design part 9.6, A6); the value is never printed, and a refusal never holds it.
+/// `secret unset NAME` sends NAME as `secret_unset`, and `secret stored NAME` as `secret_stored`; neither reads
+/// standard input. `secret set NAME` sends NAME and standard input's value (T28-f) as `secret_set`. The owner types
+/// `tmdb_token` (the TMDb token the lookups and the self-test's token check send, design part 8.1) and the two webhook
+/// URLs this way only, never as an argument, at the elevated console (design part 9.6, A6); the value is never printed,
+/// and a refusal never holds it.
 fn secret(words: &[String], stdin: &mut dyn Read) -> Result<Exchange, String> {
     let words = Args::new(words, &[]).positionals()?;
     let name = match words.split_first() {
-        None => return Err("the following arguments are required: set or unset".to_string()),
-        Some((action, rest)) if action == "set" || action == "unset" => {
+        None => return Err("the following arguments are required: set, unset or stored".to_string()),
+        Some((action, rest)) if ["set", "unset", "stored"].contains(&action.as_str()) => {
             let (name, rest) = rest.split_first().ok_or("the following arguments are required: NAME")?;
             unrecognized(rest)?;
-            if action == "unset" {
-                return Ok(Exchange::ask("secret_unset", json!({ "name": name }), Answer::Nothing));
+            let named = |kind: &'static str| Ok(Exchange::ask(kind, json!({ "name": name }), Answer::Nothing));
+            match action.as_str() {
+                "unset" => return named("secret_unset"),
+                "stored" => return named("secret_stored"),
+                _ => name,
             }
-            name
         }
-        Some((action, _)) => return Err(format!("invalid choice: '{action}' (choose from 'set', 'unset')")),
+        Some((action, _)) => {
+            return Err(format!("invalid choice: '{action}' (choose from 'set', 'unset', 'stored')"));
+        }
     };
     let value = stdin_value(stdin)?;
     Ok(Exchange::ask("secret_set", json!({ "name": name, "value": value }), Answer::Nothing))
+}
+
+/// `check-value NAME` sends NAME and standard input's value, read as `secret set` reads it, as `check_value`: the
+/// engine tries the value and saves nothing. A value given as a word is refused with NO_VALUE_WORD, which does not hold
+/// it. Def: the desktop app's engine part, task 12.
+fn check_value(words: &[String], stdin: &mut dyn Read) -> Result<Exchange, String> {
+    let mut args = Args::new(words, &["--json"]);
+    let json = args.switch("--json");
+    let left = args.positionals().map_err(|_| NO_VALUE_WORD)?;
+    let name = match left.as_slice() {
+        [] => return Err("the following arguments are required: NAME".to_string()),
+        [name] => name,
+        _ => return Err(NO_VALUE_WORD.to_string()),
+    };
+    let value = stdin_value(stdin)?;
+    Ok(Exchange::ask("check_value", json!({ "name": name, "value": value }), Answer::Check { json }))
 }
 
 /// The whole of standard input with one trailing "\n" or "\r\n" removed (T28-f); Err when it cannot be read as text
@@ -440,8 +518,20 @@ fn answered(answer: &Answer, result: Value, selftest: Option<Value>, out: &mut d
             print_json(out, &result);
             0
         }
-        Answer::Selftest => match selftest {
-            Some(payload) => {
+        Answer::Selftest { names, plain } => match selftest {
+            Some(mut payload) => {
+                if let Some(rows) = payload.get_mut("checks").and_then(Value::as_array_mut) {
+                    rows.retain(|row| names.is_empty() || names.iter().any(|name| row["name"] == name.as_str()));
+                    for (at, name) in names.iter().enumerate() {
+                        let sent = rows.iter().any(|row| row["name"] == name.as_str());
+                        if !sent && !names[..at].contains(name) {
+                            let _ = writeln!(err, "lazymkvctl: the engine sent no row \"{name}\"");
+                        }
+                    }
+                }
+                if *plain {
+                    return selftest_text(payload, out, err);
+                }
                 print_json(out, &payload);
                 0
             }
@@ -467,7 +557,103 @@ fn answered(answer: &Answer, result: Value, selftest: Option<Value>, out: &mut d
                 4
             }
         },
+        Answer::Folders => match folders_text(&result) {
+            Some(text) => {
+                let _ = write!(out, "{text}");
+                0
+            }
+            None => {
+                let _ = writeln!(err, "{NO_FOLDERS}");
+                4
+            }
+        },
+        Answer::Forgotten => {
+            let _ = writeln!(out, "Forgotten. The next disc of it is looked up again.");
+            0
+        }
+        Answer::TestMessage => match result.get("channels").cloned().map(serde_json::from_value::<Vec<ChannelResult>>) {
+            Some(Ok(channels)) => sent(&channels, out),
+            _ => {
+                let _ = writeln!(err, "{NO_CHANNELS}");
+                4
+            }
+        },
+        Answer::Check { json } => match serde_json::from_value::<SelfTestCheck>(result.clone()) {
+            Ok(row) => {
+                if *json {
+                    print_json(out, &result);
+                } else {
+                    let _ = writeln!(out, "{}", check_text(&row));
+                }
+                i32::from(!row.ok)
+            }
+            Err(_) => {
+                let _ = writeln!(err, "{NO_CHECK}");
+                4
+            }
+        },
     }
+}
+
+/// The rows of `folders` in words, a line for each, in the engine's order (sentence 7). A row without a folder is a
+/// film or show that goes into the namer's own. None when `rows` is no such list.
+fn folders_text(rows: &Value) -> Option<String> {
+    let line = |row: &Value| {
+        let text = |key: &str| row.get(key)?.as_str().map(shown_text);
+        let folder = match row.get("folder")? {
+            Value::Null => "a folder of its own".to_string(),
+            _ => text("folder")?,
+        };
+        Some(format!("{}  {}  goes into  {folder}\n", text("id")?, text("title")?))
+    };
+    let lines: String = rows.as_array()?.iter().map(line).collect::<Option<_>>()?;
+    let nothing = "No folder is remembered for the library folders set now.\n";
+    Some(if lines.is_empty() { nothing.to_string() } else { lines })
+}
+
+/// `selftest --plain`: `<name>: <sentence>` for each row, in the words of the desktop app (`check_text`). Exit 0, also
+/// when a row failed; BAD_SELFTEST and exit 4 for a `payload` that is no self-test.
+fn selftest_text(payload: Value, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let Ok(selftest) = serde_json::from_value::<SelfTest>(payload) else {
+        let _ = writeln!(err, "{BAD_SELFTEST}");
+        return 4;
+    };
+    for row in &selftest.checks {
+        let _ = writeln!(out, "{}: {}", row.name, check_text(row));
+    }
+    0
+}
+
+/// `test-message` in words (PU-3): one line per channel, how to switch on one that is off, and with none set how to set
+/// one. Exit 0 when the message arrived at one channel at least and at every one that is set and on, else 1.
+fn sent(channels: &[ChannelResult], out: &mut dyn Write) -> i32 {
+    let (mut delivered, mut failed) = (0, 0);
+    for channel in channels {
+        let (name, switch) = match channel.name.as_str() {
+            "ha_webhook_url" => ("Home Assistant", "home_assistant"),
+            "webhook_url" => ("webhook", "webhook"),
+            other => (other, other),
+        };
+        let line = match &channel.result {
+            Delivery::Delivered => {
+                delivered += 1;
+                format!("{name}: delivered.")
+            }
+            Delivery::NotSet => format!("{name}: not set up."),
+            Delivery::Off => {
+                format!("{name}: switched off. To switch it on, set messages.{switch} to true in the settings.")
+            }
+            Delivery::Failed { reason } => {
+                failed += 1;
+                format!("{name}: not delivered. Details: {reason}")
+            }
+        };
+        let _ = writeln!(out, "{line}");
+    }
+    if channels.iter().all(|channel| channel.result == Delivery::NotSet) {
+        let _ = writeln!(out, "To set one up: lazymkvctl secret set ha_webhook_url");
+    }
+    i32::from(delivered == 0 || failed > 0)
 }
 
 /// `score` in words (PU-7, design 16.1): the filed discs by row, why lazymkv asked, the discs not filed and those left
@@ -780,7 +966,7 @@ Why lazymkv asked (one disc can have several reasons):
         let (code, out, err) = call(&["secret", "set", "tmdb_token"], Some(&connector), value.as_bytes(), &scratch.0);
         assert_eq!((code, out.as_str()), (2, ""));
         assert_eq!(err, [
-            "usage: lazymkvctl secret set NAME | secret unset NAME".to_string(),
+            "usage: lazymkvctl secret set NAME | secret unset NAME | secret stored NAME".to_string(),
             format!("lazymkvctl secret: error: {REQUEST_TOO_LONG}"),
             String::new(),
         ].join("\n"));
@@ -916,7 +1102,15 @@ Why lazymkv asked (one disc can have several reasons):
             (vec!["secret", "set"], b"", "secret"),
             (vec!["secret", "set", "tmdb_token"], b"", "secret"),
             (vec!["secret", "unset"], b"", "secret"),
-            (vec!["selftest", "x"], b"", "selftest"),
+            (vec!["secret", "stored"], b"", "secret"),
+            (vec!["secret", "stored", "a", "b"], b"", "secret"),
+            (vec!["check-value"], b"x", "check-value"),
+            (vec!["check-value", "tmdb_token"], b"", "check-value"),
+            (vec!["check-value", "--plain", "tmdb_token"], b"x", "check-value"),
+            (vec!["make-folder"], b"", "make-folder"),
+            (vec!["make-folder", "/a", "/b"], b"", "make-folder"),
+            (vec!["selftest", "--all"], b"", "selftest"),
+            (vec!["selftest", "--plain=yes"], b"", "selftest"),
             (vec!["retry"], b"", "retry"),
             (vec!["cancel", "a-1", "b-1"], b"", "cancel"),
             (vec!["approve"], b"", "approve"),
@@ -929,6 +1123,10 @@ Why lazymkv asked (one disc can have several reasons):
             (vec!["sessions", "frob", "X"], b"", "sessions"),
             (vec!["sessions", "close", "A", "B"], b"", "sessions"),
             (vec!["sessions", "x"], b"", "sessions"),
+            (vec!["folders", "forget"], b"", "folders"),
+            (vec!["folders", "frob", "X"], b"", "folders"),
+            (vec!["folders", "forget", "A", "B"], b"", "folders"),
+            (vec!["folders", "--json"], b"", "folders"),
         ];
         for (argv, stdin, name) in cases {
             let (code, out, err) = call(&argv, Some(&connector), stdin, &scratch.0);
@@ -984,6 +1182,11 @@ Why lazymkv asked (one disc can have several reasons):
             (vec!["history"], "history", json!({"before": null}), "[]\n"),
             (vec!["history", "--before", "a-1"], "history", json!({"before": "a-1"}), "[]\n"),
             (vec!["selftest"], "run_selftest", Value::Null, "{\n \"checks\": []\n}\n"),
+            (vec!["selftest", "--plain"], "run_selftest", Value::Null, ""),
+            (vec!["selftest", "drive", "java"], "run_selftest", json!({"names": ["drive", "java"]}),
+                "{\n \"checks\": []\n}\n"),
+            (vec!["selftest", "drive", "--plain", "java"], "run_selftest", json!({"names": ["drive", "java"]}), ""),
+            (vec!["secret", "stored", "tmdb_token"], "secret_stored", json!({"name": "tmdb_token"}), ""),
             (vec!["retry", "a-1"], "retry", json!({"job": "a-1"}), ""),
             (vec!["cancel", "a-1"], "cancel", json!({"job": "a-1"}), ""),
             (vec!["rip-again", "a-1"], "rip_again", json!({"job": "a-1"}), ""),
@@ -997,6 +1200,11 @@ Why lazymkv asked (one disc can have several reasons):
                 json!({"id": "900201-s01", "action": "close"}), ""),
             (vec!["sessions", "forget", "900201-s01"], "session_action",
                 json!({"id": "900201-s01", "action": "forget"}), ""),
+            (vec!["folders"], "folders", Value::Null,
+                "No folder is remembered for the library folders set now.\n"),
+            (vec!["folders", "forget", "movie-900001"], "folder_action",
+                json!({"id": "movie-900001", "action": "forget"}),
+                "Forgotten. The next disc of it is looked up again.\n"),
         ];
         for (argv, kind, payload, printed) in cases {
             let (ipc, connector) = MemoryIpc::new();
@@ -1004,9 +1212,93 @@ Why lazymkv asked (one disc can have several reasons):
             let server = peer(ipc, vec![SNAPSHOT.to_string()], Some(answer));
             let (code, out, err) = call(&argv, Some(&connector), b"", &scratch.0);
             let request = request_of(&finish(server, connector));
+            // The peer's self-test has no rows, so each one that is named is told on standard error.
+            let named = payload["names"].as_array().into_iter().flatten();
+            let told: String = named.map(|name| format!("lazymkvctl: the engine sent no row {name}\n")).collect();
             assert_eq!(request, json!({"v": 1, "type": kind, "id": 1, "payload": payload}), "{argv:?}");
-            assert_eq!((code, out.as_str(), err.as_str()), (0, printed, ""), "{argv:?}");
+            assert_eq!((code, out.as_str(), err), (0, printed, told), "{argv:?}");
         }
+    }
+
+    /// Runs `lazymkvctl <argv>` against a peer that answers a self-test with every row it has, as an engine does that
+    /// knows no names: a row that passed, one that failed and one of a newer engine.
+    fn selftested(argv: &[&str]) -> (i32, String, String) {
+        let row = |name: &str, code: &str, detail: &str| {
+            json!({"name": name, "ok": code == "ok", "detail": detail, "path": null, "version": null, "found": null,
+                   "busy": false, "code": code})
+        };
+        let rows = [row("tmdb_token", "ok", "TMDb answered 200 to the token"),
+            row("ffmpeg", "not_found", "ffmpeg was not found"), row("moon_phase", "eclipse", "the moon is gone")];
+        selftest_of(argv, json!({"checks": rows, "finished_unix": 1_792_800_000}))
+    }
+
+    /// Runs `lazymkvctl <argv>` against a peer whose self-test is `payload`.
+    fn selftest_of(argv: &[&str], payload: Value) -> (i32, String, String) {
+        let push = json!({"v": 1, "type": "selftest_result", "id": null, "payload": payload});
+        let scratch = Scratch::new("ctl-selftest");
+        let (ipc, connector) = MemoryIpc::new();
+        let answer = vec![push.to_string(), reply_ok(Some(1), Value::Null)];
+        let server = peer(ipc, vec![SNAPSHOT.to_string()], Some(answer));
+        let printed = call(argv, Some(&connector), b"", &scratch.0);
+        finish(server, connector);
+        printed
+    }
+
+    /// EP-R25. A row that failed leaves the exit code 0.
+    #[test]
+    fn selftest_plain_prints_a_sentence_for_each_row() {
+        let token = "tmdb_token: TMDb accepts this key.\n";
+        let ffmpeg = "ffmpeg: A part of lazymkv is missing. Install lazymkv again. Your settings stay.\n";
+        let newer = "moon_phase: the moon is gone\n";
+        for (argv, printed) in [
+            (&["selftest", "--plain"][..], [token, ffmpeg, newer].concat()),
+            (&["selftest", "--plain", "tmdb_token"], token.to_string()),
+            (&["selftest", "moon_phase", "ffmpeg", "--plain"], [ffmpeg, newer].concat()),
+        ] {
+            assert_eq!(selftested(argv), (0, printed, String::new()), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn selftest_with_names_prints_only_these_rows() {
+        let names = |argv: &[&str]| -> Vec<String> {
+            let (code, out, err) = selftested(argv);
+            assert_eq!((code, err.as_str()), (0, ""), "{argv:?}");
+            let result: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(result["finished_unix"], json!(1_792_800_000));
+            result["checks"].as_array().unwrap().iter().map(|row| row["name"].as_str().unwrap().to_string()).collect()
+        };
+        assert_eq!(names(&["selftest"]), ["tmdb_token", "ffmpeg", "moon_phase"]);
+        assert_eq!(names(&["selftest", "ffmpeg"]), ["ffmpeg"]);
+    }
+
+    /// An older engine may not know a row that is asked for. The rows it has are printed, and the exit code stays 0.
+    #[test]
+    fn selftest_names_each_row_that_the_engine_did_not_send() {
+        let missing = "lazymkvctl: the engine sent no row \"moon\"\nlazymkvctl: the engine sent no row \"sun\"\n";
+        let argv = ["selftest", "--plain", "moon", "tmdb_token", "sun", "moon"];
+        assert_eq!(selftested(&argv), (0, "tmdb_token: TMDb accepts this key.\n".to_string(), missing.to_string()));
+        let (code, out, err) = selftested(&["selftest", "moon", "sun"]);
+        assert_eq!((code, err.as_str()), (0, missing));
+        assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["checks"], json!([]));
+    }
+
+    #[test]
+    fn selftest_plain_refuses_an_answer_that_is_no_selftest() {
+        for payload in [Value::Null, json!({"checks": 3}), json!({"checks": [{"name": "ffmpeg"}]})] {
+            let printed = selftest_of(&["selftest", "--plain"], payload.clone());
+            let refused = "lazymkvctl: the engine's reply is not a self-test result\n";
+            assert_eq!(printed, (4, String::new(), refused.to_string()), "{payload}");
+        }
+    }
+
+    #[test]
+    fn selftest_says_its_usage() {
+        let scratch = Scratch::new("ctl-selftest-usage");
+        let (code, out, err) = call(&["selftest", "--all"], None, b"", &scratch.0);
+        assert_eq!((code, out.as_str()), (2, ""));
+        assert_eq!(err, "usage: lazymkvctl selftest [--plain] [NAME ...]\n\
+                         lazymkvctl selftest: error: unrecognized arguments: --all\n");
     }
 
     /// Sentence 10: the words of the two argument errors of `sessions`.
@@ -1026,6 +1318,64 @@ Why lazymkv asked (one disc can have several reasons):
         }
     }
 
+    /// Runs `lazymkvctl folders` against a peer that answers with `rows`; returns the exit code and the output.
+    fn folders_listed(rows: Value) -> (i32, String, String) {
+        let scratch = Scratch::new("ctl-folders");
+        let (ipc, connector) = MemoryIpc::new();
+        let server = peer(ipc, vec![SNAPSHOT.to_string()], Some(vec![reply_ok(Some(1), rows)]));
+        let ran = call(&["folders"], Some(&connector), b"", &scratch.0);
+        finish(server, connector);
+        ran
+    }
+
+    /// Sentence 7 of the library folders plan, in the engine's order.
+    #[test]
+    fn folders_prints_a_line_for_each_entry() {
+        let row = |id: &str, title: &str, folder: Value| {
+            json!({"id": id, "kind": "movie", "title": title, "folder": folder})
+        };
+        let rows = json!([
+            row("movie-900001", "Synthetic Movie", json!("Synthetic Movie (2001)")),
+            row("tv-900201", "Stand-in Show", Value::Null),
+        ]);
+        let text = "movie-900001  Synthetic Movie  goes into  Synthetic Movie (2001)\n\
+                    tv-900201  Stand-in Show  goes into  a folder of its own\n";
+        assert_eq!(folders_listed(rows), (0, text.to_string(), String::new()));
+    }
+
+    /// A title is TMDb's and a folder's name is whatever the share holds: neither can move the cursor or hide a word.
+    #[test]
+    fn folders_prints_titles_and_names_without_hiding_characters() {
+        let rows = json!([{"id": "movie-900001", "kind": "movie", "title": "Synth\u{1b}[2Ketic\u{202e}",
+                           "folder": "By\r\nHand\u{200b}"}]);
+        let text = "movie-900001  Synth[2Ketic  goes into  ByHand\n";
+        assert_eq!(folders_listed(rows), (0, text.to_string(), String::new()));
+    }
+
+    #[test]
+    fn a_folders_reply_that_is_no_list_of_folders_exits_4() {
+        for rows in [Value::Null, json!([1]), json!([{"id": "movie-900001"}])] {
+            let said = "lazymkvctl: the engine's reply is not a list of folders\n";
+            assert_eq!(folders_listed(rows), (4, String::new(), said.to_string()));
+        }
+    }
+
+    #[test]
+    fn the_folders_argument_errors_name_what_is_wrong() {
+        let scratch = Scratch::new("ctl-folders-args");
+        let connector = MemoryConnector::failing(ConnectError::NotRunning);
+        for (argv, last) in [
+            (vec!["folders", "close", "X"], "invalid choice: 'close' (choose from 'forget')"),
+            (vec!["folders", "forget"], "the following arguments are required: ID"),
+            (vec!["folders", "forget", "A", "B"], "unrecognized arguments: B"),
+        ] {
+            let (code, out, err) = call(&argv, Some(&connector), b"", &scratch.0);
+            assert_eq!((code, out.as_str()), (2, ""), "{argv:?}");
+            let usage = "usage: lazymkvctl folders | folders forget ID";
+            assert_eq!(err, format!("{usage}\nlazymkvctl folders: error: {last}\n"), "{argv:?}");
+        }
+    }
+
     #[test]
     fn secret_set_sends_stdins_text_without_its_last_newline() {
         let scratch = Scratch::new("ctl-secret");
@@ -1040,6 +1390,87 @@ Why lazymkv asked (one disc can have several reasons):
             assert_eq!(request["type"], "secret_set");
             assert_eq!(request["payload"], json!({"name": name, "value": value}));
             assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""));
+        }
+    }
+
+    /// Runs `lazymkvctl <argv>` against a peer that answers the row `row`; returns the request and what was printed.
+    fn row_answered(argv: &[&str], stdin: &[u8], row: Value) -> (Value, (i32, String, String)) {
+        let scratch = Scratch::new("ctl-check-value");
+        let (ipc, connector) = MemoryIpc::new();
+        let server = peer(ipc, vec![SNAPSHOT.to_string()], Some(vec![reply_ok(Some(1), row)]));
+        let printed = call(argv, Some(&connector), stdin, &scratch.0);
+        (request_of(&finish(server, connector)), printed)
+    }
+
+    /// A check's row as the engine sends it.
+    fn check_row(name: &str, ok: bool, code: &str) -> Value {
+        json!({"name": name, "ok": ok, "detail": "the engine's text", "path": null, "version": null, "found": null,
+               "busy": false, "code": code, "host": "homeserver", "minimum": null, "free_bytes": null})
+    }
+
+    #[test]
+    fn check_value_sends_stdins_value_and_prints_a_sentence() {
+        let said = |code: i32, text: &str| (code, format!("{text}\n"), String::new());
+        let login = r"share:\\homeserver\media";
+        for (name, stdin, value, (ok, code), printed) in [
+            ("tmdb_token", &b"tok-123\r\n"[..], "tok-123", (true, "ok"), said(0, "TMDb accepts this key.")),
+            (login, b"user\npass\n", "user\npass", (false, "login_refused"),
+                said(1, "homeserver did not accept this name and password.")),
+            // It passes, and so does its exit code.
+            ("webhook_url", b" ", " ", (true, "switched_off"), said(0, "Switched off.")),
+            ("movies_root", b"D:\\Movies", r"D:\Movies", (false, "failed"), said(1, "the engine's text")),
+        ] {
+            let row = check_row(name, ok, code);
+            let (request, out) = row_answered(&["check-value", name], stdin, row.clone());
+            let payload = json!({"name": name, "value": value});
+            assert_eq!(request, json!({"v": 1, "type": "check_value", "id": 1, "payload": payload}));
+            assert_eq!(out, printed, "{name}");
+            let (_, (exit, out, err)) = row_answered(&["check-value", name, "--json"], stdin, row.clone());
+            assert_eq!((exit, err.as_str()), (printed.0, ""));
+            assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), row);
+        }
+    }
+
+    #[test]
+    fn make_folder_sends_the_path_and_prints_a_sentence() {
+        for (ok, code, printed) in [
+            (true, "ok", "The folder is there now.\n"),
+            (false, "missing", "The folder above it does not exist either. Choose another one.\n"),
+        ] {
+            let argv = ["make-folder", r"D:\Movies"];
+            let (request, out) = row_answered(&argv, b"never read", check_row("folder", ok, code));
+            let payload = json!({"path": r"D:\Movies"});
+            assert_eq!(request, json!({"v": 1, "type": "make_folder", "id": 1, "payload": payload}));
+            assert_eq!(out, (i32::from(!ok), printed.to_string(), String::new()));
+        }
+    }
+
+    #[test]
+    fn an_answer_that_is_no_check_exits_4() {
+        let commands = ["check-value tmdb_token", "check-value tmdb_token --json", "make-folder /a"];
+        for argv in commands.map(|command| command.split(' ').collect::<Vec<_>>()) {
+            let (_, printed) = row_answered(&argv, b"x", json!({"name": 3}));
+            let refused = "lazymkvctl: the engine's reply is not a check\n";
+            assert_eq!(printed, (4, String::new(), refused.to_string()), "{argv:?}");
+        }
+    }
+
+    /// Other programs can read the words of a command line, and a shell keeps them, so a value is no word. The refusal
+    /// does not print it once more.
+    #[test]
+    fn a_value_among_the_words_is_refused_without_it() {
+        let scratch = Scratch::new("ctl-check-value-word");
+        let connector = MemoryConnector::failing(ConnectError::NotRunning);
+        for argv in [
+            &["check-value", "tmdb_token", "sentinel-5d1e"][..],
+            &["check-value", "tmdb_token", "--sentinel-5d1e"],
+            &["check-value", "tmdb_token", "--json=sentinel-5d1e"],
+        ] {
+            let (code, out, err) = call(argv, Some(&connector), b"typed", &scratch.0);
+            assert_eq!((code, out.as_str()), (2, ""), "{argv:?}");
+            assert_eq!(err, "usage: lazymkvctl check-value NAME [--json]\n\
+                             lazymkvctl check-value: error: it takes one NAME, and reads the value from standard \
+                             input\n", "{argv:?}");
         }
     }
 
@@ -1063,8 +1494,8 @@ Why lazymkv asked (one disc can have several reasons):
         let (code, out, err) = call(&["secret", "forget", "tmdb_token"], Some(&connector), b"", &scratch.0);
         assert_eq!((code, out.as_str()), (2, ""));
         assert_eq!(err, [
-            "usage: lazymkvctl secret set NAME | secret unset NAME".to_string(),
-            "lazymkvctl secret: error: invalid choice: 'forget' (choose from 'set', 'unset')".to_string(),
+            "usage: lazymkvctl secret set NAME | secret unset NAME | secret stored NAME".to_string(),
+            "lazymkvctl secret: error: invalid choice: 'forget' (choose from 'set', 'unset', 'stored')".to_string(),
             String::new(),
         ].join("\n"));
         let (code, out, err) = call(&["secret", "unset"], Some(&connector), b"", &scratch.0);
@@ -1075,14 +1506,14 @@ Why lazymkv asked (one disc can have several reasons):
     }
 
     #[test]
-    fn secret_with_no_action_names_both_actions() {
+    fn secret_with_no_action_names_its_actions() {
         let scratch = Scratch::new("ctl-secret-no-action");
         let connector = MemoryConnector::failing(ConnectError::NotRunning);
         let (code, out, err) = call(&["secret"], Some(&connector), b"", &scratch.0);
         assert_eq!((code, out.as_str()), (2, ""));
         assert_eq!(err, [
-            "usage: lazymkvctl secret set NAME | secret unset NAME".to_string(),
-            "lazymkvctl secret: error: the following arguments are required: set or unset".to_string(),
+            "usage: lazymkvctl secret set NAME | secret unset NAME | secret stored NAME".to_string(),
+            "lazymkvctl secret: error: the following arguments are required: set, unset or stored".to_string(),
             String::new(),
         ].join("\n"));
     }

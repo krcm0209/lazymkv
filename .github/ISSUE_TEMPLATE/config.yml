@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A security problem
+    url: https://github.com/krcm0209/lazymkv/security/advisories/new
+    about: Please report it here in private and not as an issue. SECURITY.md says what happens then.
+  - name: A question
+    url: https://github.com/krcm0209/lazymkv/discussions/categories/q-a
+    about: How do I, why does it, can it? Ask in the discussions, where others find the answer too.

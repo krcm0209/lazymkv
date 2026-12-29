@@ -17,7 +17,8 @@ Release 0.1 goes to people who have never seen lazymkv. Their first disc has to 
 |---|---|
 | Rust with GPUI Kit (D5) | 2026-10 |
 | The app runs elevated, started by the engine; only elevated programs may talk to the engine (P6) | 2026-10-21 |
-| 5a is the tray icon, the set-up, the status and the choices of 13.1; review, history and settings pages are 5b (PU-9) | 2026-12-27 |
+| 5a is the tray icon, the set-up, the status and the choices of 13.1; history and settings pages are 5b (PU-9) | 2026-12-27 |
+| The review page is part of release 0.1 too: "Yes, add it to 0.1" (the spec's D26). Until then it was in 5b | 2026-12-29 |
 | The look: a 90s movie theater, dark and neon, that meets WCAG 2.2 (part 5) | 2026-12-27 |
 | The set-up goes one step at a time | 2026-12-27 |
 | lazymkv also shows Windows messages, and they can be switched off | 2026-12-27 |
@@ -33,11 +34,11 @@ Goals:
 - The app can be used by keyboard alone, with a screen reader, at 200% text size and in a Windows contrast theme.
 - Closing or crashing the app never touches a disc.
 
-One known gap stays in 5a: a disc that lazymkv is not sure about is answered in today's text sheet, which opens in a console window. That is the spec's section 13 until 5b. The first goal holds for discs that lazymkv recognizes.
+A disc that lazymkv is not sure about is answered on the review page, which has a design of its own. Until that page is built (part 15), the status page opens today's text sheet in a console window, and the first goal holds only for discs that lazymkv recognizes. No release goes out in that state.
 
 Non-goals:
 
-- The review, history and settings pages (5b), the installer and the protections of PU-10, the texts on what to keep, other languages than English.
+- The review page (in 5a, with a design of its own), the history and settings pages (5b), the installer and the protections of PU-10, the texts on what to keep, other languages than English.
 - Two drives working at once (the spec's 16.1, "Not taken").
 - A look that can be themed by the user.
 
@@ -46,7 +47,7 @@ Anti-goals:
 - A set-up that ends with "all good" and a first disc that then waits for something nobody mentioned.
 - Theater words that hide what is happening. "Now showing" is decoration. The plain sentence stands beside it.
 - A second set of rules in the app. The app shows what the engine says and never decides about a disc.
-- Anything chosen here that 5b would have to undo (part 14).
+- Anything chosen here that the review page or 5b would have to undo (part 14).
 
 ## 4. Approaches considered
 
@@ -225,11 +226,11 @@ Once the set-up was finished, a check that fails later never takes the sign. It 
 
 **This disc** has four steps in plain words: read the disc, copy the movie, check the copy, put it in your library. Every action of the engine belongs to one of the four. The match is written out in full, so a new action does not compile until it has its place.
 
-**Waiting for you** lists held and waiting jobs, the oldest first, each with one sentence and one button. For a held job the button "Answer" opens today's review sheet (`lazymkvctl review JOB`) in a window of its own. In 5b it opens the review page. For a waiting job it is "Try again", for a failed one "Try again" and "Set aside". "Set aside" asks first and says how much data it deletes (`discard_preview`). For a disc that was copied before there is "Copy it again" (`rip_again`).
+**Waiting for you** lists held and waiting jobs, the oldest first, each with one sentence and one button. For a held job the button "Answer" opens the review page. Until that page is built (part 15) it opens today's review sheet (`lazymkvctl review JOB`) in a window of its own. For a waiting job it is "Try again", for a failed one "Try again" and "Delete this copy". "Delete this copy" asks first and says how much data it deletes (`discard_preview`). For a disc that was copied before there is "Copy it again" (`rip_again`).
 
-**Stopping.** While a disc is copied, "This disc" has the button "Stop this copy" (`cancel`). It asks first. The disc then waits under "Waiting for you" with "Try again" and "Set aside".
+**Stopping.** While a disc is copied, "This disc" has the button "Stop this copy" (`cancel`). It asks first. The disc then waits under "Waiting for you" with "Try again" and "Delete this copy".
 
-**Done today** lists what was filed since midnight, and at least the last two.
+**Done today** lists what was filed since midnight, and at least the last two. With the review page each gets "Change something" (that page's design, 8.4).
 
 ### 8.2 The two times
 
@@ -290,10 +291,13 @@ Three folders: movies, TV shows, work in progress. All three are needed (TO-2). 
 | Windows has no other login to that computer open (error 1219) | "Windows is already connected to homeserver under another name. Restart the PC, then enter the name and password here." |
 | lazymkv can write, rename and delete | "lazymkv can open this folder but can't save in it. On the computer that holds the folder, let your account change files there. Then check again." |
 | There is room | "Only 40 GB are free. A 4K disc can need about 100 GB." A warning, not a stop |
-| It is not inside lazymkv's own folder, and none is inside another in a way the engine refuses | "Please choose a folder outside lazymkv's own folder." |
+| It is not inside lazymkv's own folder | "Please choose a folder outside lazymkv's own folder." |
+| None is inside another in a way the engine refuses (EP-R29) | "One of lazymkv's folders is inside another. The work in progress needs a folder of its own, outside the movies and the TV shows." |
+| A folder is shared under that name (EP-R30) | "This folder does not exist. Choose another one, or make it first." |
+| The name may open the folder (EP-R30) | "homeserver knows this name, but does not let it open this folder. On that computer, let your account in. Then check again." |
 
 - **Folders on another computer: will it still open tomorrow?** An elevated program can get in today through a login that Windows forgets at the next restart. That happened on the mini PC. The engine can tell the two cases apart (`access`). If a folder opens, but not with lazymkv's own login, the step says: "lazymkv gets in now. To make sure it still does after a restart, enter the name and password you use for homeserver." This can be skipped, since some shares need no password.
-- **After each start** the engine checks the three folders by itself, not only MakeMKV as today, and sends a message if one no longer opens.
+- **After each start** the engine checks the three folders by itself, not only MakeMKV as today, and sends a message if one no longer opens (as built, a little later: part 19).
 - **One try for each press.** The engine never repeats a refused password by itself, so that the account is not locked.
 - **Drive letters.** An elevated program does not see drive letters that stand for a network folder. If the user types or picks `Z:\Movies`, the app looks up what `Z:` stands for and says: "Z: is \\homeserver\media. lazymkv uses that name." If it cannot find out, it asks for the full name.
 - **Picking** uses Windows' own dialog. Dragging a folder in does not work for an elevated window, so the app does not offer it.
@@ -382,9 +386,9 @@ All of these are additions. `v` stays 1. `lazymkvctl` shows them too, so each ca
 | in both, `engine`: `version`, `started_unix` | an older or newer engine (7.3) |
 | in both, `drives`: for each drive its letter, its name, and `empty`, `reading` or `disc` with the disc's label | "Put a disc in", and a disc no job exists for yet |
 | in both, `keep_open` and `discs_waiting`; in the job, `expected_disc_out_unix` and `expected_in_library_unix` | from the keep design, used as they are |
-| `JobSummary.sentence` and `filed_unix` | one plain sentence for a waiting, held or failed job, in PU-3's words; "added at 4:12 PM" |
+| `JobSummary.sentence` and `filed_unix` | the text of the job's own message while it waits, is held or failed, in PU-3's words, so more than one sentence as built; "added at 4:12 PM" |
 | `Progress.overall` | the part of the whole disc that is copied, by bytes over all planned titles; today only the share of one title is sent |
-| `SelfTest.finished_unix`; `SelfTestCheck.code` and `free_bytes` | "Last check, 6:00 PM"; a stable word for each result (such as `not_checked`, `makemkv_open`, `key_expired`, `no_write`, `asks_login`, `session_login`, `other_login`, `below_minimum`), so that `core::check_text` can say it plainly; `detail` stays as it is |
+| `SelfTest.finished_unix`; `SelfTestCheck.code`, `host`, `minimum` and `free_bytes` | "Last check, 6:00 PM"; the computer and the version that a sentence names (EP-R15); a stable word for each result (such as `not_checked`, `makemkv_open`, `key_expired` (as built `licence_refused`: part 19), `no_write`, `asks_login`, `session_login`, `other_login`, `below_minimum`), so that `core::check_text` can say it plainly; `detail` stays as it is |
 | a self-test line for the drive and one for the start at sign-in | steps 1 and 6 |
 | push `notice` | the same object the webhooks get |
 | push `stopping` with `restart`, `update` or `stop` | 7.3; `shutdown` takes the word as an optional field |
@@ -466,14 +470,14 @@ Limits, from the October trial with room to spare: at most 120 MB of memory; wit
 
 ### 13.5 The real test
 
-A person who has never seen lazymkv sets it up on a PC that never had it, and copies one disc. Nobody helps. Where they stop or ask, the words are changed. This comes before release 0.1 (TO-1).
+A person who has never seen lazymkv sets it up on a PC that never had it, and copies one disc. Nobody helps. Where they stop or ask, the words are changed. This comes before release 0.1 (TO-1). The disc is chosen so that lazymkv has to ask at least one question about it (RV-4 of the review page's design).
 
-## 14. What 5b will need, and how it is kept open
+## 14. What the review page and 5b will need, and how it is kept open
 
 - The pages are one list in `app-model`. Review, History and Settings are added to it, and the bar at the top has room for five.
 - Each step of the set-up is a panel that loads, checks and saves by itself. The settings pages use the same panels.
-- "Answer" goes through one function. In 5a it opens today's sheet, in 5b the review page over the same review document.
-- Messages open the app at a job, not at a page, so 5b decides where that leads.
+- "Answer" goes through one function. First it opens today's sheet, then the review page over the same review document.
+- Messages open the app at a job, not at a page, so the review page's design decides where that leads.
 - The buttons, fields, cards and the sign are parts of `ui` with no knowledge of a page.
 
 ## 15. The pull requests
@@ -484,7 +488,8 @@ Each has its own plan. None starts before the owner has approved this design and
 2. **The engine's part.** Part 11 without the app, visible in `lazymkvctl`. Can run beside 1. `setup_done` goes to the keep design's session, since both hold a disc back at the same place.
 3. **The model and the status page.** After 1 and 2, and after PU-3's words.
 4. **The set-up.** After 3 and after the keep design's questions (its pull request 3).
-5. **Help, and the checks of 13.3.** Then the test of 13.5, once the installer exists.
+5. **The review page.** Its design is `2026-12-29-app-review-page-design.md`, approved on 2026-12-29. It has three pull requests, each with its own plan. It comes before the test of 13.5, so that no unsure disc opens a console window there. What it needs from `core` and the engine can be a pull request of its own beside 3 or 4. Added on 2026-12-29 (the spec's D26).
+6. **Help, and the checks of 13.3.** Then the test of 13.5, once the installer exists.
 
 ## 16. The owner's six points
 
@@ -510,7 +515,7 @@ The owner answered all six on 2026-12-27 as recommended ("Approve as recommended
 - **TC-9.** The order in which one state wins on the sign (8.1).
 - **TC-10.** Four plain steps for all of the engine's work on a disc.
 - **TC-11.** Times rounded to 5 minutes, and "no estimate yet" when the engine has none.
-- **TC-12.** "Set aside" as the word for discard.
+- **TC-12.** "Set aside" as the word for discard. *Changed by the owner on 2026-12-29:* "Delete this copy", since the copy is deleted (RV-2 of the review page's design).
 - **TC-13.** Each step is judged by its checks; only "Finish was pressed once" is recorded. After that a failed check is a line, not a return to the set-up.
 - **TC-14.** A value is tried before it is saved, with `check_value`.
 - **TC-15.** Java is shown and never stops the set-up.
@@ -564,8 +569,17 @@ They change with the pull request that builds each point, not before.
 
 **Corrected.** Part 7.1 says that the engine watches the app's process. It watches none. `hello` is believed, and the end of the connection is the end of the app: only this user's programs with raised rights reach the pipe (EP-R9). An app that hangs is not noticed.
 
+**Verified by the second pull request's second half**, in CI ([the same notes](../../phase5/app-engine.md)):
+
+- With real tasks in Windows' Task Scheduler: a task of lazymkv reads as ready, one that is switched off as off, the older one counts for the engine, and one that is not there reads as missing.
+- With stand-ins for the shares, for MakeMKV and for TMDb: each word of a check and its sentence; a value that is tried is stored nowhere; a folder that stays closed after a start gives one message; a disc and a stop do not wait for a folder.
+
+**Corrected.** Part 11 names the word `key_expired`. As built, MakeMKV's five messages about its key share `licence_refused`, and pull request 4 splits it once they are looked up (EP-R14). Part 9.4 says that the engine sends a message if a folder no longer opens after a start. It sends it only if the folder is still closed two minutes later, and also if the folder opens but takes no file.
+
 **Not verified yet:**
 
+- How a real share answers that asks for a login, refuses one, or is in use under another name, and whether Windows checks a password at all while a connection to that computer under the same name is open. If not, a wrong password reads as accepted.
+- What the checks say with a drive that MakeMKV does not list, with MakeMKV's window open, and with a Task Scheduler that does not answer.
 - Whether the app takes over the low memory and disk priority of the engine's task, and what ending that task by hand does to the app.
 - That a screen reader reads the app well (13.3). In the second sitting Narrator read Status, Help and the window's three buttons as it should. The rest of the page has not been heard, and CI only reads the roles and names that it gets.
 - The way to MakeMKV's key ("Help", then "Register") in version 2.1.0, what each of its five messages about the key means and which one a fresh install prints, and the form and the names on TMDb's pages. All are looked up before pull request 4 writes the words.

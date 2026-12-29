@@ -2,9 +2,11 @@
 //! synthetic signals as the Python tests. Compiled for this crate's tests and, through the `testsupport` feature,
 //! for lazymkv-dev's integration tests. Task 4 adds the synthetic level series here; phase 1's Task 2 adds the robot
 //! log builders (spec 9.4) and the TMDb answer builders (spec 8.1, in TMDb's documented shapes). Pull request 5's
-//! Task 3 adds the made-up Matroska writer `mks` (design part 10.3).
+//! Task 3 adds the made-up Matroska writer `mks` (design part 10.3). `skips` is what the two proofs of the skipped
+//! passes share (the what-to-keep design, part 10.4).
 
 pub mod mks;
+pub mod skips;
 
 const N: usize = 624;
 const M: usize = 397;

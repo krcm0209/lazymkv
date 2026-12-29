@@ -1118,15 +1118,16 @@ fn drop_unlisted_cut_notes(disc: &Disc, notes: &mut Vec<Noted>, settled: &[u32])
 /// What rule 3 found. Def: T5. Use: T7.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StructureOutcome {
-    /// Rule 3.1 under OR1: the group at this index of the groups is a "play all" title of episode-length parts, so the disc
-    /// is TV (8.5).
+    /// Rule 3.1 under OR1: the group at this index of the groups is a "play all" title of episode-length parts (on a
+    /// DVD by its length, PU-16), so the disc is TV (8.5).
     PlayAll { group: usize },
     Plan(MoviePlan),
 }
 
-/// Rule 3 on the groups: 3.1 under OR1 (a "play all" title of episode-length parts, `kind::play_all_of_episodes`; the disc
-/// is TV); then `by_structure_as_movie`'s 3.2 to 3.7. A play-all of shorter parts, such as an extras playlist, is an
-/// ordinary group here. Reads the settings that `by_structure_as_movie` reads. Def: T5. Use: T5, T7.
+/// Rule 3 on the groups: 3.1 under OR1 (a "play all" title of episode-length parts, `kind::play_all_of_episodes`, on a
+/// DVD by length, PU-16; the disc is TV); then `by_structure_as_movie`'s 3.2 to 3.7. A play-all of shorter parts,
+/// such as an extras playlist, is an ordinary group here. Reads the settings that `by_structure_as_movie` reads.
+/// Def: T5. Use: T5, T7.
 pub fn by_structure(disc: &Disc, groups: &[Group], settings: &Settings, answers: &Answers) -> StructureOutcome {
     if let Some(group) = play_all_of_episodes(groups, disc.is_dvd) {
         return StructureOutcome::PlayAll { group };

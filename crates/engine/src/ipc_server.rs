@@ -13,19 +13,19 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use lazymkv_core::ipc::{
-    job_summary, parse_request, reply_error, JobSummary, SecretState, HISTORY_PAGE, LINE_TOO_LONG, MAX_LINE_BYTES,
-    SECRET_NAMES,
+    job_summary, parse_request, reply_error, JobSummary, SecretState, CHECKED_VALUES, HISTORY_PAGE, LINE_TOO_LONG,
+    MAX_LINE_BYTES, SECRET_NAMES,
 };
 use lazymkv_core::job::{reduce, Event, Failure, FailureClass, State};
 use lazymkv_core::lookup::stale::civil_date;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::record::JobRecord;
-use lazymkv_core::settings::SettingsProblem;
+use lazymkv_core::settings::{Settings, SettingsProblem};
 use lazymkv_platform::{IpcTransport, SecretStore};
 use serde_json::{json, Value};
 
 use crate::owner::{Msg, NO_EVENT_ACTIONS};
-use crate::store::StoredSessions;
+use crate::store::{StoredFolder, StoredSessions};
 
 /// One client's queue length; a full queue drops the client (design part 4.4, S52). Def: T26. Use: T26.
 pub(crate) const CLIENT_QUEUE: usize = 256;
@@ -78,6 +78,16 @@ pub(crate) fn no_session(id: &str) -> String {
 /// Sentence 9: a `session_action` whose action is neither `close` nor `forget`. Def: phase 4 pull request 2, Task 9.
 pub(crate) fn session_action_unknown(action: &str) -> String {
     format!("session_action takes close or forget, not {action}")
+}
+
+/// Sentence 7 of the library folders plan: a `folder_action` of an ID that no entry has, whatever its text (LF-R14).
+pub(crate) fn no_folder(id: &str) -> String {
+    format!("no folder is remembered as {id}")
+}
+
+/// A `folder_action` whose action is not `forget`, in sentence 9's pattern (LF-R14).
+pub(crate) fn folder_action_unknown(action: &str) -> String {
+    format!("folder_action takes forget, not {action}")
 }
 
 /// A `cancel` of a job with no running step names its state (Ruling S76). Def: T26. Use: T26.
@@ -199,6 +209,13 @@ pub(crate) fn not_a_secret(name: &str) -> String {
     format!("{name} is not a secret name (design part 9.4)")
 }
 
+/// A `check_value` of a name `is_checked_value` refuses. The name is not said again: somebody may have put the value in
+/// its place. Def: the desktop app's engine part, task 12. Use: the same.
+pub(crate) fn not_a_checked_value() -> String {
+    let names = CHECKED_VALUES.join(", ");
+    format!(r"no value of that name can be checked; the names are {names} and share:\\server\share")
+}
+
 /// The answer to a `cancel` whose failure transition could not be persisted (S78 as amended at review round 1, V1,
 /// RR1-4): the job keeps its persisted state until a restart resumes it. Def: PR #6 review (V1). Use: owner.rs.
 pub(crate) fn cancel_not_persisted(id: &str) -> String {
@@ -214,6 +231,13 @@ pub(crate) fn settings_refused(count: usize) -> String {
 /// Use: T26.
 pub(crate) fn no_retry(id: &str, state: &State) -> String {
     format!("job {id} is {}; retry takes a failed or waiting job that can run again (design part 9.4)", state.as_str())
+}
+
+/// A `retry` of a job that failed on a read error in its disc phase while its disc is in no drive (PU5-R12): the disc
+/// put in again resumes the job, so there is nothing to retry before that. It answers the request, and job.log gets it
+/// for a Retry that waited for the token until the disc was out. Def: PU5-T7. Use: owner.rs.
+pub(crate) fn waits_for_its_disc(id: &str) -> String {
+    format!("job {id} waits for its disc; put it in again and it goes on by itself")
 }
 
 /// A `rip_again` of a job still in its disc phase (design part 9.4). Def: T26. Use: T26.
@@ -587,6 +611,17 @@ pub(crate) fn session_rows(stored: &StoredSessions, jobs: &[JobRecord]) -> Value
     unreadable.sort();
     rows.extend(unreadable.into_iter().map(|(id, error)| json!({"id": id, "error": error})));
     Value::Array(rows)
+}
+
+/// The `folders` answer (LF-R14): one row for each entry that counts under `settings`, by title, then ID. A row's keys
+/// are `id`, `kind`, `title` and `folder`, which is null for the namer's own.
+pub(crate) fn folder_rows(entries: &[StoredFolder], settings: &Settings) -> Value {
+    let mut counting: Vec<&StoredFolder> = entries.iter().filter(|entry| entry.counts(settings)).collect();
+    counting.sort_by_key(|entry| (entry.title.as_str(), entry.id()));
+    let row = |entry: &StoredFolder| {
+        json!({"id": entry.id(), "kind": entry.kind, "title": entry.title, "folder": entry.folder})
+    };
+    counting.into_iter().map(row).collect()
 }
 
 /// The snapshot's jobs: every unfinished job by (created_unix, id), then the 50 most recently finished by
@@ -1031,6 +1066,8 @@ mod tests {
             message: None, rip_again: false, profile: "job.mmcp.xml".to_string(), plan: None, titles: vec![],
             filed_unix: None, collisions: vec![], notes: vec![], tuning_copy: None, rip_deleted_unix: None,
             copy_read_failures: 0,
+            titles_read: 0,
+            unread: false,
         }
     }
 
@@ -1126,6 +1163,39 @@ mod tests {
         assert_eq!(rows.as_array().unwrap().len(), 3);
         assert_eq!(rows[1], json!({"id": "900101-s01", "error": "bad: another show"}));
         assert_eq!(rows[2], json!({"id": "900300-s01", "error": "bad: not JSON"}));
+    }
+
+    /// LF-R14: the four keys of a row in this order, by title and then ID as text, and only of the current roots.
+    #[test]
+    fn a_folder_row_says_where_the_next_disc_goes() {
+        use lazymkv_core::folders::FolderHow;
+        let entry = |kind, tmdb_id, title: &str, root: &str, folder: Option<&str>| StoredFolder {
+            kind,
+            tmdb_id,
+            title: title.to_string(),
+            root: root.to_string(),
+            folder: folder.map(str::to_string),
+            how: FolderHow::Answer,
+            job: "abc-1".to_string(),
+            time_unix: 7,
+        };
+        let (movies, shows) = ("/srv/media/Movies", "/srv/media/Shows");
+        let settings = Settings { movies_root: Some(movies.to_string()), tv_root: None, ..Settings::default() };
+        let entries = [
+            entry(TmdbKind::Movie, 900002, "Beta", movies, Some("Beta by Hand")),
+            entry(TmdbKind::Tv, 900001, "Alpha", shows, None),
+            entry(TmdbKind::Movie, 900001, "Beta", "/srv/media/movies/", None),
+            entry(TmdbKind::Movie, 900003, "Alpha", "/srv/old", None),
+        ];
+        assert_eq!(
+            serde_json::to_string(&folder_rows(&entries, &settings)).unwrap(),
+            concat!(
+                r#"[{"id":"movie-900001","kind":"movie","title":"Beta","folder":null},"#,
+                r#"{"id":"movie-900002","kind":"movie","title":"Beta","folder":"Beta by Hand"}]"#
+            ),
+            "a show does not count without a root for shows"
+        );
+        assert_eq!(folder_rows(&entries, &Settings::default()), json!([]));
     }
 
     #[test]
