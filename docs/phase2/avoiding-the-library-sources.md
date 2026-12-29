@@ -173,6 +173,9 @@ What the trial taught:
 - A DVD's picture shape is written as "4x3" and not as "640x480". `ffprobe` reads the same shape from both.
 - One reserved bit in HEVC's set-up data is cleared, as the standard asks. `mkvmerge` leaves it as MakeMKV wrote it.
   The rest of that data is the same.
+- The language. FFmpeg writes the code it is given and nothing more. `mkvmerge` turns `fra` into `fre`, the form the
+  Matroska format asks for, and adds the newer language field (`fr`). lazymkv has to hand FFmpeg the right form itself
+  (seen while the plan was written, on a made-up file) [M].
 
 **What it costs and what it frees:**
 
@@ -194,9 +197,14 @@ What the trial taught:
 **What has to be true, and where it stands.**
 
 1. On ripped files of every kind lazymkv meets, the new file has the same packets with the same times as the rip.
-   **Shown,** but for VC-1, FLAC, MP2, AAC and DTS-HD High Resolution. The staging folder holds no VC-1 rip.
+   **Shown,** but for VC-1, FLAC, MP2, AAC and DTS-HD High Resolution. The staging folder holds no VC-1 rip, and none
+   of the 108 recorded scans is of a disc with VC-1.
+   VC-1 needs a command of its own. FFmpeg takes the times of such a track for decoding times, and with the trial's
+   filter it writes wrong times and still ends with success. Without the filter, times in decoding order come out
+   exactly, and times in showing order make it stop with an error (made-up files) [M]. Which of the two MakeMKV writes
+   is not known.
 2. Nothing that matters is missing from the header: colour, HDR and Dolby Vision settings, picture shape, chapters.
-   **Shown,** with the four differences above.
+   **Shown,** with the five differences above.
 3. The finished files play, jump and show their tracks in the players the owner uses. **Open.** Jumps were tried with
    FFmpeg only. The DVD shape is the point to look at first.
 4. Every finished file is compared with the rip, packet by packet, before it is filed. **Today's check does not do
@@ -211,7 +219,8 @@ The rip is kept for `retention_days` (7 by default) after filing, so a fault fou
 
 - *`mkvmerge` was made for this, FFmpeg's program was not.* It has already shown one way to change a file while it
   ends as if all were well. That is why the packet comparison is a condition and not an extra. With it, the library is
-  guarded better than it is today.
+  guarded better than it is today. There is a second way: after a read error in the middle of a file FFmpeg and
+  `ffprobe` stop early and still end with success [M]. Their error lines have to be searched for it.
 - *Finished files are for keeps.* This is the strongest objection. It was the reason for the trial, and it is the
   reason for the packet comparison.
 - *It is work before release 0.1,* more than D and E together. If the size of the release page were the only point, D
@@ -403,7 +412,7 @@ packages would stop carrying libdvdcss too.
 - Nothing was played on a player.
 - lazymkv's own FFmpeg with `setts` was not built. The trial's program was a full build of the same version, held to
   the same decoders.
-- No VC-1, FLAC, MP2, AAC or DTS-HD High Resolution rip was at hand. FLAC was tried on made-up files only.
+- No VC-1, FLAC, MP2, AAC or DTS-HD High Resolution rip was at hand. FLAC and VC-1 were tried on made-up files only.
 - Eight of the 13 rips were copied for their first minute or two only, not whole.
 - The sketch of our own copier was not tried on a real rip.
 - No trial build of `mkvmerge` or Qt was made. Its sizes and times are guesses.
