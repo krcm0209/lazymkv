@@ -62,6 +62,20 @@ The other workflows run for these reasons:
   already ended unanswered.
 - **A failed test does not stop the others** (`--no-fail-fast`), so one run shows all that is wrong.
 
+What it gave, in minutes on GitHub's standard runners. "Before" is the median of the runs of 2026-12-28, "after" the
+runs of the pull request that made the change, one or two of each:
+
+| | Before | After |
+|---|---|---|
+| A pull request that changes code: `ci.yml` without macOS, from start to end | 34 | 13 |
+| The Windows tests | 32 | 11 and 7, beside each other |
+| The Linux tests | 14 | 10 to 12 |
+| The crate notices | 3 | 1 |
+| The Release dry run, from start to end | 16 | 11 |
+| A pull request that changes only documents: `ci.yml` without macOS, from start to end | 34 | 1 |
+
+Both Windows jobs together ran the 7,231 tests by name that the one job ran on `main` for the same code.
+
 The settings were chosen by a trial on 2026-12-28, on GitHub's standard Windows runner, each once, in seconds:
 
 | Settings | Build | Build the tests | Run the tests |
