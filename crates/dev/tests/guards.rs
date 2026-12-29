@@ -88,7 +88,7 @@ fn film(rows: &[Row<'_>], minutes: u32) -> FilmDisc {
 }
 
 #[test]
-fn half_a_film_that_the_database_names_files_today_and_is_too_short() {
+fn half_a_film_that_the_database_names_has_nothing_to_ask_and_is_too_short() {
     let half = film(&[(106, MAIN), (12, None)], 179);
     assert_eq!(half.rule, Some(TitleRule::Database));
     assert_eq!(half.planned_seconds, vec![Some(106 * 60)]);
