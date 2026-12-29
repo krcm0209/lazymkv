@@ -547,6 +547,34 @@ fn the_card_names_a_disc_that_the_sign_does_not() {
     assert_eq!((back.sign.title.as_str(), headings(&back)[0]), ("Put a disc in", LIGHTHOUSE));
 }
 
+/// SP-E28: a new disc in the drive proves that the old one was taken out.
+#[test]
+fn a_new_disc_ends_take_the_disc_out() {
+    let out = in_state(State::Inspecting, false, |_| {});
+    assert_eq!(out.page().sign.title, "Take the disc out");
+    let read = out.drive(at(20, 12), E, Reading, None);
+    assert_eq!(sign(&read.page()), ["Now showing", "Your disc", "Reading the disc", "6 min"]);
+    assert_eq!(steps(&read.page()).1, ["Also in work: The Paper Lighthouse"]);
+
+    let waits = read.then(at(20, 13), |overview| {
+        overview.keep_open = vec![Key::Cuts];
+        overview.drives[0].state = Disc;
+        let label = Some("KETTLES".into());
+        overview.discs_waiting = vec![DiscWaiting { drive: E.into(), label, reason: "It waits.".into() }];
+    });
+    let page = waits.page();
+    assert_eq!(sign(&page), ["Intermission", "KETTLES", "Waiting for your answers", "Waits"]);
+    assert_eq!(headings(&page)[0], LIGHTHOUSE);
+
+    // The new disc comes out too, and the work on the first one goes on: its sentence does not come back.
+    let gone = waits.then(at(20, 14), |overview| {
+        overview.drives[0].state = Empty;
+        overview.discs_waiting.clear();
+    });
+    let page = gone.job(lighthouse(at(20, 15), State::Remuxing)).page();
+    assert_eq!((page.sign.title.as_str(), headings(&page)[0]), ("Put a disc in", LIGHTHOUSE));
+}
+
 #[test]
 fn waiting_lists_the_oldest_first_with_its_buttons() {
     let title = |number: usize| format!("Number {number}");
