@@ -1,0 +1,504 @@
+name: CI skip proof (text)
+
+# Every push to main, and every run started by hand, builds and tests the workspace on Linux, macOS and Windows with
+# the toolchain rust-toolchain.toml pins. A pull request is tested on Linux and Windows, and not at all when it changes
+# only files that no test reads: .github/scripts/scope.sh decides, and docs/ci.md says why each rule is what it is. The
+# private evidence repository is not cloned here, so the tests that need it print their "skipped: ..." reason and the
+# rest run; docs/phase2/engine.md has the count. Among them, the stand-in tools of crates/fake-tools run a whole engine
+# job, from a disc's arrival to a filed placeholder file, on every system (design part 12.6, item 2), and on Windows
+# the platform's Windows implementations run too: the named pipe, the mutex, the Job Object runner, Credential Manager
+# under a test name, and a native whole job through the real pipe (design parts 12.4 and 12.6, item 3). Tests that need
+# the drive, the share or the owner's desktop session are ignored here and run on the mini PC.
+#
+# Layer 2 (design part 12.1, G1): every runner installs MKVToolNix, pinned (P33, call 20), and an FFmpeg of 7.0 or
+# later (K11). Ubuntu, pinned to ubuntu-24.04 (noble), takes MKVToolNix from apt at its pinned version and a static
+# FFmpeg 7.x build pinned by its URL and its SHA-256 (Secure Hash Algorithm 256) digest, which is checked before
+# anything in it runs, since apt's FFmpeg is 6.1; macOS takes both from Homebrew and checks mkvmerge's version against
+# the pin; Windows takes FFmpeg 9.0.2, the release packaging/tools.json builds for the installer, as gyan.dev's
+# essentials build, and MKVToolNix by its installer, each pinned by URL and checked against its SHA-256. Homebrew's
+# FFmpeg is its current release, not pinned, and the layer 2 tests' version check holds K11's floor. Each job
+# hands the three programs to the tests as LAZYMKV_TEST_MKVMERGE, LAZYMKV_TEST_FFPROBE and LAZYMKV_TEST_FFMPEG; the
+# layer 2 tests (crates/fake-tools/tests/layer2.rs) fail here, instead of skipping, when a program is missing or
+# older than 7.0, and the ffprobe size cross-check fails when ffprobe is missing (T5-R49, call 24).
+#
+# The OCR (optical character recognition) models: the models job restores them from the cache keyed by their
+# SHA-256 pins, and on a miss downloads them once through lazymkv-ocr-models' build script; the other jobs only
+# restore that cache (calls 2 and 3). lazymkv-ocr (rten and ocrs) builds, and its worker runs over a made-up
+# Matroska file, on ubuntu only, with the ocr-trial feature's build and test: the run's one rten build (F1, call 23;
+# T5-R27). macOS and Windows build and test the rest of the workspace. The notices job regenerates the crate
+# notices with cargo-about and fails when they differ from crates/ctl/crate-notices.txt (E1, call 26), and does the
+# same for the desktop app, whose crates are in a lock file of their own, with crates/ui/crate-notices.txt. app.yml
+# builds and tests the app.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A new push to a pull request ends its older run. On main a run goes on to its end, so that merges in quick succession
+# do not leave main untested; of the merges that wait, GitHub keeps the newest.
+concurrency:
+  group: ci-proof-text-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+env:
+  # The two OCR models' SHA-256 pins (A3), the values of crates/ocr-models/src/pins.rs (its test
+  # the_ci_model_cache_is_keyed_by_both_sha256_pins checks both); they key the model cache.
+  OCRS_DETECTION_SHA256: a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe
+  OCRS_RECOGNITION_SHA256: 86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5
+
+jobs:
+  models:
+    # First, which systems the change is tested on. Then the OCR models for lazymkv-ocr-models' build script (design part
+    # 10.11, calls 2 and 3): restored from the cache keyed by their SHA-256 pins, and on a miss downloaded once by the
+    # build script and saved, so a run downloads at most once and the other jobs only restore. Both are in one job,
+    # since every other job would wait for each of them.
+    name: scope and OCR models
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      legs: ${{ steps.scope.outputs.legs }}
+    steps:
+      # A pull request is checked out as its merge into the base branch, and scope.sh compares that with its first
+      # parent, so the parents are fetched too.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: The systems this change is tested on
+        id: scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          legs='[{"os":"ubuntu-24.04"}]'
+          echo "legs: $legs"
+          echo "legs=$legs" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the OCR models
+        id: models
+        uses: actions/cache/restore@v4
+        with:
+          path: .ocrs-models
+          key: ocrs-models-${{ env.OCRS_DETECTION_SHA256 }}-${{ env.OCRS_RECOGNITION_SHA256 }}
+          enableCrossOsArchive: true
+
+      - name: Install the pinned toolchain
+        if: steps.models.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install
+          cargo --version
+
+      - name: Download the OCR models through the build script
+        if: steps.models.outputs.cache-hit != 'true'
+        run: cargo build -p lazymkv-ocr-models --locked
+
+      - name: Copy the OCR models into the cache folder
+        if: steps.models.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .ocrs-models
+          for name in text-detection.onnx text-recognition.onnx; do
+            found="$(find target/debug/build -path "*/lazymkv-ocr-models-*/out/$name")"
+            test -n "$found"
+            test "$(printf '%s\n' "$found" | wc -l)" -eq 1
+            cp "$found" .ocrs-models/
+          done
+          printf '%s  %s\n' "$OCRS_DETECTION_SHA256" .ocrs-models/text-detection.onnx \
+            "$OCRS_RECOGNITION_SHA256" .ocrs-models/text-recognition.onnx | sha256sum -c -
+
+      - name: Save the OCR models
+        if: steps.models.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ocrs-models
+          key: ocrs-models-${{ env.OCRS_DETECTION_SHA256 }}-${{ env.OCRS_RECOGNITION_SHA256 }}
+          enableCrossOsArchive: true
+
+  test:
+    name: test (${{ matrix.os }}${{ matrix.part && format(', {0}', matrix.part) }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    needs: models
+    if: needs.models.outputs.legs != '[]'
+    env: &models-folder
+      LAZYMKV_OCRS_MODELS: ${{ github.workspace }}/.ocrs-models
+    strategy:
+      fail-fast: false
+      matrix:
+        # ubuntu-24.04, not ubuntu-latest: by 2026-11-16 ubuntu-latest had moved to 26.04 (resolute), whose apt has no
+        # MKVToolNix 82.0-1build2 (T5-R28's pin is noble's package), so the Linux leg stays on the release the pin was
+        # made for, as ffmpeg.yml's build job does; a newer release goes to the owner with a new pin (P33).
+        # scope.sh names the legs: ubuntu-24.04, windows-latest in two parts and, on main and by hand, macos-latest.
+        include: ${{ fromJSON(needs.models.outputs.legs) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # So a test that begins to read one of them fails here, and the rule that skips the tests for it cannot be wrong
+      # unseen.
+      - name: Remove the files no test reads
+        shell: bash
+        run: bash .github/scripts/scope.sh prune
+
+      - &restore-models
+        name: Restore the OCR models
+        uses: actions/cache/restore@v4
+        with:
+          path: .ocrs-models
+          key: ocrs-models-${{ env.OCRS_DETECTION_SHA256 }}-${{ env.OCRS_RECOGNITION_SHA256 }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+          cargo --version
+
+      # Layer 2 (design part 12.1, call 20): apt's FFmpeg is 6.1, below K11's 7.0, so ubuntu takes the pinned static
+      # 7.x build, checked before anything in it runs, and MKVToolNix from apt at the pinned version (T5-R28).
+      - name: Install FFmpeg 7.x and MKVToolNix (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          FFMPEG_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-07-31-14-10/ffmpeg-n7.1.5-12-g1fdbca85aa-linux64-gpl-7.1.tar.xz
+          FFMPEG_SHA256: c1e6caf48923dd8e6bc5e54d51ba70c321175b8162ae9c414c392990e72f0e79
+          MKVTOOLNIX_VERSION: 82.0-1build2
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error --output "$RUNNER_TEMP/ffmpeg.tar.xz" "$FFMPEG_URL"
+          printf '%s  %s\n' "$FFMPEG_SHA256" "$RUNNER_TEMP/ffmpeg.tar.xz" | sha256sum --check --strict -
+          mkdir -p "$RUNNER_TEMP/ffmpeg"
+          tar -xJf "$RUNNER_TEMP/ffmpeg.tar.xz" -C "$RUNNER_TEMP/ffmpeg" --strip-components=1
+          test -x "$RUNNER_TEMP/ffmpeg/bin/ffmpeg"
+          test -x "$RUNNER_TEMP/ffmpeg/bin/ffprobe"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "mkvtoolnix=$MKVTOOLNIX_VERSION"
+          echo "$RUNNER_TEMP/ffmpeg/bin" >> "$GITHUB_PATH"
+          {
+            echo "LAZYMKV_TEST_MKVMERGE=$(command -v mkvmerge)"
+            echo "LAZYMKV_TEST_FFPROBE=$RUNNER_TEMP/ffmpeg/bin/ffprobe"
+            echo "LAZYMKV_TEST_FFMPEG=$RUNNER_TEMP/ffmpeg/bin/ffmpeg"
+          } >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/ffmpeg/bin/ffmpeg" -version | sed -n 1p
+          "$RUNNER_TEMP/ffmpeg/bin/ffprobe" -version | sed -n 1p
+          mkvmerge --version
+
+      # Homebrew's FFmpeg is above 7.0; its MKVToolNix must be the pinned version, so a formula that moved on fails
+      # here and goes to the owner for a new pin (P33, T5-R28).
+      - name: Install FFmpeg and MKVToolNix (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          MKVTOOLNIX_VERSION: "104.0"
+        run: |
+          set -euo pipefail
+          brew install ffmpeg mkvtoolnix
+          prefix="$(brew --prefix)"
+          first="$("$prefix/bin/mkvmerge" --version | sed -n 1p)"
+          echo "$first"
+          case "$first" in
+            "mkvmerge v$MKVTOOLNIX_VERSION "*) ;;
+            *) echo "Homebrew installed $first, not the pinned MKVToolNix $MKVTOOLNIX_VERSION (P33)" >&2; exit 1 ;;
+          esac
+          {
+            echo "LAZYMKV_TEST_MKVMERGE=$prefix/bin/mkvmerge"
+            echo "LAZYMKV_TEST_FFPROBE=$prefix/bin/ffprobe"
+            echo "LAZYMKV_TEST_FFMPEG=$prefix/bin/ffmpeg"
+          } >> "$GITHUB_ENV"
+          "$prefix/bin/ffmpeg" -version | sed -n 1p
+
+      # FFmpeg 9.0.2, the release packaging/tools.json builds for the installer, as gyan.dev's essentials build, pinned
+      # by URL and SHA-256 (the release asset's digest, equal to the .sha256 gyan.dev publishes) and checked before
+      # anything in it runs. Chocolatey's unpinned package had moved to 9.1 by 2026-11-22, whose streamhash muxer
+      # writes its format_version 2 by default; parse_streamhash reads both forms since then (the owner's ruling of
+      # 2026-11-22), and the pin keeps the runs reproducible and on the installer's release. MKVToolNix comes by its
+      # own installer, pinned by URL and SHA-256 and run silently (call 20 over design part 12.1's package managers,
+      # T5-R49).
+      - name: Install FFmpeg and MKVToolNix (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          FFMPEG_URL: https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.7z
+          FFMPEG_SHA256: 4705843ccaaf54257c16ad90f3e952ece33c17df964ecf7bfdbb0f49c7171077
+          MKVTOOLNIX_URL: https://mkvtoolnix.download/windows/releases/104.0/mkvtoolnix-64-bit-104.0-setup.exe
+          MKVTOOLNIX_SHA256: 73d02b2f3ab8f1a7975ef7e8f4cb7837ed9f26e57b6f27a0242df00fa0378487
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg.7z'
+          Invoke-WebRequest -Uri $env:FFMPEG_URL -OutFile $archive
+          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:FFMPEG_SHA256) { throw "the FFmpeg archive has SHA-256 $hash, not $env:FFMPEG_SHA256" }
+          $unpacked = Join-Path $env:RUNNER_TEMP 'ffmpeg'
+          & 7z x $archive "-o$unpacked" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7z exited $LASTEXITCODE unpacking $archive" }
+          $found = @(Get-ChildItem -LiteralPath $unpacked -Recurse -File -Filter ffmpeg.exe)
+          if ($found.Count -ne 1) { throw "the FFmpeg archive holds $($found.Count) ffmpeg.exe, not one" }
+          $bin = $found[0].DirectoryName
+          $ffmpeg = Join-Path $bin 'ffmpeg.exe'
+          $ffprobe = Join-Path $bin 'ffprobe.exe'
+          if (-not (Test-Path -LiteralPath $ffprobe)) { throw "$ffprobe is not there beside ffmpeg.exe" }
+          $setup = Join-Path $env:RUNNER_TEMP 'mkvtoolnix-setup.exe'
+          Invoke-WebRequest -Uri $env:MKVTOOLNIX_URL -OutFile $setup
+          $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:MKVTOOLNIX_SHA256) { throw "the MKVToolNix installer has SHA-256 $hash, not $env:MKVTOOLNIX_SHA256" }
+          $install = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "the MKVToolNix installer exited $($install.ExitCode)" }
+          $mkvmerge = Join-Path $env:ProgramFiles 'MKVToolNix\mkvmerge.exe'
+          if (-not (Test-Path -LiteralPath $mkvmerge)) { throw "$mkvmerge is not there after the install" }
+          & $mkvmerge --version
+          & $ffmpeg -version | Select-Object -First 1
+          & $ffprobe -version | Select-Object -First 1
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "LAZYMKV_TEST_MKVMERGE=$mkvmerge" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "LAZYMKV_TEST_FFPROBE=$ffprobe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "LAZYMKV_TEST_FFMPEG=$ffmpeg" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # The runner's own temporary folder is on drive C:, which the tests kept busy while drive D:, with the checkout,
+      # was idle. The new folder gets the rights a user's own temporary folder has: full control for SYSTEM, for
+      # Administrators and for the user by name. Without the last, a program that is not raised cannot write the tests'
+      # files, and a_fresh_temp_folder_is_user_writable fails.
+      - name: Put the tests' temporary folders on the checkout's drive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $folder = Join-Path $env:RUNNER_TEMP 't'
+          New-Item -ItemType Directory -Path $folder | Out-Null
+          & icacls $folder /inheritance:r /grant '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' `
+            "${env:USERNAME}:(OI)(CI)F"
+          if ($LASTEXITCODE -ne 0) { throw "icacls exited $LASTEXITCODE" }
+          & icacls $env:TEMP $folder
+          "TEMP=$folder", "TMP=$folder" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # lazymkv-ocr (rten and ocrs) builds and runs in the test on ubuntu only; macOS and Windows build and test the rest
+      # of the workspace (notes call 23, F1). On Windows the programs job makes that build, and the steps that run tests
+      # keep the default shell: a program started from Git Bash makes files that belong to the user and not to
+      # Administrators, and 11 tests fail for it. --no-fail-fast, so that one run shows every test that fails.
+      - name: Build
+        if: runner.os == 'Linux'
+        run: cargo --config .github/cargo-ci.toml build --workspace --locked
+
+      - name: Build (without lazymkv-ocr)
+        if: runner.os == 'macOS'
+        run: cargo --config .github/cargo-ci.toml build --workspace --exclude lazymkv-ocr --locked
+
+      - name: Test
+        if: runner.os == 'Linux'
+        run: cargo --config .github/cargo-ci.toml test --workspace --locked --no-fail-fast
+
+      # A2 and Ruling T5-R27: the ocr-trial feature links lazymkv-ocr, which only ubuntu builds (call 23), so its one
+      # build and test run here, on this job's rten build (T5-R52).
+      - name: Build lazymkv-dev with the ocr-trial feature (Linux)
+        if: runner.os == 'Linux'
+        run: cargo --config .github/cargo-ci.toml build -p lazymkv-dev --features ocr-trial --locked
+
+      - name: Test the ocr-trial feature (Linux)
+        if: runner.os == 'Linux'
+        run: cargo --config .github/cargo-ci.toml test -p lazymkv-dev --features ocr-trial --locked ocr_trial
+
+      - name: Test (without lazymkv-ocr)
+        if: runner.os == 'macOS'
+        run: cargo --config .github/cargo-ci.toml test --workspace --exclude lazymkv-ocr --locked --no-fail-fast
+
+      # Windows takes twice as long as Linux, so its tests are in two jobs that run beside each other. The test files
+      # whose names begin with an e, the engine's among them, take as long as everything else together. The two patterns
+      # leave no name out, and the second job also takes what is not in a test file: unit tests, examples, doc tests.
+      - name: Test the files whose names begin with an e (Windows)
+        if: matrix.part == 'engine'
+        run: cargo --config .github/cargo-ci.toml test --workspace --exclude lazymkv-ocr --locked --no-fail-fast --test 'e*'
+
+      - name: Test everything else (Windows)
+        if: matrix.part == 'rest'
+        run: >-
+          cargo --config .github/cargo-ci.toml test --workspace --exclude lazymkv-ocr --locked --no-fail-fast
+          --lib --bins --examples --test '[!e]*'
+
+      - name: Test the examples in the documentation (Windows)
+        if: matrix.part == 'rest'
+        run: cargo --config .github/cargo-ci.toml test --workspace --exclude lazymkv-ocr --locked --no-fail-fast --doc
+
+      # Only lazymkv-ocr links rten: lazymkvctl carries the model bytes alone, the engine starts the worker process, and
+      # lazymkv-dev links it only with --features ocr-trial (notes A2, E3, call 23; K1). cargo tree either reports that
+      # rten matches no package in the package's graph or prints its inverse tree; neither may start a line with rten.
+      - name: rten links only into lazymkv-ocr
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          for package in lazymkv-ctl lazymkv-engine lazymkv-dev; do
+            if out="$(cargo tree -p "$package" -e normal -i rten --locked 2>&1)"; then status=0; else status=$?; fi
+            printf '%s\n' "$out"
+            if printf '%s\n' "$out" | grep -q '^rten'; then
+              echo "$package links rten; only lazymkv-ocr may (notes A2 and E3)" >&2
+              exit 1
+            fi
+            if [ "$status" -ne 0 ] && ! printf '%s\n' "$out" | grep -q 'did not match any packages'; then
+              echo "cargo tree failed for $package" >&2
+              exit 1
+            fi
+          done
+
+  programs:
+    # ST-12 and SA-22: the Windows programs of agent mode, kept 14 days so that the Windows step can take them from
+    # here and nothing is built on the mini PC: the session tool's two programs, the runner and the stand-in agent, as a
+    # build of the workspace makes them (it puts every package's programs in target/debug), and the worker's release
+    # build. They are built beside the tests, since the tests need none of them, and without the test jobs' settings.
+    name: menu programs (windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    needs: models
+    if: contains(needs.models.outputs.legs, 'windows-latest')
+    env: *models-folder
+    steps:
+      - uses: actions/checkout@v4
+
+      - *restore-models
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup toolchain install
+          cargo --version
+
+      - name: Build (without lazymkv-ocr)
+        run: cargo build --workspace --exclude lazymkv-ocr --locked
+
+      - name: Build the worker (release)
+        run: cargo build --release -p lazymkv-ocr --locked
+
+      - name: Keep the Windows menu programs
+        uses: actions/upload-artifact@v4
+        with:
+          name: menu-tools-windows
+          path: |
+            target/debug/lazymkv-dev.exe
+            target/debug/lazymkv-menu.exe
+            target/debug/lazymkv-menu-run.exe
+            target/release/lazymkv-ocr.exe
+            target/debug/fake-agent.exe
+          retention-days: 14
+          if-no-files-found: error
+
+  guard:
+    name: repository guards
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      # The rules that skip jobs, against made-up changes and against this tree: no crate without a test job, and no
+      # crate the app is built from that app.yml's paths lack.
+      - name: The path rules' self-test
+        run: bash .github/scripts/scope.sh selftest
+
+      - name: No evidence recording is tracked here
+        run: |
+          if git ls-files corpus/owner | grep -q .; then
+            echo "corpus/owner is the private evidence repository; nothing under it may be tracked here" >&2
+            git ls-files corpus/owner >&2
+            exit 1
+          fi
+
+      - name: No token in the tree
+        run: |
+          if git grep -nE 'eyJhbGciOi[A-Za-z0-9_-]{20,}' -- . ':!.github/workflows/ci.yml'; then
+            echo "a bearer token pattern is in the tree" >&2
+            exit 1
+          fi
+
+      # The draft release's text comes from CHANGELOG.md. Its last case fails when the workspace version has no text
+      # there, so a pull request that raises the version cannot leave it out.
+      - name: The release notes' self-test
+        run: bash packaging/release/notes-selftest.sh
+
+  notices:
+    # The notices of the crates lazymkvctl licenses prints (E1, call 26), generated by cargo-about from Cargo.lock
+    # with about.toml and about.hbs. The job uploads the generated file as the artifact crate-notices, then fails when
+    # it differs from crates/ctl/crate-notices.txt, so a dependency bump that changes the crate set or a licence is red
+    # until that file is refreshed, by one commit of this artifact.
+    #
+    # The desktop app's crates get a second file in the same way, from crates/ui/Cargo.lock with crates/ui/about.toml:
+    # the artifact app-crate-notices, compared with crates/ui/crate-notices.txt. Both artifacts are uploaded before
+    # either comparison, so one run gives both files.
+    name: crate notices
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: models
+    if: needs.models.outputs.legs != '[]'
+    env:
+      CARGO_ABOUT_VERSION: 0.9.2
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Remove the files no test reads
+        run: bash .github/scripts/scope.sh prune
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup toolchain install
+          cargo --version
+
+      # Compiling cargo-about takes two minutes, most of this job. Only main saves it, so a pull request cannot change
+      # the program another run uses.
+      - name: Restore cargo-about
+        id: about
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cargo/bin/cargo-about
+          key: cargo-about-${{ env.CARGO_ABOUT_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install cargo-about
+        if: steps.about.outputs.cache-hit != 'true'
+        run: cargo install cargo-about --version "=$CARGO_ABOUT_VERSION" --locked --features cli
+
+      - name: Save cargo-about
+        if: steps.about.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.head_ref == 'claude/ci-speed-7b9a9a')
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cargo/bin/cargo-about
+          key: cargo-about-${{ env.CARGO_ABOUT_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Generate the crate notices
+        run: |
+          cargo about generate about.hbs -o crate-notices.txt
+          git diff --exit-code Cargo.lock
+
+      - name: Upload the generated notices
+        uses: actions/upload-artifact@v4
+        with:
+          name: crate-notices
+          path: crate-notices.txt
+          if-no-files-found: error
+
+      - name: Generate the app's crate notices
+        run: |
+          cargo about generate --locked --manifest-path crates/ui/Cargo.toml --config crates/ui/about.toml \
+            about.hbs -o app-crate-notices.txt
+          git diff --exit-code crates/ui/Cargo.lock
+
+      - name: Upload the app's generated notices
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-crate-notices
+          path: app-crate-notices.txt
+          if-no-files-found: error
+
+      - name: Compare with the committed notices
+        shell: bash
+        run: |
+          if ! diff -u crates/ctl/crate-notices.txt crate-notices.txt; then
+            echo "::error::crates/ctl/crate-notices.txt differs from the generated notices; commit this run's artifact crate-notices as that file (call 26)"
+            exit 1
+          fi
+
+      - name: Compare the app's with the committed notices
+        shell: bash
+        run: |
+          if ! diff -u crates/ui/crate-notices.txt app-crate-notices.txt; then
+            echo "::error::crates/ui/crate-notices.txt differs; commit this run's artifact app-crate-notices as it"
+            exit 1
+          fi
