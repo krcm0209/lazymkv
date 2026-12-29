@@ -72,6 +72,12 @@ pub const PASSES_FILE: &str = "passes.json";
 /// The first key of that file, `form`: its name and version.
 pub const PASSES_FORM: &str = "lazymkv passes v1";
 
+/// Why the checksums are due where nothing but the menu could use them.
+const FOR_THE_MENU: &str = "two tracks have the same format and size, and the menu can name one of them";
+
+/// Why the checksums are not due where nothing but the menu could use them and no map of it is made.
+const NO_MENU: &str = "only the menu could name one of two tracks that look the same, and no menu map is made";
+
 /// What `passes.json` says of one pass.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -126,12 +132,35 @@ impl PassesFile {
         }
     }
 
+    /// This table for a job that gets no menu map: checksums that only the menu could use are not due.
+    pub fn without_menu(self) -> PassesFile {
+        if !self.waits_for_menu() {
+            return self;
+        }
+        PassesFile { checksums: Entry { due: false, why: NO_MENU.to_string() }, ..self }
+    }
+
+    /// Whether the checksums are due for nothing but the menu, which is so only in a job that has agent mode on.
+    pub fn waits_for_menu(&self) -> bool {
+        self.checksums.why == FOR_THE_MENU
+    }
+
     pub fn due(&self, pass: Pass) -> bool {
         match pass {
             Pass::Levels => self.levels.due,
             Pass::Checksums => self.checksums.due,
             Pass::Subtitles => self.subtitles.due,
             Pass::MenuMap => self.menu_map.due,
+        }
+    }
+
+    /// Why the pass is due, or why it is not.
+    pub fn why(&self, pass: Pass) -> &str {
+        match pass {
+            Pass::Levels => &self.levels.why,
+            Pass::Checksums => &self.checksums.why,
+            Pass::Subtitles => &self.subtitles.why,
+            Pass::MenuMap => &self.menu_map.why,
         }
     }
 
@@ -494,7 +523,7 @@ fn due(pass: Pass, answers: &Answers, facts: &TitleFacts) -> Due {
             } else if measures_two_alike(answers, facts) {
                 Some("two tracks have the same format and size, and a copy must not be measured against its twin")
             } else if why_menu(answers, facts).is_some() && facts.has_one_like_the_main() {
-                Some("two tracks have the same format and size, and the menu can name one of them")
+                Some(FOR_THE_MENU)
             } else {
                 None
             };
@@ -1226,6 +1255,8 @@ mod tests {
             "menu_map": {"due": true, "why": "the menu can name a track that the answers leave out"},
         });
         assert_eq!(serde_json::to_value(&file).unwrap(), written);
+        let whys = ["levels", "checksums", "subtitles", "menu_map"].map(|name| written[name]["why"].as_str().unwrap());
+        assert_eq!(Pass::ALL.map(|pass| file.why(pass)), whys);
         assert_eq!(serde_json::from_value::<PassesFile>(written.clone()).unwrap(), file);
         for at in ["", "/levels", "/checksums"] {
             let mut more = written.clone();
@@ -1237,6 +1268,32 @@ mod tests {
         let file = PassesFile::of(&kept, &facts_of(&title, Some("en"), &None, &kept), &|stream| i64::from(stream));
         assert_eq!(serde_json::to_value(&file.levels).unwrap(), json!({"due": false, "why": ALIKE}));
         assert_eq!(Pass::ALL.map(|pass| file.due(pass)), [false; 4]);
+    }
+
+    /// Without a menu map nothing can name a track, so checksums that only the menu could use are not due.
+    #[test]
+    fn checksums_for_the_menu_alone_need_a_menu_map() {
+        let title = title_of(&[("eng", "DTS", "0"), ("eng", "DTS", "0")]);
+        let table = |answers: Answers| {
+            let facts = facts_of(&title, Some("en"), &None, &answers);
+            PassesFile::of(&answers, &facts, &|stream| i64::from(stream))
+        };
+        let for_the_menu = table(Answers { sound_for_blind: KeepOrLeave::LeaveOut, ..everything() });
+        assert!(for_the_menu.checksums.due && for_the_menu.waits_for_menu(), "{for_the_menu:?}");
+        let why = "only the menu could name one of two tracks that look the same, and no menu map is made";
+        let without = for_the_menu.clone().without_menu();
+        assert_eq!(without.checksums, Entry { due: false, why: why.to_string() });
+        assert!(!without.waits_for_menu());
+        assert_eq!(PassesFile { checksums: for_the_menu.checksums.clone(), ..without }, for_the_menu);
+        // Another reason holds without a map.
+        for answers in [
+            Answers { same_track_twice: KeepOrLeave::LeaveOut, sound_for_blind: KeepOrLeave::LeaveOut, ..everything() },
+            Answers { commentaries: KeepOrLeave::LeaveOut, ..everything() },
+        ] {
+            let table = table(answers);
+            assert!(table.checksums.due && !table.waits_for_menu(), "{table:?}");
+            assert_eq!(table.clone().without_menu(), table);
+        }
     }
 
     /// KP4-R7: a due pass without a result is a question as long as one of its tracks has no word of the user.

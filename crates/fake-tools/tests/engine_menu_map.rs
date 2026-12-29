@@ -112,7 +112,7 @@ fn a_job_with_a_map_decides_with_it() {
     assert!(at("\"menu\"") < at("\"audio_rule_version\""));
     assert!(at("\"menu\"") < at("\"lazymkv_version\""));
     assert!(!has_note(&h, &id));
-    assert!(!job_log(&h, &id).contains("menu map:"));
+    assert_eq!(step_lines(&h, &id), Vec::<String>::new());
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn a_map_that_does_not_read_decides_as_today() {
     let noted: Vec<_> = record.notes.iter().filter(|noted| noted.note == Note::MenuMapNotUsed).collect();
     assert_eq!(noted.len(), 1, "{:?}", record.notes);
     assert_eq!(noted[0].detail, "the job's menu map does not read");
-    assert!(!job_log(&without, &plain).contains("menu map:"));
+    assert_eq!(step_lines(&without, &plain), Vec::<String>::new());
 }
 
 // ---- The whole job with agent mode on the stand-ins (the engine step, Task 9) ----
@@ -524,7 +524,7 @@ fn the_mode_off_is_todays_job() {
     let id = job_id(&h);
     h.insert("tok0", "movie-direct");
     wait_filed(&h, &id, "Filed");
-    assert!(!job_log(&h, &id).contains("menu map:"));
+    assert_eq!(step_lines(&h, &id), Vec::<String>::new());
     let dir = h.job_dir(&id);
     for name in [MARK_FILE, FILE_NAME, "menu-files", PLAN_FILE] {
         assert!(!dir.join(name).exists(), "{name}");

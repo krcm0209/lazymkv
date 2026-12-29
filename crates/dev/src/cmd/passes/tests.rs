@@ -554,6 +554,34 @@ fn the_passes_of_a_title_come_from_its_file_and_answers() {
     assert!(title_passes(&rip.inputs()).unwrap().unwrap().levels.due);
 }
 
+/// The menu names no track where no map of it is made, so checksums that only it could use are not due, and the job is
+/// not held for them. A problem report leaves the setting out: there the title's `passes.json` says that it was on.
+#[test]
+fn checksums_for_the_menu_alone_need_agent_mode() {
+    let rip = Rip::new("passes-menu", &[("eng", "DTS", 300), ("eng", "DTS", 300)], &[], false);
+    rip.named("en", &[]);
+    let answers = everything_but(&[(Key::SoundForBlind, "leave_out")]);
+    let table = || title_passes(&rip.inputs()).unwrap().unwrap();
+    rip.answers(&answers);
+    let why = "only the menu could name one of two tracks that look the same, and no menu map is made";
+    assert_eq!((table().checksums.due, table().checksums.why.as_str()), (false, why));
+    assert_eq!((words(&rip.doc())[1], rip.reviews()), (SKIPPED, vec![]));
+
+    let settings = rip.root().join("settings.json");
+    let mut on: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    on["menu_agent_command"] = json!(["agent"]);
+    write(&settings, on.to_string());
+    let waits = "two tracks have the same format and size, and the menu can name one of them";
+    assert_eq!((table().checksums.due, table().checksums.why.as_str()), (true, waits));
+    rip.fix_passes();
+    rip.checksums();
+    let recorded = serde_json::to_value(rip.doc()).unwrap();
+    assert_eq!(recorded["passes"]["checksums"], json!(RAN));
+    rip.answers(&answers);
+    assert!(table().checksums.due);
+    assert_eq!(serde_json::to_value(rip.replay(&recorded)).unwrap()["passes"], recorded["passes"]);
+}
+
 /// KP4-R8.
 #[test]
 fn a_file_that_does_not_match_the_listing_measures_nothing() {

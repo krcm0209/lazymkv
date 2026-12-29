@@ -551,7 +551,7 @@ pub(super) mod tests {
     use crate::audio::report::FolderJson;
     use crate::decision::FileDecision;
     use crate::job::{new_job, reduce, Action, Event, FailureClass, OutputCause, State, Tool};
-    use crate::keep::todays_answers;
+    use crate::keep::{todays_answers, PassesFile};
     use crate::lookup::discdb::{parse_discid, parse_dischash};
     use crate::plan::movie::{edition_of, is_theatrical, Suffix};
     use crate::plan::tv::{assign, SeasonSession};
@@ -1112,7 +1112,7 @@ pub(super) mod tests {
             }
             assert_eq!(TABLES.iter().filter(|other| other.file == table.file).count(), 1, "{}", table.file);
         }
-        assert_eq!(TABLES.len(), 17);
+        assert_eq!(TABLES.len(), 18);
     }
 
     // ------------------------------------------------------------------ the made-up files, each with every field
@@ -1536,6 +1536,15 @@ pub(super) mod tests {
         })
     }
 
+    fn passes_file() -> Value {
+        let entry = |due: bool| json!({ "due": due, "why": "nothing it finds can change what is kept" });
+        json!({
+            "form": "lazymkv passes v1",
+            "levels": { "due": true, "why": "a commentary may be among them", "main": 1, "candidates": [2, 3] },
+            "checksums": entry(false), "subtitles": entry(false), "menu_map": entry(false),
+        })
+    }
+
     fn subs_index() -> Value {
         json!([{
             "n": 0, "track_id": 2, "language": "eng", "codec": "HDMV PGS", "track_name": "Zq's SDH", "forced": false,
@@ -1571,6 +1580,7 @@ pub(super) mod tests {
             ("rip-summary.json", rip_summary()),
             ("mkvmerge.json", mkvmerge()),
             ("ffprobe-streams.json", ffprobe()),
+            ("passes.json", passes_file()),
             ("decide.json", decide()),
             ("subs/index.json", subs_index()),
             ("subs-ocr/summary.json", ocr_summary()),
@@ -1626,6 +1636,9 @@ pub(super) mod tests {
         assert_eq!((meta.volume_label.as_deref(), meta.captured_unix), (Some("ZQ_FILM"), Some(3.0)));
         let summary: Summary = serde_json::from_value(cleaned("rip-summary.json", &rip_summary()).0).unwrap();
         assert_eq!((summary.ok, summary.label.as_deref()), (Some(true), Some("t00-00800")));
+        // A replay reads by it what was measured, so nothing of it is changed.
+        let _: PassesFile = still_reads("passes.json", &passes_file(), "");
+        assert_eq!(cleaned("passes.json", &passes_file()), (passes_file(), Cuts::default()));
         let _: Vec<SubsIndexEntry> = serde_json::from_value(cleaned("subs/index.json", &subs_index()).0).unwrap();
         let ident: MkvmergeIdent = serde_json::from_value(cleaned("mkvmerge.json", &mkvmerge()).0).unwrap();
         assert_eq!((ident.tracks.len(), ident.chapters[0].num_entries), (2, 20));

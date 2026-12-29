@@ -451,6 +451,7 @@ fn lacks(job: &Job) -> Lacks {
         let facts = &decision["decision"]["facts"];
         let streams = |name: &str| facts[name].as_array().map(Vec::as_slice).unwrap_or_default();
         let mut used: Vec<(bool, String)> = vec![
+            (decision["passes"].is_object(), "passes.json".to_string()),
             (!streams("md5_streams").is_empty(), "streamhash.txt".to_string()),
             (!streams("profile_streams").is_empty(), "ffprobe-streams.json".to_string()),
             (decision["reconcile"]["rip_log"].is_string() && !here("extract.txt"), "rip.txt".to_string()),

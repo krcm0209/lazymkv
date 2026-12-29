@@ -182,6 +182,33 @@ fn decided(h: &Harness) -> String {
     job_id(h)
 }
 
+/// Makes the job `id` one from before the questions on what to keep, while the engine is stopped: its own settings
+/// without their answers. It is measured as it was then, so with the evidence off its one sound pass is the one that
+/// makes `streamhash.txt`, for each title and into the staged folder too.
+fn without_the_questions(h: &Harness, id: &str) {
+    let path = h.job_dir(id).join("settings.json");
+    let mut own = json_of(&path);
+    assert!(own.as_object_mut().unwrap().remove("keep").is_some());
+    fs::write(&path, own.to_string()).unwrap();
+}
+
+/// Inserts the disc, whose job began before the questions on what to keep and goes on from Ejected.
+fn begun_before_the_questions(h: &Harness) -> String {
+    h.insert("tok0", "movie-direct");
+    h.run_until("Ejected");
+    let id = job_id(h);
+    without_the_questions(h, &id);
+    h.restart();
+    id
+}
+
+/// Two sound tracks that look the same, with commentaries kept: only the checksums are due.
+const ONLY_CHECKSUMS: &str = "movie-direct-two-audio-alike";
+
+fn commentaries_kept() -> Value {
+    json!({"keep": {"commentaries": "keep"}})
+}
+
 /// A file at the final path holds the job with path_collision, so it waits in NeedsReview with its engine running.
 fn held(h: &Harness) -> String {
     let target = final_path(h);
@@ -411,12 +438,12 @@ fn decide_json_is_the_renderers_document_with_two_extra_keys() {
     let id = run_to(&h, "Filed");
     let doc = json_of(&h.job_dir(&id).join(KEY).join("decide.json"));
     let keys: Vec<&str> = doc.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["slug", "label", "reconcile", "audio", "subtitles", "reviews", "plan", "decision", "audio_rule_version", "lazymkv_version"]);
+    assert_eq!(keys, ["slug", "label", "reconcile", "audio", "subtitles", "reviews", "plan", "decision", "passes", "audio_rule_version", "lazymkv_version"]);
     assert_eq!((&doc["slug"], &doc["label"]), (&json!(id), &json!(KEY)));
     assert_eq!(doc["audio_rule_version"], json!(lazymkv_core::audio::rule::RULE_VERSION));
     assert_eq!(doc["lazymkv_version"], json!(env!("CARGO_PKG_VERSION")));
     assert_eq!(doc["audio"], json!([]));
-    assert!(doc["subtitles"]["skipped"].as_str().unwrap().starts_with("no OCR text"));
+    assert_eq!(doc["subtitles"]["skipped"], json!("skipped: nothing it finds can change what is kept"));
     assert!(!job_log(&h, &id).contains("step 10a did not run in this version"));
 }
 
@@ -489,7 +516,8 @@ fn the_staged_level_folders_audio_proxy_json_is_written_last() {
 #[test]
 fn with_the_setting_off_step_10a_writes_only_streamhash_txt_in_both_places() {
     let h = harness(&[], json!({}));
-    let id = run_to(&h, "Filed");
+    let id = begun_before_the_questions(&h);
+    h.wait("Filed", |h| h.state_of(&id) == "Filed");
     let key_dir = h.job_dir(&id).join(KEY);
     assert_eq!(fs::read_to_string(key_dir.join("streamhash.txt")).unwrap(), format!("0,a,MD5={MD5}\n"));
     assert_eq!(files_under(&staged(&h, &id)), BTreeSet::from(["streamhash.txt".to_string()]));
@@ -509,7 +537,7 @@ fn with_the_setting_off_step_10a_writes_only_streamhash_txt_in_both_places() {
 
 #[test]
 fn with_the_setting_off_the_streamhash_pass_is_recorded_beside_streamhash_txt() {
-    let h = harness(&[], json!({}));
+    let h = harness(&[ONLY_CHECKSUMS], commentaries_kept());
     let id = run_to(&h, "Filed");
     let key_dir = h.job_dir(&id).join(KEY);
     for suffix in ["", ".stderr", ".timing.jsonl", ".exit.json"] {
@@ -567,8 +595,7 @@ fn a_proxy_that_clips_at_minus_30_too_keeps_no_proxy_and_job_log_names_the_strea
 #[test]
 fn step_10_reads_before_step_10a_decodes() {
     let h = harness(&["movie-direct-two-subs"], json!({}));
-    let id = format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase());
-    h.insert("tok0", "movie-direct");
+    let id = begun_before_the_questions(&h);
     h.wait("DecisionDone", |h| events(h, &id).iter().any(|e| matches!(e, Event::DecisionDone { .. })));
     let spawns = h.spawns();
     let worker = |s: &Spawn| s.program.file_stem().is_some_and(|stem| stem == "lazymkv-ocr");
@@ -580,17 +607,18 @@ fn step_10_reads_before_step_10a_decodes() {
 
 #[test]
 fn the_decision_carries_the_packet_md5s_and_the_measures_of_step_10a() {
-    let h = harness(&[], evidence_on());
+    let h = harness(&["movie-direct-two-audio-alike"], evidence_on());
     let id = run_to(&h, "Filed");
     let doc = json_of(&h.job_dir(&id).join(KEY).join("decide.json"));
-    assert_eq!(doc["decision"]["facts"]["md5_streams"], json!([1]));
+    assert_eq!(doc["decision"]["facts"]["md5_streams"], json!([1, 2]));
     assert_eq!(doc["audio"].as_array().unwrap().len(), 1);
-    assert_eq!((&doc["audio"][0]["folder"], &doc["audio"][0]["frames"]), (&json!(LEVELS), &json!(5)));
+    assert_eq!((&doc["audio"][0]["folder"], &doc["audio"][0]["frames"]), (&json!("audio-levels-20ms-1-2"), &json!(5)));
     assert_dev_renders_decide_json(&h, &id);
+    // With one sound track no pass over it is due.
     let off = harness(&[], json!({}));
     let off_id = run_to(&off, "Filed");
     let off_doc = json_of(&off.job_dir(&off_id).join(KEY).join("decide.json"));
-    assert_eq!((&off_doc["decision"]["facts"]["md5_streams"], &off_doc["audio"]), (&json!([1]), &json!([])));
+    assert_eq!((&off_doc["decision"]["facts"]["md5_streams"], &off_doc["audio"]), (&json!([]), &json!([])));
     assert_dev_renders_decide_json(&off, &off_id);
 }
 
@@ -613,7 +641,7 @@ fn after_a_restart_the_decision_reads_them_back_from_the_job_folder() {
 
 #[test]
 fn a_failed_ffmpeg_pass_is_decision_failed_with_its_class() {
-    let h = harness(&["movie-direct-ffmpeg-error"], json!({}));
+    let h = harness(&[ONLY_CHECKSUMS, "movie-direct-ffmpeg-error"], commentaries_kept());
     let id = run_to(&h, "Failed");
     let record = h.record(&id);
     assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Inspecting) });
@@ -632,6 +660,7 @@ fn a_staging_share_that_stops_answering_during_step_10a_waits_as_awaiting_share(
     h.insert("tok0", "movie-direct");
     h.run_until("Ejected");
     let id = h.job_ids().pop().unwrap();
+    without_the_questions(&h, &id);
     let tuning = staged(&h, &id);
     // The share goes away during the pass: the staged folder can take no file.
     h.on_spawn(&["0:a", "streamhash"], move || {
@@ -649,7 +678,7 @@ fn a_staging_share_that_stops_answering_during_step_10a_waits_as_awaiting_share(
 
 #[test]
 fn a_missing_ffmpeg_waits_as_tool_missing() {
-    let h = harness(&[], json!({"tool_paths": {"ffmpeg": null}}));
+    let h = harness(&["movie-direct-two-audio"], json!({"tool_paths": {"ffmpeg": null}}));
     let id = run_to(&h, "AwaitingTool");
     h.settle();
     assert_eq!(h.record(&id).state, State::AwaitingTool { return_to: Box::new(State::Inspecting) });
@@ -678,10 +707,10 @@ fn step_10a_follows_the_jobs_own_keep_tuning_evidence() {
     assert!(!h.job_dir(&id).join(KEY).join("streamhash.txt").exists(), "no setting-off pass ran");
 }
 
-/// A setting-off pass that exits 0 and writes no hash file fails the step with Step 13's sentence.
+/// A checksum pass that exits 0 and writes no hash file fails the step with Step 13's sentence.
 #[test]
 fn a_pass_that_leaves_no_hash_file_is_decision_failed() {
-    let h = harness(&["movie-direct-ffmpeg-silent"], json!({}));
+    let h = harness(&[ONLY_CHECKSUMS, "movie-direct-ffmpeg-silent"], commentaries_kept());
     let id = run_to(&h, "Failed");
     let record = h.record(&id);
     assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Inspecting) });
@@ -716,28 +745,37 @@ fn run_to_or_failed(h: &Harness, state: &str) -> String {
     id
 }
 
-/// Inserts movie-direct in tok0, waits for the hold of a title without wanted audio (`no_wanted_audio`), approves it
-/// and waits until the job is Filed; a failed job fails the test with its message.
+/// Inserts movie-direct in tok0 and files it as `file_after_the_no_audio_hold` says.
 fn filed_after_the_no_audio_hold(h: &Harness) -> String {
-    let id = run_to_or_failed(h, "NeedsReview");
-    let no_wanted_audio = [ReviewReason::NoWantedAudio];
-    let held = |e: &Event| matches!(e, Event::DecisionDone { reasons, .. } if *reasons == no_wanted_audio);
-    assert!(events(h, &id).iter().any(held), "{:?}", events(h, &id));
-    let mut c = Client::open(h);
-    c.snapshot();
-    c.ok("review_action", json!({"job": id, "action": "approve"}));
-    h.wait("Filed", |h| ["Filed", "Failed"].contains(&h.state_of(&id).as_str()));
-    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    h.insert("tok0", "movie-direct");
+    let id = job_id(h);
+    file_after_the_no_audio_hold(h, &id);
     id
 }
 
-/// T5-R66: a planned title whose probe lists no audio stream gets no step 10a ffmpeg pass; with the setting off an
-/// empty streamhash.txt lands in the job folder and then the staged folder, and the job files once its hold is
-/// approved.
+/// Waits for the hold of a title without wanted audio (`no_wanted_audio`), approves it and waits until the job is
+/// Filed; a failed job fails the test with its message.
+fn file_after_the_no_audio_hold(h: &Harness, id: &str) {
+    h.wait("NeedsReview", |h| ["NeedsReview", "Failed"].contains(&common::logged_state(h, id).as_str()));
+    assert_eq!(h.state_of(id), "NeedsReview", "{:?}", h.record(id).message);
+    let no_wanted_audio = [ReviewReason::NoWantedAudio];
+    let held = |e: &Event| matches!(e, Event::DecisionDone { reasons, .. } if *reasons == no_wanted_audio);
+    assert!(events(h, id).iter().any(held), "{:?}", events(h, id));
+    let mut c = Client::open(h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    h.wait("Filed", |h| ["Filed", "Failed"].contains(&h.state_of(id).as_str()));
+    assert_eq!(h.state_of(id), "Filed", "{:?}", h.record(id).message);
+}
+
+/// T5-R66: a planned title whose probe lists no audio stream gets no step 10a ffmpeg pass. With the setting off, in a
+/// job from before the questions, an empty streamhash.txt lands in the job folder and then the staged folder, and the
+/// job files once its hold is approved.
 #[test]
 fn a_title_without_an_audio_stream_writes_an_empty_streamhash_txt_and_files() {
     let h = no_audio(&[], json!({}));
-    let id = filed_after_the_no_audio_hold(&h);
+    let id = begun_before_the_questions(&h);
+    file_after_the_no_audio_hold(&h, &id);
     let key_dir = h.job_dir(&id).join(KEY);
     assert!(key_dir.join("decide.json").is_file());
     assert_eq!(fs::read(key_dir.join("streamhash.txt")).unwrap(), b"");
@@ -748,6 +786,12 @@ fn a_title_without_an_audio_stream_writes_an_empty_streamhash_txt_and_files() {
     let log = job_log(&h, &id);
     assert!(log.contains(&format!("{KEY}: {NO_AUDIO}")), "{log}");
     assert!(!work(&h, &id).exists());
+
+    // With the questions answered there is nothing to measure, so nothing says that it was.
+    let h = no_audio(&[], json!({}));
+    let id = filed_after_the_no_audio_hold(&h);
+    assert!(!h.job_dir(&id).join(KEY).join("streamhash.txt").exists() && !staged(&h, &id).exists());
+    assert!(!job_log(&h, &id).contains(NO_AUDIO));
 }
 
 /// T5-R66 with the setting on: no level folder in either place, the staged streamhash.txt is the title's marker, and
@@ -1047,7 +1091,7 @@ fn a_worker_that_panics_leaves_the_stream_unread_with_its_exit_code_and_no_stder
 /// step 10's extraction and packet lists, the worker and step 10a's ffmpeg passes have all run.
 #[test]
 fn only_the_worker_runs_under_a_memory_limit() {
-    let h = two_subs(&[], json!({}));
+    let h = two_subs(&[], evidence_on());
     decided(&h);
     let spawns = h.spawns();
     let stem = |spawn: &Spawn| spawn.program.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -3016,7 +3060,8 @@ mod rerun {
     fn with_the_setting_off_streamhash_txt_marks_the_folder_complete() {
         let h = harness(&["movie-direct-two-subs", "movie-direct-two-subs-lookup-late"], json!({}));
         let id = stale_before_the_probe(&h);
-        run_to(&h, "AwaitingLookup");
+        begun_before_the_questions(&h);
+        h.wait("AwaitingLookup", |h| h.state_of(&id) == "AwaitingLookup");
         let staged = tuning(&h, &id);
         assert!(staged.join("streamhash.txt").is_file());
         assert!(fs::read_dir(&staged).unwrap().all(|e| {
@@ -3777,4 +3822,369 @@ fn a_rip_again_on_a_job_waiting_for_the_token_keeps_its_place() {
     wait_filed(&h, &a);
     assert!(h.record(&a).rip_again);
     h.wait("the next job's extraction", |h| extractions(h).iter().any(|args| args.iter().any(|arg| arg.contains(&b))));
+}
+
+/// The passes that are due, and no other (the what-to-keep design, part 10). The evidence is off and the answers are
+/// today's, but where a test says otherwise.
+mod due_passes {
+    use lazymkv_core::keep::PassesFile;
+    use lazymkv_core::testsupport::{commentary, programme, raw_file_text};
+
+    use super::rerun::{stale_before_the_probe, unit_spawns};
+    use super::*;
+
+    const TWO: &str = "movie-direct-two-audio";
+    const ALIKE: &str = "movie-direct-two-audio-alike";
+    /// Its Decide asks TMDb for the record again, gets no answer, and gets one an hour later.
+    const LATE: &str = "movie-direct-two-subs-lookup-late";
+    const RECORD: &str = "https://api.themoviedb.org/3/movie/900001?append_to_response=external_ids";
+
+    const RAN: &str = "ran";
+    const NOT_DUE: &str = "skipped: nothing it finds can change what is kept";
+    const FOR_EVIDENCE: &str = "ran for the tuning evidence only, not read";
+
+    /// Every kind and every language kept.
+    fn everything() -> Value {
+        json!({
+            "sound_languages": "every", "commentaries": "keep", "sound_for_blind": "keep", "music_only": "keep",
+            "picture_in_picture": "keep", "simpler_copy": "keep", "same_track_twice": "keep",
+            "subtitle_languages": "every", "special_subtitles": "keep", "further_subtitles": "keep",
+        })
+    }
+
+    fn label(h: &Harness, id: &str) -> PathBuf {
+        h.job_dir(id).join(KEY)
+    }
+
+    fn passes(h: &Harness, id: &str) -> PassesFile {
+        serde_json::from_value(json_of(&label(h, id).join("passes.json"))).unwrap()
+    }
+
+    /// The title's document, once the job is decided.
+    fn document(h: &Harness, id: &str) -> Value {
+        h.wait("DecisionDone", |h| events(h, id).iter().any(|event| matches!(event, Event::DecisionDone { .. })));
+        json_of(&label(h, id).join("decide.json"))
+    }
+
+    fn decide(h: &Harness) -> (String, Value) {
+        h.insert("tok0", "movie-direct");
+        let id = job_id(h);
+        let doc = document(h, &id);
+        (id, doc)
+    }
+
+    /// What the document says of the levels, the checksums and the subtitles.
+    fn words(doc: &Value) -> [&str; 3] {
+        ["levels", "checksums", "subtitles"].map(|pass| doc["passes"][pass].as_str().unwrap())
+    }
+
+    /// The verdicts of the document, each with its track.
+    fn verdicts(doc: &Value) -> Vec<(&str, &str)> {
+        let folders = doc["audio"].as_array().unwrap().iter();
+        let candidates = folders.filter_map(|folder| folder["candidates"].as_array()).flatten();
+        candidates.map(|each| (each["stream"].as_str().unwrap(), each["verdict"].as_str().unwrap())).collect()
+    }
+
+    fn decodes(h: &Harness) -> Vec<Spawn> {
+        spawns_holding(h, &["-/filter_complex"])
+    }
+
+    /// The runs of the pass that makes the checksums alone.
+    fn checksum_runs(h: &Harness) -> usize {
+        spawns_holding(h, &["0:a", "streamhash"]).len()
+    }
+
+    fn holds(spawn: &Spawn, needle: &str) -> bool {
+        spawn.args.iter().any(|arg| arg.contains(needle))
+    }
+
+    /// The names of the level folders of the title in the job folder.
+    fn level_folders(h: &Harness, id: &str) -> Vec<String> {
+        let entries = fs::read_dir(label(h, id)).unwrap();
+        let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        let mut found: Vec<String> = names.filter(|name| name.starts_with("audio-levels-20ms-")).collect();
+        found.sort();
+        found
+    }
+
+    /// What job.log says of the title's passes, line by line.
+    fn said(h: &Harness, id: &str) -> Vec<String> {
+        let of_the_title = |line: &str| line.find(&format!("{KEY}: ")).map(|at| line[at..].to_string());
+        let lines = job_log(h, id).lines().filter_map(of_the_title).collect::<Vec<String>>();
+        lines.into_iter().filter(|line| line.contains(": due: ") || line.contains(": skipped: ")).collect()
+    }
+
+    #[test]
+    fn one_sound_track_is_not_measured() {
+        let h = harness(&[], json!({}));
+        let id = run_to(&h, "Filed");
+        assert_eq!((decodes(&h).len(), spawns_holding(&h, &["streamhash"]).len()), (0, 0));
+        let nothing = "skipped: this title has no tracks it could tell apart";
+        let passes = ["sound levels", "sound checksums", "subtitle timing and reading", "menu map"];
+        assert_eq!(said(&h, &id), passes.map(|pass| format!("{KEY}: {pass}: {nothing}")));
+        assert_eq!(words(&json_of(&label(&h, &id).join("decide.json"))), [NOT_DUE; 3]);
+        assert!(!staged(&h, &id).exists() && !label(&h, &id).join("streamhash.txt").exists());
+    }
+
+    #[test]
+    fn the_levels_alone_go_into_the_job_folder() {
+        let h = harness(&[TWO], json!({}));
+        let id = run_to(&h, "Filed");
+        let files = files_under(&label(&h, &id).join("audio-levels-20ms-1-2"));
+        let written = [
+            "cand-2.txt", "command.txt", "ffmpeg.txt", "ffprobe.txt", "graph.txt", "main-fc.txt", "main-mix.txt",
+            "manifest.txt", "streams.json",
+        ];
+        assert_eq!(files, set(&written));
+        assert!(!staged(&h, &id).exists() && !label(&h, &id).join("streamhash.txt").exists());
+        assert!(!work(&h, &id).exists());
+        let [decode] = &decodes(&h)[..] else { panic!("one decode") };
+        assert!(!holds(decode, "streamhash") && !holds(decode, "audio-proxy"), "{:?}", decode.args);
+        assert!(spawns_holding(&h, &["proxy-check.json"]).is_empty());
+
+        let doc = json_of(&label(&h, &id).join("decide.json"));
+        assert_eq!(verdicts(&doc), [("2", "not-judged")]);
+        assert_eq!(words(&doc), [RAN, NOT_DUE, NOT_DUE]);
+        let levels = passes(&h, &id).levels;
+        assert_eq!((levels.due, levels.main, levels.candidates), (true, Some(1), vec![2]));
+        let why = "a commentary that nothing marks would be left out, and one of these tracks could be one";
+        assert_eq!(said(&h, &id)[0], format!("{KEY}: sound levels: due: {why}"));
+    }
+
+    #[test]
+    fn checksums_run_with_the_levels_or_alone() {
+        let h = harness(&[ALIKE], json!({}));
+        let (id, doc) = decide(&h);
+        assert_eq!((decodes(&h).len(), checksum_runs(&h)), (1, 0));
+        let folder = label(&h, &id).join("audio-levels-20ms-1-2");
+        assert_eq!(fs::read_to_string(folder.join("streamhash.txt")).unwrap().lines().count(), 2);
+        let manifest = fs::read_to_string(folder.join("manifest.txt")).unwrap();
+        assert_eq!(manifest.matches(MD5).count(), 1, "{manifest}");
+        assert_eq!(words(&doc), [RAN, RAN, NOT_DUE]);
+        assert!(!staged(&h, &id).exists() && !label(&h, &id).join("streamhash.txt").exists());
+
+        // The levels are not due with commentaries kept, and a second copy would still be left out.
+        let h = harness(&[ALIKE], json!({"keep": {"commentaries": "keep"}}));
+        let (id, doc) = decide(&h);
+        assert_eq!((decodes(&h).len(), checksum_runs(&h)), (0, 1));
+        assert!(level_folders(&h, &id).is_empty() && !staged(&h, &id).exists());
+        assert!(label(&h, &id).join("streamhash.txt").is_file());
+        assert_eq!(words(&doc), [NOT_DUE, RAN, NOT_DUE]);
+        assert_eq!(doc["decision"]["facts"]["md5_streams"], json!([1, 2]));
+
+        // With every kind kept nothing is measured, not the subtitles either.
+        let h = harness(&["movie-direct-two-subs"], json!({"keep": everything()}));
+        let (id, doc) = decide(&h);
+        assert!(unit_spawns(&h).is_empty(), "{:?}", unit_spawns(&h));
+        assert!(!label(&h, &id).join("subs").exists());
+        assert_eq!(words(&doc), [NOT_DUE; 3]);
+    }
+
+    /// Levels long enough for a verdict in the place of the scenario's short ones: the movie's, and those of somebody
+    /// who talks over it.
+    fn long_levels(h: &Harness) {
+        let (mix, centre) = programme(420, 1);
+        for (name, levels) in [
+            ("raw-commentary.txt", &commentary(&mix, 7)),
+            ("raw-film-fc.txt", &centre),
+            ("raw-film.txt", &mix),
+        ] {
+            fs::write(h.tools().join(name), raw_file_text(levels, 0.02)).unwrap();
+        }
+    }
+
+    /// The first track has the packets of the third.
+    fn a_copy_before_the_candidate(h: &Harness) {
+        let path = h.tools().join("streamhash-1.txt");
+        let lines = fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = lines.lines().collect();
+        let third = lines[2].split_once("MD5=").unwrap().1;
+        fs::write(&path, format!("0,a,MD5={third}\n{}\n{}\n", lines[1], lines[2])).unwrap();
+    }
+
+    /// What was measured beside what a decision needs changes neither the decision, with its `missing`, nor the sheet
+    /// with its marks.
+    #[test]
+    fn the_evidence_setting_changes_no_decision() {
+        type Change = fn(&Harness);
+        let nothing: Change = |_| {};
+        let scenarios: [(&[&str], Change); 6] = [
+            (&[TWO], nothing),
+            (&[ALIKE], nothing),
+            (&[TWO, "movie-direct-two-audio-commentary"], long_levels),
+            (&["movie-direct-marked-first"], nothing),
+            // Tracks 1 and 3 are copies, and only with the evidence on 1 is measured too, before 3.
+            (&["movie-direct-marked-first"], a_copy_before_the_candidate),
+            // Tracks 2 and 3 are copies, and both are asked about.
+            (&["movie-direct-three-audio"], nothing),
+        ];
+        for (at, (variants, change)) in scenarios.into_iter().enumerate() {
+            for keep in [json!({}), everything()] {
+                let run = |evidence: bool| {
+                    let h = harness(variants, json!({"keep": keep, "keep_tuning_evidence": evidence}));
+                    change(&h);
+                    let id = held(&h);
+                    let doc = json_of(&label(&h, &id).join("decide.json"));
+                    let mut c = Client::open(&h);
+                    c.snapshot();
+                    let sheet = c.ok("review", json!({"job": id}));
+                    let root = h.tools().parent().unwrap().display().to_string();
+                    let text = json!({"decision": doc["decision"]["decision"], "sheet": sheet}).to_string();
+                    let text = text.replace(&root.replace('\\', "\\\\"), "<root>").replace(&root, "<root>");
+                    (text, doc, level_folders(&h, &id))
+                };
+                let case = format!("{variants:?} {keep}");
+                let ((off, doc_off, _), (on, doc_on, folders_on)) = (run(false), run(true));
+                assert!(off == on, "{case}\n{off}\n{on}");
+                assert_eq!(verdicts(&doc_off), verdicts(&doc_on), "{case}");
+                let judged = verdicts(&doc_on);
+                if keep != json!({}) {
+                    assert_eq!(words(&doc_on)[..2], [FOR_EVIDENCE; 2], "{case}");
+                    continue;
+                }
+                assert_eq!(words(&doc_off)[0], RAN, "{case}");
+                match at {
+                    2 => assert_eq!(judged, [("2", "commentary")], "{case}"),
+                    3 | 4 => {
+                        assert_eq!(folders_on, ["audio-levels-20ms-2-1-3"], "{case}");
+                        assert_eq!(judged.iter().map(|(track, _)| *track).collect::<Vec<&str>>(), ["3"], "{case}");
+                    }
+                    5 => assert_eq!(judged.len(), 2, "{case}"),
+                    _ => assert_eq!(judged.len(), 1, "{case}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_job_with_nothing_to_measure_asks_for_no_tool() {
+        let h = harness(&[], json!({"tool_paths": {"ffmpeg": null}}));
+        let id = run_to(&h, "Filed");
+        assert!(!events(&h, &id).contains(&Event::ToolMissing { tool: Tool::Ffmpeg }));
+    }
+
+    /// `movie-direct-three-audio` with only the movie's own language chosen, measured while nobody knows that one and
+    /// then waiting for TMDb.
+    fn waits_for_the_name() -> (Harness, String) {
+        let h = harness(&["movie-direct-three-audio"], json!({"keep": {"sound_languages": ["own"]}}));
+        let id = stale_before_the_probe(&h);
+        run_to(&h, "AwaitingLookup");
+        let levels = passes(&h, &id).levels;
+        assert_eq!((levels.due, levels.main, levels.candidates), (true, Some(1), vec![2, 3]));
+        assert!(label(&h, &id).join("audio-levels-20ms-1-2-3").join("manifest.txt").is_file());
+        (h, id)
+    }
+
+    /// TMDb answers with the movie, made in this language.
+    fn named(h: &Harness, language: &str) {
+        let answer = fs::read_to_string(h.tools().join("tmdb-movie-answer.json")).unwrap();
+        let answer = answer.replace(r#""original_language":"en""#, &format!(r#""original_language":"{language}""#));
+        h.http().answer(RECORD, 200, answer.as_bytes());
+        h.fire_timers();
+    }
+
+    #[test]
+    fn a_film_named_while_the_job_waits_gets_the_passes_it_needs() {
+        let (h, id) = waits_for_the_name();
+        named(&h, "fr");
+        let doc = document(&h, &id);
+        let levels = passes(&h, &id).levels;
+        assert_eq!((levels.due, levels.main, levels.candidates), (true, Some(2), vec![3]));
+        assert_eq!(level_folders(&h, &id), ["audio-levels-20ms-2-3"]);
+        assert_eq!(decodes(&h).len(), 2);
+        assert_eq!(words(&doc)[0], RAN);
+        assert_eq!(verdicts(&doc).iter().map(|(track, _)| *track).collect::<Vec<&str>>(), ["3"]);
+        assert_eq!(doc["decision"]["decision"].get("missing"), None);
+    }
+
+    #[test]
+    fn a_later_name_that_asks_no_more_measures_nothing_again() {
+        let (h, id) = waits_for_the_name();
+        let first = unit_spawns(&h);
+        let path = label(&h, &id).join("passes.json");
+        let mut written = json_of(&path);
+        for pass in ["levels", "checksums", "subtitles", "menu_map"] {
+            written[pass]["why"] = json!("as it was written");
+        }
+        fs::write(&path, written.to_string()).unwrap();
+        named(&h, "en");
+        let doc = document(&h, &id);
+        assert_eq!(unit_spawns(&h), first, "nothing is measured again");
+        let now = json_of(&path);
+        for pass in ["levels", "checksums", "subtitles"] {
+            assert_eq!(now[pass], written[pass], "what was measured stays written");
+        }
+        assert_ne!(now["menu_map"]["why"], written["menu_map"]["why"], "the menu map is not measured for a title");
+        assert_eq!(level_folders(&h, &id), ["audio-levels-20ms-1-2-3"]);
+        assert_eq!(doc["decision"]["decision"].get("missing"), None);
+    }
+
+    /// A job with the levels of two unlike tracks measured, waiting for TMDb.
+    fn waits_measured(scenario: &str, change: fn(&Harness)) -> (Harness, String) {
+        let h = harness(&[scenario, LATE], json!({}));
+        change(&h);
+        let id = stale_before_the_probe(&h);
+        run_to(&h, "AwaitingLookup");
+        assert_eq!(level_folders(&h, &id), ["audio-levels-20ms-1-2"]);
+        (h, id)
+    }
+
+    #[test]
+    fn a_passes_json_that_does_not_read_measures_again() {
+        let (h, id) = waits_measured(TWO, |_| {});
+        let path = label(&h, &id).join("passes.json");
+        fs::write(&path, "{}").unwrap();
+        fs::write(label(&h, &id).join("audio-levels-20ms-1-2").join("leftover.txt"), "x").unwrap();
+        h.fire_timers();
+        let doc = document(&h, &id);
+        assert_eq!(decodes(&h).len(), 2);
+        assert!(!label(&h, &id).join("audio-levels-20ms-1-2").join("leftover.txt").exists());
+        assert!(passes(&h, &id).levels.due);
+        let line = format!("{KEY}: passes.json does not read, so this title is measured again: ");
+        assert_eq!(job_log(&h, &id).matches(&line).count(), 1);
+        assert_eq!((words(&doc)[0], doc["decision"]["decision"].get("missing")), (RAN, None));
+    }
+
+    /// A pass over a track that is not in the file would leave a folder that looks whole and lacks that track.
+    #[test]
+    fn a_candidate_that_the_file_lacks_is_not_measured() {
+        let (h, id) = waits_measured(TWO, |_| {});
+        let path = label(&h, &id).join("passes.json");
+        let mut written = json_of(&path);
+        written["levels"]["candidates"] = json!([2, 9]);
+        fs::write(&path, written.to_string()).unwrap();
+        h.fire_timers();
+        h.wait("Failed", |h| h.state_of(&id) == "Failed");
+        assert_eq!(h.record(&id).message.as_deref(), Some("t00-00800: the file has no stream 9"));
+        assert!(level_folders(&h, &id).is_empty());
+    }
+
+    /// The levels were measured, and then only the checksums are due. A level folder without checksums that stays would
+    /// hide them.
+    #[test]
+    fn a_new_measure_leaves_nothing_of_the_earlier_one() {
+        let (h, id) = waits_measured(ALIKE, |h| {
+            let header = h.tools().join("ident-raw.json");
+            let mut file = json_of(&header);
+            file["tracks"][2]["properties"]["tag_number_of_bytes"] = json!("1");
+            fs::write(&header, file.to_string()).unwrap();
+        });
+        let first = passes(&h, &id);
+        assert_eq!((first.levels.due, first.checksums.due), (true, false));
+        let settings = h.job_dir(&id).join("settings.json");
+        let mut own = json_of(&settings);
+        own["keep"]["commentaries"] = json!("keep");
+        fs::write(&settings, own.to_string()).unwrap();
+        let header = label(&h, &id).join("mkvmerge.json");
+        let mut file = json_of(&header);
+        file["tracks"][2]["properties"] = file["tracks"][1]["properties"].clone();
+        fs::write(&header, file.to_string()).unwrap();
+        h.restart();
+        h.fire_timers();
+        let doc = document(&h, &id);
+        assert!(level_folders(&h, &id).is_empty());
+        assert!(label(&h, &id).join("streamhash.txt").is_file());
+        assert_eq!((decodes(&h).len(), checksum_runs(&h)), (1, 1));
+        assert_eq!(words(&doc), [NOT_DUE, RAN, NOT_DUE]);
+    }
 }

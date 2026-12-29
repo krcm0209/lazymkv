@@ -1808,3 +1808,84 @@ fn a_restart_after_the_gate_and_before_the_space_check_still_writes_the_session(
     assert_eq!(value["discs"], json!([h.fingerprint(DISC)]));
     assert_eq!(value["assigned"].as_array().map(Vec::len), Some(4), "{text}");
 }
+
+// What a restart finds of the measuring passes (the what-to-keep design, part 10).
+
+const LEVELS_ALONE: &str = "audio-levels-20ms-1-2";
+
+/// A job whose levels alone were measured, with the evidence off. It waits for TMDb, with its return to Inspecting.
+fn measured_and_waiting() -> (Harness, String) {
+    let scenarios = [DISC, "movie-direct-two-audio", "movie-direct-two-subs-lookup-late"];
+    let h = harness(&scenarios, settings());
+    let id = format!("{}-1", h.fingerprint(DISC).to_ascii_lowercase());
+    let record = h.job_dir(&id).join("tmdb-record.json");
+    h.on_spawn(&["-show_streams"], move || {
+        let mut copy: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        copy["fetched_at"] = json!("2026-01-01");
+        fs::write(&record, copy.to_string()).unwrap();
+    });
+    h.insert("tok0", DISC);
+    h.run_until("AwaitingLookup");
+    assert!(h.job_dir(&id).join(KEY).join(LEVELS_ALONE).join("manifest.txt").is_file());
+    assert!(!h.staging().join(&id).join("tuning").exists(), "nothing is staged");
+    (h, id)
+}
+
+/// The decodes of the level pass.
+fn level_runs(h: &Harness) -> usize {
+    h.spawns().iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "-/filter_complex")).count()
+}
+
+/// Gives job.log once the job is decided.
+fn log_once_decided(h: &Harness, id: &str) -> String {
+    let decided = |line: &Transition| matches!(line.event, Some(Event::DecisionDone { .. }));
+    h.wait("DecisionDone", |h| h.transitions(id).iter().any(decided));
+    fs::read_to_string(h.job_dir(id).join("job.log")).unwrap()
+}
+
+#[test]
+fn a_restart_follows_passes_json_not_the_setting() {
+    let (h, id) = measured_and_waiting();
+    h.restart();
+    h.fire_timers();
+    let log = log_once_decided(&h, &id);
+    assert_eq!(level_runs(&h), 1, "the levels are not measured again");
+    assert_eq!(log.matches("t00-00800: the passes do not run again: what they found is there").count(), 1);
+}
+
+#[test]
+fn a_stop_in_the_level_pass_measures_again() {
+    let (h, id) = measured_and_waiting();
+    let folder = h.job_dir(&id).join(KEY).join(LEVELS_ALONE);
+    fs::remove_file(folder.join("manifest.txt")).unwrap();
+    fs::write(folder.join("leftover.txt"), "x").unwrap();
+    h.restart();
+    h.fire_timers();
+    let log = log_once_decided(&h, &id);
+    assert_eq!(level_runs(&h), 2);
+    assert!(folder.join("manifest.txt").is_file() && !folder.join("leftover.txt").exists());
+    let line = "t00-00800: an earlier measure was not complete, so what it left was deleted and the passes run again";
+    assert_eq!(log.matches(line).count(), 1);
+}
+
+#[test]
+fn a_job_from_before_the_update_goes_on_as_it_began() {
+    let h = harness(&[DISC, "movie-direct-two-audio"], settings());
+    h.insert("tok0", DISC);
+    h.run_until("Ejected");
+    let id = only_job(&h);
+    let path = h.job_dir(&id).join("settings.json");
+    let mut own: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(own.as_object_mut().unwrap().remove("keep").is_some());
+    fs::write(&path, own.to_string()).unwrap();
+    h.restart();
+    let log = log_once_decided(&h, &id);
+    let label = h.job_dir(&id).join(KEY);
+    assert!(!label.join("passes.json").exists());
+    assert!(!log.contains(": due: ") && !log.contains(": skipped: "), "{log}");
+    assert_eq!(level_runs(&h), 0);
+    assert!(label.join("streamhash.txt").is_file());
+    assert!(h.staging().join(&id).join("tuning").join(KEY).join("streamhash.txt").is_file());
+    let doc: serde_json::Value = serde_json::from_slice(&fs::read(label.join("decide.json")).unwrap()).unwrap();
+    assert_eq!(doc.get("passes"), None);
+}

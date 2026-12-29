@@ -876,6 +876,23 @@ pub const TABLES: &[Table] = &[
             ("/**", Out),
         ],
     },
+    // `keep::PassesFile`. Each `why` is one of the fixed sentences of `keep::passes`.
+    Table {
+        file: "passes.json",
+        rows: &[
+            ("/form", Word),
+            ("/levels/due", Word),
+            ("/levels/why", Rule),
+            ("/levels/main", Number),
+            ("/levels/candidates/*", Number),
+            ("/checksums/due", Word),
+            ("/checksums/why", Rule),
+            ("/subtitles/due", Word),
+            ("/subtitles/why", Rule),
+            ("/menu_map/due", Word),
+            ("/menu_map/why", Rule),
+        ],
+    },
     Table {
         file: "decide.json",
         rows: rows!(

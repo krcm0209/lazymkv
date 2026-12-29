@@ -26,6 +26,7 @@ use lazymkv_core::decision::{
 use lazymkv_core::disc::{disc, equal_titles, match_in_copy, same_scan_title, Disc, Title, TitleSource};
 use lazymkv_core::ipc::{job_summary, OutputStream, CANCELLED};
 use lazymkv_core::job::{decision_done, Action, Event, Failure, FailureClass, OutputCause, State, Tool};
+use lazymkv_core::keep::{PassesFile, PASSES_FILE};
 use lazymkv_core::lookup::tmdb::TmdbKind;
 use lazymkv_core::menu::{identity, DiscId, Identity};
 use lazymkv_core::naming::NamedPath;
@@ -53,6 +54,7 @@ use lazymkv_core::verify::{
     failure_reviews, removed_scan_streams, rip_title, selected_streams, verify_final, verify_rip, VerifyReport,
 };
 use lazymkv_dev::cmd::decide::{decide_doc, DecideDoc, DecideInputs, DecisionEntry, EngineDecideDoc};
+use lazymkv_dev::cmd::passes::title_passes;
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_dev::pyjson::{dumps, Style};
 use lazymkv_platform::{
@@ -77,6 +79,7 @@ use crate::file_phase::{
 use crate::menu_keep::{apply_note, hand_over, keep_for_job, NoteChange};
 use crate::menu_map::{disc_id_of, make_for_job, AgentSeam};
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
+use crate::passes::{self, Runs};
 use crate::restart::READ_BACK_LINE;
 use crate::review_store::{self, ReviewFile, Reviewed};
 use crate::room::{with_room, RoomDesk};
@@ -87,11 +90,11 @@ use crate::space::{
 };
 use crate::staged::{
     clear_incomplete, copy_checked, evidence_file, staged_state, tuning_dir, unit_outputs_left, work_dir, Staged,
-    UnitError, CLEARED_INCOMPLETE, SKIPPED_COMPLETE, WORK,
+    UnitError, CLEARED_INCOMPLETE, CLEARED_STOPPED, WORK,
 };
 use crate::step10;
 use crate::step10::{read_streams, stream_cap, OCR_MISSING};
-use crate::step10a::{has_audio, run_pass, PassEnd, PassInputs, NO_AUDIO, WORK_KIND};
+use crate::step10a::{has_audio, probed, run_pass, PassEnd, PassInputs, NO_AUDIO, WORK_KIND};
 use crate::store::{remembered_file, Store};
 use crate::EngineConfig;
 
@@ -1237,6 +1240,16 @@ struct Step<'a> {
     cancel: CancelToken,
     limits: Limits,
     progress: &'a (dyn Fn(Option<&str>, f64) + Sync),
+}
+
+/// One title of ExtractSubtitleEvidence, before anything of it runs.
+struct TitleRuns<'a> {
+    planned: &'a PlannedTitle,
+    /// The staged file.
+    raw: PathBuf,
+    runs: Runs,
+    /// What an earlier run of the step left.
+    state: Staged,
 }
 
 impl Step<'_> {
@@ -2909,65 +2922,56 @@ impl Step<'_> {
         Ok(event(Event::ProbeDone))
     }
 
-    /// ExtractSubtitleEvidence (design part 5.7 steps 10 and 10a, PF-6): steps 10 and 10a for each planned title (in
-    /// copy mode each wanted title, `staged_titles`, T36-R29), in plan order, step 10's reading finished before step
-    /// 10a's decode starts (design part 10.7); no ffmpeg or ffprobe gives ToolMissing first (design part 5.7,
-    /// R5-code-28). Step 10 runs where `needs_step10` holds: no mkvmerge gives ToolMissing, then the worker check
-    /// (`OCR_MISSING`), the evidence extraction (`step10::extract` over the staged file and `<key>/mkvmerge.json`)
-    /// and `read_streams`. Step 10a is `run_pass` with the job's own `keep_tuning_evidence` (R5-code-33), or, for a
-    /// title whose probe lists no audio stream (`has_audio`), no pass and an empty streamhash.txt, its marker under
-    /// either setting (T5-R66). On a re-run of the unit (a retry after a
-    /// Decide whose refetch failed, a restart), a title whose staged tuning folder is complete (`staged_state`) skips
-    /// both steps with the job.log line `<key>: steps 10 and 10a skipped: the staged tuning folder is complete`, and
-    /// Decide reads what the first run left in the job folder and the staged folder (design part 5.10); an incomplete
-    /// folder and the job folder's outputs of the two steps are deleted first (`clear_incomplete`) and both steps run
-    /// again (notes C3; T5-R12, T5-R13), and when either is there (`unit_outputs_left`), a staging share that does not
-    /// answer gives the staging failure before anything is deleted. Their errors feed DecisionFailed, a staging write
-    /// classed by the share check (`unit_result`, T5-R56); a cancelled step posts nothing. It returns no event when
-    /// every title is done. A staged file that cannot be found and every other unit failure (a tool's error, a kill by
-    /// `STALLED` or by the ceiling, a file error) are classed by `reach` of the staging root (T35-R14): Unknown while
-    /// it answers, else Output with ShareUnreachable and `; ` and sentence 13 after the sentence.
+    /// ExtractSubtitleEvidence (design part 5.7 steps 10 and 10a, PF-6; the what-to-keep design, part 10): what the
+    /// titles need measured, for each planned title (in copy mode each wanted title, `staged_titles`, T36-R29), in
+    /// plan order. First the passes of all of them are fixed (`title_runs`: `passes.json`, and by it and the job's own
+    /// `keep_tuning_evidence` the runs of `passes::runs`). Then the tools are asked for, each only where a title that
+    /// is not complete has a run that starts it (KP4-R8): a missing one gives ToolMissing (design part 5.7,
+    /// R5-code-28). Then the runs, a title's reading of step 10 finished before its decode of step 10a starts (design
+    /// part 10.7). Step 10 is the worker check (`OCR_MISSING`), the evidence extraction (`step10::extract` over the
+    /// staged file and `<key>/mkvmerge.json`) and `read_streams`. Step 10a is `run_pass`.
+    /// On a re-run of the unit (a retry after a Decide whose refetch failed, a restart), a title whose files are all
+    /// there (`staged_state`) runs nothing, with a job.log line, `<key>: ` and `Runs::skipped_line`, and Decide reads
+    /// what the first run left in the job folder and the staged folder (design part 5.10). Of any other title what is
+    /// left is deleted first (`clear_measured`) and all its runs start again (notes C3; T5-R12, T5-R13). Their errors
+    /// feed DecisionFailed, a staging write classed by the share check (`unit_result`, T5-R56); a cancelled step posts
+    /// nothing. It returns no event when every title is done. A staged file that cannot be found and every other unit
+    /// failure (a tool's error, a kill by `STALLED` or by the ceiling, a file error) are classed by `reach` of the
+    /// staging root (T35-R14): Unknown while it answers, else Output with ShareUnreachable and `; ` and sentence 13
+    /// after the sentence.
     fn extract_subtitle_evidence(&self) -> Outcome {
         let failed = |failure| Event::DecisionFailed { failure };
         let plan = self.job_plan(failed)?;
         let (scan, typed) = self.planned_scan().map_err(|error| unknown(failed, error))?;
-        let ffmpeg = self.usable(Tool::Ffmpeg)?;
-        let ffprobe = self.usable(Tool::Ffprobe)?;
         let staging = self.job.settings.staging_root.as_deref().ok_or_else(|| unknown(failed, "staging_root is unset"))?;
+        let decides = self.plan_to_decide_with(plan);
+        let mut titles = Vec::new();
         for planned in staged_titles(plan) {
+            titles.push(self.title_runs(&scan, &typed, plan, &decides, planned, staging)?);
+        }
+        let due = |tool: Tool| titles.iter().any(|title| title.state != Staged::Complete && title.runs.need(tool));
+        // A tool is asked for only where a title still has a run that starts it (KP4-R8).
+        let asked = |tool: Tool| if due(tool) { self.usable(tool) } else { Ok(PathBuf::new()) };
+        let (ffmpeg, ffprobe, mkvmerge) = (asked(Tool::Ffmpeg)?, asked(Tool::Ffprobe)?, asked(Tool::Mkvmerge)?);
+        for TitleRuns { planned, raw, runs, state } in &titles {
             let key = planned.key.as_str();
-            let raw = self.staged_file(key).map_err(|error| self.unlisted(failed, &[Some(staging)], error))?;
             let label_dir = self.job.job_dir.join(key);
             let tuning = tuning_dir(staging, self.id, key);
-            let step10 = self.needs_step10(&scan, &typed, planned).map_err(|error| unknown(failed, error))?;
             // T35-R11: each run of step 10a and each packet listing gets the longer of the exit wait and the title.
             let title_seconds = typed.title(planned.title).ok().and_then(|title| title.seconds).map_or(0, u64::from);
             let ceiling = pass_ceiling(&self.limits, title_seconds);
-            let audio = match has_audio(&label_dir) {
-                Ok(audio) => audio,
-                Err(error) => return Ok(self.unit_end(error)),
-            };
-            let state = staged_state(&tuning, self.job.settings.keep_tuning_evidence, audio, step10);
-            if state == Staged::Complete {
-                self.log(&format!("{key}: {SKIPPED_COMPLETE}"));
+            if *state == Staged::Complete {
+                if let Some(line) = runs.skipped_line() {
+                    self.log(&format!("{key}: {line}"));
+                }
                 continue;
             }
-            if state == Staged::Incomplete || unit_outputs_left(&label_dir) {
-                if let Reach::Unreachable(why) = self.steps.shares.reach(staging) {
-                    let error = UnitError::Staging(format!("{}: {why}", tuning.display()));
-                    return Ok(self.unit_end(error));
-                }
+            self.clear_measured(staging, key)?;
+            if *state == Staged::Incomplete {
+                let line = if runs.staged() { CLEARED_INCOMPLETE } else { CLEARED_STOPPED };
+                self.log(&format!("{key}: {line}"));
             }
-            if let Err(error) = clear_incomplete(&tuning, &label_dir) {
-                let message =
-                    format!("{}: the incomplete staged tuning folder could not be deleted: {error}", tuning.display());
-                return Ok(self.unit_end(UnitError::Staging(message)));
-            }
-            if state == Staged::Incomplete {
-                self.log(&format!("{key}: {CLEARED_INCOMPLETE}"));
-            }
-            if step10 {
-                let mkvmerge = self.usable(Tool::Mkvmerge)?;
+            if runs.step10 {
                 let Some(worker) = self.steps.ocr.clone().filter(|path| path.is_file()) else {
                     return Ok(unknown(failed, OCR_MISSING));
                 };
@@ -2975,7 +2979,7 @@ impl Step<'_> {
                 let evidence = evidence_file(staging, self.id, key);
                 let extracted = self.ctx(&no_progress, |ctx| {
                     let log = |line: &str| self.log(line);
-                    step10::extract(ctx, &mkvmerge, &ffprobe, &raw, &ident, &evidence, &label_dir, ceiling, &log)
+                    step10::extract(ctx, &mkvmerge, &ffprobe, raw, &ident, &evidence, &label_dir, ceiling, &log)
                 });
                 self.check_cancel()?;
                 let extracted = match extracted {
@@ -2997,14 +3001,13 @@ impl Step<'_> {
             }
             let title_work = work_dir(&self.steps.work_root, WORK_KIND, self.id, key);
             let inputs = PassInputs {
-                raw: &raw,
+                raw,
                 job_id: self.id,
                 key,
                 label_dir: &label_dir,
                 tuning: &tuning,
                 title_work: &title_work,
-                keep: self.job.settings.keep_tuning_evidence, // the job's own settings (R5-code-33)
-                audio,
+                run: &runs.audio,
                 ceiling,
             };
             let log = |line: &str| self.log(line);
@@ -3017,12 +3020,120 @@ impl Step<'_> {
                 Ok(PassEnd::Levels { folder, proxy_kept: false }) => {
                     self.log(&format!("{key}: step 10a wrote {folder}, no proxy kept"))
                 }
+                Ok(PassEnd::LevelsAlone { folder }) => self.log(&format!("{key}: step 10a wrote {folder}")),
                 Ok(PassEnd::Streamhash) => self.log(&format!("{key}: step 10a wrote streamhash.txt")),
                 Ok(PassEnd::NoAudio) => self.log(&format!("{key}: {NO_AUDIO}")),
+                Ok(PassEnd::Nothing) => {}
                 Err(error) => return Ok(self.unit_end(error)),
             }
         }
         Ok(StepResult { event: None, message: None })
+    }
+
+    /// The plan that Decide would use now: `plan` made again when the saved answers change it (`planned_again`), and
+    /// refreshed while a lookup is pending (`refreshed_plan`). Where one of the two fails, the plan as it was before:
+    /// Decide then stops with the reason.
+    fn plan_to_decide_with(&self, plan: &Plan) -> Plan {
+        let job = self.job;
+        let again = planned_again(&Ctx::from_process(), &job.job_dir).ok().flatten();
+        let plan = again.unwrap_or_else(|| plan.clone());
+        if !plan.identity.lookup_pending {
+            return plan;
+        }
+        refreshed_plan(&plan, &job.job_dir, &job.lookups, &job.settings).unwrap_or(plan)
+    }
+
+    /// What runs for the title `planned` of `plan`, and what an earlier run of the step left of it. Its passes are
+    /// fixed for `decides`, or for `plan` when that one has no such title.
+    fn title_runs<'a>(
+        &self,
+        scan: &Scan,
+        typed: &Disc,
+        plan: &Plan,
+        decides: &Plan,
+        planned: &'a PlannedTitle,
+        staging: &str,
+    ) -> Result<TitleRuns<'a>, StepResult> {
+        let failed = |failure| Event::DecisionFailed { failure };
+        let key = planned.key.as_str();
+        let raw = self.staged_file(key).map_err(|error| self.unlisted(failed, &[Some(staging)], error))?;
+        let label_dir = self.job.job_dir.join(key);
+        let today = self.needs_step10(scan, typed, planned).map_err(|error| unknown(failed, error))?;
+        let probe = probed(&label_dir).map_err(|error| self.unit_end(error))?;
+        let plan = if decides.titles.iter().any(|title| title.key == key) { decides } else { plan };
+        let passes = self.fix_passes(plan, key, &probe, staging)?;
+        let evidence = self.job.settings.keep_tuning_evidence; // the job's own settings (R5-code-33)
+        let runs = passes::runs(passes.as_ref(), evidence, has_audio(&probe), today);
+        let state = staged_state(&tuning_dir(staging, self.id, key), &label_dir, &runs);
+        Ok(TitleRuns { planned, raw, runs, state })
+    }
+
+    /// Fixes the passes of the title `key` in its passes.json before anything of it is measured, and says each of them
+    /// in job.log (the what-to-keep design, part 10; KP4-R7). The table is made for what is known now. When the file
+    /// there covers it, that one stays, with what was measured by it, and only its menu map is written anew. Otherwise
+    /// the title is measured again: what is left of the earlier measure is deleted, and then the new table is written.
+    /// None in a job from before the choices, which gets no file. The table's error is the one that Decide would give.
+    fn fix_passes(
+        &self,
+        plan: &Plan,
+        key: &str,
+        probe: &FfprobeStreams,
+        staging: &str,
+    ) -> Result<Option<PassesFile>, StepResult> {
+        if self.job.settings.answers().is_ok_and(|answers| answers.before_choices) {
+            return Ok(None);
+        }
+        let failed = |failure| Event::DecisionFailed { failure };
+        let stopped = |error: String| self.share_or_unknown(failed, &[Some(staging)], error);
+        let inputs = engine_decide_inputs(&Ctx::from_process(), self.job, plan, key, probe, LibraryFacts::default());
+        let inputs = inputs.map_err(stopped)?;
+        let Some(now) = title_passes(&inputs).map_err(stopped)? else {
+            return Ok(None);
+        };
+        let (passes, written) = match inputs.measured {
+            Ok(Some(measured)) if measured.covers(&now) => {
+                let written = measured.menu_map == now.menu_map;
+                (PassesFile { menu_map: now.menu_map, ..measured }, written)
+            }
+            measured => {
+                if let Err(reason) = measured {
+                    self.log(&format!("{key}: passes.json does not read, so this title is measured again: {reason}"));
+                }
+                self.clear_measured(staging, key)?;
+                (now, false)
+            }
+        };
+        if !written {
+            let path = self.job.job_dir.join(key).join(PASSES_FILE);
+            let bytes = serde_json::to_vec_pretty(&passes).map_err(io::Error::from).map(|mut bytes| {
+                bytes.push(b'\n');
+                bytes
+            });
+            let write = bytes.and_then(|bytes| write_atomic(&path, &bytes));
+            write.map_err(|error| unknown(failed, shown(&path, error)))?;
+        }
+        for line in passes::lines(key, &passes) {
+            self.log(&line);
+        }
+        Ok(Some(passes))
+    }
+
+    /// Deletes what steps 10 and 10a left of the title `key`, in the staged tuning folder and the job folder
+    /// (`clear_incomplete`), before they run, so no old result stands beside a new one. While something of it is there,
+    /// a staging share that does not answer gives the staging failure and nothing is deleted.
+    fn clear_measured(&self, staging: &str, key: &str) -> Result<(), StepResult> {
+        let label_dir = self.job.job_dir.join(key);
+        let tuning = tuning_dir(staging, self.id, key);
+        if tuning.is_dir() || unit_outputs_left(&label_dir) {
+            if let Reach::Unreachable(why) = self.steps.shares.reach(staging) {
+                return Err(self.unit_end(UnitError::Staging(format!("{}: {why}", tuning.display()))));
+            }
+        }
+        clear_incomplete(&tuning, &label_dir).map_err(|error| {
+            let message =
+                format!("{}: the incomplete staged tuning folder could not be deleted: {error}", tuning.display());
+            self.unit_end(UnitError::Staging(message))
+        })
     }
 
     /// MakeMenuMap (agent mode's engine step, SC-6 to SC-8): has the disc's menu map made, after

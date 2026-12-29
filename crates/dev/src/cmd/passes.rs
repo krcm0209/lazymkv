@@ -11,6 +11,7 @@ use std::path::Path;
 use lazymkv_core::audio::rule::Only;
 use lazymkv_core::keep::{asked_about, Entry, LevelsEntry, MissingPass, Pass, PassesFile, PASSES_FILE, PASSES_FORM};
 use lazymkv_core::recording::{read_json, PathKey, Tree};
+use lazymkv_core::settings::Settings;
 use lazymkv_core::tracks::subtitle::unsettled;
 
 use crate::cmd::decide::{
@@ -162,6 +163,7 @@ pub fn read_passes(tree: &dyn Tree, label_dir: &PathKey) -> Result<Option<Passes
 /// The table for the title and the plan of `inputs`, in the file's own track numbers. Nothing that was measured is
 /// looked at. None in the rules from before the choices. Err where there is no plan, where a question on what to keep
 /// is open, or with what stops the decision too. A track that the file lacks has the number -1, which no result has.
+/// With agent mode off no menu map is made (`makes_no_map`), so nothing is due for the menu alone.
 pub fn title_passes(inputs: &DecideInputs) -> Result<Option<PassesFile>, String> {
     let plan = match &inputs.plan {
         PlanEntry::Results(plan) => plan,
@@ -177,11 +179,19 @@ pub fn title_passes(inputs: &DecideInputs) -> Result<Option<PassesFile>, String>
         pair.and_then(|(_, track)| *track).unwrap_or(-1)
     };
     let passes = PassesFile::of(&found.answers, &found.table(), &track);
+    let passes = if makes_no_map(inputs, &plan.settings) { passes.without_menu() } else { passes };
     if found.report.tracks_ok {
         Ok(Some(passes))
     } else {
         Ok(Some(PassesFile { menu_map: passes.menu_map, ..nothing_due(OTHER_TRACKS) }))
     }
+}
+
+/// Whether agent mode is off for the title's job, which keeps the settings that it began with. A problem report leaves
+/// the setting out. There a `passes.json` with checksums for the menu says that it was on.
+fn makes_no_map(inputs: &DecideInputs, settings: &Settings) -> bool {
+    let waited = matches!(&inputs.measured, Ok(Some(measured)) if measured.waits_for_menu());
+    settings.menu_agent_command.is_off() && !waited
 }
 
 /// `inputs` without anything that was measured. No pass is due in them, so no result is read.

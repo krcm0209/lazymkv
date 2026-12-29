@@ -482,10 +482,12 @@ fn no_rip() -> Vec<Job> {
     vec![folders.read(&h, "no-rip", &id)]
 }
 
-/// A remux that fails.
+/// A remux that fails. The film has two sound tracks that look the same, so their levels and their checksums are
+/// measured.
 fn no_remux() -> Vec<Job> {
     let folders = Folders::make();
-    let h = film_harness(&folders, &["movie-direct-remux-error"], main_movie(), json!({}));
+    let variants = ["movie-direct-two-audio-alike", "movie-direct-remux-error"];
+    let h = film_harness(&folders, &variants, main_movie(), json!({}));
     let id = film_in(&h, "Failed");
     vec![folders.read(&h, "no-remux", &id)]
 }
@@ -1226,8 +1228,10 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /audio/*/candidates/*/reverse/error /audio/*/candidates/*/reverse/rev_error \
          /audio/*/candidates/*/swapped/error /audio/*/candidates/*/swapped/rev_error \
          /audio/*/candidates/*/peer/measures/error /audio/*/candidates/*/peer/measures/rev_error \
-         /decision/decision/subtitles/set_aside/*/1",
+         /decision/decision/subtitles/set_aside/*/1 /passes/levels /passes/checksums /passes/subtitles",
     ),
+    ("passes.json", Pass::Rule, "/levels/why /checksums/why /subtitles/why /menu_map/why"),
+    ("passes.json", Pass::Word, "/form /levels/due /checksums/due /subtitles/due /menu_map/due"),
     (
         "state.json",
         Pass::Word,
@@ -1264,7 +1268,8 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /titles/*/decision/audio/kept/*/codec/lossless /titles/*/decision/audio/kept/*/file_codec/family \
          /titles/*/decision/audio/kept/*/file_codec/display /titles/*/decision/audio/kept/*/file_codec/object \
          /titles/*/decision/audio/kept/*/file_codec/lossless /titles/*/decision/audio/notes/*/note \
-         /titles/*/decision/subtitles/notes/*/note /titles/*/decision/notes/*/note /plan/identity/step \
+         /titles/*/decision/subtitles/notes/*/note /titles/*/decision/notes/*/note \
+         /titles/*/decision/missing/*/pass /plan/identity/step \
          /plan/identity/tmdb/kind /plan/identity/review /plan/identity/plausible/*/kind /plan/identity/runtime_check \
          /plan/identity/lookup_pending /plan/kind /plan/kind_source /plan/titles/*/key /plan/titles/*/role/role \
          /plan/titles/*/role/theatrical /plan/titles/*/source_file /plan/titles/*/suggested /plan/titles/*/remembered \
@@ -1408,7 +1413,7 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /decision/decision/audio/kept/*/file_codec/family /decision/decision/audio/kept/*/file_codec/display \
          /decision/decision/audio/kept/*/file_codec/object /decision/decision/audio/kept/*/file_codec/lossless \
          /decision/decision/audio/notes/*/note /decision/decision/subtitles/notes/*/note \
-         /decision/decision/notes/*/note",
+         /decision/decision/notes/*/note /decision/decision/missing/*/pass",
     ),
     ("subs/index.json", Pass::Word, "/*/language /*/codec /*/forced /*/default"),
     ("subs-ocr/summary.json", Pass::Word, "/streams/*/codec /streams/*/read"),
@@ -2166,7 +2171,9 @@ fn a_report_with_a_section_deleted_says_what_it_lacks() {
     says("lookup-status.txt", 1, "lookup-status.txt is not here: nothing says which lookups were made.");
     says("thediscdb-hash.json", 1, "thediscdb-hash.json is not here: TheDiscDB's answer is missing.");
     let used = |part: &str| format!("{t}/{part} is not here: the decision used it.");
-    says(&format!("{t}/streamhash.txt"), 1, &used("streamhash.txt"));
+    says_of(&report_of(job("no-remux")), &format!("{t}/streamhash.txt"), 1, &used("streamhash.txt"));
+    // All that was due was measured here, which is what a replay takes without this file. So only the line says it.
+    says(&format!("{t}/passes.json"), 0, &used("passes.json"));
     says(&format!("{t}/ffprobe-streams.json"), 1, &used("ffprobe-streams.json"));
     says(&format!("{t}/subs/"), 1, &used("subs/index.json"));
     // A title without these cannot be decided again; the plan is still compared.
