@@ -182,17 +182,24 @@ pub fn title_passes(inputs: &DecideInputs) -> Result<Option<PassesFile>, String>
     }
     let unmeasured = as_unmeasured(inputs);
     let found = gathered(&unmeasured, plan, &undecided(&unmeasured))?;
-    let track = |stream: u32| {
-        let pair = found.report.pairs.iter().find(|(each, _)| *each == stream);
-        pair.and_then(|(_, track)| *track).unwrap_or(-1)
-    };
-    let passes = PassesFile::of(&found.answers, &found.table(), &track);
-    let passes = if makes_no_map(inputs, &plan.settings) { passes.without_menu() } else { passes };
+    Ok(Some(table_of(&found, makes_no_map(inputs, &plan.settings))))
+}
+
+/// `title_passes` of what is known of a title.
+fn table_of(found: &Gathered<'_>, makes_no_map: bool) -> PassesFile {
+    let passes = PassesFile::of(&found.answers, &found.table(), &|stream| file_track(found, stream));
+    let passes = if makes_no_map { passes.without_menu() } else { passes };
     if found.report.tracks_ok {
-        Ok(Some(passes))
+        passes
     } else {
-        Ok(Some(PassesFile { menu_map: passes.menu_map, ..nothing_due(OTHER_TRACKS) }))
+        PassesFile { menu_map: passes.menu_map, ..nothing_due(OTHER_TRACKS) }
     }
+}
+
+/// The file's number of a track, -1 where the file lacks it.
+fn file_track(found: &Gathered<'_>, stream: u32) -> i64 {
+    let pair = found.report.pairs.iter().find(|(each, _)| *each == stream);
+    pair.and_then(|(_, track)| *track).unwrap_or(-1)
 }
 
 /// Whether agent mode is off for the title's job, which keeps the settings that it began with. A problem report leaves
@@ -361,5 +368,7 @@ pub(crate) fn leave_out_unread(inputs: &mut DecideInputs, now: &PassesFile) {
     }
 }
 
+#[cfg(test)]
+mod recorded;
 #[cfg(test)]
 mod tests;

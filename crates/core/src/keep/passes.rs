@@ -693,57 +693,21 @@ mod tests {
     use crate::remembered::{signature, AudioOverride, AudioOverrideEntry, By};
     use crate::review::ReviewReason;
     use crate::robot::parse;
-    use crate::settings::Settings;
     use crate::testsupport::scan_text;
+    use crate::testsupport::skips::{everything, languages, left_out_if, list};
     use crate::tracks::audio::AudioFacts;
     use crate::tracks::Counts;
-
-    /// Every language and every kind kept.
-    pub(super) fn everything() -> Answers {
-        Answers {
-            sound_languages: SoundLanguages::Every,
-            sound_tracks: SoundTracks::Every,
-            commentaries: KeepOrLeave::Keep,
-            sound_for_blind: KeepOrLeave::Keep,
-            music_only: KeepOrLeave::Keep,
-            picture_in_picture: KeepOrLeave::Keep,
-            simpler_copy: KeepOrLeave::Keep,
-            same_track_twice: KeepOrLeave::Keep,
-            first_subtitles: FirstSubtitles::None,
-            subtitle_languages: SubtitleLanguages::Every,
-            subtitles_for_deaf: DeafSubtitles::Both,
-            foreign_parts: KeepOrLeave::Keep,
-            special_subtitles: KeepOrLeave::Keep,
-            further_subtitles: KeepOrLeave::Keep,
-            before_choices: false,
-            ..Answers::before_choices(&Settings::default())
-        }
-    }
 
     /// `everything()` with these sound languages.
     fn sound_in(languages: SoundLanguages) -> Answers {
         Answers { sound_languages: languages, ..everything() }
     }
 
-    /// Languages given by their codes, "own" for the film's own.
-    fn languages(codes: &[&str]) -> Vec<Language> {
-        let language = |code: &&str| if *code == "own" { Language::Own } else { Language::Code(code.to_string()) };
-        codes.iter().map(language).collect()
-    }
-
-    pub(super) fn list(codes: &[&str]) -> SoundLanguages {
-        SoundLanguages::List(languages(codes))
-    }
-
-    pub(super) fn left_out_if(left_out: bool) -> KeepOrLeave {
-        if left_out { KeepOrLeave::LeaveOut } else { KeepOrLeave::Keep }
-    }
-
     /// One made-up track: its language ("" for none), its format and its flags (attribute 22).
     pub(super) type Track = (&'static str, &'static str, &'static str);
 
     /// Title 0 of a made-up Blu-ray: a video stream, then these tracks, numbered from 1. "DTS" ranks before "DD", and
-    /// "PGS" is a subtitle track.
+    /// "PGS", "VobSub" and "CC" are subtitle tracks.
     pub(super) fn title_of(tracks: &[Track]) -> Title {
         let mut streams = vec![vec![(1, "Video"), (5, "V_MPEG4/ISO/AVC"), (6, "Mpeg4"), (7, "Mpeg4 AVC High@L4.1")]];
         let stereo_or_mono = |channels| {
@@ -759,6 +723,8 @@ mod tests {
                     vec![(1, "Audio"), (5, "A_DTS"), (6, "DTS-HD MA"), (7, "DTS-HD Master Audio"), (14, "2")]
                 }
                 "PGS" => vec![(1, "Subtitles"), (5, "S_HDMV/PGS"), (6, "PGS"), (7, "HDMV PGS Subtitles")],
+                "VobSub" => vec![(1, "Subtitles"), (5, "S_VOBSUB"), (6, ""), (7, "Dvd Subtitles")],
+                "CC" => vec![(1, "Subtitles"), (5, "S_CC608/DVD"), (6, "CC"), (7, "Closed Captions")],
                 _ => panic!("{format} is not a format of these tests"),
             };
             if !language.is_empty() {

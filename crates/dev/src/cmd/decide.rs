@@ -66,7 +66,7 @@ use lazymkv_core::audio::levels::{parse_proxy, read_manifest};
 use lazymkv_core::audio::measures::Constants;
 use lazymkv_core::audio::pass::{parse_streamhash, pass_streams};
 use lazymkv_core::audio::report::{folder_json, FolderJson};
-use lazymkv_core::audio::rule::{results_of, Only, Plain, Rule as AudioRule, Verdict};
+use lazymkv_core::audio::rule::{results_of, AnalyseFn, Only, Plain, Rule as AudioRule, Verdict};
 use lazymkv_core::decision::{decide as file_decision, same_path_reviews, wanted_of, DecisionInputs, FileDecision};
 use lazymkv_core::disc::{self, Disc, StreamKind, Title};
 use lazymkv_core::keep::{counted_events, Answers, FileTracks, PassesFile, TitleFacts};
@@ -744,6 +744,17 @@ fn read_ident(tree: &dyn Tree, path: &PathKey) -> Result<MkvmergeIdent, String> 
 /// KP4-R6). Now pub for the engine's decision inputs (design part 5.7 step 11.3). Def: T19, T5-17. Use: T19, T5-17,
 /// `passes::read_sections`.
 pub fn audio_section(rec: &Recording, label: &str, only: Option<&Only>) -> Vec<AudioEntry> {
+    audio_section_by(rec, label, only, &mut Plain { consts: &Constants::default() })
+}
+
+/// `audio_section` with `analyse_fn` in place of `Plain`, for the proof of the skipped passes, which asks for the same
+/// measures many times.
+pub(crate) fn audio_section_by(
+    rec: &Recording,
+    label: &str,
+    only: Option<&Only>,
+    analyse_fn: &mut dyn AnalyseFn,
+) -> Vec<AudioEntry> {
     let tree: &dyn Tree = &rec.tree;
     let rule = AudioRule::default();
     let consts = Constants::default();
@@ -755,7 +766,7 @@ pub fn audio_section(rec: &Recording, label: &str, only: Option<&Only>) -> Vec<A
             out.push(AudioEntry::Skipped { folder: name, skipped });
             continue;
         }
-        match results_of(tree, &folder, &rule, &consts, &mut Plain { consts: &consts }, only) {
+        match results_of(tree, &folder, &rule, &consts, analyse_fn, only) {
             Ok(res) => out.push(AudioEntry::Results(folder_json(&res, &name, &rule))),
             Err(why) => out.push(AudioEntry::Skipped { folder: name, skipped: why }),
         }

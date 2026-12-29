@@ -37,18 +37,18 @@ const NOT_COMPARED_FOR_THE_MENU: &str = "two sound tracks look the same and the 
 const NOT_TIMED: &str = "the subtitles were not timed and read, so only their number of lines says what they are";
 
 /// A film's levels, its mix and its centre channel.
-static FILM: LazyLock<(Vec<f64>, Vec<f64>)> = LazyLock::new(|| programme(420, 1));
+pub(super) static FILM: LazyLock<(Vec<f64>, Vec<f64>)> = LazyLock::new(|| programme(420, 1));
 /// Two commentaries on it.
-static TALK: LazyLock<[Vec<f64>; 2]> = LazyLock::new(|| [7, 8].map(|seed| commentary(&FILM.0, seed)));
+pub(super) static TALK: LazyLock<[Vec<f64>; 2]> = LazyLock::new(|| [7, 8].map(|seed| commentary(&FILM.0, seed)));
 /// The film's sound again, more quietly.
-static QUIET: LazyLock<Vec<f64>> = LazyLock::new(|| FILM.0.iter().map(|level| level - 6.0).collect());
+pub(super) static QUIET: LazyLock<Vec<f64>> = LazyLock::new(|| FILM.0.iter().map(|level| level - 6.0).collect());
 
 /// One made-up sound track: its language in the scan, its format, "DTS" or "DD", and its bytes in the file.
-type Sound = (&'static str, &'static str, u64);
+pub(super) type Sound = (&'static str, &'static str, u64);
 
 /// The recording `recs/made-up` with the rip `all-tracks` of its one title. The numbers of the tracks are the file's:
 /// 0 is the video, then comes the sound, then the English subtitles.
-struct Rip {
+pub(super) struct Rip {
     tmp: Scratch,
     sound: Vec<Sound>,
 }
@@ -56,7 +56,7 @@ struct Rip {
 impl Rip {
     /// `subtitles` are the numbers of lines of the subtitle tracks, each with the times of the shorter ones. With
     /// `three_d` the disc has a second video stream that no rip keeps, so the scan's numbers are one higher.
-    fn new(tag: &str, sound: &[Sound], subtitles: &[usize], three_d: bool) -> Rip {
+    pub(super) fn new(tag: &str, sound: &[Sound], subtitles: &[usize], three_d: bool) -> Rip {
         let rip = Rip { tmp: Scratch::new(tag), sound: sound.to_vec() };
         let video = |name| vec![(1, "Video"), (5, "V_MPEG4/ISO/AVC"), (6, "Mpeg4"), (7, name), (22, "0")];
         let mut streams = vec![video("Mpeg4 AVC High@L4.1")];
@@ -100,12 +100,12 @@ impl Rip {
         rip
     }
 
-    fn root(&self) -> &Path {
+    pub(super) fn root(&self) -> &Path {
         &self.tmp.0
     }
 
     /// Writes a file of the rip's folder.
-    fn write(&self, name: &str, text: impl AsRef<[u8]>) {
+    pub(super) fn write(&self, name: &str, text: impl AsRef<[u8]>) {
         let folder = self.root().join("recs/made-up/all-tracks");
         std::fs::create_dir_all(&folder).unwrap();
         write(&folder.join(name), text);
@@ -138,7 +138,7 @@ impl Rip {
 
     /// The user names the film, whose original language is `language`, and says these words on its tracks, given by the
     /// scan's numbers.
-    fn named(&self, language: &str, sound: &[(u32, AudioOverride)]) {
+    pub(super) fn named(&self, language: &str, sound: &[(u32, AudioOverride)]) {
         let film = json!({"id": 4242, "title": "Made Up Film", "original_title": "Made Up Film",
                           "release_date": "2001-05-04", "original_language": language,
                           "external_ids": {"imdb_id": "tt0004242"}, "fetched_at": "2026-10-16"});
@@ -156,12 +156,12 @@ impl Rip {
     }
 
     /// The level folder of the film's sound, `main`, against these tracks.
-    fn levels(&self, main: usize, candidates: &[(usize, &[f64])]) {
+    pub(super) fn levels(&self, main: usize, candidates: &[(usize, &[f64])]) {
         self.levels_against(main, [&FILM.0, &FILM.1], candidates);
     }
 
     /// The same where `main` has these levels, those of its mix and of its centre channel.
-    fn levels_against(&self, main: usize, [mix, centre]: [&[f64]; 2], candidates: &[(usize, &[f64])]) {
+    pub(super) fn levels_against(&self, main: usize, [mix, centre]: [&[f64]; 2], candidates: &[(usize, &[f64])]) {
         let numbers: Vec<String> = candidates.iter().map(|(track, _)| track.to_string()).collect();
         let folder = format!("audio-levels-20ms-{main}-{}", numbers.join("-"));
         let line = |role: &str, track: usize| {
@@ -187,13 +187,13 @@ impl Rip {
     }
 
     /// The checksums of every sound track.
-    fn checksums(&self) {
+    pub(super) fn checksums(&self) {
         let lines = (0..self.sound.len()).map(|k| format!("{k},a,MD5={}\n", digest(k + 1)));
         self.write("streamhash.txt", lines.collect::<String>());
     }
 
     /// The times of the subtitles, `lines` of them for each track after the sound.
-    fn timed(&self, lines: &[usize]) {
+    pub(super) fn timed(&self, lines: &[usize]) {
         let track = |n: usize| self.sound.len() + 1 + n;
         let entry = |n| {
             json!({"n": n, "track_id": track(n), "language": "eng", "codec": "HDMV PGS", "track_name": null,
@@ -231,8 +231,8 @@ impl Rip {
         decide_doc(&self.inputs())
     }
 
-    /// The document of a rip with two DTS tracks whose disc has a menu map: the menu calls the second one `label`.
-    fn doc_with_map(&self, label: &str) -> DecideDoc {
+    /// The menu map of a rip with two DTS tracks, whose disc this makes fit it: the menu calls the second one `label`.
+    pub(super) fn menu_map(&self, label: &str) -> String {
         let mut map: Value = serde_json::from_str(menu::FIXTURE).unwrap();
         map["choices"][1]["label"] = json!(label);
         self.write("../meta.json", json!({"disc_id": map["disc"]["disc_id_sha1"]}).to_string());
@@ -241,10 +241,16 @@ impl Rip {
         let playlists = self.root().join("recs/made-up/nav/BDMV/PLAYLIST");
         std::fs::create_dir_all(&playlists).unwrap();
         write(&playlists.join("00800.mpls"), menu::made_up_playlist(&[item]));
+        map.to_string()
+    }
+
+    /// The document of the rip with the map of `menu_map`.
+    fn doc_with_map(&self, label: &str) -> DecideDoc {
+        let map = self.menu_map(label);
         let ctx = Ctx::for_test(self.root());
         let rec = resolve_recording(&ctx, None, "recs/made-up").unwrap();
         let inputs = self.inputs();
-        let menu = menu_input(&rec, menu::read(&map.to_string()).unwrap(), menu::OffDecisions::default(), &inputs);
+        let menu = menu_input(&rec, menu::read(&map).unwrap(), menu::OffDecisions::default(), &inputs);
         decide_doc(&DecideInputs { menu: Some(menu), ..inputs })
     }
 
@@ -261,7 +267,7 @@ impl Rip {
 }
 
 /// A made-up checksum of a track.
-fn digest(track: usize) -> String {
+pub(super) fn digest(track: usize) -> String {
     format!("{track:032x}")
 }
 
@@ -316,12 +322,12 @@ fn everything_but(changes: &[(Key, &'static str)]) -> Vec<(Key, &'static str)> {
 const KEEP: AudioOverride = AudioOverride::Keep { order: Some(0), default: false };
 
 /// An English film with three English sound tracks and two subtitle tracks, of which the second is for the deaf.
-fn english(tag: &str) -> Rip {
+pub(super) fn english(tag: &str) -> Rip {
     Rip::new(tag, &[("eng", "DTS", 300), ("eng", "DD", 200), ("eng", "DD", 100)], &[600, 800], false)
 }
 
 /// All that the three passes give for `english`: a commentary, and the film's sound again.
-fn measured(rip: &Rip, second: &[f64]) {
+pub(super) fn measured(rip: &Rip, second: &[f64]) {
     rip.levels(1, &[(2, second), (3, &QUIET)]);
     rip.checksums();
     rip.timed(&[600, 800]);
