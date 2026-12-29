@@ -34,9 +34,9 @@ use lazymkv_core::ipc::{StartRefused, START_REFUSED_FILE};
 use lazymkv_core::VERSION;
 use lazymkv_platform::security::{AppNames, TokenFacts};
 use lazymkv_platform::win::{
-    fail_critical_errors, hide_console_window, on_console_stop, own_token, program_data, protect_data_folder,
-    set_windows_folder_variables, share_connector, CredentialStore, DesktopApp, EngineMutex, MutexRefusal, PipeServer,
-    SchTasks, WinDrives, WinEjector, WinHost, WinKeepAwake,
+    fail_critical_errors, hide_console_window, hide_crash_window, on_console_stop, own_token, program_data,
+    protect_data_folder, set_windows_folder_variables, share_connector, CredentialStore, DesktopApp, EngineMutex,
+    MutexRefusal, PipeServer, SchTasks, WinDrives, WinEjector, WinHost, WinKeepAwake,
 };
 use lazymkv_platform::{
     native_guard, write_atomic, AppProgram, Bounded, DriveWatcher, Ejector, Host, Platform, ProcessGuard, SecretStore,
@@ -58,7 +58,7 @@ pub const ENGINE_RUNNING: &str = "lazymkv-engine: an engine is already running (
 /// The console's stop event before `start` returned (design part 3.8; Ruling W19). Def: T3-23. Use: T3-23.
 pub const STOPPED_STARTING: &str = "lazymkv-engine: stopped by the console while starting (design part 3.8)";
 /// The exit code of an engine that ended with a part of it failed and no stop asked for, which the watcher starts again
-/// (WR-R7). Def: the installer's watcher, task 2.
+/// (WR-R7). Def: the installer's watcher, task 2. Use: `run`.
 const ENDED_BY_ITSELF: i32 = 3;
 
 /// A start with no `--data` whose registry gives no ProgramData folder (design part 3.1; Ruling W1, amended after the
@@ -226,7 +226,8 @@ impl From<String> for Failed {
 /// `run_with` after the arguments (Ruling W3's order). The mutex is held until this returns, on every path, so the
 /// engine releases it on exit (design part 3.8). Once the data folder is known to be safe, a watched engine notes there
 /// where a thread failed (`log_failed_parts`), a start that fails leaves its text there (`leave_reason`) and a start
-/// that succeeds removes what an earlier one left. What goes wrong after `start` has returned leaves nothing.
+/// that succeeds removes what an earlier one left. What goes wrong after `start` has returned leaves nothing. A watched
+/// engine also turns off the window of a crash, which can hold it once it is dead (`hide_crash_window`).
 fn run(args: StartArgs, mut options: NativeOptions) -> Result<(), Failed> {
     let StartArgs { data, no_window, watched, .. } = args;
     // Design part 3.2; Ruling W3: the check only reads the token, so it comes before the mutex, the first step with an
@@ -244,10 +245,15 @@ fn run(args: StartArgs, mut options: NativeOptions) -> Result<(), Failed> {
     let _mutex =
         EngineMutex::take(&options.mutex).map_err(|refusal| mutex_refusal_text(&options.mutex, &refusal))?;
     protect_data_folder(&data, &token.user_sid).map_err(|text| format!("lazymkv-engine: {text}"))?;
+    let mut not_hidden = None;
     if watched {
         log_failed_parts(&data);
+        not_hidden = hide_crash_window().err();
     }
     let engine = start_engine(data.clone(), no_window, options).inspect_err(|text| leave_reason(&data, text))?;
+    if let Some(error) = not_hidden {
+        engine.log(&format!("Windows' window for a crash could not be turned off: {error}"));
+    }
     // A file that cannot be removed stays: its time says which start it speaks of.
     let _ = fs::remove_file(data.join(START_REFUSED_FILE));
     engine.wait_for_exit(None);
@@ -694,7 +700,10 @@ mod tests {
 
     /// `run_with(["--data", data])` on a thread; the receiver gets its exit code and standard error.
     fn running(data: &Path, options: NativeOptions) -> Receiver<(i32, String)> {
-        let args = vec!["--data".to_string(), data.display().to_string()];
+        running_with(vec!["--data".to_string(), data.display().to_string()], options)
+    }
+
+    fn running_with(args: Vec<String>, options: NativeOptions) -> Receiver<(i32, String)> {
         let (send, got) = channel();
         thread::spawn(move || {
             let mut err = Vec::new();
@@ -840,6 +849,38 @@ mod tests {
         assert!(!data.join(START_REFUSED_FILE).exists());
         let log = fs::read_to_string(data.join("engine.log")).unwrap();
         assert!(log.contains("the drives' thread failed, so the engine ends"), "{log}");
+    }
+
+    /// What the next test runs as a program of its own, since a watched engine changes its whole process. Without
+    /// LAZYMKV_TEST_DATA it returns at once.
+    #[test]
+    #[ignore = "a_watched_engine_notes_where_a_part_failed starts it"]
+    fn watched_child() {
+        let Ok(data) = std::env::var("LAZYMKV_TEST_DATA") else {
+            return;
+        };
+        let drives = PanickingDrives(Arc::new(AtomicBool::new(true)));
+        let options = NativeOptions { drives: Some(Box::new(drives)), ..test_options("native-watched") };
+        let (code, err) = ended(running_with(vec!["--data".to_string(), data, watcher::WATCHED.to_string()], options));
+        println!("\nexit {code}\n{err}");
+    }
+
+    /// WR-R9.
+    #[test]
+    fn a_watched_engine_notes_where_a_part_failed() {
+        let scratch = Scratch::new("native-watched");
+        let data = scratch.0.join("data");
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "native::tests::watched_child", "--ignored", "--nocapture"])
+            .env("LAZYMKV_TEST_DATA", &data)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{text}\n{}", String::from_utf8_lossy(&output.stderr));
+        assert!(text.lines().any(|line| line == "exit 3"), "{text}");
+        let log = fs::read_to_string(data.join("engine.log")).unwrap();
+        assert!(log.contains(" a part of lazymkv failed at native.rs:"), "{log}");
+        assert!(!log.contains("could not be turned off"), "{log}");
     }
 
     #[test]

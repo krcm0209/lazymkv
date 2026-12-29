@@ -711,7 +711,8 @@ pub struct EngineHandle {
 }
 
 impl EngineHandle {
-    /// Writes `line` to engine.log. Def: the desktop app's engine part, task 5. Use: `native::start_engine`.
+    /// Writes `line` to engine.log. Def: the desktop app's engine part, task 5. Use: `native::start_engine`,
+    /// `native::run`.
     #[cfg(windows)]
     pub(crate) fn log(&self, line: &str) {
         self.store.log(line);
@@ -753,6 +754,12 @@ impl EngineHandle {
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn room_done(&self, volume: &str, job: &str, end: RoomEnd) {
         let _ = self.sender.send(Msg::RoomDone { volume: volume.to_string(), job: job.to_string(), end });
+    }
+
+    /// Sends `Msg::PartFailed` as the thread of `part` does. Def: the installer's watcher, task 2. Use: the same.
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn part_failed(&self, part: &'static str) {
+        let _ = self.sender.send(Msg::PartFailed(part));
     }
 
     /// Sends `Msg::TuningCopy` (design part 7.5). Def: T5-19. Use: T5-19.
@@ -2811,8 +2818,7 @@ impl Owner {
                 self.turn_away(stream, reason);
             }
             Msg::Log(line) => self.store.log(&line),
-            // The engine ends anyway, as somebody asked.
-            Msg::PartFailed(part) => self.store.log(&format!("{part} failed while the engine stops")),
+            Msg::PartFailed(part) => self.failed_while_stopping(part),
             Msg::Gone { client } => self.kill_command_of(client),
             Msg::CommandDone { .. } | Msg::CommandRefetched { .. } => {}
             Msg::CleanupDone => self.cleanup_ended(),
@@ -3220,8 +3226,8 @@ impl Owner {
     /// and for a start of the desktop app, writing the engine.log lines that come while a step or an eject still runs,
     /// then releases KeepAwake and closes every client. An overview that is still owed goes out first, and `stopping`
     /// last, unless `close_and_stop` sent both. A client that connects while all this lasts is told `stopping` too
-    /// (`turn_away`); one that comes after the last look at `inbox` is not. `reason` is what they are told when no
-    /// `shutdown` gave one.
+    /// (`turn_away`), and a part that fails gets its line (`failed_while_stopping`), but not after the last look at
+    /// `inbox`. `reason` is what the clients are told when no `shutdown` gave one.
     fn shut_down(&mut self, inbox: &Receiver<Msg>, reason: StopReason) {
         // The reason the clients were told stays, and a stop while a forced shutdown waits keeps that shutdown's.
         let waiting = self.quiet.as_ref().map(|quiet| quiet.reason);
@@ -3244,6 +3250,7 @@ impl Owner {
                 }
                 Ok(Msg::Ejected { .. }) => self.ejects = self.ejects.saturating_sub(1),
                 Ok(Msg::Log(line)) => self.store.log(&line),
+                Ok(Msg::PartFailed(part)) => self.failed_while_stopping(part),
                 // A stop grants no room: the asking step was cancelled.
                 Ok(Msg::RoomAsk { reply, .. }) => {
                     let _ = reply.send(None);
@@ -3266,12 +3273,19 @@ impl Owner {
         self.say_stopping_and_close(reason);
         // The threads joined above can take long, and nobody read the inbox meanwhile.
         for message in inbox.try_iter() {
-            if let Msg::Connect(stream) = message {
-                self.turn_away(stream, reason);
+            match message {
+                Msg::Connect(stream) => self.turn_away(stream, reason),
+                Msg::PartFailed(part) => self.failed_while_stopping(part),
+                _ => {}
             }
         }
         // No step runs any more, and a lookup round's late end goes nowhere: a stopped engine is not busy (R24.c1).
         self.parts.busy.store(false, Ordering::SeqCst);
+    }
+
+    /// Notes that `part` failed. The engine ends anyway.
+    fn failed_while_stopping(&self, part: &str) {
+        self.store.log(&format!("{part} failed while the engine stops"));
     }
 
     /// The owner's record of `drive`.

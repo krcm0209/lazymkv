@@ -30,8 +30,9 @@ fn the_binary_refuses_to_run_outside_windows_in_this_version() {
 }
 
 /// Runs the engine binary, which `set` gives its arguments and variables, to its end: its exit code and standard error.
-/// None when it still ran after 30 s, and it is killed then, since a binary that does not refuse starts an engine with
-/// the production mutex and pipe.
+/// None when it still ran after 30 s. Then it is killed, since a binary that does not refuse starts an engine with the
+/// production mutex and pipe. That engine can be a watcher's, which goes on when only the watcher is killed, so on
+/// Windows everything it started is ended first.
 fn refused(set: impl FnOnce(&mut Command)) -> Option<(Option<i32>, String)> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_lazymkv-engine"));
     set(&mut command);
@@ -42,6 +43,12 @@ fn refused(set: impl FnOnce(&mut Command)) -> Option<(Option<i32>, String)> {
             break status;
         }
         if Instant::now() >= deadline {
+            #[cfg(windows)]
+            {
+                let windows = PathBuf::from(std::env::var_os("SystemRoot").expect("Windows sets SystemRoot"));
+                let mut taskkill = Command::new(windows.join(r"System32\taskkill.exe"));
+                let _ = taskkill.args(["/T", "/F", "/PID", &child.id().to_string()]).output();
+            }
             let _ = child.kill();
             let _ = child.wait();
             return None;

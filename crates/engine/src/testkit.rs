@@ -1701,6 +1701,12 @@ impl Harness {
         self.drives_fail.store(true, Ordering::SeqCst);
     }
 
+    /// Tells the running engine that its clients' thread failed, as that thread does; it goes on all the same. Def: the
+    /// installer's watcher, task 2. Use: the same.
+    pub fn clients_failed(&self) {
+        lock(&self.engine).as_ref().expect("an engine runs").part_failed("the clients' thread");
+    }
+
     /// Waits until the running engine has ended without `EngineHandle::stop` (20 s cap, 80 s under CI), then gives its
     /// `stop_asked` and what `stop` gave. No engine runs after it. Def: the installer's watcher, task 2. Use: the same,
     /// task 4.

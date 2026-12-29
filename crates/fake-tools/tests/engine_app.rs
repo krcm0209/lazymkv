@@ -385,6 +385,35 @@ fn a_part_that_fails_during_an_asked_stop_leaves_it_one() {
     assert_eq!((last.kind.as_str(), &last.payload), ("stopping", &json!({"reason": "stop"})));
 }
 
+/// The drives' thread fails, and the clients' thread after it, while `h`'s engine has yet to wait for something.
+fn both_failures_are_logged(h: &Harness) {
+    h.fail_drives();
+    h.wait("the first failure", |h| h.engine_log().contains("the drives' thread failed, so the engine ends"));
+    h.clients_failed();
+    let _ = h.ended();
+    assert!(h.engine_log().contains("the clients' thread failed while the engine stops"), "{}", h.engine_log());
+}
+
+#[test]
+fn a_part_that_fails_while_the_last_step_ends_is_logged() {
+    let slow = StepResult { event: None, message: None };
+    let h = scripted(vec![("RunScan", StepScript::After(Duration::from_secs(3) * ci_factor(), slow))]);
+    h.insert("tok0", DISC_A);
+    h.wait("the scan runs", |h| h.steps().calls() == ["RunScan"]);
+    both_failures_are_logged(&h);
+}
+
+/// No step runs, so nobody reads the messages while the engine waits for a start of the app.
+#[test]
+fn a_part_that_fails_at_the_very_end_of_a_stop_is_logged() {
+    let h = scripted(vec![]);
+    let app = h.use_app(QUICK);
+    app.start_takes(LONG_START * ci_factor());
+    h.restart();
+    h.wait("the start is under way", |_| app.starts() == 1);
+    both_failures_are_logged(&h);
+}
+
 /// The step goes on after its cancel, so the forced shutdown still waits for it when the program stops the engine.
 #[test]
 fn a_stop_while_a_forced_shutdown_waits_keeps_its_reason() {
