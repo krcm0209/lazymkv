@@ -129,14 +129,16 @@ The look:
 - **LF-R3. A share that is away or slow is never "no folder".** All reads of LF-R1 and LF-R10 run in `bounded_listing`
   (30 s for the whole listing; T35-R17). No answer in time waits for the share, as the film folder's listing does
   today (T35-E28), and the second `reach` of Decide covers a share that went away during the look: nothing is written
-  then. A root that does not exist yet (`NotFound`) holds no folder. Any other error fails Decide with the sentence
+  then. A root that does not exist yet (`NotFound`, read twice with a `reach` that answers in between, since a share
+  that drops for a moment gives `NotFound` too) holds no folder. Any other error fails Decide with the sentence
   and class a library read has today (Ruling W22). One listing asks nothing per entry, so thousands of folders cost
   one listing, whose time and count go to job.log. A root that never lists within 30 s while the share answers keeps
   the job waiting, with that sentence; making the film's own folder by hand ends it (step 4). This is a known limit.
 - **LF-R4. What the names give.** Exactly one folder with the same ID: it is used, no question (question 3). Otherwise
   every match, same-ID folders first, then by name, is the list of the question. No match: the namer's own folder,
   unless a picked folder is gone (LF-R1). A folder that is remembered for another film or show under this root matches
-  two works: it stays in the list, marked with that work's title, and Enter never takes it.
+  two works: it stays in the list, marked with that work's title, and Enter never takes it. While a picked folder is
+  gone, Enter takes none.
 - **LF-R5. The same title** (`folders::fit`):
   - *ID tags:* `tmdb`, `tvdb` or `imdb`, each with or without `id`, then `-` or `=` and the number, in `[…]`, `(…)` or
     `{…}`, ignoring case; an IMDb number with or without `tt`. A name can hold several. A tag that contradicts an ID
@@ -181,7 +183,8 @@ Filing into an existing folder:
   no picked folder: when it is gone by then (one metadata read before `create_dir_all`), the job is held with
   `folder_found` as a collision at filing holds it (`FileCollided`, the partial file deleted), and `folder.json` says
   the folder is gone, with its question open. An open `folder.json` that File meets is such a hold that a crash or a
-  stop cut short, so File holds the job again; one that does not read fails File.
+  stop cut short, so File holds the job again; one that does not read fails File. A title that is in no place any more,
+  because its folder was renamed after it was filed and the job was cut short, asks for the folder in the same way.
 - **LF-R12. Remembered per work, not per disc.** `<data>/folders.json` holds one entry per kind and TMDb ID: its root,
   the folder or none for `new`, the title, how it was found (`id` or `answer`), the job that wrote it and when. It
   counts only while its root is the current one. It is written once every title is filed, beside the remembered
@@ -196,16 +199,16 @@ Filing into an existing folder:
   that has a folder answer of its own is left as it is: that answer counts before the entry.
 - **LF-R14. How it is changed:** `lazymkvctl folders` lists the entries, `lazymkvctl folders forget ID` drops one, and
   a filed job takes `lazymkvctl review JOB --answer folder=2 --yes` or `folder=new` while its rip is kept, which files
-  it again and deletes the job's own old file (section 7's existing rule, Z4-16 for a folder left empty). Its list is the
-  one it was asked with; a job whose folder was used without a question lists that folder alone. A folder already
+  it again and deletes the job's own old file (section 7's existing rule, Z4-16 for a folder left empty). Its list is
+  the one it was asked with; a job whose folder was used without a question lists that folder alone. A folder already
   filed into is never renamed or moved.
 - **LF-R15. The replay.** The engine writes `<job>/folder.json` when a folder is used, a list was found, a picked folder
-  is gone or the answer, given or remembered, is `new`, and removes an older one otherwise. `found` is carried over from the earlier file of
-  the same identity when no listing was made, without a folder that File found gone; a folder that is used is always in
-  it. The relay hands it to `decide` as `--folder`, as it hands the menu map, so a replay builds the same path and
-  raises the same reason. The library facts stay unread by a replay (T32-E12). One difference is accepted: a job that
-  File held because its folder was gone keeps the `decide.json` it had until its next Decide, so a replay in between
-  shows the folder's question where that file does not.
+  is gone or the answer, given or remembered, is `new`, and removes an older one otherwise. `found` is carried over from
+  the earlier file of the same identity when no listing was made, without a folder that File found gone; a folder that
+  is used is always in it. The relay hands it to `decide` as `--folder`, as it hands the menu map, so a replay builds
+  the same path and raises the same reason. The library facts stay unread by a replay (T32-E12). One difference is
+  accepted: a job that File held because its folder was gone keeps the `decide.json` it had until its next Decide, so a
+  replay in between shows the folder's question where that file does not.
 
 The score:
 
@@ -237,13 +240,23 @@ The reason's sentence, the point (label `Folder`), the question and the printed 
 
 1. `Your library already has a folder that looks like this one.` Two or more: `Your library already has 2 folders that
    look like this one.` A picked folder that is gone: `The folder Synthetic Movie (2001) is not in your library any
-   more.`, before the other sentence when there is a list.
+   more. If it has its name back by now, approve the job without answering this: lazymkv looks for it again.`, before
+   the other sentence when there is a list. Without a list to show: `lazymkv asked which folder of your library to
+   use, but the list cannot be shown. Approve the job, and it looks again.`
 2. The list, one line each: `1  Synthetic Movie (2001)`, and for a folder of LF-R4's last sentence `2  Synthetic Movie
-   (2002)  (used for Another Synthetic Movie)`. Then `new  a new folder, Synthetic Movie (2001) {tmdb-900001}`.
+   (2002)  (used for Another Synthetic Movie)`. Then `new  a new folder, Synthetic Movie (2001) {tmdb-900001}`,
+   and `As it stands: not answered.` or `As it stands: the folder Synthetic Movie (2001).` On a sheet asked for another
+   film or show: `Found for this film: the folder Synthetic Movie (2001).` (`this show`).
 3. `Which folder should it go in? Type a number from the list, or "new".     [Enter = 1]` With two or more, or a
-   marked one: `[Enter = leave it open]`. With no list: `Type "new" for a new folder, or give the old one its name
-   back and answer later.     [Enter = leave it open]`. On a filed job: `[Enter = leave it as it is]`.
-4. Under "Your answers:": `  the folder: Synthetic Movie (2001)`, or `  the folder: a new one`.
+   marked one: `[Enter = leave it open]`. With no list: `Type "new" for a new folder. If the old one has its
+   name back, just press Enter.     [Enter = leave it open]`. On a filed job: `[Enter = leave it as it is]`. For the
+   folder found for another film or show: `[Enter = take it]`.
+4. Under "Your answers:", and before the last line of the one-line form: `  the folder: Synthetic Movie (2001)`, or
+   `  the folder: a new one`. Left open: `Not answered: which folder it goes in. Filing now would hold the job again.`,
+   then `Accepted. The job will be held again until which folder it goes in is answered.`; for a folder that is gone
+   `Filing now looks for the old folder again, and holds the job again if it is still gone.`, then `Accepted. lazymkv
+   looks for the old folder again, and holds the job again if it is still gone.` A filed job is not held, so there the
+   sentences say `hold`, `held` and `holds the job` without `again`.
 5. Refusals: `there is no folder 4 on this sheet: answer with a number from 1 to 2, or new` (with one folder `answer
    with 1 or new`, with none `answer with new`), and `"<word>" is not an answer for folder (a number from the list, or
    new)`.
@@ -252,9 +265,11 @@ The reason's sentence, the point (label `Folder`), the question and the printed 
    there any more`; `library folder: the folder of this film or show is known now, so the job is decided
    again`; `folders: <error>` when `folders.json` could not be read or written.
 7. `lazymkvctl folders`: `movie-900001  Synthetic Movie  goes into  Synthetic Movie (2001)`, or `goes into  a folder
-   of its own`; with none: `No folder is remembered.` `forget`: `Forgotten. The next disc of it is looked up again.`,
-   or `no folder is remembered as movie-900001`.
-8. `lazymkvctl score`:
+   of its own`; with none: `No folder is remembered for the library folders set now.` `forget`: `Forgotten. The next
+   disc of it is looked up again.`, or `no folder is remembered as movie-900001`.
+8. The message of a held job (PU-3's `words.rs`): `Your library already has a folder that looks like this one.`, or
+   `The folder this belongs in is not in your library any more.` It names no folder.
+9. `lazymkvctl score`:
 
 ```
 Discs filed since 3 Jan 2027: 23
@@ -718,7 +733,8 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
   an existing folder), 11 (the folder answer, `folders`, `score`), section 7's "Planned" sentence on PU-7, D25's list of
   decisions that hold until built, and PU-7 (what is built, and that the move is still the owner's word). Also
   `docs/privacy.md`, "What is in your library": lazymkv now also reads the names of the folders in your Movies or Shows
-  folder, keeps the ones that look like the film or show on this PC, and sends them nowhere; no report holds them.
+  folder, keeps the list of the ones that look like the film or show on this PC, and no report holds it. The folder
+  that is used is in the file's path, which a message to the webhook and the tuning copy can hold.
 - [ ] **Step 2: The whole-branch review** (opus, split by the two parts) and one fix wave with the crates' tests.
 - [ ] **Step 3: The notes:** how each part looks, with the stand-in sheets and a made-up score; the rulings LF-R0 to
   R23 and those of the build, each with its cost if wrong; the known limits: a title in another language than TMDb's
@@ -727,7 +743,7 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
   cannot be picked, two questions in a row for a disc that had to be copied whole, and edits made by hand, which the
   score cannot see. A fact check by a fresh reader (sonnet).
 - [ ] **Step 4: Stop.** Ask the owner by name for the push and the draft pull request, on which CI makes the whole run
-  on three systems; then for the sentences to be read; then for the merge. CI's counts go into the pull request's
+  on Linux and Windows; then for the sentences to be read; then for the merge. CI's counts go into the pull request's
   text.
 
 ## After the merge, each on the owner's word

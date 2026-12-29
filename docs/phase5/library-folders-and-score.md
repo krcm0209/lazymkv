@@ -53,6 +53,9 @@ A film's files are named after the folder they go in, as Jellyfin and Plex want 
 (2001)/Synthetic Movie (2001) - 2160p.mkv`. A show's episodes keep lazymkv's names and go into the season folder that is
 there (`Season 1` for `Season 01`), else into a new one. No folder that is there is ever renamed or moved.
 
+When the folder that a disc belongs in is not there any more, lazymkv asks again and never makes it itself. Give the
+folder its name back and approve the job without an answer, and it is used again.
+
 ## What it remembers
 
 - Once every title is filed, `folders.json` in lazymkv's data folder keeps the folder that was found by its ID or that
@@ -80,6 +83,8 @@ ruled on them:
 | No problem report holds the found folders or the folder answer (LF-R22) | they are names from the user's library | the replay of such a job shows one explained difference |
 | A review that named only the folder is no remembered decision about the disc (LF-R23) | the folder belongs to the film, not to the disc | the disc's next job asks what it would have asked |
 | A picked folder that is gone when the file is to be put there holds the job again, also after a crash in between (LF-R11) | the job must not make a folder that the user removed | one question more |
+| Enter leaves the question open while a picked folder is gone, also when another one is listed | the other one may be another film's, and the old one may have its name back | one number typed |
+| The message of a held job names no folder | it leaves the PC | one look at the sheet |
 | A `folder.json` that does not read fails the filing | lazymkv cannot say which folder was meant | the file has to be mended or deleted |
 | One folder with the same ID is used also when it is remembered for another work | the ID says that it is this one | two works in one folder |
 | The answer that equals what stands is dropped only on a filed job | on a held job it may take back an earlier answer | job.log says "your answer" in place of "the same ID" |
@@ -108,22 +113,23 @@ Other limits:
 - A file you named by hand for the same film or episode is not noticed. The new file is filed beside it.
 - A library that never lists its folders within 30 seconds keeps the job waiting for the share. Making the film's own
   folder by hand ends that.
-- A share that goes away and comes back within one look, and a folder renamed only in upper and lower case, are not
-  noticed.
+- A share that drops while the names are being read, and a folder renamed only in upper and lower case, are not noticed.
 - A disc that had to be copied whole can ask twice in a row: first for its titles, then for the folder.
-- A show whose folder is renamed while one of its jobs has filed some episodes and not all fails until the old name is
-  back or the disc is ripped again.
+- A show's folder can be renamed while one of its jobs has filed some episodes and not all. The job then asks again.
+  With the answer `new`, the episodes that were filed before stay in the renamed folder too.
+- A season folder that is renamed while its episodes are being made is made again under its old name.
+- When lazymkv is updated while a disc waits for its folder, and another disc's filing sends it on, a title that the new
+  version is less sure of is filed without a question.
 - With `jellyfin10_compat` on and no TMDb record in hand, a sheet can leave out a file's path.
 - A very long title is cut. The folder's name that the sheet shows after `new` can then be a few letters longer or
   shorter than the one that is made.
 - A folder's number in the one-line form is that of the sheet as it is now. A number read on an earlier sheet can mean
-  another folder. Without `--yes` the folder's name is printed first and nothing is sent.
-- After another folder is picked, the questions still ask about a file that was in the way at the old path. The answer
-  has no effect then.
+  another folder. The folder's name is printed with it, and without `--yes` nothing is sent.
 - In a job that was held at filing because its folder was gone, a replay shows the question while the recorded decision
   does not, until the job is decided again.
 - A waiting disc can stay held although its folder is known by then: after a stop of the engine at that moment, or with
-  `file_phase_concurrency` above 1. Approving it as it stands files it, and so does the next filing of that film or show.
+  `file_phase_concurrency` above 1. Approving it as it stands files it, and so does the next filing of that film or
+  show.
 - A disc that was put in before a library folder was changed in the settings, and is filed after that, can replace the
   entry of the new library folder with one of the old. The next disc is then asked.
 - In two rare cases nothing is remembered and the next disc is asked: a film corrected inside the same folder after its
