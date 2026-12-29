@@ -2848,6 +2848,33 @@ fn the_speed_of_an_extra_is_not_kept() {
     assert_eq!(kinds, [PaceKind::Copy, PaceKind::Extract, PaceKind::Remux]);
 }
 
+/// An engine that stops right after the approval goes on with the extraction itself, which then makes the plan again
+/// from the answers while the job's record still has the plan from before. Here that one calls the movie an extra by the
+/// user's own word, so that its sheet takes the answer.
+#[test]
+fn an_extra_named_the_movie_keeps_its_extraction_speed() {
+    let h = copied_whole(held_after_its_copy(), "0:04:00", &[0, 1, 2, 3, 4]);
+    let id = held_after_copy(&h, DISC);
+    h.settle();
+    let path = h.job_dir(&id).join("state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let planned = &mut state["plan"]["titles"][0];
+    assert_eq!(planned["key"], FILM);
+    (planned["role"], planned["remembered"]) = (json!({"role": "extra", "kind": "other"}), json!(true));
+    put(&path, &serde_json::to_vec(&state).unwrap());
+    h.restart();
+    h.stop_at_event(|event| matches!(event, Event::ReviewApproved { .. }));
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.send("review_action", json!({"job": id, "action": "approve", "overrides": the_film_again()}));
+    h.stopped_at_event("ReviewApproved");
+    h.restart();
+    wait_filed(&h, &id);
+    h.settle();
+    let extractions = samples(&h).into_iter().filter(|sample| sample.kind == PaceKind::Extract).count();
+    assert_eq!((extracted_keys(&h).first().map(String::as_str), extractions), (Some(FILM), 1));
+}
+
 /// When the disc of `id` is out and when the job is in the library, in seconds from now, as a client sees it.
 fn expected(h: &Harness, id: &str) -> (Option<u64>, Option<u64>) {
     let job = seen(h, id);

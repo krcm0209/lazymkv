@@ -309,6 +309,19 @@ fn an_extra_that_cannot_be_read_does_not_take_the_library_time() {
     assert!(case.line(0).to_come.unwrap().library.is_some());
 }
 
+/// An extra is read only when every main title is done (`next_title`), so a job that has given one up reads no extra.
+#[test]
+fn the_extras_of_a_job_with_a_given_up_title_are_not_to_come() {
+    let mut case = three_titles("pace-extra-lost");
+    let mut plan = case.record.plan.take().unwrap();
+    plan.titles[2].role = PlannedRole::Extra { kind: ExtraKind::Other, name: None };
+    case.record = record_of(plan);
+    case.record.titles[0].read_failures = 2;
+    assert!(is_lost(&case.record, &State::Ripping));
+    let disc = case.line(0).to_come.unwrap().disc;
+    assert_eq!(disc, Some(vec![case.piece(Rip, 1)]));
+}
+
 #[test]
 fn a_piece_that_is_done_or_runs_is_not_to_come() {
     let mut case = three_titles("pace-done");
