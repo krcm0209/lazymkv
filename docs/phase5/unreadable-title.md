@@ -5,7 +5,7 @@ These are the notes of PU-5 (design, section 16.1), pull request
 plan is `docs/superpowers/plans/2026-12-27-unreadable-title.md` ("the plan"). The design is
 `docs/superpowers/specs/2026-10-04-lazymkv-design.md` ("the design"), parts 6.2, 6.3, 10.1 to 10.4, 12 and 14.
 "Ruling" means a decision with its reason and its cost if it is wrong. The plan's rulings are named PU5-R1 to PU5-R14,
-and those made while it was built PU5-E0 to PU5-E8.
+and those made while it was built PU5-E0 to PU5-E9. It was merged on 2026-12-28 as main b579f36e.
 
 The owner approved the plan on 2026-12-27 with all six recommended answers. No real disc with a bad spot was at hand,
 so everything here is proved with stand-ins for MakeMKV, not with a disc.
@@ -117,7 +117,8 @@ The plan's rulings stand as the plan words them, and all were built. The ones to
 | PU5-R12 | `retry` is refused while the disc is out |
 | PU5-R13 | The time limit's rule. It amends Z14 of the phase 3 design |
 
-Made while it was built. They were reported to the owner, who has not ruled on them:
+Made while it was built. The owner accepted them all on 2026-12-28 ("Accept all"). The question listed PU5-E3, E6, E8
+and E9 in plain words and linked this list. PU5-E7, which also decides what lazymkv does, was explained after the answer:
 
 | Ruling | Why | Cost if it is wrong |
 |---|---|---|
