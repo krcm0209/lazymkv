@@ -366,10 +366,14 @@ pub const ASK_YOUR_DISC: &str = "your disc";
 pub const ASK_DELETE: &str = "Delete the copy of {title}?";
 /// How much that is, when the engine could count it.
 pub const DELETE_FREES: &str = "This frees {size}.";
-/// What it means for a movie.
+/// What it means for a movie that is not in the library.
 pub const DELETE_COSTS: &str = "To have the movie, you need to put the disc in again and copy it once more.";
 /// The same for a show.
 pub const DELETE_COSTS_SHOW: &str = "To have the episodes, you need to put the disc in again and copy it once more.";
+/// In the place of [`DELETE_COSTS`] for a movie that is in the library already (SP-E40).
+pub const DELETE_LEAVES: &str = "The movie in your library stays.";
+/// The same for a show.
+pub const DELETE_LEAVES_SHOW: &str = "The episodes in your library stay.";
 /// The library's files that this copy replaced are kept for some days, and are not deleted with it.
 pub const DELETE_KEEPS: &str = "{count} older files that lazymkv moved aside stay for now.";
 /// The same for one file.

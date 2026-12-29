@@ -1,5 +1,5 @@
 //! What a press on a button of the status page does (design 8.1; Rulings SP-R20 to SP-R22, SP-R30, SP-R33, SP-E3 and
-//! SP-E34 to SP-E39): a request to the engine, a question to the user before it, or a program to open. Nothing is sent,
+//! SP-E34 to SP-E41): a request to the engine, a question to the user before it, or a program to open. Nothing is sent,
 //! asked or opened here. The caller does that, and tells what came of it.
 //!
 //! A job can change between the look at the page and the press, so the engine may refuse every request. Then the user
@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use crate::checks::room;
 use crate::pipe::Ids;
-use crate::status::Press;
+use crate::status::{Press, PressedDisc};
 use crate::words::{self, filled, with_detail};
 
 /// What the caller is to do.
@@ -27,11 +27,15 @@ pub enum Do {
         /// What it says.
         payload: Value,
     },
-    /// Ask the user. Yes or No goes to [`Asks::confirmed`], with `about`.
+    /// Ask the user. [`Asks::confirmed`] must follow in every case, with false when the question could not be shown:
+    /// until then the button does nothing.
     Ask {
+        /// Its number, which no other question has: an old box can still be on the screen when a new one asks the same
+        /// (SP-E41).
+        id: u64,
         /// The question.
         question: String,
-        /// The press that waits for it.
+        /// The press that waits for the answer, for `Status::offers`.
         about: Press,
     },
     /// Open `lazymkvctl` with these arguments, in a console of its own (SP-R22). If it does not open, the user reads
@@ -50,17 +54,17 @@ pub struct Asks {
     pending: BTreeSet<Press>,
     /// The same requests by their numbers.
     sent: BTreeMap<u64, Sent>,
-    /// Those whose question is on the screen (SP-E35).
-    asked: BTreeSet<Press>,
+    /// Those whose question is on the screen (SP-E35), by the numbers of the questions.
+    asked: BTreeMap<u64, Press>,
 }
 
 /// A request that has no answer yet.
 #[derive(Debug)]
 struct Sent {
     press: Press,
-    /// Only for the request before the question of "Delete this copy", which asks how much that is: what the question
-    /// calls the disc, and whether it is a show's.
-    then_ask: Option<(String, bool)>,
+    /// Only for the request before the question of "Delete this copy", which asks how much that is: the disc that the
+    /// question is about.
+    then_ask: Option<PressedDisc>,
 }
 
 impl Asks {
@@ -70,12 +74,12 @@ impl Asks {
     }
 
     /// What a press on a button does; nothing while the same press waits for an answer of the engine or the user.
-    /// `title` and `show` are what `status::title_and_show` gives for it (SP-E34).
+    /// `disc` is what `status::disc_of` gives for it.
     ///
     /// Only for a press that `Status::offers` at that moment (SP-E38): after a loss a request goes nowhere, and its
     /// button would wait for the answer until the next [`Asks::lost`].
-    pub fn press(&mut self, press: Press, title: &str, show: bool, ids: &mut Ids) -> Vec<Do> {
-        if self.pending.contains(&press) || self.asked.contains(&press) {
+    pub fn press(&mut self, press: Press, disc: &PressedDisc, ids: &mut Ids) -> Vec<Do> {
+        if self.pending.contains(&press) || self.asked.values().any(|asked| *asked == press) {
             return Vec::new();
         }
         match &press {
@@ -86,11 +90,11 @@ impl Asks {
             Press::TryAgain(job) => self.send("retry", json!({ "job": job }), press, ids),
             Press::DeleteCopy(job) => {
                 let payload = json!({ "job": job });
-                let sent = Sent { press, then_ask: Some((title.into(), show)) };
+                let sent = Sent { press, then_ask: Some(disc.clone()) };
                 self.send_for(sent, "discard_preview", payload, ids)
             }
             Press::CopyAgain(job) => self.send("rip_again", json!({ "job": job }), press, ids),
-            Press::Stop(_) => self.ask(filled(words::ASK_STOP, &[("title", title)]), press),
+            Press::Stop(_) => self.ask(ids.next(), filled(words::ASK_STOP, &[("title", &disc.title)]), press),
             Press::CheckAgain(row) => {
                 let names: Vec<&String> = row.iter().collect();
                 self.send("run_selftest", json!({ "names": names }), press, ids)
@@ -100,12 +104,10 @@ impl Asks {
         }
     }
 
-    /// The user answered the question about the press `about`. `yes` only while `Status::offers` that press (SP-E38): a
-    /// Yes that comes too late is a No. A question from before [`Asks::lost`] counts no more.
-    pub fn confirmed(&mut self, about: Press, yes: bool, ids: &mut Ids) -> Vec<Do> {
-        if !self.asked.remove(&about) || !yes {
-            return Vec::new();
-        }
+    /// The user answered the question `id`. `yes` only while `Status::offers` its press (SP-E38): a Yes that comes too
+    /// late is a No. A question from before [`Asks::lost`] counts no more, whatever was asked since (SP-E41).
+    pub fn confirmed(&mut self, id: u64, yes: bool, ids: &mut Ids) -> Vec<Do> {
+        let Some(about) = self.asked.remove(&id).filter(|_| yes) else { return Vec::new() };
         match &about {
             Press::Stop(job) => self.send("cancel", json!({ "job": job }), about, ids),
             Press::DeleteCopy(job) => self.send("discard", json!({ "job": job }), about, ids),
@@ -126,7 +128,8 @@ impl Asks {
         match (result, then_ask, press) {
             (Err(reason), ..) if reason.trim().is_empty() => vec![Do::Tell(words::REFUSED.into())],
             (Err(reason), ..) => vec![Do::Tell(with_detail(words::REFUSED, &reason))],
-            (Ok(found), Some((title, show)), press) => self.ask(before_deleting(&title, show, &found), press),
+            // The question takes over the number of its request, which is done.
+            (Ok(found), Some(disc), press) => self.ask(id, before_deleting(&disc, &found), press),
             (Ok(_), None, Press::CopyAgain(job)) => vec![Do::CopiesAgain(job)],
             (Ok(_), None, _) => Vec::new(),
         }
@@ -157,19 +160,25 @@ impl Asks {
         vec![Do::Send { id, kind, payload }]
     }
 
-    fn ask(&mut self, question: String, about: Press) -> Vec<Do> {
-        self.asked.insert(about.clone());
-        vec![Do::Ask { question, about }]
+    fn ask(&mut self, id: u64, question: String, about: Press) -> Vec<Do> {
+        self.asked.insert(id, about.clone());
+        vec![Do::Ask { id, question, about }]
     }
 }
 
-/// The question before the copy of `title` is deleted. `found` is the engine's answer to `discard_preview`. What it
+/// The question before the copy of `disc` is deleted. `found` is the engine's answer to `discard_preview`. What it
 /// does not know is left out, and so is what it says in another way than this app reads: the question matters more.
-fn before_deleting(title: &str, show: bool, found: &Value) -> String {
+fn before_deleting(disc: &PressedDisc, found: &Value) -> String {
     let number = |key: &str| found.get(key).and_then(Value::as_u64).filter(|number| *number > 0);
-    let mut said = vec![filled(words::ASK_DELETE, &[("title", title)])];
+    let mut said = vec![filled(words::ASK_DELETE, &[("title", &disc.title)])];
     said.extend(number("bytes").map(|bytes| filled(words::DELETE_FREES, &[("size", &room(bytes))])));
-    said.push(if show { words::DELETE_COSTS_SHOW } else { words::DELETE_COSTS }.into());
+    let outcome = match (disc.in_library, disc.show) {
+        (false, false) => words::DELETE_COSTS,
+        (false, true) => words::DELETE_COSTS_SHOW,
+        (true, false) => words::DELETE_LEAVES,
+        (true, true) => words::DELETE_LEAVES_SHOW,
+    };
+    said.push(outcome.into());
     said.extend(number("kept_files").map(|count| match count {
         1 => words::DELETE_KEEPS_ONE.into(),
         _ => filled(words::DELETE_KEEPS, &[("count", &count.to_string())]),
@@ -199,11 +208,11 @@ mod tests {
     impl Page {
         /// A press on a button of the lighthouse, a movie.
         fn press(&mut self, press: Press) -> Vec<Do> {
-            self.asks.press(press, LIGHTHOUSE, false, &mut self.ids)
+            self.asks.press(press, &movie(LIGHTHOUSE), &mut self.ids)
         }
 
-        fn confirmed(&mut self, about: Press, yes: bool) -> Vec<Do> {
-            self.asks.confirmed(about, yes, &mut self.ids)
+        fn confirmed(&mut self, id: u64, yes: bool) -> Vec<Do> {
+            self.asks.confirmed(id, yes, &mut self.ids)
         }
 
         fn ok(&mut self, id: u64) -> Vec<Do> {
@@ -219,6 +228,11 @@ mod tests {
         }
     }
 
+    /// The disc of a movie that is not in the library.
+    fn movie(title: &str) -> PressedDisc {
+        PressedDisc { title: title.into(), ..PressedDisc::default() }
+    }
+
     fn send(id: u64, kind: &'static str, payload: Value) -> Vec<Do> {
         vec![Do::Send { id, kind, payload }]
     }
@@ -231,8 +245,8 @@ mod tests {
         vec![Do::Tell(text.into())]
     }
 
-    fn ask(question: &str, about: &Press) -> Vec<Do> {
-        vec![Do::Ask { question: question.into(), about: about.clone() }]
+    fn ask(id: u64, question: &str, about: &Press) -> Vec<Do> {
+        vec![Do::Ask { id, question: question.into(), about: about.clone() }]
     }
 
     fn open(arguments: &[&str]) -> Vec<Do> {
@@ -251,12 +265,12 @@ mod tests {
         Press::DeleteCopy(JOB.into())
     }
 
-    /// The question before the copy of the disc `title` is deleted, once the engine has answered `found`.
-    fn question(title: &str, show: bool, found: Value) -> String {
+    /// The question before the copy of `disc` is deleted, once the engine has answered `found`.
+    fn question(disc: PressedDisc, found: Value) -> String {
         let mut page = Page::default();
-        page.asks.press(delete(), title, show, &mut page.ids);
+        page.asks.press(delete(), &disc, &mut page.ids);
         match page.asks.answered(1, Ok(found)).as_slice() {
-            [Do::Ask { question, about }] if *about == delete() => question.clone(),
+            [Do::Ask { question, about, .. }] if *about == delete() => question.clone(),
             other => panic!("not the question: {other:?}"),
         }
     }
@@ -290,17 +304,17 @@ mod tests {
     fn stop_asks_first() {
         let mut page = Page::default();
         let question = "Stop copying The Paper Lighthouse? You can start it again later.";
-        assert_eq!(page.press(stop()), ask(question, &stop()));
+        assert_eq!(page.press(stop()), ask(1, question, &stop()));
         assert_eq!(page.pending(), []);
-        assert_eq!(page.confirmed(stop(), false), []);
+        assert_eq!(page.confirmed(1, false), []);
         assert_eq!(page.pending(), []);
 
-        assert_eq!(page.press(stop()), ask(question, &stop()));
-        assert_eq!(page.confirmed(stop(), true), about_the_job(1, "cancel"));
+        assert_eq!(page.press(stop()), ask(2, question, &stop()));
+        assert_eq!(page.confirmed(2, true), about_the_job(3, "cancel"));
         // The engine answers only when the step has ended.
         assert_eq!(page.pending(), [stop()]);
         assert_eq!(page.press(stop()), []);
-        assert_eq!(page.ok(1), []);
+        assert_eq!(page.ok(3), []);
         assert_eq!(page.pending(), []);
     }
 
@@ -311,17 +325,17 @@ mod tests {
         assert_eq!(page.press(stop()).len(), 1);
         assert_eq!(page.press(stop()), []);
         assert_eq!(page.pending(), []);
-        assert_eq!(page.press(delete()), about_the_job(1, "discard_preview"));
-        assert_eq!(page.asks.answered(1, Ok(json!({ "bytes": 5, "files": 1 }))).len(), 1);
+        assert_eq!(page.press(delete()), about_the_job(2, "discard_preview"));
+        assert_eq!(page.asks.answered(2, Ok(json!({ "bytes": 5, "files": 1 }))).len(), 1);
         assert_eq!(page.press(delete()), []);
         assert_eq!(page.pending(), []);
         // The two questions do not stand in for each other, and each is answered once.
-        assert_eq!(page.confirmed(stop(), false), []);
-        assert_eq!(page.confirmed(stop(), true), []);
-        assert_eq!(page.confirmed(delete(), true), about_the_job(2, "discard"));
-        assert_eq!(page.confirmed(delete(), true), []);
-        // Nothing asks before these.
-        assert_eq!(page.confirmed(try_again(), true), []);
+        assert_eq!(page.confirmed(1, false), []);
+        assert_eq!(page.confirmed(1, true), []);
+        assert_eq!(page.confirmed(2, true), about_the_job(3, "discard"));
+        assert_eq!(page.confirmed(2, true), []);
+        // Nothing has this number.
+        assert_eq!(page.confirmed(9, true), []);
     }
 
     #[test]
@@ -332,20 +346,20 @@ mod tests {
         let whole = "Delete the copy of The Paper Lighthouse? This frees 48 GB. To have the movie, you need to put the \
                      disc in again and copy it once more.";
         let found = json!({ "bytes": 48_300_000_000_u64, "files": 3 });
-        assert_eq!(page.asks.answered(1, Ok(found)), ask(whole, &delete()));
+        assert_eq!(page.asks.answered(1, Ok(found)), ask(1, whole, &delete()));
         assert_eq!(page.pending(), []);
         // The disc's identity is not remembered: the payload has the job and nothing else.
-        assert_eq!(page.confirmed(delete(), true), about_the_job(2, "discard"));
+        assert_eq!(page.confirmed(1, true), about_the_job(2, "discard"));
         assert_eq!(page.pending(), [delete()]);
         assert_eq!(page.ok(2), []);
         assert_eq!(page.pending(), []);
 
         let without_size = "Delete the copy of The Paper Lighthouse? To have the movie, you need to put the disc in \
                             again and copy it once more.";
-        assert_eq!(question(LIGHTHOUSE, false, json!({ "unknown": "the staging share did not answer" })), without_size);
+        assert_eq!(question(movie(LIGHTHOUSE), json!({ "unknown": "the staging share did not answer" })), without_size);
         let kept = |files: u64| {
             let found = json!({ "bytes": 48_300_000_000_u64, "files": 3, "kept_files": files, "kept_bytes": 7 });
-            question(LIGHTHOUSE, false, found)
+            question(movie(LIGHTHOUSE), found)
         };
         assert_eq!(kept(2), format!("{whole} 2 older files that lazymkv moved aside stay for now."));
         assert_eq!(kept(1), format!("{whole} 1 older file that lazymkv moved aside stays for now."));
@@ -354,7 +368,7 @@ mod tests {
 
     #[test]
     fn deleting_little() {
-        let of = |bytes: u64| question(LIGHTHOUSE, false, json!({ "bytes": bytes, "files": 1 }));
+        let of = |bytes: u64| question(movie(LIGHTHOUSE), json!({ "bytes": bytes, "files": 1 }));
         let end = "To have the movie, you need to put the disc in again and copy it once more.";
         assert_eq!(of(0), format!("Delete the copy of The Paper Lighthouse? {end}"));
         assert_eq!(of(1), format!("Delete the copy of The Paper Lighthouse? This frees less than 1 GB. {end}"));
@@ -363,17 +377,56 @@ mod tests {
 
     #[test]
     fn deleting_a_show_speaks_of_its_episodes() {
+        let show = PressedDisc { show: true, ..movie(STATION) };
         assert_eq!(
-            question(STATION, true, json!({ "bytes": 48_300_000_000_u64, "files": 3 })),
+            question(show, json!({ "bytes": 48_300_000_000_u64, "files": 3 })),
             "Delete the copy of Marmalade Station? This frees 48 GB. To have the episodes, you need to put the disc in \
              again and copy it once more."
         );
     }
 
+    /// The old sentence would be untrue then, and read as if the library's movie goes too (SP-E40).
+    #[test]
+    fn deleting_leaves_the_library_as_it_is() {
+        let found = || json!({ "bytes": 48_300_000_000_u64, "files": 3, "kept_files": 2 });
+        let kept = "2 older files that lazymkv moved aside stay for now.";
+        let movie = PressedDisc { in_library: true, ..movie(LIGHTHOUSE) };
+        let said = "Delete the copy of The Paper Lighthouse? This frees 48 GB. The movie in your library stays.";
+        assert_eq!(question(movie, found()), format!("{said} {kept}"));
+        let show = PressedDisc { title: STATION.into(), show: true, in_library: true };
+        let said = "Delete the copy of Marmalade Station? This frees 48 GB. The episodes in your library stay.";
+        assert_eq!(question(show, found()), format!("{said} {kept}"));
+    }
+
+    /// Windows' box stays on the screen when the connection is lost, so two of them can ask the same (SP-E41).
+    #[test]
+    fn an_old_question_does_not_answer_a_new_one() {
+        for yes in [true, false] {
+            let mut page = Page::default();
+            let question = "Stop copying The Paper Lighthouse? You can start it again later.";
+            assert_eq!(page.press(stop()), ask(1, question, &stop()));
+            page.asks.lost();
+            assert_eq!(page.press(stop()), ask(2, question, &stop()));
+            assert_eq!(page.confirmed(1, yes), [], "{yes}");
+            assert_eq!(page.pending(), [], "{yes}");
+            // The new one is still on the screen, and still counts.
+            assert_eq!(page.press(stop()), [], "{yes}");
+            assert_eq!(page.confirmed(2, true), about_the_job(3, "cancel"), "{yes}");
+
+            page.press(delete());
+            page.ok(4);
+            page.asks.lost();
+            page.press(delete());
+            page.ok(5);
+            assert_eq!(page.confirmed(4, yes), [], "{yes}");
+            assert_eq!(page.confirmed(5, true), about_the_job(6, "discard"), "{yes}");
+        }
+    }
+
     /// The question is worth more than its size.
     #[test]
     fn an_answer_that_is_not_as_expected_has_no_size() {
-        let without_size = question(LIGHTHOUSE, false, json!({ "unknown": "a reason" }));
+        let without_size = question(movie(LIGHTHOUSE), json!({ "unknown": "a reason" }));
         for found in [
             Value::Null,
             json!([]),
@@ -382,14 +435,14 @@ mod tests {
             json!({ "bytes": "48", "files": 1, "kept_files": "2" }),
             json!({ "bytes": -5, "kept_files": 1.5 }),
         ] {
-            assert_eq!(question(LIGHTHOUSE, false, found.clone()), without_size, "{found}");
+            assert_eq!(question(movie(LIGHTHOUSE), found.clone()), without_size, "{found}");
         }
     }
 
     /// A title is somebody else's text (SP-E27).
     #[test]
     fn a_title_with_braces_is_only_a_title() {
-        let said = question("{size} {title}", false, json!({ "bytes": 48_300_000_000_u64, "files": 1 }));
+        let said = question(movie("{size} {title}"), json!({ "bytes": 48_300_000_000_u64, "files": 1 }));
         assert!(said.starts_with("Delete the copy of {size} {title}? This frees 48 GB. "), "{said}");
     }
 
@@ -407,18 +460,18 @@ mod tests {
         }
         let mut page = Page::default();
         page.press(stop());
-        page.confirmed(stop(), true);
-        assert_eq!(page.refused(1, reason), tell(refusal));
+        page.confirmed(1, true);
+        assert_eq!(page.refused(2, reason), tell(refusal));
         assert_eq!(page.pending(), []);
         assert_eq!(page.press(stop()).len(), 1);
         // The deletion itself, after the question.
-        page.press(delete());
-        page.asks.answered(2, Ok(Value::Null));
-        page.confirmed(delete(), true);
-        assert_eq!(page.refused(3, reason), tell(refusal));
         assert_eq!(page.press(delete()), about_the_job(4, "discard_preview"));
+        page.ok(4);
+        page.confirmed(4, true);
+        assert_eq!(page.refused(5, reason), tell(refusal));
+        assert_eq!(page.press(delete()), about_the_job(6, "discard_preview"));
         // Without a reason nothing stands below the sentence.
-        assert_eq!(page.refused(4, " "), tell("lazymkv could not do that."));
+        assert_eq!(page.refused(6, " "), tell("lazymkv could not do that."));
     }
 
     #[test]
@@ -475,11 +528,11 @@ mod tests {
         // What comes late belongs to nothing.
         assert_eq!(page.refused(1, "a reason"), []);
         assert_eq!(page.asks.answered(2, Ok(json!({ "bytes": 5, "files": 1 }))), []);
-        assert_eq!(page.confirmed(stop(), true), []);
+        assert_eq!(page.confirmed(3, true), []);
         assert_eq!(page.pending(), []);
-        assert_eq!(page.press(try_again()), about_the_job(3, "retry"));
+        assert_eq!(page.press(try_again()), about_the_job(4, "retry"));
         assert_eq!(page.press(stop()).len(), 1);
-        assert_eq!(page.confirmed(stop(), true), about_the_job(4, "cancel"));
+        assert_eq!(page.confirmed(5, true), about_the_job(6, "cancel"));
     }
 
     /// `Linker` answers these (SP-E36).
@@ -516,8 +569,8 @@ mod tests {
         assert_eq!(read(page.press(one)), Request::RunSelftest { names: vec!["java".into()] });
         assert_eq!(read(page.press(delete())), Request::DiscardPreview { job: job() });
         page.ok(5);
-        assert_eq!(read(page.confirmed(delete(), true)), Request::Discard { job: job(), remember: None });
+        assert_eq!(read(page.confirmed(5, true)), Request::Discard { job: job(), remember: None });
         page.press(stop());
-        assert_eq!(read(page.confirmed(stop(), true)), Request::Cancel { job: job() });
+        assert_eq!(read(page.confirmed(7, true)), Request::Cancel { job: job() });
     }
 }

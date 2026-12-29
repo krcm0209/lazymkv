@@ -847,7 +847,10 @@ fn a_press_without_an_answer_shows_on_its_button() {
 /// A question before a press names the disc as the page does, and knows a show from a movie (SP-E34).
 #[test]
 fn a_press_names_its_disc_as_the_page_does() {
-    let named = |story: &Story, press: Press| title_and_show(&press, &story.picture);
+    let named = |story: &Story, press: Press| {
+        let PressedDisc { title, show, .. } = disc_of(&press, &story.picture);
+        (title, show)
+    };
     let of_job = |story: &Story| {
         let presses = [Press::Answer, Press::TryAgain, Press::DeleteCopy, Press::CopyAgain, Press::Stop];
         let mut found = presses.map(|press| named(story, press("lighthouse".into()))).to_vec();
@@ -878,10 +881,62 @@ fn a_press_names_its_disc_as_the_page_does() {
 
     // The job is gone between the look and the press: the question still has no hole.
     assert_eq!(named(&quiet(), Press::Stop("gone".into())), ("your disc".into(), false));
-    assert_eq!(title_and_show(&Press::Stop("gone".into()), &Picture::new()), ("your disc".into(), false));
+    let nothing_known = disc_of(&Press::Stop("gone".into()), &Picture::new());
+    assert_eq!(nothing_known, PressedDisc { title: "your disc".into(), show: false, in_library: false });
     for press in [Press::AnswerKeep, Press::CheckAgain(None), Press::Link(LinkPress::Start)] {
-        assert_eq!(named(&quiet(), press), (String::new(), false));
+        assert_eq!(disc_of(&press, &quiet().picture), PressedDisc::default());
     }
+}
+
+/// A disc that was copied again, or a filed job that was worked on again, can fail: what was filed before is still in
+/// the library (SP-E40).
+#[test]
+fn a_press_knows_what_is_in_the_library() {
+    let stopped = |change: fn(&mut JobSummary)| {
+        let mut job = lighthouse(at(20, 8), failed(FailureClass::Unknown, State::Ripping));
+        change(&mut job);
+        job
+    };
+    // As (show, in the library), of the lighthouse's job after those of `before`.
+    let found = |before: Vec<JobSummary>, job: JobSummary| {
+        let story = Story::begins(all_well(), before).job(job);
+        let PressedDisc { show, in_library, .. } = disc_of(&Press::DeleteCopy("lighthouse".into()), &story.picture);
+        (show, in_library)
+    };
+    let as_a_show = |job: &mut JobSummary| job.episodes = Some("season 1, episodes 1 to 3".into());
+    // A job of the lighthouse's disc that filed it at 6 PM.
+    let first = |episodes: Option<&str>| JobSummary {
+        fingerprint: "lighthouse".into(),
+        ..filed("first", LIGHTHOUSE, episodes, at(18, 0))
+    };
+    assert_eq!(found(vec![], stopped(|_| {})), (false, false));
+    assert_eq!(found(vec![], stopped(as_a_show)), (true, false));
+
+    // The disc was copied again.
+    assert_eq!(found(vec![first(None)], stopped(|_| {})), (false, true));
+    let episodes = Some("season 1, episodes 1 to 3");
+    assert_eq!(found(vec![first(episodes)], stopped(as_a_show)), (true, true));
+    // The new copy failed before lazymkv knew its episodes. It is the same disc.
+    assert_eq!(found(vec![first(episodes)], stopped(|_| {})), (true, true));
+    // The first job is worked on again just now.
+    let again = JobSummary { state: State::Decided { approved: None }, ..first(None) };
+    assert_eq!(found(vec![again], stopped(|_| {})), (false, true));
+
+    // The filed job itself was worked on again.
+    assert_eq!(found(vec![], stopped(|job| job.filed_unix = Some(at(18, 0)))), (false, true));
+    let filed_show = |job: &mut JobSummary| {
+        job.filed_unix = Some(at(18, 0));
+        job.episodes = Some("season 1, episodes 1 to 3".into());
+    };
+    assert_eq!(found(vec![], stopped(filed_show)), (true, true));
+
+    // Another disc, one that nobody can tell from another, and a first copy that failed as well.
+    assert_eq!(found(vec![filed("harbour", HARBOUR, None, at(18, 0))], stopped(|_| {})), (false, false));
+    let unknown = JobSummary { fingerprint: String::new(), ..first(None) };
+    assert_eq!(found(vec![unknown], stopped(|job| job.fingerprint = String::new())), (false, false));
+    let failed_too = failed(FailureClass::Unknown, State::Ripping);
+    let failed_too = JobSummary { state: failed_too, filed_unix: None, ..first(None) };
+    assert_eq!(found(vec![failed_too], stopped(|_| {})), (false, false));
 }
 
 /// Within a sentence "Your disc" would read like a title (SP-E39).
@@ -890,8 +945,7 @@ fn a_question_about_a_disc_without_a_title() {
     let doubtful = |job: &mut JobSummary| job.review_reasons = vec![ReviewReason::IdentityUnknown];
     let asks_about = |story: &Story, press: Press| {
         let (mut asks, mut ids) = (Asks::new(), Ids::new());
-        let (title, show) = title_and_show(&press, &story.picture);
-        let mut done = asks.press(press.clone(), &title, show, &mut ids);
+        let mut done = asks.press(press.clone(), &disc_of(&press, &story.picture), &mut ids);
         if matches!(press, Press::DeleteCopy(_)) {
             done = asks.answered(1, Ok(serde_json::json!({ "bytes": 48_300_000_000_u64, "files": 1 })));
         }

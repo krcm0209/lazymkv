@@ -254,8 +254,10 @@ lazymkv asks before it stops a copy and before it deletes one. You answer with Y
 | Stop copying {title}? You can start it again later. | "Stop this copy" was pressed; for example Stop copying The Paper Lighthouse? You can start it again later. |
 | Delete the copy of {title}? | "Delete this copy" was pressed; for example Delete the copy of The Paper Lighthouse? The next lines follow in the same question. |
 | This frees {size}. | the size is known; for example This frees 48 GB. |
-| To have the movie, you need to put the disc in again and copy it once more. | always, for a movie |
-| To have the episodes, you need to put the disc in again and copy it once more. | always, for a show |
+| To have the movie, you need to put the disc in again and copy it once more. | for a movie that is not in your library |
+| To have the episodes, you need to put the disc in again and copy it once more. | the same, for a show |
+| The movie in your library stays. | in their place, for a movie that is in your library already; for example when you copied its disc a second time |
+| The episodes in your library stay. | the same, for a show |
 | {count} older files that lazymkv moved aside stay for now. | you had lazymkv replace files in your library, and it still keeps the old ones; for example 2 older files that lazymkv moved aside stay for now. |
 | 1 older file that lazymkv moved aside stays for now. | the same, for one file |
 | your disc | for `{title}` in these questions, when lazymkv has no sure title for the disc; for example Stop copying your disc? |

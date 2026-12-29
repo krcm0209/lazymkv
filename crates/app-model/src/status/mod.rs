@@ -279,12 +279,23 @@ pub fn status(link: &Link, picture: &Picture, pending: &BTreeSet<Press>, clock: 
     Status { sign, digits, bulbs, note, cards, running, said }
 }
 
-/// What a question about `press` calls its disc, and whether that is a show's (SP-E34). It is the title that the page
-/// has for the disc, but "your disc" within a sentence (SP-E39). Empty and false for a press that is about no job.
-pub fn title_and_show(press: &Press, picture: &Picture) -> (String, bool) {
+/// What a question before a press says about its disc.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PressedDisc {
+    /// What the question calls it: the page's title for it, or "your disc" within a sentence (SP-E39).
+    pub title: String,
+    /// It is a show's, so the question speaks of episodes and not of a movie (SP-E34).
+    pub show: bool,
+    /// The movie or the episodes are in the library already, from an earlier copy of the disc or an earlier filing of
+    /// this one. The library keeps them when this copy is deleted (SP-E40).
+    pub in_library: bool,
+}
+
+/// The disc that `press` is about, for [`crate::asks::Asks::press`]. All empty for a press that is about no job.
+pub fn disc_of(press: &Press, picture: &Picture) -> PressedDisc {
     let id = match press {
         Press::Answer(id) | Press::TryAgain(id) | Press::DeleteCopy(id) | Press::CopyAgain(id) | Press::Stop(id) => id,
-        Press::AnswerKeep | Press::CheckAgain(_) | Press::Link(_) => return Default::default(),
+        Press::AnswerKeep | Press::CheckAgain(_) | Press::Link(_) => return PressedDisc::default(),
     };
     let job = job_of(picture, id);
     // The engine tells of its last jobs only, so the job that copied a disc before may not be among them.
@@ -293,7 +304,13 @@ pub fn title_and_show(press: &Press, picture: &Picture) -> (String, bool) {
         Some(job) => title_of(picture, job),
         None => aside().and_then(|aside| title_of_aside(picture, aside)),
     };
-    (title.unwrap_or(words::ASK_YOUR_DISC).into(), job.is_some_and(|job| cards::is_show(&job.summary)))
+    let filed = job.and_then(|job| picture.jobs().find(|other| was_filed(other) && of_one_disc(job, other)));
+    PressedDisc {
+        title: title.unwrap_or(words::ASK_YOUR_DISC).into(),
+        // A new copy can fail before lazymkv knows its episodes; the job that filed the disc knows them.
+        show: job.into_iter().chain(filed).any(|job| cards::is_show(&job.summary)),
+        in_library: filed.is_some(),
+    }
 }
 
 /// What the page of a connected app is made from.
@@ -377,6 +394,17 @@ impl<'a> View<'a> {
 /// The job `id`, None for one that the engine did not tell of.
 fn job_of<'a>(picture: &'a Picture, id: &str) -> Option<&'a KnownJob> {
     picture.jobs().find(|job| job.summary.id == id)
+}
+
+/// Whether `job` has put something in the library, also when it is worked on again since then.
+fn was_filed(job: &KnownJob) -> bool {
+    job.summary.filed_unix.is_some() || matches!(job.summary.state, State::Filed)
+}
+
+/// Whether the two are one job, or two of the same disc. A job without a fingerprint may be of any disc.
+fn of_one_disc(job: &KnownJob, other: &KnownJob) -> bool {
+    let (job, other) = (&job.summary, &other.summary);
+    job.id == other.id || !job.fingerprint.is_empty() && job.fingerprint == other.fingerprint
 }
 
 /// The name of the disc in the drive `id`.
