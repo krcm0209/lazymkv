@@ -44,6 +44,7 @@ The design promised that `lazymkvctl review` changes in two places only. With th
 - Commits: signed, the owner's identity, no agent lines, and none in the pull requests' texts.
 - Subagents get a model by name: Sonnet for Tasks 3 and 10, Opus for the others and for every review.
 - krcm0209/lazymkv#152 changes `ipc.rs`, `owner.rs`, `words.rs`, `store.rs` and `lib.rs`; the status page's second half changes `ipc.rs`, `words.rs`, `owner.rs` and `review_cuts.rs`. Whoever is second merges main first. `held_short_line` and `words.rs` are the status page's, not this plan's.
+- krcm0209/lazymkv#143 (the status page's first half) names `JobSummary` and `Request::Discard` in full in `crates/app-model`: in the tests' helpers of `src/{incoming,picture,samples}.rs`, and in tests in `src/{asks,session}.rs` and `tests/pipe.rs`. Once it is in main, Task 2 adds `answered: false` and `stamp: None` there and runs `CARGO test --locked --offline -p lazymkv-app-model` too. If this plan's first half is in main first, that pull request adds them. The app's own line for `answered` is the status page's second half's.
 
 ## Review Focus
 
