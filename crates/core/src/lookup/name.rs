@@ -7,8 +7,9 @@
 //! A name is read in tokens, parts and pieces. The tokens are its words once underscores are spaces (split on
 //! whitespace); each token splits on hyphens into parts; each part splits into pieces, the maximal runs of ASCII
 //! digits and of other characters. `EXAMPLE SHOW S3D3` has the pieces `EXAMPLE`, `SHOW`, `S`, `3`, `D`, `3`, and `Pan's`
-//! is one piece. A season marker is a piece `season`, `series` or `s` (any case) followed by a digit piece; a disc
-//! number is a piece `disc` or `d` followed by a digit piece, or `disc` followed by a number in words or in Roman
+//! is one piece. A season marker is a piece `season`, `series` or `s` (any case) followed by a digit piece, or a season
+//! number in words after the show's name, such as `Season One` and `The Complete First Season` (`season_in_words`). A
+//! disc number is a piece `disc` or `d` followed by a digit piece, or `disc` followed by a number in words or in Roman
 //! numerals, with or without brackets around the two (`marker_at`). A piece of a tag token or of a tag part belongs to
 //! no marker, so the `S` and the `D` of the format tag `S3D` (stereoscopic 3D) start none (spec 8.2, ruling OR6).
 //! Cleaning drops a part whose every piece belongs to a marker, and the region and format tags; the name with its tags kept
@@ -86,6 +87,8 @@ struct Marker {
 
 /// The words that start a season marker (spec 8.2 "`season`, `series` or `s` followed by a number").
 const SEASON_WORDS: [&str; 3] = ["season", "series", "s"];
+/// Those of them after which the number may be in words, and after whose number a sign goes with it (PU14-W1, W3).
+const LONG_SEASON_WORDS: [&str; 2] = ["season", "series"];
 /// The words that start a disc number (spec 8.1 "`DISC 1`, `D1`").
 const DISC_WORDS: [&str; 2] = ["disc", "d"];
 /// The numbers after `disc` or a part word that are no digits, folded: one to ten in words, then in Roman numerals.
@@ -94,11 +97,126 @@ const NUMBER_WORDS: [&str; 20] = [
     "vii", "viii", "ix", "x",
 ];
 
-/// The marker that starts at the piece `start`: a season word or a disc word and the digits after it. A disc number may
-/// stand in round or square brackets of its own (`(Disc 1)`, but not `(Disc 1 of 2)`), and after `disc` it may be a
-/// word of `NUMBER_WORDS` that is a whole hyphen part (`DISC ONE`, `Disc II`; not `D II`, not `Disc V2`), with no
-/// further part but a tag after it in its token (`Disc II-UHD`, not `Disc X-Example`; the owner, 2026-12-29).
-fn marker_at(pieces: &[Piece], start: usize) -> Option<Marker> {
+/// One to nineteen in words, folded, as a cardinal and as an ordinal: the number is the index plus one.
+const UNITS: [[&str; 2]; 19] = [
+    ["one", "first"],
+    ["two", "second"],
+    ["three", "third"],
+    ["four", "fourth"],
+    ["five", "fifth"],
+    ["six", "sixth"],
+    ["seven", "seventh"],
+    ["eight", "eighth"],
+    ["nine", "ninth"],
+    ["ten", "tenth"],
+    ["eleven", "eleventh"],
+    ["twelve", "twelfth"],
+    ["thirteen", "thirteenth"],
+    ["fourteen", "fourteenth"],
+    ["fifteen", "fifteenth"],
+    ["sixteen", "sixteenth"],
+    ["seventeen", "seventeenth"],
+    ["eighteen", "eighteenth"],
+    ["nineteen", "nineteenth"],
+];
+/// Twenty to ninety in the same way: the number is ten times the index plus two.
+const TENS: [[&str; 2]; 8] = [
+    ["twenty", "twentieth"],
+    ["thirty", "thirtieth"],
+    ["forty", "fortieth"],
+    ["fifty", "fiftieth"],
+    ["sixty", "sixtieth"],
+    ["seventy", "seventieth"],
+    ["eighty", "eightieth"],
+    ["ninety", "ninetieth"],
+];
+
+/// `word` without one comma, colon or semicolon at its end.
+fn without_sign(word: &str) -> &str {
+    word.strip_suffix([',', ':', ';']).unwrap_or(word)
+}
+
+/// The number from one to ninety-nine that `words` begin with, and how many of them it takes: a cardinal, whose last
+/// word may carry a sign (`without_sign`), or an ordinal, which carries none.
+fn number_in_words(words: &[String], ordinal: bool) -> Option<(u32, usize)> {
+    let form = usize::from(ordinal);
+    let find = |table: &[[&str; 2]], at: usize| {
+        let word = words.get(at).map(|word| if ordinal { word } else { without_sign(word) })?;
+        table.iter().position(|spelled| spelled[form] == word).map(|index| index as u32)
+    };
+    // `Twenty: One` is twenty and something else, so the tens word before a unit carries no sign.
+    let tens = words.first().and_then(|word| TENS.iter().position(|spelled| spelled[0] == word));
+    if let (Some(tens), Some(unit)) = (tens, find(&UNITS[..9], 1)) {
+        return Some(((tens as u32 + 2) * 10 + unit + 1, 2));
+    }
+    let number = find(&TENS, 0).map(|tens| (tens + 2) * 10).or_else(|| find(&UNITS, 0).map(|unit| unit + 1))?;
+    Some((number, 1))
+}
+
+/// Words that show that the ordinal after them is only the end of a longer number or list: `The First Season` is read
+/// from `The` or not at all, and `First and Second Season` names no one season.
+const NOT_BEFORE_ORDINAL: [&str; 6] = ["the", "complete", "and", "&", "to", "through"];
+
+/// The season marker in words that starts at the piece `start`: `season` or `series` and a cardinal (`Season One`), or
+/// an ordinal and `season` or `series`, with `The`, `Complete` or both before it (`The Complete First Season`). A comma,
+/// a colon or a semicolon at its end goes with it. Its words stand together, and a hyphen joins no other word to it but
+/// a tag after it (`Mini-Series One` has none). An ordinal without `Complete` is the title's own when another season
+/// number follows (`Safety First Season 2`). The caller sees to it that a title stands before it (the owner,
+/// 2026-12-29; PU14-W1 to W5).
+fn season_in_words(pieces: &[Piece], start: usize) -> Option<Marker> {
+    let apart = |first: &Piece, second: &Piece| second.token > first.token + 1;
+    let before = pieces[..start].last().filter(|piece| !apart(piece, &pieces[start]));
+    if before.is_some_and(|piece| piece.token == pieces[start].token) {
+        return None;
+    }
+    let together = pieces[start..].windows(2).take_while(|pair| !apart(&pair[0], &pair[1])).count() + 1;
+    let words: Vec<String> =
+        pieces[start..start + together].iter().map(|piece| piece.text.to_ascii_lowercase()).collect();
+    let (number, length) = if LONG_SEASON_WORDS.contains(&words[0].as_str()) {
+        let (number, length) = number_in_words(&words[1..], false)?;
+        (number, 1 + length)
+    } else {
+        let the = usize::from(words[0] == "the");
+        let complete = words.get(the).is_some_and(|word| word == "complete");
+        let leading = the + usize::from(complete);
+        let (number, length) = number_in_words(&words[leading..], true)?;
+        let season = words.get(leading + length)?;
+        if !LONG_SEASON_WORDS.contains(&without_sign(season)) {
+            return None;
+        }
+        // Not from its middle: `Twenty Fifth Season` is not season 5.
+        let from_the_middle = before.is_some_and(|piece| {
+            let before = piece.text.to_ascii_lowercase();
+            NOT_BEFORE_ORDINAL.contains(&before.as_str())
+                || (leading == 0 && TENS.iter().any(|spelled| spelled[0] == before))
+        });
+        let length = leading + length + 1;
+        let digits_follow = words.get(length).is_some_and(|word| pieces[start + length].digits && !is_year(word));
+        let number_follows = without_sign(season) == season
+            && (digits_follow || number_in_words(&words[length..], false).is_some());
+        if from_the_middle || (number_follows && !complete) {
+            return None;
+        }
+        (number, length)
+    };
+    let last = &pieces[start + length - 1];
+    if pieces.get(start + length).is_some_and(|piece| piece.token == last.token && !piece.tag) {
+        return None;
+    }
+    Some(Marker { kind: MarkerKind::Season, number, pieces: start..start + length })
+}
+
+/// The marker that starts at the piece `start`: a season number in words (`season_in_words`), or a season word or a disc
+/// word and the digits after it. A comma, a colon or a semicolon at the end of the digits after `season` or `series`
+/// goes with them (`Example Show Season 7, Disc 1`; PU14-W3). The words and the sign count only when `named`: a part of
+/// a title stands before the marker (`markers`; PU14-W4). A disc number may stand in round or square brackets of its
+/// own (`(Disc 1)`, but not `(Disc 1 of 2)`), and after `disc` it may be a word of `NUMBER_WORDS` that is a whole
+/// hyphen part (`DISC ONE`, `Disc II`; not `D II`, not `Disc V2`), with no further part but a tag after it in its
+/// token (`Disc II-UHD`, not `Disc X-Example`; the owner, 2026-12-29).
+fn marker_at(pieces: &[Piece], start: usize, named: bool) -> Option<Marker> {
+    if let Some(season) = season_in_words(pieces, start).filter(|_| named) {
+        return Some(season);
+    }
     let (word, number) = (&pieces[start], pieces.get(start + 1)?);
     if word.digits || word.tag || number.tag {
         return None;
@@ -115,11 +233,14 @@ fn marker_at(pieces: &[Piece], start: usize) -> Option<Marker> {
     };
     let after = pieces.get(start + 2).filter(|piece| piece.token == number.token);
     if number.digits {
-        let closes = |piece: &Piece| piece.part == number.part && matches!(piece.text.as_str(), ")" | "]");
-        if in_brackets && !after.is_some_and(closes) {
+        let ends_with = |ends: &[&str]| {
+            after.is_some_and(|piece| piece.part == number.part && ends.contains(&piece.text.as_str()))
+        };
+        if in_brackets && !ends_with(&[")", "]"]) {
             return None;
         }
-        let end = start + if in_brackets { 3 } else { 2 };
+        let signed = named && LONG_SEASON_WORDS.contains(&lower.as_str()) && ends_with(&[",", ":", ";"]);
+        let end = start + if in_brackets || signed { 3 } else { 2 };
         return Some(Marker { kind, number: number.text.parse().ok()?, pieces: start..end });
     }
     if bare != "disc" || after.is_some_and(|piece| piece.part == number.part || !piece.tag) {
@@ -133,9 +254,15 @@ fn marker_at(pieces: &[Piece], start: usize) -> Option<Marker> {
 /// Every marker of `pieces`, left to right; a piece belongs to one marker at most.
 fn markers(pieces: &[Piece]) -> Vec<Marker> {
     let mut found: Vec<Marker> = Vec::new();
-    for start in 0..pieces.len() {
-        if found.last().is_none_or(|marker| marker.pieces.end <= start) {
-            found.extend(marker_at(pieces, start));
+    // Whether a part of a title stands before `start`: a piece with a letter or a digit, no tag and in no marker.
+    let mut named = false;
+    for (start, piece) in pieces.iter().enumerate() {
+        if found.last().is_some_and(|marker| start < marker.pieces.end) {
+            continue;
+        }
+        match marker_at(pieces, start, named) {
+            Some(marker) => found.push(marker),
+            None => named |= !piece.tag && piece.text.chars().any(char::is_alphanumeric),
         }
     }
     found
@@ -147,8 +274,9 @@ fn first_marker(raw: &str, kind: MarkerKind) -> Option<u32> {
 }
 
 /// A season number from `season N`, `series N`, `sN` or `sNN` (case-insensitive; `S3D3` gives 3; `S3D` and `3D`, format
-/// tags, give none (ruling OR6); tokens split on spaces, underscores, hyphens and the letter boundary of `S3D3`). Spec
-/// 8.1 "a season number and a disc number are parsed". Def: T4. Use: T4.
+/// tags, give none (ruling OR6); tokens split on spaces, underscores, hyphens and the letter boundary of `S3D3`), and
+/// from `Season One`, `First Season` and the like after the show's name (`season_in_words`). Spec 8.1 "a season number
+/// and a disc number are parsed". Def: T4. Use: T4.
 pub fn parse_season(raw: &str) -> Option<u32> {
     first_marker(raw, MarkerKind::Season)
 }
@@ -176,8 +304,8 @@ pub fn dropped_disc_number(raw: &str) -> Option<u32> {
         .map(|marker| marker.number)
 }
 
-/// Spec 8.2: the name contains `season`, `series` or `s` followed by a number (as `parse_season` finds it). A disc
-/// number alone never counts, and neither do the format tags `S3D` and `3D` (ruling OR6). Def: T4. Use: T4, T5.
+/// Spec 8.2: the name contains a season number, in digits or in words (as `parse_season` finds it). A disc number alone
+/// never counts, and neither do the format tags `S3D` and `3D` (ruling OR6). Def: T4. Use: T4, T5.
 pub fn has_season_marker(raw: &str) -> bool {
     parse_season(raw).is_some()
 }
@@ -743,7 +871,7 @@ mod tests {
             label_to_search(&disc_name(Some(name), label).unwrap(), label).map(|label| label.cleaned)
         };
         assert_eq!(
-            query("Example Show: Season Three", Some("EXAMPLE_SHOW_S3D2")).as_deref(),
+            query("Example Show: The Complete Series", Some("EXAMPLE_SHOW_S3D2")).as_deref(),
             Some("EXAMPLE SHOW")
         );
         // A generic name was never searched, so any label with letters says something else.
@@ -751,6 +879,7 @@ mod tests {
         for (name, label) in [
             ("Example Show", Some("EXAMPLE_SHOW")),
             ("Example Show", Some("EXAMPLE_SHOW_S1_D1")),
+            ("Example Show: Season Three", Some("EXAMPLE_SHOW_S3D2")),
             ("Piranha 3D", Some("PIRANHA")),
             ("Example Show", Some("DVD_VIDEO")),
             ("Example Show", Some("  ")),
@@ -902,13 +1031,166 @@ mod tests {
     }
 
     #[test]
-    fn a_season_in_words_or_in_brackets_is_read_as_before() {
-        for raw in ["Example Show Season One", "Example Show (Season 2)", "Example Show (S2)", "Example Show Series II"] {
-            assert_eq!((parse_season(raw), parse_disc_number(raw)), (None, None), "{raw}");
-            assert!(!has_season_marker(raw), "{raw}");
-            assert_eq!(clean(raw), raw, "{raw}");
+    fn a_season_number_in_words_is_read_and_removed() {
+        let spelled = [
+            (1, "One", "First"),
+            (2, "Two", "Second"),
+            (3, "Three", "Third"),
+            (4, "Four", "Fourth"),
+            (5, "Five", "Fifth"),
+            (6, "Six", "Sixth"),
+            (7, "Seven", "Seventh"),
+            (8, "Eight", "Eighth"),
+            (9, "Nine", "Ninth"),
+            (10, "Ten", "Tenth"),
+            (11, "Eleven", "Eleventh"),
+            (12, "Twelve", "Twelfth"),
+            (13, "Thirteen", "Thirteenth"),
+            (14, "Fourteen", "Fourteenth"),
+            (15, "Fifteen", "Fifteenth"),
+            (16, "Sixteen", "Sixteenth"),
+            (17, "Seventeen", "Seventeenth"),
+            (18, "Eighteen", "Eighteenth"),
+            (19, "Nineteen", "Nineteenth"),
+            (20, "Twenty", "Twentieth"),
+            (21, "Twenty-One", "Twenty-First"),
+            (25, "Twenty Five", "Twenty Fifth"),
+            (30, "Thirty", "Thirtieth"),
+            (48, "Forty-Eight", "Forty-Eighth"),
+            (99, "Ninety-Nine", "Ninety-Ninth"),
+        ];
+        for (number, cardinal, ordinal) in spelled {
+            for raw in [
+                format!("Example Show Season {cardinal}"),
+                format!("EXAMPLE_SHOW_SEASON_{}_D1", cardinal.to_uppercase()),
+                format!("example show - series {} - disc 1", cardinal.to_lowercase()),
+                format!("Example Show: Season {cardinal}: Disc One"),
+                format!("Example Show Season {cardinal}, Disc 1"),
+                format!("Example Show Season {cardinal} - Blu-ray™"),
+                format!("Example Show: The Complete {ordinal} Season"),
+                format!("EXAMPLE_SHOW_COMPLETE_{}_SEASON_D1", ordinal.to_uppercase()),
+                format!("Example Show - The {ordinal} Season, Disc 1"),
+                format!("example show {} series (disc 1)", ordinal.to_lowercase()),
+            ] {
+                assert_eq!(parse_season(&raw), Some(number), "{raw}");
+                assert!(has_season_marker(&raw), "{raw}");
+                assert_eq!(fold_name(&clean(&raw)), "example show", "{raw}");
+                assert_eq!(fold_name(&tagged(&raw)), "example show", "{raw}");
+            }
         }
-        // Brackets around more than the disc number leave it as it was read before.
+        let name = disc_name(Some("Example Show: The Complete Second Season - Disc Three"), None).unwrap();
+        assert_eq!((name.cleaned.as_str(), name.season, name.disc), ("Example Show: -", Some(2), Some(3)));
+        assert_eq!(clean("Example Show Season One-UHD"), "Example Show");
+    }
+
+    #[test]
+    fn a_sign_after_a_season_number_goes_with_it() {
+        for (raw, number) in [
+            ("Example Show - Season 7,  Disc 1", 7),
+            ("Example Show: Season 12: Disc 1", 12),
+            ("EXAMPLE_SHOW_SERIES_2;_DISC_1", 2),
+        ] {
+            assert_eq!(parse_season(raw), Some(number), "{raw}");
+            assert_eq!(fold_name(&clean(raw)), "example show", "{raw}");
+        }
+        // Only a sign that stands at the end of the number, and only after the whole word.
+        assert_eq!(clean("Example Show Season 4.5 (Disc 1)"), "Example Show 4.5");
+        assert_eq!(clean("Example Show Season 1,2"), "Example Show 1,2");
+        assert_eq!(clean("Example S4: The Example"), "Example S4: The Example");
+        // A film may be named like this, so a name that begins with it keeps what it kept.
+        assert_eq!(clean("Series 7: The Example"), "7: The Example");
+    }
+
+    #[test]
+    fn what_only_looks_like_a_season_in_words_stays_in_the_name() {
+        for raw in [
+            // Nothing stands before it, so it may be the title.
+            "Season One",
+            "Series Seven: The Example",
+            "First Season",
+            "The First Season",
+            "The Complete First Season",
+            "Twenty-Fifth Season",
+            "The Twenty Fifth Season",
+            "4K The Fifth Season",
+            "UK Season One",
+            "– Season One",
+            // No number, or one of another form.
+            "Example Show: The Final Season",
+            "Example Show: The Complete Series",
+            "Example Show Season",
+            "Example Show Season First",
+            "Example Show First, Season",
+            "Example Show One Season",
+            "Example Show Season Oneida",
+            "Example Show Season Zero",
+            "Example Show Seasons One",
+            "Example Show S One",
+            "Example Show Series II",
+            // Joined to more, or apart.
+            "Example Show Season One-Two",
+            "Example Show Season Twenty-One-Two",
+            "Example Show First Season-Example",
+            "Example Mini-Series One",
+            "Example Show: The Complete First and Second Season",
+            "Example Show First & Second Season",
+            "Example Show Season - One Example",
+            "Example Show First - Season Example",
+            // In brackets.
+            "Example Show (Season One)",
+            "Example Show (The First Season)",
+            "Example Show (Season 2)",
+            "Example Show (S2)",
+        ] {
+            assert_eq!(parse_season(raw), None, "{raw}");
+            assert!(!has_season_marker(raw), "{raw}");
+            assert_eq!(fold_name(&tagged(raw)), fold_name(raw), "{raw}");
+        }
+        assert_eq!(clean("Disc 1 - The Fifth Season"), "- The Fifth Season");
+        assert_eq!(clean("4K Series 7: The Example"), "7: The Example");
+        // Twenty twelve is no number of a season, and surely not 32.
+        assert_eq!(parse_season("Example Show Season Twenty Twelve"), Some(20));
+        // A sign ends the number: this is season 20.
+        assert_eq!(parse_season("Example Show Season Twenty: One Example"), Some(20));
+        assert_eq!(clean("Example Show Season Twenty: One Example"), "Example Show One Example");
+        // Two seasons leave the second in the name, as `Season 1 & 2` does, so no show is taken for the first alone.
+        assert_eq!(clean("Example Show Season One & Two"), "Example Show & Two");
+    }
+
+    #[test]
+    fn an_ordinal_that_ends_the_shows_title_is_not_its_season() {
+        for (raw, title, number) in [
+            ("EXAMPLE_FIRST_SEASON_2_DISC_1", "EXAMPLE FIRST", 2),
+            ("Example the Seventh Season 1", "Example the Seventh", 1),
+            ("Example The Third Series 3", "Example The Third", 3),
+            ("Example First Season Two", "Example First", 2),
+            ("Example First: Season Two", "Example First:", 2),
+        ] {
+            assert_eq!((clean(raw).as_str(), parse_season(raw)), (title, Some(number)), "{raw}");
+        }
+        // After `Complete` it is the season's, and a year after the season is no season number.
+        for raw in ["Example Show The Complete Fifth Season 2005", "Example Show Fifth Season 2005"] {
+            assert_eq!((clean(raw).as_str(), parse_season(raw)), ("Example Show", Some(5)), "{raw}");
+        }
+        // A sign ends the season, so the word after it is no second number of it.
+        let signed = "Example Show First Season, Two Films";
+        assert_eq!((clean(signed).as_str(), parse_season(signed)), ("Example Show Two Films", Some(1)));
+    }
+
+    #[test]
+    fn a_word_of_the_title_before_a_hyphen_does_not_hide_the_season() {
+        for (raw, title, number) in [
+            ("Example, The - The Complete First Season - Disc 1", "Example, The - -", 1),
+            ("Example, The - Second Season", "Example, The -", 2),
+            ("Example Thirty - The First Season", "Example Thirty -", 1),
+            ("Example Thirty The First Season", "Example Thirty", 1),
+        ] {
+            assert_eq!((clean(raw).as_str(), parse_season(raw)), (title, Some(number)), "{raw}");
+        }
+    }
+
+    #[test]
+    fn brackets_around_more_than_the_disc_number_are_read_as_before() {
         for raw in ["Example Show (Season 1 Disc 2)", "[Example Show S1 D2]"] {
             assert_eq!(parse_disc_number(raw), Some(2), "{raw}");
         }
