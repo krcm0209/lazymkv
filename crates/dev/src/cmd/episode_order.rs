@@ -2,11 +2,11 @@
 //! beside it) it counts, per disc format, how often a disc's episodes fall in order when suggestions follow the titles
 //! by title number and when they follow the source (phase 4 design part 8; plan rulings T43-R1 to T43-R5), and then
 //! how often a disc is wholly right under each form of the picture rule that suggests titles as not wanted (phase 4
-//! design part 8.3; plan rulings LO-R2 and LO-R3). Three more tables count the play-all rule by length that PU-16 of
-//! the design's section 16.1 proposes, which `core` does not have yet: the discs that become wholly right or are lost
-//! with the titles caught, and the discs whose own structure and name make them TV (8.2, 8.3 rule 3.1), once over the
-//! discs of episodes and once over the film discs. A report of counts only. Exit 0; 2 for a usage error or a folder
-//! that cannot be read.
+//! design part 8.3; plan rulings LO-R2 and LO-R3). Three more tables count forms of the play-all rule by length of
+//! PU-16 in the design's section 16.1, of which `core` has the one of 3 seconds with parts alike: the discs that become
+//! wholly right or are lost with the titles caught, and the discs whose own structure and name make them TV (8.2, 8.3
+//! rule 3.1), once over the discs of episodes and once over the film discs. A report of counts only. Exit 0; 2 for a
+//! usage error or a folder that cannot be read.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -16,8 +16,8 @@ use lazymkv_core::disc::{disc, Disc};
 use lazymkv_core::lookup::discdb::{match_titles, parse_dischash, DiscDbItem, DiscDbRecord, ItemType};
 use lazymkv_core::lookup::name::{disc_name, DiscName};
 use lazymkv_core::plan::kind::{
-    candidate_filter, disc_kind, episode_length_groups, groups, is_episode_length, play_all_of_episodes, Group, Kind,
-    TV_SPREAD_PERCENT,
+    self, candidate_filter, disc_kind, episode_length_groups, groups, is_episode_length, play_all_of_episodes, Group,
+    Kind, PLAY_ALL_SLACK_S, TV_SPREAD_PERCENT,
 };
 use lazymkv_core::plan::tv::{
     disc_format, in_order, leave_out, left_out_by_picture, parse_episode_numbers, suggest_order, without_play_all,
@@ -429,15 +429,18 @@ pub fn chosen_form(row: &LeaveOutRow) -> LeaveOut {
 /// One form of the play-all rule by length. Def: PU-16.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayAllRule {
-    /// The seconds a play-all may be longer or shorter than its parts together; the design proposes 3.
+    /// The seconds a play-all may be longer or shorter than its parts together; `core`'s rule takes PLAY_ALL_SLACK_S.
     pub slack: u32,
     /// The parts must be of about one length: the longest at most 15% longer than the shortest, as 8.2 asks of a disc's
-    /// episodes (`kind::TV_SPREAD_PERCENT`). The design's rule does not ask it.
+    /// episodes (`kind::TV_SPREAD_PERCENT`). `core`'s rule asks it.
     pub alike: bool,
 }
 
 /// The slack the design proposes, which the report's last two tables use.
-const PROPOSED_SLACK: u32 = 3;
+const PROPOSED_SLACK: u32 = PLAY_ALL_SLACK_S;
+
+/// The form that is `core`'s rule.
+const CHOSEN: PlayAllRule = PlayAllRule { slack: PLAY_ALL_SLACK_S, alike: true };
 
 /// The forms the report counts.
 const PLAY_ALL_RULES: [PlayAllRule; 6] = [
@@ -449,12 +452,22 @@ const PLAY_ALL_RULES: [PlayAllRule; 6] = [
     PlayAllRule { slack: 5, alike: true },
 ];
 
-/// The titles that are a play-all by length (PU-16's rule): a group of `ordered` whose length is within the rule's
+/// The titles that are a play-all by length in the form `rule`: the chosen form is `core`'s own function
+/// (`kind::play_all_by_length`), here for a disc of any format; the others are `play_all_by_form`. Def: PU-16.
+pub fn play_all_by_length(ordered: &[&Group], rule: PlayAllRule) -> Vec<u32> {
+    if rule == CHOSEN {
+        let owned: Vec<Group> = ordered.iter().map(|group| (*group).clone()).collect();
+        return kind::play_all_by_length(&owned, true);
+    }
+    play_all_by_form(ordered, rule)
+}
+
+/// The search for any form of the rule: a group of `ordered` whose length is within the rule's
 /// slack of the sum of two or more other groups that follow one another among the episode-length ones. Found again
 /// without the ones found until none is, as `tv::without_play_all` does, so that a play-all between two parts does not
 /// part them; the ones found still count as parts of a longer one where they lie. `ordered` is in the order of the
-/// suggestions; the groups' first titles are returned in that order. Def: PU-16, to move to `core` with the rule.
-pub fn play_all_by_length(ordered: &[&Group], rule: PlayAllRule) -> Vec<u32> {
+/// suggestions; the groups' first titles are returned in that order. Def: PU-16.
+pub fn play_all_by_form(ordered: &[&Group], rule: PlayAllRule) -> Vec<u32> {
     let all: Vec<&Group> = ordered.iter().copied().filter(|group| !group.titles.is_empty()).collect();
     let (whole, mut rest): (Vec<_>, Vec<_>) =
         all.iter().copied().enumerate().partition(|(index, _)| is_sum_of_a_run(&all, *index, rule));

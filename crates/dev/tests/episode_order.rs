@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 
 use lazymkv_core::plan::tv::{leave_out, DiscFormat, LeaveOut};
 use lazymkv_core::testsupport::scan_text;
-use lazymkv_core::plan::kind::Group;
+use lazymkv_core::plan::kind::{self, Group, PLAY_ALL_SLACK_S};
 use lazymkv_dev::cmd::episode_order::{
-    chosen_form, disc_order, leave_out_rows, play_all_by_length, play_all_disc, run, Caught, DiscOrder, FormCounts,
-    LeaveOutRow, PlayAllDisc, PlayAllRule, SaysTv, Skipped, Wholly,
+    chosen_form, disc_order, leave_out_rows, play_all_by_form, play_all_by_length, play_all_disc, run, Caught,
+    DiscOrder, FormCounts, LeaveOutRow, PlayAllDisc, PlayAllRule, SaysTv, Skipped, Wholly,
 };
 use lazymkv_dev::evidence::Ctx;
 
@@ -419,12 +419,6 @@ fn play_alls(seconds: &[u32], slack: u32) -> Vec<u32> {
     play_all_by_length(&groups.iter().collect::<Vec<&Group>>(), PlayAllRule { slack, alike: false })
 }
 
-/// The same with parts of about one length only, at 3 seconds.
-fn play_alls_alike(seconds: &[u32]) -> Vec<u32> {
-    let groups = lengths(seconds);
-    play_all_by_length(&groups.iter().collect::<Vec<&Group>>(), PlayAllRule { slack: 3, alike: true })
-}
-
 const M: u32 = 60;
 
 /// The rule as the design's section 16.1 words it.
@@ -465,16 +459,45 @@ fn a_play_all_may_be_a_part_of_another() {
     assert_eq!(play_alls(&[22 * M, 22 * M, 44 * M, 88 * M], 3), [3, 4]);
 }
 
+/// The lists of `core`'s tests of its own rule (`plan::kind`), then an empty one and one of a single title.
+const LISTS: [&[u32]; 19] = [
+    &[88 * M, 22 * M, 22 * M, 22 * M, 22 * M],
+    &[22 * M, 22 * M, 22 * M, 22 * M, 88 * M],
+    &[44 * M + 3, 22 * M, 22 * M],
+    &[44 * M - 3, 22 * M, 22 * M],
+    &[44 * M + 4, 22 * M, 22 * M],
+    &[44 * M - 4, 22 * M, 22 * M],
+    &[45 * M, 45 * M, 45 * M, 135 * M],
+    &[22 * M, 22 * M, 22 * M],
+    &[22 * M, 30 * M, 22 * M, 44 * M],
+    &[20 * M, 10 * M, 10 * M],
+    &[86 * M, 22 * M, 41 * M, 20 * M, 21 * M, 23 * M],
+    &[22 * M, 22 * M, 44 * M, 44 * M, 88 * M],
+    &[22 * M, 22 * M, 44 * M, 88 * M],
+    &[44 * M, 16 * M, 28 * M],
+    &[1300 + 1495, 1300, 1495],
+    &[1300 + 1496, 1300, 1496],
+    &[1000 + 1100 + 1200, 1000, 1100, 1200],
+    &[],
+    &[44 * M],
+];
+
 #[test]
-fn parts_alike_are_at_most_15_percent_apart() {
-    // Two reels of deleted scenes that happen to add up to an episode are no parts of a play-all.
+fn the_chosen_form_answers_as_the_general_search_does() {
+    let chosen = PlayAllRule { slack: PLAY_ALL_SLACK_S, alike: true };
+    for seconds in LISTS {
+        let groups = lengths(seconds);
+        let refs: Vec<&Group> = groups.iter().collect();
+        let by_core = kind::play_all_by_length(&groups, true);
+        assert_eq!(play_all_by_form(&refs, chosen), by_core, "{seconds:?}");
+        assert_eq!(play_all_by_length(&refs, chosen), by_core, "{seconds:?}");
+    }
+}
+
+#[test]
+fn parts_of_any_length_need_not_be_alike() {
+    // Two reels of deleted scenes that happen to add up to an episode.
     assert_eq!(play_alls(&[44 * M, 16 * M, 28 * M], 3), [1]);
-    assert_eq!(play_alls_alike(&[44 * M, 16 * M, 28 * M]), [0u32; 0]);
-    // Exactly 15% apart is alike, one second more is not.
-    assert_eq!(play_alls_alike(&[1300 + 1495, 1300, 1495]), [1]);
-    assert_eq!(play_alls_alike(&[1300 + 1496, 1300, 1496]), [0u32; 0]);
-    // The shortest and the longest of the whole run count, not neighbours.
-    assert_eq!(play_alls_alike(&[1000 + 1100 + 1200, 1000, 1100, 1200]), [0u32; 0]);
 }
 
 /// A made-up DVD whose label names no season, read with the rule at 3 seconds and parts of any length.

@@ -39,7 +39,7 @@ pub enum TitleRow {
     SamePicture,
     /// Another cut that is found. Today every one is kept.
     AnotherCut,
-    /// A TV title suggested as not wanted (`tv::LeftOut`).
+    /// A TV title suggested as not wanted (`tv::LeftOut`; its play-all is `PlaysOthers`).
     UnlikeTheEpisodes,
     /// `by_discdb`: a title whose item is no episode, or a title without an item.
     NotAnEpisode,

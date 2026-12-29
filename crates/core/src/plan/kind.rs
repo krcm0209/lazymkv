@@ -2,7 +2,8 @@
 //! of titles with identical segment maps (on a DVD keyed by the title number too, since its segments restart in
 //! every title), the episode-length groups and the structural TV test, TheDiscDB's kind and the disc name's season
 //! marker, and the "play all" title (a group whose segments are two or more other groups' in order) in its two readings:
-//! 8.3 rule 3.1's (every part episode-length, ruling OR1) and 8.5's (any parts, ruling OR15).
+//! 8.3 rule 3.1's (every part episode-length, ruling OR1) and 8.5's (any parts, ruling OR15), and a DVD's "play all" by
+//! its length (PU-16).
 //! `Kind` itself lives in `lookup` (identification is kind-aware) and is re-exported here. Used by `plan::movie`
 //! (Task 5), `plan::tv` and `remembered` (Task 6) and the planner (Task 7).
 
@@ -190,6 +191,55 @@ fn concatenates(rest: &[i64], groups: &[Group], part: &dyn Fn(&Group) -> bool, u
         used[index] = false;
     }
     false
+}
+
+/// The seconds a DVD's play-all may be longer or shorter than its parts together (PU-16).
+pub const PLAY_ALL_SLACK_S: u32 = 3;
+
+/// The first titles of a DVD's play-alls by length (PU-16): a group as long, within PLAY_ALL_SLACK_S, as two or more
+/// other groups that follow one another in title order, only the episode-length ones counted, the longest of them at
+/// most TV_SPREAD_PERCENT longer than the shortest. Found again without the ones found until none is; the ones found
+/// still count as parts of a longer one. Empty when `dvd` is false.
+pub fn play_all_by_length(groups: &[Group], dvd: bool) -> Vec<u32> {
+    play_all_by_length_of(&groups.iter().collect::<Vec<&Group>>(), dvd)
+}
+
+/// `play_all_by_length` over borrowed groups, taken in the order given.
+pub(crate) fn play_all_by_length_of(groups: &[&Group], dvd: bool) -> Vec<u32> {
+    if !dvd {
+        return Vec::new();
+    }
+    let all: Vec<&Group> = groups.iter().copied().filter(|group| !group.titles.is_empty()).collect();
+    // By place in `all`. A first pass over all of them, then one at a time over those not found.
+    let (mut found, mut rest): (Vec<usize>, Vec<usize>) = (0..all.len()).partition(|&at| is_sum_of_a_run(&all, at));
+    loop {
+        let left: Vec<&Group> = rest.iter().map(|&at| all[at]).collect();
+        let Some(index) = (0..left.len()).find(|&index| is_sum_of_a_run(&left, index)) else { break };
+        found.push(rest.remove(index));
+    }
+    found.sort_unstable();
+    found.into_iter().map(|at| all[at].titles[0]).collect()
+}
+
+/// Whether the group at `whole` is as long, within PLAY_ALL_SLACK_S, as two or more others in a row of about one
+/// length, only the episode-length ones counted (PU-16).
+fn is_sum_of_a_run(groups: &[&Group], whole: usize) -> bool {
+    let parts: Vec<u32> = groups
+        .iter()
+        .enumerate()
+        .filter(|(index, group)| *index != whole && is_episode_length(group))
+        .map(|(_, group)| group.seconds)
+        .collect();
+    let seconds = groups[whole].seconds;
+    (0..parts.len()).any(|from| {
+        let (mut sum, mut shortest, mut longest) = (parts[from], parts[from], parts[from]);
+        parts[from + 1..].iter().any(|part| {
+            sum = sum.saturating_add(*part);
+            (shortest, longest) = (shortest.min(*part), longest.max(*part));
+            let alike = u64::from(longest) * 100 <= u64::from(shortest) * (100 + TV_SPREAD_PERCENT);
+            sum.abs_diff(seconds) <= PLAY_ALL_SLACK_S && alike
+        })
+    })
 }
 
 /// How the kind was decided (phase 4 design part 10's four sources, as 8.2 lists them, plus the movie default and 8.3
@@ -891,5 +941,81 @@ mod tests {
     #[test]
     fn the_episode_length_constants_are_the_spec_values() {
         assert_eq!((EPISODE_MIN_S, EPISODE_MAX_S, TV_SPREAD_PERCENT), (900, 7200, 15));
+    }
+
+    /// Groups of these lengths in seconds, titles 1, 2 and so on, as a DVD's.
+    fn lengths(seconds: &[u32]) -> Vec<Group> {
+        let group = |(at, seconds): (u32, &u32)| Group {
+            key: format!("{at:02}:1-8"),
+            segment_map: "1-8".to_string(),
+            segments: Vec::new(),
+            titles: vec![at],
+            seconds: *seconds,
+            truncated: false,
+        };
+        (1u32..).zip(seconds).map(group).collect()
+    }
+
+    /// The titles `play_all_by_length` finds among a DVD's groups of these lengths.
+    fn play_alls(seconds: &[u32]) -> Vec<u32> {
+        play_all_by_length(&lengths(seconds), true)
+    }
+
+    const M: u32 = 60;
+
+    #[test]
+    fn a_title_as_long_as_two_or_more_titles_in_a_row_is_a_play_all_by_length() {
+        // Four episodes and their play-all, first or last.
+        assert_eq!(play_alls(&[88 * M, 22 * M, 22 * M, 22 * M, 22 * M]), [1]);
+        assert_eq!(play_alls(&[22 * M, 22 * M, 22 * M, 22 * M, 88 * M]), [5]);
+        // Three seconds off either way are within the slack, four are not.
+        assert_eq!(play_alls(&[44 * M + 3, 22 * M, 22 * M]), [1]);
+        assert_eq!(play_alls(&[44 * M - 3, 22 * M, 22 * M]), [1]);
+        assert_eq!(play_alls(&[44 * M + 4, 22 * M, 22 * M]), [0u32; 0]);
+        assert_eq!(play_alls(&[44 * M - 4, 22 * M, 22 * M]), [0u32; 0]);
+        // The play-all may be longer than an episode can be.
+        assert_eq!(play_alls(&[45 * M, 45 * M, 45 * M, 135 * M]), [4]);
+    }
+
+    #[test]
+    fn a_title_that_is_no_sum_of_episode_length_titles_in_a_row_is_no_play_all_by_length() {
+        // As long as one other title.
+        assert_eq!(play_alls(&[22 * M, 22 * M, 22 * M]), [0u32; 0]);
+        // The two parts do not lie side by side.
+        assert_eq!(play_alls(&[22 * M, 30 * M, 22 * M, 44 * M]), [0u32; 0]);
+        // Parts shorter than an episode do not count.
+        assert_eq!(play_alls(&[20 * M, 10 * M, 10 * M]), [0u32; 0]);
+    }
+
+    #[test]
+    fn a_play_all_by_length_that_lies_between_the_parts_of_another_is_taken_out_first() {
+        // Title 3 is titles 4 and 5; title 1 is titles 2, 4, 5 and 6, side by side only once title 3 is out.
+        assert_eq!(play_alls(&[86 * M, 22 * M, 41 * M, 20 * M, 21 * M, 23 * M]), [1, 3]);
+    }
+
+    #[test]
+    fn a_play_all_by_length_may_be_a_part_of_another() {
+        // Titles 3 and 4 are each as long as titles 1 and 2, and title 5 is as long as titles 3 and 4.
+        assert_eq!(play_alls(&[22 * M, 22 * M, 44 * M, 44 * M, 88 * M]), [3, 4, 5]);
+        // Title 4 is all three before it, which are not of about one length.
+        assert_eq!(play_alls(&[22 * M, 22 * M, 44 * M, 88 * M]), [3]);
+    }
+
+    #[test]
+    fn the_parts_of_a_play_all_by_length_are_at_most_15_percent_apart() {
+        // Two reels of deleted scenes that happen to add up to an episode are no parts of a play-all.
+        assert_eq!(play_alls(&[44 * M, 16 * M, 28 * M]), [0u32; 0]);
+        // Exactly 15% apart is alike, one second more is not.
+        assert_eq!(play_alls(&[1300 + 1495, 1300, 1495]), [1]);
+        assert_eq!(play_alls(&[1300 + 1496, 1300, 1496]), [0u32; 0]);
+        // The shortest and the longest of the whole run count, not neighbours.
+        assert_eq!(play_alls(&[1000 + 1100 + 1200, 1000, 1100, 1200]), [0u32; 0]);
+    }
+
+    #[test]
+    fn a_play_all_by_length_is_only_looked_for_on_a_dvd() {
+        let groups = lengths(&[88 * M, 22 * M, 22 * M, 22 * M, 22 * M]);
+        assert_eq!(play_all_by_length(&groups, true), [1]);
+        assert_eq!(play_all_by_length(&groups, false), [0u32; 0]);
     }
 }

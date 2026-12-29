@@ -311,8 +311,9 @@ fn settle_first(block: &mut DocShow, lines: &BTreeMap<String, EpisodeLine>) {
 }
 
 /// The suggestions for the scan titles `numbers` (design part 8.3): their groups (`kind::groups`) of episode length in
-/// the order of `block`, from its start, skipping the episodes `taken` holds, through `tv::suggest_titles` with the
-/// picture rule of the disc's format (`tv::leave_out`, LO-R6) and TMDb's `episodes` for the running-time rule. When
+/// the order of `block`, from its start, skipping the episodes `taken` holds, through `tv::suggest_titles` with its
+/// play-all rule on a DVD (PU-16), the picture rule of the disc's format (`tv::leave_out`, LO-R6) and TMDb's
+/// `episodes` for the running-time rule. When
 /// `block` asks for the first episode they have no numbers (PU-15).
 fn suggestions(
     inputs: &DocInputs<'_>,
