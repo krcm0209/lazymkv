@@ -133,6 +133,7 @@ pub const RULINGS: &[(&str, Ruling)] = &[
     ("<t>/mkvmerge.json", In(Values("mkvmerge.json"))),
     ("<t>/partial-mkvmerge.json", In(Values("mkvmerge.json"))),
     ("<t>/ffprobe-streams.json", In(Values("ffprobe-streams.json"))),
+    ("<t>/passes.json", In(Values("passes.json"))),
     ("<t>/decide.json", In(Values("decide.json"))),
     ("<t>/subs/index.json", In(Values("subs/index.json"))),
     ("<t>/subs/sub-<n>.packets.json", In(Packets)),
@@ -956,6 +957,7 @@ mod tests {
             ("t00-00800/mkvmerge.json", values("mkvmerge.json")),
             ("t00-00800/partial-mkvmerge.json", values("mkvmerge.json")),
             ("t00-00800/ffprobe-streams.json", values("ffprobe-streams.json")),
+            ("t00-00800/passes.json", values("passes.json")),
             ("t00-00800/decide.json", values("decide.json")),
             ("t00-00800/subs/index.json", values("subs/index.json")),
             ("t00-00800/subs/sub-3.packets.json", Cleaner::Packets),
@@ -1759,7 +1761,7 @@ mod tests {
             }
         }
         // What these hold is not of a kind that the look can know: a typed name, numbers, a serial number, a line of
-        // the subtitles, and the disc's own names.
+        // the subtitles, and the disc's own names. In passes.json there is nothing to find.
         assert_eq!(
             passed,
             [
@@ -1769,6 +1771,7 @@ mod tests {
                 "scan.txt.exit.json",
                 "t00-00800/rip.txt.exit.json",
                 "t00-00800/remux-mkvmerge.txt.exit.json",
+                "t00-00800/passes.json",
                 "t00-00800/subs/index.json",
                 "t00-00800/subs/sub-1.packets.json",
                 "drive-list.txt",
@@ -1836,7 +1839,7 @@ mod tests {
             if tables_cut_it {
                 assert_eq!(made.left_out, Vec::<String>::new(), "{text}");
             } else {
-                assert!((1..=12).contains(&made.left_out.len()), "{text}: {:?}", made.left_out);
+                assert!((1..=13).contains(&made.left_out.len()), "{text}: {:?}", made.left_out);
             }
         }
     }

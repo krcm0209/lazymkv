@@ -872,6 +872,20 @@ pub fn extracted_keys(h: &Harness) -> Vec<String> {
     keys
 }
 
+/// `text` with the harness's own folder, which differs from one harness to the next, written as `<harness>`, so that
+/// two harnesses compare.
+pub fn masked(h: &Harness, text: &str) -> String {
+    without_folder(text, &h.data().parent().unwrap().display().to_string())
+}
+
+/// `text` with the folder `root` written as `<harness>`, in each form decide.json writes a folder of Windows: with
+/// JSON's doubled backslashes, with forward slashes, and as `Path::display` gives it.
+pub fn without_folder(text: &str, root: &str) -> String {
+    text.replace(&root.replace('\\', "\\\\"), "<harness>")
+        .replace(&root.replace('\\', "/"), "<harness>")
+        .replace(root, "<harness>")
+}
+
 /// Every file below `dir`, its parts joined with '/', sorted.
 pub fn files_under(dir: &Path) -> BTreeSet<String> {
     fn walk(root: &Path, dir: &Path, found: &mut BTreeSet<String>) {

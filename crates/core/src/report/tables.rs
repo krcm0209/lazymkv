@@ -226,6 +226,7 @@ macro_rules! decision {
             "/audio/remembered_by/*/0" => Number,
             // `remembered::By`: `user` or `rules`.
             "/audio/remembered_by/*/1" => Word,
+            "/audio/doubted_by_menu" => Word,
             "/subtitles/kept/*/stream" => Number,
             "/subtitles/kept/*/role" => Word,
             // `tracks::subtitle_name`: a language and a kind of track.
@@ -282,6 +283,11 @@ macro_rules! decision {
             "/unlisted/listed" => Out,
             // TMDb's running time is in it, and a `ShortFilm` does not read without that. A replay makes it again.
             "/short" => Out,
+            // `keep::Pass`: `levels`, `checksums` or `subtitles`.
+            "/missing/*/pass" => Word,
+            "/missing/*/streams/*" => Number,
+            "/missing/*/for_menu" => Word,
+            "/missing/*/both_named" => Word,
             // The numbers TMDb gives a name, and TMDb's minutes, without which the two do not read (PU-2). A replay
             // makes them again.
             "/misnumbered" => Out,
@@ -759,10 +765,15 @@ const DECIDE: &[Row] = &[
     ("/decision/facts/menu_streams/*", Number),
     ("/audio_rule_version", Number),
     ("/lazymkv_version", Word),
+    // `cmd::passes::PassWords`: one of its fixed sentences for each pass.
+    ("/passes/levels", Rule),
+    ("/passes/checksums", Rule),
+    ("/passes/subtitles", Rule),
 ];
 
-/// `recording::files::MkvmergeIdent`: only what lazymkv reads. Of a tag it reads the name alone, so MakeMKV's
-/// statistics tags keep their names, without the values: one of them is the date of the rip.
+/// `recording::files::MkvmergeIdent`: only what lazymkv reads. Of MakeMKV's statistics tags it reads two values, how
+/// many bytes and frames a track has (`MkvTrack::counts`). The others keep their names alone: one of them is the date
+/// of the rip.
 const MKVMERGE: &[Row] = &[
     // All else that mkvmerge says. The file's name and title are among it, and the date on which it was made. `UNREAD`
     // in `crates/fake-tools/tests/report.rs` lists those fields, so that a field that lazymkv reads is not among them.
@@ -782,8 +793,9 @@ const MKVMERGE: &[Row] = &[
     ("/tracks/*/properties/flag_visual_impaired", Word),
     ("/tracks/*/properties/tag_bps", Blank),
     ("/tracks/*/properties/tag_duration", Blank),
-    ("/tracks/*/properties/tag_number_of_bytes", Blank),
-    ("/tracks/*/properties/tag_number_of_frames", Blank),
+    // mkvmerge writes both as strings of digits.
+    ("/tracks/*/properties/tag_number_of_bytes", Word),
+    ("/tracks/*/properties/tag_number_of_frames", Word),
     ("/tracks/*/properties/tag_source_id", Blank),
     ("/tracks/*/properties/tag__statistics_tags", Blank),
     ("/tracks/*/properties/tag__statistics_writing_app", Blank),
@@ -881,6 +893,25 @@ pub const TABLES: &[Table] = &[
             // All else that ffprobe says. The file's name is among it, and tags with the date of the rip. `UNREAD`
             // lists these fields too.
             ("/**", Out),
+        ],
+    },
+    // `keep::PassesFile`. Each `why` is one of the fixed sentences of `keep::passes`.
+    Table {
+        file: "passes.json",
+        rows: &[
+            ("/form", Word),
+            ("/evidence", Word),
+            ("/levels/due", Word),
+            ("/levels/why", Rule),
+            ("/levels/main", Number),
+            ("/levels/candidates/*", Number),
+            ("/checksums/due", Word),
+            ("/checksums/why", Rule),
+            ("/checksums/only_for_menu", Word),
+            ("/subtitles/due", Word),
+            ("/subtitles/why", Rule),
+            ("/menu_map/due", Word),
+            ("/menu_map/why", Rule),
         ],
     },
     Table {

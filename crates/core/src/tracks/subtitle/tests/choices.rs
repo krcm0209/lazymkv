@@ -4,13 +4,13 @@ use super::roles::{
     between_events, bluray, described_second, dvd, facts, kept_roles, regular_events, sdh_events, times,
 };
 use super::*;
-use crate::keep::{DeafSubtitles, FirstSubtitles, KeepOrLeave, Language, SubtitleLanguages};
+use crate::keep::{DeafSubtitles, FirstSubtitles, KeepOrLeave, Language, SoundLanguages, SubtitleLanguages};
 use crate::lang::{language_name, wanted_languages};
 use crate::remembered::{signature, SubtitleOverride, SubtitleOverrideEntry};
 use crate::review::{Note, ReviewReason};
 use crate::subtitle::text::{Decision, Role, COMMENTARY_NOTE};
 use crate::tracks::audio::{decide_audio, AudioFacts};
-use crate::tracks::layout::layout;
+use crate::tracks::layout::{layout, OutputTrack};
 
 const VIDEO: (&str, &str, u32) = ("video", "", 0);
 const ENGLISH: (&str, &str, u32) = ("pgs", "eng", 0);
@@ -633,6 +633,27 @@ fn a_track_that_the_user_settled_is_not_in_doubt() {
     }
 }
 
+/// KP4-R7: what the pass of the subtitles did not find is not asked about where the user has settled the tracks.
+#[test]
+fn the_user_s_words_settle_the_tracks_that_the_pass_would_judge() {
+    let title = bluray(&[VIDEO, ENGLISH, NAMELESS, GERMAN, ENGLISH]);
+    let answers = everything();
+    let open = |words: &[u32], facts: SubtitleFacts<'_>| {
+        let keep = SubtitleOverride::Keep { role: SubtitleRole::Regular };
+        let reviewed: BTreeMap<u32, SubtitleOverride> = words.iter().map(|stream| (*stream, keep.clone())).collect();
+        unsettled(&title, &SubtitleFacts { reviewed: Some(&reviewed), ..facts }, &answers)
+    };
+    assert_eq!(open(&[], SubtitleFacts::default()), [1, 2, 4]);
+    assert_eq!(open(&[1, 2], SubtitleFacts::default()), [4]);
+    assert_eq!(open(&[1, 2, 4], SubtitleFacts::default()), [0; 0]);
+    let without = SubtitleFacts { removed: BTreeSet::from([4]), ..SubtitleFacts::default() };
+    assert_eq!(open(&[1, 2], without), [0; 0]);
+    // An earlier rip's file settles them as long as this job's review says nothing (KP3-E23).
+    let by_file = SubtitleFacts { settled: true, ..SubtitleFacts::default() };
+    assert_eq!(open(&[], by_file.clone()), [0; 0]);
+    assert_eq!(open(&[1], by_file), [2, 4]);
+}
+
 /// The user decided on both tracks of a pair in between. The third track of their group is in no doubt.
 #[test]
 fn a_settled_pair_is_not_asked_about_for_the_rest_of_its_group() {
@@ -937,5 +958,459 @@ fn a_track_that_comes_back_is_asked_about_when_the_text_calls_it_not_english() {
     for decision in answered(&title, &evidence, &ordinary, 1, SubtitleOverride::Drop) {
         assert_eq!(decision.reviews, [ReviewReason::SubtitleAmbiguous]);
         assert_eq!(names(&decision), [(2, "English (SDH)")]);
+    }
+}
+
+/// Facts with what the file says of each track's events, for the streams from 1 on, and nothing measured.
+fn counted<'a>(counts: &[Option<usize>]) -> SubtitleFacts<'a> {
+    SubtitleFacts { counts: (1..).zip(counts.iter().copied()).collect(), ..SubtitleFacts::default() }
+}
+
+/// The 24 combinations of the answers about the kinds of subtitles, every language kept.
+fn every_mix() -> Vec<Answers> {
+    let mut out = Vec::new();
+    for deaf in [DeafSubtitles::Both, DeafSubtitles::Ordinary, DeafSubtitles::ForDeaf] {
+        for case in 0..8 {
+            let [parts, special, further] =
+                [1, 2, 4].map(|bit| if case & bit != 0 { KeepOrLeave::LeaveOut } else { KeepOrLeave::Keep });
+            out.push(chosen(|answers| {
+                answers.subtitles_for_deaf = deaf;
+                answers.foreign_parts = parts;
+                answers.special_subtitles = special;
+                answers.further_subtitles = further;
+            }));
+        }
+    }
+    out
+}
+
+/// The role of each kept track and how it was decided, by stream.
+fn roles_of(decision: &SubtitleDecision) -> Vec<(u32, SubtitleRole, String)> {
+    let mut out = kept_roles(decision);
+    out.sort_by_key(|(stream, ..)| *stream);
+    out
+}
+
+/// One line of `roles_of`.
+fn role(stream: u32, role: SubtitleRole, by: &str) -> (u32, SubtitleRole, String) {
+    (stream, role, by.to_string())
+}
+
+#[test]
+fn counts_say_what_is_full_and_short_where_nothing_was_measured() {
+    let title = bluray(&[VIDEO, ENGLISH, ENGLISH, ENGLISH]);
+    let decision = decide(&title, &counted(&[Some(1000), Some(1300), Some(40)]), &everything());
+    assert_eq!(names(&decision), [(3, "English (Forced)"), (1, "English"), (2, "English (SDH)")]);
+    assert_eq!(decision.reviews, []);
+    let by_count = |track: &SubtitleTrack| (track.events, track.decided_by == "count");
+    let expected = [Some(40), Some(1000), Some(1300)].map(|events| (events, true));
+    assert_eq!(decision.kept.iter().map(by_count).collect::<Vec<_>>(), expected);
+    assert_eq!((decision.full, decision.pairs), (vec![1, 2], vec![]));
+    // One that is neither full nor short, and one that MakeMKV made from another, with lines and without.
+    let no_further = chosen(|answers| answers.further_subtitles = KeepOrLeave::LeaveOut);
+    let title = bluray(&[VIDEO, ENGLISH, ("pgs", "eng", 6144), ENGLISH]);
+    let decision = decide(&title, &counted(&[Some(2000), Some(20), Some(160)]), &no_further);
+    assert_eq!(names(&decision), [(2, "English (Forced)"), (1, "English")]);
+    assert_eq!(decision.dropped, [(3, SubtitleDrop::Partial)]);
+    let decision = decide(&title, &counted(&[Some(2000), Some(0), Some(160)]), &no_further);
+    assert_eq!(decision.dropped, [(2, SubtitleDrop::DerivedForcedOnlyEmpty), (3, SubtitleDrop::Partial)]);
+    // The only track there is, with a count and without one. Beside a short one its count chose it.
+    let one = bluray(&[VIDEO, ENGLISH]);
+    for count in [Some(1000), None] {
+        let decision = decide(&one, &counted(&[count]), &everything());
+        assert_eq!(roles_of(&decision), [role(1, SubtitleRole::Regular, "single")]);
+        assert_eq!((decision.case, decision.reviews), (SubtitleCase::OneFull, vec![]));
+    }
+    let two = bluray(&[VIDEO, ENGLISH, ENGLISH]);
+    let decision = decide(&two, &counted(&[Some(1000), Some(40)]), &everything());
+    assert_eq!(roles_of(&decision)[0], role(1, SubtitleRole::Regular, "count"));
+}
+
+/// The roles where every kind is kept and the full tracks were not timed: one group, no pair, no question.
+fn untimed_roles(title: &Title, evidence: &SubtitleFacts<'_>) -> Vec<(u32, SubtitleRole, String)> {
+    let decision = decide(title, evidence, &everything());
+    assert!(decision.pairs.is_empty() && decision.reviews.is_empty(), "{decision:?}");
+    assert_eq!(decision.groups.len(), 1);
+    roles_of(&decision)
+}
+
+#[test]
+fn full_tracks_without_times_are_one_dialogue() {
+    use SubtitleRole::{Further, Regular, Sdh};
+    let three = bluray(&[VIDEO, ENGLISH, ENGLISH, ENGLISH]);
+    let two = bluray(&[VIDEO, ENGLISH, ENGLISH]);
+    let roles = untimed_roles;
+    assert_eq!(
+        roles(&three, &counted(&[Some(1000), Some(1100), Some(1300)])),
+        [role(1, Regular, "count"), role(2, Further, "count"), role(3, Sdh, "count")]
+    );
+    // A track without a count is taken as full, and nothing says which of the two it is.
+    let unknown = |stream| role(stream, Further, "no_mark");
+    assert_eq!(roles(&two, &counted(&[Some(1000), None])), [role(1, Regular, "count"), unknown(2)]);
+    assert_eq!(roles(&two, &counted(&[None, Some(1000)])), [unknown(1), role(2, Regular, "count")]);
+    assert_eq!(roles(&two, &counted(&[None, None])), [role(1, Regular, "no_mark"), unknown(2)]);
+    assert_eq!(
+        roles(&three, &counted(&[None, Some(1300), Some(1000)])),
+        [unknown(1), role(2, Sdh, "count"), role(3, Regular, "count")]
+    );
+    // TheDiscDB's word goes before the counts.
+    let record = record_of(&two, &[(2, "English SDH")]);
+    let described = SubtitleFacts { discdb: Some(&record), ..counted(&[Some(1000), None]) };
+    assert_eq!(roles(&two, &described), [role(1, Regular, "description"), role(2, Sdh, "description")]);
+    // One of them was measured: there is still no pair to compare.
+    let half = SubtitleFacts { counts: BTreeMap::from([(2, Some(1300))]), ..facts(vec![(1, regular_events())]) };
+    assert_eq!(roles(&two, &half), [role(1, Regular, "count"), role(2, Sdh, "count")]);
+    // Nothing shows that they are one dialogue, so lazymkv asks where the answers do not keep every kind of it.
+    let expected = ["special", "further", "for the deaf", "ordinary"];
+    for counts in [[Some(1000), Some(1300)], [Some(1000), None]] {
+        assert_eq!(asked_without(&two, &counted(&counts)), expected, "{counts:?}");
+    }
+    // One without a count that is left out could be the dialogue, so the word on the other one does not settle it.
+    let no_further = chosen(|answers| answers.further_subtitles = KeepOrLeave::LeaveOut);
+    let evidence = counted(&[Some(1000), None]);
+    assert_eq!(decide(&two, &evidence, &no_further).dropped, [(2, SubtitleDrop::ExtraDialogueTrack)]);
+    for decision in answered(&two, &evidence, &no_further, 1, SubtitleOverride::Drop) {
+        assert_eq!((decision.kept, decision.reviews), (vec![], vec![ReviewReason::SubtitleAmbiguous]));
+    }
+    for decision in all_answered(&two, &evidence, &no_further, &[1, 2], SubtitleOverride::Drop) {
+        assert_eq!(decision.reviews, []);
+    }
+}
+
+#[test]
+fn the_described_dialogue_is_the_ordinary_one_where_nothing_was_timed() {
+    use SubtitleRole::{Further, Regular, Sdh};
+    // KP4-E14: TheDiscDB's word goes before every count. Another track is for the deaf only if it has more lines.
+    let title = bluray(&[VIDEO, ENGLISH, ENGLISH]);
+    let record = record_of(&title, &[(1, "English")]);
+    for (counts, second) in [
+        ([Some(1300), Some(1000)], Further),
+        ([Some(1000), Some(1000)], Further),
+        ([None, Some(1000)], Further),
+        ([Some(1000), Some(1300)], Sdh),
+    ] {
+        let described = SubtitleFacts { discdb: Some(&record), ..counted(&counts) };
+        let expected = [role(1, Regular, "description"), role(2, second, "count")];
+        assert_eq!(untimed_roles(&title, &described), expected, "{counts:?}");
+    }
+}
+
+#[test]
+fn a_track_without_a_language_takes_no_place_by_its_count() {
+    use SubtitleRole::{Further, Regular};
+    // KP4-E14: it can be in another language, so its count says nothing beside the English one's.
+    let title = bluray(&[VIDEO, ENGLISH, NAMELESS]);
+    for count in [1000, 1700] {
+        let evidence = counted(&[Some(1300), Some(count)]);
+        let expected = [role(1, Regular, "count"), role(2, Further, "no_mark")];
+        assert_eq!(untimed_roles(&title, &evidence), expected, "{count}");
+    }
+    // KP4-E15: nor does it take the place of a short English one, or of one without a count that comes after it.
+    let short = decide(&title, &counted(&[Some(140), Some(1000)]), &everything());
+    assert_eq!(names(&short), [(1, "English"), (2, "English (Other)")]);
+    assert_eq!(roles_of(&short), [role(1, Regular, "count"), role(2, Further, "no_mark")]);
+    assert!(short.kept.iter().all(|track| !track.forced && !track.hearing_impaired));
+    let title = bluray(&[VIDEO, NAMELESS, ENGLISH]);
+    let expected = [role(1, Further, "no_mark"), role(2, Regular, "no_mark")];
+    assert_eq!(untimed_roles(&title, &counted(&[Some(1000), None])), expected);
+    // Among tracks without a language the first one is the ordinary one.
+    let title = bluray(&[VIDEO, NAMELESS, NAMELESS]);
+    let expected = [role(1, Regular, "no_mark"), role(2, Further, "no_mark")];
+    assert_eq!(untimed_roles(&title, &counted(&[Some(1300), Some(1000)])), expected);
+}
+
+#[test]
+fn a_track_without_a_language_stands_behind_the_one_for_the_deaf() {
+    use SubtitleRole::{Further, Regular, Sdh};
+    // KP4-E15's reason: nobody read it, so the track that says it is English shows by itself, also one that TheDiscDB
+    // calls the one for the deaf.
+    let title = bluray(&[VIDEO, ENGLISH, NAMELESS, NAMELESS]);
+    let for_deaf = record_of(&title, &[(1, "English SDH")]);
+    for counts in [[Some(1300), Some(1000), Some(1000)], [None, Some(1000), None], [Some(1000), None, Some(1300)]] {
+        let described = SubtitleFacts { discdb: Some(&for_deaf), ..counted(&counts) };
+        let expected = [role(1, Sdh, "description"), role(2, Further, "no_mark"), role(3, Further, "no_mark")];
+        assert_eq!(untimed_roles(&title, &described), expected, "{counts:?}");
+        let decision = decide(&title, &described, &everything());
+        assert_eq!(names(&decision), [(1, "English (SDH)"), (2, "English (Other)"), (3, "English (Other)")]);
+    }
+    // TheDiscDB's word on a track goes first, and an English one that it does not describe is the ordinary one.
+    let dialogue = record_of(&title, &[(1, "English SDH"), (3, "Subtitles")]);
+    let described = SubtitleFacts { discdb: Some(&dialogue), ..counted(&[Some(1300), Some(1000), Some(1000)]) };
+    let expected = [role(1, Sdh, "description"), role(2, Further, "no_mark"), role(3, Regular, "description")];
+    assert_eq!(untimed_roles(&title, &described), expected);
+    let title = bluray(&[VIDEO, ENGLISH, NAMELESS, ENGLISH]);
+    let for_deaf = record_of(&title, &[(1, "English SDH")]);
+    let described = SubtitleFacts { discdb: Some(&for_deaf), ..counted(&[Some(1300), Some(1000), Some(1400)]) };
+    let expected = [role(1, Sdh, "description"), role(2, Further, "no_mark"), role(3, Regular, "description")];
+    assert_eq!(untimed_roles(&title, &described), expected);
+}
+
+#[test]
+fn a_track_described_as_the_dialogue_is_never_for_the_deaf_by_its_count() {
+    use SubtitleRole::{Further, Regular, Sdh};
+    let title = bluray(&[VIDEO, ENGLISH, ENGLISH, ENGLISH]);
+    let record = record_of(&title, &[(1, "English"), (2, "English")]);
+    let roles = |counts: &[Option<usize>]| {
+        untimed_roles(&title, &SubtitleFacts { discdb: Some(&record), ..counted(counts) })
+    };
+    let regular = role(1, Regular, "description");
+    let expected = [regular.clone(), role(2, Further, "count"), role(3, Sdh, "count")];
+    assert_eq!(roles(&[Some(1000), Some(1400), Some(1300)]), expected);
+    let expected = [regular, role(2, Further, "count"), role(3, Further, "count")];
+    assert_eq!(roles(&[Some(1000), Some(1400), Some(900)]), expected);
+}
+
+#[test]
+fn a_short_count_stands_behind_a_track_without_a_count() {
+    use SubtitleRole::{Further, Regular, Sdh};
+    // KP4-E14: a track of 40 lines is hardly the dialogue.
+    let two = bluray(&[VIDEO, ENGLISH, ENGLISH]);
+    let evidence = counted(&[Some(40), None]);
+    assert_eq!(untimed_roles(&two, &evidence), [role(1, Further, "count"), role(2, Regular, "no_mark")]);
+    let three = bluray(&[VIDEO, ENGLISH, ENGLISH, ENGLISH]);
+    let evidence = counted(&[Some(140), None, Some(1000)]);
+    let expected = [role(1, Further, "count"), role(2, Further, "no_mark"), role(3, Regular, "count")];
+    assert_eq!(untimed_roles(&three, &evidence), expected);
+    // Where every count is known the fewest lines are the ordinary one, as for measured tracks.
+    let evidence = counted(&[Some(140), Some(1000), Some(1300)]);
+    let expected = [role(1, Regular, "count"), role(2, Further, "count"), role(3, Sdh, "count")];
+    assert_eq!(untimed_roles(&three, &evidence), expected);
+}
+
+#[test]
+fn a_track_without_a_count_is_never_called_empty() {
+    let flagged = ("pgs", "eng", 4096);
+    let made_from_it = ("pgs", "eng", 6144);
+    let titles = [
+        (bluray(&[VIDEO, ENGLISH, ENGLISH]), counted(&[Some(1000), None])),
+        (bluray(&[VIDEO, ENGLISH, ENGLISH]), counted(&[None, None])),
+        (
+            bluray(&[VIDEO, ENGLISH, made_from_it, NAMELESS, flagged, GERMAN]),
+            counted(&[Some(1000), None, None, None, None]),
+        ),
+        (bluray(&[VIDEO, flagged, flagged]), counted(&[None, None])),
+    ];
+    for answers in every_mix() {
+        for (title, evidence) in &titles {
+            let decision = decide(title, evidence, &answers);
+            let empty = |why: &SubtitleDrop| {
+                matches!(why, SubtitleDrop::NoEvents | SubtitleDrop::DerivedForcedOnlyEmpty)
+            };
+            assert!(!decision.dropped.iter().any(|(_, why)| empty(why)), "{answers:?}: {:?}", decision.dropped);
+            let said = !decision.kept.is_empty() || !decision.reviews.is_empty();
+            assert!(said, "{answers:?}: {:?}", decision.dropped);
+        }
+    }
+    let (title, evidence) = &titles[2];
+    let decision = decide(title, evidence, &everything());
+    assert_eq!(decision.dropped, []);
+    assert_eq!(names(&decision)[..2], [(2, "English (Forced)"), (1, "English")]);
+    // Two that the disc flags as forced have no dialogue beside them, but nothing is lost while every kind is kept.
+    let (title, evidence) = &titles[3];
+    let decision = decide(title, evidence, &everything());
+    assert_eq!(names(&decision), [(1, "English (Forced)"), (2, "English (Other)")]);
+    assert_eq!(decision.reviews, []);
+    // A count of 0 is an empty track, and what was measured goes before the count.
+    let two = bluray(&[VIDEO, ENGLISH, ENGLISH]);
+    let decision = decide(&two, &counted(&[Some(1000), Some(0)]), &everything());
+    assert_eq!(decision.dropped, [(2, SubtitleDrop::NoEvents)]);
+    let measured = SubtitleFacts {
+        events: BTreeMap::from([(2, times(12, 100.0, 60.0))]),
+        ..counted(&[Some(1000), Some(900)])
+    };
+    let decision = decide(&two, &measured, &everything());
+    assert_eq!(names(&decision), [(2, "English (Forced)"), (1, "English")]);
+    assert_eq!(decision.kept[0].events, Some(12));
+}
+
+#[test]
+fn counts_only_name_a_track_in_another_language() {
+    use SubtitleRole::{Forced, Further, Regular, Sdh};
+    let german = |counts: &[Option<usize>], answers: &Answers| {
+        let title = bluray(&[&[VIDEO][..], &vec![GERMAN; counts.len()][..]].concat());
+        decide(&title, &counted(counts), answers)
+    };
+    for mut answers in every_mix() {
+        answers.subtitle_languages = list(&["deu"]);
+        let decision = german(&[Some(1000), Some(1300), Some(40)], &answers);
+        let (plain, sdh, other) = ("German", "German (SDH)", "German (Other)");
+        // The brief's test calls the short one "German (Forced)" under every answer. KP4-E12 changed that: where the
+        // parts in another language are left out it stays too, but as a further track, which never shows by itself.
+        let parts = answers.foreign_parts == KeepOrLeave::Keep;
+        let (forced, short) = if parts { ("German (Forced)", Forced) } else { (other, Further) };
+        let expected =
+            if parts { [(3, forced), (1, plain), (2, sdh)] } else { [(1, plain), (2, sdh), (3, forced)] };
+        assert_eq!(names(&decision), expected, "{answers:?}");
+        assert_eq!(roles_of(&decision), [role(1, Regular, "no_mark"), role(2, Sdh, "count"), role(3, short, "count")]);
+        for track in &decision.kept {
+            assert_eq!((track.forced, track.hearing_impaired), (parts && track.stream == 3, track.stream == 2));
+        }
+        assert_eq!((decision.dropped, decision.reviews), (vec![], vec![]));
+        for (counts, expected) in [
+            // Three full ones, one without a count, and two of one length.
+            (&[Some(1000), Some(1300), Some(900)][..], &[plain, plain, plain][..]),
+            (&[Some(1000), None], &[plain, plain]),
+            (&[Some(1000), Some(1000)], &[plain, plain]),
+        ] {
+            let decision = german(counts, &answers);
+            assert_eq!(names(&decision), (1..).zip(expected.iter().copied()).collect::<Vec<_>>(), "{counts:?}");
+        }
+    }
+    // Two tracks without a language can be in two.
+    let nameless = bluray(&[VIDEO, NAMELESS, NAMELESS, NAMELESS]);
+    let german_only = chosen(|answers| answers.subtitle_languages = list(&["deu"]));
+    let decision = decide(&nameless, &counted(&[Some(1000), Some(1300), Some(40)]), &german_only);
+    assert_eq!(names(&decision), [1, 2, 3].map(|stream| (stream, "Unknown language")));
+}
+
+#[test]
+fn a_mark_goes_before_the_counts_in_another_language() {
+    let title = bluray(&[VIDEO, GERMAN, GERMAN, GERMAN, GERMAN, ("pgs", "deu", 4096)]);
+    let evidence = |record| SubtitleFacts {
+        discdb: Some(record),
+        ..counted(&[Some(1000), Some(1300), Some(1200), Some(40), Some(30)])
+    };
+    let ordinary = chosen(|answers| answers.subtitles_for_deaf = DeafSubtitles::Ordinary);
+    let for_deaf = chosen(|answers| answers.subtitles_for_deaf = DeafSubtitles::ForDeaf);
+    // The language has a track for the deaf and one for the parts in another language by their marks.
+    let record = record_of(&title, &[(3, "German SDH")]);
+    assert_eq!(
+        names(&decide(&title, &evidence(&record), &everything())),
+        [(5, "German (Forced)"), (1, "German"), (2, "German"), (3, "German (SDH)"), (4, "German (Other)")]
+    );
+    assert_eq!(decide(&title, &evidence(&record), &ordinary).dropped, [(3, SubtitleDrop::NotThatKind)]);
+    // One that only its count calls for the deaf takes no other track's place.
+    let record = record_of(&title, &[(3, "German")]);
+    let decision = decide(&title, &evidence(&record), &for_deaf);
+    assert_eq!(names(&decision)[1..], [(1, "German"), (3, "German"), (2, "German (SDH)"), (4, "German (Other)")]);
+    assert_eq!(decision.dropped, []);
+    // Closed captions are for the deaf by their type.
+    let captions = dvd(&[VIDEO, ("vobsub", "deu", 0), ("vobsub", "deu", 0), ("cc", "deu", 0)]);
+    let decision = decide(&captions, &counted(&[Some(1000), Some(1300), Some(900)]), &everything());
+    assert_eq!(names(&decision), [(1, "German"), (2, "German"), (3, "German (SDH)")]);
+}
+
+#[test]
+fn a_track_that_is_not_full_is_a_further_one_in_another_language() {
+    let (plain, sdh, other) = ("German", "German (SDH)", "German (Other)");
+    for answers in every_mix() {
+        let short = if answers.foreign_parts == KeepOrLeave::Keep { "German (Forced)" } else { other };
+        // An empty one, one that is neither full nor short, and a second short one. All of them stay.
+        for (counts, expected) in [
+            (&[Some(1000), Some(0)][..], &[plain, other][..]),
+            (&[Some(1000), Some(160), Some(1700)], &[plain, other, sdh]),
+            (&[Some(30), Some(1000), Some(40)], &[short, plain, other]),
+        ] {
+            let title = bluray(&[&[VIDEO][..], &vec![GERMAN; counts.len()][..]].concat());
+            let decision = decide(&title, &counted(counts), &answers);
+            let mut found = names(&decision);
+            found.sort_unstable();
+            assert_eq!(found, (1..).zip(expected.iter().copied()).collect::<Vec<_>>(), "{counts:?} {answers:?}");
+        }
+    }
+}
+
+#[test]
+fn a_track_that_is_not_full_does_not_push_out_the_one_for_the_deaf() {
+    let ordinary = chosen(|answers| answers.subtitles_for_deaf = DeafSubtitles::Ordinary);
+    let title = bluray(&[VIDEO, GERMAN, GERMAN, GERMAN]);
+    let record = record_of(&title, &[(3, "German SDH")]);
+    // Two short ones, a partial one and an empty one. Beside a full one the one for the deaf goes.
+    for (first, second, for_deaf, stays) in [
+        (Some(30), Some(40), Some(1300), true),
+        (Some(40), Some(160), Some(2000), true),
+        (Some(160), Some(0), Some(2000), true),
+        (Some(40), Some(1000), Some(1300), false),
+        (Some(40), None, Some(1300), false),
+    ] {
+        let evidence = SubtitleFacts { discdb: Some(&record), ..counted(&[first, second, for_deaf]) };
+        let decision = decide(&title, &evidence, &ordinary);
+        let dropped = if stays { vec![] } else { vec![(3, SubtitleDrop::NotThatKind)] };
+        assert_eq!(decision.dropped, dropped, "{first:?} {second:?}");
+    }
+    let two = bluray(&[VIDEO, GERMAN, GERMAN]);
+    let record = record_of(&two, &[(2, "German SDH")]);
+    let evidence = SubtitleFacts { discdb: Some(&record), ..counted(&[Some(40), Some(1300)]) };
+    let decision = decide(&two, &evidence, &ordinary);
+    assert_eq!(names(&decision), [(1, "German (Forced)"), (2, "German (SDH)")]);
+}
+
+#[test]
+fn a_short_track_shows_by_itself_only_as_the_one_for_the_parts() {
+    let german = |parts| {
+        chosen(|answers| {
+            answers.subtitle_languages = list(&["deu"]);
+            answers.first_subtitles = FirstSubtitles::Language(code("deu"));
+            answers.foreign_parts = parts;
+        })
+    };
+    // Streams 2 to 5: two short ones, a partial one and a full one.
+    let shown = |sound: &'static str, answers: &Answers| {
+        let title = bluray(&[VIDEO, ("audio", sound, 0), GERMAN, GERMAN, GERMAN, GERMAN]);
+        let counts = [(2, Some(30)), (3, Some(40)), (4, Some(160)), (5, Some(2000))];
+        let evidence = SubtitleFacts { counts: BTreeMap::from(counts), ..SubtitleFacts::default() };
+        let work = wanted_languages(None);
+        let every_sound = Answers { sound_languages: SoundLanguages::Every, ..answers.clone() };
+        let audio = decide_audio(&title, &work, &AudioFacts::default(), &every_sound);
+        let decision = decide(&title, &evidence, answers);
+        let tracks = layout(&title, &work, &audio, &decision, answers).tracks;
+        let of = |flag: fn(&OutputTrack) -> bool| -> Vec<u32> {
+            let subtitles = tracks.iter().filter(|track| track.kind == StreamKind::Subtitles);
+            subtitles.filter(|track| flag(track)).map(|track| track.stream).collect()
+        };
+        (of(|track| track.default), of(|track| track.forced))
+    };
+    let (keep, leave_out) = (german(KeepOrLeave::Keep), german(KeepOrLeave::LeaveOut));
+    // KP4-E12: where the user wants none for the parts in another language, no short one shows by itself.
+    assert_eq!(shown("deu", &leave_out), (vec![], vec![]));
+    assert_eq!(shown("eng", &leave_out), (vec![5], vec![]));
+    assert_eq!(shown("deu", &keep), (vec![2], vec![2]));
+    assert_eq!(shown("eng", &keep), (vec![5], vec![2]));
+}
+
+/// Two English tracks and three German ones, with the times of the English ones and with the times of all, and without
+/// the file's counts.
+fn timed_in_two_languages<'a>() -> (Title, SubtitleFacts<'a>, SubtitleFacts<'a>) {
+    let title = bluray(&[VIDEO, ENGLISH, ENGLISH, GERMAN, GERMAN, GERMAN]);
+    let english = facts(vec![(1, regular_events()), (2, sdh_events())]);
+    let mut all = english.clone();
+    all.events.extend([(3, regular_events()), (4, times(40, 100.0, 60.0)), (5, sdh_events())]);
+    (title, english, all)
+}
+
+#[test]
+fn what_was_timed_counts_in_every_language() {
+    // KP4-E13: step 10 times every subtitle track, so the German ones are named by it also without the file's counts.
+    let (title, _, all) = timed_in_two_languages();
+    assert_eq!(
+        names(&decide(&title, &all, &everything()))[2..],
+        [(4, "German (Forced)"), (3, "German"), (5, "German (SDH)")]
+    );
+}
+
+#[test]
+fn the_rules_from_before_the_choices_do_not_see_times_in_another_language() {
+    let (title, english, all) = timed_in_two_languages();
+    assert_eq!(decide(&title, &all, &today()), decide(&title, &english, &today()));
+}
+
+#[test]
+fn counts_change_nothing_for_tracks_that_were_timed() {
+    let title = bluray(&[VIDEO, ENGLISH, ENGLISH, ENGLISH, NAMELESS]);
+    let short = || times(140, 10.0, 6.0);
+    // One dialogue, one of its tracks short; a commentary; and a pair in between.
+    let (a, b) = between_events();
+    for events in [
+        vec![(1, short()), (2, regular_events()), (3, sdh_events()), (4, third_events())],
+        vec![(1, other_events()), (2, regular_events()), (3, sdh_events()), (4, times(20, 100.0, 60.0))],
+        vec![(1, a), (2, b), (3, vec![]), (4, regular_events())],
+    ] {
+        let timed = facts(events);
+        for counts in [[Some(1300), Some(40), None, Some(1000)], [None, None, Some(700), Some(0)]] {
+            let with = SubtitleFacts { counts: (1..).zip(counts).collect(), ..timed.clone() };
+            for answers in every_mix() {
+                assert_eq!(decide(&title, &with, &answers), decide(&title, &timed, &answers), "{counts:?}");
+            }
+        }
     }
 }
