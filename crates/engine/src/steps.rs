@@ -3232,20 +3232,22 @@ impl Step<'_> {
             settings: self.job.settings.clone(),
             record,
             answer: overrides.and_then(|overrides| overrides.folder),
-            earlier: self.job_folder(ctx),
+            earlier: self.job_folder(ctx).unwrap_or_else(|error| {
+                self.log(&format!("folders: {error}"));
+                None
+            }),
             remembered,
         };
         look(&self.steps.shares, &ask).map(Some)
     }
 
-    /// The job's folder.json; None when there is none, or when it does not read, with the line `folders: <error>` in
-    /// job.log.
-    fn job_folder(&self, ctx: &Ctx) -> Option<WorkFolder> {
+    /// The job's folder.json; None when there is none. Err is `read_work_folder`'s sentence, which names the file.
+    fn job_folder(&self, ctx: &Ctx) -> Result<Option<WorkFolder>, String> {
         let path = self.job.job_dir.join(FOLDER_COPY);
-        if !path.is_file() {
-            return None;
+        match fs::metadata(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            _ => read_work_folder(ctx, &path).map(Some).map_err(|refused| refused.line),
         }
-        read_work_folder(ctx, &path).map_err(|refused| self.log(&format!("folders: {}", refused.line))).ok()
     }
 
     /// Keeps `folder` as the job's folder.json, which a replay reads, and removes an older one when there is none
@@ -3720,7 +3722,10 @@ impl Step<'_> {
     ///
     /// LF-R11: the library folder that the job's folder.json names for the film or show is never made here. It gets one
     /// metadata read right before `create_dir_all`, and when it is gone while the library root answers `reach`, the job
-    /// is held with `folder_gone`: FileCollided with `folder_found`, and the question open again.
+    /// is held with `folder_gone`: FileCollided with `folder_found`, and the question open again. Decide lets no job
+    /// with an open question come this far, so an open folder.json is such a hold that a crash or a stop cut short: the
+    /// job is held again, before any title is looked at. A folder.json that does not read cannot say which folder was
+    /// picked: a title that is still to be filed gives FileFailed { Unknown } with `<key>: <its sentence>`.
     ///
     /// Replace (phase 3 design, part 6.7; Def: P3-T11. Use: P3-T16): for a title whose final path has a `Replace`
     /// answer in the job's review.json, and only then, `replace_existing` moves the file found at exactly that path
@@ -3776,8 +3781,8 @@ impl Step<'_> {
                 Ok((planned.key.clone(), path.path.clone()))
             })
             .collect::<Result<Vec<(String, String)>, StepResult>>()?;
-        let picked = self.job_folder(&Ctx::from_process()).filter(|folder| Some(folder.identity) == plan.identity.tmdb);
-        let picked = picked.filter(|folder| !folder.open);
+        let folder = self.job_folder(&Ctx::from_process());
+        let folder = folder.map(|folder| folder.filter(|folder| Some(folder.identity) == plan.identity.tmdb));
         let mut job_root = None;
         for planned in plan.wanted_titles() {
             let key = planned.key.as_str();
@@ -3797,6 +3802,11 @@ impl Step<'_> {
             };
             if let Reach::Unreachable(why) = self.steps.shares.reach(&path.root) {
                 return Ok(with(Event::ShareLost, unanswered(&why)));
+            }
+            if let Ok(Some(folder)) = &folder {
+                if folder.open {
+                    return self.folder_gone(key, folder);
+                }
             }
             let library = [Some(path.root.as_str())];
             let present = match fs::metadata(&partial) {
@@ -3853,14 +3863,15 @@ impl Step<'_> {
                 }
             }
             // LF-R11: the folder that was picked is never made here.
-            if let Some((folder, name)) = picked.as_ref().and_then(|folder| Some((folder, folder.using.as_ref()?))) {
+            let folder = folder.as_ref().map_err(|error| unknown(failed, format!("{key}: {error}")))?;
+            if let Some((folder, name)) = folder.as_ref().and_then(|folder| Some((folder, folder.using.as_ref()?))) {
                 let there = is_there(&self.steps.shares, &Path::new(&path.root).join(name));
                 if !there.map_err(|error| self.unlisted(failed, &library, error))? {
                     // A share that stopped answering since the first `reach` reports a missing path as NotFound.
                     if let Reach::Unreachable(why) = self.steps.shares.reach(&path.root) {
                         return Ok(with(Event::ShareLost, unanswered(&why)));
                     }
-                    return self.folder_gone(key, folder, name);
+                    return self.folder_gone(key, folder);
                 }
             }
             if let Some(folder) = target.parent() {
@@ -4049,23 +4060,33 @@ impl Step<'_> {
         self.held_at_filing(key, HeldAtFiling::Collision(path.to_string()), sentence, &note, forgotten)
     }
 
-    /// The library folder `name` of `folder`, the job's folder.json, was picked for the film or show and is gone when
-    /// the title `key` is to be filed in it (LF-R11): folder.json says so with its question open again, and the job is
-    /// held as `held_at_filing` holds it, with `folder_found`. A folder.json that cannot be written gives FileFailed
-    /// { Unknown } with `<key>: <path>: <error>`, and the job is not held. Def: LF-T3.
-    fn folder_gone(&self, key: &str, folder: &WorkFolder, name: &str) -> Outcome {
-        let asked = WorkFolder {
+    /// The library folder that `folder`, the job's folder.json, names for the film or show is gone when the title `key`
+    /// is to be filed in it (LF-R11): folder.json says so with its question open again and without that folder in its
+    /// list, and the job is held as `held_at_filing` holds it, with `folder_found`. With an open `folder` this is the
+    /// hold that did not land, and the folder is the one its `gone` names; only a hand can have left that out, and then
+    /// the lines say no more than that the question is open. A folder.json that cannot be written gives FileFailed
+    /// { Unknown } with `<key>: <path>: <error>`, and the job is not held. Err is the cancelled result too, with
+    /// nothing written. Def: LF-T3.
+    fn folder_gone(&self, key: &str, folder: &WorkFolder) -> Outcome {
+        self.check_cancel()?;
+        let gone = if folder.open { folder.gone.clone() } else { folder.using.clone() };
+        let mut asked = WorkFolder {
             using: None,
             how: None,
-            gone: Some(name.to_string()),
+            gone: gone.clone(),
             open: true,
             seasons: BTreeMap::new(),
             ..folder.clone()
         };
+        asked.found.retain(|found| Some(&found.name) != gone.as_ref());
         let failed = |failure| Event::FileFailed { failure };
         self.keep_folder(Some(&asked)).map_err(|error| unknown(failed, format!("{key}: {error}")))?;
-        let line = format!("{LIBRARY_FOLDER}{name}{IS_GONE}");
-        self.held_at_filing(key, HeldAtFiling::FolderGone, "its library folder is gone", "", Some(line))
+        let sentence = match gone {
+            Some(_) => "its library folder is gone",
+            None => "the question about its library folder is open",
+        };
+        let line = gone.map(|name| format!("{LIBRARY_FOLDER}{name}{IS_GONE}"));
+        self.held_at_filing(key, HeldAtFiling::FolderGone, sentence, "", line)
     }
 
     /// Holds the job for review because of the title `key` (phase 3 design, part 6.7; LF-R11): the job.log line `<key>:

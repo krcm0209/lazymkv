@@ -104,9 +104,11 @@ impl Ask {
         (entry.kind, entry.tmdb_id) == (self.record.identity.kind, self.record.identity.id)
     }
 
-    /// The folder `name` for the question's list, with the title of another work that it is remembered for (LF-R4).
+    /// The folder `name` for the question's list, with the title of another work that it is remembered for (LF-R4). A
+    /// share takes a name in any case, so the mark stays when only the case of the name has changed.
     fn found(&self, name: String) -> FoundFolder {
-        let other = self.here().find(|entry| !self.is_of_this_work(entry) && entry.folder.as_ref() == Some(&name));
+        let same = |folder: &String| folder.to_lowercase() == name.to_lowercase();
+        let other = self.here().find(|entry| !self.is_of_this_work(entry) && entry.folder.as_ref().is_some_and(same));
         FoundFolder { used_for: other.map(|entry| entry.title.clone()), name }
     }
 
@@ -129,6 +131,16 @@ impl Ask {
             seasons: BTreeMap::new(),
         }
     }
+
+    /// The picked folder `name`, which is there, with the list the user was asked with. One that is remembered was
+    /// never asked about in this job, so without such a list it is the list (LF-R14).
+    fn uses(&self, name: String, how: Option<FolderHow>, seasons: BTreeMap<u32, String>) -> WorkFolder {
+        let mut folder = WorkFolder { using: Some(name.clone()), how, seasons, ..self.its_own() };
+        if how == Some(FolderHow::Remembered) && folder.found.is_empty() {
+            folder.found = vec![FoundFolder { name, used_for: None }];
+        }
+        folder
+    }
 }
 
 /// The library folder of the work of `ask`: the first of LF-R1's steps that applies. All reads are in one bounded
@@ -147,12 +159,12 @@ pub(crate) fn look(shares: &Arc<dyn ShareConnector>, ask: &Ask) -> Result<Look, 
     let (asked, path) = (ask.clone(), folder.clone());
     let looked = bounded_listing(shares, &folder, &folder.display().to_string(), move || {
         if !is_folder(&path)? {
-            return list(&library, &asked, how.is_some().then_some(first));
+            return list(&library, &asked, how.map(|how| (first, how)));
         }
         // The namer's own folder needs no word of it.
         let Some(how) = how else { return Ok(Look::default()) };
         let seasons = library.seasons(&asked, &path)?;
-        Ok(Look { folder: Some(WorkFolder { using: Some(first), how, seasons, ..asked.its_own() }), listed: None })
+        Ok(Look { folder: Some(asked.uses(first, how, seasons)), listed: None })
     });
     looked.map_err(|mut unlisted| {
         if unlisted.timed_out {
@@ -163,14 +175,22 @@ pub(crate) fn look(shares: &Arc<dyn ShareConnector>, ask: &Ask) -> Result<Look, 
     })
 }
 
-/// Step 5 of LF-R1: the root's listing, and what its names give (LF-R4). `gone` is a picked folder that is not there.
-fn list(library: &Library, ask: &Ask, gone: Option<String>) -> Result<Look, String> {
+/// Step 5 of LF-R1: the root's listing, and what its names give (LF-R4). `picked` is a picked folder that was not
+/// there a moment ago; when the listing has it, it is there and is used.
+fn list(library: &Library, ask: &Ask, picked: Option<(String, Option<FolderHow>)>) -> Result<Look, String> {
     let root = Path::new(&ask.root);
     let started = Instant::now();
     let names = library.folders_in(root)?;
     let listed = Some(Listed { names: names.len(), seconds: started.elapsed().as_secs_f64() });
-    let like_it = matches(&names, &ask.record, ask.shared_root());
     let settled = |folder| Ok(Look { folder: Some(folder), listed });
+    let gone = match picked {
+        Some((name, how)) if names.contains(&name) => {
+            let seasons = library.seasons(ask, &root.join(&name))?;
+            return settled(ask.uses(name, how, seasons));
+        }
+        picked => picked.map(|(name, _)| name),
+    };
+    let like_it = matches(&names, &ask.record, ask.shared_root());
     if let [only] = like_it.same_id.as_slice() {
         return settled(WorkFolder {
             using: Some(only.clone()),
@@ -387,13 +407,25 @@ mod tests {
         assert_eq!(library.listings(), 0);
     }
 
+    /// A film that is filed already and answered for again moves: step 1 comes before step 2.
+    #[test]
+    fn the_users_answer_comes_before_the_jobs_own_folder_json() {
+        let library = Library::with(&[BY_HAND, SAME_ID]);
+        let closed = earlier(Some((SAME_ID, FolderHow::Answer)), &[BY_HAND, SAME_ID], false);
+        let ask = Ask { answer: use_folder(BY_HAND), earlier: Some(closed), ..library.film() };
+        let moved = earlier(Some((BY_HAND, FolderHow::Answer)), &[BY_HAND, SAME_ID], false);
+        assert_eq!(library.look(&ask), Look { folder: Some(moved), listed: None });
+        let new = Ask { answer: Some(FolderAnswer::New), ..ask };
+        assert_eq!(library.folder(&new), earlier(None, &[BY_HAND, SAME_ID], false));
+    }
+
     #[test]
     fn the_jobs_own_folder_json_ends_the_look_once_its_question_is_closed() {
         let library = Library::with(&[NAMERS, BY_HAND, SAME_ID]);
         let remembered = vec![library.entry(900001, "Synthetic Movie", Some(BY_HAND))];
         for closed in [
             earlier(Some((SAME_ID, FolderHow::Id)), &[SAME_ID], false),
-            earlier(Some((SAME_ID, FolderHow::Remembered)), &[], false),
+            earlier(Some((SAME_ID, FolderHow::Remembered)), &[SAME_ID], false),
             earlier(None, &[BY_HAND], false),
         ] {
             let ask = Ask { earlier: Some(closed.clone()), remembered: remembered.clone(), ..library.film() };
@@ -426,11 +458,19 @@ mod tests {
             let entries = vec![a_shows.clone(), library.entry(900001, "Synthetic Movie", folder)];
             library.look(&Ask { remembered: entries, ..library.film() })
         };
-        let used = earlier(Some((BY_HAND, FolderHow::Remembered)), &[], false);
-        assert_eq!(of_the_film(Some(BY_HAND)), Look { folder: Some(used), listed: None });
+        let used = earlier(Some((BY_HAND, FolderHow::Remembered)), &[BY_HAND], false);
+        assert_eq!(of_the_film(Some(BY_HAND)), Look { folder: Some(used), listed: None }, "it lists itself (LF-R14)");
         assert_eq!(of_the_film(None), Look { folder: Some(earlier(None, &[], false)), listed: None });
         // A name that is no folder's settles nothing, so the namer's own folder does.
         assert_eq!(of_the_film(Some("../elsewhere")), Look::default());
+        // The list that this job was asked with stays, once another job's answer is remembered.
+        let ask = Ask {
+            earlier: Some(earlier(None, &[BY_HAND, "Synthetic Movie"], true)),
+            remembered: vec![library.entry(900001, "Synthetic Movie", Some(BY_HAND))],
+            ..library.film()
+        };
+        let used = earlier(Some((BY_HAND, FolderHow::Remembered)), &[BY_HAND, "Synthetic Movie"], false);
+        assert_eq!(library.folder(&ask), used);
         assert_eq!(library.listings(), 0);
     }
 
@@ -508,6 +548,9 @@ mod tests {
         assert_eq!(names(&folder), [BY_HAND, "Synthetic Movie (2002)"]);
         assert_eq!(marks, [Some("Synthetic Show"), Some("Another Synthetic Movie")]);
         assert!(folder.open);
+        let in_another_case = StoredFolder { folder: Some("synthetic movie (2002)".to_string()), ..another.clone() };
+        let folder = library.folder(&Ask { remembered: vec![in_another_case], ..library.film() });
+        assert_eq!(folder.found[1].used_for.as_deref(), Some("Another Synthetic Movie"), "a share ignores case");
         let elsewhere = StoredFolder { root: "/srv/other".to_string(), ..another };
         let folder = library.folder(&Ask { remembered: vec![elsewhere], ..library.film() });
         assert!(folder.found.iter().all(|found| found.used_for.is_none()), "{folder:?}");
@@ -542,6 +585,26 @@ mod tests {
         // A file in its place is not the folder.
         fs::write(library.scratch.0.join(BY_HAND), "").unwrap();
         assert_eq!(library.folder(&asks[0]), gone(&["Synthetic Movie"]));
+    }
+
+    /// A picked folder that the metadata read did not find and the listing does is there: a share can say NotFound
+    /// for a moment.
+    #[test]
+    fn a_picked_folder_that_the_listing_finds_is_used() {
+        let library = Library::with(&[BY_HAND, SAME_ID, "Stand-in Show (2011)"]);
+        fs::create_dir(library.scratch.0.join("Stand-in Show (2011)").join("Season 1")).unwrap();
+        let reading = Arc::new(Mutex::new(PathBuf::new()));
+        let listing = super::Library { shares: Arc::clone(&library.shares) as _, reading };
+        let listed = |ask: &Ask, name: &str, how| list(&listing, ask, Some((name.to_string(), how))).unwrap();
+        let asked = earlier(None, &[BY_HAND, "Synthetic Movie"], true);
+        let ask = Ask { answer: use_folder(BY_HAND), earlier: Some(asked), ..library.film() };
+        let looked = listed(&ask, BY_HAND, Some(FolderHow::Answer));
+        let used = earlier(Some((BY_HAND, FolderHow::Answer)), &[BY_HAND, "Synthetic Movie"], false);
+        assert_eq!(looked.folder, Some(used));
+        assert_eq!(looked.listed.map(|listed| listed.names), Some(3));
+        let show = listed(&library.show(), "Stand-in Show (2011)", Some(FolderHow::Remembered)).folder.unwrap();
+        assert_eq!((show.how, names(&show)), (Some(FolderHow::Remembered), vec!["Stand-in Show (2011)"]));
+        assert_eq!((show.gone, show.open, show.seasons), (None, false, [(1, "Season 1".to_string())].into()));
     }
 
     #[test]

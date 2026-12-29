@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::{files_under, logged_state, stopped_after, wait_filed, Client, FINAL};
-use lazymkv_core::job::{Event, State};
+use lazymkv_core::ipc::{Reply, CANCELLED};
+use lazymkv_core::job::{Event, FailureClass, State};
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::ReviewDoc;
 use lazymkv_dev::evidence::Ctx;
@@ -242,36 +243,229 @@ fn a_folder_renamed_after_the_answer_is_asked_about_again() {
     assert_eq!(lines[1..], [gone.as_str(), "1 folder name read, 0 look like this one"]);
 }
 
+/// A second folder that looks like the film.
+const NO_YEAR: &str = "Synthetic Movie";
+
+/// Whether File held the job for `folder_found` alone.
+fn held_at_filing(h: &Harness, id: &str) -> bool {
+    let held = Event::FileCollided { reasons: vec![ReviewReason::FolderFound] };
+    h.transitions(id).iter().any(|line| line.event.as_ref() == Some(&held)) && logged_state(h, id) == "NeedsReview"
+}
+
+/// Waits until File has held the job for `folder_found`, and fails the test when the job is filed or fails.
+fn wait_held_at_filing(h: &Harness, id: &str) {
+    h.wait("the job is held at filing", |h| {
+        assert!(!["Filed", "Failed"].contains(&logged_state(h, id).as_str()), "{:?}", h.record(id).message);
+        held_at_filing(h, id)
+    });
+    h.settle();
+}
+
 /// Review Focus 3: the folder is renamed while the film is remuxed. File makes no picked folder, so the job is held as
 /// for a collision, its partial file is deleted, and the next answer files it (LF-R11).
 #[test]
 fn a_folder_renamed_during_the_remux_is_asked_about_again() {
-    let h = movies_with(&[], &[BY_HAND]);
+    let h = movies_with(&[], &[BY_HAND, NO_YEAR]);
     let id = held_for_the_folder(&h);
     let (from, to) = (h.library().join(BY_HAND), h.library().join(RENAMED));
     h.on_spawn(&["-J", ".partial"], move || fs::rename(&from, &to).unwrap());
     approve_using(&h, &id, BY_HAND);
-    let held_at_filing = |h: &Harness| h.transitions(&id).iter().any(|line| {
-        matches!(&line.event, Some(Event::FileCollided { reasons }) if *reasons == [ReviewReason::FolderFound])
-    });
-    h.wait("the job is held at filing", |h| {
-        assert!(!["Filed", "Failed"].contains(&logged_state(h, &id).as_str()), "{:?}", h.record(&id).message);
-        held_at_filing(h) && logged_state(h, &id) == "NeedsReview"
-    });
-    h.settle();
+    wait_held_at_filing(&h, &id);
     let record = h.record(&id);
     assert_eq!(record.titles[0].decision.as_ref().unwrap().reviews, [ReviewReason::FolderFound]);
     assert!(record.collisions.is_empty(), "nothing is at the final path: {:?}", record.collisions);
-    assert!(files_under(&h.library().join(".lazymkv-partial")).is_empty());
-    assert_eq!(movies(&h), set(&[RENAMED]));
+    assert!(partial_files(&h).is_empty());
+    assert_eq!(movies(&h), set(&[RENAMED, NO_YEAR]));
     let kept = folder_json(&h, &id);
     assert_eq!((&kept["gone"], &kept["open"], &kept["using"]), (&json!(BY_HAND), &json!(true), &Value::Null));
-    assert_eq!(kept["found"], json!([{"name": BY_HAND}]), "the list stays as it was");
+    assert_eq!(kept["found"], json!([{"name": NO_YEAR}]), "the list without the folder that is gone");
     assert_eq!(said(&h, &id).last().unwrap(), &format!("{BY_HAND} is not there any more"));
 
     approve(&h, &id, json!({"folder": "new"}));
     wait_filed(&h, &id);
-    assert_eq!(movies(&h), set(&[RENAMED, NAMERS]));
+    assert_eq!(movies(&h), set(&[RENAMED, NO_YEAR, NAMERS]));
+}
+
+fn partial_files(h: &Harness) -> BTreeSet<String> {
+    files_under(&h.library().join(".lazymkv-partial"))
+}
+
+/// movie-direct answered with the folder made by hand, and stopped when its partial file is checked, before File.
+fn stopped_before_filing() -> (Harness, String) {
+    let h = movies_with(&[], &[BY_HAND]);
+    let id = held_for_the_folder(&h);
+    h.stop_at_event(|event| matches!(event, Event::FileVerified));
+    approve_using(&h, &id, BY_HAND);
+    h.stopped_at_event("FileVerified");
+    assert_eq!(h.record(&id).state, State::Verified);
+    assert_eq!((partial_files(&h).len(), names_in(&h.library().join(BY_HAND)).len()), (1, 0));
+    (h, id)
+}
+
+/// Gives the folder of `stopped_before_filing` another name, or its own again.
+fn rename(h: &Harness, from: &str, to: &str) {
+    fs::rename(h.library().join(from), h.library().join(to)).unwrap();
+}
+
+/// Writes the job's folder.json as File leaves it when it holds the job because the folder `gone` is gone.
+fn write_open_folder_json(h: &Harness, id: &str, gone: &Value) {
+    let mut kept = folder_json(h, id);
+    for field in ["using", "how", "found", "seasons"] {
+        kept.as_object_mut().unwrap().remove(field);
+    }
+    kept["open"] = json!(true);
+    kept["gone"] = gone.clone();
+    fs::write(h.job_dir(id).join("folder.json"), kept.to_string()).unwrap();
+}
+
+/// LF-R11: the engine stopped after File had written that the folder is gone and before the job was held. The open
+/// question in folder.json holds the job again, so the folder that is gone is not made.
+#[test]
+fn a_hold_at_filing_that_was_cut_short_holds_again() {
+    for gone in [json!(BY_HAND), Value::Null] {
+        let (h, id) = stopped_before_filing();
+        rename(&h, BY_HAND, RENAMED);
+        write_open_folder_json(&h, &id, &gone);
+        h.restart();
+        wait_held_at_filing(&h, &id);
+        assert_eq!(movies(&h), set(&[RENAMED]));
+        assert!(partial_files(&h).is_empty());
+        let kept = folder_json(&h, &id);
+        assert_eq!((&kept["gone"], &kept["open"], &kept["using"]), (&gone, &json!(true), &Value::Null));
+        let line = said(&h, &id).pop().unwrap();
+        // Only a hand can have left out which folder is gone.
+        let expected = if gone.is_null() { "(your answer)" } else { "is not there any more" };
+        assert_eq!(line, format!("{BY_HAND} {expected}"));
+        approve(&h, &id, json!({"folder": "new"}));
+        wait_filed(&h, &id);
+        assert_eq!(movies(&h), set(&[RENAMED, NAMERS]));
+    }
+}
+
+/// The same for a show of which the first episode was in the folder already. It went away with the folder, and the job
+/// is held all the same.
+#[test]
+fn a_hold_that_was_cut_short_after_the_first_episode_holds_again() {
+    let h = Harness::with_shows(fake_tool(), &["movie-direct", "tv-mapped-season"], json!({}));
+    fs::create_dir(h.shows().join(SHOW)).unwrap();
+    let id = held_for_the_folder(&h);
+    h.stop_at_event(|event| matches!(event, Event::FileVerified));
+    approve_using(&h, &id, SHOW);
+    h.stopped_at_event("FileVerified");
+    let partials = h.shows().join(".lazymkv-partial");
+    let first = h.record(&id).titles[0].key.clone();
+    let of_the_first: Vec<String> = files_under(&partials).into_iter().filter(|file| file.contains(&first)).collect();
+    assert_eq!((files_under(&partials).len(), of_the_first.len()), (3, 1), "{of_the_first:?}");
+    fs::remove_file(partials.join(&of_the_first[0])).unwrap();
+    fs::rename(h.shows().join(SHOW), h.shows().join(RENAMED)).unwrap();
+    write_open_folder_json(&h, &id, &json!(SHOW));
+    h.restart();
+    wait_held_at_filing(&h, &id);
+    assert_eq!(names_in(&h.shows()), set(&[RENAMED]));
+    assert!(files_under(&partials).is_empty());
+}
+
+/// A cancel while File asks for the picked folder, which is gone: nothing is written, so the retry asks for it again.
+#[test]
+fn a_cancel_at_filing_leaves_folder_json_as_it_was() {
+    let (h, id) = stopped_before_filing();
+    rename(&h, BY_HAND, RENAMED);
+    let before = fs::read_to_string(h.job_dir(&id).join("folder.json")).unwrap();
+    let folder = h.library().join(BY_HAND);
+    let asked = h.shares().listings(folder.to_str().unwrap());
+    let gate = h.shares().stall_listings(folder.to_str().unwrap());
+    h.restart();
+    h.wait("File asks for the folder", |h| h.shares().listings(folder.to_str().unwrap()) > asked);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let cancel = c.send("cancel", json!({"job": id}));
+    // The engine takes one client's requests in turn, so this answer says that it has taken the cancel. The cancel's
+    // own answer comes once File has ended.
+    assert_eq!(c.err("cancel", json!({"job": "nope-1"})), "no job nope-1");
+    gate.release();
+    assert!(matches!(c.reply_to(cancel).1, Reply::Ok { .. }));
+    assert_eq!(logged_state(&h, &id), "Failed");
+    assert_eq!(h.record(&id).message.as_deref(), Some(CANCELLED));
+    assert_eq!(fs::read_to_string(h.job_dir(&id).join("folder.json")).unwrap(), before);
+    assert_eq!((movies(&h), partial_files(&h).len()), (set(&[RENAMED]), 1));
+    c.ok("retry", json!({"job": id}));
+    h.wait("the job is held at filing", |h| held_at_filing(h, &id));
+    h.settle();
+    assert_eq!(movies(&h), set(&[RENAMED]));
+}
+
+/// A folder.json that does not read cannot say which folder was picked, so File makes none.
+#[test]
+fn a_folder_json_that_does_not_read_fails_the_filing() {
+    let (h, id) = stopped_before_filing();
+    rename(&h, BY_HAND, RENAMED);
+    fs::write(h.job_dir(&id).join("folder.json"), "{").unwrap();
+    h.restart();
+    h.wait("Failed or Filed", |h| ["Failed", "Filed"].contains(&logged_state(h, &id).as_str()));
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Verified) });
+    let message = record.message.unwrap();
+    assert!(message.starts_with(&format!("{KEY}: ")) && message.contains("folder.json: "), "{message}");
+    assert_eq!((movies(&h), partial_files(&h).len()), (set(&[RENAMED]), 1));
+}
+
+/// Review Focus 2 at File: the picked folder is not found while the library no longer answers, so the job waits for the
+/// share and nothing says that the folder is gone.
+#[test]
+fn a_share_lost_while_file_asks_for_the_folder_waits() {
+    let (h, id) = stopped_before_filing();
+    rename(&h, BY_HAND, RENAMED);
+    let before = fs::read_to_string(h.job_dir(&id).join("folder.json")).unwrap();
+    let library = library_text(&h);
+    let asked = h.shares().reaches(&library);
+    h.shares().set_reach_after(&library, 1, Reach::Unreachable("cable out".into()));
+    h.restart();
+    waits_for_the_share_at_filing(&h, &id, &before);
+    assert_eq!(h.shares().reaches(&library), asked + 2, "before the title and after the folder was not found");
+    assert!(h.record(&id).message.unwrap().contains("cable out"));
+    rename(&h, RENAMED, BY_HAND);
+    h.shares().set_reach(&library, Reach::Reachable);
+    files_in_the_folder_after_a_retry(&h, &id);
+}
+
+/// Review Focus 2 at File: the library does not say in time whether the picked folder is there.
+#[test]
+fn a_folder_that_file_gets_no_answer_about_waits_for_the_share() {
+    let (h, id) = stopped_before_filing();
+    let before = fs::read_to_string(h.job_dir(&id).join("folder.json")).unwrap();
+    let folder = h.library().join(BY_HAND);
+    let gate = h.shares().stall_listings(folder.to_str().unwrap());
+    h.set_share_limit(Duration::from_millis(300));
+    h.restart();
+    waits_for_the_share_at_filing(&h, &id, &before);
+    let message = h.record(&id).message.unwrap();
+    assert_eq!(message, format!("{} did not answer within 0.3 s", folder.display()));
+    gate.release();
+    files_in_the_folder_after_a_retry(&h, &id);
+}
+
+/// File waits for the share, and what it had is as it was: `before` is folder.json's text.
+fn waits_for_the_share_at_filing(h: &Harness, id: &str, before: &str) {
+    h.wait("AwaitingShare", |h| {
+        let state = logged_state(h, id);
+        assert!(!["NeedsReview", "Filed", "Failed"].contains(&state.as_str()), "{state}: {:?}", h.record(id).message);
+        state == "AwaitingShare"
+    });
+    h.settle();
+    assert_eq!(h.record(id).state, State::AwaitingShare { return_to: Box::new(State::Verified) });
+    assert_eq!(fs::read_to_string(h.job_dir(id).join("folder.json")).unwrap(), before);
+    assert_eq!(partial_files(h).len(), 1);
+    assert!(!said(h, id).iter().any(|line| line.contains("is not there any more")));
+}
+
+fn files_in_the_folder_after_a_retry(h: &Harness, id: &str) {
+    let mut c = Client::open(h);
+    c.snapshot();
+    c.ok("retry", json!({"job": id}));
+    wait_filed(h, id);
+    assert_eq!(fs::read(film_in(h, BY_HAND)).unwrap(), FILM);
+    assert_eq!(movies(h), set(&[BY_HAND]));
 }
 
 /// The job's own `folder.json` settles the folder (LF-R1, step 2), so what another job remembers since does not move a

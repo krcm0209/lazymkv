@@ -174,11 +174,12 @@ Filing into an existing folder:
 - **LF-R10. Season folders** (question 6): one listing of the picked show folder, names of folders only. `Season N` in
   any case and with any zeros is season N, also with ID tags after it, and `Specials` is season 0 like `Season 00`. Of
   two for one season, the namer's own spelling wins, then the first by name.
-- **LF-R11. What is already in the folder** is not judged beyond today's reads: the final path, and a film folder's
-  one listing (LIB-7). A hand-named file of the same film or episode stays, and the new file is filed beside it. File
-  makes no picked folder: when it is gone by then (one metadata read before `create_dir_all`), the job is held with
+- **LF-R11. What is already in the folder** is not judged beyond today's reads: the final path, and a film folder's one
+  listing (LIB-7). A hand-named file of the same film or episode stays, and the new file is filed beside it. File makes
+  no picked folder: when it is gone by then (one metadata read before `create_dir_all`), the job is held with
   `folder_found` as a collision at filing holds it (`FileCollided`, the partial file deleted), and `folder.json` says
-  the folder is gone.
+  the folder is gone, with its question open. An open `folder.json` that File meets is such a hold that a crash or a
+  stop cut short, so File holds the job again; one that does not read fails File.
 - **LF-R12. Remembered per work, not per disc.** `<data>/folders.json` holds one entry per kind and TMDb ID: its root,
   the folder or none for `new`, the title, how it was found (`id` or `answer`), the job that wrote it and when. It
   counts only while its root is the current one. It is written once every title is filed, beside the remembered
@@ -194,11 +195,12 @@ Filing into an existing folder:
   again and deletes the job's own old file (section 7's existing rule, Z4-16 for a folder left empty). Its list is the
   one it was asked with; a job whose folder was used without a question lists that folder alone. A folder already
   filed into is never renamed or moved.
-- **LF-R15. The replay.** The engine writes `<job>/folder.json` when a folder is used, a list was found, a picked
-  folder is gone or the answer is `new`, and removes an older one otherwise. `found` is carried over from the earlier
-  file of the same identity when no listing was made. The relay hands it to `decide` as `--folder`, as it hands the
-  menu map, so a replay builds the same path and raises the same reason. The library facts stay unread by a replay
-  (T32-E12).
+- **LF-R15. The replay.** The engine writes `<job>/folder.json` when a folder is used, a list was found, a picked folder
+  is gone or the answer is `new`, and removes an older one otherwise. `found` is carried over from the earlier file of
+  the same identity when no listing was made. The relay hands it to `decide` as `--folder`, as it hands the menu map, so
+  a replay builds the same path and raises the same reason. The library facts stay unread by a replay (T32-E12). One
+  difference is accepted: a job that File held because its folder was gone keeps the `decide.json` it had until its next
+  Decide, so a replay in between shows the folder's question where that file does not.
 
 The score:
 
