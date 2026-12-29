@@ -3694,7 +3694,8 @@ fn shutdown_is_refused_while_a_step_runs_and_force_cancels_and_deletes_partials(
     fs::create_dir_all(&staged).unwrap();
     fs::write(staged.join("title_t00.mkv"), b"raw").unwrap();
     assert_eq!(c.err("shutdown", json!({"force": false})),
-               format!("a step is running for {id}; stop --force cancels it (design part 3.8)"));
+               format!("a step is running for {id}; stop --wait stops after it, \
+                        stop --force cancels it (design part 3.8)"));
     assert_eq!(c.ok("shutdown", json!({"force": true})), Value::Null);
     assert_eq!(c.line(), None);
     assert!(!partial.join(format!("{id}-t00-00800.mkv.partial")).exists());
@@ -3773,7 +3774,8 @@ fn a_forced_shutdown_lets_an_in_flight_eject_finish_then_persists_it() {
     wait_for_call(&h, "Eject", 1);
     let id = h.job_ids().pop().unwrap();
     assert_eq!(c.err("shutdown", json!({"force": false})),
-               format!("a step is running for {id}; stop --force cancels it (design part 3.8)"));
+               format!("a step is running for {id}; stop --wait stops after it, \
+                        stop --force cancels it (design part 3.8)"));
     assert_eq!(c.ok("shutdown", json!({"force": true})), Value::Null);
     assert_eq!(c.line(), None);
     let last = h.transitions(&id).pop().unwrap();

@@ -185,7 +185,8 @@ fn a_waiting_stop_lets_the_step_end_and_the_next_engine_goes_on() {
     let job = other.snapshot()["jobs"][0]["id"].as_str().unwrap().to_string();
     other.ok("history", json!({}));
     let refused = other.err("shutdown", json!({"force": false}));
-    assert_eq!(refused, format!("a step is running for {job}; stop --force cancels it (design part 3.8)"));
+    let ways = "stop --wait stops after it, stop --force cancels it";
+    assert_eq!(refused, format!("a step is running for {job}; {ways} (design part 3.8)"));
     stopped(c, id);
     assert_eq!(h.steps().calls(), ["RunScan"], "no step after it");
     assert_eq!(h.state_of(&job), "Scanned", "and its result is kept");
@@ -1003,6 +1004,8 @@ fn a_forced_stop_keeps_a_retry_that_waits_behind_a_check() {
     assert!(scan.wait_reached(), "the second job never reached its scan");
     let second = first.replace("-1", "-2");
     let cancel = other.send("cancel", json!({"job": second}));
+    // Requests are read in order, so the engine has the cancel before the scan ends.
+    other.ok("history", json!({}));
     scan.release();
     other.reply_to(cancel);
     assert_eq!(h.state_of(&second), "Failed");

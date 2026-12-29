@@ -199,9 +199,13 @@ pub(crate) fn nothing_to_refile(id: &str) -> String {
     format!("job {id}: no answer was given, so there is nothing to file again")
 }
 
-/// A `shutdown` without `force` while steps run names their jobs (Ruling S76, design part 3.8). Def: T26. Use: T26.
+/// A `shutdown` without `force` while steps run names their jobs (Ruling S76, design part 3.8), and both ways on, the
+/// one that loses no work first. Def: T26; the installer's watcher (the two ways). Use: T26.
 pub(crate) fn steps_running(ids: &[String]) -> String {
-    format!("a step is running for {}; stop --force cancels it (design part 3.8)", ids.join(", "))
+    let (running, them) = if ids.len() == 1 { ("a step is", "it") } else { ("steps are", "them") };
+    let ids = ids.join(", ");
+    let ways = format!("stop --wait stops after {them}, stop --force cancels {them}");
+    format!("{running} running for {ids}; {ways} (design part 3.8)")
 }
 
 /// A `secret_set` of a name `is_secret_name` refuses (Ruling S76). Def: T26. Use: T26.
@@ -801,6 +805,19 @@ mod tests {
     use std::sync::mpsc::channel;
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
+
+    /// The refusal of a plain stop names both ways on, and speaks of one step or of several.
+    #[test]
+    fn a_refused_stop_names_the_way_that_loses_no_work_first() {
+        assert_eq!(
+            steps_running(&["a-1".to_string()]),
+            "a step is running for a-1; stop --wait stops after it, stop --force cancels it (design part 3.8)"
+        );
+        assert_eq!(
+            steps_running(&["a-1".to_string(), "b-1".to_string()]),
+            "steps are running for a-1, b-1; stop --wait stops after them, stop --force cancels them (design part 3.8)"
+        );
+    }
 
     /// A writer that blocks on its first write until released.
     struct Stuck(Arc<(Mutex<bool>, Condvar)>);

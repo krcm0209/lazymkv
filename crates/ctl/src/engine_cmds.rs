@@ -434,7 +434,8 @@ fn refusal_line(refused: &StartRefused) -> String {
 }
 
 /// Opens one connection, sends the exchange's request with id 1 (T28-c), then reads the engine's lines until the
-/// exchange's wait is met, and returns the exit code. Each line goes through `read_reply`:
+/// exchange's wait is met, and returns the exit code. The exchange's `says` line, if there is one, goes to standard
+/// error after the connection is open and before the request is sent. Each line goes through `read_reply`:
 /// - a `command_output` push of request 1 writes its line to `out` or `err`, chosen by its stream;
 /// - a `selftest_result` push is kept for `Answer::Selftest`;
 /// - a `snapshot` push ends `Wait::Snapshot`;
@@ -1261,6 +1262,32 @@ Why lazymkv asked (one disc can have several reasons):
             finish(server, connector);
             assert_eq!((code, out.as_str(), err), (4, "", format!("{WAITING}{}\n", super::CLOSED)));
         }
+    }
+
+    /// A connection whose writer fails at its first write, so that no request goes out.
+    struct Unwritable;
+
+    impl IpcConnector for Unwritable {
+        fn connect(&self) -> Result<IpcStream, ConnectError> {
+            struct Broken;
+            impl Write for Broken {
+                fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                    Err(std::io::ErrorKind::BrokenPipe.into())
+                }
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Ok(())
+                }
+            }
+            Ok(IpcStream { reader: Box::new(std::io::empty()), writer: Box::new(Broken) })
+        }
+    }
+
+    /// The waiting line is written before the request goes out, so it is there even when the request cannot be sent.
+    #[test]
+    fn stop_wait_says_that_it_waits_before_it_asks() {
+        let scratch = Scratch::new("ctl-stop-order");
+        let (code, out, err) = call(&["stop", "--wait"], Some(&Unwritable), b"", &scratch.0);
+        assert_eq!((code, out.as_str(), err), (4, "", format!("{WAITING}{}\n", super::CLOSED)));
     }
 
     /// With no engine there is nothing to wait for, and nothing says so.

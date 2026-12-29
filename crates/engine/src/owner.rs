@@ -2683,9 +2683,10 @@ impl Owner {
     /// for the next engine to give it again (WR-R18), and empties the queues, so that this one never does. First come
     /// the jobs that have their place in the file phase already, then the file phase's queue, then the token's. The
     /// answers of a filing again are saved with its job before that, as at its grant. When the file cannot be written,
-    /// the job.log of each job says that its answer is lost. Known and left so: when Windows signs the user out, it can
-    /// end the engine before the file is written, and the answers are lost then too, as at a crash. Def: the
-    /// installer's watcher, task 5. Use: `close_and_stop`, and `run` when a part failed.
+    /// the job.log of each job says that its answer is lost. Known and left so: a sign-out or a restart of Windows ends
+    /// the engine without a stop (`lazymkv_platform`'s `win::console`), so the file is not written there at all, and
+    /// the answers are lost, as at a crash. Def: the installer's watcher, task 5. Use: `close_and_stop`, and `run` when
+    /// a part failed.
     fn keep_waiting_answers(&mut self) {
         for (id, pending) in std::mem::take(&mut self.refile_saves) {
             if let Err(error) = self.save_refile(&id, pending) {
@@ -2718,10 +2719,10 @@ impl Owner {
     /// Gives the answers that the last stop kept (`keep_waiting_answers`) again, in their order, each as it was given
     /// first. One that its job no longer takes is dropped with `deliver`'s line, and one of a job that is not there
     /// with a line in engine.log. So is one whose job has another `updated_unix` in `loaded`, the records as the start
-    /// found them, with a line in job.log: a start that could not delete the file gave nothing, and the job has gone on
-    /// by another answer since. No start changes that time of a held, failed or filed job. It does of a waiting one
-    /// (EngineRestart), hence `loaded`; its return is then lost after a start that could not delete the file, and the
-    /// job waits on. Def: the installer's watcher, task 5. Use: `restart`.
+    /// found them, with a line in job.log: a start that could not delete the file gave nothing, and the job's record
+    /// has changed since the file was written. No start changes that time of a held, failed or filed job. It does of
+    /// a waiting one (EngineRestart), hence `loaded`; its return is then lost after a start that could not delete the
+    /// file, and the job waits on. Def: the installer's watcher, task 5. Use: `restart`.
     fn give_kept_answers(&mut self, loaded: &[JobRecord]) {
         if self.stopping {
             return;
