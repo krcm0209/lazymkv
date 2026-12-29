@@ -82,16 +82,17 @@ pub fn free_space(checks: &[SelfTestCheck]) -> Option<String> {
 /// One GB as drives are sold.
 const GB: u64 = 1_000_000_000;
 
-/// A size in words (SP-E5): whole GB, and from 1,000 of them on TB with one decimal.
+/// A size in words (SP-E5): whole GB, and from 1,000 of them on TB with one decimal. It rounds down as
+/// `core::check_text` does, so that one folder has one size (SP-E21).
 pub fn room(bytes: u64) -> String {
     if bytes < GB {
         return words::UNDER_A_GIGABYTE.to_string();
     }
-    let whole = bytes.saturating_add(GB / 2) / GB;
+    let whole = bytes / GB;
     if whole < 1_000 {
         return words::filled(words::GIGABYTES, "size", &whole.to_string());
     }
-    let tenths = bytes.saturating_add(50 * GB) / (100 * GB);
+    let tenths = bytes / (100 * GB);
     words::filled(words::TERABYTES, "size", &format!("{}.{}", tenths / 10, tenths % 10))
 }
 
@@ -214,9 +215,11 @@ mod tests {
             (999_999_999, "less than 1 GB"),
             (1_000_000_000, "1 GB"),
             (48_300_000_000, "48 GB"),
-            (999_499_999_999, "999 GB"),
-            (999_500_000_000, "1.0 TB"),
+            (849_700_000_000, "849 GB"),
+            (999_500_000_000, "999 GB"),
+            (1_000_000_000_000, "1.0 TB"),
             (3_140_000_000_000, "3.1 TB"),
+            (3_190_000_000_000, "3.1 TB"),
             (u64::MAX, "18446744.0 TB"),
         ];
         for (bytes, expected) in sizes {
