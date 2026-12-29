@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** waits for the owner's approval. Nothing is built before it.
+**Status:** approved by the owner on 2026-12-29 ("Yes, with subagents"), with the draft pull request. Built by subagents, a review after each task.
 
 **Goal:** An engine that ends by itself is started again, and the user is told. An engine that is asked to stop can finish the step it is at first, and nothing is lost by it.
 
