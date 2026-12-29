@@ -60,7 +60,7 @@ These stand in its place:
 | Put the disc in again | the disc was taken out before its copy was done |
 | You already have this one. The disc comes out. | the disc was copied before, and is in your library |
 | This one was copied before. The disc comes out. | the disc was copied before, and is not in your library yet: its copy waits, is worked on, or could not be put there |
-| Could not be copied | the work on the disc failed |
+| Could not be copied | the copy of the disc failed |
 | You stopped this copy | you stopped it |
 | lazymkv does not copy this disc | the disc can't be read, or is no movie or show |
 | Nothing happens with this disc right now | the disc is in the drive, and lazymkv does nothing with it |
@@ -281,9 +281,12 @@ When a button could not do its work:
 
 ### For a screen reader only
 
+A screen reader says the first of these by itself, once each time: when the sign has a new title or line, when a disc or
+a question comes to wait for you, and when a check that you asked for has ended. It never says the percentage by itself.
+
 | Text | Example |
 |---|---|
-| {title}: {state} | The Paper Lighthouse: Copying from the disc |
+| {title}: {state} | The Paper Lighthouse: Copying from the disc; Seven Quiet Kettles: Waiting for you; Last check: OK; Last check: Problem |
 | Copied | the name of the row of bulbs; its value is, for example, 62% |
 | {step}, {state} | Copy the movie, Now |
 | {button}, {title} | Try again, Seven Quiet Kettles |

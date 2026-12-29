@@ -6,7 +6,7 @@ These are the notes of the first half (3a) of the desktop app's third pull reque
 second half (3b) has the icon's states, the messages from the icon and the app in the release zip.
 
 A "ruling" is a decision with its reason and its cost if it is wrong. The plan's own are SP-R1 to SP-R33, those made
-while it was built SP-E1 to SP-E66. Both are in tables below.
+while it was built and after its review SP-E1 to SP-E77. Both are in tables below.
 
 ## What this pull request delivers
 
@@ -20,7 +20,8 @@ The app talks to the engine, and its status page shows what lazymkv is doing.
 - Buttons go on with a waiting disc, stop a copy, delete a failed copy, copy a disc once more, check again, and start
   or restart lazymkv. Before it stops or deletes, lazymkv asks.
 - "Answer" opens the questions in a console window, as `lazymkvctl review` and `lazymkvctl keep ask` show them.
-- A screen reader is told of a new state once, without the percentage.
+- A screen reader is told once of a new state, of a disc or a question that comes to wait for you, and of a check of
+  yours that ended. It is never told the percentage by itself.
 - There is a scrollbar, and the app remembers its own zoom.
 
 The release zip still does not carry the app. The icon beside the clock looks and reads as before, and no Windows
@@ -37,7 +38,7 @@ what it is told.
 | `Pipe` | the threads that open, read and write the engine's pipe |
 | `Incoming` | reads one line of the engine |
 | `Picture` | holds what the engine told |
-| `status` | makes the whole page, one plain value, from the connection, the picture and the presses that wait |
+| `status` | makes the whole page, one plain value, from the connection, the picture and the presses that wait. From two such pages its `news` says what a screen reader is told |
 | `Asks` | what a press on a button does: a request, a question first, or a program to open |
 | `Session` | holds `Linker`, `Picture` and `Asks`, takes each event and says what `ui` has to do (SP-E46) |
 
@@ -75,11 +76,16 @@ neither clippy nor rustfmt.
 | `c9e8780a` | Every check passed. The app's tests: 86 plain and 92 with `demo` |
 | `d808139b` | The app's job passed, with the page connected to the engine: 91 tests plain and 98 with `demo` |
 
-The last commit of code, `f44b78d5`, had not run in CI when this was written.
+The code changed after that, last with `07b2851e`. No run of it in CI had been seen when this was written.
 
-The pictures were looked through once, at `b2e5b3ec`. The page matched the design's drawings in every state, at 320
-pixels, at 200% text and in a contrast theme. SP-E53 to E55 came from that look. The runner's screen gives at most 1028
-by 749 pixels, so no picture shows a window of 1280.
+The pictures show every made-up state, some also at 320 pixels, at 200% text and in a contrast theme. They were looked
+through at `b2e5b3ec`, from which SP-E53 to E55 came. At `d808139b` all states were looked at again, once by the session
+that built the page and once by the final review.
+
+The design has drawings of three states only: a disc that is copied, no disc, and lazymkv that does not run. The page
+matches those but for two things. The title in the card "The disc in the drive" is not bold, and the bar has no "Set-up"
+yet (SP-R20). The other states have no drawing to compare with. The runner's screen gives at most 1028 by 749 pixels, so
+no picture shows a window of 1280.
 
 ## Rulings
 
@@ -100,7 +106,7 @@ was named.
 | Ruling | What was decided, and why | If it is wrong |
 |---|---|---|
 | SP-R1 | The connection's decisions are a machine without threads, the threads are apart from it. So each row of the design's table 7.3 is a test without a wait. | Two files in place of one. |
-| SP-R2 | While nothing answers, the app looks every second for 30 s after a start or a loss, then every 5 s. A pipe that sends no readable first message within 10 s counts as refused. | One failed call every 5 s. |
+| SP-R2 | While nothing answers, the app looks every second for 30 s after a start or a loss, then every 5 s. A pipe that sends no readable first message within 10 s counts as refused. SP-E69 makes this 30 s. | One failed call every 5 s. |
 | SP-R3 | A start is asked for again every 5 s for 30 s, since Task Scheduler ignores a start while the old engine still ends. | – |
 | SP-R4 | The earlier task `lazymkv-engine` is run when the new one is not there, or "Start lazymkv" would offer to make new tasks. | None. The installer removes the earlier task. |
 | SP-R5 | After a stop on purpose nothing starts. After a restart the app waits 30 s. For an update it says so for 3 s and ends, and the new engine starts the new app. | – |
@@ -122,7 +128,7 @@ was named.
 | SP-R21 | The questions before "Stop this copy" and "Delete this copy" are Windows' own boxes. | A box in our look, later. |
 | SP-R22 | The questions open as `lazymkvctl` in a console window of its own, which waits for a key at its end. | – |
 | SP-R23 | The app's zoom is remembered. | One file. |
-| SP-R24 | A new state is said once, with title and state and never the percentage. | – |
+| SP-R24 | A new state is said once, with title and state and never the percentage. Widened by SP-E74. | – |
 | SP-R29 | A disc is in work only while it is in its drive. A job without its disc waits, with no button. | – |
 | SP-R30 | A button stands only where the engine takes it. | – |
 | SP-R31 | Java never counts as a problem, since it stops nothing. | – |
@@ -164,7 +170,7 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E27 | A title with braces in it is never read as a place in a sentence. | Nothing. |
 | SP-E28 | "Take the disc out" also ends when the drive reads again. | A disc pushed back in loses the sentence. |
 | SP-E29 | "Put the disc in again." goes once the same disc has a younger job. | A younger job that the engine no longer sends brings it back. |
-| SP-E30 | "You already have this one" goes when its job is deleted, and a failed job shows as failed. | – |
+| SP-E30 | "You already have this one" goes when its job is deleted, and a failed job shows as failed. SP-E73 changes this. | – |
 | SP-E31 | A job made more than 180 s after the drive began to read counts its minutes from its own start, since the disc waited. | A shorter wait counts in. |
 | SP-E32 | A disc with a job comes before a drive that only reads, so a second drive does not take the percentage away. | The new disc shows only as "Also in work" at first. |
 | SP-E33 | A failed disc leaves the sign once its drive reads another one. | The failed job is then only in the card. |
@@ -201,6 +207,17 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E64 | Closing the icon tells the engine whenever the app has greeted it, also beside another version, and waits at most 2 s. | 2 s beside an engine that does not know the message. |
 | SP-E65 | Only a zoom step can be kept. | Nothing. |
 | SP-E66 | During those 2 s a second start brings no window. | The user starts lazymkv once more. |
+| SP-E67 | "Try again" for the connection says "One moment…" until its look is answered and the next tick has come. "Restart lazymkv" says it while the engine has not answered, or while the app's own task is started. Else both took a press and showed nothing. | Nothing. |
+| SP-E68 | "Try again" on a failed disc can only put it in line behind other work, and the engine does not tell that. The entry then says "lazymkv tries this one again when the work before it is done." in place of the button, until the job's state changes, a snapshot or a loss. | One more sentence. |
+| SP-E69 | A pipe that opens and sends no snapshot counts as refused after 30 s, not 10 (SP-R2). The engine opens it before MakeMKV's first look at the drives, which took 5 to 12 s in 80 recorded starts. The page blamed another Windows user meanwhile. | An engine that hangs is told of 20 s later. |
+| SP-E70 | The same "Answer" counts once in two seconds, since a double click would open two consoles with the same questions. | Nothing. |
+| SP-E71 | The app hands on its right to come to the front before it starts its own task for "Restart lazymkv". Else the new window could open behind the others. | Nothing. Task 15 looks at it. |
+| SP-E72 | A job that failed after its copy was done never takes the sign with "Could not be copied", and is in the card only. The copy is good, and the sign would send the user to clean the disc. | Nothing. |
+| SP-E73 | "You already have this one" and "Done" show only when the disc's job is filed. For any other disc that was copied before, the line is "This one was copied before. The disc comes out." and the digits say "Out". One whose copy failed stays as in SP-E30. | One more sentence. |
+| SP-E74 | A screen reader is also told once of a new entry in "Waiting for you" and of a check of the user's that ended. Not at the first page of a connection, and not of a disc that the sign's new line names already. | Nothing. |
+| SP-E75 | While a disc is in work, "Next: {title}" names each disc in another drive that the app saw being read and of which nothing has told since. The engine lets such a disc wait without a word, and it looked refused. | An app that starts in the middle does not know of it. |
+| SP-E76 | "Starting…" is gone, since the page changes at once and the word could never show. | Nothing. |
+| SP-E77 | After an update the sign's line says what the card says: "lazymkv does the rest" once the restart was asked for, "Restart the PC to finish the update." when only that helps, else "Start it again to finish". | Nothing. |
 
 ## What differs from the design
 
@@ -226,8 +243,9 @@ SP-R26 differs too and comes with 3b.
   restarted itself with raised rights), the restart after an update, closing the icon, and the zoom after a restart.
 - "Restart lazymkv" with the app's task missing has no test of the part in `ui`.
 - **No screen reader has read the page.** Keyboard, text size and contrast have not been tried by hand on it.
-- The pictures come from a runner whose screen gives at most 1028 by 749 pixels. No look at them after the last
-  changes to the page is recorded.
+- The pictures come from a runner whose screen gives at most 1028 by 749 pixels. Nobody has looked at one since the
+  changes that followed the review (SP-E67 to E77).
+- Titles in letters that are written from right to left are in no picture and no test.
 - The tests of the page use stand-in letters (SH-R12).
 - Processor time and memory have not been measured with this page.
 - The sitting on the owner's PC is Task 15 of 3b.
@@ -260,6 +278,11 @@ keep in the app, and a button for a wrong setting.
 
 ## What stays open
 
+- Until 3b an entry shows the engine's whole message. That has the title a second time, says "film" where the app says
+  "movie", and can end in a command such as "Answer with: lazymkvctl review" with the job's number. The made-up states
+  have the shorter sentences that are planned for 3b, so no picture shows this.
+- "If it stops again" says to choose Help, which "shows what went wrong". The Help page does not do that yet. It has to
+  before a release.
 - An app that starts while a disc is copied, with an older failed job of the same drive: once the disc is out, the old
   job takes the sign for ten minutes. After an engine start the wrong job can keep a drive for some minutes. Both end
   with SP-E20.
@@ -271,9 +294,6 @@ keep in the app, and a button for a wrong setting.
 - An app that starts in the middle of a copy shows 0% for about a second.
 - A disc whose title is not sure can read "Your disc" although its drive's name is known.
 - One refused look at the pipe can show "lazymkv can't be reached" for some seconds after a stop.
-- "Try again" on that page shows nothing while it looks, and nothing if it still cannot get in.
-- "Starting…" never shows, since the page changes at once. A press on "Restart lazymkv" that restarts the app itself
-  shows nothing while it does.
 - A title with hyphens, or in Thai, can get smaller letters on the sign than it needs.
 - Whoever used the mouse on "Status" and then scrolled jumps to the top when a zoom makes the bar one row or two.
 - A refusal can show the engine's text with a job's number or a command (SP-E37).
