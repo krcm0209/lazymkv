@@ -6,17 +6,18 @@
 //! job's own (T33-R5)). Every run is recorded capture-style in the job folder, with a `run` and an `ended` line in
 //! job.log (design part 7.2). A step never posts to the Outbox once its CancelToken is raised (R22.11).
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use lazymkv_clients::{run_round, HttpTransport, LookupBook, LookupState, PendingReason};
 use lazymkv_core::audio::rule::RULE_VERSION;
@@ -31,6 +32,7 @@ use lazymkv_core::keep::{menu_languages, Pass, PassesFile, PASSES_FILE};
 use lazymkv_core::lookup::tmdb::TmdbKind;
 use lazymkv_core::menu::{identity, DiscId, Identity};
 use lazymkv_core::naming::NamedPath;
+use lazymkv_core::pace::{PaceKind, Work};
 use lazymkv_core::plan::movie::LibraryFacts;
 use lazymkv_core::plan::tv::SeasonSession;
 use lazymkv_core::plan::{
@@ -83,8 +85,9 @@ use crate::file_phase::{
     settle_unless_filed_there, settle_unwanted, staged_text, Earlier, NotPlaced, OwedCheck, Placed, Refetched, RenameFn,
 };
 use crate::folders::{in_one_folder, is_there, look, note_filing, Ask, Look, FOLDER_COPY};
+use crate::look::LOOK_EVERY;
 use crate::menu_keep::{apply_note, hand_over, keep_for_job, NoteChange};
-use crate::menu_map::{after_an_answer, disc_id_of, has_mark, make_for_job, AgentSeam, MapNotes, MapWanted};
+use crate::menu_map::{after_an_answer, disc_id_of, has_mark, made_a_map, make_for_job, AgentSeam, MapNotes, MapWanted};
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
 use crate::passes::{self, Runs};
 use crate::restart::READ_BACK_LINE;
@@ -100,7 +103,7 @@ use crate::staged::{
     UnitError, CLEARED_INCOMPLETE, CLEARED_STOPPED, WORK,
 };
 use crate::step10;
-use crate::step10::{read_streams, stream_cap, OCR_MISSING};
+use crate::step10::{read_streams, stream_cap, TitleRead, EVIDENCE_OUTPUT, OCR_MISSING};
 use crate::step10a::{has_audio, probed, run_pass, PassEnd, PassInputs, NO_AUDIO, WORK_KIND};
 use crate::store::{remembered_file, Store, StoredFolder};
 use crate::EngineConfig;
@@ -338,7 +341,7 @@ pub(crate) fn staged_dir_of(staging: &str, id: &str, plan: Option<&Plan>, title:
 
 /// The titles of `plan` that have a staged file (T36-R29): in copy mode the wanted titles only, since a title that is
 /// not wanted was never extracted; in direct mode every title, whose rip is kept (T34-R5). Def: T36-10.
-fn staged_titles(plan: &Plan) -> impl Iterator<Item = &PlannedTitle> {
+pub(crate) fn staged_titles(plan: &Plan) -> impl Iterator<Item = &PlannedTitle> {
     let copy = plan.mode == Mode::Copy;
     plan.titles.iter().filter(move |title| !copy || title.role != PlannedRole::NotWanted)
 }
@@ -363,7 +366,7 @@ fn plan_of<'p>(decides: &'p Plan, plan: &'p Plan, key: &str) -> &'p Plan {
 
 /// Whether the staged title `planned` gets decided: its role in `decides`, the plan that Decide would use, or its own
 /// where that plan has no such title.
-fn gets_decided(decides: &Plan, planned: &PlannedTitle) -> bool {
+pub(crate) fn gets_decided(decides: &Plan, planned: &PlannedTitle) -> bool {
     let title = decides.titles.iter().find(|title| title.key == planned.key);
     title.unwrap_or(planned).role != PlannedRole::NotWanted
 }
@@ -1132,7 +1135,26 @@ pub(crate) struct RealSteps {
     struggling: Option<StruggleFn>,
     /// What MakeMenuMap needs from outside the job (SC-2, SC-4, SC-14). Def: the engine step's task 7.
     agent: AgentSeam,
+    /// Told what each long step begins and has done, for the expected times (`with_pace`); None tells nobody.
+    pace: Option<PaceFn>,
+    /// How often a step looks at how far a program is that does not say it by its lines.
+    look_every: Duration,
 }
+
+/// What a long step says of a piece of its work, for the expected times.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum News {
+    /// The piece begins now.
+    Began(Work),
+    /// The piece is done, or it is not to come any more. `ms` is its run's own time; None: nothing was measured.
+    Done { work: Work, ms: Option<u64> },
+}
+
+/// What `RealSteps` tells its news: the job's ID, the generation its step was handed at, and the news.
+pub type PaceFn = Arc<dyn Fn(&str, u64, News) + Send + Sync>;
+
+/// What sees the news too, for tests only (`TestHooks::news_seen`): the job's ID and the news.
+pub(crate) type NewsSeenFn = Arc<dyn Fn(&str, &News) + Send + Sync>;
 
 /// What `RealSteps` tells of a struggling drive: the job's ID and the generation its step was handed at. Def: T35-9.
 /// Use: T35-9.
@@ -1191,12 +1213,27 @@ impl RealSteps {
             round_wait: None,
             struggling: None,
             agent,
+            pace: None,
+            look_every: LOOK_EVERY,
         }
     }
 
     /// The runner with `struggling` told of each struggling drive (T35-R12). Def: T35-9. Use: T35-9.
     pub(crate) fn with_struggling(mut self, struggling: StruggleFn) -> RealSteps {
         self.struggling = Some(struggling);
+        self
+    }
+
+    /// The runner with `pace` told of the news of its long steps.
+    pub fn with_pace(mut self, pace: PaceFn) -> RealSteps {
+        self.pace = Some(pace);
+        self
+    }
+
+    /// The runner that looks at how far a program is each time `every` has passed, for tests only
+    /// (`TestHooks::look_every`); None is `LOOK_EVERY`.
+    pub(crate) fn with_look_every(mut self, every: Option<Duration>) -> RealSteps {
+        self.look_every = every.unwrap_or(LOOK_EVERY);
         self
     }
 
@@ -1270,7 +1307,7 @@ impl StepRunner for RealSteps {
             (Action::EmptyTitleDirectory, _) => step.empty_title_directory(),
             (Action::Probe, _) => step.probe(),
             (Action::ExtractSubtitleEvidence, _) => step.extract_subtitle_evidence(),
-            (Action::MakeMenuMap, _) => step.make_menu_map(),
+            (Action::MakeMenuMap, _) => step.timed_menu_map(),
             (Action::Decide, _) => step.decide(),
             (Action::Remux, _) => step.remux(),
             (Action::File, _) => step.file(),
@@ -1324,6 +1361,36 @@ pub(crate) fn not_run_line(name: &str, error: &io::Error) -> String {
     format!("ended {name}: {error}")
 }
 
+/// The piece of `kind` for the title `key` of `plan`: its size is the title's bytes as the scan gives them.
+fn title_piece(kind: PaceKind, plan: Option<&Plan>, key: &str) -> Work {
+    let planned = plan.and_then(|plan| plan.titles.iter().find(|planned| planned.key == key));
+    Work { kind, title: Some(key.to_string()), size: planned.and_then(|planned| planned.size) }
+}
+
+/// The reading of the title `key`, its size the events there are to read.
+fn reading_piece(key: &str, events: Option<u64>) -> Work {
+    Work { kind: PaceKind::Reading, title: Some(key.to_string()), size: events }
+}
+
+/// Whether step 10 runs for the planned title (design part 5.7 step 10): `step10_runs` over the scan title narrowed to
+/// `Selection::All`'s streams, less the streams that the MSG:4047 lines of `rip_log` removed. Before the title is there
+/// it has no log.
+pub(crate) fn step10_due(
+    scan: &Scan,
+    typed: &Disc,
+    planned: &PlannedTitle,
+    rip_log: Option<&str>,
+) -> Result<bool, String> {
+    let title = typed.title(planned.title)?;
+    let selection = selected_streams(scan, planned.title, Selection::All)?;
+    Ok(step10_runs(&rip_title(title, &selection), &removed_scan_streams(rip_log, &selection)))
+}
+
+/// The bytes of the job's disc, as the `meta.json` in `job_dir` has them.
+pub(crate) fn disc_bytes(job_dir: &Path) -> Option<u64> {
+    read_json(&job_dir.join("meta.json"))?["total_bytes"].as_u64()
+}
+
 /// One step of one job: the runner, the job, its cancel token, its limits and the progress callback.
 struct Step<'a> {
     steps: &'a RealSteps,
@@ -1348,6 +1415,31 @@ impl Step<'_> {
     /// Appends `line` to the job's job.log.
     fn log(&self, line: &str) {
         self.steps.store.job_log(self.id, line);
+    }
+
+    /// Tells `news` to whom `with_pace` named.
+    fn news(&self, news: News) {
+        if let Some(pace) = &self.steps.pace {
+            pace(self.id, self.job.generation, news);
+        }
+    }
+
+    /// Tells that `work` begins now. It goes out before the run's `run` line is written to job.log.
+    fn begins(&self, work: &Work) {
+        self.news(News::Began(work.clone()));
+    }
+
+    /// Tells that `work` is done, in `ms` when that was measured.
+    fn is_over(&self, work: Work, ms: Option<u64>) {
+        self.news(News::Done { work, ms });
+    }
+
+    /// Tells that no pass of the title `key` of `plan` is to come any more, whichever of them ran.
+    fn passes_are_over(&self, plan: &Plan, key: &str) {
+        for kind in [PaceKind::Subtitles, PaceKind::Levels, PaceKind::Checksums] {
+            self.is_over(title_piece(kind, Some(plan), key), None);
+        }
+        self.is_over(reading_piece(key, None), None);
     }
 
     /// `find_tool`'s path of `tool` (design part 3.6), when it is a file: a tool the settings name but that is not
@@ -1931,8 +2023,7 @@ impl Step<'_> {
             Mode::Direct => library_root(plan, settings),
             Mode::Copy => None,
         };
-        let meta = read_json(&self.job.job_dir.join("meta.json"));
-        let disc_size = meta.and_then(|meta| meta["total_bytes"].as_u64()).unwrap_or(0);
+        let disc_size = disc_bytes(&self.job.job_dir).unwrap_or(0);
         self.check_cancel()?;
         let shares = self.steps.shares.as_ref();
         let reached = |root: &str| match shares.reach(root) {
@@ -2066,6 +2157,7 @@ impl Step<'_> {
         let on_progress = |fraction: f64| (self.progress)(Some(key), fraction);
         let out = key_dir.join("rip.txt");
         let name = format!("{key}/rip.txt");
+        let piece = title_piece(PaceKind::Rip, record.plan.as_ref(), key);
         let mut index = title.rip_index.unwrap_or(title.scan_title);
         let mut moved = 0;
         loop {
@@ -2085,6 +2177,7 @@ impl Step<'_> {
             if moved > 0 {
                 self.keep_stopped(key, "rip.txt");
             }
+            self.begins(&piece);
             self.started(&name, &makemkvcon, &rip_args(&flags, Source::Disc(drive), index, &rip_dir));
             let ripped = self.ctx(&on_progress, |ctx| {
                 rip(ctx, &makemkvcon, &flags, Source::Disc(drive), index, planned.source(), &rip_dir, &out, &watch)
@@ -2109,6 +2202,7 @@ impl Step<'_> {
                     }) {
                         return Err(cancelled());
                     }
+                    self.is_over(piece, Some(ripped.run.elapsed_ms));
                     return Ok(event(Event::TitleRipped));
                 }
                 RipOutcome::Licence { message } => return Ok(with(Event::LicenceMessage, message)),
@@ -2572,6 +2666,7 @@ impl Step<'_> {
         let on_progress = |fraction: f64| (self.progress)(Some(key), fraction);
         let out = key_dir.join(EXTRACT_OUTPUT);
         let name = format!("{key}/{EXTRACT_OUTPUT}");
+        let piece = title_piece(PaceKind::Extract, Some(&plan), key);
         let mut guarded = false;
         loop {
             if let Err(error) = empty_dir(&dir) {
@@ -2586,6 +2681,7 @@ impl Step<'_> {
             if guarded {
                 self.keep_stopped(key, EXTRACT_OUTPUT);
             }
+            self.begins(&piece);
             self.started(&name, &makemkvcon, &rip_args(&flags, Source::Copy(&copy), index, &dir));
             let extracted = self.ctx(&on_progress, |ctx| {
                 rip(ctx, &makemkvcon, &flags, Source::Copy(&copy), index, source.clone(), &dir, &out, &watch)
@@ -2610,6 +2706,7 @@ impl Step<'_> {
                     }) {
                         return Err(cancelled());
                     }
+                    self.is_over(piece, Some(extracted.run.elapsed_ms));
                     return Ok(event(Event::TitleExtracted));
                 }
                 RipOutcome::Licence { message } => {
@@ -2976,6 +3073,8 @@ impl Step<'_> {
         };
         let watch = RipWatch { staging: &health, struggling: &struggling };
         let on_progress = |fraction: f64| (self.progress)(None, fraction);
+        let piece = Work { kind: PaceKind::Copy, title: None, size: disc_bytes(&self.job.job_dir) };
+        self.begins(&piece);
         self.started(COPY_OUTPUT, program, &backup_args(flags, drive, dir));
         let copied = match self.ctx(&on_progress, |ctx| copy(ctx, program, flags, drive, dir, &out, &watch)) {
             Ok(copied) => copied,
@@ -2989,7 +3088,10 @@ impl Step<'_> {
         self.keep_debug_log(COPY_OUTPUT, copied.run.started_unix, &out);
         self.check_cancel()?;
         match copied.outcome {
-            CopyOutcome::Copied { hash_errors } => Ok(hash_errors),
+            CopyOutcome::Copied { hash_errors } => {
+                self.is_over(piece, Some(copied.run.elapsed_ms));
+                Ok(hash_errors)
+            }
             CopyOutcome::Licence { message } => Err(with(Event::LicenceMessage, message)),
             CopyOutcome::Failed { failure, message } if failure.class == FailureClass::MediaReadError => {
                 Err(self.read_failure(plan, failure, &message, dir))
@@ -3124,6 +3226,7 @@ impl Step<'_> {
                 if let Some(line) = runs.skipped_line() {
                     self.log(&format!("{key}: {line}"));
                 }
+                self.passes_are_over(plan, key);
                 continue;
             }
             self.clear_measured(staging, key)?;
@@ -3131,13 +3234,16 @@ impl Step<'_> {
                 let line = if runs.staged() { CLEARED_INCOMPLETE } else { CLEARED_STOPPED };
                 self.log(&format!("{key}: {line}"));
             }
+            let on_progress = |fraction: f64| (self.progress)(Some(key), fraction);
             if runs.step10 {
                 let Some(worker) = self.steps.ocr.clone().filter(|path| path.is_file()) else {
                     return Ok(unknown(failed, OCR_MISSING));
                 };
                 let ident = self.staged_ident(key).map_err(|error| unknown(failed, error))?;
                 let evidence = evidence_file(staging, self.id, key);
-                let extracted = self.ctx(&no_progress, |ctx| {
+                let piece = title_piece(PaceKind::Subtitles, Some(plan), key);
+                self.begins(&piece);
+                let extracted = self.ctx(&on_progress, |ctx| {
                     let log = |line: &str| self.log(line);
                     step10::extract(ctx, &mkvmerge, &ffprobe, raw, &ident, &evidence, &label_dir, ceiling, &log)
                 });
@@ -3146,20 +3252,56 @@ impl Step<'_> {
                     Ok(extracted) => extracted,
                     Err(error) => return Ok(self.unit_end(error)),
                 };
+                self.is_over(piece, exit_file(&label_dir.join(EVIDENCE_OUTPUT)).map(|(_, ms)| ms));
                 let title_work = work_dir(&self.steps.work_root, "ocr", self.id, key);
                 let over = self.steps.ocr_cap_override;
                 let cap = |events: usize| stream_cap(over, events);
                 let log = |line: &str| self.log(line);
                 let clear_max = self.job.settings.sub_clear_max_bytes;
+                // The number of the title's events, 0 until the first word of them, with which the reading begins.
+                let events = AtomicU64::new(0);
+                let told = |read: u64, all: u64| {
+                    if events.swap(all, Ordering::SeqCst) == 0 {
+                        self.begins(&reading_piece(key, Some(all)));
+                    }
+                    on_progress(read as f64 / all as f64);
+                };
                 let read = self.ctx(&no_progress, |ctx| {
-                    read_streams(ctx, &worker, &extracted, &label_dir, &tuning, &title_work, clear_max, &cap, &log)
+                    read_streams(
+                        ctx,
+                        &worker,
+                        &extracted,
+                        &label_dir,
+                        &tuning,
+                        &title_work,
+                        clear_max,
+                        &cap,
+                        &log,
+                        self.steps.look_every,
+                        &told,
+                    )
                 });
                 self.check_cancel()?;
-                if let Err(error) = read {
-                    return Ok(self.unit_end(error));
+                match read {
+                    Ok(TitleRead { measured, .. }) => {
+                        let events = Some(events.into_inner()).filter(|events| *events > 0);
+                        self.is_over(reading_piece(key, events), measured);
+                    }
+                    Err(error) => return Ok(self.unit_end(error)),
                 }
             }
             let title_work = work_dir(&self.steps.work_root, WORK_KIND, self.id, key);
+            let piece = runs.audio.pace_kind().map(|kind| title_piece(kind, Some(plan), key));
+            let pass_begins = || {
+                if let Some(piece) = &piece {
+                    self.begins(piece);
+                }
+            };
+            let pass_is_over = |ms: Option<u64>| {
+                if let Some(piece) = &piece {
+                    self.is_over(piece.clone(), ms);
+                }
+            };
             let inputs = PassInputs {
                 raw,
                 job_id: self.id,
@@ -3169,9 +3311,13 @@ impl Step<'_> {
                 title_work: &title_work,
                 run: &runs.audio,
                 ceiling,
+                seconds: title_seconds,
+                look: self.steps.look_every,
+                began: &pass_begins,
+                ended: &pass_is_over,
             };
             let log = |line: &str| self.log(line);
-            let ended = self.ctx(&no_progress, |ctx| run_pass(ctx, &ffmpeg, &ffprobe, &inputs, &log));
+            let ended = self.ctx(&on_progress, |ctx| run_pass(ctx, &ffmpeg, &ffprobe, &inputs, &log));
             self.check_cancel()?;
             match ended {
                 Ok(PassEnd::Levels { folder, proxy_kept: true }) => {
@@ -3186,6 +3332,7 @@ impl Step<'_> {
                 Ok(PassEnd::Nothing) => {}
                 Err(error) => return Ok(self.unit_end(error)),
             }
+            self.passes_are_over(plan, key);
         }
         Ok(StepResult { event: None, message: None })
     }
@@ -3323,6 +3470,21 @@ impl Step<'_> {
         })
     }
 
+    /// `make_menu_map`, with its news: it begins when a run was started, which is also the step's one progress, and it
+    /// is over at every end of the step. The time since the start counts when that run made a map.
+    fn timed_menu_map(&self) -> Outcome {
+        let piece = Work { kind: PaceKind::MenuMap, title: None, size: None };
+        let started = Cell::new(None);
+        let made = self.make_menu_map(&|| {
+            started.set(Some(Instant::now()));
+            self.begins(&piece);
+            (self.progress)(None, 0.0);
+        });
+        let started = started.get().filter(|_| made_a_map(&self.job.job_dir));
+        self.is_over(piece, started.map(|started| started.elapsed().as_millis() as u64));
+        made
+    }
+
     /// MakeMenuMap (agent mode's engine step, SC-6 to SC-8): has the disc's menu map made, after
     /// ExtractSubtitleEvidence and before Decide, through `menu_map::make_for_job` with this step's job.log, when one
     /// of the job's titles needs it (`map_wanted`), and posts the changes of the notes `menu_map_not_used` and
@@ -3331,8 +3493,8 @@ impl Step<'_> {
     /// Before a run could be started, the job's stale TMDb copies are fetched again, as Decide does it. While one
     /// cannot be, the film's name is owed, and nobody knows the languages of the player, of which a job has only one:
     /// the step gives LookupPending, and Inspecting comes back to it once the name is there (KP4-E24). In every other
-    /// case it returns no event.
-    fn make_menu_map(&self) -> Outcome {
+    /// case it returns no event. `began` is called once a run was started.
+    fn make_menu_map(&self, began: &dyn Fn()) -> Outcome {
         let (steps, job) = (self.steps, self.job);
         let is_on = !job.settings.menu_agent_command.is_off();
         let mut was_fetched = false;
@@ -3356,6 +3518,7 @@ impl Step<'_> {
             wanted.as_ref(),
             &self.cancel,
             &mut log,
+            began,
         );
         self.post_map_notes(notes);
         Ok(StepResult { event: None, message: None })
@@ -3389,7 +3552,7 @@ impl Step<'_> {
         };
         let needs_it = |planned: &&PlannedTitle| {
             let key = &planned.key;
-            let passes = if was_fetched { made_now(key) } else { job_passes(&ctx, job_dir, key).ok().flatten() };
+            let passes = if was_fetched { made_now(key) } else { job_passes(job_dir, key) };
             passes.is_none_or(|passes| passes.menu_map.due)
         };
         let mut decided = staged_titles(plan).filter(|planned| gets_decided(&decides, planned));
@@ -3398,14 +3561,9 @@ impl Step<'_> {
         Some(MapWanted { audio_lang, pg_lang })
     }
 
-    /// Whether step 10 runs for the planned title (design part 5.7 step 10): `step10_runs` over the scan title narrowed
-    /// to `Selection::All`'s streams, less the streams the rip log's MSG:4047 lines removed (the rip's or the
-    /// extraction's, `title_log`).
+    /// `step10_due` with the title's log (the rip's or the extraction's, `title_log`).
     fn needs_step10(&self, scan: &Scan, typed: &Disc, planned: &PlannedTitle) -> Result<bool, String> {
-        let title = typed.title(planned.title)?;
-        let selection = selected_streams(scan, planned.title, Selection::All)?;
-        let rip_log = self.title_log(&planned.key);
-        Ok(step10_runs(&rip_title(title, &selection), &removed_scan_streams(rip_log.as_deref(), &selection)))
+        step10_due(scan, typed, planned, self.title_log(&planned.key).as_deref())
     }
 
     /// One title's decision document (design parts 5.7 step 11, 6.4): `decide_doc` over `engine_decide_inputs` with the
@@ -3955,6 +4113,8 @@ impl Step<'_> {
             let out = self.job.job_dir.join(key).join("remux-mkvmerge.txt");
             let name = format!("{key}/remux-mkvmerge.txt");
             let _ = fs::remove_file(with_suffix(&out, ".exit.json"));
+            let piece = title_piece(PaceKind::Remux, Some(plan), key);
+            self.begins(&piece);
             self.started(&name, &mkvmerge, &args);
             let on_progress = |fraction: f64| (self.progress)(Some(key), fraction);
             let ran = self.ctx(&on_progress, |ctx| remux(ctx, &mkvmerge, &args, &out));
@@ -3964,7 +4124,7 @@ impl Step<'_> {
             }
             self.check_cancel()?;
             match ran {
-                Ok(Ok(())) => {}
+                Ok(Ok(())) => self.is_over(piece, exit_file(&out).map(|(_, ms)| ms)),
                 Ok(Err(message)) => return Ok(self.share_or_unknown(failed, &roots, message)),
                 Err(error) => {
                     return Ok(self.share_or_unknown(failed, &roots, format!("the remux could not run: {error}")));

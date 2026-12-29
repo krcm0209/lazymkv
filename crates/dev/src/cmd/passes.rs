@@ -12,7 +12,7 @@ use lazymkv_core::audio::rule::Only;
 use lazymkv_core::keep::{
     asked_about, ChecksumsEntry, Entry, LevelsEntry, MissingPass, Pass, PassesFile, PASSES_FILE, PASSES_FORM,
 };
-use lazymkv_core::recording::{read_json, PathKey, Tree};
+use lazymkv_core::recording::{decode_text, Encoding, Errors, PathKey, Tree};
 use lazymkv_core::settings::Settings;
 use lazymkv_core::tracks::subtitle::unsettled;
 
@@ -159,12 +159,18 @@ pub fn read_passes(tree: &dyn Tree, label_dir: &PathKey) -> Result<Option<Passes
     if !tree.is_file(&path) {
         return Ok(None);
     }
-    let problem = |problem: String| format!("{}: {problem}", tree.display(&path));
-    let passes: PassesFile = read_json(tree, &path).map_err(problem)?;
+    let read = tree.read(&path).map_err(|error| error.to_string()).and_then(|bytes| passes_of(&bytes));
+    read.map(Some).map_err(|problem| format!("{}: {problem}", tree.display(&path)))
+}
+
+/// The table that the bytes of a passes.json hold. Err says why they do not read.
+pub fn passes_of(bytes: &[u8]) -> Result<PassesFile, String> {
+    let text = decode_text(bytes, Encoding::Utf8Sig, Errors::Strict)?;
+    let passes: PassesFile = serde_json::from_str(&text).map_err(|error| error.to_string())?;
     if passes.form != PASSES_FORM {
-        return Err(problem(format!("its form is \"{}\", not \"{PASSES_FORM}\"", passes.form)));
+        return Err(format!("its form is \"{}\", not \"{PASSES_FORM}\"", passes.form));
     }
-    Ok(Some(passes))
+    Ok(passes)
 }
 
 /// The table for the title and the plan of `inputs`, in the file's own track numbers. Nothing that was measured is

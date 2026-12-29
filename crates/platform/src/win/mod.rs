@@ -42,7 +42,10 @@ mod job;
 mod links;
 mod look;
 mod mutex;
+mod open_up;
 mod pipe;
+#[cfg(any(test, feature = "fakes"))]
+pub mod resist;
 mod shares;
 mod task_service;
 mod tasks;
@@ -70,6 +73,7 @@ pub use job::JobProcessGuard;
 pub use links::open_link;
 pub use look::{system_look, TextSizeWatch};
 pub use mutex::{EngineMutex, MutexRefusal};
+pub(crate) use open_up::open_up_folders;
 pub use pipe::PipeServer;
 pub use shares::share_connector;
 pub use tasks::SchTasks;

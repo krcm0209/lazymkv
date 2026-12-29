@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 use lazymkv_core::folders::FolderHow;
 use lazymkv_core::job::{Event, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::pace::Pace;
 use lazymkv_core::plan::tv::SeasonSession;
 use lazymkv_core::record::{
     check_format, DrivesFile, JobRecord, Transition, DRIVES_FORMAT, FOLDERS_FORMAT, JOB_FORMAT, REMEMBERED_FORMAT,
@@ -32,6 +33,8 @@ pub(crate) const STATE_FILE: &str = "state.json";
 pub(crate) const TRANSITIONS_FILE: &str = "transitions.jsonl";
 /// The drives' records (design part 7.4).
 pub(crate) const DRIVES_FILE: &str = "drives.json";
+/// The speeds the engine measured, for the expected times.
+const PACE_FILE: &str = "pace.json";
 /// The library folder of each film and show that has been filed (LF-R12).
 pub(crate) const FOLDERS_FILE: &str = "folders.json";
 /// The answers that waited for their turn when the engine stopped (WR-R18), and its format.
@@ -398,6 +401,24 @@ impl Store {
         refuse_foreign(&path, DRIVES_FORMAT)?;
         fs::create_dir_all(&self.data)?;
         write_atomic(&path, &pretty(drives)?)
+    }
+
+    /// `<data>/pace.json`. An Err is "<path>: <reason>". An absent file is an empty one.
+    pub(crate) fn pace(&self) -> Result<Pace, String> {
+        let path = self.data.join(PACE_FILE);
+        match read_existing(&path) {
+            Ok(Some(bytes)) => Pace::read(&bytes).map_err(|error| at(&path, error)),
+            Ok(None) => Ok(Pace::default()),
+            Err(error) => Err(at(&path, error)),
+        }
+    }
+
+    /// Replaces `<data>/pace.json`, whatever it held: the speeds are only a help, so a file that does not read, or one
+    /// of a later version, is not kept.
+    pub(crate) fn write_pace(&self, pace: &Pace) -> io::Result<()> {
+        let _writing = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        fs::create_dir_all(&self.data)?;
+        write_atomic(&self.data.join(PACE_FILE), &pretty(pace)?)
     }
 
     /// `<data>/folders.json` through `check_format(FOLDERS_FORMAT)` (LF-R12). An Err is "<path>: <reason>". An absent
@@ -1036,6 +1057,7 @@ mod tests {
     use lazymkv_core::job::{Action, Event, State};
     use lazymkv_core::keep::Keep;
     use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+    use lazymkv_core::pace::{PaceKind, Sample};
     use lazymkv_core::plan::tv::AssignedEpisode;
     use lazymkv_core::record::{DriveRecord, DrivesFile, JobRecord, TitleRecord, Transition, DRIVES_FORMAT, JOB_FORMAT};
     use lazymkv_core::remembered::Remembered;
@@ -1411,6 +1433,27 @@ mod tests {
                    "drive_incapable": []})
         );
         assert_eq!(serde_json::to_value(store.drives().unwrap()).unwrap(), value);
+    }
+
+    /// The speeds are only a help, so a file that does not read is given up and not kept from being replaced.
+    #[test]
+    fn pace_json_is_replaced_whatever_it_held() {
+        let tmp = Temp::new("pace");
+        let store = store_in(&tmp.0);
+        assert_eq!(store.pace(), Ok(Pace::default()));
+        let path = tmp.0.join("pace.json");
+        for held in ["{", r#"{"format":"lazymkv pace v2","samples":[]}"#] {
+            fs::write(&path, held).unwrap();
+            let error = store.pace().unwrap_err();
+            assert!(error.starts_with(&format!("{}: ", path.display())), "{error}");
+            let mut pace = Pace::default();
+            let sample = Sample { kind: PaceKind::Remux, drive: None, disc: None, size: Some(4096), ms: 7 };
+            assert!(pace.add(sample));
+            store.write_pace(&pace).unwrap();
+            assert_eq!(store.pace(), Ok(pace));
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("{\n  \"format\": \"lazymkv pace v1\",\n") && text.ends_with("}\n"), "{text}");
     }
 
     #[test]

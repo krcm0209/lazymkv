@@ -37,7 +37,7 @@ through, and the disc comes out by itself when it is done.
   Old rips are cleaned up after a few days.
 - **Nothing to hunt down.** mkvmerge, FFmpeg and the OCR engine ship inside lazymkv, and nothing is downloaded while it
   runs. MakeMKV is the one program you must install yourself. Java 8 is optional: MakeMKV uses it on some discs to tell
-  the real movie from decoys, and agent mode will need it.
+  the real movie from decoys, and agent mode needs it.
 
 ## What ends up in the file
 
@@ -123,11 +123,12 @@ map is kept with the job as evidence, for later decisions to build on.
   lazymkv decides as it always does.
 
 > [!NOTE]
-> **Agent mode is built, but you cannot switch it on yet:** the part that plays a disc's menu is not in the release zip.
-> On the one real disc it has been through from start to finish, it mapped **Play** and every audio and subtitle
-> choice correctly, and settled a commentary that lazymkv would otherwise have asked about.
+> **Agent mode works from the release zip,** which you [build yourself](#getting-started) until the first release is
+> published. It has been through one real disc from start to finish, twice with a real agent. Both times it mapped
+> **Play** and every audio and subtitle choice correctly, and settled a commentary that lazymkv would otherwise have
+> asked about.
 
-Once that part ships, you will need Java 8 (64-bit;
+To use it you need Java 8 (64-bit;
 [Eclipse Temurin 8](https://adoptium.net/temurin/releases/?version=8) is free), an agent program that runs from the
 command line and can look at pictures, and one setting that names it. The agent runs with your own rights on your PC,
 and what it sees of a menu goes to its maker's service; the details are in
@@ -181,7 +182,7 @@ name you type; this is tested on stand-in discs only.
 | Desktop app | **Not yet;** its first version is planned, with an installer. Everything is done with `lazymkvctl`. |
 | Download | **Not yet.** No release has been published; the first test release is planned with the first version of the app. Until then you build the release zip yourself (below). |
 | Start at sign-in | **Not yet**, except through `scripts/engine-task.ps1`, which is written for the maintainer's machine ([Scripts you can ignore](CONTRIBUTING.md#scripts-you-can-ignore)). You start the engine after signing in. |
-| Agent mode | **Built, not usable yet.** Proven on one real disc; the part that plays a disc's menu is not in the release zip yet. See [Agent mode](#agent-mode-read-the-discs-own-menu). |
+| Agent mode | **Working, proven on one real disc.** Everything it needs from lazymkv is in the release zip; you add Java 8 and your agent. Blu-ray and 4K discs with a Java menu only. See [Agent mode](#agent-mode-read-the-discs-own-menu). |
 | Linux and macOS | **Later.** The engine runs on Windows only. |
 
 ## Getting started
@@ -261,7 +262,7 @@ Then:
 
 | Command | What it does |
 |---|---|
-| `lazymkvctl status` | Every job, the settings and the self-test, at this moment |
+| `lazymkvctl status` | Every job with its expected times, the settings and the self-test, at this moment |
 | `lazymkvctl watch` | The same, live |
 | `lazymkvctl review JOB` | Show a held or filed job's sheet and answer its questions, a TV job's show, season and episodes included |
 | `lazymkvctl approve JOB` | Accept a held job as it stands |
@@ -334,6 +335,6 @@ not part of this repository and is never shipped with lazymkv.
 
 ## Licence
 
-MIT; see [`LICENSE`](LICENSE). The release bundles mkvmerge and a minimal FFmpeg build under their own licences, and
-the ocrs OCR models, which are CC-BY-SA-4.0. `lazymkvctl licenses` prints every notice, and
-`lazymkvctl export-models` writes the model files out.
+MIT; see [`LICENSE`](LICENSE). The release bundles mkvmerge, a minimal FFmpeg build, and libbluray and FreeType in
+agent mode's menu runtime, each under its own licence, and the ocrs OCR models, which are CC-BY-SA-4.0.
+`lazymkvctl licenses` prints every notice, and `lazymkvctl export-models` writes the model files out.

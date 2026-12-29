@@ -910,7 +910,10 @@ B-M2; the others stand. "From memory" marks what rests on knowledge of Windows a
   `cause=setup`, for every disc. The removal walks first and stops at the same folder, so it leaves the profile behind.
   It fails closed. *Since 2026-12-28 (step 4)* two rows try such a list, `own.deny_folder` and `own.ownerless_folder`.
   On a hosted runner the lists did not hold the raised launcher up, so those two answers do not count; the Windows
-  machine's are owed.
+  machine's are owed. *Since 2026-12-29:* both rows counted on the Windows machine (`runtime-step-5-acceptance.md`), and
+  lazymkv's runner takes such a folder away before the next launch (`menu-command.md`, "The rebuild of a session's
+  folder"). What is left is a folder that takes the owner's rights away and holds anything. The launcher and its removal
+  were not changed.
 - **"No file of the session folder can be run" rests on one setting for a file that the program made** (A-M2). Its
   list can carry the right to run it. What refuses the load is then only the ban on images with a low label, which the
   launcher sets and reads back before the program is resumed. No row tries it. *Tried on a hosted runner, 2026-12-28
@@ -1480,7 +1483,7 @@ For step 4:
 *Note of 2026-12-28:* step 4 took this list. The gate goes by the inputs' digest, the launcher is built in a call of its
 own by one script, `release.yml` does not call `menu-launch.yml`, and the tries are rows. The proof on the Windows
 machine and the two `verified` records went on to step 5 (`runtime-step-4-release.md`, "What step 5 takes from this
-one").
+one"), which passed the proof and filled both records the same day (`runtime-step-5-acceptance.md`, "The owed proof").
 
 **Open with the owner:**
 
