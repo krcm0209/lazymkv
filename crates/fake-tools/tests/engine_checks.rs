@@ -712,6 +712,39 @@ fn a_folder_that_stays_closed_gives_one_message() {
     assert_eq!(all_sent(&h, &mut c).len(), 1);
 }
 
+/// SP-E6: no disc starts while a folder of lazymkv's own, or one around it, stands in settings.json. Somebody can have
+/// written it there by hand, so the message says it, and the look makes nothing in the folder.
+#[test]
+fn a_saved_folder_that_is_refused_gives_one_message() {
+    for (around, code, reason) in [
+        (true, "holds_lazymkv", "lazymkv itself is inside this folder. Please choose another one."),
+        (false, "inside_lazymkv", "Please choose a folder outside lazymkv's own folder."),
+    ] {
+        let folder = |h: &Harness| match around {
+            true => h.data().parent().unwrap().to_path_buf(),
+            false => h.data().join("films"),
+        };
+        let h = looked_at(|h| {
+            fs::create_dir_all(folder(h)).unwrap();
+            let path = h.data().join("settings.json");
+            let mut stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            stored["movies_root"] = json!(folder(h).display().to_string());
+            fs::write(&path, stored.to_string()).unwrap();
+        });
+        let (mut c, _) = opened(&h);
+        assert_eq!(folder_words(&after_the_look(&mut c)), [code, "ok", "ok"]);
+        assert_eq!(h.timers().pending(), [2]);
+        h.fire_timers();
+        let notice = c.next_notice();
+        assert_eq!(notice["folders"], json!(["movies_root"]));
+        assert_eq!(notice["message"], json!(format!("lazymkv can't use the folder for movies. {reason}")));
+        assert_eq!(folder_words(&after_the_look(&mut c)), [code, "ok", "ok"]);
+        assert_eq!(h.timers().pending(), [0; 0], "{code}: a third look is due");
+        assert_eq!(all_sent(&h, &mut c).len(), 1, "{code}");
+        assert!(!folder(&h).join(".lazymkv-partial").exists(), "{code}: something was made in the folder");
+    }
+}
+
 #[test]
 fn a_network_that_comes_late_gives_no_message() {
     let h = looked_at(|h| libraries(h).iter().for_each(|root| h.shares().refuse(root, NoReach::NoAnswer)));

@@ -528,6 +528,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         makemkv: Arc::clone(&makemkv),
         cancel: CancelToken::default(),
         shares: Arc::clone(&platform.shares),
+        own: store.own().into(),
         folders: Arc::default(),
         judged: Arc::clone(&judged),
         room: Arc::clone(&room),
@@ -6501,14 +6502,11 @@ impl Owner {
             }
             // `caught`, not the catch below: a panic's text can hold the value.
             CheckWork::Value { name, value } => {
-                let (settings, own) = (self.store.settings().0, self.store.own().to_vec());
-                Box::new(move || {
-                    CheckOutcome::Tried(caught(&name, || env.check_value(&settings, &own, &name, &value)))
-                })
+                let settings = self.store.settings().0;
+                Box::new(move || CheckOutcome::Tried(caught(&name, || env.check_value(&settings, &name, &value))))
             }
             CheckWork::Folder(path) => {
-                let own = self.store.own().to_vec();
-                Box::new(move || CheckOutcome::Tried(caught(MADE_FOLDER, || env.make_folder(&own, &path))))
+                Box::new(move || CheckOutcome::Tried(caught(MADE_FOLDER, || env.make_folder(&path))))
             }
             CheckWork::Folders { second } => {
                 let (settings, last) = (self.store.settings().0, self.selftest.clone());

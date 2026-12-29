@@ -27,7 +27,7 @@ use lazymkv_core::ipc::{share_credential, OutputStream, SelfTest, SelfTestCheck,
 use lazymkv_core::job::{Event, State, Tool};
 use lazymkv_core::plan::{Kind, Mode};
 use lazymkv_core::record::JobRecord;
-use lazymkv_core::settings::{configured_root, same_path, version_triple, Settings};
+use lazymkv_core::settings::{configured_root, own_folder, same_path, version_triple, OwnFolder, Settings};
 use lazymkv_core::toolver::{self, Standing};
 use lazymkv_platform::shares::{host_of, share_of, share_secret_name, SESSION_ACCESS};
 use lazymkv_platform::{
@@ -872,6 +872,24 @@ pub(crate) fn folder_row(
     }
 }
 
+/// The row `name` of a folder that lies in one of lazymkv's `own` or holds one, None for any other. It goes by the name
+/// alone and asks neither a disk nor a share. Def: the installer's small protections. Use: the self-test's rows of the
+/// folders (SP-E6), `CheckEnv::check_value` and `CheckEnv::make_folder`.
+pub(crate) fn own_folder_row(
+    shares: &dyn ShareConnector,
+    own: &[String],
+    name: &str,
+    root: &str,
+) -> Option<SelfTestCheck> {
+    let (code, detail) = match own_folder(root, own)? {
+        OwnFolder::Inside(mine) => {
+            (CheckCode::InsideLazymkv, format!("{root} is inside lazymkv's own folder {mine}"))
+        }
+        OwnFolder::Holds(mine) => (CheckCode::HoldsLazymkv, format!("{root} holds lazymkv's own folder {mine}")),
+    };
+    Some(folder_row(shares, name, root, code, detail))
+}
+
 /// `work` on the files of the folder `root`, once its share or its drive has answered: what every look at a folder has
 /// in common, as `root_check` says it, with `down` as there. `work` runs under the shares' limit, in its turn among the
 /// works in this folder (`Folders`), and has the turn until it ends. It is given the question whether it was given up,
@@ -1104,6 +1122,8 @@ pub(crate) struct CheckEnv {
     /// The shares: each root check asks `reach` before its probe (spec 13, Ruling W15), and a retry's re-check
     /// (`recheck`: share_back, space_freed) reads them (review round 1 of pull request 3, R53).
     pub(crate) shares: Arc<dyn ShareConnector>,
+    /// lazymkv's own folders, in which no folder of the settings may lie and which none may hold (`Store::own`).
+    pub(crate) own: Arc<[String]>,
     /// The turns of the works in the folders that are checked or made, the late ones of earlier checks included.
     pub(crate) folders: Arc<Folders>,
     /// The engine's memory of judged tool files, shared with the steps (T35-R20, ruling T35-E11): the self-test's
@@ -1362,7 +1382,8 @@ impl CheckEnv {
     /// The rows of the folders among `names`, made one after the other with one `down` map, in `until_cancelled`. Once
     /// the check's cancel token is raised, the row in work and those after it are `Cancelled`, and a row that was done
     /// keeps its word. The thread that is left then begins no other row, and `root_check` keeps it from any change.
-    /// Def: the desktop app's engine part, task 13. Use: `selftest`.
+    /// A folder in one of lazymkv's own or around one is refused by its name and not touched (SP-E6): no disc starts
+    /// while it is saved. Def: the desktop app's engine part, task 13. Use: `selftest`.
     fn folder_rows(&self, settings: &Settings, names: &[String]) -> Vec<SelfTestCheck> {
         let wanted: Vec<&str> = FOLDER_ROWS.into_iter().filter(|name| has_row(names, name)).collect();
         let unrun = wanted.iter().map(|name| check(name, CheckCode::Cancelled, CANCELLED_UNRUN.to_string())).collect();
@@ -1372,7 +1393,7 @@ impl CheckEnv {
         let rows = Arc::new(Mutex::new(unrun));
         let (made, settings, cancel) = (Arc::clone(&rows), settings.clone(), self.cancel.clone());
         let (shares, secrets) = (Arc::clone(&self.shares), Arc::clone(&self.secrets));
-        let folders = Arc::clone(&self.folders);
+        let (own, folders) = (Arc::clone(&self.own), Arc::clone(&self.folders));
         let ended = self.until_cancelled(move || {
             let (shares, secrets, folders, down) = (&shares, secrets.as_ref(), &folders, &mut Down::new());
             for (at, name) in wanted.into_iter().enumerate() {
@@ -1380,22 +1401,23 @@ impl CheckEnv {
                     return;
                 }
                 lock(&made)[at].detail = CANCELLED_AT_FOLDER.to_string();
-                let row = match name {
-                    "tuning_root" => {
-                        let (tuning, evidence) = (settings.tuning_root.as_deref(), settings.keep_tuning_evidence);
-                        tuning_root_check(tuning, evidence, shares, secrets, folders, down, &cancel)
-                    }
-                    "movies_root" => {
-                        let movies = settings.movies_root.as_deref();
-                        root_check(name, movies, true, shares, secrets, folders, down, &cancel)
-                    }
-                    "tv_root" => tv_root_check(settings.tv_root.as_deref(), shares, secrets, folders, down, &cancel),
-                    WORK_FOLDER => {
-                        let staging = settings.staging_root.as_deref();
-                        root_check(name, staging, false, shares, secrets, folders, down, &cancel)
-                    }
+                let root = match name {
+                    "tuning_root" => &settings.tuning_root,
+                    "movies_root" => &settings.movies_root,
+                    "tv_root" => &settings.tv_root,
+                    WORK_FOLDER => &settings.staging_root,
                     other => unreachable!("no folder has the row {other}"),
                 };
+                let root = root.as_deref();
+                let refused = root.and_then(|root| own_folder_row(shares.as_ref(), &own, name, root));
+                let row = refused.unwrap_or_else(|| match name {
+                    "tuning_root" => {
+                        let evidence = settings.keep_tuning_evidence;
+                        tuning_root_check(root, evidence, shares, secrets, folders, down, &cancel)
+                    }
+                    "tv_root" => tv_root_check(root, shares, secrets, folders, down, &cancel),
+                    _ => root_check(name, root, name == "movies_root", shares, secrets, folders, down, &cancel),
+                });
                 // The row of a folder that was given up says "no answer", which is not true of the folder.
                 if !cancel.is_cancelled() {
                     lock(&made)[at] = row;
@@ -2794,6 +2816,7 @@ pub(crate) mod tests {
             makemkv: Arc::new(MakeMkv::new(MakeMkvState { last: None, recorded: None, file: None })),
             cancel: CancelToken::default(),
             shares: Arc::new(FakeShares::new()),
+            own: Arc::default(),
             folders: Arc::default(),
             judged: Arc::new(JudgedTools::default()),
             room: Arc::new(crate::room::NoRoom),
@@ -3137,6 +3160,38 @@ pub(crate) mod tests {
         let fault = panic::catch_unwind(panic::AssertUnwindSafe(look)).expect_err("the check went on");
         let text = fault.downcast_ref::<String>().expect("a text");
         assert!(text.starts_with("the fake was made to panic at "), "{text}");
+    }
+
+    /// SP-E6: no disc starts while such a folder is saved, so no row may call it fine, and nothing is made in it.
+    #[test]
+    fn a_folder_in_lazymkvs_own_or_around_it_is_refused_and_left_alone() {
+        let s = Scratch::new("own-folders");
+        let data = s.0.join("data");
+        let inside = data.join("films");
+        fs::create_dir_all(&inside).unwrap();
+        let shares = Arc::new(FakeShares::new());
+        let mine = data.display().to_string();
+        let env = CheckEnv { own: [mine.clone()].into(), shares: Arc::clone(&shares) as _, ..fake_env(&s.0) };
+        for (folder, code, words) in [
+            (&inside, CheckCode::InsideLazymkv, "is inside"),
+            (&s.0, CheckCode::HoldsLazymkv, "holds"),
+        ] {
+            let root = folder.display().to_string();
+            let set = Some(root.clone());
+            let settings = Settings { staging_root: set.clone(), tuning_root: set.clone(), movies_root: set.clone(),
+                tv_root: set, ..Settings::default() };
+            let before = fs::read_dir(folder).unwrap().count();
+            let rows = env.folder_rows(&settings, &[]);
+            assert_eq!(rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), FOLDER_ROWS);
+            for row in rows {
+                assert_eq!((row.code, row.ok), (code, false), "{}: {}", row.name, row.detail);
+                assert_eq!(row.detail, format!("{root} {words} lazymkv's own folder {mine}"));
+                assert_eq!(row.path.as_deref(), Some(root.as_str()));
+            }
+            assert!(!folder.join(PARTIAL_FOLDER).exists(), "{words}: something was made in the folder");
+            assert_eq!(fs::read_dir(folder).unwrap().count(), before, "{words}");
+            assert_eq!(shares.reaches(&root), 0, "{words}: the folder was looked at");
+        }
     }
 
     /// The folder answers in the moment of the stop. Its row is not "no answer": the engine would call it closed.
