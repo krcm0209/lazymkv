@@ -158,6 +158,7 @@ The codec names, by `codec_name` and then by how `profile` starts:
 | `dts` with `DTS-HD MA`, `DTS-HD HRA`, `DTS Express`, `DTS-ES`, `DTS 96/24`; any other | `DTS-HD Master Audio`, `DTS-HD High Resolution Audio`, `DTS Express`, `DTS-ES`, `DTS 96/24`; `DTS` |
 | `ac3`, `eac3`, `pcm_*`, `flac`, `mp2`, `aac` | `AC-3`, `E-AC-3`, `PCM`, `FLAC`, `MP2`, `AAC` |
 | `hdmv_pgs_subtitle`, `dvd_subtitle`, `subrip` | `HDMV PGS`, `VobSub`, `SubRip/SRT` |
+| `hdmv_text_subtitle`, `ass` and `ssa`, `webvtt` | `HDMV TextST`, `SubStationAlpha`, `WebVTT` (the names `align::is_text` knows) |
 | anything else | `codec_name` as it is |
 
 The rest: `id` is `index`; `subtitle` becomes `subtitles`; streams that are `attachment` or `data`, or have `attached_pic`, are left out; `language` is `bibliographic` of the tag, or `und`; `track_name` only when the title is not empty; `default_track`, `forced_track`, `flag_hearing_impaired`, `flag_original`, `flag_commentary` (from `comment`) and `flag_visual_impaired` always, as true or false; `audio_channels` for sound; every other tag as `tag_` and its name in lower case without a `-eng` at its end; one chapter edition with the number of `chapters`, none for an empty list; `format.duration` in seconds as nanoseconds, rounded.
