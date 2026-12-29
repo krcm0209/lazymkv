@@ -6,7 +6,8 @@ use std::fmt::Display;
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::thread;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use lazymkv_core::review_doc::REVIEW_FILE;
 use lazymkv_core::ustar::{ustar_append, ustar_end};
@@ -21,6 +22,16 @@ use crate::store::{
 pub(crate) const LAST_VERSION_FILE: &str = "last-version.txt";
 /// The folder in the data folder that holds the backups.
 pub(crate) const BACKUPS_DIR: &str = "backups";
+/// How long a start waits for files that another program holds, such as a virus scanner or an indexer: this long for
+/// each file that is written, and once for all that are read (SP-E7). Only Windows keeps others from a file that is
+/// open, and the numbers below mean other things elsewhere.
+const HELD_WAIT: Duration = if cfg!(windows) { Duration::from_secs(2) } else { Duration::ZERO };
+/// The pause between two tries.
+const HELD_PAUSE: Duration = Duration::from_millis(100);
+/// Windows' error numbers for a file that another program holds: a sharing violation and a lock violation.
+const HELD_READ: [i32; 2] = [32, 33];
+/// The same for a file that is replaced, which can also give "access denied" then (`write_atomic`).
+const HELD_WRITE: [i32; 3] = [5, 32, 33];
 /// How many backups stay.
 const BACKUPS_KEPT: usize = 3;
 /// The version of a data folder without `LAST_VERSION_FILE`: every build that did not write one has this number.
@@ -37,24 +48,29 @@ const JOB_FILES: [&str; 5] = [SETTINGS_FILE, STATE_FILE, TRANSITIONS_FILE, REVIE
 /// Keeps the settings and records in `data` as they are, when `version` is not the one that used the folder last, and
 /// then notes `version` as the last one. It is called before anything else writes to `data`. The backup is
 /// `backups/<last version>-<yyyy-MM-dd>-<HHmmss>.tar`, with the time of `local_time` (`Host::local_time`); without any
-/// settings and records there is none (SP-R10, SP-R11). The newest three stay (`remove_old`). Ok holds the lines for
-/// engine.log, which also name each file that was left out. After an Err the engine must not start: the backup or the
-/// note could not be written, and the settings and records are as they were (SP-R12). Def: the installer's small
-/// protections. Use: owner.rs (`start_until`).
+/// settings and records there is none (SP-R10, SP-R11). The newest three stay (`remove_old`). A file that another
+/// program holds is waited for (`HELD_WAIT`). Ok holds the lines for engine.log, which also name each file that was
+/// left out. After an Err the engine must not start: the backup or the note could not be written, which the Err says,
+/// and the settings and records are as they were (SP-R12). Def: the installer's small protections. Use: owner.rs
+/// (`start_until`).
 pub(crate) fn before_start(data: &Path, version: &str, local_time: &str) -> io::Result<Vec<String>> {
-    let last = last_version(data);
+    let mut left = HELD_WAIT;
+    let last = last_version(data, &mut left);
     if last.as_deref() == Some(version) {
         return Ok(Vec::new());
     }
-    let refused = |path: &Path, error: io::Error| {
+    let refused = |what: &str, path: &Path, error: io::Error| {
         let said = format!(
-            "the settings and records could not be backed up before the first start of version {version}, and nothing \
-             was changed: {}: {error}",
+            "{what} before the first start of version {version}, and nothing was changed: {}: {error}",
             path.display()
         );
         io::Error::new(error.kind(), said)
     };
-    let (archive, left_out) = archive_of(data);
+    let write = |dir: &Path, path: &Path, bytes: &[u8]| {
+        let mut left = HELD_WAIT;
+        unless_held(&mut left, &HELD_WRITE, || fs::create_dir_all(dir).and_then(|()| write_atomic(path, bytes)))
+    };
+    let (archive, left_out) = archive_of(data, &mut left);
     let mut lines = Vec::new();
     let mut made = None;
     if let Some(archive) = archive {
@@ -62,20 +78,21 @@ pub(crate) fn before_start(data: &Path, version: &str, local_time: &str) -> io::
         let name = format!("{last}-{}{TAR}", time_of_name(local_time));
         let dir = data.join(BACKUPS_DIR);
         let path = dir.join(&name);
-        let written = fs::create_dir_all(&dir).and_then(|()| write_atomic(&path, &archive));
-        written.map_err(|error| refused(&path, error))?;
+        let not_deleted = remove_half_written(&dir);
+        write(&dir, &path, &archive)
+            .map_err(|error| refused("the settings and records could not be backed up", &path, error))?;
         lines.push(format!("the settings and records of version {last} are kept in {BACKUPS_DIR}/{name}"));
+        lines.extend(not_deleted);
         made = Some((dir, name));
     }
     lines.extend(left_out);
     let note = data.join(LAST_VERSION_FILE);
-    let noted = fs::create_dir_all(data).and_then(|()| write_atomic(&note, format!("{version}\n").as_bytes()));
-    if let Err(error) = noted {
+    if let Err(error) = write(data, &note, format!("{version}\n").as_bytes()) {
         // The next try makes the backup again, so without this each try would add one.
         if let Some((dir, name)) = &made {
             let _ = fs::remove_file(dir.join(name));
         }
-        return Err(refused(&note, error));
+        return Err(refused("the version could not be noted", &note, error));
     }
     if let Some((dir, name)) = &made {
         lines.extend(remove_old(dir, name));
@@ -83,11 +100,27 @@ pub(crate) fn before_start(data: &Path, version: &str, local_time: &str) -> io::
     Ok(lines)
 }
 
+/// What `attempt` gives. While it fails with one of the error numbers `held` and there is time `left`, it is made again
+/// after `HELD_PAUSE`; the time that this takes goes off `left`, so files that share one `left` share one wait.
+fn unless_held<T>(left: &mut Duration, held: &[i32], mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    loop {
+        let begun = Instant::now();
+        match attempt() {
+            Err(error) if !left.is_zero() && error.raw_os_error().is_some_and(|code| held.contains(&code)) => {
+                thread::sleep(HELD_PAUSE);
+                *left = left.saturating_sub(begun.elapsed());
+            }
+            result => return result,
+        }
+    }
+}
+
 /// The version that used `data` last: None without a `LAST_VERSION_FILE`, `UNKNOWN_VERSION` for one that cannot be read
-/// or whose text can be no version. A version becomes part of a file's name, so it is 1 to 40 of `0-9A-Za-z.+-`.
-fn last_version(data: &Path) -> Option<String> {
+/// or whose text can be no version. A version becomes part of a file's name, so it is 1 to 40 of `0-9A-Za-z.+-`. `left`
+/// is `unless_held`'s.
+fn last_version(data: &Path, left: &mut Duration) -> Option<String> {
     let fits = |byte: u8| byte.is_ascii_alphanumeric() || b".+-".contains(&byte);
-    match fs::read_to_string(data.join(LAST_VERSION_FILE)) {
+    match unless_held(left, &HELD_READ, || fs::read_to_string(data.join(LAST_VERSION_FILE))) {
         Ok(text) if (1..=40).contains(&text.trim().len()) && text.trim().bytes().all(fits) => {
             Some(text.trim().to_string())
         }
@@ -104,8 +137,8 @@ fn time_of_name(local_time: &str) -> String {
 /// The settings and records in `data` as a tar file, each under its path from `data` with `/`, in the order of these
 /// names; None when there are none. With it one line for each file that cannot be read or added and for each folder
 /// that cannot be listed (SP-R12). What is not there is no news. Only what is named here is taken, so a new kind of
-/// record is to be added here too.
-fn archive_of(data: &Path) -> (Option<Vec<u8>>, Vec<String>) {
+/// record is to be added here too. `left` is `unless_held`'s, for all files together.
+fn archive_of(data: &Path, left: &mut Duration) -> (Option<Vec<u8>>, Vec<String>) {
     let left_out = |path: &Path, reason: &dyn Display| format!("left out of the backup: {}: {reason}", path.display());
     let mut lines = Vec::new();
     let mut list = |folder: &str| {
@@ -135,7 +168,7 @@ fn archive_of(data: &Path) -> (Option<Vec<u8>>, Vec<String>) {
     files.sort();
     let mut archive = Vec::new();
     for (name, path) in files {
-        match fs::read(&path) {
+        match unless_held(left, &HELD_READ, || fs::read(&path)) {
             Ok(bytes) => {
                 if let Err(reason) = ustar_append(&mut archive, &name, modified_unix(&path), &bytes) {
                     lines.push(left_out(&path, &reason));
@@ -171,35 +204,44 @@ fn names_in(folder: &Path) -> (Vec<OsString>, Option<io::Error>) {
     (names, None)
 }
 
-/// When `path` was written last, in Unix seconds; 0 when that cannot be read or is before 1970.
+/// When `path` was written last, in Unix seconds; 0 when that cannot be read, is before 1970 or does not fit the
+/// archive's field, where `ustar_append` would leave the whole file out.
 fn modified_unix(path: &Path) -> u64 {
     let modified = fs::metadata(path).and_then(|found| found.modified());
-    modified.ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map_or(0, |since| since.as_secs())
+    let since = modified.ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok());
+    since.map(|since| since.as_secs()).filter(|time| *time < 1 << 33).unwrap_or(0)
+}
+
+/// Deletes each backup in `dir`, the folder of the backups, that a crash left half written. It comes before the new one
+/// is written, which can need the room. Gives a line for each that could not be deleted; that the folder can't be
+/// listed is `remove_old`'s news.
+fn remove_half_written(dir: &Path) -> Vec<String> {
+    let names = names_in(dir).0.into_iter().filter_map(|name| name.into_string().ok());
+    let half = names.filter(|name| name.strip_suffix(TEMP_SUFFIX).and_then(time_in).is_some());
+    half.filter_map(|name| delete(&dir.join(name))).collect()
 }
 
 /// Deletes from `dir`, the folder of the backups, all but the newest `BACKUPS_KEPT` by the date in their names
-/// (SP-R13), and each one that a crash left half written. The one just made, `made`, always stays: after the clock was
-/// set back, its date is not the newest. A file with another name is never touched. Gives a line for each file that
-/// could not be deleted.
+/// (SP-R13). The one just made, `made`, always stays: after the clock was set back, its date is not the newest. A file
+/// with another name is never touched. Gives a line for each file that could not be deleted.
 fn remove_old(dir: &Path, made: &str) -> Vec<String> {
-    let not_deleted = |path: &Path, error: io::Error| {
-        format!("an old backup could not be deleted: {}: {error}", path.display())
-    };
     let (names, error) = names_in(dir);
-    let mut lines: Vec<String> = error.map(|error| not_deleted(dir, error)).into_iter().collect();
+    let mut lines: Vec<String> = error.map(|error| not_deleted(dir, &error)).into_iter().collect();
     let names: Vec<String> = names.into_iter().filter_map(|name| name.into_string().ok()).collect();
     let others = names.iter().filter(|name| *name != made);
     let mut whole: Vec<(&str, &str)> = others.filter_map(|name| Some((time_in(name)?, name.as_str()))).collect();
     whole.sort_by(|a, b| b.cmp(a));
-    let old = whole.into_iter().skip(BACKUPS_KEPT - 1).map(|(_, name)| name);
-    let half = names.iter().filter(|name| name.strip_suffix(TEMP_SUFFIX).and_then(time_in).is_some());
-    for name in old.chain(half.map(String::as_str)) {
-        let path = dir.join(name);
-        if let Err(error) = fs::remove_file(&path) {
-            lines.push(not_deleted(&path, error));
-        }
-    }
+    lines.extend(whole.into_iter().skip(BACKUPS_KEPT - 1).filter_map(|(_, name)| delete(&dir.join(name))));
     lines
+}
+
+/// Deletes the backup `path`. Gives a line when that fails.
+fn delete(path: &Path) -> Option<String> {
+    fs::remove_file(path).err().map(|error| not_deleted(path, &error))
+}
+
+fn not_deleted(path: &Path, error: &io::Error) -> String {
+    format!("an old backup could not be deleted: {}: {error}", path.display())
 }
 
 /// The date and time in a backup's name, `<anything>-yyyy-MM-dd-HHmmss.tar`, which sort as text; None for another name.
@@ -382,12 +424,94 @@ mod tests {
         assert_eq!(fs::read_to_string(s.0.join("last-version.txt")).unwrap(), "0.1.0\n");
     }
 
+    /// The room that a half-written one takes can be what the new one needs.
+    #[test]
+    fn a_half_written_backup_goes_before_the_new_one_is_written() {
+        let s = data_folder("backup-half");
+        fs::write(s.0.join("last-version.txt"), "0.1.0\n").unwrap();
+        let old = "0.0.9-2026-10-01-080000.tar";
+        s.write(&format!("backups/{old}"), "x");
+        s.write("backups/0.0.9-2026-10-04-080000.tar.lazymkv-tmp", "x");
+        // No file can take the place of this folder.
+        let taken = "0.1.0-2026-12-29-141503.tar";
+        s.write(&format!("backups/{taken}/inside.txt"), "x");
+        assert!(before_start(&s.0, "0.2.0", AT).is_err());
+        assert_eq!(backups(&s.0), [old, taken]);
+    }
+
+    /// Its date is no reason to lose a record.
+    #[test]
+    fn a_file_with_a_time_far_ahead_is_kept() {
+        let s = data_folder("backup-far-ahead");
+        // The first second that the archive's field for the time cannot hold, in the year 2242.
+        let far = UNIX_EPOCH + Duration::from_secs(1 << 33);
+        fs::File::options().write(true).open(s.0.join("settings.json")).unwrap().set_modified(far).unwrap();
+        let lines = before_start(&s.0, "0.2.0", AT).unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(unpacked(&s.0.join("backups").join("0.0.0-2026-12-29-141503.tar")).len(), KEPT.len());
+    }
+
+    /// The numbers are Windows'; what is tried here is only which of them count, and for how long (SP-E7).
+    #[test]
+    fn a_held_file_is_tried_again_while_there_is_time() {
+        let tried = |left: &mut Duration, held: &[i32], code: i32, fails: u32| {
+            let mut tries = 0;
+            let result = unless_held(left, held, || {
+                tries += 1;
+                if tries > fails { Ok(()) } else { Err(io::Error::from_raw_os_error(code)) }
+            });
+            (result.map_err(|error| error.raw_os_error()), tries)
+        };
+        let long = Duration::from_secs(3600);
+        for (held, code) in [(&HELD_READ[..], 32), (&HELD_READ, 33), (&HELD_WRITE, 5), (&HELD_WRITE, 32)] {
+            assert_eq!(tried(&mut long.clone(), held, code, 2), (Ok(()), 3), "{code}");
+        }
+        for (held, code) in [(&HELD_READ[..], 5), (&HELD_READ, 2), (&HELD_WRITE, 112)] {
+            assert_eq!(tried(&mut long.clone(), held, code, 2), (Err(Some(code)), 1), "{code}");
+        }
+        // One time for more files: what the first has used up, the second has no more. Elsewhere there is none at all.
+        let left = &mut Duration::from_millis(250);
+        let (result, tries) = tried(left, &HELD_READ, 32, u32::MAX);
+        assert_eq!(result, Err(Some(32)));
+        assert!((2..=4).contains(&tries), "{tries}");
+        assert_eq!(tried(left, &HELD_READ, 32, 1), (Err(Some(32)), 1));
+    }
+
+    /// A virus scanner or an indexer holds a file for a moment: a record, the note, or the backup itself.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_is_held_for_a_moment_is_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let name = "0.1.0-2026-12-29-141503.tar";
+        // With 0 nobody else opens the file, and with 1 others can read it.
+        for (file, share) in [("settings.json", 0), ("last-version.txt", 0), ("last-version.txt", 1),
+            (&*format!("backups/{name}"), 1)] {
+            let s = data_folder("backup-held");
+            s.write("last-version.txt", "0.1.0\n");
+            s.write(&format!("backups/{name}"), "an older one");
+            let held = fs::OpenOptions::new().read(true).share_mode(share).open(s.0.join(file)).unwrap();
+            let holder = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(400));
+                drop(held);
+            });
+            let lines = before_start(&s.0, "0.2.0", AT).unwrap();
+            holder.join().unwrap();
+            assert_eq!(lines.len(), 1, "{file} {share}: {lines:?}");
+            assert_eq!(backups(&s.0), [name], "{file} {share}");
+            assert_eq!(unpacked(&s.0.join("backups").join(name)).len(), KEPT.len(), "{file} {share}");
+            assert_eq!(fs::read_to_string(s.0.join("last-version.txt")).unwrap(), "0.2.0\n", "{file} {share}");
+        }
+    }
+
     /// Otherwise each try to start would add a whole backup.
     #[test]
     fn a_version_that_cannot_be_noted_leaves_no_backup() {
         let s = data_folder("backup-unnoted");
-        fs::create_dir(s.0.join("last-version.txt")).unwrap();
-        assert!(before_start(&s.0, "0.2.0", AT).is_err());
+        let note = s.0.join("last-version.txt");
+        fs::create_dir(&note).unwrap();
+        let error = before_start(&s.0, "0.2.0", AT).unwrap_err().to_string();
+        let said = "the version could not be noted before the first start of version 0.2.0, and nothing was changed: ";
+        assert!(error.starts_with(&format!("{said}{}: ", note.display())), "{error}");
         assert_eq!(backups(&s.0), Vec::<String>::new());
         assert_eq!(fs::read_to_string(s.0.join("jobs/a-1/state.json")).unwrap(), "jobs/a-1/state.json");
     }
