@@ -171,6 +171,8 @@ fn seed(h: &Harness, n: u64, state: State) -> String {
         plan: None, titles: vec![], filed_unix: None, collisions: vec![], notes: vec![], tuning_copy: None,
         rip_deleted_unix: None,
         copy_read_failures: 0,
+        titles_read: 0,
+        unread: false,
     };
     let dir = h.data().join("jobs").join(&id);
     fs::create_dir_all(&dir).unwrap();
