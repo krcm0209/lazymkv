@@ -24,11 +24,12 @@ name: Menu launcher
 # launcher's own line: a launcher that stopped working must not pass as a runner that refuses. The two later jobs run
 # after a yes: runtime calls menu-runtime.yml for the Java table's two test programs, and tables runs the containment
 # table and the Java table on another hosted runner, without --values, each of them twice: once with nothing holding a
-# station and once with --station held, where every launch must join the held one. In the first run a few launches may
-# join too: once something on a hosted runner held the station's name for a moment, which is no fault of the
-# launcher's, so the last step allows up to three and says so. A hosted runner is raised and has no desktop session,
-# so some rows are skipped there: each table is given those rows by name (--may-skip), and a skip of any other row
-# fails it. The Windows machine runs both with --require-all.
+# station and once with --station held, where every launch must join the held one. In the first run some launches may
+# join too: another process on a hosted runner can hold the station's name for a while, which is no fault of the
+# launcher's, so the last step names those launches and fails for more than three of them only when the name was still
+# taken as the second run began. A hosted runner is raised and has no desktop session, so some rows are skipped there:
+# each table is given those rows by name (--may-skip), and a skip of any other row fails it. The Windows machine runs
+# both with --require-all.
 #
 # It runs on a push to a branch that changes the launcher, the proof, their packaging, the menu runtime's packaging,
 # the root Cargo.toml, the lock, the toolchain pin, the cargo settings, .gitattributes (the line ends of the digest's
@@ -646,9 +647,12 @@ jobs:
       # Exit 0 means no row failed, no row was skipped but the ones listed above, and the only rows without a control
       # are the two allowed ones; elevated=1 counts only with --require-all, which a hosted runner is not given. A run
       # that left no table.txt fails here too, whatever its status. The last line counts the launches' stations:
-      #   - free (nothing held one): at least one launch made its own, at most three joined one, and none ran without
-      #     saying which. Something on a runner may hold the name for a moment (seen once), hence not zero; a launcher
-      #     that left its station behind and joined it ever after would join far more often than three times.
+      #   - free (nothing held one): at least one launch made its own, and none ran without saying which. Some may have
+      #     joined one, and are listed: another process on a runner may hold the name for a while (seen for one launch
+      #     and for 26 in a row). A launcher that left its station behind would leave the name taken, so more than three
+      #     fail when the held run of the same table, which starts right after, did not find the name free (hold=new).
+      #     The number of joined launches alone says only in which rows the name was held: some follow each other within
+      #     a fraction of a second, others wait half a minute.
       #   - held: the table judged the launches itself and says station=held:ok. When the station was there before the
       #     table held it (hold=opened), others may change its list, so the table did not judge what was added to it.
       - name: All four table runs passed
@@ -663,8 +667,17 @@ jobs:
           failed=0
           free='^TABLE .* station_new=([0-9]+) station_joined=([0-9]+) station_none=([0-9]+)$'
           held='^TABLE .* station=held:ok hold=(new|opened) hold_added=-?[0-9]+$'
-          check() { # TABLE free|held OUT STATUS
-            local table line new joined none
+          joined_launches() { # OUT: the launches of its raw.txt that joined a station, by number, row and step
+            tr -d '\r' < "$(cygpath -u "$1")/raw.txt" | awk '
+              /^ROW / { row = $2 }
+              /^STEP / { step = $2 }
+              /^(OUT|ERR) SBRUN .* station=(new|joined)$/ {
+                n++
+                if ($NF == "station=joined") print "  launch " n ": " row ", " step
+              }'
+          }
+          check() { # TABLE free|held OUT STATUS [OUT of the held run that came right after]
+            local table line new joined none next
             if [ "$4" != 0 ]; then
               echo "::error::the $1 table, station $2, ended with status ${4:-none}, not 0"
               failed=1
@@ -697,15 +710,23 @@ jobs:
             echo "$1, station free: $new launches made their window station, $joined joined one, $none did not say"
             if [ "$joined" -ne 0 ]; then
               echo "::notice::$joined of the $1 table's launches joined a window station that was there already"
+              joined_launches "$3"
             fi
-            if [ "$new" -lt 1 ] || [ "$joined" -gt 3 ] || [ "$none" -ne 0 ]; then
-              echo "::error::the $1 table's launches: at least one must make a station, at most three may join one" \
-                "and none may leave it unsaid"
+            if [ "$new" -lt 1 ] || [ "$none" -ne 0 ]; then
+              echo "::error::the $1 table's launches: at least one must make a station and none may leave it unsaid"
               failed=1
             fi
+            if [ "$joined" -gt 3 ]; then
+              next="$(tail -n 1 "$(cygpath -u "$5")/table.txt" | tr -d '\r')" || next=
+              if [[ $next != *" hold=new "* ]]; then
+                echo "::error::more than three of the $1 table's launches joined a station, and the held run right" \
+                  "after did not find the name free: the launcher may leave its station behind"
+                failed=1
+              fi
+            fi
           }
-          check containment free "$CONTAINMENT_OUT" "$CONTAINMENT_RC"
+          check containment free "$CONTAINMENT_OUT" "$CONTAINMENT_RC" "$HELD_CONTAINMENT_OUT"
           check containment held "$HELD_CONTAINMENT_OUT" "$HELD_CONTAINMENT_RC"
-          check Java free "$JAVA_OUT" "$JAVA_RC"
+          check Java free "$JAVA_OUT" "$JAVA_RC" "$HELD_JAVA_OUT"
           check Java held "$HELD_JAVA_OUT" "$HELD_JAVA_RC"
           exit "$failed"
