@@ -585,6 +585,23 @@ fn an_engine_that_crashed_tells_the_app_once_it_says_hello() {
     }
 }
 
+/// `Client`'s reads set a notice aside until it is asked for, so the order is read from the lines themselves.
+#[test]
+fn the_message_of_a_crash_comes_after_the_ok_of_hello() {
+    let h = scripted(vec![]);
+    h.restarted_after("3");
+    h.restart();
+    let mut app = Client::open(&h);
+    app.send("hello", hello_as("app"));
+    let mut kinds: Vec<String> = Vec::new();
+    while !kinds.iter().any(|kind| kind == "notice") {
+        let line = app.lines.recv_timeout(WAIT * ci_factor()).expect("a line from the engine");
+        let line: Value = serde_json::from_str(&line).unwrap();
+        kinds.extend(line["type"].as_str().filter(|kind| ["ok", "notice"].contains(kind)).map(str::to_string));
+    }
+    assert_eq!(kinds, ["ok", "notice"]);
+}
+
 #[test]
 fn the_message_of_a_crash_goes_to_the_webhooks_that_are_on_with_no_client() {
     let (h, _) = with_webhooks();

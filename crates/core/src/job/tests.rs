@@ -318,7 +318,7 @@ fn the_waiting_reasons_are_spec_12s_six_in_its_order_and_the_open_answers() {
 }
 
 #[test]
-fn the_notification_events_are_spec_12s_ten_with_their_fields() {
+fn every_notification_event_has_its_name_and_fields() {
     let cases = [
         (NotifyEvent::DiscDone, "disc_done", r#"{"event":"disc_done"}"#),
         (NotifyEvent::AlreadyRipped, "already_ripped", r#"{"event":"already_ripped"}"#),

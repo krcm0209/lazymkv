@@ -27,7 +27,9 @@
 # that was started watches a second lazymkv-engine.exe, its child, which is the engine. Once status answers, that child
 # is ended from outside and status is waited for once more, up to 60 s: the process that was started must still run and
 # have one new child, and <Data>\engine.log must say that the engine before ended by itself. Then lazymkvctl stop, and
-# the process that was started must exit 0 within 30 s.
+# the process that was started must exit 0 within 30 s. The engine takes its notification addresses from the user's
+# Credential Manager whatever -Data says, so on a PC with stored addresses this trial sends the real message about a
+# restart.
 #
 # The owner and the list are set with icacls.exe, which ships with every Windows and behaves the same under Windows
 # PowerShell 5.1 and PowerShell 7, on a hosted runner (the job runs elevated) and in an administrator's SSH (Secure
@@ -169,11 +171,13 @@ function Get-ChildEngines([System.Diagnostics.Process]$Parent, $Since) {
         $child = Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
         if ($null -eq $child -or $child.ProcessName -ne 'lazymkv-engine') { continue }
         try { $null = $child.Handle } catch { continue }
+        if ($child.HasExited) { continue }
         Write-Output $child
     }
 }
 
 $status = 'error'
+$ctl = $null
 $engine = $null
 $watcher = $null
 $watcherStarted = $null
@@ -433,6 +437,19 @@ try {
         } catch {
             Write-Line "could not stop the watcher's engine: $($_.Exception.Message)"
             $status = 'error'
+            # The engine is then asked to stop itself.
+            if ($null -ne $ctl) {
+                try {
+                    $stopped = Invoke-Program $ctl 'stop' 60
+                    if ($stopped.Code -eq 0) {
+                        Write-Line 'lazymkvctl stop worked'
+                    } else {
+                        Write-Line "lazymkvctl stop did not work: it exited $($stopped.Code): $($stopped.Err.Trim())"
+                    }
+                } catch {
+                    Write-Line "lazymkvctl stop did not work: $($_.Exception.Message)"
+                }
+            }
         }
     }
     if ($null -ne $engine) {

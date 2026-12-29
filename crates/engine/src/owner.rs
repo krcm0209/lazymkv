@@ -4289,9 +4289,10 @@ impl Owner {
         let _ = self.notifications.send(notification);
     }
 
-    /// Hands a notification to the notifier thread at once and keeps it for the desktop app (`send_kept`), for a time
-    /// when no app can be connected yet, since no client gets it now (WR-R10, WR-R11). Def: the installer's watcher,
-    /// task 3. Use: the same, and pull request 3's `new_version`.
+    /// Hands a notification to the notifier thread at once and keeps it for the desktop app (`send_kept`), and sends it
+    /// to no client now (WR-R10, WR-R11). An app that is already connected therefore does not get it: whoever uses this
+    /// for `new_version` (the installer's pull request 3), which can come while one is, must send it there too. Def and
+    /// use: the installer's watcher, task 3.
     fn send_and_keep(&mut self, notification: Notification) {
         let _ = self.notifications.send(notification.clone());
         self.for_app.push(notification);

@@ -102,7 +102,7 @@ pub fn fail_critical_errors() {
 /// ended (ruling T2-3). The process's other flags are kept. It is not `SEM_NOGPFAULTERRORBOX`: with that flag Windows
 /// does not call Windows Error Reporting at all, so its record of the crash would be lost, every child inherits the
 /// flag, and it does not cover Rust's abort (`win::job`'s tests). Err is that of the call that failed. Def: the
-/// installer's watcher, task 2. Use: `native::run_with`.
+/// installer's watcher, task 2. Use: `native::run`.
 pub fn hide_crash_window() -> io::Result<()> {
     let mut flags = 0;
     // SAFETY: GetCurrentProcess takes nothing and returns a pseudo handle that needs no closing, and `flags` is this
