@@ -20,7 +20,7 @@ use lazymkv_core::record::{
 };
 use lazymkv_core::remembered::Remembered;
 use lazymkv_core::settings::{configured_root, own_folder_problems, same_path, Settings, SettingsProblem};
-use lazymkv_platform::write_atomic;
+use lazymkv_platform::{append_rotated, write_atomic};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -40,10 +40,15 @@ const SETTINGS_FILE: &str = "settings.json";
 const REMEMBERED_DIR: &str = "remembered";
 /// The season sessions, one file per show and season, `<show>-s<NN>.json` (phase 4 design, part 7.3; T42-R10).
 const SESSIONS_DIR: &str = "sessions";
-/// The engine's own log (design part 3.5).
+/// The engine's own log (design part 3.5). At `ENGINE_LOG_LIMIT` bytes it becomes `ENGINE_LOG_PREVIOUS`.
 const ENGINE_LOG: &str = "engine.log";
-/// A job's own log (design part 7.1).
+const ENGINE_LOG_PREVIOUS: &str = "engine.previous.log";
+const ENGINE_LOG_LIMIT: u64 = 10_000_000;
+/// A job's own log (design part 7.1). The line that takes it to `JOB_LOG_LIMIT` bytes is followed by `JOB_LOG_FULL`,
+/// and nothing more is written.
 const JOB_LOG: &str = "job.log";
+const JOB_LOG_LIMIT: u64 = 5_000_000;
+const JOB_LOG_FULL: &str = "This log has reached its limit of 5 MB. Nothing more is written here.\n";
 /// How many times `persist` tries to check and replace a state.json another process holds open, and the pause between
 /// two tries (RR1-2): 5 on Windows; elsewhere no other process's handle stops a read or a rename, so one try.
 const REPLACE_TRIES: u32 = if cfg!(windows) { 5 } else { 1 };
@@ -235,13 +240,24 @@ impl Store {
     }
 
     /// Appends "<line>\n" to `<data>/jobs/<id>/job.log` (design part 7.1: the engine's own lines about the job).
-    /// Errors are ignored, as engine.log's are. Def: T22. Use: T22 to T26.
+    /// Errors are ignored, as engine.log's are. The log ends at its limit of 5 MB: the line that reaches it is written
+    /// whole with `JOB_LOG_FULL` after it, in one write (SP-R9). Def: T22. Use: T22 to T26.
     pub(crate) fn job_log(&self, id: &str, line: &str) {
         let _writing = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = self.job_dir(id);
         let _ = fs::create_dir_all(&dir);
-        if let Ok(mut file) = OpenOptions::new().append(true).create(true).open(dir.join(JOB_LOG)) {
-            let _ = file.write_all(format!("{line}\n").as_bytes());
+        let path = dir.join(JOB_LOG);
+        // A file that is not there, or whose size cannot be read, counts as empty.
+        let size = fs::metadata(&path).map_or(0, |found| found.len());
+        if size >= JOB_LOG_LIMIT {
+            return;
+        }
+        let mut text = format!("{line}\n");
+        if size + text.len() as u64 >= JOB_LOG_LIMIT {
+            text.push_str(JOB_LOG_FULL);
+        }
+        if let Ok(mut file) = OpenOptions::new().append(true).create(true).open(path) {
+            let _ = file.write_all(text.as_bytes());
         }
     }
 
@@ -600,14 +616,14 @@ impl Store {
     }
 
     /// Appends "<now> <line>\n" to engine.log (design part 3.5), and writes the same text to `console` when one is
-    /// set. Errors are ignored. Def: T21. Use: T22, T23, T25, T26.
+    /// set. Errors are ignored. An engine.log of 10 MB or more becomes engine.previous.log before the line is added.
+    /// Def: T21. Use: T22, T23, T25, T26.
     pub(crate) fn log(&self, line: &str) {
         let text = format!("{} {line}\n", (self.now)());
         let mut console = self.console.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let _ = fs::create_dir_all(&self.data);
-        if let Ok(mut file) = OpenOptions::new().append(true).create(true).open(self.data.join(ENGINE_LOG)) {
-            let _ = file.write_all(text.as_bytes());
-        }
+        let (file, previous) = (self.data.join(ENGINE_LOG), self.data.join(ENGINE_LOG_PREVIOUS));
+        let _ = append_rotated(&file, &previous, ENGINE_LOG_LIMIT, text.as_bytes());
         if let Some(console) = console.as_mut() {
             let _ = console.write_all(text.as_bytes());
             let _ = console.flush();
@@ -1037,6 +1053,35 @@ mod tests {
 
     fn store_in(data: &Path) -> Store {
         Store::new(data.to_path_buf(), Arc::new(|| 7), None)
+    }
+
+    #[test]
+    fn engine_log_is_turned_over_at_ten_megabytes() {
+        let tmp = Temp::new("log-limit");
+        let store = store_in(&tmp.0);
+        fs::File::create(tmp.0.join("engine.log")).unwrap().set_len(9_999_999).unwrap();
+        store.log("fits");
+        assert!(!tmp.0.join("engine.previous.log").exists());
+        store.log("new");
+        assert_eq!(fs::read_to_string(tmp.0.join("engine.log")).unwrap(), "7 new\n");
+        let kept = fs::metadata(tmp.0.join("engine.previous.log")).unwrap().len();
+        assert_eq!(kept, 9_999_999 + "7 fits\n".len() as u64);
+    }
+
+    #[test]
+    fn job_log_ends_at_five_megabytes_with_one_line() {
+        let tmp = Temp::new("job-log-limit");
+        let store = store_in(&tmp.0);
+        let path = store.job_dir("a-1").join("job.log");
+        store.job_log("a-1", "first");
+        fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(4_999_998).unwrap();
+        store.job_log("a-1", "last");
+        let written = fs::read(&path).unwrap();
+        assert!(written.starts_with(b"first\n"));
+        let end = "last\nThis log has reached its limit of 5 MB. Nothing more is written here.\n";
+        assert_eq!(&written[4_999_998..], end.as_bytes());
+        store.job_log("a-1", "lost");
+        assert_eq!(fs::read(&path).unwrap().len(), written.len());
     }
 
     fn record(state: State, updated_unix: u64) -> JobRecord {
