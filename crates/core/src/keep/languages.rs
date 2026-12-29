@@ -106,6 +106,16 @@ impl Language {
     }
 }
 
+impl SoundLanguages {
+    /// Whether the film's own language is among these whichever it is: every language, or a list that names it as such.
+    pub(crate) fn hold_the_own(&self) -> bool {
+        match self {
+            SoundLanguages::Every => true,
+            SoundLanguages::List(list) => list.contains(&Language::Own),
+        }
+    }
+}
+
 impl Answers {
     /// The answers with each list of languages in the order in which `listed` reads it: the language that plays first
     /// before the others for the sound, and for the subtitles the one of those that show by themselves. Two sets that

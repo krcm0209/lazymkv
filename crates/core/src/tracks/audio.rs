@@ -370,9 +370,9 @@ pub struct AudioDecision {
     /// Every dropped audio stream with its reason, in scan order; a menu drop (`AudioDrop::Menu`) among them.
     pub dropped: Vec<(u32, AudioDrop)>,
     /// The programme reference (8.6 "Content"), the track that others are measured against, as `reference` gives it:
-    /// one in the film's own language, else one in a chosen language; None without either (no-language tracks are never
-    /// the reference). It can be a track that is left out; in the rules from before the choices it is one of the kept
-    /// tracks (KP1-R3).
+    /// one in the film's own language, or the one that stands in for it while nobody knows that language (KP4-R2), else
+    /// one in a chosen language; None without any (no-language tracks are never the reference). It can be a track that
+    /// is left out; in the rules from before the choices it is one of the kept tracks (KP1-R3).
     pub reference: Option<u32>,
     /// `facts.verdict_reference`, copied so the document shows what the verdicts were measured against.
     pub verdict_reference: Option<u32>,
@@ -398,6 +398,10 @@ pub struct AudioDecision {
     /// from before the choices. The what-to-keep design, part 9.1.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remembered_by: Vec<(u32, By)>,
+    /// Whether the disc's menu alone raised audio_reference_unclear, and nothing that was measured did, so that the
+    /// sheet says what the menu says (KP4-E22). Left out when not. In the rules from before the choices it never is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub doubted_by_menu: bool,
 }
 
 /// A TheDiscDB track and a scan stream agree on kind, language (`norm_lang` of both; video compares none), codec
@@ -746,6 +750,8 @@ pub fn decide_audio(title: &Title, work: &Wanted, facts: &AudioFacts<'_>, answer
     dropped.extend(left_behind.into_iter().map(|stream| (stream, AudioDrop::Derived)));
     dropped.sort_by_key(|(stream, _)| audio.iter().position(|candidate| candidate.number == *stream));
     notes.extend(said);
+    let is_doubt = |reviews: &[ReviewReason]| reviews.contains(&ReviewReason::AudioReferenceUnclear);
+    let doubted_by_menu = !answers.before_choices && is_doubt(&asked) && !is_doubt(&reviews);
     reviews.extend(asked);
     AudioDecision {
         kept: arranged.kept,
@@ -759,6 +765,7 @@ pub fn decide_audio(title: &Title, work: &Wanted, facts: &AudioFacts<'_>, answer
         menu,
         in_doubt,
         remembered_by: marks_of(title, facts, answers, &overrides),
+        doubted_by_menu,
     }
 }
 
@@ -1533,7 +1540,7 @@ fn add_special(
 /// The language group of a kept stream's attribute 3 (8.6 "Languages"), by the language alone: the original language's
 /// codes, English, another chosen language, or no language (no code, a code naming none, or a code of a language that
 /// is none of these, kept by an override).
-fn group_of(language: Option<&str>, work: &Wanted, languages: &Languages) -> LangGroup {
+pub(crate) fn group_of(language: Option<&str>, work: &Wanted, languages: &Languages) -> LangGroup {
     match language {
         Some(code) if is_no_language(Some(code)) => LangGroup::NoLanguage,
         Some(code) if work.is_original(code) => LangGroup::Original,
@@ -1608,17 +1615,20 @@ fn reference_of(ordered: &[AudioTrack], work: &Wanted, languages: &TitleLanguage
 /// either, so never a track without a language. It ranks the tracks that the disc's flags, TheDiscDB and the user do
 /// not mark, that are no simpler copy and that the user did not drop. A marked track or a simpler copy that the user
 /// said "keep" to stands behind all of these in its language, and one of the own language still before every other
-/// language (KP1-E13): what the user only added is not what others are measured against while there is another. It
-/// reads neither the checksums nor the verdicts nor the menu, so it gives the same track before and after the
-/// measuring; it reads ffprobe's profiles, as the ranking does, which are there before anything is measured.
-/// `AudioDecision.reference` is this value but for `Answers::before_choices` (`reference_of`).
+/// language (KP1-E13): what the user only added is not what others are measured against while there is another. While
+/// nobody knows the film's own language and the answers name other languages only, the disc's first unmarked track in a
+/// language that they do not name stands in for one in the own language (KP4-R2): one in a chosen language could be a
+/// lone commentary, and has to be measured against something. It reads neither the checksums nor the verdicts nor the
+/// menu, so it gives the same track before and after the measuring; it reads ffprobe's profiles, as the ranking does,
+/// which are there before anything is measured. `AudioDecision.reference` is this value but for
+/// `Answers::before_choices` (`reference_of`), and `keep::passes` measures against it (`reference_without`).
 pub fn reference(title: &Title, work: &Wanted, facts: &AudioFacts<'_>, answers: &Answers) -> Option<u32> {
     reference_without(title, work, facts, answers, &[])
 }
 
 /// `reference` as if the title had no streams `without`. MR-4 compares its value without and with the menu's
-/// candidates.
-fn reference_without(
+/// candidates, and `keep::passes` leaves out what MakeMKV removed.
+pub(crate) fn reference_without(
     title: &Title,
     work: &Wanted,
     facts: &AudioFacts<'_>,
@@ -1640,6 +1650,14 @@ fn reference_without(
         .filter(|stream| ranks(stream))
         .map(|stream| (is_marked(stream, &described), track_of(stream, work, facts, &languages)))
         .collect();
+    if own_language(work).is_none() && !answers.sound_languages.hold_the_own() {
+        let not_named = |track: &AudioTrack| {
+            !is_no_language(track.language.as_deref()) && languages.place(track).is_none()
+        };
+        if let Some((_, first)) = tracks.iter().find(|(marked, track)| !marked && not_named(track)) {
+            return Some(first.stream);
+        }
+    }
     // The first of the tracks in the own language, or of those in the other chosen ones, that are marked or are not.
     // The own language is ranked by itself, since one that is not kept has no place of its own in the order.
     let first = |own: bool, marked: bool| {
@@ -1882,6 +1900,19 @@ fn overrides_of(title: &Title, facts: &AudioFacts<'_>) -> BTreeMap<u32, (AudioOv
         }
     }
     overrides
+}
+
+/// The word on each of the title's audio streams that has one, of this job's review before an earlier rip's, with
+/// whether it is the user's own. An earlier rip's is not where the rules made its entry (KP4-E19). An entry without a
+/// mark does not say who made it, but the rules never wrote "commentary" (KP3-R11).
+pub(crate) fn words_of(title: &Title, facts: &AudioFacts<'_>) -> BTreeMap<u32, (AudioOverride, bool)> {
+    let marks = audio_marks(facts.remembered.unwrap_or_default(), &title.streams);
+    let by_user = |stream: u32, word: &AudioOverride, source: Source| {
+        source == Source::Reviewed
+            || marks.get(&stream).map_or(*word == AudioOverride::Commentary, |by| *by == By::User)
+    };
+    let words = overrides_of(title, facts).into_iter();
+    words.map(|(stream, (word, source))| (stream, (word.clone(), by_user(stream, &word, source)))).collect()
 }
 
 /// The marks of the remembered entries that count, by stream (`AudioDecision.remembered_by`).

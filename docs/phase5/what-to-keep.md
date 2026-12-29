@@ -318,7 +318,8 @@ tracks, the tracks in doubt for the held jobs, the note `no_english_audio` on on
 Tests on the Mac, at ef32ad28: the whole of `lazymkv-core` (2834 + 1 + 6), `lazymkv-ctl` (270), `lazymkv-dev` (733) and
 `fake-tools` (1234), and the library tests of `lazymkv-engine` (556) and `lazymkv-app-model` (39), the last before the
 merge's last fixes. After the last change of code `lazymkv-core` (2835 + 1 + 6), `lazymkv-ctl` and three test files of the
-engine ran again. Nothing has run on Windows or Linux yet; CI does that.
+engine ran again. CI on the branch's last head ran 7165 tests on Windows and 6967 on Ubuntu, and none failed. The macOS
+job got no runner.
 
 ### Known limits
 
@@ -356,9 +357,230 @@ engine ran again. Nothing has run on Windows or Linux yet; CI does that.
 
 ### What the next pull requests take from this one
 
-- Pull request 4: `Answers` say which passes are needed. Until then every pass runs, whatever the answers.
-  It also gives the menu player the user's languages for sound and subtitles (the design, 9.2); today it is English.
+- Pull request 4 (done, below): `Answers` say which passes are needed, and the menu player gets the user's languages for
+  sound and subtitles (the design, 9.2).
 - Pull request 6: the questions on extras and the first question with `since`. `keep ask` counts what is shown, and one
   test counts how many questions follow the first one. The README's picture still says "coming soon" and promises
   extras; both words go with that pull request.
 - The desktop app reads `keep_open`, `discs_waiting` and `problems`, and sends `settings_set` with the changed keys.
+
+## Pull request 4: skipped passes
+
+Branch `claude/keep-choices-4-passes`; the plan is `docs/superpowers/plans/2026-12-27-keep-4-skipped-passes.md`. The
+owner approved it on 2026-12-27 with both recommended answers: a trial over the compact sound copies of three more
+movies, which were deleted afterwards, and one run of the proof over all recordings on the Mac.
+
+*Levels* are how loud a track is, every 20 ms; they tell a commentary from the movie's sound. The *main track* is the
+one the others are measured against. *Checksums* are equal for two tracks with the same data. The *evidence* is what
+`keep_tuning_evidence` keeps, the compact sound copy among it.
+
+### What it changes
+
+- **A pass runs only when what it finds can change what is kept or asked.** In doubt it runs. `keep::passes` in
+  `lazymkv-core` holds the table and gives a reason for each pass; the engine only asks it. The header check, the remux
+  and the final check always run.
+
+| Pass | Due | Not due |
+|---|---|---|
+| Sound levels | Commentaries are left out, or one track is kept for each language, and beside the main track there is another one to judge: an unmarked one in a chosen language, or one that the user said "keep" to, in a chosen language, in English or in the movie's own. Also when the main track is in a language that is left out, whatever the other answers are. | Every kind of sound is kept. Or there is no main track, or nothing beside it but simpler copies, tracks without a language and tracks that are left out anyway. |
+| Sound checksums | Second copies are left out, and two tracks that would be kept have the same format, bytes and frames. Or the levels are due and two of the measured tracks are alike, the main one counted. Or the menu map is due and a track without the user's word is like the main one. | No two such tracks are alike. A missing count reads as alike. |
+| Subtitle timing and reading | English is chosen, a kind of subtitles is left out, and two or more tracks are in English or name no language. With every kind kept: the answers name languages, and one of these tracks names none, since its text can say that it is not English. | English is not chosen, there is one such track, or nothing the text says could leave a track out. |
+| Menu map (agent mode) | There are two or more sound tracks, simpler copies aside, and the menu could name one that would then be left out. Or it could say that a kept track is not the movie's sound. | Agent mode is off, or neither can happen. |
+
+- **`passes.json` stands in the title's folder of the job**, `<job>/<key>/passes.json`. It is written for every wanted
+  title before the first pass of any title runs. Its keys: `form`; `evidence`, there when the evidence was wanted too;
+  and `levels`, `checksums`, `subtitles` and `menu_map`, each with `due` and `why`. `levels` also has `main` and
+  `candidates`, the file's own track numbers, and `checksums` has `only_for_menu`. `job.log` has one line for each
+  pass: `<key>: sound levels: skipped: <why>`.
+- **A restart follows the file and not the settings**: which passes run, which files must be there for them to count as
+  done, and which tools the job waits for. When the table has changed and asks for something that was not measured, the
+  old results are deleted and the title is measured again. A title that is not wanted has no file.
+- **With the evidence off nothing is decoded for it.** Levels alone read the main track and the tracks in question, and
+  write only the level series and their manifest into the job folder. Checksums alone write only `streamhash.txt`. No
+  compact copy is made and `tuning_root` is not needed. Where nothing is due, the title's folder holds `passes.json` and
+  what Probe left.
+- **With the evidence on, all of it is measured as before**, in one decode that also covers the tracks the answers ask
+  about. Decide reads only what was due, so the evidence never changes what is kept or asked.
+- **The file's own counts stand in for a skipped subtitle pass.** They say which track is full, short or empty, and give
+  names and flags. In other languages than English they only name and flag; no track is left out by them.
+- **Decide makes the table again** for the plan it decides with. `decide.json` says under `passes` what became of the
+  levels, the checksums and the subtitles, so that a missing measure never reads as an empty track.
+- **A due pass without a result is asked about**, unless the user's own words settle its tracks. The job is held with
+  `audio_reference_unclear` for the sound and `subtitle_ambiguous` for the subtitles. The note `pass_missing` says which
+  measure is missing, the sheet shows its sentence, and the tracks it was due for are marked as in doubt. A menu map
+  that was not made holds no job.
+- **Agent mode makes a menu map only where the menu can change something.** Else the job has the note
+  `menu_map_not_needed`. The menu player gets the first language of sound and of subtitles; its menus stay in English.
+  No agent starts while the movie's name is still owed.
+- **Jobs from before the questions run as before.** They have no `passes.json`, the setting says what runs, and every
+  result is read.
+
+### The trial: is a dub taken for a commentary?
+
+The second reason for the levels, a main track in a language that is left out, compares a dub with the movie's own
+sound or with another dub. Nobody had measured that. On 2026-12-28 the content rule ran over the compact copies of one
+UHD movie of 99 minutes and of three more movies, one of them Spanish.
+
+| Compared | Pairs | What the rule said |
+|---|---|---|
+| A dub with the movie's own track | 10, from three movies: Spanish 4, French 3, German, Italian and Portuguese 1 each | `keep`, all of them |
+| A dub with another dub | 8 | `keep`, all of them |
+| A commentary with the movie's own track | 6 | `commentary` 3, `commentary-cross-language` 1, only a note 2 |
+| A commentary with a dub | 5 | `commentary-cross-language` 1, only a note 4 |
+
+So the levels do not take a dub for a commentary, and the second reason stays. But against a dub they are certain of
+only one commentary in five.
+
+### Rulings
+
+The owner approved KP4-R1 to R13 with the plan. KP4-E1 to E28 were made while it was built, and the owner has not ruled
+on them one by one.
+
+| Ruling | What was decided, and why | If it is wrong |
+|---|---|---|
+| KP4-R1 | The levels are due for a main track in a language left out only when that is the movie's own language, as the choice of the main track has it. | A lone German commentary is kept without a question where the disc lacks the movie's own Japanese. |
+| KP4-R2 | While nobody knows the movie's own language, every language counts as chosen, and the disc's first unmarked track in a language not named stands in as the main one. The decision about sound uses the same stand-in, else the measures would not count. | Such a job is held, or a lone commentary is filed without a question. |
+| KP4-R3 | The file's counts become events: half the frames, rounded up, for a Blu-ray's subtitles, and the frames for every other kind. Jobs from before the questions do not get them. | A track is named or flagged wrongly. |
+| KP4-R4 | Full English tracks without measured times are one group: the fewest events are the ordinary track, the most the one for the deaf, the others stand last. | A commentary shows by itself. |
+| KP4-R5 | In other languages the counts name and flag only, and every track stays. An unmarked track under 150 events is a short one, and the longer of exactly two full ones is for the deaf. E12 and E13 say more. | A wrong name. See "Known limits", two kinds of Spanish. |
+| KP4-R6 | One decode serves the evidence and the answers. The main track that the answers ask for names the level folder, and today's tracks are measured beside it. | A tuning folder has another main track than it had before. |
+| KP4-R7 | The table is made again each time the step runs, and in every Decide: a late name or an answer in review can change it. The step then measures again. Decide cannot, so it asks. | A job is asked about once too often. |
+| KP4-R8 | A tool is asked for only when a pass needs it. A file that does not match the disc's listing measures nothing, since its job is held for that. | A job waits for a tool later than it could have. |
+| KP4-R9 | A menu map that is not made holds no job. It leaves a line in `job.log` and a note. | A reason to look is missed. |
+| KP4-R10 | The self-test passes an unset `tuning_root` while the evidence is off. Pull request 3 built it (KP3-E10). | One row. |
+| KP4-R12 | A menu map checks both kinds of choice, as before, also when only one is left out. A menu that calls the main track a commentary drops nothing, so a narrower check could drop more. | A replay or two more. |
+| KP4-R13 | The menu can matter although every kind of sound is kept: when the main track is in a language left out, or is not the movie's own and a track without a language stands beside it. Never for a single sound track. | See "Known limits", a commentary that only the menu names. |
+| KP4-E2 | The trial's answer is yes, by the conditions that were set before it ran. | A commentary passes for the movie's sound with only a note. |
+| KP4-E4, E8, E9 | A track the user said "keep" to is measured like an open one, marked or not: its measure can still raise a question about the main track. A kept track without a language is not. The decision gets only the verdicts on the tracks that were asked for, also when the evidence measured more. | One decode more, or a note less. |
+| KP4-E5 | The checksums are also due when the menu's word on one track would count for its twin, and when two measured tracks are alike: a copy must not be measured against itself. | One checksum pass more. |
+| KP4-E10 | The subtitle pass is due with every kind kept when the answers name languages and a track names none. | One reading more on a rare disc. |
+| KP4-E11 | A track whose pictures are all empty stays when it was only counted. | An empty track is filed. |
+| KP4-E12 | In another language a short track is "(Forced)", with the flag, only when the parts in other languages are kept. Else it is "(Other)" and never the default. | A name. |
+| KP4-E13 | A track that was timed goes by its times in every language. A measure is better than a count. | A name and a flag in a job begun under pull request 3. |
+| KP4-E14, E15 | In a group without times a track that TheDiscDB calls the dialogue is the ordinary one. A track without a language never goes before one that says English, and one without a count never before one with 150 lines or more. | Another track shows by itself: one of 140 lines in place of the full one. |
+| KP4-E16 | A second copy has the verdict of its twin, and `keep` when the twin is the main track. | A copy is asked about beside its twin. |
+| KP4-E17 | Missing levels are asked about also while only the main track has no word of the user, unless its language is left out. | A job is asked about once too often. |
+| KP4-E18 | When only a missing pass raised a question, the sheet shows the pass's sentence in place of the reason's own. | A sentence. |
+| KP4-E19 | Only the user's own word settles a sound track. What the rules decided at an earlier rip does not. Subtitles stay as KP3-E23 has them. | A second rip is asked about once more. |
+| KP4-E20, E22 | The sheet says that a track "sounds most like the film" only when the levels said so. When the menu alone raised the doubt, it says what the menu calls the track. | A sentence. |
+| KP4-E21 | Checksums that were due only for the menu are asked about only when a map gives two alike tracks different words, or a word to one of them alone. | A question is not asked. |
+| KP4-E23 | A sound track that MakeMKV removed from the file and that the answers keep still fails the job at the remux. The rule for sound was not widened for a case nobody has seen. | Such a job stays failed until it is built. |
+| KP4-E24 | No agent run starts while the movie's name is owed, since the name can change which passes are due. | A job in agent mode waits longer for its map. |
+| KP4-E25 | In other languages than English a name or a flag may differ from what a full measure would give, since only the file's counts name these tracks (KP4-R5). | A short track shows by itself, or does not. See "Known limits". |
+| KP4-E26 | With every kind of subtitles kept, another English track may be the default than after a full measure (KO-5). | Another English track plays first. |
+| KP4-E27 | The phone message has a sentence of its own when a question was raised only because a pass is missing. | A sentence. |
+| KP4-E28 | A simpler copy that MakeMKV marks as made by itself, but not as the simpler one, gets no menu map. Nobody has seen such a track. | A simpler copy that the menu calls a commentary is kept. |
+
+KP4-R11 said what to do if the trial's answer was no, and falls away. KP4-E1, E3 and E7 were about the work (which
+copies the trial used, a folder's name, one field for a reason's wording). KP4-E6 was withdrawn.
+
+### The proof
+
+Each case is decided twice: with all that the passes can find, and with only what the due ones find. The kept tracks,
+their order, names, kinds and flags, and the questions must be the same. Notes and the reasons for leaving a track out
+are not compared. A case where both sides read the same facts shows nothing and is counted apart.
+
+- **Made-up titles, in CI** (`keep/passes/proof.rs`): 292,628 cases whose two sides read different facts, and none
+  differs. Another 28,994 have a menu map that was made for another title. Of these only the set of kept tracks and the
+  questions are compared, and none differs. With one pass at a time called needless, some of these titles come out
+  otherwise for each pass. Twelve faults were also put into the table and a rule by hand, one at a time, and all were
+  found.
+- **The owner's recordings, on the Mac** (`cmd/passes/recorded.rs` in `lazymkv-dev`, 2026-12-29): 53 titles, which are
+  33 different files: 11 movies, 17 episodes and 5 titles that the plan leaves out. Some rips were recorded twice or
+  more.
+
+| | The two sides read different facts | Differ | The same facts on both sides | Left out: due, but not recorded in full |
+|---|---|---|---|---|
+| Sound | 4,415 | 0 | 105 | 621 |
+| Subtitles | 674, of 12 titles | 0 | 4,467 | 0 |
+
+Different facts need not matter: in 998 of the 4,415 at most, what was left away told tracks apart, such as a verdict
+other than `keep`. How strong the proof is shows when one pass is never run at all:
+
+| Never run | Cases where it is due | Come out otherwise | Recorded titles among them |
+|---|---|---|---|
+| Sound levels | 1,478 | 199 | 8 |
+| Sound checksums | 1,034 | 273 | 13 |
+| Subtitle timing | 490 | 271 | 4 |
+
+"Otherwise" is another set of tracks, a question, a name, a flag or an order. That a table which is wrong only in part
+would be caught by the recordings does not follow; the made-up titles are for that.
+
+What they cannot show:
+
+- No recording has the text read from its subtitles, and only 12 titles have their times. That the reading can be left
+  out rests on made-up titles.
+- One has a menu map, and no case leaves out a word of it. That a map can be left out rests on made-up titles too.
+- For 37 titles only the measures in `decide.json` are recorded. The verdicts are made again from these, and the
+  measures are taken as right. Tracks that were never measured, such as most dubs, say nothing.
+- 9 recordings have no scan of the disc beside them and cannot be decided. The test names what it leaves out.
+
+By today's rules as answers the subtitle reading is due for 7 of the 13 recorded movies and for none of the 35 episodes,
+the levels for 9 and 18, and the checksums for 2 and 13. The design counted 3 movies for the checksums; the third is one
+of the nine without a scan.
+
+These differences are allowed, each by its ruling, only with the answers it is about, and counted:
+
+| Ruling | What may differ | Recorded cases |
+|---|---|---|
+| KP4-R13 | The menu names a track while no map is due. Only the set of kept tracks and the questions are compared. Where it names a title's only sound track, the question about the main track may differ too: without a map such a title is filed without being asked about. | 0 |
+| KP4-R4, E26 | Two or more English subtitle tracks while every kind is kept. Only the set of kept tracks and the questions are compared, so another one can come first and be the default. | 21 |
+| KO-5 | The levels say something against an open or kept track that they were not due for. The order of the kept tracks may differ, and so which one plays first. | 136 |
+| KP4-E10 | A subtitle track without a language beside others while every language is kept. The question about its language is not asked. | 0 |
+| KP4-R5, E25 | The names, kinds and flags of kept subtitle tracks in another language than English. A default that moves is a failure all the same. | 0 |
+| KP4-E23 | MakeMKV removed the main sound track and the menu names it. The question about the main track may differ. | 0 |
+
+### Known limits
+
+- Against a dub only one commentary in five was certain by its levels (KP4-E2). A lone commentary beside dubs is mostly
+  filed with a note and not asked about.
+- With every kind of sound kept, a commentary that only the menu names keeps an ordinary name and place, and can play
+  first (KP4-R13, KO-5).
+- Two regional versions of one language, such as two kinds of Spanish, become "Spanish" and "Spanish (SDH)", and the
+  shorter one can be the default (KP4-R5). Both stay.
+- **A short subtitle track in another language than English gets its name and its flags from the file's counts alone**
+  (KP4-R5, KP4-E25). Players show a track with the forced flag by themselves, so both matter. Before this pull request
+  such a track was always plain "German" without a flag, unless the disc marked it.
+  - A Blu-ray's track without clear packets gets half its lines by count. One of 150 to 298 lines beside a full one can
+    then be "(Forced)" with the flag, and show by itself, though it is an ordinary short track.
+  - A file without counts leaves every such track plain and without a flag, as before. The short one can then be taken
+    for the full one, or be the default when its language comes first.
+  - Neither happens in the recordings: all 440 subtitle tracks have a count, and none in another language lies in the
+    range where half a count matters. The 50 that were also measured have the same name and flags by both.
+- A sound track that MakeMKV removed and that the answers keep fails the job at the remux, as before (KP4-E23). Where
+  the removed one is not the main track, the table can take another main track of the same language than the decision,
+  and lazymkv then asks without need. Nobody has seen a removed sound track.
+- On a file that does not match the disc's listing, the sheet can say "two full tracks that do not match" beside
+  `verify_failed`, though nobody compared them. It did so before.
+- A job that waits for a tool goes on only when `mkvmerge`, `ffprobe` and `ffmpeg` are all found, also when its passes
+  need one of them.
+- A job begun under pull request 3's build is measured twice. No such build was installed.
+- When the step runs again, making the table reads more of the job folder than it needs.
+- Two dubs with a constant bit rate have equal sizes. They make the checksum pass run although they are no copies.
+- An answer in review can make a pass due that did not run, for a title that was not wanted or a movie with another
+  language. Its measures are asked about and not made up for. The menu map is the same: the job's note
+  `menu_map_not_used` says that it is made only right after the rip.
+- `passes.json` can hold the word on the menu map from before a name that came late. The menu's step goes by the new
+  table.
+- A replay without the agent setting is made as with agent mode off when the name came late or an answer in review
+  changed the table. A problem report leaves that setting out.
+- A job's own `settings.json` changed by hand can disagree with its `passes.json`.
+- A sound pass that fails each time stops the job with an error, now also with the evidence off, since the levels need
+  the sound decoded. Asking about the tracks instead, as for a pass that did not run, is later work.
+- When the movie's record from TMDb goes stale during a job and the new one has another original language, what is due
+  then is asked about and not measured.
+- Levels that a later name made needless are called "ran for the tuning evidence only, not read", also with the evidence
+  off.
+- When a title is measured again, an older `subs` folder stays in the job folder. A decision reads it only when the pass
+  is due, and then it is new.
+
+### What the next pull requests take from this one
+
+- Pull request 5 asks `engine::passes::runs` which passes are to come. Until a title has its `passes.json` it fills the
+  same table from the scan.
+- A real disc with the evidence off is still owed. The owner's own installation keeps the evidence, so its discs do not
+  show it.
+- Pull request 6: no pass reads an extra, so an extra gets no `passes.json`. The README picture's two small tickets, its
+  text for screen readers and the line "Extras and 3D are not copied yet" go with it.
+- The match by sound (PU-18) needs the levels of a held `tv_unmapped` job, whatever the answers are. That row is not in
+  the table yet.

@@ -1,7 +1,7 @@
 # What to keep: the user's choices, and the passes they make needless
 
 Date: 2026-12-27.
-Status: the owner accepted all eight recommendations of part 15 on 2026-12-27. Pull requests 1 and 2 are merged and pull request 3 is built (`docs/phase5/what-to-keep.md`); nothing of the others is. A fresh reviewer has checked it against the code in two rounds; the findings are worked in, and no reason for leaving something out is missing from part 5. The answered points are in part 15 (KO-1 to KO-8), the designer's own calls in part 16 (KC-1 to KC-28), not ruled on one by one. The six plans were written the same day (`docs/superpowers/plans/2026-12-27-keep-1-..` to `-6-..`); where they found this document wrong or unclear, the text here is corrected.
+Status: the owner accepted all eight recommendations of part 15 on 2026-12-27. Pull requests 1 to 3 are merged and pull request 4 is built (`docs/phase5/what-to-keep.md`; where it differs from part 10, see 10.5); nothing of the others is. A fresh reviewer has checked it against the code in two rounds; the findings are worked in, and no reason for leaving something out is missing from part 5. The answered points are in part 15 (KO-1 to KO-8), the designer's own calls in part 16 (KC-1 to KC-28), not ruled on one by one. The six plans were written the same day (`docs/superpowers/plans/2026-12-27-keep-1-..` to `-6-..`); where they found this document wrong or unclear, the text here is corrected.
 
 "The spec" is `docs/superpowers/specs/2026-10-04-lazymkv-design.md`. This document works out its D24 and section 13.1 (the choices) and PU-8 of its section 16.1 (skipped passes, expected times). "The agent mode design" is `docs/superpowers/specs/2026-12-04-menu-agent-mode-design.md`.
 
@@ -404,12 +404,13 @@ A pass is skipped only when it is certain that nothing it finds changes what is 
 
 | Pass | Due when the answers are | And the title has |
 |---|---|---|
-| Sound levels (step 10a's decode) | `commentaries: leave_out`, or `sound_tracks: first` | the track to measure against (9.2) and another open track in a chosen language |
+| Sound levels (step 10a's decode) | `commentaries: leave_out`, or `sound_tracks: first` | the track to measure against (9.2) and another open track in a chosen language. A track that the user said "keep" to is measured like an open one, here and in the next row, marked or not. But not one without a language, nor one in a language that is neither chosen nor English nor the film's own: no result on these is read |
 | the same | the film's own language is left out, or nobody knows it and the answers name other languages only | an open track in a chosen language, and an unmarked one in the film's own language to measure against (while that is unknown: the first one in a language not chosen). Else a lone commentary could be filed as the film's sound |
-| Sound checksums (step 10a's MD5) | `same_track_twice: leave_out` | two tracks that would both be kept, of any kind and language, with the same format, byte count and frame count |
+| Sound checksums (step 10a's MD5) | `same_track_twice: leave_out` | two tracks that would both be kept, of any kind and language, with the same format, byte count and frame count. Whatever that answer is, when the menu map is due and a track the user gave no word on is like the track to measure against in these three: the menu's word on the one counts for the other (KP1-E16). And when the levels are due and two of the tracks that are measured, the one to measure against among them, are alike in these three: a copy must not be measured against its twin |
 | Subtitle timing and reading (step 10) | English is chosen, and not every kind of subtitles is kept, `both` for the deaf included: the text can put any kind in doubt | two or more tracks, English or without a language, that step 10 runs for today: beside a full one another full one, a short one, or the forced-only one made from it |
-| Menu map (agent mode) | `commentaries` or `sound_for_blind` is `leave_out`, or `sound_tracks: first` | two or more sound tracks, simpler copies aside, at least one of them open |
-| the same | any | the track to measure against is in a language that is not chosen, or it is in another chosen language than the film's own and a track without a language stands beside it. The menu can say that the kept track is not the film's sound |
+| the same | English is chosen, the answers name languages, and every kind of subtitles is kept | the same, and one of these tracks names no language: the text can say that it is not English, and it can then be left out |
+| Menu map (agent mode) | `commentaries` or `sound_for_blind` is `leave_out`, or `sound_tracks: first` | two or more sound tracks, simpler copies aside, at least one of them one that would be kept |
+| the same | any | the track to measure against is in a language that is not chosen, or it is in another chosen language than the film's own and a track without a language stands beside it. The same without a track to measure against, when the track beside it is one the user said "keep" to. The menu can say that the kept track is not the film's sound |
 | Header check, remux, final check | always | |
 
 With `scope: "everything"` nothing of this is due but the last row, for a film whose sound holds its own language. The film is remuxed and filed.
@@ -442,12 +443,31 @@ So the counts settle what 8.7 decides by counts, and only the comparison of star
 - Decide makes the table again for the plan it decides with, since an answer in review can change it, such as another film. If a pass is due then that was not run, or its results are missing, it asks, and a note says what was not measured.
 - With the evidence on, a tuning folder can have another main track than today: the one the answers ask for.
 
-What it saves, from the engine's own logs of nine recorded jobs with a full-length title: the level pass took 24 to 48 minutes, and the subtitle extraction 15 to 27 minutes in the four where it ran, the reading not counted. The rips took 46 to 110 minutes, and the remux, which always runs, 26 to 68. The owner's own films gain little, because the owner's evidence stays on. A user who wants only a dubbed language gains nothing on the levels: they are to tell a dub from a commentary. That is not proven yet: the spec's section 17, row 13, has no dub counted. Pull request 4's plan measures one first, and drops the second row of 10.1 if dubs come out as commentaries (KC-26).
+What it saves, from the engine's own logs of nine recorded jobs with a full-length title: the level pass took 24 to 48 minutes, and the subtitle extraction 15 to 27 minutes in the four where it ran, the reading not counted. The rips took 46 to 110 minutes, and the remux, which always runs, 26 to 68. The owner's own films gain little, because the owner's evidence stays on. A user who wants only a dubbed language gains nothing on the levels: they are to tell a dub from a commentary. That is not proven yet: the spec's section 17, row 13, has no dub counted. Pull request 4's plan measures one first, and drops the second row of 10.1 if dubs come out as commentaries (KC-26). (Measured on 2026-12-28: they do not, 10.5.)
 
 ### 10.4 How it is proven
 
 - A test walks every combination of the answers the table reads and checks each cell against a table written out in the test.
 - A second test proves that a skip is safe. For every recorded title and every combination of answers, the decision is made with all recorded facts, and again with the facts of the passes that the table calls not due taken away. What is kept and what is asked must be the same.
+
+### 10.5 Where the build differs
+
+Each line changes the part it names. The rulings are in `docs/phase5/what-to-keep.md`, pull request 4.
+
+- 2026-12-28, 10.1: an open track is one in a chosen language. A track without a language is a case of its own: it is never measured, but it can make the subtitle pass or the menu map due.
+- 2026-12-28, 10.1: with agent mode off no menu map is due, and no checksums that only the menu could use.
+- 2026-12-28, 10.1: no levels, checksums or subtitles are due for a title that is not wanted, nor for a file whose tracks do not match the disc's listing. The second is held for that already (KP4-R8).
+- 2026-12-28, 10.2: names and flags follow the counts less often. In another language a short track is the forced one only when the parts in other languages are kept, else it is "(Other)" and never the default (KP4-E12). In English, TheDiscDB's word goes before a count, and a track without a language never goes before one that says English (KP4-E14, E15).
+- 2026-12-28, 10.2: a missing count matters for subtitles too. Such a track is taken as full, and never goes before an English one with 150 lines or more.
+- 2026-12-28, 10.3: when the levels and the checksums are both due, one decode gives both. The levels are of the asked tracks, the checksums of every sound track.
+- 2026-12-28, 10.3: `passes.json` also says whether the evidence was wanted, and a restart follows that word and not the setting.
+- 2026-12-28, 10.3: a job folder without the file goes by the setting only in a job from before the choices. A job with the answers gets a file, and its titles are measured again.
+- 2026-12-28, 10.3: the measuring step makes the table again as well. When a late name asks for more than was measured, it deletes the old results and measures the title again (KP4-R7). Only Decide, which an answer in review starts alone, has to ask.
+- 2026-12-28, 10.3: Decide asks only while a track that the pass was due for has no word of the user (KP4-E17, E19), and not about the subtitles of a disc that an earlier approval settled (KP3-E23). The checksums that only the menu needed are asked about only when the menu tells two alike tracks apart (KP4-E21).
+- 2026-12-28, 10.3: the decision document has five words for a pass and not two: "ran", "skipped: nothing it finds can change what is kept", "due, but not measured: asked about instead", "due, but not measured: your answers settle it", and "ran for the tuning evidence only, not read".
+- 2026-12-28, 10.3: a menu map is made only right after the rip, and not while the film's name is owed (KP4-E24). When an answer in review makes one due later, a note says that there is none.
+- 2026-12-28, 10.3 and KC-26: the trial was made on the compact copies of four films. Ten dubs against the film's own track and eight pairs of dubs were all kept as they are, so the second row of 10.1 stays. Of five commentaries measured against a dub only one was certain, and the other four got a note (KP4-E2).
+- 2026-12-28, 10.4: the second proof is made over made-up titles in CI, and over the recordings on the Mac, where they are. Six kinds of difference are allowed, each by its ruling and only with the answers it is about.
 
 ## 11. Saying when (PU-8)
 
@@ -543,7 +563,7 @@ The owner accepted all eight recommendations on 2026-12-27 ("Accept all eight").
 - **KC-23.** The two old keys are read for old files and refused in `settings_set`.
 - **KC-24.** Language codes are stored as ISO 639-2 and shown as names.
 - **KC-25.** The user's word "commentary" in review says what a track is. Whether it stays follows the general answer.
-- **KC-26.** For a user who does not want the film's own language, the levels are measured against a track in a language that is left out, so that no lone commentary is filed as the film's sound. This stands only if a trial on a dub shows that dubs are not taken for commentaries.
+- **KC-26.** For a user who does not want the film's own language, the levels are measured against a track in a language that is left out, so that no lone commentary is filed as the film's sound. This stands only if a trial on a dub shows that dubs are not taken for commentaries. (The trial of 2026-12-28 showed it, 10.5.)
 - **KC-27.** A shorter version that is dropped silently today is asked about when every version is wanted.
 - **KC-28.** A result that was measured only for the evidence never enters the decision.
 
