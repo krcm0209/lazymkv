@@ -22,7 +22,7 @@ use crate::{argument_error, relayed_paths, retune_spec, Env, NOT_ELEVATED, NOT_R
 
 /// Design part 9.6's engine commands as (name, synopsis after "usage: lazymkvctl "), in its table order.
 /// Def: T28. Use: T28.
-pub(crate) const ENGINE_COMMANDS: [(&str, &str); 15] = [
+pub(crate) const ENGINE_COMMANDS: [(&str, &str); 16] = [
     ("status", "status"), ("watch", "watch"), ("history", "history [--before JOB]"),
     ("settings", "settings get | settings set FILE"), ("secret", "secret set NAME | secret unset NAME"),
     ("selftest", "selftest"),
@@ -32,6 +32,7 @@ pub(crate) const ENGINE_COMMANDS: [(&str, &str); 15] = [
     ("discard", "discard JOB [--yes] [--remember \"KIND ID\"]"),
     ("sessions", "sessions | sessions close ID | sessions forget ID"),
     ("score", "score | score --json"),
+    ("keep", "keep [--json] | keep ask [--all] | keep set \"KEY=VALUE\" ... (\"KEY=\" opens the question again)"),
 ];
 
 /// The argument error of a request whose line, newline excluded, is longer than MAX_LINE_BYTES (engine.md "Pull
@@ -216,7 +217,7 @@ fn nothing_left(args: Args) -> Result<(), String> {
 }
 
 /// Err("unrecognized arguments: ...") naming `left`, or Ok when it is empty.
-fn unrecognized(left: &[String]) -> Result<(), String> {
+pub(crate) fn unrecognized(left: &[String]) -> Result<(), String> {
     if left.is_empty() {
         Ok(())
     } else {
@@ -536,8 +537,13 @@ fn score_text(score: &Score) -> String {
 pub(crate) fn print_refusal(err: &mut dyn Write, message: &str, problems: &[SettingsProblem]) {
     let _ = writeln!(err, "lazymkvctl: {message}");
     for problem in problems {
-        let _ = writeln!(err, "lazymkvctl: {}: {}", problem.key, problem.problem);
+        print_problem(err, problem);
     }
+}
+
+/// One settings problem: `lazymkvctl: <key>: <problem>`.
+pub(crate) fn print_problem(err: &mut dyn Write, problem: &SettingsProblem) {
+    let _ = writeln!(err, "lazymkvctl: {}: {}", problem.key, problem.problem);
 }
 
 /// `value` in lazymkvctl's one JSON style, indent 1 and ASCII, and a newline (T28-a).
@@ -872,9 +878,11 @@ Why lazymkv asked (one disc can have several reasons):
             message: "the drive watcher could not start".to_string(),
         };
         let why = "The last start was refused (2026-01-01 00:00 UTC, lazymkv 0.1.0): the drive watcher could not start";
-        // The engine commands, the relay and the two that hold a conversation all connect.
+        // The engine commands, the relay and the three that hold a conversation all connect.
         let discard: &[&str] = &["discard", "a-1", "--yes"];
-        for argv in [&["status"][..], &["stop"], &["plan", "--job", "a-1"], &["review", "a-1"], discard] {
+        let keep: [&[&str]; 2] = [&["keep"], &["keep", "set", "cuts=every"]];
+        let others = [&["status"][..], &["stop"], &["plan", "--job", "a-1"], &["review", "a-1"], discard];
+        for argv in others.into_iter().chain(keep) {
             let (code, out, err) = call(argv, Some(&Down(Some(refused.clone()))), b"", &scratch.0);
             assert_eq!((code, out.as_str(), err), (4, "", format!("{NOT_RUNNING}\n{why}\n")), "{argv:?}");
             let (code, out, err) = call(argv, Some(&Down(None)), b"", &scratch.0);

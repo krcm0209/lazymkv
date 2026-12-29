@@ -96,7 +96,7 @@ expected value of today's rules changed. All other tests run in CI.
 
 ### What the next pull requests take from this one
 
-- Pull request 3 gives the answers. Until then nothing but tests uses other answers than today's.
+- Pull request 3 gives the answers (done, below). Until then nothing but tests used other answers than today's.
 - `would_leave_none` can now happen: the menu names the only track in a chosen language. The job is held with
   `no_wanted_audio`, without a note, and the sheet's sentence for that reason does not fit a track that is listed as
   kept. Pull request 3 writes the sentences that depend on an answer.
@@ -228,3 +228,137 @@ expected value of today's rules changed, but for the stored word "commentary". A
   already is not stored, although it can matter once the other kind comes back (KP2-E16).
 - Pull request 4 tells a track that nobody measured from an empty one, and counts in other languages.
 - Pull request 6 gives the TV rules the answers, and the extras.
+
+## Pull request 3: the questions
+
+Branch `claude/keep-choices-3-questions`; the plan is `docs/superpowers/plans/2026-12-27-keep-3-questions.md`. The owner
+approved it on 2026-12-27 with both recommended answers: one proof over the owner's recordings, and what lazymkv
+remembers of discs ripped before counts as lazymkv's own work. On 2026-12-28 the owner read every question on the
+stand-in run of `lazymkvctl keep ask` and left the texts as they are (KO-8).
+
+### What it changes
+
+- **The settings have a group `keep`** with one answer for each of twenty keys. A fresh installation has none, and so
+  has every installation that is updated: its questions are open. `prefer_most_channels` and `original_language_first`
+  are gone. `keep_tuning_evidence` is off unless it is turned on. `setup_done` says that the set-up is finished.
+- **No new disc starts while a question is open.** It is listed in the snapshot and the `overview` (`discs_waiting`,
+  `keep_open`), one notification is sent for each insertion, and the last answer starts it. A job that is held, waits
+  for its disc or is being filed goes on: it has its own `settings.json`.
+- **`lazymkvctl keep`** says back what is kept, `keep ask` asks the questions page by page, `keep set` changes single
+  answers. No answer is marked, recommended or filled in. A question that is skipped stays open.
+- **A job with the group is decided by the answers** it was started with. A job from before keeps the rules from before,
+  byte for byte.
+- **A review records what was asked and what was named**, and a remembered disc says who decided each entry: the user or
+  the rules. After a changed answer only the user's own entries stay.
+- **The sheet** says what becomes of a commentary, shows both notes on titles that are left out, and lists the reason
+  behind an answer. `review --all` also lists sound tracks in languages that were not chosen.
+- **No title is filed without the movie's own sound** by an approval (KC-9). The refusal names the way out.
+
+### Rulings
+
+KP3-R1 to KP3-R16 stand in the plan, with their cost. KP3-R7 has changed since: what it sends as a second snapshot now
+comes as `overview` (EP-E16 in [the desktop app's notes](app-engine.md)). The rulings below were made while it was
+built. The owner has not ruled on them yet.
+
+| Ruling | What was decided, and why | If it is wrong |
+|---|---|---|
+| KP3-E3 | "The movie's own language" is offered under "What plays first" only where it can be kept, as every other language is. | An answer is missing that would be refused anyway. |
+| KP3-E4 | The list of what is left out ends with "Where lazymkv is not sure what a track is, the track stays in or lazymkv asks you." Outside English an unmarked track stays whatever the answer. | One sentence too many. |
+| KP3-E5 | With one track for each language, "the other ordinary tracks in the same language" are left out, since kept commentaries are tracks in that language too. | A word. |
+| KP3-E6 | Six more texts say what the rules do: both kinds of dialogue subtitles by language, music and effects, the copy that is deleted soon with `retention_days` 0, the small second picture's sound, the parts in another language. | Words. |
+| KP3-E8 | A job whose own `settings.json` is missing is refused, not decided by rules nobody picked. | A job with a lost file has to be ripped again. |
+| KP3-E9 | `{"setup_done": null}` leaves the earlier value. | Nothing: true and false still work. |
+| KP3-E10 | The self-test passes an unset `tuning_root` while evidence is off. | One row. |
+| KP3-E11 | Approving a question without a word is an answer too, and is remembered. | A bare approval is asked again at the next rip. |
+| KP3-E12 | `named` says only who decided. A word in it that contradicts the answer is not refused. | One more check. |
+| KP3-E13 | A list of titles from before that the plan took stays without a mark, so that a later answer on versions counts. | A list picked by hand before this change is planned again under a changed answer. |
+| KP3-E14, E21 | A doubt about subtitles is settled when every kept track of it, or of its dialogue group, has an entry. The question names the kept track of the group when none of its own is kept. | A doubt whose left-out track was the right one is not asked again after one approval. |
+| KP3-E15 | A `default` behind the first place in a file without marks is the user's word: the rules never wrote it there. | One track plays first where the new answers would choose another. |
+| KP3-E16 | Sound that the rules left out as not first, or as a second copy, gets no entry. Else it could not come back. | A lower confidence there. |
+| KP3-E17 | The word "default" of this job's review counts before the remembered file's. | The older one wins, as for jobs from before. |
+| KP3-E18 | Two more sentences for a title without wanted sound: a track without a language, and several of them. | Words. |
+| KP3-E19 | The refusal of KC-9 has a second form for a title with only a special track, and speaks of "not wanted" only where another title is left. | Words. |
+| KP3-E22 | Two rare holds about subtitles name no track. An approval settles the next rip; a changed answer asks once more. | One approval more. |
+| KP3-E23 | A disc that was approved is settled for its subtitles while the answers are the same, unless the new job answers about them. A bare approval is recorded also when the question named no track. | A doubt that only a newer rule sees is not asked for such a disc, as before. |
+| KP3-E24 | KC-9 has no exception. The sound in other languages is on the sheet with `--all`, and the refusal says so. An earlier ruling (KP3-E20) let such an answer pass; it could file a movie with only commentaries. | The user runs the command once more. |
+| KP3-E25 | A track that the sheet shows as kept, and that the user leaves so, counts as the movie's own sound. So it was before. | See "Known limits", the disc with two commentaries. |
+| KP3-E27 | With a `settings.json` that does not read, `lazymkvctl keep` says so and asks nothing. | Nothing. |
+| KP3-E28 | When the save after `keep ask` fails, the answers are printed as one `keep set` line. | One line too many. |
+| KP3-E29 | `keep set` and `keep ask` say back what is saved also while other questions are open. | Some lines too many. |
+| KP3-E30 | Three texts were untrue or unclear: how many questions follow, that no new disc starts before, and "every ordinary track of them". | Words. |
+| KP3-E31 | Two orders of the chosen languages that decide the same for every movie count as the same answers when a remembered file is read. Else "English, own" in place of "own, English" would throw the user's earlier words away. | Nothing: the decision is the same. |
+| KP3-E32 | Three texts say what the rules do: a very rough track does not play first for its speakers alone, "or lazymkv asks you" at two more kinds, and a player may show the subtitles for the parts in another language. | Words. |
+| KP3-E33 | `lazymkvctl keep`, `keep ask` and `keep set` say that no disc starts while `setup_done` is not on, and how to set it. | One line too many. |
+| KP3-E34 | A second approval of a job that waits for its turn is judged together with the first one. Two approvals could else file a movie without sound. | An approval is refused that would have been taken. |
+| KP3-E35 | A version of the movie that the user's answer leaves out counts when lazymkv checks whether a movie is far too short (`film_too_short`, phase 4b). Else someone who wants the cinema version is asked about the longer one they left out. | A movie that is too short is filed where a longer version was left out on purpose. |
+| KP3-E36 | The sheet says "Approving files it as it stands." only where the approval would be taken. A title without any sound is refused (KP3-E24). | A sentence is missing. |
+| KP3-E37 | The full problem report (PU-11) holds the answers on what to keep, who made each remembered decision, and which tracks a question was about, so that a replay decides by the same answers. It also holds the user's word for each track or title they named in a review. A name typed for a version of a movie becomes `Typed name 1` there too. All else is one of lazymkv's own words, a language code or a number. The small form says only that the questions were answered. | A report shows the languages someone chose. |
+
+KP3-E1, E2, E7 and E26 were about how the work was done (a function built one task earlier, the test harness, one task
+checked by a script in place of a reviewer, one test value) and leave nothing to rule on. KP3-E20 was replaced by E24.
+
+### The proof
+
+Every recorded title and plan of the owner's evidence was decided twice by one build of this branch: once under the
+rules from before the questions, once under the same rules given as answers. It was done at 62cb8cd0 and again at
+ef32ad28, after `main` with #111 was merged in, with the same result.
+
+| What was decided | How many |
+|---|---|
+| A job's decision, with its settings, its movie, its remembered file and the owner's answers | 53 |
+| The same without what belongs to the job | 44 |
+| With the text read from the subtitles | 11 |
+| A disc's plan | 24 |
+
+Titles and their roles, the kept tracks with order, names and flags, the file names and the reasons to hold are the
+same in all of them. What differs is what the document says: the note `title_left_out` on one movie whose long second
+title was left out without a word before (expected, the design's 9.6), `said_commentary` in place of `reviewed` for four
+tracks, the tracks in doubt for the held jobs, the note `no_english_audio` on one movie, and the settings block.
+
+Tests on the Mac, at ef32ad28: the whole of `lazymkv-core` (2834 + 1 + 6), `lazymkv-ctl` (270), `lazymkv-dev` (733) and
+`fake-tools` (1234), and the library tests of `lazymkv-engine` (556) and `lazymkv-app-model` (39), the last before the
+merge's last fixes. After the last change of code `lazymkv-core` (2835 + 1 + 6), `lazymkv-ctl` and three test files of the
+engine ran again. Nothing has run on Windows or Linux yet; CI does that.
+
+### Known limits
+
+- **A disc with two commentaries** of which lazymkv takes both for normal sound: the user marks one, and the other still
+  counts as the movie's own sound. The sheet shows it as kept, but not that the menu called it a commentary. The same
+  holds for two copies of one commentary when copies are kept.
+- With commentaries kept, a commentary in a language that was not chosen is listed by `--all` as "its language is not
+  one you want" only.
+- After "keep" on a track in another language the job can be held once more, because the movie's original language is
+  missing.
+- The refusal names `--all` also to someone who used it. `--answer` for a track that only `--all` lists needs `--all`.
+- Approved reasons count for the whole job, as before. A title made wanted in the same review can be filed with its own
+  doubt never shown.
+- A track that was left out without an entry and that TheDiscDB later describes otherwise is not asked about while the
+  answers are the same.
+- A version that is left out this time loses the user's answers on its tracks in the remembered file, as before.
+- Someone who wants the cinema version and gives it another name in review can be asked once about its length, when it
+  runs under 75% of TMDb's time: titles named in review are measured by themselves.
+- Approving a short movie marks its list of titles as the user's. After a change from "the cinema version" to "every
+  version", the next rip of that disc still files the approved title alone.
+- lazymkv's own copy of the disc does not hold a variant of a title that was not ripped.
+- An older engine that rewrites `review.json` drops who was asked, so those tracks count as lazymkv's own. An older
+  build reads a new remembered file without the marks, refuses one with a subtitle "commentary", and refuses the new
+  `settings.json`.
+- A job whose `settings.json` is damaged fails again on `retry` until the engine is started again.
+- A remembered file from before does not say whether `prefer_most_channels` or `original_language_first` was off then.
+  It is compared with the rules as they were by default.
+- A job from before that is filed again after the same disc was ripped anew replaces the newer remembered file, and the
+  marks go with it. The last one won before too.
+- Some sentences are simpler than the rules, always towards keeping or asking: a track without a language stays, a
+  description alone names a picture in picture, the main sound is never left out as a second copy.
+- While the installation's `settings.json` does not read, `keep_open` names every question. A client shows `problems`
+  first.
+- The word "default" of a remembered file wins over the review's for jobs from before the questions, an older fault.
+
+### What the next pull requests take from this one
+
+- Pull request 4: `Answers` say which passes are needed. Until then every pass runs, whatever the answers.
+  It also gives the menu player the user's languages for sound and subtitles (the design, 9.2); today it is English.
+- Pull request 6: the questions on extras and the first question with `since`. `keep ask` counts what is shown, and one
+  test counts how many questions follow the first one. The README's picture still says "coming soon" and promises
+  extras; both words go with that pull request.
+- The desktop app reads `keep_open`, `discs_waiting` and `problems`, and sends `settings_set` with the changed keys.

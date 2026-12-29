@@ -2141,6 +2141,32 @@ fn a_library_folder_that_cannot_be_read_fails_decide_rather_than_reading_as_empt
     assert!(events(&h, &id).iter().any(|e| matches!(e, Event::DecisionFailed { .. })));
 }
 
+/// KP3-E8: a job whose settings.json is gone at Decide ends as one whose file does not read: a failed decision that
+/// names the file, never a decision by the rules from before the questions.
+#[test]
+fn a_job_whose_settings_json_is_gone_at_decide_fails_as_for_one_that_does_not_read() {
+    for text in [Some("not json"), None] {
+        let h = harness(&[], json!({}));
+        h.insert("tok0", "movie-direct");
+        h.run_until("Inspecting");
+        let id = h.job_ids().pop().unwrap();
+        let settings = h.job_dir(&id).join("settings.json");
+        match text {
+            Some(text) => fs::write(&settings, text).unwrap(),
+            None => fs::remove_file(&settings).unwrap(),
+        }
+        h.restart();
+        h.wait("the end of Decide", |h| ["Failed", "Filed", "NeedsReview"].contains(&h.state_of(&id).as_str()));
+        let record = h.record(&id);
+        let failed = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Inspecting) };
+        assert_eq!(record.state, failed, "{text:?}");
+        let message = record.message.unwrap_or_default();
+        assert!(message.starts_with("no plan: ") && message.contains("settings.json"), "{text:?}: {message}");
+        assert!(events(&h, &id).iter().any(|e| matches!(e, Event::DecisionFailed { .. })), "{text:?}");
+        assert!(!h.job_dir(&id).join(KEY).join("decide.json").exists(), "{text:?}");
+    }
+}
+
 /// Ruling W22: a film folder that does not exist still reads as no file, so the job files as before.
 #[test]
 fn an_absent_library_folder_still_reads_as_no_file() {

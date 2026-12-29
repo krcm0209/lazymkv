@@ -454,6 +454,23 @@ fn switching_a_channel_off_counts_for_the_next_message() {
     assert_eq!((after[0].0.as_str(), &after[0].1["event"]), (HOOK_URL, &json!("already_ripped")));
 }
 
+/// The one message about a disc that waits for the answers on what to keep has no job, and goes the way of the others.
+#[test]
+fn the_message_of_a_waiting_disc_goes_to_the_clients_and_to_the_channels_that_are_on() {
+    let (h, mut c) = with_webhooks();
+    c.ok("settings_set", json!({"keep": null, "messages": {"home_assistant": false}}));
+    h.insert("tok0", DISC_A);
+    h.deliver();
+    let notice = c.next_notice();
+    assert_eq!((&notice["event"], &notice["reason"]), (&json!("waiting"), &json!("answers")));
+    assert_eq!((&notice["drive"], &notice["job_id"]), (&json!("tok0"), &Value::Null));
+    // A stop waits for the notifier, so no request can still come. The disc is out, so the next start tells nothing.
+    h.remove("tok0");
+    h.deliver();
+    h.restart();
+    assert_eq!(posted(&h), [(HOOK_URL.to_string(), notice)]);
+}
+
 /// Its row passes and says so, and nobody is asked, also for an address that would not pass.
 #[test]
 fn the_selftest_asks_no_channel_that_is_switched_off() {

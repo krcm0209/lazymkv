@@ -217,6 +217,15 @@ pub(crate) fn message(event: &NotifyEvent, record: Option<&JobRecord>) -> String
     }
 }
 
+/// The message of the `waiting` notification with the reason `answers`, for the new disc in `drive`, which has no job
+/// (the what-to-keep design, part 8).
+pub(crate) fn answers_wait(drive: &str) -> String {
+    format!(
+        "The disc in drive {drive} waits. lazymkv has to know first what to keep. Answer its questions with lazymkvctl \
+         keep ask."
+    )
+}
+
 /// Sentence 3 of the record's plan (T42-R18), None for a film or a job with no plan.
 fn tv_sentence(record: &JobRecord) -> Option<String> {
     record.plan.as_ref().and_then(episodes_sentence)

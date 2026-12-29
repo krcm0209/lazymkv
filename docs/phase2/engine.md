@@ -514,6 +514,14 @@ each checksum equals the one in Dependabot's own diffs. No package is added or r
 the crates `ureq` 3.6.0 would add by itself, `aws-lc-rs` and what it needs, are not in the lock. The lock was written on
 the Mac by `cargo update --precise`. The workspace's `ureq` requirement and the lock test of T5-R36 now name 3.6.0.
 
+On 2026-12-28 the owner said yes to one pull request that takes two more (The crate bumps of 2026-12-28: the owner's
+decisions, below): `fancy-regex` 0.20.2 to 0.22.0 (#115) and `rustls` 0.23.48 to 0.23.49 (#114). The licences are as
+before, MIT for `fancy-regex` and Apache-2.0 OR ISC OR MIT for `rustls`, and so are both crates' licence texts. They
+were published on 2026-12-21 and 2026-12-11, neither is yanked, and each lock checksum equals the one crates.io's API
+gives. No package is added or removed and no dependency list changes. The root lock's lines are Dependabot's own; the
+desktop app's lock file, `crates/ui/Cargo.lock`, holds `fancy-regex` too and takes the same two lines (DB-E5, below).
+The workspace's `fancy-regex` requirement now names 0.22.
+
 ## Rulings
 
 The plan of pull request 2 recorded the rulings S1 to S88: S1 to S54 in its Rulings section, under the group headings
@@ -2060,13 +2068,27 @@ of `lazymkv-clients` and the crate notices, because `ureq` 3.6.0's `rustls` feat
 
 - DB2 (no new trial): "Yes, combined PR", to the question whether `sha2`, `serde_json` and `ureq` go in as one pull request on green CI without a new OCR trial. Told beforehand: all three are in the OCR worker's build and past the 14-day age rule, and `ureq` would be kept on ring by naming `rustls` directly
 - DB3 (`windows-sys` 0.101.0): "Separate PR". Told beforehand: it changes the menu launcher that was proven on the mini PC on 2026-12-25, so that proof no longer covers it. Its record is in `docs/menu-agent/runtime-step-2-launcher.md`
-- DB4 (`fancy-regex` 0.22.0): "Wait until 2027-01-04". It was published on 2026-12-21, so it fails the 14-day age rule until then; #54 stays open
+- DB4 (`fancy-regex` 0.22.0): "Wait until 2027-01-04". It was published on 2026-12-21, so it fails the 14-day age rule until then; #54 stays open. Overtaken on 2026-12-28 by DB6 and DB7, below
 - DB5 (the downloads): "Yes, download", to fetching the new crate files on the Mac to build and test before the push
 
 Rulings made during execution, each not yet ruled on by the owner:
 
 - DB-E3 (ring kept, by name). `ureq` is taken with the features `rustls-no-provider` and `rustls-webpki-roots`, the two its `rustls` feature had besides ring; the workspace names `rustls` for its `ring` feature alone; `UreqTransport` hands ring's provider to `ureq`, and `lazymkv-ocr-models`' build script installs it for its process before the download. Why: design part 8.1 chose ring over aws-lc-rs, and a lock test holds it to that. Without a provider `ureq` panics at the first https request, which no test made, so `lazymkv-clients` has one now. CI's models job would not have shown it either: it restores the models from its cache. On the Mac both forms fetched crates.io's 76-byte index configuration over TLS. Cost if wrong: two lines of features and two of code to take back
 - DB-E4 (ring's provider is marked deprecated). `rustls` 0.23.48 deprecates `ring::default_provider` with the note "no support for post-quantum algorithms". The two calls carry `#[allow(deprecated)]`. Why: nothing is removed or unsafe, and a change of provider is a change of design part 8.1, which is the owner's. Cost if wrong: a later `rustls` may drop ring, and then the choice comes back with less time
+
+### The crate bumps of 2026-12-28: the owner's decisions
+
+Three Dependabot pull requests were open on 2026-12-28: #113 (Rust 1.101.0), #114 (`rustls`) and #115 (`fancy-regex`,
+in #54's place). #114 was green on three systems. #115 failed because the desktop app's own lock file still held the
+old version. The owner's answers, 2026-12-28:
+
+- DB6 (the 14-day age rule is dropped): "I'd rather drop the rule and lean on GitHub's default". A new release no longer has to be 14 days old before `Cargo.lock` or a build tool moves to it. Dependabot's default cooldown stands in for the rule: it proposes a version 3 days after its release at the earliest, with no setting in `.github/dependabot.yml`, and does not hold back security updates. Told beforehand: the rule first stood in the plan of phase 2's pull request 3, no record was found that the owner had asked for it, and Dependabot could not apply a cooldown to Rust itself, for lack of a publication date. The rule's older records in these notes and in `docs/phase5/app-shell.md` stay as they were written. Everything else about a lock change stays: it still goes to the owner (T5-R54), and a yanked version is still refused
+- DB7 (no new trial): "Open the pull request", to the question whether `rustls` 0.23.49 and `fancy-regex` 0.22.0 go in as one pull request, with the note on DB6 and without a new OCR trial. Told beforehand: CI does the building
+
+Rulings made during execution, each not yet ruled on by the owner:
+
+- DB-E5 (the locks written without cargo, and no run on the Mac), as DB-E2. The root lock's lines are those of Dependabot's two commits, and the app's lock takes `fancy-regex`'s new version and checksum by hand; both files were then compared with `main`'s, entry by entry, and with crates.io's API. Why: a download needs the owner's yes. Cost if wrong: a lock that cargo would write differently fails CI's `--locked` builds, which costs one more push
+- DB-E6 (what the two versions change for lazymkv), read from their release notes and source: nothing that it uses. `fancy-regex` runs the seven corrections of `crates/core/src/subtitle/text.rs` and nothing else. Each finds one character, or `am` after one, between a look-behind and a look-ahead or word boundary, with no capture group, no repeat and no backreference, and the fixes since 0.20.2 are about those three, about `RegexSet` or about modes lazymkv does not turn on. One speed change does reach such patterns (start positions that cannot match are skipped), and the test named below holds the results. `rustls` 0.23.49 changes which key shares a client sends first, for providers with post-quantum key exchange; ring has none, so one share for ring's first group is sent as before. Cost if wrong: for `fancy-regex` a red `corrections_match_the_python_on_every_fixture_line`; for `rustls` live lookups that fail
 
 ## Rulings on the open points
 

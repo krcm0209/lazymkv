@@ -173,6 +173,34 @@ fn a_missing_replay_file_outside_the_lookups_adds_no_flag() {
     assert_eq!(ctl_spawns(&h).pop().unwrap().args, built(&["plan".to_string(), text(job.clone())], &job, &given));
 }
 
+/// KP3-E8: the child of a job whose settings.json is gone is given the file all the same. The real commands, run with
+/// the child's words, refuse it by name, as the engine's own Decide does: `plan` exits 2, and `decide` prints its
+/// document with that sentence in place of a decision. Neither follows the default settings.
+#[test]
+fn a_relayed_decide_without_the_jobs_settings_json_is_refused_naming_the_file() {
+    let (h, id) = filed();
+    let job = h.job_dir(&id);
+    replay_files(&job, &["tmdb-search.json", "tmdb-record.json"]);
+    let mut c = client(&h);
+    let mut relayed = |nth: u64, words: &[&str], head: &[String]| {
+        assert_eq!(c.command(words).1, exit(0, nth));
+        let args = ctl_spawns(&h).pop().unwrap().args;
+        assert_eq!(args, built(head, &job, &["settings.json", "tmdb-search.json", "tmdb-record.json"]));
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = lazymkv_dev::dispatch(&Ctx::for_test(&job), &args, &mut out, &mut err);
+        (code, out, String::from_utf8(err).unwrap())
+    };
+    let (code, out, err) = relayed(1, &["plan", "--job", &id], &["plan".to_string(), text(job.clone())]);
+    assert_eq!((code, out.len()), (2, 0), "{err}");
+    assert!(err.contains("No such file or directory") && err.contains("settings.json"), "{err}");
+    let head = ["decide".to_string(), "--rec".to_string(), text(job.join(KEY))];
+    let (_, out, err) = relayed(2, &["decide", "--job", &id, "--title", KEY], &head);
+    assert_eq!(err, "");
+    let doc: Value = serde_json::from_slice(&out).unwrap();
+    let refused = doc["decision"]["skipped"].as_str().unwrap_or_else(|| panic!("{}", doc["decision"]));
+    assert!(refused.starts_with("no plan: ") && refused.contains("settings.json"), "{refused}");
+}
+
 #[test]
 fn a_relayed_plan_with_a_stale_copy_it_cannot_fetch_exits_3_and_leaves_the_job_alone() {
     let (h, id) = filed();

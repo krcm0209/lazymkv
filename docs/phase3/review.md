@@ -121,10 +121,12 @@ review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]
   - `x` asks the engine what a discard would delete and asks for the word `discard` (see `lazymkvctl discard` below).
 - **Letters.** Audio: `k` keep, `p` keep and play by default, `c` commentary (dropped), `d` drop. Subtitles: `r`
   regular, `s` SDH, `f` forced, `c` commentary (dropped), `d` drop. Collision: `k` keep both, `r` replace the existing
-  file. After `r` on a collision the command asks the owner to type the word `replace`: `Replace moves the file now at
-  <path> into this job's replaced folder (kept until its retention ends) and files this film there. Type replace to go
-  on, or anything else to choose again:`. The terminal does not get the number of days, so the sentence does not give
-  it. Any other text prints `Not replaced.` and the collision question is asked again.
+  file. (Since the questions on what to keep, the word in brackets follows the user's answer: `commentary (kept)`
+  where commentaries are kept; `docs/phase5/what-to-keep.md`.) After `r` on a collision the command asks the owner to
+  type the word `replace`: `Replace moves the file now at <path> into this job's replaced folder (kept until its
+  retention ends) and files this film there. Type replace to go on, or anything else to choose again:`. The terminal
+  does not get the number of days, so the sentence does not give it. Any other text prints `Not replaced.` and the
+  collision question is asked again.
 - **A job with several titles** names the title before its questions: `Title <key> (files as <file name>):`.
 - **A job that is not held** (already filed) gets its sheet and the line `This job is not held, so there is nothing to
   answer.`
@@ -334,7 +336,8 @@ Cross-references between rulings are marked where one amends another.
 - **T32-E14 ("review.json holds answers").** It means any answer, a collision answer included (`!overrides.is_empty()`).
   `Remembered` has no collision field, so a remembered file never carries keep-both or replace to a later rip. Why:
   design 6.6 says "every approval ... that carries an answer". If wrong: a collision-only approval writes a remembered
-  file that holds the identity and titles and no track override.
+  file that holds the identity and titles and no track override. Since the questions on what to keep, a bare approval
+  of an asked question is an answer too, for a job that has the user's answers (KP3-R9, KP3-E11).
 - **T32-E15 (the discard question), amended by T32-E28.** Task 14 builds `confirm_discard(job, preview, input, out) ->
   bool` in `review_cmd.rs` with Task 15's signature and question wording. The unknown-size question is `Discard deletes
   this job's rip: its size is unknown (<reason>). The disc would have to be ripped again. Type discard to go on:`. Why:

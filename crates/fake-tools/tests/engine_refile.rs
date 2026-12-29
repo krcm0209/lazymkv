@@ -390,7 +390,8 @@ fn a_refiled_job_can_be_changed_a_second_time() {
     let mut expected = vec![(first as u64, "drop".to_string()), (other.stream as u64, "keep".to_string())];
     expected.sort();
     assert_eq!(answered, expected, "{review}");
-    assert_eq!(review["reviews"].as_array().unwrap().len(), 2, "{review}");
+    // The approval, which was asked about both tracks (KP3-R9), and the two changes.
+    assert_eq!(review["reviews"].as_array().unwrap().len(), 3, "{review}");
     assert_eq!(remux_subtitle_tracks(&h).len(), 3);
     assert_eq!(folder_files(&h), BTreeSet::from([target.clone()]));
     assert_eq!(fs::read(&target).unwrap(), NEW);
@@ -470,6 +471,8 @@ fn a_refiling_whose_answers_cannot_be_saved_at_its_grant_stays_filed() {
     file_with_one_subtitle(&h, &id);
     remux_anew(&h);
     c.ok("review_action", refinalise.clone());
+    // The approval's review.json (KP3-R9) makes room for the folder.
+    fs::remove_file(&review).unwrap();
     fs::create_dir(&review).unwrap();
     hold.release();
     let failed = |h: &Harness| {

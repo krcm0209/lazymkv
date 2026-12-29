@@ -21,7 +21,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use lazymkv_clients::{run_round, HttpTransport, LookupBook, LookupState, PendingReason};
 use lazymkv_core::audio::rule::RULE_VERSION;
 use lazymkv_core::decision::{
-    filed_role, remember, same_path_reviews, Disposition, FileDecision, COPY_LABEL_MAX, KEEP_BOTH_COPY,
+    filed_role, remember, same_path_reviews, Disposition, FileDecision, Made, COPY_LABEL_MAX, KEEP_BOTH_COPY,
 };
 use lazymkv_core::disc::{disc, equal_titles, match_in_copy, same_scan_title, Disc, Title, TitleSource};
 use lazymkv_core::ipc::{job_summary, OutputStream, CANCELLED};
@@ -40,7 +40,7 @@ use lazymkv_core::profile::{
 use lazymkv_core::reconcile::RIP_LOG_NAMES;
 use lazymkv_core::record::{FiledFile, JobRecord, TitleRecord, SESSIONS_FILE_FORMAT};
 use lazymkv_core::recording::files::{FfprobeStreams, MkvmergeIdent, Selection};
-use lazymkv_core::remembered::{Collision, Overrides, Remembered};
+use lazymkv_core::remembered::{Collision, Remembered};
 use lazymkv_core::review::{sorted_unique, Note, Noted, ReviewReason};
 use lazymkv_core::robot::lines::{Call, LineReader, RunSummary};
 use lazymkv_core::robot::{parse, Scan};
@@ -78,7 +78,7 @@ use crate::menu_keep::{apply_note, hand_over, keep_for_job, NoteChange};
 use crate::menu_map::{disc_id_of, make_for_job, AgentSeam};
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
 use crate::restart::READ_BACK_LINE;
-use crate::review_store;
+use crate::review_store::{self, ReviewFile, Reviewed};
 use crate::room::{with_room, RoomDesk};
 use crate::selftest::{below_its_minimum, tool_version, version_args, JudgedTools, MakeMkv, VersionRun};
 use crate::space::{
@@ -3627,8 +3627,8 @@ impl Step<'_> {
     fn file(&self) -> Outcome {
         let failed = |failure| Event::FileFailed { failure };
         let plan = self.job_plan(failed)?;
-        let answers = review_store::read(&self.job.job_dir).map_err(|error| unknown(failed, error))?;
-        let answers = answers.map(|file| file.overrides).unwrap_or_default();
+        let review = review_store::read(&self.job.job_dir).map_err(|error| unknown(failed, error))?;
+        let answers = review.as_ref().map(|file| file.overrides.clone()).unwrap_or_default();
         let own = own_files(&self.job.record);
         // T34-R15: each wanted title's key and final path in this run. No settle deletes a file at one of them. A
         // wanted title with no decision or no path fails the step here, before anything in the library is touched.
@@ -3812,7 +3812,9 @@ impl Step<'_> {
                 self.settle_not_wanted(&planned.key, job_root, &finals)?;
             }
         }
-        self.remember_answers(plan, &answers);
+        if let Some(review) = &review {
+            self.remember_answers(plan, review);
+        }
         // T33-R7: a replace answer is used once; keep-both answers stay, so a re-filing keeps the copy label.
         match review_store::forget_collisions(&self.job.job_dir, &|answer| answer.action != Collision::Replace) {
             Ok(true) => self.log("the replace answers of this filing are used and forgotten"),
@@ -3822,18 +3824,25 @@ impl Step<'_> {
         Ok(event(Event::FileDone))
     }
 
-    /// Phase 3 design, part 6.6 (Def: P3-T12): once every title is filed, the job's review answers `answers` (any answer
+    /// Phase 3 design, part 6.6 (Def: P3-T12): once every title is filed, the answers of the job's `review` (any answer
     /// at all, a collision answer included: ruling T32-E14) become the disc's remembered decision,
     /// `<data>/remembered/<fingerprint>.json`, which a later job of the same disc applies. `remember` of the plan, the
     /// scan the plan was made from, the titles' decisions and the job's copy of the remembered file its plan applied
     /// builds it (T33-R12), `Store::write_remembered` replaces the file, never one of a newer format.
-    /// No answer writes nothing. An Err of either is the one job.log line `remember: <error>` and nothing else: the
-    /// job is filed whether or not the file is written, and no event or record edit follows from it.
-    fn remember_answers(&self, plan: &Plan, answers: &Overrides) {
-        if answers.is_empty() {
+    /// No answer writes nothing, unless a review of the job asked something or the user named something in it: what
+    /// was asked and left as it stood is decided too (the what-to-keep design, plan 3, KP3-R9). For a job with a group
+    /// of answers a question about tracks counts also when it named none (`ask_about_tracks`). An Err of either is
+    /// the one job.log line `remember: <error>` and nothing else: the job is filed whether or not the file is written,
+    /// and no event or record edit follows from it.
+    fn remember_answers(&self, plan: &Plan, review: &ReviewFile) {
+        let has_group = self.job.settings.keep.is_some();
+        let about_tracks = |each: &Reviewed| has_group && review_store::ask_about_tracks(&each.reasons);
+        let is_decided = |each: &Reviewed| !each.asked.is_empty() || !each.named.is_empty() || about_tracks(each);
+        let decided = review.reviews.iter().any(is_decided);
+        if review.overrides.is_empty() && !decided {
             return;
         }
-        let built = self.remembered_decision(plan, answers);
+        let built = self.remembered_decision(plan, review);
         if let Err(error) = built.and_then(|remembered| {
             self.steps.store.write_remembered(&remembered).map_err(|error| error.to_string())
         }) {
@@ -3841,10 +3850,12 @@ impl Step<'_> {
         }
     }
 
-    /// `remember`'s file for the job's decisions with `answers`: the titles' decisions in the plan's order, and the
-    /// remembered decision the job's plan applied, `<job>/remembered.json` read with `remembered_file` (T33-R12). No
-    /// copy there gives None; a copy that cannot be read is the Err, `<path>: <reason>`, so no file is written.
-    fn remembered_decision(&self, plan: &Plan, answers: &Overrides) -> Result<Remembered, String> {
+    /// `remember`'s file for the job's decisions with the answers of `review`: the titles' decisions in the plan's
+    /// order, and the remembered decision the job's plan applied, `<job>/remembered.json` read with `remembered_file`
+    /// (T33-R12). No copy there gives None; a copy that cannot be read is the Err, `<path>: <reason>`, so no file is
+    /// written. The job's group of answers and what its reviews asked and the user named, the oldest first, say who
+    /// decided (the what-to-keep design, part 9.1).
+    fn remembered_decision(&self, plan: &Plan, review: &ReviewFile) -> Result<Remembered, String> {
         let (_, typed) = self.planned_scan()?;
         let decisions: Vec<FileDecision> = plan
             .titles
@@ -3853,7 +3864,16 @@ impl Step<'_> {
             .collect();
         let fingerprint = &self.job.record.fingerprint;
         let earlier = remembered_file(&self.job.job_dir.join("remembered.json"), fingerprint)?;
-        remember(fingerprint, &typed, plan, &decisions, answers, earlier.as_ref().map(|(earlier, _)| earlier))
+        let mut made = Made {
+            earlier: earlier.as_ref().map(|(earlier, _)| earlier),
+            keep: self.job.settings.keep.as_ref(),
+            ..Made::default()
+        };
+        for each in &review.reviews {
+            made.asked.extend(each.asked.iter().cloned());
+            made.named.extend(each.named.clone());
+        }
+        remember(fingerprint, &typed, plan, &decisions, &review.overrides, &made)
     }
 
     /// A collision found at filing for the title `key` at `path` (phase 3 design, part 6.7; LIB-8 and L7): the job.log

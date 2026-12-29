@@ -552,6 +552,7 @@ fn read_rip(
             discdb: None,
             text: text.as_ref().ok(),
             remembered: None,
+            settled: false,
             reviewed: None,
             unread: BTreeMap::new(),
         };

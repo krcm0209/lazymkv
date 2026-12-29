@@ -15,9 +15,9 @@ The protocol's version stays 1. Fields were added; none was renamed, moved or ta
 
 | What | What it holds now |
 |---|---|
-| `snapshot` | as before, and two new keys: `engine` (`version`, `started_unix`) and `drives`, every optical drive with `drive`, `name`, `state` (`empty`, `reading`, `disc`) and `label` |
+| `snapshot` | as before, and two new keys: `engine` (`version`, `started_unix`) and `drives`, every optical drive with `drive`, `name`, `state` (`empty`, `reading`, `disc`) and `label`. `keep_open` and `discs_waiting` come from the [questions on what to keep](what-to-keep.md) |
 | a job's summary | `filed_unix`, when it was filed, or `null` |
-| `overview` | new: the snapshot without its jobs. It is sent when something in it changed, at most once a second. A new client and a stop do not wait for the second |
+| `overview` | new: the snapshot without its jobs, so with `keep_open` and `discs_waiting`. It is sent when something in it changed, at most once a second. A new client and a stop do not wait for the second. No second `snapshot` comes on a connection |
 | `notice` | new: the object that the webhooks get, sent to every client for each notification, whatever the settings say |
 | `progress` | `overall`, how far the whole disc is. It is there while a title is ripped or a disc is copied and the sizes are known |
 | `stopping` | new: `reason` is `stop`, `restart` or `update`. It is the last line before a connection ends because the engine stops. A client that connects while the engine stops gets this line alone, with the same `reason`, and then the end; its requests are not read. In the last moment before the pipe closes, the end can still come without the line. Windows ending the engine at sign-out sends none |
@@ -27,6 +27,12 @@ The protocol's version stays 1. Fields were added; none was renamed, moved or ta
 
 A drive's name is the one in MakeMKV's last listing, without a serial number at its end. Before the first listing it is
 `null`. An edit of `settings.json` by hand is seen at the next change or connection.
+
+**A disc that waits.** A disc for which no job starts stands in `discs_waiting` with its drive, its label and the reason
+as a sentence. Its drive shows `disc` with the label, not `reading`, since the engine has read it. Once the reason is
+settled by a change of the settings, the disc leaves the list in the same `overview` that shows the change. If it then
+waits for something else, it comes back with that reason. The one message about a disc that waits for the answers is a
+`notice` like the others, with a drive and no job.
 
 **Channel switches.** The new setting `messages` has `windows`, `home_assistant` and `webhook`, all on. A webhook that
 is off is not called, keeps its address, and passes its row of the self-test with `switched off; it sends nothing`.
@@ -108,6 +114,8 @@ The Windows tests of the code written after that run are not covered by these li
 | EP-E13 | A start that is refused before the folder check leaves an older reason in place. `lazymkvctl` shows it with its time. | An old reason stands beside a new refusal. |
 | EP-E14 | A program that hears `stopping` with a reason it does not know takes it as `stop`: versions differ during an update, and a stop on purpose must not look like a crash. A `shutdown` with an unknown reason is still refused. | A later fourth reason shows as a plain stop. |
 | EP-E15 | A drive's state gets no such word, since the app reads the engine's version before the rest. | Nothing while the versions are compared first. |
+| EP-E16 | A disc that starts or stops waiting, and a change of the open questions, go out as `overview`. The second `snapshot` of KP3-R7 is gone: `lazymkvctl` reads only the first one, and one change should not come twice. | A program that reads only `snapshot` hears of it when it connects again. |
+| EP-E17 | A change of the settings takes every disc off the list whose reason it settles, not only those that waited for the answers. Else the `overview` would show the finished set-up beside a disc that waits for it. | A disc that also waits for something else is off the list until the engine has read it again. |
 
 ## What pull request 3 takes
 

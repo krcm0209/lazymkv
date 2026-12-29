@@ -12,7 +12,8 @@ pub fn letters_and_digits(text: &str) -> String {
 /// PU-1: a film every planned title of which runs under this share of TMDb's running time is held.
 pub const FILM_SHARE_FLOOR_PERCENT: u32 = 75;
 
-/// What holds a film for `film_too_short`: its longest title and TMDb's running time.
+/// What holds a film for `film_too_short`: its longest title, or the longest version of it that an answer leaves out
+/// (KP3-E35), and TMDb's running time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ShortFilm {
     pub seconds: u32,

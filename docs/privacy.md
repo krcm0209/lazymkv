@@ -110,9 +110,8 @@ What goes there:
 - **`movies_root` and `tv_root`:** the finished films and episodes.
 - **`tuning_root`,** with `keep_tuning_evidence` on: small copies of each audio track, the subtitle tracks, pictures of
   the subtitles, the text read from them, and a copy of nearly all that lazymkv keeps about the job, such as its logs,
-  MakeMKV's logs, the disc's file list, the websites' answers and your review answers. The setting is on unless you turn
-  it off; the [README's settings](../README.md#getting-started) turn it off. That folder is for you alone, and lazymkv
-  sends it nowhere else.
+  MakeMKV's logs, the disc's file list, the websites' answers and your review answers. The setting is off unless you
+  turn it on. That folder is for you alone, and lazymkv sends it nowhere else.
 
 The self-test also writes a small file in each of these folders and deletes it again. Apart from the tuning copy, the
 settings, logs and job records of lazymkv stay on this PC, in `C:\ProgramData\lazymkv`. If the engine cannot start, it
@@ -169,7 +168,8 @@ There are two forms:
   - how long after the start each step came;
   - for a TV show, which episodes of each season your other discs of that show gave, and which seasons are complete,
     without naming those discs;
-  - your settings without the folders, the programs and the names in them.
+  - your settings without the folders, the programs and the names in them, so also your answers on what to keep, such as
+    the languages you chose.
 - **The small form,** `lazymkvctl report JOB --small`, does not name the disc. It holds the versions of lazymkv and
   MakeMKV, and of mkvmerge, ffprobe and ffmpeg when the job has them, the kind of disc, lazymkv's own words for what
   happened, rough counts, the numbers of MakeMKV's messages, the exit codes of programs that failed, which settings you
