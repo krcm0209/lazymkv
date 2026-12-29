@@ -35,7 +35,8 @@ pub(crate) enum AppStep {
     Start,
     /// Say in the log that the app is not started any more.
     GiveUp,
-    /// Say in the log that an app runs that has not said hello. Asked for once.
+    /// Say in the log that an app runs that has not said hello. Asked for once. It can also be an app whose connection
+    /// ended while its process stays: that one did say hello before.
     Silent,
 }
 

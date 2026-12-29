@@ -103,6 +103,8 @@ The Windows tests of the code written after that run are not covered by these li
 | EP-E11 | A start that is under way counts as an app that runs. | Nothing: without it a slow start gets a second app. |
 | EP-E12 | The thread that starts the app writes its own line to `engine.log`, since a stop would lose it. | Nothing. |
 | EP-E13 | A start that is refused before the folder check leaves an older reason in place. `lazymkvctl` shows it with its time. | An old reason stands beside a new refusal. |
+| EP-E14 | A program that hears `stopping` with a reason it does not know takes it as `stop`: versions differ during an update, and a stop on purpose must not look like a crash. A `shutdown` with an unknown reason is still refused. | A later fourth reason shows as a plain stop. |
+| EP-E15 | A drive's state gets no such word, since the app reads the engine's version before the rest. | Nothing while the versions are compared first. |
 
 ## What pull request 3 takes
 

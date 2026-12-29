@@ -729,8 +729,17 @@ pub struct DriveSummary {
 /// The `stopping` push. Def: the desktop app's engine part, task 1. Use: the desktop app's engine part, task 3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Stopping {
-    /// Why the engine stops.
+    /// Why the engine stops. A word this program does not know reads as `Stop` (EP-E14).
+    #[serde(deserialize_with = "reason_or_stop")]
     pub reason: StopReason,
+}
+
+/// Reads the reason of `Stopping`. The engine can be newer than the program that hears it, and a stop on purpose must
+/// not look like a crash. A `shutdown` with an unknown reason is still refused. Def: the desktop app's engine part, the
+/// final fixes. Use: `Stopping`.
+fn reason_or_stop<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<StopReason, D::Error> {
+    let word = <String as serde::Deserialize>::deserialize(reader)?;
+    Ok(serde_json::from_value(Value::String(word)).unwrap_or_default())
 }
 
 /// Why an engine did not start, as `START_REFUSED_FILE` holds it. Def: the desktop app's engine part, task 1. Use:
@@ -1286,6 +1295,19 @@ mod tests {
         for (reason, word) in reasons {
             assert_eq!(pushed(Push::Stopping(Stopping { reason })), ("stopping".to_string(), json!({"reason": word})));
         }
+    }
+
+    /// The app can be older than the engine that says why it stops (EP-E14).
+    #[test]
+    fn a_stop_for_a_reason_of_tomorrow_reads_as_a_stop() {
+        let read = |payload: Value| serde_json::from_value::<Stopping>(payload).map(|stopping| stopping.reason);
+        for (word, reason) in [("stop", StopReason::Stop), ("restart", StopReason::Restart),
+            ("update", StopReason::Update), ("lunch", StopReason::Stop)] {
+            assert_eq!(read(json!({"reason": word})).unwrap(), reason, "{word}");
+        }
+        // Only a word can be one of tomorrow.
+        assert!(read(json!({"reason": 7})).is_err());
+        assert!(read(json!({})).is_err());
     }
 
     #[test]
