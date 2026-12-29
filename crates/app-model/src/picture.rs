@@ -45,12 +45,14 @@ pub struct KnownJob {
     pub action: Option<String>,
     /// When the job took its present state, in Unix seconds, as far as the app can tell (SP-E13).
     pub since: u64,
-    /// The app saw the copy end, and the work without the disc goes on since then (SP-R12). False again once the drive
-    /// reads another disc: the user has taken this one out (SP-E28).
+    /// The app saw the copy end, and the work without the disc goes on since then (SP-R12).
     pub saw_copy_end: bool,
     /// When the app saw its disc go, in Unix seconds: from then on [`Picture::disc_in`] is false. None before that, and
     /// while the disc is in (SP-E18).
     pub disc_left: Option<u64>,
+    /// Since its disc went, the app saw its drive begin to read one: the user has taken this one out, and the sign no
+    /// longer tells of it (SP-E28, SP-E33). It stays so when that disc leaves too, until the job has its disc again.
+    pub next_disc_came: bool,
     /// What [`Picture::disc_in`] said after the last message.
     disc_was_in: bool,
     /// When the app heard the last progress of its disc phase, in Unix seconds.
@@ -244,6 +246,9 @@ impl Picture {
         let known = self.jobs.iter().position(|job| job.summary.id == summary.id);
         let before = known.map(|at| self.jobs.remove(at));
         if summary.state == State::Discarded {
+            // SP-E30: the engine copies no disc again for a deleted job.
+            let id = Some(&summary.id);
+            self.aside.retain(|aside| aside.kind != AsideKind::CopiedBefore || aside.job.as_ref() != id);
             return;
         }
         let job = match before {
@@ -258,6 +263,7 @@ impl Picture {
                     since: summary.updated_unix,
                     saw_copy_end: copy_ended && summary.state.is_file_phase(),
                     disc_left: before.and_then(|job| job.disc_left),
+                    next_disc_came: before.is_some_and(|job| job.next_disc_came),
                     disc_was_in: before.is_some_and(|job| job.disc_was_in),
                     last_progress: before.and_then(|job| job.last_progress),
                     summary,
@@ -322,22 +328,21 @@ impl Picture {
         });
     }
 
-    /// Notes of each job when its disc went (SP-E18), and whether its drive has read another one since (SP-E28). After
-    /// every message, since each kind of them can say so.
+    /// Notes of each job when its disc went (SP-E18), and whether its drive has read another one since (SP-E28,
+    /// SP-E33). After every message, since each kind of them can say so.
     fn note_discs(&mut self, now_unix: u64) {
         let look = |job: &KnownJob| (self.disc_in(job), self.drive_reading_since(&job.summary.drive));
         let looks: Vec<_> = self.jobs.iter().map(look).collect();
         for (job, (in_now, reads_since)) in self.jobs.iter_mut().zip(looks) {
             if in_now {
                 job.disc_left = None;
+                job.next_disc_came = false;
             } else if job.disc_was_in {
                 job.disc_left = Some(now_unix);
             }
             job.disc_was_in = in_now;
-            // Within one second the copy's end came first: no drive reads the next disc before that.
-            if job.disc_left.zip(reads_since).is_some_and(|(left, reads)| reads >= left) {
-                job.saw_copy_end = false;
-            }
+            // Within one second the disc went first: no drive reads the next one before that.
+            job.next_disc_came |= job.disc_left.zip(reads_since).is_some_and(|(left, reads)| reads >= left);
         }
     }
 
@@ -1056,27 +1061,54 @@ mod tests {
         assert_eq!(seen(vec![State::Ripping, failed(FailureClass::Unknown, State::Ripping)]), [false, false]);
     }
 
-    /// SP-E28.
+    /// SP-E30: the engine copies nothing again for a job that is deleted.
     #[test]
-    fn a_new_disc_ends_what_was_seen_of_a_copy() {
+    fn a_deleted_job_takes_its_copied_before_with_it() {
+        let after = |event: NotifyEvent, deleted: &str| {
+            let states = [State::Filed, failed(FailureClass::Unknown, State::Remuxing)];
+            let jobs = ["b", "a"].into_iter().zip(states).map(|(id, state)| job(id, state, 40)).collect();
+            let mut picture = picture(Disc, jobs);
+            picture.take(notice(event, Some("a"), 60), 60);
+            picture.take(told(job(deleted, State::Discarded, 70)), 70);
+            kinds(&picture)
+        };
+        assert_eq!(after(NotifyEvent::AlreadyRipped, "a"), []);
+        assert_eq!(after(NotifyEvent::AlreadyRipped, "b"), [AsideKind::CopiedBefore]);
+        assert_eq!(after(NotifyEvent::EjectFailed, "a"), [AsideKind::ByHand]);
+    }
+
+    /// SP-E28 and SP-E33.
+    #[test]
+    fn the_next_disc_is_noted_with_the_job_before_it() {
         let ejected = |updated| told(job("a", State::Ejected { after_copy: false }, updated));
-        let seen = |picture: &Picture| known(picture, "a").saw_copy_end;
+        let came = |picture: &Picture| known(picture, "a").next_disc_came;
         // The next disc is read in the second in which the copy ended.
         let mut quick = picture(Disc, vec![job("a", State::Ripping, 40)]);
         quick.take(ejected(60), 60);
-        assert_eq!((seen(&quick), known(&quick, "a").disc_left), (true, Some(60)));
+        assert_eq!((came(&quick), known(&quick, "a").disc_left), (false, Some(60)));
         quick.take(drive(Reading), 60);
-        assert!(!seen(&quick));
+        assert!(came(&quick));
+        // It leaves too, and the first job goes on.
+        quick.take(drive(Empty), 61);
+        quick.take(told(job("a", State::Inspecting, 62)), 62);
+        assert!(came(&quick));
         // It is read before the app hears that the copy ended.
         let mut late = picture(Disc, vec![job("a", State::Ripping, 40)]);
         late.take(drive(Reading), 60);
         late.take(ejected(60), 61);
-        assert!(!seen(&late));
+        assert!(came(&late));
         // The app did not see the disc go, so it cannot tell which one the drive reads.
         let mut unseen = picture(Empty, vec![job("a", State::Ripping, 40)]);
         unseen.take(ejected(60), 60);
         unseen.take(drive(Reading), 70);
-        assert_eq!((seen(&unseen), known(&unseen, "a").disc_left), (true, None));
+        assert_eq!((came(&unseen), known(&unseen, "a").disc_left), (false, None));
+        // It was the job's own disc, and the copy goes on.
+        let mut back = picture(Disc, vec![job("a", State::Ripping, 40)]);
+        back.take(drive(Empty), 60);
+        back.take(drive(Reading), 70);
+        assert!(came(&back));
+        back.take(progress("a", "RipTitle", Some(0.5)), 80);
+        assert_eq!((came(&back), disc_in(&back, "a")), (false, true));
     }
 
     #[test]

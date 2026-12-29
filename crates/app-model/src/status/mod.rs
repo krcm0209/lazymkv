@@ -281,7 +281,8 @@ enum Work<'a> {
 }
 
 impl<'a> View<'a> {
-    /// The discs in work: those in a drive first (SP-R29), and among equals the one whose state is newest.
+    /// The discs in work: those in a drive with a job first (SP-R29), then those that a drive only reads, or each new
+    /// disc would take the percentage away for some minutes (SP-E32). Among equals the newest state comes first.
     fn in_work(&self) -> Vec<Work<'a>> {
         let picture = self.picture;
         let since = |job: &KnownJob| (job.since, job.summary.created_unix);
@@ -292,17 +293,14 @@ impl<'a> View<'a> {
                 || picture.aside().iter().any(|aside| aside.drive == drive.drive)
         };
         let reading = self.overview.drives.iter().filter(|drive| drive.state == DriveState::Reading);
-        let reading = reading.filter(|drive| !told_of(drive)).map(|drive| {
-            let since = picture.drive_reading_since(&drive.drive).unwrap_or_default();
-            ((since, since), Work::Reading(drive))
-        });
-        let discs = picture.jobs().filter(with_disc).map(|job| (since(job), Work::Disc(job)));
-        let mut discs: Vec<_> = discs.chain(reading).collect();
-        let copies = picture.jobs().filter(|job| job.summary.state.is_file_phase());
-        let mut copies: Vec<_> = copies.map(|job| (since(job), Work::Copy(job))).collect();
-        discs.sort_by_key(|(since, _)| Reverse(*since));
-        copies.sort_by_key(|(since, _)| Reverse(*since));
-        discs.into_iter().chain(copies).map(|(_, work)| work).collect()
+        let mut reading: Vec<&DriveSummary> = reading.filter(|drive| !told_of(drive)).collect();
+        let mut discs: Vec<&KnownJob> = picture.jobs().filter(with_disc).collect();
+        let mut copies: Vec<&KnownJob> = picture.jobs().filter(|job| job.summary.state.is_file_phase()).collect();
+        reading.sort_by_key(|drive| Reverse(picture.drive_reading_since(&drive.drive)));
+        discs.sort_by_key(|job| Reverse(since(job)));
+        copies.sort_by_key(|job| Reverse(since(job)));
+        let discs = discs.into_iter().map(Work::Disc).chain(reading.into_iter().map(Work::Reading));
+        discs.chain(copies.into_iter().map(Work::Copy)).collect()
     }
 
     /// Whether the set-up is not finished, so that no disc starts (SP-E23).

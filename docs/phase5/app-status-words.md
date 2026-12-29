@@ -42,7 +42,7 @@ Most of the time the title of the movie or show stands here. These stand in its 
 | lazymkv is being updated | a new version is being installed |
 | lazymkv was updated | the app and the engine are not of one version |
 | lazymkv | the app has just opened and looks for the engine |
-| Your disc | lazymkv is not sure of the title, and the disc has no name |
+| Your disc | lazymkv is not sure of the title, and the disc has no name or is no longer in the drive |
 | This disc | the same, for a disc that lazymkv does not copy |
 
 ### The sign, line below the title

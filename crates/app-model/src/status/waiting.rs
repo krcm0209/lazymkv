@@ -3,7 +3,7 @@
 //! longest. It is the only card with the pink frame.
 
 use lazymkv_core::check_text::check_text;
-use lazymkv_core::ipc::{DiscWaiting, SelfTestCheck};
+use lazymkv_core::ipc::{DiscWaiting, JobSummary, SelfTestCheck};
 use lazymkv_core::job::{reduce, wait_reason, Event, FailureClass, State};
 
 use super::cards::{text, with_a_large_letter};
@@ -47,7 +47,7 @@ fn of_job<'a>(view: &View<'a>, job: &'a KnownJob) -> Option<Entry> {
             let mut said = said_by_engine(job).unwrap_or_else(|| own_words.into());
             let capable = *class != FailureClass::DriveIncapable;
             let disc_missing = needs_disc(&job.summary.state) && !view.picture.disc_in(job);
-            if capable && disc_missing {
+            if capable && disc_missing && !has_a_younger_job(view, job) {
                 said = followed_by(&said, words::DISC_FIRST);
             }
             let again = button(words::BUTTON_TRY_AGAIN, Press::TryAgain(id.clone()), true);
@@ -65,6 +65,15 @@ fn of_job<'a>(view: &View<'a>, job: &'a KnownJob) -> Option<Entry> {
         }
     };
     Some(entry(id.clone(), view.title(job), said_by_engine(job).unwrap_or(own_words), buttons))
+}
+
+/// Whether the disc of `job` has a younger job. The engine makes a new one when a disc comes back whose copy was
+/// stopped, so the user has put it in already (SP-E29). A job without a fingerprint may be of any disc.
+fn has_a_younger_job(view: &View, job: &KnownJob) -> bool {
+    let JobSummary { id, fingerprint, .. } = &job.summary;
+    // The jobs come oldest first.
+    let mut younger = view.picture.jobs().skip_while(|other| other.summary.id != *id).skip(1);
+    !fingerprint.is_empty() && younger.any(|other| other.summary.fingerprint == *fingerprint)
 }
 
 /// The engine's sentence on `job`.
@@ -93,7 +102,8 @@ fn of_aside<'a>(view: &View<'a>, aside: &'a Aside) -> Entry {
     let said = if aside.said.trim().is_empty() { own_words } else { &aside.said };
     let said = if aside.copy_again_asked { words::WAITING_FOR_COPY } else { said };
     let job = aside.job.as_ref().filter(|_| aside.kind == AsideKind::CopiedBefore && !aside.copy_again_asked);
-    // The engine tells of its last jobs only. One that is not among them was filed long ago.
+    // The engine tells of its last jobs only. One that is not among them was filed long ago: a deleted one has taken
+    // its message with it (SP-E30).
     let can_again = |id: &&String| {
         let known = view.picture.jobs().find(|job| job.summary.id == **id);
         known.is_none_or(|job| reduce(&job.summary.state, &Event::RipAgain).is_ok())

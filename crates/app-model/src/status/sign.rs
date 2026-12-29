@@ -11,6 +11,9 @@ use crate::picture::{Aside, AsideKind, KnownJob};
 use crate::times::in_minutes;
 use crate::words::{self, filled};
 
+/// How much later than the drive began to read a disc its job may come, when nothing kept it waiting. The engine's look
+/// at a disc before it makes the job takes at most 130 seconds (SP-E31).
+const JOB_COMES_WITHIN_S: u64 = 180;
 /// How long a disc that was not copied keeps the sign after it left the drive (SP-R11). Then only its entry is left,
 /// or "Put a disc in" would never come back.
 const SHOWN_AFTER_IT_LEFT_S: u64 = 600;
@@ -117,15 +120,7 @@ pub(super) fn live<'a>(view: &View<'a>, work: &[Work<'a>]) -> Front {
         }
         Scene::Work(work) => Front { shows_work: true, ..in_work(view, work) },
         Scene::Aside(aside) => of_aside(view, aside),
-        Scene::Failed(job) => {
-            let (small, line) = if was_stopped(job) {
-                (words::SMALL_STOPPED, words::LINE_STOPPED)
-            } else {
-                (words::SMALL_NO_SHOW, words::LINE_NOT_COPIED)
-            };
-            let front = Front::of([small, view.title(job), line], words::DIGITS_STOPPED);
-            front.row(words::ROW_SINCE, view.clock.past(job.since))
-        }
+        Scene::Failed(job) => not_copied(view, job),
         Scene::DiscOut(job) => {
             let lines = [words::SMALL_COPIED, words::TITLE_DISC_OUT, words::LINE_DISC_OUT];
             let front = Front::of(lines, words::DIGITS_OUT).saying(view.title(job), words::TITLE_DISC_OUT);
@@ -170,13 +165,14 @@ fn scene<'a>(view: &View<'a>, work: &[Work<'a>]) -> Scene<'a> {
     let in_drive = |id: &str| view.drive(id).is_some_and(|drive| drive.state != DriveState::Empty);
     let still = |aside: &&Aside| in_drive(&aside.drive) || just_left(picture.drive_empty_since(&aside.drive));
     let failed = picture.jobs().filter(|job| matches!(job.summary.state, State::Failed { .. }));
-    let failed = failed.filter(|job| picture.disc_in(job) || just_left(job.disc_left));
+    let failed = failed.filter(|job| picture.disc_in(job) || just_left(job.disc_left) && !job.next_disc_came);
     // A failed job whose disc has to be taken out by hand has both. Of equals the last one wins, the more useful here.
     let asides = picture.aside().iter().filter(still).map(|aside| (aside.at, Scene::Aside(aside)));
     if let Some(scene) = newest(failed.map(|job| (job.since, Scene::Failed(job))).chain(asides)) {
         return scene;
     }
     let out = picture.jobs().filter(|job| job.summary.state.is_file_phase() && job.saw_copy_end);
+    let out = out.filter(|job| !job.next_disc_came);
     if let Some(scene) = newest(out.map(|job| (job.since, Scene::DiscOut(job)))) {
         return scene;
     }
@@ -213,8 +209,12 @@ fn in_work<'a>(view: &View<'a>, work: Work<'a>) -> Front {
     if let Some(job) = job.filter(|job| !is_read(job)) {
         return copying(view, title, job);
     }
-    // An app that starts while a disc is read has not seen the drive begin (SP-E24).
-    let began = view.picture.drive_reading_since(drive).or(job.map(|job| job.summary.created_unix));
+    // An app that starts while a disc is read has not seen the drive begin (SP-E24). A disc that waited, for an answer
+    // or behind another copy, was looked at long before the reading that now goes on (SP-E31).
+    let created = job.map(|job| job.summary.created_unix);
+    let looked_at = view.picture.drive_reading_since(drive);
+    let waited = looked_at.zip(created).is_some_and(|(looked, created)| created > looked + JOB_COMES_WITHIN_S);
+    let began = looked_at.filter(|_| !waited).or(created);
     let minutes = began.map_or(0, |began| view.clock.unix.saturating_sub(began) / 60).max(1);
     let digits = filled(words::DIGITS_MINUTES, &[("minutes", &minutes.to_string())]);
     let front = Front::of([words::SMALL_NOW, title, words::LINE_READING], &digits);
@@ -258,17 +258,32 @@ fn or_no_estimate(time: Option<String>) -> String {
     time.unwrap_or_else(|| words::NO_ESTIMATE.into())
 }
 
+/// A disc whose job failed, or was stopped by the user.
+fn not_copied<'a>(view: &View<'a>, job: &'a KnownJob) -> Front {
+    let (small, line) = if was_stopped(job) {
+        (words::SMALL_STOPPED, words::LINE_STOPPED)
+    } else {
+        (words::SMALL_NO_SHOW, words::LINE_NOT_COPIED)
+    };
+    let front = Front::of([small, view.title(job), line], words::DIGITS_STOPPED);
+    front.row(words::ROW_SINCE, view.clock.past(job.since))
+}
+
 /// A disc that is no job's, or that has to be taken out by hand.
 fn of_aside<'a>(view: &View<'a>, aside: &'a Aside) -> Front {
     let title = view.title_of_aside(aside);
     let job = aside.job.as_ref().and_then(|id| view.picture.jobs().find(|job| job.summary.id == *id));
-    let failed = job.is_none_or(|job| matches!(job.summary.state, State::Failed { .. }));
+    let failed = job.filter(|job| matches!(job.summary.state, State::Failed { .. }));
+    if let (AsideKind::CopiedBefore, Some(job)) = (aside.kind, failed) {
+        // Nobody has a movie whose copy failed (SP-E30).
+        return not_copied(view, job);
+    }
     let front = match aside.kind {
         AsideKind::CopiedBefore => {
             Front::of([words::SMALL_SEEN, title, words::LINE_COPIED_BEFORE], words::DIGITS_DONE)
         }
         AsideKind::NotCopied => Front::of([words::SMALL_NO_SHOW, title, words::LINE_NOT_TAKEN], words::DIGITS_STOPPED),
-        AsideKind::ByHand if failed => {
+        AsideKind::ByHand if job.is_none() || failed.is_some() => {
             Front::of([words::SMALL_NO_SHOW, title, words::LINE_BY_HAND], words::DIGITS_OUT)
         }
         AsideKind::ByHand => {

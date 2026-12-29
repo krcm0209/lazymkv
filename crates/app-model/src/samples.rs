@@ -202,7 +202,7 @@ pub(crate) fn job(id: &str, title: Option<&str>, updated: u64, state: State) -> 
         state,
         title: title.map(str::to_string),
         episodes: None,
-        fingerprint: "f".into(),
+        fingerprint: id.into(),
         drive: E.into(),
         created_unix: updated,
         updated_unix: updated,
