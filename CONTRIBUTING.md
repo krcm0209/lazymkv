@@ -32,9 +32,15 @@ only the engine itself needs Windows, a drive and MakeMKV.
   - **No job?** lazymkv makes none for a disc that it could not read at all. Then tell us what the message said, without
     the names of your folders.
   - Never attach anything ripped from a disc, a MakeMKV key or a TMDb token.
+- **Tell us what is hard to use,** for example with a screen reader, by keyboard or with large text.
+  [ACCESSIBILITY.md](ACCESSIBILITY.md) says what is known, what nobody has tried, and what a change has to keep to.
+- **Report a security problem in private.** [SECURITY.md](SECURITY.md) says how.
 - **Fix a bug or build something.** For anything that changes what lazymkv decides (which title, which tracks, what
   name), open an issue first. Those rules were settled one by one with their reasons written down, and a change needs
   to be weighed against them. See [Where the design is written down](#where-the-design-is-written-down).
+
+One person looks after lazymkv in their free time, so an answer can take a while, and not every idea fits. The
+[code of conduct](CODE_OF_CONDUCT.md) holds for everybody who takes part.
 
 ## Building and running from source
 

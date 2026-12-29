@@ -203,7 +203,9 @@ The elevated engine reads from `settings.json` which programs to run, and keeps 
 
 The owner's account keeps read access, so `lazymkv-dev` and a non-elevated terminal can read job records, which hold no secrets. The `--data` folder of a development run gets the same owner check and access list. The script gives `C:\lazymkv\run` the same access list (with read and execute for the owner's account instead of read since phase 3's acceptance, so that `lazymkvctl share-login` starts from a prompt that is not elevated: the owner's ruling on OR-3's whole-branch review, `docs/phase3/engine-start.md`), because the elevated task runs the program inside it, and a folder created under `C:\` otherwise lets every authenticated user write; this extends MISS-ARCH-18 from the data folder to the program the task runs (designer's call; no builder call).
 
-The engine writes its own log, `engine.log`, in the data folder; it is new in phase 2. It holds what belongs to no job: starts, stops, refused clients, arrivals that made no job (part 5.4) and undelivered notifications, which spec 12 says are logged. In a console run the same lines also go to standard error.
+The engine writes its own log, `engine.log`, in the data folder; it is new in phase 2. It holds what belongs to no job: starts, stops, refused clients, arrivals that made no job (part 5.4) and undelivered notifications, which spec 12 says are logged. In a console run the same lines also go to standard error. At 10 MB it becomes `engine.previous.log`, in place of the older one, and a new one begins (added 2026-12-29, `docs/phase5/small-protections.md`).
+
+The data folder also holds `last-version.txt`, the version that used it last, and `backups\`. At the first start of another version, before it writes anything else, the engine keeps the settings and records in one tar file in `backups\`; the newest three stay (added 2026-12-29, the same notes).
 
 The data folder also holds `work\`, the local work folders of spec 6.4 steps 10 and 10a: `work\ocr-<job id>-<title key>\`, where the OCR worker reads a local copy of the title's `evidence.mks` and writes each stream's output under `s<n>\` before the engine moves it into the staged tuning folder, and `work\levels-<job id>-<title key>\`, where step 10a's pass runs. The engine deletes a title's work folders once their files are copied out, and deletes `work\` at every start, so the time cap counts no share write (amended by pull request 5's notes, B1 (the worker's folder)).
 
@@ -546,6 +548,9 @@ Spec 5's table gains one row, `<staging>\<job id>\tuning\<title key>\`, a title'
 | `%ProgramData%\lazymkv\settings.json` | Named by spec 4.5 |
 | `%ProgramData%\lazymkv\drives.json` | Named by spec 10.2; its format is in part 7.4 |
 | `%ProgramData%\lazymkv\engine.log` | New in phase 2 (part 3.5) |
+| `%ProgramData%\lazymkv\engine.previous.log` | The earlier part of `engine.log`, once that has reached 10 MB (part 3.5) (added 2026-12-29, `docs/phase5/small-protections.md`) |
+| `%ProgramData%\lazymkv\last-version.txt` | The version that used the data folder last (part 3.5) (added 2026-12-29, the same notes) |
+| `%ProgramData%\lazymkv\backups\` | The settings and records from before the first start of a new version, the newest three (part 3.5) (added 2026-12-29, the same notes) |
 | `%ProgramData%\lazymkv\work\` | The local work folders of steps 10 and 10a, deleted once their files are copied out and at every start (part 3.5) (amended by pull request 5's notes, B1 (the worker's folder)) |
 | `C:\lazymkv\run` | The development run folder the task runs from (part 3.1) |
 | `C:\lazymkv\dev\data` | The development data folder of console runs, which replaces `%ProgramData%\lazymkv` [DEV-16] |
@@ -620,7 +625,7 @@ The job folder `%ProgramData%\lazymkv\jobs\<job id>\` is a recording in phase 0'
 | `drive-list.txt` | The `info disc:9999` drive listing of this insertion's first call (part 5.4) |
 | `rescan-<n>.txt` | A scan run again by the index guard, numbered from 2; `scan.txt` stays the plan's scan |
 | `state.json`, `transitions.jsonl` | The job's state and its history (part 7.3) |
-| `job.log` | The engine's own lines about the job: each run started and ended, the share access used (part 6.1), a debug log not saved, a copy to `tuning_root` retried |
+| `job.log` | The engine's own lines about the job: each run started and ended, the share access used (part 6.1), a debug log not saved, a copy to `tuning_root` retried. At 5 MB one line says that the limit is reached, and nothing more is written (added 2026-12-29, `docs/phase5/small-protections.md`) |
 | `job.mmcp.xml` | The job profile, written at job start with `core::profile::make_job_profile`: MakeMKV's own default profile from `appdata.tar` with a name unique to the job and every `defaultSelection` attribute replaced by `+sel:all,-sel:mvcvideo,=100:all`, which the scan and every rip of the job name until a `MSG:1009` (part 5.4) |
 | `fallback.mmcp.xml` | Written only after a `MSG:1009` on the scan: MakeMKV's own default profile from `appdata.tar` with every `defaultSelection` attribute replaced by `+sel:all,-sel:mvcvideo`, which the second scan and every rip of the job name (part 5.4, K6, L4) |
 | `<tool>-version.txt` | New in phase 3 (T35-E11): a tool's version run judged for the job, with its run files |

@@ -1,0 +1,47 @@
+name: An accessibility barrier
+description: Something in lazymkv or its documents is hard or impossible to use, for example with a screen reader, by keyboard or with large text.
+labels: ["accessibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for telling us. You know best what stopped you. Write as much or as little as you like, and nothing about yourself is needed. [What is known already](https://github.com/krcm0209/lazymkv/blob/main/ACCESSIBILITY.md#known-barriers).
+
+        **This page is public.** Please leave out tokens, keys, passwords and the names of your servers, folders and accounts.
+  - type: textarea
+    id: barrier
+    attributes:
+      label: What did you want to do, and what stopped you?
+      placeholder: I wanted to answer the questions about a disc. My screen reader read the two tracks as one long line.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where was it?
+      options:
+        - The command line (lazymkvctl)
+        - The desktop app
+        - A notification
+        - The README or another document
+        - Somewhere else
+    validations:
+      required: true
+  - type: dropdown
+    id: weight
+    attributes:
+      label: How much does it stop you?
+      options:
+        - I cannot do it at all
+        - I can do it, but only with much effort or another way
+        - It is a nuisance
+  - type: input
+    id: aid
+    attributes:
+      label: What do you use?
+      description: A screen reader, magnifier, contrast theme, voice control or anything else, with its version if you know it.
+      placeholder: NVDA with Windows 11
+  - type: textarea
+    id: more
+    attributes:
+      label: What would help, or anything else?

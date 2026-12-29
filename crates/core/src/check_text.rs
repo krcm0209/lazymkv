@@ -84,6 +84,8 @@ pub enum CheckCode {
     LittleRoom,
     /// The folder is lazymkv's own or lies in it.
     InsideLazymkv,
+    /// lazymkv's own folder lies in the folder.
+    HoldsLazymkv,
     /// One of the settings' folders lies in another, where it may not.
     Overlaps,
     /// TMDb does not accept the key.
@@ -110,7 +112,7 @@ pub enum CheckCode {
 
 impl CheckCode {
     /// Every word, in the order of the enum.
-    pub const ALL: [CheckCode; 34] = [
+    pub const ALL: [CheckCode; 35] = [
         CheckCode::Ok,
         CheckCode::NotChecked,
         CheckCode::Cancelled,
@@ -135,6 +137,7 @@ impl CheckCode {
         CheckCode::NoWrite,
         CheckCode::LittleRoom,
         CheckCode::InsideLazymkv,
+        CheckCode::HoldsLazymkv,
         CheckCode::Overlaps,
         CheckCode::KeyRefused,
         CheckCode::ShortKey,
@@ -319,6 +322,7 @@ fn folder_text(check: &SelfTestCheck) -> Option<String> {
             Some(format!("{left} are free. A 4K disc can need about 100 GB."))
         }
         CheckCode::InsideLazymkv => said("Please choose a folder outside lazymkv's own folder."),
+        CheckCode::HoldsLazymkv => said("lazymkv itself is inside this folder. Please choose another one."),
         CheckCode::Overlaps => said(
             "One of lazymkv's folders is inside another. The work in progress needs a folder of its own, outside the \
              movies and the TV shows.",
@@ -485,6 +489,7 @@ mod tests {
              account change files there. Then check again."),
         (FOLDERS, CheckCode::LittleRoom, "Only 40 GB are free. A 4K disc can need about 100 GB."),
         (FOLDERS, CheckCode::InsideLazymkv, "Please choose a folder outside lazymkv's own folder."),
+        (FOLDERS, CheckCode::HoldsLazymkv, "lazymkv itself is inside this folder. Please choose another one."),
         (FOLDERS, CheckCode::Overlaps,
             "One of lazymkv's folders is inside another. The work in progress needs a folder of its own, outside the \
              movies and the TV shows."),
@@ -572,16 +577,17 @@ mod tests {
             CheckCode::NoWrite => 21,
             CheckCode::LittleRoom => 22,
             CheckCode::InsideLazymkv => 23,
-            CheckCode::Overlaps => 24,
-            CheckCode::KeyRefused => 25,
-            CheckCode::ShortKey => 26,
-            CheckCode::NotAnAddress => 27,
-            CheckCode::NoDrive => 28,
-            CheckCode::DriveUnseen => 29,
-            CheckCode::NoTask => 30,
-            CheckCode::TaskOff => 31,
-            CheckCode::Failed => 32,
-            CheckCode::Other => 33,
+            CheckCode::HoldsLazymkv => 24,
+            CheckCode::Overlaps => 25,
+            CheckCode::KeyRefused => 26,
+            CheckCode::ShortKey => 27,
+            CheckCode::NotAnAddress => 28,
+            CheckCode::NoDrive => 29,
+            CheckCode::DriveUnseen => 30,
+            CheckCode::NoTask => 31,
+            CheckCode::TaskOff => 32,
+            CheckCode::Failed => 33,
+            CheckCode::Other => 34,
         }
     }
 
@@ -732,7 +738,8 @@ mod tests {
         let words = ["ok", "not_checked", "cancelled", "not_found", "not_run", "below_minimum", "makemkv_open",
             "makemkv_busy", "licence_refused", "not_set", "switched_off", "mode_off", "missing", "not_a_path",
             "no_answer", "asks_login", "login_refused", "login_blocked", "other_login", "session_login", "no_access",
-            "no_write", "little_room", "inside_lazymkv", "overlaps", "key_refused", "short_key", "not_an_address",
+            "no_write", "little_room", "inside_lazymkv", "holds_lazymkv",
+            "overlaps", "key_refused", "short_key", "not_an_address",
             "no_drive", "drive_unseen", "no_task", "task_off", "failed", "other"];
         assert_eq!(json!(CheckCode::ALL.as_slice()), json!(words.as_slice()));
         assert_eq!(serde_json::from_value::<Vec<CheckCode>>(json!(words.as_slice())).unwrap(), CheckCode::ALL);

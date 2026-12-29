@@ -19,31 +19,36 @@ use lazymkv_core::record::{
     SESSION_FORMAT,
 };
 use lazymkv_core::remembered::Remembered;
-use lazymkv_core::settings::{configured_root, same_path, Settings, SettingsProblem};
-use lazymkv_platform::write_atomic;
+use lazymkv_core::settings::{configured_root, own_folder_problems, same_path, Settings, SettingsProblem};
+use lazymkv_platform::{append_rotated, write_atomic};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// The jobs folder under the data folder.
-const JOBS_DIR: &str = "jobs";
+pub(crate) const JOBS_DIR: &str = "jobs";
 /// A job's state, replaced on every transition (design part 7.3). `replay_options` hands it as `--again` (T34-R6).
 pub(crate) const STATE_FILE: &str = "state.json";
 /// A job's transition log, one line appended per transition (design part 7.3).
-const TRANSITIONS_FILE: &str = "transitions.jsonl";
+pub(crate) const TRANSITIONS_FILE: &str = "transitions.jsonl";
 /// The drives' records (design part 7.4).
-const DRIVES_FILE: &str = "drives.json";
+pub(crate) const DRIVES_FILE: &str = "drives.json";
 /// The library folder of each film and show that has been filed (LF-R12).
-const FOLDERS_FILE: &str = "folders.json";
+pub(crate) const FOLDERS_FILE: &str = "folders.json";
 /// The engine's settings (design parts 3.5, 7.4).
-const SETTINGS_FILE: &str = "settings.json";
+pub(crate) const SETTINGS_FILE: &str = "settings.json";
 /// The remembered decisions, one file per fingerprint (design part 7.4).
-const REMEMBERED_DIR: &str = "remembered";
+pub(crate) const REMEMBERED_DIR: &str = "remembered";
 /// The season sessions, one file per show and season, `<show>-s<NN>.json` (phase 4 design, part 7.3; T42-R10).
-const SESSIONS_DIR: &str = "sessions";
-/// The engine's own log (design part 3.5).
+pub(crate) const SESSIONS_DIR: &str = "sessions";
+/// The engine's own log (design part 3.5). At `ENGINE_LOG_LIMIT` bytes it becomes `ENGINE_LOG_PREVIOUS`.
 const ENGINE_LOG: &str = "engine.log";
-/// A job's own log (design part 7.1).
+const ENGINE_LOG_PREVIOUS: &str = "engine.previous.log";
+const ENGINE_LOG_LIMIT: u64 = 10_000_000;
+/// A job's own log (design part 7.1). The line that takes it to `JOB_LOG_LIMIT` bytes is followed by `JOB_LOG_FULL`,
+/// and nothing more is written.
 const JOB_LOG: &str = "job.log";
+const JOB_LOG_LIMIT: u64 = 5_000_000;
+const JOB_LOG_FULL: &str = "This log has reached its limit of 5 MB. Nothing more is written here.\n";
 /// How many times `persist` tries to check and replace a state.json another process holds open, and the pause between
 /// two tries (RR1-2): 5 on Windows; elsewhere no other process's handle stops a read or a rename, so one try.
 const REPLACE_TRIES: u32 = if cfg!(windows) { 5 } else { 1 };
@@ -156,6 +161,9 @@ pub(crate) struct StoredSessions {
 pub(crate) struct Store {
     /// The data folder.
     data: PathBuf,
+    /// lazymkv's own folders, in which no folder of the settings may lie and which none may hold; none without
+    /// `with_own`.
+    own: Vec<String>,
     /// The Unix seconds of engine.log lines.
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
     /// The ConsoleMirror `start_until` puts over `EngineConfig.console` (standard error in a console run, the harness's
@@ -179,12 +187,25 @@ impl Store {
     ) -> Store {
         Store {
             data,
+            own: Vec::new(),
             now,
             console: Mutex::new(console),
             writing: Mutex::new(()),
             #[cfg(any(test, feature = "testkit"))]
             faults: None,
         }
+    }
+
+    /// The store with lazymkv's `own` folders, to which `settings_file` holds the settings' folders (SP-R1). Def: the
+    /// installer's small protections. Use: owner.rs (`start_until`).
+    pub(crate) fn with_own(mut self, own: &[PathBuf]) -> Store {
+        self.own = own.iter().map(|folder| folder.display().to_string()).collect();
+        self
+    }
+
+    /// lazymkv's own folders, as `with_own` had them. Def: the installer's small protections. Use: owner.rs.
+    pub(crate) fn own(&self) -> &[String] {
+        &self.own
     }
 
     /// The store with `faults`, which `persist` asks before each write (review round 1, V1). Def: PR #6 review (V1).
@@ -219,13 +240,24 @@ impl Store {
     }
 
     /// Appends "<line>\n" to `<data>/jobs/<id>/job.log` (design part 7.1: the engine's own lines about the job).
-    /// Errors are ignored, as engine.log's are. Def: T22. Use: T22 to T26.
+    /// Errors are ignored, as engine.log's are. The log ends at its limit of 5 MB: the line that reaches it is written
+    /// whole with `JOB_LOG_FULL` after it, in one write (SP-R9). Def: T22. Use: T22 to T26.
     pub(crate) fn job_log(&self, id: &str, line: &str) {
         let _writing = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = self.job_dir(id);
         let _ = fs::create_dir_all(&dir);
-        if let Ok(mut file) = OpenOptions::new().append(true).create(true).open(dir.join(JOB_LOG)) {
-            let _ = file.write_all(format!("{line}\n").as_bytes());
+        let path = dir.join(JOB_LOG);
+        // A file that is not there, or whose size cannot be read, counts as empty.
+        let size = fs::metadata(&path).map_or(0, |found| found.len());
+        if size >= JOB_LOG_LIMIT {
+            return;
+        }
+        let mut text = format!("{line}\n");
+        if size + text.len() as u64 >= JOB_LOG_LIMIT {
+            text.push_str(JOB_LOG_FULL);
+        }
+        if let Ok(mut file) = OpenOptions::new().append(true).create(true).open(path) {
+            let _ = file.write_all(text.as_bytes());
         }
     }
 
@@ -544,7 +576,7 @@ impl Store {
     }
 
     /// `<data>/settings.json` through `Settings::from_json` (design parts 3.5, 7.4). Absent gives
-    /// `Settings::default()` with its `validate()`. An unreadable file gives `Settings::default()` and one problem
+    /// `Settings::default()` with its problems. An unreadable file gives `Settings::default()` and one problem
     /// { key: "settings.json", problem: "<path>: <error>" } (Task 21's ruling), which is `settings_file`'s Err. In
     /// every case they are an installation's, through `Settings::for_installation` (KP3-R1): with the group `keep`,
     /// whose questions are all open where the file has none. Def: T21. Use: T22, T23, T25, T26.
@@ -552,16 +584,17 @@ impl Store {
         self.settings_file().unwrap_or_else(|problem| (Settings::default().for_installation(), vec![problem]))
     }
 
-    /// `<data>/settings.json` as the file says (review round 1, V13): Ok with the file's settings and `validate()`'s
-    /// problems, or with `Settings::default()` and its problems when the file is absent; Err with the one problem
-    /// { key: "settings.json", problem: "<path>: <error>" } when it cannot be read: not JSON, an unknown or ill-typed
-    /// key, not UTF-8, a byte-order mark, or a read error other than NotFound. `settings_set` never merges into the
-    /// stand-in defaults of an unreadable file (design part 7.4: reported, never overwritten). What it gives has been
-    /// through `Settings::for_installation` (KP3-R1). Def: PR #6 review (V13). Use: owner.rs (`settings_set`, `route`).
+    /// `<data>/settings.json` as the file says (review round 1, V13): Ok with the file's settings and their problems,
+    /// `validate()`'s and then those of a folder in one of lazymkv's own or around one (`own_folder_problems`), or with
+    /// `Settings::default()` and its problems when the file is absent; Err with the one problem { key: "settings.json",
+    /// problem: "<path>: <error>" } when it cannot be read: not JSON, an unknown or ill-typed key, not UTF-8, a
+    /// byte-order mark, or a read error other than NotFound. `settings_set` never merges into the stand-in defaults of
+    /// an unreadable file (design part 7.4: reported, never overwritten). What it gives has been through
+    /// `Settings::for_installation` (KP3-R1). Def: PR #6 review (V13). Use: owner.rs (`settings_set`, `route`).
     pub(crate) fn settings_file(&self) -> Result<(Settings, Vec<SettingsProblem>), SettingsProblem> {
         let path = self.data.join(SETTINGS_FILE);
         let unreadable = |error: String| SettingsProblem { key: SETTINGS_FILE.to_string(), problem: at(&path, error) };
-        let (settings, problems) = match fs::read_to_string(&path) {
+        let (settings, mut problems) = match fs::read_to_string(&path) {
             Ok(text) => Settings::from_json(&text).map_err(unreadable)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let settings = Settings::default();
@@ -570,6 +603,7 @@ impl Store {
             }
             Err(error) => return Err(unreadable(error.to_string())),
         };
+        problems.extend(own_folder_problems(&settings, &self.own));
         Ok((settings.for_installation(), problems))
     }
 
@@ -582,14 +616,14 @@ impl Store {
     }
 
     /// Appends "<now> <line>\n" to engine.log (design part 3.5), and writes the same text to `console` when one is
-    /// set. Errors are ignored. Def: T21. Use: T22, T23, T25, T26.
+    /// set. Errors are ignored. An engine.log of 10 MB or more becomes engine.previous.log before the line is added.
+    /// Def: T21. Use: T22, T23, T25, T26.
     pub(crate) fn log(&self, line: &str) {
         let text = format!("{} {line}\n", (self.now)());
         let mut console = self.console.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let _ = fs::create_dir_all(&self.data);
-        if let Ok(mut file) = OpenOptions::new().append(true).create(true).open(self.data.join(ENGINE_LOG)) {
-            let _ = file.write_all(text.as_bytes());
-        }
+        let (file, previous) = (self.data.join(ENGINE_LOG), self.data.join(ENGINE_LOG_PREVIOUS));
+        let _ = append_rotated(&file, &previous, ENGINE_LOG_LIMIT, text.as_bytes());
         if let Some(console) = console.as_mut() {
             let _ = console.write_all(text.as_bytes());
             let _ = console.flush();
@@ -1019,6 +1053,37 @@ mod tests {
 
     fn store_in(data: &Path) -> Store {
         Store::new(data.to_path_buf(), Arc::new(|| 7), None)
+    }
+
+    #[test]
+    fn engine_log_is_turned_over_at_ten_megabytes() {
+        let tmp = Temp::new("log-limit");
+        let store = store_in(&tmp.0);
+        fs::File::create(tmp.0.join("engine.log")).unwrap().set_len(9_999_999).unwrap();
+        store.log("fits");
+        assert!(!tmp.0.join("engine.previous.log").exists());
+        store.log("new");
+        // The length first: a log that was not turned over would be printed whole.
+        assert_eq!(fs::metadata(tmp.0.join("engine.log")).unwrap().len(), "7 new\n".len() as u64);
+        assert_eq!(fs::read_to_string(tmp.0.join("engine.log")).unwrap(), "7 new\n");
+        let kept = fs::metadata(tmp.0.join("engine.previous.log")).unwrap().len();
+        assert_eq!(kept, 9_999_999 + "7 fits\n".len() as u64);
+    }
+
+    #[test]
+    fn job_log_ends_at_five_megabytes_with_one_line() {
+        let tmp = Temp::new("job-log-limit");
+        let store = store_in(&tmp.0);
+        let path = store.job_dir("a-1").join("job.log");
+        store.job_log("a-1", "first");
+        fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(4_999_998).unwrap();
+        store.job_log("a-1", "last");
+        let written = fs::read(&path).unwrap();
+        assert!(written.starts_with(b"first\n"));
+        let end = "last\nThis log has reached its limit of 5 MB. Nothing more is written here.\n";
+        assert_eq!(&written[4_999_998..], end.as_bytes());
+        store.job_log("a-1", "lost");
+        assert_eq!(fs::read(&path).unwrap().len(), written.len());
     }
 
     fn record(state: State, updated_unix: u64) -> JobRecord {
