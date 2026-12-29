@@ -2851,8 +2851,8 @@ fn a_job_waiting_for_a_token_says_so_and_goes_on_once_it_is_set() {
     h.wait("Filed", |h| h.state_of(&id) == "Filed");
 }
 
-/// PU-3: a film held only because no Movies folder is set says so, and what the message says to do files it: a job
-/// keeps the settings it began with, so only a new job takes the folder.
+/// PU-3: a film held only because no Movies folder is set says so, and names the review. Ripping the disc again once
+/// the folder is set files it too: the new job begins with the settings of that moment.
 #[test]
 fn a_film_with_no_movies_folder_is_held_and_ripping_it_again_files_it() {
     let h = harness(&[], json!({"movies_root": null}));
@@ -2860,8 +2860,7 @@ fn a_film_with_no_movies_folder_is_held_and_ripping_it_again_files_it() {
     h.settle();
     let held = h.notifications().into_iter().find(|n| matches!(n.event, NotifyEvent::NeedsReview { .. }));
     let told = format!(
-        "Synthetic Movie: no folder for films was set when this disc came in, so I could not file it. Set one, then: \
-         lazymkvctl rip-again {id}, and put the disc in again."
+        "Synthetic Movie: no folder for films is set, so I could not file it. Set one, then: lazymkvctl review {id}"
     );
     assert_eq!(held.expect("a held notification").message, told);
     let mut c = Client::open(&h);
@@ -2872,6 +2871,212 @@ fn a_film_with_no_movies_folder_is_held_and_ripping_it_again_files_it() {
     h.insert("tok0", "movie-direct");
     let second = id.replace("-1", "-2");
     h.wait("the second job Filed", |h| h.job_ids().contains(&second) && h.state_of(&second) == "Filed");
+}
+
+/// The engine's settings, each key of `changes` set.
+fn set_settings(h: &Harness, changes: Value) {
+    let mut c = Client::open(h);
+    c.snapshot();
+    c.ok("settings_set", changes);
+}
+
+/// The settings the job `id` keeps in its folder.
+fn own_settings(h: &Harness, id: &str) -> Value {
+    json_of(&h.job_dir(id).join("settings.json"))
+}
+
+/// `settings` with `key` set to `path`: what a job's own settings are once it has taken one library folder.
+fn with_folder(mut settings: Value, key: &str, path: &Path) -> Value {
+    settings[key] = json!(path.to_str().unwrap());
+    settings
+}
+
+/// The film's review document, asked over a client of its own.
+fn film_sheet(h: &Harness, id: &str) -> lazymkv_core::review_doc::ReviewDoc {
+    let mut c = Client::open(h);
+    c.snapshot();
+    serde_json::from_value(c.ok("review", json!({"job": id}))).expect("a review document")
+}
+
+/// The head line of the job's sheet, and the sheet.
+fn head_and_sheet(h: &Harness, id: &str) -> (String, String) {
+    let text = lazymkv_core::review_doc::render(&film_sheet(h, id));
+    (text.lines().next().unwrap_or_default().to_string(), text)
+}
+
+/// The film's sentence for a missing library folder, as its sheet breaks it.
+const NO_MOVIES_FOLDER: &str =
+    "\n1. Titles: nothing was filed: no Movies folder is set.\n   Set movies_root, then answer this review.\n";
+
+/// A film held only because no Movies folder was set takes the engine's folder when its review is approved, and files
+/// from the rip it has: one job, one rip, and of its own settings only that key is changed. Its sheet says what is
+/// missing until the folder is set.
+#[test]
+fn a_film_held_for_want_of_a_movies_folder_files_once_the_folder_is_set() {
+    let h = harness(&[], json!({"movies_root": null}));
+    let id = run_to(&h, "NeedsReview");
+    h.settle();
+    let (head, text) = head_and_sheet(&h, &id);
+    assert!(head.ends_with("One point is open and cannot be answered yet."), "{text}");
+    assert!(text.contains(NO_MOVIES_FOLDER), "{text}");
+    let before = own_settings(&h, &id);
+    assert_eq!(before["movies_root"], Value::Null);
+    // A second setting changed since stays the engine's alone.
+    set_settings(&h, json!({"movies_root": h.library().to_str().unwrap(), "retention_days": 21}));
+    let (head, text) = head_and_sheet(&h, &id);
+    assert!(head.ends_with("Nothing is open.") && !text.contains("Movies folder"), "{text}");
+    assert_eq!(own_settings(&h, &id), before, "a sheet changes nothing");
+    approve_and_finish(&h, &id, json!({}));
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert!(final_path(&h).is_file());
+    assert_eq!((h.job_ids(), rips(&h).len()), (vec![id.clone()], 1));
+    assert_eq!(own_settings(&h, &id), with_folder(before, "movies_root", h.library()));
+    let log = job_log(&h, &id);
+    let line = format!("movies_root was not set when the job began; it files under {} now", h.library().display());
+    assert_eq!(log.lines().filter(|logged| *logged == line).count(), 1, "{log}");
+}
+
+/// The engine stops right after the approval is persisted: the job's own settings hold the folder already, so the
+/// decision after the restart files the film.
+#[test]
+fn a_restart_after_the_approval_still_files_under_the_folder_the_job_took() {
+    let h = harness(&[], json!({"movies_root": null}));
+    let id = run_to(&h, "NeedsReview");
+    h.settle();
+    set_settings(&h, json!({"movies_root": h.library().to_str().unwrap()}));
+    let mut c = copy_client(&h);
+    h.stop_at_event(|event| matches!(event, Event::ReviewApproved { .. }));
+    c.send("review_action", json!({"job": id, "action": "approve", "overrides": {}}));
+    h.stopped_at_event("ReviewApproved");
+    drop(c);
+    h.restart();
+    wait_filed(&h, &id);
+    assert!(final_path(&h).is_file());
+}
+
+/// ENG-19: a job that has a Movies folder keeps it, also when the setting names another one by the time its review is
+/// approved.
+#[test]
+fn a_job_with_a_movies_folder_keeps_it_when_the_setting_changed_since() {
+    let h = harness(&["movie-direct-main-playlist"], json!({}));
+    h.http().answer(&lazymkv_clients::record_url(common::FILM), 200, &common::film_of(&h, 179));
+    common::skip_the_scenarios_film(&h);
+    let id = run_to(&h, "NeedsReview");
+    h.settle();
+    let before = own_settings(&h, &id);
+    set_settings(&h, json!({"movies_root": h.shows().to_str().unwrap()}));
+    approve_and_finish(&h, &id, json!({}));
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert!(final_path(&h).is_file());
+    assert_eq!(files_under(&h.shows()), BTreeSet::new());
+    assert_eq!(own_settings(&h, &id), before);
+}
+
+/// The folder is set after the disc came in and before the job is held: the job does not take it by itself, and the
+/// message says that the review files the film.
+#[test]
+fn a_folder_set_during_the_rip_is_named_by_the_hold_and_taken_by_the_approval() {
+    let h = harness(&[], json!({"movies_root": null}));
+    h.insert("tok0", "movie-direct");
+    h.run_until("Ejected");
+    let id = job_id(&h);
+    let path = h.data().join("settings.json");
+    fs::write(&path, with_folder(json_of(&path), "movies_root", h.library()).to_string()).unwrap();
+    h.restart();
+    h.wait("NeedsReview", |h| h.state_of(&id) == "NeedsReview");
+    h.settle();
+    let held = h.notifications().into_iter().find(|n| matches!(n.event, NotifyEvent::NeedsReview { .. }));
+    let told = format!(
+        "Synthetic Movie: no folder for films was set when this disc came in. One is set now, so this files it: \
+         lazymkvctl review {id}"
+    );
+    assert_eq!(held.expect("a held notification").message, told);
+    approve_and_finish(&h, &id, json!({}));
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+}
+
+/// An approval while no Movies folder is set is taken, and the job is held again.
+#[test]
+fn an_approval_with_no_movies_folder_set_holds_the_film_again() {
+    let h = harness(&[], json!({"movies_root": null}));
+    let id = run_to(&h, "NeedsReview");
+    h.settle();
+    let (before, first) = (own_settings(&h, &id), h.transitions(&id).len());
+    let mut c = copy_client(&h);
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": {}}));
+    let again = |h: &Harness| {
+        h.transitions(&id).iter().skip(first).any(|line| matches!(line.new, State::NeedsReview { .. }))
+    };
+    h.wait("held again", again);
+    h.settle();
+    assert_eq!(h.state_of(&id), "NeedsReview");
+    assert_eq!(own_settings(&h, &id), before);
+    set_settings(&h, json!({"movies_root": h.library().to_str().unwrap()}));
+    approve_and_finish(&h, &id, json!({}));
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+}
+
+/// The job's own staging folder may not lie inside a library folder, so a folder that holds it is not taken: the
+/// approval is refused with the settings' own sentence, and nothing of the job changes.
+#[test]
+fn a_folder_that_holds_the_jobs_staging_folder_is_refused() {
+    let h = harness(&[], json!({"movies_root": null, "tuning_root": null}));
+    let id = run_to(&h, "NeedsReview");
+    h.settle();
+    let around = h.staging().parent().unwrap().to_path_buf();
+    // The engine's own staging folder is another one by now, so its settings take the folder.
+    set_settings(&h, json!({"staging_root": "/elsewhere/staging", "movies_root": around.to_str().unwrap()}));
+    let (before, first) = (own_settings(&h, &id), h.transitions(&id).len());
+    let mut c = copy_client(&h);
+    let refusal = c.err("review_action", json!({"job": id, "action": "approve", "overrides": {}}));
+    let head = format!("staging_root {} is inside movies_root {}: ", h.staging().display(), around.display());
+    assert!(refusal.starts_with(&head), "{refusal}");
+    h.settle();
+    assert_eq!((h.state_of(&id).as_str(), h.transitions(&id).len()), ("NeedsReview", first));
+    assert_eq!(own_settings(&h, &id), before);
+    assert!(!h.job_dir(&id).join("review.json").exists());
+}
+
+/// A folder that cannot be written into the job's own settings refuses the approval: a restart would decide without it.
+#[test]
+fn a_folder_that_cannot_be_kept_refuses_the_approval() {
+    let h = harness(&[], json!({"movies_root": null}));
+    let id = run_to(&h, "NeedsReview");
+    h.settle();
+    set_settings(&h, json!({"movies_root": h.library().to_str().unwrap()}));
+    let path = h.job_dir(&id).join("settings.json");
+    let kept = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let mut c = copy_client(&h);
+    let refusal = c.err("review_action", json!({"job": id, "action": "approve", "overrides": {}}));
+    assert!(refusal.starts_with(&format!("{}: ", path.display())), "{refusal}");
+    h.settle();
+    assert_eq!(h.state_of(&id), "NeedsReview");
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, kept).unwrap();
+    approve_and_finish(&h, &id, json!({}));
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+}
+
+/// A film held after its whole-disc copy takes the folder with the answer that starts the extraction, so it is not
+/// held a second time for it. Its sheet there says nothing of the folder.
+#[test]
+fn a_film_held_after_its_copy_takes_the_folder_with_its_first_answer() {
+    let mut settings = common::copy_only();
+    settings["movies_root"] = Value::Null;
+    let h = harness(&["movie-direct-copy-plan", "movie-direct-copy"], settings);
+    let id = common::held_after_copy(&h, "movie-direct");
+    h.settle();
+    let (_, text) = head_and_sheet(&h, &id);
+    assert!(!text.contains("Movies folder"), "{text}");
+    set_settings(&h, json!({"movies_root": h.library().to_str().unwrap()}));
+    let mut c = copy_client(&h);
+    common::approve_titles(&mut c, &id, 0);
+    wait_filed(&h, &id);
+    let holds = h.transitions(&id).iter().filter(|line| matches!(line.new, State::NeedsReview { .. })).count();
+    assert_eq!(holds, 1);
+    assert!(h.library().join(common::FINAL).is_file());
 }
 
 #[test]
@@ -2924,10 +3129,8 @@ fn a_tv_disc_identified_through_its_seasons_is_held_with_no_path() {
     h.settle();
     let held = h.notifications().into_iter().find(|n| matches!(n.event, NotifyEvent::NeedsReview { .. }));
     let message = held.expect("a held notification").message;
-    let told = format!(
-        ": no folder for shows was set when this disc came in, so I could not file it. Set one, then: lazymkvctl \
-         rip-again {id}, and put the disc in again."
-    );
+    let told =
+        format!(": no folder for shows is set, so I could not file it. Set one, then: lazymkvctl review {id}");
     assert!(message.ends_with(&told), "{message}");
 }
 

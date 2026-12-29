@@ -63,6 +63,8 @@ struct State {
     connects: Vec<(String, u16)>,
     connect_answers: HashMap<(String, u16), Result<(), TransportError>>,
     gates: HashMap<String, Gate>,
+    /// Whether `get` and `connect` panic with what they were given.
+    panics: bool,
 }
 
 /// Replays recorded answers by URL. Several answers for one URL are served in the order they were added, and the last
@@ -186,6 +188,18 @@ impl RecordedTransport {
         locked(&self.state).connects.clone()
     }
 
+    /// Makes every later `get` and `connect` panic, with all that it was given in the panic's text. Def: the desktop
+    /// app's engine part, task 12. Use: the same.
+    pub fn panic_with_what_comes(&self) {
+        locked(&self.state).panics = true;
+    }
+
+    /// Panics with `given` when `panic_with_what_comes` was called.
+    fn may_panic(&self, given: std::fmt::Arguments) {
+        let panics = locked(&self.state).panics;
+        assert!(!panics, "the recorded transport was made to panic with {given}");
+    }
+
     /// Waits on the URL's gate, then serves its next answer; a URL with none is listed in `unrecorded`. The one path
     /// `get` and `post` share.
     fn serve(&self, url: &str) -> Result<Response, TransportError> {
@@ -217,6 +231,7 @@ impl HttpTransport for RecordedTransport {
             let sent = headers.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
             state.requests.push((url.to_string(), sent));
         }
+        self.may_panic(format_args!("{url} {headers:?}"));
         self.serve(url)
     }
 
@@ -230,8 +245,9 @@ impl HttpTransport for RecordedTransport {
     }
 
     fn connect(&self, host: &str, port: u16) -> Result<(), TransportError> {
-        let mut state = locked(&self.state);
-        state.connects.push((host.to_string(), port));
+        locked(&self.state).connects.push((host.to_string(), port));
+        self.may_panic(format_args!("{host}:{port}"));
+        let state = locked(&self.state);
         match state.connect_answers.get(&(host.to_string(), port)) {
             Some(outcome) => outcome.clone(),
             None => Err(TransportError::Unrecorded(format!("{host}:{port}"))),

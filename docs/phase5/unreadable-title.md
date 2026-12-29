@@ -47,7 +47,8 @@ message: The Office: the drive could not read the whole disc. Clean the disc and
          be read; 2 of 3 titles are kept; the disc was ejected; clean it and put it in again
 ```
 
-`lazymkvctl status` shows the job as `Failed` with class `MediaReadError` and only the part after `Details:`.
+`lazymkvctl status` shows the job as `Failed` with class `MediaReadError`, the part after `Details:` as `message`, and,
+since 2026-12-29, the whole text as `sentence`.
 `job.log` has one line for each try:
 
 ```
@@ -100,9 +101,9 @@ the first real failure is that recording. The value is looked at again then.
 3. A copy's first read failure ejects the disc too.
 4. A job that waits for a title is never cleaned up by age, and there is no reminder.
 5. No recording of a damaged disc is made on purpose.
-6. The owner looks once whether the slot-loading drive pulls an ejected disc in again by itself. **Still open.** It is
-   needed before the mini PC gets this build: if the drive does, a disc with an unread title would be tried and ejected
-   without end while nobody is there, and a guard is added first.
+6. The owner looks once whether the slot-loading drive pulls an ejected disc in again by itself. **Answered on
+   2026-12-28: "It stays out".** So no guard was added. A drive that does pull it in would try and eject a disc with an
+   unread title without end while nobody is there.
 
 ## Rulings
 
@@ -188,8 +189,14 @@ built on:
 | Windows | 6469 | 6554 | 0 | 16 |
 | macOS | no result, the job was cancelled | 6373 | 0 | 6 |
 
-Not tested: a real disc with a bad spot, a real slot-loading drive with an ejected disc left in it, and an eject that
-hangs.
+Not tested: a real disc with a bad spot, and an eject that hangs. That the slot-loading drive leaves an ejected disc
+out is what the owner saw, not a test with lazymkv.
+
+## On the mini PC
+
+The mini PC runs a build with PU-5 since 2026-12-29: a package of main aaaea19d, installed at the end of the menu
+runtime's step 5 with the owner's yes. Its self-test passed 16 of 16. The self-test does not touch what PU-5 changed,
+and no disc was put in for it.
 
 ## For whoever comes next
 

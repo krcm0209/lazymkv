@@ -640,7 +640,7 @@ one.
 | `waiting`, `makemkv` | waiting: makemkv: ... | Casablanca: MakeMKV's key has run out, or this MakeMKV is too old. On the ripping PC, open MakeMKV, choose Help, then Register, and type a current key, or install the newest MakeMKV. I go on by myself after that. Details: ... |
 | `waiting`, `network` | waiting: network: ... | Casablanca: MakeMKV needs the internet for this disc and cannot reach it. Check the connection. I try again by myself. Details: ... |
 | `waiting`, `lookup` | waiting: lookup: ... | Casablanca: TheDiscDB or TMDb gave no usable answer. I try again by myself. Details: ... |
-| `waiting`, `tool` | waiting: tool: ... | Casablanca: a program I need is missing or too old. To see which one: lazymkvctl selftest. I go on by myself once it is there. Details: ... |
+| `waiting`, `tool` | waiting: tool: ... | Casablanca: a program I need is missing or too old. To see which one: lazymkvctl selftest --plain. I go on by myself once it is there. Details: ... |
 | `resumed` | resumed | Casablanca: I am going on again. |
 | `failed`, `MediaReadError` | MESSAGE; try the other drive | Casablanca: the drive could not read the whole disc. Clean the disc and put it in again, and I go on where I stopped. If that does not help, try the other drive. Details: ... |
 | `failed`, `DriveIncapable` | MESSAGE | Casablanca: this drive cannot read this kind of disc. Try the other drive. Details: ... |
@@ -687,11 +687,12 @@ disc in drive D"; the region's words end with "Then put the disc in again."; `fi
 on the film's length; a filed job is named by its plan's title also after a doubt the owner approved. After the review
 of the whole branch: a job that may go on while its disc is out says "I can go on. Put the disc in again."; a failed
 step of the disc phase says that `retry` needs the disc in the drive; a hold with no reason and no library folder says
-that no folder for films or shows was set, and to set one and rip the disc again; a wait for a lookup with no working
-TMDb token says how to set one, and that lazymkv goes on within an hour; `path_collision` reads "The place where a file
-would go is already taken."; a film of more than one file names their number and the folder; a read error in a copy says
-"I try again". `test-message` (Task 12) leaves out a channel that the setting `messages` has switched off and says so.
-`eject_failed` for a disc that could not be read (PU-5) says "the drive did not let the disc go. Take it out by hand."
+that no folder for films or shows is set, and to set one and answer the review (since 2026-12-28; before, to rip the
+disc again), and a hold with a reason says it after its reasons; a wait for a lookup with no working TMDb token says how
+to set one, and that lazymkv goes on within an hour; `path_collision` reads "The place where a file would go is already
+taken."; a film of more than one file names their number and the folder; a read error in a copy says "I try again".
+`test-message` (Task 12) leaves out a channel that the setting `messages` has switched off and says so. `eject_failed`
+for a disc that could not be read (PU-5) says "the drive did not let the disc go. Take it out by hand."
 
 - [ ] **Step 1: Write the failing tests**: one test per table that walks every row and compares the whole text;
   `the_first_words_are_the_title_the_discs_name_or_the_drive` with the four cases (a sure identity; an ambiguous one;

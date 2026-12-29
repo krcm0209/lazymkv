@@ -267,8 +267,22 @@ impl Session<'_> {
         0
     }
 
+    /// The library folder that is not set, so that no answer files the job; None for a job that has it.
+    fn missing_folder(&self) -> Option<&'static str> {
+        let folder = if self.doc.tv { "Shows" } else { "Movies" };
+        self.doc.no_library_folder.then_some(folder)
+    }
+
+    /// Says before the last question that filing now would hold the job again for want of a library folder.
+    fn say_no_folder(&mut self) {
+        if let Some(folder) = self.missing_folder() {
+            let _ = writeln!(self.out, "No {folder} folder is set. Filing now would hold the job again.");
+        }
+    }
+
     /// Ruling T34-E30, read from the document and `words` only: `IDENTITY_UNANSWERED` when the identity point is open
-    /// (answerable, with a reason), `words` give no identity and a wanted title has no final path; then
+    /// (answerable, with a reason), the job names no film, `words` give none and a wanted title has no final path (one
+    /// of a known film may have none for want of a library folder); then
     /// `TITLES_UNANSWERED` when `words` give no title answer and two or more wanted titles share a final path. The
     /// engine holds such a job again.
     fn unanswered_points(&self, words: &[(String, String)]) -> Vec<String> {
@@ -287,8 +301,8 @@ impl Session<'_> {
                 && !point.reasons.is_empty()
                 && point.items.iter().any(|id| id == IDENTITY_ID)
         });
-        let identity_given = words.iter().any(|(id, _)| id == IDENTITY_ID);
-        if identity_open && !identity_given && wanted.iter().any(|title| title.final_path.is_none()) {
+        let known = self.doc.identity.tmdb.is_some() || words.iter().any(|(id, _)| id == IDENTITY_ID);
+        if identity_open && !known && wanted.iter().any(|title| title.final_path.is_none()) {
             unanswered.push(IDENTITY_UNANSWERED.to_string());
         }
         let items = self.doc.titles.iter().flat_map(|title| &title.items);
@@ -416,8 +430,9 @@ impl Session<'_> {
     /// for a held job and `REFILED` for a filed job. With something left `unanswered` the engine holds the job again,
     /// so each gets `Accepted. The job will be held again until <what> is answered.` in place of the accepted line:
     /// `the file at <path>` for a collision (ruling T32-E26), `TITLES_UNANSWERED` or `IDENTITY_UNANSWERED` (ruling
-    /// T34-E30). A job held after its copy gets `EXTRACTED` (sentence 19), and nothing is said to be left unanswered:
-    /// the engine refuses answers that give no title a role, and holds the extracted job again for what it still needs.
+    /// T34-E30); and with no library folder set, `Accepted. The job will be held again until a <kind> folder is set.` A
+    /// job held after its copy gets `EXTRACTED` (sentence 19), and nothing is said to be left unanswered: the engine
+    /// refuses answers that give no title a role, and holds the extracted job again for what it still needs.
     fn send(&mut self, answers: &Answers, unanswered: &[String]) -> i32 {
         let (action, accepted) = match self.doc.held {
             HeldAs::Filed => ("refinalise", REFILED),
@@ -425,15 +440,17 @@ impl Session<'_> {
             HeldAs::Gate => ("approve", ACCEPTED),
         };
         let unanswered = if self.after_copy() { &[] } else { unanswered };
+        let answers_wanted = unanswered.iter().map(|what| format!("{what} is answered"));
+        let folder_wanted = self.missing_folder().map(|folder| format!("a {folder} folder is set"));
+        let held_until: Vec<String> = answers_wanted.chain(folder_wanted).collect();
         match self.peer.ask("review_action", approval(&self.job, answers, action)) {
-            Ok(_) if unanswered.is_empty() => {
+            Ok(_) if held_until.is_empty() => {
                 let _ = writeln!(self.out, "{accepted}");
                 0
             }
             Ok(_) => {
-                for what in unanswered {
-                    let said = format!("Accepted. The job will be held again until {what} is answered.");
-                    let _ = writeln!(self.out, "{said}");
+                for until in held_until {
+                    let _ = writeln!(self.out, "Accepted. The job will be held again until {until}.");
                 }
                 0
             }

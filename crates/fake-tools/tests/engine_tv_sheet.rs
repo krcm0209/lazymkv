@@ -13,7 +13,7 @@ use common::{
     answer_film_result, answer_show, doc_title, episodes, not_wanted, numbers_on, two_discs, Client, SECOND, SHOW,
 };
 use lazymkv_clients::{dischash_url, record_url, season_url, TransportError};
-use lazymkv_core::job::Event;
+use lazymkv_core::job::{Event, NotifyEvent};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::plan::tv::SeasonSession;
 use lazymkv_core::plan::PlannedRole;
@@ -799,13 +799,43 @@ fn a_tv_job_with_no_shows_folder_is_held_again_and_says_so() {
     assert_eq!(stand, answered.map(|(title, word, suggested)| (title, word.to_string(), suggested)));
     let point = doc.points.iter().find(|point| point.kind == PointKind::Titles);
     let point = point.unwrap_or_else(|| panic!("the episodes point: {}", serde_json::to_string_pretty(&doc).unwrap()));
-    let why = "Nothing was filed: no Shows folder is set. Set tv_root and file the job again.";
+    let why = "Nothing was filed: no Shows folder is set. Set tv_root, then answer this review.";
     assert!(point.sentence.contains(why), "{}", point.sentence);
     // Setting the folder is not an answer on the sheet: the point takes none, and the head line counts it as open.
     assert!(!point.answerable, "{point:?}");
     let head = lazymkv_core::review_doc::render(&doc).lines().next().unwrap().to_string();
     assert!(head.ends_with("One point is open and cannot be answered yet."), "{head}");
     assert!(files_under(h.library()).is_empty(), "{:?}", files_under(h.library()));
+    // The answers were saved, so once the folder is set an approval that answers nothing files the episodes.
+    let own = || serde_json::from_str::<Value>(&job_file(&h, &id, "settings.json")).unwrap();
+    let mut settings = own();
+    assert_eq!(settings["tv_root"], Value::Null);
+    fs::create_dir_all(h.shows()).unwrap();
+    c.ok("settings_set", json!({"tv_root": h.shows().to_str().unwrap()}));
+    let doc = sheet(&mut c, &id, json!({}));
+    let text = lazymkv_core::review_doc::render(&doc);
+    assert!(!text.contains("Shows folder"), "{text}");
+    assert!(text.contains("Files as:"), "{text}");
+    approve_and_file(&h, &mut c, &id, json!({}));
+    assert_eq!(files_under(&h.shows()), mapped_files());
+    assert_eq!(h.job_ids(), [id.clone()]);
+    settings["tv_root"] = json!(h.shows().to_str().unwrap());
+    assert_eq!(own(), settings, "only the one folder is taken");
+}
+
+/// The folder is set before the first answer: the approval that names the show takes it, and nothing is held twice.
+#[test]
+fn a_show_held_with_no_shows_folder_files_with_its_first_answers_once_it_is_set() {
+    let all = ["movie-direct", "tv-mapped-season", "tv-unknown-season"];
+    let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &all, json!({}));
+    let id = held(&h);
+    let mut c = client(&h);
+    fs::create_dir_all(h.shows()).unwrap();
+    c.ok("settings_set", json!({"tv_root": h.shows().to_str().unwrap()}));
+    approve_and_file(&h, &mut c, &id, json!({"identity": SHOW, "titles": every_title()}));
+    assert_eq!(files_under(&h.shows()), mapped_files());
+    let holds = h.transitions(&id).iter().filter(|line| line.new.as_str() == "NeedsReview").count();
+    assert_eq!(holds, 1);
 }
 
 /// Review point 4: the engine stops right after the approval is persisted. After the restart the job files the same
@@ -1447,6 +1477,25 @@ fn a_filed_tv_job_is_given_a_film_and_its_file_moves_to_the_films_folder() {
     assert!(h.shows().is_dir(), "the Shows folder is a library root");
 }
 
+/// Only the approval of a held job takes a folder that was missing, so a filed film's sheet built for a show names no
+/// file under a Shows folder that was set since: filing again would not use it.
+#[test]
+fn a_filed_films_sheet_for_a_show_names_no_file_in_a_folder_set_since() {
+    let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &["movie-direct"], json!({}));
+    h.insert("tok0", "movie-direct");
+    let id = format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase());
+    ended_once(&h, &id);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/tv-mapped-season");
+    h.http().answer(&record_url(SHOW), 200, &fs::read(corpus.join("tmdb-tv-answer.json")).unwrap());
+    h.http().answer(&season_url(SHOW.id, 1), 200, &fs::read(corpus.join("tmdb-season-answer.json")).unwrap());
+    let mut c = client(&h);
+    fs::create_dir_all(h.shows()).unwrap();
+    c.ok("settings_set", json!({"tv_root": h.shows().to_str().unwrap()}));
+    let doc = sheet(&mut c, &id, json!({"identity": SHOW, "season": 1}));
+    assert_eq!(doc.show.expect("a show's sheet").naming, None);
+}
+
 /// Design part 8.7: a filed film is given a show, its title episode 1. The file moves under the Shows folder, and the
 /// film's folder it leaves empty is removed; the Movies folder stays.
 #[test]
@@ -1683,6 +1732,32 @@ fn a_film_plan_answered_as_a_show_files_what_was_ripped() {
     let plan = h.record(&id).plan.expect("a plan");
     assert_eq!(plan.kind, lazymkv_core::lookup::Kind::Tv);
     assert_eq!(plan.kind_source, lazymkv_core::plan::KindSource::Owner);
+}
+
+/// A job planned as a film and answered as a show takes the Shows folder, and its Movies folder stays as it was.
+#[test]
+fn a_film_answered_as_a_show_takes_the_shows_folder() {
+    let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &EPISODES, json!({"movies_root": null}));
+    h.insert("tok0", DISC);
+    let id = format!("{}-1", h.fingerprint(DISC).to_ascii_lowercase());
+    ended_once(&h, &id);
+    assert_eq!(h.state_of(&id), "NeedsReview", "{:?}", h.record(&id).message);
+    // Its plan names no film, so the message asks for no Movies folder: a show needs none.
+    let mut sent = h.notifications().into_iter();
+    let held = sent.find(|sent| matches!(sent.event, NotifyEvent::NeedsReview { .. }));
+    let held = held.expect("the held notification").message;
+    assert!(!held.contains("folder") && held.ends_with(&format!("lazymkvctl review {id}")), "{held}");
+    answer_show(&h);
+    let mut c = client(&h);
+    let roots = json!({"movies_root": h.library().to_str().unwrap(), "tv_root": h.shows().to_str().unwrap()});
+    fs::create_dir_all(h.shows()).unwrap();
+    c.ok("settings_set", roots);
+    let doc = sheet(&mut c, &id, json!({"identity": SHOW, "season": 1}));
+    let title = doc_title(&doc, "t00-00800");
+    approve_and_file(&h, &mut c, &id, json!({"identity": SHOW, "titles": [episodes(title, 1, &[1, 2])]}));
+    assert_eq!(files_under(&h.shows()), BTreeSet::from([episode_file("S01E01-E02", None)]));
+    let own: Value = serde_json::from_str(&job_file(&h, &id, "settings.json")).unwrap();
+    assert_eq!((&own["tv_root"], &own["movies_root"]), (&json!(h.shows().to_str().unwrap()), &Value::Null));
 }
 
 /// Design part 8.6 (Z6): a TV job filed through the sheet is remembered. Its files are gone from the library (the

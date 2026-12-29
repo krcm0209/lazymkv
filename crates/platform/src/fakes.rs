@@ -15,8 +15,8 @@ use lazymkv_core::job::Tool;
 
 use crate::localtime::format_local_time;
 use crate::{AppProgram, Autostart, ConnectError, DriveEvent, DriveWatcher, Ejector, Host, IpcConnector, IpcStream,
-    IpcTransport, KeepAwake, KillHandle, Reach, RunError, SecretStore, ShareConnector, TaskKind, Tray, TrayMessage,
-    TrayView};
+    IpcTransport, KeepAwake, KillHandle, NoReach, Reach, RunError, SecretStore, ShareConnector, TaskKind,
+    TaskState, Tray, TrayMessage, TrayView};
 
 /// Locks `mutex`, ignoring a poison left by a panicked test thread, so one failed test does not cascade into others.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -246,6 +246,8 @@ pub enum AutostartCall {
     Remove,
     /// `run` of this task.
     Run(TaskKind),
+    /// `state` of this task.
+    State(TaskKind),
 }
 
 /// Whether a `FakeAutostart` has its tasks, what it was asked and how its next call fails.
@@ -254,11 +256,13 @@ struct AutostartState {
     registered: bool,
     calls: Vec<AutostartCall>,
     fail: Option<String>,
+    /// What `state` answers, in place of `Ready` or `Missing`.
+    answer: Option<Result<TaskState, String>>,
 }
 
-/// Tasks that start nothing: they are there after `install` and gone after `remove`, and `run` says `Missing` while
-/// they are not there. It keeps every call. Clones share one record, so a test hands one over and reads the other.
-/// Def: the desktop app's shell, task 5. Use: the same, task 9.
+/// Tasks that start nothing: they are there after `install` and gone after `remove`, and `run` and `state` say
+/// `Missing` while they are not there. It keeps every call. Clones share one record, so a test hands one over and reads
+/// the other. Def: the desktop app's shell, task 5. Use: the same, task 9.
 #[derive(Clone, Default)]
 pub struct FakeAutostart {
     state: Arc<Mutex<AutostartState>>,
@@ -279,6 +283,12 @@ impl FakeAutostart {
     /// Def: the desktop app's shell, task 5.
     pub fn fail_next(&self, message: &str) {
         lock(&self.state).fail = Some(message.to_string());
+    }
+
+    /// What `state` answers from now on, whether the tasks are registered or not.
+    /// Def: the desktop app's engine part, task 10.
+    pub fn set_state(&self, state: Result<TaskState, String>) {
+        lock(&self.state).answer = Some(state);
     }
 
     /// Records `call`; the state after it, or the failure a test asked for.
@@ -310,6 +320,12 @@ impl Autostart for FakeAutostart {
         } else {
             Err(RunError::Missing)
         }
+    }
+
+    fn state(&self, kind: TaskKind) -> Result<TaskState, String> {
+        let state = self.called(AutostartCall::State(kind))?;
+        let registered = if state.registered { TaskState::Ready } else { TaskState::Missing };
+        state.answer.clone().unwrap_or(Ok(registered))
     }
 }
 
@@ -395,6 +411,8 @@ impl AppProgram for FakeApp {
 struct SharesState {
     free: BTreeMap<String, u64>,
     reach: BTreeMap<String, Reach>,
+    /// Why each root that `refuse` was told of is unreachable.
+    refusals: BTreeMap<String, NoReach>,
     volumes: BTreeMap<String, String>,
     stalls: BTreeMap<String, Gate>,
     /// Each root whose bounded listings `stall_listings` holds, with its gate. Def: whole-branch review B1.
@@ -404,15 +422,34 @@ struct SharesState {
     /// The `reach` calls of each root, counted at entry, before a stall. Def: PR #14 review round 1 (R33).
     /// Use: PR #14 review round 1 (R33, R34, R11).
     reaches: BTreeMap<String, usize>,
+    /// The `ask_again` calls of each root.
+    asked_again: BTreeMap<String, usize>,
     /// The `free_bytes` calls of each root, counted at entry, before a stall. Def: PR #14 review round 1 (R33).
     /// Use: PR #14 review round 1 (R33, R34, R11).
     free_reads: BTreeMap<String, usize>,
     /// Per root, `set_reach_after`'s countdown: how many more `reach` calls answer as before, and the answer that
     /// takes over after them. Def: PR #14 review round 1 (R28). Use: PR #14 review round 1 (R28).
-    reach_after: BTreeMap<String, (usize, Reach)>,
+    reach_after: BTreeMap<String, (usize, Reach, Option<NoReach>)>,
     /// Per root, `set_free_after`'s countdown: how many more `free_bytes` calls answer as before, and the free bytes
     /// that take over after them. Def: T35-5. Use: T35-5.
     free_after: BTreeMap<String, (usize, u64)>,
+    /// The logins `accept_login` was told of, each as (share, name, password).
+    accepted: Vec<[String; 3]>,
+    /// The `try_login` calls, counted at entry, before a stall.
+    logins: usize,
+    /// Whether `reach`, `free_bytes` and `try_login` panic with what they were given.
+    panics: bool,
+}
+
+impl SharesState {
+    /// `reach(root)` answers `reach` from now on, for the reason `why` and for no earlier one.
+    fn answer(&mut self, root: &str, reach: Reach, why: Option<NoReach>) {
+        self.reach.insert(root.to_string(), reach);
+        match why {
+            Some(why) => self.refusals.insert(root.to_string(), why),
+            None => self.refusals.remove(root),
+        };
+    }
 }
 
 /// One stall's state: whether it was released, and how many calls wait on it (engine.md:584).
@@ -452,7 +489,13 @@ impl FakeShares {
     /// T8-a).
     /// Def: T8. Use: T22 to T29.
     pub fn set_reach(&self, root: &str, reach: Reach) {
-        lock(&self.state).reach.insert(root.to_string(), reach);
+        lock(&self.state).answer(root, reach, None);
+    }
+
+    /// Makes `root` unreachable for the reason `why`, which `refusal(root)` then gives. A later `set_reach` of `root`
+    /// ends both. Def: the desktop app's engine part, task 9. Use: the same.
+    pub fn refuse(&self, root: &str, why: NoReach) {
+        lock(&self.state).answer(root, refused(root, why), Some(why));
     }
 
     /// Gives `b` the volume `a` has at the time of the call, so `volume(b)` then returns what `volume(a)` returned
@@ -511,7 +554,37 @@ impl FakeShares {
     /// on. A later `set_reach_after` of the same root replaces the countdown. Def: PR #14 review round 1 (R28).
     /// Use: PR #14 review round 1 (R28).
     pub fn set_reach_after(&self, root: &str, calls: usize, reach: Reach) {
-        lock(&self.state).reach_after.insert(root.to_string(), (calls, reach));
+        lock(&self.state).reach_after.insert(root.to_string(), (calls, reach, None));
+    }
+
+    /// `set_reach_after` with what `refuse(root, why)` sets: the share answers `calls` more times, and is then gone.
+    /// Def: the desktop app's engine part, task 9. Use: the same.
+    pub fn refuse_after(&self, root: &str, calls: usize, why: NoReach) {
+        lock(&self.state).reach_after.insert(root.to_string(), (calls, refused(root, why), Some(why)));
+    }
+
+    /// How many times `ask_again(root)` was called. Def: the desktop app's engine part, task 9. Use: the same.
+    pub fn asked_again(&self, root: &str) -> usize {
+        lock(&self.state).asked_again.get(root).copied().unwrap_or(0)
+    }
+
+    /// Makes `try_login` take this login at `share`; it refuses every other one with `LoginRefused`. A share that
+    /// `refuse` was told of answers a login with that reason, and one that is stalled holds it. The text beside the
+    /// reason is `the fake refused it: ` and the reason's name. Def: the desktop app's engine part, task 12. Use: the
+    /// same.
+    pub fn accept_login(&self, share: &str, user: &str, secret_half: &str) {
+        lock(&self.state).accepted.push([share, user, secret_half].map(str::to_string));
+    }
+
+    /// How many times `try_login` was called. Def: the desktop app's engine part, task 12. Use: the same.
+    pub fn logins(&self) -> usize {
+        lock(&self.state).logins
+    }
+
+    /// Makes every later `reach`, `free_bytes` and `try_login` panic, with all that it was given in the panic's text.
+    /// Def: the desktop app's engine part, task 12. Use: the same.
+    pub fn panic_with_what_comes(&self) {
+        lock(&self.state).panics = true;
     }
 
     /// Lets the next `reads` calls of `free_bytes(root)` answer as before; every later one answers `bytes`, as if
@@ -526,6 +599,17 @@ impl FakeShares {
         let gate = lock(&self.state).stalls.get(root).cloned();
         wait_open(gate);
     }
+
+    /// Panics with `root` when `panic_with_what_comes` was called.
+    fn may_panic(&self, root: &str) {
+        let panics = lock(&self.state).panics;
+        assert!(!panics, "the fake was made to panic at {root}");
+    }
+}
+
+/// What `reach` answers for a root that is refused for the reason `why`.
+fn refused(root: &str, why: NoReach) -> Reach {
+    Reach::Unreachable(format!("{root} was refused: {why:?}"))
 }
 
 /// Waits while `gate` is closed, counted as one of its waiting calls; returns at once with no gate.
@@ -584,15 +668,14 @@ impl ShareConnector for FakeShares {
     fn reach(&self, root: &str) -> Reach {
         *lock(&self.state).reaches.entry(root.to_string()).or_default() += 1;
         self.pass(root);
+        self.may_panic(root);
         let mut state = lock(&self.state);
         // `set_reach_after`'s countdown: answer as before while calls are left, then take the new answer for good.
         match state.reach_after.remove(root) {
-            Some((left, reach)) if left > 0 => {
-                state.reach_after.insert(root.to_string(), (left - 1, reach));
+            Some((left, reach, why)) if left > 0 => {
+                state.reach_after.insert(root.to_string(), (left - 1, reach, why));
             }
-            Some((_, reach)) => {
-                state.reach.insert(root.to_string(), reach);
-            }
+            Some((_, reach, why)) => state.answer(root, reach, why),
             None => {}
         }
         state.reach.get(root).cloned().unwrap_or(Reach::Reachable)
@@ -601,6 +684,7 @@ impl ShareConnector for FakeShares {
     fn free_bytes(&self, root: &str) -> io::Result<u64> {
         *lock(&self.state).free_reads.entry(root.to_string()).or_default() += 1;
         self.pass(root);
+        self.may_panic(root);
         let mut state = lock(&self.state);
         // `set_free_after`'s countdown: answer as before while reads are left, then take the new free bytes for good.
         match state.free_after.remove(root) {
@@ -633,6 +717,34 @@ impl ShareConnector for FakeShares {
             return None;
         }
         state.access.get(root).copied()
+    }
+
+    fn refusal(&self, root: &str) -> Option<NoReach> {
+        lock(&self.state).refusals.get(root).copied()
+    }
+
+    fn ask_again(&self, root: &str) {
+        *lock(&self.state).asked_again.entry(root.to_string()).or_default() += 1;
+    }
+
+    fn try_login(&self, share: &str, user: &str, typed: &str) -> Result<(), (NoReach, String)> {
+        lock(&self.state).logins += 1;
+        self.pass(share);
+        let state = lock(&self.state);
+        let accepted = state.accepted.iter().any(|login| *login == [share, user, typed]);
+        let (panics, refusal) = (state.panics, state.refusals.get(share).copied());
+        drop(state);
+        // The text holds the made-up password on purpose: a test looks for it in all that the engine writes. CodeQL
+        // takes the same text in `assert!` for a leak.
+        if panics {
+            std::panic::panic_any(format!("the fake was made to panic at {share} with {user} and {typed}"));
+        }
+        let why = match refusal {
+            Some(why) => why,
+            None if accepted => return Ok(()),
+            None => NoReach::LoginRefused,
+        };
+        Err((why, format!("the fake refused it: {why:?}")))
     }
 
     fn before_listing(&self, dir: &Path) {
@@ -990,7 +1102,7 @@ mod tests {
     use super::*;
     use crate::{AppProgram, Autostart, ConnectError, DriveEvent, DriveWatcher, Ejector, GuardedChild, Host,
         IpcConnector, IpcTransport, KeepAwake, Platform, ProcessGuard, Reach, RunError, SecretStore, ShareConnector,
-        Spawn, TaskKind, Tray, TrayIcon, TrayMessage, TrayView};
+        Spawn, TaskKind, TaskState, Tray, TrayIcon, TrayMessage, TrayView};
 
     const SHORT: Duration = Duration::from_millis(10);
 
@@ -1081,6 +1193,22 @@ mod tests {
         tasks.fail_next("kept");
         assert_eq!(tasks.remove(), Err("kept".to_string()));
         assert_eq!(tasks.run(TaskKind::App), Ok(()));
+    }
+
+    #[test]
+    fn a_fake_autostart_says_how_its_tasks_stand() {
+        let tasks = FakeAutostart::new();
+        assert_eq!(tasks.state(TaskKind::Engine), Ok(TaskState::Missing));
+        assert_eq!(tasks.install(), Ok(()));
+        assert_eq!(tasks.state(TaskKind::Engine), Ok(TaskState::Ready));
+        tasks.fail_next("no answer");
+        assert_eq!(tasks.state(TaskKind::App), Err("no answer".to_string()));
+        for answer in [Ok(TaskState::Off), Err("refused".to_string())] {
+            tasks.set_state(answer.clone());
+            assert_eq!(tasks.state(TaskKind::App), answer);
+        }
+        assert_eq!(tasks.calls()[..3], [AutostartCall::State(TaskKind::Engine), AutostartCall::Install,
+            AutostartCall::State(TaskKind::Engine)]);
     }
 
     #[test]
@@ -1216,6 +1344,29 @@ mod tests {
         assert_eq!(shares.access("/m"), Some("lazymkv's stored credential"));
         shares.set_reach("/s", Reach::Reachable);
         assert_eq!(shares.access("/s"), Some("the session's access"));
+    }
+
+    /// A refused root gives its word until it is told otherwise; a root that is only unreachable gives none.
+    #[test]
+    fn the_fake_gives_the_reason_it_was_given() {
+        let shares = FakeShares::new();
+        assert_eq!(shares.refusal("/s"), None);
+        shares.refuse("/s", NoReach::LoginRefused);
+        assert!(matches!(shares.reach("/s"), Reach::Unreachable(_)));
+        assert!(shares.free_bytes("/s").is_err());
+        assert_eq!((shares.refusal("/s"), shares.refusal("/m")), (Some(NoReach::LoginRefused), None));
+        shares.set_reach("/s", Reach::Unreachable("cable out".to_string()));
+        assert_eq!(shares.refusal("/s"), None);
+        shares.refuse("/s", NoReach::NoShare);
+        shares.set_reach_after("/s", 0, Reach::Reachable);
+        assert_eq!((shares.reach("/s"), shares.refusal("/s")), (Reach::Reachable, None));
+        // A share that goes away has its reason only from then on.
+        shares.refuse_after("/s", 1, NoReach::NoAnswer);
+        assert_eq!((shares.reach("/s"), shares.refusal("/s")), (Reach::Reachable, None));
+        assert!(matches!(shares.reach("/s"), Reach::Unreachable(_)));
+        assert_eq!(shares.refusal("/s"), Some(NoReach::NoAnswer));
+        shares.ask_again("/s");
+        assert_eq!((shares.asked_again("/s"), shares.asked_again("/m")), (1, 0));
     }
 
     #[test]
@@ -1453,7 +1604,7 @@ mod tests {
         let platform = Platform { drives: Box::new(drives), ejector: Arc::new(RecordingEjector::new()),
             processes: Arc::new(NoProcesses), awake: Arc::new(CountingKeepAwake::new()), shares: Arc::new(FakeShares::new()),
             secrets: Arc::new(MemorySecrets::new()), ipc: Arc::new(ipc),
-            host: Arc::new(FakeHost::new("2026-10-23", 1_800_000_000)) };
+            host: Arc::new(FakeHost::new("2026-10-23", 1_800_000_000)), autostart: Arc::new(FakeAutostart::new()) };
         assert_eq!(platform.host.local_date(), "2026-10-23");
         assert!(platform.drives.present().is_empty());
     }
