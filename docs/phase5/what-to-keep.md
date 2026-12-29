@@ -728,13 +728,14 @@ on them.
 ### Not tested
 
 - Nothing ran on a real disc. The times of a first and a second movie on the owner's PC are still to be seen.
-- `ffmpeg`'s progress was tried with a full `ffmpeg` 8.1.2 on the Mac. lazymkv's own `ffmpeg` runs the same test in
-  `.github/workflows/ffmpeg.yml`, which has to be started by hand.
-- That Windows lets the engine read `progress.txt` and the reader's output while they are written is not shown before
-  CI. If it does not, no progress is shown, and the piece still leaves its speed.
+- lazymkv's own `ffmpeg` writes a right `progress.txt` on Windows, in CI (`ffmpeg.yml`, which the Release dry run calls).
+  That was over a file of three seconds, and `progress.txt` was read after the run.
+- The engine shows the progress of the levels and of the reading on Windows, in CI, but with stand-in programs. That it
+  can read `progress.txt` while a real `ffmpeg` writes it is still to be seen there. If it cannot, no progress is shown,
+  and the piece still leaves its speed.
 
 ### For the owner to check
 
-1. The sentences in "What a user reads".
-2. After the next two movies: whether the second one's times were right to about ten minutes. `lazymkvctl status` shows
-   them as `expected`.
+- The sentences in "What a user reads": accepted on 2026-12-29.
+- After the next two movies: whether the second one's times were right to about ten minutes. `lazymkvctl status` shows
+  them as `expected`.
