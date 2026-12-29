@@ -37,8 +37,9 @@ If you want to publish what you found, please say when, so that a fix can come f
 There is no release yet. Until there is one, reports about the newest state of `main` count. After that, only the
 newest release gets fixes.
 
-lazymkv never updates itself. It asks GitHub once a day whether a new version is out and tells you once, unless you
-[turn that off](docs/privacy.md#github). You can also choose "Watch", "Custom" and "Releases" on the repository's page.
+lazymkv never updates itself. It asks GitHub once a day whether a new version is out, unless you
+[turn that off](docs/privacy.md#github). If you use a webhook, it gets one message about each version. Without one, look
+at `new_version` in `lazymkvctl status`, or choose "Watch", "Custom" and "Releases" on the repository's page.
 
 ## What counts
 

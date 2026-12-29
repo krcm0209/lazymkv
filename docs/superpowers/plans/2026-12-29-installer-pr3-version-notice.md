@@ -370,7 +370,7 @@ fn kept(h: &Harness) -> Value {
   - `docs/phase2/engine.md:394`: the event and its field. `docs/phase5/app-engine.md:21` and `:76`: `notice`, the event's row, and `new_version` in `snapshot` and `overview`.
   - `docs/phase5/small-protections.md:187`: the backup does not take the file (VN-R15).
   - `docs/superpowers/specs/2026-12-29-installer-design.md`: 6.6 gets VN-R1, VN-R2 and VN-R10, and part 15 points to VN-R1 to VN-R16.
-- [ ] **Step 5: A review of the whole branch** by a fresh Opus reviewer with this plan and the design's part 6.6. It builds nothing. It also holds `docs/privacy.md` against the code, sentence by sentence. Fix what is real.
+- [x] **Step 5: A review of the whole branch** by a fresh Opus reviewer with this plan and the design's part 6.6. It builds nothing. It also holds `docs/privacy.md` against the code, sentence by sentence. Fix what is real.
 - [ ] **Step 6:** Commit, push, CI green on three systems. Then ask the owner to mark the pull request ready and to merge it.
 
 ## Overlaps with other pull requests

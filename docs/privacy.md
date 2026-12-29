@@ -73,14 +73,14 @@ held for you, and is not filed until you set a token again.
 version, since GitHub refuses one without a name, and nothing about you, your PC or your discs.
 
 **Why:** lazymkv does not update itself, so without this you would not hear of a version that mends a fault. Of the
-answer lazymkv reads only the version number. If that is newer than yours, it tells you so, once for each version, and
-`lazymkvctl status` shows the number. **Nothing is downloaded and nothing is installed.** You get the new version
-yourself, from lazymkv's page on GitHub.
+answer lazymkv reads only the version number. If that is newer than yours, [your webhook](#your-webhook) gets one
+message about it, and `lazymkvctl status` shows the number as `new_version`. Without a webhook, look there. **Nothing is
+downloaded and nothing is installed.** You get the new version yourself, from lazymkv's page on GitHub.
 
 **When:** at most once a day, and not before the set-up is finished. The first time is about five minutes after a start.
 When no answer comes, lazymkv says nothing and asks again a day later. The time of the last request, the newest version
-and the one you were told of stay on your PC, in `version-check.json` in `C:\ProgramData\lazymkv`. A lazymkv that you
-built yourself from this source has the version 0.0.0 and does not ask.
+and the one you were told of stay on your PC, in `version-check.json` in `C:\ProgramData\lazymkv`. A lazymkv with the
+version 0.0.0, as all have until the first release, does not ask.
 
 **Turning it off:** write `{"version_check": false}` into a file and run `lazymkvctl settings set FILE`. From then on
 lazymkv does not ask.

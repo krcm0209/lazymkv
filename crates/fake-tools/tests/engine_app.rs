@@ -820,6 +820,31 @@ fn without_the_app_the_message_is_kept_and_a_newer_one_takes_its_place() {
     }
 }
 
+/// A message that is kept for the app is out of date when it speaks of a version that was taken back, or when the user
+/// wants to hear of none any more.
+#[test]
+fn a_kept_message_that_is_out_of_date_is_not_given_to_the_app() {
+    for (case, line) in [("taken back", json!("0.2.1")), ("switched off", Value::Null)] {
+        let (h, mut c) = first_release();
+        release(&h, "0.3.0");
+        look(&h, &mut c, VERSION_FIRST_LOOK_MINUTES, 0);
+        noted(&h, "0.3.0");
+        if case == "taken back" {
+            release(&h, "0.2.1");
+            look(&h, &mut c, VERSION_LOOK_MINUTES, DAY);
+            noted(&h, "0.2.1");
+        } else {
+            c.ok("settings_set", json!({"version_check": false}));
+        }
+        h.settle();
+        let (mut app, snapshot) = opened(&h);
+        assert_eq!(snapshot["new_version"], line, "{case}");
+        app.ok("hello", hello_as("app"));
+        h.restart();
+        assert_eq!(versions_told(&app.to_the_end().1), [""; 0], "{case}");
+    }
+}
+
 #[test]
 fn a_message_of_a_crash_is_kept_beside_the_one_of_a_new_version() {
     let (h, _) = first_release();

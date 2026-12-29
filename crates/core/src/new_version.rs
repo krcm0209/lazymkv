@@ -22,7 +22,7 @@ pub struct OwnVersion {
 
 impl OwnVersion {
     /// The version `text`: three numbers, and after them an ending with `-`, one with `+`, or both. None for anything
-    /// else and for the number 0.0.0, which every build has that is no release.
+    /// else and for the number 0.0.0, which every build has until the first release.
     pub fn read(text: &str) -> Option<OwnVersion> {
         let end = text.find(['-', '+']).unwrap_or(text.len());
         let number = version_triple(&text[..end]).filter(|number| *number != (0, 0, 0))?;

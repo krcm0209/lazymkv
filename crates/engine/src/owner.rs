@@ -4551,15 +4551,27 @@ impl Owner {
         self.for_app.push(notification);
     }
 
-    /// Sends `client`, when it is the desktop app, the kept messages, each once. Def: the installer's watcher, task 3.
-    /// Use: `on_request`, after the `ok` of a `hello`.
+    /// Sends `client`, when it is the desktop app, the kept messages, each once. One about a new version goes only
+    /// while the overview names that version: the release may be taken back or the notice switched off by now (VN-E2).
+    /// Def: the installer's watcher, task 3. Use: `on_request`, after the `ok` of a `hello`.
     fn send_kept(&mut self, client: u64) {
         if !self.keeper.is_app(client) {
             return;
         }
+        let out = self.version_out(&self.store.settings().0);
         for notification in std::mem::take(&mut self.for_app) {
+            if matches!(&notification.event, NotifyEvent::NewVersion { version } if out.as_ref() != Some(version)) {
+                continue;
+            }
             self.parts.clients.send(client, push_line(&Push::Notice(notification), None));
         }
+    }
+
+    /// The version that is out and newer than this engine, for a user who wants to hear of it. Def: the notice about
+    /// new versions, task 3. Use: `overview`; `send_kept`.
+    fn version_out(&self, settings: &Settings) -> Option<String> {
+        let own = self.parts.own_version.as_ref().filter(|_| settings.version_check)?;
+        self.version_check.out(own).map(str::to_string)
     }
 
     /// Starts the timer of the next look for a new version; none in an engine whose own version is no release's. Def:
@@ -5676,8 +5688,7 @@ impl Owner {
         let secrets = secret_states(self.parts.secrets.as_ref(), &self.share_secrets);
         let (keep_open, discs_waiting) = (open_questions(&settings), self.discs_waiting());
         let (selftest, engine, drives) = (self.selftest.clone(), self.engine_info(), self.drive_summaries());
-        let own = self.parts.own_version.as_ref().filter(|_| settings.version_check);
-        let new_version = own.and_then(|own| self.version_check.out(own)).map(str::to_string);
+        let new_version = self.version_out(&settings);
         Overview { settings, problems, secrets, selftest, keep_open, discs_waiting, engine, drives, new_version }
     }
 
