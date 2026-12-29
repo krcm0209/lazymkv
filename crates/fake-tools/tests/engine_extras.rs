@@ -827,23 +827,68 @@ fn a_name_taken_while_filing_gives_the_next_one() {
     }
 }
 
-/// KP6-E15: a file that is not read in time could be this extra, so there is no second one beside it.
+/// KP6-E15: a file that is not read in time could be this extra, so there is no second one beside it. The second run
+/// ends as one that Windows has killed does, with the code 1 and without a whole header.
 #[test]
 fn an_extra_is_left_out_when_a_found_file_is_not_read_in_time() {
-    let h = keeping_extras();
-    h.set_limits(limits(|limits| limits.header = Duration::from_secs(2) * ci_factor()));
-    h.restart();
-    change_answer(&h, "mkvmerge.json", &["-J", "Teaser.mkv"], |ident| ident["hang_after_line"] = json!(0));
-    let theirs = h.library().join(FOLDER).join(TEASER);
-    fs::create_dir_all(theirs.parent().unwrap()).unwrap();
-    fs::write(&theirs, THEIRS).unwrap();
-    let id = run_job(&h, "tok0", DISC);
-    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
-    assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, UNNAMED]));
-    recorded(&h, &id, FOLDER, [Some(MAKING), None, Some(UNNAMED)]);
-    let [note] = &notes(&h, &id)[..] else { panic!("{:?}", notes(&h, &id)) };
-    assert!(note.starts_with("t02-00902: left out: ") && note.contains("Teaser.mkv"), "{note}");
-    assert!(note.contains("did not finish within"), "{note}");
+    let hangs = |ident: &mut Value| ident["hang_after_line"] = json!(0);
+    let cut_short = |ident: &mut Value| {
+        ident["stdout"] = json!("remux-mkvmerge.txt");
+        ident["exit_code"] = json!(1);
+    };
+    let runs: [(&dyn Fn(&mut Value), &str); 2] =
+        [(&hangs, "did not finish within"), (&cut_short, "found-mkvmerge.json")];
+    for (run, says) in runs {
+        let h = keeping_extras();
+        h.set_limits(limits(|limits| limits.header = Duration::from_secs(2) * ci_factor()));
+        h.restart();
+        change_answer(&h, "mkvmerge.json", &["-J", "Teaser.mkv"], run);
+        let theirs = h.library().join(FOLDER).join(TEASER);
+        fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+        fs::write(&theirs, THEIRS).unwrap();
+        let id = run_job(&h, "tok0", DISC);
+        assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+        assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, UNNAMED]));
+        recorded(&h, &id, FOLDER, [Some(MAKING), None, Some(UNNAMED)]);
+        let [note] = &notes(&h, &id)[..] else { panic!("{:?}", notes(&h, &id)) };
+        assert!(note.starts_with("t02-00902: left out: ") && note.contains("Teaser.mkv"), "{note}");
+        assert!(note.contains(says), "{note}");
+    }
+}
+
+/// What was read of a file says nothing of the one that took its place: here somebody puts this very extra there, while
+/// the extra is about to get the next name. A file of another size is another one, and so is one of another time.
+#[test]
+fn a_file_that_was_replaced_is_read_again() {
+    for of_another_size in [false, true] {
+        let h = keeping_extras();
+        let header = |ident: &'static str| move |answer: &mut Value| answer["stdout"] = json!(ident);
+        change_answer(&h, "mkvmerge.json", &["-J", "Teaser.mkv"], header("partial-ident-01.json"));
+        let theirs = h.library().join(FOLDER).join(TEASER);
+        fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+        fs::write(&theirs, THEIRS).unwrap();
+        let written = fs::metadata(&theirs).unwrap().modified().unwrap();
+        let rename = hold_the_rename(&h, "Teaser (2)", |_| None);
+        h.insert("tok0", DISC);
+        h.deliver();
+        rename.wait_reached();
+        change_answer(&h, "mkvmerge.json", &["-J", "Teaser.mkv"], header("partial-ident-02.json"));
+        let (bytes, at) = match of_another_size {
+            true => (&THEIRS[1..], written),
+            false => (THEIRS, written + Duration::from_secs(60)),
+        };
+        fs::write(&theirs, bytes).unwrap();
+        fs::File::options().write(true).open(&theirs).unwrap().set_modified(at).unwrap();
+        let second = "Trailers/Teaser (2).mkv";
+        fs::write(h.library().join(FOLDER).join(second), THEIRS).unwrap();
+        rename.go.send(()).unwrap();
+        let id = job_of(&h, DISC);
+        wait_filed(&h, &id);
+        h.settle();
+        assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, second, UNNAMED]), "{of_another_size}");
+        recorded(&h, &id, FOLDER, [Some(MAKING), None, Some(UNNAMED)]);
+        assert_eq!(notes(&h, &id), [format!("t02-00902: left out: {}{THERE}", theirs.display())]);
+    }
 }
 
 /// The folder that was made for an extra does not stay behind when its file could not be put there.
@@ -1100,6 +1145,36 @@ fn an_extra_that_may_be_placed_already_is_not_filed_again() {
     assert!(note.starts_with(&format!("t01-00901: left out: {}: ", placed.display())), "{note}");
     assert_eq!(filing(&h, &id)[EXTRAS[0]], entry);
     fs::remove_file(folder).unwrap();
+}
+
+/// A share that has just gone says of every file that it is not there, so it is asked again before the entry goes.
+#[test]
+fn a_share_lost_while_an_entry_is_read_files_the_extra_once() {
+    let h = keeping_extras();
+    let id = stopped_before_the_filing(&h);
+    let placed = h.library().join(FOLDER).join(TEASER);
+    about_to_be_placed(&h, &id, EXTRAS[1], &placed, b"placed before the stop");
+    let check = ProbeHold::on(&h, &["-J", "t01-00901.mkv.partial"]);
+    h.restart();
+    assert!(check.wait_reached(), "the first extra was never checked");
+    // The share answers once more, when the second extra's turn comes, and then no longer.
+    let library = h.library().to_str().unwrap().to_string();
+    h.shares().set_reach_after(&library, 1, Reach::Unreachable("gone".to_string()));
+    let aside = h.staging().join("placed.mkv");
+    fs::rename(&placed, &aside).unwrap();
+    check.release();
+    h.wait("the job waits for the share", |h| logged_state(h, &id) == "AwaitingShare");
+    h.settle();
+    assert_eq!(filing(&h, &id)[EXTRAS[1]]["mtime_unix"], json!(0));
+    fs::rename(&aside, &placed).unwrap();
+    h.shares().set_reach(&library, Reach::Reachable);
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    wait_filed(&h, &id);
+    h.settle();
+    assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, UNNAMED]));
+    assert_eq!(fs::read(&placed).unwrap(), b"placed before the stop");
+    recorded(&h, &id, FOLDER, [Some(MAKING), Some(TEASER), Some(UNNAMED)]);
+    assert_eq!((remuxes(&h), notes(&h, &id)), ([1, 1, 0, 1], vec![]));
 }
 
 /// The film and the extras are filed as without the file, each once.

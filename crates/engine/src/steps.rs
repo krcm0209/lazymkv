@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use lazymkv_clients::{run_round, HttpTransport, LookupBook, LookupState, PendingReason};
 use lazymkv_core::audio::rule::RULE_VERSION;
@@ -757,6 +757,14 @@ fn placed_already(partial: &Path, entry: &FiledFile) -> Result<bool, String> {
     }
 }
 
+/// Whether a run of `mkvmerge -J` that gave no header has ended by itself, by the exit code it left: then the file is
+/// one that mkvmerge cannot read (KP6-E15). Only a code above 1 says so. A run that was killed at its limit has the
+/// code 1 on Windows (`TerminateJobObject`) and none elsewhere, and one that did not start has none. 0 and 1 are also
+/// the codes of a run that went well, whose output then does not read.
+fn ended_by_itself(code: Option<i32>) -> bool {
+    code.is_some_and(|code| code > 1)
+}
+
 /// Whether a title of this role gets no decision: one that is not wanted (T34-R5), and an extra (KP6-R10).
 fn has_no_decision(role: &PlannedRole) -> bool {
     *role == PlannedRole::NotWanted || role.is_extra()
@@ -1444,6 +1452,9 @@ struct TitleRuns<'a> {
     state: Staged,
 }
 
+/// A file's size and modification time.
+type FileStamp = (u64, Option<SystemTime>);
+
 /// What the filing of the extras works with (`Step::file_extras`).
 struct ExtrasWork<'a> {
     /// The final path of the plan's first main title, beside which the extras go.
@@ -1458,8 +1469,9 @@ struct ExtrasWork<'a> {
     unwritten: Option<String>,
     /// Title key and path of each file of this run: the main titles' final paths, and the extras' so far.
     ours: Vec<(String, String)>,
-    /// By path, each foreign file that was read in this filing, so that none is read twice.
-    looks: RefCell<BTreeMap<String, Option<FileLook>>>,
+    /// By path, each foreign file that was read in this filing, so that none is read twice: its size and time before it
+    /// was read, and its look. A file of another size or time is another one and is read again.
+    looks: RefCell<BTreeMap<String, (FileStamp, Option<FileLook>)>>,
 }
 
 /// Why an extra is not filed.
@@ -4747,7 +4759,11 @@ impl Step<'_> {
                     return self.extra_placed(work, key, &placed);
                 }
                 (_, Err(_)) => {}
-                (Ok(false), Ok(())) => self.forget_entry(work, key),
+                (Ok(false), Ok(())) => {
+                    // A share that stopped answering since the roots were asked reports a missing path as NotFound.
+                    self.roots_answer(key, &roots)?;
+                    self.forget_entry(work, key);
+                }
                 (Err(message), Ok(())) => return Err(self.extra_failed(key, &roots, message)),
             }
         }
@@ -4979,26 +4995,26 @@ impl Step<'_> {
         if !meta.is_file() {
             return Ok(Found::Foreign(None));
         }
-        if let Some(look) = work.looks.borrow().get(path) {
+        let stamp: FileStamp = (meta.len(), meta.modified().ok());
+        if let Some((_, look)) = work.looks.borrow().get(path).filter(|(read, _)| *read == stamp) {
             return Ok(Found::Foreign(look.clone()));
         }
         let mkvmerge = self.mkvmerge_for_extras(work)?;
         let found = match self.run_ident(key, FOUND_IDENT, &mkvmerge, target) {
             Ok(header) => Found::Foreign(Some(FileLook::of(&header))),
             // mkvmerge has ended by itself, so the file is one that it cannot read.
-            Err(message) if self.ended_by_itself(key, FOUND_IDENT) => unread(message)?,
+            Err(message) if ended_by_itself(self.exit_code_of(key, FOUND_IDENT)) => unread(message)?,
             Err(message) => return Err(self.extra_failed(key, roots, format!("{path}: {message}"))),
         };
         if let Found::Foreign(look) = &found {
-            work.looks.borrow_mut().insert(path.to_string(), look.clone());
+            work.looks.borrow_mut().insert(path.to_string(), (stamp, look.clone()));
         }
         Ok(found)
     }
 
-    /// Whether the run whose output is `<key>/<name>` has an exit code: one that was killed at its limit, or that did
-    /// not start, has none.
-    fn ended_by_itself(&self, key: &str, name: &str) -> bool {
-        exit_file(&self.job.job_dir.join(key).join(name)).is_some_and(|(code, _)| code.is_some())
+    /// The exit code that the run whose output is `<key>/<name>` has left, if any.
+    fn exit_code_of(&self, key: &str, name: &str) -> Option<i32> {
+        exit_file(&self.job.job_dir.join(key).join(name)).and_then(|(code, _)| code)
     }
 
     /// The extra remuxed into its partial file, once the library has room for it, and the new file checked
@@ -5805,6 +5821,13 @@ mod tests {
         let film = "M:/Media/Made Up (2001)/Made Up (2001).mkv";
         assert_eq!(deepest_root([movies, shows].into_iter(), film), Some(movies));
         assert_eq!(deepest_root([movies, shows].into_iter(), "N:/Elsewhere/f.mkv"), None);
+    }
+
+    /// KP6-E15. Windows ends a run at its limit with the exit code 1; elsewhere such a run has none.
+    #[test]
+    fn a_killed_run_has_not_ended_by_itself() {
+        let codes = [Some(2), Some(1), Some(0), None];
+        assert_eq!(codes.map(ended_by_itself), [true, false, false, false]);
     }
 
     /// A staging share's health for these tests: answering, or not answering with sentence 13 for `S` (gone).
