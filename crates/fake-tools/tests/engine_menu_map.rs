@@ -10,13 +10,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::menu::{runtime as menu_runtime, runtime_v2, MenuRoot};
-use common::{masked, skip_the_scenarios_film, without_folder, Client, FILM};
+use common::{
+    clock_at, hold_without_watchdogs, masked, samples, seen, skip_the_scenarios_film, times, with_speeds,
+    without_folder, Client, ProbeHold, FILM, SPEEDS,
+};
 use lazymkv_clients::{record_url, HttpTransport};
-use lazymkv_core::ipc::Reply;
+use lazymkv_core::ipc::{Envelope, Reply};
 use lazymkv_core::job::Event;
 use lazymkv_core::menu::answer::ANSWER_FORM;
 use lazymkv_core::menu::{FILE_NAME, FIXTURE};
-use lazymkv_core::pace::PaceKind;
+use lazymkv_core::pace::{PaceKind, Sample};
 use lazymkv_core::record::Transition;
 use lazymkv_core::review::Note;
 use lazymkv_dev::evidence::Ctx;
@@ -834,6 +837,46 @@ fn a_job_with_the_mode_on_files_with_its_map() {
     assert!(ended.done && ended.ms.is_some(), "{ended:?}");
     let at = job_log(&h, &id).lines().position(|line| line == STARTED).unwrap();
     assert!((began.log_lines..ended.log_lines).contains(&at), "{at}: {news:?}");
+}
+
+/// The map counts before its turn, after the pass over the two sound tracks. While it is made the clients hear the
+/// step's limit and no fraction, and the end stands still as long as the map takes no longer than its middle time.
+#[test]
+fn the_menu_step_says_its_limit_and_counts_down() {
+    let a = agent("whole-job-times");
+    a.plan("explorer", &json!({"fault": "hang"}));
+    let h = harness_with(&a, &DISC, true);
+    hold_without_watchdogs(&h);
+    with_speeds(&h, &[&SPEEDS[..], &[(PaceKind::MenuMap, 840)]].concat());
+    let mut c = Client::open(&h);
+    let probe = ProbeHold::new(&h);
+    let id = start_job(&h);
+    h.deliver();
+    assert!(probe.wait_reached(), "the film was never probed");
+    let words = "In the library at about 01:05, if nothing has to be asked.";
+    assert_eq!(times(&seen(&h, &id)), (None, Some(1200 + 840 + 1800), words));
+    probe.release();
+    wait_long(&h, "the agent's start", |_| a.starts(&id) == 1);
+    let is_it = |push: &Envelope| push.kind == "progress" && push.payload["step"] == "MakeMenuMap";
+    let said = c.until("the menu step's progress", is_it).pop().unwrap().payload;
+    assert_eq!((&said["job"], &said["title"], &said["fraction"]), (&json!(id), &Value::Null, &json!(0.0)));
+    assert_eq!(said["limit_s"], json!(14_400));
+    let words = "In the library at about 00:45, if nothing has to be asked.";
+    let end = (None, Some(840 + 1800), words);
+    assert_eq!(times(&seen(&h, &id)), end);
+    clock_at(&h, 300);
+    assert_eq!(times(&seen(&h, &id)), end);
+}
+
+#[test]
+fn a_map_that_was_made_leaves_a_sample() {
+    let a = agent("whole-job-sample");
+    let h = harness_with(&a, &DISC, true);
+    let id = run_to_filed(&h);
+    assert!(h.job_dir(&id).join(FILE_NAME).is_file());
+    let maps: Vec<Sample> = samples(&h).into_iter().filter(|sample| sample.kind == PaceKind::MenuMap).collect();
+    let [map] = &maps[..] else { panic!("{maps:?}") };
+    assert_eq!((&map.size, &map.drive, &map.disc), (&None, &None, &None));
 }
 
 /// The same job with the mode off. The Java-menu fixture's own tests stop at Fingerprinted and compare with no stored

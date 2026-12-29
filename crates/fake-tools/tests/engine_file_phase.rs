@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use common::Client;
+use common::{without_the_questions, Client};
 use lazymkv_core::job::{Action, Event, Failure, FailureClass, Held, NotifyEvent, OutputCause, State, Tool, WaitReason};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::lookup::IdentityStep;
@@ -180,16 +180,6 @@ fn decided(h: &Harness) -> String {
     h.insert("tok0", "movie-direct");
     h.run_until_event("DecisionDone", |event| matches!(event, Event::DecisionDone { .. }));
     job_id(h)
-}
-
-/// Makes the job `id` one from before the questions on what to keep, while the engine is stopped: its own settings
-/// without their answers. It is measured as it was then, so with the evidence off its one sound pass is the one that
-/// makes `streamhash.txt`, for each title and into the staged folder too.
-fn without_the_questions(h: &Harness, id: &str) {
-    let path = h.job_dir(id).join("settings.json");
-    let mut own = json_of(&path);
-    assert!(own.as_object_mut().unwrap().remove("keep").is_some());
-    fs::write(&path, own.to_string()).unwrap();
 }
 
 /// Inserts the disc, whose job began before the questions on what to keep and goes on from Ejected.

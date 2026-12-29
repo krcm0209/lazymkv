@@ -19,7 +19,8 @@ use lazymkv_clients::{record_url, HttpTransport};
 use lazymkv_core::ipc::{read_reply, Envelope, Reply};
 use lazymkv_core::job::{Event, Held, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
-use lazymkv_core::plan::tv::SeasonSession;
+use lazymkv_core::pace::{Pace, PaceKind, Sample};
+use lazymkv_core::plan::tv::{DiscFormat, SeasonSession};
 use lazymkv_core::plan::{Kind, KindSource, Mode, PlannedRole};
 use lazymkv_core::record::{JobRecord, TitleRecord};
 use lazymkv_core::review::ReviewReason;
@@ -310,6 +311,21 @@ impl Client {
                 && job.map_or(true, |id| envelope.payload["id"] == json!(id)) {
                 return envelope.payload;
             }
+        }
+    }
+
+    /// The pushes up to the first one that is `last`, that one among them. A panic names `what` and the timeout, over
+    /// all of them: a step that hangs on purpose can say the same again and again.
+    pub fn until(&mut self, what: &str, last: impl Fn(&Envelope) -> bool) -> Vec<Envelope> {
+        let wait = WAIT * ci_factor();
+        let deadline = Instant::now() + wait;
+        let mut pushes = Vec::new();
+        loop {
+            pushes.push(self.push());
+            if pushes.last().is_some_and(&last) {
+                return pushes;
+            }
+            assert!(Instant::now() < deadline, "no {what} within {wait:?}: {pushes:?}");
         }
     }
 
@@ -635,6 +651,17 @@ pub fn hanging(h: &Harness, needle: &str, lines: u64) -> String {
     answers.to_string()
 }
 
+/// Makes the job `id` one from before the questions on what to keep, while the engine is stopped: its own settings
+/// without their answers. It is measured as it was then, so with the evidence off its one sound pass is the one that
+/// makes `streamhash.txt`, for each title and into the staged folder too. Moved here from engine_file_phase.rs by the
+/// plan for the expected times, whose engine_pace.rs needs such a job too.
+pub fn without_the_questions(h: &Harness, id: &str) {
+    let path = h.job_dir(id).join("settings.json");
+    let mut own: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(own.as_object_mut().unwrap().remove("keep").is_some());
+    fs::write(&path, own.to_string()).unwrap();
+}
+
 /// The harness's own limits with `change` made. Moved here from engine_failures.rs, with `floor`, by Task 5 of the
 /// unreadable-title plan, whose own tests need both.
 pub fn limits(change: impl FnOnce(&mut Limits)) -> Limits {
@@ -649,8 +676,8 @@ pub fn floor() -> Duration {
 }
 
 /// The harness's limits, but long enough that a run a test holds on purpose is never ended by a watchdog before the
-/// test stops the engine; set and started by a restart before any disc goes in. Moved here from engine_disc_phase.rs
-/// by Task 10 of phase 3's pull request 6, which holds an extraction.
+/// test stops the engine; set and started by a restart before any disc goes in. They hold across every later restart.
+/// Moved here from engine_disc_phase.rs by Task 10 of phase 3's pull request 6, which holds an extraction.
 pub fn hold_without_watchdogs(h: &Harness) {
     let held = Duration::from_secs(600);
     h.set_limits(Limits {
@@ -1073,3 +1100,68 @@ pub const TITLE_MEASURED: [&str; 5] = [
     "reading t00-00800 -: done",
     "menu_map - -: done",
 ];
+
+/// Where the harness's clock stands until a test moves it, in Unix seconds: 2026-10-24 00:00:00, also in local time.
+pub const START: u64 = 1_792_800_000;
+
+/// Moves the harness's clock to `seconds` after `START`.
+pub fn clock_at(h: &Harness, seconds: u64) {
+    h.host().set_now_ms((START + seconds) * 1000);
+}
+
+/// What the tests of the expected times know of earlier discs: how many seconds a rip, the pass over the sound for the
+/// tuning evidence, and a remux took.
+pub const SPEEDS: [(PaceKind, u64); 3] = [(PaceKind::Rip, 3600), (PaceKind::Levels, 1200), (PaceKind::Remux, 1800)];
+
+/// A sample of `seconds`, a rip or a disc copy in tok0 from a Blu-ray.
+pub fn sample(kind: PaceKind, size: Option<u64>, seconds: u64) -> Sample {
+    let is_read = matches!(kind, PaceKind::Rip | PaceKind::Copy);
+    let (drive, disc) = (is_read.then(|| "tok0".to_string()), is_read.then_some(DiscFormat::BluRay));
+    Sample { kind, drive, disc, size, ms: seconds * 1000 }
+}
+
+/// Writes `pace.json` with `samples` and restarts the engine, which reads the file as it starts.
+pub fn with_samples(h: &Harness, samples: impl IntoIterator<Item = Sample>) {
+    let mut pace = Pace::default();
+    for sample in samples {
+        assert!(pace.add(sample.clone()), "{sample:?}");
+    }
+    fs::write(h.data().join("pace.json"), serde_json::to_vec(&pace).unwrap()).unwrap();
+    h.restart();
+}
+
+/// `with_samples` with ten equal samples of each kind of `speeds`, which took so many seconds: of 4096 bytes, the size
+/// of `movie-direct`'s title, but for a menu map, which has no size. Ten keep the few milliseconds of a stand-in's own
+/// run out of the median.
+pub fn with_speeds(h: &Harness, speeds: &[(PaceKind, u64)]) {
+    let ten = |&(kind, seconds): &(PaceKind, u64)| {
+        let size = (kind != PaceKind::MenuMap).then_some(4096);
+        std::iter::repeat_n(sample(kind, size, seconds), 10)
+    };
+    with_samples(h, speeds.iter().flat_map(ten));
+}
+
+/// `with_speeds` with `SPEEDS`. A test that runs on them has `keep_tuning_evidence` on, or no levels pass is to come.
+pub fn with_pace(h: &Harness) {
+    with_speeds(h, &SPEEDS);
+}
+
+/// The samples that the engine keeps in `pace.json`.
+pub fn samples(h: &Harness) -> Vec<Sample> {
+    Pace::read(&fs::read(h.data().join("pace.json")).unwrap()).unwrap().samples
+}
+
+/// The job `id` as a new client's snapshot has it.
+pub fn seen(h: &Harness, id: &str) -> Value {
+    let snapshot = Client::open(h).snapshot();
+    let job = snapshot["jobs"].as_array().unwrap().iter().find(|job| job["id"] == json!(id));
+    job.cloned().unwrap_or_else(|| panic!("no {id} in {snapshot}"))
+}
+
+/// The expected times in a job's summary: when its disc is out and when it is in the library, in seconds after `START`,
+/// and the words for both.
+pub fn times(summary: &Value) -> (Option<u64>, Option<u64>, &str) {
+    let after = |key: &str| summary.get(key).map(|unix| unix.as_u64().unwrap() - START);
+    let words = summary["expected"].as_str().unwrap_or_else(|| panic!("no words in {summary}"));
+    (after("expected_disc_out_unix"), after("expected_in_library_unix"), words)
+}
