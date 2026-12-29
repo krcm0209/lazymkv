@@ -1473,7 +1473,7 @@ fn kinds_of(
 
 /// Whether the disc's flags or TheDiscDB say that the stream is something else than the film's own sound, a simpler
 /// copy among them, whatever the user said.
-pub(crate) fn is_marked(stream: &Stream, described: &BTreeMap<u32, Vec<DescriptionKind>>) -> bool {
+fn is_marked(stream: &Stream, described: &BTreeMap<u32, Vec<DescriptionKind>>) -> bool {
     !kinds_of(stream, described, None).is_empty()
 }
 
@@ -1621,14 +1621,14 @@ fn reference_of(ordered: &[AudioTrack], work: &Wanted, languages: &TitleLanguage
 /// lone commentary, and has to be measured against something. It reads neither the checksums nor the verdicts nor the
 /// menu, so it gives the same track before and after the measuring; it reads ffprobe's profiles, as the ranking does,
 /// which are there before anything is measured. `AudioDecision.reference` is this value but for
-/// `Answers::before_choices` (`reference_of`), and `keep::passes` measures against it.
+/// `Answers::before_choices` (`reference_of`), and `keep::passes` measures against it (`reference_without`).
 pub fn reference(title: &Title, work: &Wanted, facts: &AudioFacts<'_>, answers: &Answers) -> Option<u32> {
     reference_without(title, work, facts, answers, &[])
 }
 
 /// `reference` as if the title had no streams `without`. MR-4 compares its value without and with the menu's
-/// candidates.
-fn reference_without(
+/// candidates, and `keep::passes` leaves out what MakeMKV removed.
+pub(crate) fn reference_without(
     title: &Title,
     work: &Wanted,
     facts: &AudioFacts<'_>,

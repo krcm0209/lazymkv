@@ -2995,8 +2995,8 @@ mod rerun {
     }
 
     /// What the job's first DecisionDone leaves: decide.json, the title's decision and the job's
-    /// `subtitle_text_unread` notes, each with the harness's scratch root shown as `<root>` and decide.json without
-    /// `REFRESHED`, so two harnesses compare.
+    /// `subtitle_text_unread` notes, each without the harness's own folder (`common::masked`) and decide.json
+    /// without `REFRESHED`, so two harnesses compare.
     pub(super) fn decided(h: &Harness, id: &str) -> String {
         h.wait("DecisionDone", |h| events(h, id).iter().any(|e| matches!(e, Event::DecisionDone { .. })));
         let record = h.record(id);
@@ -3011,10 +3011,7 @@ mod rerun {
             serde_json::to_string(&unread).unwrap(),
         ]
         .join("\n");
-        let root = h.tools().parent().unwrap().display().to_string();
-        text.replace(&root.replace('\\', "\\\\"), "<root>")
-        .replace(&root.replace('\\', "/"), "<root>")
-        .replace(&root, "<root>")
+        common::masked(h, &text)
     }
 
     pub(super) fn tuning(h: &Harness, id: &str) -> PathBuf {
@@ -4185,10 +4182,8 @@ mod due_passes {
                     let mut c = Client::open(&h);
                     c.snapshot();
                     let sheet = c.ok("review", json!({"job": id}));
-                    let root = h.tools().parent().unwrap().display().to_string();
                     let text = json!({"decision": doc["decision"]["decision"], "sheet": sheet}).to_string();
-                    let text = text.replace(&root.replace('\\', "\\\\"), "<root>").replace(&root, "<root>");
-                    (text, doc, level_folders(&h, &id))
+                    (common::masked(&h, &text), doc, level_folders(&h, &id))
                 };
                 let case = format!("{variants:?} {keep}");
                 let ((off, doc_off, _), (on, doc_on, folders_on)) = (run(false), run(true));

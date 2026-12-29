@@ -546,7 +546,7 @@ fn sound_titles() -> Vec<SoundTitle> {
         of(Some("en"), &[film(1)]),
         of(Some("es"), &[film(1), ("eng", dolby, COPY)]),
         // Two sound tracks, and a copy that the menu can name. With one sound track such a title is not here: there the
-        // menu's word can leave the copy out while no map is due, and KP4-R13 does not say what holds.
+        // menu's word can leave the copy out while no map is due, and that stays as it is (KP4-E28).
         of(Some("en"), &[film(1), ("eng", dolby, BARE_COPY), film(2)]),
     ];
     // MakeMKV removed the main track, so the levels are measured against the second one (KP4-E23).

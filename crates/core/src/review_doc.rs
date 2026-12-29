@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::decision::{missing_pass, FileDecision, MisnumberedEpisode, UnlistedEpisode};
+use crate::decision::{missing_pass, only_unmeasured, FileDecision, MisnumberedEpisode, UnlistedEpisode};
 use crate::disc::{Disc, Stream, Title};
 use crate::ipc::{job_summary, notes_on_titles};
 use crate::job::{Held, State};
@@ -1460,21 +1460,14 @@ fn missing_for(reason: ReviewReason, decision: &FileDecision) -> Vec<(&MissingPa
 
 /// The sentences of `reason` on a track point (KP4-E18): its own, which says what lazymkv found, and then one for each
 /// pass without a result that raised it, which says what nobody measured. Its own is left out where only such passes
-/// raised it. Without the pass of the subtitles no track was timed or read, so a doubt that the rules have then is
-/// that same one, and nobody found that two tracks do not match. Only what was measured says which track sounds most
-/// like the film, so a doubt that the disc's menu alone has is said in the menu's words (KP4-E22).
+/// raised it (`only_unmeasured`). Only what was measured says which track sounds most like the film, so a doubt that
+/// the disc's menu alone has is said in the menu's words (KP4-E22).
 fn track_sentences(reason: ReviewReason, decision: &FileDecision) -> String {
     let missing = missing_for(reason, decision);
     let of_menu = decision.audio.doubted_by_menu && reason == ReviewReason::AudioReferenceUnclear;
     let found = if of_menu { menu_on_the_main_track(&decision.audio) } else { sentence(reason) };
-    let unknown: Vec<String> =
-        missing.into_iter().map(|(_, unknown)| format!("{}.", capitalised(unknown))).collect();
-    let is_found = match reason {
-        ReviewReason::AudioReferenceUnclear => decision.audio.reviews.contains(&reason),
-        ReviewReason::SubtitleAmbiguous => false,
-        _ => true,
-    };
-    let own = (is_found || unknown.is_empty()).then(|| found.to_string());
+    let unknown = missing.into_iter().map(|(_, unknown)| format!("{}.", capitalised(unknown)));
+    let own = (!only_unmeasured(reason, decision)).then(|| found.to_string());
     own.into_iter().chain(unknown).collect::<Vec<String>>().join(" ")
 }
 

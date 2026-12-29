@@ -1195,7 +1195,8 @@ pub(super) mod tests {
             "unlisted": { "season": 1, "episodes": [9], "listed": 71 },
             "short": { "seconds": 7200, "runtime_min": 7913 },
             "missing": [
-                { "pass": "levels", "streams": [1, 2] }, { "pass": "checksums", "streams": [1, 2], "for_menu": true },
+                { "pass": "levels", "streams": [1, 2] },
+                { "pass": "checksums", "streams": [1, 2], "for_menu": true, "both_named": true },
             ],
             "misnumbered": { "season": 1, "episodes": [9], "name": "Zqtmdb Episode", "fitting": [7914] },
             "off_length": { "season": 1, "episodes": [9], "seconds": 7200, "listed_min": 7915 },
@@ -1504,6 +1505,7 @@ pub(super) mod tests {
                     "language": "eng", "audio_channels": 8, "track_name": "Zq's Surround 7.1",
                     "flag_hearing_impaired": false, "flag_original": true,
                     "flag_commentary": true, "flag_visual_impaired": false,
+                    "tag_number_of_bytes": "2100000000", "tag_number_of_frames": "223437",
                 } },
             ],
             "chapters": [{ "num_entries": 20 }], "container": { "properties": { "duration": 7_200_500_000_000_i64 } },
@@ -1756,8 +1758,7 @@ pub(super) mod tests {
             json!({ "measures": error, "reverse": error, "swapped": error, "peer": { "measures": error } });
         let skipped = json!({ "skipped": "not here" });
         let tags = json!({
-            "tag_duration": "", "tag_number_of_bytes": "", "tag_number_of_frames": "", "tag_source_id": "",
-            "tag__statistics_tags": "", "tag__statistics_writing_app": "",
+            "tag_duration": "", "tag_source_id": "", "tag__statistics_tags": "", "tag__statistics_writing_app": "",
         });
         files.extend([
             (
@@ -2101,6 +2102,7 @@ pub(super) mod tests {
             "tag__statistics_writing_date_utc": "",
         });
         assert_eq!(out["tracks"][0]["properties"], video);
+        // The sound track keeps its counts, which a replay reads.
         assert_eq!(out["tracks"][1]["properties"], mkvmerge()["tracks"][1]["properties"]);
         assert_eq!((out.get("file_name"), cuts.unknown), (None, 0));
     }

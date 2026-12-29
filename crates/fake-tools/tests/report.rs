@@ -1274,7 +1274,8 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /titles/*/decision/audio/kept/*/file_codec/display /titles/*/decision/audio/kept/*/file_codec/object \
          /titles/*/decision/audio/kept/*/file_codec/lossless /titles/*/decision/audio/notes/*/note \
          /titles/*/decision/subtitles/notes/*/note /titles/*/decision/notes/*/note \
-         /titles/*/decision/missing/*/pass /titles/*/decision/missing/*/for_menu /plan/identity/step \
+         /titles/*/decision/missing/*/pass /titles/*/decision/missing/*/for_menu \
+         /titles/*/decision/missing/*/both_named /plan/identity/step \
          /plan/identity/tmdb/kind /plan/identity/review /plan/identity/plausible/*/kind /plan/identity/runtime_check \
          /plan/identity/lookup_pending /plan/kind /plan/kind_source /plan/titles/*/key /plan/titles/*/role/role \
          /plan/titles/*/role/theatrical /plan/titles/*/source_file /plan/titles/*/suggested /plan/titles/*/remembered \
@@ -1362,7 +1363,8 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
         "/tracks/*/type /tracks/*/codec /tracks/*/properties/language /tracks/*/properties/default_track \
          /tracks/*/properties/forced_track /tracks/*/properties/flag_hearing_impaired \
          /tracks/*/properties/flag_commentary /tracks/*/properties/flag_visual_impaired \
-         /tracks/*/properties/flag_original",
+         /tracks/*/properties/flag_original /tracks/*/properties/tag_number_of_bytes \
+         /tracks/*/properties/tag_number_of_frames",
     ),
     (
         "ffprobe-streams.json",
@@ -1420,7 +1422,8 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /decision/decision/audio/kept/*/file_codec/family /decision/decision/audio/kept/*/file_codec/display \
          /decision/decision/audio/kept/*/file_codec/object /decision/decision/audio/kept/*/file_codec/lossless \
          /decision/decision/audio/notes/*/note /decision/decision/subtitles/notes/*/note \
-         /decision/decision/notes/*/note /decision/decision/missing/*/pass /decision/decision/missing/*/for_menu",
+         /decision/decision/notes/*/note /decision/decision/missing/*/pass /decision/decision/missing/*/for_menu \
+         /decision/decision/missing/*/both_named",
     ),
     ("subs/index.json", Pass::Word, "/*/language /*/codec /*/forced /*/default"),
     ("subs-ocr/summary.json", Pass::Word, "/streams/*/codec /streams/*/read"),
@@ -1678,7 +1681,7 @@ fn a_masked_path_keeps_only_the_names_of_fields() {
 
 /// The jobs that only the replay's tests need.
 static REPLAYED: LazyLock<Vec<Job>> = LazyLock::new(|| {
-    let runs: [fn() -> Job; 5] = [no_evidence, late_lookup, mapped_menu, foreign_film, half_a_film];
+    let runs: [fn() -> Job; 6] = [no_evidence, late_lookup, mapped_menu, foreign_film, half_a_film, counted];
     std::thread::scope(|scope| {
         let threads = runs.map(|run| scope.spawn(run));
         threads.into_iter().map(|thread| thread.join().expect("a stand-in job")).collect()
@@ -1754,6 +1757,48 @@ fn long_record() -> Value {
     let mut record = film_record();
     record["runtime"] = json!(179);
     record
+}
+
+/// A film whose tracks only the file's counts tell apart: two sound tracks of one format and different size, and a long
+/// and a short subtitle track in German. No pass is due for them, so the decision reads the counts.
+fn counted() -> Job {
+    let folders = Folders::make();
+    let settings = json!({"keep": {"commentaries": "keep", "subtitle_languages": "every"}});
+    let h = film_harness(&folders, &["movie-direct-two-audio-alike"], main_movie(), settings);
+    let german = |id: u32, more: Value| {
+        let mut properties = json!({"language": "ger"});
+        properties.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!({"id": id, "type": "subtitles", "codec": "HDMV PGS", "properties": properties})
+    };
+    let with_german = |file: &str, tracks: [Value; 2]| {
+        let mut ident: Value = serde_json::from_slice(&fs::read(h.tools().join(file)).unwrap()).unwrap();
+        ident["tracks"].as_array_mut().unwrap().extend(tracks);
+        ident
+    };
+    let frames = |frames: &str| json!({"tag_number_of_frames": frames});
+    let mut raw = with_german("ident-raw.json", [german(3, frames("3000")), german(4, frames("60"))]);
+    raw["tracks"][2]["properties"]["tag_number_of_bytes"] = json!("1900000000");
+    let short = json!({"track_name": "German (Forced)", "forced_track": true});
+    let made = with_german("partial-ident.json", [german(3, short), german(4, json!({"track_name": "German"}))]);
+    for (file, ident) in [("ident-raw.json", raw), ("partial-ident.json", made)] {
+        fs::write(h.tools().join(file), ident.to_string()).unwrap();
+    }
+    let mut scan = fs::read_to_string(h.tools().join("scan.txt")).unwrap();
+    for stream in [3, 4] {
+        for (field, text) in [
+            ("1,6203", "Subtitles"), ("3,0", "ger"), ("4,0", "German"), ("5,0", "S_HDMV/PGS"), ("6,0", "PGS"),
+            ("7,0", "HDMV PGS Subtitles"), ("22,0", "0"), ("33,0", "90"),
+        ] {
+            scan.push_str(&format!("SINFO:0,{stream},{field},\"{text}\"\n"));
+        }
+    }
+    fs::write(h.tools().join("scan.txt"), scan).unwrap();
+    let id = film_in(&h, "Filed");
+    let decision = h.record(&id).titles[0].decision.clone().unwrap();
+    let names: Vec<(u32, &str)> =
+        decision.subtitles.kept.iter().map(|track| (track.stream, track.name.as_str())).collect();
+    assert_eq!(names, [(4, "German (Forced)"), (3, "German")]);
+    folders.read(&h, "counted", &id)
 }
 
 /// A stand-in job by its name.
@@ -1902,6 +1947,7 @@ fn differences(out: &str) -> Vec<&str> {
 fn a_filed_film_replays_the_same() {
     let names = [
         "filed", "tv", "tv-second", "copy", "two-subs", "no-evidence", "late-lookup", "foreign-film", "half-a-film",
+        "counted",
     ];
     let wrong = all_of(&names, |name| {
         let job = job(name);
@@ -1971,6 +2017,7 @@ fn what_a_replay_gives_for_each_stand_in_job() {
         ("foreign-film", 0, SAME),
         ("half-a-film", 0, SAME),
         ("mapped-menu", 0, SAME),
+        ("counted", 0, SAME),
         // The library's file is moved aside, so the rules decide without it.
         ("replaced", 0, SAME),
         // These met the library, which is in no report.

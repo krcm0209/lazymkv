@@ -112,7 +112,7 @@ impl Rip {
     }
 
     /// Takes a file or a folder of the rip away.
-    fn remove(&self, name: &str) {
+    pub(super) fn remove(&self, name: &str) {
         let path = self.root().join("recs/made-up/all-tracks").join(name);
         let removed = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
         removed.unwrap();
@@ -512,7 +512,7 @@ fn a_main_track_without_a_word_is_asked_about() {
     rip.remove("audio-levels-20ms-1-2");
     let doc = rip.doc();
     assert_eq!((words(&doc)[0], rip.reviews()), (MISSING, vec![ReviewReason::AudioReferenceUnclear]));
-    let levels = MissingPass { pass: Pass::Levels, streams: vec![1], for_menu: false };
+    let levels = MissingPass { pass: Pass::Levels, streams: vec![1], for_menu: false, both_named: false };
     assert_eq!(decision(&doc).decision.missing, [levels]);
     rip.named("en", &[(1, KEEP), (2, KEEP)]);
     let doc = rip.doc();
@@ -636,7 +636,7 @@ fn checksums_for_the_menu_are_asked_about_where_it_names_a_track() {
         assert_eq!(decision(&doc).decision.reviews, []);
     }
     let doc = rip.doc_with_map("Audio Description");
-    let asked = MissingPass { pass: Pass::Checksums, streams: vec![1, 2], for_menu: true };
+    let asked = MissingPass { pass: Pass::Checksums, streams: vec![1, 2], for_menu: true, both_named: false };
     assert_eq!((words(&doc)[1], &decision(&doc).decision.missing), (MISSING, &vec![asked]));
     assert_eq!(decision(&doc).decision.reviews, [ReviewReason::AudioReferenceUnclear]);
     assert_eq!(unknown(&decision(&doc).decision), [NOT_COMPARED_FOR_THE_MENU]);

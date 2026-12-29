@@ -333,10 +333,20 @@ fn staged_titles(plan: &Plan) -> impl Iterator<Item = &PlannedTitle> {
 
 /// What one run of Decide finds of the job's menu map, over all its titles.
 struct MenuFound {
-    /// The change of the note `menu_map_not_used`, from the map that Decide used.
+    /// The change of the note `menu_map_not_used`, from the map that Decide used. Leave where the job has none.
     not_used: NoteChange,
-    /// Whether the job has no map although one is due for a title now. Known only after an answer in review.
-    is_due: bool,
+    /// Whether a map is due for a title now, in a job that has none. Known only after an answer in review.
+    is_due: Option<bool>,
+}
+
+/// The plan that says what the title `key` is: `decides`, the one that Decide would use, or `plan` where that one has
+/// no such title.
+fn plan_of<'p>(decides: &'p Plan, plan: &'p Plan, key: &str) -> &'p Plan {
+    if decides.titles.iter().any(|title| title.key == key) {
+        decides
+    } else {
+        plan
+    }
 }
 
 /// Whether the staged title `planned` gets decided: its role in `decides`, the plan that Decide would use, or its own
@@ -3162,8 +3172,7 @@ impl Step<'_> {
         let passes = if self.job.settings.answers().is_ok_and(|answers| answers.before_choices) {
             None
         } else if gets_decided(decides, planned) {
-            let plan = if decides.titles.iter().any(|title| title.key == key) { decides } else { plan };
-            self.fix_passes(plan, key, &probe, staging, evidence)?
+            self.fix_passes(plan_of(decides, plan, key), key, &probe, staging, evidence)?
         } else {
             // Nobody decides it, so nothing of it is needed, and it has no table that could stop the job.
             Some(PassesFile { evidence, ..nothing_due("the title is not wanted") })
@@ -3323,9 +3332,8 @@ impl Step<'_> {
         let (ctx, job_dir) = (Ctx::from_process(), &self.job.job_dir);
         let decides = self.plan_to_decide_with(plan);
         let made_now = |key: &str| {
-            let plan = if decides.titles.iter().any(|title| title.key == key) { &decides } else { plan };
             let probe = probed(&job_dir.join(key)).ok()?;
-            self.passes_now(plan, key, &probe).ok()?.0
+            self.passes_now(plan_of(&decides, plan, key), key, &probe).ok()?.0
         };
         let needs_it = |planned: &&PlannedTitle| {
             let key = &planned.key;
@@ -3431,9 +3439,9 @@ impl Step<'_> {
             first
         };
         match job_menu(ctx, &self.job.job_dir, key, inputs) {
-            None if found.is_due || !self.is_after_an_answer() => {}
+            None if found.is_due == Some(true) || !self.is_after_an_answer() => {}
             // Where the table has an error, Decide stops with it.
-            None => found.is_due = matches!(title_passes(inputs), Ok(Some(now)) if now.menu_map.due),
+            None => found.is_due = Some(matches!(title_passes(inputs), Ok(Some(now)) if now.menu_map.due)),
             Some(Ok(menu)) => {
                 let sentence = match disc_id_of(&self.job.record) {
                     None => Some(MENU_MAP_NO_DISC_ID),
@@ -3465,11 +3473,12 @@ impl Step<'_> {
         !self.job.settings.menu_agent_command.is_off() && self.job.record.state != State::Inspecting
     }
 
-    /// Posts the gathered change of the note `menu_map_not_used` (`read_job_menu`) once, and leaves `note` as Leave.
+    /// Posts the gathered change of the note `menu_map_not_used` (`read_job_menu`) once, and leaves `note` as Leave. A
+    /// change means that the job has a map, so the note `menu_map_not_needed`, that none was made, goes with it.
     fn post_menu_note(&self, note: &mut NoteChange) {
-        let change = std::mem::replace(note, NoteChange::Leave);
-        if change != NoteChange::Leave {
-            self.post_edit(move |record| apply_note(record, Note::MenuMapNotUsed, change));
+        let not_used = std::mem::replace(note, NoteChange::Leave);
+        if not_used != NoteChange::Leave {
+            self.post_map_notes(MapNotes { not_used, not_needed: NoteChange::Remove });
         }
     }
 
@@ -3594,7 +3603,7 @@ impl Step<'_> {
         }
         let mut docs = Vec::new();
         // SC-8: one post of the note `menu_map_not_used` for the whole Decide run, from the map it used.
-        let mut menu = MenuFound { not_used: NoteChange::Leave, is_due: false };
+        let mut menu = MenuFound { not_used: NoteChange::Leave, is_due: None };
         for planned in plan.wanted_titles() {
             let key = planned.key.as_str();
             let ran = self.job.job_dir.join(key).join(READING).join("summary.json").is_file();
@@ -3612,8 +3621,8 @@ impl Step<'_> {
             docs.push(doc.map_err(|error| self.unlisted(failed, &[library], error))?);
         }
         self.post_menu_note(&mut menu.not_used);
-        if self.is_after_an_answer() {
-            let notes = after_an_answer(&self.job.record, menu.is_due, &mut |line: &str| self.log(line));
+        if let Some(due) = menu.is_due {
+            let notes = after_an_answer(&self.job.record, due, &mut |line: &str| self.log(line));
             self.post_map_notes(notes);
         }
         if let Some(root) = library {

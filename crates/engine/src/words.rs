@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use lazymkv_clients::{reason_text, PendingReason};
+use lazymkv_core::decision::only_unmeasured;
 use lazymkv_core::ipc::CANCELLED;
 use lazymkv_core::job::{waiting_return, FailureClass, NotifyEvent, State, WaitReason};
 use lazymkv_core::lookup::name::disc_name;
@@ -223,8 +224,11 @@ fn needs_review(reasons: &[ReviewReason], about: &About<'_>, id: &str) -> String
              rip-again {id}, and put the disc in again."
         );
     }
-    let mut said: Vec<String> =
-        reasons.iter().take(2).map(|reason| reason_words(*reason, about.short_film).to_string()).collect();
+    let words = |reason: &ReviewReason| {
+        let not_compared = not_compared_words(*reason, about.record);
+        not_compared.unwrap_or_else(|| reason_words(*reason, about.short_film)).to_string()
+    };
+    let mut said: Vec<String> = reasons.iter().take(2).map(words).collect();
     if reasons.is_empty() {
         said.push("I am not sure enough to file this by myself.".to_string());
     }
@@ -235,6 +239,24 @@ fn needs_review(reasons: &[ReviewReason], about: &About<'_>, id: &str) -> String
     }
     said.push(format!("Answer with: lazymkvctl review {id}"));
     said.join(" ")
+}
+
+/// The sentence of a question about the tracks that is there only because they were not compared (KP4-E27): that of
+/// `reason_words` would say what nobody found. None when a title of the job has the reason for something that was
+/// found, and for every other reason.
+fn not_compared_words(reason: ReviewReason, record: Option<&JobRecord>) -> Option<&'static str> {
+    let words = match reason {
+        ReviewReason::AudioReferenceUnclear => {
+            "The sound tracks were not compared, so I am not sure which ones to keep."
+        }
+        ReviewReason::SubtitleAmbiguous => {
+            "The English subtitle tracks were not compared, so I could not tell which one is right."
+        }
+        _ => return None,
+    };
+    let decisions = record?.titles.iter().filter_map(|title| title.decision.as_ref());
+    let mut asked = decisions.filter(|decision| decision.reviews.contains(&reason)).peekable();
+    (asked.peek().is_some() && asked.all(|decision| only_unmeasured(reason, decision))).then_some(words)
 }
 
 /// The sentence of a review reason; `short_film` is `About::short_film`.
@@ -324,6 +346,7 @@ mod tests {
     use lazymkv_core::disc::disc;
     use lazymkv_core::ipc::CANCELLED;
     use lazymkv_core::job::{FailureClass, Held, NotifyEvent, State, WaitReason};
+    use lazymkv_core::keep::Pass;
     use lazymkv_core::lookup::LookupInputs;
     use lazymkv_core::plan::movie::LibraryFacts;
     use lazymkv_core::plan::tv::Episode;
@@ -334,6 +357,7 @@ mod tests {
     use lazymkv_core::settings::Settings;
     use lazymkv_core::unread::unfinished_text;
     use lazymkv_tools::makemkv::WRONG_REGION;
+    use serde_json::{json, Value};
 
     use super::{answers_wait, arrival_message, message, About};
     use crate::arrival::{ArrivalFailure, ArrivalFailureKind};
@@ -649,6 +673,65 @@ mod tests {
             let text = format!("Casablanca: {sentence} Answer with: lazymkvctl review abc-1");
             assert_eq!(told(held(&[reason]), &film_job()), text, "{reason:?}");
         }
+    }
+
+    /// A decided title that is held for `reviews`. The passes `missing` were due and have no result, and `found` is
+    /// what the rules doubt about its sound.
+    fn held_title(reviews: &[ReviewReason], missing: &[Pass], found: &[ReviewReason]) -> TitleRecord {
+        let missing: Vec<Value> = missing.iter().map(|pass| json!({"pass": pass, "streams": [1, 2]})).collect();
+        let decision = json!({
+            "title_key": "t00-00800",
+            "audio": {"kept": [], "dropped": [], "notes": [], "reviews": found, "confidence": 1.0},
+            "subtitles": {
+                "kept": [], "dropped": [], "set_aside": [], "full": [], "groups": [], "pairs": [],
+                "case": "ambiguous", "confidence": 1.0, "notes": [], "reviews": [],
+            },
+            "layout": {"tracks": [], "chapters_kept": true}, "missing": missing,
+            "confidences": {"identity": 1.0, "title": 1.0, "track": 1.0},
+            "reviews": reviews, "notes": [], "read_errors": [], "disposition": "needs_review",
+        });
+        TitleRecord { decision: Some(serde_json::from_value(decision).unwrap()), ..title_record(0, None) }
+    }
+
+    /// What the message says of `reason` for a job with these titles.
+    fn said_of(reason: ReviewReason, titles: Vec<TitleRecord>) -> String {
+        let text = told(held(&[reason]), &JobRecord { titles, ..film_job() });
+        let said = text.strip_prefix("Casablanca: ").and_then(|text| text.split(" Answer with: ").next());
+        said.unwrap().to_string()
+    }
+
+    /// KP4-E27: only a comparison can find that two tracks differ.
+    #[test]
+    fn subtitles_that_nobody_compared_have_a_sentence_of_their_own() {
+        let reason = ReviewReason::SubtitleAmbiguous;
+        let differ = "Two English subtitle tracks differ, and I could not tell which one is right.";
+        let title = |missing: &[Pass]| held_title(&[reason], missing, &[]);
+        let missing = || title(&[Pass::Subtitles]);
+        let not_compared = "The English subtitle tracks were not compared, so I could not tell which one is right.";
+        assert_eq!(said_of(reason, vec![missing()]), not_compared);
+        // A title that is held for something else changes nothing.
+        let other = held_title(&[ReviewReason::CommentaryDetected], &[], &[]);
+        assert_eq!(said_of(reason, vec![other, missing()]), not_compared);
+        // Where the subtitles of a title were compared, that is what the message is about.
+        assert_eq!(said_of(reason, vec![title(&[])]), differ);
+        assert_eq!(said_of(reason, vec![title(&[Pass::Levels])]), differ);
+        assert_eq!(said_of(reason, vec![missing(), title(&[])]), differ);
+    }
+
+    /// KP4-E27: without the levels or the checksums nobody looked for the main track, or for one that is there twice.
+    #[test]
+    fn sound_tracks_that_nobody_compared_have_a_sentence_of_their_own() {
+        let reason = ReviewReason::AudioReferenceUnclear;
+        let unclear = "I could not tell which sound track is the main one.";
+        let title = |missing: &[Pass], found: &[ReviewReason]| held_title(&[reason], missing, found);
+        let not_compared = "The sound tracks were not compared, so I am not sure which ones to keep.";
+        for missing in [&[Pass::Levels][..], &[Pass::Checksums], &[Pass::Levels, Pass::Checksums]] {
+            assert_eq!(said_of(reason, vec![title(missing, &[])]), not_compared, "{missing:?}");
+            // What was found, or what the menu says, comes first.
+            assert_eq!(said_of(reason, vec![title(missing, &[reason])]), unclear, "{missing:?}");
+            assert_eq!(said_of(reason, vec![title(missing, &[]), title(&[], &[reason])]), unclear, "{missing:?}");
+        }
+        assert_eq!(said_of(reason, vec![title(&[], &[reason])]), unclear);
     }
 
     #[test]

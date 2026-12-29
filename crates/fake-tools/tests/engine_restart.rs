@@ -1065,7 +1065,7 @@ fn without_refreshed(doc: &str) -> String {
 }
 
 /// decide.json, the title's decision and the `subtitle_text_unread` notes once the job's DecisionDone is persisted,
-/// with the harness's scratch root shown as `<root>` and decide.json without `REFRESHED`.
+/// without the harness's own folder (`common::masked`) and decide.json without `REFRESHED`.
 fn decided(h: &Harness, id: &str) -> String {
     h.wait("DecisionDone", |h| {
         h.transitions(id).iter().any(|l| matches!(l.event, Some(Event::DecisionDone { .. })))
@@ -1082,10 +1082,7 @@ fn decided(h: &Harness, id: &str) -> String {
         serde_json::to_string(&unread).unwrap(),
     ]
     .join("\n");
-    let root = h.tools().parent().unwrap().display().to_string();
-    text.replace(&root.replace('\\', "\\\\"), "<root>")
-        .replace(&root.replace('\\', "/"), "<root>")
-        .replace(&root, "<root>")
+    common::masked(h, &text)
 }
 
 /// The decision of `scenarios` run straight through, with no failed refetch and no restart.

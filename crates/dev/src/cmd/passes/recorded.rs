@@ -294,8 +294,9 @@ impl Heard {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct TakenAway {
     pairs: Pairs,
-    /// Those in which what the pass found decides something.
-    matter: Pairs,
+    /// Those in which what the pass found says something by itself (`says`). It can also decide without that: a verdict
+    /// leaves a commentary out and asks nothing.
+    speak: Pairs,
     differ: Pairs,
 }
 
@@ -383,7 +384,7 @@ impl Found {
         for (pass, other) in other.taken_away {
             let own = self.taken_away.entry(pass).or_default();
             add(&mut own.pairs, other.pairs);
-            add(&mut own.matter, other.matter);
+            add(&mut own.speak, other.speak);
             add(&mut own.differ, other.differ);
         }
         self.sound = self.sound.and(other.sound);
@@ -397,9 +398,9 @@ impl Found {
     }
 
     /// Counts a pair in which `pass` was taken away: whether something hangs on what it found, and whether that shows.
-    fn take_away(&mut self, pass: Pass, at: usize, hangs: bool, differs: bool) {
+    fn take_away(&mut self, pass: Pass, at: usize, speaks: bool, differs: bool) {
         let own = self.taken_away.entry(pass.name()).or_default();
-        for (pairs, is_one) in [(&mut own.pairs, true), (&mut own.matter, hangs), (&mut own.differ, differs)] {
+        for (pairs, is_one) in [(&mut own.pairs, true), (&mut own.speak, speaks), (&mut own.differ, differs)] {
             if is_one {
                 count_pair(pairs, at);
             }
@@ -415,14 +416,14 @@ impl Found {
         self.lacks.get(what).map_or(0, |(pairs, _)| *pairs)
     }
 
-    /// Whether the pass that `called_off` took away was missed anywhere, if something hangs on what it found.
-    fn shows_what_matters(&self, pass: Pass) -> bool {
-        self.taken_away.get(pass.name()).is_none_or(|own| own.matter.0 == 0 || own.differ.0 > 0)
+    /// Whether the pass that `called_off` took away was missed anywhere: only then could a wrong skip of it be seen.
+    fn shows(&self, pass: Pass) -> bool {
+        self.taken_away.get(pass.name()).is_some_and(|own| own.differ.0 > 0)
     }
 
     /// The line on a pass that `called_off` took away.
     fn shown_by(&self, pass: Pass) -> String {
-        let TakenAway { pairs, matter, differ } = self.taken_away.get(pass.name()).cloned().unwrap_or_default();
+        let TakenAway { pairs, speak, differ } = self.taken_away.get(pass.name()).cloned().unwrap_or_default();
         let shown = |(pairs, titles): Pairs| format!("{pairs} pairs of {} titles", titles.len());
         let cannot = if differ.0 > 0 {
             String::new()
@@ -430,10 +431,11 @@ impl Found {
             format!("; the recordings cannot show a wrong skip of the {}", pass.name())
         };
         format!(
-            "without the {}: due and recorded in full in {}, decides something in {}, differs in {}{cannot}",
+            "without the {}: due and recorded in full in {}, {} in {}, differs in {}{cannot}",
             pass.name(),
             shown(pairs),
-            shown(matter),
+            says(pass),
+            shown(speak),
             shown(differ)
         )
     }
@@ -636,19 +638,28 @@ impl Asked {
     }
 }
 
-/// Whether what the levels found decides something of the sound.
-fn hangs_on_the_levels(decision: &AudioDecision) -> bool {
+/// What `TakenAway.speak` counts of a pass.
+fn says(pass: Pass) -> &'static str {
+    match pass {
+        Pass::Levels => "raises a question",
+        Pass::Checksums => "leaves out a copy",
+        Pass::Subtitles | Pass::MenuMap => "finds two groups or a doubt",
+    }
+}
+
+/// Whether what the levels found raises a question about the sound.
+fn asks_by_the_levels(decision: &AudioDecision) -> bool {
     let is_doubted = decision.reviews.contains(&ReviewReason::AudioReferenceUnclear) && !decision.doubted_by_menu;
     is_doubted || !decision.in_doubt.is_empty()
 }
 
 /// Whether two tracks of the sound have the same packets, and one of them is left out for it.
-fn hangs_on_the_checksums(decision: &AudioDecision) -> bool {
+fn copies_by_the_checksums(decision: &AudioDecision) -> bool {
     decision.dropped.iter().any(|(_, why)| matches!(why, AudioDrop::Duplicate { .. }))
 }
 
 /// Whether the times of the subtitles tell two tracks apart, or a doubt is left about them.
-fn hangs_on_the_subtitles(decision: &SubtitleDecision) -> bool {
+fn told_by_the_subtitles(decision: &SubtitleDecision) -> bool {
     decision.groups.len() > 1 || !decision.in_doubt.is_empty()
 }
 
@@ -819,12 +830,12 @@ fn compare_title(
         let decided = |facts: &AudioFacts<'_>| decide_audio(&all.title, &all.wanted, facts, answers);
         let decision = decided(&all_facts);
         let difference = sound_differs(&decision, &decided(&few_facts), &but);
-        for (pass, hangs) in [
-            (Pass::Levels, hangs_on_the_levels(&decision)),
-            (Pass::Checksums, hangs_on_the_checksums(&decision)),
+        for (pass, speaks) in [
+            (Pass::Levels, asks_by_the_levels(&decision)),
+            (Pass::Checksums, copies_by_the_checksums(&decision)),
         ] {
             if one.is_taken_away(pass) {
-                found.take_away(pass, at, hangs, difference.is_some());
+                found.take_away(pass, at, speaks, difference.is_some());
             }
         }
         if let Some(Difference { part, how }) = difference {
@@ -838,11 +849,16 @@ fn compare_title(
     for one in &subtitles {
         let Asked { answers, facts, right, table, .. } = one;
         let [_, few, whole_due] = sides(one);
+        let decided = |facts| decide_subtitles(&whole.title, &whole.wanted, facts, answers, &plan.settings);
+        let all_facts = whole.subtitles();
+        let all = decided(&all_facts);
+        // Of every answer, also where the pair has nothing to compare.
+        kept.extend(all.kept.iter().map(|track| track.stream));
         if let Some(why) = not_whole(&[Pass::Subtitles], &measured[&whole_due], right) {
             *found.apart.entry(why).or_default() += 1;
             continue;
         }
-        let (all_facts, few_facts) = (whole.subtitles(), found_with[&few].subtitles());
+        let few_facts = found_with[&few].subtitles();
         if all_facts == few_facts {
             found.subtitles.equal += 1;
             if one.is_taken_away(Pass::Subtitles) {
@@ -859,10 +875,8 @@ fn compare_title(
         {
             count_pair(found.lacks.entry(what).or_default(), at);
         }
-        let decided = |facts| decide_subtitles(&whole.title, &whole.wanted, facts, answers, &plan.settings);
-        let (all, few) = (decided(&all_facts), decided(&few_facts));
+        let few = decided(&few_facts);
         renamed.extend(halved.iter().filter(|stream| is_renamed(**stream, &all, &few)));
-        kept.extend(all.kept.iter().map(|track| track.stream));
         let pair = SubtitlePair {
             title: &whole.title,
             work: &whole.wanted,
@@ -875,7 +889,7 @@ fn compare_title(
         };
         let (difference, but) = pair.compare(at, &mut found.subtitles);
         if one.is_taken_away(Pass::Subtitles) {
-            found.take_away(Pass::Subtitles, at, hangs_on_the_subtitles(&all), difference.is_some());
+            found.take_away(Pass::Subtitles, at, told_by_the_subtitles(&all), difference.is_some());
         }
         if let Some(Difference { part, how }) = difference {
             let text = || format!("title {at}: {how}\n{}\n  {}", subtitle_text(one, whole), known_of(whole, &but));
@@ -1021,6 +1035,7 @@ fn recorded_titles_decide_the_same_without_what_is_not_due() {
 }
 
 /// Fails where a title is decided otherwise with what is due, and says how much a wrong skip of each pass would show.
+/// It also fails where one would show nowhere: then the titles prove nothing of that pass.
 fn prove_all(places: &[Place]) {
     let measures = Known::default();
     let found = prove_with(places, right, &measures);
@@ -1033,7 +1048,7 @@ fn prove_all(places: &[Place]) {
         println!("recorded titles {}", found.shown_by(*pass));
     }
     for (pass, found) in &shown {
-        assert!(found.shows_what_matters(*pass), "{}", found.shown_by(*pass));
+        assert!(found.shows(*pass), "{}", found.shown_by(*pass));
     }
 }
 
@@ -1211,12 +1226,13 @@ fn a_wrong_table_is_found_in_a_recording() {
     let of_sound = "sound: what is asked, and of which tracks";
     let of_twins = "sound: which tracks are kept";
     let of_subtitles = "subtitles: what is asked, and of which tracks";
-    for (pass, part, place) in [
-        (Pass::Levels, of_sound, 1),
-        (Pass::Checksums, of_twins, 2),
-        (Pass::Subtitles, of_subtitles, 1),
+    for (pass, part, place, counted) in [
+        (Pass::Levels, of_sound, 1, ", raises a question in "),
+        (Pass::Checksums, of_twins, 2, ", leaves out a copy in "),
+        (Pass::Subtitles, of_subtitles, 1, ", finds two groups or a doubt in "),
     ] {
         let found = prove(&places, called_off(pass));
+        assert!(found.shown_by(pass).contains(counted), "{}", found.shown_by(pass));
         let tally = found.tally();
         let (_, first, _) = tally.differences.get(part).unwrap_or_else(|| panic!("{}", found.line()));
         assert_eq!(*first, place, "{part}");
@@ -1227,9 +1243,9 @@ fn a_wrong_table_is_found_in_a_recording() {
         }
         // Nothing else was taken away, and the line says how much the recordings show.
         assert_eq!(found.taken_away.keys().copied().collect::<Vec<_>>(), [pass.name()]);
-        let TakenAway { pairs, matter, differ } = &found.taken_away[pass.name()];
-        assert!(pairs.0 >= matter.0 && matter.0 > 0 && differ.0 == found.tally().different(), "{}", found.line());
-        assert!(found.shows_what_matters(pass) && !found.shown_by(pass).contains("cannot show"), "{pass:?}");
+        let TakenAway { pairs, speak, differ } = &found.taken_away[pass.name()];
+        assert!(pairs.0 >= speak.0 && speak.0 > 0 && differ.0 == found.tally().different(), "{}", found.line());
+        assert!(found.shows(pass) && !found.shown_by(pass).contains("cannot show"), "{pass:?}");
     }
 }
 
@@ -1240,8 +1256,16 @@ fn the_whole_run_passes_over_made_up_recordings() {
     prove_all(&places);
 }
 
-/// Recordings that hold nothing of a pass cannot show that a table is wrong about it, and the line says so. Where
-/// something hangs on what a pass found and nothing differs without it, the proof fails.
+/// The second title alone has checksums and nothing else, so it says nothing of a wrong skip of the levels.
+#[test]
+#[should_panic(expected = "; the recordings cannot show a wrong skip of the sound levels")]
+fn a_run_that_cannot_show_a_wrong_skip_fails() {
+    let (_rips, places) = made_up();
+    prove_all(&places[1..2]);
+}
+
+/// Recordings that hold nothing of a pass cannot show that a table is wrong about it, and the line says so. The same
+/// holds where a pass found something and nothing differs without it.
 #[test]
 fn what_the_recordings_cannot_show_is_said() {
     let (_rips, places) = made_up();
@@ -1250,13 +1274,13 @@ fn what_the_recordings_cannot_show_is_said() {
     assert_eq!((found.titles, found.taken_away.len()), (1, 0), "{}", found.line());
     let line = found.shown_by(Pass::Subtitles);
     assert!(line.ends_with("; the recordings cannot show a wrong skip of the subtitle timing and reading"), "{line}");
-    assert!(found.shows_what_matters(Pass::Subtitles));
-    let blind = |hangs: bool| {
+    assert!(!found.shows(Pass::Subtitles));
+    let seen = |speaks: bool, differs: bool| {
         let mut found = Found::default();
-        found.take_away(Pass::Levels, 1, hangs, false);
-        found.shows_what_matters(Pass::Levels)
+        found.take_away(Pass::Levels, 1, speaks, differs);
+        found.shows(Pass::Levels)
     };
-    assert_eq!([false, true].map(blind), [true, false]);
+    assert_eq!([seen(false, false), seen(true, false), seen(false, true)], [false, false, true]);
 }
 
 /// A pair for which a due pass has no whole result is in no tally: Decide asks there, and the proof does not.
@@ -1351,6 +1375,10 @@ fn a_track_without_clear_packets_is_counted() {
     let changes = german.subtitles.changes.iter();
     let changes: Vec<_> = changes.map(|(change, (_, places))| (*change, places.len())).collect();
     assert_eq!(changes, [(Change::ForcedByCount, 1), (Change::Default, 1)]);
+    // Without the times both sides read the same, and the kept tracks are counted all the same.
+    rip.remove("subs/index.json");
+    let untimed = compared();
+    assert_eq!((untimed.subtitles.pairs, untimed.elsewhere), (0, [2, 0, 0, 0, 0]), "{}", untimed.line());
 }
 
 /// Copies a folder of a made-up recording.

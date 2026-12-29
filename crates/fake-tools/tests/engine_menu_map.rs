@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::menu::{runtime as menu_runtime, runtime_v2, MenuRoot};
-use common::{skip_the_scenarios_film, Client, FILM};
+use common::{masked, skip_the_scenarios_film, without_folder, Client, FILM};
 use lazymkv_clients::{record_url, HttpTransport};
 use lazymkv_core::ipc::Reply;
 use lazymkv_core::job::Event;
@@ -66,18 +66,9 @@ fn run(h: &Harness, map: Option<Box<dyn Fn(&str) -> String + Send + Sync>>) -> S
     id
 }
 
-/// `text` with the folder `root` written as `<harness>`, in each form decide.json writes a folder of Windows: with
-/// JSON's doubled backslashes, with forward slashes, and as `Path::display` gives it.
-fn masked(text: &str, root: &str) -> String {
-    text.replace(&root.replace('\\', "\\\\"), "<harness>")
-        .replace(&root.replace('\\', "/"), "<harness>")
-        .replace(root, "<harness>")
-}
-
-/// decide.json with the harness's own folder (which differs from one harness to the next) written as `<harness>`.
+/// decide.json without the harness's own folder.
 fn decide_text(h: &Harness, id: &str) -> String {
-    let text = fs::read_to_string(h.job_dir(id).join(KEY).join("decide.json")).unwrap();
-    masked(&text, &h.data().parent().unwrap().display().to_string())
+    masked(h, &fs::read_to_string(h.job_dir(id).join(KEY).join("decide.json")).unwrap())
 }
 
 /// decide.json writes a Windows folder with forward slashes in one place and as JSON's doubled backslashes in
@@ -86,9 +77,9 @@ fn decide_text(h: &Harness, id: &str) -> String {
 fn a_folder_is_masked_in_each_form_decide_json_writes() {
     let text = r#"{"a": "C:/Users/x/engine-harness-1-2/data", "b": "C:\\Users\\x\\engine-harness-1-2\\data"}"#;
     let root = r"C:\Users\x\engine-harness-1-2";
-    assert_eq!(masked(text, root), r#"{"a": "<harness>/data", "b": "<harness>\\data"}"#);
+    assert_eq!(without_folder(text, root), r#"{"a": "<harness>/data", "b": "<harness>\\data"}"#);
     let text = r#"{"a": "/tmp/engine-harness-1-2/data"}"#;
-    assert_eq!(masked(text, "/tmp/engine-harness-1-2"), r#"{"a": "<harness>/data"}"#);
+    assert_eq!(without_folder(text, "/tmp/engine-harness-1-2"), r#"{"a": "<harness>/data"}"#);
 }
 
 fn decision_of(text: &str) -> Value {
@@ -665,6 +656,23 @@ fn an_answer_that_makes_the_map_due_replaces_the_note() {
     wait_decisions(&h, &id, 3);
     assert_eq!(said(&h), (line(NOT_NEEDED), vec![]));
     assert_eq!(step_lines(&h, &id), [NOT_NEEDED, NEEDED_LATE, NOT_NEEDED]);
+    // With a map in the job folder, put there by hand, only that one is spoken of: first one of another disc, then the
+    // right one.
+    let put = |disc_id: &str| fs::write(h.job_dir(&id).join(FILE_NAME), map_for(disc_id)).unwrap();
+    let is_filed = |h: &Harness| h.state_of(&id) == "Filed";
+    wait_long(&h, "Filed", is_filed);
+    c.ok("review_action", answer("refinalise", longer_cut()));
+    wait_decisions(&h, &id, 4);
+    assert_eq!(said(&h), (vec![], line(NEEDED_LATE)));
+    put("0123456789ABCDEF0123456789ABCDEF01234567");
+    c.ok("review_action", answer("approve", not_wanted()));
+    wait_decisions(&h, &id, 5);
+    assert_eq!(said(&h), (vec![], line("the job's menu map is for another disc")));
+    wait_long(&h, "Filed", is_filed);
+    put(&disc_id_of(&h.job_dir(&id)));
+    c.ok("review_action", answer("refinalise", longer_cut()));
+    wait_decisions(&h, &id, 6);
+    assert_eq!(said(&h), (vec![], vec![]));
     assert_eq!(a.starts(&id), 0);
     assert!(!h.job_dir(&id).join(MARK_FILE).exists());
 }

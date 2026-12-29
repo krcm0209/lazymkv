@@ -473,6 +473,11 @@ pub(crate) fn missing_pass(missing: &MissingPass) -> Option<(ReviewReason, &'sta
             ReviewReason::AudioReferenceUnclear,
             "the sound levels were not measured for these tracks, so a commentary could pass for the movie's sound",
         )),
+        Pass::Checksums if missing.both_named => Some((
+            ReviewReason::AudioReferenceUnclear,
+            "two sound tracks look the same and the disc's menu names them differently, but they were not compared, \
+             so each word could be about both",
+        )),
         Pass::Checksums if missing.for_menu => Some((
             ReviewReason::AudioReferenceUnclear,
             "two sound tracks look the same and the disc's menu names one of them, but they were not compared, so its \
@@ -488,6 +493,20 @@ pub(crate) fn missing_pass(missing: &MissingPass) -> Option<(ReviewReason, &'sta
         )),
         Pass::MenuMap => None,
     }
+}
+
+/// Whether only passes without a result raised `reason` for this title. Then nobody found what the reason's own
+/// sentence says, so that one is not true. Without the pass of the subtitles no track was timed or read, so a doubt
+/// that the rules have then is that same one, and nobody found that two tracks do not match. A doubt of the levels or
+/// of the disc's menu about the sound is one that was found (KP4-E18, KP4-E27).
+pub fn only_unmeasured(reason: ReviewReason, decision: &FileDecision) -> bool {
+    let is_found = match reason {
+        ReviewReason::AudioReferenceUnclear => decision.audio.reviews.contains(&reason),
+        ReviewReason::SubtitleAmbiguous => false,
+        _ => true,
+    };
+    let mut raised = decision.missing.iter().filter_map(missing_pass);
+    !is_found && raised.any(|(raised, _)| raised == reason)
 }
 
 /// The job-level step after every title of one job is decided (6.4 step 11, before the disposition gate of 6.4 step
@@ -1586,7 +1605,7 @@ mod tests {
         let record = film_record(12345, "Film", 2010, Some("tt0012345"));
         let library = LibraryFacts::default();
         let settings = settings();
-        let without = |pass: Pass| MissingPass { pass, streams: vec![1, 2], for_menu: false };
+        let without = |pass: Pass| MissingPass { pass, streams: vec![1, 2], for_menu: false, both_named: false };
         let decided_without = |missing: Vec<MissingPass>| {
             decide(&DecisionInputs { missing, ..inputs(&plan, &disc, 0, Some(&record), &library, &settings) }).unwrap()
         };
@@ -1626,6 +1645,14 @@ mod tests {
         let written = |missing: &MissingPass| serde_json::to_value(missing).unwrap();
         assert_eq!(written(&decision.missing[0]), json!({"pass": "checksums", "streams": [1, 2], "for_menu": true}));
         assert_eq!(written(&without(Pass::Checksums)), json!({"pass": "checksums", "streams": [1, 2]}));
+        // The menu can also name both, each as something else (KP4-E24).
+        let both = MissingPass { both_named: true, ..for_menu };
+        let decision = decided_without(vec![both]);
+        let detail = "two sound tracks look the same and the disc's menu names them differently, but they were not \
+                      compared, so each word could be about both";
+        assert_eq!(decision.notes, [note(detail)]);
+        let as_json = json!({"pass": "checksums", "streams": [1, 2], "for_menu": true, "both_named": true});
+        assert_eq!(written(&decision.missing[0]), as_json);
         // KP4-R9: a menu map that is not made holds no job.
         assert_eq!(decided(&[Pass::MenuMap]), nothing_missing);
     }

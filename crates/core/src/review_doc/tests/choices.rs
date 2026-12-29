@@ -825,6 +825,7 @@ fn without(missing: &[(Pass, &[u32])]) -> Movie {
         pass: *pass,
         streams: streams.to_vec(),
         for_menu: false,
+        both_named: false,
     };
     movie.missing = missing.iter().map(without).collect();
     movie
@@ -922,6 +923,11 @@ fn a_missing_pass_stands_beside_another_cause() {
     let expected = "Audio: two sound tracks look the same and the disc's menu names one of them, but they were not \
                     compared, so its word could be about both.";
     assert_eq!(point_of(&movie, PointKind::Audio), (reference(), expected.to_string(), sound.clone()));
+    // Or it names both, each as something else (KP4-E24).
+    movie.missing[0].both_named = true;
+    let expected = "Audio: two sound tracks look the same and the disc's menu names them differently, but they were \
+                    not compared, so each word could be about both.";
+    assert_eq!(point_of(&movie, PointKind::Audio), (reference(), expected.to_string(), sound.clone()));
     // Another reason of the point is not one of this question.
     let movie = without(&[(Pass::Checksums, &[1])]).talks_over(1, 2);
     let expected = format!("Audio: {NOT_COMPARED} {}", capitalised(COMMENTARY_DETECTED));
@@ -987,7 +993,7 @@ fn a_main_track_that_only_the_menu_would_move_is_asked_about() {
     let keep = todays_answers();
     let menu = "Audio: without the tracks that the disc's menu calls a commentary or a track for blind viewers, \
                 another track would be the main one.";
-    let levels = MissingPass { pass: Pass::Levels, streams: vec![1, 2, 3], for_menu: false };
+    let levels = MissingPass { pass: Pass::Levels, streams: vec![1, 2, 3], for_menu: false, both_named: false };
     let not_measured = format!("{menu} {}", capitalised(NOT_MEASURED));
     for (missing, expected) in [(vec![], menu), (vec![levels], &not_measured)] {
         let mut movie = Movie::of("en", &[&quiet, &mono, &stereo]).calls(1, AudioRole::Commentary);
@@ -1008,7 +1014,8 @@ fn a_missing_pass_and_a_measured_doubt_are_two_points() {
     for title in &mut show.titles {
         let decision = title.decision.as_mut().unwrap();
         decision.reviews = vec![ReviewReason::AudioReferenceUnclear];
-        decision.missing = vec![MissingPass { pass: Pass::Levels, streams: vec![1, 8], for_menu: false }];
+        decision.missing =
+            vec![MissingPass { pass: Pass::Levels, streams: vec![1, 8], for_menu: false, both_named: false }];
     }
     let sound = |show: &JobRecord| {
         let points = short_sheet_of(show, &disc, Some(&keep)).points;

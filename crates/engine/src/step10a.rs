@@ -187,11 +187,11 @@ impl Runner<'_, '_> {
 }
 
 /// Step 10a for one title (design parts 5.7, 7.5, 7.6; T5-R13, T5-R38, T5-R39, T5-R55 to T5-R57), by `inputs.run`:
-/// the setting-on pass with its -30 dB redo, the levels alone, the streamhash pass, or for a title with no audio stream
-/// `no_audio_pass` (T5-R66), run in the work folder, its files copied into the job folder and then, for a run that
-/// stages its files, into the staged folder through `staged::copy_checked`, the work folder deleted. `ffprobe` is
-/// started by the setting-on pass alone. `log` takes job.log lines. Err: `Failed` for a tool, read or decode failure,
-/// `Staging` for a write error on the staging share (T5-R56). Def: T5-17. Use: T5-17.
+/// the setting-on pass with its -30 dB redo, the levels alone, the streamhash pass, for a title with no audio stream
+/// `no_audio_pass` (T5-R66), or none of them (`Nothing`), run in the work folder, its files copied into the job folder
+/// and then, for a run that stages its files, into the staged folder through `staged::copy_checked`, the work folder
+/// deleted. `ffprobe` is started by the setting-on pass alone. `log` takes job.log lines. Err: `Failed` for a tool,
+/// read or decode failure, `Staging` for a write error on the staging share (T5-R56). Def: T5-17. Use: T5-17.
 pub(crate) fn run_pass(
     ctx: &ToolCtx,
     ffmpeg: &Path,
@@ -199,28 +199,33 @@ pub(crate) fn run_pass(
     inputs: &PassInputs,
     log: &dyn Fn(&str),
 ) -> Result<PassEnd, UnitError> {
-    if *inputs.run == AudioRun::Nothing {
-        return Ok(PassEnd::Nothing);
-    }
     let work = inputs.title_work;
-    match fs::remove_dir_all(work) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(UnitError::Failed(shown(work, error))),
-        _ => {}
-    }
-    fs::create_dir_all(work).map_err(|error| UnitError::Failed(shown(work, error)))?;
+    // An empty work folder, for a pass that runs.
+    let emptied = || {
+        match fs::remove_dir_all(work) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => fs::create_dir_all(work),
+        }
+        .map_err(|error| UnitError::Failed(shown(work, error)))
+    };
     let runner = Runner { ctx, key: inputs.key, title_work: work, log, ceiling: inputs.ceiling };
     let staged = || {
+        emptied()?;
         fs::create_dir_all(inputs.tuning).map_err(|error| UnitError::Staging(shown(inputs.tuning, error)))
     };
     let ended = match inputs.run {
-        AudioRun::Nothing => Ok(PassEnd::Nothing),
+        AudioRun::Nothing => return Ok(PassEnd::Nothing),
         AudioRun::NoAudio => staged().and_then(|()| no_audio_pass(inputs)),
         AudioRun::Evidence { asked } => {
             staged().and_then(|()| levels_pass(&runner, ffmpeg, ffprobe, inputs, asked.as_ref()))
         }
-        AudioRun::Levels { main, cands, hashes } => levels_alone_pass(&runner, ffmpeg, inputs, *main, cands, *hashes),
+        AudioRun::Levels { main, cands, hashes } => {
+            emptied().and_then(|()| levels_alone_pass(&runner, ffmpeg, inputs, *main, cands, *hashes))
+        }
         AudioRun::Hashes { staged: true } => staged().and_then(|()| streamhash_pass(&runner, ffmpeg, inputs, true)),
-        AudioRun::Hashes { staged: false } => streamhash_pass(&runner, ffmpeg, inputs, false),
+        AudioRun::Hashes { staged: false } => {
+            emptied().and_then(|()| streamhash_pass(&runner, ffmpeg, inputs, false))
+        }
     };
     if let Err(error) = fs::remove_dir_all(work) {
         if error.kind() != io::ErrorKind::NotFound {
@@ -662,6 +667,10 @@ fn levels_pass(
 
 #[cfg(test)]
 mod tests {
+    use lazymkv_core::ipc::OutputStream;
+    use lazymkv_core::testsupport::Scratch;
+    use lazymkv_tools::{CancelToken, Limits};
+
     use super::*;
 
     #[test]
@@ -686,5 +695,46 @@ mod tests {
         assert_eq!(with_asked(&(2, vec![3]), 1, &[2, 3]), (2, vec![1, 3]));
         assert_eq!(with_asked(&(1, vec![2, 3]), 1, &[2, 3]), (1, vec![2, 3]));
         assert_eq!(with_asked(&(1, vec![4]), 1, &[2]), (1, vec![2, 4]));
+    }
+
+    /// A pass that is not due cannot fail the title, so the work folder is not even looked at.
+    #[test]
+    fn a_run_with_nothing_to_do_leaves_the_work_folder_alone() {
+        let work = Scratch::new("step10a-nothing");
+        fs::write(work.0.join("kept.txt"), "").unwrap();
+        let host = lazymkv_platform::fakes::FakeHost::new("2026-12-28", 1_798_400_000);
+        let guard = lazymkv_platform::native_guard();
+        let second = Duration::from_secs(1);
+        let limits = Limits {
+            header: second,
+            scan: second,
+            exit_wait: second,
+            after_kill: second,
+            stall: second,
+            no_line: second,
+            read_error_rate: 20,
+            read_errors: second,
+        };
+        let ctx = ToolCtx {
+            guard: guard.as_ref(),
+            host: &host,
+            limits: &limits,
+            cancel: CancelToken::default(),
+            on_output: &|_: OutputStream, _: &str| {},
+            on_progress: &|_: f64| {},
+        };
+        let none = Path::new("no-such-path");
+        let inputs = PassInputs {
+            raw: none,
+            job_id: "job",
+            key: "t00-00800",
+            label_dir: none,
+            tuning: none,
+            title_work: &work.0,
+            run: &AudioRun::Nothing,
+            ceiling: second,
+        };
+        assert_eq!(run_pass(&ctx, none, none, &inputs, &|_| {}), Ok(PassEnd::Nothing));
+        assert!(work.0.join("kept.txt").is_file());
     }
 }

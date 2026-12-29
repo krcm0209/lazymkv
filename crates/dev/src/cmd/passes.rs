@@ -298,7 +298,7 @@ fn asked(pass: Pass, found: &Gathered<'_>) -> MissingPass {
     match pass {
         Pass::Subtitles => {
             let streams = unsettled(&found.title, &found.subtitles(), &found.answers);
-            MissingPass { pass, streams, for_menu: false }
+            MissingPass { pass, streams, for_menu: false, both_named: false }
         }
         _ => asked_about(pass, &found.answers, &found.table(), Some(&found.named_by_the_menu())),
     }
