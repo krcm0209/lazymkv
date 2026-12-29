@@ -716,7 +716,7 @@ Phase 5 builds this in two parts (PU-9): 5a the tray icon, the status, the set-u
 - **Review**: held jobs with their evidence and the actions in section 11.
 - **History**: filed, failed and discarded jobs with their decisions and notes.
 - **Settings**: the registry in section 14, plus share credentials, the TMDb token and webhook URLs.
-- **Setup self-test**: drive visible to MakeMKV; MakeMKV licensed and at a supported version; Java found and reported in use by a scan; MKVToolNix and FFmpeg found at their minimum versions; each root reachable and passing the write-rename-delete test; TMDb token valid; webhooks reachable; and four rows for agent mode, which pass while the mode is off: the menu runtime found and its files unchanged (`menu_runtime`), the launcher beside the engine (`menu_launcher`), the access entry that lets the container read the runtime (`menu_access`), and Java 8 found (`menu_java`).
+- **Setup self-test**: drive visible to MakeMKV; MakeMKV licensed and at a supported version; Java found and reported in use by a scan; MKVToolNix and FFmpeg found at their minimum versions; each root reachable and passing the write-rename-delete test; TMDb token valid; webhooks reachable; and four rows for agent mode, which pass while the mode is off: the menu runtime found and its files unchanged (`menu_runtime`), the launcher beside the engine (`menu_launcher`), the access entry that lets the container read the runtime (`menu_access`), and Java 8 found (`menu_java`); and Windows starting the engine at sign-in (`start_at_sign_in`).
 
 Progress is updated at most once a second.
 

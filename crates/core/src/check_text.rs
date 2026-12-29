@@ -3,9 +3,8 @@
 
 use crate::ipc::SelfTestCheck;
 
-/// The self-test's rows in its order. `drive` and `start_at_sign_in` come with the desktop app's engine part, task 10:
-/// until then the engine has the other sixteen. Def: the desktop app's engine part, task 8. Use: the desktop app's
-/// engine part, tasks 10 and 11.
+/// The self-test's rows in its order. Def: the desktop app's engine part, task 8. Use: the desktop app's engine part,
+/// tasks 10 and 11.
 pub const CHECK_ROWS: [&str; 18] = [
     "makemkvcon",
     "drive",

@@ -15,8 +15,8 @@ use lazymkv_core::job::Tool;
 
 use crate::localtime::format_local_time;
 use crate::{AppProgram, Autostart, ConnectError, DriveEvent, DriveWatcher, Ejector, Host, IpcConnector, IpcStream,
-    IpcTransport, KeepAwake, KillHandle, NoReach, Reach, RunError, SecretStore, ShareConnector, TaskKind, Tray,
-    TrayMessage, TrayView};
+    IpcTransport, KeepAwake, KillHandle, NoReach, Reach, RunError, SecretStore, ShareConnector, TaskKind,
+    TaskState, Tray, TrayMessage, TrayView};
 
 /// Locks `mutex`, ignoring a poison left by a panicked test thread, so one failed test does not cascade into others.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -246,6 +246,8 @@ pub enum AutostartCall {
     Remove,
     /// `run` of this task.
     Run(TaskKind),
+    /// `state` of this task.
+    State(TaskKind),
 }
 
 /// Whether a `FakeAutostart` has its tasks, what it was asked and how its next call fails.
@@ -254,11 +256,13 @@ struct AutostartState {
     registered: bool,
     calls: Vec<AutostartCall>,
     fail: Option<String>,
+    /// What `state` answers, in place of `Ready` or `Missing`.
+    answer: Option<Result<TaskState, String>>,
 }
 
-/// Tasks that start nothing: they are there after `install` and gone after `remove`, and `run` says `Missing` while
-/// they are not there. It keeps every call. Clones share one record, so a test hands one over and reads the other.
-/// Def: the desktop app's shell, task 5. Use: the same, task 9.
+/// Tasks that start nothing: they are there after `install` and gone after `remove`, and `run` and `state` say
+/// `Missing` while they are not there. It keeps every call. Clones share one record, so a test hands one over and reads
+/// the other. Def: the desktop app's shell, task 5. Use: the same, task 9.
 #[derive(Clone, Default)]
 pub struct FakeAutostart {
     state: Arc<Mutex<AutostartState>>,
@@ -279,6 +283,12 @@ impl FakeAutostart {
     /// Def: the desktop app's shell, task 5.
     pub fn fail_next(&self, message: &str) {
         lock(&self.state).fail = Some(message.to_string());
+    }
+
+    /// What `state` answers from now on, whether the tasks are registered or not.
+    /// Def: the desktop app's engine part, task 10.
+    pub fn set_state(&self, state: Result<TaskState, String>) {
+        lock(&self.state).answer = Some(state);
     }
 
     /// Records `call`; the state after it, or the failure a test asked for.
@@ -310,6 +320,12 @@ impl Autostart for FakeAutostart {
         } else {
             Err(RunError::Missing)
         }
+    }
+
+    fn state(&self, kind: TaskKind) -> Result<TaskState, String> {
+        let state = self.called(AutostartCall::State(kind))?;
+        let registered = if state.registered { TaskState::Ready } else { TaskState::Missing };
+        state.answer.clone().unwrap_or(Ok(registered))
     }
 }
 
@@ -1033,7 +1049,7 @@ mod tests {
     use super::*;
     use crate::{AppProgram, Autostart, ConnectError, DriveEvent, DriveWatcher, Ejector, GuardedChild, Host,
         IpcConnector, IpcTransport, KeepAwake, Platform, ProcessGuard, Reach, RunError, SecretStore, ShareConnector,
-        Spawn, TaskKind, Tray, TrayIcon, TrayMessage, TrayView};
+        Spawn, TaskKind, TaskState, Tray, TrayIcon, TrayMessage, TrayView};
 
     const SHORT: Duration = Duration::from_millis(10);
 
@@ -1124,6 +1140,22 @@ mod tests {
         tasks.fail_next("kept");
         assert_eq!(tasks.remove(), Err("kept".to_string()));
         assert_eq!(tasks.run(TaskKind::App), Ok(()));
+    }
+
+    #[test]
+    fn a_fake_autostart_says_how_its_tasks_stand() {
+        let tasks = FakeAutostart::new();
+        assert_eq!(tasks.state(TaskKind::Engine), Ok(TaskState::Missing));
+        assert_eq!(tasks.install(), Ok(()));
+        assert_eq!(tasks.state(TaskKind::Engine), Ok(TaskState::Ready));
+        tasks.fail_next("no answer");
+        assert_eq!(tasks.state(TaskKind::App), Err("no answer".to_string()));
+        for answer in [Ok(TaskState::Off), Err("refused".to_string())] {
+            tasks.set_state(answer.clone());
+            assert_eq!(tasks.state(TaskKind::App), answer);
+        }
+        assert_eq!(tasks.calls()[..3], [AutostartCall::State(TaskKind::Engine), AutostartCall::Install,
+            AutostartCall::State(TaskKind::Engine)]);
     }
 
     #[test]
@@ -1519,7 +1551,7 @@ mod tests {
         let platform = Platform { drives: Box::new(drives), ejector: Arc::new(RecordingEjector::new()),
             processes: Arc::new(NoProcesses), awake: Arc::new(CountingKeepAwake::new()), shares: Arc::new(FakeShares::new()),
             secrets: Arc::new(MemorySecrets::new()), ipc: Arc::new(ipc),
-            host: Arc::new(FakeHost::new("2026-10-23", 1_800_000_000)) };
+            host: Arc::new(FakeHost::new("2026-10-23", 1_800_000_000)), autostart: Arc::new(FakeAutostart::new()) };
         assert_eq!(platform.host.local_date(), "2026-10-23");
         assert!(platform.drives.present().is_empty());
     }

@@ -159,10 +159,10 @@ goes on, and each job tries again.
 
 ### The self-test's four rows
 
-`lazymkvctl selftest` ends with four rows about the runtime. They only look: no program is started and nothing is
-changed. With the mode off each of the four passes, and its detail begins `agent mode is off; `, followed by what was
-found; with the mode on a row fails when what it looks at is not in order. The runner, `lazymkv-menu` and `lazymkv-ocr`
-have no row here, although a job needs them.
+`lazymkvctl selftest` has four rows about the runtime, just before its last row. They only look: no program is started
+and nothing is changed. With the mode off each of the four passes, and its detail begins `agent mode is off; `, followed
+by what was found; with the mode on a row fails when what it looks at is not in order. The runner, `lazymkv-menu` and
+`lazymkv-ocr` have no row here, although a job needs them.
 
 | Row | Details when it passes | Details when it fails |
 |---|---|---|

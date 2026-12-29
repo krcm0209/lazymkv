@@ -238,8 +238,9 @@ Then:
    Read-Host 'Webhook URL' | .\lazymkvctl.exe secret set ha_webhook_url
    ```
 
-7. **Check the setup.** The self-test looks for MakeMKV and the bundled tools, tries each folder, and tests the token
-   and the webhook:
+7. **Check the setup.** The self-test looks for MakeMKV, the disc drive and the bundled tools, tries each folder, and
+   tests the token and the webhook. Its last check, the start at sign-in, fails for now, since lazymkv does not set
+   that up yet:
 
    ```powershell
    .\lazymkvctl.exe selftest

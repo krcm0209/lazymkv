@@ -62,11 +62,11 @@ mod top_bar;
 pub mod links;
 
 /// The app's two tasks in Task Scheduler (its design, part 7.1; Ruling SH-R13): what is written into them, the order of
-/// the steps that make, remove and start them, and the check of the programs they start, compiled and tested on every
-/// system. `win::SchTasks` does it with Task Scheduler's own interface and Windows' schtasks.exe. Def: the desktop
-/// app's shell, task 5. Use: the same, task 9.
+/// the steps that make, remove, start and look them up, and the check of the programs they start, compiled and tested
+/// on every system. `win::SchTasks` does it with Task Scheduler's own interface and Windows' schtasks.exe. Def: the
+/// desktop app's shell, task 5. Use: the same, task 9.
 pub mod tasks;
-pub use tasks::{RunError, TaskKind, TaskSet, TaskSpec};
+pub use tasks::{RunError, TaskKind, TaskSet, TaskSpec, TaskState};
 
 /// The command line and the environment block of a Windows process start, compiled and tested on every system (SC-2).
 /// `win::user_start` passes them to `CreateProcessW`. Def: the engine step's task 3.
@@ -617,6 +617,11 @@ pub trait Autostart {
     /// Starts the task `kind` now. The app's any program of the user may start; the engine's needs raised rights, and
     /// `Failed` comes without them. Ok says that the start was accepted, not that the program runs.
     fn run(&self, kind: TaskKind) -> Result<(), RunError>;
+    /// Whether the task `kind` is there and switched on; for the engine's, the older task that the set replaces counts
+    /// too. It changes nothing. It may take as long as a few runs of a program, so no thread that must answer calls it.
+    /// An error says that it is not known, never that the task is missing.
+    /// Def: the desktop app's engine part, task 10. Use: the self-test's `start_at_sign_in`.
+    fn state(&self, kind: TaskKind) -> Result<TaskState, String>;
 }
 
 /// The desktop app as the engine sees it (its design, part 7.1). `win::DesktopApp` is the real one, `fakes::FakeApp` a
@@ -693,6 +698,8 @@ pub struct Platform {
     pub ipc: Arc<dyn IpcTransport>,
     /// The machine itself.
     pub host: Arc<dyn Host>,
+    /// The tasks that start the engine and the desktop app. The engine only asks how they stand.
+    pub autostart: Arc<dyn Autostart + Send + Sync>,
 }
 
 /// The suffix `write_atomic` adds to a file's name for the temporary file it writes beside it (design part 7.4, S13).

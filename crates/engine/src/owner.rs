@@ -495,6 +495,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         room: Arc::clone(&room),
         room_log,
         agent: agent.clone(),
+        autostart: Arc::clone(&platform.autostart),
     };
     let settings = store.settings().0;
     // MR3-R10: on a thread of its own, so the start neither waits for the access entry nor fails with it. A panic is

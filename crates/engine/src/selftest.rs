@@ -1,12 +1,13 @@
-//! The self-test (design parts 3.7, 9.4; Rulings S53, S79 to S81, RP-9): the MakeMKV check with the (version,
-//! licence code) it records across restarts, each tool's path, version and where it was found, with mkvmerge, ffprobe
-//! and ffmpeg judged against their minimum versions (S80 as amended by call 9 of pull request 6's notes, decision E1,
+//! The self-test (design parts 3.7, 9.4; Rulings S53, S79 to S81, RP-9): the MakeMKV check with the (version, licence
+//! code) it records across restarts, each tool's path, version and where it was found, with mkvmerge, ffprobe and
+//! ffmpeg judged against their minimum versions (S80 as amended by call 9 of pull request 6's notes, decision E1,
 //! Rulings T6-R4, T6-R5) and a tool whose version run did not complete failing its check (the review of pull request
-//! #21 (X3)), the write, rename and delete probe of the three roots and of `tv_root` when it is set (T42-R16), the
-//! TMDb token's check, the two webhooks' connection checks (Ruling T4-R14), and what a `retry` re-checks for a
-//! waiting job, and, last, the four rows about agent mode's menu runtime (`selftest_menu`). Every run is recorded
-//! capture-style under `<data>/selftest/` (design part 7.2). The owner thread runs none of this itself: it hands each
-//! self-test and re-check to a thread of its own (design part 4.4).
+//! #21 (X3)), the optical drives (EP-R18), the write, rename and delete probe of the three roots and of `tv_root` when
+//! it is set (T42-R16), the TMDb token's check, the two webhooks' connection checks (Ruling T4-R14), what a `retry`
+//! re-checks for a waiting job, the four rows about agent mode's menu runtime (`selftest_menu`), and, last, whether
+//! Windows starts the engine at sign-in (EP-R18). Every run is recorded capture-style under `<data>/selftest/` (design
+//! part 7.2). The owner thread runs none of this itself: it hands each self-test and re-check to a thread of its own
+//! (design part 4.4).
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -14,11 +15,13 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
+use std::thread;
+use std::time::{Duration, SystemTime};
 
 use lazymkv_clients::{authentication_url, user_agent, webhook_target, HttpTransport, TransportError, WebhookTarget};
-use lazymkv_core::check_text::{CheckCode, ROOM_FOR_A_DISC};
+use lazymkv_core::check_text::{CheckCode, CHECK_ROWS, ROOM_FOR_A_DISC};
 use lazymkv_core::ipc::{share_credential, OutputStream, SelfTest, SelfTestCheck, WEBHOOK_SECRETS};
 use lazymkv_core::job::{Event, State, Tool};
 use lazymkv_core::plan::{Kind, Mode};
@@ -27,12 +30,13 @@ use lazymkv_core::settings::{version_triple, Settings};
 use lazymkv_core::toolver::{self, Standing};
 use lazymkv_platform::shares::{host_of, share_of, share_secret_name, SESSION_ACCESS};
 use lazymkv_platform::{
-    rename_no_replace, write_atomic, Host, NoReach, ProcessGuard, Reach, SecretStore, ShareConnector,
+    rename_no_replace, write_atomic, Autostart, Host, NoReach, ProcessGuard, Reach, SecretStore, ShareConnector,
+    TaskKind, TaskState,
 };
 use lazymkv_tools::makemkv::{busy_with, BusyWith, Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT, LISTING_SILENT};
 use lazymkv_tools::{
-    find_tool, list_drives, run_recorded, save_debug_log, with_suffix, CancelToken, Found, LineAction, Limits, ToolCtx,
-    ToolLocation,
+    find_tool, list_drives, run_recorded, save_debug_log, with_suffix, CancelToken, DriveListing, Found, LineAction,
+    Limits, ToolCtx, ToolLocation,
 };
 use serde_json::{json, Value};
 
@@ -57,8 +61,16 @@ const PROBE_FILE: &str = "lazymkv-selftest.probe";
 const PROBE_RENAMED: &str = "lazymkv-selftest.probe.renamed";
 /// The row of the work folder, the only one that warns of little room: a disc is copied there first.
 const WORK_FOLDER: &str = "staging_root";
+/// The row about the optical drives.
+const DRIVE_ROW: &str = "drive";
+/// The row that says whether Windows starts the engine at sign-in.
+const START_ROW: &str = "start_at_sign_in";
 /// The detail of a check that the check's cancel token kept from running.
 const CANCELLED_UNRUN: &str = "the self-test was cancelled before this check ran";
+/// The detail of the row `START_ROW` when the check's cancel token was raised while Task Scheduler was asked.
+const CANCELLED_ASKING: &str = "the self-test was cancelled before Task Scheduler answered";
+/// How often the self-test looks at its cancel token while it waits for Task Scheduler.
+const CANCEL_LOOK: Duration = Duration::from_millis(50);
 /// The detail of a check that has not run since the engine started (S80).
 const NOT_CHECKED: &str = "not checked since the engine started";
 
@@ -269,14 +281,60 @@ pub(crate) fn not_checked(name: &str) -> SelfTestCheck {
 }
 
 /// The self-test a start shows until the first `run_selftest` (S80): `makemkv`, the check at start, then the other
-/// fifteen checks `not_checked`, in S80's order: the nine of S80 with `tv_root` after `movies_root` (T42-R16), then one
-/// per webhook secret (Ruling T4-R14), then the four of agent mode's menu runtime (MR3-R21). Def: T26. Use: T26.
-/// Changed: phase 4 pull request 2 (`tv_root`), menu runtime step 3 (the last four).
+/// rows of `CHECK_ROWS`, `not_checked`. Def: T26. Use: T26.
 pub(crate) fn first_selftest(makemkv: SelfTestCheck) -> SelfTest {
-    let roots = ["staging_root", "tuning_root", "movies_root", "tv_root"];
-    let others = ["mkvmerge", "ffprobe", "ffmpeg", "java"].into_iter().chain(roots).chain(["tmdb_token"]);
-    let names = others.chain(WEBHOOK_SECRETS).chain(MENU_CHECKS);
-    SelfTest { checks: std::iter::once(makemkv).chain(names.map(not_checked)).collect(), finished_unix: None }
+    let others = CHECK_ROWS[1..].iter().map(|name| not_checked(name));
+    SelfTest { checks: std::iter::once(makemkv).chain(others).collect(), finished_unix: None }
+}
+
+/// The self-test's `drive` row (EP-R18): `windows` holds the letters of the optical drives as Windows lists them, and
+/// `makemkv` those that MakeMKV's drive listing named in the same self-test (`listed_letters`). One that both name is
+/// enough, since Windows also calls a mounted disc image a drive, and only those count then. Without a whole listing
+/// Windows' list decides alone. `found` holds the letters, as `D:, E:`. Def: the desktop app's engine part, task 10.
+/// Use: the same.
+fn drive_check(windows: &[String], makemkv: Option<&[String]>) -> SelfTestCheck {
+    if windows.is_empty() {
+        return check(DRIVE_ROW, CheckCode::NoDrive, "Windows lists no optical drive".to_string());
+    }
+    let all = windows.join(", ");
+    let (code, found, makemkvs) = match makemkv {
+        None => (CheckCode::Ok, all.clone(), "there is no whole listing of MakeMKV to compare".to_string()),
+        Some(listed) => {
+            let both: Vec<&str> = windows.iter().filter(|drive| listed.contains(drive)).map(String::as_str).collect();
+            if both.is_empty() {
+                (CheckCode::DriveUnseen, all.clone(), "MakeMKV lists none of them".to_string())
+            } else {
+                (CheckCode::Ok, both.join(", "), format!("MakeMKV lists {}", both.join(", ")))
+            }
+        }
+    };
+    SelfTestCheck { found: Some(found), ..check(DRIVE_ROW, code, format!("Windows lists {all}; {makemkvs}")) }
+}
+
+/// The letters of the drives that `listing` named, without the slots that have none. None unless the listing says which
+/// drives there are: it printed its final message and at least one drive line. A `makemkvcon` that was ended before,
+/// or that started and died, says nothing about the drives. Def: the desktop app's engine part, task 10. Use: the same.
+fn listed_letters(listing: &DriveListing) -> Option<Vec<String>> {
+    let printed = String::from_utf8_lossy(&listing.run.stdout);
+    let ended = printed.split(['\r', '\n']).any(|line| line.starts_with("MSG:5010,"));
+    let drives = &listing.summary.drives;
+    let letter = |fields: &Vec<String>| fields.get(6).filter(|drive| !drive.is_empty()).cloned();
+    (ended && !drives.is_empty()).then(|| drives.iter().filter_map(letter).collect())
+}
+
+/// The self-test's `start_at_sign_in` row (EP-R18): how the engine's task stands in Windows' Task Scheduler. An answer
+/// that did not come is `Failed` with its text, never a missing task. It can take as long as a few runs of a program.
+/// Def: the desktop app's engine part, task 10. Use: the same.
+fn start_check(autostart: &dyn Autostart) -> SelfTestCheck {
+    let (code, detail) = match autostart.state(TaskKind::Engine) {
+        Ok(TaskState::Ready) => (CheckCode::Ok, "the engine's task is there and switched on".to_string()),
+        Ok(TaskState::Off) => {
+            (CheckCode::TaskOff, "the engine's task is there, but it does not start at sign-in".to_string())
+        }
+        Ok(TaskState::Missing) => (CheckCode::NoTask, "Task Scheduler has no task for the engine".to_string()),
+        Err(error) => (CheckCode::Failed, error),
+    };
+    check(START_ROW, code, detail)
 }
 
 /// The serde spelling of `found`, as the check's `found` shows it (design part 9.2).
@@ -821,8 +879,10 @@ pub(crate) struct CheckEnv {
     pub(crate) room: Arc<dyn RoomDesk>,
     /// Where that re-check writes sentences 18 and 19: a job's `job.log`, or `engine.log` for None (T35-R25).
     pub(crate) room_log: RoomLog,
-    /// Agent mode's seam, shared with the steps: the self-test's last four rows look for the menu runtime through it.
+    /// Agent mode's seam, shared with the steps: four rows of the self-test look for the menu runtime through it.
     pub(crate) agent: AgentSeam,
+    /// Task Scheduler's tasks, asked for the self-test's last row and never changed.
+    pub(crate) autostart: Arc<dyn Autostart + Send + Sync>,
 }
 
 /// What `with_room` writes through, from a thread that is not the owner's: a line for the job's `job.log`, or for
@@ -871,14 +931,20 @@ impl CheckEnv {
     /// (T35-E8); one the exit wait killed is not ok with `EXIT_WAIT_PASSED` (M2), with its version reported and
     /// observed (S79). Def: T26. Use: T26.
     pub(crate) fn makemkv_check(&self, settings: &Settings, busy: bool) -> SelfTestCheck {
+        self.makemkv_and_drives(settings, busy).0
+    }
+
+    /// `makemkv_check`, and the letters its listing named (`listed_letters`), None also when no listing ran: they are
+    /// from this very run, not from an earlier one. Def: the desktop app's engine part, task 10. Use: the same.
+    fn makemkv_and_drives(&self, settings: &Settings, busy: bool) -> (SelfTestCheck, Option<Vec<String>>) {
         let name = Tool::Makemkvcon.as_str();
         if busy {
-            return self.makemkv.busy("a makemkvcon runs for a job and no check ran before it", None);
+            return (self.makemkv.busy("a makemkvcon runs for a job and no check ran before it", None), None);
         }
         let Some(location) = self.locate(Tool::Makemkvcon, settings) else {
             let missing = check(name, CheckCode::NotFound, format!("{name} was not found"));
             self.makemkv.set_last(&missing);
-            return missing;
+            return (missing, None);
         };
         let debug = settings.keep_tuning_evidence;
         let listed = self.record_path(DRIVE_LIST_FILE).and_then(|out| {
@@ -890,19 +956,21 @@ impl CheckEnv {
             }
             Ok(listing)
         });
+        let mut letters = None;
         let (code, detail, version) = match listed {
             Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
-                return self.makemkv.busy(&error.to_string(), busy_with(&error));
+                return (self.makemkv.busy(&error.to_string(), busy_with(&error)), None);
             }
             Err(error) => (CheckCode::NotRun, format!("the drive listing could not run: {error}"), None),
             Ok(listing) if listing.run.cancelled => {
                 let cancelled = check(name, CheckCode::Cancelled, "the drive listing was cancelled".to_string());
-                return SelfTestCheck { path: Some(location.path.display().to_string()), ..cancelled };
+                return (SelfTestCheck { path: Some(location.path.display().to_string()), ..cancelled }, None);
             }
             // A listing the header limit killed is partial and may have stopped before a licence message (Ruling W20).
             Ok(listing) if listing.kill == Kill::Limit => (CheckCode::NotRun, LISTING_PAST_LIMIT.to_string(), None),
             Ok(listing) if listing.kill == Kill::NoLine => (CheckCode::NotRun, LISTING_SILENT.to_string(), None),
             Ok(listing) => {
+                letters = listed_letters(&listing);
                 let summary = listing.summary;
                 self.makemkv.observe(summary.version.clone(), summary.licence.as_ref().map(|message| message.code));
                 self.makemkv.drives_listed(&summary.drives);
@@ -932,7 +1000,7 @@ impl CheckEnv {
             ..check(name, code, detail)
         };
         self.makemkv.set_last(&found);
-        found
+        (found, letters)
     }
 
     /// One of the other four tools' checks (S80 as amended by call 9 of pull request 6's notes): its path, the version
@@ -984,17 +1052,19 @@ impl CheckEnv {
     }
 
     /// Every check of spec 13's self-test that needs no disc, in S80's order: the MakeMKV check (`busy` while a
-    /// `makemkvcon` runs), mkvmerge, ffprobe, ffmpeg, java, the three roots (`tuning_root` by `tuning_root_check`,
-    /// KP3-E10), `tv_root` (`tv_root_check`, T42-R16), the TMDb token and the two webhooks (design part 9.4, S53;
-    /// design part 8.6, Ruling T4-R14), a webhook that is switched off passing unasked (the desktop app's engine part,
-    /// task 3), then the four of agent mode's menu runtime (`menu_checks`, MR3-R21).
-    /// `listed` runs once the MakeMKV check has ended, so the owner can free the disc-phase token the check holds
-    /// (Ruling R26.c1). The root checks share one `down` map, made here, so a share that did not answer is asked
-    /// once in this self-test; nothing is kept across self-tests or shared with jobs and re-checks (review round 1 of
-    /// pull request 3, R36). Def: T26. Use: T26.
+    /// `makemkvcon` runs), the drives (`drive_check`, EP-R18), mkvmerge, ffprobe, ffmpeg, java, the three roots
+    /// (`tuning_root` by `tuning_root_check`, KP3-E10), `tv_root` (`tv_root_check`, T42-R16), the TMDb token and the
+    /// two webhooks (design part 9.4, S53; design part 8.6, Ruling T4-R14), a webhook that is switched off passing
+    /// unasked (the desktop app's engine part, task 3), then the four of agent mode's menu runtime (`menu_checks`,
+    /// MR3-R21) and the engine's start at sign-in (`start_row`, EP-R18): the rows of `CHECK_ROWS`. `listed` runs once
+    /// the MakeMKV check has ended, so the owner can free the disc-phase token the check holds (Ruling R26.c1). The
+    /// root checks share one `down` map, made here, so a share that did not answer is asked once in this self-test;
+    /// nothing is kept across self-tests or shared with jobs and re-checks (review round 1 of pull request 3, R36).
+    /// Def: T26. Use: T26.
     pub(crate) fn selftest(&self, settings: &Settings, busy: bool, listed: &dyn Fn()) -> SelfTest {
-        let mut checks = vec![self.makemkv_check(settings, busy)];
+        let (makemkv, letters) = self.makemkv_and_drives(settings, busy);
         listed();
+        let mut checks = vec![makemkv, drive_check(&self.host.optical_drives(), letters.as_deref())];
         let tools = [Tool::Mkvmerge, Tool::Ffprobe, Tool::Ffmpeg, Tool::Java];
         checks.extend(tools.map(|tool| self.tool_check(settings, tool)));
         let (shares, secrets) = (&self.shares, self.secrets.as_ref());
@@ -1018,7 +1088,34 @@ impl CheckEnv {
         } else {
             checks.extend(menu_checks(&self.agent, self.host.as_ref(), settings));
         }
+        checks.push(self.start_row());
         SelfTest { checks, finished_unix: None }
+    }
+
+    /// `start_check` on a thread of its own, since the engine's stop waits for this one and Windows' program for the
+    /// tasks may take long: once the check's cancel token is raised, the row is `Cancelled` within `CANCEL_LOOK`. The
+    /// thread that is left then ends with its program, which only reads. Def: the desktop app's engine part, task 10.
+    /// Use: the same.
+    fn start_row(&self) -> SelfTestCheck {
+        if self.cancel.is_cancelled() {
+            return check(START_ROW, CheckCode::Cancelled, CANCELLED_UNRUN.to_string());
+        }
+        let (answer, answered) = channel();
+        let autostart = Arc::clone(&self.autostart);
+        thread::spawn(move || answer.send(start_check(&*autostart)));
+        loop {
+            match answered.recv_timeout(CANCEL_LOOK) {
+                Ok(row) => return row,
+                Err(RecvTimeoutError::Timeout) if self.cancel.is_cancelled() => {
+                    return check(START_ROW, CheckCode::Cancelled, CANCELLED_ASKING.to_string());
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    let ended = "the look at Windows' Task Scheduler ended without an answer";
+                    return check(START_ROW, CheckCode::Failed, ended.to_string());
+                }
+            }
+        }
     }
 
     /// AwaitingTool's re-check (Ruling S81): for a disc-phase return (or an extraction), `makemkvcon` and `mkvmerge`
@@ -1218,12 +1315,12 @@ fn space_freed(
 pub(crate) mod tests {
     use super::*;
     use lazymkv_clients::RecordedTransport;
-    use lazymkv_core::check_text::{check_text, CHECK_ROWS};
+    use lazymkv_core::check_text::check_text;
     use lazymkv_core::testsupport::Scratch;
-    use lazymkv_platform::fakes::{kill_handle, FakeHost, FakeShares, MemorySecrets};
-    use lazymkv_platform::{Bounded, GuardedChild, KillHandle, Spawn};
+    use lazymkv_platform::fakes::{kill_handle, AutostartCall, FakeAutostart, FakeHost, FakeShares, MemorySecrets};
+    use lazymkv_platform::{Bounded, GuardedChild, KillHandle, RunError, Spawn};
     use lazymkv_tools::exe_name;
-    use std::time::Duration;
+    use std::sync::mpsc::Sender;
 
     use crate::menu_runtime::testparts::bare_seam;
 
@@ -1315,17 +1412,12 @@ pub(crate) mod tests {
         assert!(http.connects().is_empty());
     }
 
-    /// T42-R16: `tv_root` is the ninth check, after `movies_root`; agent mode's four stand last.
+    /// `check_text` knows the rows by the same names. Their order is held by a test of the pipe.
     #[test]
-    fn a_start_lists_the_sixteen_checks_as_not_checked() {
+    fn a_start_lists_every_check_as_not_checked() {
         let first = first_selftest(not_checked("makemkvcon"));
         let names: Vec<&str> = first.checks.iter().map(|check| check.name.as_str()).collect();
-        assert_eq!(names, ["makemkvcon", "mkvmerge", "ffprobe", "ffmpeg", "java", "staging_root", "tuning_root",
-                           "movies_root", "tv_root", "tmdb_token", "ha_webhook_url", "webhook_url", "menu_runtime",
-                           "menu_launcher", "menu_access", "menu_java"]);
-        // `check_text` knows the rows by the same names; two of them come with the app's engine part, task 10.
-        let known = CHECK_ROWS.into_iter().filter(|row| !matches!(*row, "drive" | "start_at_sign_in"));
-        assert_eq!(names, known.collect::<Vec<_>>());
+        assert_eq!(names, CHECK_ROWS);
         for check in &first.checks[1..] {
             assert_eq!((check.ok, check.detail.as_str()), (false, "not checked since the engine started"), "{}", check.name);
             assert_eq!(check.code, CheckCode::NotChecked, "{}", check.name);
@@ -2245,6 +2337,7 @@ pub(crate) mod tests {
             room: Arc::new(crate::room::NoRoom),
             room_log: Arc::new(|_, _| {}),
             agent: bare_seam(&Arc::default()),
+            autostart: Arc::new(FakeAutostart::new()),
         }
     }
 
@@ -2290,7 +2383,7 @@ pub(crate) mod tests {
     }
 
     /// How a made-up `makemkvcon` goes on once it has printed its lines.
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug)]
     enum Then {
         Ends,
         /// It says nothing more and does not end.
@@ -2345,26 +2438,34 @@ pub(crate) mod tests {
         }
     }
 
+    /// The message with which every whole listing ends.
+    const LAST: &str = "MSG:5010,0,0,\"Failed to open disc\",\"Failed to open disc\"\n";
+
+    /// Limits that do not pass, and then three sets of which one passes at once: the header's, the silence's and the
+    /// wait for the exit.
+    fn listing_limits(settings: &Settings) -> [Limits; 4] {
+        let long = Duration::from_secs(60) * crate::testkit::ci_factor();
+        let short = Duration::from_millis(50);
+        let limits = Limits { header: long, exit_wait: long, no_line: long, after_kill: Duration::ZERO,
+            ..Limits::from_settings(settings) };
+        [limits, Limits { header: short, ..limits }, Limits { no_line: short, ..limits },
+            Limits { exit_wait: short, ..limits }]
+    }
+
     /// Every way a drive listing of the check can end has its word; what `check_text` needs for its sentence is there.
     #[test]
     fn every_end_of_the_drive_listing_has_its_word() {
         let version = |number: &str| format!("MSG:1005,0,1,\"MakeMKV v{number} win(x64-release) started\",\"%1 \
             started\",\"MakeMKV v{number} win(x64-release)\"\n");
         let licence = "MSG:5050,0,0,\"Made-up licence message\",\"Made-up licence message\"\n";
-        let last = "MSG:5010,0,0,\"Failed to open disc\",\"Failed to open disc\"\n";
+        let last = LAST;
         let (new, old) = (version("2.0.0"), version("1.18.3"));
         let s = Scratch::new("listing-words");
         let program = s.0.join("makemkvcon").display().to_string();
         fs::write(&program, "a made-up tool\n").unwrap();
         let mut settings = Settings { makemkv_min_version: "2.0.0".to_string(), ..Settings::default() };
         settings.tool_paths.makemkvcon = Some(program.clone());
-        // Only the limit that a case is about can pass.
-        let long = Duration::from_secs(60) * crate::testkit::ci_factor();
-        let short = Duration::from_millis(50);
-        let limits = Limits { header: long, exit_wait: long, no_line: long, after_kill: Duration::ZERO,
-            ..Limits::from_settings(&settings) };
-        let (past_limit, silent, no_exit) = (Limits { header: short, ..limits }, Limits { no_line: short, ..limits },
-            Limits { exit_wait: short, ..limits });
+        let [limits, past_limit, silent, no_exit] = listing_limits(&settings);
         let row = |prints: String, then: Then, limits: Limits, cancelled: bool| {
             let cancel = CancelToken::default();
             if cancelled {
@@ -2406,6 +2507,139 @@ pub(crate) mod tests {
             said(CheckCode::NotRun, None, &format!("the drive listing could not run: {denied}")),
             said(CheckCode::Cancelled, None, "the drive listing was cancelled"),
         ]);
+    }
+
+    /// A row's word and the drives it names.
+    fn word(row: SelfTestCheck) -> (CheckCode, Option<String>) {
+        assert_eq!((row.name.as_str(), row.ok), ("drive", row.code == CheckCode::Ok), "{}", row.detail);
+        (row.code, row.found)
+    }
+
+    fn letters(drives: &[&str]) -> Vec<String> {
+        drives.iter().map(|drive| drive.to_string()).collect()
+    }
+
+    /// EP-R18. One drive that both name is enough: Windows also calls a mounted disc image a drive.
+    #[test]
+    fn the_drive_row() {
+        let row = |windows: &[&str], makemkv: Option<&[&str]>| {
+            let makemkv = makemkv.map(letters);
+            word(drive_check(&letters(windows), makemkv.as_deref()))
+        };
+        let said = |code: CheckCode, found: Option<&str>| (code, found.map(str::to_string));
+        assert_eq!(row(&["D:"], Some(&["D:"])), said(CheckCode::Ok, Some("D:")));
+        assert_eq!(row(&["D:"], None), said(CheckCode::Ok, Some("D:")));
+        assert_eq!(row(&["D:", "F:"], None), said(CheckCode::Ok, Some("D:, F:")));
+        assert_eq!(row(&["D:", "F:"], Some(&["D:"])), said(CheckCode::Ok, Some("D:")));
+        assert_eq!(row(&["D:", "E:", "F:"], Some(&["F:", "D:"])), said(CheckCode::Ok, Some("D:, F:")));
+        assert_eq!(row(&["D:"], Some(&[])), said(CheckCode::DriveUnseen, Some("D:")));
+        assert_eq!(row(&["D:", "F:"], Some(&["E:"])), said(CheckCode::DriveUnseen, Some("D:, F:")));
+        for makemkv in [None, Some(&[][..]), Some(&["D:"][..])] {
+            assert_eq!(row(&[], makemkv), said(CheckCode::NoDrive, None), "{makemkv:?}");
+        }
+    }
+
+    /// Only a listing that ran to its last message and names a drive or an empty slot can say that MakeMKV does not
+    /// see one. It is this self-test's own: what an earlier one named counts for nothing.
+    #[test]
+    fn a_listing_that_was_cut_off_says_nothing_about_the_drive() {
+        let slot = |index: u32, letter: &str| format!("DRV:{index},0,999,0,\"A MADE-UP DRIVE\",\"\",\"{letter}\"\n");
+        let (seen, other, empty) = (slot(0, "D:"), slot(0, "E:"), slot(1, "").replace("A MADE-UP DRIVE", ""));
+        let s = Scratch::new("listing-drives");
+        fs::write(s.0.join("makemkvcon"), "a made-up tool\n").unwrap();
+        let mut settings = Settings::default();
+        settings.tool_paths.makemkvcon = Some(s.0.join("makemkvcon").display().to_string());
+        let [limits, past_limit, silent, no_exit] = listing_limits(&settings);
+        let row = |prints: String, then: Then, limits: Limits, cancelled: bool, busy: bool, running: &str| {
+            let cancel = CancelToken::default();
+            if cancelled {
+                cancel.cancel();
+            }
+            let host = FakeHost::new("2026-10-23", 1_792_800_000);
+            host.set_optical_drives(&["D:", "F:"]);
+            host.set_running(vec![running.to_string()]);
+            let processes = Arc::new(MadeUp { prints, then, killed: Arc::default() });
+            let env = CheckEnv { processes, cancel, host: Arc::new(host), limits_override: Some(limits),
+                ..fake_env(&s.0) };
+            // An earlier listing named only E:.
+            env.makemkv.drives_listed(&[["0", "0", "999", "0", "ANOTHER", "", "E:"].map(str::to_string).to_vec()]);
+            let rows = env.selftest(&settings, busy, &|| {}).checks;
+            word(rows.into_iter().find(|row| row.name == "drive").expect("a drive row"))
+        };
+        let said = |code: CheckCode, found: &str| (code, Some(found.to_string()));
+
+        let whole = |prints: String| row(prints, Then::Ends, limits, false, false, "");
+        assert_eq!(whole(seen.clone() + &empty + LAST), said(CheckCode::Ok, "D:"));
+        assert_eq!(whole(other.clone() + &empty + LAST), said(CheckCode::DriveUnseen, "D:, F:"));
+        assert_eq!(whole(empty.clone() + LAST), said(CheckCode::DriveUnseen, "D:, F:"));
+        // It printed its last message and did not end: nothing of the list is missing.
+        let stays = row(other.clone() + LAST, Then::Hangs, no_exit, false, false, "");
+        assert_eq!(stays, said(CheckCode::DriveUnseen, "D:, F:"));
+
+        let nothing_said = said(CheckCode::Ok, "D:, F:");
+        assert_eq!(whole(other.clone()), nothing_said, "it died before its last message");
+        assert_eq!(whole(LAST.to_string()), nothing_said, "no drive line");
+        for (prints, then, limits, cancelled, busy, running) in [
+            (other.clone(), Then::Hangs, past_limit, false, false, ""),
+            (other.clone(), Then::Hangs, silent, false, false, ""),
+            (other.clone(), Then::Hangs, limits, true, false, ""),
+            (String::new(), Then::NeverStarts, limits, false, false, ""),
+            (other.clone() + LAST, Then::Ends, limits, false, true, ""),
+            (other.clone() + LAST, Then::Ends, limits, false, false, "makemkv.exe"),
+        ] {
+            let case = format!("{then:?}, cancelled {cancelled}, busy {busy}, running {running:?}");
+            assert_eq!(row(prints, then, limits, cancelled, busy, running), nothing_said, "{case}");
+        }
+    }
+
+    /// EP-R18.
+    #[test]
+    fn the_start_row() {
+        let tasks = FakeAutostart::new();
+        for (state, code) in [
+            (Ok(TaskState::Ready), CheckCode::Ok),
+            (Ok(TaskState::Off), CheckCode::TaskOff),
+            (Ok(TaskState::Missing), CheckCode::NoTask),
+            (Err("x".to_string()), CheckCode::Failed),
+        ] {
+            tasks.set_state(state.clone());
+            let row = start_check(&tasks);
+            assert_eq!((row.name.as_str(), row.code, row.ok), ("start_at_sign_in", code, code == CheckCode::Ok));
+            assert_eq!(row.detail == "x", state.is_err(), "{}", row.detail);
+        }
+        assert_eq!(tasks.calls(), [AutostartCall::State(TaskKind::Engine); 4], "it only looks, and at one task");
+    }
+
+    /// Windows' program for it can take long, and the engine's stop waits for the self-test's thread.
+    #[test]
+    fn a_stop_does_not_wait_for_the_start_row() {
+        /// Says that it was asked, and answers only after `takes`.
+        struct Slow {
+            asked: Mutex<Sender<()>>,
+            takes: Duration,
+        }
+        impl Autostart for Slow {
+            fn install(&self) -> Result<(), String> { panic!("the self-test installs a task") }
+            fn remove(&self) -> Result<(), String> { panic!("the self-test removes a task") }
+            fn run(&self, _: TaskKind) -> Result<(), RunError> { panic!("the self-test starts a task") }
+            fn state(&self, _: TaskKind) -> Result<TaskState, String> {
+                lock(&self.asked).send(()).unwrap();
+                std::thread::sleep(self.takes);
+                Ok(TaskState::Ready)
+            }
+        }
+        let s = Scratch::new("start-row-stop");
+        let (asked, was_asked) = channel();
+        let takes = Duration::from_secs(5) * crate::testkit::ci_factor();
+        let env = CheckEnv { autostart: Arc::new(Slow { asked: Mutex::new(asked), takes }), ..fake_env(&s.0) };
+        let cancel = env.cancel.clone();
+        let stop = std::thread::spawn(move || {
+            was_asked.recv_timeout(takes).expect("the row did not ask");
+            cancel.cancel();
+        });
+        let row = env.start_row();
+        stop.join().unwrap();
+        assert_eq!((row.name.as_str(), row.code), ("start_at_sign_in", CheckCode::Cancelled), "{}", row.detail);
     }
 
     /// EP-R17: MakeMKV's open window and somebody else's use of its command line fail the row, each with its word; the
@@ -2491,13 +2725,13 @@ pub(crate) mod tests {
             let (host, limits_override) = (Arc::clone(&host) as _, Some(limits));
             let env = CheckEnv { host, cancel, limits_override, ..fake_env(&s.0) };
             let rows = env.selftest(settings, busy, &|| {}).checks;
-            assert_eq!(rows.len(), 16);
+            assert_eq!(rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), CHECK_ROWS);
             for row in &rows {
                 assert_ne!(row.code, CheckCode::Other, "{}: {}", row.name, row.detail);
             }
             let stopped = rows.iter().filter(|row| row.code == CheckCode::Cancelled).map(|row| row.name.as_str());
             let unrun = ["mkvmerge", "ffprobe", "ffmpeg", "java", "menu_runtime", "menu_launcher", "menu_access",
-                "menu_java"];
+                "menu_java", "start_at_sign_in"];
             let stopped: Vec<&str> = stopped.filter(|name| *name != "makemkvcon").collect();
             assert_eq!(stopped, if cancelled { unrun.to_vec() } else { Vec::new() });
         }

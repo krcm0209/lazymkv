@@ -1,6 +1,6 @@
 //! The desktop app's tasks on Windows (its design, part 7.1): `SchTasks` checks the programs, registers the tasks
-//! through Task Scheduler's own interface (`task_service`), and looks them up, starts and removes them with Windows'
-//! schtasks.exe. The steps and their order are in `crate::tasks`.
+//! through Task Scheduler's own interface (`task_service`), and looks them up, reads, starts and removes them with
+//! Windows' schtasks.exe. The steps and their order are in `crate::tasks`.
 
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
@@ -12,18 +12,19 @@ use super::folder::windows_folder;
 use super::task_service::register_task;
 use super::{own_token, JobProcessGuard};
 use crate::tasks::{answer_within, refuse_changeable, run_to_end, Ended};
-use crate::{Autostart, Host, RunError, Spawn, TaskKind, TaskSet, TaskSpec};
+use crate::{Autostart, Host, RunError, Spawn, TaskKind, TaskSet, TaskSpec, TaskState};
 
 /// How long one registration may take, and one run of schtasks.exe.
 const LIMIT: Duration = Duration::from_secs(30);
 
 /// The tasks of `set` in Windows' Task Scheduler, for the user who runs this. `install` and `remove` need raised
-/// rights, and so does `run` for the engine's task, but not for the app's. `install` first checks that each program is
-/// there and that no ordinary program could change it (Ruling SH-R13), and changes nothing when one fails; then it
-/// removes each task that is there and makes it anew, so that content, owner and access list are ours, whoever made a
-/// task of that name before (Ruling SH-E23); last it removes the earlier task. The set's folder in Task Scheduler gets
-/// the access list that Windows lets it inherit and not that of our tasks, as the trial showed; one that is there
-/// keeps its own. `remove` leaves it there, empty, since schtasks.exe cannot remove one.
+/// rights, and so does `run` for the engine's task, but not for the app's; `state` needs only the names of the set.
+/// `install` first checks that each program is there and that no ordinary program could change it (Ruling SH-R13), and
+/// changes nothing when one fails; then it removes each task that is there and makes it anew, so that content, owner
+/// and access list are ours, whoever made a task of that name before (Ruling SH-E23); last it removes the earlier task.
+/// The set's folder in Task Scheduler gets the access list that Windows lets it inherit and not that of our tasks, as
+/// the trial showed; one that is there keeps its own. `remove` leaves it there, empty, since schtasks.exe cannot remove
+/// one.
 /// Def: the desktop app's shell, task 5. Use: the same, task 9.
 pub struct SchTasks {
     /// The names.
@@ -57,6 +58,10 @@ impl Autostart for SchTasks {
 
     fn run(&self, kind: TaskKind) -> Result<(), RunError> {
         self.set.start(kind, &schtasks)
+    }
+
+    fn state(&self, kind: TaskKind) -> Result<TaskState, String> {
+        self.set.state(kind, &schtasks)
     }
 }
 
@@ -421,6 +426,51 @@ pub(crate) mod tests {
         fs::remove_file(&missing).unwrap();
         assert_eq!(trial.tasks.install(), Err(format!("{} is not there", missing.display())));
         assert!(!there(&trial.name("engine")));
+    }
+
+    #[test]
+    fn a_registered_task_is_ready() {
+        let trial = Trial::protected();
+        assert_eq!(trial.tasks.install(), Ok(()));
+        for (kind, name) in TASKS {
+            assert_eq!(trial.tasks.state(kind), Ok(TaskState::Ready), "{}", trial.content(name).1);
+        }
+    }
+
+    /// As a user does it in Task Scheduler's window: the task itself, or its trigger.
+    #[test]
+    fn a_task_that_was_switched_off_is_off() {
+        let trial = Trial::protected();
+        assert_eq!(trial.tasks.install(), Ok(()));
+        let engine = trial.name("engine");
+        for (switch, expected) in [("/DISABLE", TaskState::Off), ("/ENABLE", TaskState::Ready)] {
+            let changed = schtasks(&["/Change", "/TN", &engine, switch]).unwrap();
+            assert_eq!(changed.code, Some(0), "{switch}: {}", changed.said);
+            assert_eq!(trial.tasks.state(TaskKind::Engine), Ok(expected), "{}", trial.content("engine").1);
+            assert_eq!(trial.tasks.state(TaskKind::App), Ok(TaskState::Ready), "the other task");
+        }
+        let spec = TaskSpec { program: stand_in(), ..trial.tasks.spec(TaskKind::Engine, &trial.user) };
+        let (on, off) = ("<LogonTrigger><Enabled>true</Enabled>", "<LogonTrigger><Enabled>false</Enabled>");
+        trial.register(&engine, &task_xml(&spec).replace(on, off));
+        assert_eq!(trial.tasks.state(TaskKind::Engine), Ok(TaskState::Off), "{}", trial.content("engine").1);
+    }
+
+    #[test]
+    fn an_older_task_counts() {
+        let trial = Trial::protected();
+        trial.make_earlier();
+        assert_eq!(trial.tasks.state(TaskKind::Engine), Ok(TaskState::Ready));
+        assert_eq!(trial.tasks.state(TaskKind::App), Ok(TaskState::Missing), "it starts no app");
+    }
+
+    /// Neither the tasks nor their folder in Task Scheduler are there.
+    #[test]
+    fn no_task_is_missing() {
+        let scratch = Scratch::new("tasks-none");
+        let trial = Trial::new(scratch.0.clone());
+        for (kind, name) in TASKS {
+            assert_eq!(trial.tasks.state(kind), Ok(TaskState::Missing), "{name}");
+        }
     }
 
     #[test]

@@ -246,7 +246,7 @@ mod tests {
 
         /// The four rows of a self-test on `host` with `settings`.
         fn rows_on(&self, host: FakeHost, settings: &Settings) -> Vec<SelfTestCheck> {
-            last_four(&self.env(Arc::new(host)), settings)
+            menu_rows(&self.env(Arc::new(host)), settings)
         }
 
         fn rows(&self, settings: &Settings) -> Vec<SelfTestCheck> {
@@ -254,9 +254,10 @@ mod tests {
         }
     }
 
-    fn last_four(env: &CheckEnv, settings: &Settings) -> Vec<SelfTestCheck> {
+    fn menu_rows(env: &CheckEnv, settings: &Settings) -> Vec<SelfTestCheck> {
         let mut checks = env.selftest(settings, false, &|| {}).checks;
-        checks.split_off(checks.len() - 4)
+        checks.retain(|row| MENU_CHECKS.contains(&row.name.as_str()));
+        checks
     }
 
     fn host() -> FakeHost {
@@ -501,7 +502,7 @@ mod tests {
         for settings in [mode_on(), Settings::default()] {
             let names = ["menu_runtime", "menu_launcher", "menu_access", "menu_java"];
             let stopped = names.map(|name| check(name, CheckCode::Cancelled, detail.to_string()));
-            assert_eq!(last_four(&env, &settings), stopped);
+            assert_eq!(menu_rows(&env, &settings), stopped);
         }
         assert_eq!(release.access.calls(), (0, 0));
     }

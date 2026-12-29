@@ -857,8 +857,9 @@ pub struct SelfTestCheck {
     pub path: Option<String>,
     /// The version found, or None.
     pub version: Option<String>,
-    /// Where the tool was found: `settings`, `resources`, `install_folder` or `path` (design parts 3.6, 9.2); None for
-    /// a check that is not a tool's, or a tool that was not found.
+    /// Where the tool was found: `settings`, `resources`, `install_folder` or `path` (design parts 3.6, 9.2). For the
+    /// row `drive` the letters of the drives, as `D:, E:` (EP-R18). None for a tool or a drive that was not found, and
+    /// for every other check.
     pub found: Option<String>,
     /// Whether the check could not run because a job was using the resource.
     pub busy: bool,
