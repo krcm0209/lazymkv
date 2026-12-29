@@ -53,6 +53,8 @@ mod store;
 pub mod testkit;
 mod timers;
 mod tuning;
+/// The words of the owner's messages (spec 12); `notify` delivers them.
+mod words;
 
 use std::ffi::OsString;
 use std::io::Write;

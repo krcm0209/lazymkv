@@ -1,26 +1,24 @@
-//! Notifications (design part 8.6, spec 12): the sink they go to, the message each event carries, the notifier thread
-//! that delivers them in order and engine.log's line for a notification the sink refuses (spec 12).
+//! Notifications (design part 8.6, spec 12): the sink they go to, the notifier thread that delivers them in order,
+//! the thread of a test message and engine.log's line for a notification the sink refuses (spec 12). The message each
+//! event carries is `words`'.
 
-use std::path::Path;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use lazymkv_clients::{user_agent, HttpTransport, Response, TransportError, TIMEOUT_S};
-use lazymkv_core::ipc::{Notification, WEBHOOK_SECRETS};
-use lazymkv_core::job::{FailureClass, NotifyEvent};
-use lazymkv_core::plan::season::episodes_sentence;
-use lazymkv_core::record::JobRecord;
+use lazymkv_core::ipc::{ChannelResult, Delivery, Notification, WEBHOOK_SECRETS};
 use lazymkv_core::settings::Messages;
 use lazymkv_platform::SecretStore;
 
+use crate::owner::panic_text;
 use crate::store::Store;
 
-/// What a `failed` notification of class `MediaReadError` adds to its message (spec 12): the disc may read in the other
-/// drive.
-const TRY_THE_OTHER_DRIVE: &str = "; try the other drive";
+/// The start of the answer of a test message whose worker panicked.
+const TEST_PANICKED: &str = "the test message could not be sent: ";
 
 /// Where notifications go (design part 8.6, S36; spec 12): the engine's notifier is `WebhookSink`, which the binary
 /// passes (design part 8.6). Def: T22; T3-21 makes `deliver` return a Result; T4-12 adds `stop_flag`. Use: T22, T26,
@@ -84,6 +82,29 @@ impl WebhookSink {
         WebhookSink { pause, ..self }
     }
 
+    /// Sends `notification` to each channel in turn and says what each did, in `WEBHOOK_SECRETS`' order: a channel that
+    /// `messages` has off or whose URL is unset is skipped, and each other one gets `ATTEMPT_WAITS_S`' attempts.
+    /// `deliver` is this, so a test message goes the way of every real one.
+    pub fn deliver_each(&self, notification: &Notification, messages: &Messages) -> Vec<ChannelResult> {
+        let body = serde_json::to_vec(notification).map_err(|error| format!("the notification is not JSON: {error}"));
+        let agent = user_agent();
+        let headers = [("Content-Type", "application/json"), ("User-Agent", agent.as_str())];
+        let channel = |name: &str| {
+            if !messages.allows(name) {
+                return Delivery::Off;
+            }
+            let Some(url) = self.secrets.get(name).filter(|url| !url.is_empty()) else {
+                return Delivery::NotSet;
+            };
+            let refused = match &body {
+                Ok(body) => self.try_channel(name, &url, &headers, body),
+                Err(reason) => Some(reason.clone()),
+            };
+            refused.map_or(Delivery::Delivered, |reason| Delivery::Failed { reason })
+        };
+        WEBHOOK_SECRETS.iter().map(|&name| ChannelResult { name: name.to_string(), result: channel(name) }).collect()
+    }
+
     fn stopping(&self) -> bool {
         self.stopping.load(Ordering::SeqCst)
     }
@@ -113,23 +134,7 @@ impl WebhookSink {
 
 impl NotifySink for WebhookSink {
     fn deliver(&mut self, notification: &Notification, messages: &Messages) -> Result<(), String> {
-        let body = serde_json::to_vec(notification).map_err(|error| format!("the notification is not JSON: {error}"))?;
-        let agent = user_agent();
-        let headers = [("Content-Type", "application/json"), ("User-Agent", agent.as_str())];
-        let mut reasons = Vec::new();
-        for name in WEBHOOK_SECRETS.into_iter().filter(|name| messages.allows(name)) {
-            let Some(url) = self.secrets.get(name).filter(|url| !url.is_empty()) else {
-                continue;
-            };
-            if let Some(reason) = self.try_channel(name, &url, &headers, &body) {
-                reasons.push(reason);
-            }
-        }
-        if reasons.is_empty() {
-            Ok(())
-        } else {
-            Err(reasons.join("; "))
-        }
+        refused(&self.deliver_each(notification, messages))
     }
 
     fn stop_flag(&self) -> Option<Arc<AtomicBool>> {
@@ -147,6 +152,22 @@ fn outcome_text(outcome: &Result<Response, TransportError>) -> String {
     }
 }
 
+/// Ok when no channel failed, else the failed channels' reasons.
+fn refused(channels: &[ChannelResult]) -> Result<(), String> {
+    let reasons: Vec<&str> = channels
+        .iter()
+        .filter_map(|channel| match &channel.result {
+            Delivery::Failed { reason } => Some(reason.as_str()),
+            Delivery::Delivered | Delivery::NotSet | Delivery::Off => None,
+        })
+        .collect();
+    if reasons.is_empty() {
+        Ok(())
+    } else {
+        Err(reasons.join("; "))
+    }
+}
+
 /// engine.log's line for a notification the sink refused (spec 12, design part 3.5):
 /// `notification <event> for <job id> was not delivered: <reason>`, with `no job` for a notification of no job and
 /// `<event>` from `NotifyEvent::as_str`. It holds neither the notification's message nor any other field.
@@ -154,81 +175,6 @@ fn outcome_text(outcome: &Result<Response, TransportError>) -> String {
 pub(crate) fn undelivered_line(notification: &Notification, reason: &str) -> String {
     let job = notification.job_id.as_deref().unwrap_or("no job");
     format!("notification {} for {job} was not delivered: {reason}", notification.event.as_str())
-}
-
-/// Spec 12's `message` for each event (design part 8.6), from the job's record when the event has a job:
-/// - `disc_done`: "the disc phase is done and the disc was ejected";
-/// - `already_ripped`: "the disc was already ripped as job <id> and was ejected";
-/// - `filed`: "filed at <first title's filed path>", or "filed"; for a TV job (T42-R18, sentence 5) "filed <the
-///   show and the episodes> as <n> files under <the show folder>" ("1 file" for one), the folder taken from the
-///   first title that has a filed path;
-/// - `needs_review`: "held for review: <reasons, snake_case, joined by ", ">";
-/// - `waiting`: "waiting: <reason>", plus ": <record.message>" when the record has one;
-/// - `resumed`: "resumed";
-/// - `failed`: the record's message, else "failed with class <class>", followed by "; try the other drive" for class
-///   `MediaReadError` (spec 12);
-/// - `eject_failed`: "the eject failed; remove the disc by hand".
-///
-/// Def: T22. Use: T22, T24, T26.
-pub(crate) fn message(event: &NotifyEvent, record: Option<&JobRecord>) -> String {
-    let state_message = record.and_then(|record| record.message.clone());
-    match event {
-        NotifyEvent::DiscDone => "the disc phase is done and the disc was ejected".to_string(),
-        NotifyEvent::AlreadyRipped => match record {
-            Some(record) => format!("the disc was already ripped as job {} and was ejected", record.id),
-            None => "the disc was already ripped and was ejected".to_string(),
-        },
-        NotifyEvent::Filed => {
-            let first = record.and_then(|record| record.titles.first()).and_then(|title| title.filed.as_ref());
-            // A TV job's titles include those not wanted (a play-all title), so it takes the first filed one.
-            let first_filed = record.and_then(|record| record.titles.iter().find_map(|title| title.filed.as_ref()));
-            let tv = record.and_then(tv_sentence).zip(first_filed);
-            match (tv, first) {
-                (Some((episodes, filed)), _) => {
-                    let count = record
-                        .map_or(0, |record| record.titles.iter().filter(|title| title.filed.is_some()).count());
-                    let files = if count == 1 { "1 file".to_string() } else { format!("{count} files") };
-                    match Path::new(&filed.path).parent().and_then(Path::parent) {
-                        Some(show) => format!("filed {episodes} as {files} under {}", show.display()),
-                        None => format!("filed at {}", filed.path),
-                    }
-                }
-                (None, Some(filed)) => format!("filed at {}", filed.path),
-                (None, None) => "filed".to_string(),
-            }
-        }
-        NotifyEvent::NeedsReview { reasons } => {
-            let reasons: Vec<&str> = reasons.iter().map(|reason| reason.as_str()).collect();
-            format!("held for review: {}", reasons.join(", "))
-        }
-        NotifyEvent::Waiting { reason } => match state_message {
-            Some(message) => format!("waiting: {}: {message}", reason.as_str()),
-            None => format!("waiting: {}", reason.as_str()),
-        },
-        NotifyEvent::Resumed => "resumed".to_string(),
-        NotifyEvent::Failed { class } => {
-            let message = state_message.unwrap_or_else(|| format!("failed with class {}", class.as_str()));
-            match class {
-                FailureClass::MediaReadError => format!("{message}{TRY_THE_OTHER_DRIVE}"),
-                _ => message,
-            }
-        }
-        NotifyEvent::EjectFailed => "the eject failed; remove the disc by hand".to_string(),
-    }
-}
-
-/// The message of the `waiting` notification with the reason `answers`, for the new disc in `drive`, which has no job
-/// (the what-to-keep design, part 8).
-pub(crate) fn answers_wait(drive: &str) -> String {
-    format!(
-        "The disc in drive {drive} waits. lazymkv has to know first what to keep. Answer its questions with lazymkvctl \
-         keep ask."
-    )
-}
-
-/// Sentence 3 of the record's plan (T42-R18), None for a film or a job with no plan.
-fn tv_sentence(record: &JobRecord) -> Option<String> {
-    record.plan.as_ref().and_then(episodes_sentence)
 }
 
 /// The notifier thread (design part 4.4): it drains the channel in order into the sink, each notification with the
@@ -248,6 +194,29 @@ pub(crate) fn spawn_notifier(sink: Box<dyn NotifySink>, store: Arc<Store>) -> Se
     sender
 }
 
+/// Sends one test message (PU-3) on a thread of its own, through a sink of its own, since the notifier's may be
+/// waiting on another message, and hands what each channel did to `reply`. A refused channel writes `undelivered_line`
+/// to engine.log, as for every message. A panic is answered as `TEST_PANICKED` and its text. The owner keeps the
+/// handle; a stop does not wait for it.
+pub(crate) fn spawn_test(
+    http: Arc<dyn HttpTransport>,
+    secrets: Arc<dyn SecretStore>,
+    notification: Notification,
+    store: Arc<Store>,
+    reply: impl FnOnce(Result<Vec<ChannelResult>, String>) + Send + 'static,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        let sent = panic::catch_unwind(AssertUnwindSafe(|| {
+            let channels = WebhookSink::new(http, secrets).deliver_each(&notification, &store.settings().0.messages);
+            if let Err(reason) = refused(&channels) {
+                store.log(&undelivered_line(&notification, &reason));
+            }
+            channels
+        }));
+        reply(sent.map_err(|payload| format!("{TEST_PANICKED}{}", panic_text(&*payload))));
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -257,7 +226,7 @@ mod tests {
     use std::time::Duration;
 
     use lazymkv_clients::{user_agent, HttpTransport, RecordedTransport, TransportError};
-    use lazymkv_core::ipc::Notification;
+    use lazymkv_core::ipc::{ChannelResult, Delivery, Notification};
     use lazymkv_core::job::{FailureClass, NotifyEvent};
     use lazymkv_core::settings::Messages;
     use lazymkv_core::testsupport::Scratch;
@@ -342,6 +311,57 @@ mod tests {
             assert!(headers.contains(&("User-Agent".to_string(), user_agent())));
         }
         assert!(pauses.lock().unwrap().is_empty());
+    }
+
+    fn channel_result(name: &str, result: Delivery) -> ChannelResult {
+        ChannelResult { name: name.to_string(), result }
+    }
+
+    /// `deliver_each` says what each channel did, in channel order: a channel that is not set gets no POST, and a
+    /// failed one gives the reason `deliver` gives, with no part of its URL.
+    #[test]
+    fn deliver_each_says_of_each_channel_whether_the_notification_arrived() {
+        let http = Arc::new(RecordedTransport::new());
+        http.answer(HA, 200, b"");
+        http.answer(HOOK, 204, b"");
+        let secrets = Arc::new(MemorySecrets::new().with("ha_webhook_url", HA).with("webhook_url", HOOK));
+        let (both, _) = sink(&http, &secrets);
+        let n = notification(NotifyEvent::Test, None);
+        assert_eq!(both.deliver_each(&n, &Messages::default()), [
+            channel_result("ha_webhook_url", Delivery::Delivered),
+            channel_result("webhook_url", Delivery::Delivered),
+        ]);
+        assert_eq!(http.posts().iter().map(|(url, _, _)| url.as_str()).collect::<Vec<_>>(), [HA, HOOK]);
+
+        let http = Arc::new(RecordedTransport::new());
+        http.answer(HOOK, 404, b"");
+        let secrets = Arc::new(MemorySecrets::new().with("webhook_url", HOOK));
+        let (one, _) = sink(&http, &secrets);
+        let results = one.deliver_each(&n, &Messages::default());
+        let reason = "webhook_url: HTTP 404 after 3 attempts".to_string();
+        assert_eq!(results, [
+            channel_result("ha_webhook_url", Delivery::NotSet),
+            channel_result("webhook_url", Delivery::Failed { reason }),
+        ]);
+        assert_eq!(http.posts().iter().map(|(url, _, _)| url.as_str()).collect::<Vec<_>>(), [HOOK, HOOK, HOOK]);
+        assert!(!format!("{results:?}").contains("hook-sentinel"), "{results:?}");
+    }
+
+    /// A channel that is switched off is not called and says so, whether its URL is set or not.
+    #[test]
+    fn deliver_each_calls_no_channel_that_is_switched_off() {
+        let http = Arc::new(RecordedTransport::new());
+        http.answer(HA, 200, b"");
+        http.answer(HOOK, 200, b"");
+        let n = notification(NotifyEvent::Test, None);
+        let webhook_off = Messages { webhook: false, ..Messages::default() };
+        let expected =
+            [channel_result("ha_webhook_url", Delivery::Delivered), channel_result("webhook_url", Delivery::Off)];
+        let secrets = Arc::new(MemorySecrets::new().with("ha_webhook_url", HA).with("webhook_url", HOOK));
+        assert_eq!(sink(&http, &secrets).0.deliver_each(&n, &webhook_off), expected);
+        let secrets = Arc::new(MemorySecrets::new().with("ha_webhook_url", HA));
+        assert_eq!(sink(&http, &secrets).0.deliver_each(&n, &webhook_off), expected);
+        assert_eq!(http.posts().iter().map(|(url, _, _)| url.as_str()).collect::<Vec<_>>(), [HA, HA]);
     }
 
     #[test]
@@ -487,136 +507,5 @@ mod tests {
         assert_eq!(sink.deliver(&notification(NotifyEvent::DiscDone, Some("abc-1")), &Messages::default()),
                    Err("ha_webhook_url: HTTP 500 after 1 attempt (the engine was stopping)".to_string()));
         assert_eq!(http.posts().len(), 1);
-    }
-
-    /// A job `abc-1` in `Filed` whose plan is movie-direct's, made a TV plan of "Stand-in Show" (2011) with `episodes`
-    /// as its titles' (season 1) numbers, one wanted title each; `filed` gives each title's filed path.
-    fn tv_job(episodes: &[&[u32]], filed: &[&str]) -> lazymkv_core::record::JobRecord {
-        use lazymkv_core::disc::disc;
-        use lazymkv_core::job::State;
-        use lazymkv_core::lookup::LookupInputs;
-        use lazymkv_core::plan::movie::LibraryFacts;
-        use lazymkv_core::plan::tv::Episode;
-        use lazymkv_core::plan::{plan as make_plan, Kind, PlanInputs, PlannedRole};
-        use lazymkv_core::record::{FiledFile, JobRecord, TitleRecord, JOB_FORMAT};
-        use lazymkv_core::robot::parse;
-        use lazymkv_core::settings::Settings;
-
-        let scan = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct/scan.txt");
-        let typed = disc(&parse(&fs::read_to_string(scan).unwrap())).unwrap();
-        let settings =
-            Settings { staging_root: Some("/s".into()), movies_root: Some("/m".into()), ..Settings::default() };
-        let mut plan = make_plan(&PlanInputs {
-            disc: &typed, fingerprint: Some("AAA"), disc_id: None, lookups: LookupInputs::default(), remembered: None,
-            overrides: None, earlier: None, sessions: &[], library: &LibraryFacts::default(), settings: &settings,
-        })
-        .unwrap();
-        plan.kind = Kind::Tv;
-        plan.identity.title = Some("Stand-in Show".to_string());
-        plan.identity.year = Some(2011);
-        let template = plan.titles[0].clone();
-        plan.titles = episodes
-            .iter()
-            .enumerate()
-            .map(|(at, numbers)| {
-                let mut title = template.clone();
-                title.key = format!("t{at:02}-0080{at}");
-                title.title = at as u32;
-                title.role = PlannedRole::Episode(Episode { season: Some(1), episodes: numbers.to_vec(), name: None });
-                title
-            })
-            .collect();
-        let titles = filed
-            .iter()
-            .enumerate()
-            .map(|(at, path)| TitleRecord {
-                key: format!("t{at:02}-0080{at}"), scan_title: at as u32, rip_index: Some(0), attempts: 1,
-                verified: true, verify_failures: 0, read_errors: vec![], rip_reviews: vec![], decision: None,
-                filed: Some(FiledFile { path: path.to_string(), size: 1, mtime_unix: 1 }), in_library: None,
-                rip_started_ms: None, copy_index: None, read_failures: 0,
-            })
-            .collect();
-        JobRecord {
-            format: JOB_FORMAT.to_string(), id: "abc-1".to_string(), fingerprint: "AAA".to_string(), disc_id: None,
-            drive: "tok0".to_string(), created_unix: 1, updated_unix: 1, state: State::Filed, message: None,
-            rip_again: false, profile: "job.mmcp.xml".to_string(), plan: Some(plan), titles, filed_unix: None,
-            collisions: vec![], notes: vec![], tuning_copy: None, rip_deleted_unix: None, copy_read_failures: 0,
-            titles_read: 0, unread: false,
-        }
-    }
-
-    const SHOW_FOLDER: &str = "M:/Shows/Stand-in Show (2011) {tmdb-900201}";
-
-    /// T42-R18, sentence 5: the show, the episodes, the number of files and the show's folder.
-    #[test]
-    fn a_tv_jobs_filed_message_names_the_show_the_episodes_and_the_folder() {
-        let first = format!("{SHOW_FOLDER}/Season 01/Stand-in Show (2011) - S01E01 - First.mkv");
-        let job = tv_job(&[&[1], &[2, 3], &[4]], &[&first, "x/Season 01/b.mkv", "x/Season 01/c.mkv"]);
-        assert_eq!(
-            super::message(&NotifyEvent::Filed, Some(&job)),
-            "filed Stand-in Show (2011), season 1, episodes 1 to 4 as 3 files under M:/Shows/Stand-in Show (2011) {tmdb-900201}"
-        );
-    }
-
-    #[test]
-    fn one_file_reads_as_1_file() {
-        let only = format!("{SHOW_FOLDER}/Season 01/Stand-in Show (2011) - S01E02 - Second.mkv");
-        let job = tv_job(&[&[2]], &[&only]);
-        assert_eq!(
-            super::message(&NotifyEvent::Filed, Some(&job)),
-            "filed Stand-in Show (2011), season 1, episode 2 as 1 file under M:/Shows/Stand-in Show (2011) {tmdb-900201}"
-        );
-    }
-
-    /// A TV disc whose first title is not wanted (a play-all title, never filed): the sentence takes the first title
-    /// that has a filed path, so the message is still sentence 5.
-    #[test]
-    fn a_tv_jobs_filed_message_skips_a_first_title_not_filed() {
-        let first = format!("{SHOW_FOLDER}/Season 01/Stand-in Show (2011) - S01E01 - First.mkv");
-        let second = format!("{SHOW_FOLDER}/Season 01/Stand-in Show (2011) - S01E02 - Second.mkv");
-        let mut job = tv_job(&[&[9], &[1], &[2]], &["x/play-all.mkv", &first, &second]);
-        job.plan.as_mut().unwrap().titles[0].role = lazymkv_core::plan::PlannedRole::NotWanted;
-        job.titles[0].filed = None;
-        assert_eq!(
-            super::message(&NotifyEvent::Filed, Some(&job)),
-            "filed Stand-in Show (2011), season 1, episodes 1 to 2 as 2 files under M:/Shows/Stand-in Show (2011) {tmdb-900201}"
-        );
-    }
-
-    /// PU5-R11: the message of a job whose disc came out with a title unread is the record's own, with spec 12's advice
-    /// after it, and `eject_failed` has its own sentence whatever the record says.
-    #[test]
-    fn an_unread_titles_failure_carries_the_records_message_and_the_advice() {
-        use lazymkv_core::job::State;
-        use lazymkv_core::unread::unfinished_text;
-        let mut job = tv_job(&[&[1], &[2, 3], &[4]], &["", "", ""]);
-        job.titles[0].verified = false;
-        job.titles[0].read_failures = 2;
-        job.state = State::Failed { class: FailureClass::MediaReadError, from: Box::new(State::Ripping) };
-        let failed = NotifyEvent::Failed { class: FailureClass::MediaReadError };
-        for (ejected, disc) in [
-            (true, "the disc was ejected; clean it and put it in again"),
-            (false, "the disc could not be ejected; take it out by hand, clean it and put it in again"),
-        ] {
-            job.message = unfinished_text(&job, ejected);
-            let text = super::message(&failed, Some(&job));
-            assert!(text.starts_with("title 0 (season 1 episode 1, "), "{text}");
-            let end = format!(" could not be read; 2 of 3 titles are kept; {disc}; try the other drive");
-            assert!(text.ends_with(&end), "{text}");
-        }
-        let eject_failed = super::message(&NotifyEvent::EjectFailed, Some(&job));
-        assert_eq!(eject_failed, "the eject failed; remove the disc by hand");
-    }
-
-    /// A film's `filed` message is `filed at <path>`, or `filed` with no filed title, as it was; so is a TV job that
-    /// has no filed title.
-    #[test]
-    fn a_films_filed_message_is_unchanged() {
-        let mut film = tv_job(&[&[1]], &["M:/Movies/F (2000)/F (2000).mkv"]);
-        film.plan.as_mut().unwrap().kind = lazymkv_core::plan::Kind::Movie;
-        assert_eq!(super::message(&NotifyEvent::Filed, Some(&film)), "filed at M:/Movies/F (2000)/F (2000).mkv");
-        let none = tv_job(&[&[1]], &[]);
-        assert_eq!(super::message(&NotifyEvent::Filed, Some(&none)), "filed");
-        assert_eq!(super::message(&NotifyEvent::Filed, None), "filed");
     }
 }

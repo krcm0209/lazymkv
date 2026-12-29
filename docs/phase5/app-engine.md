@@ -128,7 +128,7 @@ From the plan:
 - `lazymkv.exe` goes into the release, `packaging/release/tree.ps1` and `scripts/engine-task.ps1`.
 - The first real start of the app by the engine is looked at on the owner's PC.
 - The plain sentence for a waiting or failed disc and the test message, if the plain words for all messages (PU-3)
-  came late.
+  came late. PU-3 has the words and `test_message` for the webhooks; a test of Windows' own message is still to do.
 
 And what the app has to know:
 
@@ -145,7 +145,7 @@ And what the app has to know:
   has no `overall`.
 - For a disc that waits and is already in the drive when the engine starts, the message goes out before the engine
   accepts a program. The app never gets that `notice`; it sees the disc only in `discs_waiting` of the snapshot.
-- The message about a disc that waits for the answers ends with `Answer its questions with lazymkvctl keep ask.` The app
+- The message about a disc that waits for the answers ends with `Answer with: lazymkvctl keep ask`. The app
   gets that text as `notice`.
 - An app that needs more than 10 seconds from its start until it holds its mutex is started again, so the first real
   start is to be timed.

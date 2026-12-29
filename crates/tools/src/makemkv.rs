@@ -176,8 +176,9 @@ pub enum ScanOutcome {
 /// parts 5.3, 5.4 step 4). A scan that prints no line for `limits.no_line` before its final message is killed and
 /// fails as `Unknown` with `SCAN_SILENT` (T35-R9, T35-E5). Every call writes `out` from the start (S58). A message the
 /// table of message classes names gives `Failed` with its class and text (T35-R4), `MSG:1009` gives
-/// `ProfileRejected`, and a scan without `MSG:5011` and a `TCOUNT` line fails whatever its exit code. A copy is
-/// scanned by the same rules (T36-R12). Def: T13; T36-5 adds `source`. Use: T23.
+/// `ProfileRejected`, and a scan without `MSG:5011` and a `TCOUNT` line fails whatever its exit code; after
+/// `MSG:3032` that failure's message starts with `WRONG_REGION`. A copy is scanned by the same rules (T36-R12). Def:
+/// T13; T36-5 adds `source`. Use: T23.
 pub fn scan(
     ctx: &ToolCtx,
     program: &Path,
@@ -200,18 +201,29 @@ pub fn scan(
         Kill::Cancel => failed(UNKNOWN, CANCELLED),
         // Only a rip and a copy are killed for silence, a lost share or read errors.
         Kill::None | Kill::LineKill | Kill::Silence | Kill::ShareLost | Kill::ReadErrors => {
-            if let Some((class, message)) = &summary.classed {
-                failed(Failure { class: *class, output: None }, &message.text)
-            } else if let Some(text) = &summary.profile_rejected {
-                ScanOutcome::ProfileRejected { text: text.clone() }
-            } else if !summary.scan_complete {
-                let code = exit_text(&run, kill);
-                failed(UNKNOWN, &format!("the scan ended without MSG:5011 and a TCOUNT line (exit code {code})"))
-            } else {
-                ScanOutcome::Done { text: String::from_utf8_lossy(&run.stdout).into_owned(), summary }
-            }
+            scan_outcome(&run, summary, kill)
         }
     })
+}
+
+/// The verdict of a scan that ended and that no kill decided, in `scan`'s order: a message the table names, a rejected
+/// profile, then whether the scan is complete. `MSG:3032` decides nothing: it only explains a scan that is not.
+fn scan_outcome(run: &RunResult, summary: RunSummary, kill: Kill) -> ScanOutcome {
+    let failed = |failure, message: String| ScanOutcome::Failed { failure, message };
+    if let Some((class, message)) = &summary.classed {
+        failed(Failure { class: *class, output: None }, message.text.clone())
+    } else if let Some(text) = &summary.profile_rejected {
+        ScanOutcome::ProfileRejected { text: text.clone() }
+    } else if !summary.scan_complete {
+        let code = exit_text(run, kill);
+        let mut message = format!("the scan ended without MSG:5011 and a TCOUNT line (exit code {code})");
+        if summary.region_mismatch {
+            message = format!("{WRONG_REGION}: {message}");
+        }
+        failed(UNKNOWN, message)
+    } else {
+        ScanOutcome::Done { text: String::from_utf8_lossy(&run.stdout).into_owned(), summary }
+    }
 }
 
 /// `classify_title_failure`'s first two arguments, read when a rip has failed (design part 5.6 step 6) and when a
@@ -637,6 +649,10 @@ fn replace_bytes(data: &[u8], key: &[u8], with: &[u8]) -> Vec<u8> {
 
 /// The class every failure of the drivers has unless the summary says otherwise.
 const UNKNOWN: Failure = Failure { class: FailureClass::Unknown, output: None };
+
+/// How the message of a failed scan starts when MakeMKV had said `MSG:3032`; the engine's words know the case by this
+/// start.
+pub const WRONG_REGION: &str = "MakeMKV says the drive's region does not match the disc's (3032)";
 
 /// The message of a scan killed past `limits.scan`, which the engine retries once after a fresh drive listing (RP-5,
 /// design part 5.3). Def: T13. Use: T13, T23.
@@ -1410,6 +1426,41 @@ mod tests {
             other => panic!("expected Failed, got {other:?}"),
         }
         assert_eq!(calls.get(), 1);
+    }
+
+    /// The verdict of a scan that ended by itself with exit code 0 and printed one `MSG` line for each of `codes`, then
+    /// `after`.
+    fn scan_of(codes: &[u32], after: &[&str]) -> ScanOutcome {
+        let mut reader = LineReader::new(Call::Scan);
+        for code in codes {
+            reader.feed(&format!("MSG:{code},0,0,\"message {code}\",\"message {code}\""));
+        }
+        for line in after {
+            reader.feed(line);
+        }
+        scan_outcome(&exited_run(), reader.finish(), Kill::None)
+    }
+
+    /// MakeMKV prints 3032 also for discs it then reads: a scan that completes is done.
+    #[test]
+    fn a_scan_with_3032_that_completes_is_done() {
+        let ended = scan_of(&[3032, 5011], &["TCOUNT:1"]);
+        assert!(matches!(&ended, ScanOutcome::Done { summary, .. } if summary.region_mismatch), "{ended:?}");
+    }
+
+    #[test]
+    fn a_scan_with_3032_that_ends_early_names_the_region() {
+        let message = format!("{WRONG_REGION}: the scan ended without MSG:5011 and a TCOUNT line (exit code 0)");
+        assert_eq!(scan_of(&[3032], &[]), ScanOutcome::Failed { failure: UNKNOWN, message });
+    }
+
+    #[test]
+    fn a_licence_message_beside_3032_stays_the_cause() {
+        let failure = Failure { class: FailureClass::Licence, output: None };
+        for codes in [[3032, 5021], [5021, 3032]] {
+            let message = "message 5021".to_string();
+            assert_eq!(scan_of(&codes, &[]), ScanOutcome::Failed { failure, message }, "{codes:?}");
+        }
     }
 
     /// The staging share of the OR-5 tests: not answering, with sentence 13 for the root `S`.

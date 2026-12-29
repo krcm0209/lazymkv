@@ -546,7 +546,11 @@ fn copy_unread(h: &Harness, reason: &str) -> String {
     assert_eq!(ejected.event, Some(Event::Ejected));
     let sent: Vec<(NotifyEvent, String)> = h.notifications().into_iter().map(|n| (n.event, n.message)).collect();
     let told = NotifyEvent::Failed { class: FailureClass::MediaReadError };
-    assert_eq!(sent, [(told, format!("{message}; try the other drive"))]);
+    let words = format!(
+        "Synthetic Movie: the drive could not read the whole disc. Clean the disc and put it in again, and I try \
+         again. If that does not help, try the other drive. Details: {message}"
+    );
+    assert_eq!(sent, [(told, words)]);
     let log = job_log_of(h, &id);
     assert!(log.contains(&unread_line(reason)), "{log}");
     id
@@ -1062,7 +1066,26 @@ fn short_staging_space_waits_in_awaiting_space() {
     assert!(message.starts_with(&format!("{} needs ", root(h.staging()))), "{message}");
     assert!(message.ends_with(" GB needed, 0.0 GB free)"), "{message}");
     let waiting = h.notifications().into_iter().find(|n| n.event == NotifyEvent::Waiting { reason: WaitReason::Space });
-    assert_eq!(waiting.expect("a waiting notification").message, format!("waiting: space: {message}"));
+    let told = "Synthetic Movie: there is not enough free space. Free some, and I go on by myself.";
+    assert_eq!(waiting.expect("a waiting notification").message, format!("{told} Details: {message}"));
+}
+
+/// PU-3: a wait of the disc phase that ends while the job's disc is out asks for the disc again.
+#[test]
+fn a_wait_that_ends_without_the_disc_asks_for_it_again() {
+    let h = harness(&[], json!({}));
+    let staging = root(h.staging());
+    h.shares().set_reach(&staging, Reach::Unreachable("gone".into()));
+    run_to(&h, "AwaitingShare");
+    h.settle();
+    h.remove("tok0");
+    h.wait("removal seen", |h| h.drives_json()["drives"]["tok0"]["fingerprint"] == json!(null));
+    h.settle();
+    h.shares().set_reach(&staging, Reach::Reachable);
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    h.wait("resumed", |h| h.notifications().iter().any(|n| n.event == NotifyEvent::Resumed));
+    let resumed = h.notifications().into_iter().find(|n| n.event == NotifyEvent::Resumed).unwrap();
+    assert_eq!(resumed.message, "Synthetic Movie: I can go on. Put the disc in again.");
 }
 
 #[test]
@@ -1090,7 +1113,10 @@ fn an_unreachable_library_at_check_space_names_it_in_the_waiting_message() {
     let why = format!("{movies} is unreachable: cable out");
     assert_eq!(record.message.as_deref(), Some(why.as_str()));
     let waiting = h.notifications().into_iter().find(|n| n.event == NotifyEvent::Waiting { reason: WaitReason::Share });
-    assert_eq!(waiting.expect("a waiting notification").message, format!("waiting: share: {why}"));
+    let told =
+        "Synthetic Movie: I cannot reach the network share or write to it. Check that the storage is on. I try again \
+         by myself.";
+    assert_eq!(waiting.expect("a waiting notification").message, format!("{told} Details: {why}"));
     let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
     assert!(log.contains(&format!("check space: {why}")), "{log}");
 }

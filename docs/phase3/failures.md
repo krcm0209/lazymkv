@@ -151,6 +151,8 @@ object the engine posts to each webhook: `event`, then `reason` or `class` where
 `fingerprint`, `title`, `drive`, `message` and `time`. Below, only its `event` and `message` are shown. A message is one
 line; it is wrapped here.
 
+The message texts quoted here are those of the time; today's are in `crates/engine/src/words.rs`.
+
 ### A stall
 
 A rip whose progress stood still for `stall_timeout_s` while the staging share answered. The drive is marked, the rip

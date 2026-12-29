@@ -23,7 +23,7 @@ with:
 MakeMKV reported the title failed (exit code 0); S:\staging does not answer (no route to the server)
 ```
 
-and its notification reads:
+and its notification reads (the text of that time; today's messages are in `crates/engine/src/words.rs`):
 
 ```
 event: waiting

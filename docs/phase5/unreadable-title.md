@@ -42,11 +42,12 @@ A made-up disc with three episodes, whose first one has a bad spot. The notifica
 
 ```
 event: failed
-message: title 0 (season 1 episode 1, 44 min) could not be read; 2 of 3 titles are kept; the disc was ejected; clean it
-         and put it in again; try the other drive
+message: The Office: the drive could not read the whole disc. Clean the disc and put it in again, and I go on where I
+         stopped. If that does not help, try the other drive. Details: title 0 (season 1 episode 1, 44 min) could not
+         be read; 2 of 3 titles are kept; the disc was ejected; clean it and put it in again
 ```
 
-`lazymkvctl status` shows the job as `Failed` with class `MediaReadError` and the same message without its last part.
+`lazymkvctl status` shows the job as `Failed` with class `MediaReadError` and only the part after `Details:`.
 `job.log` has one line for each try:
 
 ```
@@ -152,7 +153,7 @@ What the owner may meet:
   itself.
 - **An eject that reports success while the disc stays in** gives no sign from the drive, so the job waits and `retry`
   is refused. Take the disc out and put it in again, or restart the engine and then send `retry`.
-- **The advice "try the other drive" is also given** when it is the check of a finished rip that keeps failing in a job
+- **The advice to try the other drive is also given** when it is the check of a finished rip that keeps failing in a job
   with an unread title.
 
 Rare cases around a stop or a restart:
@@ -196,4 +197,5 @@ hangs.
   events are in `crates/core/src/report/`; a later key needs its own row there.
 - The desktop app can show "waits for a title" by the class `MediaReadError` with a title whose `read_failures` is
   not 0. There is no state of its own for it (PU5-R1).
-- PU-3 rewords every message. The sentences here are in `core::unread`.
+- PU-3 reworded every message (`crates/engine/src/words.rs`). The sentences here, in `core::unread`, are now what
+  follows `Details:`. After a failed eject of such a disc `eject_failed` says only that the drive did not let the disc go.

@@ -433,6 +433,8 @@ pub enum NotifyEvent {
     Failed { class: FailureClass },
     /// The disc should be removed by hand.
     EjectFailed,
+    /// The owner asked for a test message (`lazymkvctl test-message`); no job sends it.
+    Test,
 }
 
 impl NotifyEvent {
@@ -447,6 +449,7 @@ impl NotifyEvent {
             NotifyEvent::Resumed => "resumed",
             NotifyEvent::Failed { .. } => "failed",
             NotifyEvent::EjectFailed => "eject_failed",
+            NotifyEvent::Test => "test",
         }
     }
 }
@@ -1075,7 +1078,7 @@ fn blocks_filing(reasons: &[ReviewReason], has_path: bool, approved: &[ReviewRea
 }
 
 /// The state a waiting state returns to; None for every other state.
-fn waiting_return(state: &State) -> Option<&State> {
+pub fn waiting_return(state: &State) -> Option<&State> {
     match state {
         State::AwaitingShare { return_to }
         | State::AwaitingSpace { return_to }
