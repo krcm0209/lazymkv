@@ -546,8 +546,9 @@ pub enum Event {
     /// 6.4 step 14: the rename into the final path failed, with its 10.2 class.
     FileFailed { failure: Failure },
     /// 6.4 step 14: the rename met a file already at the final path (or a final folder the share reports and the engine
-    /// cannot open); `reasons` are the job's, with `path_collision`. Taken only in Verified: the job goes to NeedsReview
-    /// at the disposition gate, deleting the partial file, and notifies (spec 7: a file the job did not create is never
+    /// cannot open); `reasons` are the job's, with `path_collision`. Or the library folder that was picked for the film
+    /// or show is gone, with `folder_found` (LF-R11). Taken only in Verified: the job goes to NeedsReview at the
+    /// disposition gate, deleting the partial file, and notifies (spec 7: a file the job did not create is never
     /// overwritten). Phase 3 design, parts 6.7 and 6.8; spec 10.1. Def: P3-T3. Use: P3-T10, P3-T11.
     FileCollided { reasons: Vec<ReviewReason> },
     /// Spec 10.1 "share unreachable"; section 7.
@@ -1074,12 +1075,15 @@ fn review_line(state: &State, event: &Event) -> Option<(State, Vec<Action>)> {
 /// step 12; 8.6 "The review reasons above hold the job regardless": Set identity to a Japanese film raises
 /// original_language_missing on a disc without Japanese audio); it raises `path_collision`, approved or not (spec 7: a
 /// file the job did not create is never overwritten, and a re-finalise whose recorded file no longer matches raises
-/// it); or it built no final path (`has_path` false, Open point 38). Open point 39: the engine does not file such a job;
+/// it); it raises `folder_found`, approved or not (LF-R6: no collision, but filed without an answer the film or show
+/// would get the second folder that the question is about); or it built no final path (`has_path` false, Open point
+/// 38). Open point 39: the engine does not file such a job;
 /// 6.4 step 12 holds it at the disposition gate again. A confidence below `auto_threshold` is no reason to stop after
 /// spec 11's Approve ("continue with the reviewed decisions"; 8.8: only a review decision raises a confidence).
 fn blocks_filing(reasons: &[ReviewReason], has_path: bool, approved: &[ReviewReason]) -> bool {
     !has_path
         || reasons.contains(&ReviewReason::PathCollision)
+        || reasons.contains(&ReviewReason::FolderFound)
         || reasons.iter().any(|reason| !approved.contains(reason))
 }
 

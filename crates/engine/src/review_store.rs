@@ -295,7 +295,8 @@ mod tests {
         s.write(REVIEW_FILE, "{");
         assert_eq!(read(&s.0), Err(format!("{}: EOF while parsing an object at line 1 column 1", path.display())));
         s.write(REVIEW_FILE, r#"{"format": "lazymkv review v1", "overrides": {"subtitle": []}, "reviews": []}"#);
-        let unknown = "overrides: unknown key \"subtitle\" (identity, season, titles, audio, subtitles, collision)";
+        let unknown =
+            "overrides: unknown key \"subtitle\" (identity, season, titles, audio, subtitles, collision, folder)";
         assert_eq!(read(&s.0), Err(format!("{}: {unknown}", path.display())));
     }
 

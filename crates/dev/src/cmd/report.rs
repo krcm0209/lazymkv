@@ -825,16 +825,20 @@ fn decide_again(
     })
 }
 
-/// Whether the engine found something in the library: a file at the place of a title, which then held the job or was
-/// answered for, or a copy that had to have another name.
+/// Whether the engine found something in the library: a file at the place of a title, or a folder that looks like the
+/// film's or show's, which then held the job or was answered for, or a copy that had to have another name.
 fn met_library(job: &Job) -> bool {
-    let collided = |reasons: &Value| {
+    let met = |reasons: &Value| {
         let reasons = reasons.as_array().map(Vec::as_slice).unwrap_or_default();
-        reasons.iter().any(|reason| reason == ReviewReason::PathCollision.as_str())
+        let of_the_library = [ReviewReason::PathCollision, ReviewReason::FolderFound].map(ReviewReason::as_str);
+        reasons.iter().filter_map(Value::as_str).any(|reason| of_the_library.contains(&reason))
     };
     let mut decisions = job.decisions().map(|(_, decision)| decision["decision"]["decision"].clone());
     let answers = job.json(REVIEW);
-    decisions.any(|decision| collided(&decision["reviews"]) || !decision["copy"].is_null())
+    // A decision after the answer has the reason no more, and the folder's name is cut from the answer.
+    let mut reviews = answers["reviews"].as_array().into_iter().flatten();
+    decisions.any(|decision| met(&decision["reviews"]) || !decision["copy"].is_null())
+        || reviews.any(|review| met(&review["reasons"]))
         || answers["overrides"]["collision"].as_array().is_some_and(|answers| !answers.is_empty())
         || job.steps().iter().any(|step| step["event"]["event"] == "FileCollided")
 }

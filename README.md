@@ -164,6 +164,9 @@ Movies\
 Jellyfin shows these as one film with several versions. The setting `edition_style` chooses how cuts are named:
 `jellyfin` (above, the default), `plex` or `combined`. The Plex layouts follow Plex's naming rules but have not been
 tried on a Plex server yet. lazymkv never overwrites a file it did not write itself; a clash is put to you as a review.
+If your library already has a folder for the film or show under another name, lazymkv asks once whether to use it and
+remembers your answer. If exactly one folder has the same TMDb, IMDb or TheTVDB ID in its name, it is used without
+asking, unless your films and shows share one folder. This is tested on stand-in discs only.
 When two titles of a disc both look like the film and nothing names either, the review sheet shows how far each is
 from TMDb's running time and, when exactly one fits it, suggests that one as the film and the other as a cut whose
 name you type; this is tested on stand-in discs only.
@@ -268,6 +271,8 @@ Then:
 | `lazymkvctl history` | Older finished jobs |
 | `lazymkvctl report JOB` | Write a text file about one job for a bug report, without your account's name and your folders; it is sent nowhere. `--small` leaves out which disc it is |
 | `lazymkvctl score` | How many discs were filed without a question, why the others asked, and how many were corrected later; the counts are sent nowhere |
+| `lazymkvctl folders` | The library folders lazymkv remembers for films and shows |
+| `lazymkvctl folders forget ID` | Forget one, so that the next disc of it is looked up again; no file of the library is touched |
 | `lazymkvctl sessions` | The seasons started from TV discs, with the episodes each has so far |
 | `lazymkvctl sessions close ID` | Mark a season as complete |
 | `lazymkvctl sessions forget ID` | Delete a season's record; no job and no file of the library is touched |

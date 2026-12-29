@@ -17,6 +17,7 @@ use lazymkv_platform::{write_atomic, Reach, ShareConnector, TEMP_SUFFIX};
 use lazymkv_tools::menu_agent::job::{PLAN_FILE, STOP_FILE};
 use lazymkv_tools::{MENU_FILES_DIR, MENU_FILES_NEW};
 
+use crate::folders::FOLDER_COPY;
 use crate::staged::{
     copy_checked, copy_checked_shared, copy_checked_with, copy_into_job, evidence_file, tuning_dir, PARTIAL,
 };
@@ -308,8 +309,9 @@ fn at(path: &Path, error: &io::Error) -> io::Error {
 
 /// Whether the refresh leaves an entry of this name alone: the owner's files, its own manifest, the temporary files
 /// of `write_atomic` and the checked copy, and the kept menu files with the folder they are made in (KF-8: they are
-/// the disc's own program files, up to 512 MiB a job, and the share's copy does not need them), and the agent run's
-/// plan file and stop file (SC-17: the plan file holds the user's command line).
+/// the disc's own program files, up to 512 MiB a job, and the share's copy does not need them), the agent run's plan
+/// file and stop file (SC-17: the plan file holds the user's command line), and the job's folder.json, which names
+/// folders of the library.
 fn refresh_skips(name: &str) -> bool {
     OWNER_FILES.contains(&name)
         || name == REFRESH_MANIFEST
@@ -317,6 +319,7 @@ fn refresh_skips(name: &str) -> bool {
         || name == MENU_FILES_NEW
         || name == PLAN_FILE
         || name == STOP_FILE
+        || name == FOLDER_COPY
         || name.ends_with(TEMP_SUFFIX)
         || name.ends_with(PARTIAL)
 }
@@ -885,6 +888,14 @@ mod tests {
             );
             assert_eq!(refresh_recordings(&job, &target).unwrap(), end(3, &[]));
             assert_eq!(listed(&target), ["job.log", "menu-agent.json", "menu-map.json"]);
+        }
+
+        /// The names of the library's folders are no evidence for tuning.
+        #[test]
+        fn the_refresh_leaves_folder_json_out_of_the_copy() {
+            let (_scratch, job, target) = folders("refresh-folder", &[("job.log", "c"), ("folder.json", "{}")]);
+            assert_eq!(refresh_recordings(&job, &target).unwrap(), end(1, &[]));
+            assert_eq!(listed(&target), ["job.log"]);
         }
 
         #[test]

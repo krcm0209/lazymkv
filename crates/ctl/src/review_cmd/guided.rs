@@ -6,6 +6,7 @@ use lazymkv_core::review_tv;
 use crate::argument_error;
 
 use super::episodes::Stop;
+use super::folder::file_name;
 use super::identity::{kind_word, Identified};
 use super::one_line::one_line;
 use super::{
@@ -50,9 +51,11 @@ impl Session<'_> {
     /// only, which are its sheet's points, and no last question: with no title answered it gets `NO_TITLE_ANSWERED`
     /// (sentence 20) and nothing is sent, else its answers are sent (T36-R10). A show's copy hold is asked the show,
     /// the season, the first episode where its sheet asks it (PU-15) and each line by `guided_show` (T44-R21), and a
-    /// film picked there is asked the film's questions below. On a film's sheet held at the gate, another film picked
-    /// asks the sheet again for it before the next question (`settle_the_sheet`; T44-E7, PU-1). A film held for its
-    /// length whose identity is not asked is told once, before the first question, how to name another
+    /// film picked there is asked the film's questions below. On a film's sheet, except at that hold, another film
+    /// picked asks the sheet again for it before the next question (`settle_the_sheet`; T44-E7, PU-1); for a filed job
+    /// that is a change, and one that cannot be filed again by then is asked nothing more. The folder is asked before
+    /// the titles (`folder_word`); a file in the way at a path the job then leaves is not asked about. A film held for
+    /// its length whose identity is not asked is told once, before the first question, how to name another
     /// (`say_how_to_name_another_film`).
     pub(super) fn guided(mut self) -> i32 {
         self.print_sheet();
@@ -78,16 +81,29 @@ impl Session<'_> {
         }
         // A show's sheet asks its season next, and is asked for again when either answer differs (design part 8.2), and
         // again with the first episode, where it asks for one and a number is typed (PU-15).
-        match self.settle_the_sheet(picked) {
-            Ok(asked_again) if self.doc.show.is_some() => return self.guided_show(asked_again),
-            Ok(_) => {}
+        let asked_again = match self.settle_the_sheet(picked) {
+            Ok(asked_again) => asked_again,
             Err(Stop::Ended) => return self.nothing_changed(),
             Err(Stop::Failed(code)) => return code,
+        };
+        if self.filed() && self.doc.cannot_refile.is_some() {
+            return 0;
+        }
+        if self.doc.show.is_some() {
+            return self.guided_show(asked_again);
+        }
+        match self.folder_word() {
+            Some(word) => words.extend(word),
+            None => return self.nothing_changed(),
         }
         let mut named: Option<String> = None;
         // The titles the owner has said are not wanted: their tracks are not asked (T34-R17).
         let mut not_wanted: Vec<String> = Vec::new();
         for (key, item) in self.questions() {
+            // Nothing is filed at the sheet's paths once a folder is answered that they are not in.
+            if item.kind == ItemKind::Collision && self.leaves_its_paths() {
+                continue;
+            }
             let is_title = item.kind == ItemKind::Title;
             if !is_title && not_wanted.contains(&key) {
                 continue;
@@ -115,7 +131,7 @@ impl Session<'_> {
             }
         }
         // The one-line form's test (T33-R13): the job's own film typed again is no change either.
-        if self.filed() && self.changes_nothing(&words) {
+        if self.filed() && !asked_again && self.changes_nothing(&words) {
             let _ = writeln!(self.out, "{NO_CHANGE_FILED}");
             return 0;
         }
@@ -132,7 +148,8 @@ impl Session<'_> {
             unanswered.extend(self.unanswered_collisions(&words).iter().map(|path| format!("the file at {path}")));
         }
         for what in &unanswered {
-            let _ = writeln!(self.out, "Not answered: {what}. Filing now would hold the job again.");
+            let said = self.not_answered(what);
+            let _ = writeln!(self.out, "{said}");
         }
         self.say_no_folder();
         // A job held after its copy is not asked "File it now?": its answered titles are sent (T36-R10).
@@ -183,17 +200,15 @@ impl Session<'_> {
     }
 
     /// The line that names title `key` before its questions: the key the sheet's points are made from, and the file
-    /// name of the `Files as:` line the sheet shows for it.
+    /// name of the `Files as:` line the sheet shows for it. A film's file is named after its folder (LF-R9), so its
+    /// name is left out once a folder is answered that the sheet's paths are not in (`leaves_its_paths`).
     pub(super) fn title_line(&self, key: &str) -> String {
-        let file = self
-            .doc
-            .titles
-            .iter()
-            .find(|title| title.key == key)
-            .and_then(|title| title.final_path.as_deref())
-            .and_then(|path| path.rsplit(['/', '\\']).next());
+        let renamed = self.doc.show.is_none() && self.leaves_its_paths();
+        let title = self.doc.titles.iter().find(|title| title.key == key);
+        let path = title.and_then(|title| title.final_path.as_deref()).filter(|_| !renamed);
+        let file = path.map(file_name);
         match file {
-            Some(file) => format!("Title {key} (files as {file}):"),
+            Some(file) => format!("Title {key} (files as {}):", review_doc::shown_text(file)),
             None => format!("Title {key}:"),
         }
     }
@@ -271,7 +286,7 @@ impl Session<'_> {
 
     /// Whether the owner typed the word `replace` for `item`; None when the input ended.
     fn confirm_replace(&mut self, item: &Item) -> Option<bool> {
-        let path = item.path.as_deref().unwrap_or(&item.describe);
+        let path = review_doc::shown_path(item);
         let _ = writeln!(
             self.out,
             "Replace moves the file now at {path} into this job's replaced folder (kept until its retention ends) \
