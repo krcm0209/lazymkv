@@ -1,6 +1,6 @@
 # The app's review page (phase 5a)
 
-Status: draft of 2026-12-29, waiting for the owner's approval. Nothing is built before that, and then before a plan is approved.
+Status: approved by the owner on 2026-12-29, with the recommended answer to each of the four points in part 13 (RV-1 to RV-4). Reviewed once by a fresh reader, whose findings are worked in. Nothing is built before a plan is approved.
 
 This is the page on which a user answers what lazymkv could not decide. It belongs to the desktop app (`2026-12-27-tray-app-design.md`, "the app's design" below) and shows the review document of the phase 3 and phase 4 designs, which `lazymkvctl review` prints today. "The spec" is `2026-10-04-lazymkv-design.md`.
 
@@ -19,8 +19,10 @@ lazymkv holds a disc when it is not sure. Today the answer is given in a console
 | "Movie", not "film", in everything a user reads (TO-4) | 2026-12-27 |
 | The review page is part of release 0.1 (the spec's D26) | 2026-12-29 |
 | One question at a time | 2026-12-29 |
-
-Open: the four points of part 13, first of all the Play button.
+| The Play button is part of 0.1, after a trial (RV-1) | 2026-12-29 |
+| "Delete this copy" on the review page and the status page (RV-2) | 2026-12-29 |
+| What stands under "Done today" can be changed in 0.1 (RV-3) | 2026-12-29 |
+| The test with a stranger has a question in it (RV-4) | 2026-12-29 |
 
 ## 3. Goals, non-goals and anti-goals
 
@@ -63,9 +65,9 @@ Anti-goals:
 - *B, show today's sentences.* They name title keys, streams and commands to type.
 - *C, cut the sentences apart in the app.* Breaks with the first changed word.
 
-**Playing a video** (part 13, RV-1).
+**Playing a video** (the owner chose A: part 13, RV-1).
 
-- *A, a button that opens the file in the user's own player* (recommended).
+- *A, a button that opens the file in the user's own player.*
 - *B, only show where the file is*, as today's sheet does.
 - *C, a player in the app.* A large part of its own, with licences for the picture and sound formats of its own.
 
@@ -285,11 +287,11 @@ The exact name of the file is shown only where the document has it. After a new 
 
 With a movie or show to remember (6.1) the dialog adds: "lazymkv remembers that this disc is the show Marmalade Station."
 
-The status page's design calls the same action "Set aside" (TC-12). That sounds like keeping. RV-2 asks for one word on both pages.
+The status page uses the same words (RV-2). Its design said "Set aside" before (TC-12), which sounds like keeping.
 
 ### 8.2 Play
 
-If the owner says yes to RV-1. "Play video 1" opens the file of the staging folder in the program Windows uses for such files.
+"Play video 1" opens the file of the staging folder in the program Windows uses for such files.
 
 - It is started with the user's ordinary rights, as links are (`platform::open_link`), never with the app's raised ones.
 - The path comes only from the engine's document. It is opened only if it is a whole path that ends in `.mkv` (a finished copy) or `.m2ts` (a video of a disc that was copied whole). Anything else is refused.
@@ -390,6 +392,8 @@ Each has its own plan, and none starts before this design and its plan are appro
 
 ## 13. The owner's points
 
+The owner answered all four on 2026-12-29 as recommended ("Approve as recommended").
+
 - **RV-1. The Play button.** Should it be part of 0.1? *Recommended: yes. "Which of these is episode 3?" often can't be answered without watching. If the trial shows that players can't open the files on a usual PC, the page keeps the path and "Show it in its folder", and you hear about it before the page is built.*
 - **RV-2. "Delete this copy" in place of "Set aside".** The status page's design says "Set aside" for the same action, which deletes the copy. *Recommended: "Delete this copy" on both pages.*
 - **RV-3. Changing a finished movie, already in 0.1.** Only for what the status page shows under "Done today": everything since midnight, and at least the last two. Older ones come with the history page in 5b; until then `lazymkvctl review` does it. *Recommended: yes. A wrong episode is mostly noticed the same evening, and the page is nearly the same.*
@@ -420,15 +424,16 @@ As with the set-up and the status page, you read all the page's texts as one lis
 | Document | Change |
 |---|---|
 | The spec, section 11 | "Preview" (the Play button); the stamp; who decided is `core::review_flow`'s |
-| The spec, section 13 | "a preview that opens a player" goes from 5b to 5a, if RV-1 is a yes |
+| The spec, section 13 | the preview that opens a player goes from 5b to 5a (RV-1). *Done with this design* |
 | The spec, 4.5 | `stamp`, `code` |
-| The app's design, 8.1 and TC-12 | the word of RV-2; "Change something" under "Done today" (RV-3) |
+| The app's design, 8.1 and TC-12 | "Delete this copy" (RV-2) and "Change something" under "Done today" (RV-3). *Done with this design* |
 | The app's design, 10 | a message about a question opens this page |
 | The app's design, 8.1 | "Answered. It goes on in a moment." (RC-14) |
-| The app's design, 14 and 15 | the page is not in the bar; the three pull requests |
+| The app's design, 13.5 and 15 | a question in the test (RV-4); the three pull requests. *Done with this design* |
+| The app's design, 14 | the page is not in the bar |
 | The phase 3 design, 6 | the document's facts and stamp |
 
-They change with the pull request that builds each point, not before.
+What is not marked as done changes with the pull request that builds it, not before.
 
 ## 16. What is verified, and what is not yet
 

@@ -226,11 +226,11 @@ Once the set-up was finished, a check that fails later never takes the sign. It 
 
 **This disc** has four steps in plain words: read the disc, copy the movie, check the copy, put it in your library. Every action of the engine belongs to one of the four. The match is written out in full, so a new action does not compile until it has its place.
 
-**Waiting for you** lists held and waiting jobs, the oldest first, each with one sentence and one button. For a held job the button "Answer" opens the review page. Until that page is built (part 15) it opens today's review sheet (`lazymkvctl review JOB`) in a window of its own. For a waiting job it is "Try again", for a failed one "Try again" and "Set aside". "Set aside" asks first and says how much data it deletes (`discard_preview`). For a disc that was copied before there is "Copy it again" (`rip_again`).
+**Waiting for you** lists held and waiting jobs, the oldest first, each with one sentence and one button. For a held job the button "Answer" opens the review page. Until that page is built (part 15) it opens today's review sheet (`lazymkvctl review JOB`) in a window of its own. For a waiting job it is "Try again", for a failed one "Try again" and "Delete this copy". "Delete this copy" asks first and says how much data it deletes (`discard_preview`). For a disc that was copied before there is "Copy it again" (`rip_again`).
 
-**Stopping.** While a disc is copied, "This disc" has the button "Stop this copy" (`cancel`). It asks first. The disc then waits under "Waiting for you" with "Try again" and "Set aside".
+**Stopping.** While a disc is copied, "This disc" has the button "Stop this copy" (`cancel`). It asks first. The disc then waits under "Waiting for you" with "Try again" and "Delete this copy".
 
-**Done today** lists what was filed since midnight, and at least the last two.
+**Done today** lists what was filed since midnight, and at least the last two. With the review page each gets "Change something" (that page's design, 8.4).
 
 ### 8.2 The two times
 
@@ -470,7 +470,7 @@ Limits, from the October trial with room to spare: at most 120 MB of memory; wit
 
 ### 13.5 The real test
 
-A person who has never seen lazymkv sets it up on a PC that never had it, and copies one disc. Nobody helps. Where they stop or ask, the words are changed. This comes before release 0.1 (TO-1).
+A person who has never seen lazymkv sets it up on a PC that never had it, and copies one disc. Nobody helps. Where they stop or ask, the words are changed. This comes before release 0.1 (TO-1). The disc is chosen so that lazymkv has to ask at least one question about it (RV-4 of the review page's design).
 
 ## 14. What the review page and 5b will need, and how it is kept open
 
@@ -488,7 +488,7 @@ Each has its own plan. None starts before the owner has approved this design and
 2. **The engine's part.** Part 11 without the app, visible in `lazymkvctl`. Can run beside 1. `setup_done` goes to the keep design's session, since both hold a disc back at the same place.
 3. **The model and the status page.** After 1 and 2, and after PU-3's words.
 4. **The set-up.** After 3 and after the keep design's questions (its pull request 3).
-5. **The review page.** Its own design first, for the owner's approval, then its plan. It comes before the test of 13.5, so that no unsure disc opens a console window there. What it needs from `core` and the engine can be a pull request of its own beside 3 or 4. Added on 2026-12-29 (the spec's D26).
+5. **The review page.** Its design is `2026-12-29-app-review-page-design.md`, approved on 2026-12-29. It has three pull requests, each with its own plan. It comes before the test of 13.5, so that no unsure disc opens a console window there. What it needs from `core` and the engine can be a pull request of its own beside 3 or 4. Added on 2026-12-29 (the spec's D26).
 6. **Help, and the checks of 13.3.** Then the test of 13.5, once the installer exists.
 
 ## 16. The owner's six points
@@ -515,7 +515,7 @@ The owner answered all six on 2026-12-27 as recommended ("Approve as recommended
 - **TC-9.** The order in which one state wins on the sign (8.1).
 - **TC-10.** Four plain steps for all of the engine's work on a disc.
 - **TC-11.** Times rounded to 5 minutes, and "no estimate yet" when the engine has none.
-- **TC-12.** "Set aside" as the word for discard.
+- **TC-12.** "Set aside" as the word for discard. *Changed by the owner on 2026-12-29:* "Delete this copy", since the copy is deleted (RV-2 of the review page's design).
 - **TC-13.** Each step is judged by its checks; only "Finish was pressed once" is recorded. After that a failed check is a line, not a return to the set-up.
 - **TC-14.** A value is tried before it is saved, with `check_value`.
 - **TC-15.** Java is shown and never stops the set-up.
